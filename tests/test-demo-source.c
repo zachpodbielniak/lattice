@@ -46,7 +46,7 @@ test_rooms(void)
 	first = g_list_model_get_item(G_LIST_MODEL(rooms), 0);
 	g_assert_cmpstr(lattice_room_list_item_get_room_id(first), ==, LATTICE_DEMO_ROOM_ID);
 	g_assert_true((lattice_room_list_item_get_flags(first) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
-	g_assert_cmpuint(lattice_room_list_item_get_unread_count(first), ==, 3);
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(first), ==, 2);
 
 	hq = lattice_room_list_model_lookup(rooms, "!hq:matrix.org");
 	g_assert_nonnull(hq);

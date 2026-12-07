@@ -291,13 +291,13 @@ fill_showcase(
 	lattice_event_data_free(data);
 	lattice_timeline_model_set_send_state(tl, "lattice.demo.failed", LATTICE_SEND_STATE_FAILED);
 
-	lattice_timeline_model_set_fully_read(tl, "$dev-12");
+	lattice_timeline_model_set_fully_read(tl, "$dev-13");
 	lattice_timeline_model_set_receipt(tl, user_alice.id, "$dev-15");
 	lattice_timeline_model_set_receipt(tl, user_bob.id, "$dev-15");
 	lattice_timeline_model_set_receipt(tl, user_carol.id, "$dev-14");
 
 	publish_room(self, LATTICE_DEMO_ROOM_ID, today + span * 95 / 100,
-	             "You: Pushing the screenshots now. Did the CI runner come back?", 3, 0);
+	             "You: Pushing the screenshots now. Did the CI runner come back?", 2, 0);
 }
 
 /* The other rooms: a few lines each, so switching rooms shows something. */
@@ -406,7 +406,7 @@ lattice_demo_source_init(
  *   since the epoch; 0 for the clock
  *
  * The offline demo account, filled.  Its messages are placed relative to
- * @now_ms: a run yesterday evening and a conversation over the last
+ * the given time, a run yesterday evening and a conversation over the last
  * hours of today (or since midnight, early in the morning), so the day
  * dividers read "Yesterday" and "Today".
  *
