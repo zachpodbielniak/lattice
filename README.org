@@ -46,7 +46,7 @@ The target is feature parity with FluffyChat and Element, in both frontends:
 
 - Accounts: password, SSO and OIDC sign-in, multiple accounts, sync v2 and simplified sliding sync.
 - End-to-end encryption UX: SAS and QR verification, cross-signing bootstrap, key backup and recovery, device management, unverified-device warnings.
-- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages.
+- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]); the GTK and TUI widgets that draw them are next.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugins in Lua (LuaJIT) and Tallow (suet), sandboxed with deny-by-default capabilities; sticker and emoji packs (local packs and MSC2545).
 - Spaces, polls, location, push rules, room directory and moderation, full settings parity.

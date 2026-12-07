@@ -30,7 +30,24 @@ LIB_SOURCES = \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
 	src/backend/lattice-backend.c \
-	src/backend/lattice-backend-registry.c
+	src/backend/lattice-backend-registry.c \
+	src/render/lattice-rich-text.c \
+	src/render/lattice-html-sanitizer.c \
+	src/render/lattice-markdown.c \
+	src/render/lattice-text.c \
+	src/render/lattice-blurhash.c \
+	src/render/lattice-emoji.c \
+	src/render/lattice-emoji-table.c \
+	src/model/lattice-list-diff.c \
+	src/model/lattice-chat-run.c \
+	src/model/lattice-follow.c \
+	src/model/lattice-event-data.c \
+	src/model/lattice-timeline-item.c \
+	src/model/lattice-timeline-model.c \
+	src/model/lattice-composer-completion.c \
+	src/model/lattice-draft-store.c \
+	src/model/lattice-room-list-item.c \
+	src/model/lattice-room-list-model.c
 
 PUBLIC_HEADERS = \
 	src/lattice.h \
@@ -43,7 +60,22 @@ PUBLIC_HEADERS = \
 	src/config/lattice-config.h \
 	src/theme/lattice-theme.h \
 	src/backend/lattice-backend.h \
-	src/backend/lattice-backend-registry.h
+	src/backend/lattice-backend-registry.h \
+	src/render/lattice-rich-text.h \
+	src/render/lattice-html-sanitizer.h \
+	src/render/lattice-markdown.h \
+	src/render/lattice-text.h \
+	src/render/lattice-blurhash.h \
+	src/render/lattice-emoji.h \
+	src/model/lattice-chat-run.h \
+	src/model/lattice-follow.h \
+	src/model/lattice-event-data.h \
+	src/model/lattice-timeline-item.h \
+	src/model/lattice-timeline-model.h \
+	src/model/lattice-composer-completion.h \
+	src/model/lattice-draft-store.h \
+	src/model/lattice-room-list-item.h \
+	src/model/lattice-room-list-model.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h
 
@@ -138,6 +170,10 @@ $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED)
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
               $(OBJDIR)/lib/core/lattice-error.o | $(OBJ_DIRS_STAMP)
 	$(CC) $(LIB_CFLAGS) -o $@ $^ $(LIB_PKG_LIBS)
+
+.PHONY: emoji-table  ## Regenerate src/render/lattice-emoji-table.c from data/emoji/ (needs yq, gawk, iconv)
+emoji-table:
+	tools/lattice-gen-emoji-table.sh
 
 .PHONY: config-files  ## Regenerate data/default-config.yaml and docs/configuration/options.org from the schema
 config-files: $(GENCONFIG)

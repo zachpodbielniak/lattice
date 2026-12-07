@@ -1,0 +1,176 @@
+#+title: Rendering messages
+#+description: Composer Markdown out, the inbound HTML allowlist sanitizer, the Pango and terminal outputs, links, emoji, labels and BlurHash
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+Everything a frontend needs to turn a message into something drawable lives in =src/render/= in liblattice, so the GTK and terminal frontends show the same message the same way and neither ever parses untrusted HTML itself. The headers are =lattice-rich-text.h=, =lattice-html-sanitizer.h=, =lattice-markdown.h=, =lattice-text.h=, =lattice-blurhash.h= and =lattice-emoji.h=; every function is listed in [[file:../architecture/api.org][api.org]]. The security reasoning is in [[file:../security/threat-model.org][threat-model.org]].
+
+* Overview
+
+#+begin_example
+ composer text ──> lattice_markdown_render() ──> body + formatted_body ──> (matrix-glib sends)
+
+ inbound event
+   formatted_body ──> lattice_html_sanitize() ──┐
+   body (plain)   ──> lattice_rich_text_new_from_plain() ──┤
+                                                ▼
+                                        LatticeRichText
+                     ┌─────────────────────┬────────────────┬──────────────────────┐
+                     │ sanitized HTML      │ plain text      │ Pango markup          │
+                     │ (allowlisted)       │ + LatticeTextSpan│ (balanced, escaped)  │
+                     │                     │   runs (TUI)    │   (GtkLabel)          │
+                     └─────────────────────┴────────────────┴──────────────────────┘
+#+end_example
+
+=LatticeTimelineModel= does this for every row (see [[file:../models/index.org][models]]), so a frontend normally just reads =LatticeTimelineItem:markup= (GTK) or the item's =rich-text= spans (terminal).
+
+* LatticeRichText: one message, three outputs
+
+A =LatticeRichText= (final, immutable =GObject=) holds:
+
+| Output | Getter | For |
+|--------+--------+-----|
+| sanitized HTML | =lattice_rich_text_get_html()= | an HTML view or export; only allowlisted tags and checked attributes |
+| plain text | =lattice_rich_text_get_text()= | the terminal frontend, previews, search, copy; list bullets, quote bars, table separators, image placeholders and shown link targets included |
+| styled runs | =lattice_rich_text_get_spans()= | a =GListModel= of =LatticeTextSpan=: byte offsets =start=..=end= into the plain text, =LatticeTextStyle= flags, optional =#rrggbb= foreground and background, optional link |
+| Pango markup | =lattice_rich_text_get_markup()= | =gtk_label_set_markup()= |
+| truncation flag | =lattice_rich_text_get_truncated()= | input or output hit a size cap |
+
+The plain text and the runs are built first (by the sanitizer or the plain-text linkifier, through a private builder); the Pango markup is then generated *from the runs*. Each run becomes at most one =<a href="...">= around at most one =<span ...>= with attributes, opened and closed around that run alone, and every byte of text goes through =g_markup_escape_text()=. The markup is therefore balanced by construction and contains only tags lattice wrote. Span offsets are byte offsets into UTF-8 and always fall on character boundaries; runs are ordered and never overlap; text outside every run is unstyled.
+
+Links in the markup use =<a href="...">=, which =GtkLabel= understands (it handles the link itself and passes the rest to Pango) but =pango_parse_markup()= on its own does not. A frontend that validates markup before setting it, as AGENTS.md asks, therefore validates through the label path or with the =<a ...>= and =</a>= tags removed; since the markup is generated balanced and escaped, validation failing would be a lattice bug.
+
+The builder drops, from every output: C0 control characters other than newline and tab, DEL, C1 controls (U+0080..U+009F), and the bidi embedding/override/isolate controls (U+202A..U+202E, U+2066..U+2069). A sender therefore cannot put a terminal escape sequence into the TUI or make text display in a different order from what it is. The plain text is capped at =LATTICE_RICH_TEXT_MAX_TEXT= (256 KiB); past it the text ends in "…" and =truncated= is set.
+
+** LatticeTextStyle
+
+| Flag | From | Pango | Terminal suggestion |
+|------+------+-------+---------------------|
+| =BOLD= | =b=, =strong=, =th=, =summary= | =weight="bold"= | bold |
+| =ITALIC= | =i=, =em=, =caption= | =style="italic"= | italic |
+| =UNDERLINE= | =u= | =underline="single"= | underline |
+| =STRIKETHROUGH= | =s=, =del= | =strikethrough="true"= | strike (or dim) |
+| =CODE= | =code=, =pre= | =font_family="<monospace>"= | reverse or a code colour |
+| =LINK= | =a= with an allowed href | inside =<a href>= | underline + OSC 8 only if the frontend allows |
+| =MENTION= | a matrix.to or =matrix:= link to a user, room or alias | bold | bold + mention colour |
+| =SPOILER= | =span data-mx-spoiler= | same colour for text and background | hide until revealed |
+| =QUOTE= | inside =blockquote= | (quote bars are DIM text) | dim |
+| =HEADING= | =h1=..=h6= | bold, =size="larger"= | bold |
+| =SUPERSCRIPT=, =SUBSCRIPT= | =sup=, =sub= | =rise= and =size="smaller"= | none |
+| =MATHS= | =data-mx-maths= | monospace | none |
+| =DIM= | text lattice added: bullets, quote bars, rules, cell separators, =[image: alt]=, shown link targets | =alpha="60%"= | dim |
+
+The monospace family is a parameter (=ui.monospace_font=, see =lattice_timeline_model_set_monospace_family()=); Pango's =<tt>= is never used because it cannot be themed.
+
+* Inbound HTML: the allowlist sanitizer
+
+=lattice_html_sanitize(html, length, monospace_family)= takes a =formatted_body= (format =org.matrix.custom.html=) exactly as it arrived from a stranger, any bytes, and returns a =LatticeRichText=. It never fails.
+
+** Pipeline
+
+1. *Cap and repair.* At most =LATTICE_HTML_MAX_INPUT= (256 KiB) is read; the rest is ignored and the result marked truncated. Invalid UTF-8 and NUL bytes are replaced by U+FFFD (=g_utf8_make_valid()= with the explicit length).
+2. *Tokenize.* A small tolerant tokenizer written for this file (no HTML library): text, start tags with attributes, end tags. Comments, doctypes, processing instructions, CDATA and bogus comments are consumed and dropped. A tag still open at the end of input is dropped, never guessed at. Tag and attribute names are lowercased. Character references are decoded in text and in attribute values: numeric (decimal or hex, with or without =;=, saturating, never overflowing) and a short list of named ones; a reference to NUL, a surrogate or a code point past U+10FFFF is U+FFFD; unknown names stay literal.
+3. *Drop script-like content.* The raw-text elements =script=, =style=, =textarea=, =title=, =xmp=, =iframe=, =noembed=, =noframes=, =noscript= and =plaintext= are skipped, unparsed, to their matching end tag (case-insensitive, needing whitespace, =/= or =>= after the name), or to the end of input. =<style/>= opens raw text too, as in HTML.
+4. *Drop whole subtrees.* =mx-reply= (the rich reply fallback, which lattice renders from the reply relation instead), =object=, =template=, =svg=, =math=, =head=, =select=, =applet=, =frameset=, =audio=, =video=, =canvas=, =button= and =datalist= are dropped with everything inside, nesting counted.
+5. *Keep allowlisted elements, keep the text of the rest.* An element on the list below is kept with only its allowed and checked attributes; any other element is dropped but its text content stays. Nothing is removed because it looks dangerous: everything kept is kept because it is known to be safe.
+6. *Balance.* An end tag closes only an element that is open (closing anything opened inside it); an end tag for something not open is ignored; everything open at the end is closed. A few implied end tags matter for structure: a new =p= closes an open =p=, a new =li= the previous item of the same list, a new =tr= the previous row, a new =td= / =th= the previous cell.
+7. *Bound depth and size.* More than =LATTICE_HTML_MAX_DEPTH= (100) nested allowed elements: deeper tags are dropped, their text kept. Once the HTML output reaches =LATTICE_HTML_MAX_OUTPUT= (1 MiB) — checked inside text runs too, so one 256 KiB run of =&= cannot overshoot — processing stops, everything open is closed and the result is marked truncated.
+
+** The allowlist
+
+Exactly the client-server specification's recommended set (=m.room.message=, "HTML" section):
+
+| Element | Attributes kept | Checks |
+|---------+-----------------+--------|
+| =font= | =data-mx-bg-color=, =data-mx-color=, =color= | each must be =#rrggbb= (six hex digits); stored lowercase |
+| =span= | =data-mx-bg-color=, =data-mx-color=, =data-mx-spoiler=, =data-mx-maths= | colours as above; spoiler reason and maths text are control-stripped and escaped |
+| =a= | =href=, =target= | =href=: entity-decoded, every ASCII whitespace and control character removed (browsers ignore them inside a scheme, so =java&#x09;script:= is =javascript:=), then the scheme must be =https=, =http=, =ftp=, =mailto=, =magnet= or =matrix=; relative links are dropped; at most 4096 bytes. =target=: only =_blank= |
+| =img= | =width=, =height=, =alt=, =title=, =src= | =src= must be =mxc://server/media-id= (server =[A-Za-z0-9.:\-\[\]]=, media id =[A-Za-z0-9_-]=); otherwise the whole =img= is dropped from the HTML and only its =alt= text kept; =width= / =height= at most five digits |
+| =ol= | =start= | at most six digits |
+| =code= | =class= | only one =language-<id>= token, =<id>= at most 32 characters of =[A-Za-z0-9_+#.-]= |
+| =div= | =data-mx-maths= | escaped |
+| =del=, =h1=..=h6=, =blockquote=, =p=, =ul=, =sup=, =sub=, =li=, =b=, =i=, =u=, =strong=, =em=, =s=, =hr=, =br=, =table=, =thead=, =tbody=, =tr=, =th=, =td=, =caption=, =pre=, =details=, =summary= | none | |
+
+Everything else is gone: event handlers (=on*=), =style=, =id=, =name=, =srcset=, =data:= and =javascript:= URLs, remote image sources. If an attribute appears twice the first one wins, as in HTML. Every kept value is written double-quoted with =&=, =<=, =>= and ="= escaped, so a value cannot close its quote. =lattice_html_tag_is_allowed()= and =lattice_html_link_is_allowed()= expose the two checks.
+
+** Remote images
+
+A remote image is never fetched. =<img>= survives only with an =mxc://= source, which a frontend loads through matrix-glib's authenticated media path, size-bounded (=media.auto_download_max_mb=) and decoded at display size. In the text and markup every image, mxc or not, is the placeholder =[image: alt]= (or =[image]= without alt text), dimmed. An =http(s)= image keeps only its alt text in the HTML.
+
+** Links and the anti-phishing rule
+
+When the visible text of a link is not its target, the target follows it in the plain text and markup, dimmed: =<a href="https://evil.example/login">https://paypal.com</a>= displays as "https://paypal.com (https://evil.example/login)". Text equal to the target (ignoring surrounding whitespace and a trailing =/=) adds nothing. For a =https://matrix.to/#/...= permalink the shown target is the decoded Matrix id ("Alice (@alice:example.org)"); for =mailto:= it is the address. Links to users, rooms and aliases carry =LATTICE_TEXT_STYLE_MENTION=. The rule is applied only to the text and markup: the sanitized HTML keeps the link as sent.
+
+** Layout in text and markup
+
+HTML whitespace is collapsed (outside =pre=, where text is kept verbatim minus one leading newline). Blocks become line breaks: a paragraph is followed by a blank line; =div=, headings, lists, items, quotes, tables, rows, =pre=, =details= and =summary= start on a fresh line. Breaks never appear at the start or the end.
+
+- Lists: "• " for =ul=, "N. " for =ol= (from =start=), continuation lines and nested lists indented two spaces per level.
+- Block quotes: every line prefixed "▎ " (dim), nested quotes stack bars; text inside carries =QUOTE=.
+- Tables: cells separated by " │ " (dim), one row per line, =th= bold, the caption italic on its own line.
+- =hr=: a dim rule of eight "─".
+
+* Plain bodies
+
+=lattice_rich_text_new_from_plain(text, length, monospace_family)= renders a =body= with no =formatted_body=: invalid UTF-8 repaired, controls stripped, and =http://= / =https://= URLs turned into links (=lattice_text_find_links()=). The HTML escapes everything and writes =<br>= for newlines; the markup keeps newlines.
+
+=lattice_text_find_links()= returns a =GListModel= of =LatticeTextSpan= (style =LINK=): a URL starts at a word boundary with a case-insensitive =http://= or =https://= followed by an alphanumeric, runs to whitespace, a control character or one of =<>"=, and gives back trailing sentence punctuation (=.,;:!?'*_…=) and a closing bracket that is unbalanced inside the URL, so "(see https://x/a_(b))" keeps the inner pair. The scheme is written lowercase. =mxc://= is never linked: media is reached only through the authenticated media path.
+
+* Outbound Markdown
+
+=lattice_markdown_render(markdown, &body, &formatted_body)= renders composer text (=composer.markdown=) with libcmark. The tree is walked by lattice, not by cmark's HTML renderer:
+
+- CommonMark: emphasis, strong, code spans, fenced and indented code (=class="language-x"= only for a plain identifier), headings, block quotes, ordered (with =start=) and unordered lists (tight items without =<p>=), thematic breaks, hard and soft breaks (both =<br>=).
+- =~~text~~= inside one text run becomes =<del>= (libcmark is not the GFM fork; a pair split by other inline markup stays literal).
+- Raw HTML typed by the user is *text*: escaped and sent as the characters typed, never as markup.
+- =@user:server= and =#alias:server= at the start of a word (not inside code or a link) become =<a href="https://matrix.to/#/...">=, the id percent-encoded except =@ : # !=; trailing =.=, =-= and =:= are left to the sentence.
+- Link targets are held to the inbound allowlist (=lattice_html_link_is_allowed()=): a =javascript:= or =data:= link is sent as its text. Images are sent only for =mxc://= sources (=<img src alt>=); any other image becomes its alt text. lattice never sends what it would refuse to display, and the output passes =lattice_html_sanitize()= unchanged (=test-render-markdown= checks this).
+- The =body= is the text as typed (invalid UTF-8 repaired). When the text has no formatting — nothing but text and soft line breaks that read back exactly as typed — there is no =formatted_body= and the function returns =FALSE=. Typed HTML alone therefore goes out as a plain body, which no client interprets.
+- Input over =LATTICE_MARKDOWN_MAX_INPUT= (256 KiB) is sent unrendered.
+
+=lattice_markdown_to_html()= returns only the =formatted_body= (or =NULL=). The =format= value to send with it is =LATTICE_MARKDOWN_FORMAT= (="org.matrix.custom.html"=).
+
+* Text helpers (lattice-text.h)
+
+| Function | Behaviour |
+|----------+-----------|
+| =lattice_text_count_emoji(text)= | number of emoji if =text= is only emoji and whitespace, else 0; a ZWJ sequence, a flag (two regional indicators), a keycap (=[0-9#*] FE0F? 20E3=) and a skin-toned emoji each count once; a component with nothing to attach to is not an emoji. A range table of the pictographic blocks, not the full emoji data: it only has to tell "only emoji" from "has words". |
+| =lattice_text_is_big_emoji(text)= | 1 to =LATTICE_TEXT_BIG_EMOJI_MAX= (5) emoji and nothing else: draw large |
+| =lattice_text_time_label(ms, format)= | local time of day: ="15:04"= (=LATTICE_TIME_FORMAT_24H=) or ="3:04 PM"= (=12H=, built by hand so it does not depend on the locale's =%p=); =lattice_time_format_from_string()= maps =ui.time_format= |
+| =lattice_text_day_label(ms, now_ms)= | by local calendar day: "Today", "Yesterday", the weekday within the last week, "3 December" this year, "3 December 2025" before; a future timestamp gets its date; =now_ms= 0 uses the clock |
+| =lattice_text_same_day(a, b)= | same local calendar day (what day dividers use) |
+| =lattice_text_format_size(bytes)= | SI units as GNOME shows them ("512 bytes", "1.5 MB") |
+| =lattice_text_typing_summary(names)= | "Alice is typing…", "Alice and Bob are typing…", "Alice, Bob and Carol are typing…", "Alice, Bob and 3 others are typing…", =NULL= for nobody; names are control-stripped and cut at 40 characters; the result is plain text |
+
+Times are interpreted in the local time zone with =GDateTime=; the tests switch =TZ= to check midnight in UTC, New York and Tokyo.
+
+* Emoji (lattice-emoji.h)
+
+The emoji table is generated, not hand-written: =tools/lattice-gen-emoji-table.sh= (=make emoji-table=; needs =yq= v4, =gawk= and =iconv=) reads =data/emoji/emoji-test.txt= (Unicode UTS #51, Emoji 18.0) and =data/emoji/gemoji.json= (GitHub gemoji aliases) and writes =src/render/lattice-emoji-table.c=: every fully-qualified emoji that is not a skin-tone variant (1923 rows), in CLDR order, with its CLDR short name and its shortcodes — the CLDR name as a shortcode first (=thumbs_up=, =flag_united_states=, transliterated to ASCII), then the gemoji aliases (=+1=, =thumbsup=). The output is deterministic and plain ASCII (octal escapes). Licences: Unicode License v3 and MIT; see =data/emoji/PROVENANCE.org=.
+
+| Function | Behaviour |
+|----------+-----------|
+| =lattice_emoji_lookup(code)= | glyph for an exact shortcode, with or without colons |
+| =lattice_emoji_expand_shortcodes(text)= | replaces every known =:code:=; unknown ones stay as typed |
+| =lattice_emoji_search(query, max)= | =GListModel= of =LatticeCompletionItem=: shortcode-prefix matches in CLDR order, then name or shortcode substring matches |
+| =lattice_emoji_get_n_emoji()= | rows in the table |
+
+* BlurHash (lattice-blurhash.h)
+
+MSC2448 puts a BlurHash in =info["xyz.amorgan.blurhash"]=; lattice decodes it for a placeholder while media loads and encodes one for uploads. The algorithm is woltapp/blurhash's.
+
+- =lattice_blurhash_is_valid(hash)= — base-83 only, 1..9 components each way, and *exactly* =4 + 2·nx·ny= characters as the size character promises; the length is measured with =strnlen()= bounded by the longest possible hash.
+- =lattice_blurhash_decode(hash, width, height, punch, error)= — RGBA, 8 bits per channel, alpha 255, packed rows, as a =GBytes= of =width·height·4=; =width= and =height= from 1 to =LATTICE_BLURHASH_MAX_DECODE_SIZE= (512): decode small and let the toolkit scale. =punch= <= 0 or not finite means 1. A malformed hash or a size out of range is =LATTICE_ERROR_INVALID=. Nothing derived from the hash indexes memory.
+- =lattice_blurhash_get_average_color(hash, &r, &g, &b)= — the DC component, for a flat placeholder.
+- =lattice_blurhash_encode(pixels, length, width, height, rowstride, n_channels, x_components, y_components, error)= — RGB or RGBA input (alpha ignored), sizes up to =LATTICE_BLURHASH_MAX_ENCODE_SIZE= (1024; pass a thumbnail), components 1..9; the buffer length is checked against the geometry before any pixel is read.
+
+=LatticeTimelineItem:media-blurhash= is only ever a valid hash; an invalid one from the sender is dropped.
+
+* Tests
+
+| Binary | Covers |
+|--------+--------|
+| =test-render-sanitizer= | the allowlist both ways; script, style, iframe, object, svg, noscript, template, comments and CDATA dropped; =javascript:= in every encoding (mixed case, decimal and hex entities with zero padding, embedded tab and newline, leading whitespace and controls, unquoted); =data:=, =vbscript:=, =file:=, relative and protocol-relative links; =on*= and =style= attributes; attribute quote injection; duplicate attributes; remote, =data:= and malformed =mxc:= images; =mx-reply= (nested, unclosed); unclosed, misnested and stray tags; 10 000-deep nesting; lists, quotes, tables, =pre=, headings; colours and spoilers; entities; NUL bytes, invalid UTF-8, terminal escapes and bidi overrides; input and output caps; a 2000-round tag-soup fuzz. Every case is checked by a strict parser over the HTML (allowlisted tags and attributes, quoted values, balanced) and the markup (only lattice's own tags, balanced, no raw =<= or =>=), and the spans are checked for order and boundaries. |
+| =test-render-markdown= | plain passthrough, emphasis, code, fences, strikethrough, lists, quotes, raw HTML escaped, mentions (and where they are not), links and images against the allowlist, invalid UTF-8, 5000-deep quotes, the input cap; every output must survive the sanitizer unchanged |
+| =test-render-text= | link finding, plain rich text, emoji counting, time and day labels across midnight in three zones, run grouping, sizes, typing summaries |
+| =test-render-blurhash= | the reference vector's pixels and average, every component shape, malformed hashes and sizes, encode round trip, encode argument checks |

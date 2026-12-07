@@ -27,7 +27,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 
 ### Untrusted content
 
-- Inbound HTML (`formatted_body`) is rendered only after an allowlist sanitizer (planned, M3): known-safe tags and attributes, everything else dropped or escaped. Never a denylist, never "strip `<script>`".
+- Inbound HTML (`formatted_body`) is rendered only after the allowlist sanitizer (`src/render/lattice-html-sanitizer.c`, `docs/rendering/index.org`): known-safe tags and attributes, everything else dropped or escaped. Never a denylist, never "strip `<script>`". Frontends draw `LatticeTimelineItem:markup` or the `LatticeRichText` spans, never the raw `formatted_body`.
 - Remote images are never fetched from `http(s)://` URLs found in content; only `mxc://` media, through matrix-glib's authenticated media path. No tracking pixels, no IP leaks to third parties.
 - Untrusted text never reaches a markup parser unescaped (Pango markup, GTK CSS, terminal escape sequences). A label that cannot parse falls back to plain text; the TUI strips control characters before drawing.
 - Media from strangers is size-bounded before decode and decoded at display size (`media.auto_download_max_mb`, `stickers.max_size_kb`).
@@ -115,14 +115,18 @@ src/config/                  lattice-config-schema.c (every option: the single s
 src/theme/                   LatticeTheme: palettes shared by the GTK and terminal frontends
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
 src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
+src/render/                  LatticeRichText, HTML sanitizer, Markdown, text helpers, BlurHash, emoji (table generated)
+src/model/                   timeline and room list models, runs, LatticeFollow, completion, LatticeDraftStore
 clients/main.c               the `lattice` entry point: options, config load, backend registration
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita)
 clients/tui/                 LatticeTuiBackend (ncursesw)
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
+tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/themes/                 reserved for shipped theme files
+data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
 tests/test-*.c               GTest suites (picked up automatically)
 docs/                        org-mode documentation
 deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib

@@ -26,6 +26,23 @@
 | =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
 | =lattice-backend.h= | =src/backend/= | =LatticeBackend= and =LatticeBackendClass= |
 | =lattice-backend-registry.h= | =src/backend/= | =LatticeBackendRegistry=, =LATTICE_DEFAULT_BACKEND= |
+| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle=, =LATTICE_RICH_TEXT_MAX_TEXT= |
+| =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
+| =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
+| =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
+| =lattice-blurhash.h= | =src/render/= | BlurHash validate, decode, average colour, encode |
+| =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
+| =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
+| =lattice-follow.h= | =src/model/= | =LatticeFollow= |
+| =lattice-event-data.h= | =src/model/= | =LatticeEventData= (boxed), =LatticeTimelineItemKind=, =LatticeSendState=, =LatticeVerification=, =LatticeEventRelation= |
+| =lattice-timeline-item.h= | =src/model/= | =LatticeTimelineItem=, =LatticeReaction= |
+| =lattice-timeline-model.h= | =src/model/= | =LatticeTimelineModel= |
+| =lattice-composer-completion.h= | =src/model/= | =LatticeComposerCompletion=, =LatticeCompletionItem=, =LatticeCompletionKind= |
+| =lattice-draft-store.h= | =src/model/= | =LatticeDraftStore= |
+| =lattice-room-list-item.h= | =src/model/= | =LatticeRoomData= (boxed), =LatticeRoomFlags=, =LatticeRoomListItem= |
+| =lattice-room-list-model.h= | =src/model/= | =LatticeRoomListModel=, =LatticeRoomFilter= |
+
+Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
 Generated (not hand-written, but installed): =lattice-version-generated.h= (=LATTICE_MAJOR_VERSION=, =LATTICE_MINOR_VERSION=, =LATTICE_MICRO_VERSION=, =LATTICE_VERSION_STRING=, =LATTICE_GIT_SHA=, from =config.mk=). Private to the library: =lattice-default-config.h= (=data/default-config.yaml= as a C string).
 
@@ -54,6 +71,7 @@ Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= 
 | =LATTICE_ERROR_PLUGIN= | a plugin failed to load or run (reserved for M4) |
 | =LATTICE_ERROR_DENIED= | a plugin asked for a capability it was not granted (reserved for M4) |
 | =LATTICE_ERROR_NOT_SUPPORTED= | not available in this build |
+| =LATTICE_ERROR_INVALID= | untrusted input is malformed or over a size limit (a blurhash, an image buffer for encoding, a draft over its cap, a drafts file too large) |
 
 =lattice_error_get_type()= registers the enum (=LATTICE_TYPE_ERROR=) for GI.
 
@@ -161,6 +179,164 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 
+* lattice-rich-text.h — LatticeRichText, LatticeTextSpan
+
+Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=LATTICE_TYPE_TEXT_STYLE=, append-only): =NONE=, =BOLD=, =ITALIC=, =UNDERLINE=, =STRIKETHROUGH=, =CODE=, =LINK=, =SPOILER=, =QUOTE=, =HEADING=, =SUPERSCRIPT=, =SUBSCRIPT=, =MATHS=, =DIM=, =MENTION=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_rich_text_new_from_plain(text, length, monospace_family)= | transfer full; a plain =body=: UTF-8 repaired, controls and bidi overrides dropped, =http(s)= links |
+| =lattice_rich_text_get_text= / =_get_html= / =_get_markup= | transfer none; plain text, sanitized HTML, balanced Pango markup |
+| =lattice_rich_text_get_spans(self)= | transfer none, a =GListModel= of =LatticeTextSpan= in text order |
+| =lattice_rich_text_get_truncated(self)= | a size cap was hit |
+| =lattice_text_span_new(start, end, style, foreground, background, link)= | transfer full |
+| =lattice_text_span_get_start= / =_get_end= / =_get_style= / =_get_foreground= / =_get_background= / =_get_link= | byte offsets into the text; colours =#rrggbb= or =NULL= |
+
+* lattice-html-sanitizer.h — inbound HTML
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_html_sanitize(html, length, monospace_family)= | transfer full =LatticeRichText=; any bytes in, never fails; the allowlist is in [[file:../rendering/index.org][rendering]] |
+| =lattice_html_tag_is_allowed(tag)= | the element allowlist, case-insensitive |
+| =lattice_html_link_is_allowed(url)= | the link scheme check (=https=, =http=, =ftp=, =mailto=, =magnet=, =matrix=) after removing whitespace and controls |
+| =LATTICE_HTML_MAX_INPUT= / =LATTICE_HTML_MAX_OUTPUT= / =LATTICE_HTML_MAX_DEPTH= | 256 KiB / 1 MiB / 100 |
+
+* lattice-markdown.h — outbound Markdown
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_markdown_render(markdown, body, formatted_body)= | =TRUE= when there is a =formatted_body=; both out parameters transfer full and optional; =formatted_body= nullable |
+| =lattice_markdown_to_html(markdown)= | transfer full, nullable: =NULL= for plain text |
+| =LATTICE_MARKDOWN_FORMAT= / =LATTICE_MARKDOWN_MAX_INPUT= | ="org.matrix.custom.html"= / 256 KiB |
+
+* lattice-text.h — text helpers
+
+| Function | Notes |
+|----------+-------|
+| =lattice_time_format_from_string(value)= | =LatticeTimeFormat= (=24H=, =12H=; =LATTICE_TYPE_TIME_FORMAT=) from =ui.time_format= |
+| =lattice_text_find_links(text)= | transfer full =GListModel= of =LatticeTextSpan= (=LINK=); never =mxc://= |
+| =lattice_text_count_emoji(text)= / =lattice_text_is_big_emoji(text)= | emoji-only detection; =LATTICE_TEXT_BIG_EMOJI_MAX= is 5 |
+| =lattice_text_time_label(ms, format)= | transfer full; local time |
+| =lattice_text_day_label(ms, now_ms)= | transfer full; "Today", "Yesterday", weekday, date |
+| =lattice_text_same_day(a_ms, b_ms)= | local calendar day |
+| =lattice_text_format_size(bytes)= | transfer full |
+| =lattice_text_typing_summary(names)= | names zero-terminated, nullable; transfer full, nullable |
+
+* lattice-blurhash.h — BlurHash
+
+| Function | Notes |
+|----------+-------|
+| =lattice_blurhash_is_valid(hash)= | charset, component count, exact length |
+| =lattice_blurhash_decode(hash, width, height, punch, error)= | transfer full =GBytes= of RGBA, nullable; =LATTICE_ERROR_INVALID=; sizes up to =LATTICE_BLURHASH_MAX_DECODE_SIZE= (512) |
+| =lattice_blurhash_get_average_color(hash, red, green, blue)= | optional out parameters; =FALSE= if malformed |
+| =lattice_blurhash_encode(pixels, length, width, height, rowstride, n_channels, x_components, y_components, error)= | =pixels= is an array of =length= bytes; transfer full, nullable; sizes up to =LATTICE_BLURHASH_MAX_ENCODE_SIZE= (1024) |
+
+* lattice-emoji.h — emoji
+
+| Function | Notes |
+|----------+-------|
+| =lattice_emoji_get_n_emoji()= | rows in the generated table |
+| =lattice_emoji_lookup(shortcode)= | transfer none, nullable glyph; colons optional |
+| =lattice_emoji_expand_shortcodes(text)= | transfer full |
+| =lattice_emoji_search(query, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
+
+* lattice-chat-run.h
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_chat_run_is_start(previous_sender, previous_ms, sender, timestamp_ms, gap_ms, new_day)= | =new_day= optional out; see [[file:../models/index.org][models]] |
+| =LATTICE_CHAT_RUN_GAP_MS= | five minutes |
+
+* lattice-follow.h — LatticeFollow
+
+Final =GObject=. Properties: =following=, =unseen=, =pill-visible= (read-only), =threshold= (read-write).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_follow_is_at_bottom(value, page_size, upper, threshold)= | pure predicate; negative threshold means =LATTICE_FOLLOW_THRESHOLD= (32) |
+| =lattice_follow_new()= | transfer full; armed |
+| =lattice_follow_user_scrolled(self, value, page_size, upper)= | arm at the bottom, disarm elsewhere |
+| =lattice_follow_layout_changed(self, value, page_size, upper)= | =TRUE=: scroll to the end; never disarms |
+| =lattice_follow_items_added(self, n_items, own)= | =TRUE=: scroll to the end |
+| =lattice_follow_jump_to_bottom(self)= | the pill |
+| =lattice_follow_get_following= / =_get_unseen= / =_get_pill_visible= / =_get_threshold= / =_set_threshold= | |
+
+* lattice-event-data.h — LatticeEventData and the timeline enums
+
+Enums (append-only, each with a =LATTICE_TYPE_*=): =LatticeTimelineItemKind= (=TEXT=, =NOTICE=, =EMOTE=, =IMAGE=, =FILE=, =AUDIO=, =VIDEO=, =STICKER=, =STATE=, =REDACTED=, =ENCRYPTED_UNDECRYPTABLE=, =CALL=, =POLL=, =LOCATION=, =DAY_DIVIDER=, =UNREAD_MARKER=), =LatticeSendState= (=SENDING=, =SENT=, =FAILED=), =LatticeVerification= (=NONE=, =VERIFIED=, =UNVERIFIED=, =UNKNOWN_DEVICE=), =LatticeEventRelation= (=NONE=, =REPLACE=, =ANNOTATION=, =REDACTION=).
+
+=LatticeEventData= is a boxed struct with public fields (=event_id=, =txn_id=, =sender=, =sender_name=, =avatar_mxc=, =timestamp_ms=, =kind=, =body=, =formatted_body= (raw, untrusted), =reply_to=, =thread_root=, =relation=, =relates_to=, =reaction_key=, =media_mxc=, =media_mimetype=, =media_size=, =media_width=, =media_height=, =media_blurhash=, =encrypted=, =verification=).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_event_data_new(event_id, sender, timestamp_ms, kind)= | transfer full; =event_id= nullable |
+| =lattice_event_data_copy= / =_free= | deep; =g_autoptr(LatticeEventData)= |
+| =_set_txn_id=, =_set_sender_profile(name, avatar)=, =_set_body(body, formatted_body)=, =_set_reply(reply_to, thread_root)=, =_set_relation(relation, relates_to, reaction_key)=, =_set_media(mxc, mimetype, size, width, height, blurhash)=, =_set_encryption(encrypted, verification)= | every string nullable and copied |
+
+* lattice-timeline-item.h — LatticeTimelineItem, LatticeReaction
+
+Final, read-only =GObject= types; every property and its getter are listed in [[file:../models/index.org][models]]. Getters return transfer none; =lattice_timeline_item_get_reactions()= is a =GListModel= of =LatticeReaction=, =lattice_timeline_item_get_read_by()= a zero-terminated string array, =lattice_timeline_item_get_rich_text()= the =LatticeRichText=. =lattice_timeline_item_is_virtual()= is =TRUE= for day dividers and the unread marker. =LatticeReaction= has =key=, =count=, =mine= (=lattice_reaction_get_key= / =_get_count= / =_get_mine=).
+
+* lattice-timeline-model.h — LatticeTimelineModel
+
+Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_TIMELINE_ITEM=). Property: =own-user-id= (construct-only).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_timeline_model_new(own_user_id)= | transfer full |
+| =_append_event(data)= / =_prepend_event(data)= | relations change their target; echoes are taken over; duplicates reloaded |
+| =_add_local_echo(data)= / =_set_send_state(txn_id, state)= | =FALSE= for an unusable or unknown transaction id |
+| =_replace_event(data)= / =_remove_event(event_id)= | =FALSE= if not loaded |
+| =_set_fully_read(event_id)= / =_get_fully_read()= | the unread marker |
+| =_set_receipt(user_id, event_id)= | =event_id= nullable |
+| =_lookup(event_id, position)= | transfer none, nullable; =position= optional out |
+| =_get_n_events()=, =_clear()=, =_set_monospace_family(family)=, =_set_run_gap(gap_ms)=, =_get_own_user_id()= | |
+| =LATTICE_TIMELINE_MAX_PENDING= | 1024 relations kept for targets not loaded yet |
+
+* lattice-composer-completion.h — completion
+
+=LatticeCompletionKind= (=NONE=, =COMMAND=, =MENTION=, =EMOJI=, =ROOM=). =LatticeCompletionItem= (final, read-only: =kind=, =label=, =detail=, =replacement=; =lattice_completion_item_new()=). =LatticeComposerCompletion= (final):
+
+| Function | Notes |
+|----------+-------|
+| =lattice_composer_completion_detect(text, cursor, start, query)= | static; character offsets; =query= transfer full, nullable |
+| =lattice_composer_completion_apply(text, cursor, item, new_cursor)= | static; transfer full |
+| =lattice_composer_completion_new()= | built-in commands, emoji on |
+| =_set_commands(names, descriptions)= / =_set_members(model)= / =_set_rooms(model)= / =_set_emoji_enabled(enabled)= | members and rooms are read by property name (=user-id=, =display-name=; =room-id=, =name=, =canonical-alias=) |
+| =_complete(text, cursor, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
+| =LATTICE_COMPLETION_EMOJI_MIN= / =LATTICE_COMPLETION_MAX_RESULTS= | 2 / 50 |
+
+* lattice-draft-store.h — LatticeDraftStore
+
+Final =GObject=. Property: =path= (construct-only).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_draft_store_get_default_path()= | transfer full: =$XDG_STATE_HOME/lattice/drafts.yaml= |
+| =lattice_draft_store_new(path)= | transfer full; =path= nullable |
+| =_load(error)= / =_save(error)= | =LATTICE_ERROR_IO=, =LATTICE_ERROR_INVALID=; saves are atomic, =0600= |
+| =_get(room_id)= | transfer none, nullable |
+| =_set(room_id, text, error)= | =text= nullable (removes); =LATTICE_ERROR_INVALID= over the caps |
+| =_list_rooms()= | transfer full, zero-terminated, sorted |
+| =_get_path()=, =_get_dirty()= | |
+| =LATTICE_DRAFT_MAX_BYTES= / =LATTICE_DRAFT_MAX_ROOMS= / =LATTICE_DRAFT_MAX_FILE= | 64 KiB / 500 / 8 MiB |
+
+* lattice-room-list-item.h — LatticeRoomData, LatticeRoomListItem
+
+=LatticeRoomFlags= (=NONE=, =DM=, =FAVOURITE=, =LOW_PRIORITY=, =INVITE=, =ENCRYPTED=, =SPACE=). =LatticeRoomData= is a boxed struct with public fields (=room_id=, =name=, =canonical_alias=, =avatar_mxc=, =topic=, =last_message=, =last_activity_ms=, =unread_count=, =highlight_count=, =flags=, =spaces=): =lattice_room_data_new(room_id, name)=, =_copy=, =_free=, =_set_alias=, =_set_details(avatar, topic)=, =_set_activity(ms, last_message)=, =_set_counts(unread, highlight)=, =_set_flags=, =_set_spaces(strv)=. =LatticeRoomListItem= is final and read-only; getters for every property (see [[file:../models/index.org][models]]) and =lattice_room_list_item_in_space(self, space_id)=.
+
+* lattice-room-list-model.h — LatticeRoomListModel
+
+Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITEM=). =LatticeRoomFilter= (=ALL=, =DMS=, =GROUPS=, =UNREAD=, =FAVOURITES=, =INVITES=, =SPACES=).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_room_list_model_new()= | transfer full |
+| =_update_room(data)= / =_remove_room(room_id)= | add or update in place; remove |
+| =_lookup(room_id)= | transfer none, nullable, shown or not |
+| =_set_filter(filter)= / =_set_space(space_id)= / =_set_filter_text(text)= and their getters | combined |
+| =_get_n_rooms()= / =_get_total_unread()= | filters ignored |
+
 * Using it through GI
 
 From any GI language, for example Python:
@@ -178,4 +354,4 @@ for theme in app.list_themes():
     print(theme.props.nick, theme.props.label)
 #+end_src
 
-From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.
+From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=, the sanitizer and its span model, Markdown with out parameters, links, BlurHash bytes, emoji search, a timeline with a reaction, the room list feeding completion, the draft store); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.

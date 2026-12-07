@@ -27,6 +27,7 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =gir= | =Lattice-1.0.gir= and =Lattice-1.0.typelib= |
 | =gi-check= | run =tests/gi/gi-smoke.py= against the typelib with python3-gobject, a scratch =HOME= / =XDG_CONFIG_HOME= under =build/= and no display |
 | =config-files= | regenerate =data/default-config.yaml= and =docs/configuration/options.org= from the schema |
+| =emoji-table= | regenerate =src/render/lattice-emoji-table.c= from =data/emoji/= with =tools/lattice-gen-emoji-table.sh= (needs =yq= v4, =gawk=, =iconv=; deterministic, see [[file:../rendering/index.org][rendering]]) |
 | =layering-check= | fail if =clients/= uses matrix-glib or =LATTICE_COMPILATION=, or =src/= includes a toolkit |
 | =docs-check= | fail if a public header's file name appears nowhere under =docs/= |
 | =check-submodules= | warn when a submodule is not at the recorded commit |

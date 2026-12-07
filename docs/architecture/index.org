@@ -28,6 +28,8 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
   src/theme  LatticeTheme
   src/backend LatticeBackend, LatticeBackendRegistry
   src/util   lattice-file (atomic writes, sha256, ~ expansion)
+  src/render LatticeRichText, HTML sanitizer, Markdown, text helpers, BlurHash, emoji
+  src/model  timeline and room list models, runs, follow, completion, drafts
                                        |
             deps/matrix-glib (shared)   deps/yaml-glib (static, private)   GLib/GObject/GIO
 #+end_example
@@ -39,7 +41,9 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
 | theme | =src/theme/= | =LatticeTheme=, built-in palettes, structural CSS | core |
 | backend | =src/backend/= | =LatticeBackend=, =LatticeBackendRegistry= | core |
 | util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()= | GLib |
-| (planned) account, sync, models, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
+| render | =src/render/= | =LatticeRichText=, the HTML sanitizer, Markdown (libcmark), text helpers, BlurHash, the generated emoji table; see [[file:../rendering/index.org][rendering]] | core, GLib, libcmark |
+| model | =src/model/= | =LatticeTimelineModel=, =LatticeRoomListModel=, run grouping, =LatticeFollow=, composer completion, =LatticeDraftStore=; plain-data inputs, no matrix-glib; see [[file:../models/index.org][models]] | render, util, yaml-glib |
+| (planned) account, sync, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
 | frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend= | =<lattice.h>= and one toolkit |
 
 Rules, enforced by =make layering-check= (grep over the tree, part of the release gate):
@@ -100,12 +104,13 @@ GTK switch / TUI key
           └─> lattice_file_write_atomic(path, 0600)              temp file, fsync, rename; dirs 0700
 #+end_example
 
-** Planned: a message from the network (M1/M3)
+** A message from the network (models done, bridge planned M1)
 
 #+begin_example
 homeserver ──TLS──> matrix-glib (transport, sync, E2EE, SQLCipher store)
-                        └─> liblattice account/sync layer ──> room list and timeline GListModels
-                                └─> sanitizer (allowlist) for formatted bodies, mxc-only media
+                        └─> liblattice account/sync layer (planned) ──> LatticeEventData / LatticeRoomData
+                                └─> LatticeTimelineModel / LatticeRoomListModel (done)
+                                       └─> lattice_html_sanitize() for formatted bodies, mxc-only media (done)
                                        └─> frontends bind the models and draw
 #+end_example
 

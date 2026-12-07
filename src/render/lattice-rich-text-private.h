@@ -1,0 +1,115 @@
+/* lattice-rich-text-private.h - building a LatticeRichText (library only)
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Not installed and not scanned for introspection.  The sanitizer and the
+ * plain-text linkifier both produce their output through this builder,
+ * so the plain text, the styled spans and the Pango markup can never
+ * disagree: the markup is generated from the spans at the end, one
+ * balanced <span> per run, and nothing a sender wrote is ever spliced
+ * into it unescaped.
+ */
+
+#ifndef LATTICE_RICH_TEXT_PRIVATE_H
+#define LATTICE_RICH_TEXT_PRIVATE_H
+
+#ifndef LATTICE_COMPILATION
+#error "lattice-rich-text-private.h is internal to liblattice."
+#endif
+
+#include "lattice.h"
+
+G_BEGIN_DECLS
+
+typedef struct _LatticeRichBuilder LatticeRichBuilder;
+
+LatticeRichBuilder *
+lattice_rich_builder_new(
+	gsize max_text
+);
+
+void
+lattice_rich_builder_free(
+	LatticeRichBuilder *builder
+);
+
+/* Appends @len bytes of valid UTF-8 with one style; control and bidi
+ * override characters are dropped, pending breaks and the line prefix
+ * are written first. */
+void
+lattice_rich_builder_append(
+	LatticeRichBuilder *builder,
+	const gchar        *text,
+	gssize              len,
+	guint               style,
+	const gchar        *fg,
+	const gchar        *bg,
+	const gchar        *link
+);
+
+/* Requests that the next text start on a fresh line (@lines 1) or after
+ * a blank line (@lines 2).  Breaks never appear at the very start or the
+ * very end of the text. */
+void
+lattice_rich_builder_request_break(
+	LatticeRichBuilder *builder,
+	guint               lines
+);
+
+/* Writes an explicit newline now (a <br>, a newline inside <pre>). */
+void
+lattice_rich_builder_newline(
+	LatticeRichBuilder *builder
+);
+
+/* The text written (DIM) at the start of every line from now on: quote
+ * bars and list indentation. */
+void
+lattice_rich_builder_set_prefix(
+	LatticeRichBuilder *builder,
+	const gchar        *prefix
+);
+
+gboolean
+lattice_rich_builder_at_line_start(
+	LatticeRichBuilder *builder
+);
+
+gboolean
+lattice_rich_builder_is_full(
+	LatticeRichBuilder *builder
+);
+
+gsize
+lattice_rich_builder_get_length(
+	LatticeRichBuilder *builder
+);
+
+/* The text written so far (no pending breaks), for the anti-phishing
+ * comparison of a link's text with its target. */
+const gchar *
+lattice_rich_builder_peek_text(
+	LatticeRichBuilder *builder
+);
+
+/* Consumes the builder. */
+LatticeRichText *
+lattice_rich_builder_finish(
+	LatticeRichBuilder *builder,
+	gchar              *html,
+	const gchar        *monospace_family,
+	gboolean            truncated
+);
+
+/* Copies @text with control characters (except newline and tab) and
+ * bidi override characters removed.  @text must be valid UTF-8. */
+gchar *
+lattice_rich_strip_controls(
+	const gchar *text,
+	gssize       len
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_RICH_TEXT_PRIVATE_H */
