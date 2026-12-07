@@ -1,0 +1,951 @@
+/* lattice-gtk-chat.c - the conversation: header, transcript, follow, menu
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * One conversation view per window.  Opening a room binds it to that
+ * room's LatticeTimelineModel (rows from lattice-gtk-timeline.c) and
+ * LatticeChatController (the composer, lattice-gtk-composer.c).
+ *
+ * Following the bottom is LatticeFollow's decision; this file only
+ * reports the three events it asks for and scrolls when it says so:
+ *
+ *   - the reader scrolled: value-changed, counted as the reader's only
+ *     when a wheel, scrollbar or key moved it (GtkListView also moves the
+ *     value itself while it re-anchors rows, which must not disarm);
+ *   - the layout changed: notify::upper and notify::page-size (GTK4
+ *     lays out from the frame clock, so an idle would read stale values);
+ *   - items arrived at the end: the timeline's items-changed.
+ *
+ * The "jump to latest" pill is LatticeFollow:pill-visible, its label the
+ * unseen count.
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <string.h>
+
+/* How long after a wheel, drag or key a scroll counts as the reader's. */
+#define USER_SCROLL_WINDOW_US (400 * 1000)
+
+/* ── following the bottom ────────────────────────────────────────────── */
+
+static GtkAdjustment *
+vadjustment(
+	LatticeGtkChat *chat
+){
+	return gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(chat->scroller));
+}
+
+/*
+ * lattice_gtk_chat_scroll_to_bottom:
+ *
+ * Shows the newest row: GtkListView first brings the last item into view
+ * (rows are realised lazily, so the adjustment's upper is an estimate
+ * until then), then the adjustment goes to its end.  Later layout passes
+ * that grow upper are followed through notify::upper.
+ */
+void
+lattice_gtk_chat_scroll_to_bottom(
+	LatticeGtkChat *chat
+){
+	GtkAdjustment *adj;
+	guint n;
+
+	if (chat->timeline == NULL)
+		return;
+	n = g_list_model_get_n_items(G_LIST_MODEL(chat->timeline));
+	chat->programmatic = TRUE;
+	if (n > 0)
+		gtk_list_view_scroll_to(chat->view, n - 1, GTK_LIST_SCROLL_NONE, NULL);
+	adj = vadjustment(chat);
+	gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
+	chat->programmatic = FALSE;
+}
+
+static void
+on_value_changed(
+	GtkAdjustment *adj,
+	gpointer       user_data
+){
+	LatticeGtkChat *chat;
+	gboolean at_bottom;
+
+	chat = user_data;
+	if (chat->programmatic)
+		return;
+	at_bottom = lattice_follow_is_at_bottom(gtk_adjustment_get_value(adj), gtk_adjustment_get_page_size(adj),
+	                                        gtk_adjustment_get_upper(adj),
+	                                        lattice_follow_get_threshold(chat->follow));
+	/* reaching the bottom always re-arms; leaving it only by the reader's hand */
+	if (at_bottom || g_get_monotonic_time() < chat->user_scroll_until)
+		lattice_follow_user_scrolled(chat->follow, gtk_adjustment_get_value(adj),
+		                             gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj));
+}
+
+static void
+on_layout_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkChat *chat;
+	GtkAdjustment *adj;
+
+	(void)pspec;
+	chat = user_data;
+	adj = GTK_ADJUSTMENT(object);
+	if (lattice_follow_layout_changed(chat->follow, gtk_adjustment_get_value(adj),
+	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)))
+		lattice_gtk_chat_scroll_to_bottom(chat);
+}
+
+/* The reader's own input: a wheel or touchpad scroll, a scrollbar drag, a key. */
+static gboolean
+on_user_scroll(
+	GtkEventControllerScroll *controller,
+	gdouble                   dx,
+	gdouble                   dy,
+	gpointer                  user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)controller;
+	(void)dx;
+	(void)dy;
+	chat = user_data;
+	chat->user_scroll_until = g_get_monotonic_time() + USER_SCROLL_WINDOW_US;
+	return FALSE;
+}
+
+static void
+on_scrollbar_pressed(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)gesture;
+	(void)n_press;
+	(void)x;
+	(void)y;
+	chat = user_data;
+	/* a drag can last; renewed on every value change while it does */
+	chat->user_scroll_until = G_MAXINT64;
+}
+
+static void
+on_scrollbar_released(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)gesture;
+	(void)n_press;
+	(void)x;
+	(void)y;
+	chat = user_data;
+	chat->user_scroll_until = g_get_monotonic_time() + USER_SCROLL_WINDOW_US;
+}
+
+static void
+on_pill_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_follow_jump_to_bottom(chat->follow);
+	lattice_gtk_chat_scroll_to_bottom(chat);
+}
+
+static void
+on_unseen(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkChat *chat;
+	guint unseen;
+	g_autofree gchar *text = NULL;
+
+	(void)object;
+	(void)pspec;
+	chat = user_data;
+	unseen = lattice_follow_get_unseen(chat->follow);
+	if (unseen == 0)
+		text = g_strdup("Jump to latest");
+	else
+		text = g_strdup_printf("%u new message%s", unseen, unseen == 1 ? "" : "s");
+	gtk_label_set_text(GTK_LABEL(chat->pill_label), text);
+}
+
+/*
+ * on_items_changed:
+ *
+ * New rows at the live end: LatticeFollow decides whether to scroll and
+ * counts them for the pill when the reader is elsewhere.  Own messages
+ * always scroll (sending re-arms).
+ */
+static void
+on_items_changed(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeGtkChat *chat;
+	guint n;
+	gboolean own;
+
+	chat = user_data;
+	n = g_list_model_get_n_items(model);
+	if (added <= removed || position + added != n || n == 0)
+		return;
+	{
+		g_autoptr(LatticeTimelineItem) last = g_list_model_get_item(model, n - 1);
+
+		own = lattice_timeline_item_get_is_own(last);
+	}
+	if (lattice_follow_items_added(chat->follow, added - removed, own))
+		lattice_gtk_chat_scroll_to_bottom(chat);
+}
+
+/* ── members ─────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_gtk_chat_member_name:
+ *
+ * A user's display name in the open room, for "Seen by"; the user id
+ * when the room does not list them.
+ */
+const gchar *
+lattice_gtk_chat_member_name(
+	LatticeGtkChat *chat,
+	const gchar    *user_id
+){
+	GListModel *members;
+	guint i;
+
+	members = lattice_app_get_members(chat->backend->app, chat->room_id);
+	if (members == NULL)
+		return user_id;
+	for (i = 0; i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+
+		if (g_strcmp0(lattice_member_get_user_id(m), user_id) == 0)
+			return lattice_member_get_display_name(m); /* the list keeps it */
+	}
+	return user_id;
+}
+
+/* ── the message menu ────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkChat      *chat;
+	LatticeTimelineItem *item;
+	GtkWidget           *popover;
+	gdouble              x;
+	gdouble              y;
+} MenuContext;
+
+static void
+menu_context_free(
+	gpointer data
+){
+	MenuContext *ctx;
+
+	ctx = data;
+	g_object_unref(ctx->item);
+	g_free(ctx);
+}
+
+/* Unparents a closed popover once GTK is done with it. */
+static gboolean
+unparent_later(
+	gpointer data
+){
+	GtkWidget *popover;
+
+	popover = data;
+	if (gtk_widget_get_parent(popover) != NULL)
+		gtk_widget_unparent(popover);
+	g_object_unref(popover);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_popover_closed(
+	GtkPopover *popover,
+	gpointer    user_data
+){
+	(void)user_data;
+	g_idle_add(unparent_later, g_object_ref(popover));
+}
+
+/*
+ * popover_at:
+ *
+ * A popover parented to the overlay around the scroller, never to a row
+ * or the list (AGENTS.md: a popover closing hands focus to its parent,
+ * and focus on the list scrolls it to the top), pointing at (@x, @y) in
+ * @anchor's coordinates.
+ */
+static GtkWidget *
+popover_at(
+	LatticeGtkChat *chat,
+	GtkWidget      *anchor,
+	gdouble         x,
+	gdouble         y,
+	GtkWidget      *child
+){
+	GtkWidget *popover;
+	graphene_point_t in;
+	graphene_point_t out;
+	GdkRectangle rect;
+
+	popover = gtk_popover_new();
+	gtk_popover_set_child(GTK_POPOVER(popover), child);
+	gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+	gtk_widget_set_parent(popover, chat->overlay);
+	in.x = (gfloat)x;
+	in.y = (gfloat)y;
+	if (!gtk_widget_compute_point(anchor, chat->overlay, &in, &out))
+	{
+		out.x = 0;
+		out.y = 0;
+	}
+	rect.x = (gint)out.x;
+	rect.y = (gint)out.y;
+	rect.width = 1;
+	rect.height = 1;
+	gtk_popover_set_pointing_to(GTK_POPOVER(popover), &rect);
+	gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_BOTTOM);
+	g_signal_connect(popover, "closed", G_CALLBACK(on_popover_closed), NULL);
+	return popover;
+}
+
+static void
+on_emoji_picked(
+	GtkEmojiChooser *chooser,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GError) error = NULL;
+	const gchar *event_id;
+
+	chat = user_data;
+	event_id = g_object_get_data(G_OBJECT(chooser), "lattice-event");
+	if (chat->controller != NULL &&
+	    !lattice_chat_controller_toggle_reaction(chat->controller, event_id, text, &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
+/*
+ * lattice_gtk_chat_react_picker:
+ *
+ * An emoji chooser that reacts to @event_id with the chosen emoji.
+ */
+void
+lattice_gtk_chat_react_picker(
+	LatticeGtkChat *chat,
+	const gchar    *event_id,
+	GtkWidget      *anchor,
+	gdouble         x,
+	gdouble         y
+){
+	GtkWidget *chooser;
+	graphene_point_t in;
+	graphene_point_t out;
+	GdkRectangle rect;
+
+	if (event_id == NULL)
+		return;
+	chooser = gtk_emoji_chooser_new();
+	g_object_set_data_full(G_OBJECT(chooser), "lattice-event", g_strdup(event_id), g_free);
+	gtk_widget_set_parent(chooser, chat->overlay);
+	in.x = (gfloat)x;
+	in.y = (gfloat)y;
+	if (!gtk_widget_compute_point(anchor, chat->overlay, &in, &out))
+	{
+		out.x = 0;
+		out.y = 0;
+	}
+	rect.x = (gint)out.x;
+	rect.y = (gint)out.y;
+	rect.width = 1;
+	rect.height = 1;
+	gtk_popover_set_pointing_to(GTK_POPOVER(chooser), &rect);
+	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_picked), chat);
+	g_signal_connect(chooser, "closed", G_CALLBACK(on_popover_closed), NULL);
+	gtk_popover_popup(GTK_POPOVER(chooser));
+}
+
+/* "View source": what lattice holds for the event, as plain text. */
+static void
+show_source(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	AdwDialog *dialog;
+	GtkWidget *scroller;
+	GtkWidget *label;
+	g_autoptr(GString) text = NULL;
+	GEnumClass *kinds;
+	GEnumValue *kind;
+
+	kinds = g_type_class_ref(LATTICE_TYPE_TIMELINE_ITEM_KIND);
+	kind = g_enum_get_value(kinds, (gint)lattice_timeline_item_get_kind(item));
+	text = g_string_new(NULL);
+	g_string_append_printf(text, "event_id:  %s\n", lattice_timeline_item_get_event_id(item) != NULL
+	                       ? lattice_timeline_item_get_event_id(item) : "(local echo)");
+	if (lattice_timeline_item_get_txn_id(item) != NULL)
+		g_string_append_printf(text, "txn_id:    %s\n", lattice_timeline_item_get_txn_id(item));
+	g_string_append_printf(text, "sender:    %s\n", lattice_timeline_item_get_sender_id(item));
+	g_string_append_printf(text, "kind:      %s\n", kind != NULL ? kind->value_nick : "?");
+	g_string_append_printf(text, "encrypted: %s\n", lattice_timeline_item_get_encrypted(item) ? "yes" : "no");
+	if (lattice_timeline_item_get_media_mxc(item) != NULL)
+		g_string_append_printf(text, "media:     %s\n", lattice_timeline_item_get_media_mxc(item));
+	g_string_append_printf(text, "\nbody:\n%s\n", lattice_timeline_item_get_body(item) != NULL
+	                       ? lattice_timeline_item_get_body(item) : "");
+	if (lattice_timeline_item_get_formatted_body(item) != NULL)
+		g_string_append_printf(text, "\nformatted_body (sanitized):\n%s\n",
+		                       lattice_timeline_item_get_formatted_body(item));
+	g_type_class_unref(kinds);
+
+	label = gtk_label_new(text->str);
+	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_widget_add_css_class(label, "monospace");
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 360);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), label);
+
+	dialog = adw_alert_dialog_new("Message source", NULL);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), scroller);
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
+	adw_dialog_set_content_width(dialog, 560);
+	adw_dialog_present(dialog, chat->backend->window);
+}
+
+static void
+on_delete_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GError) error = NULL;
+
+	chat = user_data;
+	if (g_strcmp0(response, "delete") != 0 || chat->controller == NULL)
+		return;
+	if (!lattice_chat_controller_redact(chat->controller, g_object_get_data(G_OBJECT(dialog), "lattice-event"),
+	                                    NULL, &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
+static void
+on_menu_action(
+	GtkButton *button,
+	gpointer   user_data
+){
+	MenuContext *ctx;
+	LatticeGtkChat *chat;
+	const gchar *action;
+	const gchar *event_id;
+	g_autoptr(GError) error = NULL;
+
+	ctx = user_data;
+	chat = ctx->chat;
+	action = g_object_get_data(G_OBJECT(button), "lattice-action");
+	event_id = lattice_timeline_item_get_event_id(ctx->item);
+	gtk_popover_popdown(GTK_POPOVER(ctx->popover));
+	if (chat->controller == NULL)
+		return;
+
+	if (g_strcmp0(action, "reply") == 0)
+	{
+		lattice_chat_controller_set_reply_to(chat->controller, event_id);
+		lattice_gtk_composer_focus(chat);
+	}
+	else if (g_strcmp0(action, "react") == 0)
+		lattice_gtk_chat_react_picker(chat, event_id, chat->overlay, ctx->x, ctx->y);
+	else if (g_strcmp0(action, "edit") == 0)
+	{
+		g_autofree gchar *text = NULL;
+
+		if (lattice_chat_controller_start_edit(chat->controller, event_id, &text))
+		{
+			lattice_gtk_composer_set_text(chat, text);
+			lattice_gtk_composer_focus(chat);
+		}
+	}
+	else if (g_strcmp0(action, "copy") == 0)
+	{
+		const gchar *body = lattice_timeline_item_get_body(ctx->item);
+
+		gdk_clipboard_set_text(gtk_widget_get_clipboard(chat->backend->window), body != NULL ? body : "");
+		lattice_gtk_toast(chat->backend, "Copied");
+	}
+	else if (g_strcmp0(action, "source") == 0)
+		show_source(chat, ctx->item);
+	else if (g_strcmp0(action, "retry") == 0)
+	{
+		if (!lattice_chat_controller_retry(chat->controller, lattice_timeline_item_get_txn_id(ctx->item), &error))
+			lattice_gtk_toast(chat->backend, error->message);
+	}
+	else if (g_strcmp0(action, "delete") == 0)
+	{
+		AdwDialog *dialog = adw_alert_dialog_new("Delete this message?",
+		                                         "It is removed for everyone in the room. This cannot be undone.");
+
+		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Keep", "delete", "Delete", NULL);
+		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "delete", ADW_RESPONSE_DESTRUCTIVE);
+		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+		g_object_set_data_full(G_OBJECT(dialog), "lattice-event", g_strdup(event_id), g_free);
+		g_signal_connect(dialog, "response", G_CALLBACK(on_delete_response), chat);
+		adw_dialog_present(dialog, chat->backend->window);
+	}
+}
+
+static void
+menu_button(
+	GtkWidget   *box,
+	MenuContext *ctx,
+	const gchar *label,
+	const gchar *icon,
+	const gchar *action
+){
+	GtkWidget *button;
+	GtkWidget *content;
+
+	content = adw_button_content_new();
+	adw_button_content_set_label(ADW_BUTTON_CONTENT(content), label);
+	adw_button_content_set_icon_name(ADW_BUTTON_CONTENT(content), icon);
+	gtk_widget_set_halign(content, GTK_ALIGN_START);
+	button = gtk_button_new();
+	gtk_button_set_child(GTK_BUTTON(button), content);
+	gtk_widget_add_css_class(button, "flat");
+	g_object_set_data(G_OBJECT(button), "lattice-action", (gpointer)action);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_menu_action), ctx);
+	gtk_box_append(GTK_BOX(box), button);
+}
+
+/*
+ * lattice_gtk_chat_show_menu:
+ *
+ * The message menu.  Which entries appear is the controller's decision
+ * (can_reply, can_edit, can_redact); the menu is plain buttons, not a
+ * list box (a list box in a popover selects a row as it opens).
+ */
+void
+lattice_gtk_chat_show_menu(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *anchor,
+	gdouble              x,
+	gdouble              y
+){
+	MenuContext *ctx;
+	GtkWidget *box;
+	GtkWidget *popover;
+	graphene_point_t in;
+	graphene_point_t out;
+
+	if (chat->controller == NULL)
+		return;
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	ctx = g_new0(MenuContext, 1);
+	ctx->chat = chat;
+	ctx->item = g_object_ref(item);
+	in.x = (gfloat)x;
+	in.y = (gfloat)y;
+	if (gtk_widget_compute_point(anchor, chat->overlay, &in, &out))
+	{
+		ctx->x = out.x;
+		ctx->y = out.y;
+	}
+
+	if (lattice_chat_controller_can_reply(chat->controller, item))
+	{
+		menu_button(box, ctx, "Reply", "mail-reply-sender-symbolic", "reply");
+		menu_button(box, ctx, "React\xe2\x80\xa6", "face-smile-symbolic", "react");
+	}
+	if (lattice_chat_controller_can_edit(chat->controller, item))
+		menu_button(box, ctx, "Edit", "document-edit-symbolic", "edit");
+	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
+		menu_button(box, ctx, "Retry sending", "view-refresh-symbolic", "retry");
+	menu_button(box, ctx, "Copy text", "edit-copy-symbolic", "copy");
+	menu_button(box, ctx, "View source", "text-x-generic-symbolic", "source");
+	if (lattice_chat_controller_can_redact(chat->controller, item))
+		menu_button(box, ctx, "Delete", "user-trash-symbolic", "delete");
+
+	popover = popover_at(chat, anchor, x, y, box);
+	ctx->popover = popover;
+	g_object_set_data_full(G_OBJECT(popover), "lattice-menu", ctx, menu_context_free);
+	gtk_widget_add_css_class(popover, "menu");
+	gtk_popover_popup(GTK_POPOVER(popover));
+}
+
+/* ── opening rooms ───────────────────────────────────────────────────── */
+
+/* Reads the appearance options rows depend on. */
+static void
+read_options(
+	LatticeGtkChat *chat
+){
+	LatticeConfig *config;
+	g_autofree gchar *format = NULL;
+
+	config = lattice_app_get_config(chat->backend->app);
+	chat->compact = lattice_config_get_boolean(config, "ui.compact");
+	chat->show_avatars = lattice_config_get_boolean(config, "ui.show_avatars");
+	chat->show_receipts = lattice_config_get_boolean(config, "ui.show_read_receipts");
+	format = lattice_config_get_string(config, "ui.time_format");
+	chat->time_format = lattice_time_format_from_string(format);
+	adw_clamp_scrollable_set_maximum_size(chat->clamp, (gint)lattice_config_get_int(config, "ui.chat_width"));
+	adw_clamp_set_maximum_size(ADW_CLAMP(chat->composer_clamp), (gint)lattice_config_get_int(config, "ui.chat_width"));
+}
+
+/*
+ * lattice_gtk_chat_reload:
+ *
+ * Re-reads the options and rebuilds every row (after a preference
+ * changed): the model is detached and attached again.
+ */
+void
+lattice_gtk_chat_reload(
+	LatticeGtkChat *chat
+){
+	g_autoptr(GtkSelectionModel) selection = NULL;
+
+	read_options(chat);
+	if (chat->timeline == NULL)
+		return;
+	gtk_list_view_set_model(chat->view, NULL);
+	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(chat->timeline))));
+	gtk_list_view_set_model(chat->view, selection);
+	lattice_follow_jump_to_bottom(chat->follow);
+	lattice_gtk_chat_scroll_to_bottom(chat);
+}
+
+/* Detaches from the open room: its signals, the composer, the draft. */
+static void
+close_room(
+	LatticeGtkChat *chat
+){
+	lattice_gtk_composer_unbind(chat);
+	if (chat->timeline != NULL && chat->items_changed_id != 0)
+		g_signal_handler_disconnect(chat->timeline, chat->items_changed_id);
+	chat->items_changed_id = 0;
+	if (!chat->widgets_gone)
+		gtk_list_view_set_model(chat->view, NULL);
+	g_clear_object(&chat->timeline);
+	g_clear_object(&chat->controller);
+	g_clear_pointer(&chat->room_id, g_free);
+}
+
+/*
+ * lattice_gtk_chat_open_room:
+ *
+ * Shows @room_id: header from the room list item, transcript from the
+ * room's timeline, composer from its controller (with its draft).
+ */
+void
+lattice_gtk_chat_open_room(
+	LatticeGtkChat *chat,
+	const gchar    *room_id
+){
+	LatticeApp *app;
+	LatticeRoomListItem *room;
+	LatticeTimelineModel *timeline;
+	g_autoptr(GtkSelectionModel) selection = NULL;
+	const gchar *topic;
+
+	if (room_id != NULL && g_strcmp0(room_id, chat->room_id) == 0)
+		return;
+	app = chat->backend->app;
+	close_room(chat);
+	timeline = lattice_app_get_timeline(app, room_id);
+	room = lattice_room_list_model_lookup(lattice_app_get_rooms(app), room_id);
+	if (timeline == NULL || room == NULL)
+	{
+		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
+		adw_window_title_set_title(chat->title, "lattice");
+		adw_window_title_set_subtitle(chat->title, "");
+		gtk_widget_set_visible(chat->encrypted_icon, FALSE);
+		return;
+	}
+
+	chat->room_id = g_strdup(room_id);
+	chat->timeline = g_object_ref(timeline);
+	chat->controller = g_object_ref(lattice_app_get_chat_controller(app, room_id));
+	read_options(chat);
+
+	/* header */
+	adw_window_title_set_title(chat->title, lattice_room_list_item_get_name(room));
+	topic = lattice_room_list_item_get_topic(room);
+	if (topic == NULL)
+		topic = lattice_room_list_item_get_canonical_alias(room);
+	adw_window_title_set_subtitle(chat->title, topic != NULL ? topic : "");
+	gtk_widget_set_visible(chat->encrypted_icon,
+	                       (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+
+	/* transcript, following from the newest message */
+	g_clear_object(&chat->follow);
+	chat->follow = lattice_follow_new();
+	g_object_bind_property(chat->follow, "pill-visible", chat->pill, "visible", G_BINDING_SYNC_CREATE);
+	g_signal_connect(chat->follow, "notify::unseen", G_CALLBACK(on_unseen), chat);
+	on_unseen(NULL, NULL, chat);
+	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(timeline))));
+	gtk_list_view_set_model(chat->view, selection);
+	chat->items_changed_id = g_signal_connect_after(timeline, "items-changed", G_CALLBACK(on_items_changed), chat);
+
+	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "room");
+	lattice_gtk_composer_bind(chat);
+	lattice_gtk_chat_scroll_to_bottom(chat);
+}
+
+/* ── building the view ───────────────────────────────────────────────── */
+
+static void
+on_sidebar_toggle(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	adw_overlay_split_view_set_show_sidebar(chat->backend->split,
+	                                        !adw_overlay_split_view_get_show_sidebar(chat->backend->split));
+}
+
+static void
+on_sign_in(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_gtk_toast(chat->backend, "Sign-in arrives with the matrix-glib auth milestone");
+}
+
+/* "Try the offline demo": the library signs in to the demo account. */
+static void
+on_try_demo(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	chat = user_data;
+	lattice_app_activate_demo(chat->backend->app);
+	gtk_widget_set_visible(GTK_WIDGET(button), FALSE);
+	lattice_gtk_sidebar_select_first(chat->backend);
+}
+
+static GtkWidget *
+build_welcome(
+	LatticeGtkChat *chat
+){
+	GtkWidget *status;
+	GtkWidget *box;
+	GtkWidget *note;
+	GtkWidget *button;
+	LatticeTheme *theme;
+	g_autofree gchar *desc = NULL;
+
+	theme = lattice_app_get_theme(chat->backend->app);
+	if (lattice_app_get_demo(chat->backend->app))
+		desc = g_strdup("Pick a room on the left.\nThis is the offline demo: nothing leaves this computer.");
+	else
+		desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s \xc2\xb7 lattice %s",
+		                       lattice_theme_get_label(theme), lattice_get_version());
+	status = adw_status_page_new();
+	adw_status_page_set_icon_name(ADW_STATUS_PAGE(status), "user-available-symbolic");
+	adw_status_page_set_title(ADW_STATUS_PAGE(status), "Welcome to lattice");
+	adw_status_page_set_description(ADW_STATUS_PAGE(status), desc);
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
+	if (!lattice_app_get_demo(chat->backend->app))
+	{
+		button = gtk_button_new_with_label("Sign in");
+		gtk_widget_add_css_class(button, "pill");
+		gtk_widget_add_css_class(button, "suggested-action");
+		g_signal_connect(button, "clicked", G_CALLBACK(on_sign_in), chat);
+		gtk_box_append(GTK_BOX(box), button);
+		button = gtk_button_new_with_label("Try the offline demo");
+		gtk_widget_add_css_class(button, "pill");
+		g_signal_connect(button, "clicked", G_CALLBACK(on_try_demo), chat);
+		gtk_box_append(GTK_BOX(box), button);
+	}
+	note = gtk_label_new("Your keys never leave this device unencrypted.");
+	gtk_widget_add_css_class(note, "lattice-time");
+	gtk_box_append(GTK_BOX(box), note);
+	adw_status_page_set_child(ADW_STATUS_PAGE(status), box);
+	return status;
+}
+
+/* From here on only objects are touched, never widgets. */
+static void
+on_root_destroy(
+	GtkWidget *widget,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)widget;
+	chat = user_data;
+	chat->widgets_gone = TRUE;
+}
+
+/*
+ * lattice_gtk_chat_new:
+ *
+ * The conversation pane: a header with the room's name, topic and an
+ * encryption badge; the transcript (GtkListView in an AdwClampScrollable,
+ * ui.chat_width wide, never scrolling sideways) with the jump pill over
+ * it; the composer below.
+ */
+LatticeGtkChat *
+lattice_gtk_chat_new(
+	LatticeGtkBackend *self
+){
+	LatticeGtkChat *chat;
+	GtkWidget *header;
+	GtkWidget *room;
+	GtkWidget *pill_box;
+	GtkEventController *scroll;
+	GtkGesture *drag;
+	g_autoptr(GtkListItemFactory) factory = NULL;
+	GtkAdjustment *adj;
+
+	chat = g_new0(LatticeGtkChat, 1);
+	chat->backend = self;
+	chat->attachments = g_ptr_array_new_with_free_func(g_free);
+	chat->completion = lattice_composer_completion_new();
+	chat->completion_active = -1;
+
+	chat->root = adw_toolbar_view_new();
+	header = adw_header_bar_new();
+	chat->title = ADW_WINDOW_TITLE(adw_window_title_new("lattice", NULL));
+	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), GTK_WIDGET(chat->title));
+	chat->sidebar_button = gtk_button_new_from_icon_name("sidebar-show-symbolic");
+	gtk_widget_set_tooltip_text(chat->sidebar_button, "Rooms");
+	gtk_widget_set_visible(chat->sidebar_button, FALSE);
+	g_signal_connect(chat->sidebar_button, "clicked", G_CALLBACK(on_sidebar_toggle), chat);
+	adw_header_bar_pack_start(ADW_HEADER_BAR(header), chat->sidebar_button);
+	chat->encrypted_icon = gtk_image_new_from_icon_name("channel-secure-symbolic");
+	gtk_widget_add_css_class(chat->encrypted_icon, "lattice-encrypted-badge");
+	gtk_widget_set_tooltip_text(chat->encrypted_icon, "End-to-end encrypted");
+	gtk_widget_set_visible(chat->encrypted_icon, FALSE);
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->encrypted_icon);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), header);
+
+	chat->stack = gtk_stack_new();
+	chat->welcome = build_welcome(chat);
+	gtk_stack_add_named(GTK_STACK(chat->stack), chat->welcome, "empty");
+
+	/* the transcript */
+	factory = lattice_gtk_timeline_factory_new(chat);
+	chat->view = GTK_LIST_VIEW(gtk_list_view_new(NULL, g_object_ref(factory)));
+	gtk_widget_add_css_class(GTK_WIDGET(chat->view), "lattice-transcript");
+	gtk_list_view_set_single_click_activate(chat->view, FALSE);
+	chat->clamp = ADW_CLAMP_SCROLLABLE(adw_clamp_scrollable_new());
+	adw_clamp_scrollable_set_child(chat->clamp, GTK_WIDGET(chat->view));
+	adw_clamp_scrollable_set_tightening_threshold(chat->clamp, 600);
+	chat->scroller = gtk_scrolled_window_new();
+	/* never sideways: a long word wraps instead (AGENTS.md, Layout) */
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(chat->scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(chat->scroller), GTK_WIDGET(chat->clamp));
+	gtk_widget_set_vexpand(chat->scroller, TRUE);
+
+	adj = vadjustment(chat);
+	g_signal_connect(adj, "value-changed", G_CALLBACK(on_value_changed), chat);
+	g_signal_connect(adj, "notify::upper", G_CALLBACK(on_layout_changed), chat);
+	g_signal_connect(adj, "notify::page-size", G_CALLBACK(on_layout_changed), chat);
+	scroll = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+	gtk_event_controller_set_propagation_phase(scroll, GTK_PHASE_CAPTURE);
+	g_signal_connect(scroll, "scroll", G_CALLBACK(on_user_scroll), chat);
+	gtk_widget_add_controller(chat->scroller, scroll);
+	drag = gtk_gesture_click_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drag), GTK_PHASE_CAPTURE);
+	g_signal_connect(drag, "pressed", G_CALLBACK(on_scrollbar_pressed), chat);
+	g_signal_connect(drag, "released", G_CALLBACK(on_scrollbar_released), chat);
+	gtk_widget_add_controller(gtk_scrolled_window_get_vscrollbar(GTK_SCROLLED_WINDOW(chat->scroller)),
+	                          GTK_EVENT_CONTROLLER(drag));
+
+	/* the pill floats over the transcript, bottom right */
+	chat->overlay = gtk_overlay_new();
+	gtk_overlay_set_child(GTK_OVERLAY(chat->overlay), chat->scroller);
+	chat->pill = gtk_button_new();
+	pill_box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_box_append(GTK_BOX(pill_box), gtk_image_new_from_icon_name("go-bottom-symbolic"));
+	chat->pill_label = gtk_label_new("Jump to latest");
+	gtk_box_append(GTK_BOX(pill_box), chat->pill_label);
+	gtk_button_set_child(GTK_BUTTON(chat->pill), pill_box);
+	gtk_widget_add_css_class(chat->pill, "lattice-jump-pill");
+	gtk_widget_add_css_class(chat->pill, "suggested-action");
+	gtk_widget_set_halign(chat->pill, GTK_ALIGN_END);
+	gtk_widget_set_valign(chat->pill, GTK_ALIGN_END);
+	gtk_widget_set_margin_end(chat->pill, 24);
+	gtk_widget_set_margin_bottom(chat->pill, 16);
+	gtk_widget_set_visible(chat->pill, FALSE);
+	g_signal_connect(chat->pill, "clicked", G_CALLBACK(on_pill_clicked), chat);
+	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->pill);
+
+	room = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(room), chat->overlay);
+	gtk_box_append(GTK_BOX(room), lattice_gtk_composer_new(chat));
+	gtk_stack_add_named(GTK_STACK(chat->stack), room, "room");
+	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(chat->root), chat->stack);
+
+	chat->follow = lattice_follow_new();
+	read_options(chat);
+	g_signal_connect(chat->root, "destroy", G_CALLBACK(on_root_destroy), chat);
+	return chat;
+}
+
+/*
+ * lattice_gtk_chat_free:
+ *
+ * Saves the draft and lets go of the room; the widgets belong to the
+ * window.
+ */
+void
+lattice_gtk_chat_free(
+	LatticeGtkChat *chat
+){
+	if (chat == NULL)
+		return;
+	close_room(chat);
+	g_clear_object(&chat->follow);
+	g_clear_object(&chat->completion);
+	g_clear_object(&chat->completion_items);
+	g_clear_object(&chat->buffer);
+	g_ptr_array_unref(chat->attachments);
+	g_free(chat);
+}

@@ -1,0 +1,927 @@
+/* lattice-gtk-composer.c - the message composer
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A GtkTextView in a rounded frame with, around it:
+ *
+ *   - the reply/edit banner (LatticeChatController:reply-to / :editing,
+ *     text from lattice_chat_controller_describe_mode());
+ *   - the completion list above it (LatticeComposerCompletion: /commands,
+ *     @mentions, :emoji:, #rooms), a revealer rather than a popover so it
+ *     never steals focus from the text;
+ *   - attachment chips (GtkFileDialog), the emoji chooser, the sticker
+ *     picker (LatticeStickerStore) and Send.
+ *
+ * Keys: Enter sends and Shift+Enter breaks the line (composer.send_on_enter;
+ * off, Ctrl+Enter sends); Up in an empty composer edits the last own
+ * message; Escape closes completion, then leaves reply or edit mode;
+ * Tab, Up and Down drive the completion list.
+ *
+ * What Send does is LatticeChatController's: commands, plugins, Markdown,
+ * the local echo.  On TRUE the composer clears; on FALSE the text stays
+ * and the error is a toast.  Drafts are kept per room in
+ * LatticeDraftStore, saved on room switch and on quit.
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <glib/gstdio.h>
+#include <string.h>
+
+#define COMPLETION_ROWS (8)
+
+/* ── text helpers ────────────────────────────────────────────────────── */
+
+static gchar *
+buffer_text(
+	LatticeGtkChat *chat
+){
+	GtkTextIter start;
+	GtkTextIter end;
+
+	gtk_text_buffer_get_bounds(chat->buffer, &start, &end);
+	return gtk_text_buffer_get_text(chat->buffer, &start, &end, FALSE);
+}
+
+/* The cursor as a character offset, as LatticeComposerCompletion counts. */
+static gint
+cursor_offset(
+	LatticeGtkChat *chat
+){
+	GtkTextIter iter;
+
+	gtk_text_buffer_get_iter_at_mark(chat->buffer, &iter, gtk_text_buffer_get_insert(chat->buffer));
+	return gtk_text_iter_get_offset(&iter);
+}
+
+/*
+ * lattice_gtk_composer_set_text:
+ *
+ * Replaces the text and puts the cursor at the end, without opening
+ * completion.
+ */
+void
+lattice_gtk_composer_set_text(
+	LatticeGtkChat *chat,
+	const gchar    *text
+){
+	GtkTextIter end;
+
+	chat->suppress_completion = TRUE;
+	gtk_text_buffer_set_text(chat->buffer, text != NULL ? text : "", -1);
+	gtk_text_buffer_get_end_iter(chat->buffer, &end);
+	gtk_text_buffer_place_cursor(chat->buffer, &end);
+	chat->suppress_completion = FALSE;
+}
+
+void
+lattice_gtk_composer_focus(
+	LatticeGtkChat *chat
+){
+	gtk_widget_grab_focus(GTK_WIDGET(chat->text));
+}
+
+/* ── completion ──────────────────────────────────────────────────────── */
+
+static void
+completion_hide(
+	LatticeGtkChat *chat
+){
+	gtk_revealer_set_reveal_child(GTK_REVEALER(chat->completion_revealer), FALSE);
+	chat->completion_active = -1;
+}
+
+static gboolean
+completion_visible(
+	LatticeGtkChat *chat
+){
+	return gtk_revealer_get_reveal_child(GTK_REVEALER(chat->completion_revealer)) &&
+	       chat->completion_items != NULL && g_list_model_get_n_items(chat->completion_items) > 0;
+}
+
+/* Highlights row @index (the keyboard's choice, not a selection). */
+static void
+completion_set_active(
+	LatticeGtkChat *chat,
+	gint            index
+){
+	GtkListBoxRow *row;
+
+	row = gtk_list_box_get_row_at_index(chat->completion_list, chat->completion_active);
+	if (row != NULL)
+		gtk_widget_remove_css_class(GTK_WIDGET(row), "lattice-completion-active");
+	chat->completion_active = index;
+	row = gtk_list_box_get_row_at_index(chat->completion_list, index);
+	if (row != NULL)
+		gtk_widget_add_css_class(GTK_WIDGET(row), "lattice-completion-active");
+}
+
+/* Inserts candidate @index through lattice_composer_completion_apply(). */
+static void
+completion_accept(
+	LatticeGtkChat *chat,
+	gint            index
+){
+	g_autoptr(LatticeCompletionItem) item = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *result = NULL;
+	gint new_cursor;
+	GtkTextIter iter;
+
+	if (chat->completion_items == NULL || index < 0)
+		return;
+	item = g_list_model_get_item(chat->completion_items, (guint)index);
+	if (item == NULL)
+		return;
+	text = buffer_text(chat);
+	result = lattice_composer_completion_apply(text, cursor_offset(chat), item, &new_cursor);
+	completion_hide(chat);
+	if (result == NULL)
+		return;
+	chat->suppress_completion = TRUE;
+	gtk_text_buffer_set_text(chat->buffer, result, -1);
+	gtk_text_buffer_get_iter_at_offset(chat->buffer, &iter, new_cursor);
+	gtk_text_buffer_place_cursor(chat->buffer, &iter);
+	chat->suppress_completion = FALSE;
+	lattice_gtk_composer_focus(chat);
+}
+
+static void
+on_completion_activated(
+	GtkListBox    *box,
+	GtkListBoxRow *row,
+	gpointer       user_data
+){
+	(void)box;
+	completion_accept(user_data, gtk_list_box_row_get_index(row));
+}
+
+static GtkWidget *
+completion_row(
+	LatticeCompletionItem *item
+){
+	GtkWidget *box;
+	GtkWidget *label;
+	GtkWidget *detail;
+
+	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	label = gtk_label_new(lattice_completion_item_get_label(item));
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_box_append(GTK_BOX(box), label);
+	if (lattice_completion_item_get_detail(item) != NULL)
+	{
+		detail = gtk_label_new(lattice_completion_item_get_detail(item));
+		gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
+		gtk_label_set_ellipsize(GTK_LABEL(detail), PANGO_ELLIPSIZE_END);
+		gtk_widget_set_hexpand(detail, TRUE);
+		gtk_widget_add_css_class(detail, "lattice-completion-detail");
+		gtk_box_append(GTK_BOX(box), detail);
+	}
+	return box;
+}
+
+/*
+ * completion_update:
+ *
+ * Asks the library what completes at the cursor and shows it.
+ */
+static void
+completion_update(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *text = NULL;
+	GtkWidget *child;
+	guint n;
+	guint i;
+
+	if (chat->suppress_completion || chat->controller == NULL)
+		return;
+	text = buffer_text(chat);
+	g_clear_object(&chat->completion_items);
+	chat->completion_items = lattice_composer_completion_complete(chat->completion, text, cursor_offset(chat),
+	                                                              COMPLETION_ROWS);
+	while ((child = gtk_widget_get_first_child(GTK_WIDGET(chat->completion_list))) != NULL)
+		gtk_list_box_remove(chat->completion_list, child);
+	n = g_list_model_get_n_items(chat->completion_items);
+	if (n == 0)
+	{
+		completion_hide(chat);
+		return;
+	}
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(chat->completion_items, i);
+
+		gtk_list_box_append(chat->completion_list, completion_row(item));
+	}
+	chat->completion_active = -1;
+	completion_set_active(chat, 0);
+	gtk_revealer_set_reveal_child(GTK_REVEALER(chat->completion_revealer), TRUE);
+}
+
+/* ── the reply/edit banner ───────────────────────────────────────────── */
+
+static void
+banner_update(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *text = NULL;
+
+	text = (chat->controller != NULL) ? lattice_chat_controller_describe_mode(chat->controller) : NULL;
+	gtk_revealer_set_reveal_child(GTK_REVEALER(chat->banner_revealer), text != NULL);
+	if (text == NULL)
+		return;
+	gtk_label_set_text(GTK_LABEL(chat->banner_label), text);
+	gtk_image_set_from_icon_name(GTK_IMAGE(chat->banner_icon),
+	                             lattice_chat_controller_get_editing(chat->controller) != NULL
+	                             ? "document-edit-symbolic" : "mail-reply-sender-symbolic");
+}
+
+static void
+on_mode_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	banner_update(user_data);
+}
+
+/*
+ * lattice_gtk_composer_cancel:
+ *
+ * Escape: leaves edit mode (clearing the edited text) or reply mode.
+ *
+ * Returns: %TRUE if there was a mode to leave
+ */
+gboolean
+lattice_gtk_composer_cancel(
+	LatticeGtkChat *chat
+){
+	gboolean editing;
+
+	if (chat->controller == NULL)
+		return FALSE;
+	editing = lattice_chat_controller_get_editing(chat->controller) != NULL;
+	if (!editing && lattice_chat_controller_get_reply_to(chat->controller) == NULL)
+		return FALSE;
+	lattice_chat_controller_cancel(chat->controller);
+	if (editing)
+		lattice_gtk_composer_set_text(chat, "");
+	return TRUE;
+}
+
+static void
+on_banner_close(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	lattice_gtk_composer_cancel(user_data);
+}
+
+/* ── attachments ─────────────────────────────────────────────────────── */
+
+static void chips_rebuild(LatticeGtkChat *chat);
+
+static void
+on_chip_remove(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	guint index;
+
+	chat = user_data;
+	index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "lattice-index"));
+	if (index < chat->attachments->len)
+		g_ptr_array_remove_index(chat->attachments, index);
+	chips_rebuild(chat);
+}
+
+/* One chip per attachment: name, size, remove. */
+static void
+chips_rebuild(
+	LatticeGtkChat *chat
+){
+	GtkWidget *child;
+	guint i;
+
+	while ((child = gtk_widget_get_first_child(chat->chips)) != NULL)
+		gtk_flow_box_remove(GTK_FLOW_BOX(chat->chips), child);
+	for (i = 0; i < chat->attachments->len; i++)
+	{
+		const gchar *path = g_ptr_array_index(chat->attachments, i);
+		g_autofree gchar *name = g_filename_display_basename(path);
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *label_text = NULL;
+		GStatBuf st;
+		GtkWidget *chip;
+		GtkWidget *label;
+		GtkWidget *remove;
+
+		size = (g_stat(path, &st) == 0) ? lattice_text_format_size((guint64)st.st_size) : g_strdup("?");
+		label_text = g_strdup_printf("%s \xc2\xb7 %s", name, size);
+		chip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+		gtk_widget_add_css_class(chip, "lattice-attachment-chip");
+		gtk_box_append(GTK_BOX(chip), gtk_image_new_from_icon_name("text-x-generic-symbolic"));
+		label = gtk_label_new(label_text);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
+		gtk_box_append(GTK_BOX(chip), label);
+		remove = gtk_button_new_from_icon_name("window-close-symbolic");
+		gtk_widget_add_css_class(remove, "flat");
+		gtk_widget_add_css_class(remove, "circular");
+		gtk_widget_set_tooltip_text(remove, "Remove");
+		g_object_set_data(G_OBJECT(remove), "lattice-index", GUINT_TO_POINTER(i));
+		g_signal_connect(remove, "clicked", G_CALLBACK(on_chip_remove), chat);
+		gtk_box_append(GTK_BOX(chip), remove);
+		gtk_flow_box_append(GTK_FLOW_BOX(chat->chips), chip);
+	}
+	gtk_widget_set_visible(chat->chips, chat->attachments->len > 0);
+}
+
+static void
+on_files_chosen(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GListModel) files = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	chat = user_data;
+	files = gtk_file_dialog_open_multiple_finish(GTK_FILE_DIALOG(source), result, &error);
+	if (files == NULL)
+		return;
+	for (i = 0; i < g_list_model_get_n_items(files); i++)
+	{
+		g_autoptr(GFile) file = g_list_model_get_item(files, i);
+		g_autofree gchar *path = g_file_get_path(file);
+
+		if (path != NULL)
+			g_ptr_array_add(chat->attachments, g_steal_pointer(&path));
+	}
+	chips_rebuild(chat);
+}
+
+static void
+on_attach_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GtkFileDialog) dialog = NULL;
+
+	(void)button;
+	chat = user_data;
+	dialog = gtk_file_dialog_new();
+	gtk_file_dialog_set_title(dialog, "Attach files");
+	gtk_file_dialog_open_multiple(dialog, GTK_WINDOW(chat->backend->window), NULL, on_files_chosen, chat);
+}
+
+/* ── sending ─────────────────────────────────────────────────────────── */
+
+/*
+ * send_now:
+ *
+ * Queues the attachments, then hands the text to the controller.  The
+ * text is cleared only when the controller consumed it.
+ */
+static void
+send_now(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *feedback = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean blank;
+	const gchar *p;
+	guint i;
+
+	if (chat->controller == NULL)
+		return;
+	for (i = 0; i < chat->attachments->len; i++)
+	{
+		g_autoptr(GError) attach_error = NULL;
+
+		if (!lattice_chat_controller_send_attachment(chat->controller, g_ptr_array_index(chat->attachments, i),
+		                                             &attach_error))
+			lattice_gtk_toast(chat->backend, attach_error->message);
+	}
+	if (chat->attachments->len > 0)
+	{
+		g_ptr_array_set_size(chat->attachments, 0);
+		chips_rebuild(chat);
+	}
+
+	text = buffer_text(chat);
+	blank = TRUE;
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		if (!g_unichar_isspace(g_utf8_get_char(p)))
+			blank = FALSE;
+	}
+	if (blank)
+		return;
+	completion_hide(chat);
+	if (!lattice_chat_controller_send_text(chat->controller, text, &feedback, &error))
+	{
+		lattice_gtk_toast(chat->backend, error->message);
+		return;
+	}
+	lattice_gtk_composer_set_text(chat, "");
+	if (feedback != NULL)
+		lattice_gtk_toast(chat->backend, feedback);
+}
+
+static void
+on_send_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	send_now(user_data);
+	lattice_gtk_composer_focus(user_data);
+}
+
+/* ── emoji and stickers ──────────────────────────────────────────────── */
+
+static void
+on_emoji_insert(
+	GtkEmojiChooser *chooser,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)chooser;
+	chat = user_data;
+	gtk_text_buffer_insert_at_cursor(chat->buffer, text, -1);
+	lattice_gtk_composer_focus(chat);
+}
+
+static void
+on_sticker_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	LatticeSticker *sticker;
+	g_autoptr(GError) error = NULL;
+	GtkWidget *popover;
+
+	chat = user_data;
+	sticker = g_object_get_data(G_OBJECT(button), "lattice-sticker");
+	popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	if (chat->controller != NULL && !lattice_chat_controller_send_sticker(chat->controller, sticker, &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
+/*
+ * stickers_fill:
+ *
+ * The picker's content, built when it opens: every pack in the sticker
+ * store, a thumbnail button per sticker (decoded at thumbnail size).
+ */
+static void
+stickers_fill(
+	LatticeGtkChat *chat
+){
+	LatticeStickerStore *store;
+	GListModel *packs;
+	GtkWidget *child;
+	guint i;
+
+	while ((child = gtk_widget_get_first_child(chat->sticker_box)) != NULL)
+		gtk_box_remove(GTK_BOX(chat->sticker_box), child);
+	store = lattice_app_get_stickers(chat->backend->app);
+	if (!lattice_sticker_store_is_loaded(store))
+		lattice_sticker_store_load(store);
+	packs = lattice_sticker_store_get_packs(store);
+	if (g_list_model_get_n_items(packs) == 0)
+	{
+		GtkWidget *empty = gtk_label_new("No sticker packs yet.\nImport one into ~/.local/share/lattice/stickers.");
+
+		gtk_label_set_justify(GTK_LABEL(empty), GTK_JUSTIFY_CENTER);
+		gtk_widget_add_css_class(empty, "dim-label");
+		gtk_widget_set_margin_top(empty, 12);
+		gtk_widget_set_margin_bottom(empty, 12);
+		gtk_box_append(GTK_BOX(chat->sticker_box), empty);
+		return;
+	}
+	for (i = 0; i < g_list_model_get_n_items(packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
+		GtkWidget *title;
+		GtkWidget *grid;
+		guint j;
+
+		title = gtk_label_new(lattice_sticker_pack_get_display_name(pack));
+		gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+		gtk_widget_add_css_class(title, "heading");
+		gtk_box_append(GTK_BOX(chat->sticker_box), title);
+		grid = gtk_flow_box_new();
+		gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(grid), GTK_SELECTION_NONE);
+		gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(grid), 5);
+		for (j = 0; j < g_list_model_get_n_items(stickers); j++)
+		{
+			g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, j);
+			g_autoptr(GdkTexture) texture = NULL;
+			GtkWidget *button;
+			GtkWidget *picture;
+
+			if (lattice_sticker_get_path(sticker) != NULL)
+				texture = lattice_gtk_texture_from_file(lattice_sticker_get_path(sticker), 64);
+			picture = gtk_picture_new_for_paintable(texture != NULL ? GDK_PAINTABLE(texture) : NULL);
+			gtk_widget_set_size_request(picture, 56, 56);
+			button = gtk_button_new();
+			gtk_button_set_child(GTK_BUTTON(button), picture);
+			gtk_widget_add_css_class(button, "flat");
+			gtk_widget_set_tooltip_text(button, lattice_sticker_get_shortcode(sticker));
+			g_object_set_data_full(G_OBJECT(button), "lattice-sticker", g_object_ref(sticker), g_object_unref);
+			g_signal_connect(button, "clicked", G_CALLBACK(on_sticker_clicked), chat);
+			gtk_flow_box_append(GTK_FLOW_BOX(grid), button);
+		}
+		gtk_box_append(GTK_BOX(chat->sticker_box), grid);
+	}
+}
+
+static void
+on_sticker_menu(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)pspec;
+	if (gtk_menu_button_get_active(GTK_MENU_BUTTON(object)))
+		stickers_fill(user_data);
+}
+
+/* ── keys ────────────────────────────────────────────────────────────── */
+
+static gboolean
+on_key_pressed(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	LatticeGtkChat *chat;
+	gboolean shift;
+	gboolean ctrl;
+	gboolean send_on_enter;
+
+	(void)controller;
+	(void)keycode;
+	chat = user_data;
+	shift = (state & GDK_SHIFT_MASK) != 0;
+	ctrl = (state & GDK_CONTROL_MASK) != 0;
+
+	/* the completion list has the keys while it shows */
+	if (completion_visible(chat))
+	{
+		guint n = g_list_model_get_n_items(chat->completion_items);
+
+		switch (keyval)
+		{
+		case GDK_KEY_Up:
+			completion_set_active(chat, chat->completion_active <= 0 ? (gint)n - 1 : chat->completion_active - 1);
+			return TRUE;
+		case GDK_KEY_Down:
+			completion_set_active(chat, (chat->completion_active + 1) % (gint)n);
+			return TRUE;
+		case GDK_KEY_Tab:
+		case GDK_KEY_Return:
+		case GDK_KEY_KP_Enter:
+			if (!shift)
+			{
+				completion_accept(chat, MAX(chat->completion_active, 0));
+				return TRUE;
+			}
+			break;
+		case GDK_KEY_Escape:
+			completion_hide(chat);
+			return TRUE;
+		default:
+			break;
+		}
+	}
+
+	switch (keyval)
+	{
+	case GDK_KEY_Return:
+	case GDK_KEY_KP_Enter:
+		send_on_enter = lattice_config_get_boolean(lattice_app_get_config(chat->backend->app),
+		                                           "composer.send_on_enter");
+		if ((send_on_enter && !shift && !ctrl) || (!send_on_enter && ctrl))
+		{
+			send_now(chat);
+			return TRUE;
+		}
+		return FALSE;
+	case GDK_KEY_Escape:
+		return lattice_gtk_composer_cancel(chat);
+	case GDK_KEY_Up:
+		if (gtk_text_buffer_get_char_count(chat->buffer) == 0 && chat->controller != NULL)
+		{
+			g_autofree gchar *text = NULL;
+
+			if (lattice_chat_controller_start_edit_last(chat->controller, &text))
+			{
+				lattice_gtk_composer_set_text(chat, text);
+				return TRUE;
+			}
+		}
+		return FALSE;
+	default:
+		return FALSE;
+	}
+}
+
+static void
+on_buffer_changed(
+	GtkTextBuffer *buffer,
+	gpointer       user_data
+){
+	LatticeGtkChat *chat;
+
+	chat = user_data;
+	if (chat->widgets_gone)
+		return;
+	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(buffer) == 0);
+	completion_update(chat);
+}
+
+/* ── binding to a room ───────────────────────────────────────────────── */
+
+/*
+ * lattice_gtk_composer_bind:
+ *
+ * Attaches the composer to the chat's open room: its controller's mode,
+ * its commands, members and rooms for completion, its draft.
+ */
+void
+lattice_gtk_composer_bind(
+	LatticeGtkChat *chat
+){
+	LatticeApp *app;
+	LatticeDraftStore *drafts;
+	g_autofree gchar *placeholder = NULL;
+	const gchar *title;
+
+	app = chat->backend->app;
+	lattice_chat_controller_update_completion(chat->controller, chat->completion);
+	lattice_composer_completion_set_members(chat->completion, lattice_app_get_members(app, chat->room_id));
+	lattice_composer_completion_set_rooms(chat->completion, G_LIST_MODEL(lattice_app_get_rooms(app)));
+	lattice_composer_completion_set_emoji_enabled(chat->completion,
+	                                              lattice_config_get_boolean(lattice_app_get_config(app),
+	                                                                         "composer.emoji_completion"));
+	chat->reply_notify_id = g_signal_connect(chat->controller, "notify::reply-to", G_CALLBACK(on_mode_changed), chat);
+	chat->edit_notify_id = g_signal_connect(chat->controller, "notify::editing", G_CALLBACK(on_mode_changed), chat);
+	banner_update(chat);
+
+	title = adw_window_title_get_title(chat->title);
+	placeholder = g_strdup_printf("Message %s", title != NULL ? title : "");
+	gtk_label_set_text(GTK_LABEL(chat->placeholder), placeholder);
+
+	drafts = lattice_app_get_drafts(app);
+	chat->composer_bound = TRUE;
+	lattice_gtk_composer_set_text(chat, lattice_draft_store_get(drafts, chat->room_id));
+	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(chat->buffer) == 0);
+	completion_hide(chat);
+}
+
+/*
+ * lattice_gtk_composer_unbind:
+ *
+ * Keeps what was typed as the room's draft (saved now), and lets go of
+ * the controller.
+ */
+void
+lattice_gtk_composer_unbind(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeDraftStore *drafts;
+
+	if (!chat->composer_bound || chat->controller == NULL || chat->room_id == NULL)
+		return;
+	chat->composer_bound = FALSE;
+	if (chat->reply_notify_id != 0)
+		g_signal_handler_disconnect(chat->controller, chat->reply_notify_id);
+	if (chat->edit_notify_id != 0)
+		g_signal_handler_disconnect(chat->controller, chat->edit_notify_id);
+	chat->reply_notify_id = 0;
+	chat->edit_notify_id = 0;
+
+	/* an edit in progress is not a draft */
+	text = buffer_text(chat);
+	if (lattice_chat_controller_get_editing(chat->controller) != NULL)
+		g_clear_pointer(&text, g_free);
+	drafts = lattice_app_get_drafts(chat->backend->app);
+	if (!lattice_draft_store_set(drafts, chat->room_id, text, &error) ||
+	    (lattice_draft_store_get_dirty(drafts) && !lattice_draft_store_save(drafts, &error)))
+		g_warning("draft: %s", error->message);
+	lattice_gtk_composer_set_text(chat, "");
+	if (!chat->widgets_gone)
+		completion_hide(chat);
+}
+
+/* ── building ────────────────────────────────────────────────────────── */
+
+static GtkWidget *
+icon_button(
+	const gchar *icon,
+	const gchar *tooltip
+){
+	GtkWidget *button;
+
+	button = gtk_button_new_from_icon_name(icon);
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_add_css_class(button, "circular");
+	gtk_widget_set_valign(button, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(button, 6);
+	gtk_widget_set_tooltip_text(button, tooltip);
+	return button;
+}
+
+/*
+ * lattice_gtk_composer_new:
+ *
+ * The composer, clamped to ui.chat_width like the transcript so the two
+ * share a left edge.
+ */
+GtkWidget *
+lattice_gtk_composer_new(
+	LatticeGtkChat *chat
+){
+	GtkWidget *outer;
+	GtkWidget *banner;
+	GtkWidget *close;
+	GtkWidget *scroller;
+	GtkWidget *row;
+	GtkWidget *frame;
+	GtkWidget *overlay;
+	GtkWidget *attach;
+	GtkWidget *emoji;
+	GtkWidget *chooser;
+	GtkWidget *sticker;
+	GtkWidget *sticker_popover;
+	GtkWidget *sticker_scroller;
+	GtkWidget *send;
+	GtkEventController *keys;
+
+	outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	gtk_widget_set_margin_start(outer, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_end(outer, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_top(outer, 6);
+	gtk_widget_set_margin_bottom(outer, 12);
+
+	/* reply / edit banner */
+	banner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_widget_add_css_class(banner, "lattice-composer-banner");
+	chat->banner_icon = gtk_image_new_from_icon_name("mail-reply-sender-symbolic");
+	gtk_box_append(GTK_BOX(banner), chat->banner_icon);
+	chat->banner_label = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(chat->banner_label), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(chat->banner_label), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_hexpand(chat->banner_label, TRUE);
+	gtk_box_append(GTK_BOX(banner), chat->banner_label);
+	close = gtk_button_new_from_icon_name("window-close-symbolic");
+	gtk_widget_add_css_class(close, "flat");
+	gtk_widget_add_css_class(close, "circular");
+	gtk_widget_set_tooltip_text(close, "Cancel (Escape)");
+	g_signal_connect(close, "clicked", G_CALLBACK(on_banner_close), chat);
+	gtk_box_append(GTK_BOX(banner), close);
+	chat->banner_revealer = gtk_revealer_new();
+	gtk_revealer_set_child(GTK_REVEALER(chat->banner_revealer), banner);
+	gtk_box_append(GTK_BOX(outer), chat->banner_revealer);
+
+	/* completion, above the text */
+	chat->completion_list = GTK_LIST_BOX(gtk_list_box_new());
+	gtk_list_box_set_selection_mode(chat->completion_list, GTK_SELECTION_NONE);
+	gtk_list_box_set_activate_on_single_click(chat->completion_list, TRUE);
+	g_signal_connect(chat->completion_list, "row-activated", G_CALLBACK(on_completion_activated), chat);
+	gtk_widget_add_css_class(GTK_WIDGET(chat->completion_list), "lattice-completion");
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 260);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(chat->completion_list));
+	chat->completion_revealer = gtk_revealer_new();
+	gtk_revealer_set_transition_type(GTK_REVEALER(chat->completion_revealer),
+	                                 GTK_REVEALER_TRANSITION_TYPE_SLIDE_UP);
+	gtk_revealer_set_child(GTK_REVEALER(chat->completion_revealer), scroller);
+	gtk_box_append(GTK_BOX(outer), chat->completion_revealer);
+
+	/* attachment chips */
+	chat->chips = gtk_flow_box_new();
+	gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(chat->chips), GTK_SELECTION_NONE);
+	gtk_widget_set_visible(chat->chips, FALSE);
+	gtk_box_append(GTK_BOX(outer), chat->chips);
+
+	/* the row: attach, text, emoji, stickers, send */
+	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	attach = icon_button("list-add-symbolic", "Attach files");
+	g_signal_connect(attach, "clicked", G_CALLBACK(on_attach_clicked), chat);
+	gtk_box_append(GTK_BOX(row), attach);
+
+	chat->text = GTK_TEXT_VIEW(gtk_text_view_new());
+	chat->buffer = g_object_ref(gtk_text_view_get_buffer(chat->text));
+	gtk_text_view_set_wrap_mode(chat->text, GTK_WRAP_WORD_CHAR);
+	gtk_text_view_set_top_margin(chat->text, 7);
+	gtk_text_view_set_bottom_margin(chat->text, 7);
+	gtk_text_view_set_left_margin(chat->text, 2);
+	gtk_text_view_set_accepts_tab(chat->text, FALSE);
+	gtk_widget_set_hexpand(GTK_WIDGET(chat->text), TRUE);
+	g_signal_connect(chat->buffer, "changed", G_CALLBACK(on_buffer_changed), chat);
+	keys = gtk_event_controller_key_new();
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), chat);
+	gtk_widget_add_controller(GTK_WIDGET(chat->text), keys);
+
+	/*
+	 * EXTERNAL, not AUTOMATIC: a scrollbar's own minimum height would make
+	 * an empty composer two lines tall.  The text still scrolls (to the
+	 * cursor) past max-content-height.
+	 */
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_EXTERNAL);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 200);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(chat->text));
+
+	/* a GtkTextView has no placeholder; a dim label sits over it */
+	overlay = gtk_overlay_new();
+	gtk_widget_set_valign(overlay, GTK_ALIGN_CENTER);
+	gtk_widget_set_hexpand(overlay, TRUE);
+	gtk_overlay_set_child(GTK_OVERLAY(overlay), scroller);
+	chat->placeholder = gtk_label_new("Message");
+	gtk_widget_add_css_class(chat->placeholder, "lattice-composer-placeholder");
+	gtk_widget_set_halign(chat->placeholder, GTK_ALIGN_START);
+	gtk_widget_set_valign(chat->placeholder, GTK_ALIGN_CENTER);
+	gtk_widget_set_margin_start(chat->placeholder, 2);
+	gtk_widget_set_can_target(chat->placeholder, FALSE);
+	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), chat->placeholder);
+
+	frame = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(frame, "lattice-composer");
+	gtk_widget_set_hexpand(frame, TRUE);
+	gtk_box_append(GTK_BOX(frame), overlay);
+
+	emoji = gtk_menu_button_new();
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(emoji), "face-smile-symbolic");
+	gtk_widget_set_tooltip_text(emoji, "Emoji");
+	gtk_widget_add_css_class(emoji, "flat");
+	gtk_widget_set_valign(emoji, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(emoji, 3);
+	chooser = gtk_emoji_chooser_new();
+	g_signal_connect(chooser, "emoji-picked", G_CALLBACK(on_emoji_insert), chat);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(emoji), chooser);
+	gtk_box_append(GTK_BOX(frame), emoji);
+
+	sticker = gtk_menu_button_new();
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(sticker), "insert-image-symbolic");
+	gtk_widget_set_tooltip_text(sticker, "Stickers");
+	gtk_widget_add_css_class(sticker, "flat");
+	gtk_widget_set_valign(sticker, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(sticker, 3);
+	chat->sticker_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	sticker_scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sticker_scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(sticker_scroller), 360);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(sticker_scroller), TRUE);
+	gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(sticker_scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sticker_scroller), chat->sticker_box);
+	sticker_popover = gtk_popover_new();
+	gtk_popover_set_child(GTK_POPOVER(sticker_popover), sticker_scroller);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(sticker), sticker_popover);
+	g_signal_connect(sticker, "notify::active", G_CALLBACK(on_sticker_menu), chat);
+	gtk_box_append(GTK_BOX(frame), sticker);
+	gtk_box_append(GTK_BOX(row), frame);
+
+	send = gtk_button_new_from_icon_name("go-up-symbolic");
+	gtk_widget_add_css_class(send, "circular");
+	gtk_widget_add_css_class(send, "suggested-action");
+	gtk_widget_set_valign(send, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(send, 6);
+	gtk_widget_set_margin_start(send, 4);
+	gtk_widget_set_tooltip_text(send, "Send (Enter)");
+	g_signal_connect(send, "clicked", G_CALLBACK(on_send_clicked), chat);
+	gtk_box_append(GTK_BOX(row), send);
+	gtk_box_append(GTK_BOX(outer), row);
+
+	chat->composer_clamp = adw_clamp_new();
+	adw_clamp_set_child(ADW_CLAMP(chat->composer_clamp), outer);
+	return chat->composer_clamp;
+}
