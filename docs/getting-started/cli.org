@@ -21,6 +21,7 @@ Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown opt
 | =--list-backends= | | List the frontends compiled into this binary with their descriptions; an unusable one shows =[unavailable: reason]=. |
 | =--list-themes= | | List built-in and user themes as =nick label=, marking the active one with =(active)=. |
 | =--list-plugins= | | Discover and load the plugins (=plugins.*=), then list each as =id version runtime state granted=[...] requested=[...]= with the reason when it is disabled or failed, then the registered =/commands=; problems (invalid manifests, shadowed ids, bad grants) go to stderr. |
+| =--demo= | | Start the offline demo account: sample rooms and conversations, a pretend server; nothing leaves this computer. See [[file:../frontends/index.org][frontends]]. |
 | =-V=, =--version= | | Print =lattice <version> (<git sha>)= and exit. The SHA carries =-UNSTAGED= when built from a dirty tree. |
 | =--license= | | Print the AGPL-3.0-or-later notice and exit. |
 | =-h=, =--help= | | Usage, options and examples. |
@@ -33,12 +34,14 @@ The early-exit options are handled in the order =--license=, =--version=, =--gen
 |----------+--------|
 | =LATTICE_BACKEND= | Frontend choice, used when =--backend= is not given. Empty counts as unset. Explicit: it must be available. |
 | =LATTICE_CONFIG= | Config file to use instead of the search path. Must exist. Saves go back to it. |
+| =LATTICE_DEMO= | =1= starts the offline demo account, as =--demo= does. |
 | =XDG_CONFIG_HOME= | Base of the user config (=lattice/config.yaml=), user themes (=lattice/themes/=) and =lattice/style.css=. |
 | =XDG_CONFIG_DIRS= | System config directories searched for =lattice/config.yaml= after the user path. |
 | =WAYLAND_DISPLAY=, =DISPLAY= | Whether the GTK frontend counts as available. |
 | =TERM= | The terminal frontend is unavailable when unset or =dumb=. |
 | =LATTICE_SCREENSHOT= | GTK frontend: render the window to this PNG path and quit. For headless use only (see [[file:../development/screenshots.org][screenshots]]). |
 | =LATTICE_SCREENSHOT_PREFS= | With =LATTICE_SCREENSHOT=, =1= opens the preferences dialog before rendering. |
+| =LATTICE_SCREENSHOT_SIZE= | With =LATTICE_SCREENSHOT=, the window size as =WxH= (320x240 to 4096x4096). |
 
 * Exit status
 
@@ -52,6 +55,7 @@ lattice --backend tui                      # terminal frontend
 lattice -c ~/alt.yaml -b gtk               # another config file, GTK frontend
 lattice --generate-yaml-config > ~/.config/lattice/config.yaml
 LATTICE_BACKEND=tui lattice                # frontend from the environment
+lattice --demo --backend tui               # the terminal client on the offline demo account
 lattice --list-backends
 lattice --list-themes
 #+end_src

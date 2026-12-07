@@ -31,7 +31,8 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =layering-check= | fail if =clients/= uses matrix-glib or =LATTICE_COMPILATION=, or =src/= includes a toolkit |
 | =docs-check= | fail if a public header's file name appears nowhere under =docs/= |
 | =check-submodules= | warn when a submodule is not at the recorded commit |
-| =screenshots= | render =docs/screenshots/*.png= on a private headless display (see [[file:screenshots.org][screenshots.org]]) |
+| =screenshots= | render =docs/screenshots/*.png= on a private headless display and the TUI capture =docs/screenshots/tui-chat-demo.txt= in a private tmux (see [[file:screenshots.org][screenshots.org]]) |
+| =tui-smoke= | drive =lattice --demo --backend tui= in a private tmux and check what it draws (opt-in; needs tmux) |
 | =version= | print the version from =config.mk= |
 | =run= | build and run =lattice $(ARGS)= on *your* display; interactive use by a human only |
 | =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured) |
@@ -95,6 +96,7 @@ Under =build/release/= (or =build/debug/=):
 | =data/default-config.yaml= | the schema | =make config-files= | yes |
 | =docs/configuration/options.org= | the schema | =make config-files= | yes |
 | =docs/screenshots/*.png= | the GTK frontend | =make screenshots= | yes |
+| =docs/screenshots/tui-chat-demo.txt= | the terminal frontend | =make screenshots= | yes |
 
 The two checked-in schema outputs are verified by =test-config-schema=; never edit them by hand.
 

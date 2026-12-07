@@ -11,7 +11,7 @@ make DEBUG=1 ASAN=1 UBSAN=1 tests   # debug build with AddressSanitizer and UBSa
 #+end_src
 
 Every =tests/test-*.c= is picked up automatically (eight binaries today: =test-config=, =test-config-schema=, =test-theme=, =test-backend=, =test-plugin-manifest=, =test-plugin-lua=, =test-plugin-suet=, =test-sticker=), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
-Every =tests/test-*.c= is picked up automatically (thirteen binaries today: =test-config=, =test-config-schema=, =test-theme=, =test-backend=, the rendering suites =test-render-sanitizer=, =test-render-markdown=, =test-render-text=, =test-render-blurhash= and the model suites =test-model-timeline=, =test-model-room-list=, =test-model-completion=, =test-model-draft-store=, =test-model-follow=), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
+Every =tests/test-*.c= is picked up automatically (thirteen binaries today: =test-config=, =test-config-schema=, =test-theme=, =test-backend=, the rendering suites =test-render-sanitizer=, =test-render-markdown=, =test-render-text=, =test-render-blurhash= and the model suites =test-model-timeline=, =test-model-room-list=, =test-model-completion=, =test-model-draft-store=, =test-model-follow=, =test-chat-controller=, =test-demo-source=, plus the plugin and sticker suites), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
 
 =make tests= prints =FAIL: <binary>= for each failing binary and finishes with =tests: all N binaries passed=, or fails if any binary failed *or did not run* (it counts that every binary ran).
 
@@ -123,3 +123,10 @@ What each covers is tabulated in [[file:../rendering/index.org][rendering]] (Tes
 3. Register cases with =g_test_add_func("/<area>/<case>", ...)= and keep one behaviour per case, with a one-line comment above it.
 4. Expected warnings are asserted with =g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "...")=, never left to print.
 5. Add the case to the tables above in the same change.
+
+* Frontend smoke tests (opt-in)
+
+Not part of =make tests=: they need tmux or a headless compositor.
+
+- =make tui-smoke= runs =lattice --demo --backend tui= in a private tmux server (=tools/lattice-tui-capture.sh=, its own =-L= socket, no user configuration, a scratch =HOME=), types a message and checks the capture for the rooms, rows, the unread marker, the failed message, the typed message and the status line. See [[file:../frontends/tui.org][tui.org]].
+- The GTK frontend is exercised by =make screenshots=, on the private headless display only; check its output for GTK criticals after visible changes.
