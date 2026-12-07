@@ -1,0 +1,408 @@
+/* lattice-tui-text.c - wide-character drawing and wrapping
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Every string reaches the screen through here: UTF-8 is decoded, each
+ * character measured with wcwidth() (East Asian wide characters and most
+ * emoji take two columns, combining marks none), anything unprintable is
+ * dropped (wcwidth() < 0: controls, which the library has already
+ * stripped from untrusted text, never reach the terminal as escapes), and
+ * the rest is written with waddnwstr() so ncursesw keeps its cells right.
+ */
+
+#include "lattice-tui-private.h"
+
+#include <string.h>
+
+/* The columns @c takes; -1 for something never to draw. */
+static gint
+char_width(
+	gunichar c
+){
+	gint w;
+
+	if (c == '\t')
+		return 1;
+	w = wcwidth((wchar_t)c);
+	return w;
+}
+
+/*
+ * lattice_tui_text_width:
+ *
+ * Display columns of @text.
+ */
+gint
+lattice_tui_text_width(
+	const gchar *text
+){
+	const gchar *p;
+	gint total;
+
+	total = 0;
+	if (text == NULL)
+		return 0;
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gint w = char_width(g_utf8_get_char(p));
+
+		if (w > 0)
+			total += w;
+	}
+	return total;
+}
+
+TuiLine *
+lattice_tui_line_new(
+	gint indent
+){
+	TuiLine *line;
+
+	line = g_new0(TuiLine, 1);
+	line->indent = indent;
+	line->segs = g_ptr_array_new_with_free_func(NULL);
+	return line;
+}
+
+static void
+seg_free(
+	TuiSeg *seg
+){
+	g_free(seg->text);
+	g_free(seg);
+}
+
+void
+lattice_tui_line_free(
+	gpointer data
+){
+	TuiLine *line;
+	guint i;
+
+	line = data;
+	if (line == NULL)
+		return;
+	for (i = 0; i < line->segs->len; i++)
+		seg_free(g_ptr_array_index(line->segs, i));
+	g_ptr_array_unref(line->segs);
+	g_free(line->image_hash);
+	g_free(line);
+}
+
+/* Appends a segment (merged into the last one when the style matches). */
+void
+lattice_tui_line_add(
+	TuiLine     *line,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+){
+	TuiSeg *seg;
+
+	if (text == NULL || *text == '\0')
+		return;
+	if (line->segs->len > 0)
+	{
+		seg = g_ptr_array_index(line->segs, line->segs->len - 1);
+		if (seg->attr == attr && seg->pair == pair)
+		{
+			gchar *joined = g_strconcat(seg->text, text, NULL);
+
+			g_free(seg->text);
+			seg->text = joined;
+			return;
+		}
+	}
+	seg = g_new0(TuiSeg, 1);
+	seg->text = g_strdup(text);
+	seg->attr = attr;
+	seg->pair = pair;
+	g_ptr_array_add(line->segs, seg);
+}
+
+gint
+lattice_tui_line_width(
+	TuiLine *line
+){
+	gint total;
+	guint i;
+
+	total = 0;
+	for (i = 0; i < line->segs->len; i++)
+		total += lattice_tui_text_width(((TuiSeg *)g_ptr_array_index(line->segs, i))->text);
+	return total;
+}
+
+/*
+ * lattice_tui_draw_text:
+ *
+ * Draws @text at (@y, @x), at most @max_cols columns, in @attr and
+ * @pair.  A wide character that would not fit is not split.
+ */
+void
+lattice_tui_draw_text(
+	gint         y,
+	gint         x,
+	gint         max_cols,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+){
+	wchar_t buf[256];
+	const gchar *p;
+	gint used;
+	gint n;
+
+	if (text == NULL || max_cols <= 0)
+		return;
+	if (move(y, x) == ERR)
+		return;
+	attr_set(attr, pair, NULL);
+	used = 0;
+	n = 0;
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+		gint w = char_width(c);
+
+		if (w < 0)
+			continue;
+		if (used + w > max_cols)
+			break;
+		buf[n++] = (c == '\t') ? L' ' : (wchar_t)c;
+		used += w;
+		if (n == G_N_ELEMENTS(buf))
+		{
+			addnwstr(buf, n);
+			n = 0;
+		}
+	}
+	if (n > 0)
+		addnwstr(buf, n);
+	attr_set(A_NORMAL, 0, NULL);
+}
+
+/*
+ * lattice_tui_draw_line:
+ *
+ * A laid-out line inside a pane at (@y, @x) of @width columns.
+ */
+void
+lattice_tui_draw_line(
+	TuiLine *line,
+	gint     y,
+	gint     x,
+	gint     width
+){
+	gint col;
+	guint i;
+
+	col = line->indent;
+	if (line->center)
+		col = MAX(0, (width - lattice_tui_line_width(line)) / 2);
+	for (i = 0; i < line->segs->len && col < width; i++)
+	{
+		TuiSeg *seg = g_ptr_array_index(line->segs, i);
+
+		lattice_tui_draw_text(y, x + col, width - col, seg->text, seg->attr, seg->pair);
+		col += lattice_tui_text_width(seg->text);
+	}
+}
+
+void
+lattice_tui_fill(
+	gint   y,
+	gint   x,
+	gint   h,
+	gint   w,
+	gshort pair
+){
+	gint row;
+
+	if (w <= 0)
+		return;
+	attr_set(A_NORMAL, pair, NULL);
+	for (row = y; row < y + h; row++)
+		mvhline(row, x, ' ', w);
+	attr_set(A_NORMAL, 0, NULL);
+}
+
+/*
+ * lattice_tui_ellipsize:
+ *
+ * @text cut to @max_cols columns, ending in "…" when cut.
+ */
+gchar *
+lattice_tui_ellipsize(
+	const gchar *text,
+	gint         max_cols
+){
+	GString *out;
+	const gchar *p;
+	gint used;
+
+	if (text == NULL)
+		return g_strdup("");
+	if (lattice_tui_text_width(text) <= max_cols)
+		return g_strdup(text);
+	out = g_string_new(NULL);
+	used = 0;
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+		gint w = char_width(c);
+
+		if (w < 0 || c == '\n')
+			continue;
+		if (used + w > max_cols - 1)
+			break;
+		g_string_append_unichar(out, c);
+		used += w;
+	}
+	if (max_cols > 0)
+		g_string_append(out, "\xe2\x80\xa6");
+	return g_string_free(out, FALSE);
+}
+
+/* One character of a paragraph being wrapped. */
+typedef struct
+{
+	gunichar c;
+	gint     w;
+	attr_t   attr;
+	gshort   pair;
+} Cell;
+
+/* Emits cells [from, to) as one line. */
+static void
+emit(
+	GPtrArray *out,
+	GArray    *cells,
+	guint      from,
+	guint      to,
+	gint       indent
+){
+	TuiLine *line;
+	GString *run;
+	attr_t attr;
+	gshort pair;
+	guint i;
+
+	line = lattice_tui_line_new(indent);
+	run = g_string_new(NULL);
+	attr = 0;
+	pair = 0;
+	for (i = from; i < to; i++)
+	{
+		Cell *cell = &g_array_index(cells, Cell, i);
+
+		if (run->len > 0 && (cell->attr != attr || cell->pair != pair))
+		{
+			lattice_tui_line_add(line, run->str, attr, pair);
+			g_string_truncate(run, 0);
+		}
+		attr = cell->attr;
+		pair = cell->pair;
+		g_string_append_unichar(run, cell->c);
+	}
+	if (run->len > 0)
+		lattice_tui_line_add(line, run->str, attr, pair);
+	g_string_free(run, TRUE);
+	g_ptr_array_add(out, line);
+}
+
+/*
+ * lattice_tui_wrap:
+ *
+ * Word-wraps styled segments into lines of @width columns: the first
+ * line starts at @first_indent, the rest at @indent.  Breaks go after
+ * spaces (which are then dropped at the start of the next line); a word
+ * longer than a line is broken where it must be; "\n" always breaks.
+ */
+void
+lattice_tui_wrap(
+	GPtrArray  *out,
+	GPtrArray  *segs,
+	gint        width,
+	gint        first_indent,
+	gint        indent
+){
+	g_autoptr(GArray) cells = NULL;
+	guint i;
+	guint start;
+	guint last_space;
+	gboolean have_space;
+	gint col;
+	gint avail;
+	gboolean first;
+
+	cells = g_array_new(FALSE, FALSE, sizeof(Cell));
+	for (i = 0; i < segs->len; i++)
+	{
+		TuiSeg *seg = g_ptr_array_index(segs, i);
+		const gchar *p;
+
+		for (p = seg->text; *p != '\0'; p = g_utf8_next_char(p))
+		{
+			Cell cell;
+
+			cell.c = g_utf8_get_char(p);
+			cell.w = (cell.c == '\n') ? 0 : char_width(cell.c);
+			cell.attr = seg->attr;
+			cell.pair = seg->pair;
+			if (cell.w < 0)
+				continue;
+			g_array_append_val(cells, cell);
+		}
+	}
+
+	first = TRUE;
+	start = 0;
+	col = 0;
+	have_space = FALSE;
+	last_space = 0;
+	avail = MAX(4, width - first_indent);
+	for (i = 0; i < cells->len; i++)
+	{
+		Cell *cell = &g_array_index(cells, Cell, i);
+
+		if (cell->c == '\n')
+		{
+			emit(out, cells, start, i, first ? first_indent : indent);
+			first = FALSE;
+			avail = MAX(4, width - indent);
+			start = i + 1;
+			col = 0;
+			have_space = FALSE;
+			continue;
+		}
+		if (col + cell->w > avail)
+		{
+			guint end;
+
+			/* break after the last space, or right here */
+			end = (have_space && last_space > start) ? last_space : i;
+			emit(out, cells, start, end, first ? first_indent : indent);
+			first = FALSE;
+			avail = MAX(4, width - indent);
+			start = end;
+			while (start < cells->len && g_array_index(cells, Cell, start).c == ' ')
+				start++;
+			col = 0;
+			for (end = start; end < i; end++)
+				col += g_array_index(cells, Cell, end).w;
+			have_space = FALSE;
+			if (start > i)
+				continue;
+		}
+		if (cell->c == ' ')
+		{
+			have_space = TRUE;
+			last_space = i;
+		}
+		col += cell->w;
+	}
+	if (start < cells->len || first)
+		emit(out, cells, start, cells->len, first ? first_indent : indent);
+}

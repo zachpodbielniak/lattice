@@ -1,0 +1,221 @@
+/* lattice-tui-rooms.c - the room list pane
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Draws LatticeRoomListModel, two lines a room:
+ *
+ *   ▌Lattice Dev        18:03
+ *   ▌You: Pushing the s…  (2)
+ *
+ * bold names while unread, mention counts in the error colour, "invite"
+ * for invitations.  The model orders and filters (the "/" filter calls
+ * lattice_room_list_model_set_filter_text()); this file only scrolls the
+ * selection into view.
+ */
+
+#include "lattice-tui-private.h"
+
+#define ROOM_ROWS (2)
+
+static void
+draw_room(
+	LatticeTuiBackend   *self,
+	LatticeRoomListItem *room,
+	gint                 y,
+	gint                 width,
+	gboolean             selected
+){
+	LatticeRoomFlags flags;
+	guint unread;
+	guint highlight;
+	gshort base;
+	gshort dim;
+	attr_t name_attr;
+	g_autofree gchar *when = NULL;
+	g_autofree gchar *badge = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *preview = NULL;
+	const gchar *last;
+	gint when_w;
+	gint badge_w;
+	gshort badge_pair;
+
+	flags = lattice_room_list_item_get_flags(room);
+	unread = lattice_room_list_item_get_unread_count(room);
+	highlight = lattice_room_list_item_get_highlight_count(room);
+	base = selected ? PAIR_SIDEBAR_SEL : PAIR_SIDEBAR;
+	dim = selected ? PAIR_SIDEBAR_SEL_DIM : PAIR_SIDEBAR_DIM;
+	lattice_tui_fill(y, 0, ROOM_ROWS, width, base);
+	if (selected)
+	{
+		lattice_tui_draw_text(y, 0, 1, "\xe2\x96\x8c", A_BOLD, PAIR_SIDEBAR_ACCENT);
+		lattice_tui_draw_text(y + 1, 0, 1, "\xe2\x96\x8c", A_BOLD, PAIR_SIDEBAR_ACCENT);
+	}
+
+	/* line 1: name, then the activity time on the right */
+	when = lattice_text_activity_label(lattice_room_list_item_get_last_activity(room), 0, self->time_format);
+	when_w = lattice_tui_text_width(when);
+	name_attr = (unread > 0 || highlight > 0 || (flags & LATTICE_ROOM_FLAGS_INVITE) != 0) ? A_BOLD : A_NORMAL;
+	name = lattice_tui_ellipsize(lattice_room_list_item_get_name(room), width - 3 - when_w - 1);
+	lattice_tui_draw_text(y, 2, width - 3, name, name_attr, base);
+	if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0 && lattice_tui_text_width(name) + 4 < width - when_w - 2)
+		lattice_tui_draw_text(y, 2 + lattice_tui_text_width(name) + 1, 2, "\xe2\x80\xa2", A_NORMAL, dim);
+	lattice_tui_draw_text(y, width - when_w - 1, when_w, when, A_NORMAL, dim);
+
+	/* line 2: preview, then the badge */
+	if ((flags & LATTICE_ROOM_FLAGS_INVITE) != 0)
+	{
+		badge = g_strdup(" invite ");
+		badge_pair = PAIR_BADGE;
+	}
+	else if (highlight > 0)
+	{
+		badge = highlight > 99 ? g_strdup(" @99+ ") : g_strdup_printf(" @%u ", highlight);
+		badge_pair = PAIR_BADGE_HIGHLIGHT;
+	}
+	else if (unread > 0)
+	{
+		badge = unread > 99 ? g_strdup(" 99+ ") : g_strdup_printf(" %u ", unread);
+		badge_pair = PAIR_BADGE;
+	}
+	else
+		badge_pair = PAIR_BADGE;
+	badge_w = (badge != NULL) ? lattice_tui_text_width(badge) : 0;
+	last = lattice_room_list_item_get_last_message(room);
+	if (last == NULL)
+		last = lattice_room_list_item_get_topic(room);
+	preview = lattice_tui_ellipsize(last != NULL ? last : "", width - 3 - badge_w - 1);
+	lattice_tui_draw_text(y + 1, 2, width - 3, preview, A_NORMAL, name_attr == A_BOLD ? base : dim);
+	if (badge != NULL)
+		lattice_tui_draw_text(y + 1, width - badge_w - 1, badge_w, badge, A_BOLD, badge_pair);
+}
+
+/*
+ * lattice_tui_rooms_draw:
+ *
+ * The pane: a title, the filter line, then as many rooms as fit with the
+ * selection kept in view.
+ */
+void
+lattice_tui_rooms_draw(
+	LatticeTuiBackend *self,
+	gint               width,
+	gint               height
+){
+	GListModel *list;
+	guint n;
+	gint visible;
+	gint i;
+	gint y;
+	g_autofree gchar *filter_line = NULL;
+	g_autofree gchar *title = NULL;
+
+	lattice_tui_fill(0, 0, height, width, PAIR_SIDEBAR);
+	title = g_strdup_printf(" lattice");
+	lattice_tui_draw_text(0, 0, width, title, A_BOLD, PAIR_SIDEBAR);
+	if (lattice_app_get_demo(self->app))
+		lattice_tui_draw_text(0, width - 6, 5, "demo", A_NORMAL, PAIR_SIDEBAR_DIM);
+
+	/* the filter line */
+	if (self->mode == TUI_MODE_FILTER)
+		filter_line = g_strdup_printf(" / %s\xe2\x96\x8f", self->filter->str);
+	else if (self->filter->len > 0)
+		filter_line = g_strdup_printf(" / %s", self->filter->str);
+	else
+		filter_line = g_strdup(self->vi ? " / filter rooms" : " M-/ filter rooms");
+	lattice_tui_draw_text(1, 0, width, filter_line, self->mode == TUI_MODE_FILTER ? A_BOLD : A_NORMAL,
+	                      self->filter->len > 0 || self->mode == TUI_MODE_FILTER ? PAIR_SIDEBAR_ACCENT
+	                                                                              : PAIR_SIDEBAR_DIM);
+
+	self->room_rows_y = 3;
+	list = G_LIST_MODEL(self->rooms);
+	n = g_list_model_get_n_items(list);
+	if (n == 0)
+	{
+		lattice_tui_draw_text(3, 1, width - 2,
+		                      lattice_room_list_model_get_n_rooms(self->rooms) > 0 ? "No match" : "No rooms yet",
+		                      A_NORMAL, PAIR_SIDEBAR_DIM);
+		if (lattice_room_list_model_get_n_rooms(self->rooms) == 0)
+			lattice_tui_draw_text(4, 1, width - 2, "Try: lattice --demo", A_NORMAL, PAIR_SIDEBAR_DIM);
+		return;
+	}
+
+	/* keep the selection on screen */
+	visible = MAX(1, (height - self->room_rows_y) / (ROOM_ROWS + 1));
+	self->room_sel = CLAMP(self->room_sel, 0, (gint)n - 1);
+	if (self->room_sel < self->room_top)
+		self->room_top = self->room_sel;
+	if (self->room_sel >= self->room_top + visible)
+		self->room_top = self->room_sel - visible + 1;
+	self->room_top = CLAMP(self->room_top, 0, MAX(0, (gint)n - visible));
+
+	y = self->room_rows_y;
+	for (i = self->room_top; i < (gint)n && y + ROOM_ROWS <= height; i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(list, (guint)i);
+
+		draw_room(self, room, y, width, i == self->room_sel);
+		y += ROOM_ROWS + 1;
+	}
+}
+
+/*
+ * lattice_tui_rooms_move:
+ *
+ * j/k, arrows, Alt+n/p: the next or previous room, opened at once.
+ */
+void
+lattice_tui_rooms_move(
+	LatticeTuiBackend *self,
+	gint               delta
+){
+	guint n;
+
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->rooms));
+	if (n == 0)
+		return;
+	self->room_sel = CLAMP(self->room_sel + delta, 0, (gint)n - 1);
+	lattice_tui_rooms_open_selected(self);
+}
+
+void
+lattice_tui_rooms_open_selected(
+	LatticeTuiBackend *self
+){
+	g_autoptr(LatticeRoomListItem) room = NULL;
+	guint n;
+
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->rooms));
+	if (n == 0)
+		return;
+	self->room_sel = CLAMP(self->room_sel, 0, (gint)n - 1);
+	room = g_list_model_get_item(G_LIST_MODEL(self->rooms), (guint)self->room_sel);
+	lattice_tui_open_room(self, lattice_room_list_item_get_room_id(room));
+}
+
+/*
+ * lattice_tui_rooms_click:
+ *
+ * A mouse click at screen row @y in the pane: opens the room drawn there.
+ *
+ * Returns: %TRUE if a room was hit
+ */
+gboolean
+lattice_tui_rooms_click(
+	LatticeTuiBackend *self,
+	gint               y
+){
+	gint index;
+	guint n;
+
+	if (y < self->room_rows_y)
+		return FALSE;
+	index = self->room_top + (y - self->room_rows_y) / (ROOM_ROWS + 1);
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->rooms));
+	if (index < 0 || index >= (gint)n)
+		return FALSE;
+	self->room_sel = index;
+	lattice_tui_rooms_open_selected(self);
+	return TRUE;
+}

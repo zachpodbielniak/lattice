@@ -303,17 +303,48 @@ check-submodules:
 # HOME is the scratch dir too, so paths shown in the UI render as ~/...
 # and no developer path ends up in a committed image.
 SHOT_TMP = $(OUTDIR)/screenshot-home
-.PHONY: screenshots  ## Render docs/screenshots/*.png on a private headless display
+SHOT_ENV = HOME=$(abspath $(SHOT_TMP)) XDG_CONFIG_HOME=$(abspath $(SHOT_TMP))/.config \
+           XDG_STATE_HOME=$(abspath $(SHOT_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SHOT_TMP))/.local/share \
+           XDG_CACHE_HOME=$(abspath $(SHOT_TMP))/.cache
+SHOT_CONFIG = $(SHOT_TMP)/.config/lattice/config.yaml
+.PHONY: screenshots  ## Render docs/screenshots/*.png on a private headless display (and the TUI capture)
 screenshots: $(BIN_TARGET)
 	@rm -rf $(SHOT_TMP) && mkdir -p $(SHOT_TMP)/.config/lattice docs/screenshots
-	tools/lattice-headless.sh env HOME=$(abspath $(SHOT_TMP)) XDG_CONFIG_HOME=$(abspath $(SHOT_TMP))/.config \
+	tools/lattice-headless.sh env $(SHOT_ENV) \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-welcome.png $(BIN_TARGET)
-	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' \
-		> $(SHOT_TMP)/.config/lattice/config.yaml
-	tools/lattice-headless.sh env HOME=$(abspath $(SHOT_TMP)) XDG_CONFIG_HOME=$(abspath $(SHOT_TMP))/.config \
-		LATTICE_SCREENSHOT_PREFS=1 \
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-mocha.png $(BIN_TARGET)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-demo.png $(BIN_TARGET) --demo
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-latte"/' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-demo-latte.png $(BIN_TARGET) --demo
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  compact: false/  compact: true/' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-compact.png $(BIN_TARGET) --demo
+	@rm -f $(SHOT_CONFIG)
+	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-chat-demo.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	@rm -rf $(SHOT_TMP)
+
+# The terminal frontend, driven in a private tmux server (tmux -L, its own
+# socket; never the user's): the demo must draw its rooms and rows, and a
+# typed message must appear.  Opt-in: needs tmux.
+SMOKE_TMP = $(OUTDIR)/tui-smoke-home
+.PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
+tui-smoke: $(BIN_TARGET)
+	@rm -rf $(SMOKE_TMP) && mkdir -p $(SMOKE_TMP)/.config
+	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
+		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
+		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
+		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \
+		$(SMOKE_TMP)/capture.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	@echo "tui-smoke: passed"
+	@rm -rf $(SMOKE_TMP)
 
 .PHONY: version  ## Print the version from config.mk
 version:

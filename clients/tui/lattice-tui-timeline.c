@@ -1,0 +1,644 @@
+/* lattice-tui-timeline.c - the timeline pane
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Lays LatticeTimelineItem rows out into styled lines, newest at the
+ * bottom:
+ *
+ *   ───────────── Today ─────────────
+ *   Bob Martin  15:30
+ *         Morning! Here is the repro for the scroll jump:
+ *   15:31 ▎ Alice Chen: Ah, that is the focus trap …
+ *         a continuation, its time in the gutter
+ *         👍 3  [🎉 2]
+ *
+ * Runs, dividers, the unread marker, reply previews, edits, reactions
+ * and send states are the model's; the body is the item's LatticeRichText
+ * (plain text plus style spans), so bold, italic, code, links (with their
+ * target shown when it differs from the text) and mentions keep their
+ * meaning.  Media are "[image: name 1.2 MB]" placeholders, plus the
+ * BlurHash drawn inline on kitty or sixel terminals.
+ *
+ * Only the rows needed for the screen are laid out, walking back from the
+ * newest, so a long history costs nothing until scrolled to.
+ */
+
+#include "lattice-tui-private.h"
+
+#include <string.h>
+
+/* Rows an inline image takes. */
+#define IMAGE_ROWS (8)
+
+/* ── styled text ─────────────────────────────────────────────────────── */
+
+static void
+style_to_curses(
+	LatticeTextStyle  style,
+	attr_t           *attr,
+	gshort           *pair
+){
+	if ((style & (LATTICE_TEXT_STYLE_BOLD | LATTICE_TEXT_STYLE_HEADING)) != 0)
+		*attr |= A_BOLD;
+	if ((style & LATTICE_TEXT_STYLE_ITALIC) != 0)
+		*attr |= A_ITALIC;
+	if ((style & LATTICE_TEXT_STYLE_UNDERLINE) != 0)
+		*attr |= A_UNDERLINE;
+	if ((style & (LATTICE_TEXT_STYLE_STRIKETHROUGH | LATTICE_TEXT_STYLE_DIM | LATTICE_TEXT_STYLE_QUOTE)) != 0)
+		*attr |= A_DIM;
+	if ((style & (LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_MATHS)) != 0)
+		*pair = PAIR_CODE;
+	if ((style & LATTICE_TEXT_STYLE_LINK) != 0)
+	{
+		*attr |= A_UNDERLINE;
+		*pair = PAIR_LINK;
+	}
+	if ((style & LATTICE_TEXT_STYLE_MENTION) != 0)
+	{
+		*attr |= A_BOLD;
+		*pair = PAIR_MENTION;
+	}
+	if ((style & LATTICE_TEXT_STYLE_SPOILER) != 0)
+		*attr |= A_REVERSE;
+}
+
+static void
+add_seg(
+	GPtrArray   *segs,
+	const gchar *text,
+	gsize        len,
+	attr_t       attr,
+	gshort       pair
+){
+	TuiSeg *seg;
+
+	if (len == 0)
+		return;
+	seg = g_new0(TuiSeg, 1);
+	seg->text = g_strndup(text, len);
+	seg->attr = attr;
+	seg->pair = pair;
+	g_ptr_array_add(segs, seg);
+}
+
+static void
+add_text(
+	GPtrArray   *segs,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+){
+	add_seg(segs, text, strlen(text), attr, pair);
+}
+
+/* A spoiler is drawn as a blank bar of its width, never its text. */
+static void
+add_spoiler(
+	GPtrArray   *segs,
+	const gchar *text,
+	gsize        len,
+	attr_t       attr,
+	gshort       pair
+){
+	g_autofree gchar *copy = g_strndup(text, len);
+	g_autofree gchar *blank = g_strnfill((gsize)MAX(1, lattice_tui_text_width(copy)), ' ');
+
+	add_seg(segs, blank, strlen(blank), attr, pair);
+}
+
+/*
+ * rich_segs:
+ *
+ * The item's plain text cut at its span boundaries (byte offsets on
+ * character boundaries, ordered, never overlapping) into styled segments.
+ */
+static void
+rich_segs(
+	GPtrArray       *segs,
+	LatticeRichText *rich,
+	attr_t           base_attr,
+	gshort           base_pair
+){
+	const gchar *text;
+	GListModel *spans;
+	gsize len;
+	guint pos;
+	guint i;
+
+	text = lattice_rich_text_get_text(rich);
+	len = strlen(text);
+	spans = lattice_rich_text_get_spans(rich);
+	pos = 0;
+	for (i = 0; i < g_list_model_get_n_items(spans); i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
+		guint start = MIN(lattice_text_span_get_start(span), (guint)len);
+		guint end = MIN(lattice_text_span_get_end(span), (guint)len);
+		attr_t attr = base_attr;
+		gshort pair = base_pair;
+
+		if (start < pos || end <= start)
+			continue;
+		add_seg(segs, text + pos, start - pos, base_attr, base_pair);
+		style_to_curses(lattice_text_span_get_style(span), &attr, &pair);
+		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_SPOILER) != 0)
+			add_spoiler(segs, text + start, end - start, attr, pair);
+		else
+			add_seg(segs, text + start, end - start, attr, pair);
+		pos = end;
+	}
+	add_seg(segs, text + pos, len - pos, base_attr, base_pair);
+}
+
+static void
+segs_free(
+	GPtrArray *segs
+){
+	guint i;
+
+	for (i = 0; i < segs->len; i++)
+	{
+		TuiSeg *seg = g_ptr_array_index(segs, i);
+
+		g_free(seg->text);
+		g_free(seg);
+	}
+	g_ptr_array_unref(segs);
+}
+
+typedef GPtrArray TuiSegArray;
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(TuiSegArray, segs_free)
+
+/* ── one item ────────────────────────────────────────────────────────── */
+
+static gint
+gutter_width(
+	LatticeTuiBackend *self
+){
+	return (self->time_format == LATTICE_TIME_FORMAT_12H) ? 9 : 6;
+}
+
+static gshort
+sender_pair(
+	LatticeTimelineItem *item
+){
+	return (gshort)(PAIR_HUE_0 + (gint)lattice_text_sender_hue(lattice_timeline_item_get_sender_id(item)));
+}
+
+/* "──── label ────" across the pane. */
+static TuiLine *
+divider_line(
+	const gchar *label,
+	gint         width,
+	gshort       pair,
+	attr_t       attr
+){
+	TuiLine *line;
+	gint side;
+	gint i;
+	g_autoptr(GString) rule = g_string_new(NULL);
+	g_autofree gchar *middle = g_strdup_printf(" %s ", label);
+
+	side = MAX(2, (width - lattice_tui_text_width(middle)) / 2 - 1);
+	for (i = 0; i < side; i++)
+		g_string_append(rule, "\xe2\x94\x80");
+	line = lattice_tui_line_new(0);
+	line->center = TRUE;
+	lattice_tui_line_add(line, rule->str, A_NORMAL, PAIR_DIM);
+	lattice_tui_line_add(line, middle, attr, pair);
+	lattice_tui_line_add(line, rule->str, A_NORMAL, PAIR_DIM);
+	return line;
+}
+
+/* The body of a message as styled segments (emote prefix, media placeholder…). */
+static TuiSegArray *
+body_segs(
+	LatticeTuiBackend   *self,
+	LatticeTimelineItem *item
+){
+	GPtrArray *segs;
+	LatticeTimelineItemKind kind;
+	attr_t base_attr;
+	gshort base_pair;
+	const gchar *body;
+
+	segs = g_ptr_array_new();
+	kind = lattice_timeline_item_get_kind(item);
+	body = lattice_timeline_item_get_body(item);
+	base_attr = A_NORMAL;
+	base_pair = PAIR_VIEW;
+
+	switch (kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+	{
+		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker" };
+		const gchar *what;
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *text = NULL;
+
+		what = (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE) ? names[0] :
+		       (kind == LATTICE_TIMELINE_ITEM_KIND_VIDEO) ? names[1] :
+		       (kind == LATTICE_TIMELINE_ITEM_KIND_FILE) ? names[2] :
+		       (kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO) ? names[3] : names[4];
+		size = lattice_timeline_item_get_media_size(item) > 0
+		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : NULL;
+		text = g_strdup_printf("[%s: %s%s%s]", what, body != NULL ? body : "", size != NULL ? " " : "",
+		                       size != NULL ? size : "");
+		add_seg(segs, text, strlen(text), A_NORMAL, PAIR_ACCENT);
+		return segs;
+	}
+	case LATTICE_TIMELINE_ITEM_KIND_REDACTED:
+		add_text(segs, "(message deleted)", A_ITALIC, PAIR_DIM);
+		return segs;
+	case LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE:
+		add_text(segs, "(unable to decrypt this message yet)", A_ITALIC, PAIR_WARNING);
+		return segs;
+	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
+	{
+		g_autofree gchar *prefix = g_strdup_printf("* %s ", lattice_timeline_item_get_sender_name(item));
+
+		base_attr = A_ITALIC;
+		add_seg(segs, prefix, strlen(prefix), A_ITALIC, sender_pair(item));
+		break;
+	}
+	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
+		base_pair = PAIR_DIM;
+		break;
+	default:
+		break;
+	}
+	rich_segs(segs, lattice_timeline_item_get_rich_text(item), base_attr, base_pair);
+	return segs;
+}
+
+/* " (edited)", " …" while sending, " ⚠" from an unverified device. */
+static void
+append_meta(
+	GPtrArray           *segs,
+	LatticeTimelineItem *item
+){
+	LatticeVerification trust;
+
+	if (lattice_timeline_item_get_edited(item))
+		add_text(segs, " (edited)", A_NORMAL, PAIR_DIM);
+	trust = lattice_timeline_item_get_verification(item);
+	if (lattice_timeline_item_get_encrypted(item) &&
+	    (trust == LATTICE_VERIFICATION_UNVERIFIED || trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE))
+		add_text(segs, " \xe2\x9a\xa0 unverified device", A_NORMAL, PAIR_WARNING);
+	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
+		add_text(segs, " \xe2\x80\xa6sending", A_NORMAL, PAIR_DIM);
+}
+
+/*
+ * layout_item:
+ *
+ * The lines of one row, appended to @out.  @after_divider drops the
+ * blank line a run start normally gets.
+ */
+static void
+layout_item(
+	LatticeTuiBackend   *self,
+	LatticeTimelineItem *item,
+	gboolean             after_divider,
+	gint                 width,
+	GPtrArray           *out
+){
+	LatticeTimelineItemKind kind;
+	g_autoptr(TuiSegArray) segs = NULL;
+	g_autofree gchar *at = NULL;
+	gint gutter;
+	guint first_body;
+	GListModel *reactions;
+
+	kind = lattice_timeline_item_get_kind(item);
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER)
+	{
+		g_ptr_array_add(out, lattice_tui_line_new(0));
+		g_ptr_array_add(out, divider_line(lattice_timeline_item_get_body(item), width, PAIR_DIM, A_BOLD));
+		return;
+	}
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER)
+	{
+		g_ptr_array_add(out, divider_line("New messages", width, PAIR_ACCENT, A_BOLD));
+		return;
+	}
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_CALL)
+	{
+		TuiLine *line = lattice_tui_line_new(0);
+
+		line->center = TRUE;
+		lattice_tui_line_add(line, lattice_timeline_item_get_body(item), A_NORMAL, PAIR_DIM);
+		g_ptr_array_add(out, line);
+		return;
+	}
+
+	gutter = gutter_width(self);
+	at = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), self->time_format);
+
+	/* the run header: name and time */
+	if (lattice_timeline_item_get_run_start(item))
+	{
+		TuiLine *header;
+
+		if (!after_divider)
+			g_ptr_array_add(out, lattice_tui_line_new(0));
+		header = lattice_tui_line_new(0);
+		lattice_tui_line_add(header, lattice_timeline_item_get_sender_name(item), A_BOLD,
+		                     lattice_timeline_item_get_is_own(item) ? PAIR_ACCENT : sender_pair(item));
+		lattice_tui_line_add(header, "  ", A_NORMAL, PAIR_VIEW);
+		lattice_tui_line_add(header, at, A_NORMAL, PAIR_DIM);
+		g_ptr_array_add(out, header);
+	}
+
+	/* the quoted reply */
+	first_body = out->len;
+	if (lattice_timeline_item_get_reply_to(item) != NULL)
+	{
+		TuiLine *quote = lattice_tui_line_new(gutter);
+		const gchar *preview = lattice_timeline_item_get_reply_preview(item);
+		g_autofree gchar *cut = lattice_tui_ellipsize(preview != NULL ? preview : "an earlier message",
+		                                              width - gutter - 2);
+
+		lattice_tui_line_add(quote, "\xe2\x96\x8e ", A_BOLD, PAIR_ACCENT);
+		lattice_tui_line_add(quote, cut, A_DIM, PAIR_DIM);
+		g_ptr_array_add(out, quote);
+	}
+
+	/* the body, wrapped past the gutter */
+	segs = body_segs(self, item);
+	append_meta(segs, item);
+	lattice_tui_wrap(out, segs, width, gutter, gutter);
+
+	/* a continuation puts its time in the gutter of its first line */
+	if (!lattice_timeline_item_get_run_start(item) && first_body < out->len)
+	{
+		TuiLine *first = g_ptr_array_index(out, first_body);
+		TuiLine *stamped = lattice_tui_line_new(0);
+		guint i;
+
+		lattice_tui_line_add(stamped, at, A_NORMAL, PAIR_DIM);
+		lattice_tui_line_add(stamped, " ", A_NORMAL, PAIR_VIEW);
+		/* pad to the gutter, then the line's own segments */
+		while (lattice_tui_line_width(stamped) < gutter)
+			lattice_tui_line_add(stamped, " ", A_NORMAL, PAIR_VIEW);
+		for (i = 0; i < first->segs->len; i++)
+		{
+			TuiSeg *seg = g_ptr_array_index(first->segs, i);
+
+			lattice_tui_line_add(stamped, seg->text, seg->attr, seg->pair);
+		}
+		lattice_tui_line_free(first);
+		out->pdata[first_body] = stamped;
+	}
+
+	/* an inline image on graphics terminals: rows reserved under the caption */
+	if (self->gfx != TUI_GFX_NONE && lattice_timeline_item_get_media_blurhash(item) != NULL &&
+	    (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER))
+	{
+		TuiLine *slot = lattice_tui_line_new(gutter);
+		gint i;
+
+		slot->image_hash = g_strdup(lattice_timeline_item_get_media_blurhash(item));
+		slot->image_w = lattice_timeline_item_get_media_width(item);
+		slot->image_h = lattice_timeline_item_get_media_height(item);
+		slot->image_rows = IMAGE_ROWS;
+		g_ptr_array_add(out, slot);
+		for (i = 1; i < IMAGE_ROWS; i++)
+			g_ptr_array_add(out, lattice_tui_line_new(gutter));
+	}
+
+	/* failed: say so, and how to retry */
+	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
+	{
+		TuiLine *failed = lattice_tui_line_new(gutter);
+
+		lattice_tui_line_add(failed, "\xe2\x9c\x97 not sent", A_BOLD, PAIR_ERROR);
+		lattice_tui_line_add(failed, "  R to retry", A_NORMAL, PAIR_DIM);
+		g_ptr_array_add(out, failed);
+	}
+
+	/* reactions: the own ones bracketed and highlighted */
+	reactions = lattice_timeline_item_get_reactions(item);
+	if (g_list_model_get_n_items(reactions) > 0)
+	{
+		TuiLine *line = lattice_tui_line_new(gutter);
+		guint i;
+
+		for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+		{
+			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+			gboolean mine = lattice_reaction_get_mine(r);
+			g_autofree gchar *chip = g_strdup_printf("%s%s %u%s", mine ? "[" : "", lattice_reaction_get_key(r),
+			                                         lattice_reaction_get_count(r), mine ? "]" : "");
+
+			if (i > 0)
+				lattice_tui_line_add(line, "  ", A_NORMAL, PAIR_VIEW);
+			lattice_tui_line_add(line, chip, mine ? A_BOLD : A_NORMAL, mine ? PAIR_ACCENT : PAIR_DIM);
+		}
+		g_ptr_array_add(out, line);
+	}
+
+	/* receipts (ui.show_read_receipts) */
+	if (self->show_receipts && lattice_timeline_item_get_read_by(item) != NULL &&
+	    lattice_timeline_item_get_read_by(item)[0] != NULL)
+	{
+		const gchar * const *ids = lattice_timeline_item_get_read_by(item);
+		GListModel *members = lattice_app_get_members(self->app, self->room_id);
+		g_autoptr(GString) seen = g_string_new("seen by ");
+		TuiLine *line = lattice_tui_line_new(gutter);
+		guint i;
+
+		for (i = 0; ids[i] != NULL; i++)
+		{
+			const gchar *name = ids[i];
+			guint m;
+
+			for (m = 0; members != NULL && m < g_list_model_get_n_items(members); m++)
+			{
+				g_autoptr(LatticeMember) member = g_list_model_get_item(members, m);
+
+				if (g_strcmp0(lattice_member_get_user_id(member), ids[i]) == 0)
+					name = lattice_member_get_display_name(member);
+			}
+			g_string_append_printf(seen, "%s%s", i > 0 ? ", " : "", name);
+		}
+		lattice_tui_line_add(line, seen->str, A_NORMAL, PAIR_DIM);
+		g_ptr_array_add(out, line);
+	}
+}
+
+/* ── the pane ────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_tui_timeline_draw:
+ *
+ * Header (room name, topic, encryption), then the transcript filling
+ * @height - 1 rows, bottom-aligned, @self->scroll lines above the end.
+ */
+void
+lattice_tui_timeline_draw(
+	LatticeTuiBackend *self,
+	gint               top,
+	gint               x,
+	gint               width,
+	gint               height
+){
+	g_autoptr(GPtrArray) lines = NULL;
+	GListModel *list;
+	LatticeRoomListItem *room;
+	gint body_h;
+	gint n;
+	gint i;
+	gint first;
+	gint y;
+	gint pad;
+
+	lattice_tui_fill(top, x, height, width, PAIR_VIEW);
+	lattice_tui_fill(top, x, 1, width, PAIR_HEADER);
+	if (self->timeline == NULL)
+	{
+		lattice_tui_draw_text(top + height / 2 - 1, x + MAX(0, (width - 18) / 2), width, "Welcome to lattice",
+		                      A_BOLD, PAIR_ACCENT);
+		lattice_tui_draw_text(top + height / 2 + 1, x + MAX(0, (width - 33) / 2), width,
+		                      "Pick a room, or run lattice --demo", A_NORMAL, PAIR_DIM);
+		return;
+	}
+
+	/* header */
+	room = lattice_room_list_model_lookup(self->rooms, self->room_id);
+	if (room != NULL)
+	{
+		const gchar *topic = lattice_room_list_item_get_topic(room);
+		gint used;
+		gboolean encrypted = (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0;
+		gint right = encrypted ? 11 : 0;
+
+		lattice_tui_draw_text(top, x + 1, width - 2 - right, lattice_room_list_item_get_name(room), A_BOLD, PAIR_HEADER);
+		used = 1 + lattice_tui_text_width(lattice_room_list_item_get_name(room));
+		if (topic != NULL && used + 4 < width - right)
+		{
+			g_autofree gchar *cut = lattice_tui_ellipsize(topic, width - used - 4 - right);
+
+			lattice_tui_draw_text(top, x + used + 1, 2, "\xe2\x80\x94", A_NORMAL, PAIR_HEADER);
+			lattice_tui_draw_text(top, x + used + 3, width - used - 4 - right, cut, A_DIM, PAIR_HEADER);
+		}
+		if (encrypted)
+			lattice_tui_draw_text(top, x + width - right, right, "encrypted ", A_NORMAL, PAIR_SUCCESS);
+	}
+
+	/* lay out from the newest row back until the screen and the scroll are covered */
+	body_h = height - 1;
+	lines = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+	list = G_LIST_MODEL(self->timeline);
+	n = (gint)g_list_model_get_n_items(list);
+	self->at_top = TRUE;
+	for (i = n - 1; i >= 0; i--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, (guint)i);
+		g_autoptr(GPtrArray) chunk = g_ptr_array_new();
+		gboolean after_divider = FALSE;
+		guint j;
+
+		if (i > 0)
+		{
+			g_autoptr(LatticeTimelineItem) prev = g_list_model_get_item(list, (guint)(i - 1));
+
+			after_divider = lattice_timeline_item_is_virtual(prev);
+		}
+		else
+			after_divider = TRUE;
+		layout_item(self, item, after_divider, width - 2, chunk);
+		/* prepend the chunk, keeping its order */
+		for (j = chunk->len; j > 0; j--)
+			g_ptr_array_insert(lines, 0, g_ptr_array_index(chunk, j - 1));
+		if ((gint)lines->len >= body_h + self->scroll + 1)
+		{
+			self->at_top = FALSE;
+			break;
+		}
+	}
+
+	/* clamp scrolling at the top of the history */
+	if (self->scroll > MAX(0, (gint)lines->len - body_h))
+		self->scroll = MAX(0, (gint)lines->len - body_h);
+	first = (gint)lines->len - body_h - self->scroll;
+	pad = 0;
+	if (first < 0)
+	{
+		pad = -first;   /* a short history sits at the bottom, like a chat */
+		first = 0;
+	}
+
+	y = top + 1 + pad;
+	for (i = first; i < (gint)lines->len && y < top + height; i++, y++)
+	{
+		TuiLine *line = g_ptr_array_index(lines, i);
+
+		lattice_tui_draw_line(line, y, x + 1, width - 2);
+		if (line->image_hash != NULL && y + line->image_rows <= top + height)
+		{
+			TuiImage *image = g_new0(TuiImage, 1);
+
+			image->y = y;
+			image->x = x + 1 + line->indent;
+			image->cols = MIN(32, width - 2 - line->indent);
+			image->rows = line->image_rows;
+			image->hash = g_strdup(line->image_hash);
+			image->media_w = line->image_w;
+			image->media_h = line->image_h;
+			g_ptr_array_add(self->images, image);
+		}
+	}
+
+	/* scrolled away: say how far the newest is */
+	if (self->scroll > 0)
+	{
+		g_autofree gchar *hint = NULL;
+		guint unseen = lattice_follow_get_unseen(self->follow);
+
+		hint = unseen > 0 ? g_strdup_printf(" \xe2\x86\x93 %u new (End) ", unseen)
+		                  : g_strdup(" \xe2\x86\x93 more below (End) ");
+		lattice_tui_draw_text(top + height - 1, x + width - lattice_tui_text_width(hint) - 1,
+		                      lattice_tui_text_width(hint), hint, A_REVERSE | A_BOLD, PAIR_ACCENT);
+	}
+}
+
+/*
+ * lattice_tui_timeline_scroll:
+ *
+ * PgUp/PgDn and the wheel: @lines up (positive) or down.  Reaching the
+ * bottom re-arms following (LatticeFollow, in rows).
+ */
+void
+lattice_tui_timeline_scroll(
+	LatticeTuiBackend *self,
+	gint               lines
+){
+	gdouble page;
+
+	if (self->timeline == NULL)
+		return;
+	if (lines > 0 && self->at_top)
+		lines = 0;
+	self->scroll = MAX(0, self->scroll + lines);
+	/* the follower in rows: value is the top line, upper the whole length */
+	page = (gdouble)MAX(1, self->rows - 4);
+	lattice_follow_user_scrolled(self->follow, 100000.0 - page - self->scroll, page, 100000.0);
+	lattice_tui_queue_redraw(self);
+}
+
+void
+lattice_tui_timeline_bottom(
+	LatticeTuiBackend *self
+){
+	if (self->follow != NULL)
+		lattice_follow_jump_to_bottom(self->follow);
+	self->scroll = 0;
+	lattice_tui_queue_redraw(self);
+}
