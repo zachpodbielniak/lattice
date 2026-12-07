@@ -30,7 +30,16 @@ LIB_SOURCES = \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
 	src/backend/lattice-backend.c \
-	src/backend/lattice-backend-registry.c
+	src/backend/lattice-backend-registry.c \
+	src/plugin/lattice-plugin.c \
+	src/plugin/lattice-plugin-runtime.c \
+	src/plugin/lattice-plugin-host.c \
+	src/plugin/lattice-lua-runtime.c \
+	src/plugin/lattice-suet-runtime.c \
+	src/plugin/lattice-plugin-manager.c \
+	src/sticker/lattice-sticker.c \
+	src/sticker/lattice-sticker-pack.c \
+	src/sticker/lattice-sticker-store.c
 
 PUBLIC_HEADERS = \
 	src/lattice.h \
@@ -43,9 +52,18 @@ PUBLIC_HEADERS = \
 	src/config/lattice-config.h \
 	src/theme/lattice-theme.h \
 	src/backend/lattice-backend.h \
-	src/backend/lattice-backend-registry.h
+	src/backend/lattice-backend-registry.h \
+	src/plugin/lattice-plugin.h \
+	src/plugin/lattice-plugin-runtime.h \
+	src/plugin/lattice-lua-runtime.h \
+	src/plugin/lattice-suet-runtime.h \
+	src/plugin/lattice-plugin-manager.h \
+	src/sticker/lattice-sticker.h \
+	src/sticker/lattice-sticker-pack.h \
+	src/sticker/lattice-sticker-store.h
 
-GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h
+GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
+                    $(OUTDIR)/lattice-tallow-host.h
 
 # ── the binary: presentation only ──────────────────────────────────────
 CLIENT_SOURCES = clients/main.c \
@@ -89,6 +107,15 @@ $(OUTDIR)/lattice-default-config.h: data/default-config.yaml | $(OBJ_DIRS_STAMP)
 	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@
 	@echo ';' >> $@
 
+# src/plugin/lattice-tallow-host.tlw, the `lattice` module a Tallow plugin
+# imports, embedded as a C string: an installed library needs no file for it.
+$(OUTDIR)/lattice-tallow-host.h: src/plugin/lattice-tallow-host.tlw | $(OBJ_DIRS_STAMP)
+	@echo '/* Generated from $< -- do not edit. */' > $@.tmp
+	@echo 'static const gchar lattice_tallow_host_source[] =' >> $@.tmp
+	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@.tmp
+	@echo ';' >> $@.tmp
+	@mv -f $@.tmp $@
+
 # ── dependencies ───────────────────────────────────────────────────────
 .PHONY: check-deps  ## Name any missing package or submodule instead of failing obscurely
 check-deps:
@@ -104,12 +131,18 @@ $(YAML_GLIB_LIB):
 $(MATRIX_GLIB_SO):
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
 
+# The Tallow runtime and the suet VM archives (SUET=1 only), always built
+# release and without the runtime's optional features (GMP, libdex, Lua,
+# libgccjit), so the archives need nothing but GLib, libffi and girepository.
+$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB) &:
+	$(MAKE) --no-print-directory -C $(TALLOW_DIR) $(DEP_MAKEFLAGS) $(TALLOW_SUBMAKE) runtime suet
+
 # The shared dependency lives beside our outputs so `$ORIGIN` finds it.
 $(OUTDIR)/libmatrix-glib-1.0.so.0: $(MATRIX_GLIB_SO) | $(OBJ_DIRS_STAMP)
 	cp -L $< $@
 
 .PHONY: deps  ## Build the vendored dependencies
-deps: $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO)
+deps: $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB))
 
 # ── liblattice ─────────────────────────────────────────────────────────
 $(LIB_STATIC): $(LIB_OBJECTS)
@@ -119,7 +152,8 @@ $(LIB_STATIC): $(LIB_OBJECTS)
 # yaml-glib is linked in privately (--exclude-libs) so it never clashes
 # with a consumer's own copy; matrix-glib stays a shared library so the
 # Matrix GTypes exist once per process.
-$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0
+$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0 \
+               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB))
 	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -Wl,--exclude-libs,libyaml-glib-1.0.a \
 		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LIB_LDFLAGS)
 	@ln -sf $(notdir $@) $(OUTDIR)/$(LIB_SONAME)
@@ -263,6 +297,9 @@ install: all
 		install -D -m 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
 	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
 	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
+ifeq ($(SUET),1)
+	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
+endif
 ifeq ($(GIR),1)
 	install -D -m 0644 $(GIR_FILE) $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE))
 	install -D -m 0644 $(TYPELIB_FILE) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))

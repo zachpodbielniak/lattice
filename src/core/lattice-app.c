@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * LatticeApp is the composition root of the library: it owns the
- * configuration, the backend registry and the active theme, and (as the
- * protocol layers land) the accounts, plugin manager and sticker store.
- * A frontend receives one LatticeApp and never constructs these itself.
+ * configuration, the backend registry, the active theme, the plugin
+ * manager and the sticker store (both made lazily, on first use), and (as
+ * the protocol layers land) the accounts.  A frontend receives one
+ * LatticeApp and never constructs these itself.
+ *
+ * Plugin effects leave the app through two signals,
+ * LatticeApp::plugin-send-message and LatticeApp::plugin-notification,
+ * which the sync layer and the frontends connect to.
  */
 
 #include "lattice.h"
@@ -24,6 +29,8 @@ struct _LatticeApp
 	LatticeBackendRegistry  *backends;
 	LatticeTheme            *theme;
 	gchar                   *theme_dir; /* NULL: the user default */
+	LatticePluginManager    *plugins;   /* lazy */
+	LatticeStickerStore     *stickers;  /* lazy */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeApp, lattice_app, G_TYPE_OBJECT)
@@ -37,6 +44,15 @@ enum
 };
 
 static GParamSpec *props[N_PROPS];
+
+enum
+{
+	SIGNAL_PLUGIN_SEND_MESSAGE,
+	SIGNAL_PLUGIN_NOTIFICATION,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
 
 /*
  * reload_theme:
@@ -83,6 +99,10 @@ lattice_app_dispose(
 	self = LATTICE_APP(object);
 	if (self->config != NULL)
 		g_signal_handlers_disconnect_by_data(self->config, self);
+	if (self->plugins != NULL)
+		g_signal_handlers_disconnect_by_data(self->plugins, self);
+	g_clear_object(&self->plugins);
+	g_clear_object(&self->stickers);
 	g_clear_object(&self->config);
 	g_clear_object(&self->backends);
 	g_clear_object(&self->theme);
@@ -184,6 +204,34 @@ lattice_app_class_init(
 	props[PROP_THEME] = g_param_spec_object("theme", NULL, NULL, LATTICE_TYPE_THEME,
 	                                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
+
+	/**
+	 * LatticeApp::plugin-send-message:
+	 * @self: the app
+	 * @plugin_id: the plugin sending (it holds `send_messages`)
+	 * @room_id: the target room
+	 * @text: the plain-text body
+	 *
+	 * The outbound sink for plugin messages: the sync layer connects here
+	 * and sends @text to @room_id as the user.  Until it does, nothing is
+	 * sent.
+	 */
+	signals[SIGNAL_PLUGIN_SEND_MESSAGE] = g_signal_new("plugin-send-message", G_TYPE_FROM_CLASS(klass),
+	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 3,
+	                                                   G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+	/**
+	 * LatticeApp::plugin-notification:
+	 * @self: the app
+	 * @plugin_id: the plugin notifying (it holds `notify`)
+	 * @title: one line of plain text
+	 * @body: plain text
+	 *
+	 * A plugin asked for a notification; frontends show it subject to
+	 * `notifications.*`.
+	 */
+	signals[SIGNAL_PLUGIN_NOTIFICATION] = g_signal_new("plugin-notification", G_TYPE_FROM_CLASS(klass),
+	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 3,
+	                                                   G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -313,6 +361,75 @@ lattice_app_set_theme(
 	if (!lattice_config_set_string(self->config, "ui.theme", nick, error))
 		return FALSE;
 	return lattice_config_save(self->config, error);
+}
+
+static void
+on_plugin_send_message(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *room_id,
+	const gchar          *text,
+	gpointer              user_data
+){
+	(void)manager;
+	g_signal_emit(user_data, signals[SIGNAL_PLUGIN_SEND_MESSAGE], 0, plugin_id, room_id, text);
+}
+
+static void
+on_plugin_notification(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *title,
+	const gchar          *body,
+	gpointer              user_data
+){
+	(void)manager;
+	g_signal_emit(user_data, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
+}
+
+/**
+ * lattice_app_get_plugins:
+ * @self: a #LatticeApp
+ *
+ * The plugin manager, made from this app's configuration on first use.
+ * Plugins are not loaded until lattice_plugin_manager_load_all() (a
+ * frontend calls it once it is up); their outbound messages and
+ * notifications are re-emitted as #LatticeApp::plugin-send-message and
+ * #LatticeApp::plugin-notification.
+ *
+ * Returns: (transfer none): the plugin manager
+ */
+LatticePluginManager *
+lattice_app_get_plugins(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->plugins == NULL)
+	{
+		self->plugins = lattice_plugin_manager_new(self->config);
+		g_signal_connect(self->plugins, "send-message", G_CALLBACK(on_plugin_send_message), self);
+		g_signal_connect(self->plugins, "notification", G_CALLBACK(on_plugin_notification), self);
+	}
+	return self->plugins;
+}
+
+/**
+ * lattice_app_get_stickers:
+ * @self: a #LatticeApp
+ *
+ * The sticker store, made from this app's configuration on first use;
+ * local packs load on the first lattice_sticker_store_load() or search.
+ *
+ * Returns: (transfer none): the sticker store
+ */
+LatticeStickerStore *
+lattice_app_get_stickers(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->stickers == NULL)
+		self->stickers = lattice_sticker_store_new(self->config);
+	return self->stickers;
 }
 
 /**

@@ -1,0 +1,17 @@
+# shout - a before_send hook: "!shout text" is sent as "TEXT"
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# before_send carries what you typed, so it needs read_messages:
+#   plugins: { grants: ["shout:read_messages"] }
+id: "shout"
+name: "Shout"
+version: "1.0.0"
+description: "Messages starting with !shout are sent in upper case."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "read_messages"
+hooks:
+  - "before_send"

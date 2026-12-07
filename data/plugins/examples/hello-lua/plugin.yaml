@@ -1,0 +1,16 @@
+# hello-lua - the smallest useful Lua plugin (docs/plugins/index.org)
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Grant it with:  plugins: { grants: ["hello-lua:commands"] }
+id: "hello-lua"
+name: "Hello (Lua)"
+version: "1.0.0"
+description: "Registers /hello, which greets whoever you name."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "commands"
+hooks:
+  - "command"

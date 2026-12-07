@@ -8,6 +8,7 @@
 
 #include <errno.h>
 #include <string.h>
+#include <stdlib.h>
 #include <glib/gstdio.h>
 
 /**
@@ -100,4 +101,104 @@ lattice_path_expand(
 	if (g_str_has_prefix(path, "~/"))
 		return g_build_filename(g_get_home_dir(), path + 2, NULL);
 	return g_strdup(path);
+}
+
+/*
+ * has_bad_component:
+ *
+ * TRUE when a relative path is empty, absolute, or has a `..`, `.` or
+ * empty component: such a path is refused before touching the disk.
+ */
+static gboolean
+has_bad_component(
+	const gchar *relative
+){
+	g_auto(GStrv) parts = NULL;
+	guint i;
+
+	if (relative == NULL || *relative == '\0' || g_path_is_absolute(relative) || relative[0] == '~')
+		return TRUE;
+	if (strchr(relative, '\\') != NULL)
+		return TRUE;
+	parts = g_strsplit(relative, "/", -1);
+	for (i = 0; parts[i] != NULL; i++)
+	{
+		if (*parts[i] == '\0' || strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/**
+ * lattice_path_resolve_inside:
+ * @base_dir: a directory
+ * @relative: a path relative to @base_dir, from untrusted input (a plugin
+ *   manifest, a sticker pack)
+ * @error: return location for a #GError
+ *
+ * Resolves @relative against @base_dir and checks that the result stays
+ * inside @base_dir: absolute paths, `~`, `..` and `.` components are
+ * refused outright, and after resolving every symlink (`realpath`) the
+ * target must still lie below the resolved @base_dir, so a symlink that
+ * points out of the directory is refused too.  The target must exist.
+ * Fails with %LATTICE_ERROR_DENIED for an escape and %LATTICE_ERROR_IO
+ * when something does not exist.
+ *
+ * Returns: (transfer full) (nullable): the resolved absolute path
+ */
+gchar *
+lattice_path_resolve_inside(
+	const gchar  *base_dir,
+	const gchar  *relative,
+	GError      **error
+){
+	g_autofree gchar *joined = NULL;
+	g_autofree gchar *prefix = NULL;
+	gchar *real_base;
+	gchar *real_target;
+	gchar *result;
+
+	g_return_val_if_fail(base_dir != NULL, NULL);
+
+	if (has_bad_component(relative))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "path \"%s\" must be relative and must not contain \"..\"",
+		            relative != NULL ? relative : "");
+		return NULL;
+	}
+
+	/* both sides resolved: the comparison is between real paths */
+	real_base = realpath(base_dir, NULL);
+	if (real_base == NULL)
+	{
+		gint saved = errno;
+
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s: %s", base_dir, g_strerror(saved));
+		return NULL;
+	}
+	joined = g_build_filename(real_base, relative, NULL);
+	real_target = realpath(joined, NULL);
+	if (real_target == NULL)
+	{
+		gint saved = errno;
+
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s: %s", relative, g_strerror(saved));
+		free(real_base);
+		return NULL;
+	}
+
+	/* below the base, never the base itself */
+	prefix = g_strconcat(real_base, strcmp(real_base, "/") == 0 ? "" : "/", NULL);
+	free(real_base);
+	if (!g_str_has_prefix(real_target, prefix) || real_target[strlen(prefix)] == '\0')
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "path \"%s\" resolves outside its directory", relative);
+		free(real_target);
+		return NULL;
+	}
+	result = g_strdup(real_target);
+	free(real_target);
+	return result;
 }

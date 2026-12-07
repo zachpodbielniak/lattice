@@ -1,0 +1,18 @@
+# pack.yaml - an example local sticker pack (docs/stickers/index.org)
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Copy this directory to ~/.local/share/lattice/stickers/ or import it
+# with lattice_sticker_store_import().
+display_name: "Lattice basics"
+avatar: "lattice-blue.png"
+usage: ["sticker", "emoticon"]
+images:
+  lattice-blue:
+    file: "lattice-blue.png"
+    body: "a blue lattice square"
+  lattice-green:
+    file: "lattice-green.png"
+    body: "a green lattice square"
+    usage: ["emoticon"]

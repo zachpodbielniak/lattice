@@ -32,11 +32,13 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Untrusted text never reaches a markup parser unescaped (Pango markup, GTK CSS, terminal escape sequences). A label that cannot parse falls back to plain text; the TUI strips control characters before drawing.
 - Media from strangers is size-bounded before decode and decoded at display size (`media.auto_download_max_mb`, `stickers.max_size_kb`).
 
-### Plugins (planned, M4)
+### Plugins and sticker packs
 
-- Plugins are untrusted code. Lua plugins run on LuaJIT with `io`, `os`, `ffi`, `jit` and `debug` removed, an instruction budget (`plugins.lua_max_instructions`) and a memory limit (`plugins.lua_max_memory_mb`). Tallow plugins run on suet (`TallowSuet` from `deps/tallow`) with `sandbox` and `restrict-gir` on, a step budget (`plugins.tallow_max_steps`) and a memory limit (`plugins.tallow_max_memory_mb`); no Tallow capability (`fs`, `net`, `exec`, `env`, `ffi`, `gui`) is granted.
-- Capabilities are deny-by-default: a plugin gets only what `plugins.grants` lists as `plugin-id:capability` (`read_messages`, `send_messages`, `notify`, `storage`, `network`, `commands`). A refused call fails with `LATTICE_ERROR_DENIED`; a crashing or over-budget plugin fails with `LATTICE_ERROR_PLUGIN` and never takes the client down.
-- Plugins never see tokens, keys, the store, other plugins' storage or the config file. They get typed, already-decrypted events through hooks and act through the host API only.
+- Plugins are untrusted code (`src/plugin/`, details in `docs/plugins/index.org` and `docs/security/plugin-sandbox.org`). Lua plugins run on LuaJIT with `io`, `package`, `ffi`, `jit` and `debug` never opened, `os` reduced to `time`/`clock`/`date`, text-only `load` (never bytecode: LuaJIT does not verify it), the JIT off, an instruction budget (`plugins.lua_max_instructions`) and an allocator-enforced memory limit (`plugins.lua_max_memory_mb`). Tallow plugins run on suet (`TallowSuet` from `deps/tallow`) with `sandbox` and `restrict-gir` on and an empty GIR allowlist, a step budget (`plugins.tallow_max_steps`) and a memory limit (`plugins.tallow_max_memory_mb`); no Tallow capability (`fs`, `net`, `exec`, `env`, `ffi`, `gui`) is ever granted. Never open another Lua library or grant a Tallow capability to make a plugin feature easier: add a capability-gated host function instead.
+- The host API is implemented once (`src/plugin/lattice-plugin-host.c`) for both runtimes; every function that reaches outside the sandbox checks the plugin's grants there first. Capabilities are deny-by-default: a plugin holds one only when its manifest requests it and `plugins.grants` lists `plugin-id:capability` (`read_messages`, `send_messages`, `notify`, `storage`, `network`, `commands`). A refused call fails with `LATTICE_ERROR_DENIED` and leaves the plugin loaded; a crashing, over-budget or over-memory plugin fails with `LATTICE_ERROR_PLUGIN`, is unloaded for the session and never takes the client or other plugins down.
+- Plugins never see tokens, keys, the store, other plugins' storage or the config file (`config_get` reads `ui.*` only). Message content reaches them only through hooks gated by `read_messages`. Logs name the plugin and hook, never the failure text (it may quote message content).
+- Manifest and sticker paths go through `lattice_path_resolve_inside()`: relative only, no `..`, symlinks resolved and kept inside the directory. Sticker images are identified by magic bytes (PNG, JPEG, GIF, WebP), size-capped before reading and dimension-bounded before decoding; remote images are `mxc://` only; `.zip` imports accept regular files only, with per-entry, count and total caps, into a private staging directory.
+- C functions called from Lua never hold `g_auto*` resources across a Lua error: `lua_error` unwinds with `longjmp` and skips cleanup attributes. Compute, free, then raise.
 
 ### Files and themes
 
@@ -86,7 +88,7 @@ make tests                               # build and run the hermetic suite (`ma
 make DEBUG=1 ASAN=1 UBSAN=1 tests        # debug + AddressSanitizer + UBSan (GIR off automatically)
 make gir                                 # build/release/Lattice-1.0.gir and .typelib
 make gi-check                            # exercise the typelib from python3-gobject (scratch HOME, no display)
-make deps                                # build the vendored yaml-glib and matrix-glib
+make deps                                # build the vendored yaml-glib, matrix-glib and (SUET=1) tallow
 make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
 make layering-check                      # library-first rules (see above)
 make docs-check                          # every public header is mentioned under docs/
@@ -101,7 +103,7 @@ make run ARGS="--backend tui"            # interactive use only, on YOUR display
 make help
 ```
 
-- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`.
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
 - Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
 - Dependencies under `deps/` are always built release with sanitizers off.
 - `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
@@ -114,7 +116,9 @@ src/core/                    LatticeApp (composition root), lattice-error, latti
 src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
 src/theme/                   LatticeTheme: palettes shared by the GTK and terminal frontends
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
-src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
+src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion, paths confined to a directory
+src/plugin/                  LatticePlugin, LatticePluginRuntime (Lua, suet), LatticePluginManager, the host API, lattice-tallow-host.tlw
+src/sticker/                 LatticeSticker, LatticeStickerPack (local, MSC2545), LatticeStickerStore (import, search)
 clients/main.c               the `lattice` entry point: options, config load, backend registration
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita)
 clients/tui/                 LatticeTuiBackend (ncursesw)
@@ -123,15 +127,17 @@ tools/lattice-headless.sh    runs a command on a private headless Wayland displa
 tools/lattice-install-deps.sh distro package lists / installer
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/themes/                 reserved for shipped theme files
+data/plugins/examples/       example plugins: hello-lua, hello-tallow, shout
+data/stickers/examples/      an example local sticker pack
 tests/test-*.c               GTest suites (picked up automatically)
 docs/                        org-mode documentation
 deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
 ```
 
-- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry` and the active `LatticeTheme`, and will own accounts, the plugin manager and the sticker store as they land. A frontend receives one `LatticeApp` in `run()` and never constructs these itself.
+- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry`, the active `LatticeTheme`, the `LatticePluginManager` and the `LatticeStickerStore` (both lazy), and will own accounts as they land. A frontend receives one `LatticeApp` in `run()` and never constructs these itself. Plugin effects leave through `LatticeApp::plugin-send-message` and `::plugin-notification`; the sync layer connects to the former.
 - **matrix-glib** is built from `deps/matrix-glib` with `ORM_GLIB_DIR` pointing at `deps/orm-glib`, so the process has exactly one orm-glib. It stays a shared library (`libmatrix-glib-1.0.so.0`, copied beside our outputs and found through `$ORIGIN`) so the Matrix GTypes are registered once per process even when a consumer of liblattice also uses matrix-glib.
 - **yaml-glib** is linked statically and privately (`-Wl,--exclude-libs,libyaml-glib-1.0.a`): it is an implementation detail of config parsing and never clashes with a consumer's own copy.
-- **tallow** is vendored for the M4 plugin runtime (suet); it is not built yet.
+- **tallow** (`SUET=1`) is built as two static archives: the suet VM, and the Tallow runtime linked `--whole-archive` and exported (never `--exclude-libs`), because suet resolves runtime functions through `g_module_open(NULL)` and a process must hold exactly one runtime. Its standard library is read at run time from `$(DATADIR)/lattice/tallow-std` (installed) or `deps/tallow/std`.
 - Details, data flow and the dependency graph: `docs/architecture/index.org`.
 
 ## Configuration rules
@@ -172,7 +178,7 @@ deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm
 - Headers: one umbrella header `lattice.h`. Every other public header starts with `#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)` / `#error "Only <lattice.h> can be included directly."`. A new public header is added to `lattice.h`, to `PUBLIC_HEADERS` in the `Makefile`, and mentioned under `docs/` (`make docs-check`; the API table in `docs/architecture/api.org` is the place).
 - Prefer `g_autoptr()` / `g_autofree` and `g_steal_pointer()` for ownership.
 - **Zero warnings**: `make clean all`, `make tests` and the sanitizer build are warning-free. Fix the code; never silence a warning with `-Wno-*`, a pragma or a cast that hides a real type mismatch. (`-Wno-unused-parameter` in `config.mk` is the one standing exception and is not to be extended.)
-- **Enums are append-only**: `LatticeError`, `LatticeConfigType`, `LatticeConfigFlags` and `LatticeThemeVariant` values are never reordered, renumbered or removed.
+- **Enums are append-only**: `LatticeError`, `LatticeConfigType`, `LatticeConfigFlags`, `LatticeThemeVariant`, `LatticePluginState`, `LatticePluginHook` and `LatticeStickerUsage` values are never reordered, renumbered or removed.
 - **Abstract wrappers never report success for a missing vfunc.** `lattice_backend_run()` with no `run` is a `g_critical()` and exit status 1. Optional vfuncs have documented defaults (`is_available` defaults to available, `get_aliases` to none, `get_description` to empty); required ones (`get_name`, `run`) never silently succeed. New `GError`-returning wrappers report a missing vfunc as `LATTICE_ERROR_NOT_SUPPORTED`.
 - `g_return_if_fail()` / `g_return_val_if_fail()` are for programmer errors only, never for untrusted data (under `G_DEBUG=fatal-criticals` they abort the test run).
 - New public functions take `GError **error` as the last argument whenever they can fail on input.
@@ -223,7 +229,7 @@ The step-by-step procedure is `docs/development/release.org`.
 ## Workflow
 
 - Feature and bugfix work happens in git worktrees under `./trees/` (ignored by `.gitignore`), not in the main checkout: `git worktree add trees/<topic> -b <type>/<topic>`.
-- Commits follow Conventional Commits: `<type>[optional scope]: <description>`, `!` after the type for breaking changes. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`. Scopes in use: `config`, `theme`, `backend`, `app`, `gtk`, `tui`, `build`, `deps`, `docs`, `tests`.
+- Commits follow Conventional Commits: `<type>[optional scope]: <description>`, `!` after the type for breaking changes. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`. Scopes in use: `config`, `theme`, `backend`, `app`, `plugin`, `sticker`, `gtk`, `tui`, `build`, `deps`, `docs`, `tests`.
 - Documentation is updated in the same change as the code, never later. New public headers must appear under `docs/` (`make docs-check`); new options regenerate `docs/configuration/options.org` (`make config-files`); new security-flagged options are added to `docs/security/secure-defaults.org`; finished features flip their entry in `roadmap.org`.
 - Documentation is org-mode under `docs/` (this file is the one markdown exception). One paragraph per line; no hard wrapping.
 - Never commit secrets, `build/` or `trees/`.

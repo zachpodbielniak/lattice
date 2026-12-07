@@ -1,0 +1,78 @@
+#+title: Plugin and sticker sandboxing
+#+description: How lattice confines Lua and Tallow plugins and validates sticker packs: sandboxes, budgets, capabilities, path and archive checks, and the tests that pin them
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+Plugins are code the user installed from somewhere else; sticker packs are files a stranger made. Both are treated as hostile. This page lists every confinement and the test that pins it; the user-facing description is [[file:../plugins/index.org][plugins]] and [[file:../stickers/index.org][stickers]].
+
+* Plugin sandbox
+
+** What a plugin can reach
+
+Only the host API (=lattice.*=), and each call is checked against the plugin's grants in one place (=src/plugin/lattice-plugin-host.c=) for both runtimes. Capabilities are deny-by-default: granted only when =plugins.grants= lists =id:capability= *and* the manifest requested it. Message content reaches a plugin only through =message_received= and =before_send=, which are delivered only with =read_messages=.
+
+Never reachable, whatever is granted: tokens, passwords, keys, the store or its key, the config file (=config_get= reads =ui.*= only), other plugins' storage (one file per validated id), the filesystem, processes, the environment, FFI, GIR.
+
+** LuaJIT
+
+| Confinement | How | Test |
+|-------------+-----+------|
+| no files, processes, environment | =io=, =package=, =debug=, =ffi=, =jit= never opened; =os= reduced to =time=, =clock=, =date=; =dofile=, =loadfile=, =require=, =module= removed | =/plugin/lua/sandbox-escapes= (=io.open=, =io.popen=, =os.execute=, =os.getenv=, =os.remove=, =os.exit=, =require('ffi')=, =package=, =dofile=, =loadfile=, =ffi.C=, =jit.on=) |
+| no bytecode (LuaJIT does not verify it) | =load= / =loadstring= replaced by a mode-="t"= loader accepting strings only; =string.dump= removed; the entry compiled in mode ="t"= | =load_bytecode=, =loadstring_bytecode=, =load_reader=, =string_dump=, =string_dump_meta=; =/plugin/lua/bytecode-entry= |
+| no environment swapping or introspection | =getfenv=, =setfenv=, =debug= gone | =getfenv=, =setfenv=, =debug=, =debug_registry= |
+| no collector tuning | =collectgarbage= keeps =count=, =collect=, =step= | =gc_stop= |
+| host API not replaceable | =lattice= is a read-only proxy | =lattice_overwrite= |
+| instruction budget | JIT off, count hook; once over, the hook fires every instruction and the call fails even if the error was caught | =/plugin/lua/instruction-limit= (plain loop, loop inside =pcall=, loop in the chunk) |
+| memory limit | custom allocator over the whole state; a call that hit it fails even if caught | =/plugin/lua/memory-limit= (growing table, one 64 MiB string under =pcall=) |
+| no unwinding into lattice | every call under =lua_pcall= with a traceback handler; C functions free before raising | ASan/UBSan release gate |
+
+** suet (Tallow)
+
+| Confinement | How | Test |
+|-------------+-----+------|
+| no files, processes, environment | =sandbox= on, no Tallow capability granted | =/plugin/suet/sandbox= (=read_file=, =write_file=, =run_command= get =sandbox: denied=; =getenv= ends the call) |
+| no GIR (so no GIO networking) | =restrict-gir= on, empty allowlist | =/plugin/suet/no-gir= |
+| step budget | =max-steps= per call | =/plugin/suet/step-limit= |
+| memory limit | =max-memory= over the heap | =/plugin/suet/memory-limit= |
+| call depth | =max-depth= 1000 | — |
+| entry points checked | =plugin_register= required; hook signatures checked at load | =/plugin/suet/load-checks= |
+| output contained | =print= goes to lattice's log | — |
+
+** Manifest and paths
+
+| Check | Test |
+|-------+------|
+| strict schema: unknown keys, runtimes, capabilities, hooks refused; ids =[a-z0-9-]{1,64}=; strings without control characters; 64 KiB cap; UTF-8 | =/plugin/manifest/bad-ids=, =unknown-runtime=, =malformed= |
+| =entry= relative, no =..= / =.= / =~=, resolved through symlinks inside the plugin directory | =/plugin/manifest/path-traversal=, =symlink-escape= |
+| the manifest itself a regular file inside the directory | =/plugin/manifest/manifest-symlink= |
+
+** Effects and isolation
+
+| Rule | Test |
+|------+------|
+| an ungranted call is =LATTICE_ERROR_DENIED=, catchable, and leaves the plugin loaded | =/plugin/lua/capabilities=, =/plugin/suet/host-functions= |
+| at most 5 messages per call; room ids validated; notification text reduced to plain one-line text | =/plugin/lua/capabilities= |
+| effects queued during a call and emitted after it, so handlers cannot re-enter a running VM; dispatch refused while a call runs | — |
+| a crash, a budget or a memory overrun unloads that plugin only; the others keep running | =/plugin/lua/error-isolation=, =/plugin/lua/before-send-chain= |
+| storage: per-plugin JSON, =0600= in =0700=, atomic, 256 KiB cap, corrupt files refused | =/plugin/lua/storage= |
+| =config_get= limited to =ui.*= | =/plugin/lua/config-get= |
+| logs name the plugin and hook, never the failure text (it may quote message content) | review |
+
+* Sticker packs
+
+| Check | Test |
+|-------+------|
+| image type by magic bytes only (PNG, JPEG, GIF, WebP), dimensions from the header, 1 to 4096 per side, no decoding | =/sticker/probe= |
+| size cap (=stickers.max_size_kb=) before reading | =/sticker/pack/invalid-images= |
+| image paths resolved through symlinks inside the pack | =/sticker/pack/invalid-images= |
+| remote images =mxc://= only; =http(s)://= avatars and images dropped | =/sticker/mxc-uris=, =/sticker/msc2545/roundtrip=, =/sticker/msc2545/malformed= |
+| shortcodes =[A-Za-z0-9_+.-]{1,100}= | =/sticker/shortcodes= |
+| import: re-probed copies under lattice's names, generated =pack.yaml= with escaped values, staging directory renamed into place, nothing left on failure | =/sticker/store/import-dir= |
+| =.zip=: regular files only, no absolute paths or =..= (=LATTICE_ERROR_DENIED=, nothing written), per-entry and total caps, entry-count cap | =/sticker/store/import-zip= |
+
+* Residual risks
+
+- LuaJIT and suet are large C code bases; a memory-safety bug in either is a sandbox escape. Both are built with the project's hardening flags (suet from the pinned =deps/tallow=), and lattice links the system LuaJIT.
+- The instruction and step budgets count VM instructions, not time spent inside one C library call: a pathological Lua pattern (=string.find= with heavy backtracking over a long subject) or a huge =string.rep= runs in C and is bounded only by the memory limit and its own algorithm. A wall-clock watchdog would need the plugin call off the main thread; it is future work. Host calls are short and bounded by their own input caps.
+- A plugin granted =read_messages= and =send_messages= can forward what it reads to any room the user is in. Grants are per plugin and explicit; the grant UI (planned) must say so.
+- =lattice.log= lets a plugin with =read_messages= write message content into the info log; info is off unless =G_MESSAGES_DEBUG= or =logging.level: info= asks for it.

@@ -1,0 +1,23 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - hello-tallow: registers /hello-tallow
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * Loading a Tallow plugin runs nothing; lattice calls plugin_register()
+ * once, the only time register_command() is allowed.  Every hook is
+ * `fn on_<hook>(ev: Event) -> own ?str`; for a command the text returned
+ * is shown to the user, never sent.
+ */
+import lattice;
+
+fn plugin_register() {
+	register_command("hello-tallow", "Say hello from Tallow: /hello-tallow [name]");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	if ev.args == "" {
+		return some "Hello, world!".dup();
+	}
+	return some "Hello, ${ev.args}!".dup();
+}

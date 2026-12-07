@@ -38,8 +38,10 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
 | config | =src/config/= | the option schema, =LatticeConfig= | util, yaml-glib |
 | theme | =src/theme/= | =LatticeTheme=, built-in palettes, structural CSS | core |
 | backend | =src/backend/= | =LatticeBackend=, =LatticeBackendRegistry= | core |
-| util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()= | GLib |
-| (planned) account, sync, models, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
+| util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= | GLib |
+| plugin | =src/plugin/= | =LatticePlugin=, =LatticePluginRuntime= (=LatticeLuaRuntime=, =LatticeSuetRuntime=), =LatticePluginManager=, the shared host API | core, config, util, LuaJIT, suet, yaml-glib, json-glib |
+| sticker | =src/sticker/= | =LatticeSticker=, =LatticeStickerPack=, =LatticeStickerStore= | core, config, util, yaml-glib, json-glib, libarchive |
+| (planned) account, sync, models | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
 | frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend= | =<lattice.h>= and one toolkit |
 
 Rules, enforced by =make layering-check= (grep over the tree, part of the release gate):
@@ -58,7 +60,9 @@ The build enforces the same from the other side: client objects are compiled wit
 - the =LatticeConfig= (property =config=, construct-only);
 - the =LatticeBackendRegistry= (empty until the binary or a downstream program registers frontends);
 - the active =LatticeTheme= (property =theme=, read-only, notifies on change);
-- later: accounts, the plugin manager, the sticker store.
+- the =LatticePluginManager= (=lattice_app_get_plugins()=, made lazily; plugins load on =lattice_plugin_manager_load_all()=), whose outbound messages and notifications the app re-emits as =plugin-send-message= and =plugin-notification= for the sync layer and the frontends;
+- the =LatticeStickerStore= (=lattice_app_get_stickers()=, made lazily; local packs load on first use);
+- later: accounts.
 
 A frontend receives the app in =run()= and never constructs these itself. Theme handling shows the pattern every later feature follows:
 
@@ -116,11 +120,13 @@ lattice (binary) ── liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.
         │                               │        ├── orm-glib (static inside matrix-glib; built from lattice's deps/orm-glib)
         │                               │        └── vodozemac shim (static inside matrix-glib)
         │                               ├── libyaml-glib-1.0.a (static, --exclude-libs: private)
+        │                               ├── libtallow-suet-1.0.a + libtallow-rt-1.0.a (SUET=1; the runtime whole and exported)
+        │                               ├── luajit-5.1 (LUA=1), libarchive (ARCHIVE=1), libffi, girepository-2.0 (SUET=1)
         │                               └── glib-2.0, gobject-2.0, gio-2.0, gmodule-2.0, json-glib-1.0,
         │                                   yaml-0.1, libsoup-3.0, libcmark
         ├── gtk4, libadwaita-1 (GTK=1)
         └── ncursesw (TUI=1)
-deps/tallow ── vendored for the M4 plugin runtime (suet); not built yet
+deps/tallow ── built for the Tallow plugin runtime (suet), SUET=1
 #+end_example
 
 ** Why matrix-glib is a shared library
@@ -140,7 +146,7 @@ yaml-glib is an implementation detail of =LatticeConfig= (the comment-capturing 
 | =deps/matrix-glib= | =v0.0.1= | =make deps=, shared | protocol and E2EE |
 | =deps/orm-glib= | =v0.2.1= | by matrix-glib | SQLCipher store |
 | =deps/yaml-glib= | an untagged master commit | =make deps=, static | config parsing with comments |
-| =deps/tallow= | =v0.37.0= | not yet | Tallow plugins on suet (M4) |
+| =deps/tallow= | =v0.37.0= | =make deps= (=SUET=1=), static: runtime and VM | Tallow plugins on suet |
 
 Dependencies are always built release with sanitizers off (=DEP_MAKEFLAGS=), even in a =DEBUG=1 ASAN=1= build of lattice. Pins change only deliberately; see [[file:../development/release.org][release.org]].
 

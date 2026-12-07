@@ -64,6 +64,6 @@ help:
 		for (j = 1; j <= n; j++) { if (t[j] == "" || t[j] ~ /\$$/ || seen[t[j]]++) continue; \
 		printf "  %-17s %s\n", t[j], (desc == "" ? "(undocumented)" : desc); } }' Makefile rules.mk
 	@echo ""
-	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 PREFIX=/path"
+	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PREFIX=/path"
 
 -include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)

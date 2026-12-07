@@ -47,6 +47,9 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =GTK=0= or =GTK=1= | 1 if =gtk4= and =libadwaita-1= are found by pkg-config | build the GTK frontend (=-DLATTICE_HAVE_GTK=1=) |
 | =TUI=0= or =TUI=1= | 1 if =ncursesw= is found | build the terminal frontend (=-DLATTICE_HAVE_TUI=1=) |
 | =GIR=0= or =GIR=1= | 1 if =g-ir-scanner= exists, forced 0 under =ASAN= / =UBSAN= | build the GIR and typelib |
+| =LUA=0= or =LUA=1= | 1 if =luajit= is found by pkg-config | Lua plugins on LuaJIT (=-DLATTICE_HAVE_LUA=1=); without it Lua plugins fail with =LATTICE_ERROR_NOT_SUPPORTED= |
+| =SUET=0= or =SUET=1= | 1 if =libffi=, =gmodule-2.0= and =girepository-2.0= are found | Tallow plugins on suet (=-DLATTICE_HAVE_SUET=1=): builds =deps/tallow='s runtime and VM archives and links them into liblattice |
+| =ARCHIVE=0= or =ARCHIVE=1= | 1 if =libarchive= is found | =.zip= sticker pack import (=-DLATTICE_HAVE_ARCHIVE=1=); without it only directories import |
 | =DEBUG=1= | 0 | =-O0 -g3 -DLATTICE_DEBUG=, output in =build/debug/=; release is =-O2 -g -DNDEBUG -D_FORTIFY_SOURCE=3= |
 | =ASAN=1= | 0 | AddressSanitizer |
 | =UBSAN=1= | 0 | UndefinedBehaviorSanitizer, non-recoverable |
@@ -101,7 +104,7 @@ The submodules under =deps/= are built by lattice's make with =DEBUG=0 ASAN=0 UB
 - *yaml-glib* — =make -C deps/yaml-glib lib= produces =libyaml-glib-1.0.a=, linked into liblattice with =-Wl,--exclude-libs,libyaml-glib-1.0.a= (private).
 - *matrix-glib* — =make -C deps/matrix-glib ORM_GLIB_DIR=<abs>/deps/orm-glib GIR=0 all= produces =libmatrix-glib-1.0.so.0=, which liblattice links as a shared library. Building it needs its own dependencies (Rust for the vodozemac shim, OpenSSL, SQLCipher); see its =README.org=.
 - *orm-glib* — not built by lattice directly; matrix-glib builds it from =deps/orm-glib=.
-- *tallow* — vendored for the M4 plugin runtime; =config.mk= already records the sub-make options (=HAVE_GMP=0 HAVE_DEX=0 LUA=none GCCJIT=0=), but nothing builds it yet.
+- *tallow* — with =SUET=1=, =make -C deps/tallow DEBUG=0 ASAN=0 UBSAN=0 HAVE_GMP=0 HAVE_DEX=0 LUA=none GCCJIT=0 runtime suet= produces =libtallow-rt-1.0.a= and =libtallow-suet-1.0.a= (about a minute the first time: it bootstraps the Tallow compiler). The runtime's optional features are off, so the archives need nothing but GLib, libffi and girepository. liblattice links the VM archive normally and the runtime archive with =-Wl,--whole-archive ... -Wl,--no-whole-archive= and does *not* hide it with =--exclude-libs=: suet resolves the runtime's functions through =g_module_open(NULL)=, so they must be exported, and there must be exactly one runtime per process. The Tallow standard library is read at run time from =$(DATADIR)/lattice/tallow-std= (=make install= copies =deps/tallow/std= there) or, in a build tree, from =deps/tallow/std=. The =lattice= Tallow host module (=src/plugin/lattice-tallow-host.tlw=) is embedded as =build/<type>/lattice-tallow-host.h=.
 
 Why matrix-glib is shared and yaml-glib private: [[file:../architecture/index.org][architecture]].
 

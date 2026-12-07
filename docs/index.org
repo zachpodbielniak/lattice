@@ -21,11 +21,12 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).
 - [[file:themes/index.org][Themes]] — built-in palettes, colour names, user themes, =style.css=, the terminal colour mapping.
 - [[file:backends/index.org][Backends]] — the =LatticeBackend= contract, selection precedence and fallback, writing a new backend.
-- [[file:plugins/index.org][Plugins]] — Lua and Tallow plugins, sandbox and capabilities (planned, M4).
-- [[file:stickers/index.org][Stickers]] — local packs and MSC2545 packs (planned, M4).
+- [[file:plugins/index.org][Plugins]] — Lua and Tallow plugins: manifest, host API, sandbox, capabilities, hooks.
+- [[file:stickers/index.org][Stickers]] — local packs, MSC2545 packs, import and search.
 - [[file:security/index.org][Security]]
   - [[file:security/threat-model.org][threat-model.org]] — assets, adversaries, trust boundaries, mitigations.
   - [[file:security/secure-defaults.org][secure-defaults.org]] — every security-flagged option and why its default is what it is.
+  - [[file:security/plugin-sandbox.org][plugin-sandbox.org]] — how plugins are confined and sticker packs validated, with the test for each rule.
   - [[file:security/headless-testing.org][headless-testing.org]] — how GUI runs are kept off the developer's display.
 - [[file:development/index.org][Development]]
   - [[file:development/building.org][building.org]] — make targets, options, outputs, dependencies, GIR, install layout.

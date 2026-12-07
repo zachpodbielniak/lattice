@@ -1,0 +1,1233 @@
+/* lattice-plugin-manager.c - discovery, grants, hooks and commands
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The plugin manager is owned by LatticeApp (lattice_app_get_plugins()).
+ * It:
+ *
+ * - discovers plugin directories in plugins.dirs, then
+ *   $XDG_DATA_HOME/lattice/plugins, then $(DATADIR)/lattice/plugins; the
+ *   first plugin with a given id wins, later ones are reported shadowed;
+ * - honours plugins.enabled (none loaded) and plugins.disabled;
+ * - grants capabilities from plugins.grants ("id:capability"), and only
+ *   those the manifest also requested: deny by default;
+ * - loads each plugin in its own runtime (one sandbox per plugin);
+ * - dispatches typed hooks and runs /commands;
+ * - isolates failures: a plugin whose call crashes, loops past its budget
+ *   or overruns its memory is unloaded and marked FAILED with the reason,
+ *   and every other plugin keeps running.  Host-API refusals
+ *   (LATTICE_ERROR_DENIED, invalid arguments) fail the call only.
+ *
+ * Outbound effects (::send-message, ::notification) are queued while a plugin
+ * runs and emitted after its call returns, so a handler can never re-enter
+ * a plugin's VM mid-call.  Hook dispatch is not re-entrant either: a
+ * dispatch from inside a signal handler of a running dispatch is refused.
+ *
+ * Logs name plugins, hooks and the kind of failure, never message content.
+ */
+
+#include "lattice.h"
+#include "plugin/lattice-plugin-private.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* a registered /command */
+typedef struct
+{
+	LatticePlugin *plugin;      /* borrowed: plugins live in self->plugins */
+	gchar         *description;
+} CommandEntry;
+
+static void
+command_entry_free(
+	gpointer data
+){
+	CommandEntry *entry = data;
+
+	g_free(entry->description);
+	g_free(entry);
+}
+
+/* an effect queued while a plugin runs */
+typedef struct
+{
+	gboolean  is_notify;
+	gchar    *plugin_id;
+	gchar    *a;             /* room id or title */
+	gchar    *b;             /* text or body */
+} PendingEffect;
+
+static void
+pending_effect_free(
+	gpointer data
+){
+	PendingEffect *effect = data;
+
+	g_free(effect->plugin_id);
+	g_free(effect->a);
+	g_free(effect->b);
+	g_free(effect);
+}
+
+/**
+ * LatticePluginManager:
+ *
+ * Discovers, loads and runs plugins, and isolates their failures.
+ */
+struct _LatticePluginManager
+{
+	GObject         parent_instance;
+
+	LatticeConfig  *config;
+	GListStore     *plugins;      /* LatticePlugin, discovery order */
+	GHashTable     *commands;     /* name -> CommandEntry */
+	GPtrArray      *warnings;
+	GStrv           search_path;  /* NULL: the default */
+	GPtrArray      *pending;      /* PendingEffect, while a call runs */
+	gboolean        loaded;
+	guint           depth;        /* plugin calls in progress */
+};
+
+G_DEFINE_FINAL_TYPE(LatticePluginManager, lattice_plugin_manager, G_TYPE_OBJECT)
+
+enum
+{
+	SIGNAL_SEND_MESSAGE,
+	SIGNAL_NOTIFY,
+	SIGNAL_PLUGIN_FAILED,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
+
+static void
+lattice_plugin_manager_dispose(
+	GObject *object
+){
+	LatticePluginManager *self;
+
+	self = LATTICE_PLUGIN_MANAGER(object);
+	lattice_plugin_manager_unload_all(self);
+	g_clear_object(&self->plugins);
+	g_clear_object(&self->config);
+	G_OBJECT_CLASS(lattice_plugin_manager_parent_class)->dispose(object);
+}
+
+static void
+lattice_plugin_manager_finalize(
+	GObject *object
+){
+	LatticePluginManager *self;
+
+	self = LATTICE_PLUGIN_MANAGER(object);
+	g_hash_table_unref(self->commands);
+	g_ptr_array_unref(self->warnings);
+	g_ptr_array_unref(self->pending);
+	g_strfreev(self->search_path);
+	G_OBJECT_CLASS(lattice_plugin_manager_parent_class)->finalize(object);
+}
+
+static void
+lattice_plugin_manager_class_init(
+	LatticePluginManagerClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->dispose = lattice_plugin_manager_dispose;
+	object_class->finalize = lattice_plugin_manager_finalize;
+
+	/**
+	 * LatticePluginManager::send-message:
+	 * @self: the manager
+	 * @plugin_id: the plugin sending
+	 * @room_id: the target room
+	 * @text: the message body (plain text)
+	 *
+	 * A plugin holding `send_messages` asked to send a message as the
+	 * user.  The sync layer connects here; nothing is sent otherwise.
+	 * Emitted after the plugin's call returned.
+	 */
+	signals[SIGNAL_SEND_MESSAGE] = g_signal_new("send-message", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                            0, NULL, NULL, NULL, G_TYPE_NONE, 3,
+	                                            G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+	/**
+	 * LatticePluginManager::notification:
+	 * @self: the manager
+	 * @plugin_id: the plugin notifying
+	 * @title: the title, one line of plain text
+	 * @body: the body, plain text without control characters
+	 *
+	 * A plugin holding `notify` asked for a notification.  Emitted after
+	 * the plugin's call returned.
+	 */
+	signals[SIGNAL_NOTIFY] = g_signal_new("notification", G_TYPE_FROM_CLASS(klass),
+	                                      G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	                                      G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+	/**
+	 * LatticePluginManager::plugin-failed:
+	 * @self: the manager
+	 * @plugin: the plugin, now %LATTICE_PLUGIN_STATE_FAILED
+	 *
+	 * A loaded plugin crashed, ran past its budget or overran its memory
+	 * and was unloaded; lattice_plugin_get_state_reason() says why.
+	 */
+	signals[SIGNAL_PLUGIN_FAILED] = g_signal_new("plugin-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                             0, NULL, NULL, NULL, G_TYPE_NONE, 1, LATTICE_TYPE_PLUGIN);
+}
+
+static void
+lattice_plugin_manager_init(
+	LatticePluginManager *self
+){
+	self->plugins = g_list_store_new(LATTICE_TYPE_PLUGIN);
+	self->commands = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, command_entry_free);
+	self->warnings = g_ptr_array_new_with_free_func(g_free);
+	self->pending = g_ptr_array_new_with_free_func(pending_effect_free);
+}
+
+/**
+ * lattice_plugin_manager_new:
+ * @config: (nullable): the configuration (`plugins.*`); %NULL for defaults
+ *
+ * A manager with nothing loaded; call lattice_plugin_manager_load_all().
+ *
+ * Returns: (transfer full): a new #LatticePluginManager
+ */
+LatticePluginManager *
+lattice_plugin_manager_new(
+	LatticeConfig *config
+){
+	LatticePluginManager *self;
+
+	self = g_object_new(LATTICE_TYPE_PLUGIN_MANAGER, NULL);
+	self->config = config != NULL ? g_object_ref(config) : lattice_config_new();
+	return self;
+}
+
+/**
+ * lattice_plugin_manager_get_config:
+ * @self: a #LatticePluginManager
+ *
+ * Returns: (transfer none): the configuration
+ */
+LatticeConfig *
+lattice_plugin_manager_get_config(
+	LatticePluginManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	return self->config;
+}
+
+/**
+ * lattice_plugin_manager_set_search_path:
+ * @self: a #LatticePluginManager
+ * @dirs: (nullable) (array zero-terminated=1): directories to search, in
+ *   order, or %NULL for the default
+ *
+ * Replaces the plugin search path (tests, portable installs).  The
+ * default is `plugins.dirs`, `$XDG_DATA_HOME/lattice/plugins`, then the
+ * system directory.  Takes effect at the next load.
+ */
+void
+lattice_plugin_manager_set_search_path(
+	LatticePluginManager *self,
+	const gchar * const  *dirs
+){
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	g_strfreev(self->search_path);
+	self->search_path = dirs != NULL ? g_strdupv((gchar **)dirs) : NULL;
+}
+
+/**
+ * lattice_plugin_manager_get_search_path:
+ * @self: a #LatticePluginManager
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the directories
+ *   searched for plugins, in order (`~` expanded)
+ */
+gchar **
+lattice_plugin_manager_get_search_path(
+	LatticePluginManager *self
+){
+	g_auto(GStrv) configured = NULL;
+	GStrvBuilder *builder;
+	GStrv result;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	if (self->search_path != NULL)
+		return g_strdupv(self->search_path);
+
+	builder = g_strv_builder_new();
+	configured = lattice_config_get_string_list(self->config, "plugins.dirs");
+	for (i = 0; configured != NULL && configured[i] != NULL; i++)
+	{
+		if (*configured[i] != '\0')
+			g_strv_builder_take(builder, lattice_path_expand(configured[i]));
+	}
+	g_strv_builder_take(builder, g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL));
+	g_strv_builder_take(builder, g_build_filename(LATTICE_DATADIR, "plugins", NULL));
+	result = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return result;
+}
+
+static void
+add_warning(
+	LatticePluginManager *self,
+	const gchar          *format,
+	...
+) G_GNUC_PRINTF(2, 3);
+
+static void
+add_warning(
+	LatticePluginManager *self,
+	const gchar          *format,
+	...
+){
+	va_list args;
+	gchar *text;
+
+	va_start(args, format);
+	text = g_strdup_vprintf(format, args);
+	va_end(args);
+	g_ptr_array_add(self->warnings, text);
+}
+
+/* ── effects ─────────────────────────────────────────────────────────── */
+
+static void
+flush_effects(
+	LatticePluginManager *self
+){
+	g_autoptr(GPtrArray) effects = NULL;
+	guint i;
+
+	if (self->depth > 0 || self->pending->len == 0)
+		return;
+	effects = g_steal_pointer(&self->pending);
+	self->pending = g_ptr_array_new_with_free_func(pending_effect_free);
+	for (i = 0; i < effects->len; i++)
+	{
+		PendingEffect *e = g_ptr_array_index(effects, i);
+
+		if (e->is_notify)
+			g_signal_emit(self, signals[SIGNAL_NOTIFY], 0, e->plugin_id, e->a, e->b);
+		else
+			g_signal_emit(self, signals[SIGNAL_SEND_MESSAGE], 0, e->plugin_id, e->a, e->b);
+	}
+}
+
+static void
+queue_effect(
+	LatticePluginManager *self,
+	gboolean              is_notify,
+	LatticePlugin        *plugin,
+	const gchar          *a,
+	const gchar          *b
+){
+	PendingEffect *effect;
+
+	effect = g_new0(PendingEffect, 1);
+	effect->is_notify = is_notify;
+	effect->plugin_id = g_strdup(lattice_plugin_get_id(plugin));
+	effect->a = g_strdup(a);
+	effect->b = g_strdup(b);
+	g_ptr_array_add(self->pending, effect);
+	flush_effects(self);
+}
+
+void
+lattice_plugin_manager_emit_send_message(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *room_id,
+	const gchar          *text
+){
+	queue_effect(self, FALSE, plugin, room_id, text);
+}
+
+void
+lattice_plugin_manager_emit_notify(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *title,
+	const gchar          *body
+){
+	queue_effect(self, TRUE, plugin, title, body);
+}
+
+/* ── commands ────────────────────────────────────────────────────────── */
+
+gboolean
+lattice_plugin_manager_add_command(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *name,
+	const gchar           *description,
+	GError               **error
+){
+	CommandEntry *entry;
+
+	entry = g_hash_table_lookup(self->commands, name);
+	if (entry != NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "/%s is already registered by %s", name,
+		            lattice_plugin_get_id(entry->plugin));
+		return FALSE;
+	}
+	entry = g_new0(CommandEntry, 1);
+	entry->plugin = plugin;
+	entry->description = g_strdup(description);
+	g_hash_table_insert(self->commands, g_strdup(name), entry);
+	lattice_plugin_add_command(plugin, name);
+	return TRUE;
+}
+
+static gboolean
+command_owned_by(
+	gpointer key,
+	gpointer value,
+	gpointer user_data
+){
+	(void)key;
+	return ((CommandEntry *)value)->plugin == user_data;
+}
+
+static void
+remove_commands_of(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin
+){
+	g_hash_table_foreach_remove(self->commands, command_owned_by, plugin);
+	lattice_plugin_clear_commands(plugin);
+}
+
+/* ── failure isolation ───────────────────────────────────────────────── */
+
+/*
+ * fail_plugin:
+ *
+ * Unloads a plugin whose call crashed or overran a limit and records why.
+ * The log line names the plugin and hook only: the reason can quote the
+ * plugin's own data, which may be message content.
+ */
+static void
+fail_plugin(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *what,
+	const gchar          *reason
+){
+	LatticePluginRuntime *runtime;
+
+	runtime = lattice_plugin_get_runtime_object(plugin);
+	if (runtime != NULL)
+		lattice_plugin_runtime_unload(runtime);
+	lattice_plugin_set_runtime_object(plugin, NULL);
+	remove_commands_of(self, plugin);
+	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, reason);
+	g_message("plugin %s failed in %s and was disabled for this session", lattice_plugin_get_id(plugin), what);
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_FAILED], 0, plugin);
+}
+
+/*
+ * call_plugin:
+ *
+ * One hook call with its context set up, its veto collected and its
+ * failure handled: LATTICE_ERROR_PLUGIN disables the plugin; any other
+ * error (a host refusal) fails the call only.
+ */
+static gboolean
+call_plugin(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	LatticePluginHook      hook,
+	GVariant              *payload,
+	GVariant             **result,
+	gboolean              *vetoed,
+	gchar                **veto_reason,
+	GError               **error
+){
+	g_autoptr(GError) local = NULL;
+	g_autoptr(GVariant) out = NULL;
+	g_autofree gchar *reason = NULL;
+	LatticePluginRuntime *runtime;
+	gboolean ok;
+
+	runtime = lattice_plugin_get_runtime_object(plugin);
+	if (runtime == NULL || lattice_plugin_get_state(plugin) != LATTICE_PLUGIN_STATE_LOADED)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "plugin %s is not loaded",
+		            lattice_plugin_get_id(plugin));
+		return FALSE;
+	}
+
+	g_object_ref(plugin);
+	g_object_ref(runtime);
+	self->depth++;
+	lattice_plugin_begin_call(plugin, (gint)hook, FALSE);
+	ok = lattice_plugin_runtime_call_hook(runtime, hook, payload, &out, &local);
+	if (lattice_plugin_take_veto(plugin, &reason) && vetoed != NULL)
+	{
+		*vetoed = TRUE;
+		if (veto_reason != NULL)
+			*veto_reason = g_steal_pointer(&reason);
+	}
+	lattice_plugin_end_call(plugin);
+	self->depth--;
+	g_object_unref(runtime);
+
+	if (!ok)
+	{
+		if (g_error_matches(local, LATTICE_ERROR, LATTICE_ERROR_PLUGIN))
+			fail_plugin(self, plugin, lattice_plugin_hook_get_function(hook), local->message);
+		else
+			g_info("plugin %s: %s refused a host call", lattice_plugin_get_id(plugin),
+			       lattice_plugin_hook_get_function(hook));
+		g_propagate_error(error, g_steal_pointer(&local));
+	}
+	else if (result != NULL)
+		*result = g_steal_pointer(&out);
+	g_object_unref(plugin);
+	flush_effects(self);
+	return ok;
+}
+
+/* ── loading ─────────────────────────────────────────────────────────── */
+
+/*
+ * parse_grants:
+ *
+ * plugins.grants as id -> GPtrArray of capabilities; malformed entries
+ * and unknown capabilities are warnings and grant nothing.
+ */
+static GHashTable *
+parse_grants(
+	LatticePluginManager *self
+){
+	g_auto(GStrv) entries = NULL;
+	GHashTable *grants;
+	guint i;
+
+	grants = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
+	entries = lattice_config_get_string_list(self->config, "plugins.grants");
+	for (i = 0; entries != NULL && entries[i] != NULL; i++)
+	{
+		g_auto(GStrv) parts = g_strsplit(entries[i], ":", 2);
+		GPtrArray *caps;
+
+		if (g_strv_length(parts) != 2 || !lattice_plugin_validate_id(parts[0], NULL) ||
+		    !lattice_plugin_capability_is_known(parts[1]))
+		{
+			add_warning(self, "plugins.grants: ignoring \"%s\" (expected plugin-id:capability)", entries[i]);
+			continue;
+		}
+		caps = g_hash_table_lookup(grants, parts[0]);
+		if (caps == NULL)
+		{
+			caps = g_ptr_array_new_with_free_func(g_free);
+			g_hash_table_insert(grants, g_strdup(parts[0]), caps);
+		}
+		g_ptr_array_add(caps, g_strdup(parts[1]));
+	}
+	return grants;
+}
+
+/*
+ * apply_grants:
+ *
+ * What the plugin gets: each requested capability that is also granted.
+ * A grant for something the manifest did not request is a warning.
+ */
+static void
+apply_grants(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	GHashTable           *grants
+){
+	g_auto(GStrv) requested = NULL;
+	GPtrArray *given;
+	GStrvBuilder *builder;
+	GStrv granted;
+	guint i;
+
+	requested = lattice_plugin_get_requested_capabilities(plugin);
+	given = g_hash_table_lookup(grants, lattice_plugin_get_id(plugin));
+	builder = g_strv_builder_new();
+	for (i = 0; given != NULL && i < given->len; i++)
+	{
+		const gchar *cap = g_ptr_array_index(given, i);
+
+		if (g_strv_contains((const gchar * const *)requested, cap))
+			g_strv_builder_add(builder, cap);
+		else
+			add_warning(self, "plugins.grants: %s does not request \"%s\"; not granted",
+			            lattice_plugin_get_id(plugin), cap);
+	}
+	granted = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	lattice_plugin_set_granted(plugin, (const gchar * const *)granted);
+	g_strfreev(granted);
+}
+
+/*
+ * discover:
+ *
+ * Every valid plugin directory on the search path, first id wins.
+ * Subdirectories are visited in name order so the result is stable.
+ */
+static void
+discover(
+	LatticePluginManager *self,
+	GPtrArray            *found
+){
+	g_auto(GStrv) path = NULL;
+	g_autoptr(GHashTable) seen = NULL;
+	guint i;
+
+	seen = g_hash_table_new(g_str_hash, g_str_equal);
+	path = lattice_plugin_manager_get_search_path(self);
+	for (i = 0; path[i] != NULL; i++)
+	{
+		g_autoptr(GDir) dir = NULL;
+		g_autoptr(GPtrArray) names = NULL;
+		const gchar *name;
+		guint j;
+
+		dir = g_dir_open(path[i], 0, NULL);
+		if (dir == NULL)
+			continue;
+		names = g_ptr_array_new_with_free_func(g_free);
+		while ((name = g_dir_read_name(dir)) != NULL)
+		{
+			if (name[0] != '.')
+				g_ptr_array_add(names, g_strdup(name));
+		}
+		g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
+		for (j = 0; j < names->len; j++)
+		{
+			g_autofree gchar *full = g_build_filename(path[i], g_ptr_array_index(names, j), NULL);
+			g_autoptr(GError) error = NULL;
+			LatticePlugin *plugin;
+
+			if (!g_file_test(full, G_FILE_TEST_IS_DIR))
+				continue;
+			plugin = lattice_plugin_new_from_dir(full, &error);
+			if (plugin == NULL)
+			{
+				add_warning(self, "%s", error->message);
+				continue;
+			}
+			if (g_hash_table_contains(seen, lattice_plugin_get_id(plugin)))
+			{
+				add_warning(self, "%s: plugin id \"%s\" is already provided by an earlier directory; skipped",
+				            full, lattice_plugin_get_id(plugin));
+				g_object_unref(plugin);
+				continue;
+			}
+			g_ptr_array_add(found, plugin);
+			g_hash_table_add(seen, (gpointer)lattice_plugin_get_id(plugin));
+		}
+	}
+}
+
+/*
+ * load_one:
+ *
+ * One plugin into its own runtime, its registration run.  A failure is
+ * recorded on the plugin (FAILED, with the reason); nothing else changes.
+ */
+static void
+load_one(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin
+){
+	g_autoptr(LatticePluginRuntime) runtime = NULL;
+	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	runtime = lattice_plugin_runtime_new_for_name(lattice_plugin_get_runtime(plugin), self->config, &error);
+	if (runtime == NULL)
+	{
+		lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, error->message);
+		add_warning(self, "plugin %s: %s", lattice_plugin_get_id(plugin), error->message);
+		return;
+	}
+
+	self->depth++;
+	lattice_plugin_begin_call(plugin, -1, TRUE);
+	ok = lattice_plugin_runtime_load(runtime, plugin, &error);
+	lattice_plugin_take_veto(plugin, NULL);
+	lattice_plugin_end_call(plugin);
+	self->depth--;
+
+	if (!ok)
+	{
+		remove_commands_of(self, plugin);
+		lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, error->message);
+		add_warning(self, "plugin %s failed to load", lattice_plugin_get_id(plugin));
+		g_ptr_array_set_size(self->pending, 0);
+		return;
+	}
+	lattice_plugin_set_runtime_object(plugin, runtime);
+	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_LOADED, NULL);
+	flush_effects(self);
+}
+
+/**
+ * lattice_plugin_manager_load_all:
+ * @self: a #LatticePluginManager
+ *
+ * Unloads everything, then discovers and loads every plugin on the search
+ * path, honouring `plugins.enabled`, `plugins.disabled` and
+ * `plugins.grants`.  Never fails as a whole: each plugin's outcome is its
+ * state, and problems found on the way are in
+ * lattice_plugin_manager_get_warnings().
+ */
+void
+lattice_plugin_manager_load_all(
+	LatticePluginManager *self
+){
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GHashTable) grants = NULL;
+	g_auto(GStrv) disabled = NULL;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	g_return_if_fail(self->depth == 0);
+
+	lattice_plugin_manager_unload_all(self);
+	self->loaded = TRUE;
+	if (!lattice_config_get_boolean(self->config, "plugins.enabled"))
+		return;
+
+	found = g_ptr_array_new_with_free_func(g_object_unref);
+	discover(self, found);
+	grants = parse_grants(self);
+	disabled = lattice_config_get_string_list(self->config, "plugins.disabled");
+
+	for (i = 0; i < found->len; i++)
+	{
+		LatticePlugin *plugin = g_ptr_array_index(found, i);
+
+		lattice_plugin_set_manager(plugin, self);
+		g_list_store_append(self->plugins, plugin);
+		if (disabled != NULL && g_strv_contains((const gchar * const *)disabled, lattice_plugin_get_id(plugin)))
+		{
+			lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, "listed in plugins.disabled");
+			continue;
+		}
+		apply_grants(self, plugin, grants);
+		load_one(self, plugin);
+	}
+}
+
+/**
+ * lattice_plugin_manager_unload_all:
+ * @self: a #LatticePluginManager
+ *
+ * Unloads every plugin and forgets them, their commands and the warnings.
+ */
+void
+lattice_plugin_manager_unload_all(
+	LatticePluginManager *self
+){
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	if (self->plugins == NULL)
+		return;
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->plugins)); i++)
+	{
+		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(G_LIST_MODEL(self->plugins), i);
+
+		lattice_plugin_set_runtime_object(plugin, NULL);
+		lattice_plugin_set_manager(plugin, NULL);
+	}
+	g_hash_table_remove_all(self->commands);
+	g_list_store_remove_all(self->plugins);
+	g_ptr_array_set_size(self->warnings, 0);
+	g_ptr_array_set_size(self->pending, 0);
+	self->loaded = FALSE;
+}
+
+/**
+ * lattice_plugin_manager_is_loaded:
+ * @self: a #LatticePluginManager
+ *
+ * Returns: %TRUE once lattice_plugin_manager_load_all() ran
+ */
+gboolean
+lattice_plugin_manager_is_loaded(
+	LatticePluginManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	return self->loaded;
+}
+
+/**
+ * lattice_plugin_manager_get_plugins:
+ * @self: a #LatticePluginManager
+ *
+ * Returns: (transfer none): a #GListModel of #LatticePlugin: every plugin
+ *   discovered, in search order, whatever its state
+ */
+GListModel *
+lattice_plugin_manager_get_plugins(
+	LatticePluginManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	return G_LIST_MODEL(self->plugins);
+}
+
+/**
+ * lattice_plugin_manager_lookup:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id
+ *
+ * Returns: (transfer none) (nullable): the plugin with @id
+ */
+LatticePlugin *
+lattice_plugin_manager_lookup(
+	LatticePluginManager *self,
+	const gchar          *id
+){
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	for (i = 0; id != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->plugins)); i++)
+	{
+		LatticePlugin *plugin = g_list_model_get_item(G_LIST_MODEL(self->plugins), i);
+
+		g_object_unref(plugin); /* the store keeps it alive */
+		if (strcmp(lattice_plugin_get_id(plugin), id) == 0)
+			return plugin;
+	}
+	return NULL;
+}
+
+/**
+ * lattice_plugin_manager_get_warnings:
+ * @self: a #LatticePluginManager
+ *
+ * Returns: (transfer full) (array zero-terminated=1): problems found by
+ *   the last load (invalid manifests, shadowed ids, bad grants, plugins
+ *   that failed to load)
+ */
+gchar **
+lattice_plugin_manager_get_warnings(
+	LatticePluginManager *self
+){
+	GStrvBuilder *builder;
+	GStrv result;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	builder = g_strv_builder_new();
+	for (i = 0; i < self->warnings->len; i++)
+		g_strv_builder_add(builder, g_ptr_array_index(self->warnings, i));
+	result = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return result;
+}
+
+/**
+ * lattice_plugin_manager_disable:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id
+ * @reason: (nullable): why, shown to the user
+ *
+ * Unloads a plugin for this session (state
+ * %LATTICE_PLUGIN_STATE_DISABLED).  To keep it off across restarts, add
+ * it to `plugins.disabled`.
+ */
+void
+lattice_plugin_manager_disable(
+	LatticePluginManager *self,
+	const gchar          *id,
+	const gchar          *reason
+){
+	LatticePlugin *plugin;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	g_return_if_fail(self->depth == 0);
+	plugin = lattice_plugin_manager_lookup(self, id);
+	if (plugin == NULL)
+		return;
+	lattice_plugin_set_runtime_object(plugin, NULL);
+	remove_commands_of(self, plugin);
+	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, reason != NULL ? reason : "disabled");
+}
+
+/* ── hooks ───────────────────────────────────────────────────────────── */
+
+/*
+ * hook_allowed:
+ *
+ * Hooks carrying message content are delivered only with `read_messages`,
+ * /commands only with `commands`; the rest need nothing.
+ */
+static gboolean
+hook_allowed(
+	LatticePlugin     *plugin,
+	LatticePluginHook  hook
+){
+	if (lattice_plugin_get_state(plugin) != LATTICE_PLUGIN_STATE_LOADED || !lattice_plugin_has_hook(plugin, hook))
+		return FALSE;
+	switch (hook)
+	{
+	case LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED:
+	case LATTICE_PLUGIN_HOOK_BEFORE_SEND:
+		return lattice_plugin_has_capability(plugin, "read_messages");
+	case LATTICE_PLUGIN_HOOK_COMMAND:
+		return lattice_plugin_has_capability(plugin, "commands");
+	case LATTICE_PLUGIN_HOOK_ROOM_OPENED:
+	case LATTICE_PLUGIN_HOOK_TIMER:
+	default:
+		return TRUE;
+	}
+}
+
+/* the payload with "hook" set to the hook's name */
+static GVariant *
+payload_with_hook(
+	GVariant          *payload,
+	LatticePluginHook  hook
+){
+	GVariantDict dict;
+
+	g_variant_dict_init(&dict, payload);
+	g_variant_dict_insert_value(&dict, "hook", g_variant_new_string(lattice_plugin_hook_to_string(hook)));
+	return g_variant_ref_sink(g_variant_dict_end(&dict));
+}
+
+/* a snapshot of the plugin list: a failing plugin may change states mid-loop */
+static GPtrArray *
+snapshot(
+	LatticePluginManager *self
+){
+	GPtrArray *all;
+	guint i;
+
+	all = g_ptr_array_new_with_free_func(g_object_unref);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->plugins)); i++)
+		g_ptr_array_add(all, g_list_model_get_item(G_LIST_MODEL(self->plugins), i));
+	return all;
+}
+
+/**
+ * lattice_plugin_manager_dispatch:
+ * @self: a #LatticePluginManager
+ * @hook: the hook (%LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED,
+ *   %LATTICE_PLUGIN_HOOK_ROOM_OPENED or %LATTICE_PLUGIN_HOOK_TIMER; the
+ *   other two have their own entry points)
+ * @payload: the event, an `a{sv}` dictionary of strings (`room_id`,
+ *   `sender`, `event_id`, `body`, `name`); a floating reference is sunk
+ *
+ * Calls @hook in every loaded plugin that declares it and may receive it
+ * (`read_messages` for message content), in load order.  A plugin that
+ * fails is isolated (see #LatticePluginManager::plugin-failed); the rest
+ * still run.  Refused while a plugin call is running (re-entrancy).
+ *
+ * Returns: how many plugins handled the hook successfully
+ */
+guint
+lattice_plugin_manager_dispatch(
+	LatticePluginManager *self,
+	LatticePluginHook     hook,
+	GVariant             *payload
+){
+	g_autoptr(GVariant) full = NULL;
+	g_autoptr(GPtrArray) all = NULL;
+	guint handled;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), 0);
+	g_return_val_if_fail(payload != NULL && g_variant_is_of_type(payload, G_VARIANT_TYPE_VARDICT), 0);
+
+	g_variant_ref_sink(payload);
+	if (self->depth > 0)
+	{
+		g_variant_unref(payload);
+		return 0;
+	}
+	full = payload_with_hook(payload, hook);
+	g_variant_unref(payload);
+
+	handled = 0;
+	all = snapshot(self);
+	for (i = 0; i < all->len; i++)
+	{
+		LatticePlugin *plugin = g_ptr_array_index(all, i);
+
+		if (hook_allowed(plugin, hook) && call_plugin(self, plugin, hook, full, NULL, NULL, NULL, NULL))
+			handled++;
+	}
+	return handled;
+}
+
+/**
+ * lattice_plugin_manager_run_before_send:
+ * @self: a #LatticePluginManager
+ * @room_id: the room the message goes to
+ * @text: the composed text
+ * @out_text: (out) (optional) (nullable) (transfer full): the text to
+ *   send after every plugin had its turn; %NULL when vetoed
+ * @veto_reason: (out) (optional) (nullable) (transfer full): who vetoed
+ *   and why, `plugin-id: reason`
+ *
+ * Runs the `before_send` chain: each loaded plugin with the hook and
+ * `read_messages`, in load order, sees the text as the previous one left
+ * it and may return replacement text.  Any veto (lattice.veto(), or
+ * `return false` in Lua) stops the chain and the send.  A failing plugin
+ * is isolated and skipped; the chain continues.
+ *
+ * Returns: %TRUE if the message may be sent (as @out_text)
+ */
+gboolean
+lattice_plugin_manager_run_before_send(
+	LatticePluginManager  *self,
+	const gchar           *room_id,
+	const gchar           *text,
+	gchar                **out_text,
+	gchar                **veto_reason
+){
+	g_autoptr(GPtrArray) all = NULL;
+	g_autofree gchar *current = NULL;
+	guint i;
+
+	if (out_text != NULL)
+		*out_text = NULL;
+	if (veto_reason != NULL)
+		*veto_reason = NULL;
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	g_return_val_if_fail(text != NULL, FALSE);
+
+	current = g_strdup(text);
+	if (self->depth > 0)
+	{
+		if (out_text != NULL)
+			*out_text = g_steal_pointer(&current);
+		return TRUE;
+	}
+
+	all = snapshot(self);
+	for (i = 0; i < all->len; i++)
+	{
+		LatticePlugin *plugin = g_ptr_array_index(all, i);
+		g_autoptr(GVariant) payload = NULL;
+		g_autoptr(GVariant) result = NULL;
+		g_autofree gchar *reason = NULL;
+		GVariantDict dict;
+		gboolean vetoed = FALSE;
+		gboolean veto_flag = FALSE;
+		const gchar *replacement = NULL;
+
+		if (!hook_allowed(plugin, LATTICE_PLUGIN_HOOK_BEFORE_SEND))
+			continue;
+		g_variant_dict_init(&dict, NULL);
+		g_variant_dict_insert_value(&dict, "hook", g_variant_new_string("before_send"));
+		g_variant_dict_insert_value(&dict, "room_id", g_variant_new_string(room_id != NULL ? room_id : ""));
+		g_variant_dict_insert_value(&dict, "body", g_variant_new_string(current));
+		payload = g_variant_ref_sink(g_variant_dict_end(&dict));
+
+		if (!call_plugin(self, plugin, LATTICE_PLUGIN_HOOK_BEFORE_SEND, payload, &result, &vetoed, &reason, NULL))
+			continue;
+		if (result != NULL)
+		{
+			g_variant_lookup(result, "veto", "b", &veto_flag);
+			g_variant_lookup(result, "text", "&s", &replacement);
+		}
+		if (vetoed || veto_flag)
+		{
+			if (veto_reason != NULL)
+				*veto_reason = g_strdup_printf("%s: %s", lattice_plugin_get_id(plugin),
+				                               reason != NULL && *reason != '\0' ? reason : "vetoed");
+			return FALSE;
+		}
+		/* a replacement must be sendable text; anything else is ignored */
+		if (replacement != NULL && *replacement != '\0' && strlen(replacement) <= LATTICE_PLUGIN_TEXT_MAX)
+		{
+			g_free(current);
+			current = g_strdup(replacement);
+		}
+	}
+	if (out_text != NULL)
+		*out_text = g_steal_pointer(&current);
+	return TRUE;
+}
+
+/* ── commands ────────────────────────────────────────────────────────── */
+
+/*
+ * split_command:
+ *
+ * "/name args..." into name and args (leading spaces stripped); FALSE for
+ * anything that is not a /command.
+ */
+static gboolean
+split_command(
+	const gchar  *line,
+	gchar       **name,
+	gchar       **args
+){
+	const gchar *end;
+
+	if (line == NULL || line[0] != '/' || line[1] == '\0' || line[1] == '/' || g_ascii_isspace(line[1]))
+		return FALSE;
+	end = line + 1;
+	while (*end != '\0' && !g_ascii_isspace(*end))
+		end++;
+	*name = g_strndup(line + 1, (gsize)(end - line - 1));
+	while (*end != '\0' && g_ascii_isspace(*end))
+		end++;
+	*args = g_strdup(end);
+	return TRUE;
+}
+
+/**
+ * lattice_plugin_manager_is_command:
+ * @self: a #LatticePluginManager
+ * @line: composer text
+ *
+ * Returns: %TRUE if @line is `/name ...` for a command a loaded plugin
+ *   registered
+ */
+gboolean
+lattice_plugin_manager_is_command(
+	LatticePluginManager *self,
+	const gchar          *line
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *args = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	return split_command(line, &name, &args) && g_hash_table_contains(self->commands, name);
+}
+
+/**
+ * lattice_plugin_manager_run_command:
+ * @self: a #LatticePluginManager
+ * @room_id: (nullable): the room the command was typed in
+ * @line: the composer text, `/name args`
+ * @output: (out) (optional) (nullable) (transfer full): text the command
+ *   returned for display (never sent)
+ * @error: return location for a #GError
+ *
+ * Runs a plugin command: the owning plugin's `on_command` gets an event
+ * with `command` and `args`.  Fails with %LATTICE_ERROR_NOT_FOUND when no
+ * plugin registered the command, and with the plugin's error when it
+ * failed (a crash also disables the plugin).
+ *
+ * Returns: %TRUE when the command ran
+ */
+gboolean
+lattice_plugin_manager_run_command(
+	LatticePluginManager  *self,
+	const gchar           *room_id,
+	const gchar           *line,
+	gchar                **output,
+	GError               **error
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *args = NULL;
+	g_autoptr(GVariant) payload = NULL;
+	g_autoptr(GVariant) result = NULL;
+	CommandEntry *entry;
+	GVariantDict dict;
+	const gchar *text = NULL;
+
+	if (output != NULL)
+		*output = NULL;
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+
+	if (!split_command(line, &name, &args))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "not a /command");
+		return FALSE;
+	}
+	entry = g_hash_table_lookup(self->commands, name);
+	if (entry == NULL || !hook_allowed(entry->plugin, LATTICE_PLUGIN_HOOK_COMMAND))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "unknown command /%s", name);
+		return FALSE;
+	}
+	if (self->depth > 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "a plugin is running; try again");
+		return FALSE;
+	}
+
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert_value(&dict, "hook", g_variant_new_string("command"));
+	g_variant_dict_insert_value(&dict, "room_id", g_variant_new_string(room_id != NULL ? room_id : ""));
+	g_variant_dict_insert_value(&dict, "command", g_variant_new_string(name));
+	g_variant_dict_insert_value(&dict, "args", g_variant_new_string(args));
+	payload = g_variant_ref_sink(g_variant_dict_end(&dict));
+
+	if (!call_plugin(self, entry->plugin, LATTICE_PLUGIN_HOOK_COMMAND, payload, &result, NULL, NULL, error))
+		return FALSE;
+	if (output != NULL && result != NULL && g_variant_lookup(result, "text", "&s", &text))
+		*output = g_strdup(text);
+	return TRUE;
+}
+
+/* qsort comparator over an array of strings */
+static int
+compare_strings(
+	const void *a,
+	const void *b
+){
+	return g_strcmp0(*(const gchar * const *)a, *(const gchar * const *)b);
+}
+
+/**
+ * lattice_plugin_manager_list_commands:
+ * @self: a #LatticePluginManager
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the registered
+ *   command names (without `/`), sorted
+ */
+gchar **
+lattice_plugin_manager_list_commands(
+	LatticePluginManager *self
+){
+	g_autofree gpointer *keys = NULL;
+	GStrvBuilder *builder;
+	GStrv result;
+	guint n;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	keys = g_hash_table_get_keys_as_array(self->commands, &n);
+	builder = g_strv_builder_new();
+	for (i = 0; i < n; i++)
+		g_strv_builder_add(builder, keys[i]);
+	result = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	qsort(result, n, sizeof(gchar *), compare_strings);
+	return result;
+}
+
+/**
+ * lattice_plugin_manager_get_command_description:
+ * @self: a #LatticePluginManager
+ * @name: a command name, without `/`
+ *
+ * Returns: (transfer none) (nullable): the description the plugin gave
+ */
+const gchar *
+lattice_plugin_manager_get_command_description(
+	LatticePluginManager *self,
+	const gchar          *name
+){
+	CommandEntry *entry;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	entry = name != NULL ? g_hash_table_lookup(self->commands, name) : NULL;
+	return entry != NULL ? entry->description : NULL;
+}

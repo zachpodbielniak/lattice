@@ -22,7 +22,7 @@ This is the client-side threat model. The protocol and cryptography side (Olm/Me
 
 1. *Malicious or compromised homeserver.* Controls every response: room state, display names, avatars, media, device lists, error messages. It can inject devices to receive room keys, serve crafted HTML and oversized media, and learn every link if previews are on. Primary adversary, shared with matrix-glib.
 2. *Malicious remote user.* Sends crafted messages through any homeserver: hostile =formatted_body= HTML, markup injection in names and bodies, terminal escape sequences, huge or malformed images and stickers, tracking images, spoofed mentions and replies.
-3. *Malicious plugin (planned M4).* Code the user installed from somewhere else: tries to read keys or tokens, exfiltrate messages, send as the user, hang the client or exhaust memory.
+3. *Malicious plugin.* Code the user installed from somewhere else: tries to read keys or tokens, exfiltrate messages, send as the user, hang the client or exhaust memory.
 4. *Local unprivileged attacker / other user.* Reads world-readable files, races temp files, or edits a shared config. Defeated by =0600= / =0700= permissions, atomic writes, the secret store and the encrypted store.
 5. *Shoulder surfer / lock screen observer.* Reads notifications. Defeated by =notifications.show_content: false= by default.
 6. *Network observer.* On-path; defeated by TLS (always verified, matrix-glib) and an optional proxy (=matrix.proxy=).
@@ -43,7 +43,7 @@ Out of scope: an attacker with code execution as the user (they can read the key
  liblattice models ── sanitizer (allowlist, planned) ── mxc-only media, size limits
         │  safe display data
         ├──────────────► frontends (GTK, TUI): escape before markup / terminal output
-        └──────────────► plugins (planned): sandboxed runtimes, capability-gated host API
+        └──────────────► plugins: sandboxed runtimes, capability-gated host API
 
  [local files]  config.yaml, themes/*.css, style.css  ── validated, size-capped, never executed
  [secrets]      libsecret / passphrase ── never in config, logs, errors, notifications
@@ -74,7 +74,8 @@ Out of scope: an attacker with code execution as the user (they can read the key
 | Tracking pixels / IP leak through remote images | only =mxc://= through authenticated media | planned M3 |
 | Terminal escape injection in the TUI | strip control characters before drawing | planned with the TUI timeline (M3) |
 | Decompression bombs and huge images | size limits before decode, decode at display size | planned M3 |
-| Hostile plugin | LuaJIT without =io= / =os= / =ffi= / =jit= / =debug=; suet with =sandbox= and =restrict-gir=; instruction, step and memory limits; deny-by-default grants | planned M4 |
+| Hostile plugin | LuaJIT without =io= / =os= / =ffi= / =jit= / =debug= and text-only loading; suet with =sandbox= and =restrict-gir=; instruction, step and memory limits; deny-by-default grants; failures isolated ([[file:plugin-sandbox.org][plugin-sandbox.org]]) | done |
+| Hostile sticker pack or archive | magic-byte type check, size and dimension caps, paths resolved inside the pack, =mxc://= only, zip entries confined to a staging directory | done (library) |
 | Plugin shadowing a frontend | registry refuses duplicate names and aliases | done |
 | Corrupt or partial config after a crash | atomic write (temp, fsync, rename) | done |
 | Overwriting a concurrent manual edit | SHA-256 conflict detection, =LATTICE_ERROR_CONFLICT= | done |

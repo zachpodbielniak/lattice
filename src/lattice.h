@@ -23,6 +23,14 @@
 #include "theme/lattice-theme.h"
 #include "backend/lattice-backend.h"
 #include "backend/lattice-backend-registry.h"
+#include "plugin/lattice-plugin.h"
+#include "plugin/lattice-plugin-runtime.h"
+#include "plugin/lattice-lua-runtime.h"
+#include "plugin/lattice-suet-runtime.h"
+#include "plugin/lattice-plugin-manager.h"
+#include "sticker/lattice-sticker.h"
+#include "sticker/lattice-sticker-pack.h"
+#include "sticker/lattice-sticker-store.h"
 #include "core/lattice-app.h"
 
 #undef LATTICE_INSIDE

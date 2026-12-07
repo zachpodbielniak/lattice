@@ -25,6 +25,8 @@ Design goals, in order:
 - Backends: =LatticeBackend= and =LatticeBackendRegistry= with selection precedence and no-display fallback.
 - A GTK4/libadwaita shell (welcome page, room-list placeholder, preferences dialog with live theme switching) and a TUI shell (same layout, same theme, theme cycling).
 - Headless screenshots on a private display, and a hermetic GTest suite.
+- Plugins (M4, library): Lua on LuaJIT and Tallow on suet, each in its own sandbox with instruction/step and memory budgets, deny-by-default capabilities (=plugins.grants=), typed hooks (=message_received=, =before_send=, =command=, =room_opened=, =timer=), =/commands=, per-plugin storage and failure isolation; =lattice --list-plugins=. Examples in =data/plugins/examples/=. See [[file:docs/plugins/index.org][docs/plugins]].
+- Stickers (M4, library): local packs, MSC2545 =im.ponies.*= packs (parse and build), import from a directory or a =.zip= with strict image validation, and shortcode search. See [[file:docs/stickers/index.org][docs/stickers]].
 
 matrix-glib is at v0.0.1, which provides the E2EE crypto provider layer only (vodozemac-backed Olm, Megolm, SAS and backup primitives). There is no HTTP transport, login or sync yet, so lattice cannot connect to a homeserver: the "Sign in" button is a placeholder. Sign-in arrives next, with the matrix-glib authentication milestone. The phases are in [[file:roadmap.org][roadmap.org]].
 
@@ -48,7 +50,7 @@ The target is feature parity with FluffyChat and Element, in both frontends:
 - End-to-end encryption UX: SAS and QR verification, cross-signing bootstrap, key backup and recovery, device management, unverified-device warnings.
 - Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
-- Plugins in Lua (LuaJIT) and Tallow (suet), sandboxed with deny-by-default capabilities; sticker and emoji packs (local packs and MSC2545).
+- Plugin grant dialogs and the sticker picker in both frontends (the library parts are done).
 - Spaces, polls, location, push rules, room directory and moderation, full settings parity.
 - MatrixRTC calls as a separate optional library.
 
@@ -58,9 +60,9 @@ Run =make list-deps= to print the packages for the detected distribution (or =ma
 
 | Distribution | Packages |
 |--------------+----------|
-| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
-| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
-| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi gobject-introspection rust qrencode gstreamer gst-plugins-base= |
+| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
+| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
+| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gobject-introspection rust qrencode gstreamer gst-plugins-base= |
 
 For =make screenshots= and other headless GUI runs, also install =mutter= and =dbus-daemon= (Fedora names). =gtk4= / =libadwaita= and =ncursesw= are optional: without them the matching frontend is simply not built (=GTK=0= / =TUI=0=).
 

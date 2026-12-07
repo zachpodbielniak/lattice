@@ -58,6 +58,16 @@ lattice_app_set_theme_dir(
 	const gchar *dir
 );
 
+LatticePluginManager *
+lattice_app_get_plugins(
+	LatticeApp *self
+);
+
+LatticeStickerStore *
+lattice_app_get_stickers(
+	LatticeApp *self
+);
+
 LatticeBackend *
 lattice_app_select_backend(
 	LatticeApp   *self,

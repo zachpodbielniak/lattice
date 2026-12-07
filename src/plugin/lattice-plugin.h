@@ -1,0 +1,202 @@
+/* lattice-plugin.h - one plugin: its manifest, grants and state
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_PLUGIN_H
+#define LATTICE_PLUGIN_H
+
+#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)
+#error "Only <lattice.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+#include "core/lattice-types.h"
+
+G_BEGIN_DECLS
+
+/**
+ * LATTICE_PLUGIN_MANIFEST:
+ *
+ * The file name of a plugin's manifest inside its directory.
+ */
+#define LATTICE_PLUGIN_MANIFEST "plugin.yaml"
+
+/**
+ * LATTICE_PLUGIN_MANIFEST_MAX_BYTES:
+ *
+ * Largest manifest read, in bytes; a bigger file is refused unread.
+ */
+#define LATTICE_PLUGIN_MANIFEST_MAX_BYTES (64 * 1024)
+
+/**
+ * LATTICE_PLUGIN_ENTRY_MAX_BYTES:
+ *
+ * Largest entry script loaded, in bytes.
+ */
+#define LATTICE_PLUGIN_ENTRY_MAX_BYTES (1024 * 1024)
+
+/**
+ * LatticePluginState:
+ * @LATTICE_PLUGIN_STATE_UNLOADED: discovered and valid, not loaded (yet)
+ * @LATTICE_PLUGIN_STATE_LOADED: loaded and receiving hooks
+ * @LATTICE_PLUGIN_STATE_DISABLED: switched off by `plugins.disabled`
+ * @LATTICE_PLUGIN_STATE_FAILED: failed to load, or was disabled after a
+ *   crash, a runaway loop or a memory overrun; the reason says which
+ *
+ * Where a plugin is in its life.  New values are only ever appended.
+ */
+typedef enum
+{
+	LATTICE_PLUGIN_STATE_UNLOADED,
+	LATTICE_PLUGIN_STATE_LOADED,
+	LATTICE_PLUGIN_STATE_DISABLED,
+	LATTICE_PLUGIN_STATE_FAILED
+} LatticePluginState;
+
+GType
+lattice_plugin_state_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_PLUGIN_STATE (lattice_plugin_state_get_type ())
+
+/**
+ * LatticePluginHook:
+ * @LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED: a message was added to a timeline
+ *   (needs `read_messages`); Lua `on_message_received`, Tallow
+ *   `on_message_received`
+ * @LATTICE_PLUGIN_HOOK_BEFORE_SEND: the user is sending from the composer
+ *   (needs `read_messages`); may return replacement text or veto
+ * @LATTICE_PLUGIN_HOOK_COMMAND: the user typed a `/command` the plugin
+ *   registered (needs `commands`); may return text to show
+ * @LATTICE_PLUGIN_HOOK_ROOM_OPENED: a frontend opened a room
+ * @LATTICE_PLUGIN_HOOK_TIMER: a timer fired
+ *
+ * The typed hooks a plugin can declare in its manifest.  Each is a
+ * function `on_<name>(event)` in the plugin.  New values are only ever
+ * appended.
+ */
+typedef enum
+{
+	LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED,
+	LATTICE_PLUGIN_HOOK_BEFORE_SEND,
+	LATTICE_PLUGIN_HOOK_COMMAND,
+	LATTICE_PLUGIN_HOOK_ROOM_OPENED,
+	LATTICE_PLUGIN_HOOK_TIMER
+} LatticePluginHook;
+
+GType
+lattice_plugin_hook_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_PLUGIN_HOOK (lattice_plugin_hook_get_type ())
+
+const gchar *
+lattice_plugin_hook_to_string(
+	LatticePluginHook hook
+);
+
+gboolean
+lattice_plugin_hook_from_string(
+	const gchar       *name,
+	LatticePluginHook *hook
+);
+
+const gchar *
+lattice_plugin_hook_get_function(
+	LatticePluginHook hook
+);
+
+gboolean
+lattice_plugin_capability_is_known(
+	const gchar *capability
+);
+
+#define LATTICE_TYPE_PLUGIN (lattice_plugin_get_type ())
+
+G_DECLARE_FINAL_TYPE(LatticePlugin, lattice_plugin, LATTICE, PLUGIN, GObject)
+
+LatticePlugin *
+lattice_plugin_new_from_dir(
+	const gchar  *dir,
+	GError      **error
+);
+
+gboolean
+lattice_plugin_validate_id(
+	const gchar  *id,
+	GError      **error
+);
+
+const gchar *
+lattice_plugin_get_id(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_name(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_version(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_description(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_runtime(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_dir(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_entry_path(
+	LatticePlugin *self
+);
+
+LatticePluginState
+lattice_plugin_get_state(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_state_reason(
+	LatticePlugin *self
+);
+
+gchar **
+lattice_plugin_get_requested_capabilities(
+	LatticePlugin *self
+);
+
+gchar **
+lattice_plugin_get_granted_capabilities(
+	LatticePlugin *self
+);
+
+gboolean
+lattice_plugin_has_capability(
+	LatticePlugin *self,
+	const gchar   *capability
+);
+
+gboolean
+lattice_plugin_has_hook(
+	LatticePlugin     *self,
+	LatticePluginHook  hook
+);
+
+gchar **
+lattice_plugin_get_commands(
+	LatticePlugin *self
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_PLUGIN_H */

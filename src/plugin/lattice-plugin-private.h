@@ -1,0 +1,225 @@
+/* lattice-plugin-private.h - liblattice-internal plugin plumbing
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Not installed and not introspected.  The host API both runtimes expose
+ * (lattice.log, lattice.send_message, ...) is implemented once, here, so
+ * Lua and Tallow plugins get exactly the same checks: every call that
+ * reaches outside the sandbox goes through one of these functions, and
+ * each one checks the plugin's grants first.
+ */
+
+#ifndef LATTICE_PLUGIN_PRIVATE_H
+#define LATTICE_PLUGIN_PRIVATE_H
+
+#include "lattice.h"
+
+G_BEGIN_DECLS
+
+/* the limits of host API arguments; longer input is refused */
+#define LATTICE_PLUGIN_LOG_MAX          (1024)
+#define LATTICE_PLUGIN_TEXT_MAX         (64 * 1024)
+#define LATTICE_PLUGIN_KEY_MAX          (256)
+#define LATTICE_PLUGIN_COMMAND_NAME_MAX (32)
+#define LATTICE_PLUGIN_DESCRIPTION_MAX  (256)
+#define LATTICE_PLUGIN_ROOM_ID_MAX      (255)
+
+/* ── LatticePlugin internals (lattice-plugin.c) ─────────────────────── */
+
+G_GNUC_INTERNAL void
+lattice_plugin_set_state(
+	LatticePlugin      *self,
+	LatticePluginState  state,
+	const gchar        *reason
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_set_granted(
+	LatticePlugin       *self,
+	const gchar * const *granted
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_set_manager(
+	LatticePlugin        *self,
+	LatticePluginManager *manager
+);
+
+G_GNUC_INTERNAL LatticePluginManager *
+lattice_plugin_get_manager(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_set_runtime_object(
+	LatticePlugin        *self,
+	LatticePluginRuntime *runtime
+);
+
+G_GNUC_INTERNAL LatticePluginRuntime *
+lattice_plugin_get_runtime_object(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_add_command(
+	LatticePlugin *self,
+	const gchar   *name
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_clear_commands(
+	LatticePlugin *self
+);
+
+/*
+ * Per-call context: set by the manager around each runtime call and read
+ * by the host functions.  `registering` is TRUE only while the plugin's
+ * registration runs; `hook` is the hook being called (or -1).
+ */
+G_GNUC_INTERNAL void
+lattice_plugin_begin_call(
+	LatticePlugin *self,
+	gint           hook,
+	gboolean       registering
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_end_call(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_take_veto(
+	LatticePlugin  *self,
+	gchar         **reason
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_is_registering(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL gint
+lattice_plugin_get_call_hook(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_count_send(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_set_veto(
+	LatticePlugin *self,
+	const gchar   *reason
+);
+
+/* ── the host API (lattice-plugin-host.c) ───────────────────────────── */
+
+G_GNUC_INTERNAL void
+lattice_plugin_host_log(
+	LatticePlugin *plugin,
+	const gchar   *message
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_register_command(
+	LatticePlugin  *plugin,
+	const gchar    *name,
+	const gchar    *description,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_send_message(
+	LatticePlugin  *plugin,
+	const gchar    *room_id,
+	const gchar    *text,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_notify(
+	LatticePlugin  *plugin,
+	const gchar    *title,
+	const gchar    *body,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_storage_get(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	gchar         **value,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_storage_set(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	const gchar    *value,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_config_get(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	gchar         **value,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_veto(
+	LatticePlugin  *plugin,
+	const gchar    *reason,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_storage_path(
+	LatticePlugin *plugin
+);
+
+/* ── manager internals (lattice-plugin-manager.c) ───────────────────── */
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_add_command(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *name,
+	const gchar           *description,
+	GError               **error
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_emit_send_message(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *room_id,
+	const gchar          *text
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_emit_notify(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *title,
+	const gchar          *body
+);
+
+/* ── shared helpers ─────────────────────────────────────────────────── */
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_sanitize_text(
+	const gchar *text,
+	gsize        max_bytes
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_PLUGIN_PRIVATE_H */

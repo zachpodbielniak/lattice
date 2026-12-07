@@ -35,6 +35,8 @@ G_BEGIN_DECLS
  * @LATTICE_ERROR_PLUGIN: a plugin failed to load or run
  * @LATTICE_ERROR_DENIED: a plugin asked for a capability it was not granted
  * @LATTICE_ERROR_NOT_SUPPORTED: not available in this build
+ * @LATTICE_ERROR_NOT_FOUND: no such item (a plugin command, a sticker
+ *   pack, a file to import)
  *
  * Error codes for %LATTICE_ERROR.  New codes are only ever appended.
  */
@@ -48,7 +50,8 @@ typedef enum
 	LATTICE_ERROR_THEME,
 	LATTICE_ERROR_PLUGIN,
 	LATTICE_ERROR_DENIED,
-	LATTICE_ERROR_NOT_SUPPORTED
+	LATTICE_ERROR_NOT_SUPPORTED,
+	LATTICE_ERROR_NOT_FOUND
 } LatticeError;
 
 GQuark

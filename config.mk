@@ -102,6 +102,44 @@ MATRIX_GLIB_MAKEFLAGS = $(DEP_MAKEFLAGS) ORM_GLIB_DIR=$(abspath $(DEPS_DIR)/orm-
 TALLOW_DIR      = $(DEPS_DIR)/tallow
 TALLOW_OUT      = $(TALLOW_DIR)/build/release
 TALLOW_SUBMAKE  = HAVE_GMP=0 HAVE_DEX=0 LUA=none GCCJIT=0
+TALLOW_RT_LIB   = $(TALLOW_OUT)/libtallow-rt-1.0.a
+TALLOW_SUET_LIB = $(TALLOW_OUT)/libtallow-suet-1.0.a
+
+# ── Plugin runtimes and sticker import (M4) ────────────────────────────
+#
+# Auto-detected feature switches; each turns one optional part of
+# liblattice on or off without changing its API (a runtime missing from
+# the build refuses plugins with LATTICE_ERROR_NOT_SUPPORTED).
+#
+#   LUA=0|1      LuaJIT plugins (pkg-config luajit)
+#   SUET=0|1     Tallow plugins on the suet VM from deps/tallow (needs
+#                libffi, gmodule-2.0 and girepository-2.0)
+#   ARCHIVE=0|1  .zip sticker pack import through libarchive
+LUA_PKG_DEPS     = luajit
+LUA ?= $(shell pkg-config --exists $(LUA_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+TALLOW_SUET_PKGS = libffi gmodule-2.0 girepository-2.0
+SUET ?= $(shell pkg-config --exists $(TALLOW_SUET_PKGS) 2>/dev/null && echo 1 || echo 0)
+ARCHIVE_PKG_DEPS = libarchive
+ARCHIVE ?= $(shell pkg-config --exists $(ARCHIVE_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+
+OPT_PKG_DEPS = $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
+               $(if $(filter 1,$(ARCHIVE)),$(ARCHIVE_PKG_DEPS))
+OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG_DEPS) 2>/dev/null)) \
+               $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
+               $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1)
+OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
+
+# suet resolves the Tallow runtime's functions with g_module_open(NULL),
+# so the runtime archive is linked WHOLE into liblattice.so and exported
+# (never hidden with --exclude-libs): one runtime per process, as tallow
+# requires.  The standard library is read at run time: the installed copy
+# under $(DATADIR)/lattice/tallow-std, else the source tree's.
+ifeq ($(SUET),1)
+    OPT_CFLAGS += -DLATTICE_HAVE_SUET=1 \
+                  -isystem $(TALLOW_DIR)/src/libtallow-suet -isystem $(TALLOW_DIR)/src/runtime \
+                  -DLATTICE_TALLOW_DEV_STD_DIR=\"$(abspath $(TALLOW_DIR))/std\"
+    TALLOW_LINK = $(TALLOW_SUET_LIB) -Wl,--whole-archive $(TALLOW_RT_LIB) -Wl,--no-whole-archive
+endif
 
 # ── Frontends (binary only) ────────────────────────────────────────────
 #
@@ -145,7 +183,7 @@ TYPELIB_FILE  = $(OUTDIR)/$(GIR_NAMESPACE)-$(API_VERSION).typelib
 # ── Combined flags ─────────────────────────────────────────────────────
 GIT_SHA ?= unknown
 
-LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) \
+LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_CFLAGS) \
              -isystem $(YAML_GLIB_DIR)/src \
              -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT) \
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
@@ -159,5 +197,5 @@ CLIENT_ALL_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS)
                     -DG_LOG_DOMAIN=\"LatticeClient\" -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
                     -Isrc -I$(OUTDIR)
 
-LIB_LDFLAGS = $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(LIB_PKG_LIBS) \
+LIB_LDFLAGS = $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(TALLOW_LINK) $(LIB_PKG_LIBS) $(OPT_LIBS) \
               -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 -lm
