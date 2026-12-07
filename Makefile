@@ -56,7 +56,10 @@ LIB_SOURCES = \
 	src/model/lattice-composer-completion.c \
 	src/model/lattice-draft-store.c \
 	src/model/lattice-room-list-item.c \
-	src/model/lattice-room-list-model.c
+	src/model/lattice-room-list-model.c \
+	src/model/lattice-member.c \
+	src/model/lattice-chat-controller.c \
+	src/model/lattice-demo-source.c
 
 PUBLIC_HEADERS = \
 	src/lattice.h \
@@ -92,7 +95,10 @@ PUBLIC_HEADERS = \
 	src/model/lattice-composer-completion.h \
 	src/model/lattice-draft-store.h \
 	src/model/lattice-room-list-item.h \
-	src/model/lattice-room-list-model.h
+	src/model/lattice-room-list-model.h \
+	src/model/lattice-member.h \
+	src/model/lattice-chat-controller.h \
+	src/model/lattice-demo-source.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
                     $(OUTDIR)/lattice-tallow-host.h

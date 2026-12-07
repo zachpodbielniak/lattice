@@ -23,6 +23,13 @@ G_BEGIN_DECLS
 #define LATTICE_TEXT_BIG_EMOJI_MAX (5)
 
 /**
+ * LATTICE_TEXT_SENDER_HUES:
+ *
+ * How many sender name colours lattice_text_sender_hue() chooses from.
+ */
+#define LATTICE_TEXT_SENDER_HUES (8)
+
+/**
  * LatticeTimeFormat:
  * @LATTICE_TIME_FORMAT_24H: "15:04"
  * @LATTICE_TIME_FORMAT_12H: "3:04 PM"
@@ -85,6 +92,18 @@ lattice_text_format_size(
 gchar *
 lattice_text_typing_summary(
 	const gchar * const *names
+);
+
+gchar *
+lattice_text_activity_label(
+	gint64             timestamp_ms,
+	gint64             now_ms,
+	LatticeTimeFormat  format
+);
+
+guint
+lattice_text_sender_hue(
+	const gchar *user_id
 );
 
 G_END_DECLS

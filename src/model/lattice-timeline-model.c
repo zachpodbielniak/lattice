@@ -997,3 +997,69 @@ lattice_timeline_model_clear(
 	g_ptr_array_set_size(self->events, 0);
 	rebuild(self);
 }
+
+/**
+ * lattice_timeline_model_lookup_txn:
+ * @self: a #LatticeTimelineModel
+ * @txn_id: the transaction id of a local echo
+ *
+ * Finds an own message by the transaction id it was sent with, whether it
+ * is still a local echo or the server has already taken it over.
+ *
+ * Returns: (transfer none) (nullable): the row sent with @txn_id
+ */
+LatticeTimelineItem *
+lattice_timeline_model_lookup_txn(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), NULL);
+	if (txn_id == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->by_txn, txn_id);
+}
+
+/**
+ * lattice_timeline_model_find_reaction:
+ * @self: a #LatticeTimelineModel
+ * @event_id: the event that was reacted to
+ * @key: the reaction key
+ * @sender: (nullable): who reacted; %NULL for the own user
+ *
+ * The event id of a reaction, so it can be taken back (redacted).  Only
+ * reactions that arrived with an event id are known; a local reaction the
+ * server has not confirmed yet has none.
+ *
+ * Returns: (transfer none) (nullable): the reaction's event id
+ */
+const gchar *
+lattice_timeline_model_find_reaction(
+	LatticeTimelineModel *self,
+	const gchar          *event_id,
+	const gchar          *key,
+	const gchar          *sender
+){
+	GHashTableIter it;
+	gpointer reaction_id;
+	gpointer value;
+
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), NULL);
+	if (event_id == NULL || key == NULL)
+		return NULL;
+	if (sender == NULL)
+		sender = self->own_user_id;
+	if (sender == NULL)
+		return NULL;
+
+	/* linear: reactions of one room are few compared with a redraw */
+	g_hash_table_iter_init(&it, self->reactions);
+	while (g_hash_table_iter_next(&it, &reaction_id, &value))
+	{
+		ReactionRef *ref = value;
+
+		if (strcmp(ref->target, event_id) == 0 && g_strcmp0(ref->key, key) == 0 &&
+		    g_strcmp0(ref->sender, sender) == 0)
+			return reaction_id;
+	}
+	return NULL;
+}

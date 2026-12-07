@@ -1,0 +1,598 @@
+/* test-chat-controller.c - LatticeChatController: what Send does
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Commands, the plugin before_send chain, Markdown, the local echo, the
+ * bounds (empty, whitespace, too long, invalid UTF-8), reply and edit
+ * modes, reactions, redactions and retries.  Every intent is captured
+ * from ::outgoing; nothing is sent anywhere.
+ */
+
+#include <lattice.h>
+#include <string.h>
+
+#include "plugin-test-util.h"
+
+#define ROOM "!room:test"
+#define ME   "@me:test"
+
+typedef struct
+{
+	LatticeTimelineModel  *timeline;
+	LatticeChatController *controller;
+	GPtrArray             *sent;   /* LatticeEventData copies */
+	GPtrArray             *paths;  /* local paths (or "") */
+} Fixture;
+
+static void
+on_outgoing(
+	LatticeChatController  *controller,
+	const LatticeEventData *data,
+	const gchar            *path,
+	gpointer                user_data
+){
+	Fixture *f = user_data;
+
+	g_ptr_array_add(f->sent, lattice_event_data_copy(data));
+	g_ptr_array_add(f->paths, g_strdup(path != NULL ? path : ""));
+}
+
+static void
+fixture_init(
+	Fixture              *f,
+	LatticePluginManager *plugins
+){
+	f->timeline = lattice_timeline_model_new(ME);
+	f->controller = lattice_chat_controller_new(ROOM, f->timeline, NULL, plugins);
+	f->sent = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_event_data_free);
+	f->paths = g_ptr_array_new_with_free_func(g_free);
+	g_signal_connect(f->controller, "outgoing", G_CALLBACK(on_outgoing), f);
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	g_clear_object(&f->controller);
+	g_clear_object(&f->timeline);
+	g_ptr_array_unref(f->sent);
+	g_ptr_array_unref(f->paths);
+}
+
+static LatticeEventData *
+last_sent(
+	Fixture *f
+){
+	g_assert_cmpuint(f->sent->len, >, 0);
+	return g_ptr_array_index(f->sent, f->sent->len - 1);
+}
+
+/* The newest row of the timeline. */
+static LatticeTimelineItem *
+last_item(
+	Fixture *f
+){
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(f->timeline));
+	LatticeTimelineItem *item;
+
+	g_assert_cmpuint(n, >, 0);
+	item = g_list_model_get_item(G_LIST_MODEL(f->timeline), n - 1);
+	g_object_unref(item); /* the model keeps it alive */
+	return item;
+}
+
+/* A remote message from someone else, for replies and reactions. */
+static void
+remote(
+	Fixture     *f,
+	const gchar *event_id,
+	const gchar *sender,
+	const gchar *body
+){
+	g_autoptr(LatticeEventData) data = lattice_event_data_new(event_id, sender, 1000, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+	lattice_event_data_set_body(data, body, NULL);
+	lattice_timeline_model_append_event(f->timeline, data);
+}
+
+/* The server's echo of the last outgoing event. */
+static void
+echo(
+	Fixture     *f,
+	const gchar *event_id
+){
+	LatticeEventData *data = lattice_event_data_copy(last_sent(f));
+
+	g_free(data->event_id);
+	data->event_id = g_strdup(event_id);
+	lattice_timeline_model_append_event(f->timeline, data);
+	lattice_event_data_free(data);
+}
+
+/* ── plain sends ─────────────────────────────────────────────────────── */
+
+static void
+test_send_plain_echo(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+	LatticeTimelineItem *item;
+	LatticeEventData *data;
+
+	fixture_init(&f, NULL);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "  hello world \n", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_null(feedback);
+
+	/* one intent out, trimmed, with a transaction id and no event id */
+	g_assert_cmpuint(f.sent->len, ==, 1);
+	data = last_sent(&f);
+	g_assert_cmpstr(data->body, ==, "hello world");
+	g_assert_null(data->formatted_body);
+	g_assert_null(data->event_id);
+	g_assert_nonnull(data->txn_id);
+	g_assert_cmpstr(data->sender, ==, ME);
+	g_assert_cmpint(data->kind, ==, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+
+	/* the local echo is in the timeline, SENDING, own */
+	item = last_item(&f);
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "hello world");
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_SENDING);
+	g_assert_true(lattice_timeline_item_get_is_own(item));
+	g_assert_cmpstr(lattice_timeline_item_get_txn_id(item), ==, data->txn_id);
+
+	/* the server's echo takes it over in place */
+	echo(&f, "$1");
+	g_assert_true(last_item(&f) == item);
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_SENT);
+	g_assert_true(lattice_timeline_model_lookup_txn(f.timeline, data->txn_id) == item);
+	fixture_clear(&f);
+}
+
+static void
+test_send_markdown(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeEventData *data;
+
+	fixture_init(&f, NULL);
+	g_assert_true(lattice_chat_controller_get_markdown(f.controller));
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "some **bold** and `code`", NULL, &error));
+	g_assert_no_error(error);
+	data = last_sent(&f);
+	g_assert_cmpstr(data->body, ==, "some **bold** and `code`");
+	g_assert_nonnull(data->formatted_body);
+	g_assert_nonnull(strstr(data->formatted_body, "<strong>bold</strong>"));
+	g_assert_nonnull(strstr(data->formatted_body, "<code>code</code>"));
+
+	/* the echo shows the sanitized rendering */
+	g_assert_nonnull(strstr(lattice_timeline_item_get_markup(last_item(&f)), "bold"));
+
+	/* /plain: as typed, no HTML */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/plain some **bold**", NULL, &error));
+	data = last_sent(&f);
+	g_assert_cmpstr(data->body, ==, "some **bold**");
+	g_assert_null(data->formatted_body);
+
+	/* /md-off for the room, then /md-on */
+	{
+		g_autofree gchar *feedback = NULL;
+
+		g_assert_true(lattice_chat_controller_send_text(f.controller, "/md-off", &feedback, &error));
+		g_assert_cmpstr(feedback, ==, "Markdown is off in this room");
+		g_assert_false(lattice_chat_controller_get_markdown(f.controller));
+		g_assert_cmpuint(f.sent->len, ==, 2);
+	}
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "*not italic*", NULL, &error));
+	g_assert_null(last_sent(&f)->formatted_body);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/md-on", NULL, &error));
+	g_assert_true(lattice_chat_controller_get_markdown(f.controller));
+	fixture_clear(&f);
+}
+
+static void
+test_config_markdown_off(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new(ME);
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(lattice_config_set_boolean(config, "composer.markdown", FALSE, &error));
+	controller = lattice_chat_controller_new(ROOM, timeline, config, NULL);
+	g_assert_false(lattice_chat_controller_get_markdown(controller));
+}
+
+/* ── commands ────────────────────────────────────────────────────────── */
+
+static void
+test_builtin_commands(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeEventData *data;
+
+	fixture_init(&f, NULL);
+
+	/* /me sends an emote */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/me waves", NULL, &error));
+	g_assert_no_error(error);
+	data = last_sent(&f);
+	g_assert_cmpint(data->kind, ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
+	g_assert_cmpstr(data->body, ==, "waves");
+	g_assert_cmpint(lattice_timeline_item_get_kind(last_item(&f)), ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
+
+	/* /me alone is refused, nothing sent */
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/me   ", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(f.sent->len, ==, 1);
+
+	/* /shrug puts the shrug first, in body and HTML; alone it is just the shrug */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/shrug who **knows**", NULL, &error));
+	data = last_sent(&f);
+	g_assert_cmpstr(data->body, ==, LATTICE_CHAT_SHRUG " who **knows**");
+	g_assert_true(g_str_has_prefix(data->formatted_body, LATTICE_CHAT_SHRUG " "));
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/shrug", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->body, ==, LATTICE_CHAT_SHRUG);
+	g_assert_null(last_sent(&f)->formatted_body);
+
+	/* commands are case-insensitive */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/ME dances", NULL, &error));
+	g_assert_cmpint(last_sent(&f)->kind, ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
+
+	/* unknown commands are refused, not sent */
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/frobnicate now", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_cmpuint(f.sent->len, ==, 4);
+
+	/* "//" escapes; a path is not a command */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "//frobnicate now", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->body, ==, "/frobnicate now");
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/usr/bin is a path", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->body, ==, "/usr/bin is a path");
+	fixture_clear(&f);
+}
+
+static void
+test_completion_commands(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
+	g_autoptr(GListModel) items = NULL;
+	gboolean saw_me = FALSE;
+	gboolean saw_join = FALSE;
+	guint i;
+
+	fixture_init(&f, NULL);
+	lattice_chat_controller_update_completion(f.controller, completion);
+	items = lattice_composer_completion_complete(completion, "/", -1, 0);
+	for (i = 0; i < g_list_model_get_n_items(items); i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(items, i);
+
+		if (g_strcmp0(lattice_completion_item_get_label(item), "/me") == 0)
+			saw_me = TRUE;
+		if (g_strcmp0(lattice_completion_item_get_label(item), "/join") == 0)
+			saw_join = TRUE;
+	}
+	/* only commands the controller runs are offered */
+	g_assert_true(saw_me);
+	g_assert_false(saw_join);
+	fixture_clear(&f);
+}
+
+/* ── bounds ──────────────────────────────────────────────────────────── */
+
+static void
+test_refusals(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *huge = NULL;
+	g_autofree gchar *fits = NULL;
+	guint rows;
+
+	fixture_init(&f, NULL);
+	rows = g_list_model_get_n_items(G_LIST_MODEL(f.timeline));
+
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_text(f.controller, " \t\n\xe2\x80\x83 \n", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "bad \xff\xfe utf8", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	/* one byte over the cap is refused; at the cap it goes */
+	huge = g_strnfill(LATTICE_CHAT_MAX_MESSAGE_BYTES + 1, 'a');
+	g_assert_false(lattice_chat_controller_send_text(f.controller, huge, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_text(f.controller, huge, NULL, NULL));
+	g_assert_cmpuint(f.sent->len, ==, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(f.timeline)), ==, rows);
+
+	fits = g_strnfill(LATTICE_CHAT_MAX_MESSAGE_BYTES, 'b');
+	g_assert_true(lattice_chat_controller_send_text(f.controller, fits, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(strlen(last_sent(&f)->body), ==, LATTICE_CHAT_MAX_MESSAGE_BYTES);
+	fixture_clear(&f);
+}
+
+/* ── plugins ─────────────────────────────────────────────────────────── */
+
+static void
+test_plugin_chain(void)
+{
+	g_autofree gchar *root = NULL;
+	g_autofree gchar *a = NULL;
+	g_autofree gchar *b = NULL;
+	g_autofree gchar *c = NULL;
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
+	g_autoptr(GListModel) items = NULL;
+	const gchar *grants[] = { "tag:read_messages", "guard:read_messages", "echo:commands", NULL };
+	Fixture f = { 0 };
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("built with LUA=0");
+		return;
+	}
+	root = test_plugin_root("controller");
+	a = write_plugin(root, "tag", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	                 "function on_before_send(ev) return ev.body .. ' #lattice' end\n");
+	b = write_plugin(root, "guard", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	                 "function on_before_send(ev)\n"
+	                 "  if string.find(ev.body, 'password', 1, true) then lattice.veto('looks like a secret') end\n"
+	                 "end\n");
+	c = write_plugin(root, "echo", "lua", "[\"commands\"]", "[\"command\"]",
+	                 "lattice.register_command('echo', 'Say it back')\n"
+	                 "function on_command(ev) return 'you said ' .. ev.args end\n");
+	manager = test_manager(root, grants, 0, 0);
+	fixture_init(&f, manager);
+
+	/* the rewrite applies before Markdown and the echo */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "hello *there*", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(last_sent(&f)->body, ==, "hello *there* #lattice");
+	g_assert_nonnull(strstr(last_sent(&f)->formatted_body, "<em>there</em>"));
+	g_assert_cmpstr(lattice_timeline_item_get_body(last_item(&f)), ==, "hello *there* #lattice");
+
+	/* /me goes through the chain too */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/me waves", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->body, ==, "waves #lattice");
+
+	/* a veto keeps the text in the composer: FALSE, DENIED, nothing queued */
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "my password is hunter2", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_assert_nonnull(strstr(error->message, "guard"));
+	g_clear_error(&error);
+	g_assert_cmpuint(f.sent->len, ==, 2);
+
+	/* plugin commands run, their output is feedback, nothing is sent */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/echo hi", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(feedback, ==, "you said hi");
+	g_assert_cmpuint(f.sent->len, ==, 2);
+
+	/* and completion offers them beside the built-ins */
+	lattice_chat_controller_update_completion(f.controller, completion);
+	items = lattice_composer_completion_complete(completion, "/ec", -1, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(items), ==, 1);
+	fixture_clear(&f);
+}
+
+/* ── modes and relations ─────────────────────────────────────────────── */
+
+static void
+test_reply_and_edit(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *banner = NULL;
+	LatticeEventData *data;
+
+	fixture_init(&f, NULL);
+	remote(&f, "$alice", "@alice:test", "first line\nsecond line");
+
+	/* reply mode: the next message replies, then the mode ends */
+	g_assert_false(lattice_chat_controller_set_reply_to(f.controller, "$missing"));
+	g_assert_true(lattice_chat_controller_set_reply_to(f.controller, "$alice"));
+	banner = lattice_chat_controller_describe_mode(f.controller);
+	g_assert_cmpstr(banner, ==, "Replying to @alice:test: first line");
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "agreed", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->reply_to, ==, "$alice");
+	g_assert_null(lattice_chat_controller_get_reply_to(f.controller));
+
+	/* a pending echo cannot be edited; once on the server it can */
+	g_assert_null(lattice_chat_controller_get_last_editable(f.controller));
+	g_assert_false(lattice_chat_controller_start_edit_last(f.controller, &text));
+	echo(&f, "$mine");
+	g_assert_true(lattice_chat_controller_start_edit_last(f.controller, &text));
+	g_assert_cmpstr(text, ==, "agreed");
+	g_assert_cmpstr(lattice_chat_controller_get_editing(f.controller), ==, "$mine");
+
+	/* someone else's message is never editable */
+	g_assert_false(lattice_chat_controller_start_edit(f.controller, "$alice", NULL));
+	g_assert_false(lattice_chat_controller_can_redact(f.controller,
+	                                                  lattice_timeline_model_lookup(f.timeline, "$alice", NULL)));
+
+	/* sending in edit mode emits m.replace and leaves edit mode */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "agreed, **strongly**", NULL, &error));
+	data = last_sent(&f);
+	g_assert_cmpint(data->relation, ==, LATTICE_EVENT_RELATION_REPLACE);
+	g_assert_cmpstr(data->relates_to, ==, "$mine");
+	g_assert_nonnull(data->formatted_body);
+	g_assert_null(lattice_chat_controller_get_editing(f.controller));
+	echo(&f, "$edit");
+	g_assert_true(lattice_timeline_item_get_edited(lattice_timeline_model_lookup(f.timeline, "$mine", NULL)));
+
+	/* Escape leaves either mode */
+	g_assert_true(lattice_chat_controller_set_reply_to(f.controller, "$alice"));
+	lattice_chat_controller_cancel(f.controller);
+	g_assert_null(lattice_chat_controller_get_reply_to(f.controller));
+	g_assert_null(lattice_chat_controller_describe_mode(f.controller));
+	fixture_clear(&f);
+}
+
+static void
+test_reactions_and_redaction(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineItem *target;
+	LatticeEventData *data;
+	g_autoptr(LatticeReaction) reaction = NULL;
+
+	fixture_init(&f, NULL);
+	remote(&f, "$alice", "@alice:test", "hi");
+	target = lattice_timeline_model_lookup(f.timeline, "$alice", NULL);
+
+	/* first click: an annotation */
+	g_assert_true(lattice_chat_controller_toggle_reaction(f.controller, "$alice", "\xf0\x9f\x91\x8d", &error));
+	data = last_sent(&f);
+	g_assert_cmpint(data->relation, ==, LATTICE_EVENT_RELATION_ANNOTATION);
+	g_assert_cmpstr(data->relates_to, ==, "$alice");
+	g_assert_cmpstr(data->reaction_key, ==, "\xf0\x9f\x91\x8d");
+	echo(&f, "$react");
+	reaction = g_list_model_get_item(lattice_timeline_item_get_reactions(target), 0);
+	g_assert_true(lattice_reaction_get_mine(reaction));
+	g_assert_cmpstr(lattice_timeline_model_find_reaction(f.timeline, "$alice", "\xf0\x9f\x91\x8d", NULL), ==,
+	                "$react");
+
+	/* second click: the reaction event is redacted */
+	g_assert_true(lattice_chat_controller_toggle_reaction(f.controller, "$alice", "\xf0\x9f\x91\x8d", &error));
+	data = last_sent(&f);
+	g_assert_cmpint(data->relation, ==, LATTICE_EVENT_RELATION_REDACTION);
+	g_assert_cmpstr(data->relates_to, ==, "$react");
+	echo(&f, "$unreact");
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_timeline_item_get_reactions(target)), ==, 0);
+
+	/* bad keys and unknown targets are refused */
+	g_assert_false(lattice_chat_controller_toggle_reaction(f.controller, "$alice", "", &error));
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_toggle_reaction(f.controller, "$nope", "x", &error));
+	g_clear_error(&error);
+
+	/* redaction: own messages only */
+	g_assert_false(lattice_chat_controller_redact(f.controller, "$alice", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "oops", NULL, &error));
+	echo(&f, "$oops");
+	g_assert_true(lattice_chat_controller_redact(f.controller, "$oops", "typo", &error));
+	g_assert_cmpint(last_sent(&f)->relation, ==, LATTICE_EVENT_RELATION_REDACTION);
+	echo(&f, "$redaction");
+	g_assert_cmpint(lattice_timeline_item_get_kind(lattice_timeline_model_lookup(f.timeline, "$oops", NULL)), ==,
+	                LATTICE_TIMELINE_ITEM_KIND_REDACTED);
+	fixture_clear(&f);
+}
+
+static void
+test_retry(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *txn = NULL;
+	LatticeTimelineItem *item;
+
+	fixture_init(&f, NULL);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "flaky network", NULL, &error));
+	txn = g_strdup(last_sent(&f)->txn_id);
+	item = last_item(&f);
+
+	/* not failed yet: nothing to retry */
+	g_assert_false(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_clear_error(&error);
+	g_assert_null(lattice_chat_controller_get_last_failed(f.controller));
+
+	lattice_timeline_model_set_send_state(f.timeline, txn, LATTICE_SEND_STATE_FAILED);
+	g_assert_true(lattice_chat_controller_get_last_failed(f.controller) == item);
+	g_assert_true(lattice_chat_controller_retry(f.controller, txn, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_SENDING);
+	g_assert_cmpuint(f.sent->len, ==, 2);
+	g_assert_cmpstr(last_sent(&f)->txn_id, ==, txn);
+	g_assert_cmpstr(last_sent(&f)->body, ==, "flaky network");
+	fixture_clear(&f);
+}
+
+static void
+test_attachment(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "notes.txt", NULL);
+	LatticeTimelineItem *item;
+
+	fixture_init(&f, NULL);
+	g_assert_true(g_file_set_contents(path, "twelve bytes", -1, NULL));
+	g_assert_true(lattice_chat_controller_send_attachment(f.controller, path, &error));
+	g_assert_no_error(error);
+	item = last_item(&f);
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_FILE);
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "notes.txt");
+	g_assert_cmpuint(lattice_timeline_item_get_media_size(item), ==, 12);
+	g_assert_cmpstr(g_ptr_array_index(f.paths, 0), ==, path);
+
+	/* a directory or a missing file is refused */
+	g_assert_false(lattice_chat_controller_send_attachment(f.controller, g_get_tmp_dir(), &error));
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_attachment(f.controller, "/nonexistent/x", &error));
+	g_clear_error(&error);
+	g_assert_cmpuint(f.sent->len, ==, 1);
+	fixture_clear(&f);
+}
+
+/* ── small helpers the frontends share ───────────────────────────────── */
+
+static void
+test_text_helpers(void)
+{
+	gint64 now = 1765100000000;
+	g_autofree gchar *today = lattice_text_activity_label(now - 60 * 1000, now, LATTICE_TIME_FORMAT_24H);
+	g_autofree gchar *old = lattice_text_activity_label(now - (gint64)3 * 24 * 3600 * 1000, now,
+	                                                    LATTICE_TIME_FORMAT_24H);
+	g_autofree gchar *never = lattice_text_activity_label(0, now, LATTICE_TIME_FORMAT_24H);
+
+	g_assert_nonnull(strchr(today, ':'));
+	g_assert_null(strchr(old, ':'));
+	g_assert_cmpstr(never, ==, "");
+
+	/* stable, in range, and the same for the same id */
+	g_assert_cmpuint(lattice_text_sender_hue("@alice:example.org"), <, LATTICE_TEXT_SENDER_HUES);
+	g_assert_cmpuint(lattice_text_sender_hue("@alice:example.org"), ==, lattice_text_sender_hue("@alice:example.org"));
+	g_assert_cmpuint(lattice_text_sender_hue(NULL), ==, 0);
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/chat-controller/send-plain-echo", test_send_plain_echo);
+	g_test_add_func("/chat-controller/markdown", test_send_markdown);
+	g_test_add_func("/chat-controller/config-markdown-off", test_config_markdown_off);
+	g_test_add_func("/chat-controller/builtin-commands", test_builtin_commands);
+	g_test_add_func("/chat-controller/completion-commands", test_completion_commands);
+	g_test_add_func("/chat-controller/refusals", test_refusals);
+	g_test_add_func("/chat-controller/plugin-chain", test_plugin_chain);
+	g_test_add_func("/chat-controller/reply-and-edit", test_reply_and_edit);
+	g_test_add_func("/chat-controller/reactions-and-redaction", test_reactions_and_redaction);
+	g_test_add_func("/chat-controller/retry", test_retry);
+	g_test_add_func("/chat-controller/attachment", test_attachment);
+	g_test_add_func("/chat-controller/text-helpers", test_text_helpers);
+	return g_test_run();
+}
