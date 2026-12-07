@@ -1,0 +1,1423 @@
+/* lattice-timeline-item.c - one row of a room timeline
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A LatticeTimelineItem is what a frontend draws for one row: a message
+ * already rendered (sanitized HTML, Pango markup, terminal spans), its
+ * sender, its reactions and receipts, its delivery and encryption state,
+ * or one of the two rows the model adds itself (a day divider and the
+ * unread marker).  Frontends only read it; LatticeTimelineModel changes
+ * it through lattice-timeline-item-private.h and reports every change
+ * with items-changed.
+ */
+
+#include "lattice.h"
+#include "model/lattice-timeline-item-private.h"
+#include "render/lattice-rich-text-private.h"
+
+#include <string.h>
+
+#define PREVIEW_MAX_CHARS (120)
+#define NAME_MAX_CHARS    (256)
+
+/* ── LatticeReaction ─────────────────────────────────────────────────── */
+
+/**
+ * LatticeReaction:
+ *
+ * One reaction key on a message: how many people reacted with it and
+ * whether the user is one of them.
+ */
+struct _LatticeReaction
+{
+	GObject   parent_instance;
+
+	gchar    *key;
+	guint     count;
+	gboolean  mine;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeReaction, lattice_reaction, G_TYPE_OBJECT)
+
+enum
+{
+	R_PROP_0,
+	R_PROP_KEY,
+	R_PROP_COUNT,
+	R_PROP_MINE,
+	R_N_PROPS
+};
+
+static GParamSpec *r_props[R_N_PROPS];
+
+static void
+lattice_reaction_finalize(
+	GObject *object
+){
+	g_free(LATTICE_REACTION(object)->key);
+	G_OBJECT_CLASS(lattice_reaction_parent_class)->finalize(object);
+}
+
+static void
+lattice_reaction_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeReaction *self;
+
+	self = LATTICE_REACTION(object);
+	switch (prop_id)
+	{
+	case R_PROP_KEY:
+		g_value_set_string(value, self->key);
+		break;
+	case R_PROP_COUNT:
+		g_value_set_uint(value, self->count);
+		break;
+	case R_PROP_MINE:
+		g_value_set_boolean(value, self->mine);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_reaction_class_init(
+	LatticeReactionClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->finalize = lattice_reaction_finalize;
+	object_class->get_property = lattice_reaction_get_property;
+
+	/**
+	 * LatticeReaction:key:
+	 *
+	 * The reaction key (usually an emoji), control characters removed.
+	 */
+	r_props[R_PROP_KEY] = g_param_spec_string("key", NULL, NULL, NULL,
+	                                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeReaction:count:
+	 *
+	 * How many distinct senders reacted with the key.
+	 */
+	r_props[R_PROP_COUNT] = g_param_spec_uint("count", NULL, NULL, 0, G_MAXUINT, 0,
+	                                          G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                          G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeReaction:mine:
+	 *
+	 * Whether the user reacted with the key.
+	 */
+	r_props[R_PROP_MINE] = g_param_spec_boolean("mine", NULL, NULL, FALSE,
+	                                            G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                            G_PARAM_STATIC_STRINGS);
+	g_object_class_install_properties(object_class, R_N_PROPS, r_props);
+}
+
+static void
+lattice_reaction_init(
+	LatticeReaction *self
+){
+}
+
+/**
+ * lattice_reaction_get_key:
+ * @self: a #LatticeReaction
+ *
+ * Returns: (transfer none): the key
+ */
+const gchar *
+lattice_reaction_get_key(
+	LatticeReaction *self
+){
+	g_return_val_if_fail(LATTICE_IS_REACTION(self), NULL);
+	return self->key;
+}
+
+/**
+ * lattice_reaction_get_count:
+ * @self: a #LatticeReaction
+ *
+ * Returns: the number of senders
+ */
+guint
+lattice_reaction_get_count(
+	LatticeReaction *self
+){
+	g_return_val_if_fail(LATTICE_IS_REACTION(self), 0);
+	return self->count;
+}
+
+/**
+ * lattice_reaction_get_mine:
+ * @self: a #LatticeReaction
+ *
+ * Returns: whether the user is one of the senders
+ */
+gboolean
+lattice_reaction_get_mine(
+	LatticeReaction *self
+){
+	g_return_val_if_fail(LATTICE_IS_REACTION(self), FALSE);
+	return self->mine;
+}
+
+/* ── LatticeTimelineItem ─────────────────────────────────────────────── */
+
+/**
+ * LatticeTimelineItem:
+ *
+ * One row of a #LatticeTimelineModel.  Read-only; the model changes it
+ * and reports each change with #GListModel::items-changed.
+ */
+struct _LatticeTimelineItem
+{
+	GObject                  parent_instance;
+
+	gchar                   *event_id;
+	gchar                   *txn_id;
+	gchar                   *sender_id;
+	gchar                   *sender_name;
+	gchar                   *avatar_mxc;
+	gint64                   timestamp;
+	LatticeTimelineItemKind  kind;
+	gchar                   *body;
+	gboolean                 has_html;
+	LatticeRichText         *rich;
+	gboolean                 is_own;
+	gboolean                 run_start;
+	gboolean                 edited;
+	gint64                   edit_ts;
+	gboolean                 big_emoji;
+	gchar                   *reply_to;
+	gchar                   *reply_preview;
+	gchar                   *thread_root;
+	GListStore              *reactions;
+	GHashTable              *reaction_senders; /* key -> set of senders */
+	GStrv                    read_by;
+	LatticeSendState         send_state;
+	gchar                   *media_mxc;
+	gchar                   *media_mimetype;
+	guint64                  media_size;
+	guint                    media_width;
+	guint                    media_height;
+	gchar                   *media_blurhash;
+	gboolean                 encrypted;
+	LatticeVerification      verification;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeTimelineItem, lattice_timeline_item, G_TYPE_OBJECT)
+
+enum
+{
+	PROP_0,
+	PROP_EVENT_ID,
+	PROP_TXN_ID,
+	PROP_SENDER_ID,
+	PROP_SENDER_NAME,
+	PROP_AVATAR_MXC,
+	PROP_TIMESTAMP,
+	PROP_KIND,
+	PROP_BODY,
+	PROP_FORMATTED_BODY,
+	PROP_MARKUP,
+	PROP_RICH_TEXT,
+	PROP_IS_OWN,
+	PROP_RUN_START,
+	PROP_EDITED,
+	PROP_BIG_EMOJI,
+	PROP_REPLY_TO,
+	PROP_REPLY_PREVIEW,
+	PROP_THREAD_ROOT,
+	PROP_REACTIONS,
+	PROP_READ_BY,
+	PROP_SEND_STATE,
+	PROP_MEDIA_MXC,
+	PROP_MEDIA_MIMETYPE,
+	PROP_MEDIA_SIZE,
+	PROP_MEDIA_WIDTH,
+	PROP_MEDIA_HEIGHT,
+	PROP_MEDIA_BLURHASH,
+	PROP_ENCRYPTED,
+	PROP_VERIFICATION,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+static void
+lattice_timeline_item_finalize(
+	GObject *object
+){
+	LatticeTimelineItem *self;
+
+	self = LATTICE_TIMELINE_ITEM(object);
+	g_free(self->event_id);
+	g_free(self->txn_id);
+	g_free(self->sender_id);
+	g_free(self->sender_name);
+	g_free(self->avatar_mxc);
+	g_free(self->body);
+	g_clear_object(&self->rich);
+	g_free(self->reply_to);
+	g_free(self->reply_preview);
+	g_free(self->thread_root);
+	g_clear_object(&self->reactions);
+	g_clear_pointer(&self->reaction_senders, g_hash_table_unref);
+	g_strfreev(self->read_by);
+	g_free(self->media_mxc);
+	g_free(self->media_mimetype);
+	g_free(self->media_blurhash);
+	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
+}
+
+static void
+lattice_timeline_item_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeTimelineItem *self;
+
+	self = LATTICE_TIMELINE_ITEM(object);
+	switch (prop_id)
+	{
+	case PROP_EVENT_ID:
+		g_value_set_string(value, self->event_id);
+		break;
+	case PROP_TXN_ID:
+		g_value_set_string(value, self->txn_id);
+		break;
+	case PROP_SENDER_ID:
+		g_value_set_string(value, self->sender_id);
+		break;
+	case PROP_SENDER_NAME:
+		g_value_set_string(value, self->sender_name);
+		break;
+	case PROP_AVATAR_MXC:
+		g_value_set_string(value, self->avatar_mxc);
+		break;
+	case PROP_TIMESTAMP:
+		g_value_set_int64(value, self->timestamp);
+		break;
+	case PROP_KIND:
+		g_value_set_enum(value, self->kind);
+		break;
+	case PROP_BODY:
+		g_value_set_string(value, self->body);
+		break;
+	case PROP_FORMATTED_BODY:
+		g_value_set_string(value, lattice_timeline_item_get_formatted_body(self));
+		break;
+	case PROP_MARKUP:
+		g_value_set_string(value, lattice_timeline_item_get_markup(self));
+		break;
+	case PROP_RICH_TEXT:
+		g_value_set_object(value, self->rich);
+		break;
+	case PROP_IS_OWN:
+		g_value_set_boolean(value, self->is_own);
+		break;
+	case PROP_RUN_START:
+		g_value_set_boolean(value, self->run_start);
+		break;
+	case PROP_EDITED:
+		g_value_set_boolean(value, self->edited);
+		break;
+	case PROP_BIG_EMOJI:
+		g_value_set_boolean(value, self->big_emoji);
+		break;
+	case PROP_REPLY_TO:
+		g_value_set_string(value, self->reply_to);
+		break;
+	case PROP_REPLY_PREVIEW:
+		g_value_set_string(value, self->reply_preview);
+		break;
+	case PROP_THREAD_ROOT:
+		g_value_set_string(value, self->thread_root);
+		break;
+	case PROP_REACTIONS:
+		g_value_set_object(value, self->reactions);
+		break;
+	case PROP_READ_BY:
+		g_value_set_boxed(value, self->read_by);
+		break;
+	case PROP_SEND_STATE:
+		g_value_set_enum(value, self->send_state);
+		break;
+	case PROP_MEDIA_MXC:
+		g_value_set_string(value, self->media_mxc);
+		break;
+	case PROP_MEDIA_MIMETYPE:
+		g_value_set_string(value, self->media_mimetype);
+		break;
+	case PROP_MEDIA_SIZE:
+		g_value_set_uint64(value, self->media_size);
+		break;
+	case PROP_MEDIA_WIDTH:
+		g_value_set_uint(value, self->media_width);
+		break;
+	case PROP_MEDIA_HEIGHT:
+		g_value_set_uint(value, self->media_height);
+		break;
+	case PROP_MEDIA_BLURHASH:
+		g_value_set_string(value, self->media_blurhash);
+		break;
+	case PROP_ENCRYPTED:
+		g_value_set_boolean(value, self->encrypted);
+		break;
+	case PROP_VERIFICATION:
+		g_value_set_enum(value, self->verification);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+#define RO (G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS)
+
+static void
+lattice_timeline_item_class_init(
+	LatticeTimelineItemClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->finalize = lattice_timeline_item_finalize;
+	object_class->get_property = lattice_timeline_item_get_property;
+
+	/**
+	 * LatticeTimelineItem:event-id:
+	 *
+	 * The event id; %NULL for a local echo not yet sent and for rows the
+	 * model adds.
+	 */
+	props[PROP_EVENT_ID] = g_param_spec_string("event-id", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:txn-id:
+	 *
+	 * The transaction id of an own message, or %NULL.
+	 */
+	props[PROP_TXN_ID] = g_param_spec_string("txn-id", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:sender-id:
+	 *
+	 * The sender's user id.
+	 */
+	props[PROP_SENDER_ID] = g_param_spec_string("sender-id", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:sender-name:
+	 *
+	 * The sender's display name (the user id when there is none), with
+	 * control characters removed.  Plain text: escape it for markup.
+	 */
+	props[PROP_SENDER_NAME] = g_param_spec_string("sender-name", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:avatar-mxc:
+	 *
+	 * The sender's avatar, or %NULL.
+	 */
+	props[PROP_AVATAR_MXC] = g_param_spec_string("avatar-mxc", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:timestamp:
+	 *
+	 * Milliseconds since the epoch.
+	 */
+	props[PROP_TIMESTAMP] = g_param_spec_int64("timestamp", NULL, NULL, G_MININT64, G_MAXINT64, 0, RO);
+	/**
+	 * LatticeTimelineItem:kind:
+	 *
+	 * What the row is.
+	 */
+	props[PROP_KIND] = g_param_spec_enum("kind", NULL, NULL, LATTICE_TYPE_TIMELINE_ITEM_KIND,
+	                                     LATTICE_TIMELINE_ITEM_KIND_TEXT, RO);
+	/**
+	 * LatticeTimelineItem:body:
+	 *
+	 * The plain body (the label of a day divider); %NULL when redacted.
+	 */
+	props[PROP_BODY] = g_param_spec_string("body", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:formatted-body:
+	 *
+	 * The sanitized HTML of an event that carried a `formatted_body`, or
+	 * %NULL.
+	 */
+	props[PROP_FORMATTED_BODY] = g_param_spec_string("formatted-body", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:markup:
+	 *
+	 * Balanced Pango markup of the content.
+	 */
+	props[PROP_MARKUP] = g_param_spec_string("markup", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:rich-text:
+	 *
+	 * The rendered content (plain text, spans, markup, HTML).
+	 */
+	props[PROP_RICH_TEXT] = g_param_spec_object("rich-text", NULL, NULL, LATTICE_TYPE_RICH_TEXT, RO);
+	/**
+	 * LatticeTimelineItem:is-own:
+	 *
+	 * Whether the user sent it.
+	 */
+	props[PROP_IS_OWN] = g_param_spec_boolean("is-own", NULL, NULL, FALSE, RO);
+	/**
+	 * LatticeTimelineItem:run-start:
+	 *
+	 * Whether it starts a run (draws avatar and name).
+	 */
+	props[PROP_RUN_START] = g_param_spec_boolean("run-start", NULL, NULL, TRUE, RO);
+	/**
+	 * LatticeTimelineItem:edited:
+	 *
+	 * Whether an edit replaced the content.
+	 */
+	props[PROP_EDITED] = g_param_spec_boolean("edited", NULL, NULL, FALSE, RO);
+	/**
+	 * LatticeTimelineItem:big-emoji:
+	 *
+	 * Whether the body is only a few emoji, to draw large.
+	 */
+	props[PROP_BIG_EMOJI] = g_param_spec_boolean("big-emoji", NULL, NULL, FALSE, RO);
+	/**
+	 * LatticeTimelineItem:reply-to:
+	 *
+	 * The event this replies to, or %NULL.
+	 */
+	props[PROP_REPLY_TO] = g_param_spec_string("reply-to", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:reply-preview:
+	 *
+	 * "Name: first line" of the replied-to event when it is loaded.
+	 */
+	props[PROP_REPLY_PREVIEW] = g_param_spec_string("reply-preview", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:thread-root:
+	 *
+	 * The thread root, or %NULL.
+	 */
+	props[PROP_THREAD_ROOT] = g_param_spec_string("thread-root", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:reactions:
+	 *
+	 * A #GListModel of #LatticeReaction, in order of first use.
+	 */
+	props[PROP_REACTIONS] = g_param_spec_object("reactions", NULL, NULL, G_TYPE_LIST_MODEL, RO);
+	/**
+	 * LatticeTimelineItem:read-by:
+	 *
+	 * User ids whose read receipt is on this row.
+	 */
+	props[PROP_READ_BY] = g_param_spec_boxed("read-by", NULL, NULL, G_TYPE_STRV, RO);
+	/**
+	 * LatticeTimelineItem:send-state:
+	 *
+	 * Delivery state.
+	 */
+	props[PROP_SEND_STATE] = g_param_spec_enum("send-state", NULL, NULL, LATTICE_TYPE_SEND_STATE,
+	                                           LATTICE_SEND_STATE_SENT, RO);
+	/**
+	 * LatticeTimelineItem:media-mxc:
+	 *
+	 * The media URI, or %NULL.
+	 */
+	props[PROP_MEDIA_MXC] = g_param_spec_string("media-mxc", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:media-mimetype:
+	 *
+	 * The media type, or %NULL.
+	 */
+	props[PROP_MEDIA_MIMETYPE] = g_param_spec_string("media-mimetype", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:media-size:
+	 *
+	 * The media size in bytes.
+	 */
+	props[PROP_MEDIA_SIZE] = g_param_spec_uint64("media-size", NULL, NULL, 0, G_MAXUINT64, 0, RO);
+	/**
+	 * LatticeTimelineItem:media-width:
+	 *
+	 * The media width, or 0.
+	 */
+	props[PROP_MEDIA_WIDTH] = g_param_spec_uint("media-width", NULL, NULL, 0, G_MAXUINT, 0, RO);
+	/**
+	 * LatticeTimelineItem:media-height:
+	 *
+	 * The media height, or 0.
+	 */
+	props[PROP_MEDIA_HEIGHT] = g_param_spec_uint("media-height", NULL, NULL, 0, G_MAXUINT, 0, RO);
+	/**
+	 * LatticeTimelineItem:media-blurhash:
+	 *
+	 * A valid placeholder hash, or %NULL (invalid hashes are dropped).
+	 */
+	props[PROP_MEDIA_BLURHASH] = g_param_spec_string("media-blurhash", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:encrypted:
+	 *
+	 * Whether the event was encrypted.
+	 */
+	props[PROP_ENCRYPTED] = g_param_spec_boolean("encrypted", NULL, NULL, FALSE, RO);
+	/**
+	 * LatticeTimelineItem:verification:
+	 *
+	 * Trust in the sending device.
+	 */
+	props[PROP_VERIFICATION] = g_param_spec_enum("verification", NULL, NULL, LATTICE_TYPE_VERIFICATION,
+	                                             LATTICE_VERIFICATION_NONE, RO);
+	g_object_class_install_properties(object_class, N_PROPS, props);
+}
+
+static void
+lattice_timeline_item_init(
+	LatticeTimelineItem *self
+){
+	self->run_start = TRUE;
+	self->send_state = LATTICE_SEND_STATE_SENT;
+	self->reactions = g_list_store_new(LATTICE_TYPE_REACTION);
+	self->reaction_senders = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                               (GDestroyNotify)g_hash_table_unref);
+	self->read_by = g_new0(gchar *, 1);
+}
+
+/* ── private construction and mutation ───────────────────────────────── */
+
+/* Untrusted short text (names, keys): valid, no controls, bounded. */
+static gchar *
+clean_short(
+	const gchar *text,
+	glong        max_chars
+){
+	g_autofree gchar *valid = NULL;
+	gchar *clean;
+
+	if (text == NULL)
+		return NULL;
+	valid = g_utf8_make_valid(text, -1);
+	clean = lattice_rich_strip_controls(valid, -1);
+	if (g_utf8_strlen(clean, -1) > max_chars)
+	{
+		gchar *cut;
+
+		cut = g_utf8_substring(clean, 0, max_chars);
+		g_free(clean);
+		clean = cut;
+	}
+	return clean;
+}
+
+static void
+set_string(
+	gchar       **slot,
+	const gchar  *value
+){
+	gchar *copy;
+
+	copy = g_strdup(value);
+	g_free(*slot);
+	*slot = copy;
+}
+
+/*
+ * render_content:
+ *
+ * The rich text of a body: the sanitized formatted_body when there is
+ * one, the linkified plain body otherwise.
+ */
+static void
+render_content(
+	LatticeTimelineItem *self,
+	const gchar         *body,
+	const gchar         *formatted_body,
+	const gchar         *mono
+){
+	g_clear_object(&self->rich);
+	g_free(self->body);
+	self->body = (body != NULL) ? g_utf8_make_valid(body, -1) : NULL;
+	self->has_html = (formatted_body != NULL);
+	if (formatted_body != NULL)
+		self->rich = lattice_html_sanitize(formatted_body, -1, mono);
+	else
+		self->rich = lattice_rich_text_new_from_plain(self->body, -1, mono);
+	self->big_emoji = (self->kind == LATTICE_TIMELINE_ITEM_KIND_TEXT &&
+	                   lattice_text_is_big_emoji(lattice_rich_text_get_text(self->rich)));
+}
+
+/*
+ * lattice_timeline_item_load:
+ *
+ * (Re)loads everything an event determines.  Reactions, receipts, the
+ * run flag and the reply preview belong to the model and survive.
+ */
+void
+lattice_timeline_item_load(
+	LatticeTimelineItem    *self,
+	const LatticeEventData *data,
+	const gchar            *own_user_id,
+	const gchar            *monospace_family
+){
+	g_autofree gchar *name = NULL;
+
+	set_string(&self->event_id, data->event_id);
+	if (data->txn_id != NULL)
+		set_string(&self->txn_id, data->txn_id);
+	set_string(&self->sender_id, data->sender);
+	name = clean_short((data->sender_name != NULL && *data->sender_name != '\0') ? data->sender_name : data->sender,
+	                   NAME_MAX_CHARS);
+	set_string(&self->sender_name, name);
+	set_string(&self->avatar_mxc, data->avatar_mxc);
+	self->timestamp = data->timestamp_ms;
+	self->kind = data->kind;
+	self->is_own = (own_user_id != NULL && g_strcmp0(own_user_id, data->sender) == 0);
+	set_string(&self->reply_to, data->reply_to);
+	set_string(&self->thread_root, data->thread_root);
+	set_string(&self->media_mxc, data->media_mxc);
+	set_string(&self->media_mimetype, data->media_mimetype);
+	self->media_size = data->media_size;
+	self->media_width = data->media_width;
+	self->media_height = data->media_height;
+	set_string(&self->media_blurhash, lattice_blurhash_is_valid(data->media_blurhash) ? data->media_blurhash : NULL);
+	self->encrypted = data->encrypted;
+	self->verification = data->verification;
+	self->edited = FALSE;
+	self->edit_ts = 0;
+	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+		render_content(self, NULL, NULL, monospace_family);
+	else
+		render_content(self, data->body, data->formatted_body, monospace_family);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
+}
+
+LatticeTimelineItem *
+lattice_timeline_item_new_from_event(
+	const LatticeEventData *data,
+	const gchar            *own_user_id,
+	const gchar            *monospace_family
+){
+	LatticeTimelineItem *self;
+
+	self = g_object_new(LATTICE_TYPE_TIMELINE_ITEM, NULL);
+	lattice_timeline_item_load(self, data, own_user_id, monospace_family);
+	return self;
+}
+
+LatticeTimelineItem *
+lattice_timeline_item_new_virtual(
+	LatticeTimelineItemKind  kind,
+	gint64                   timestamp_ms,
+	const gchar             *label
+){
+	LatticeTimelineItem *self;
+
+	self = g_object_new(LATTICE_TYPE_TIMELINE_ITEM, NULL);
+	self->kind = kind;
+	self->timestamp = timestamp_ms;
+	render_content(self, label, NULL, NULL);
+	self->big_emoji = FALSE;
+	return self;
+}
+
+gboolean
+lattice_timeline_item_set_run_start(
+	LatticeTimelineItem *self,
+	gboolean             run_start
+){
+	if (self->run_start == run_start)
+		return FALSE;
+	self->run_start = run_start;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RUN_START]);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_set_label(
+	LatticeTimelineItem *self,
+	const gchar         *label
+){
+	if (g_strcmp0(self->body, label) == 0)
+		return FALSE;
+	render_content(self, label, NULL, NULL);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
+	return TRUE;
+}
+
+/*
+ * lattice_timeline_item_apply_edit:
+ *
+ * An m.replace: the model has already checked the sender.  Edits apply in
+ * timestamp order, so an older edit arriving late (back-pagination) does
+ * not undo a newer one.  A redacted message cannot be edited back.
+ */
+gboolean
+lattice_timeline_item_apply_edit(
+	LatticeTimelineItem    *self,
+	const LatticeEventData *edit,
+	const gchar            *monospace_family
+){
+	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+		return FALSE;
+	if (self->edited && edit->timestamp_ms < self->edit_ts)
+		return FALSE;
+	render_content(self, edit->body, edit->formatted_body, monospace_family);
+	self->edited = TRUE;
+	self->edit_ts = edit->timestamp_ms;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_EDITED]);
+	return TRUE;
+}
+
+/*
+ * lattice_timeline_item_redact:
+ *
+ * Everything the sender wrote goes: body, media, reply, reactions.
+ */
+gboolean
+lattice_timeline_item_redact(
+	LatticeTimelineItem *self
+){
+	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+		return FALSE;
+	self->kind = LATTICE_TIMELINE_ITEM_KIND_REDACTED;
+	render_content(self, NULL, NULL, NULL);
+	self->edited = FALSE;
+	g_clear_pointer(&self->media_mxc, g_free);
+	g_clear_pointer(&self->media_mimetype, g_free);
+	g_clear_pointer(&self->media_blurhash, g_free);
+	self->media_size = 0;
+	self->media_width = 0;
+	self->media_height = 0;
+	g_clear_pointer(&self->reply_to, g_free);
+	g_clear_pointer(&self->reply_preview, g_free);
+	g_list_store_remove_all(self->reactions);
+	g_hash_table_remove_all(self->reaction_senders);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_KIND]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
+	return TRUE;
+}
+
+static LatticeReaction *
+find_reaction(
+	LatticeTimelineItem *self,
+	const gchar         *key,
+	guint               *position
+){
+	guint i;
+	guint n;
+
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->reactions));
+	for (i = 0; i < n; i++)
+	{
+		LatticeReaction *r;
+
+		r = g_list_model_get_item(G_LIST_MODEL(self->reactions), i);
+		g_object_unref(r); /* the store keeps it alive */
+		if (strcmp(r->key, key) == 0)
+		{
+			if (position != NULL)
+				*position = i;
+			return r;
+		}
+	}
+	return NULL;
+}
+
+/* Brings the LatticeReaction for @key in line with its sender set. */
+static void
+sync_reaction(
+	LatticeTimelineItem *self,
+	const gchar         *key,
+	gboolean             mine_changed,
+	gboolean             mine
+){
+	GHashTable *senders;
+	LatticeReaction *r;
+	guint pos;
+	guint count;
+
+	senders = g_hash_table_lookup(self->reaction_senders, key);
+	count = (senders != NULL) ? g_hash_table_size(senders) : 0;
+	r = find_reaction(self, key, &pos);
+	if (count == 0)
+	{
+		if (r != NULL)
+			g_list_store_remove(self->reactions, pos);
+		g_hash_table_remove(self->reaction_senders, key);
+		return;
+	}
+	if (r == NULL)
+	{
+		r = g_object_new(LATTICE_TYPE_REACTION, NULL);
+		r->key = g_strdup(key);
+		r->count = count;
+		r->mine = mine_changed && mine;
+		g_list_store_append(self->reactions, r);
+		g_object_unref(r);
+		return;
+	}
+	if (r->count != count)
+	{
+		r->count = count;
+		g_object_notify_by_pspec(G_OBJECT(r), r_props[R_PROP_COUNT]);
+	}
+	if (mine_changed && r->mine != mine)
+	{
+		r->mine = mine;
+		g_object_notify_by_pspec(G_OBJECT(r), r_props[R_PROP_MINE]);
+	}
+}
+
+/*
+ * lattice_timeline_item_add_reaction:
+ *
+ * One sender counts once per key, however many annotations they send.
+ */
+gboolean
+lattice_timeline_item_add_reaction(
+	LatticeTimelineItem *self,
+	const gchar         *key,
+	const gchar         *sender,
+	gboolean             mine
+){
+	g_autofree gchar *clean = NULL;
+	GHashTable *senders;
+
+	if (key == NULL || sender == NULL || self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+		return FALSE;
+	clean = clean_short(key, 64);
+	if (*clean == '\0')
+		return FALSE;
+	senders = g_hash_table_lookup(self->reaction_senders, clean);
+	if (senders == NULL)
+	{
+		senders = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+		g_hash_table_insert(self->reaction_senders, g_strdup(clean), senders);
+	}
+	if (!g_hash_table_add(senders, g_strdup(sender)))
+		return FALSE;
+	sync_reaction(self, clean, mine, TRUE);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_remove_reaction(
+	LatticeTimelineItem *self,
+	const gchar         *key,
+	const gchar         *sender,
+	gboolean             mine
+){
+	g_autofree gchar *clean = NULL;
+	GHashTable *senders;
+
+	if (key == NULL || sender == NULL)
+		return FALSE;
+	clean = clean_short(key, 64);
+	senders = g_hash_table_lookup(self->reaction_senders, clean);
+	if (senders == NULL || !g_hash_table_remove(senders, sender))
+		return FALSE;
+	sync_reaction(self, clean, mine, FALSE);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_set_read_by(
+	LatticeTimelineItem *self,
+	GPtrArray           *users
+){
+	guint i;
+	gboolean same;
+
+	same = (g_strv_length(self->read_by) == users->len);
+	for (i = 0; same && i < users->len; i++)
+		same = (strcmp(self->read_by[i], users->pdata[i]) == 0);
+	if (same)
+		return FALSE;
+	g_strfreev(self->read_by);
+	self->read_by = g_new0(gchar *, users->len + 1);
+	for (i = 0; i < users->len; i++)
+		self->read_by[i] = g_strdup(users->pdata[i]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_READ_BY]);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_set_send_state(
+	LatticeTimelineItem *self,
+	LatticeSendState     state
+){
+	if (self->send_state == state)
+		return FALSE;
+	self->send_state = state;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SEND_STATE]);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_set_reply_preview(
+	LatticeTimelineItem *self,
+	const gchar         *preview
+){
+	if (g_strcmp0(self->reply_preview, preview) == 0)
+		return FALSE;
+	set_string(&self->reply_preview, preview);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_REPLY_PREVIEW]);
+	return TRUE;
+}
+
+/*
+ * lattice_timeline_item_dup_preview:
+ *
+ * "Name: first line of the text", bounded, for the quote above a reply.
+ */
+gchar *
+lattice_timeline_item_dup_preview(
+	LatticeTimelineItem *self
+){
+	const gchar *text;
+	const gchar *nl;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *clean = NULL;
+
+	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+		return g_strdup_printf("%s: (deleted)", self->sender_name);
+	text = (self->rich != NULL) ? lattice_rich_text_get_text(self->rich) : "";
+	nl = strchr(text, '\n');
+	line = (nl != NULL) ? g_strndup(text, nl - text) : g_strdup(text);
+	clean = clean_short(line, PREVIEW_MAX_CHARS);
+	return g_strdup_printf("%s: %s", self->sender_name, clean);
+}
+
+/* ── getters ─────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_timeline_item_get_event_id:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the event id
+ */
+const gchar *
+lattice_timeline_item_get_event_id(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->event_id;
+}
+
+/**
+ * lattice_timeline_item_get_txn_id:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the transaction id of an own message
+ */
+const gchar *
+lattice_timeline_item_get_txn_id(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->txn_id;
+}
+
+/**
+ * lattice_timeline_item_get_sender_id:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the sender's user id
+ */
+const gchar *
+lattice_timeline_item_get_sender_id(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->sender_id;
+}
+
+/**
+ * lattice_timeline_item_get_sender_name:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the display name (plain text)
+ */
+const gchar *
+lattice_timeline_item_get_sender_name(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->sender_name;
+}
+
+/**
+ * lattice_timeline_item_get_avatar_mxc:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the sender's avatar
+ */
+const gchar *
+lattice_timeline_item_get_avatar_mxc(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->avatar_mxc;
+}
+
+/**
+ * lattice_timeline_item_get_timestamp:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: milliseconds since the epoch
+ */
+gint64
+lattice_timeline_item_get_timestamp(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), 0);
+	return self->timestamp;
+}
+
+/**
+ * lattice_timeline_item_get_kind:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: what the row is
+ */
+LatticeTimelineItemKind
+lattice_timeline_item_get_kind(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	return self->kind;
+}
+
+/**
+ * lattice_timeline_item_get_body:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the plain body, or a divider's label
+ */
+const gchar *
+lattice_timeline_item_get_body(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->body;
+}
+
+/**
+ * lattice_timeline_item_get_formatted_body:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the sanitized HTML, when the event
+ *   had a `formatted_body`
+ */
+const gchar *
+lattice_timeline_item_get_formatted_body(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return (self->has_html && self->rich != NULL) ? lattice_rich_text_get_html(self->rich) : NULL;
+}
+
+/**
+ * lattice_timeline_item_get_markup:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none): balanced Pango markup of the content
+ */
+const gchar *
+lattice_timeline_item_get_markup(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return (self->rich != NULL) ? lattice_rich_text_get_markup(self->rich) : "";
+}
+
+/**
+ * lattice_timeline_item_get_rich_text:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none): the rendered content
+ */
+LatticeRichText *
+lattice_timeline_item_get_rich_text(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->rich;
+}
+
+/**
+ * lattice_timeline_item_get_is_own:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether the user sent it
+ */
+gboolean
+lattice_timeline_item_get_is_own(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->is_own;
+}
+
+/**
+ * lattice_timeline_item_get_run_start:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether it starts a run
+ */
+gboolean
+lattice_timeline_item_get_run_start(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), TRUE);
+	return self->run_start;
+}
+
+/**
+ * lattice_timeline_item_get_edited:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether the content was edited
+ */
+gboolean
+lattice_timeline_item_get_edited(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->edited;
+}
+
+/**
+ * lattice_timeline_item_get_big_emoji:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether to draw the body as large emoji
+ */
+gboolean
+lattice_timeline_item_get_big_emoji(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->big_emoji;
+}
+
+/**
+ * lattice_timeline_item_get_reply_to:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the replied-to event id
+ */
+const gchar *
+lattice_timeline_item_get_reply_to(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->reply_to;
+}
+
+/**
+ * lattice_timeline_item_get_reply_preview:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): "Name: first line" of the
+ *   replied-to event, when it is in the model (plain text)
+ */
+const gchar *
+lattice_timeline_item_get_reply_preview(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->reply_preview;
+}
+
+/**
+ * lattice_timeline_item_get_thread_root:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the thread root
+ */
+const gchar *
+lattice_timeline_item_get_thread_root(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->thread_root;
+}
+
+/**
+ * lattice_timeline_item_get_reactions:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeReaction
+ */
+GListModel *
+lattice_timeline_item_get_reactions(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return G_LIST_MODEL(self->reactions);
+}
+
+/**
+ * lattice_timeline_item_get_read_by:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (array zero-terminated=1): user ids whose read
+ *   receipt is on this row, sorted
+ */
+const gchar * const *
+lattice_timeline_item_get_read_by(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return (const gchar * const *)self->read_by;
+}
+
+/**
+ * lattice_timeline_item_get_send_state:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: the delivery state
+ */
+LatticeSendState
+lattice_timeline_item_get_send_state(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), LATTICE_SEND_STATE_SENT);
+	return self->send_state;
+}
+
+/**
+ * lattice_timeline_item_get_media_mxc:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the media URI
+ */
+const gchar *
+lattice_timeline_item_get_media_mxc(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->media_mxc;
+}
+
+/**
+ * lattice_timeline_item_get_media_mimetype:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): the media type
+ */
+const gchar *
+lattice_timeline_item_get_media_mimetype(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->media_mimetype;
+}
+
+/**
+ * lattice_timeline_item_get_media_size:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: the media size in bytes
+ */
+guint64
+lattice_timeline_item_get_media_size(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), 0);
+	return self->media_size;
+}
+
+/**
+ * lattice_timeline_item_get_media_width:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: the media width, or 0
+ */
+guint
+lattice_timeline_item_get_media_width(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), 0);
+	return self->media_width;
+}
+
+/**
+ * lattice_timeline_item_get_media_height:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: the media height, or 0
+ */
+guint
+lattice_timeline_item_get_media_height(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), 0);
+	return self->media_height;
+}
+
+/**
+ * lattice_timeline_item_get_media_blurhash:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): a valid BlurHash
+ */
+const gchar *
+lattice_timeline_item_get_media_blurhash(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->media_blurhash;
+}
+
+/**
+ * lattice_timeline_item_get_encrypted:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether the event was encrypted
+ */
+gboolean
+lattice_timeline_item_get_encrypted(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->encrypted;
+}
+
+/**
+ * lattice_timeline_item_get_verification:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: trust in the sending device
+ */
+LatticeVerification
+lattice_timeline_item_get_verification(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), LATTICE_VERIFICATION_NONE);
+	return self->verification;
+}
+
+/**
+ * lattice_timeline_item_is_virtual:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: %TRUE for the rows the model adds itself (day dividers and the
+ *   unread marker)
+ */
+gboolean
+lattice_timeline_item_is_virtual(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER ||
+	       self->kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER;
+}

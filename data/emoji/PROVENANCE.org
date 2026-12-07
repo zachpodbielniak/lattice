@@ -1,0 +1,29 @@
+#+title: Emoji data: provenance and licences
+#+description: Where lattice's emoji table comes from, under which licences, and how to update it
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* What is here
+
+The inputs to =src/render/lattice-emoji-table.c=, the table behind =lattice-emoji.h= (shortcode lookup, expansion and completion). The files are the same ones libreclaw vendors (same versions and checksums).
+
+| File | What it is | Source | Version | SHA-256 | Licence |
+|------+------------+--------+---------+---------+---------|
+| =emoji-test.txt= | Unicode UTS #51 emoji test data: every emoji sequence with its CLDR short name and qualification | https://www.unicode.org/Public/emoji/latest/emoji-test.txt | Emoji 18.0 (file dated 2026-04-30) | =8f3735cda1f92a779d78af67cf86066bb1f07143dc22f2ac29394d9bc57ab21a= | Unicode License v3 (=LICENSE-unicode.txt=) |
+| =gemoji.json= | GitHub's gemoji database: the =:shortcode:= aliases | https://raw.githubusercontent.com/github/gemoji/master/db/emoji.json | gemoji commit =fadaeaf1f1a9be82b321316a6c5502e43138b2f6= | =b174ae2aeb321b52f64adb9ff412f966a7f338839d780784dd15dcad702c2dd6= | MIT (=LICENSE-gemoji.txt=) |
+| =LICENSE-unicode.txt= | the Unicode licence | https://www.unicode.org/license.txt | | =e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96= | |
+| =LICENSE-gemoji.txt= | gemoji's MIT licence | https://raw.githubusercontent.com/github/gemoji/master/LICENSE | | =7ea1d1fd0602e6623b9a65e791499a0ea5a2f5f60f91bfad78cbaeee19da26e6= | |
+
+Both licences permit redistribution and derived data with the notice kept; the generated table's SPDX header names both.
+
+* What is used
+
+- From =emoji-test.txt=: the fully-qualified lines that are not skin-tone variants (no U+1F3FB..U+1F3FF), in file (CLDR) order: code points and CLDR short name. The name, transliterated to ASCII with =iconv=, lowercased, with runs of other characters turned into =_=, is the first shortcode (=thumbs_up=, =flag_united_states=, =pinata=).
+- From =gemoji.json=: =emoji= and =aliases=; aliases are attached to the row with the same code points once U+FE0F is ignored.
+
+* Updating
+
+1. Download newer files over these, keeping their names; update the table above (=sha256sum data/emoji/*=).
+2. =make emoji-table= (needs =yq= v4, =gawk=, =iconv=); running it twice gives the same bytes.
+3. =make tests= (=test-model-completion= checks lookups and search).
+4. Commit the data, this file and =src/render/lattice-emoji-table.c= together.

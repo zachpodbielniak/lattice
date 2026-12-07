@@ -19,7 +19,7 @@ What they are for:
 |-----------------------+---------+--------|
 | =glib2-devel= | everything (GLib, GObject, GIO, GModule) | used |
 | =libyaml-devel= | yaml-glib, the config parser | used |
-| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | required by liblattice's build today; event bodies, HTTP and Markdown in later milestones | linked, used from M1/M3 |
+| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | required by liblattice's build today; event bodies, HTTP and Markdown in later milestones | linked; libcmark renders composer Markdown (M3 library), the others are used from M1 |
 | =gtk4-devel=, =libadwaita-devel= | the GTK frontend (optional: =GTK=0=) | used |
 | =ncurses-devel= | the terminal frontend, =ncursesw= (optional: =TUI=0=) | used |
 | =openssl-devel=, =sqlcipher-devel=, =cargo=, =rust= | matrix-glib (crypto, vodozemac shim, encrypted store) | used by matrix-glib |

@@ -1,0 +1,222 @@
+/* test-model-room-list.c - LatticeRoomListModel ordering and filtering
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include <lattice.h>
+#include <string.h>
+
+#include "lattice-test-spy.h"
+
+static void
+put(
+	LatticeRoomListModel *m,
+	const gchar          *id,
+	const gchar          *name,
+	gint64                activity,
+	LatticeRoomFlags      flags,
+	guint                 unread
+){
+	g_autoptr(LatticeRoomData) d = lattice_room_data_new(id, name);
+
+	lattice_room_data_set_activity(d, activity, "last");
+	lattice_room_data_set_flags(d, flags);
+	lattice_room_data_set_counts(d, unread, 0);
+	lattice_room_list_model_update_room(m, d);
+}
+
+/* The room ids in display order, joined by spaces. */
+static gchar *
+order(
+	LatticeRoomListModel *m
+){
+	GString *s;
+	guint i;
+
+	s = g_string_new(NULL);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(m)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(G_LIST_MODEL(m), i);
+
+		if (i > 0)
+			g_string_append_c(s, ' ');
+		g_string_append(s, lattice_room_list_item_get_room_id(item));
+	}
+	return g_string_free(s, FALSE);
+}
+
+static void
+assert_order(
+	LatticeRoomListModel *m,
+	const gchar          *expected
+){
+	g_autofree gchar *got = order(m);
+
+	g_assert_cmpstr(got, ==, expected);
+}
+
+static void
+test_ordering(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	Spy spy;
+
+	spy_init(&spy, G_LIST_MODEL(m));
+	put(m, "!a", "Alpha", 100, LATTICE_ROOM_FLAGS_NONE, 0);
+	spy_expect(&spy, 0, 0, 1);
+	put(m, "!b", "Beta", 300, LATTICE_ROOM_FLAGS_NONE, 0);
+	spy_expect(&spy, 0, 0, 1);
+	put(m, "!c", "Gamma", 200, LATTICE_ROOM_FLAGS_FAVOURITE, 0);
+	put(m, "!d", "Delta", 900, LATTICE_ROOM_FLAGS_LOW_PRIORITY, 0);
+	put(m, "!e", "epsilon", 300, LATTICE_ROOM_FLAGS_NONE, 0); /* ties with Beta: by name */
+	assert_order(m, "!c !b !e !a !d");
+	spy_check(&spy);
+
+	/* new activity moves a room up: the span it crossed is replaced */
+	put(m, "!a", "Alpha", 1000, LATTICE_ROOM_FLAGS_NONE, 2);
+	assert_order(m, "!c !a !b !e !d");
+	spy_expect(&spy, 1, 3, 3);
+
+	/* a count change in place is one row */
+	put(m, "!a", "Alpha", 1000, LATTICE_ROOM_FLAGS_NONE, 3);
+	spy_expect(&spy, 1, 1, 1);
+	/* an identical update reports nothing */
+	spy.calls = 0;
+	put(m, "!a", "Alpha", 1000, LATTICE_ROOM_FLAGS_NONE, 3);
+	g_assert_cmpuint(spy.calls, ==, 0);
+
+	g_assert_cmpuint(lattice_room_list_model_get_total_unread(m), ==, 3);
+	g_assert_true(lattice_room_list_model_remove_room(m, "!b"));
+	spy_expect(&spy, 2, 1, 0);
+	g_assert_false(lattice_room_list_model_remove_room(m, "!b"));
+	g_assert_cmpuint(lattice_room_list_model_get_n_rooms(m), ==, 4);
+	spy_clear(&spy);
+}
+
+static void
+test_filters(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	const gchar *in_space[] = { "!space", NULL };
+	Spy spy;
+
+	put(m, "!dm", "Alice", 500, LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED, 1);
+	put(m, "!grp", "Gr\xc3\xbcppe", 400, LATTICE_ROOM_FLAGS_NONE, 0);
+	put(m, "!fav", "Favourite", 300, LATTICE_ROOM_FLAGS_FAVOURITE, 4);
+	put(m, "!inv", "Invited", 200, LATTICE_ROOM_FLAGS_INVITE, 0);
+	put(m, "!space", "A Space", 100, LATTICE_ROOM_FLAGS_SPACE, 0);
+	{
+		g_autoptr(LatticeRoomData) d = lattice_room_data_new("!child", NULL);
+
+		lattice_room_data_set_alias(d, "#child:example.org");
+		lattice_room_data_set_spaces(d, in_space);
+		lattice_room_data_set_activity(d, 50, NULL);
+		lattice_room_list_model_update_room(m, d);
+	}
+	spy_init(&spy, G_LIST_MODEL(m));
+
+	/* spaces are not rooms in the default view */
+	assert_order(m, "!fav !dm !grp !inv !child");
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_DMS);
+	assert_order(m, "!dm");
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_GROUPS);
+	assert_order(m, "!fav !grp !inv !child");
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_UNREAD);
+	assert_order(m, "!fav !dm");
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_FAVOURITES);
+	assert_order(m, "!fav");
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_INVITES);
+	assert_order(m, "!inv");
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_SPACES);
+	assert_order(m, "!space");
+	g_assert_cmpint(lattice_room_list_model_get_filter(m), ==, LATTICE_ROOM_FILTER_SPACES);
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_ALL);
+
+	lattice_room_list_model_set_space(m, "!space");
+	assert_order(m, "!child");
+	g_assert_cmpstr(lattice_room_list_model_get_space(m), ==, "!space");
+	lattice_room_list_model_set_space(m, NULL);
+
+	/* search: case-insensitive over name, alias and id */
+	lattice_room_list_model_set_filter_text(m, "GR\xc3\x9cP");
+	assert_order(m, "!grp");
+	lattice_room_list_model_set_filter_text(m, "child:EXAMPLE");
+	assert_order(m, "!child");
+	lattice_room_list_model_set_filter_text(m, "!dm");
+	assert_order(m, "!dm");
+	lattice_room_list_model_set_filter_text(m, "\xff");
+	assert_order(m, "");
+	lattice_room_list_model_set_filter_text(m, "");
+	g_assert_null(lattice_room_list_model_get_filter_text(m));
+	assert_order(m, "!fav !dm !grp !inv !child");
+	spy_check(&spy);
+
+	/* an update that moves a room out of the filter removes its row */
+	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_UNREAD);
+	put(m, "!dm", "Alice", 600, LATTICE_ROOM_FLAGS_DM, 0);
+	assert_order(m, "!fav");
+	spy_check(&spy);
+	spy_clear(&spy);
+}
+
+static void
+test_items(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	g_autoptr(LatticeRoomData) d = lattice_room_data_new("!r:example.org", "Evil\xe2\x80\xae" "gpj.exe\x1b[2J");
+	g_autoptr(LatticeRoomData) copy = NULL;
+	LatticeRoomListItem *item;
+	gboolean is_dm;
+	const gchar *spaces[] = { "!s1", NULL };
+
+	lattice_room_data_set_alias(d, "#r:example.org");
+	lattice_room_data_set_details(d, "mxc://example.org/av", "topic\nline");
+	lattice_room_data_set_activity(d, 42, "hello\x07");
+	lattice_room_data_set_counts(d, 5, 2);
+	lattice_room_data_set_flags(d, LATTICE_ROOM_FLAGS_DM);
+	lattice_room_data_set_spaces(d, spaces);
+	copy = lattice_room_data_copy(d);
+	lattice_room_list_model_update_room(m, copy);
+
+	item = lattice_room_list_model_lookup(m, "!r:example.org");
+	g_assert_nonnull(item);
+	g_assert_cmpstr(lattice_room_list_item_get_name(item), ==, "Evilgpj.exe[2J");
+	g_assert_cmpstr(lattice_room_list_item_get_canonical_alias(item), ==, "#r:example.org");
+	g_assert_cmpstr(lattice_room_list_item_get_avatar_mxc(item), ==, "mxc://example.org/av");
+	g_assert_cmpstr(lattice_room_list_item_get_topic(item), ==, "topic\nline");
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "hello");
+	g_assert_cmpint(lattice_room_list_item_get_last_activity(item), ==, 42);
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(item), ==, 5);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(item), ==, 2);
+	g_assert_cmpuint(lattice_room_list_item_get_flags(item), ==, LATTICE_ROOM_FLAGS_DM);
+	g_assert_true(lattice_room_list_item_in_space(item, "!s1"));
+	g_assert_false(lattice_room_list_item_in_space(item, "!s2"));
+	g_object_get(item, "is-dm", &is_dm, NULL);
+	g_assert_true(is_dm);
+	g_assert_null(lattice_room_list_model_lookup(m, "!missing"));
+
+	/* name falls back to the alias, then the id */
+	{
+		g_autoptr(LatticeRoomData) a = lattice_room_data_new("!x", "");
+		g_autoptr(LatticeRoomData) b = lattice_room_data_new("!y", NULL);
+
+		lattice_room_data_set_alias(a, "#alias:x");
+		lattice_room_list_model_update_room(m, a);
+		lattice_room_list_model_update_room(m, b);
+		g_assert_cmpstr(lattice_room_list_item_get_name(lattice_room_list_model_lookup(m, "!x")), ==, "#alias:x");
+		g_assert_cmpstr(lattice_room_list_item_get_name(lattice_room_list_model_lookup(m, "!y")), ==, "!y");
+	}
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/room-list/ordering", test_ordering);
+	g_test_add_func("/room-list/filters", test_filters);
+	g_test_add_func("/room-list/items", test_items);
+	return g_test_run();
+}

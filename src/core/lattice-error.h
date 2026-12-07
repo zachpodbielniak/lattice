@@ -37,6 +37,8 @@ G_BEGIN_DECLS
  * @LATTICE_ERROR_NOT_SUPPORTED: not available in this build
  * @LATTICE_ERROR_NOT_FOUND: no such item (a plugin command, a sticker
  *   pack, a file to import)
+ * @LATTICE_ERROR_INVALID: untrusted input (a blurhash, an image buffer, a
+ *   draft) is malformed or exceeds a size limit
  *
  * Error codes for %LATTICE_ERROR.  New codes are only ever appended.
  */
@@ -51,7 +53,8 @@ typedef enum
 	LATTICE_ERROR_PLUGIN,
 	LATTICE_ERROR_DENIED,
 	LATTICE_ERROR_NOT_SUPPORTED,
-	LATTICE_ERROR_NOT_FOUND
+	LATTICE_ERROR_NOT_FOUND,
+	LATTICE_ERROR_INVALID
 } LatticeError;
 
 GQuark

@@ -1,0 +1,135 @@
+#+title: View-models
+#+description: The toolkit-free models and decisions both frontends share: timeline, room list, runs, follow, composer completion, drafts
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+Everything a chat view *decides* lives in =src/model/= in liblattice, with no toolkit header in sight, so the GTK and terminal frontends cannot drift apart and every rule is tested headless. A frontend binds a =GListModel=, reads properties and calls a function when the user acts; it never re-implements grouping, ordering, filtering, aggregation or follow logic. The headers are =lattice-chat-run.h=, =lattice-follow.h=, =lattice-event-data.h=, =lattice-timeline-item.h=, =lattice-timeline-model.h=, =lattice-composer-completion.h=, =lattice-draft-store.h=, =lattice-room-list-item.h= and =lattice-room-list-model.h=; the function list is in [[file:../architecture/api.org][api.org]]. Rendering of message content is in [[file:../rendering/index.org][rendering]].
+
+* Inputs are plain data
+
+The models do not touch matrix-glib. Their input is plain boxed data — =LatticeEventData= for the timeline, =LatticeRoomData= for the room list — which the matrix-glib bridge (M1) fills from decrypted, typed events. Until then, and in every test, the data is built by hand. Both are boxed types with public fields for C, a constructor, deep copy and free (=g_autoptr= works), and setters so GI languages can fill them.
+
+* items-changed is exact
+
+Both list models keep their state (events or rooms), rebuild the visible array from it after every change, and report the difference as *one* =items-changed=: the longest common prefix and suffix, compared by object identity, are left out, and rows whose content changed in place are counted as changed. For one operation that is exact:
+
+| Operation | Signal |
+|-----------+--------|
+| append an event on the same day | =(n, 0, 1)= |
+| append the first event of a new day | =(n, 0, 2)= (divider and row) |
+| an edit, reaction, redaction, receipt or send-state change | =(i, 1, 1)= on that row |
+| prepend an event that joins the old first row's run | =(1, 1, 2)= (the old first row's =run-start= changed) |
+| remove the only event of a day | =(i, 2, 0)= |
+| a room's count changes in place | =(i, 1, 1)= |
+| a room moves up | the span it crossed is replaced |
+| nothing visible changed | no signal |
+
+Items are mutated in place (their identity is stable, so a selection survives) and the change is still reported, so list widgets that rebind only on =items-changed= stay correct; properties also emit =notify=. The model always shows the new state before the signal is emitted. =tests/lattice-test-spy.h= applies every signal to a shadow list the way a list widget would and fails on any range that does not fit or any final mismatch; the timeline test also runs 600 random operations under it.
+
+* Run grouping (lattice-chat-run.h)
+
+=lattice_chat_run_is_start(previous_sender, previous_ms, sender, timestamp_ms, gap_ms, &new_day)=: a message starts a run (draws avatar and name) when it is the first, the sender changes, the *local* calendar day changes, or more than =gap_ms= passed (=LATTICE_CHAT_RUN_GAP_MS=, five minutes, when 0). A timestamp earlier than the one before (clock skew between servers) is not a gap. =new_day= is where a day divider goes, and is also true for the first message so the top of a loaded history is dated. The timeline model additionally starts a run at and after state and call events.
+
+* LatticeTimelineModel (lattice-timeline-model.h, lattice-timeline-item.h)
+
+A =GListModel= of =LatticeTimelineItem= for one room.
+
+** Input
+
+| Call | Effect |
+|------+--------|
+| =lattice_timeline_model_new(own_user_id)= | an empty timeline; the own user decides =is-own=, own reactions and receipt filtering |
+| =append_event(data)= | live event at the end |
+| =prepend_event(data)= | back-paginated event at the start |
+| =add_local_echo(data)= | a message being sent: needs a transaction id, has no event id, state =SENDING=; =FALSE= for a missing or reused transaction id |
+| =set_send_state(txn_id, state)= | =FAILED= when sending failed (the frontend offers a retry), or back to =SENDING= |
+| =replace_event(data)= | reload a loaded event in place (an undecryptable event decrypted at last); reactions, receipts and position are kept |
+| =remove_event(event_id)= | the row disappears (not a redaction) |
+| =set_fully_read(event_id)= | the unread marker goes after this event if it is loaded and not the last; =NULL= removes it |
+| =set_receipt(user_id, event_id)= | move a user's read receipt (=NULL= drops it) |
+| =set_monospace_family(family)= | =ui.monospace_font= for code in markup, for items rendered from now on |
+| =set_run_gap(ms)= | change the run gap and regroup |
+| =clear()= | forget everything (timeline reset or an unfillable gap) |
+| =lookup(event_id, &position)= / =get_n_events()= | find a row; count event rows |
+
+** What the model decides
+
+- *Rows the model adds.* A =DAY_DIVIDER= before the first event of each local day (its body is the day label from =lattice_text_day_label()=, refreshed on every rebuild, so "Today" becomes "Yesterday"); one =UNREAD_MARKER= ("New messages") after the fully-read event. =lattice_timeline_item_is_virtual()= tells them apart. Dividers keep their identity while their day is shown.
+- *Runs.* =run-start= from =lattice_chat_run_is_start()= over the event rows in order, recomputed on every change (a prepended message can join the old first row's run).
+- *Relations are not rows.* An event whose =relation= is not =NONE= changes another row:
+  - =REPLACE= (an edit, =m.new_content= in =body= / =formatted_body=): applied only if the editor is the original sender; edits apply in timestamp order, so an older edit arriving late does not undo a newer one; a redacted message cannot be edited back; sets =edited=.
+  - =ANNOTATION= (a reaction): aggregated per key into =LatticeReaction= objects (=key=, =count= of *distinct senders*, =mine=), in order of first use; the same sender or the same reaction event twice counts once; keys are control-stripped and capped.
+  - =REDACTION=: of a reaction event, takes that sender's reaction back; of a message, the row becomes =REDACTED= and loses body, formatted body, media, reply and reactions.
+  - A relation whose target is not loaded yet (back-pagination order) is kept and applied when the target arrives — also a redaction of a reaction that arrives before the reaction. At most =LATTICE_TIMELINE_MAX_PENDING= (1024) are kept; a stranger cannot grow this without bound.
+- *Local echo.* A remote event whose transaction id matches an echo takes it over *in place*: same object and position, event id and timestamp from the server, state =SENT=. A remote event with an event id already loaded (sync and pagination overlapping) is reloaded, not duplicated.
+- *Replies.* =reply-preview= is "Name: first line" of the replied-to event (bounded, plain text), filled in when that event arrives in either direction, refreshed when it is edited, "(deleted)" when redacted, cleared when it is removed.
+- *Receipts.* =read-by= lists, sorted, the users whose receipt is on that row; the own user's receipt is tracked but never listed.
+
+** LatticeTimelineItem
+
+Final, read-only =GObject=. Properties (each with a getter): =event-id= (=NULL= for a pending echo and virtual rows), =txn-id=, =sender-id=, =sender-name= (display name or the user id, control-stripped, plain text — escape it), =avatar-mxc=, =timestamp= (ms), =kind= (=LatticeTimelineItemKind=: =TEXT=, =NOTICE=, =EMOTE=, =IMAGE=, =FILE=, =AUDIO=, =VIDEO=, =STICKER=, =STATE=, =REDACTED=, =ENCRYPTED_UNDECRYPTABLE=, =CALL=, =POLL=, =LOCATION=, =DAY_DIVIDER=, =UNREAD_MARKER=), =body=, =formatted-body= (the *sanitized* HTML when the event had a =formatted_body=, else =NULL=), =markup= (balanced Pango markup, always), =rich-text= (=LatticeRichText=: text and spans for the terminal), =is-own=, =run-start=, =edited=, =big-emoji= (a =TEXT= of 1..5 emoji only), =reply-to=, =reply-preview=, =thread-root=, =reactions= (=GListModel= of =LatticeReaction=), =read-by= (strv), =send-state= (=LatticeSendState=: =SENDING=, =SENT=, =FAILED=), =media-mxc=, =media-mimetype=, =media-size=, =media-width=, =media-height=, =media-blurhash= (only a valid hash), =encrypted=, =verification= (=LatticeVerification=: =NONE=, =VERIFIED=, =UNVERIFIED=, =UNKNOWN_DEVICE=).
+
+The raw, untrusted =formatted_body= never leaves the model: it is sanitized when the item is created or edited (see [[file:../rendering/index.org][rendering]]). An emote is drawn by the frontend as "* name body".
+
+* LatticeRoomListModel (lattice-room-list-model.h, lattice-room-list-item.h)
+
+A sorted, filtered =GListModel= of =LatticeRoomListItem=.
+
+- *Input.* =update_room(data)= adds a room or updates it in place (nothing is reported if nothing visible changed); =remove_room(room_id)=; =lookup(room_id)= finds a room whether shown or filtered out; =get_n_rooms()=; =get_total_unread()= sums notifications over every room for a badge.
+- *Order.* Favourites, then ordinary rooms, then low priority; within each, latest activity first; ties by case-folded collation of the name, then by room id, so the order is total and stable.
+- *Filters* (combined): =set_filter()= with =LatticeRoomFilter= — =ALL= (every room that is not a space), =DMS=, =GROUPS=, =UNREAD=, =FAVOURITES=, =INVITES=, =SPACES=; =set_space(space_id)= keeps rooms whose =spaces= list contains it; =set_filter_text(text)= keeps rooms whose name, alias or id contains the case-folded text.
+- *Items.* Properties =room-id=, =name= (falls back to the alias, then the id), =canonical-alias=, =avatar-mxc=, =topic=, =last-message=, =last-activity=, =unread-count=, =highlight-count=, =flags= (=LatticeRoomFlags=: =DM=, =FAVOURITE=, =LOW_PRIORITY=, =INVITE=, =ENCRYPTED=, =SPACE=), and the booleans =is-dm=, =is-favourite=, =is-invite=, =is-encrypted= for binding; =lattice_room_list_item_in_space()=. Every string from the homeserver is control- and bidi-stripped and length-capped; it is plain text and must be escaped for markup.
+
+* LatticeFollow (lattice-follow.h)
+
+The "stick to the bottom" behaviour of a transcript, as a small state machine. =lattice_follow_is_at_bottom(value, page_size, upper, threshold)= is the predicate: within =threshold= of the end, or content shorter than the viewport. The frontend reports three events and obeys two answers:
+
+| Event | Call | Answer |
+|-------+------+--------|
+| the reader scrolled | =lattice_follow_user_scrolled(value, page, upper)= | at the bottom: armed and =unseen= cleared; anywhere else: disarmed |
+| content or viewport resized (GTK: =notify::upper=, =notify::page-size=) | =lattice_follow_layout_changed(...)= | =TRUE=: scroll to the end now; never disarms |
+| items arrived at the live end | =lattice_follow_items_added(n, own)= | =TRUE=: scroll to the end. Sending re-arms; a disarmed follower counts =unseen= (saturating) |
+| the pill or End was pressed | =lattice_follow_jump_to_bottom()= | armed, =unseen= cleared; the frontend scrolls |
+
+Properties: =following=, =unseen=, =pill-visible= (= not following), =threshold= (default =LATTICE_FOLLOW_THRESHOLD=, 32 pixels; a terminal sets rows). Only the reader's own scrolling disarms: content growing under a reader at the bottom is the classic way a chat view stops following.
+
+* LatticeComposerCompletion (lattice-composer-completion.h)
+
+Completion in the composer. Cursors are *character* offsets (as =GtkTextIter= counts them; -1 is the end), so multi-byte text before the trigger does not shift anything.
+
+- *Triggers* (=lattice_composer_completion_detect(text, cursor, &start, &query)=): the word the cursor is in, optionally after one opening bracket or quote, must start with a trigger: =/command= only as the first character of the text (and with no second =/=, so a path is not a command); =@user=; =#room=; =:emoji= only after =LATTICE_COMPLETION_EMOJI_MIN= (2) shortcode characters (=[A-Za-z0-9_+-]=), so "12:30", ":)" and "http://x" never open a popup. A word starts after whitespace (Unicode whitespace) or at the start of the text, so "a@b" is not a mention.
+- *Candidates* (=lattice_composer_completion_complete(text, cursor, max)=, a =GListModel= of =LatticeCompletionItem= with =kind=, =label=, =detail=, =replacement=):
+  - commands by prefix from the built-in list (=me=, =shrug=, =tableflip=, =unflip=, =lenny=, =plain=, =spoiler=, =join=, =leave=, =invite=, =kick=, =ban=, =unban=, =topic=, =roomname=, =nick=, =myroomnick=, =msg=, =ignore=, =unignore=) or a list set with =set_commands()=;
+  - members from =set_members()= — any =GListModel= whose items have string properties =user-id= and =display-name= (objects without them are skipped) — ranked: a word of the display name starts with the query, then the user id does, then either contains it; case-folded; the replacement is the user id, which the Markdown renderer turns into a mention link;
+  - rooms from =set_rooms()= (a =LatticeRoomListModel= fits) with a canonical alias, ranked by name and alias likewise; the replacement is the alias;
+  - emoji from =lattice_emoji_search()=, unless =set_emoji_enabled(FALSE)= (=composer.emoji_completion=).
+  At most =max= (=LATTICE_COMPLETION_MAX_RESULTS=, 50, when 0).
+- *Insertion* (=lattice_composer_completion_apply(text, cursor, item, &new_cursor)=): the trigger and query are replaced by the replacement and a space (unless a space already follows); text after the cursor is kept; the new cursor is after the space.
+
+* LatticeDraftStore (lattice-draft-store.h)
+
+Unsent composer text per room, kept across restarts in =$XDG_STATE_HOME/lattice/drafts.yaml= (=lattice_draft_store_get_default_path()=):
+
+#+begin_src yaml
+# lattice composer drafts: what was typed in a room and not sent.
+# Written by lattice; every value is a double-quoted YAML string.
+drafts:
+  "!room:example.org":
+    text: "half a thought\nand a second line"
+    updated: 1765100000
+#+end_src
+
+- =lattice_draft_store_new(path)= (=NULL= for the default), =load()= (replaces memory with the file; a missing or empty file is an empty store), =get(room_id)=, =set(room_id, text)= (=NULL= or empty removes; in memory only), =save()=, =list_rooms()= (sorted strv), =get_dirty()=. Frontends save on room switch and on quit.
+- *Like the config:* written with =lattice_file_write_atomic()= (temp file, fsync, rename), mode =0600=, directories =0700=; drafts are message content.
+- *Exact round trip:* every value is a double-quoted YAML scalar with backslash, quote, every C0 control, DEL, C1, BOM and the Unicode line breaks NEL, LS and PS escaped, so YAML can never fold or reinterpret what was typed. Output is sorted, so the same drafts give the same bytes.
+- *Caps:* a draft over =LATTICE_DRAFT_MAX_BYTES= (64 KiB, a Matrix event's limit), invalid UTF-8 or a bad room id (empty, over 255 bytes, control characters) is refused with =LATTICE_ERROR_INVALID= and the old draft kept; above =LATTICE_DRAFT_MAX_ROOMS= (500) the least recently changed draft is dropped (ties by room id); a file over =LATTICE_DRAFT_MAX_FILE= (8 MiB), with NUL bytes or invalid UTF-8, or not YAML, is refused with =LATTICE_ERROR_INVALID= — reported, never half-loaded. Entries of the wrong shape inside a valid file are skipped.
+
+* Tests
+
+| Binary | Covers |
+|--------+--------|
+| =test-model-timeline= | runs and dividers on append and prepend, divider identity, state events breaking runs, duplicates, edits (sender check, order, pending), redactions, reactions (distinct senders, mine, redaction, redaction before the reaction, pending, control characters), the pending bound, local echo (in-place takeover, failure), the unread marker and receipts, reply previews (late target, edit, redaction, removal), sanitized content in items, decryption by replace, 600 random operations; every signal through the spy |
+| =test-model-room-list= | ordering tiers and ties, moves, in-place updates, no-op updates, removal, every filter, spaces, case-folded search, items and name fallbacks, hostile names |
+| =test-model-completion= | trigger detection (cursor in the middle, unicode before the trigger, hostile input), insertion, commands, ranked members, rooms, emoji lookup, expansion and search |
+| =test-model-draft-store= | default path, exact round trip of hostile text, =0600= / =0700=, deterministic output, caps and refusals, damaged and oversized files, an unwritable path |
+| =test-model-follow= | the bottom predicate, arming and disarming, layout changes, own messages, the pill, saturation, a row threshold |

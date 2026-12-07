@@ -32,6 +32,21 @@
 #include "sticker/lattice-sticker-pack.h"
 #include "sticker/lattice-sticker-store.h"
 #include "core/lattice-app.h"
+#include "render/lattice-rich-text.h"
+#include "render/lattice-html-sanitizer.h"
+#include "render/lattice-markdown.h"
+#include "render/lattice-text.h"
+#include "render/lattice-blurhash.h"
+#include "render/lattice-emoji.h"
+#include "model/lattice-chat-run.h"
+#include "model/lattice-follow.h"
+#include "model/lattice-event-data.h"
+#include "model/lattice-timeline-item.h"
+#include "model/lattice-timeline-model.h"
+#include "model/lattice-composer-completion.h"
+#include "model/lattice-draft-store.h"
+#include "model/lattice-room-list-item.h"
+#include "model/lattice-room-list-model.h"
 
 #undef LATTICE_INSIDE
 

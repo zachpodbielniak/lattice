@@ -1,0 +1,158 @@
+/* lattice-rich-text.h - rendered message text in every output vocabulary
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_RICH_TEXT_H
+#define LATTICE_RICH_TEXT_H
+
+#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)
+#error "Only <lattice.h> can be included directly."
+#endif
+
+#include <gio/gio.h>
+
+G_BEGIN_DECLS
+
+/**
+ * LATTICE_RICH_TEXT_MAX_TEXT:
+ *
+ * Upper bound, in bytes, of the plain text a #LatticeRichText carries.
+ * Longer content is cut at a character boundary, an ellipsis is
+ * appended and #LatticeRichText:truncated is set.
+ */
+#define LATTICE_RICH_TEXT_MAX_TEXT (256 * 1024)
+
+/**
+ * LatticeTextStyle:
+ * @LATTICE_TEXT_STYLE_NONE: plain text
+ * @LATTICE_TEXT_STYLE_BOLD: bold (`b`, `strong`)
+ * @LATTICE_TEXT_STYLE_ITALIC: italic (`i`, `em`)
+ * @LATTICE_TEXT_STYLE_UNDERLINE: underlined (`u`)
+ * @LATTICE_TEXT_STYLE_STRIKETHROUGH: struck through (`s`, `del`)
+ * @LATTICE_TEXT_STYLE_CODE: monospace (`code`, `pre`)
+ * @LATTICE_TEXT_STYLE_LINK: part of a link; #LatticeTextSpan:link holds the target
+ * @LATTICE_TEXT_STYLE_SPOILER: hidden until revealed (`data-mx-spoiler`)
+ * @LATTICE_TEXT_STYLE_QUOTE: inside a block quote
+ * @LATTICE_TEXT_STYLE_HEADING: a heading (`h1` to `h6`)
+ * @LATTICE_TEXT_STYLE_SUPERSCRIPT: superscript (`sup`)
+ * @LATTICE_TEXT_STYLE_SUBSCRIPT: subscript (`sub`)
+ * @LATTICE_TEXT_STYLE_MATHS: a LaTeX fallback (`data-mx-maths`)
+ * @LATTICE_TEXT_STYLE_DIM: secondary text the renderer added (list bullets,
+ *   quote bars, the shown target of a link, image placeholders)
+ * @LATTICE_TEXT_STYLE_MENTION: a link to a Matrix user or room (a pill)
+ *
+ * Style flags of a #LatticeTextSpan, combined bitwise.  Values are
+ * append-only.
+ */
+typedef enum /*< flags >*/
+{
+	LATTICE_TEXT_STYLE_NONE          = 0,
+	LATTICE_TEXT_STYLE_BOLD          = 1 << 0,
+	LATTICE_TEXT_STYLE_ITALIC        = 1 << 1,
+	LATTICE_TEXT_STYLE_UNDERLINE     = 1 << 2,
+	LATTICE_TEXT_STYLE_STRIKETHROUGH = 1 << 3,
+	LATTICE_TEXT_STYLE_CODE          = 1 << 4,
+	LATTICE_TEXT_STYLE_LINK          = 1 << 5,
+	LATTICE_TEXT_STYLE_SPOILER       = 1 << 6,
+	LATTICE_TEXT_STYLE_QUOTE         = 1 << 7,
+	LATTICE_TEXT_STYLE_HEADING       = 1 << 8,
+	LATTICE_TEXT_STYLE_SUPERSCRIPT   = 1 << 9,
+	LATTICE_TEXT_STYLE_SUBSCRIPT     = 1 << 10,
+	LATTICE_TEXT_STYLE_MATHS         = 1 << 11,
+	LATTICE_TEXT_STYLE_DIM           = 1 << 12,
+	LATTICE_TEXT_STYLE_MENTION       = 1 << 13
+} LatticeTextStyle;
+
+GType
+lattice_text_style_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_TEXT_STYLE (lattice_text_style_get_type ())
+
+/* ── LatticeTextSpan ─────────────────────────────────────────────────── */
+
+#define LATTICE_TYPE_TEXT_SPAN (lattice_text_span_get_type ())
+
+G_DECLARE_FINAL_TYPE(LatticeTextSpan, lattice_text_span, LATTICE, TEXT_SPAN, GObject)
+
+LatticeTextSpan *
+lattice_text_span_new(
+	guint             start,
+	guint             end,
+	LatticeTextStyle  style,
+	const gchar      *foreground,
+	const gchar      *background,
+	const gchar      *link
+);
+
+guint
+lattice_text_span_get_start(
+	LatticeTextSpan *self
+);
+
+guint
+lattice_text_span_get_end(
+	LatticeTextSpan *self
+);
+
+LatticeTextStyle
+lattice_text_span_get_style(
+	LatticeTextSpan *self
+);
+
+const gchar *
+lattice_text_span_get_foreground(
+	LatticeTextSpan *self
+);
+
+const gchar *
+lattice_text_span_get_background(
+	LatticeTextSpan *self
+);
+
+const gchar *
+lattice_text_span_get_link(
+	LatticeTextSpan *self
+);
+
+/* ── LatticeRichText ─────────────────────────────────────────────────── */
+
+#define LATTICE_TYPE_RICH_TEXT (lattice_rich_text_get_type ())
+
+G_DECLARE_FINAL_TYPE(LatticeRichText, lattice_rich_text, LATTICE, RICH_TEXT, GObject)
+
+LatticeRichText *
+lattice_rich_text_new_from_plain(
+	const gchar *text,
+	gssize       length,
+	const gchar *monospace_family
+);
+
+const gchar *
+lattice_rich_text_get_text(
+	LatticeRichText *self
+);
+
+const gchar *
+lattice_rich_text_get_html(
+	LatticeRichText *self
+);
+
+const gchar *
+lattice_rich_text_get_markup(
+	LatticeRichText *self
+);
+
+GListModel *
+lattice_rich_text_get_spans(
+	LatticeRichText *self
+);
+
+gboolean
+lattice_rich_text_get_truncated(
+	LatticeRichText *self
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_RICH_TEXT_H */

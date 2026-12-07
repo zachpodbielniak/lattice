@@ -1,0 +1,206 @@
+/* lattice-room-list-item.h - one room of the room list
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_ROOM_LIST_ITEM_H
+#define LATTICE_ROOM_LIST_ITEM_H
+
+#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)
+#error "Only <lattice.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+
+G_BEGIN_DECLS
+
+/**
+ * LatticeRoomFlags:
+ * @LATTICE_ROOM_FLAGS_NONE: none
+ * @LATTICE_ROOM_FLAGS_DM: a direct chat (`m.direct`)
+ * @LATTICE_ROOM_FLAGS_FAVOURITE: tagged `m.favourite`
+ * @LATTICE_ROOM_FLAGS_LOW_PRIORITY: tagged `m.lowpriority`
+ * @LATTICE_ROOM_FLAGS_INVITE: an invitation not yet accepted
+ * @LATTICE_ROOM_FLAGS_ENCRYPTED: end-to-end encrypted
+ * @LATTICE_ROOM_FLAGS_SPACE: a space, not a chat
+ *
+ * Room properties, combined bitwise.  Values are append-only.
+ */
+typedef enum /*< flags >*/
+{
+	LATTICE_ROOM_FLAGS_NONE         = 0,
+	LATTICE_ROOM_FLAGS_DM           = 1 << 0,
+	LATTICE_ROOM_FLAGS_FAVOURITE    = 1 << 1,
+	LATTICE_ROOM_FLAGS_LOW_PRIORITY = 1 << 2,
+	LATTICE_ROOM_FLAGS_INVITE       = 1 << 3,
+	LATTICE_ROOM_FLAGS_ENCRYPTED    = 1 << 4,
+	LATTICE_ROOM_FLAGS_SPACE        = 1 << 5
+} LatticeRoomFlags;
+
+GType
+lattice_room_flags_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_ROOM_FLAGS (lattice_room_flags_get_type ())
+
+/* ── LatticeRoomData ─────────────────────────────────────────────────── */
+
+typedef struct _LatticeRoomData LatticeRoomData;
+
+/**
+ * LatticeRoomData:
+ * @room_id: the room id
+ * @name: (nullable): the computed display name
+ * @canonical_alias: (nullable): `#alias:server`
+ * @avatar_mxc: (nullable): the room avatar
+ * @topic: (nullable): the topic
+ * @last_message: (nullable): a plain-text preview of the latest message
+ * @last_activity_ms: timestamp of the latest activity
+ * @unread_count: unread notifications
+ * @highlight_count: unread highlights (mentions)
+ * @flags: #LatticeRoomFlags
+ * @spaces: (array zero-terminated=1) (nullable): the spaces the room is in
+ *
+ * One room as the room list model takes it: plain data, filled by the
+ * matrix-glib bridge.
+ */
+struct _LatticeRoomData
+{
+	gchar            *room_id;
+	gchar            *name;
+	gchar            *canonical_alias;
+	gchar            *avatar_mxc;
+	gchar            *topic;
+	gchar            *last_message;
+	gint64            last_activity_ms;
+	guint             unread_count;
+	guint             highlight_count;
+	LatticeRoomFlags  flags;
+	gchar           **spaces;
+};
+
+GType
+lattice_room_data_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_ROOM_DATA (lattice_room_data_get_type ())
+
+LatticeRoomData *
+lattice_room_data_new(
+	const gchar *room_id,
+	const gchar *name
+);
+
+LatticeRoomData *
+lattice_room_data_copy(
+	const LatticeRoomData *data
+);
+
+void
+lattice_room_data_free(
+	LatticeRoomData *data
+);
+
+void
+lattice_room_data_set_alias(
+	LatticeRoomData *data,
+	const gchar     *canonical_alias
+);
+
+void
+lattice_room_data_set_details(
+	LatticeRoomData *data,
+	const gchar     *avatar_mxc,
+	const gchar     *topic
+);
+
+void
+lattice_room_data_set_activity(
+	LatticeRoomData *data,
+	gint64           last_activity_ms,
+	const gchar     *last_message
+);
+
+void
+lattice_room_data_set_counts(
+	LatticeRoomData *data,
+	guint            unread_count,
+	guint            highlight_count
+);
+
+void
+lattice_room_data_set_flags(
+	LatticeRoomData  *data,
+	LatticeRoomFlags  flags
+);
+
+void
+lattice_room_data_set_spaces(
+	LatticeRoomData     *data,
+	const gchar * const *spaces
+);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeRoomData, lattice_room_data_free)
+
+/* ── LatticeRoomListItem ─────────────────────────────────────────────── */
+
+#define LATTICE_TYPE_ROOM_LIST_ITEM (lattice_room_list_item_get_type ())
+
+G_DECLARE_FINAL_TYPE(LatticeRoomListItem, lattice_room_list_item, LATTICE, ROOM_LIST_ITEM, GObject)
+
+const gchar *
+lattice_room_list_item_get_room_id(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_name(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_canonical_alias(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_avatar_mxc(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_topic(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_last_message(
+	LatticeRoomListItem *self
+);
+
+gint64
+lattice_room_list_item_get_last_activity(
+	LatticeRoomListItem *self
+);
+
+guint
+lattice_room_list_item_get_unread_count(
+	LatticeRoomListItem *self
+);
+
+guint
+lattice_room_list_item_get_highlight_count(
+	LatticeRoomListItem *self
+);
+
+LatticeRoomFlags
+lattice_room_list_item_get_flags(
+	LatticeRoomListItem *self
+);
+
+gboolean
+lattice_room_list_item_in_space(
+	LatticeRoomListItem *self,
+	const gchar         *space_id
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_ROOM_LIST_ITEM_H */

@@ -1,0 +1,1178 @@
+/* lattice-rich-text.c - rendered message text in every output vocabulary
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A LatticeRichText is one message body rendered three ways that cannot
+ * drift apart:
+ *
+ *   - sanitized HTML (what a web view or an HTML export may show),
+ *   - plain text plus styled spans (what the terminal frontend draws with
+ *     attributes and colours),
+ *   - Pango markup (what a GtkLabel parses).
+ *
+ * The plain text and the spans are built first, by the HTML sanitizer or
+ * the plain-text linkifier, through LatticeRichBuilder.  The Pango markup
+ * is then generated from the spans: every run is one escaped <span> with
+ * attributes, optionally inside one <a>, so the markup is balanced by
+ * construction and no sender-controlled byte reaches the markup parser
+ * unescaped.
+ */
+
+#include "lattice.h"
+#include "render/lattice-rich-text-private.h"
+
+#include <string.h>
+
+/* ── LatticeTextStyle ────────────────────────────────────────────────── */
+
+static const GFlagsValue style_values[] = {
+	{ LATTICE_TEXT_STYLE_NONE, "LATTICE_TEXT_STYLE_NONE", "none" },
+	{ LATTICE_TEXT_STYLE_BOLD, "LATTICE_TEXT_STYLE_BOLD", "bold" },
+	{ LATTICE_TEXT_STYLE_ITALIC, "LATTICE_TEXT_STYLE_ITALIC", "italic" },
+	{ LATTICE_TEXT_STYLE_UNDERLINE, "LATTICE_TEXT_STYLE_UNDERLINE", "underline" },
+	{ LATTICE_TEXT_STYLE_STRIKETHROUGH, "LATTICE_TEXT_STYLE_STRIKETHROUGH", "strikethrough" },
+	{ LATTICE_TEXT_STYLE_CODE, "LATTICE_TEXT_STYLE_CODE", "code" },
+	{ LATTICE_TEXT_STYLE_LINK, "LATTICE_TEXT_STYLE_LINK", "link" },
+	{ LATTICE_TEXT_STYLE_SPOILER, "LATTICE_TEXT_STYLE_SPOILER", "spoiler" },
+	{ LATTICE_TEXT_STYLE_QUOTE, "LATTICE_TEXT_STYLE_QUOTE", "quote" },
+	{ LATTICE_TEXT_STYLE_HEADING, "LATTICE_TEXT_STYLE_HEADING", "heading" },
+	{ LATTICE_TEXT_STYLE_SUPERSCRIPT, "LATTICE_TEXT_STYLE_SUPERSCRIPT", "superscript" },
+	{ LATTICE_TEXT_STYLE_SUBSCRIPT, "LATTICE_TEXT_STYLE_SUBSCRIPT", "subscript" },
+	{ LATTICE_TEXT_STYLE_MATHS, "LATTICE_TEXT_STYLE_MATHS", "maths" },
+	{ LATTICE_TEXT_STYLE_DIM, "LATTICE_TEXT_STYLE_DIM", "dim" },
+	{ LATTICE_TEXT_STYLE_MENTION, "LATTICE_TEXT_STYLE_MENTION", "mention" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_text_style_get_type:
+ *
+ * Returns: the #GType of #LatticeTextStyle
+ */
+GType
+lattice_text_style_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_flags_register_static(g_intern_static_string("LatticeTextStyle"),
+		                                               style_values));
+	return (GType)id;
+}
+
+/* ── LatticeTextSpan ─────────────────────────────────────────────────── */
+
+/**
+ * LatticeTextSpan:
+ *
+ * One styled run of a #LatticeRichText: the bytes @start to @end of
+ * lattice_rich_text_get_text() share @style, colours and link.  Offsets
+ * are byte offsets into UTF-8 and always fall on character boundaries.
+ * Text outside every span is unstyled.
+ */
+struct _LatticeTextSpan
+{
+	GObject           parent_instance;
+
+	guint             start;
+	guint             end;
+	LatticeTextStyle  style;
+	gchar            *foreground;
+	gchar            *background;
+	gchar            *link;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeTextSpan, lattice_text_span, G_TYPE_OBJECT)
+
+enum
+{
+	SPAN_PROP_0,
+	SPAN_PROP_START,
+	SPAN_PROP_END,
+	SPAN_PROP_STYLE,
+	SPAN_PROP_FOREGROUND,
+	SPAN_PROP_BACKGROUND,
+	SPAN_PROP_LINK,
+	SPAN_N_PROPS
+};
+
+static GParamSpec *span_props[SPAN_N_PROPS];
+
+static void
+lattice_text_span_finalize(
+	GObject *object
+){
+	LatticeTextSpan *self;
+
+	self = LATTICE_TEXT_SPAN(object);
+	g_free(self->foreground);
+	g_free(self->background);
+	g_free(self->link);
+	G_OBJECT_CLASS(lattice_text_span_parent_class)->finalize(object);
+}
+
+static void
+lattice_text_span_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeTextSpan *self;
+
+	self = LATTICE_TEXT_SPAN(object);
+	switch (prop_id)
+	{
+	case SPAN_PROP_START:
+		g_value_set_uint(value, self->start);
+		break;
+	case SPAN_PROP_END:
+		g_value_set_uint(value, self->end);
+		break;
+	case SPAN_PROP_STYLE:
+		g_value_set_flags(value, self->style);
+		break;
+	case SPAN_PROP_FOREGROUND:
+		g_value_set_string(value, self->foreground);
+		break;
+	case SPAN_PROP_BACKGROUND:
+		g_value_set_string(value, self->background);
+		break;
+	case SPAN_PROP_LINK:
+		g_value_set_string(value, self->link);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_text_span_class_init(
+	LatticeTextSpanClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->finalize = lattice_text_span_finalize;
+	object_class->get_property = lattice_text_span_get_property;
+
+	/**
+	 * LatticeTextSpan:start:
+	 *
+	 * Byte offset of the first byte of the run.
+	 */
+	span_props[SPAN_PROP_START] = g_param_spec_uint("start", NULL, NULL, 0, G_MAXUINT, 0,
+	                                                G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeTextSpan:end:
+	 *
+	 * Byte offset just past the last byte of the run.
+	 */
+	span_props[SPAN_PROP_END] = g_param_spec_uint("end", NULL, NULL, 0, G_MAXUINT, 0,
+	                                              G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeTextSpan:style:
+	 *
+	 * The run's #LatticeTextStyle flags.
+	 */
+	span_props[SPAN_PROP_STYLE] = g_param_spec_flags("style", NULL, NULL, LATTICE_TYPE_TEXT_STYLE,
+	                                                 LATTICE_TEXT_STYLE_NONE,
+	                                                 G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeTextSpan:foreground:
+	 *
+	 * Text colour as `#rrggbb`, or %NULL.
+	 */
+	span_props[SPAN_PROP_FOREGROUND] = g_param_spec_string("foreground", NULL, NULL, NULL,
+	                                                       G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeTextSpan:background:
+	 *
+	 * Background colour as `#rrggbb`, or %NULL.
+	 */
+	span_props[SPAN_PROP_BACKGROUND] = g_param_spec_string("background", NULL, NULL, NULL,
+	                                                       G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeTextSpan:link:
+	 *
+	 * The link target of a %LATTICE_TEXT_STYLE_LINK run, or %NULL.
+	 */
+	span_props[SPAN_PROP_LINK] = g_param_spec_string("link", NULL, NULL, NULL,
+	                                                 G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	g_object_class_install_properties(object_class, SPAN_N_PROPS, span_props);
+}
+
+static void
+lattice_text_span_init(
+	LatticeTextSpan *self
+){
+}
+
+/**
+ * lattice_text_span_new:
+ * @start: first byte of the run
+ * @end: byte just past the run
+ * @style: style flags
+ * @foreground: (nullable): text colour `#rrggbb`
+ * @background: (nullable): background colour `#rrggbb`
+ * @link: (nullable): link target
+ *
+ * Returns: (transfer full): a new span
+ */
+LatticeTextSpan *
+lattice_text_span_new(
+	guint             start,
+	guint             end,
+	LatticeTextStyle  style,
+	const gchar      *foreground,
+	const gchar      *background,
+	const gchar      *link
+){
+	LatticeTextSpan *self;
+
+	self = g_object_new(LATTICE_TYPE_TEXT_SPAN, NULL);
+	self->start = start;
+	self->end = MAX(start, end);
+	self->style = style;
+	self->foreground = g_strdup(foreground);
+	self->background = g_strdup(background);
+	self->link = g_strdup(link);
+	return self;
+}
+
+/**
+ * lattice_text_span_get_start:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: the byte offset where the run starts
+ */
+guint
+lattice_text_span_get_start(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), 0);
+	return self->start;
+}
+
+/**
+ * lattice_text_span_get_end:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: the byte offset just past the run
+ */
+guint
+lattice_text_span_get_end(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), 0);
+	return self->end;
+}
+
+/**
+ * lattice_text_span_get_style:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: the style flags
+ */
+LatticeTextStyle
+lattice_text_span_get_style(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), LATTICE_TEXT_STYLE_NONE);
+	return self->style;
+}
+
+/**
+ * lattice_text_span_get_foreground:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: (transfer none) (nullable): the text colour as `#rrggbb`
+ */
+const gchar *
+lattice_text_span_get_foreground(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), NULL);
+	return self->foreground;
+}
+
+/**
+ * lattice_text_span_get_background:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: (transfer none) (nullable): the background colour as `#rrggbb`
+ */
+const gchar *
+lattice_text_span_get_background(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), NULL);
+	return self->background;
+}
+
+/**
+ * lattice_text_span_get_link:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: (transfer none) (nullable): the link target
+ */
+const gchar *
+lattice_text_span_get_link(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), NULL);
+	return self->link;
+}
+
+/* ── LatticeRichText ─────────────────────────────────────────────────── */
+
+/**
+ * LatticeRichText:
+ *
+ * A message body rendered for display: sanitized HTML, plain text with
+ * styled spans for terminals, and Pango markup for GTK labels.  Create one
+ * with lattice_html_sanitize() for a `formatted_body` or with
+ * lattice_rich_text_new_from_plain() for a plain `body`.  Immutable.
+ */
+struct _LatticeRichText
+{
+	GObject     parent_instance;
+
+	gchar      *text;
+	gchar      *html;
+	gchar      *markup;
+	GListStore *spans;
+	gboolean    truncated;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeRichText, lattice_rich_text, G_TYPE_OBJECT)
+
+enum
+{
+	RT_PROP_0,
+	RT_PROP_TEXT,
+	RT_PROP_HTML,
+	RT_PROP_MARKUP,
+	RT_PROP_TRUNCATED,
+	RT_N_PROPS
+};
+
+static GParamSpec *rt_props[RT_N_PROPS];
+
+static void
+lattice_rich_text_finalize(
+	GObject *object
+){
+	LatticeRichText *self;
+
+	self = LATTICE_RICH_TEXT(object);
+	g_free(self->text);
+	g_free(self->html);
+	g_free(self->markup);
+	g_clear_object(&self->spans);
+	G_OBJECT_CLASS(lattice_rich_text_parent_class)->finalize(object);
+}
+
+static void
+lattice_rich_text_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeRichText *self;
+
+	self = LATTICE_RICH_TEXT(object);
+	switch (prop_id)
+	{
+	case RT_PROP_TEXT:
+		g_value_set_string(value, self->text);
+		break;
+	case RT_PROP_HTML:
+		g_value_set_string(value, self->html);
+		break;
+	case RT_PROP_MARKUP:
+		g_value_set_string(value, self->markup);
+		break;
+	case RT_PROP_TRUNCATED:
+		g_value_set_boolean(value, self->truncated);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_rich_text_class_init(
+	LatticeRichTextClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->finalize = lattice_rich_text_finalize;
+	object_class->get_property = lattice_rich_text_get_property;
+
+	/**
+	 * LatticeRichText:text:
+	 *
+	 * The plain text, with list bullets, quote bars and link targets as
+	 * they are displayed.  Span offsets index into it.
+	 */
+	rt_props[RT_PROP_TEXT] = g_param_spec_string("text", NULL, NULL, "",
+	                                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeRichText:html:
+	 *
+	 * The sanitized HTML: only allowlisted tags and attributes, every text
+	 * and attribute value escaped.
+	 */
+	rt_props[RT_PROP_HTML] = g_param_spec_string("html", NULL, NULL, "",
+	                                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeRichText:markup:
+	 *
+	 * Balanced Pango markup of #LatticeRichText:text with its spans.
+	 */
+	rt_props[RT_PROP_MARKUP] = g_param_spec_string("markup", NULL, NULL, "",
+	                                               G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeRichText:truncated:
+	 *
+	 * Whether the input was cut at a size limit.
+	 */
+	rt_props[RT_PROP_TRUNCATED] = g_param_spec_boolean("truncated", NULL, NULL, FALSE,
+	                                                   G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	g_object_class_install_properties(object_class, RT_N_PROPS, rt_props);
+}
+
+static void
+lattice_rich_text_init(
+	LatticeRichText *self
+){
+	self->spans = g_list_store_new(LATTICE_TYPE_TEXT_SPAN);
+}
+
+/**
+ * lattice_rich_text_get_text:
+ * @self: a #LatticeRichText
+ *
+ * Returns: (transfer none): the plain text the spans index into
+ */
+const gchar *
+lattice_rich_text_get_text(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	return self->text;
+}
+
+/**
+ * lattice_rich_text_get_html:
+ * @self: a #LatticeRichText
+ *
+ * Returns: (transfer none): the sanitized HTML
+ */
+const gchar *
+lattice_rich_text_get_html(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	return self->html;
+}
+
+/**
+ * lattice_rich_text_get_markup:
+ * @self: a #LatticeRichText
+ *
+ * Returns: (transfer none): Pango markup for a label
+ */
+const gchar *
+lattice_rich_text_get_markup(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	return self->markup;
+}
+
+/**
+ * lattice_rich_text_get_spans:
+ * @self: a #LatticeRichText
+ *
+ * The styled runs in text order, non-overlapping.
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeTextSpan
+ */
+GListModel *
+lattice_rich_text_get_spans(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	return G_LIST_MODEL(self->spans);
+}
+
+/**
+ * lattice_rich_text_get_truncated:
+ * @self: a #LatticeRichText
+ *
+ * Returns: %TRUE if the content was cut at a size limit
+ */
+gboolean
+lattice_rich_text_get_truncated(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), FALSE);
+	return self->truncated;
+}
+
+/* ── the builder ─────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gsize  start;
+	gsize  end;
+	guint  style;
+	gchar *fg;
+	gchar *bg;
+	gchar *link;
+} Run;
+
+struct _LatticeRichBuilder
+{
+	GString  *text;
+	GArray   *runs;
+	gchar    *prefix;
+	guint     pending;   /* requested line breaks not yet written */
+	gsize     max_text;
+	gboolean  full;
+};
+
+static void
+run_clear(
+	gpointer data
+){
+	Run *run;
+
+	run = data;
+	g_free(run->fg);
+	g_free(run->bg);
+	g_free(run->link);
+}
+
+/*
+ * lattice_rich_builder_new:
+ *
+ * A builder whose text stops growing at @max_text bytes.
+ */
+LatticeRichBuilder *
+lattice_rich_builder_new(
+	gsize max_text
+){
+	LatticeRichBuilder *b;
+
+	b = g_new0(LatticeRichBuilder, 1);
+	b->text = g_string_new(NULL);
+	b->runs = g_array_new(FALSE, TRUE, sizeof(Run));
+	g_array_set_clear_func(b->runs, run_clear);
+	b->max_text = (max_text > 0) ? max_text : LATTICE_RICH_TEXT_MAX_TEXT;
+	return b;
+}
+
+void
+lattice_rich_builder_free(
+	LatticeRichBuilder *builder
+){
+	if (builder == NULL)
+		return;
+	g_string_free(builder->text, TRUE);
+	g_array_unref(builder->runs);
+	g_free(builder->prefix);
+	g_free(builder);
+}
+
+/*
+ * is_stripped_char:
+ *
+ * Characters that never reach any output: C0 controls other than newline
+ * and tab, DEL, C1 controls, and the bidi embedding/override/isolate
+ * controls a sender could use to make text read differently from what it
+ * is (a link text displayed backwards, a file name with a fake
+ * extension).
+ */
+static gboolean
+is_stripped_char(
+	gunichar c
+){
+	if (c == '\n' || c == '\t')
+		return FALSE;
+	if (c < 0x20 || c == 0x7f)
+		return TRUE;
+	if (c >= 0x80 && c <= 0x9f)
+		return TRUE;
+	if (c >= 0x202a && c <= 0x202e)
+		return TRUE;
+	if (c >= 0x2066 && c <= 0x2069)
+		return TRUE;
+	return FALSE;
+}
+
+gchar *
+lattice_rich_strip_controls(
+	const gchar *text,
+	gssize       len
+){
+	GString *out;
+	const gchar *p;
+	const gchar *end;
+
+	if (text == NULL)
+		return g_strdup("");
+	if (len < 0)
+		len = (gssize)strlen(text);
+	out = g_string_sized_new((gsize)len);
+	end = text + len;
+	for (p = text; p < end; p = g_utf8_next_char(p))
+	{
+		gunichar c;
+
+		c = g_utf8_get_char(p);
+		if (is_stripped_char(c))
+			continue;
+		g_string_append_len(out, p, g_utf8_next_char(p) - p);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * add_run:
+ *
+ * Records [start, end) with the given attributes, merging with the
+ * previous run when it is contiguous and identical.  Unstyled text with no
+ * colour and no link gets no run at all.
+ */
+static void
+add_run(
+	LatticeRichBuilder *b,
+	gsize               start,
+	gsize               end,
+	guint               style,
+	const gchar        *fg,
+	const gchar        *bg,
+	const gchar        *link
+){
+	Run run;
+
+	if (end <= start)
+		return;
+	if (style == 0 && fg == NULL && bg == NULL && link == NULL)
+		return;
+	if (b->runs->len > 0)
+	{
+		Run *last;
+
+		last = &g_array_index(b->runs, Run, b->runs->len - 1);
+		if (last->end == start && last->style == style && g_strcmp0(last->fg, fg) == 0 &&
+		    g_strcmp0(last->bg, bg) == 0 && g_strcmp0(last->link, link) == 0)
+		{
+			last->end = end;
+			return;
+		}
+	}
+	run.start = start;
+	run.end = end;
+	run.style = style;
+	run.fg = g_strdup(fg);
+	run.bg = g_strdup(bg);
+	run.link = g_strdup(link);
+	g_array_append_val(b->runs, run);
+}
+
+/*
+ * raw_append:
+ *
+ * Appends already-clean UTF-8, honouring the size cap: past the cap the
+ * builder is full and the text is cut at the last whole character that
+ * fits.  Returns FALSE once full.
+ */
+static gboolean
+raw_append(
+	LatticeRichBuilder *b,
+	const gchar        *text,
+	gsize               len,
+	guint               style,
+	const gchar        *fg,
+	const gchar        *bg,
+	const gchar        *link
+){
+	gsize start;
+	gsize room;
+
+	if (b->full)
+		return FALSE;
+	start = b->text->len;
+	room = (b->max_text > start) ? b->max_text - start : 0;
+	if (len > room)
+	{
+		const gchar *cut;
+
+		/* back up to a character boundary inside the room */
+		cut = text + room;
+		while (cut > text && ((guchar)*cut & 0xc0) == 0x80)
+			cut--;
+		len = (gsize)(cut - text);
+		b->full = TRUE;
+	}
+	g_string_append_len(b->text, text, (gssize)len);
+	add_run(b, start, b->text->len, style, fg, bg, link);
+	return !b->full;
+}
+
+static gboolean
+ends_with_newline(
+	LatticeRichBuilder *b
+){
+	return b->text->len == 0 || b->text->str[b->text->len - 1] == '\n';
+}
+
+/*
+ * flush_breaks:
+ *
+ * Writes the pending breaks, but never at the start of the text: a
+ * message never opens with a blank line.  Counts the newlines already at
+ * the end so two requests do not stack up into three blank lines.
+ */
+static void
+flush_breaks(
+	LatticeRichBuilder *b
+){
+	guint have;
+	gsize i;
+
+	if (b->pending == 0)
+		return;
+	if (b->text->len == 0)
+	{
+		b->pending = 0;
+		return;
+	}
+	have = 0;
+	for (i = b->text->len; i > 0 && b->text->str[i - 1] == '\n' && have < 2; i--)
+		have++;
+	while (have < b->pending)
+	{
+		raw_append(b, "\n", 1, 0, NULL, NULL, NULL);
+		have++;
+	}
+	b->pending = 0;
+}
+
+static void
+write_prefix(
+	LatticeRichBuilder *b
+){
+	if (b->prefix != NULL && *b->prefix != '\0')
+		raw_append(b, b->prefix, strlen(b->prefix), LATTICE_TEXT_STYLE_DIM, NULL, NULL, NULL);
+}
+
+void
+lattice_rich_builder_append(
+	LatticeRichBuilder *builder,
+	const gchar        *text,
+	gssize              len,
+	guint               style,
+	const gchar        *fg,
+	const gchar        *bg,
+	const gchar        *link
+){
+	g_autofree gchar *clean = NULL;
+	const gchar *p;
+	const gchar *line;
+
+	if (text == NULL || builder->full)
+		return;
+	clean = lattice_rich_strip_controls(text, len);
+	if (*clean == '\0')
+		return;
+	flush_breaks(builder);
+
+	/*
+	 * Line by line, so the prefix (quote bars, list indentation) is
+	 * written at the start of every line, including the lines of a
+	 * preformatted block.
+	 */
+	line = clean;
+	while (*line != '\0' && !builder->full)
+	{
+		gsize n;
+
+		p = strchr(line, '\n');
+		n = (p != NULL) ? (gsize)(p - line) : strlen(line);
+		if (n > 0)
+		{
+			if (ends_with_newline(builder))
+				write_prefix(builder);
+			raw_append(builder, line, n, style, fg, bg, link);
+		}
+		if (p == NULL)
+			break;
+		raw_append(builder, "\n", 1, 0, NULL, NULL, NULL);
+		line = p + 1;
+	}
+}
+
+void
+lattice_rich_builder_request_break(
+	LatticeRichBuilder *builder,
+	guint               lines
+){
+	if (lines > 2)
+		lines = 2;
+	if (lines > builder->pending)
+		builder->pending = lines;
+}
+
+void
+lattice_rich_builder_newline(
+	LatticeRichBuilder *builder
+){
+	flush_breaks(builder);
+	raw_append(builder, "\n", 1, 0, NULL, NULL, NULL);
+}
+
+void
+lattice_rich_builder_set_prefix(
+	LatticeRichBuilder *builder,
+	const gchar        *prefix
+){
+	g_free(builder->prefix);
+	builder->prefix = g_strdup(prefix);
+}
+
+gboolean
+lattice_rich_builder_at_line_start(
+	LatticeRichBuilder *builder
+){
+	return builder->pending > 0 || ends_with_newline(builder);
+}
+
+gboolean
+lattice_rich_builder_is_full(
+	LatticeRichBuilder *builder
+){
+	return builder->full;
+}
+
+gsize
+lattice_rich_builder_get_length(
+	LatticeRichBuilder *builder
+){
+	return builder->text->len;
+}
+
+const gchar *
+lattice_rich_builder_peek_text(
+	LatticeRichBuilder *builder
+){
+	return builder->text->str;
+}
+
+/*
+ * append_markup_attrs:
+ *
+ * The Pango attributes of one run.  Returns FALSE if the run needs no
+ * <span> at all.
+ */
+static gboolean
+append_markup_attrs(
+	GString     *out,
+	const Run   *run,
+	const gchar *mono
+){
+	gsize before;
+	g_autofree gchar *family = NULL;
+
+	before = out->len;
+	if (run->style & (LATTICE_TEXT_STYLE_BOLD | LATTICE_TEXT_STYLE_HEADING | LATTICE_TEXT_STYLE_MENTION))
+		g_string_append(out, " weight=\"bold\"");
+	if (run->style & LATTICE_TEXT_STYLE_HEADING)
+		g_string_append(out, " size=\"larger\"");
+	if (run->style & LATTICE_TEXT_STYLE_ITALIC)
+		g_string_append(out, " style=\"italic\"");
+	if (run->style & LATTICE_TEXT_STYLE_UNDERLINE)
+		g_string_append(out, " underline=\"single\"");
+	if (run->style & LATTICE_TEXT_STYLE_STRIKETHROUGH)
+		g_string_append(out, " strikethrough=\"true\"");
+	if (run->style & (LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_MATHS))
+	{
+		family = g_markup_escape_text((mono != NULL && *mono != '\0') ? mono : "monospace", -1);
+		g_string_append_printf(out, " font_family=\"%s\"", family);
+	}
+	if (run->style & LATTICE_TEXT_STYLE_SUPERSCRIPT)
+		g_string_append(out, " rise=\"4000\" size=\"smaller\"");
+	else if (run->style & LATTICE_TEXT_STYLE_SUBSCRIPT)
+		g_string_append(out, " rise=\"-3000\" size=\"smaller\"");
+	if (run->style & LATTICE_TEXT_STYLE_SPOILER)
+	{
+		/* Unreadable until a frontend reveals it: same ink as paper. */
+		g_string_append(out, " foreground=\"#808080\" background=\"#808080\"");
+	}
+	else
+	{
+		/* Colours were validated as #rrggbb by whoever made the run. */
+		if (run->fg != NULL)
+			g_string_append_printf(out, " foreground=\"%s\"", run->fg);
+		if (run->bg != NULL)
+			g_string_append_printf(out, " background=\"%s\"", run->bg);
+	}
+	if (run->style & LATTICE_TEXT_STYLE_DIM)
+		g_string_append(out, " alpha=\"60%\"");
+	return out->len > before;
+}
+
+static void
+append_escaped(
+	GString     *out,
+	const gchar *text,
+	gsize        len
+){
+	g_autofree gchar *esc = NULL;
+
+	esc = g_markup_escape_text(text, (gssize)len);
+	g_string_append(out, esc);
+}
+
+/*
+ * build_markup:
+ *
+ * Pango markup from the text and its runs.  Each run is wrapped in at most
+ * one <a> and one <span>, opened and closed around that run alone, so the
+ * result is balanced whatever the runs are.
+ */
+static gchar *
+build_markup(
+	const gchar *text,
+	gsize        len,
+	GArray      *runs,
+	const gchar *mono
+){
+	GString *out;
+	gsize pos;
+	guint i;
+
+	out = g_string_sized_new(len + len / 4 + 16);
+	pos = 0;
+	for (i = 0; i < runs->len; i++)
+	{
+		const Run *run;
+		GString *attrs;
+		gboolean has_attrs;
+
+		run = &g_array_index(runs, Run, i);
+		if (run->start > pos)
+			append_escaped(out, text + pos, run->start - pos);
+		if (run->link != NULL)
+		{
+			g_autofree gchar *href = g_markup_escape_text(run->link, -1);
+
+			g_string_append_printf(out, "<a href=\"%s\">", href);
+		}
+		attrs = g_string_new(NULL);
+		has_attrs = append_markup_attrs(attrs, run, mono);
+		if (has_attrs)
+			g_string_append_printf(out, "<span%s>", attrs->str);
+		append_escaped(out, text + run->start, run->end - run->start);
+		if (has_attrs)
+			g_string_append(out, "</span>");
+		if (run->link != NULL)
+			g_string_append(out, "</a>");
+		g_string_free(attrs, TRUE);
+		pos = run->end;
+	}
+	if (pos < len)
+		append_escaped(out, text + pos, len - pos);
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * lattice_rich_builder_finish:
+ *
+ * Trailing breaks are dropped (they were never flushed); a truncated text
+ * ends in an ellipsis.  Takes ownership of @html.
+ */
+LatticeRichText *
+lattice_rich_builder_finish(
+	LatticeRichBuilder *builder,
+	gchar              *html,
+	const gchar        *monospace_family,
+	gboolean            truncated
+){
+	LatticeRichText *self;
+	guint i;
+
+	self = g_object_new(LATTICE_TYPE_RICH_TEXT, NULL);
+	if (builder->full)
+		truncated = TRUE;
+
+	/* trailing newlines left by block ends are not content */
+	while (builder->text->len > 0 && builder->text->str[builder->text->len - 1] == '\n')
+		g_string_truncate(builder->text, builder->text->len - 1);
+	for (i = builder->runs->len; i > 0; i--)
+	{
+		Run *run;
+
+		run = &g_array_index(builder->runs, Run, i - 1);
+		if (run->start >= builder->text->len)
+		{
+			g_array_remove_index(builder->runs, i - 1);
+			continue;
+		}
+		if (run->end > builder->text->len)
+			run->end = builder->text->len;
+	}
+	if (truncated)
+		g_string_append(builder->text, "\xe2\x80\xa6");
+
+	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family);
+	for (i = 0; i < builder->runs->len; i++)
+	{
+		const Run *run;
+		LatticeTextSpan *span;
+
+		run = &g_array_index(builder->runs, Run, i);
+		span = lattice_text_span_new((guint)run->start, (guint)run->end, (LatticeTextStyle)run->style,
+		                             run->fg, run->bg, run->link);
+		g_list_store_append(self->spans, span);
+		g_object_unref(span);
+	}
+	self->text = g_string_free(builder->text, FALSE);
+	builder->text = NULL;
+	self->html = (html != NULL) ? html : g_strdup("");
+	self->truncated = truncated;
+	g_array_unref(builder->runs);
+	g_free(builder->prefix);
+	g_free(builder);
+	return self;
+}
+
+/* ── plain bodies ────────────────────────────────────────────────────── */
+
+/*
+ * html_escape_append:
+ *
+ * HTML text escaping (also safe inside double-quoted attribute values).
+ */
+static void
+html_escape_append(
+	GString     *out,
+	const gchar *text,
+	gsize        len
+){
+	gsize i;
+
+	for (i = 0; i < len; i++)
+	{
+		switch (text[i])
+		{
+		case '&':
+			g_string_append(out, "&amp;");
+			break;
+		case '<':
+			g_string_append(out, "&lt;");
+			break;
+		case '>':
+			g_string_append(out, "&gt;");
+			break;
+		case '"':
+			g_string_append(out, "&quot;");
+			break;
+		case '\'':
+			g_string_append(out, "&#39;");
+			break;
+		case '\n':
+			g_string_append(out, "<br>");
+			break;
+		default:
+			g_string_append_c(out, text[i]);
+		}
+	}
+}
+
+/**
+ * lattice_rich_text_new_from_plain:
+ * @text: a plain `body`; untrusted, any bytes
+ * @length: length of @text in bytes, or -1 if NUL-terminated
+ * @monospace_family: (nullable): font family for code in the Pango
+ *   markup (`ui.monospace_font`); %NULL or empty for "monospace"
+ *
+ * Renders a plain message body: invalid UTF-8 is repaired, control and
+ * bidi override characters are dropped, and `http(s)://` URLs become
+ * links (see lattice_text_find_links(); `mxc://` is never linked).  The
+ * HTML carries `<br>` for newlines.
+ *
+ * Returns: (transfer full): the rendered text
+ */
+LatticeRichText *
+lattice_rich_text_new_from_plain(
+	const gchar *text,
+	gssize       length,
+	const gchar *monospace_family
+){
+	g_autofree gchar *valid = NULL;
+	g_autofree gchar *clean = NULL;
+	g_autoptr(GListModel) links = NULL;
+	LatticeRichBuilder *b;
+	GString *html;
+	gsize pos;
+	gsize len;
+	guint i;
+	guint n;
+	gboolean cut;
+
+	cut = FALSE;
+	if (text == NULL)
+	{
+		text = "";
+		length = 0;
+	}
+	if (length < 0)
+		length = (gssize)strlen(text);
+	if ((gsize)length > LATTICE_RICH_TEXT_MAX_TEXT * 2)
+	{
+		length = LATTICE_RICH_TEXT_MAX_TEXT * 2;
+		cut = TRUE;
+	}
+	valid = g_utf8_make_valid(text, length);
+	clean = lattice_rich_strip_controls(valid, -1);
+	len = strlen(clean);
+
+	b = lattice_rich_builder_new(LATTICE_RICH_TEXT_MAX_TEXT);
+	html = g_string_sized_new(len + 16);
+	links = lattice_text_find_links(clean);
+	n = g_list_model_get_n_items(links);
+	pos = 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(links, i);
+		g_autofree gchar *href = NULL;
+		gsize s;
+		gsize e;
+
+		s = lattice_text_span_get_start(span);
+		e = lattice_text_span_get_end(span);
+		if (s < pos || e > len)
+			continue;
+		lattice_rich_builder_append(b, clean + pos, (gssize)(s - pos), 0, NULL, NULL, NULL);
+		html_escape_append(html, clean + pos, s - pos);
+		lattice_rich_builder_append(b, clean + s, (gssize)(e - s), LATTICE_TEXT_STYLE_LINK, NULL, NULL,
+		                            lattice_text_span_get_link(span));
+		g_string_append(html, "<a href=\"");
+		html_escape_append(html, lattice_text_span_get_link(span), strlen(lattice_text_span_get_link(span)));
+		g_string_append(html, "\">");
+		html_escape_append(html, clean + s, e - s);
+		g_string_append(html, "</a>");
+		pos = e;
+	}
+	lattice_rich_builder_append(b, clean + pos, (gssize)(len - pos), 0, NULL, NULL, NULL);
+	html_escape_append(html, clean + pos, len - pos);
+	return lattice_rich_builder_finish(b, g_string_free(html, FALSE), monospace_family, cut);
+}

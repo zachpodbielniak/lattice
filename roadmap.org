@@ -73,14 +73,19 @@ Depends on matrix-glib's transport, auth, sync and store layers.
 
 GTK transcript in the clawtilla style; TUI equivalents for every item.
 
-- [ ] Run grouping (consecutive messages from one sender), bubbles and the compact layout (=ui.compact=), day dividers, timestamps (=ui.time_format=), read receipts and typing (=ui.show_read_receipts=, =ui.show_typing=).
-- [ ] Jump to latest, unread marker, scroll position kept across rebuilds.
-- [ ] Composer: Markdown out (=composer.markdown=, libcmark), Enter behaviour (=composer.send_on_enter=), external editor (=composer.editor=), spellcheck.
-- [ ] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=.
-- [ ] Replies, threads, edits, reactions, redactions, mentions and pills.
-- [ ] Media: images and video with blurhash placeholders, size limits (=media.auto_download_max_mb=), encrypted media cache (=media.cache_max_mb=); uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=).
+The toolkit-free library half is done ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]); each item below lists what remains for the frontends.
+
+- [X] Library: =LatticeRichText= (sanitized HTML, Pango markup, terminal spans), the allowlist sanitizer, Markdown out, text helpers (links, big emoji, time and day labels, sizes, typing), BlurHash decode and encode, the generated emoji table.
+- [X] Library: =LatticeTimelineModel= (runs, day dividers, unread marker, edits, redactions, reactions, local echo, replies, receipts; exact =items-changed=), =LatticeRoomListModel= (ordering, filters, spaces, search), =LatticeFollow=, =LatticeComposerCompletion=, =LatticeDraftStore=.
+
+- [ ] Run grouping (consecutive messages from one sender), bubbles and the compact layout (=ui.compact=), day dividers, timestamps (=ui.time_format=), read receipts and typing (=ui.show_read_receipts=, =ui.show_typing=). (Library done; GTK and TUI widgets remain.)
+- [ ] Jump to latest, unread marker, scroll position kept across rebuilds. (Library done: =LatticeFollow=, the marker row; widgets remain.)
+- [ ] Composer: Markdown out (=composer.markdown=, libcmark), Enter behaviour (=composer.send_on_enter=), external editor (=composer.editor=), spellcheck. (Markdown and drafts done in the library; composer widgets remain.)
+- [X] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=. (Frontends draw the item markup or spans.)
+- [ ] Replies, threads, edits, reactions, redactions, mentions and pills. (Model done; widgets and sending remain.)
+- [ ] Media (BlurHash done in the library): images and video with blurhash placeholders, size limits (=media.auto_download_max_mb=), encrypted media cache (=media.cache_max_mb=); uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=).
 - [ ] File attachments; voice messages (GStreamer).
-- [ ] Emoji picker and =:shortcode:= completion (=composer.emoji_completion=).
+- [ ] Emoji picker and =:shortcode:= completion (=composer.emoji_completion=). (Completion and the emoji table done in the library; the picker and popups remain.)
 - [ ] TUI: the same buffers with inline images over kitty or sixel (=ui.tui.images=), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=).
 - [ ] Notifications honouring push rules, =notifications.*= (content hidden by default).
 - [ ] URL previews, off by default and never in encrypted rooms (=security.url_previews=).

@@ -5,7 +5,7 @@
 
 * About
 
-lattice is a library-first Matrix client for GLib/GObject (gnu89 C, AGPL-3.0-or-later): =liblattice-1.0= holds the client, and the =lattice= binary draws it with a GTK4/libadwaita or an ncursesw frontend. This tree documents what exists in the code today (v0.0.1: configuration, themes, backends and the two frontend shells) and the rules every later layer must follow. Planned features are marked as planned and tracked in [[file:../roadmap.org][roadmap.org]].
+lattice is a library-first Matrix client for GLib/GObject (gnu89 C, AGPL-3.0-or-later): =liblattice-1.0= holds the client, and the =lattice= binary draws it with a GTK4/libadwaita or an ncursesw frontend. This tree documents what exists in the code today (v0.0.1: configuration, themes, backends and the two frontend shells; on this branch also the toolkit-free M3 library: message rendering and the chat view-models) and the rules every later layer must follow. Planned features are marked as planned and tracked in [[file:../roadmap.org][roadmap.org]].
 
 Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds the hard rules (security, layering, style, versioning, workflow). The project overview is [[file:../README.org][README.org]].
 
@@ -19,6 +19,8 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:architecture/api.org][api.org]] — every public header and function of liblattice.
 - [[file:configuration/index.org][Configuration]] — how the config is found, loaded, validated and written back; the schema workflow.
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).
+- [[file:rendering/index.org][Rendering]] — Markdown out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
+- [[file:models/index.org][View-models]] — the timeline and room list models, run grouping, follow, composer completion, drafts; exact =items-changed=.
 - [[file:themes/index.org][Themes]] — built-in palettes, colour names, user themes, =style.css=, the terminal colour mapping.
 - [[file:backends/index.org][Backends]] — the =LatticeBackend= contract, selection precedence and fallback, writing a new backend.
 - [[file:plugins/index.org][Plugins]] — Lua and Tallow plugins: manifest, host API, sandbox, capabilities, hooks.
