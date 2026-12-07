@@ -1,0 +1,51 @@
+#+title: Headless GUI testing
+#+description: How tools/lattice-headless.sh runs lattice's GTK frontend on a private, invisible display without touching the developer's session
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* The rule
+
+Every GUI test, screenshot or smoke run of lattice goes through =tools/lattice-headless.sh= (directly or through =make screenshots=). Nothing automated ever runs =build/release/lattice= on the developer's live display. =make run= exists for the human at the keyboard and is never used by agents or scripts.
+
+Why it matters: a GUI program started in the developer's session can connect to the real compositor and session bus, activate portals and services on the developer's behalf, write dconf settings, show windows over their work, and, once lattice can sign in, reach their real keyring. A run that "just takes a screenshot" must not be able to do any of that.
+
+* Usage
+
+#+begin_example
+tools/lattice-headless.sh [--size WxH] <command> [args...]
+#+end_example
+
+#+begin_src sh
+tools/lattice-headless.sh env LATTICE_SCREENSHOT=/tmp/a.png build/release/lattice
+tools/lattice-headless.sh --size 1440x900 build/release/lattice --backend gtk
+#+end_src
+
+The default virtual monitor is 1280x800. The command's exit status is returned. Exit status 77 (the conventional "skipped" code) means =mutter= or =dbus-run-session= is not installed (Fedora packages: =mutter=, =dbus-daemon=). The whole run is bounded by a 120-second timeout (=timeout --kill-after=5 120=).
+
+* What it does
+
+1. *Private runtime directory.* =mktemp -d= under =$TMPDIR= (or =/tmp=), =chmod 0700=. It becomes the child's =XDG_RUNTIME_DIR=, so every socket the run creates lives there and nothing lands in the real =/run/user/<uid>=.
+2. *Service-less session bus.* A bus configuration is written into the runtime dir: a =session= bus listening only inside that directory, with *no service directories*. Nothing can be D-Bus-activated on it: no portals, no gvfs, no dconf service, no accessibility bus, so no helper process is started on the developer's behalf.
+3. *Clean environment for the child only.* =env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_SESSION_TYPE -u GNOME_SETUP_DISPLAY= strips every way back into the real session, and =XDG_RUNTIME_DIR= is set to the private directory. These changes apply to the child process tree only.
+4. *Throwaway bus.* =dbus-run-session --config-file=<private config>= starts the private bus and tears it down when the command ends.
+5. *Headless compositor.* =mutter --headless --no-x11 --wayland-display=lattice-headless-<pid> --virtual-monitor <size>=: a virtual monitor with no physical output and no Xwayland, on a private Wayland socket inside the runtime dir.
+6. *The command*, run by mutter with =WAYLAND_DISPLAY= pointing at the private socket and GTK told to stay local: =GDK_BACKEND=wayland=, =GTK_A11Y=none=, =NO_AT_BRIDGE=1=, =GDK_DEBUG=no-portals=, =GTK_USE_PORTAL=0=, =GIO_USE_VFS=local=, =GSETTINGS_BACKEND=memory= (no dconf writes, no settings read from the user's database).
+7. *Cleanup* (an =EXIT= trap): anything mounted under the runtime dir (a FUSE document portal, should one ever start) is unmounted with =fusermount3 -u= / =fusermount -u=, then the directory is removed.
+
+* What it deliberately never does
+
+- Export anything to systemd: no =systemctl --user import-environment=, no =set-environment=.
+- Export anything to D-Bus activation environments: no =dbus-update-activation-environment=.
+- Connect to the developer's compositor, X server or session bus, even transiently.
+- Use the developer's =XDG_RUNTIME_DIR=.
+
+Only the process tree started by the script ever sees the private variables. Do not add any of the above to "fix" a run; if something needs a service, the fix is to make lattice not need it in headless mode.
+
+* Combining with the test sandbox
+
+=make screenshots= also points =XDG_CONFIG_HOME= at a scratch directory under =build/= so the run reads a throwaway config (the default one, or a generated one with =ui.theme= switched) and never the developer's =~/.config/lattice=. Any future headless GUI test must do the same: a private config home as well as a private display.
+
+* Related
+
+- [[file:../development/screenshots.org][screenshots.org]] — the screenshot workflow built on this script.
+- [[file:../development/testing.org][testing.org]] — the hermetic =make tests= sandbox for non-GUI tests.

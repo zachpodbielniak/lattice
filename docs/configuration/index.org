@@ -1,0 +1,122 @@
+#+title: Configuration
+#+description: How lattice finds, loads, validates and writes back its YAML configuration, and how options are added through the schema
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+lattice has one configuration file in YAML. Every option is declared once, in the schema (=src/config/lattice-config-schema.c=); the loader validates against it, getters fall back to its defaults, the UI writes through it, and the shipped default config and the option reference are generated from it. The full list of options is [[file:options.org][options.org]] (generated; do not edit).
+
+* Where the file comes from
+
+=lattice_config_load()= (what the =lattice= binary calls) uses the first of:
+
+1. the =--config PATH= argument — the file must exist (=LATTICE_ERROR_IO= otherwise);
+2. =$LATTICE_CONFIG= when set and non-empty — must exist too: a typo is an error, never a silent fallback to another file;
+3. =$XDG_CONFIG_HOME/lattice/config.yaml= (normally =~/.config/lattice/config.yaml=), if it is a regular file;
+4. each =$XDG_CONFIG_DIRS= entry's =lattice/config.yaml= in order (normally =/etc/xdg/lattice/config.yaml=);
+5. =$(SYSCONFDIR)/lattice/config.yaml= (=/etc/lattice/config.yaml= by default; =SYSCONFDIR= is set at build time);
+6. otherwise the built-in defaults: the text of =data/default-config.yaml=, compiled into the library.
+
+=lattice_config_find_path()= returns the file steps 2 to 5 would pick (or =NULL=), and =lattice_config_get_user_path()= returns step 3's path.
+
+* Where it is saved
+
+| Loaded from | Saved to (=save-path=) |
+|-------------+------------------------|
+| =--config PATH= | =PATH= |
+| =$LATTICE_CONFIG= | that file |
+| the user path | the user path |
+| a system path (=$XDG_CONFIG_DIRS=, =/etc=) | the user path: lattice never writes to a system directory |
+| built-in defaults | the user path; the first save writes the full commented template there |
+
+=lattice_config_set_save_path()= redirects saving (tests, an export). After a save to a different file, =path= follows =save-path=, so later saves keep going there.
+
+* Loading and validation
+
+The file is parsed by yaml-glib with comment capture, and the parsed tree itself is the configuration: nothing is copied into a struct. That is what makes write-back with comments possible.
+
+Hard errors (=lattice_config_new_from_file()= returns =NULL=):
+
+- unreadable file (=LATTICE_ERROR_IO=);
+- NUL bytes in the file, a YAML syntax error, or a top level that is not a mapping (=LATTICE_ERROR_CONFIG=).
+
+An empty file is not an error: it means "all defaults".
+
+Everything else is a warning, collected in =lattice_config_get_warnings()= and printed by the binary as =lattice: config: ...= at start-up:
+
+- an unknown key at any depth: =unknown option "ui.colour" (kept, ignored)=. Unknown keys stay in the tree and are written back untouched; they may belong to a newer lattice;
+- a section that is not a mapping: its options use their defaults;
+- a list option that is not a sequence, or a scalar option that is not a single value;
+- a value that fails validation: =ui.chat_width must be between 360 and 4000, not 9; using the default "760"=.
+
+Reads never fail. =lattice_config_get_string()=, =_get_int()=, =_get_boolean()= and =_get_string_list()= return the file's value when it is valid and the schema default otherwise, so a typo in one option cannot stop the client from starting. =lattice_config_is_set()= says whether the file sets a key itself (valid or not); the backend selection uses it.
+
+Validation rules (=lattice_config_option_validate()=):
+
+| Type | Accepted |
+|------+----------|
+| boolean | =true= or =false=, any case |
+| integer | a complete base-10 integer within the option's =min..max= |
+| enum | exactly one of the listed choices |
+| string | anything (not trimmed) |
+| list of strings | a YAML sequence; non-scalar elements are skipped when read |
+
+* Writing back
+
+The setters (=lattice_config_set_string()=, =_set_int()=, =_set_boolean()=, =_set_string_list()=) validate first and refuse with =LATTICE_ERROR_CONFIG= for an unknown key, a type mismatch (an enum may be set as a string), an out-of-range integer or an invalid choice. A valid value replaces the node in the tree:
+
+- the replaced node's leading comments, trailing comment and blank line carry over to the new value;
+- a key that was not in the file is added with its schema documentation as a leading comment and a blank line before it;
+- a missing section is created with its schema documentation as a comment; a malformed section (not a mapping) is replaced, keeping its comments;
+- the =changed= signal is emitted, detailed by key (=changed::ui.theme=).
+
+Setting a value does not save it. =lattice_config_save()=:
+
+1. *Conflict detection.* When saving back to the file it was loaded from, the file's current SHA-256 is compared with the hash taken at load (or at the last save). If they differ, someone edited the file meanwhile, and the save is refused with =LATTICE_ERROR_CONFLICT= (=... changed on disk since it was loaded; not overwriting it=). The frontends show this message; restarting lattice reloads the edited file.
+2. *Serialization.* yaml-glib's generator emits the tree with comments (=lattice_config_to_string()=).
+3. *Atomic write.* =lattice_file_write_atomic()= writes a temporary file beside the target, fsyncs it and renames it over the target with mode =0600=, creating missing directories with mode =0700=. A crash leaves the old file or the new one, never a truncated mix.
+4. The written text's hash becomes the new baseline for the next conflict check.
+
+Secrets are never in this file. There is no option that can hold a token, password or key, and none may be added; they live in the secret store (=security.secret_backend=).
+
+* The schema workflow
+
+The schema is a static table of =LatticeConfigOption= rows: dotted key, type, flags, default (as YAML scalar text; comma-separated for lists), choices (for enums), range (for ints), example (for commented options) and documentation (one paragraph per line).
+
+To add an option:
+
+1. Add one row to =src/config/lattice-config-schema.c=, inside its section: a section row precedes its children and children are contiguous.
+2. Pick flags: =LATTICE_CONFIG_FLAG_COMMENTED= for an optional setting (rendered commented out with =example=; the default applies until uncommented), =LATTICE_CONFIG_FLAG_RESTART= if it only takes effect after a restart, =LATTICE_CONFIG_FLAG_SECURITY= if changing it away from the default weakens a protection (then also add it to [[file:../security/secure-defaults.org][secure-defaults.org]]).
+3. Run =make config-files=. It builds =tools/lattice-genconfig= and regenerates =data/default-config.yaml= and =docs/configuration/options.org=. The next build embeds the new default config into the library.
+4. Run =make tests=. =test-config-schema= checks:
+   - =/schema/no-drift=: the checked-in YAML, the copy embedded in the library and the renderer agree, and so do =options.org= and its renderer;
+   - =/schema/defaults-valid=: keys are unique, every row is documented, every default and example validates;
+   - =/schema/sections-order=: every option's parent section exists and comes earlier;
+   - =/schema/rendered-parses-clean=: the rendered default parses with zero warnings, sets every non-commented key and no commented one.
+
+Never hand-edit =data/default-config.yaml= or =options.org=. Renaming or removing an option, or changing its type or meaning, is a compatibility break (a minor version bump; see [[file:../development/release.org][release.org]]).
+
+* The generated default config
+
+=lattice --generate-yaml-config= prints exactly =data/default-config.yaml=. Its layout:
+
+- a header explaining the search order, write-back and that secrets never belong in the file;
+- each top-level section introduced by a rule line and its documentation;
+- each option preceded by its documentation and a type line (=# type: boolean, default: true=, =# type: integer 360..4000, default: 760=, =# one of: vi|emacs, default: vi=, =# type: string, default: ""=, =# type: list of strings, default: empty=);
+- strings always quoted, so values like =""=, =yes= or =1.0= stay strings under any YAML reader;
+- optional options commented out with their example value.
+
+* Sections
+
+| Section | Covers |
+|---------+--------|
+| =ui= | frontend choice, theme, fonts, layout, timeline display; =ui.tui= terminal settings |
+| =composer= | Enter behaviour, Markdown, emoji completion, spellcheck, external editor |
+| =notifications= | enabling, content (hidden by default), sound, mentions only |
+| =matrix= | sync mode and timeouts, lazy loading, retries, proxy, loopback =http://= |
+| =security= | key sharing and forwarding policy, device warnings, key backup, secret backend, receipts, typing, URL previews, app lock |
+| =media= | auto-download limit, cache size, metadata stripping, compression |
+| =plugins= | enabling, search directories, disabled list, capability grants, runtime limits |
+| =stickers= | pack directories, room packs, import size limit |
+| =logging= | level and optional log file |
+
+Most options are read by layers that are still planned (sync, timeline, plugins); in v0.0.1 the frontends use =ui.backend=, =ui.theme=, =ui.tui.room_list_width= and the options in the GTK preferences dialog. Every option is nevertheless validated, documented and preserved today.

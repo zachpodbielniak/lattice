@@ -1,0 +1,431 @@
+/* test-config.c - LatticeConfig: search, validation, comment-preserving writes
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Runs in the sandbox `make tests` provides (private HOME/XDG dirs), so the
+ * search-path tests create and remove real files there without touching
+ * the developer's configuration.
+ */
+
+#include <lattice.h>
+#include <glib/gstdio.h>
+#include <string.h>
+#include <sys/stat.h>
+
+static gchar *
+write_tmp(
+	const gchar *name,
+	const gchar *text
+){
+	gchar *path;
+
+	path = g_build_filename(g_get_tmp_dir(), name, NULL);
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	return path;
+}
+
+static gchar *
+read_all(
+	const gchar *path
+){
+	gchar *text = NULL;
+
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	return text;
+}
+
+/* Built-in defaults: every getter answers, no warnings, user save path. */
+static void
+test_defaults(void)
+{
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	g_autofree gchar *backend = lattice_config_get_string(c, "ui.backend");
+	g_autofree gchar *user = lattice_config_get_user_path();
+	g_auto(GStrv) dirs = lattice_config_get_string_list(c, "plugins.dirs");
+
+	g_assert_cmpstr(backend, ==, "gtk4");
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_assert_true(lattice_config_get_boolean(c, "ui.show_avatars"));
+	g_assert_false(lattice_config_get_boolean(c, "notifications.show_content"));
+	g_assert_cmpuint(g_strv_length(dirs), ==, 0);
+	g_assert_cmpuint(lattice_config_get_warnings(c)->len, ==, 0);
+	g_assert_null(lattice_config_get_path(c));
+	g_assert_cmpstr(lattice_config_get_save_path(c), ==, user);
+	/* Commented-out options are not set, but still answer with defaults. */
+	g_assert_false(lattice_config_is_set(c, "matrix.proxy"));
+	{
+		g_autofree gchar *proxy = lattice_config_get_string(c, "matrix.proxy");
+
+		g_assert_cmpstr(proxy, ==, "");
+	}
+}
+
+/* Security-relevant defaults are the strict ones. */
+static void
+test_secure_defaults(void)
+{
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	g_autofree gchar *share = lattice_config_get_string(c, "security.share_keys_with");
+	g_autofree gchar *fwd = lattice_config_get_string(c, "security.accept_forwarded_keys");
+
+	g_assert_cmpstr(share, ==, "verified");
+	g_assert_cmpstr(fwd, ==, "own_verified");
+	g_assert_false(lattice_config_get_boolean(c, "security.url_previews"));
+	g_assert_false(lattice_config_get_boolean(c, "matrix.allow_insecure_loopback"));
+	g_assert_true(lattice_config_get_boolean(c, "media.strip_metadata"));
+}
+
+/* Invalid values warn and fall back; unknown keys warn but are kept. */
+static void
+test_invalid_values_fall_back(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = write_tmp("bad.yaml",
+		"ui:\n"
+		"  backend: qt\n"
+		"  chat_width: 99999\n"
+		"  compact: maybe\n"
+		"  show_avatars: TRUE\n"
+		"  theme: [not, a, scalar]\n"
+		"  frobnicate: 1\n"
+		"futuristic:\n"
+		"  setting: yes\n");
+	g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+	g_autofree gchar *backend = NULL;
+	g_autofree gchar *theme = NULL;
+	g_autofree gchar *out = NULL;
+
+	g_assert_no_error(error);
+	backend = lattice_config_get_string(c, "ui.backend");
+	theme = lattice_config_get_string(c, "ui.theme");
+	g_assert_cmpstr(backend, ==, "gtk4");
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_assert_false(lattice_config_get_boolean(c, "ui.compact"));
+	g_assert_true(lattice_config_get_boolean(c, "ui.show_avatars")); /* case-insensitive */
+	g_assert_cmpstr(theme, ==, "system");
+	/* qt, 99999, maybe, the sequence, ui.frobnicate, futuristic(.setting) */
+	g_assert_cmpuint(lattice_config_get_warnings(c)->len, >=, 6);
+
+	out = lattice_config_to_string(c, &error);
+	g_assert_nonnull(strstr(out, "futuristic"));
+	g_assert_nonnull(strstr(out, "frobnicate"));
+	g_unlink(path);
+}
+
+/* Syntax errors, non-mapping roots and NUL bytes are hard errors. */
+static void
+test_malformed_files(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *p1 = write_tmp("syntax.yaml", "ui: [unclosed\n");
+	g_autofree gchar *p2 = write_tmp("list.yaml", "- a\n- b\n");
+	g_autofree gchar *p3 = g_build_filename(g_get_tmp_dir(), "nul.yaml", NULL);
+	g_autofree gchar *p4 = write_tmp("empty.yaml", "");
+	LatticeConfig *c;
+
+	g_assert_null(lattice_config_new_from_file(p1, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+
+	g_assert_null(lattice_config_new_from_file(p2, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+
+	g_assert_true(g_file_set_contents(p3, "ui:\n  theme: a\0b\n", 15, NULL));
+	g_assert_null(lattice_config_new_from_file(p3, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+
+	/* An empty file means "all defaults". */
+	c = lattice_config_new_from_file(p4, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_object_unref(c);
+
+	g_assert_null(lattice_config_new_from_file("/nonexistent/lattice.yaml", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_unlink(p1);
+	g_unlink(p2);
+	g_unlink(p3);
+	g_unlink(p4);
+}
+
+/* Search order: $LATTICE_CONFIG, user, XDG_CONFIG_DIRS, built-in. */
+static void
+test_search_order(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *user = lattice_config_get_user_path();
+	g_autofree gchar *user_dir = g_path_get_dirname(user);
+	g_autofree gchar *env_path = write_tmp("env.yaml", "ui:\n  chat_width: 500\n");
+	const gchar * const *sysdirs = g_get_system_config_dirs();
+	g_autofree gchar *sys_dir = g_build_filename(sysdirs[0], "lattice", NULL);
+	g_autofree gchar *sys_path = g_build_filename(sys_dir, "config.yaml", NULL);
+	LatticeConfig *c;
+
+	/* Nothing anywhere: built-in. */
+	g_assert_null(lattice_config_find_path());
+
+	/* System config is read, but saves go to the user path. */
+	g_assert_cmpint(g_mkdir_with_parents(sys_dir, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(sys_path, "ui:\n  chat_width: 400\n", -1, NULL));
+	c = lattice_config_load(NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 400);
+	g_assert_cmpstr(lattice_config_get_save_path(c), ==, user);
+	g_object_unref(c);
+
+	/* User config beats the system one. */
+	g_assert_cmpint(g_mkdir_with_parents(user_dir, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(user, "ui:\n  chat_width: 600\n", -1, NULL));
+	c = lattice_config_load(NULL, &error);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 600);
+	g_object_unref(c);
+
+	/* $LATTICE_CONFIG beats both. */
+	g_setenv("LATTICE_CONFIG", env_path, TRUE);
+	c = lattice_config_load(NULL, &error);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 500);
+	g_object_unref(c);
+
+	/* An explicit path beats everything; a missing one is an error. */
+	g_assert_null(lattice_config_load("/nonexistent.yaml", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_clear_error(&error);
+
+	/* A missing $LATTICE_CONFIG is an error too, never a silent fallback. */
+	g_setenv("LATTICE_CONFIG", "/nonexistent-env.yaml", TRUE);
+	g_assert_null(lattice_config_load(NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_unsetenv("LATTICE_CONFIG");
+
+	g_unlink(user);
+	g_unlink(sys_path);
+	g_unlink(env_path);
+}
+
+/*
+ * The core promise: changing a value from the UI keeps the user's own
+ * comments (leading and trailing), blank lines and unknown keys.
+ */
+static void
+test_set_preserves_comments(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = write_tmp("comments.yaml",
+		"# my lattice setup\n"
+		"\n"
+		"ui:\n"
+		"  # I like it wide\n"
+		"  chat_width: 900  # was 760\n"
+		"  # my favourite\n"
+		"  theme: nord\n"
+		"  my_own_note: keep me\n");
+	g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+	g_autofree gchar *text = NULL;
+
+	g_assert_no_error(error);
+	g_assert_true(lattice_config_set_int(c, "ui.chat_width", 1000, &error));
+	g_assert_true(lattice_config_set_string(c, "ui.theme", "gruvbox-dark", &error));
+	g_assert_true(lattice_config_save(c, &error));
+	g_assert_no_error(error);
+
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "# my lattice setup"));
+	g_assert_nonnull(strstr(text, "# I like it wide"));
+	g_assert_nonnull(strstr(text, "# was 760"));
+	g_assert_nonnull(strstr(text, "# my favourite"));
+	g_assert_nonnull(strstr(text, "chat_width: 1000"));
+	g_assert_nonnull(strstr(text, "gruvbox-dark"));
+	g_assert_nonnull(strstr(text, "my_own_note: keep me"));
+	g_assert_null(strstr(text, "900"));
+
+	/* And it re-reads to the new values. */
+	{
+		g_autoptr(LatticeConfig) again = lattice_config_new_from_file(path, &error);
+
+		g_assert_cmpint(lattice_config_get_int(again, "ui.chat_width"), ==, 1000);
+	}
+	g_unlink(path);
+}
+
+/* A new key (and section) gets the schema documentation as a comment. */
+static void
+test_new_key_gets_doc(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = write_tmp("sparse.yaml", "ui:\n  theme: dark\n");
+	g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+	g_autofree gchar *text = NULL;
+	const gchar *dirs[] = { "/a", "~/b", NULL };
+	g_auto(GStrv) back = NULL;
+
+	g_assert_true(lattice_config_set_boolean(c, "security.url_previews", TRUE, &error));
+	g_assert_true(lattice_config_set_string_list(c, "plugins.dirs", dirs, &error));
+	text = lattice_config_to_string(c, &error);
+	g_assert_nonnull(strstr(text, "Fetch link previews"));
+	g_assert_nonnull(strstr(text, "url_previews: true"));
+	back = lattice_config_get_string_list(c, "plugins.dirs");
+	g_assert_cmpuint(g_strv_length(back), ==, 2);
+	g_assert_cmpstr(back[1], ==, "~/b");
+	g_unlink(path);
+}
+
+/* Setters validate: unknown key, wrong type, range, enum. */
+static void
+test_setter_validation(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+
+	g_assert_false(lattice_config_set_int(c, "ui.chat_width", 10, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(lattice_config_set_string(c, "ui.backend", "qt", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(lattice_config_set_boolean(c, "ui.chat_width", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(lattice_config_set_string(c, "no.such.key", "x", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_false(lattice_config_set_string(c, "ui", "x", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+	/* Values unchanged after refused writes. */
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	/* Enum alias "gtk" is accepted. */
+	g_assert_true(lattice_config_set_string(c, "ui.backend", "gtk", &error));
+}
+
+typedef struct
+{
+	guint  count;
+	gchar *last;
+} ChangedSpy;
+
+static void
+on_changed(
+	LatticeConfig *c,
+	const gchar   *key,
+	gpointer       user_data
+){
+	ChangedSpy *spy = user_data;
+
+	(void)c;
+	spy->count++;
+	g_free(spy->last);
+	spy->last = g_strdup(key);
+}
+
+/* ::changed fires once per successful set, detailed by key; not on refusal. */
+static void
+test_changed_signal(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	ChangedSpy all = { 0, NULL };
+	ChangedSpy theme = { 0, NULL };
+
+	g_signal_connect(c, "changed", G_CALLBACK(on_changed), &all);
+	g_signal_connect(c, "changed::ui.theme", G_CALLBACK(on_changed), &theme);
+	lattice_config_set_int(c, "ui.chat_width", 800, &error);
+	lattice_config_set_string(c, "ui.theme", "nord", &error);
+	lattice_config_set_int(c, "ui.chat_width", 1, NULL);
+	g_assert_cmpuint(all.count, ==, 2);
+	g_assert_cmpuint(theme.count, ==, 1);
+	g_assert_cmpstr(theme.last, ==, "ui.theme");
+	g_free(all.last);
+	g_free(theme.last);
+}
+
+/* Saving refuses to clobber a file edited on disk since it was loaded. */
+static void
+test_save_conflict(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = write_tmp("conflict.yaml", "ui:\n  theme: dark\n");
+	g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+	g_autofree gchar *text = NULL;
+
+	lattice_config_set_string(c, "ui.theme", "light", &error);
+	g_assert_true(g_file_set_contents(path, "ui:\n  theme: nord  # hand edit\n", -1, NULL));
+	g_assert_false(lattice_config_save(c, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "hand edit"));
+	g_unlink(path);
+}
+
+/* Saves are 0600 and create a 0700 directory; consecutive saves work. */
+static void
+test_save_permissions(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	g_autofree gchar *dir = g_build_filename(g_get_tmp_dir(), "perm", "nested", NULL);
+	g_autofree gchar *path = g_build_filename(dir, "config.yaml", NULL);
+	g_autofree gchar *text = NULL;
+	GStatBuf st;
+
+	lattice_config_set_save_path(c, path);
+	g_assert_true(lattice_config_set_boolean(c, "ui.compact", TRUE, &error));
+	g_assert_true(lattice_config_save(c, &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+	g_assert_cmpint(g_stat(dir, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0700);
+	g_assert_cmpstr(lattice_config_get_path(c), ==, path);
+
+	/* Saving from built-in defaults writes the whole commented template. */
+	text = read_all(path);
+	g_assert_nonnull(strstr(text, "# lattice configuration"));
+	g_assert_nonnull(strstr(text, "compact: true"));
+
+	/* A second save (no external edit) is not a conflict. */
+	g_assert_true(lattice_config_set_boolean(c, "ui.compact", FALSE, &error));
+	g_assert_true(lattice_config_save(c, &error));
+	g_assert_no_error(error);
+	g_unlink(path);
+}
+
+/* Loosening a SECURITY-flagged option needs confirmation; tightening does not. */
+static void
+test_needs_confirmation(void)
+{
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+
+	g_assert_true(lattice_config_needs_confirmation(c, "notifications.show_content", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "notifications.show_content", "false"));
+	g_assert_true(lattice_config_needs_confirmation(c, "security.share_keys_with", "all"));
+	g_assert_false(lattice_config_needs_confirmation(c, "security.share_keys_with", "verified"));
+	g_assert_true(lattice_config_needs_confirmation(c, "media.strip_metadata", "FALSE"));
+	g_assert_true(lattice_config_needs_confirmation(c, "security.url_previews", NULL));
+	/* Ordinary options never ask. */
+	g_assert_false(lattice_config_needs_confirmation(c, "ui.compact", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "no.such.key", "x"));
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/config/defaults", test_defaults);
+	g_test_add_func("/config/secure-defaults", test_secure_defaults);
+	g_test_add_func("/config/invalid-values-fall-back", test_invalid_values_fall_back);
+	g_test_add_func("/config/malformed-files", test_malformed_files);
+	g_test_add_func("/config/search-order", test_search_order);
+	g_test_add_func("/config/set-preserves-comments", test_set_preserves_comments);
+	g_test_add_func("/config/new-key-gets-doc", test_new_key_gets_doc);
+	g_test_add_func("/config/setter-validation", test_setter_validation);
+	g_test_add_func("/config/changed-signal", test_changed_signal);
+	g_test_add_func("/config/save-conflict", test_save_conflict);
+	g_test_add_func("/config/save-permissions", test_save_permissions);
+	g_test_add_func("/config/needs-confirmation", test_needs_confirmation);
+	return g_test_run();
+}

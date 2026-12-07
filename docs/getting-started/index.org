@@ -1,0 +1,19 @@
+#+title: Getting started
+#+description: Installing, building and first running lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+lattice v0.0.1 is a scaffold: it builds, loads and writes its configuration, switches themes and starts either frontend, but it cannot yet sign in to a homeserver (that arrives with the matrix-glib authentication milestone; see [[file:../../roadmap.org][roadmap.org]]).
+
+- [[file:install.org][install.org]] — build dependencies per distribution, immutable hosts, cloning, building, installing.
+- [[file:first-run.org][first-run.org]] — what happens on the first start: which frontend runs, where the config comes from, picking a theme.
+- [[file:cli.org][cli.org]] — every command-line option and environment variable of the =lattice= binary.
+
+The short version:
+
+#+begin_src sh
+git clone --recursive <lattice-url> lattice
+cd lattice
+make && make tests
+./build/release/lattice --backend tui
+#+end_src

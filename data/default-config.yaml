@@ -1,0 +1,304 @@
+# lattice configuration
+#
+# Generated from the option schema (src/config/lattice-config-schema.c) by
+# `make config-files`; `lattice --generate-yaml-config` prints the same text.
+#
+# lattice reads the first of: --config PATH, $LATTICE_CONFIG,
+# $XDG_CONFIG_HOME/lattice/config.yaml (~/.config/lattice/config.yaml),
+# each $XDG_CONFIG_DIRS/lattice/config.yaml, /etc/lattice/config.yaml.
+# With none present it uses these built-in defaults.
+#
+# Settings changed in the app are written back here; your comments and
+# layout are preserved.  Commented-out options show an example value and
+# use the built-in default until you uncomment them.
+#
+# Secrets (access tokens, passwords, keys) never belong in this file: they
+# are kept in your keyring.
+
+# ────────────────────────────────────────────────────────────────────
+# User interface settings shared by every backend.
+ui:
+
+  # Frontend started when --backend is not given. `gtk` is an alias of `gtk4`.
+  # Precedence: --backend, then $LATTICE_BACKEND, then this option.
+  # When this is left at the default and no display is available, lattice falls back to `tui` with a notice.
+  # one of: gtk4|gtk|tui, default: gtk4
+  backend: gtk4
+
+  # Colour theme nick. Built in: system, light, dark, catppuccin-mocha, catppuccin-latte, gruvbox-dark, nord.
+  # User themes are *.css files in ~/.config/lattice/themes/; the file name (without .css) is the nick.
+  # The same theme colours both the GTK and the terminal backend.
+  # type: string, default: "system"
+  theme: "system"
+
+  # Interface font as a Pango description. Empty uses the desktop font.
+  # type: string, default: ""
+  # font: "Inter 11"
+
+  # Font for code blocks and inline code. Empty uses the desktop monospace font.
+  # type: string, default: ""
+  # monospace_font: "JetBrains Mono 10"
+
+  # Maximum width of the message column in pixels (GTK); wider windows centre it.
+  # type: integer 360..4000, default: 760
+  chat_width: 760
+
+  # Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI).
+  # type: integer 0..64, default: 12
+  message_spacing: 12
+
+  # IRC-style compact layout: no bubbles, sender on every line.
+  # type: boolean, default: false
+  compact: false
+
+  # Show avatars beside messages and in the room list.
+  # type: boolean, default: true
+  show_avatars: true
+
+  # Clock format for message timestamps.
+  # one of: 24h|12h, default: 24h
+  time_format: 24h
+
+  # Show who has read up to each message.
+  # type: boolean, default: true
+  show_read_receipts: true
+
+  # Show typing notifications from other users.
+  # type: boolean, default: true
+  show_typing: true
+
+  # Show state events and events lattice cannot render (as their type).
+  # type: boolean, default: false
+  show_hidden_events: false
+
+  # Enable interface animations (GTK).
+  # type: boolean, default: true
+  animations: true
+
+  # Terminal backend settings.
+  tui:
+
+    # Key bindings for navigation and the composer.
+    # one of: vi|emacs, default: vi
+    keymap: vi
+
+    # Inline image protocol. `auto` detects kitty or sixel support and falls back to `none`.
+    # one of: auto|kitty|sixel|none, default: auto
+    images: auto
+
+    # Enable mouse selection and scrolling.
+    # type: boolean, default: true
+    mouse: true
+
+    # Width of the room list pane in columns.
+    # type: integer 12..80, default: 28
+    room_list_width: 28
+
+# ────────────────────────────────────────────────────────────────────
+# Message composer behaviour.
+composer:
+
+  # Enter sends and Shift+Enter inserts a newline. When false, Ctrl+Enter sends.
+  # type: boolean, default: true
+  send_on_enter: true
+
+  # Format outgoing messages from Markdown (sent with an HTML formatted_body).
+  # type: boolean, default: true
+  markdown: true
+
+  # Complete :shortcodes: to emoji while typing.
+  # type: boolean, default: true
+  emoji_completion: true
+
+  # Spell-check the composer where the backend supports it.
+  # type: boolean, default: true
+  spellcheck: true
+
+  # External editor command for composing long messages (Ctrl+G). Empty uses $VISUAL, then $EDITOR.
+  # type: string, default: ""
+  # editor: "emacsclient -t"
+
+# ────────────────────────────────────────────────────────────────────
+# Desktop and terminal notifications.
+notifications:
+
+  # Show notifications for messages that match your push rules.
+  # type: boolean, default: true
+  enabled: true
+
+  # Include the message text in notifications. Off by default so decrypted content never reaches the notification daemon, lock screen or logs.
+  # type: boolean, default: false
+  show_content: false
+
+  # Play a sound with notifications.
+  # type: boolean, default: true
+  sound: true
+
+  # Only notify for mentions and direct messages.
+  # type: boolean, default: false
+  mentions_only: false
+
+# ────────────────────────────────────────────────────────────────────
+# Protocol and network settings.
+matrix:
+
+  # Sync API. `auto` uses simplified sliding sync (MSC4186) when the server advertises it, else /sync v2.
+  # one of: auto|sliding|v2, default: auto
+  sync_mode: auto
+
+  # Long-poll timeout for sync requests, in milliseconds.
+  # type: integer 1000..120000, default: 30000
+  sync_timeout: 30000
+
+  # Lazy-load room members (much faster in large rooms).
+  # type: boolean, default: true
+  lazy_load_members: true
+
+  # Timeout for ordinary API requests, in seconds.
+  # type: integer 5..600, default: 60
+  request_timeout: 60
+
+  # Retries for failed sends before a message is marked failed.
+  # type: integer 0..50, default: 5
+  max_retries: 5
+
+  # Proxy URI for all homeserver and media traffic (http://, https:// or socks5://). Empty uses the system proxy settings.
+  # type: string, default: ""
+  # proxy: "socks5://127.0.0.1:9050"
+
+  # Allow plain http:// homeservers on loopback addresses only (local development servers). Never applies to other hosts.
+  # type: boolean, default: false
+  allow_insecure_loopback: false
+
+# ────────────────────────────────────────────────────────────────────
+# Encryption and privacy. Defaults are the strictest reasonable choice; loosening one asks for confirmation in the UI.
+security:
+
+  # Which devices receive room keys for messages you send.
+  # `verified`: devices you or your cross-signing verified. `cross_signed`: devices their owner cross-signed. `all`: every device (Matrix default, weakest).
+  # one of: verified|cross_signed|all, default: verified
+  share_keys_with: verified
+
+  # Which forwarded room keys to accept. `own_verified`: only from your own verified devices. `none`: never.
+  # one of: own_verified|none, default: own_verified
+  accept_forwarded_keys: own_verified
+
+  # Warn before sending into a room where a member has an unverified device.
+  # type: boolean, default: true
+  warn_unverified_devices: true
+
+  # Back up room keys to the server (encrypted with your recovery key) so history survives losing devices.
+  # type: boolean, default: true
+  key_backup: true
+
+  # Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems).
+  # one of: libsecret|passphrase, default: libsecret
+  secret_backend: libsecret
+
+  # Send public read receipts. When false, private receipts (m.read.private) are sent instead.
+  # type: boolean, default: true
+  send_read_receipts: true
+
+  # Send typing notifications.
+  # type: boolean, default: true
+  send_typing: true
+
+  # Fetch link previews through your homeserver. Off by default: previews reveal the links you receive to the server, and are never fetched in encrypted rooms.
+  # type: boolean, default: false
+  url_previews: false
+
+  # Require the passphrase to reopen lattice after it has been idle.
+  # type: boolean, default: false
+  app_lock: false
+
+  # Idle minutes before the app lock engages.
+  # type: integer 1..1440, default: 15
+  app_lock_timeout: 15
+
+# ────────────────────────────────────────────────────────────────────
+# Images, files and the media cache.
+media:
+
+  # Download images and files up to this size automatically, in MiB. 0 downloads nothing until clicked.
+  # type: integer 0..1024, default: 10
+  auto_download_max_mb: 10
+
+  # Maximum size of the (encrypted) media cache, in MiB.
+  # type: integer 16..65536, default: 512
+  cache_max_mb: 512
+
+  # Remove EXIF/GPS metadata from images before upload.
+  # type: boolean, default: true
+  strip_metadata: true
+
+  # Downscale large images before upload (the original can still be sent as a file).
+  # type: boolean, default: true
+  compress_images: true
+
+# ────────────────────────────────────────────────────────────────────
+# Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants.
+plugins:
+
+  # Load plugins at start-up.
+  # type: boolean, default: true
+  enabled: true
+
+  # Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory.
+  # type: list of strings, default: empty
+  # dirs:
+  #   - "~/src/my-lattice-plugins"
+
+  # Plugin ids never to load.
+  # type: list of strings, default: empty
+  # disabled:
+  #   - "example-plugin"
+
+  # Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands. Nothing is granted by default.
+  # type: list of strings, default: empty
+  # grants:
+  #   - "reminder:send_messages"
+
+  # Instruction budget per Lua plugin call before it is aborted.
+  # type: integer 10000..1000000000, default: 10000000
+  lua_max_instructions: 10000000
+
+  # Memory limit per Lua plugin, in MiB.
+  # type: integer 1..4096, default: 64
+  lua_max_memory_mb: 64
+
+  # Step budget per Tallow (suet) plugin call before it is aborted.
+  # type: integer 10000..1000000000, default: 10000000
+  tallow_max_steps: 10000000
+
+  # Memory limit per Tallow plugin VM, in MiB.
+  # type: integer 1..4096, default: 64
+  tallow_max_memory_mb: 64
+
+# ────────────────────────────────────────────────────────────────────
+# Sticker and custom emoji packs (MSC2545 im.ponies.* packs plus local packs).
+stickers:
+
+  # Extra directories of local packs, besides ~/.local/share/lattice/stickers.
+  # type: list of strings, default: empty
+  # dirs:
+  #   - "~/Pictures/stickers"
+
+  # Offer packs published in the current room and in rooms you enabled them from.
+  # type: boolean, default: true
+  show_room_packs: true
+
+  # Largest sticker image accepted on import, in KiB.
+  # type: integer 16..8192, default: 512
+  max_size_kb: 512
+
+# ────────────────────────────────────────────────────────────────────
+# Diagnostics. Logs never contain tokens, keys or message content.
+logging:
+
+  # Minimum level written to stderr and the log file.
+  # one of: error|warning|info|debug, default: warning
+  level: warning
+
+  # Also append logs to this file (created 0600). Empty logs to stderr only.
+  # type: string, default: ""
+  # file: "~/.local/state/lattice/lattice.log"

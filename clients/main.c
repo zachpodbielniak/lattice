@@ -1,0 +1,205 @@
+/* main.c - the `lattice` entry point
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Parses the command line, loads the configuration, registers the
+ * frontends compiled into this binary and hands over to the selected one.
+ * Every decision (config search, backend choice, fallback) is made by
+ * liblattice; this file only collects inputs and prints results.
+ */
+
+#include <lattice.h>
+#include <locale.h>
+#include <stdlib.h>
+
+#include "clients.h"
+
+static gchar    *opt_backend = NULL;
+static gchar    *opt_config = NULL;
+static gboolean  opt_generate = FALSE;
+static gboolean  opt_list_backends = FALSE;
+static gboolean  opt_list_themes = FALSE;
+static gboolean  opt_version = FALSE;
+static gboolean  opt_license = FALSE;
+
+static GOptionEntry entries[] = {
+	{ "backend", 'b', 0, G_OPTION_ARG_STRING, &opt_backend,
+	  "Frontend to run: gtk4 (alias gtk) or tui", "NAME" },
+	{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &opt_config,
+	  "Read configuration from PATH instead of searching", "PATH" },
+	{ "generate-yaml-config", 0, 0, G_OPTION_ARG_NONE, &opt_generate,
+	  "Print the complete, commented default configuration and exit", NULL },
+	{ "list-backends", 0, 0, G_OPTION_ARG_NONE, &opt_list_backends,
+	  "List the frontends in this build and whether they can run here", NULL },
+	{ "list-themes", 0, 0, G_OPTION_ARG_NONE, &opt_list_themes,
+	  "List built-in and user themes", NULL },
+	{ "version", 'V', 0, G_OPTION_ARG_NONE, &opt_version, "Print version information and exit", NULL },
+	{ "license", 0, 0, G_OPTION_ARG_NONE, &opt_license, "Print the license and exit", NULL },
+	{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
+};
+
+static const gchar description[] =
+	"Examples:\n"
+	"  lattice                               Start the default frontend (GTK4)\n"
+	"  lattice --backend tui                 Start the terminal frontend\n"
+	"  lattice -c ~/alt.yaml -b gtk          Use another config file\n"
+	"  lattice --generate-yaml-config > ~/.config/lattice/config.yaml\n"
+	"  LATTICE_BACKEND=tui lattice           Choose the frontend from the environment\n"
+	"\n"
+	"Configuration is read from the first of: --config, $LATTICE_CONFIG,\n"
+	"~/.config/lattice/config.yaml, $XDG_CONFIG_DIRS/lattice/config.yaml,\n"
+	"/etc/lattice/config.yaml; built-in defaults otherwise.\n"
+	"\n"
+	"Report bugs privately for anything security-related; see AGENTS.md.\n";
+
+static const gchar license_text[] =
+	"lattice - a Matrix client\n"
+	"Copyright (C) 2026 Zach Podbielniak\n"
+	"\n"
+	"This program is free software: you can redistribute it and/or modify\n"
+	"it under the terms of the GNU Affero General Public License as published\n"
+	"by the Free Software Foundation, either version 3 of the License, or\n"
+	"(at your option) any later version.\n"
+	"\n"
+	"This program is distributed in the hope that it will be useful,\n"
+	"but WITHOUT ANY WARRANTY; without even the implied warranty of\n"
+	"MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the\n"
+	"GNU Affero General Public License for more details.\n"
+	"\n"
+	"You should have received a copy of the GNU Affero General Public License\n"
+	"along with this program.  If not, see <https://www.gnu.org/licenses/>.\n";
+
+/*
+ * register_builtin_backends:
+ *
+ * Adds every frontend compiled into this binary, in fallback order: the
+ * first available one is used when the default cannot run.
+ */
+static void
+register_builtin_backends(
+	LatticeApp *app
+){
+	LatticeBackendRegistry *registry;
+	g_autoptr(GError) error = NULL;
+
+	registry = lattice_app_get_backends(app);
+#ifdef LATTICE_HAVE_GTK
+	{
+		g_autoptr(LatticeBackend) gtk = lattice_gtk_backend_new();
+
+		if (!lattice_backend_registry_register(registry, gtk, &error))
+			g_warning("%s", error->message);
+		g_clear_error(&error);
+	}
+#endif
+#ifdef LATTICE_HAVE_TUI
+	{
+		g_autoptr(LatticeBackend) tui = lattice_tui_backend_new();
+
+		if (!lattice_backend_registry_register(registry, tui, &error))
+			g_warning("%s", error->message);
+	}
+#endif
+	(void)registry;
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_autoptr(GOptionContext) ctx = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	g_autofree gchar *notice = NULL;
+	LatticeBackend *backend;
+	GPtrArray *warnings;
+	guint i;
+
+	setlocale(LC_ALL, "");
+
+	ctx = g_option_context_new("- a Matrix client");
+	g_option_context_add_main_entries(ctx, entries, NULL);
+	g_option_context_set_description(ctx, description);
+	/* Backends may take their own toolkit options (e.g. --display). */
+	g_option_context_set_ignore_unknown_options(ctx, TRUE);
+	if (!g_option_context_parse(ctx, &argc, &argv, &error))
+	{
+		g_printerr("lattice: %s\n", error->message);
+		return EXIT_FAILURE;
+	}
+
+	if (opt_license)
+	{
+		g_print("%s", license_text);
+		return EXIT_SUCCESS;
+	}
+	if (opt_version)
+	{
+		g_print("lattice %s (%s)\n", lattice_get_version(), lattice_get_git_sha());
+		return EXIT_SUCCESS;
+	}
+	if (opt_generate)
+	{
+		g_print("%s", lattice_config_get_default_yaml());
+		return EXIT_SUCCESS;
+	}
+
+	config = lattice_config_load(opt_config, &error);
+	if (config == NULL)
+	{
+		g_printerr("lattice: %s\n", error->message);
+		return EXIT_FAILURE;
+	}
+	warnings = lattice_config_get_warnings(config);
+	for (i = 0; i < warnings->len; i++)
+		g_printerr("lattice: config: %s\n", (const gchar *)g_ptr_array_index(warnings, i));
+
+	app = lattice_app_new(config);
+	register_builtin_backends(app);
+
+	if (opt_list_themes)
+	{
+		g_autoptr(GListModel) themes = lattice_app_list_themes(app);
+		const gchar *active = lattice_theme_get_nick(lattice_app_get_theme(app));
+
+		for (i = 0; i < g_list_model_get_n_items(themes); i++)
+		{
+			g_autoptr(LatticeTheme) t = g_list_model_get_item(themes, i);
+
+			g_print("%-20s %s%s\n", lattice_theme_get_nick(t), lattice_theme_get_label(t),
+			        g_strcmp0(lattice_theme_get_nick(t), active) == 0 ? "  (active)" : "");
+		}
+		return EXIT_SUCCESS;
+	}
+	if (opt_list_backends)
+	{
+		g_autoptr(GPtrArray) all = lattice_backend_registry_list(lattice_app_get_backends(app));
+
+		for (i = 0; i < all->len; i++)
+		{
+			LatticeBackend *b = g_ptr_array_index(all, i);
+			g_autoptr(GError) why = NULL;
+			gboolean ok = lattice_backend_is_available(b, &why);
+
+			if (ok)
+				g_print("%-6s %s\n", lattice_backend_get_name(b), lattice_backend_get_description(b));
+			else
+				g_print("%-6s %s  [unavailable: %s]\n", lattice_backend_get_name(b),
+				        lattice_backend_get_description(b), why->message);
+		}
+		return EXIT_SUCCESS;
+	}
+
+	backend = lattice_app_select_backend(app, opt_backend, &notice, &error);
+	if (backend == NULL)
+	{
+		g_printerr("lattice: %s\n", error->message);
+		return EXIT_FAILURE;
+	}
+	if (notice != NULL)
+		g_printerr("lattice: %s\n", notice);
+	return lattice_backend_run(backend, app, argc, argv);
+}

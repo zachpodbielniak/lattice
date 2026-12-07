@@ -1,0 +1,133 @@
+#+title: Themes
+#+description: Built-in palettes, the colour names a palette defines, user themes, style.css and how the terminal frontend maps colours
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+One theme colours both frontends. A theme is a palette of named colours in libadwaita's =@define-color= vocabulary plus a few lattice names. The GTK frontend loads the palette as CSS; the terminal frontend reads the same names as RGB. The code is =src/theme/lattice-theme.c= (=LatticeTheme=, declared in =lattice-theme.h=).
+
+* Choosing a theme
+
+- In the config: =ui.theme: "catppuccin-mocha"= (any nick; see =lattice --list-themes=).
+- GTK: Preferences (=Ctrl+,=), Appearance, Colour theme. Applied immediately and saved.
+- TUI: =t= cycles to the next theme and saves it.
+
+Both UI paths call =lattice_app_set_theme()=, which stores =ui.theme= (with the config's comments kept) and saves the file. An unknown nick in the config (for example a user theme that was deleted) logs a warning and falls back to =system=.
+
+* Built-in themes
+
+| Nick | Label | Variant | Notes |
+|------+-------+---------+-------|
+| =system= | System | system | follows the desktop's light/dark preference; emits no GTK CSS, so libadwaita's own colours apply. Its palette (Adwaita dark values) is still used by the terminal frontend. |
+| =light= | Light | light | Adwaita-like light |
+| =dark= | Dark | dark | Adwaita-like dark |
+| =catppuccin-mocha= | Catppuccin Mocha | dark | |
+| =catppuccin-latte= | Catppuccin Latte | light | |
+| =gruvbox-dark= | Gruvbox Dark | dark | |
+| =nord= | Nord | dark | |
+
+Built-in palettes are written as their distinct colours and expanded to the full required set (panel foregrounds match the window foreground; the dialog colours match the popover's). =/theme/builtins-complete= checks every built-in defines every required colour.
+
+* Colour names
+
+A complete palette defines every name returned by =lattice_theme_get_required_colors()=:
+
+| Name | Used for |
+|------+----------|
+| =window_bg_color=, =window_fg_color= | window background and text |
+| =view_bg_color=, =view_fg_color= | content views (timeline); TUI main area |
+| =headerbar_bg_color=, =headerbar_fg_color= | header bars; TUI header and status line |
+| =sidebar_bg_color=, =sidebar_fg_color= | room list; TUI room list |
+| =card_bg_color=, =card_fg_color= | cards, the composer; TUI composer line |
+| =popover_bg_color=, =popover_fg_color= | popovers and menus |
+| =dialog_bg_color=, =dialog_fg_color= | dialogs |
+| =accent_bg_color=, =accent_fg_color= | suggested buttons, unread badges, reactions |
+| =accent_color= | accent text; TUI headings and the sign-in button |
+| =destructive_bg_color=, =destructive_color= | destructive actions |
+| =success_color= | success, the encrypted badge |
+| =warning_color= | warnings, the unverified badge |
+| =error_color= | errors |
+| =lattice_bubble_own_bg=, =lattice_bubble_own_fg= | your own message bubbles |
+| =lattice_bubble_other_bg= | other people's bubbles |
+| =lattice_link= | links |
+| =lattice_mention_bg= | mention highlight |
+| =lattice_dim_fg= | timestamps, day dividers, secondary text |
+
+=lattice_theme_get_missing_colors()= lists the required names a theme does not define. libadwaita has more colour tokens than this list; anything not defined keeps libadwaita's value in GTK.
+
+* Structural CSS
+
+=lattice_theme_get_structure_css()= returns the layout CSS for lattice's own widget classes (=.lattice-bubble= with =.own=, =.other=, =.cont=; =.lattice-sender=, =.lattice-time=, =.lattice-day-divider=, =.lattice-mention=, =.lattice-unread-badge=, =.lattice-room-row=, =.lattice-composer=, =.lattice-reaction= with =.mine=, =.lattice-encrypted-badge=, =.lattice-unverified-badge=). It uses only named colours (=@name=), never literals, so every palette applies; =/theme/structure-css= enforces that.
+
+* User themes
+
+A user theme is a =.css= file in =$XDG_CONFIG_HOME/lattice/themes/= (normally =~/.config/lattice/themes/=, from =lattice_theme_get_user_dir()=).
+
+- The *nick* is the file name without =.css= (=sunset.css= is =sunset=). A user theme with a built-in's nick replaces the built-in.
+- An optional *header* at the very start of the file sets the label and variant:
+
+  #+begin_src css
+  /* lattice-theme: label="Sunset Glow" variant=light */
+  #+end_src
+
+  =label= is 1 to 64 characters in double quotes; =variant= is =light= or =dark=. Without a header the label is the nick and the variant is dark.
+- *Colours* are read from =@define-color name value;= lines where the value is =#rgb= or =#rrggbb= (any case; normalised to lowercase =#rrggbb=). Named colours, =rgb()= and expressions are passed to GTK but not read as colours, so the terminal frontend ignores them. Later definitions win, as in GTK.
+- Any other CSS in the file is passed to GTK as is (it is loaded as the palette provider).
+- A palette may be partial: missing colours keep libadwaita's values in GTK and the terminal's default colours in the TUI. This is supported and deliberately not warned about.
+
+Example =~/.config/lattice/themes/sunset.css=:
+
+#+begin_src css
+/* lattice-theme: label="Sunset Glow" variant=light */
+@define-color window_bg_color #fff4e6;
+@define-color view_bg_color #ffeedd;
+@define-color view_fg_color #3b2a1a;
+@define-color accent_bg_color #d9480f;
+@define-color accent_fg_color #ffffff;
+@define-color accent_color #c2410c;
+@define-color lattice_bubble_own_bg #fed7aa;
+@define-color lattice_bubble_own_fg #3b2a1a;
+@define-color lattice_dim_fg #8a6f5a;
+#+end_src
+
+** Validation
+
+Theme files are untrusted input. =lattice_theme_new_from_file()= rejects (=LATTICE_ERROR_THEME=) a file larger than 256 KiB, containing NUL bytes, or not valid UTF-8, and a file whose nick would be empty. lattice never executes anything in a theme and never follows =@import= itself. =lattice_theme_list()= skips invalid files with a =Skipping theme: ...= warning, silently ignores hidden files (names starting with =.=) and anything not ending in =.css=, and lists user themes sorted by nick after the built-ins. The directory is re-read on every listing and lookup, so a new file appears without a restart.
+
+* style.css
+
+=$XDG_CONFIG_HOME/lattice/style.css= is extra GTK CSS loaded at user priority, above the theme: the place for font tweaks or one-off overrides that should survive theme switches. It is re-read whenever the theme is applied (start-up and each theme change). The terminal frontend ignores it.
+
+* How the GTK frontend applies a theme
+
+Three display-wide CSS providers, created once and reloaded in place:
+
+| Provider | Content | Priority |
+|----------+---------+----------|
+| structure | =lattice_theme_get_structure_css()= | =GTK_STYLE_PROVIDER_PRIORITY_APPLICATION= |
+| palette | =lattice_theme_get_css()= of the active theme (empty for =system=) | =GTK_STYLE_PROVIDER_PRIORITY_APPLICATION + 1= |
+| user | =~/.config/lattice/style.css=, or empty | =GTK_STYLE_PROVIDER_PRIORITY_USER= |
+
+The colour scheme follows the variant through =AdwStyleManager=: system → =ADW_COLOR_SCHEME_DEFAULT=, light → =ADW_COLOR_SCHEME_FORCE_LIGHT=, dark → =ADW_COLOR_SCHEME_FORCE_DARK=. The frontend listens to =notify::theme= on the =LatticeApp=, so a theme change from anywhere repaints the window.
+
+* How the terminal frontend maps colours
+
+The TUI reads nine colours with =lattice_theme_get_rgb()= and builds one colour pair per role:
+
+| Pair | Foreground | Background |
+|------+------------+------------|
+| view | =view_fg_color= | =view_bg_color= |
+| sidebar | =view_fg_color= | =sidebar_bg_color= |
+| header, status | =view_fg_color= | =headerbar_bg_color= |
+| accent | =accent_color= | =view_bg_color= |
+| dim | =lattice_dim_fg= | =view_bg_color= |
+| success | =success_color= | =view_bg_color= |
+| warning | =warning_color= | =view_bg_color= |
+| composer | =view_fg_color= | =card_bg_color= |
+
+Each colour is resolved in one of three ways:
+
+1. If the terminal can redefine colours (=can_change_color()=) and has more than 32 colours, the exact RGB is installed with =init_color()= into slots 16 to 24, above the 16 colours the user's terminal scheme owns.
+2. Otherwise, with at least 256 colours, it is mapped to the nearest entry of the xterm-256 palette: the 6x6x6 colour cube (indices 16 to 231) or the 24-step grey ramp (232 to 255), whichever is closer in RGB distance.
+3. Otherwise (or when the theme does not define the colour) the terminal's default colour is used (=-1=, via =use_default_colors()=).
+
+A terminal without colour support draws in monochrome.

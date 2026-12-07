@@ -1,0 +1,737 @@
+/* lattice-theme.c - colour themes shared by every backend
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A theme is a palette of named colours in libadwaita's `@define-color`
+ * vocabulary plus a few lattice names.  The GTK backend loads the CSS as
+ * is; the terminal backend reads the same named colours as RGB.  One file
+ * therefore themes both frontends, and a user theme is just a .css file in
+ * ~/.config/lattice/themes/ whose first line may be a header:
+ *
+ *     /\* lattice-theme: label="Gruvbox Dark" variant=dark *\/
+ *
+ * Only `@define-color name #rrggbb;` (or #rgb) lines are read as colours;
+ * any other CSS in the file is passed to GTK untouched.  Files are capped
+ * in size and never executed or followed through imports here.
+ */
+
+#include "lattice.h"
+
+#include <string.h>
+
+#define THEME_MAX_FILE_SIZE (256 * 1024)
+
+/**
+ * LatticeTheme:
+ *
+ * One colour theme: a nick (as used in `ui.theme`), a label, a variant and
+ * the palette.
+ */
+struct _LatticeTheme
+{
+	GObject              parent_instance;
+
+	gchar               *nick;
+	gchar               *label;
+	LatticeThemeVariant  variant;
+	gchar               *css;
+	GHashTable          *colors; /* name -> "#rrggbb" */
+};
+
+G_DEFINE_FINAL_TYPE(LatticeTheme, lattice_theme, G_TYPE_OBJECT)
+
+enum
+{
+	PROP_0,
+	PROP_NICK,
+	PROP_LABEL,
+	PROP_VARIANT,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+/*
+ * Colours a complete palette defines.  User themes may be partial (GTK
+ * falls back to libadwaita); built-ins are checked complete by the tests.
+ */
+static const gchar * const required_colors[] = {
+	"window_bg_color", "window_fg_color", "view_bg_color", "view_fg_color",
+	"headerbar_bg_color", "headerbar_fg_color", "sidebar_bg_color", "sidebar_fg_color",
+	"card_bg_color", "card_fg_color", "popover_bg_color", "popover_fg_color",
+	"dialog_bg_color", "dialog_fg_color", "accent_bg_color", "accent_fg_color",
+	"accent_color", "destructive_bg_color", "destructive_color", "success_color",
+	"warning_color", "error_color",
+	"lattice_bubble_own_bg", "lattice_bubble_own_fg", "lattice_bubble_other_bg",
+	"lattice_link", "lattice_mention_bg", "lattice_dim_fg",
+	NULL
+};
+
+/*
+ * A built-in palette, written as the distinct colours; the full required
+ * set is derived from these (fg colours of panels match the window's).
+ */
+typedef struct
+{
+	const gchar         *nick;
+	const gchar         *label;
+	LatticeThemeVariant  variant;
+	gboolean             emit_css; /* FALSE for "system": let libadwaita decide */
+	const gchar *window_bg, *window_fg, *view_bg, *view_fg, *headerbar_bg,
+	            *sidebar_bg, *card_bg, *popover_bg, *accent_bg, *accent_fg,
+	            *accent, *destructive, *success, *warning, *error,
+	            *own_bg, *own_fg, *other_bg, *link, *mention_bg, *dim_fg;
+} Palette;
+
+static const Palette builtin[] = {
+	{ "system", "System", LATTICE_THEME_VARIANT_SYSTEM, FALSE,
+	  "#242424", "#ffffff", "#1e1e1e", "#ffffff", "#303030", "#2e2e32", "#383838", "#383838",
+	  "#3584e4", "#ffffff", "#78aeed", "#c01c28", "#26a269", "#cd9309", "#ff7b63",
+	  "#1c71d8", "#ffffff", "#383838", "#78aeed", "#4a3d14", "#9a9a9a" },
+	{ "light", "Light", LATTICE_THEME_VARIANT_LIGHT, TRUE,
+	  "#fafafa", "#1e1e1e", "#ffffff", "#1e1e1e", "#ebebeb", "#ebebed", "#ffffff", "#ffffff",
+	  "#3584e4", "#ffffff", "#1c71d8", "#e01b24", "#1b8553", "#9c6e03", "#c01c28",
+	  "#3584e4", "#ffffff", "#ececef", "#1a5fb4", "#fbe9b7", "#6e6e6e" },
+	{ "dark", "Dark", LATTICE_THEME_VARIANT_DARK, TRUE,
+	  "#242424", "#ffffff", "#1e1e1e", "#ffffff", "#303030", "#2e2e32", "#383838", "#383838",
+	  "#3584e4", "#ffffff", "#78aeed", "#c01c28", "#26a269", "#cd9309", "#ff7b63",
+	  "#1c71d8", "#ffffff", "#383838", "#78aeed", "#4a3d14", "#9a9a9a" },
+	{ "catppuccin-mocha", "Catppuccin Mocha", LATTICE_THEME_VARIANT_DARK, TRUE,
+	  "#1e1e2e", "#cdd6f4", "#181825", "#cdd6f4", "#11111b", "#181825", "#313244", "#313244",
+	  "#cba6f7", "#11111b", "#cba6f7", "#f38ba8", "#a6e3a1", "#f9e2af", "#f38ba8",
+	  "#45475a", "#cdd6f4", "#313244", "#89b4fa", "#45405a", "#7f849c" },
+	{ "catppuccin-latte", "Catppuccin Latte", LATTICE_THEME_VARIANT_LIGHT, TRUE,
+	  "#eff1f5", "#4c4f69", "#e6e9ef", "#4c4f69", "#dce0e8", "#e6e9ef", "#ccd0da", "#ccd0da",
+	  "#8839ef", "#eff1f5", "#8839ef", "#d20f39", "#40a02b", "#df8e1d", "#d20f39",
+	  "#bcc0cc", "#4c4f69", "#ccd0da", "#1e66f5", "#f4e3c6", "#8c8fa1" },
+	{ "gruvbox-dark", "Gruvbox Dark", LATTICE_THEME_VARIANT_DARK, TRUE,
+	  "#282828", "#ebdbb2", "#1d2021", "#ebdbb2", "#32302f", "#1d2021", "#3c3836", "#3c3836",
+	  "#d79921", "#282828", "#fabd2f", "#cc241d", "#98971a", "#d79921", "#fb4934",
+	  "#504945", "#ebdbb2", "#3c3836", "#83a598", "#4d3d1a", "#a89984" },
+	{ "nord", "Nord", LATTICE_THEME_VARIANT_DARK, TRUE,
+	  "#2e3440", "#eceff4", "#272c36", "#eceff4", "#3b4252", "#2b303b", "#3b4252", "#3b4252",
+	  "#88c0d0", "#2e3440", "#88c0d0", "#bf616a", "#a3be8c", "#ebcb8b", "#bf616a",
+	  "#434c5e", "#eceff4", "#3b4252", "#81a1c1", "#4c4a3a", "#8a93a6" },
+};
+
+/*
+ * Structural CSS: layout of lattice's own widgets, written only in terms
+ * of named colours so every palette applies to it.
+ */
+static const gchar structure_css[] =
+	".lattice-bubble { border-radius: 14px; padding: 6px 12px; }\n"
+	".lattice-bubble.own { background-color: @lattice_bubble_own_bg; color: @lattice_bubble_own_fg; }\n"
+	".lattice-bubble.other { background-color: @lattice_bubble_other_bg; }\n"
+	".lattice-bubble.cont { border-top-left-radius: 4px; }\n"
+	".lattice-bubble.own.cont { border-top-left-radius: 14px; border-top-right-radius: 4px; }\n"
+	".lattice-sender { font-weight: bold; }\n"
+	".lattice-time { color: @lattice_dim_fg; font-size: smaller; font-feature-settings: \"tnum\"; }\n"
+	".lattice-day-divider { color: @lattice_dim_fg; font-size: smaller; margin: 12px 0; }\n"
+	".lattice-mention { background-color: @lattice_mention_bg; border-radius: 6px; }\n"
+	".lattice-unread-badge { background-color: @accent_bg_color; color: @accent_fg_color;"
+	" border-radius: 999px; padding: 0 7px; font-size: smaller; font-weight: bold; }\n"
+	".lattice-room-row { padding: 6px 8px; border-radius: 8px; }\n"
+	".lattice-composer { border-radius: 18px; background-color: @card_bg_color; padding: 4px 8px; }\n"
+	".lattice-reaction { border-radius: 999px; padding: 1px 8px; background-color: alpha(@accent_bg_color, 0.15); }\n"
+	".lattice-reaction.mine { background-color: alpha(@accent_bg_color, 0.35); }\n"
+	".lattice-encrypted-badge { color: @success_color; }\n"
+	".lattice-unverified-badge { color: @warning_color; }\n";
+
+/* ── GObject ─────────────────────────────────────────────────────────── */
+
+static void
+lattice_theme_finalize(
+	GObject *object
+){
+	LatticeTheme *self;
+
+	self = LATTICE_THEME(object);
+	g_free(self->nick);
+	g_free(self->label);
+	g_free(self->css);
+	g_clear_pointer(&self->colors, g_hash_table_unref);
+	G_OBJECT_CLASS(lattice_theme_parent_class)->finalize(object);
+}
+
+static void
+lattice_theme_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeTheme *self;
+
+	self = LATTICE_THEME(object);
+	switch (prop_id)
+	{
+	case PROP_NICK:
+		g_value_set_string(value, self->nick);
+		break;
+	case PROP_LABEL:
+		g_value_set_string(value, self->label);
+		break;
+	case PROP_VARIANT:
+		g_value_set_enum(value, self->variant);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_theme_class_init(
+	LatticeThemeClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->finalize = lattice_theme_finalize;
+	object_class->get_property = lattice_theme_get_property;
+
+	/**
+	 * LatticeTheme:nick:
+	 *
+	 * The identifier used in `ui.theme`.
+	 */
+	props[PROP_NICK] = g_param_spec_string("nick", NULL, NULL, NULL,
+	                                       G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * LatticeTheme:label:
+	 *
+	 * The human-readable name.
+	 */
+	props[PROP_LABEL] = g_param_spec_string("label", NULL, NULL, NULL,
+	                                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * LatticeTheme:variant:
+	 *
+	 * Light, dark or follow the desktop.
+	 */
+	props[PROP_VARIANT] = g_param_spec_enum("variant", NULL, NULL, LATTICE_TYPE_THEME_VARIANT,
+	                                        LATTICE_THEME_VARIANT_SYSTEM,
+	                                        G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	g_object_class_install_properties(object_class, N_PROPS, props);
+}
+
+static void
+lattice_theme_init(
+	LatticeTheme *self
+){
+	self->colors = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+}
+
+static const GEnumValue variant_values[] = {
+	{ LATTICE_THEME_VARIANT_SYSTEM, "LATTICE_THEME_VARIANT_SYSTEM", "system" },
+	{ LATTICE_THEME_VARIANT_LIGHT, "LATTICE_THEME_VARIANT_LIGHT", "light" },
+	{ LATTICE_THEME_VARIANT_DARK, "LATTICE_THEME_VARIANT_DARK", "dark" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_theme_variant_get_type:
+ *
+ * Returns: the #GType of #LatticeThemeVariant
+ */
+GType
+lattice_theme_variant_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeThemeVariant"),
+		                                              variant_values));
+	return (GType)id;
+}
+
+/* ── parsing ─────────────────────────────────────────────────────────── */
+
+/*
+ * normalize_hex:
+ *
+ * Accepts #rgb or #rrggbb (any case) and returns lowercase #rrggbb, or
+ * NULL for anything else (named colours, rgb(), expressions).
+ */
+static gchar *
+normalize_hex(
+	const gchar *text
+){
+	gsize len;
+	guint i;
+
+	if (text == NULL || text[0] != '#')
+		return NULL;
+	len = strlen(text);
+	for (i = 1; i < len; i++)
+	{
+		if (!g_ascii_isxdigit(text[i]))
+			return NULL;
+	}
+	if (len == 7)
+		return g_ascii_strdown(text, -1);
+	if (len == 4)
+		return g_ascii_strdown((gchar[]){ '#', text[1], text[1], text[2], text[2], text[3], text[3], '\0' }, -1);
+	return NULL;
+}
+
+/*
+ * parse_colors:
+ *
+ * Fills @self->colors from every `@define-color name value;` in the CSS.
+ * Later definitions win, as they do in GTK.
+ */
+static void
+parse_colors(
+	LatticeTheme *self
+){
+	g_autoptr(GRegex) re = NULL;
+	g_autoptr(GMatchInfo) match = NULL;
+
+	re = g_regex_new("@define-color\\s+([A-Za-z0-9_]+)\\s+([^;\\s]+)\\s*;", 0, 0, NULL);
+	g_regex_match(re, self->css, 0, &match);
+	while (g_match_info_matches(match))
+	{
+		g_autofree gchar *name = g_match_info_fetch(match, 1);
+		g_autofree gchar *value = g_match_info_fetch(match, 2);
+		gchar *hex = normalize_hex(value);
+
+		if (hex != NULL)
+			g_hash_table_replace(self->colors, g_steal_pointer(&name), hex);
+		g_match_info_next(match, NULL);
+	}
+}
+
+/**
+ * lattice_theme_new_from_css:
+ * @nick: identifier as used in `ui.theme`
+ * @label: human-readable name
+ * @variant: light, dark or system
+ * @css: the palette CSS
+ *
+ * Returns: (transfer full): a new #LatticeTheme
+ */
+LatticeTheme *
+lattice_theme_new_from_css(
+	const gchar          *nick,
+	const gchar          *label,
+	LatticeThemeVariant   variant,
+	const gchar          *css
+){
+	LatticeTheme *self;
+
+	g_return_val_if_fail(nick != NULL, NULL);
+	g_return_val_if_fail(css != NULL, NULL);
+
+	self = g_object_new(LATTICE_TYPE_THEME, NULL);
+	self->nick = g_strdup(nick);
+	self->label = g_strdup(label != NULL ? label : nick);
+	self->variant = variant;
+	self->css = g_strdup(css);
+	parse_colors(self);
+	return self;
+}
+
+/*
+ * palette_css:
+ *
+ * Renders a built-in palette as @define-color lines covering every
+ * required colour.
+ */
+static gchar *
+palette_css(
+	const Palette *p
+){
+	return g_strdup_printf(
+		"@define-color window_bg_color %s;\n@define-color window_fg_color %s;\n"
+		"@define-color view_bg_color %s;\n@define-color view_fg_color %s;\n"
+		"@define-color headerbar_bg_color %s;\n@define-color headerbar_fg_color %s;\n"
+		"@define-color sidebar_bg_color %s;\n@define-color sidebar_fg_color %s;\n"
+		"@define-color card_bg_color %s;\n@define-color card_fg_color %s;\n"
+		"@define-color popover_bg_color %s;\n@define-color popover_fg_color %s;\n"
+		"@define-color dialog_bg_color %s;\n@define-color dialog_fg_color %s;\n"
+		"@define-color accent_bg_color %s;\n@define-color accent_fg_color %s;\n"
+		"@define-color accent_color %s;\n@define-color destructive_bg_color %s;\n"
+		"@define-color destructive_color %s;\n@define-color success_color %s;\n"
+		"@define-color warning_color %s;\n@define-color error_color %s;\n"
+		"@define-color lattice_bubble_own_bg %s;\n@define-color lattice_bubble_own_fg %s;\n"
+		"@define-color lattice_bubble_other_bg %s;\n@define-color lattice_link %s;\n"
+		"@define-color lattice_mention_bg %s;\n@define-color lattice_dim_fg %s;\n",
+		p->window_bg, p->window_fg, p->view_bg, p->view_fg, p->headerbar_bg, p->window_fg,
+		p->sidebar_bg, p->window_fg, p->card_bg, p->window_fg, p->popover_bg, p->window_fg,
+		p->popover_bg, p->window_fg, p->accent_bg, p->accent_fg, p->accent, p->destructive,
+		p->destructive, p->success, p->warning, p->error, p->own_bg, p->own_fg, p->other_bg,
+		p->link, p->mention_bg, p->dim_fg);
+}
+
+static LatticeTheme *
+theme_from_palette(
+	const Palette *p
+){
+	g_autofree gchar *css = palette_css(p);
+	LatticeTheme *theme;
+
+	theme = lattice_theme_new_from_css(p->nick, p->label, p->variant, css);
+	if (!p->emit_css)
+	{
+		/* "system" keeps colours for the TUI but gives GTK no overrides. */
+		g_free(theme->css);
+		theme->css = g_strdup("");
+	}
+	return theme;
+}
+
+/**
+ * lattice_theme_new_from_file:
+ * @path: a `.css` theme file
+ * @error: return location for a #GError
+ *
+ * The nick is the file name without `.css`.  An optional first-line
+ * header `lattice-theme: label="..." variant=light|dark` sets the label
+ * and variant (default: the nick, dark).
+ *
+ * Returns: (transfer full) (nullable): the theme, or %NULL on error
+ */
+LatticeTheme *
+lattice_theme_new_from_file(
+	const gchar  *path,
+	GError      **error
+){
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *label = NULL;
+	g_autoptr(GError) local = NULL;
+	LatticeThemeVariant variant;
+	gsize len;
+	gchar *dot;
+
+	g_return_val_if_fail(path != NULL, NULL);
+
+	if (!g_file_get_contents(path, &text, &len, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s", local->message);
+		return NULL;
+	}
+	if (len > THEME_MAX_FILE_SIZE || memchr(text, '\0', len) != NULL || !g_utf8_validate(text, len, NULL))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME,
+		            "%s: not a theme (too large, binary, or not UTF-8)", path);
+		return NULL;
+	}
+
+	base = g_path_get_basename(path);
+	dot = strrchr(base, '.');
+	if (dot != NULL)
+		*dot = '\0';
+	if (*base == '\0')
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME, "%s: empty theme name", path);
+		return NULL;
+	}
+
+	variant = LATTICE_THEME_VARIANT_DARK;
+	{
+		g_autoptr(GRegex) header = g_regex_new("^/\\*\\s*lattice-theme:(.*?)\\*/", 0, 0, NULL);
+		g_autoptr(GMatchInfo) m = NULL;
+
+		if (g_regex_match(header, text, 0, &m))
+		{
+			g_autofree gchar *attrs = g_match_info_fetch(m, 1);
+			g_autoptr(GRegex) lre = g_regex_new("label=\"([^\"]{1,64})\"", 0, 0, NULL);
+			g_autoptr(GMatchInfo) lm = NULL;
+
+			if (g_regex_match(lre, attrs, 0, &lm))
+				label = g_match_info_fetch(lm, 1);
+			if (strstr(attrs, "variant=light") != NULL)
+				variant = LATTICE_THEME_VARIANT_LIGHT;
+		}
+	}
+	return lattice_theme_new_from_css(base, label != NULL ? label : base, variant, text);
+}
+
+/**
+ * lattice_theme_get_user_dir:
+ *
+ * Returns: (transfer full): `$XDG_CONFIG_HOME/lattice/themes`
+ */
+gchar *
+lattice_theme_get_user_dir(void)
+{
+	return g_build_filename(g_get_user_config_dir(), "lattice", "themes", NULL);
+}
+
+/*
+ * collect_themes:
+ *
+ * Built-in themes followed by valid user themes sorted by nick; a user
+ * theme whose nick matches a built-in replaces it.  Internal: returns a
+ * GPtrArray that owns its elements.
+ */
+static GPtrArray *
+collect_themes(
+	const gchar *user_dir
+){
+	g_autofree gchar *dir_path = NULL;
+	g_autoptr(GDir) dir = NULL;
+	g_autoptr(GPtrArray) names = NULL;
+	GPtrArray *out;
+	const gchar *name;
+	guint i;
+	guint j;
+
+	out = g_ptr_array_new_with_free_func(g_object_unref);
+	for (i = 0; i < G_N_ELEMENTS(builtin); i++)
+		g_ptr_array_add(out, theme_from_palette(&builtin[i]));
+
+	dir_path = (user_dir != NULL) ? g_strdup(user_dir) : lattice_theme_get_user_dir();
+	dir = g_dir_open(dir_path, 0, NULL);
+	if (dir == NULL)
+		return out;
+
+	names = g_ptr_array_new_with_free_func(g_free);
+	while ((name = g_dir_read_name(dir)) != NULL)
+	{
+		if (g_str_has_suffix(name, ".css") && name[0] != '.')
+			g_ptr_array_add(names, g_strdup(name));
+	}
+	g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
+
+	for (i = 0; i < names->len; i++)
+	{
+		g_autofree gchar *path = g_build_filename(dir_path, g_ptr_array_index(names, i), NULL);
+		g_autoptr(GError) error = NULL;
+		LatticeTheme *theme;
+		gboolean replaced;
+
+		theme = lattice_theme_new_from_file(path, &error);
+		if (theme == NULL)
+		{
+			g_warning("Skipping theme: %s", error->message);
+			continue;
+		}
+		replaced = FALSE;
+		for (j = 0; j < out->len; j++)
+		{
+			if (g_strcmp0(lattice_theme_get_nick(g_ptr_array_index(out, j)), theme->nick) == 0)
+			{
+				g_object_unref(g_ptr_array_index(out, j));
+				out->pdata[j] = theme;
+				replaced = TRUE;
+				break;
+			}
+		}
+		if (!replaced)
+			g_ptr_array_add(out, theme);
+	}
+	return out;
+}
+
+/**
+ * lattice_theme_list:
+ * @user_dir: (nullable): directory of user `.css` themes, or %NULL for
+ *   lattice_theme_get_user_dir()
+ *
+ * Lists built-in themes followed by valid user themes sorted by nick.  A
+ * user theme whose nick matches a built-in replaces it.  Unreadable or
+ * invalid files are skipped with a warning.
+ *
+ * A #GListModel rather than an array: it binds directly to list widgets
+ * and has unambiguous ownership for language bindings.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeTheme
+ */
+GListModel *
+lattice_theme_list(
+	const gchar *user_dir
+){
+	g_autoptr(GPtrArray) all = NULL;
+	GListStore *store;
+
+	all = collect_themes(user_dir);
+	store = g_list_store_new(LATTICE_TYPE_THEME);
+	g_list_store_splice(store, 0, 0, all->pdata, all->len);
+	return G_LIST_MODEL(store);
+}
+
+/**
+ * lattice_theme_lookup:
+ * @nick: a theme nick
+ * @user_dir: (nullable): user theme directory, or %NULL for the default
+ *
+ * Returns: (transfer full) (nullable): the theme, or %NULL if unknown
+ */
+LatticeTheme *
+lattice_theme_lookup(
+	const gchar *nick,
+	const gchar *user_dir
+){
+	g_autoptr(GPtrArray) all = NULL;
+	guint i;
+
+	g_return_val_if_fail(nick != NULL, NULL);
+	all = collect_themes(user_dir);
+	for (i = 0; i < all->len; i++)
+	{
+		LatticeTheme *t = g_ptr_array_index(all, i);
+
+		if (g_strcmp0(t->nick, nick) == 0)
+			return g_object_ref(t);
+	}
+	return NULL;
+}
+
+/**
+ * lattice_theme_get_nick:
+ * @self: a #LatticeTheme
+ *
+ * Returns: (transfer none): the nick
+ */
+const gchar *
+lattice_theme_get_nick(
+	LatticeTheme *self
+){
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	return self->nick;
+}
+
+/**
+ * lattice_theme_get_label:
+ * @self: a #LatticeTheme
+ *
+ * Returns: (transfer none): the human-readable name
+ */
+const gchar *
+lattice_theme_get_label(
+	LatticeTheme *self
+){
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	return self->label;
+}
+
+/**
+ * lattice_theme_get_variant:
+ * @self: a #LatticeTheme
+ *
+ * Returns: the #LatticeThemeVariant
+ */
+LatticeThemeVariant
+lattice_theme_get_variant(
+	LatticeTheme *self
+){
+	g_return_val_if_fail(LATTICE_IS_THEME(self), LATTICE_THEME_VARIANT_SYSTEM);
+	return self->variant;
+}
+
+/**
+ * lattice_theme_get_css:
+ * @self: a #LatticeTheme
+ *
+ * Returns: (transfer none): the palette CSS for GTK (empty for "system")
+ */
+const gchar *
+lattice_theme_get_css(
+	LatticeTheme *self
+){
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	return self->css;
+}
+
+/**
+ * lattice_theme_get_color:
+ * @self: a #LatticeTheme
+ * @name: a colour name such as "view_bg_color"
+ *
+ * Returns: (transfer none) (nullable): "#rrggbb", or %NULL if undefined
+ */
+const gchar *
+lattice_theme_get_color(
+	LatticeTheme *self,
+	const gchar  *name
+){
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	g_return_val_if_fail(name != NULL, NULL);
+	return g_hash_table_lookup(self->colors, name);
+}
+
+/**
+ * lattice_theme_get_rgb:
+ * @self: a #LatticeTheme
+ * @name: a colour name
+ * @red: (out): red component
+ * @green: (out): green component
+ * @blue: (out): blue component
+ *
+ * Returns: %TRUE if the colour is defined
+ */
+gboolean
+lattice_theme_get_rgb(
+	LatticeTheme *self,
+	const gchar  *name,
+	guint8       *red,
+	guint8       *green,
+	guint8       *blue
+){
+	const gchar *hex;
+	guint32 v;
+
+	g_return_val_if_fail(red != NULL && green != NULL && blue != NULL, FALSE);
+	hex = lattice_theme_get_color(self, name);
+	if (hex == NULL)
+		return FALSE;
+	v = (guint32)g_ascii_strtoull(hex + 1, NULL, 16);
+	*red = (guint8)((v >> 16) & 0xff);
+	*green = (guint8)((v >> 8) & 0xff);
+	*blue = (guint8)(v & 0xff);
+	return TRUE;
+}
+
+/**
+ * lattice_theme_get_missing_colors:
+ * @self: a #LatticeTheme
+ *
+ * Returns: (transfer full) (array zero-terminated=1): required colours the
+ *   theme does not define (empty when complete)
+ */
+gchar **
+lattice_theme_get_missing_colors(
+	LatticeTheme *self
+){
+	GPtrArray *missing;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	missing = g_ptr_array_new();
+	for (i = 0; required_colors[i] != NULL; i++)
+	{
+		if (!g_hash_table_contains(self->colors, required_colors[i]))
+			g_ptr_array_add(missing, g_strdup(required_colors[i]));
+	}
+	g_ptr_array_add(missing, NULL);
+	return (gchar **)g_ptr_array_free(missing, FALSE);
+}
+
+/**
+ * lattice_theme_get_required_colors:
+ *
+ * Returns: (transfer none) (array zero-terminated=1): the colour names a
+ *   complete palette defines
+ */
+const gchar * const *
+lattice_theme_get_required_colors(void)
+{
+	return required_colors;
+}
+
+/**
+ * lattice_theme_get_structure_css:
+ *
+ * Returns: (transfer none): CSS for lattice's own widgets, written in
+ *   terms of named colours only
+ */
+const gchar *
+lattice_theme_get_structure_css(void)
+{
+	return structure_css;
+}

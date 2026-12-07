@@ -1,0 +1,56 @@
+#+title: Command line
+#+description: Every option and environment variable of the lattice binary
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Synopsis
+
+#+begin_example
+lattice [OPTION...] [FRONTEND OPTIONS...]
+#+end_example
+
+Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown options are not an error: they are left in =argv= and handed to the frontend's =run()=, so the GTK frontend receives the options =GApplication= understands.
+
+* Options
+
+| Option | Argument | Effect |
+|--------+----------+--------|
+| =-b=, =--backend= | =NAME= | Frontend to run: =gtk4= (alias =gtk=) or =tui=, matched case-insensitively. An explicit choice must exist in this build and be able to run here, or lattice exits with an error; it never silently runs a different frontend. |
+| =-c=, =--config= | =PATH= | Read configuration from =PATH= instead of searching. The file must exist. Settings changed in the UI are saved back to =PATH=. |
+| =--generate-yaml-config= | | Print the complete, commented default configuration (the text of =data/default-config.yaml=) and exit. Reads no config file. |
+| =--list-backends= | | List the frontends compiled into this binary with their descriptions; an unusable one shows =[unavailable: reason]=. |
+| =--list-themes= | | List built-in and user themes as =nick label=, marking the active one with =(active)=. |
+| =-V=, =--version= | | Print =lattice <version> (<git sha>)= and exit. The SHA carries =-UNSTAGED= when built from a dirty tree. |
+| =--license= | | Print the AGPL-3.0-or-later notice and exit. |
+| =-h=, =--help= | | Usage, options and examples. |
+
+The early-exit options are handled in the order =--license=, =--version=, =--generate-yaml-config= (before the config is loaded), then =--list-themes=, =--list-backends= (after it is loaded, so the active theme and user theme directory are known).
+
+* Environment
+
+| Variable | Effect |
+|----------+--------|
+| =LATTICE_BACKEND= | Frontend choice, used when =--backend= is not given. Empty counts as unset. Explicit: it must be available. |
+| =LATTICE_CONFIG= | Config file to use instead of the search path. Must exist. Saves go back to it. |
+| =XDG_CONFIG_HOME= | Base of the user config (=lattice/config.yaml=), user themes (=lattice/themes/=) and =lattice/style.css=. |
+| =XDG_CONFIG_DIRS= | System config directories searched for =lattice/config.yaml= after the user path. |
+| =WAYLAND_DISPLAY=, =DISPLAY= | Whether the GTK frontend counts as available. |
+| =TERM= | The terminal frontend is unavailable when unset or =dumb=. |
+| =LATTICE_SCREENSHOT= | GTK frontend: render the window to this PNG path and quit. For headless use only (see [[file:../development/screenshots.org][screenshots]]). |
+| =LATTICE_SCREENSHOT_PREFS= | With =LATTICE_SCREENSHOT=, =1= opens the preferences dialog before rendering. |
+
+* Exit status
+
+=0= on success (or whatever the frontend returns), =1= for an option error, an unreadable or malformed config file, or no usable frontend.
+
+* Examples
+
+#+begin_src sh
+lattice                                    # default frontend (GTK4), TUI fallback without a display
+lattice --backend tui                      # terminal frontend
+lattice -c ~/alt.yaml -b gtk               # another config file, GTK frontend
+lattice --generate-yaml-config > ~/.config/lattice/config.yaml
+LATTICE_BACKEND=tui lattice                # frontend from the environment
+lattice --list-backends
+lattice --list-themes
+#+end_src

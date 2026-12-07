@@ -1,0 +1,47 @@
+#+title: Secure defaults
+#+description: Every lattice option flagged LATTICE_CONFIG_FLAG_SECURITY, its strict default, what loosening it exposes, and the confirmation rule
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* The rule
+
+The schema ships the strictest reasonable default for every option that affects confidentiality or privacy. An option whose change *away* from the default weakens a protection carries =LATTICE_CONFIG_FLAG_SECURITY=; =options.org= marks it "Security-relevant: loosening it asks for confirmation".
+
+- A frontend that lets the user change such an option must show a confirmation that says, in plain words, what the change exposes, before applying it. Moving back to the default (tightening) needs no confirmation.
+- Editing the YAML file by hand is a deliberate act and needs no confirmation; the value is validated like any other.
+- Defaults are never loosened in the schema to make a feature easier. Loosening a default is a compatibility-relevant change and needs the maintainer's approval.
+- =test-config= (=/config/secure-defaults=) pins the strict defaults of =security.share_keys_with=, =security.accept_forwarded_keys=, =security.url_previews=, =matrix.allow_insecure_loopback= and =media.strip_metadata=.
+
+The rule itself lives in liblattice: =lattice_config_needs_confirmation(config, key, new_value)= (declared in =lattice-config.h=) returns =TRUE= when =key= is =SECURITY=-flagged and =new_value= moves it away from the schema default. Frontends call it before every write and ask the user when it says so. The GTK preferences dialog does this for =notifications.show_content= ("Show message text"): enabling it opens an alert ("Lower a privacy protection?") whose default answer keeps the protection, and cancelling flips the switch back without writing anything. Tests: =/config/needs-confirmation= in =tests/test-config.c=.
+
+* Flagged options
+
+| Option | Default | Loosened to | What loosening exposes |
+|--------+---------+-------------+------------------------|
+| =notifications.show_content= | =false= | =true= | decrypted message text sent to the notification daemon, shown on the lock screen, and possibly kept in notification history or system logs |
+| =matrix.allow_insecure_loopback= | =false= | =true= | plain =http://= to homeservers on loopback addresses (local development servers); traffic to them is unencrypted on the host. Never applies to any other host; TLS verification is never disabled |
+| =security.share_keys_with= | =verified= | =cross_signed=, =all= | room keys for your messages sent to devices you have not verified (=cross_signed=: any device its owner cross-signed; =all=: every device, the Matrix default), so a device injected by a malicious homeserver can read what you send |
+| =security.accept_forwarded_keys= | =own_verified= | (stricter: =none=) | the only looser value would accept forwarded room keys from others, letting anyone forge history; lattice offers no such value. =none= is stricter: never accept forwarded keys, even from your own verified devices |
+| =security.url_previews= | =false= | =true= | every link you receive is reported to your homeserver, which fetches it (revealing the link to the server and its IP to the linked site). Never fetched in encrypted rooms regardless of this option |
+| =media.strip_metadata= | =true= | =false= | EXIF data in uploaded images, including GPS location, camera serial numbers and timestamps |
+
+* Related options that are not flagged
+
+These affect privacy but are ordinary preferences (they change what others see, not a protection), so they need no confirmation:
+
+| Option | Default | Notes |
+|--------+---------+-------|
+| =security.send_read_receipts= | =true= | when =false=, private receipts (=m.read.private=) are sent instead |
+| =security.send_typing= | =true= | typing notifications |
+| =security.warn_unverified_devices= | =true= | warn before sending into a room with an unverified device |
+| =security.key_backup= | =true= | server-side key backup, encrypted with your recovery key |
+| =security.secret_backend= | =libsecret= | =passphrase= for headless or keyring-less systems; restart required |
+| =security.app_lock= | =false= | require the passphrase after =security.app_lock_timeout= idle minutes |
+| =logging.level= | =warning= | logs never contain tokens, keys or message content at any level |
+
+* Things that are not options at all
+
+- TLS certificate verification (always on).
+- Rendering remote =http(s)://= images from message content (never).
+- Executing anything from a theme file (never).
+- Storing secrets in the config file (impossible: no option can hold one).

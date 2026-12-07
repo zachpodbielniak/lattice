@@ -1,0 +1,63 @@
+#+title: First run
+#+description: What happens when lattice starts: frontend choice, configuration, themes and what the v0.0.1 shells can do
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Start-up sequence
+
+=clients/main.c= does, in order:
+
+1. Parse the command line (=GOptionContext=; unknown options are left for the frontend).
+2. Handle the options that exit early: =--license=, =--version=, =--generate-yaml-config=. None of them reads a config file.
+3. Load the configuration with =lattice_config_load()= (=--config= or the search path; see [[file:../configuration/index.org][configuration]]). A syntax error, a non-mapping document, a file with NUL bytes, or a missing =--config= / =$LATTICE_CONFIG= file stops here with =lattice: <message>= and exit status 1.
+4. Print every load warning as =lattice: config: <warning>= on stderr (unknown keys, invalid values that fell back to defaults). Start-up continues.
+5. Create the =LatticeApp= and register the frontends compiled into the binary: =gtk4= first, then =tui=.
+6. Handle =--list-themes= and =--list-backends= (they need the app and the registry), then exit.
+7. Select a frontend with =lattice_app_select_backend()=. A fallback prints =lattice: default backend "gtk4" is unavailable (...); using "tui"=; an error prints the reason and exits 1.
+8. Run the frontend; its return value is the exit status.
+
+* Which frontend runs
+
+With no =--backend=, no =$LATTICE_BACKEND= and no explicit =ui.backend=, lattice tries =gtk4=. If there is no graphical display (neither =WAYLAND_DISPLAY= nor =DISPLAY= set), it falls back to the terminal frontend with a notice. An explicit choice never falls back: =lattice --backend gtk= without a display is an error. The rules in full are in [[file:../backends/index.org][backends]].
+
+#+begin_src sh
+lattice --list-backends
+# gtk4   GTK4/libadwaita desktop frontend
+# tui    terminal frontend (ncursesw)
+#+end_src
+
+An unavailable backend is listed with =[unavailable: <reason>]=.
+
+* The configuration file
+
+With no config file anywhere, lattice runs on its built-in defaults, which are exactly the text of =data/default-config.yaml= compiled into the library. The first setting changed from the UI (a theme switch, a preference toggle) saves the whole commented template to =~/.config/lattice/config.yaml= (mode =0600=, directory =0700=) with the change applied. To start from the template yourself:
+
+#+begin_src sh
+mkdir -p ~/.config/lattice
+lattice --generate-yaml-config > ~/.config/lattice/config.yaml
+#+end_src
+
+Every option is present in that file with its documentation, type and allowed values; optional ones are commented out with an example. Edit it in any editor; lattice keeps your comments and layout when it writes a setting back. If you edit the file while lattice is running, the next save from the UI is refused with a conflict message rather than overwriting your edit; restart lattice to pick up the change.
+
+* Themes
+
+#+begin_src sh
+lattice --list-themes
+#+end_src
+
+lists the built-in themes and any user themes in =~/.config/lattice/themes/=, marking the active one. Change theme with =ui.theme= in the config, the GTK preferences dialog (=Ctrl+,=, Appearance), or =t= in the terminal frontend; the latter two save the choice. See [[file:../themes/index.org][themes]].
+
+* What the v0.0.1 shells do
+
+** GTK frontend
+
+- A split view: a sidebar with a room search field and an empty "No rooms yet" page, and a welcome page with the active theme and version.
+- "Sign in" shows a toast saying sign-in arrives with the matrix-glib auth milestone.
+- The primary menu has Preferences (=Ctrl+,=) and About. =Ctrl+Q= closes the window.
+- Preferences: Appearance (colour theme; message column width, compact layout, avatars, read receipts) and Privacy (send read receipts, send typing notifications, notifications, show message text). Every change is validated and saved through liblattice; a failure (for example a conflict) is shown as a toast.
+
+** Terminal frontend
+
+- The same layout: room list (width from =ui.tui.room_list_width=), welcome text, a composer line and a status line.
+- Keys: =q= or =Ctrl+C= quit, =t= next theme (saved to the config; the status line says so or shows the error), =?= toggles the help lines.
+- It needs a real terminal: stdin and stdout must be TTYs and =TERM= must be set and not =dumb=.

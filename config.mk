@@ -1,0 +1,163 @@
+# config.mk - Build configuration for lattice
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Three-file layout: this file describes the build, rules.mk holds the
+# generic rules, the Makefile lists sources and targets.  Library first:
+# nearly everything is liblattice-1.0.so; the `lattice` binary is the GTK
+# and terminal presentation layers plus main.c.
+
+# ── Project ────────────────────────────────────────────────────────────
+PROJECT_NAME  = lattice
+VERSION_MAJOR = 0
+VERSION_MINOR = 0
+VERSION_MICRO = 1
+VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
+API_VERSION   = 1.0
+
+# ── Install paths ──────────────────────────────────────────────────────
+PREFIX     ?= /usr/local
+BINDIR     ?= $(PREFIX)/bin
+LIBDIR     ?= $(PREFIX)/lib64
+INCLUDEDIR ?= $(PREFIX)/include
+DATADIR    ?= $(PREFIX)/share
+SYSCONFDIR ?= /etc
+PKGCONFIGDIR = $(LIBDIR)/pkgconfig
+GIRDIR       = $(DATADIR)/gir-1.0
+TYPELIBDIR   = $(LIBDIR)/girepository-1.0
+
+# ── Toolchain and hardening ────────────────────────────────────────────
+CC       = gcc
+AR       = ar
+CSTD     = -std=gnu89
+WARNINGS = -Wall -Wextra -Wformat=2 -Wformat-security -Wshadow \
+           -Wmissing-prototypes -Wstrict-prototypes -Wnull-dereference \
+           -Wno-unused-parameter
+
+# A Matrix client renders untrusted text, images and files from strangers
+# on every sync.  Hardening is not optional and never removed to silence
+# something; see AGENTS.md, Security.
+ARCH := $(shell uname -m)
+HARDEN_CFLAGS  = -fstack-protector-strong -fstack-clash-protection
+HARDEN_LDFLAGS = -Wl,-z,relro,-z,now -Wl,-z,noexecstack
+ifeq ($(ARCH),x86_64)
+    HARDEN_CFLAGS += -fcf-protection=full
+endif
+ifeq ($(ARCH),aarch64)
+    HARDEN_CFLAGS += -mbranch-protection=standard
+endif
+
+CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC
+
+DEBUG ?= 0
+ASAN  ?= 0
+UBSAN ?= 0
+
+ifeq ($(DEBUG),1)
+    BUILD_TYPE = debug
+    CFLAGS_OPT = -O0 -g3 -DLATTICE_DEBUG
+else
+    BUILD_TYPE = release
+    CFLAGS_OPT = -O2 -g -DNDEBUG -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3
+endif
+
+ifeq ($(ASAN),1)
+    CFLAGS_SAN  += -fsanitize=address -fno-omit-frame-pointer
+    LDFLAGS_SAN += -fsanitize=address
+endif
+ifeq ($(UBSAN),1)
+    CFLAGS_SAN  += -fsanitize=undefined -fno-sanitize-recover=undefined
+    LDFLAGS_SAN += -fsanitize=undefined
+endif
+
+BUILDDIR = build
+OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)
+OBJDIR   = $(OUTDIR)/obj
+BUILD_FLAGS_STAMP = $(OUTDIR)/.build-flags
+
+# ── Library dependencies (no toolkit here, ever) ───────────────────────
+LIB_PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 json-glib-1.0 yaml-0.1 \
+               libsoup-3.0 libcmark
+
+LIB_PKG_CFLAGS := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(LIB_PKG_DEPS) 2>/dev/null))
+LIB_PKG_LIBS   := $(shell pkg-config --libs $(LIB_PKG_DEPS) 2>/dev/null)
+
+# ── Vendored dependencies (deps/, git submodules) ──────────────────────
+#
+# Always built release, sanitizers off: their trees are theirs to debug.
+DEPS_DIR        = deps
+DEP_MAKEFLAGS   = DEBUG=0 ASAN=0 UBSAN=0
+
+YAML_GLIB_DIR   = $(DEPS_DIR)/yaml-glib
+YAML_GLIB_LIB   = $(YAML_GLIB_DIR)/build/release/libyaml-glib-1.0.a
+
+# matrix-glib links into its own shared library; it builds against our
+# deps/orm-glib so there is exactly one orm-glib in the tree.
+MATRIX_GLIB_DIR = $(DEPS_DIR)/matrix-glib
+MATRIX_GLIB_OUT = $(MATRIX_GLIB_DIR)/build/release
+MATRIX_GLIB_SO  = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.so.0
+MATRIX_GLIB_MAKEFLAGS = $(DEP_MAKEFLAGS) ORM_GLIB_DIR=$(abspath $(DEPS_DIR)/orm-glib) GIR=0
+
+TALLOW_DIR      = $(DEPS_DIR)/tallow
+TALLOW_OUT      = $(TALLOW_DIR)/build/release
+TALLOW_SUBMAKE  = HAVE_GMP=0 HAVE_DEX=0 LUA=none GCCJIT=0
+
+# ── Frontends (binary only) ────────────────────────────────────────────
+#
+# Auto-detected; GTK=0 / TUI=0 turn one off.  A build with both off still
+# produces liblattice and is part of the release gate (layering proof).
+GTK_PKG_DEPS = gtk4 libadwaita-1
+GTK ?= $(shell pkg-config --exists $(GTK_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+TUI_PKG_DEPS = ncursesw
+TUI ?= $(shell pkg-config --exists $(TUI_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+
+CLIENT_PKG_DEPS = $(if $(filter 1,$(GTK)),$(GTK_PKG_DEPS)) $(if $(filter 1,$(TUI)),$(TUI_PKG_DEPS))
+CLIENT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CLIENT_PKG_DEPS) 2>/dev/null)) \
+                  $(if $(filter 1,$(GTK)),-DLATTICE_HAVE_GTK=1) $(if $(filter 1,$(TUI)),-DLATTICE_HAVE_TUI=1)
+CLIENT_LIBS    := $(shell pkg-config --libs $(CLIENT_PKG_DEPS) 2>/dev/null)
+
+# ── Library and binary names ───────────────────────────────────────────
+LIB_BASENAME = liblattice-$(API_VERSION)
+LIB_STATIC   = $(OUTDIR)/$(LIB_BASENAME).a
+LIB_SONAME   = $(LIB_BASENAME).so.$(VERSION_MAJOR)
+LIB_SHARED   = $(OUTDIR)/$(LIB_BASENAME).so.$(VERSION)
+PC_FILE      = $(OUTDIR)/lattice-$(API_VERSION).pc
+BIN_TARGET   = $(OUTDIR)/lattice
+GENCONFIG    = $(OUTDIR)/lattice-genconfig
+
+# ── Introspection ──────────────────────────────────────────────────────
+GIR_SCANNER  = g-ir-scanner
+GIR_COMPILER = g-ir-compiler
+ifeq ($(origin GIR),undefined)
+    ifneq ($(filter 1,$(ASAN) $(UBSAN)),)
+        GIR := 0
+    else ifeq ($(shell command -v $(GIR_SCANNER) 2>/dev/null),)
+        GIR := 0
+    else
+        GIR := 1
+    endif
+endif
+GIR_NAMESPACE = Lattice
+GIR_FILE      = $(OUTDIR)/$(GIR_NAMESPACE)-$(API_VERSION).gir
+TYPELIB_FILE  = $(OUTDIR)/$(GIR_NAMESPACE)-$(API_VERSION).typelib
+
+# ── Combined flags ─────────────────────────────────────────────────────
+GIT_SHA ?= unknown
+
+LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) \
+             -isystem $(YAML_GLIB_DIR)/src \
+             -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT) \
+             -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
+             -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
+             -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" -DLATTICE_DATADIR=\"$(DATADIR)/lattice\" \
+             -Isrc -I$(OUTDIR)
+
+# Clients see only <lattice.h> plus their toolkit; no LATTICE_COMPILATION,
+# no matrix-glib include path (make layering-check enforces the rest).
+CLIENT_ALL_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(CLIENT_CFLAGS) \
+                    -DG_LOG_DOMAIN=\"LatticeClient\" -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
+                    -Isrc -I$(OUTDIR)
+
+LIB_LDFLAGS = $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(LIB_PKG_LIBS) \
+              -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 -lm

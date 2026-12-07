@@ -1,0 +1,116 @@
+#+title: lattice roadmap
+#+description: Phased plan for lattice from the v0.0.1 scaffold to Element/FluffyChat parity
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+#+todo: TODO NEXT | DONE
+
+Each milestone lands library-first: the liblattice API and its headless tests come first, then the GTK and terminal presentations. Protocol work lands in matrix-glib first (tagged there, then pinned here; see [[file:AGENTS.md][AGENTS.md]], Versioning). A major milestone is a minor version bump.
+
+* DONE M0 — scaffold (v0.0.1)
+
+** DONE Build system
+- GNU make three-file layout (=config.mk=, =rules.mk=, =Makefile=), gcc, gnu89, hardened flags, zero warnings.
+- =liblattice-1.0= static and shared, =lattice-1.0.pc=, =Lattice-1.0.gir= / =.typelib= with =--warn-error=.
+- Submodules: matrix-glib v0.0.1 (built against =deps/orm-glib=), orm-glib v0.2.1, tallow v0.37.0, yaml-glib (private static link).
+- =make help=, =install=, =uninstall=, =install-deps= / =list-deps= (refuses on ostree hosts), =check-submodules=, =version=.
+- =make layering-check= and =make docs-check=.
+
+** DONE Configuration
+- Option schema in =src/config/lattice-config-schema.c=: sections, booleans, ints with ranges, strings, enums, string lists; flags =COMMENTED=, =RESTART=, =SECURITY=.
+- =tools/lattice-genconfig= and =make config-files= render =data/default-config.yaml= and =docs/configuration/options.org=; drift test.
+- =LatticeConfig= loader: search order, never-failing reads with warnings, unknown keys preserved.
+- Comment-preserving writer through yaml-glib, validating setters, =::changed= signal, atomic =0600= saves in =0700= directories, conflict detection.
+- =lattice --generate-yaml-config=.
+
+** DONE Themes
+- =LatticeTheme=: seven built-in palettes (=system=, =light=, =dark=, =catppuccin-mocha=, =catppuccin-latte=, =gruvbox-dark=, =nord=), user =.css= themes with a header, size cap and validation, structural CSS in named colours.
+
+** DONE Backend registry
+- =LatticeBackend= (abstract) and =LatticeBackendRegistry=: names and aliases, no shadowing, precedence =--backend= > =$LATTICE_BACKEND= > explicit =ui.backend= > default with no-display fallback.
+- =LatticeApp= composition root (config, registry, theme).
+
+** DONE GTK shell
+- GTK4/libadwaita window with split view, room-list placeholder, welcome page, sign-in placeholder, about dialog.
+- Three CSS providers (structure, palette, user =style.css=) reloaded in place; =AdwStyleManager= follows the theme variant.
+- Preferences dialog writing through liblattice (theme, timeline, privacy, notifications).
+
+** DONE TUI shell
+- ncursesw frontend with the same layout; theme colours installed exactly or mapped to the xterm-256 palette; =t= cycles and saves the theme.
+
+** DONE Headless screenshots
+- =tools/lattice-headless.sh= (headless mutter, private Wayland socket and runtime dir, service-less private session bus) and =make screenshots=.
+
+** DONE Tests
+- Hermetic =make tests= (=env -i=, private =HOME= / XDG / =TMPDIR=, no display, =G_DEBUG=fatal-criticals=): =test-config=, =test-config-schema=, =test-theme=, =test-backend=.
+
+** TODO Loose ends
+- DONE Confirmation before loosening a =SECURITY=-flagged option (=lattice_config_needs_confirmation=, GTK alert dialog).
+- Apply =ui.font= / =ui.monospace_font= in the GTK frontend (no CSS rule when empty).
+- Log file and =logging.level= handling.
+
+* TODO M1 — accounts and sync (via matrix-glib)
+
+Depends on matrix-glib's transport, auth, sync and store layers.
+
+- [ ] =LatticeAccount= and an account manager on =LatticeApp=; multiple accounts.
+- [ ] Login: password, SSO, OIDC (MSC2965 / MSC3861 with PKCE); homeserver discovery (=.well-known=); soft logout; logout.
+- [ ] Secrets through =security.secret_backend= (libsecret, or a start-up passphrase); the SQLCipher store from matrix-glib.
+- [ ] Sync loop honouring =matrix.sync_mode=, =matrix.sync_timeout=, =matrix.lazy_load_members=, =matrix.request_timeout=, =matrix.proxy=; offline / reconnecting state.
+- [ ] Room list model (=GListModel=): names, avatars, unread and highlight counts, DMs, invites, ordering, search.
+- [ ] Timeline model (=GListModel=): back-pagination, local echo and send queue with =matrix.max_retries=, failed-send state.
+- [ ] GTK and TUI room list and a plain timeline; sign-in dialogs in both frontends.
+
+* TODO M2 — E2EE user experience
+
+- [ ] Interactive verification: SAS (emoji and decimal) and QR (=qrencode=), for own devices and other users.
+- [ ] Cross-signing bootstrap and reset; secret storage (SSSS) setup.
+- [ ] Key backup and recovery: recovery key and passphrase, restore on a new device (=security.key_backup=).
+- [ ] Device list and management: rename, sign out, verification state.
+- [ ] Unverified-device warnings before sending (=security.warn_unverified_devices=); room key sharing policy from =security.share_keys_with=; forwarded-key policy from =security.accept_forwarded_keys=.
+- [ ] Unable-to-decrypt handling with clear reasons; encrypted and unverified badges.
+
+* TODO M3 — chat buffers
+
+GTK transcript in the clawtilla style; TUI equivalents for every item.
+
+- [ ] Run grouping (consecutive messages from one sender), bubbles and the compact layout (=ui.compact=), day dividers, timestamps (=ui.time_format=), read receipts and typing (=ui.show_read_receipts=, =ui.show_typing=).
+- [ ] Jump to latest, unread marker, scroll position kept across rebuilds.
+- [ ] Composer: Markdown out (=composer.markdown=, libcmark), Enter behaviour (=composer.send_on_enter=), external editor (=composer.editor=), spellcheck.
+- [ ] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=.
+- [ ] Replies, threads, edits, reactions, redactions, mentions and pills.
+- [ ] Media: images and video with blurhash placeholders, size limits (=media.auto_download_max_mb=), encrypted media cache (=media.cache_max_mb=); uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=).
+- [ ] File attachments; voice messages (GStreamer).
+- [ ] Emoji picker and =:shortcode:= completion (=composer.emoji_completion=).
+- [ ] TUI: the same buffers with inline images over kitty or sixel (=ui.tui.images=), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=).
+- [ ] Notifications honouring push rules, =notifications.*= (content hidden by default).
+- [ ] URL previews, off by default and never in encrypted rooms (=security.url_previews=).
+
+* TODO M4 — plugins and stickers
+
+- [ ] Plugin manager on =LatticeApp=: discovery in =plugins.dirs=, =~/.local/share/lattice/plugins= and the system directory; =plugins.enabled=, =plugins.disabled=.
+- [ ] Manifest =plugin.yaml= (id, name, version, runtime, entry point, requested capabilities, hooks).
+- [ ] LuaJIT runtime: no =io=, =os=, =ffi=, =jit=, =debug=; instruction and memory limits (=plugins.lua_max_instructions=, =plugins.lua_max_memory_mb=).
+- [ ] Tallow runtime on suet: =sandbox= and =restrict-gir= on, step and memory limits (=plugins.tallow_max_steps=, =plugins.tallow_max_memory_mb=).
+- [ ] Typed hooks: =message-received=, =before-send=, =command=, =room-opened=, =timer=.
+- [ ] Capability grants from =plugins.grants= (=read_messages=, =send_messages=, =notify=, =storage=, =network=, =commands=); =LATTICE_ERROR_DENIED= on refusal; a grant UI.
+- [ ] Stickers: local packs (=stickers.dirs=, =~/.local/share/lattice/stickers=), MSC2545 =im.ponies.*= user and room packs (=stickers.show_room_packs=), import with =stickers.max_size_kb=; sticker picker and custom emoji in both frontends.
+
+* TODO M5 — the rest of the client
+
+- [ ] Spaces: hierarchy, space switcher, filtering the room list.
+- [ ] Polls (MSC3381), location sharing.
+- [ ] Push rules editor and pushers.
+- [ ] Room directory, create room / DM, invites, knock, join, leave, upgrades.
+- [ ] Moderation: kick, ban, power levels, server ACLs, reporting.
+- [ ] Settings parity: every schema option editable in both frontends, with confirmation for =SECURITY= options; app lock (=security.app_lock=, =security.app_lock_timeout=).
+- [ ] Private read receipts (=security.send_read_receipts=), typing opt-out (=security.send_typing=).
+
+* TODO M6 — calls
+
+- [ ] MatrixRTC voice and video calls as a separate optional library, so liblattice never depends on a media stack it does not need.
+
+* TODO Later
+
+- [ ] More backends: a web frontend (htmx) as a =LatticeBackend= subclass.
+- [ ] Sliding sync everywhere it helps (simplified sliding sync, MSC4186) once matrix-glib supports it.
+- [ ] Ship themes under =data/themes/=.

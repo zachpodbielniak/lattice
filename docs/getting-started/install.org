@@ -1,0 +1,93 @@
+#+title: Installing lattice
+#+description: Build dependencies per distribution, immutable hosts, cloning, building and installing lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Build dependencies
+
+=tools/lattice-install-deps.sh= holds the package lists; =make list-deps= prints the list for the distribution detected from =/etc/os-release= (=ID=, then =ID_LIKE=), and =make list-deps DISTRO=fedora|debian|arch= picks one explicitly. Both targets are dispatched before =config.mk= runs =pkg-config=, so they work on a machine with nothing installed.
+
+| Distribution | Packages |
+|--------------+----------|
+| Fedora (also RHEL, CentOS, Rocky, Alma) | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
+| Debian (also Ubuntu, Mint, Pop) | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
+| Arch (also Manjaro, EndeavourOS, CachyOS) | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi gobject-introspection rust qrencode gstreamer gst-plugins-base= |
+
+What they are for:
+
+| Package (Fedora name) | Used by | Status |
+|-----------------------+---------+--------|
+| =glib2-devel= | everything (GLib, GObject, GIO, GModule) | used |
+| =libyaml-devel= | yaml-glib, the config parser | used |
+| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | required by liblattice's build today; event bodies, HTTP and Markdown in later milestones | linked, used from M1/M3 |
+| =gtk4-devel=, =libadwaita-devel= | the GTK frontend (optional: =GTK=0=) | used |
+| =ncurses-devel= | the terminal frontend, =ncursesw= (optional: =TUI=0=) | used |
+| =openssl-devel=, =sqlcipher-devel=, =cargo=, =rust= | matrix-glib (crypto, vodozemac shim, encrypted store) | used by matrix-glib |
+| =libsecret-devel= | secret storage | planned (M1) |
+| =luajit-devel=, =libffi-devel= | Lua plugins; tallow | planned (M4) |
+| =qrencode-devel= | QR verification | planned (M2) |
+| =gstreamer1-devel=, =gstreamer1-plugins-base-devel= | voice messages and media | planned (M3) |
+| =gobject-introspection-devel= | =Lattice-1.0.gir= / =.typelib= (optional, auto-detected) | used |
+
+For headless GUI runs (=make screenshots=, =tools/lattice-headless.sh=) also install =mutter= and =dbus-daemon=.
+
+=make check-deps= (run by =make all=) names any missing pkg-config package or missing submodule instead of failing with a compiler error.
+
+* Mutable hosts
+
+#+begin_src sh
+make install-deps            # sudo dnf / apt-get / pacman with the list above
+make install-deps DISTRO=arch
+#+end_src
+
+* Immutable hosts (Immutablue, Silverblue, Hyacinth Macaw)
+
+On an ostree/bootc host =/run/ostree-booted= exists and =make install-deps= refuses, printing the package list instead. The packages belong in the OS image build:
+
+1. =make list-deps DISTRO=fedora= and add the list to the image's package set (for Immutablue derivatives, the image's =packages.yaml=).
+2. Rebuild and switch to the image.
+3. For a quick test before the image is rebuilt, a transient =bootc usr-overlay= gives a writable =/usr= until reboot. Only ever run it with the machine owner's explicit consent; nothing in this repository runs it, and agents must ask first.
+
+Building inside a distrobox works but is not the recommended path: it complicates upgrades and the package list is what the image needs anyway.
+
+* Getting the source
+
+lattice vendors four libraries as git submodules under =deps/=: matrix-glib, tallow, yaml-glib and orm-glib.
+
+#+begin_src sh
+git clone --recursive <lattice-url> lattice
+# or, in an existing clone:
+git submodule update --init --recursive
+make check-submodules        # warns when a submodule is not at the recorded commit
+#+end_src
+
+* Building
+
+#+begin_src sh
+make                 # deps, liblattice (.a, .so, .pc, GIR) and build/release/lattice
+make tests           # hermetic test suite
+make GTK=0           # no GTK frontend
+make GTK=0 TUI=0 lib # liblattice only, no toolkit at all
+make DEBUG=1         # build/debug/ with -O0 -g3 -DLATTICE_DEBUG
+#+end_src
+
+Output goes to =build/release/= (or =build/debug/=): =liblattice-1.0.a=, =liblattice-1.0.so.0.0.1= with its =.so.0= and =.so= links, =libmatrix-glib-1.0.so.0= (copied beside it), =lattice-1.0.pc=, =Lattice-1.0.gir=, =Lattice-1.0.typelib=, the =lattice= binary and =lattice-genconfig=. The binary and library find each other and matrix-glib through =$ORIGIN= rpaths, so =./build/release/lattice= runs from the tree without installing. See [[file:../development/building.org][building.org]] for every target and option.
+
+* Installing
+
+#+begin_src sh
+make install PREFIX=/usr/local          # DESTDIR=... for staging
+make uninstall PREFIX=/usr/local
+#+end_src
+
+| What | Where (=PREFIX=/usr/local=) |
+|------+-----------------------------|
+| =lattice= | =/usr/local/bin/= |
+| =liblattice-1.0.so.0.0.1= and links, =liblattice-1.0.a=, =libmatrix-glib-1.0.so.0= | =/usr/local/lib64/= |
+| =lattice-1.0.pc= | =/usr/local/lib64/pkgconfig/= |
+| public headers (keeping =core/=, =config/=, ... subdirectories) and =lattice-version-generated.h= | =/usr/local/include/lattice-1.0/= |
+| =default-config.yaml= | =/usr/local/share/lattice/= |
+| =Lattice-1.0.gir= | =/usr/local/share/gir-1.0/= |
+| =Lattice-1.0.typelib= | =/usr/local/lib64/girepository-1.0/= |
+
+=LIBDIR=, =BINDIR=, =INCLUDEDIR=, =DATADIR= and =SYSCONFDIR= (default =/etc=, compiled in as the last config search location) can be overridden on the =make= command line.

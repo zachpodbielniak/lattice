@@ -1,0 +1,35 @@
+#+title: Screenshots
+#+description: Rendering the documentation screenshots of the GTK frontend on a private headless display
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Rendering
+
+#+begin_src sh
+make screenshots
+#+end_src
+
+This rebuilds =lattice= if needed and writes:
+
+| File | Content |
+|------+---------|
+| =docs/screenshots/gtk-welcome.png= | the main window with the default config (theme =system=) |
+| =docs/screenshots/gtk-preferences-mocha.png= | the preferences dialog over the main window with =ui.theme: catppuccin-mocha= |
+
+Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=). Without them =tools/lattice-headless.sh= exits 77 and the target fails.
+
+* How it works
+
+1. A scratch config home is created at =build/<type>/screenshot-home/=, so the run never reads or writes the developer's =~/.config/lattice=.
+2. The welcome shot runs =lattice= under =tools/lattice-headless.sh= with =XDG_CONFIG_HOME= pointing at the scratch home (no config file: built-in defaults) and =LATTICE_SCREENSHOT=<repo>/docs/screenshots/gtk-welcome.png=.
+3. For the preferences shot, =lattice --generate-yaml-config= is piped through =sed= to set =theme: "catppuccin-mocha"= and written to the scratch home's =lattice/config.yaml=; the run adds =LATTICE_SCREENSHOT_PREFS=1=.
+4. The scratch home is removed.
+
+Inside the GTK frontend, =LATTICE_SCREENSHOT= makes =on_activate= schedule a render 1.2 seconds after the window is presented (so the first frames have been laid out and drawn): the window is snapshotted through a =GtkWidgetPaintable=, rendered to a texture with the window's own renderer, saved with =gdk_texture_save_to_png()=, and the application quits. =LATTICE_SCREENSHOT_PREFS=1= opens the preferences dialog first. The virtual monitor is 1280x800 and the window's default size 1100x720.
+
+* Rules
+
+- Screenshots are rendered only on the private headless display ([[file:../security/headless-testing.org][headless-testing.org]]), never on the developer's live session.
+- Screenshots never show real accounts, rooms, messages or anything secret; they are rendered from a scratch config with no account.
+- Re-render after any visible change to the GTK frontend or the built-in themes, and commit the PNGs in the same change.
+- To add a screenshot, add a step to the =screenshots= target (a scratch config if needed, an environment hook in the frontend if it needs a particular view) and list it in the table above.

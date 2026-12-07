@@ -1,0 +1,271 @@
+# AGENTS.md - lattice
+
+Guide for agents and contributors working on lattice: a library-first Matrix client for GLib/GObject, written in gnu89 C, licensed AGPL-3.0-or-later. Nearly everything lives in `liblattice-1.0`; the `lattice` binary draws it with GTK4/libadwaita or ncursesw. The protocol engine is the sibling library matrix-glib (`deps/matrix-glib`), which has its own `AGENTS.md` with its own hard rules; read it before touching anything that talks to a homeserver or holds a key. Deeper material lives in `docs/` (org-mode); the entry point is `docs/index.org`.
+
+## Security first
+
+lattice renders untrusted content from strangers on every sync (message bodies, HTML, display names, avatars, media, room state) and it holds end-to-end encryption state: device keys, room keys, the cross-signing and recovery secrets, access tokens. A rendering bug is a remote bug; a leaked key or token is a permanent loss of confidentiality. Every rule in this section is a hard rule. A change that breaks one is wrong even if the tests pass. The threat model is `docs/security/threat-model.org`.
+
+### Protocol and crypto
+
+- All Matrix protocol and all cryptography go through matrix-glib (`deps/matrix-glib`) and its `MatrixCryptoProvider`. lattice never hand-rolls crypto, never speaks the client-server API itself and never parses Olm/Megolm payloads. If lattice needs something matrix-glib cannot do, the change lands in matrix-glib first (see Versioning).
+- Only `src/` (liblattice) may use matrix-glib. `clients/` never includes a matrix-glib header and never calls `matrix_*` (see Library first).
+- matrix-glib's own rules apply unchanged inside lattice: TLS verification is never disabled, plain `http://` only for loopback homeservers and only when `matrix.allow_insecure_loopback` is on, secrets wiped with `matrix_secure_*`, constant-time comparison of secret-derived values.
+
+### Secrets
+
+- Secrets (access and refresh tokens, passwords, device and room keys, the store key, recovery keys and passphrases) never appear in config files, logs, `GError` messages, notifications, window titles, toasts or screenshots. The schema enforces the config side by design: there is no option that can hold a secret, and none may be added.
+- Notification text is a leak path for decrypted content: `notifications.show_content` defaults to `false`, so plaintext never reaches the notification daemon, the lock screen or its logs unless the user opts in.
+- Secret storage is libsecret by default (`security.secret_backend: libsecret`), or a start-up passphrase (`passphrase`) on keyring-less systems. The encrypted local store (SQLCipher via orm-glib) is matrix-glib's; lattice never opens a second, unencrypted store of message content.
+- Logs never contain tokens, keys or message content, at any `logging.level`, including `debug` and `-DLATTICE_DEBUG` builds.
+
+### Secure defaults
+
+- The schema (`src/config/lattice-config-schema.c`) ships the strictest reasonable defaults: `security.share_keys_with: verified`, `security.accept_forwarded_keys: own_verified`, `security.url_previews: false`, `matrix.allow_insecure_loopback: false`, `media.strip_metadata: true`, `notifications.show_content: false`. `test-config` (`/config/secure-defaults`) pins them.
+- Every option that weakens a protection carries `LATTICE_CONFIG_FLAG_SECURITY`. A frontend that lets the user change such an option must ask for confirmation before loosening it (tightening needs no confirmation). The full list is `docs/security/secure-defaults.org`. Never loosen a default in the schema to make a feature easier.
+- URL previews are never fetched in encrypted rooms, whatever the option says.
+
+### Untrusted content
+
+- Inbound HTML (`formatted_body`) is rendered only after an allowlist sanitizer (planned, M3): known-safe tags and attributes, everything else dropped or escaped. Never a denylist, never "strip `<script>`".
+- Remote images are never fetched from `http(s)://` URLs found in content; only `mxc://` media, through matrix-glib's authenticated media path. No tracking pixels, no IP leaks to third parties.
+- Untrusted text never reaches a markup parser unescaped (Pango markup, GTK CSS, terminal escape sequences). A label that cannot parse falls back to plain text; the TUI strips control characters before drawing.
+- Media from strangers is size-bounded before decode and decoded at display size (`media.auto_download_max_mb`, `stickers.max_size_kb`).
+
+### Plugins (planned, M4)
+
+- Plugins are untrusted code. Lua plugins run on LuaJIT with `io`, `os`, `ffi`, `jit` and `debug` removed, an instruction budget (`plugins.lua_max_instructions`) and a memory limit (`plugins.lua_max_memory_mb`). Tallow plugins run on suet (`TallowSuet` from `deps/tallow`) with `sandbox` and `restrict-gir` on, a step budget (`plugins.tallow_max_steps`) and a memory limit (`plugins.tallow_max_memory_mb`); no Tallow capability (`fs`, `net`, `exec`, `env`, `ffi`, `gui`) is granted.
+- Capabilities are deny-by-default: a plugin gets only what `plugins.grants` lists as `plugin-id:capability` (`read_messages`, `send_messages`, `notify`, `storage`, `network`, `commands`). A refused call fails with `LATTICE_ERROR_DENIED`; a crashing or over-budget plugin fails with `LATTICE_ERROR_PLUGIN` and never takes the client down.
+- Plugins never see tokens, keys, the store, other plugins' storage or the config file. They get typed, already-decrypted events through hooks and act through the host API only.
+
+### Files and themes
+
+- Config writes are atomic (`lattice_file_write_atomic()`: temp file, fsync, rename), mode `0600`, and create missing directories `0700`. `lattice_config_save()` refuses with `LATTICE_ERROR_CONFLICT` when the file changed on disk since it was loaded; never "fix" that by overwriting.
+- A config found in a system directory (`$XDG_CONFIG_DIRS`, `/etc`) is read but saved to the user path; lattice never writes to `/etc`.
+- Theme files are size-capped (256 KiB), must be UTF-8 without NUL bytes, and are parsed for `@define-color name #hex;` only. They are never executed and `@import` is never followed by lattice. Invalid files are skipped with a warning.
+- `lattice_path_expand()` expands only `~` and `~/`: config values are data, not shell input. Nothing in lattice passes a config value to a shell.
+
+### Build hardening
+
+- The hardening flags in `config.mk` (`-fstack-protector-strong`, `-fstack-clash-protection`, `-D_FORTIFY_SOURCE=3` in release, full RELRO with `-z now`, `-z noexecstack`, `-pie` for the binary, `-fcf-protection=full` on x86_64, `-mbranch-protection=standard` on aarch64) are never removed or weakened, and never removed "temporarily" to silence something.
+- yaml-glib is linked into liblattice privately (`--exclude-libs,libyaml-glib-1.0.a`) so nothing can interpose on it.
+
+### Tests are hermetic
+
+- `make tests` runs every test binary under `env -i` with a private `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_DIRS`, `XDG_RUNTIME_DIR` and `TMPDIR` per binary, no `DISPLAY`, no `WAYLAND_DISPLAY`, no session bus, and `G_DEBUG=fatal-criticals`. A test must never touch the developer's real config, keyring, display or network. Backends in tests are fakes.
+- Changes to config parsing, theme parsing, the sanitizer, plugin sandboxing or anything else that reads untrusted input need negative tests (malformed, oversized, binary, wrong-type, out-of-range input), not only happy paths.
+
+### GUI runs never touch the developer's live display
+
+- Every GUI test, screenshot or smoke run goes through `tools/lattice-headless.sh` or `make screenshots`. Never run `build/release/lattice` (or `make run`) on the developer's real display from an agent; `make run` is for the human at the keyboard only.
+- `tools/lattice-headless.sh` starts a headless mutter (virtual monitor, no output, no Xwayland) on a private Wayland socket inside a private `0700` `XDG_RUNTIME_DIR`, under `dbus-run-session` with a service-less private session bus (nothing can be activated on it: no portals, gvfs, dconf or a11y bus). `DISPLAY`, `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS` are stripped for the child only; nothing is exported to systemd (`systemctl --user import-environment`) or D-Bus activation environments (`dbus-update-activation-environment`). The runtime dir is removed on exit. Do not weaken any of this. Details: `docs/security/headless-testing.org`.
+
+### Reporting vulnerabilities
+
+Report suspected vulnerabilities privately to the maintainer (Zach Podbielniak). Do not open a public issue, merge request or commit message describing an unfixed vulnerability.
+
+## Library first
+
+- Nearly all functionality lives in `liblattice-1.0.so` (GIR namespace `Lattice-1.0`, pkg-config `lattice-1.0`, umbrella header `<lattice.h>`): configuration, themes, backend selection, and as they land accounts, sync, room and timeline models, commands, plugins and stickers.
+- The `lattice` binary is presentation only. `clients/main.c` parses options and calls liblattice; `clients/gtk/` and `clients/tui/` draw and route input. If a frontend needs a decision (what to show, what an action does, which backend runs, whether a value is valid), the decision is a liblattice function both frontends call.
+- `clients/` includes only `<lattice.h>` plus its toolkit. It never includes a matrix-glib header, never calls `matrix_*`, never defines `LATTICE_COMPILATION`.
+- `src/` never includes a toolkit header (`gtk`, `adwaita`, `ncurses`, `curses`).
+- `make layering-check` enforces all four rules by grep and is part of the release gate. A `make GTK=0 TUI=0 clean lib` build must produce a toolkit-free liblattice; it is part of the release gate too.
+- New features land in `src/` first, with headless tests against the library API, and only then get a GTK and a TUI presentation.
+- Frontends are `LatticeBackend` subclasses registered in the app's `LatticeBackendRegistry`. The binary registers `gtk4` (alias `gtk`) and `tui`; downstream tools (or future plugins) may register their own, but may not take a name or alias already registered.
+
+## Build and test
+
+All builds use GNU make and gcc; there is no meson. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
+
+```sh
+git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib
+make                                     # deps, liblattice (.a, .so, .pc, GIR/typelib) and the lattice binary
+make lib                                 # liblattice only
+make tests                               # build and run the hermetic suite (`make test` is an alias)
+make DEBUG=1 ASAN=1 UBSAN=1 tests        # debug + AddressSanitizer + UBSan (GIR off automatically)
+make gir                                 # build/release/Lattice-1.0.gir and .typelib
+make gi-check                            # exercise the typelib from python3-gobject (scratch HOME, no display)
+make deps                                # build the vendored yaml-glib and matrix-glib
+make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
+make layering-check                      # library-first rules (see above)
+make docs-check                          # every public header is mentioned under docs/
+make screenshots                         # render docs/screenshots/*.png on a private headless display
+make check-submodules                    # warn when a submodule is not at the recorded commit
+make version                             # print VERSION from config.mk
+make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
+make uninstall PREFIX=/usr/local
+make list-deps [DISTRO=fedora|debian|arch]     # print the distro build packages
+make install-deps [DISTRO=fedora|debian|arch]  # install them; refuses on ostree/bootc hosts
+make run ARGS="--backend tui"            # interactive use only, on YOUR display; never from an agent
+make help
+```
+
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`.
+- Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
+- Dependencies under `deps/` are always built release with sanitizers off.
+- `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
+
+## Layout and architecture
+
+```
+src/lattice.h                umbrella header (the only one consumers include)
+src/core/                    LatticeApp (composition root), lattice-error, lattice-version, lattice-types
+src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
+src/theme/                   LatticeTheme: palettes shared by the GTK and terminal frontends
+src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
+src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
+clients/main.c               the `lattice` entry point: options, config load, backend registration
+clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita)
+clients/tui/                 LatticeTuiBackend (ncursesw)
+tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
+tools/lattice-headless.sh    runs a command on a private headless Wayland display
+tools/lattice-install-deps.sh distro package lists / installer
+data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
+data/themes/                 reserved for shipped theme files
+tests/test-*.c               GTest suites (picked up automatically)
+docs/                        org-mode documentation
+deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
+```
+
+- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry` and the active `LatticeTheme`, and will own accounts, the plugin manager and the sticker store as they land. A frontend receives one `LatticeApp` in `run()` and never constructs these itself.
+- **matrix-glib** is built from `deps/matrix-glib` with `ORM_GLIB_DIR` pointing at `deps/orm-glib`, so the process has exactly one orm-glib. It stays a shared library (`libmatrix-glib-1.0.so.0`, copied beside our outputs and found through `$ORIGIN`) so the Matrix GTypes are registered once per process even when a consumer of liblattice also uses matrix-glib.
+- **yaml-glib** is linked statically and privately (`-Wl,--exclude-libs,libyaml-glib-1.0.a`): it is an implementation detail of config parsing and never clashes with a consumer's own copy.
+- **tallow** is vendored for the M4 plugin runtime (suet); it is not built yet.
+- Details, data flow and the dependency graph: `docs/architecture/index.org`.
+
+## Configuration rules
+
+- Adding an option is adding one row to `src/config/lattice-config-schema.c`, then running `make config-files`. That regenerates `data/default-config.yaml` (also embedded into the library and printed by `lattice --generate-yaml-config`) and `docs/configuration/options.org`.
+- Never hand-edit `data/default-config.yaml` or `docs/configuration/options.org`. `test-config-schema` (`/schema/no-drift`) fails when either differs from what the schema renders.
+- Every option appears in the default config. Optional ones carry `LATTICE_CONFIG_FLAG_COMMENTED` and are rendered commented out with an example value; the schema default applies while they stay commented.
+- Rows are ordered as they render: a section row precedes its children, and children are contiguous (`/schema/sections-order`).
+- Reads never fail: an invalid or wrong-typed value yields the schema default plus a warning in `lattice_config_get_warnings()`. Writes validate against the schema and are refused with `LATTICE_ERROR_CONFIG`.
+- Unknown keys are warned about and preserved verbatim on write: they may belong to a newer lattice, and deleting a user's settings is never acceptable. Comments, blank lines and layout survive every write.
+- Secrets are never options. An option that weakens a protection gets `LATTICE_CONFIG_FLAG_SECURITY`; one that needs a restart gets `LATTICE_CONFIG_FLAG_RESTART`.
+
+## Code style
+
+- C: `gnu89`, compiled with `gcc` only. Declarations at the top of a block.
+- Indent with **TAB**, displayed 4 wide. Never spaces for indentation.
+- Function definitions:
+
+  ```c
+  LatticeBackend *
+  lattice_app_select_backend(
+  	LatticeApp   *self,
+  	const gchar  *cli_choice,
+  	gchar       **notice,
+  	GError      **error
+  ){
+  	g_autofree gchar *configured = NULL;
+
+  	/* logic */
+  }
+  ```
+
+  Return type on its own line, name on the next, one parameter per line, `){` closing the parameter list.
+- Comments are `/* ... */` only, never `//`. Explain the logic; for longer functions, comment each logical chunk.
+- Every public symbol carries a GObject-Introspection doc comment with full annotations (`(transfer ...)`, `(nullable)`, `(out)`, `(optional)`, `(array ...)`, `(element-type ...)`). `g-ir-scanner` runs with `--warn-all --warn-error`, so a missing annotation fails the build. A wrong annotation does not: run `make gi-check` after changing any public signature, since ownership bugs in returned containers only show up from a binding. New public lists of objects are returned as `GListModel` (as `lattice_theme_list()` and `lattice_app_list_themes()` do).
+- Every file starts with an SPDX header: the copyright line plus `SPDX-License-Identifier: AGPL-3.0-or-later`.
+- Prefix: every exported symbol is `lattice_*`, every type `Lattice*`, every macro `LATTICE_*`. No camelCase.
+- Headers: one umbrella header `lattice.h`. Every other public header starts with `#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)` / `#error "Only <lattice.h> can be included directly."`. A new public header is added to `lattice.h`, to `PUBLIC_HEADERS` in the `Makefile`, and mentioned under `docs/` (`make docs-check`; the API table in `docs/architecture/api.org` is the place).
+- Prefer `g_autoptr()` / `g_autofree` and `g_steal_pointer()` for ownership.
+- **Zero warnings**: `make clean all`, `make tests` and the sanitizer build are warning-free. Fix the code; never silence a warning with `-Wno-*`, a pragma or a cast that hides a real type mismatch. (`-Wno-unused-parameter` in `config.mk` is the one standing exception and is not to be extended.)
+- **Enums are append-only**: `LatticeError`, `LatticeConfigType`, `LatticeConfigFlags` and `LatticeThemeVariant` values are never reordered, renumbered or removed.
+- **Abstract wrappers never report success for a missing vfunc.** `lattice_backend_run()` with no `run` is a `g_critical()` and exit status 1. Optional vfuncs have documented defaults (`is_available` defaults to available, `get_aliases` to none, `get_description` to empty); required ones (`get_name`, `run`) never silently succeed. New `GError`-returning wrappers report a missing vfunc as `LATTICE_ERROR_NOT_SUPPORTED`.
+- `g_return_if_fail()` / `g_return_val_if_fail()` are for programmer errors only, never for untrusted data (under `G_DEBUG=fatal-criticals` they abort the test run).
+- New public functions take `GError **error` as the last argument whenever they can fail on input.
+
+## Versioning and git tags
+
+The version lives in `config.mk` (`VERSION_MAJOR`, `VERSION_MINOR`, `VERSION_MICRO`); `make version` prints it, and the build generates `lattice-version-generated.h` from it (`LATTICE_*_VERSION`, `lattice_get_version()`). Every release on master carries an annotated tag `v<MAJOR>.<MINOR>.<MICRO>` on the commit that sets it. `v0.0.1` is the baseline: the scaffold as it stood when this section was written (config, themes, backends, GTK and TUI shells).
+
+- **Micro** (+1): every change landing on master that changes what is built: bug fixes, patches, small features, new options, polish (`fix`, `perf`, small `feat`, `refactor`, `build`). Changes that touch only docs, tests or tooling (`docs`, `test`, `ci`, `chore`) do not bump; they ride along with the next release.
+- **Minor** (+1, micro back to 0): a major feature (accounts and sync, the E2EE UX, chat buffers, plugins, a new backend), or anything that breaks compatibility: the C API or ABI of liblattice, the GIR API, `LatticeError` codes or meanings, config keys (renamed, removed, changed type or meaning), CLI options or output, the plugin API or manifest, or the theme file format.
+- **Major**: never bumped without asking the user first.
+- `API_VERSION` (`1.0`), the soname (`liblattice-1.0.so.<MAJOR>`), the pkg-config name `lattice-1.0` and the GIR namespace `Lattice-1.0` are separate from the release version and change only with an incompatible API generation.
+
+One bump per landing, the highest kind it contains: a run of commits that lands together bumps once (minor if any is a major feature or a break, else micro).
+
+- **Every landing that changes the build is released at once**: bumped, tagged and pushed with its tag; nothing that changes the build waits on master untagged.
+- **Release gate** before tagging, all with zero warnings:
+
+  ```sh
+  make clean all
+  make tests
+  make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
+  make GTK=0 TUI=0 clean lib
+  make layering-check
+  make docs-check
+  make gir
+  make gi-check
+  ```
+
+  A fix a later run needs lands as its own micro.
+- **Merging a worktree branch** (the usual case): bump `config.mk` in the merge commit itself (`git merge --no-ff --no-commit`, edit, commit), so the tag marks the merge and the branch never carries a version. Working directly on master: bump in the change's own commit (or the last of a run), then tag that commit.
+
+  ```sh
+  $EDITOR config.mk                    # bump VERSION_MINOR or VERSION_MICRO
+  # run the release gate above
+  git commit                           # the message names the new version
+  git tag -a v0.0.2 -m 'v0.0.2'
+  git push origin master v0.0.2
+  ```
+
+- Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.0.1`, `deps/orm-glib` `v0.2.1`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
+- A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
+
+The step-by-step procedure is `docs/development/release.org`.
+
+## Workflow
+
+- Feature and bugfix work happens in git worktrees under `./trees/` (ignored by `.gitignore`), not in the main checkout: `git worktree add trees/<topic> -b <type>/<topic>`.
+- Commits follow Conventional Commits: `<type>[optional scope]: <description>`, `!` after the type for breaking changes. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`. Scopes in use: `config`, `theme`, `backend`, `app`, `gtk`, `tui`, `build`, `deps`, `docs`, `tests`.
+- Documentation is updated in the same change as the code, never later. New public headers must appear under `docs/` (`make docs-check`); new options regenerate `docs/configuration/options.org` (`make config-files`); new security-flagged options are added to `docs/security/secure-defaults.org`; finished features flip their entry in `roadmap.org`.
+- Documentation is org-mode under `docs/` (this file is the one markdown exception). One paragraph per line; no hard wrapping.
+- Never commit secrets, `build/` or `trees/`.
+
+## GTK4 and libadwaita
+
+The GTK frontend is `clients/gtk/lattice-gtk-backend.c`. These are the pitfalls that have already cost time in the sibling GTK clients; they apply here unchanged.
+
+### Theming in lattice
+
+- **Three display-wide CSS providers, each created once and reloaded in place** (`gtk_css_provider_load_from_string()` on the existing provider): `structure` (`lattice_theme_get_structure_css()`, `GTK_STYLE_PROVIDER_PRIORITY_APPLICATION`), `palette` (the active theme's `@define-color` lines, `PRIORITY_APPLICATION + 1`) and `user` (`~/.config/lattice/style.css` if present, `PRIORITY_USER`). `gtk_style_context_add_provider_for_display()` adds rather than replaces and the oldest provider wins ties, so never add a fresh provider per theme change: styles will appear stuck after the first switch.
+- The colour scheme follows the theme's variant through `AdwStyleManager`: `system` -> `ADW_COLOR_SCHEME_DEFAULT`, `light` -> `FORCE_LIGHT`, `dark` -> `FORCE_DARK`. The `system` theme emits no palette CSS at all so libadwaita's own colours apply.
+- The structural CSS references named colours only (`/theme/structure-css` checks this), so every palette, built-in or user, applies to lattice's own widgets.
+- `LATTICE_SCREENSHOT=/path.png` renders the main window to a PNG once it is drawn and quits; `LATTICE_SCREENSHOT_PREFS=1` opens the preferences dialog first. Use them only under `tools/lattice-headless.sh` (`make screenshots` does).
+
+### Widgets that do not do what they look like they do
+
+- **`AdwActionRow` is not activatable.** libadwaita clears `GtkListBoxRow:activatable` unless an `activatable-widget` is set, so `::row-activated` never fires. Drive a list from `::row-selected`, which also covers arrow keys. The activatable widget must be a **different** widget: `set_activatable_widget(row, row)` recurses to a segfault.
+- `AdwSwitchRow`, `AdwSpinRow` and `AdwComboRow` derive from `AdwActionRow`; `AdwEntryRow` and `AdwExpanderRow` do **not**, so `adw_action_row_set_subtitle()` on one is a runtime assertion.
+- `AdwPreferencesGroup` cannot enumerate its own rows; it wraps each one. Keep your own `GPtrArray`.
+- `GtkListBox` keeps its own record of its rows; remove through `gtk_list_box_remove()`.
+- A **`GtkListBox` in a popover fires `::row-selected` the moment it opens**, because a popover takes focus. Context menus are plain `GtkButton`s.
+- A popover parented to a leaf widget is one of that widget's children: to a `GtkListBox` it makes a remove-loop spin for ever; to a `GtkEntry` the window **never maps at all**, with no log line. Unparent it from `::destroy` (dispose), never from a `g_object_set_data_full()` notify, which runs after `gtk_widget_finalize()` has already complained. Hold such a pointer with `g_object_add_weak_pointer()`.
+- **A `GtkScrolledWindow` scrolls whatever takes keyboard focus into view, and a list is a focusable widget whose origin is its first row.** Anything that hands focus to the list rather than a row (a popover parented to the list closing, a rebuild destroying the focused row) scrolls the room list or timeline to the top, silently. Parent such popovers to the scroller and translate coordinates with `gtk_widget_compute_point()`; across a rebuild, park focus on the scroller and give it back only to a row that was on screen.
+- `GtkPopoverMenu` follows a submenu model filled **after** it was built, so a menu can be refilled per right-click. A stateful `GSimpleAction` with a string parameter renders its items as radios and passes the *target*: build menus from ids, show names as labels.
+- A `GtkDropTarget` on a row still fires when a button fills the row (drop targets are BUBBLE phase). Use `gtk_list_box_drag_highlight_row()` for feedback and unhighlight on the **drop** as well as on leave.
+
+### Layout and drawing
+
+- **A wrapping `GtkLabel` still reports the unwrapped string as its natural width**, and a `GtkScrolledWindow` left at `GTK_POLICY_AUTOMATIC` gives its child exactly that: one long message makes the whole timeline scroll sideways. Use `GTK_POLICY_NEVER` horizontally so the wrap actually happens; `ui.chat_width` is applied with an `AdwClamp`, not a size request.
+- **A `GtkListBox` in a `GtkScrolledWindow` fills the viewport** unless its alignment says otherwise. Use `GTK_ALIGN_START`.
+- **A size request is a floor, not a cap**, so a child in a box sets the box's width. Use an *overlay* child for something that must cost no width (timestamps in a gutter).
+- `GtkPicture:can-shrink` defaults to TRUE, making its minimum width zero, and **GTK has no maximum size**: `GtkPicture` takes its natural size from its paintable. Decode thumbnails at thumbnail size (`gdk_pixbuf_new_from_file_at_scale()` then `gdk_memory_texture_new()`); never decode a stranger's 20000x20000 image at full size. Use `SCALE_DOWN`, not `CONTAIN`, in a viewer.
+- **GTK4 lays out from the frame clock**, not the idle queue. An idle reads the adjustment before layout, so "jump to latest" follows `notify::upper` and `notify::page-size` instead. A window nobody presents never lays out at all while `mapped` stays TRUE. A `GtkWidgetPaintable` must exist **before** the frame that fills it (the screenshot path waits on a timeout for this reason).
+
+### Styling
+
+- Pango's `<tt>` is not reachable from GTK CSS; it resolves through fontconfig's monospace alias. Name the family (`ui.monospace_font`) in a `<span>`.
+- **Remote content never reaches a markup parser unescaped.** Emit markup only for structure the sanitizer or Markdown renderer produced and escape every literal. Tags must stay balanced: Pango refuses unbalanced markup and a `GtkLabel` that cannot parse renders *nothing*, so validate with `pango_parse_markup()` and fall back to plain text.
+- A palette is a list, so check what is **not** on it. libadwaita defines more colour tokens than lattice's `required_colors[]`; every omitted name keeps stock libadwaita's value. `required_colors[]` and `/theme/builtins-complete` cover the built-in palettes; a partial user palette is supported and deliberately not warned about. Find new tokens with `gresource extract /usr/lib64/libadwaita-1.so.0 /org/gnome/Adwaita/styles/gtk.css` and grep its `var(--*)`.
+- `--active-toggle-bg-color` has no `@define-color` behind it at all, so redefining named colours cannot reach it.
+- libadwaita styles panes by **position in the widget tree**: a `.sidebar-pane` inside a `.content-pane` is painted as a nested sidebar. `.isolated` says that a layout decision is not hierarchy.
+- The `GtkSettings:gtk-application-prefer-dark-theme` warning comes from the user's `settings.ini`, not from lattice.
+- **A coloured caption at badge size loses its horizontal strokes** under grayscale antialiasing in a pale accent on a dark row; it depends on the monitor, not the software. `.lattice-unread-badge` is bold for this reason; keep new badges bold.
+- Emit **no CSS rule at all** for an appearance option left empty (`ui.font`, `ui.monospace_font`). "Follow the desktop" and naming the desktop's current font look identical and diverge for ever; an empty family emits `font-family: ;`, which is invalid, and GTK drops the whole block.

@@ -1,0 +1,143 @@
+/* test-config-schema.c - the schema and the files generated from it agree
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * data/default-config.yaml, the copy embedded in the library and the
+ * schema must never drift: if this fails, run `make config-files`.
+ */
+
+#include <lattice.h>
+#include <string.h>
+
+/* The checked-in file, the embedded copy and the renderer all match. */
+static void
+test_no_drift(void)
+{
+	g_autofree gchar *rendered = lattice_config_schema_render_yaml();
+	g_autofree gchar *path = g_build_filename(LATTICE_SRCDIR, "data", "default-config.yaml", NULL);
+	g_autofree gchar *file = NULL;
+	g_autofree gchar *org_path = g_build_filename(LATTICE_SRCDIR, "docs", "configuration", "options.org", NULL);
+	g_autofree gchar *org_file = NULL;
+	g_autofree gchar *org = lattice_config_schema_render_org();
+
+	g_assert_true(g_file_get_contents(path, &file, NULL, NULL));
+	if (g_strcmp0(rendered, file) != 0)
+		g_test_message("data/default-config.yaml is stale: run `make config-files`");
+	g_assert_cmpstr(rendered, ==, file);
+	g_assert_cmpstr(lattice_config_get_default_yaml(), ==, file);
+	g_assert_true(g_file_get_contents(org_path, &org_file, NULL, NULL));
+	g_assert_cmpstr(org, ==, org_file);
+}
+
+/* Every option's default (and example) validates; keys are unique. */
+static void
+test_defaults_valid(void)
+{
+	g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
+	guint i;
+	guint n;
+
+	n = lattice_config_schema_get_n_options();
+	g_assert_cmpuint(n, >, 40);
+	g_assert_null(lattice_config_schema_get_option(n));
+	for (i = 0; i < n; i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_get_option(i);
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(g_hash_table_contains(seen, o->key));
+		g_hash_table_add(seen, (gpointer)o->key);
+		g_assert_nonnull(o->doc);
+		g_assert_true(o == lattice_config_schema_lookup(o->key));
+		if (o->type == LATTICE_CONFIG_TYPE_SECTION || o->type == LATTICE_CONFIG_TYPE_STRING_LIST)
+			continue;
+		if (!lattice_config_option_validate(o, o->default_value, &error))
+			g_error("default of %s invalid: %s", o->key, error->message);
+		if (o->example != NULL && !lattice_config_option_validate(o, o->example, &error))
+			g_error("example of %s invalid: %s", o->key, error->message);
+	}
+}
+
+/* Each option's parent section is declared earlier, children contiguous. */
+static void
+test_sections_order(void)
+{
+	guint i;
+	guint n;
+
+	n = lattice_config_schema_get_n_options();
+	for (i = 0; i < n; i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_get_option(i);
+		const gchar *dot = strrchr(o->key, '.');
+		g_autofree gchar *parent = NULL;
+		const LatticeConfigOption *p;
+
+		if (dot == NULL)
+		{
+			g_assert_cmpint(o->type, ==, LATTICE_CONFIG_TYPE_SECTION);
+			continue;
+		}
+		parent = g_strndup(o->key, dot - o->key);
+		p = lattice_config_schema_lookup(parent);
+		g_assert_nonnull(p);
+		g_assert_cmpint(p->type, ==, LATTICE_CONFIG_TYPE_SECTION);
+		g_assert_true(p < o);
+	}
+}
+
+/* The rendered default parses with zero warnings and sets no commented key. */
+static void
+test_rendered_parses_clean(void)
+{
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	guint i;
+
+	g_assert_cmpuint(lattice_config_get_warnings(c)->len, ==, 0);
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_get_option(i);
+
+		if (o->flags & LATTICE_CONFIG_FLAG_COMMENTED)
+			g_assert_false(lattice_config_is_set(c, o->key));
+		else
+			g_assert_true(lattice_config_is_set(c, o->key));
+	}
+}
+
+/* Validator edge cases. */
+static void
+test_validator_edges(void)
+{
+	const LatticeConfigOption *w = lattice_config_schema_lookup("ui.chat_width");
+	const LatticeConfigOption *b = lattice_config_schema_lookup("ui.compact");
+	const LatticeConfigOption *e = lattice_config_schema_lookup("ui.backend");
+
+	g_assert_false(lattice_config_option_validate(w, "", NULL));
+	g_assert_false(lattice_config_option_validate(w, "12px", NULL));
+	g_assert_false(lattice_config_option_validate(w, "99999999999999999999", NULL));
+	g_assert_false(lattice_config_option_validate(w, "-1", NULL));
+	g_assert_true(lattice_config_option_validate(w, "360", NULL));
+	g_assert_true(lattice_config_option_validate(w, "4000", NULL));
+	g_assert_false(lattice_config_option_validate(w, "4001", NULL));
+	g_assert_false(lattice_config_option_validate(b, "yes", NULL));
+	g_assert_true(lattice_config_option_validate(b, "False", NULL));
+	g_assert_false(lattice_config_option_validate(e, "GTK4", NULL));
+	g_assert_false(lattice_config_option_validate(e, "gtk4|tui", NULL));
+	g_assert_false(lattice_config_option_validate(e, NULL, NULL));
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/schema/no-drift", test_no_drift);
+	g_test_add_func("/schema/defaults-valid", test_defaults_valid);
+	g_test_add_func("/schema/sections-order", test_sections_order);
+	g_test_add_func("/schema/rendered-parses-clean", test_rendered_parses_clean);
+	g_test_add_func("/schema/validator-edges", test_validator_edges);
+	return g_test_run();
+}

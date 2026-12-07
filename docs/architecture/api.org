@@ -1,0 +1,181 @@
+#+title: liblattice API overview
+#+description: Every public header, type and function of liblattice-1.0, with ownership notes and GIR usage
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Consuming the library
+
+- Header: =#include <lattice.h>= only. Every other public header refuses direct inclusion unless =LATTICE_INSIDE= (set by the umbrella while it includes them) or =LATTICE_COMPILATION= (set by the library's own build) is defined.
+- pkg-config: =lattice-1.0= (=Cflags: -I${includedir}/lattice-1.0=, =Libs: -llattice-1.0=; =Requires: glib-2.0 gobject-2.0 gio-2.0=).
+- Shared library: =liblattice-1.0.so.0= (soname), file =liblattice-1.0.so.<version>=. It needs =libmatrix-glib-1.0.so.0= beside it or on the library path.
+- GIR: namespace =Lattice=, version =1.0=, symbol prefix =lattice=, identifier prefix =Lattice=. =make gir= builds =Lattice-1.0.gir= and =Lattice-1.0.typelib=; the scanner runs with =--warn-all --warn-error=, so every public symbol carries complete annotations.
+- Errors: =LATTICE_ERROR= domain. Protocol errors (later) keep matrix-glib's =MATRIX_ERROR= and =MATRIX_SERVER_ERROR= domains.
+
+* Public headers
+
+| Header | Path | Declares |
+|--------+------+----------|
+| =lattice.h= | =src/= | umbrella; includes everything below in dependency order |
+| =lattice-types.h= | =src/core/= | forward typedefs: =LatticeApp=, =LatticeConfig=, =LatticeTheme=, =LatticeBackend=, =LatticeBackendRegistry= |
+| =lattice-version.h= | =src/core/= | =LATTICE_CHECK_VERSION()=, =lattice_get_version()=, =lattice_get_git_sha()=; includes the generated =lattice-version-generated.h= |
+| =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
+| =lattice-app.h= | =src/core/= | =LatticeApp= |
+| =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()= |
+| =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
+| =lattice-config.h= | =src/config/= | =LatticeConfig= |
+| =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
+| =lattice-backend.h= | =src/backend/= | =LatticeBackend= and =LatticeBackendClass= |
+| =lattice-backend-registry.h= | =src/backend/= | =LatticeBackendRegistry=, =LATTICE_DEFAULT_BACKEND= |
+
+Generated (not hand-written, but installed): =lattice-version-generated.h= (=LATTICE_MAJOR_VERSION=, =LATTICE_MINOR_VERSION=, =LATTICE_MICRO_VERSION=, =LATTICE_VERSION_STRING=, =LATTICE_GIT_SHA=, from =config.mk=). Private to the library: =lattice-default-config.h= (=data/default-config.yaml= as a C string).
+
+Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= in the =Makefile= (which feeds install and =g-ir-scanner=), give it the inclusion guard, and add it to the table above so =make docs-check= passes.
+
+* lattice-version.h
+
+| Symbol | Notes |
+|--------+-------|
+| =LATTICE_CHECK_VERSION(major, minor, micro)= | compile-time: headers are at least this version |
+| =lattice_get_version()= | run-time version of the loaded library, e.g. ="0.0.1"=; transfer none |
+| =lattice_get_git_sha()= | short revision the library was built from, =-UNSTAGED= appended for a dirty tree, or ="unknown"=; transfer none |
+
+* lattice-error.h
+
+=LatticeError= codes, append-only:
+
+| Code | Meaning |
+|------+---------|
+| =LATTICE_ERROR_FAILED= | unspecified failure |
+| =LATTICE_ERROR_CONFIG= | invalid configuration file or value (syntax, top level not a mapping, NUL bytes, a setter given a bad value, unknown key or wrong type) |
+| =LATTICE_ERROR_IO= | a file could not be read or written (including a missing =--config= / =$LATTICE_CONFIG=) |
+| =LATTICE_ERROR_CONFLICT= | the config file changed on disk since it was loaded; saving would overwrite that edit |
+| =LATTICE_ERROR_BACKEND= | no usable frontend, unknown name, or a duplicate registration |
+| =LATTICE_ERROR_THEME= | invalid theme file or unknown theme nick |
+| =LATTICE_ERROR_PLUGIN= | a plugin failed to load or run (reserved for M4) |
+| =LATTICE_ERROR_DENIED= | a plugin asked for a capability it was not granted (reserved for M4) |
+| =LATTICE_ERROR_NOT_SUPPORTED= | not available in this build |
+
+=lattice_error_get_type()= registers the enum (=LATTICE_TYPE_ERROR=) for GI.
+
+* lattice-app.h — LatticeApp
+
+Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme= (=LatticeTheme=, read-only, notifies).
+
+| Function | Returns | Notes |
+|----------+---------+-------|
+| =lattice_app_new(config)= | transfer full | =config= nullable: =NULL= uses built-in defaults |
+| =lattice_app_get_config(self)= | transfer none | |
+| =lattice_app_get_backends(self)= | transfer none | the app's =LatticeBackendRegistry= |
+| =lattice_app_get_theme(self)= | transfer none | the active theme; never =NULL= (falls back to =system=) |
+| =lattice_app_list_themes(self)= | transfer full, a =GListModel= of =LatticeTheme= | built-ins then user themes; a fresh snapshot per call |
+| =lattice_app_set_theme(self, nick, error)= | =gboolean= | applies, stores =ui.theme= and saves; =LATTICE_ERROR_THEME= for an unknown nick, save errors passed through |
+| =lattice_app_set_theme_dir(self, dir)= | | override the user theme directory (=NULL=: default); reloads the theme |
+| =lattice_app_select_backend(self, cli_choice, notice, error)= | transfer none, nullable | see [[file:../backends/index.org][backends]] |
+
+* lattice-config-schema.h — the option schema
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeConfigType= | =SECTION=, =BOOLEAN=, =INT=, =STRING=, =ENUM=, =STRING_LIST= (=LATTICE_TYPE_CONFIG_TYPE=) |
+| =LatticeConfigFlags= | =NONE=, =COMMENTED= (optional; rendered commented out), =RESTART= (takes effect after restart), =SECURITY= (loosening asks for confirmation) (=LATTICE_TYPE_CONFIG_FLAGS=) |
+| =LatticeConfigOption= | static row: =key=, =type=, =flags=, =default_value= (YAML scalar text; comma-separated for lists; =NULL= for sections), =choices= (allowed values separated by vertical bars), =min=, =max=, =example=, =doc=. Boxed type =LATTICE_TYPE_CONFIG_OPTION= that copies by identity. |
+| =lattice_config_schema_get_n_options()= | number of rows, sections included |
+| =lattice_config_schema_get_option(index)= | transfer none, nullable (out of range) |
+| =lattice_config_schema_lookup(key)= | transfer none, nullable |
+| =lattice_config_option_validate(option, value, error)= | booleans =true= / =false= (case-insensitive), ints fully parsed and within =min..max=, enums one of =choices=; strings and lists always pass; sections never take a value |
+| =lattice_config_schema_render_yaml()= | transfer full: the commented default config (=data/default-config.yaml=) |
+| =lattice_config_schema_render_org()= | transfer full: =docs/configuration/options.org= |
+
+* lattice-config.h — LatticeConfig
+
+Final =GObject=. Properties: =path= (read-only, the file read or =NULL=), =save-path= (read-write). Signal: =changed= (detailed by key, e.g. =changed::ui.theme=; emitted after a successful setter, not on load).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_config_new()= | built-in defaults; save path is the user path |
+| =lattice_config_new_from_file(path, error)= | one file; =LATTICE_ERROR_IO= / =LATTICE_ERROR_CONFIG= on hard errors; bad values only warn |
+| =lattice_config_load(explicit_path, error)= | =--config= path or the search order; built-in defaults when nothing is found |
+| =lattice_config_find_path()= | transfer full, nullable: the first config in the search order |
+| =lattice_config_get_user_path()= | transfer full: =$XDG_CONFIG_HOME/lattice/config.yaml= |
+| =lattice_config_get_default_yaml()= | transfer none: the embedded default config text |
+| =lattice_config_get_path(self)= / =lattice_config_get_save_path(self)= / =lattice_config_set_save_path(self, path)= | where it came from / where it goes |
+| =lattice_config_get_warnings(self)= | transfer none, =GPtrArray= of utf8: load problems |
+| =lattice_config_is_set(self, key)= | the file sets =key= itself (valid or not) |
+| =lattice_config_get_string= / =_get_int= / =_get_boolean= / =_get_string_list= | never fail: the valid value or the schema default; =get_string= also reads enums; reading an unknown key or with the wrong type is a programmer error (=g_critical=) |
+| =lattice_config_set_string= / =_set_int= / =_set_boolean= / =_set_string_list= | validate, store with comments kept, emit =changed=; not saved until =lattice_config_save()= |
+| =lattice_config_to_string(self, error)= | transfer full: the YAML document with comments |
+| =lattice_config_save(self, error)= | atomic, =0600=; =LATTICE_ERROR_CONFLICT= if the file changed on disk |
+
+Behaviour in depth: [[file:../configuration/index.org][configuration]].
+
+* lattice-theme.h — LatticeTheme
+
+Final =GObject=. Properties: =nick=, =label=, =variant=. =LatticeThemeVariant=: =SYSTEM=, =LIGHT=, =DARK= (=LATTICE_TYPE_THEME_VARIANT=).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_theme_new_from_css(nick, label, variant, css)= | transfer full; parses =@define-color= lines |
+| =lattice_theme_new_from_file(path, error)= | transfer full, nullable; size cap, UTF-8, header parsing |
+| =lattice_theme_list(user_dir)= | transfer full =GListModel= (a =GListStore= of =LatticeTheme=): built-ins, then user themes sorted by nick (same nick replaces a built-in); bad files skipped with a warning |
+| =lattice_theme_lookup(nick, user_dir)= | transfer full, nullable |
+| =lattice_theme_get_user_dir()= | transfer full: =$XDG_CONFIG_HOME/lattice/themes= |
+| =lattice_theme_get_nick= / =_get_label= / =_get_variant= / =_get_css= | =get_css= is empty for =system= |
+| =lattice_theme_get_color(self, name)= | transfer none, nullable: ="#rrggbb"= |
+| =lattice_theme_get_rgb(self, name, red, green, blue)= | out parameters; =FALSE= if undefined |
+| =lattice_theme_get_missing_colors(self)= | transfer full strv: required colours not defined |
+| =lattice_theme_get_required_colors()= | transfer none strv: the complete palette's names |
+| =lattice_theme_get_structure_css()= | transfer none: CSS for lattice's own widgets, named colours only |
+
+Details: [[file:../themes/index.org][themes]].
+
+* lattice-backend.h — LatticeBackend
+
+Abstract =GObject= (=G_DECLARE_DERIVABLE_TYPE=). Class vfuncs: =get_name= (required), =get_aliases=, =get_description=, =is_available=, =run= (required); =padding[8]= reserved.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_backend_get_name(self)= | canonical name |
+| =lattice_backend_get_aliases(self)= | zero-terminated array; empty when the vfunc is unset |
+| =lattice_backend_get_description(self)= | empty when unset |
+| =lattice_backend_matches(self, name)= | case-insensitive match on name or any alias |
+| =lattice_backend_is_available(self, error)= | =TRUE= when the vfunc is unset |
+| =lattice_backend_run(self, app, argc, argv)= | exit status; =1= and a critical when =run= is unset |
+
+* lattice-backend-registry.h — LatticeBackendRegistry
+
+Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_backend_registry_new()= | empty registry |
+| =lattice_backend_registry_register(self, backend, error)= | adds a reference; =LATTICE_ERROR_BACKEND= if the name or any alias is taken |
+| =lattice_backend_registry_lookup(self, name)= | transfer none, nullable; case-insensitive, aliases included |
+| =lattice_backend_registry_list(self)= | transfer container: registration order |
+| =lattice_backend_registry_select(self, cli, env, config, config_is_explicit, notice, error)= | the selection rules; see [[file:../backends/index.org][backends]] |
+
+* lattice-file.h — file helpers
+
+| Function | Notes |
+|----------+-------|
+| =lattice_file_write_atomic(path, contents, length, mode, error)= | temp file beside =path=, fsync (=G_FILE_SET_CONTENTS_CONSISTENT= and =G_FILE_SET_CONTENTS_DURABLE=), rename; missing parent directories created =0700=; =LATTICE_ERROR_IO= |
+| =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
+| =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
+
+* Using it through GI
+
+From any GI language, for example Python:
+
+#+begin_src python
+import gi
+gi.require_version('Lattice', '1.0')
+from gi.repository import Lattice
+
+config: Lattice.Config = Lattice.Config.load(None)
+for warning in config.get_warnings():
+    print('config:', warning)
+app: Lattice.App = Lattice.App.new(config)
+for theme in app.list_themes():
+    print(theme.props.nick, theme.props.label)
+#+end_src
+
+From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.

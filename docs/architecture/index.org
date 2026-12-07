@@ -1,0 +1,149 @@
+#+title: Architecture
+#+description: Library-first design, layering, LatticeApp, backends, data flow and the dependency graph of lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Library first
+
+lattice is two products built from one tree:
+
+- =liblattice-1.0= — the client. Everything that decides something lives here: configuration (schema, loading, validation, writing back), themes, which frontend runs, and as the milestones land accounts, sync, room and timeline models, commands, the plugin manager and the sticker store. It is a shared and a static library with a pkg-config file (=lattice-1.0=), a single public header (=<lattice.h>=) and a GObject Introspection namespace (=Lattice-1.0=).
+- =lattice= — the binary. =clients/main.c= parses options, loads the config and registers frontends; =clients/gtk/= and =clients/tui/= are presentation only: they read state from liblattice, draw it, and turn input into liblattice calls.
+
+The test for where code goes: if two frontends would have to agree on it, it is a library function. "What does Enter do in the composer", "is this value valid", "which theme is active", "which frontend runs when there is no display" are all decided in =src/=. "Which widget shows the theme list" and "which colour pair draws the status line" are decided in =clients/=.
+
+Why: a Matrix client is mostly state and policy (sync, decryption, trust, ordering, unread counts) and a little drawing. Keeping the state in a library means the GTK and terminal frontends cannot drift apart, every feature is testable headlessly, and other programs (a bot, a bridge, an Emacs integration through GI, a future web frontend) can reuse the whole client rather than re-implementing it on raw protocol calls.
+
+* Layering
+
+#+begin_example
+  clients/main.c        clients/gtk/            clients/tui/           downstream programs (C, GI)
+        |                     |                      |                         |
+        +---------------------+----------------------+-------------------------+
+                                       |
+                                  <lattice.h>   (public API only; no LATTICE_COMPILATION)
+                                       |
+  src/core   LatticeApp (composition root), LatticeError, version
+  src/config LatticeConfig  <--  lattice-config-schema.c (single source of truth)
+  src/theme  LatticeTheme
+  src/backend LatticeBackend, LatticeBackendRegistry
+  src/util   lattice-file (atomic writes, sha256, ~ expansion)
+                                       |
+            deps/matrix-glib (shared)   deps/yaml-glib (static, private)   GLib/GObject/GIO
+#+end_example
+
+| Layer | Directory | Contents | May use |
+|-------+-----------+----------+---------|
+| core | =src/core/= | =LatticeApp=, =LatticeError=, version, forward typedefs | everything in =src/= |
+| config | =src/config/= | the option schema, =LatticeConfig= | util, yaml-glib |
+| theme | =src/theme/= | =LatticeTheme=, built-in palettes, structural CSS | core |
+| backend | =src/backend/= | =LatticeBackend=, =LatticeBackendRegistry= | core |
+| util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()= | GLib |
+| (planned) account, sync, models, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
+| frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend= | =<lattice.h>= and one toolkit |
+
+Rules, enforced by =make layering-check= (grep over the tree, part of the release gate):
+
+1. =clients/= includes no matrix-glib header (=matrix-glib.h=, =core/matrix-*=, =crypto/matrix-*=).
+2. =clients/= calls no =matrix_*()= function. If a frontend needs something from the protocol, liblattice grows a function for it.
+3. =src/= includes no toolkit header (=gtk=, =adwaita=, =ncurses=, =curses=).
+4. =clients/= never defines =LATTICE_COMPILATION=, so it can only reach public headers through =<lattice.h>=.
+
+The build enforces the same from the other side: client objects are compiled without the matrix-glib include path and without =-DLATTICE_COMPILATION=, and =make GTK=0 TUI=0 clean lib= proves the library builds with no toolkit installed.
+
+* LatticeApp, the composition root
+
+=LatticeApp= (=src/core/lattice-app.c=) is created once per process from a =LatticeConfig= (or =NULL= for built-in defaults) and owns:
+
+- the =LatticeConfig= (property =config=, construct-only);
+- the =LatticeBackendRegistry= (empty until the binary or a downstream program registers frontends);
+- the active =LatticeTheme= (property =theme=, read-only, notifies on change);
+- later: accounts, the plugin manager, the sticker store.
+
+A frontend receives the app in =run()= and never constructs these itself. Theme handling shows the pattern every later feature follows:
+
+1. At construction the app resolves =ui.theme= with =lattice_theme_lookup()=. An unknown nick (a deleted user theme, a typo) logs a warning and falls back to =system=.
+2. The app connects to the config's =changed::ui.theme= signal, so any writer (the GTK dialog, the TUI key, a test, a plugin later) causes a reload and a =notify::theme=.
+3. =lattice_app_set_theme()= checks the nick exists (=LATTICE_ERROR_THEME= if not), stores =ui.theme= (which notifies) and saves the config. The theme is applied even if the save fails, and the error says why.
+4. The GTK frontend reloads its palette CSS on =notify::theme=; the terminal frontend re-reads the colours after its own switch.
+
+=lattice_app_set_theme_dir()= points user-theme lookup at another directory (tests, portable installs). =lattice_app_select_backend()= applies the registry's selection rules to this app's inputs; see [[file:../backends/index.org][backends]].
+
+* Frontends as backends
+
+A frontend is a subclass of the abstract =LatticeBackend= with a name, optional aliases and description, an availability check and a =run()= that owns the main loop until the user quits. =LatticeBackendRegistry= holds them in registration order and implements selection: =--backend=, then =$LATTICE_BACKEND=, then an explicit =ui.backend=, then the default with a fallback to the first available frontend. The full contract and rules are in [[file:../backends/index.org][backends]].
+
+The binary registers =gtk4= (alias =gtk=, =LatticeGtkBackend=) and =tui= (=LatticeTuiBackend=), each only if compiled in (=LATTICE_HAVE_GTK= / =LATTICE_HAVE_TUI=). Registration order is the fallback order.
+
+* Data flow
+
+** Start-up
+
+#+begin_example
+argv ──> main.c ──> lattice_config_load() ──> LatticeConfig (yaml-glib tree + warnings)
+                          │
+                          └─> lattice_app_new(config) ──> LatticeApp ──> reload_theme() ──> LatticeTheme
+main.c ──> lattice_backend_registry_register(gtk4, tui)
+main.c ──> lattice_app_select_backend(--backend) ──> LatticeBackend ──> run(app, argc, argv)
+#+end_example
+
+** A setting changed in the UI
+
+#+begin_example
+GTK switch / TUI key
+   └─> lattice_config_set_boolean()/set_int()/set_string()     validate against the schema (LATTICE_ERROR_CONFIG)
+          └─> replace the node in the YAML tree, keeping its comments and blank line
+          └─> emit LatticeConfig::changed::<key>
+                 └─> LatticeApp reloads the theme (for ui.theme) ──> notify::theme ──> frontends redraw
+   └─> lattice_config_save()                                    conflict check (LATTICE_ERROR_CONFLICT)
+          └─> lattice_config_to_string() (yaml-glib with comments)
+          └─> lattice_file_write_atomic(path, 0600)              temp file, fsync, rename; dirs 0700
+#+end_example
+
+** Planned: a message from the network (M1/M3)
+
+#+begin_example
+homeserver ──TLS──> matrix-glib (transport, sync, E2EE, SQLCipher store)
+                        └─> liblattice account/sync layer ──> room list and timeline GListModels
+                                └─> sanitizer (allowlist) for formatted bodies, mxc-only media
+                                       └─> frontends bind the models and draw
+#+end_example
+
+* Dependency graph
+
+#+begin_example
+lattice (binary) ── liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.0 (shared, $ORIGIN)
+        │                               │        ├── orm-glib (static inside matrix-glib; built from lattice's deps/orm-glib)
+        │                               │        └── vodozemac shim (static inside matrix-glib)
+        │                               ├── libyaml-glib-1.0.a (static, --exclude-libs: private)
+        │                               └── glib-2.0, gobject-2.0, gio-2.0, gmodule-2.0, json-glib-1.0,
+        │                                   yaml-0.1, libsoup-3.0, libcmark
+        ├── gtk4, libadwaita-1 (GTK=1)
+        └── ncursesw (TUI=1)
+deps/tallow ── vendored for the M4 plugin runtime (suet); not built yet
+#+end_example
+
+** Why matrix-glib is a shared library
+
+GObject types are registered by name in a per-process table. If matrix-glib were linked statically into liblattice and a program also loaded matrix-glib itself (directly, or through another library, or through GI), =MatrixOlmAccount= and friends would be registered twice and the second registration fails. Keeping matrix-glib a shared library (=libmatrix-glib-1.0.so.0=, linked with =-l:libmatrix-glib-1.0.so.0=, copied next to liblattice and found through =-rpath '$ORIGIN'=) means one copy of every Matrix type per process. It is installed beside liblattice by =make install=.
+
+For the same reason there is exactly one orm-glib: matrix-glib is built with =ORM_GLIB_DIR= pointing at lattice's =deps/orm-glib= (and =GIR=0=; lattice publishes only =Lattice-1.0=).
+
+** Why yaml-glib is private
+
+yaml-glib is an implementation detail of =LatticeConfig= (the comment-capturing parser and generator that make write-back possible). No yaml-glib type appears in the public API. It is linked statically with =-Wl,--exclude-libs,libyaml-glib-1.0.a=, so its symbols are not exported from liblattice: a consumer that links its own yaml-glib gets its own copy without clashes, and nothing outside can interpose on the parser.
+
+** Submodules
+
+| Submodule | Pinned at | Built | Role |
+|-----------+-----------+-------+------|
+| =deps/matrix-glib= | =v0.0.1= | =make deps=, shared | protocol and E2EE |
+| =deps/orm-glib= | =v0.2.1= | by matrix-glib | SQLCipher store |
+| =deps/yaml-glib= | an untagged master commit | =make deps=, static | config parsing with comments |
+| =deps/tallow= | =v0.37.0= | not yet | Tallow plugins on suet (M4) |
+
+Dependencies are always built release with sanitizers off (=DEP_MAKEFLAGS=), even in a =DEBUG=1 ASAN=1= build of lattice. Pins change only deliberately; see [[file:../development/release.org][release.org]].
+
+* Public API
+
+The public headers, every function and the GIR notes are in [[file:api.org][api.org]].

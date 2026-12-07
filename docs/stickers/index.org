@@ -1,0 +1,62 @@
+#+title: Stickers and custom emoji
+#+description: Planned design (M4) for local sticker packs and MSC2545 image packs in lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+*Status: planned (M4).* The configuration options (=stickers.*=) are validated and documented today; the sticker store, import and pickers are not implemented yet. This page records the design the implementation must follow and will be updated in the same change that lands it.
+
+* Sources
+
+lattice offers images from two kinds of pack, merged in one picker:
+
+1. *Matrix packs* (MSC2545, the =im.ponies.*= event types FluffyChat, Cinny and others use):
+   - =im.ponies.user_emotes= in the user's account data: the personal pack, synced across the user's devices;
+   - =im.ponies.room_emotes= state events (one per state key) in a room: packs published by that room;
+   - =im.ponies.emote_rooms= in account data: the rooms whose packs the user enabled everywhere.
+   Room packs are offered when =stickers.show_room_packs= is true (default): packs of the current room plus the enabled rooms.
+2. *Local packs*: directories under =~/.local/share/lattice/stickers/= and each entry of =stickers.dirs=. Local packs are never published unless the user uploads them into a Matrix pack.
+
+Each image in a pack has a shortcode and a usage: =sticker= (sent as an =m.sticker= event), =emoticon= (inline custom emoji in a formatted body), or both.
+
+* Local pack format (planned)
+
+#+begin_example
+~/.local/share/lattice/stickers/
+└── cats/
+    ├── pack.yaml
+    ├── blep.webp
+    └── loaf.png
+#+end_example
+
+#+begin_src yaml
+# pack.yaml
+display_name: "Cats"
+usage: ["sticker", "emoticon"]   # default for every image
+images:
+  blep:
+    file: "blep.webp"
+    body: "a cat blepping"         # alt text sent with the sticker
+  loaf:
+    file: "loaf.png"
+    usage: ["sticker"]
+#+end_src
+
+A directory without =pack.yaml= is treated as a pack of every image file in it, shortcodes taken from file names.
+
+* Import and limits
+
+- Images larger than =stickers.max_size_kb= (default 512 KiB) are refused on import and when reading local packs.
+- Images are decoded at display size only, never at their declared full size; dimensions are bounded before decode.
+- Uploading a local pack image to a Matrix pack goes through matrix-glib's media upload (encrypted when the target room is encrypted), with =media.strip_metadata= applied.
+- Images in remote packs are =mxc://= URIs fetched only through matrix-glib's authenticated media path; no =http(s)://= image URL from a pack or event is ever fetched.
+
+* UI (planned)
+
+- A sticker picker in both frontends: pack tabs, search by shortcode, recent stickers. In the TUI, previews use the kitty or sixel protocol per =ui.tui.images=, or the shortcode when images are off.
+- Custom emoji in =:shortcode:= completion (=composer.emoji_completion=) and in reactions.
+- Creating and editing the personal pack and room packs (with the right power level), and enabling a room's pack globally.
+
+* Related
+
+- [[file:../configuration/options.org][options.org]], section =stickers=.
+- [[file:../../roadmap.org][roadmap.org]], M4.

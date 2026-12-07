@@ -1,0 +1,640 @@
+/* lattice-config-schema.c - every configuration option lattice knows
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Adding an option is one row here.  Then run `make config-files` to
+ * regenerate data/default-config.yaml and docs/configuration/options.org;
+ * test-config-schema fails until you do, so the shipped default config
+ * can never fall out of sync with what the program reads.
+ *
+ * Rows are ordered as they render: a section row precedes its children,
+ * and children are contiguous.  Secrets (tokens, passwords, keys) are
+ * never config options: they live in the secret store.
+ */
+
+#include "lattice.h"
+
+#include <string.h>
+#include <stdlib.h>
+
+#define S  LATTICE_CONFIG_TYPE_SECTION
+#define B  LATTICE_CONFIG_TYPE_BOOLEAN
+#define I  LATTICE_CONFIG_TYPE_INT
+#define T  LATTICE_CONFIG_TYPE_STRING
+#define E  LATTICE_CONFIG_TYPE_ENUM
+#define L  LATTICE_CONFIG_TYPE_STRING_LIST
+#define NF LATTICE_CONFIG_FLAG_NONE
+#define CM LATTICE_CONFIG_FLAG_COMMENTED
+#define RS LATTICE_CONFIG_FLAG_RESTART
+#define SC LATTICE_CONFIG_FLAG_SECURITY
+
+static const LatticeConfigOption schema[] = {
+	/* ── ui ─────────────────────────────────────────────────────────── */
+	{ "ui", S, NF, NULL, NULL, 0, 0, NULL,
+	  "User interface settings shared by every backend." },
+	{ "ui.backend", E, RS, "gtk4", "gtk4|gtk|tui", 0, 0, NULL,
+	  "Frontend started when --backend is not given. `gtk` is an alias of `gtk4`.\n"
+	  "Precedence: --backend, then $LATTICE_BACKEND, then this option.\n"
+	  "When this is left at the default and no display is available, lattice falls back to `tui` with a notice." },
+	{ "ui.theme", T, NF, "system", NULL, 0, 0, NULL,
+	  "Colour theme nick. Built in: system, light, dark, catppuccin-mocha, catppuccin-latte, gruvbox-dark, nord.\n"
+	  "User themes are *.css files in ~/.config/lattice/themes/; the file name (without .css) is the nick.\n"
+	  "The same theme colours both the GTK and the terminal backend." },
+	{ "ui.font", T, CM, "", NULL, 0, 0, "Inter 11",
+	  "Interface font as a Pango description. Empty uses the desktop font." },
+	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
+	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
+	{ "ui.chat_width", I, NF, "760", NULL, 360, 4000, NULL,
+	  "Maximum width of the message column in pixels (GTK); wider windows centre it." },
+	{ "ui.message_spacing", I, NF, "12", NULL, 0, 64, NULL,
+	  "Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI)." },
+	{ "ui.compact", B, NF, "false", NULL, 0, 0, NULL,
+	  "IRC-style compact layout: no bubbles, sender on every line." },
+	{ "ui.show_avatars", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show avatars beside messages and in the room list." },
+	{ "ui.time_format", E, NF, "24h", "24h|12h", 0, 0, NULL,
+	  "Clock format for message timestamps." },
+	{ "ui.show_read_receipts", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show who has read up to each message." },
+	{ "ui.show_typing", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show typing notifications from other users." },
+	{ "ui.show_hidden_events", B, NF, "false", NULL, 0, 0, NULL,
+	  "Show state events and events lattice cannot render (as their type)." },
+	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
+	  "Enable interface animations (GTK)." },
+	{ "ui.tui", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Terminal backend settings." },
+	{ "ui.tui.keymap", E, NF, "vi", "vi|emacs", 0, 0, NULL,
+	  "Key bindings for navigation and the composer." },
+	{ "ui.tui.images", E, NF, "auto", "auto|kitty|sixel|none", 0, 0, NULL,
+	  "Inline image protocol. `auto` detects kitty or sixel support and falls back to `none`." },
+	{ "ui.tui.mouse", B, NF, "true", NULL, 0, 0, NULL,
+	  "Enable mouse selection and scrolling." },
+	{ "ui.tui.room_list_width", I, NF, "28", NULL, 12, 80, NULL,
+	  "Width of the room list pane in columns." },
+
+	/* ── composer ───────────────────────────────────────────────────── */
+	{ "composer", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Message composer behaviour." },
+	{ "composer.send_on_enter", B, NF, "true", NULL, 0, 0, NULL,
+	  "Enter sends and Shift+Enter inserts a newline. When false, Ctrl+Enter sends." },
+	{ "composer.markdown", B, NF, "true", NULL, 0, 0, NULL,
+	  "Format outgoing messages from Markdown (sent with an HTML formatted_body)." },
+	{ "composer.emoji_completion", B, NF, "true", NULL, 0, 0, NULL,
+	  "Complete :shortcodes: to emoji while typing." },
+	{ "composer.spellcheck", B, NF, "true", NULL, 0, 0, NULL,
+	  "Spell-check the composer where the backend supports it." },
+	{ "composer.editor", T, CM, "", NULL, 0, 0, "emacsclient -t",
+	  "External editor command for composing long messages (Ctrl+G). Empty uses $VISUAL, then $EDITOR." },
+
+	/* ── notifications ──────────────────────────────────────────────── */
+	{ "notifications", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Desktop and terminal notifications." },
+	{ "notifications.enabled", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show notifications for messages that match your push rules." },
+	{ "notifications.show_content", B, SC, "false", NULL, 0, 0, NULL,
+	  "Include the message text in notifications. Off by default so decrypted content never reaches the notification daemon, lock screen or logs." },
+	{ "notifications.sound", B, NF, "true", NULL, 0, 0, NULL,
+	  "Play a sound with notifications." },
+	{ "notifications.mentions_only", B, NF, "false", NULL, 0, 0, NULL,
+	  "Only notify for mentions and direct messages." },
+
+	/* ── matrix ─────────────────────────────────────────────────────── */
+	{ "matrix", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Protocol and network settings." },
+	{ "matrix.sync_mode", E, RS, "auto", "auto|sliding|v2", 0, 0, NULL,
+	  "Sync API. `auto` uses simplified sliding sync (MSC4186) when the server advertises it, else /sync v2." },
+	{ "matrix.sync_timeout", I, NF, "30000", NULL, 1000, 120000, NULL,
+	  "Long-poll timeout for sync requests, in milliseconds." },
+	{ "matrix.lazy_load_members", B, NF, "true", NULL, 0, 0, NULL,
+	  "Lazy-load room members (much faster in large rooms)." },
+	{ "matrix.request_timeout", I, NF, "60", NULL, 5, 600, NULL,
+	  "Timeout for ordinary API requests, in seconds." },
+	{ "matrix.max_retries", I, NF, "5", NULL, 0, 50, NULL,
+	  "Retries for failed sends before a message is marked failed." },
+	{ "matrix.proxy", T, CM, "", NULL, 0, 0, "socks5://127.0.0.1:9050",
+	  "Proxy URI for all homeserver and media traffic (http://, https:// or socks5://). Empty uses the system proxy settings." },
+	{ "matrix.allow_insecure_loopback", B, SC, "false", NULL, 0, 0, NULL,
+	  "Allow plain http:// homeservers on loopback addresses only (local development servers). Never applies to other hosts." },
+
+	/* ── security ───────────────────────────────────────────────────── */
+	{ "security", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Encryption and privacy. Defaults are the strictest reasonable choice; loosening one asks for confirmation in the UI." },
+	{ "security.share_keys_with", E, SC, "verified", "verified|cross_signed|all", 0, 0, NULL,
+	  "Which devices receive room keys for messages you send.\n"
+	  "`verified`: devices you or your cross-signing verified. `cross_signed`: devices their owner cross-signed. `all`: every device (Matrix default, weakest)." },
+	{ "security.accept_forwarded_keys", E, SC, "own_verified", "own_verified|none", 0, 0, NULL,
+	  "Which forwarded room keys to accept. `own_verified`: only from your own verified devices. `none`: never." },
+	{ "security.warn_unverified_devices", B, NF, "true", NULL, 0, 0, NULL,
+	  "Warn before sending into a room where a member has an unverified device." },
+	{ "security.key_backup", B, NF, "true", NULL, 0, 0, NULL,
+	  "Back up room keys to the server (encrypted with your recovery key) so history survives losing devices." },
+	{ "security.secret_backend", E, RS, "libsecret", "libsecret|passphrase", 0, 0, NULL,
+	  "Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems)." },
+	{ "security.send_read_receipts", B, NF, "true", NULL, 0, 0, NULL,
+	  "Send public read receipts. When false, private receipts (m.read.private) are sent instead." },
+	{ "security.send_typing", B, NF, "true", NULL, 0, 0, NULL,
+	  "Send typing notifications." },
+	{ "security.url_previews", B, SC, "false", NULL, 0, 0, NULL,
+	  "Fetch link previews through your homeserver. Off by default: previews reveal the links you receive to the server, and are never fetched in encrypted rooms." },
+	{ "security.app_lock", B, NF, "false", NULL, 0, 0, NULL,
+	  "Require the passphrase to reopen lattice after it has been idle." },
+	{ "security.app_lock_timeout", I, NF, "15", NULL, 1, 1440, NULL,
+	  "Idle minutes before the app lock engages." },
+
+	/* ── media ──────────────────────────────────────────────────────── */
+	{ "media", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Images, files and the media cache." },
+	{ "media.auto_download_max_mb", I, NF, "10", NULL, 0, 1024, NULL,
+	  "Download images and files up to this size automatically, in MiB. 0 downloads nothing until clicked." },
+	{ "media.cache_max_mb", I, NF, "512", NULL, 16, 65536, NULL,
+	  "Maximum size of the (encrypted) media cache, in MiB." },
+	{ "media.strip_metadata", B, SC, "true", NULL, 0, 0, NULL,
+	  "Remove EXIF/GPS metadata from images before upload." },
+	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
+	  "Downscale large images before upload (the original can still be sent as a file)." },
+
+	/* ── plugins ────────────────────────────────────────────────────── */
+	{ "plugins", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants." },
+	{ "plugins.enabled", B, RS, "true", NULL, 0, 0, NULL,
+	  "Load plugins at start-up." },
+	{ "plugins.dirs", L, CM, "", NULL, 0, 0, "~/src/my-lattice-plugins",
+	  "Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory." },
+	{ "plugins.disabled", L, CM, "", NULL, 0, 0, "example-plugin",
+	  "Plugin ids never to load." },
+	{ "plugins.grants", L, CM, "", NULL, 0, 0, "reminder:send_messages",
+	  "Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands. Nothing is granted by default." },
+	{ "plugins.lua_max_instructions", I, NF, "10000000", NULL, 10000, 1000000000, NULL,
+	  "Instruction budget per Lua plugin call before it is aborted." },
+	{ "plugins.lua_max_memory_mb", I, NF, "64", NULL, 1, 4096, NULL,
+	  "Memory limit per Lua plugin, in MiB." },
+	{ "plugins.tallow_max_steps", I, NF, "10000000", NULL, 10000, 1000000000, NULL,
+	  "Step budget per Tallow (suet) plugin call before it is aborted." },
+	{ "plugins.tallow_max_memory_mb", I, NF, "64", NULL, 1, 4096, NULL,
+	  "Memory limit per Tallow plugin VM, in MiB." },
+
+	/* ── stickers ───────────────────────────────────────────────────── */
+	{ "stickers", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Sticker and custom emoji packs (MSC2545 im.ponies.* packs plus local packs)." },
+	{ "stickers.dirs", L, CM, "", NULL, 0, 0, "~/Pictures/stickers",
+	  "Extra directories of local packs, besides ~/.local/share/lattice/stickers." },
+	{ "stickers.show_room_packs", B, NF, "true", NULL, 0, 0, NULL,
+	  "Offer packs published in the current room and in rooms you enabled them from." },
+	{ "stickers.max_size_kb", I, NF, "512", NULL, 16, 8192, NULL,
+	  "Largest sticker image accepted on import, in KiB." },
+
+	/* ── logging ────────────────────────────────────────────────────── */
+	{ "logging", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Diagnostics. Logs never contain tokens, keys or message content." },
+	{ "logging.level", E, NF, "warning", "error|warning|info|debug", 0, 0, NULL,
+	  "Minimum level written to stderr and the log file." },
+	{ "logging.file", T, CM, "", NULL, 0, 0, "~/.local/state/lattice/lattice.log",
+	  "Also append logs to this file (created 0600). Empty logs to stderr only." },
+};
+
+/**
+ * lattice_config_schema_get_n_options:
+ *
+ * Returns: the number of schema entries, sections included
+ */
+guint
+lattice_config_schema_get_n_options(void)
+{
+	return G_N_ELEMENTS(schema);
+}
+
+/**
+ * lattice_config_schema_get_option:
+ * @index: entry index, < lattice_config_schema_get_n_options()
+ *
+ * Returns: (transfer none) (nullable): the entry, or %NULL out of range
+ */
+const LatticeConfigOption *
+lattice_config_schema_get_option(
+	guint index
+){
+	if (index >= G_N_ELEMENTS(schema))
+		return NULL;
+	return &schema[index];
+}
+
+/**
+ * lattice_config_schema_lookup:
+ * @key: a dotted option key
+ *
+ * Returns: (transfer none) (nullable): the entry for @key, or %NULL
+ */
+const LatticeConfigOption *
+lattice_config_schema_lookup(
+	const gchar *key
+){
+	guint i;
+
+	if (key == NULL)
+		return NULL;
+	for (i = 0; i < G_N_ELEMENTS(schema); i++)
+	{
+		if (strcmp(schema[i].key, key) == 0)
+			return &schema[i];
+	}
+	return NULL;
+}
+
+/*
+ * The option boxed type copies by identity: every instance is a static
+ * schema row, so there is nothing to duplicate or free.
+ */
+static gpointer
+option_copy(
+	gpointer boxed
+){
+	return boxed;
+}
+
+static void
+option_free(
+	gpointer boxed
+){
+	(void)boxed;
+}
+
+G_DEFINE_BOXED_TYPE(LatticeConfigOption, lattice_config_option, option_copy, option_free)
+
+/**
+ * lattice_config_option_validate:
+ * @option: a schema entry
+ * @value: (nullable): the value as YAML scalar text
+ * @error: return location for a #GError
+ *
+ * Checks that @value is acceptable for @option: booleans are `true` or
+ * `false`, ints parse fully and sit within min..max, enums are one of the
+ * choices.  Strings accept anything except embedded NULs (impossible in C
+ * text) and are not trimmed.  String lists are validated element-wise by
+ * the caller.
+ *
+ * Returns: %TRUE if valid
+ */
+gboolean
+lattice_config_option_validate(
+	const LatticeConfigOption  *option,
+	const gchar                *value,
+	GError                    **error
+){
+	g_return_val_if_fail(option != NULL, FALSE);
+
+	if (value == NULL && option->type != LATTICE_CONFIG_TYPE_SECTION)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG, "%s: missing value", option->key);
+		return FALSE;
+	}
+	switch (option->type)
+	{
+	case LATTICE_CONFIG_TYPE_SECTION:
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+		            "%s is a section and takes no value", option->key);
+		return FALSE;
+	case LATTICE_CONFIG_TYPE_BOOLEAN:
+		if (g_ascii_strcasecmp(value, "true") == 0 || g_ascii_strcasecmp(value, "false") == 0)
+			return TRUE;
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+		            "%s must be true or false, not \"%s\"", option->key, value);
+		return FALSE;
+	case LATTICE_CONFIG_TYPE_INT:
+		{
+			gint64 n;
+			gchar *end;
+
+			end = NULL;
+			n = g_ascii_strtoll(value, &end, 10);
+			if (*value == '\0' || end == NULL || *end != '\0')
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+				            "%s must be an integer, not \"%s\"", option->key, value);
+				return FALSE;
+			}
+			if (n < option->min || n > option->max)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+				            "%s must be between %" G_GINT64_FORMAT " and %" G_GINT64_FORMAT
+				            ", not %" G_GINT64_FORMAT, option->key, option->min, option->max, n);
+				return FALSE;
+			}
+			return TRUE;
+		}
+	case LATTICE_CONFIG_TYPE_ENUM:
+		{
+			g_auto(GStrv) choices = g_strsplit(option->choices, "|", -1);
+
+			if (g_strv_contains((const gchar * const *)choices, value))
+				return TRUE;
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+			            "%s must be one of %s, not \"%s\"", option->key, option->choices, value);
+			return FALSE;
+		}
+	case LATTICE_CONFIG_TYPE_STRING:
+	case LATTICE_CONFIG_TYPE_STRING_LIST:
+		return TRUE;
+	}
+	g_assert_not_reached();
+	return FALSE;
+}
+
+/* ── rendering ───────────────────────────────────────────────────────── */
+
+static guint
+key_depth(
+	const gchar *key
+){
+	guint depth;
+
+	depth = 0;
+	for (; *key != '\0'; key++)
+	{
+		if (*key == '.')
+			depth++;
+	}
+	return depth;
+}
+
+static const gchar *
+key_leaf(
+	const gchar *key
+){
+	const gchar *dot;
+
+	dot = strrchr(key, '.');
+	return dot != NULL ? dot + 1 : key;
+}
+
+/*
+ * yaml_scalar:
+ *
+ * Renders a default/example as a YAML scalar.  Strings are always quoted:
+ * that keeps "", "yes", "on" and "1.0" strings rather than letting a YAML
+ * 1.1 reader reinterpret them.
+ */
+static gchar *
+yaml_scalar(
+	LatticeConfigType  type,
+	const gchar       *text
+){
+	GString *out;
+	const gchar *p;
+
+	if (type != LATTICE_CONFIG_TYPE_STRING)
+		return g_strdup(text);
+	out = g_string_new("\"");
+	for (p = text; *p != '\0'; p++)
+	{
+		if (*p == '"' || *p == '\\')
+			g_string_append_c(out, '\\');
+		g_string_append_c(out, *p);
+	}
+	g_string_append_c(out, '"');
+	return g_string_free(out, FALSE);
+}
+
+static void
+append_doc_comment(
+	GString     *out,
+	const gchar *indent,
+	const gchar *doc
+){
+	g_auto(GStrv) lines = g_strsplit(doc, "\n", -1);
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++)
+		g_string_append_printf(out, "%s# %s\n", indent, lines[i]);
+}
+
+/**
+ * lattice_config_schema_render_yaml:
+ *
+ * Renders the complete, commented default configuration: every option is
+ * present, optional ones commented out with an example, and each carries
+ * its documentation, type and allowed values.  This is exactly the text
+ * of data/default-config.yaml and of `lattice --generate-yaml-config`.
+ *
+ * Returns: (transfer full): the YAML text
+ */
+gchar *
+lattice_config_schema_render_yaml(void)
+{
+	GString *out;
+	guint i;
+
+	out = g_string_new(NULL);
+	g_string_append(out,
+		"# lattice configuration\n"
+		"#\n"
+		"# Generated from the option schema (src/config/lattice-config-schema.c) by\n"
+		"# `make config-files`; `lattice --generate-yaml-config` prints the same text.\n"
+		"#\n"
+		"# lattice reads the first of: --config PATH, $LATTICE_CONFIG,\n"
+		"# $XDG_CONFIG_HOME/lattice/config.yaml (~/.config/lattice/config.yaml),\n"
+		"# each $XDG_CONFIG_DIRS/lattice/config.yaml, /etc/lattice/config.yaml.\n"
+		"# With none present it uses these built-in defaults.\n"
+		"#\n"
+		"# Settings changed in the app are written back here; your comments and\n"
+		"# layout are preserved.  Commented-out options show an example value and\n"
+		"# use the built-in default until you uncomment them.\n"
+		"#\n"
+		"# Secrets (access tokens, passwords, keys) never belong in this file: they\n"
+		"# are kept in your keyring.\n");
+
+	for (i = 0; i < G_N_ELEMENTS(schema); i++)
+	{
+		const LatticeConfigOption *o;
+		g_autofree gchar *indent = NULL;
+		gboolean commented;
+
+		o = &schema[i];
+		indent = g_strnfill(key_depth(o->key) * 2, ' ');
+		commented = (o->flags & LATTICE_CONFIG_FLAG_COMMENTED) != 0;
+
+		g_string_append_c(out, '\n');
+		if (o->type == LATTICE_CONFIG_TYPE_SECTION)
+		{
+			if (key_depth(o->key) == 0)
+				g_string_append(out, "# ────────────────────────────────────────────────────────────────────\n");
+			append_doc_comment(out, indent, o->doc);
+			g_string_append_printf(out, "%s%s:\n", indent, key_leaf(o->key));
+			continue;
+		}
+
+		append_doc_comment(out, indent, o->doc);
+		switch (o->type)
+		{
+		case LATTICE_CONFIG_TYPE_BOOLEAN:
+			g_string_append_printf(out, "%s# type: boolean, default: %s\n", indent, o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_INT:
+			g_string_append_printf(out, "%s# type: integer %" G_GINT64_FORMAT "..%" G_GINT64_FORMAT
+			                       ", default: %s\n", indent, o->min, o->max, o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_ENUM:
+			g_string_append_printf(out, "%s# one of: %s, default: %s\n", indent, o->choices, o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_STRING:
+			g_string_append_printf(out, "%s# type: string, default: \"%s\"\n", indent, o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_STRING_LIST:
+			g_string_append_printf(out, "%s# type: list of strings, default: empty\n", indent);
+			break;
+		case LATTICE_CONFIG_TYPE_SECTION:
+			break;
+		}
+
+		if (o->type == LATTICE_CONFIG_TYPE_STRING_LIST)
+		{
+			g_auto(GStrv) items = NULL;
+			const gchar *shown;
+			guint j;
+
+			shown = (commented && o->example != NULL) ? o->example : o->default_value;
+			items = g_strsplit(shown, ",", -1);
+			if (items[0] == NULL || *items[0] == '\0')
+			{
+				g_string_append_printf(out, "%s%s%s: []\n", indent, commented ? "# " : "", key_leaf(o->key));
+				continue;
+			}
+			g_string_append_printf(out, "%s%s%s:\n", indent, commented ? "# " : "", key_leaf(o->key));
+			for (j = 0; items[j] != NULL; j++)
+			{
+				g_autofree gchar *item = yaml_scalar(LATTICE_CONFIG_TYPE_STRING, g_strstrip(items[j]));
+
+				g_string_append_printf(out, "%s%s  - %s\n", indent, commented ? "# " : "", item);
+			}
+		}
+		else
+		{
+			g_autofree gchar *value = NULL;
+			const gchar *shown;
+
+			shown = (commented && o->example != NULL) ? o->example : o->default_value;
+			value = yaml_scalar(o->type, shown);
+			g_string_append_printf(out, "%s%s%s: %s\n", indent, commented ? "# " : "",
+			                       key_leaf(o->key), value);
+		}
+	}
+	return g_string_free(out, FALSE);
+}
+
+/**
+ * lattice_config_schema_render_org:
+ *
+ * Renders the option reference for docs/configuration/options.org.
+ *
+ * Returns: (transfer full): the org text
+ */
+gchar *
+lattice_config_schema_render_org(void)
+{
+	GString *out;
+	guint i;
+
+	out = g_string_new(
+		"#+title: Configuration options\n"
+		"#+description: Every lattice configuration option, generated from the schema\n"
+		"#+authors: Zach Podbielniak\n"
+		"#+created: 2026-12-07\n\n"
+		"Generated by =make config-files= from =src/config/lattice-config-schema.c=; do not edit by hand. "
+		"See [[file:index.org][the configuration guide]] for how the file is found, loaded and written back.\n");
+
+	for (i = 0; i < G_N_ELEMENTS(schema); i++)
+	{
+		const LatticeConfigOption *o;
+		g_autofree gchar *doc = NULL;
+
+		o = &schema[i];
+		doc = g_strdelimit(g_strdup(o->doc), "\n", ' ');
+		if (o->type == LATTICE_CONFIG_TYPE_SECTION)
+		{
+			g_string_append_printf(out, "\n%s =%s=\n\n%s\n", key_depth(o->key) == 0 ? "*" : "**", o->key, doc);
+			continue;
+		}
+		g_string_append_printf(out, "\n- =%s= :: %s\n", o->key, doc);
+		switch (o->type)
+		{
+		case LATTICE_CONFIG_TYPE_BOOLEAN:
+			g_string_append_printf(out, "  - Type: boolean; default =%s=\n", o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_INT:
+			g_string_append_printf(out, "  - Type: integer %" G_GINT64_FORMAT "..%" G_GINT64_FORMAT
+			                       "; default =%s=\n", o->min, o->max, o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_ENUM:
+			g_string_append_printf(out, "  - One of =%s=; default =%s=\n", o->choices, o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_STRING:
+			g_string_append_printf(out, "  - Type: string; default =\"%s\"=\n", o->default_value);
+			break;
+		case LATTICE_CONFIG_TYPE_STRING_LIST:
+			g_string_append(out, "  - Type: list of strings; default empty\n");
+			break;
+		case LATTICE_CONFIG_TYPE_SECTION:
+			break;
+		}
+		if (o->flags & LATTICE_CONFIG_FLAG_COMMENTED)
+			g_string_append_printf(out, "  - Optional; example =%s=\n", o->example != NULL ? o->example : "");
+		if (o->flags & LATTICE_CONFIG_FLAG_RESTART)
+			g_string_append(out, "  - Takes effect after a restart\n");
+		if (o->flags & LATTICE_CONFIG_FLAG_SECURITY)
+			g_string_append(out, "  - Security-relevant: loosening it asks for confirmation\n");
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* ── GEnum/GFlags registration ───────────────────────────────────────── */
+
+static const GEnumValue config_type_values[] = {
+	{ LATTICE_CONFIG_TYPE_SECTION, "LATTICE_CONFIG_TYPE_SECTION", "section" },
+	{ LATTICE_CONFIG_TYPE_BOOLEAN, "LATTICE_CONFIG_TYPE_BOOLEAN", "boolean" },
+	{ LATTICE_CONFIG_TYPE_INT, "LATTICE_CONFIG_TYPE_INT", "int" },
+	{ LATTICE_CONFIG_TYPE_STRING, "LATTICE_CONFIG_TYPE_STRING", "string" },
+	{ LATTICE_CONFIG_TYPE_ENUM, "LATTICE_CONFIG_TYPE_ENUM", "enum" },
+	{ LATTICE_CONFIG_TYPE_STRING_LIST, "LATTICE_CONFIG_TYPE_STRING_LIST", "string-list" },
+	{ 0, NULL, NULL }
+};
+
+static const GFlagsValue config_flags_values[] = {
+	{ LATTICE_CONFIG_FLAG_NONE, "LATTICE_CONFIG_FLAG_NONE", "none" },
+	{ LATTICE_CONFIG_FLAG_COMMENTED, "LATTICE_CONFIG_FLAG_COMMENTED", "commented" },
+	{ LATTICE_CONFIG_FLAG_RESTART, "LATTICE_CONFIG_FLAG_RESTART", "restart" },
+	{ LATTICE_CONFIG_FLAG_SECURITY, "LATTICE_CONFIG_FLAG_SECURITY", "security" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_config_type_get_type:
+ *
+ * Returns: the #GType of #LatticeConfigType
+ */
+GType
+lattice_config_type_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeConfigType"),
+		                                              config_type_values));
+	return (GType)id;
+}
+
+/**
+ * lattice_config_flags_get_type:
+ *
+ * Returns: the #GType of #LatticeConfigFlags
+ */
+GType
+lattice_config_flags_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_flags_register_static(g_intern_static_string("LatticeConfigFlags"),
+		                                               config_flags_values));
+	return (GType)id;
+}

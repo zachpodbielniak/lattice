@@ -1,0 +1,168 @@
+/* test-theme.c - built-in palettes, user themes, colour parsing
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#include <lattice.h>
+#include <glib/gstdio.h>
+#include <string.h>
+
+static gchar *
+theme_dir(void)
+{
+	gchar *dir = g_build_filename(g_get_tmp_dir(), "themes", NULL);
+
+	g_mkdir_with_parents(dir, 0700);
+	return dir;
+}
+
+/* Built-ins are complete, uniquely named and include the documented set. */
+static void
+test_builtins_complete(void)
+{
+	g_autofree gchar *empty = g_build_filename(g_get_tmp_dir(), "no-themes", NULL);
+	g_autoptr(GListModel) all = lattice_theme_list(empty);
+	const gchar *expected[] = { "system", "light", "dark", "catppuccin-mocha",
+	                            "catppuccin-latte", "gruvbox-dark", "nord", NULL };
+	guint i;
+
+	g_assert_cmpuint(g_list_model_get_n_items(all), ==, g_strv_length((gchar **)expected));
+	g_assert_true(g_list_model_get_item_type(all) == LATTICE_TYPE_THEME);
+	for (i = 0; i < g_list_model_get_n_items(all); i++)
+	{
+		g_autoptr(LatticeTheme) t = g_list_model_get_item(all, i);
+		g_auto(GStrv) missing = lattice_theme_get_missing_colors(t);
+		g_autofree gchar *nick_prop = NULL;
+
+		g_assert_cmpstr(lattice_theme_get_nick(t), ==, expected[i]);
+		if (missing[0] != NULL)
+			g_error("theme %s lacks %s", lattice_theme_get_nick(t), missing[0]);
+		g_object_get(t, "nick", &nick_prop, NULL);
+		g_assert_cmpstr(nick_prop, ==, expected[i]);
+	}
+	/* "system" keeps colours for the TUI but gives GTK nothing. */
+	{
+		g_autoptr(LatticeTheme) sys = g_list_model_get_item(all, 0);
+
+		g_assert_cmpstr(lattice_theme_get_css(sys), ==, "");
+		g_assert_nonnull(lattice_theme_get_color(sys, "view_bg_color"));
+	}
+}
+
+/* Hex parsing: #rgb expands, case folds, non-hex values are ignored. */
+static void
+test_color_parsing(void)
+{
+	g_autoptr(LatticeTheme) t = lattice_theme_new_from_css("x", "X", LATTICE_THEME_VARIANT_DARK,
+		"@define-color a #ABC;\n"
+		"@define-color b #10ff20;\n"
+		"@define-color c rgb(1,2,3);\n"
+		"@define-color d #12;\n"
+		"@define-color e #zzzzzz;\n"
+		"@define-color b #000001;\n");
+	guint8 r;
+	guint8 g;
+	guint8 bl;
+
+	g_assert_cmpstr(lattice_theme_get_color(t, "a"), ==, "#aabbcc");
+	g_assert_cmpstr(lattice_theme_get_color(t, "b"), ==, "#000001"); /* last wins */
+	g_assert_null(lattice_theme_get_color(t, "c"));
+	g_assert_null(lattice_theme_get_color(t, "d"));
+	g_assert_null(lattice_theme_get_color(t, "e"));
+	g_assert_true(lattice_theme_get_rgb(t, "a", &r, &g, &bl));
+	g_assert_cmpuint(r, ==, 0xaa);
+	g_assert_cmpuint(g, ==, 0xbb);
+	g_assert_cmpuint(bl, ==, 0xcc);
+	g_assert_false(lattice_theme_get_rgb(t, "nope", &r, &g, &bl));
+}
+
+/* User themes: header parsed, override a built-in, bad files skipped. */
+static void
+test_user_themes(void)
+{
+	g_autofree gchar *dir = theme_dir();
+	g_autofree gchar *mine = g_build_filename(dir, "sunset.css", NULL);
+	g_autofree gchar *over = g_build_filename(dir, "nord.css", NULL);
+	g_autofree gchar *bin = g_build_filename(dir, "broken.css", NULL);
+	g_autofree gchar *big = g_build_filename(dir, "huge.css", NULL);
+	g_autofree gchar *hidden = g_build_filename(dir, ".hidden.css", NULL);
+	g_autofree gchar *huge = g_strnfill(300 * 1024, 'a');
+	g_autoptr(GListModel) all = NULL;
+	g_autoptr(LatticeTheme) sunset = NULL;
+	g_autoptr(LatticeTheme) nord = NULL;
+	g_autoptr(LatticeTheme) broken = NULL;
+	guint i;
+
+	g_assert_true(g_file_set_contents(mine,
+		"/* lattice-theme: label=\"Sunset Glow\" variant=light */\n"
+		"@define-color view_bg_color #ffeedd;\n", -1, NULL));
+	g_assert_true(g_file_set_contents(over, "@define-color view_bg_color #010203;\n", -1, NULL));
+	g_assert_true(g_file_set_contents(bin, "\x00\x01\x02", 3, NULL));
+	g_assert_true(g_file_set_contents(big, huge, -1, NULL));
+	g_assert_true(g_file_set_contents(hidden, "@define-color x #000;\n", -1, NULL));
+
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	all = lattice_theme_list(dir);
+	g_test_assert_expected_messages();
+	g_assert_cmpuint(g_list_model_get_n_items(all), ==, 8); /* 7 built-in (nord replaced) + sunset */
+	for (i = 0; i < g_list_model_get_n_items(all); i++)
+	{
+		g_autoptr(LatticeTheme) t = g_list_model_get_item(all, i);
+
+		g_assert_cmpstr(lattice_theme_get_nick(t), !=, ".hidden");
+	}
+
+	/* Every lookup re-scans the directory, so the two bad files warn again. */
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	sunset = lattice_theme_lookup("sunset", dir);
+	g_test_assert_expected_messages();
+	g_assert_nonnull(sunset);
+	g_assert_cmpstr(lattice_theme_get_label(sunset), ==, "Sunset Glow");
+	g_assert_cmpint(lattice_theme_get_variant(sunset), ==, LATTICE_THEME_VARIANT_LIGHT);
+	g_assert_cmpstr(lattice_theme_get_color(sunset, "view_bg_color"), ==, "#ffeedd");
+
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	nord = lattice_theme_lookup("nord", dir);
+	g_test_assert_expected_messages();
+	g_assert_cmpstr(lattice_theme_get_color(nord, "view_bg_color"), ==, "#010203");
+	g_assert_cmpstr(lattice_theme_get_label(nord), ==, "nord");
+
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
+	broken = lattice_theme_lookup("broken", dir);
+	g_test_assert_expected_messages();
+	g_assert_null(broken);
+
+	g_unlink(mine);
+	g_unlink(over);
+	g_unlink(bin);
+	g_unlink(big);
+	g_unlink(hidden);
+}
+
+/* The structural CSS only uses named colours (so every palette applies). */
+static void
+test_structure_css(void)
+{
+	const gchar *css = lattice_theme_get_structure_css();
+
+	g_assert_nonnull(strstr(css, ".lattice-bubble"));
+	g_assert_null(strstr(css, "#"));
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/theme/builtins-complete", test_builtins_complete);
+	g_test_add_func("/theme/color-parsing", test_color_parsing);
+	g_test_add_func("/theme/user-themes", test_user_themes);
+	g_test_add_func("/theme/structure-css", test_structure_css);
+	return g_test_run();
+}

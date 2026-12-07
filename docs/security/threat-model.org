@@ -1,0 +1,88 @@
+#+title: Threat model
+#+description: Assets, adversaries, trust boundaries and mitigations for the lattice Matrix client
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+This is the client-side threat model. The protocol and cryptography side (Olm/Megolm, key handling, replay, forwarded keys, transport) is matrix-glib's, documented in =deps/matrix-glib/docs/security/threat-model.org=; lattice inherits its mitigations by routing every protocol and crypto operation through matrix-glib.
+
+* Assets
+
+| Asset | Where it lives | Impact if lost |
+|-------+----------------+----------------|
+| Access and refresh tokens (planned M1) | secret store (libsecret or passphrase-encrypted) | account takeover until revoked |
+| Device keys, Olm/Megolm state, cross-signing and backup keys | matrix-glib, pickled in its SQLCipher store | decryption and impersonation; see matrix-glib |
+| Store key and pickle keys | secret store | offline decryption of everything above |
+| Recovery key / passphrase (planned M2) | entered by the user, never stored by lattice | full account trust takeover |
+| Decrypted message content | memory, the timeline model, the encrypted media cache | confidentiality of conversations |
+| Metadata: rooms, members, read state, the links you receive | matrix-glib store, homeserver | privacy of the social graph and reading habits |
+| The user's configuration and themes | =~/.config/lattice/= (=0600= files, =0700= dirs) | integrity of security settings (a tampered config could loosen defaults) |
+| The developer's desktop session | the live display and session bus | an automated GUI run could act in the developer's session |
+
+* Adversaries
+
+1. *Malicious or compromised homeserver.* Controls every response: room state, display names, avatars, media, device lists, error messages. It can inject devices to receive room keys, serve crafted HTML and oversized media, and learn every link if previews are on. Primary adversary, shared with matrix-glib.
+2. *Malicious remote user.* Sends crafted messages through any homeserver: hostile =formatted_body= HTML, markup injection in names and bodies, terminal escape sequences, huge or malformed images and stickers, tracking images, spoofed mentions and replies.
+3. *Malicious plugin (planned M4).* Code the user installed from somewhere else: tries to read keys or tokens, exfiltrate messages, send as the user, hang the client or exhaust memory.
+4. *Local unprivileged attacker / other user.* Reads world-readable files, races temp files, or edits a shared config. Defeated by =0600= / =0700= permissions, atomic writes, the secret store and the encrypted store.
+5. *Shoulder surfer / lock screen observer.* Reads notifications. Defeated by =notifications.show_content: false= by default.
+6. *Network observer.* On-path; defeated by TLS (always verified, matrix-glib) and an optional proxy (=matrix.proxy=).
+7. *Supply-chain attacker.* Tampered submodules or dependencies. Mitigated by tag-pinned submodules bumped deliberately (=build(deps): ...=), =make check-submodules=, and matrix-glib's locked crate graph.
+8. *Our own automation.* An agent or test run that touches the developer's live display, keyring or config. Defeated by the hermetic test sandbox and =tools/lattice-headless.sh=.
+
+Out of scope: an attacker with code execution as the user (they can read the keyring and the running process), a compromised kernel, physical attacks on an unlocked session.
+
+* Trust boundaries
+
+#+begin_example
+ [homeserver / federation / other users]
+        │  untrusted
+        ▼
+ matrix-glib (TLS, parsers, E2EE, SQLCipher store)        ← protocol and crypto boundary
+        │  typed, decrypted events
+        ▼
+ liblattice models ── sanitizer (allowlist, planned) ── mxc-only media, size limits
+        │  safe display data
+        ├──────────────► frontends (GTK, TUI): escape before markup / terminal output
+        └──────────────► plugins (planned): sandboxed runtimes, capability-gated host API
+
+ [local files]  config.yaml, themes/*.css, style.css  ── validated, size-capped, never executed
+ [secrets]      libsecret / passphrase ── never in config, logs, errors, notifications
+ [developer]    live display, session bus ── never reached by tests or GUI automation
+#+end_example
+
+- *Network → lattice.* lattice never parses protocol data itself; it consumes matrix-glib's typed objects. Everything inside them that came from another user is still untrusted content.
+- *Content → display.* Formatted bodies pass an allowlist sanitizer; text is escaped before it reaches Pango markup or GTK CSS; the TUI strips control and escape characters; images are =mxc://= only, size-bounded and decoded at display size.
+- *lattice → plugins.* Plugins see only what their granted capabilities allow, through typed values; never tokens, keys, the store or the config.
+- *Files → lattice.* The config is validated against the schema (bad values fall back to defaults), theme files are capped at 256 KiB, must be UTF-8 without NUL bytes and are only scanned for colours; =~= expansion is the only path processing; nothing is passed to a shell.
+- *lattice → disk.* Config written atomically with =0600= into =0700= directories, never to system directories; conflict detection never overwrites a concurrent edit. Secrets go only to the secret store.
+- *lattice → logs, errors, notifications.* Nothing secret crosses, and no message content unless the user enabled =notifications.show_content=.
+- *Automation → developer session.* =make tests= runs under =env -i= with private XDG directories and no display; GUI runs only inside =tools/lattice-headless.sh= (see [[file:headless-testing.org][headless-testing.org]]).
+
+* Threats and mitigations
+
+| Threat | Mitigation | Status |
+|--------+------------+--------|
+| Secrets in the config file | no option can hold a secret; secrets only in the secret store | done (schema), store planned M1 |
+| Secrets or plaintext in logs and error messages | rule in AGENTS.md; logging documented as content-free | rule enforced in review |
+| Decrypted content on the lock screen | =notifications.show_content= defaults to =false=, flagged =SECURITY= | default done; confirmation dialog pending |
+| Room keys shared with injected devices | =security.share_keys_with: verified= by default | default done; enforcement with M1/M2 |
+| Forged history via forwarded keys | =security.accept_forwarded_keys: own_verified=; no looser value exists | default done; enforcement with M2 |
+| Link disclosure to the homeserver | =security.url_previews: false=; never in encrypted rooms | default done |
+| Location leak in uploaded photos | =media.strip_metadata: true= | default done; upload path M3 |
+| Plain HTTP to a remote homeserver | only loopback, only with =matrix.allow_insecure_loopback= | default done; transport in matrix-glib |
+| Script or markup injection through HTML | allowlist sanitizer; escape all literals; validate Pango markup | planned M3 |
+| Tracking pixels / IP leak through remote images | only =mxc://= through authenticated media | planned M3 |
+| Terminal escape injection in the TUI | strip control characters before drawing | planned with the TUI timeline (M3) |
+| Decompression bombs and huge images | size limits before decode, decode at display size | planned M3 |
+| Hostile plugin | LuaJIT without =io= / =os= / =ffi= / =jit= / =debug=; suet with =sandbox= and =restrict-gir=; instruction, step and memory limits; deny-by-default grants | planned M4 |
+| Plugin shadowing a frontend | registry refuses duplicate names and aliases | done |
+| Corrupt or partial config after a crash | atomic write (temp, fsync, rename) | done |
+| Overwriting a concurrent manual edit | SHA-256 conflict detection, =LATTICE_ERROR_CONFLICT= | done |
+| World-readable config or state | =0600= files, =0700= directories | done |
+| Writing to =/etc= | system configs are read, saved to the user path | done |
+| Malicious theme file | 256 KiB cap, UTF-8, no NUL, colours parsed only, never executed | done |
+| Shell injection via config values | values are data; only =~= expansion; no shell | done |
+| Memory corruption exploits | hardened build flags; ASan/UBSan in the release gate | done |
+| Tests touching real config, keyring, display or network | =env -i= sandbox, private XDG, no display | done |
+| GUI automation acting in the developer's session | headless mutter, private socket, runtime dir and bus; nothing exported | done |
+| Tampered dependencies | tag-pinned submodules, deliberate bumps, =check-submodules= | done |

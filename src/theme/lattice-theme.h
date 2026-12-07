@@ -1,0 +1,118 @@
+/* lattice-theme.h - colour themes shared by every backend
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_THEME_H
+#define LATTICE_THEME_H
+
+#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)
+#error "Only <lattice.h> can be included directly."
+#endif
+
+#include <gio/gio.h>
+#include "core/lattice-types.h"
+
+G_BEGIN_DECLS
+
+#define LATTICE_TYPE_THEME (lattice_theme_get_type ())
+
+G_DECLARE_FINAL_TYPE(LatticeTheme, lattice_theme, LATTICE, THEME, GObject)
+
+/**
+ * LatticeThemeVariant:
+ * @LATTICE_THEME_VARIANT_SYSTEM: follow the desktop's light/dark preference
+ * @LATTICE_THEME_VARIANT_LIGHT: a light palette
+ * @LATTICE_THEME_VARIANT_DARK: a dark palette
+ *
+ * Whether a theme is light, dark, or follows the desktop.
+ */
+typedef enum
+{
+	LATTICE_THEME_VARIANT_SYSTEM,
+	LATTICE_THEME_VARIANT_LIGHT,
+	LATTICE_THEME_VARIANT_DARK
+} LatticeThemeVariant;
+
+GType
+lattice_theme_variant_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_THEME_VARIANT (lattice_theme_variant_get_type ())
+
+LatticeTheme *
+lattice_theme_new_from_css(
+	const gchar          *nick,
+	const gchar          *label,
+	LatticeThemeVariant   variant,
+	const gchar          *css
+);
+
+LatticeTheme *
+lattice_theme_new_from_file(
+	const gchar  *path,
+	GError      **error
+);
+
+GListModel *
+lattice_theme_list(
+	const gchar *user_dir
+);
+
+LatticeTheme *
+lattice_theme_lookup(
+	const gchar *nick,
+	const gchar *user_dir
+);
+
+gchar *
+lattice_theme_get_user_dir(void);
+
+const gchar *
+lattice_theme_get_nick(
+	LatticeTheme *self
+);
+
+const gchar *
+lattice_theme_get_label(
+	LatticeTheme *self
+);
+
+LatticeThemeVariant
+lattice_theme_get_variant(
+	LatticeTheme *self
+);
+
+const gchar *
+lattice_theme_get_css(
+	LatticeTheme *self
+);
+
+const gchar *
+lattice_theme_get_color(
+	LatticeTheme *self,
+	const gchar  *name
+);
+
+gboolean
+lattice_theme_get_rgb(
+	LatticeTheme *self,
+	const gchar  *name,
+	guint8       *red,
+	guint8       *green,
+	guint8       *blue
+);
+
+gchar **
+lattice_theme_get_missing_colors(
+	LatticeTheme *self
+);
+
+const gchar *
+lattice_theme_get_structure_css(void);
+
+const gchar * const *
+lattice_theme_get_required_colors(void);
+
+G_END_DECLS
+
+#endif /* LATTICE_THEME_H */

@@ -1,0 +1,280 @@
+# Makefile - lattice: a Matrix client (liblattice + the `lattice` binary)
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# `make` builds deps, liblattice and lattice; `make tests` builds and runs
+# the hermetic suite; `make help` lists every target.
+
+ifneq ($(filter install-deps list-deps,$(MAKECMDGOALS)),)
+.PHONY: install-deps  ## Install build packages (fedora/debian/arch; refuses on ostree hosts)
+install-deps:
+	bash tools/lattice-install-deps.sh install $(DISTRO)
+.PHONY: list-deps  ## Print the build packages for this (or DISTRO=) distribution
+list-deps:
+	bash tools/lattice-install-deps.sh list $(DISTRO)
+else
+
+include config.mk
+
+GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shell \
+             git diff --quiet HEAD 2>/dev/null || echo -UNSTAGED)
+
+# ── liblattice sources (all logic lives here) ──────────────────────────
+LIB_SOURCES = \
+	src/core/lattice-error.c \
+	src/core/lattice-version.c \
+	src/core/lattice-app.c \
+	src/util/lattice-file.c \
+	src/config/lattice-config-schema.c \
+	src/config/lattice-config.c \
+	src/theme/lattice-theme.c \
+	src/backend/lattice-backend.c \
+	src/backend/lattice-backend-registry.c
+
+PUBLIC_HEADERS = \
+	src/lattice.h \
+	src/core/lattice-types.h \
+	src/core/lattice-version.h \
+	src/core/lattice-error.h \
+	src/core/lattice-app.h \
+	src/util/lattice-file.h \
+	src/config/lattice-config-schema.h \
+	src/config/lattice-config.h \
+	src/theme/lattice-theme.h \
+	src/backend/lattice-backend.h \
+	src/backend/lattice-backend-registry.h
+
+GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h
+
+# ── the binary: presentation only ──────────────────────────────────────
+CLIENT_SOURCES = clients/main.c \
+	$(if $(filter 1,$(GTK)),$(wildcard clients/gtk/*.c)) \
+	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c))
+
+LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
+CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
+TEST_SOURCES   = $(wildcard tests/test-*.c)
+TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
+
+.DEFAULT_GOAL := all
+
+ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
+ifneq ($(filter-out clean clean-all clean-deps,$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
+endif
+
+.PHONY: all  ## Build deps, liblattice (static, shared, .pc, GIR) and the lattice binary
+all: check-deps $(LIB_STATIC) $(LIB_SHARED) $(PC_FILE) $(BIN_TARGET) \
+     $(if $(filter 1,$(GIR)),$(TYPELIB_FILE))
+
+.PHONY: lib  ## Build liblattice only
+lib: $(LIB_STATIC) $(LIB_SHARED) $(PC_FILE)
+
+# ── generated headers ──────────────────────────────────────────────────
+$(OUTDIR)/lattice-version-generated.h: config.mk $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP)
+	@printf '%s\n' '/* Generated from config.mk -- do not edit. */' \
+		'#define LATTICE_MAJOR_VERSION ($(VERSION_MAJOR))' \
+		'#define LATTICE_MINOR_VERSION ($(VERSION_MINOR))' \
+		'#define LATTICE_MICRO_VERSION ($(VERSION_MICRO))' \
+		'#define LATTICE_VERSION_STRING "$(VERSION)"' \
+		'#define LATTICE_GIT_SHA "$(GIT_SHA)"' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
+
+# data/default-config.yaml embedded as a C string: the binary carries its
+# own defaults and `--generate-yaml-config` prints exactly this file.
+$(OUTDIR)/lattice-default-config.h: data/default-config.yaml | $(OBJ_DIRS_STAMP)
+	@echo 'static const gchar lattice_default_config_yaml[] =' > $@
+	@sed 's/\\/\\\\/g; s/"/\\"/g; s/^/"/; s/$$/\\n"/' $< >> $@
+	@echo ';' >> $@
+
+# ── dependencies ───────────────────────────────────────────────────────
+.PHONY: check-deps  ## Name any missing package or submodule instead of failing obscurely
+check-deps:
+	@missing=""; for p in $(LIB_PKG_DEPS); do pkg-config --exists $$p || missing="$$missing $$p"; done; \
+	if [ -n "$$missing" ]; then echo "lattice: missing pkg-config packages:$$missing" >&2; \
+		echo "lattice: 'make list-deps' prints the distribution package names" >&2; exit 1; fi
+	@for d in $(YAML_GLIB_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib; do \
+		test -f $$d/Makefile || { echo "lattice: $$d missing; run: git submodule update --init --recursive" >&2; exit 1; }; done
+
+$(YAML_GLIB_LIB):
+	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) lib
+
+$(MATRIX_GLIB_SO):
+	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
+
+# The shared dependency lives beside our outputs so `$ORIGIN` finds it.
+$(OUTDIR)/libmatrix-glib-1.0.so.0: $(MATRIX_GLIB_SO) | $(OBJ_DIRS_STAMP)
+	cp -L $< $@
+
+.PHONY: deps  ## Build the vendored dependencies
+deps: $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO)
+
+# ── liblattice ─────────────────────────────────────────────────────────
+$(LIB_STATIC): $(LIB_OBJECTS)
+	@rm -f $@
+	$(AR) rcs $@ $^
+
+# yaml-glib is linked in privately (--exclude-libs) so it never clashes
+# with a consumer's own copy; matrix-glib stays a shared library so the
+# Matrix GTypes exist once per process.
+$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0
+	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -Wl,--exclude-libs,libyaml-glib-1.0.a \
+		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LIB_LDFLAGS)
+	@ln -sf $(notdir $@) $(OUTDIR)/$(LIB_SONAME)
+	@ln -sf $(LIB_SONAME) $(OUTDIR)/$(LIB_BASENAME).so
+
+$(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
+	    -e 's|@VERSION@|$(VERSION)|' -e 's|@API_VERSION@|$(API_VERSION)|' $< > $@
+
+# ── the binary ─────────────────────────────────────────────────────────
+$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED)
+	$(CC) -o $@ $(CLIENT_OBJECTS) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie -Wl,-rpath,'$$ORIGIN' \
+		-L$(OUTDIR) -l:$(LIB_SONAME) $(LIB_PKG_LIBS) $(CLIENT_LIBS)
+
+# ── generated config files ─────────────────────────────────────────────
+$(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
+              $(OBJDIR)/lib/core/lattice-error.o | $(OBJ_DIRS_STAMP)
+	$(CC) $(LIB_CFLAGS) -o $@ $^ $(LIB_PKG_LIBS)
+
+.PHONY: config-files  ## Regenerate data/default-config.yaml and docs/configuration/options.org from the schema
+config-files: $(GENCONFIG)
+	$(GENCONFIG) --yaml data/default-config.yaml --org docs/configuration/options.org
+
+# ── introspection ──────────────────────────────────────────────────────
+$(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES)
+	LD_LIBRARY_PATH=$(OUTDIR) $(GIR_SCANNER) --quiet --warn-all --warn-error \
+		--namespace=$(GIR_NAMESPACE) --nsversion=$(API_VERSION) \
+		--identifier-prefix=Lattice --symbol-prefix=lattice \
+		--library=lattice-$(API_VERSION) --library-path=$(OUTDIR) \
+		--include=GLib-2.0 --include=GObject-2.0 --include=Gio-2.0 \
+		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 \
+		--c-include=lattice.h -DLATTICE_COMPILATION -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" \
+		-Isrc -I$(OUTDIR) -I$(YAML_GLIB_DIR)/src \
+		--output=$@ $(PUBLIC_HEADERS) $(LIB_SOURCES)
+
+$(TYPELIB_FILE): $(GIR_FILE)
+	$(GIR_COMPILER) --output=$@ $<
+
+.PHONY: gir  ## Build Lattice-1.0.gir and .typelib
+gir: $(TYPELIB_FILE)
+
+# ── tests ──────────────────────────────────────────────────────────────
+#
+# Builds AND runs every tests/test-*.c in a private HOME/XDG/TMPDIR (no
+# display, no keyring, no network), then checks every binary ran.
+.PHONY: tests test  ## Build and run the hermetic test suite (test is an alias)
+tests test: $(TEST_BINS)
+	@ran=0; failed=0; \
+	for t in $(TEST_BINS); do \
+		sandbox=$$(mktemp -d "$${TMPDIR:-/tmp}/lattice-test.XXXXXX"); \
+		mkdir -p "$$sandbox/home" "$$sandbox/tmp"; \
+		if env -i PATH="$$PATH" HOME="$$sandbox/home" TMPDIR="$$sandbox/tmp" \
+			XDG_CONFIG_HOME="$$sandbox/home/.config" XDG_DATA_HOME="$$sandbox/home/.local/share" \
+			XDG_CACHE_HOME="$$sandbox/home/.cache" XDG_CONFIG_DIRS="$$sandbox/etc-xdg" \
+			XDG_RUNTIME_DIR="$$sandbox/tmp" G_DEBUG=fatal-criticals \
+			LATTICE_TEST_SRCDIR="$(CURDIR)" $$t; then :; else failed=$$((failed + 1)); echo "FAIL: $$t"; fi; \
+		ran=$$((ran + 1)); rm -rf "$$sandbox"; \
+	done; \
+	expected=$(words $(TEST_BINS)); \
+	if [ $$ran -ne $$expected ]; then echo "tests: only $$ran of $$expected binaries ran" >&2; exit 1; fi; \
+	if [ $$failed -ne 0 ]; then echo "tests: $$failed of $$ran binaries failed" >&2; exit 1; fi; \
+	echo "tests: all $$ran binaries passed"
+
+# ── checks ─────────────────────────────────────────────────────────────
+#
+# Library first, enforced: the binary may not reach past liblattice into
+# matrix-glib, and the library may not touch a toolkit.
+.PHONY: layering-check  ## Fail if clients/ uses matrix-glib or src/ uses a toolkit
+layering-check:
+	@bad=0; \
+	if grep -rnE '#include *[<"](matrix-glib|core/matrix-|crypto/matrix-)' clients/; then \
+		echo "layering-check: clients/ must include only <lattice.h> and its toolkit" >&2; bad=1; fi; \
+	if grep -rnE '\bmatrix_[a-z_]+ *\(' clients/; then \
+		echo "layering-check: clients/ must not call matrix_* directly; add it to liblattice" >&2; bad=1; fi; \
+	if grep -rnE '#include *<(gtk|adwaita|ncurses|curses)' src/; then \
+		echo "layering-check: src/ (liblattice) must not include a toolkit header" >&2; bad=1; fi; \
+	if grep -rn 'LATTICE_COMPILATION' clients/; then \
+		echo "layering-check: clients/ must not define LATTICE_COMPILATION" >&2; bad=1; fi; \
+	exit $$bad
+
+# The scratch HOME is a fixed path inside this build tree (never a shell
+# variable), recreated empty on each run.
+GI_HOME = $(OUTDIR)/gi-home
+.PHONY: gi-check  ## Exercise Lattice-1.0.typelib from python3-gobject (no display)
+gi-check: $(TYPELIB_FILE)
+	@test -n "$(OUTDIR)" && rm -rf "$(GI_HOME)" && mkdir -p "$(GI_HOME)/config"
+	env -u DISPLAY -u WAYLAND_DISPLAY HOME=$(abspath $(GI_HOME)) XDG_CONFIG_HOME=$(abspath $(GI_HOME))/config \
+		GI_TYPELIB_PATH=$(CURDIR)/$(OUTDIR) LD_LIBRARY_PATH=$(CURDIR)/$(OUTDIR) \
+		python3 -I tests/gi/gi-smoke.py
+
+.PHONY: docs-check  ## Fail if a public header is not mentioned anywhere in docs/
+docs-check:
+	@bad=0; for h in $(PUBLIC_HEADERS); do b=$$(basename $$h); \
+		grep -rqF "$$b" docs || { echo "docs-check: $$b is not documented in docs/" >&2; bad=1; }; done; \
+	exit $$bad
+
+.PHONY: check-submodules  ## Warn when a submodule is not at the recorded commit
+check-submodules:
+	@git submodule status | awk '/^[+-]/ { print "warning: submodule " $$2 " is not at the recorded commit" }'
+
+# GUI runs NEVER touch the developer's live display: every one goes
+# through tools/lattice-headless.sh (headless mutter, private Wayland
+# socket, private runtime dir and service-less session bus; nothing is
+# exported to systemd or D-Bus activation environments).
+# HOME is the scratch dir too, so paths shown in the UI render as ~/...
+# and no developer path ends up in a committed image.
+SHOT_TMP = $(OUTDIR)/screenshot-home
+.PHONY: screenshots  ## Render docs/screenshots/*.png on a private headless display
+screenshots: $(BIN_TARGET)
+	@rm -rf $(SHOT_TMP) && mkdir -p $(SHOT_TMP)/.config/lattice docs/screenshots
+	tools/lattice-headless.sh env HOME=$(abspath $(SHOT_TMP)) XDG_CONFIG_HOME=$(abspath $(SHOT_TMP))/.config \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-welcome.png $(BIN_TARGET)
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' \
+		> $(SHOT_TMP)/.config/lattice/config.yaml
+	tools/lattice-headless.sh env HOME=$(abspath $(SHOT_TMP)) XDG_CONFIG_HOME=$(abspath $(SHOT_TMP))/.config \
+		LATTICE_SCREENSHOT_PREFS=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-mocha.png $(BIN_TARGET)
+	@rm -rf $(SHOT_TMP)
+
+.PHONY: version  ## Print the version from config.mk
+version:
+	@echo $(VERSION)
+
+.PHONY: run  ## Build and run lattice for interactive use on YOUR display (ARGS="--backend tui")
+run: all
+	$(BIN_TARGET) $(ARGS)
+
+# ── install ────────────────────────────────────────────────────────────
+.PHONY: install  ## Install lattice, liblattice, headers, .pc, GIR and data under PREFIX
+install: all
+	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR) \
+		$(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
+	install -m 0755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
+	install -m 0755 $(LIB_SHARED) $(DESTDIR)$(LIBDIR)/
+	ln -sf $(notdir $(LIB_SHARED)) $(DESTDIR)$(LIBDIR)/$(LIB_SONAME)
+	ln -sf $(LIB_SONAME) $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).so
+	install -m 0755 $(OUTDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(LIBDIR)/
+	install -m 0644 $(LIB_STATIC) $(PC_FILE:%=%) $(DESTDIR)$(LIBDIR)/
+	mv -f $(DESTDIR)$(LIBDIR)/$(notdir $(PC_FILE)) $(DESTDIR)$(PKGCONFIGDIR)/
+	cd src && for h in $(patsubst src/%,%,$(PUBLIC_HEADERS)); do \
+		install -D -m 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
+	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
+	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
+ifeq ($(GIR),1)
+	install -D -m 0644 $(GIR_FILE) $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE))
+	install -D -m 0644 $(TYPELIB_FILE) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
+endif
+
+.PHONY: uninstall  ## Remove what install put under PREFIX
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/lattice $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).* \
+		$(DESTDIR)$(LIBDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(PKGCONFIGDIR)/$(notdir $(PC_FILE))
+	rm -rf $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
+	rm -f $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE)) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
+
+include rules.mk
+
+endif

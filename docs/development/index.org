@@ -1,0 +1,28 @@
+#+title: Development
+#+description: Building, testing, releasing and screenshotting lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+Read [[file:../../AGENTS.md][AGENTS.md]] first: it holds the hard rules (security, library first, style, versioning, workflow). This directory is the practical how-to.
+
+- [[file:building.org][building.org]] — every make target and option, outputs, the vendored dependencies, generated files, GIR, install layout.
+- [[file:testing.org][testing.org]] — the hermetic sandbox, the four test binaries and what they cover, how to add tests.
+- [[file:release.org][release.org]] — version numbers, the release gate, tagging, submodule pins.
+- [[file:screenshots.org][screenshots.org]] — rendering =docs/screenshots/*.png= on a private headless display.
+
+* Workflow in one screen
+
+#+begin_src sh
+git worktree add trees/theme-fonts -b feat/theme-fonts
+cd trees/theme-fonts
+git submodule update --init --recursive
+# change src/ first (with tests), then clients/
+make && make tests && make layering-check && make docs-check
+git commit -m 'feat(theme): apply ui.font in the GTK frontend'
+#+end_src
+
+- Worktrees under =./trees/= (ignored), Conventional Commits, docs in the same change.
+- New option: schema row, then =make config-files=, then tests.
+- New public header: umbrella, =PUBLIC_HEADERS=, inclusion guard, [[file:../architecture/api.org][api.org]].
+- Zero warnings in every build, including =make DEBUG=1 ASAN=1 UBSAN=1 tests=.
+- GUI runs only through =tools/lattice-headless.sh=.

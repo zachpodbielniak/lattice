@@ -1,0 +1,113 @@
+#+title: Plugins
+#+description: Planned design (M4) for sandboxed Lua (LuaJIT) and Tallow (suet) plugins with deny-by-default capabilities
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+*Status: planned (M4).* Nothing in this page is implemented yet except the configuration options (=plugins.*=, validated and documented today), the error codes =LATTICE_ERROR_PLUGIN= and =LATTICE_ERROR_DENIED=, and the vendored =deps/tallow= submodule (not built yet). The design below is what the implementation must satisfy; details may change before it lands, and this page will be updated in the same change.
+
+* Goals
+
+- Let users automate and extend lattice (reminders, auto-replies, custom commands, filters, formatting) without forking it.
+- Treat every plugin as untrusted code: a plugin from the internet must not be able to read keys or tokens, exfiltrate messages it was not granted, hang the client or exhaust its memory.
+- Same plugin, both frontends: plugins talk to liblattice, never to a toolkit.
+
+* Runtimes
+
+| Runtime | Language | Engine | Limits (config) |
+|---------+----------+--------+-----------------|
+| =lua= | Lua 5.1 | LuaJIT, embedded | =plugins.lua_max_instructions= (default 10000000 per call), =plugins.lua_max_memory_mb= (default 64) |
+| =tallow= | Tallow | suet, the bytecode VM of =libtallow-suet= (=TallowSuet=, from =deps/tallow=) | =plugins.tallow_max_steps= (default 10000000 per call), =plugins.tallow_max_memory_mb= (default 64) |
+
+** Lua sandbox
+
+- Each plugin gets its own =lua_State=.
+- Only safe standard libraries are opened: base (without =dofile=, =loadfile=, =load= of bytecode, =collectgarbage= tuning, =getfenv= / =setfenv= on host tables), =string=, =table=, =math=, =coroutine= (and =bit=). The =io=, =os=, =ffi=, =jit=, =debug= and =package= libraries are never opened, so there is no file, process, FFI or native-module access from Lua.
+- An instruction budget per call, enforced from the host with a count hook; exceeding it aborts the call with =LATTICE_ERROR_PLUGIN=.
+- A memory limit per plugin, enforced by the host; exceeding it aborts the call.
+- Host API tables are read-only proxies; a plugin cannot replace another plugin's or lattice's functions.
+
+** Tallow sandbox
+
+- One =TallowSuet= VM per plugin, created with =sandbox= on and =restrict-gir= on with an empty GIR allowlist: no GIR namespaces, no foreign C outside the standard library.
+- No Tallow capability is granted (=fs=, =net=, =exec=, =env=, =ffi=, =gui=); the lattice host API is exposed as host functions instead, each gated by a lattice capability.
+- =max-steps= from =plugins.tallow_max_steps= (counted per call), =max-memory= from =plugins.tallow_max_memory_mb=. A limit, panic or denied request comes back from suet as a =GError= and never aborts lattice.
+
+* Discovery and manifest
+
+Plugins are directories, searched in order:
+
+1. each entry of =plugins.dirs= (=~= expanded with =lattice_path_expand()=);
+2. =~/.local/share/lattice/plugins/=;
+3. the system directory (=$(DATADIR)/lattice/plugins/=).
+
+The first plugin with a given id wins. Plugins listed in =plugins.disabled= are never loaded; =plugins.enabled: false= loads none (restart required).
+
+Each plugin directory holds a =plugin.yaml= manifest (planned format):
+
+#+begin_src yaml
+id: "reminder"                 # [a-z0-9-]+, unique; used in plugins.grants and plugins.disabled
+name: "Reminders"
+version: "1.0.0"
+description: "Remind me about a message later"
+runtime: "lua"                 # lua | tallow
+entry: "main.lua"              # relative to the plugin directory
+capabilities:                  # what it asks for; nothing is granted by asking
+  - "read_messages"
+  - "send_messages"
+  - "commands"
+hooks:
+  - "command"
+  - "timer"
+#+end_src
+
+The manifest is parsed with the same strictness as the config: unknown runtime, missing entry, an entry path escaping the plugin directory, or an invalid id refuses the plugin with =LATTICE_ERROR_PLUGIN= and a warning; the client keeps running.
+
+* Hooks
+
+Typed callbacks a plugin registers for. The host calls them with plain values (strings, numbers, tables or Tallow records), never with GObjects, tokens or keys.
+
+| Hook | Called when | Can |
+|------+-------------+-----|
+| =message-received= | a message is decrypted and added to a timeline | read it (needs =read_messages=), react through the host API |
+| =before-send= | the user sends from the composer | inspect and rewrite the body or cancel the send (needs =read_messages=) |
+| =command= | the user types =/<name>= registered by the plugin | handle the command (needs =commands=) |
+| =room-opened= | the user opens a room in a frontend | read room metadata |
+| =timer= | a timer the plugin scheduled fires | run periodic work |
+
+A hook call runs under the runtime's budget. A failing or over-budget call is logged (without message content), reported once in the UI, and the event continues as if the plugin were absent; a plugin that fails repeatedly is disabled for the session.
+
+* Capabilities
+
+Deny by default. A plugin receives a capability only when =plugins.grants= lists =plugin-id:capability=:
+
+#+begin_src yaml
+plugins:
+  grants:
+    - "reminder:read_messages"
+    - "reminder:send_messages"
+    - "reminder:commands"
+#+end_src
+
+| Capability | Allows |
+|------------+--------|
+| =read_messages= | receive message bodies in =message-received= and =before-send= |
+| =send_messages= | send messages, reactions and edits as the user |
+| =notify= | show a notification (subject to =notifications.*=) |
+| =storage= | a private key-value store for this plugin, inside lattice's data directory |
+| =network= | HTTP(S) requests through a host function (never raw sockets, never the homeserver session) |
+| =commands= | register =/commands= |
+
+A host function called without its capability fails with =LATTICE_ERROR_DENIED= (surfaced to the plugin as an error value it may handle). Capabilities requested in the manifest but not granted are shown to the user with a way to grant them; granting writes =plugins.grants= through =LatticeConfig= (comments kept).
+
+What no plugin ever gets, whatever it is granted: access tokens, passwords, device or room keys, recovery keys, the store or its key, the config file, other plugins' storage, the filesystem outside its own storage, processes, environment variables, FFI.
+
+* Errors
+
+- =LATTICE_ERROR_PLUGIN= — the plugin failed to load (bad manifest, syntax error) or a call failed (runtime error, instruction or step budget, memory limit).
+- =LATTICE_ERROR_DENIED= — the plugin asked for a capability it was not granted.
+
+* Related
+
+- [[file:../configuration/options.org][options.org]], section =plugins=, for every option.
+- [[file:../security/threat-model.org][threat-model.org]] for plugins as an adversary.
+- [[file:../../roadmap.org][roadmap.org]], M4.

@@ -1,0 +1,163 @@
+#+title: Backends
+#+description: The LatticeBackend contract, how the frontend is selected and when it falls back, and how to write a new backend
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+A *backend* is a frontend: something that presents a =LatticeApp= to a person. The =lattice= binary ships two, =gtk4= (GTK4/libadwaita, alias =gtk=) and =tui= (ncursesw). Both are subclasses of the abstract =LatticeBackend= (=lattice-backend.h=) registered in the app's =LatticeBackendRegistry= (=lattice-backend-registry.h=). Selection rules live in the library, not the binary: =clients/main.c= only collects the inputs.
+
+* The LatticeBackend contract
+
+=LatticeBackendClass= vfuncs:
+
+| Vfunc | Required | Default when unset | Contract |
+|-------+----------+--------------------+----------|
+| =get_name= | yes | (critical, =NULL=) | canonical, stable name used in =--backend=, =$LATTICE_BACKEND= and =ui.backend= ("gtk4", "tui") |
+| =get_aliases= | no | no aliases | zero-terminated array of extra accepted names ("gtk") |
+| =get_description= | no | empty string | one line for =--list-backends= |
+| =is_available= | no | available | whether it can run *here*, with a =GError= saying why not; must be cheap and side-effect free (no display connection, no terminal initialisation) |
+| =run= | yes | critical and exit status 1 | owns the main loop until the user quits; returns the process exit status |
+
+=run(self, app, argc, argv)= receives the =LatticeApp= (borrowed for the duration of the call) and the arguments =lattice= did not recognise. A backend is presentation only: it reads state from the app and its models, draws it, and turns input into liblattice calls. It never decides policy (what a setting means, what a key does to the data, whether a value is valid) and never calls matrix-glib (=make layering-check=).
+
+The public wrappers (=lattice_backend_get_name()=, =lattice_backend_run()=, ...) apply the defaults above; a missing required vfunc is never reported as success. =lattice_backend_matches()= compares a name case-insensitively against the canonical name and every alias.
+
+** The built-in backends
+
+| Name | Aliases | Available when | Class |
+|------+---------+----------------+-------|
+| =gtk4= | =gtk= | =WAYLAND_DISPLAY= or =DISPLAY= is set and non-empty (checked from the environment, not by opening the display) | =LatticeGtkBackend= in =clients/gtk/= |
+| =tui= | none | stdin and stdout are terminals, and =TERM= is set and not =dumb= | =LatticeTuiBackend= in =clients/tui/= |
+
+They are registered in that order (=gtk4= first), each only when compiled in (=GTK=1= / =TUI=1=). Registration order is fallback order.
+
+* Registration
+
+=lattice_backend_registry_register()= adds a reference to the backend. It fails with =LATTICE_ERROR_BACKEND= when the backend's name or any of its aliases already matches a registered backend (case-insensitively), so a later registration (a downstream tool, a plugin) can never shadow a built-in frontend. =lattice_backend_registry_lookup()= finds a backend by name or alias; =lattice_backend_registry_list()= returns them in registration order.
+
+* Selection
+
+=lattice_app_select_backend(app, cli_choice, notice, error)= gathers the app's inputs and calls =lattice_backend_registry_select()=:
+
+- =cli_choice=: the =--backend= value;
+- =env_choice=: =$LATTICE_BACKEND=;
+- =config_choice=: =ui.backend= (its schema default is ="gtk4"=, the value of =LATTICE_DEFAULT_BACKEND=);
+- =config_is_explicit=: =TRUE= only when the configuration was read from a file *and* that file sets =ui.backend= *and* the value is not the default string ="gtk4"=.
+
+** Precedence
+
+The first non-empty explicit choice decides (an empty string counts as unset):
+
+1. =--backend NAME=
+2. =$LATTICE_BACKEND=
+3. =ui.backend=, if explicit as defined above
+
+Names from =--backend= and =$LATTICE_BACKEND= are matched case-insensitively against names and aliases (so a downstream backend's name works there too). =ui.backend= is an enum in the schema: only =gtk4=, =gtk= and =tui=, exactly as written; any other value (including =GTK4=) is a load warning and the default applies.
+
+An explicit choice must name a registered backend that is available. Otherwise selection fails with =LATTICE_ERROR_BACKEND= and a message naming the source, for example =unknown backend "qt" (from --backend); this build has: see --list-backends= or =backend "gtk4" (from $LATTICE_BACKEND) cannot run here: no graphical display=. An explicit choice never silently becomes a different frontend.
+
+** Default and fallback
+
+With no explicit choice, lattice wants =ui.backend='s value if one is set, else =LATTICE_DEFAULT_BACKEND= (="gtk4"=):
+
+1. If the wanted backend is registered and available, it runs.
+2. Otherwise the first *other* registered backend that is available runs, and =notice= is set to =default backend "gtk4" is unavailable (<reason>); using "tui"= (the reason is the backend's =is_available= error, or "not built" when it is not registered). The binary prints the notice on stderr.
+3. If none is available: =LATTICE_ERROR_BACKEND=, =no usable backend: "gtk4" is unavailable and no other backend can run here= (or =is not built=). An empty registry ends here too.
+
+** Why "explicit" excludes the default value
+
+=lattice --generate-yaml-config= writes =backend: gtk4= into every generated config. If repeating the default counted as an explicit choice, every user who generated a config would lose the no-display fallback (an SSH session would fail instead of starting the TUI). So a config that says =gtk4= behaves like no config, while one that says =tui= is a real choice. Backends are compared, not strings: the alias =gtk= (in any case) names the same backend as =gtk4=, so =ui.backend: gtk= also keeps the fallback.
+
+** Examples
+
+| Inputs | Display | Result |
+|--------+---------+--------|
+| nothing | yes | =gtk4= |
+| nothing | no | =tui=, with a notice |
+| =ui.backend: gtk4= in the file | no | =tui=, with a notice (not explicit) |
+| =ui.backend: tui= in the file | yes | =tui= |
+| =ui.backend: gtk= in the file | no | falls back to =tui= with a notice (alias of the default) |
+| =$LATTICE_BACKEND=tui=, =ui.backend: gtk4= | yes | =tui= |
+| =--backend gtk=, =$LATTICE_BACKEND=tui= | yes | =gtk4= |
+| =--backend GTK4= | yes | =gtk4= (case-insensitive) |
+| =--backend gtk4= | no | error, no fallback |
+| =--backend qt= | any | error: unknown backend |
+
+These cases are pinned by =test-backend= (=/backend/precedence=, =/backend/fallback-only-for-default=, =/backend/errors=, =/app/selection=).
+
+* Writing a new backend
+
+A backend can live in the =lattice= binary (=clients/<name>/=) or in any downstream program linking liblattice.
+
+1. Declare a final type deriving from =LATTICE_TYPE_BACKEND=:
+
+   #+begin_src c
+   #define MY_TYPE_WEB_BACKEND (my_web_backend_get_type ())
+   G_DECLARE_FINAL_TYPE(MyWebBackend, my_web_backend, MY, WEB_BACKEND, LatticeBackend)
+
+   struct _MyWebBackend
+   {
+   	LatticeBackend  parent_instance;
+   	LatticeApp     *app; /* borrowed during run() */
+   };
+
+   G_DEFINE_FINAL_TYPE(MyWebBackend, my_web_backend, LATTICE_TYPE_BACKEND)
+   #+end_src
+
+2. Implement at least =get_name= and =run=; add =is_available= when the backend needs something the environment may lack:
+
+   #+begin_src c
+   static const gchar *
+   web_get_name(
+   	LatticeBackend *backend
+   ){
+   	(void)backend;
+   	return "web";
+   }
+
+   static gint
+   web_run(
+   	LatticeBackend  *backend,
+   	LatticeApp      *app,
+   	gint             argc,
+   	gchar          **argv
+   ){
+   	MyWebBackend *self;
+
+   	self = MY_WEB_BACKEND(backend);
+   	self->app = app;
+   	/* run the main loop, drawing what app exposes */
+   	self->app = NULL;
+   	return 0;
+   }
+
+   static void
+   my_web_backend_class_init(
+   	MyWebBackendClass *klass
+   ){
+   	LatticeBackendClass *backend_class;
+
+   	backend_class = LATTICE_BACKEND_CLASS(klass);
+   	backend_class->get_name = web_get_name;
+   	backend_class->run = web_run;
+   }
+   #+end_src
+
+3. Register it before selecting:
+
+   #+begin_src c
+   g_autoptr(LatticeBackend) web = g_object_new(MY_TYPE_WEB_BACKEND, NULL);
+
+   if (!lattice_backend_registry_register(lattice_app_get_backends(app), web, &error))
+   	g_warning("%s", error->message);
+   #+end_src
+
+4. For a backend in the =lattice= binary: add its constructor to =clients/clients.h= behind a =LATTICE_HAVE_<NAME>= define, register it in =register_builtin_backends()= in =clients/main.c= (after the existing ones unless it should take part in the fallback earlier), add the pkg-config detection and the source wildcard to =config.mk= and the =Makefile=, add its name to the =ui.backend= enum choices in the schema (then =make config-files=), and document it here.
+
+Rules for every backend:
+
+- Draw only what liblattice exposes; if something is missing, add it to the library first, with headless tests.
+- Theme from =lattice_app_get_theme()= and follow =notify::theme=.
+- Write settings through =LatticeConfig= setters and =lattice_config_save()=, and show errors (including =LATTICE_ERROR_CONFLICT=) to the user.
+- Ask for confirmation before loosening an option flagged =LATTICE_CONFIG_FLAG_SECURITY=.
+- Never put decrypted content or secrets anywhere the frontend does not control (window titles visible to other apps, notifications unless =notifications.show_content=, logs).
+- GUI backends are tested and screenshotted only through =tools/lattice-headless.sh=.

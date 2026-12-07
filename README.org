@@ -1,0 +1,184 @@
+#+title: lattice
+#+description: A library-first Matrix client for GLib/GObject: liblattice plus GTK4 and terminal frontends from one binary
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Overview
+
+lattice is a Matrix client written in gnu89 C for the GLib/GObject ecosystem, licensed AGPL-3.0-or-later. It is built *library first*: nearly everything (configuration, themes, frontend selection, and as they land accounts, sync, room and timeline models, commands, plugins and stickers) lives in =liblattice-1.0=, introspectable as =Lattice-1.0=. The =lattice= binary is presentation only: it draws liblattice with a GTK4/libadwaita frontend or an ncursesw terminal frontend, chosen with =--backend=.
+
+The protocol engine is [[file:deps/matrix-glib/README.org][matrix-glib]], a sibling library vendored under =deps/matrix-glib=. matrix-glib owns everything that talks to a homeserver or touches a key; lattice owns the client.
+
+Design goals, in order:
+
+1. *Security.* lattice renders content from strangers and holds end-to-end encryption state. Secrets never reach config files, logs, errors or notifications; defaults are the strictest reasonable choice; protocol and crypto go only through matrix-glib. See [[file:docs/security/index.org][docs/security]].
+2. *Library first.* One core, many presentations. The GTK and terminal frontends call the same functions, and any downstream program can drive liblattice from C or through GObject Introspection, or register a frontend of its own.
+3. *A config file people can live with.* One YAML file, fully commented, generated from a schema; settings changed in the UI are written back with the user's comments, layout and unknown keys preserved.
+
+* Status
+
+*v0.0.1: scaffold.* What exists today:
+
+- The build: GNU make three-file layout, hardened flags, =liblattice-1.0= (static, shared, pkg-config, GIR/typelib), the =lattice= binary, vendored dependencies as tag-pinned submodules.
+- Configuration: the option schema (single source of truth), a loader that never fails on a bad value, and a comment-preserving writer with atomic =0600= saves and conflict detection.
+- Themes: seven built-in palettes and user =.css= themes, shared by both frontends.
+- Backends: =LatticeBackend= and =LatticeBackendRegistry= with selection precedence and no-display fallback.
+- A GTK4/libadwaita shell (welcome page, room-list placeholder, preferences dialog with live theme switching) and a TUI shell (same layout, same theme, theme cycling).
+- Headless screenshots on a private display, and a hermetic GTest suite.
+
+matrix-glib is at v0.0.1, which provides the E2EE crypto provider layer only (vodozemac-backed Olm, Megolm, SAS and backup primitives). There is no HTTP transport, login or sync yet, so lattice cannot connect to a homeserver: the "Sign in" button is a placeholder. Sign-in arrives next, with the matrix-glib authentication milestone. The phases are in [[file:roadmap.org][roadmap.org]].
+
+* Screenshots
+
+Both are rendered by =make screenshots= on a private headless display (see [[file:docs/development/screenshots.org][screenshots.org]]).
+
+The welcome page with the default =system= theme:
+
+[[file:docs/screenshots/gtk-welcome.png]]
+
+The preferences dialog with the =catppuccin-mocha= theme:
+
+[[file:docs/screenshots/gtk-preferences-mocha.png]]
+
+* Planned features
+
+The target is feature parity with FluffyChat and Element, in both frontends:
+
+- Accounts: password, SSO and OIDC sign-in, multiple accounts, sync v2 and simplified sliding sync.
+- End-to-end encryption UX: SAS and QR verification, cross-signing bootstrap, key backup and recovery, device management, unverified-device warnings.
+- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages.
+- Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
+- Plugins in Lua (LuaJIT) and Tallow (suet), sandboxed with deny-by-default capabilities; sticker and emoji packs (local packs and MSC2545).
+- Spaces, polls, location, push rules, room directory and moderation, full settings parity.
+- MatrixRTC calls as a separate optional library.
+
+* Build dependencies
+
+Run =make list-deps= to print the packages for the detected distribution (or =make list-deps DISTRO=fedora|debian|arch=). =make install-deps= installs them on a mutable host and refuses on an ostree/bootc host. The lists come from =tools/lattice-install-deps.sh= and cover lattice and its submodules, including dependencies of planned layers.
+
+| Distribution | Packages |
+|--------------+----------|
+| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
+| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
+| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi gobject-introspection rust qrencode gstreamer gst-plugins-base= |
+
+For =make screenshots= and other headless GUI runs, also install =mutter= and =dbus-daemon= (Fedora names). =gtk4= / =libadwaita= and =ncursesw= are optional: without them the matching frontend is simply not built (=GTK=0= / =TUI=0=).
+
+** Immutable hosts (Immutablue, Silverblue, Hyacinth Macaw)
+
+On an ostree/bootc host the packages belong in the OS image build: take the Fedora list from =make list-deps DISTRO=fedora= and add it to the image. =make install-deps= refuses there and prints the list instead. A transient =bootc usr-overlay= can be used to test before the image is rebuilt, but only ever with the machine owner's explicit consent; nothing in this repository runs it.
+
+* Quick start
+
+#+begin_src sh
+git clone --recursive <lattice-url> lattice
+cd lattice
+make                                   # deps, liblattice and build/release/lattice
+make tests                             # hermetic test suite
+./build/release/lattice                # GTK frontend (falls back to the TUI with no display)
+./build/release/lattice --backend tui  # terminal frontend
+./build/release/lattice --generate-yaml-config > ~/.config/lattice/config.yaml
+#+end_src
+
+An existing clone without submodules: =git submodule update --init --recursive=. Debug and sanitizer build: =make DEBUG=1 ASAN=1 UBSAN=1 tests=. Every target and option: =make help=.
+
+* Command line
+
+From =clients/main.c=. Unknown options are ignored by lattice and passed on to the frontend (GTK's own options, for example).
+
+| Option | Argument | Effect |
+|--------+----------+--------|
+| =-b=, =--backend= | =NAME= | frontend to run: =gtk4= (alias =gtk=) or =tui=; case-insensitive |
+| =-c=, =--config= | =PATH= | read configuration from =PATH= instead of searching; the file must exist |
+| =--generate-yaml-config= | | print the complete, commented default configuration and exit |
+| =--list-backends= | | list the frontends in this build and whether they can run here |
+| =--list-themes= | | list built-in and user themes, marking the active one |
+| =-V=, =--version= | | print the version and git revision and exit |
+| =--license= | | print the license and exit |
+| =-h=, =--help= | | usage with examples |
+
+Environment: =LATTICE_BACKEND= selects the frontend (after =--backend=), =LATTICE_CONFIG= names the config file. Details in [[file:docs/getting-started/cli.org][docs/getting-started/cli.org]].
+
+* Configuration
+
+lattice reads the first of these that exists, else uses its built-in defaults:
+
+1. =--config PATH=
+2. =$LATTICE_CONFIG=
+3. =$XDG_CONFIG_HOME/lattice/config.yaml= (normally =~/.config/lattice/config.yaml=)
+4. each =$XDG_CONFIG_DIRS= entry's =lattice/config.yaml=
+5. =/etc/lattice/config.yaml=
+
+A missing =--config= or =$LATTICE_CONFIG= file is an error, never a silent fallback. Invalid values fall back to their default with a warning on stderr; unknown keys are kept. Settings changed in the app are saved to the user path (never to =/etc=) with comments preserved. Secrets never go in this file. The guide is [[file:docs/configuration/index.org][docs/configuration]]; every option is listed in [[file:docs/configuration/options.org][options.org]].
+
+* Themes
+
+One theme colours both frontends. Built in: =system= (follow the desktop), =light=, =dark=, =catppuccin-mocha=, =catppuccin-latte=, =gruvbox-dark=, =nord=. Select one with =ui.theme=, the GTK preferences dialog, or =t= in the TUI.
+
+A user theme is a =.css= file in =~/.config/lattice/themes/=; the file name without =.css= is its nick (a file named like a built-in replaces it). An optional first-line header sets the label and variant, and =@define-color= lines set the palette:
+
+#+begin_src css
+/* lattice-theme: label="Sunset Glow" variant=light */
+@define-color view_bg_color #ffeedd;
+@define-color accent_color #d9480f;
+#+end_src
+
+Additional GTK CSS can go in =~/.config/lattice/style.css=, loaded above the theme. Colour names and the terminal mapping: [[file:docs/themes/index.org][docs/themes]].
+
+* Using liblattice
+
+From C, through pkg-config =lattice-1.0= and the single header =<lattice.h>=:
+
+#+begin_src c
+#include <lattice.h>
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+
+	/* search the standard paths; built-in defaults if none exists */
+	config = lattice_config_load(NULL, &error);
+	if (config == NULL)
+	{
+		g_printerr("%s\n", error->message);
+		return 1;
+	}
+	app = lattice_app_new(config);
+	g_print("lattice %s, theme %s\n", lattice_get_version(),
+	        lattice_theme_get_nick(lattice_app_get_theme(app)));
+	return 0;
+}
+#+end_src
+
+#+begin_src sh
+gcc -std=gnu89 example.c $(pkg-config --cflags --libs lattice-1.0)
+#+end_src
+
+Through GObject Introspection (namespace =Lattice-1.0=), for example from Python:
+
+#+begin_src python
+import gi
+gi.require_version('Lattice', '1.0')
+from gi.repository import Lattice
+
+config: Lattice.Config = Lattice.Config.load(None)
+app: Lattice.App = Lattice.App.new(config)
+print(app.get_theme().get_label())
+#+end_src
+
+The API overview is [[file:docs/architecture/api.org][docs/architecture/api.org]].
+
+* Documentation
+
+- [[file:AGENTS.md][AGENTS.md]] — the hard rules for contributors and agents (security, layering, style, versioning).
+- [[file:docs/index.org][docs/index.org]] — the documentation tree.
+- [[file:roadmap.org][roadmap.org]] — what is done and what comes next.
+
+* License
+
+Copyright (C) 2026 Zach Podbielniak. lattice is free software under the GNU Affero General Public License, version 3 or (at your option) any later version. See [[file:LICENSE][LICENSE]]. Report security issues privately to the maintainer, never in a public issue.

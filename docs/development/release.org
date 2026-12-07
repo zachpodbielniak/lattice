@@ -1,0 +1,91 @@
+#+title: Releases and versioning
+#+description: How lattice versions are bumped, gated, tagged and pushed, and how submodule pins are changed
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+The policy is the "Versioning and git tags" section of [[file:../../AGENTS.md][AGENTS.md]]; this page is the procedure.
+
+* Version numbers
+
+- The release version lives in =config.mk=: =VERSION_MAJOR=, =VERSION_MINOR=, =VERSION_MICRO= (=VERSION= joins them). =make version= prints it. The build generates =lattice-version-generated.h= from it, so =LATTICE_CHECK_VERSION()=, =lattice_get_version()= and =lattice --version= always agree with =config.mk=.
+- =v0.0.1= is the baseline: the scaffold (config, themes, backends, GTK and TUI shells).
+- Separate from the release version, and changed only with an incompatible API generation: =API_VERSION= (=1.0=), the soname =liblattice-1.0.so.<MAJOR>=, the pkg-config name =lattice-1.0= and the GIR namespace =Lattice-1.0=.
+
+* Which number to bump
+
+| Bump | When |
+|------+------|
+| none | the landing touches only docs, tests or tooling (=docs=, =test=, =ci=, =chore=); it rides along with the next release |
+| micro | anything else that changes what is built: fixes, patches, small features, new options, polish, refactors, build changes |
+| minor (micro to 0) | a major feature (a milestone from [[file:../../roadmap.org][roadmap.org]], a new backend), or any compatibility break: the C API or ABI of liblattice, the GIR API, =LatticeError= codes or meanings, config keys (renamed, removed, retyped, changed meaning), CLI options or output, the plugin API or manifest, the theme file format |
+| major | only with the user's explicit approval |
+
+One bump per landing, the highest kind it contains: a run of commits that lands together bumps once.
+
+* The release gate
+
+Run before every tag; every step must pass with *zero warnings*:
+
+#+begin_src sh
+make clean all
+make tests
+make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
+make GTK=0 TUI=0 clean lib
+make layering-check
+make docs-check
+make gir
+#+end_src
+
+The =GTK=0 TUI=0= build proves liblattice has no toolkit dependency. =make clean= removes only one build type, so the gate rebuilds release, debug and the toolkit-free release explicitly. A problem a later gate run finds is fixed in its own change and released as its own micro.
+
+* Releasing a worktree merge (the usual case)
+
+#+begin_src sh
+git switch master
+git merge --no-ff --no-commit feat/<topic>
+$EDITOR config.mk                    # bump VERSION_MINOR or VERSION_MICRO
+# run the release gate
+git commit                           # e.g. "feat: theme fonts (v0.0.2)"
+git tag -a v0.0.2 -m 'v0.0.2'
+git push origin master v0.0.2
+git worktree remove trees/<topic>
+#+end_src
+
+The bump happens in the merge commit itself, so the tag marks the merge and the branch never carries a version.
+
+* Releasing directly on master
+
+Bump =config.mk= in the change's own commit (or the last commit of a run), run the gate, tag that commit, and push it together with the tag.
+
+* Tag rules
+
+- Annotated tags =v<MAJOR>.<MINOR>.<MICRO>=, on a commit whose =config.mk= matches the tag, after the gate passed.
+- Every landing that changes the build is released at once: bumped, tagged and pushed with its tag. Nothing that changes the build waits on master untagged.
+- A version bump is always pushed together with its tag. Other pushes wait for the user to ask.
+- *Never move or delete a pushed tag.* A broken release is fixed by the next micro.
+
+* Submodule pins
+
+| Submodule | Pin |
+|-----------+-----|
+| =deps/matrix-glib= | =v0.0.1= |
+| =deps/orm-glib= | =v0.2.1= |
+| =deps/tallow= | =v0.37.0= |
+| =deps/yaml-glib= | untagged master commit (until yaml-glib tags a release) |
+
+Rules:
+
+- Submodules are pinned to upstream tags and bumped deliberately, one dependency per commit:
+
+  #+begin_src sh
+  git -C deps/matrix-glib fetch --tags
+  git -C deps/matrix-glib checkout v0.1.0
+  git add deps/matrix-glib
+  # run the full release gate against the new pin
+  git commit -m 'build(deps): matrix-glib v0.1.0 -- sync and auth for M1'
+  #+end_src
+
+- A pin bump changes what is built, so it is released like any other change (a micro, or a minor if it brings a lattice compatibility break).
+- *Upstream first.* A change lattice needs in matrix-glib, tallow, yaml-glib or orm-glib lands in that project first, following its own =AGENTS.md=, is tagged there, and is then pinned here. Never commit a patch inside a submodule from lattice.
+- orm-glib is consumed by matrix-glib too (=ORM_GLIB_DIR= points at lattice's copy); keep its pin compatible with the version matrix-glib pins.
+- =make check-submodules= warns when a checkout is not at the recorded commit; run it before the gate.

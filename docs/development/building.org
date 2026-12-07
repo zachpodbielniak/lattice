@@ -1,0 +1,114 @@
+#+title: Building
+#+description: Make targets, options, outputs, vendored dependencies, generated files, GIR and install layout of lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* The three-file Makefile
+
+| File | Holds |
+|------+-------|
+| =config.mk= | project and version, install paths, toolchain, warnings, hardening, =DEBUG= / =ASAN= / =UBSAN=, pkg-config dependencies, vendored dependency paths, frontend detection, library names, GIR settings, combined flags |
+| =rules.mk= | generic rules: object directories, the flags stamp, library / client / test object rules, =clean=, =clean-deps=, =clean-all=, =help= |
+| =Makefile= | source lists, public headers, generated headers, targets |
+
+GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled before =config.mk= is included, so they work without any library installed.
+
+* Targets
+
+=make help= prints this list from the =.PHONY: target ## description= lines, so it is always current.
+
+| Target | Does |
+|--------+------|
+| =all= (default) | =check-deps=, then liblattice static and shared, the =.pc=, the =lattice= binary, and the typelib when =GIR=1= |
+| =lib= | liblattice only (static, shared, =.pc=) |
+| =deps= | build the vendored yaml-glib (static) and matrix-glib (shared) |
+| =check-deps= | name any missing pkg-config package or uninitialised submodule |
+| =tests= / =test= | build and run every =tests/test-*.c= in the hermetic sandbox (see [[file:testing.org][testing.org]]) |
+| =gir= | =Lattice-1.0.gir= and =Lattice-1.0.typelib= |
+| =gi-check= | run =tests/gi/gi-smoke.py= against the typelib with python3-gobject, a scratch =HOME= / =XDG_CONFIG_HOME= under =build/= and no display |
+| =config-files= | regenerate =data/default-config.yaml= and =docs/configuration/options.org= from the schema |
+| =layering-check= | fail if =clients/= uses matrix-glib or =LATTICE_COMPILATION=, or =src/= includes a toolkit |
+| =docs-check= | fail if a public header's file name appears nowhere under =docs/= |
+| =check-submodules= | warn when a submodule is not at the recorded commit |
+| =screenshots= | render =docs/screenshots/*.png= on a private headless display (see [[file:screenshots.org][screenshots.org]]) |
+| =version= | print the version from =config.mk= |
+| =run= | build and run =lattice $(ARGS)= on *your* display; interactive use by a human only |
+| =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured) |
+| =install-deps= / =list-deps= | install or print the distribution's build packages (=DISTRO=fedora=, =debian=, =arch=); =install-deps= refuses on ostree/bootc hosts |
+| =clean= | remove this build type's output (=build/release= or =build/debug=); deps kept |
+| =clean-deps= | clean the vendored dependencies |
+| =clean-all= | everything, deps included |
+| =help= | list targets and options |
+
+* Options
+
+| Option | Default | Effect |
+|--------+---------+--------|
+| =GTK=0= or =GTK=1= | 1 if =gtk4= and =libadwaita-1= are found by pkg-config | build the GTK frontend (=-DLATTICE_HAVE_GTK=1=) |
+| =TUI=0= or =TUI=1= | 1 if =ncursesw= is found | build the terminal frontend (=-DLATTICE_HAVE_TUI=1=) |
+| =GIR=0= or =GIR=1= | 1 if =g-ir-scanner= exists, forced 0 under =ASAN= / =UBSAN= | build the GIR and typelib |
+| =DEBUG=1= | 0 | =-O0 -g3 -DLATTICE_DEBUG=, output in =build/debug/=; release is =-O2 -g -DNDEBUG -D_FORTIFY_SOURCE=3= |
+| =ASAN=1= | 0 | AddressSanitizer |
+| =UBSAN=1= | 0 | UndefinedBehaviorSanitizer, non-recoverable |
+| =PREFIX= | =/usr/local= | install prefix; also =BINDIR=, =LIBDIR= (=$(PREFIX)/lib64=), =INCLUDEDIR=, =DATADIR=, =SYSCONFDIR= (=/etc=) |
+| =ARGS= | empty | arguments for =make run= |
+
+Objects depend on a flags stamp (=build/<type>/.build-flags=) holding the compiler, the library and client flags and the =GTK= / =TUI= choice, so switching any option rebuilds what it affects. Header dependencies come from =-MMD -MP=.
+
+* Compiler flags
+
+- =-std=gnu89=, =-Wall -Wextra -Wformat=2 -Wformat-security -Wshadow -Wmissing-prototypes -Wstrict-prototypes -Wnull-dereference=; =-Wno-unused-parameter= is the single standing exception. Zero warnings is the rule.
+- Hardening, never removed: =-fstack-protector-strong -fstack-clash-protection=, =-fcf-protection=full= (x86_64), =-mbranch-protection=standard= (aarch64), =-D_FORTIFY_SOURCE=3= (release), =-Wl,-z,relro,-z,now -Wl,-z,noexecstack=, =-fPIC= for every object and =-pie= for the binary.
+- Library objects get =-DLATTICE_COMPILATION -DG_LOG_DOMAIN="Lattice"=, the yaml-glib and matrix-glib include paths (as =-isystem=), =LATTICE_SYSCONFDIR= and =LATTICE_DATADIR=.
+- Client objects get =-DG_LOG_DOMAIN="LatticeClient"=, the toolkit flags and nothing private: no =LATTICE_COMPILATION=, no matrix-glib include path.
+- System include paths are passed as =-isystem= so third-party headers cannot break the zero-warning rule.
+- =GLIB_VERSION_MIN_REQUIRED= is GLib 2.80.
+
+* Outputs
+
+Under =build/release/= (or =build/debug/=):
+
+| File | What |
+|------+------|
+| =liblattice-1.0.a= | static library |
+| =liblattice-1.0.so.0.0.1=, =liblattice-1.0.so.0=, =liblattice-1.0.so= | shared library (soname =liblattice-1.0.so.0=, =-rpath '$ORIGIN'=) |
+| =libmatrix-glib-1.0.so.0= | copied from =deps/matrix-glib/build/release/= so =$ORIGIN= finds it |
+| =lattice-1.0.pc= | pkg-config file from =lattice.pc.in= |
+| =Lattice-1.0.gir=, =Lattice-1.0.typelib= | introspection data (=GIR=1=) |
+| =lattice= | the binary (=-rpath '$ORIGIN'=) |
+| =lattice-genconfig= | build tool for =make config-files= |
+| =lattice-version-generated.h= | version macros from =config.mk= and the git SHA |
+| =lattice-default-config.h= | =data/default-config.yaml= as a C string |
+| =obj/= | objects and dependency files |
+| =tests/= | test binaries (=-rpath '$ORIGIN/..'=) |
+
+* Generated files
+
+| File | Generated from | By | Checked in |
+|------+----------------+----+------------|
+| =lattice-version-generated.h= | =VERSION_*= in =config.mk=, =git rev-parse= (=-UNSTAGED= for a dirty tree) | every build (rewritten only when it changes) | no |
+| =lattice-default-config.h= | =data/default-config.yaml= | every build (=sed= into a C string) | no |
+| =data/default-config.yaml= | the schema | =make config-files= | yes |
+| =docs/configuration/options.org= | the schema | =make config-files= | yes |
+| =docs/screenshots/*.png= | the GTK frontend | =make screenshots= | yes |
+
+The two checked-in schema outputs are verified by =test-config-schema=; never edit them by hand.
+
+* Vendored dependencies
+
+The submodules under =deps/= are built by lattice's make with =DEBUG=0 ASAN=0 UBSAN=0= regardless of lattice's own options: their trees are theirs to debug.
+
+- *yaml-glib* — =make -C deps/yaml-glib lib= produces =libyaml-glib-1.0.a=, linked into liblattice with =-Wl,--exclude-libs,libyaml-glib-1.0.a= (private).
+- *matrix-glib* — =make -C deps/matrix-glib ORM_GLIB_DIR=<abs>/deps/orm-glib GIR=0 all= produces =libmatrix-glib-1.0.so.0=, which liblattice links as a shared library. Building it needs its own dependencies (Rust for the vodozemac shim, OpenSSL, SQLCipher); see its =README.org=.
+- *orm-glib* — not built by lattice directly; matrix-glib builds it from =deps/orm-glib=.
+- *tallow* — vendored for the M4 plugin runtime; =config.mk= already records the sub-make options (=HAVE_GMP=0 HAVE_DEX=0 LUA=none GCCJIT=0=), but nothing builds it yet.
+
+Why matrix-glib is shared and yaml-glib private: [[file:../architecture/index.org][architecture]].
+
+* Introspection
+
+=make gir= runs =g-ir-scanner= over the public headers and library sources with =--warn-all --warn-error= (any missing or wrong annotation fails the build), namespace =Lattice=, version =1.0=, =--c-include=lattice.h=, then =g-ir-compiler= for the typelib. GIR is skipped automatically under sanitizers (the scanner would have to load an instrumented library).
+
+* Install layout
+
+=make install= installs the binary, the shared and static libraries, =libmatrix-glib-1.0.so.0=, the =.pc= file into =$(LIBDIR)/pkgconfig=, the public headers under =$(INCLUDEDIR)/lattice-1.0/= keeping their subdirectories (=core/=, =config/=, =theme/=, =backend/=, =util/=) plus =lattice-version-generated.h=, =default-config.yaml= into =$(DATADIR)/lattice/=, and (with =GIR=1=) the GIR into =$(DATADIR)/gir-1.0/= and the typelib into =$(LIBDIR)/girepository-1.0/=. =make uninstall= removes the same set.

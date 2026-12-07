@@ -1,0 +1,30 @@
+/* lattice.h - umbrella header for liblattice
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * liblattice is the whole Matrix client minus pixels: accounts, sync,
+ * view-models, commands, configuration, themes, plugins and stickers.
+ * Frontends (the GTK and terminal backends in clients/, or any downstream
+ * tool) include only this header.
+ */
+
+#ifndef LATTICE_H
+#define LATTICE_H
+
+#define LATTICE_INSIDE
+
+#include "core/lattice-types.h"
+#include "core/lattice-version.h"
+#include "core/lattice-error.h"
+#include "util/lattice-file.h"
+#include "config/lattice-config-schema.h"
+#include "config/lattice-config.h"
+#include "theme/lattice-theme.h"
+#include "backend/lattice-backend.h"
+#include "backend/lattice-backend-registry.h"
+#include "core/lattice-app.h"
+
+#undef LATTICE_INSIDE
+
+#endif /* LATTICE_H */
