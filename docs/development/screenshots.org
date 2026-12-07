@@ -1,5 +1,5 @@
 #+title: Screenshots
-#+description: Rendering the documentation screenshots of the GTK frontend on a private headless display
+#+description: Rendering the documentation screenshots of the GTK frontend on a private headless display, and the terminal capture in a private tmux
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
@@ -13,23 +13,31 @@ This rebuilds =lattice= if needed and writes:
 
 | File | Content |
 |------+---------|
-| =docs/screenshots/gtk-welcome.png= | the main window with the default config (theme =system=) |
+| =docs/screenshots/gtk-welcome.png= | the main window with the default config (theme =system=), no account |
 | =docs/screenshots/gtk-preferences-mocha.png= | the preferences dialog over the main window with =ui.theme: catppuccin-mocha= |
+| =docs/screenshots/gtk-chat-demo.png= | the offline demo (=--demo=), the showcase room open, =catppuccin-mocha=, 1280x800 |
+| =docs/screenshots/gtk-chat-demo-latte.png= | the same with =catppuccin-latte= |
+| =docs/screenshots/gtk-chat-compact.png= | the same with =ui.compact: true= (theme =system=) |
+| =docs/screenshots/tui-chat-demo.txt= | the terminal frontend on the demo, 120x36, as plain text |
 
-Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=). Without them =tools/lattice-headless.sh= exits 77 and the target fails.
+Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=) for the PNGs, =tmux= for the text capture. Without mutter =tools/lattice-headless.sh= exits 77 and the target fails.
 
 * How it works
 
-1. A scratch config home is created at =build/<type>/screenshot-home/=, so the run never reads or writes the developer's =~/.config/lattice=.
-2. The welcome shot runs =lattice= under =tools/lattice-headless.sh= with =XDG_CONFIG_HOME= pointing at the scratch home (no config file: built-in defaults) and =LATTICE_SCREENSHOT=<repo>/docs/screenshots/gtk-welcome.png=.
-3. For the preferences shot, =lattice --generate-yaml-config= is piped through =sed= to set =theme: "catppuccin-mocha"= and written to the scratch home's =lattice/config.yaml=; the run adds =LATTICE_SCREENSHOT_PREFS=1=.
-4. The scratch home is removed.
+1. A scratch home is created at =build/<type>/screenshot-home/= and every run gets =HOME=, =XDG_CONFIG_HOME=, =XDG_STATE_HOME=, =XDG_DATA_HOME= and =XDG_CACHE_HOME= inside it, so the run never reads or writes the developer's config, drafts or plugins, and paths shown in the UI render as =~/...=.
+2. The welcome shot runs =lattice= under =tools/lattice-headless.sh= with no config file (built-in defaults) and =LATTICE_SCREENSHOT=<repo>/docs/screenshots/gtk-welcome.png=.
+3. For the other GTK shots, =lattice --generate-yaml-config= is piped through =sed= (=theme: "catppuccin-mocha"=, =theme: "catppuccin-latte"=, =compact: true=) into the scratch =lattice/config.yaml=; the preferences shot adds =LATTICE_SCREENSHOT_PREFS=1=, the chat shots add =--demo= and =LATTICE_SCREENSHOT_SIZE=1280x800=.
+4. The terminal capture runs =lattice --demo --backend tui= through =tools/lattice-tui-capture.sh=: a private tmux server (=tmux -L lattice-capture-<pid> -f /dev/null=), the pane captured as text, the server killed.
+5. The scratch home is removed.
 
-Inside the GTK frontend, =LATTICE_SCREENSHOT= makes =on_activate= schedule a render 1.2 seconds after the window is presented (so the first frames have been laid out and drawn): the window is snapshotted through a =GtkWidgetPaintable=, rendered to a texture with the window's own renderer, saved with =gdk_texture_save_to_png()=, and the application quits. =LATTICE_SCREENSHOT_PREFS=1= opens the preferences dialog first. The virtual monitor is 1280x800 and the window's default size 1100x720.
+Inside the GTK frontend, =LATTICE_SCREENSHOT= makes =on_activate= schedule a render 1.5 seconds after the window is presented (so the first frames have been laid out and drawn and the transcript has scrolled to its newest row): the window is snapshotted through a =GtkWidgetPaintable=, rendered to a texture with the window's own renderer, saved with =gdk_texture_save_to_png()=, and the application quits. With the demo account the first room (the showcase) is opened before the window is presented. The virtual monitor is 1280x800; the window's default size is 1100x720 unless =LATTICE_SCREENSHOT_SIZE= says otherwise.
+
+The demo's messages are placed relative to the current time, so the times in the images change from run to run; nothing else does.
 
 * Rules
 
-- Screenshots are rendered only on the private headless display ([[file:../security/headless-testing.org][headless-testing.org]]), never on the developer's live session.
-- Screenshots never show real accounts, rooms, messages or anything secret; they are rendered from a scratch config with no account.
-- Re-render after any visible change to the GTK frontend or the built-in themes, and commit the PNGs in the same change.
+- Screenshots are rendered only on the private headless display ([[file:../security/headless-testing.org][headless-testing.org]]), never on the developer's live session; the terminal capture only in a private tmux server.
+- Screenshots never show real accounts, rooms, messages or anything secret: they use a scratch home and either no account or the offline demo.
+- Look at the output: check the run printed no GTK criticals or CSS warnings, and look at every image.
+- Re-render after any visible change to either frontend or the built-in themes, and commit the outputs in the same change.
 - To add a screenshot, add a step to the =screenshots= target (a scratch config if needed, an environment hook in the frontend if it needs a particular view) and list it in the table above.

@@ -1,0 +1,641 @@
+/* lattice-demo-source.c - an offline demo account with sample rooms
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * `lattice --demo` (or LATTICE_DEMO=1) signs in to nothing: this source
+ * fills a LatticeRoomListModel and one LatticeTimelineModel per room with
+ * a realistic conversation, through exactly the plain-data inputs the
+ * matrix-glib bridge will use (LatticeRoomData, LatticeEventData).  The
+ * frontends therefore draw the demo with the code paths real rooms take,
+ * and screenshots and smoke tests have something to show.
+ *
+ * The showcase room covers every row the frontends draw: several senders,
+ * runs across a day boundary, a reply, an edit, reactions (some the own
+ * user's), an image with a BlurHash, a file, an emote, notices, a code
+ * block, a big-emoji message, a message from an unverified device, the
+ * unread marker, read receipts and a local echo that failed to send.
+ *
+ * It also plays the server for LatticeChatController::outgoing:
+ * a message is confirmed after LATTICE_DEMO_ACK_DELAY_MS (its local echo
+ * becomes SENT in place), and edits, reactions and redactions are echoed
+ * back at once.  Nothing leaves the process.
+ */
+
+#include "lattice.h"
+
+#include <string.h>
+
+typedef struct
+{
+	const gchar *id;
+	const gchar *name;
+} DemoUser;
+
+static const DemoUser user_you = { LATTICE_DEMO_OWN_USER_ID, "You" };
+static const DemoUser user_alice = { "@alice:lattice.demo", "Alice Chen" };
+static const DemoUser user_bob = { "@bob:matrix.org", "Bob Martin" };
+static const DemoUser user_carol = { "@carol:lattice.demo", "Carol Diaz" };
+static const DemoUser user_dana = { "@dana:lattice.demo", "Dana Kim" };
+static const DemoUser user_ci = { "@ci-bot:lattice.demo", "CI Bot" };
+static const DemoUser user_eve = { "@eve:matrix.org", "Eve Novak" };
+
+/* The woltapp/blurhash reference hashes: valid, and pleasant to look at. */
+#define DEMO_BLURHASH_A "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+#define DEMO_BLURHASH_B "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
+
+/**
+ * LatticeDemoSource:
+ *
+ * The offline demo account: sample rooms, timelines and members, and a
+ * pretend server for the chat controllers attached to it.
+ */
+struct _LatticeDemoSource
+{
+	GObject               parent_instance;
+
+	gint64                now_ms;
+	LatticeRoomListModel *rooms;
+	GHashTable           *room_data;  /* room id -> LatticeRoomData */
+	GHashTable           *timelines;  /* room id -> LatticeTimelineModel */
+	GHashTable           *members;    /* room id -> GListStore of LatticeMember */
+	guint                 next_event;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeDemoSource, lattice_demo_source, G_TYPE_OBJECT)
+
+/* ── building blocks ─────────────────────────────────────────────────── */
+
+/*
+ * message:
+ *
+ * An event from @who.  @markdown, when given, is rendered the way the
+ * sender's client would have (body plus formatted_body).
+ */
+static LatticeEventData *
+message(
+	const gchar             *event_id,
+	const DemoUser          *who,
+	gint64                   ts,
+	LatticeTimelineItemKind  kind,
+	const gchar             *markdown,
+	gboolean                 encrypted
+){
+	LatticeEventData *data;
+
+	data = lattice_event_data_new(event_id, who->id, ts, kind);
+	lattice_event_data_set_sender_profile(data, who->name, NULL);
+	if (markdown != NULL)
+	{
+		g_autofree gchar *body = NULL;
+		g_autofree gchar *formatted = NULL;
+
+		if (!lattice_markdown_render(markdown, &body, &formatted))
+			g_clear_pointer(&formatted, g_free);
+		lattice_event_data_set_body(data, body != NULL ? body : markdown, formatted);
+	}
+	lattice_event_data_set_encryption(data, encrypted,
+	                                  encrypted ? LATTICE_VERIFICATION_VERIFIED : LATTICE_VERIFICATION_NONE);
+	return data;
+}
+
+/* Appends and frees. */
+static void
+post(
+	LatticeTimelineModel *timeline,
+	LatticeEventData     *data
+){
+	lattice_timeline_model_append_event(timeline, data);
+	lattice_event_data_free(data);
+}
+
+static void
+react(
+	LatticeTimelineModel *timeline,
+	const gchar          *event_id,
+	const gchar          *target,
+	const DemoUser       *who,
+	const gchar          *key,
+	gint64                ts
+){
+	LatticeEventData *data;
+
+	data = lattice_event_data_new(event_id, who->id, ts, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, target, key);
+	post(timeline, data);
+}
+
+/* A room in the list, with its timeline and members. */
+static LatticeTimelineModel *
+add_room(
+	LatticeDemoSource    *self,
+	const gchar          *room_id,
+	const gchar          *name,
+	const gchar          *alias,
+	const gchar          *topic,
+	LatticeRoomFlags      flags,
+	const DemoUser *const *members
+){
+	LatticeRoomData *data;
+	LatticeTimelineModel *timeline;
+	GListStore *store;
+	guint i;
+
+	data = lattice_room_data_new(room_id, name);
+	lattice_room_data_set_alias(data, alias);
+	lattice_room_data_set_details(data, NULL, topic);
+	lattice_room_data_set_flags(data, flags);
+	g_hash_table_insert(self->room_data, g_strdup(room_id), data);
+
+	timeline = lattice_timeline_model_new(LATTICE_DEMO_OWN_USER_ID);
+	g_hash_table_insert(self->timelines, g_strdup(room_id), timeline);
+
+	store = g_list_store_new(LATTICE_TYPE_MEMBER);
+	for (i = 0; members[i] != NULL; i++)
+	{
+		g_autoptr(LatticeMember) m = lattice_member_new(members[i]->id, members[i]->name, NULL);
+
+		g_list_store_append(store, m);
+	}
+	g_hash_table_insert(self->members, g_strdup(room_id), store);
+	return timeline;
+}
+
+/* Sets a room's activity, counts and preview, and publishes it. */
+static void
+publish_room(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	gint64             last_ms,
+	const gchar       *preview,
+	guint              unread,
+	guint              highlight
+){
+	LatticeRoomData *data;
+
+	data = g_hash_table_lookup(self->room_data, room_id);
+	lattice_room_data_set_activity(data, last_ms, preview);
+	lattice_room_data_set_counts(data, unread, highlight);
+	lattice_room_list_model_update_room(self->rooms, data);
+}
+
+/* ── the sample conversations ────────────────────────────────────────── */
+
+static const gchar code_sample[] =
+	"Morning! Here is the repro for the scroll jump I mentioned:\n"
+	"\n"
+	"```c\n"
+	"/* keep the reader where they were */\n"
+	"if (!lattice_follow_get_following(follow))\n"
+	"\treturn;\n"
+	"gtk_list_view_scroll_to(view, n - 1, GTK_LIST_SCROLL_NONE, NULL);\n"
+	"```";
+
+/*
+ * fill_showcase:
+ *
+ * #lattice-dev: every kind of row, across yesterday evening and today.
+ */
+static void
+fill_showcase(
+	LatticeDemoSource *self,
+	gint64             yesterday,
+	gint64             today,
+	gint64             span
+){
+	static const DemoUser *const members[] = {
+		&user_you, &user_alice, &user_bob, &user_carol, &user_dana, &user_ci, NULL
+	};
+	LatticeTimelineModel *tl;
+	LatticeEventData *data;
+	const gint64 min = 60 * 1000;
+
+	tl = add_room(self, LATTICE_DEMO_ROOM_ID, "Lattice Dev", "#lattice-dev:lattice.demo",
+	              "Building a library-first Matrix client \xc2\xb7 gnu89, GTK4, ncurses",
+	              LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_FAVOURITE, members);
+
+	/* yesterday evening */
+	post(tl, message("$dev-01", &user_alice, yesterday, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Evening all! I pushed the **timeline model** branch: runs, day dividers and the "
+	                 "unread marker are all in.", TRUE));
+	post(tl, message("$dev-02", &user_alice, yesterday + 1 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Reviews welcome, especially on the `items-changed` diffing.", TRUE));
+	post(tl, message("$dev-03", &user_bob, yesterday + 4 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Nice. Looking at it after dinner \xf0\x9f\x8d\x9d", TRUE));
+	post(tl, message("$dev-04", &user_you, yesterday + 6 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Thanks Alice! I'll take the GTK half tomorrow.", TRUE));
+	post(tl, message("$dev-05", &user_ci, yesterday + 9 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
+	                 "\xe2\x9c\x85 Build #481 passed on `feat/models` (3m 12s)", FALSE));
+	react(tl, "$r-01", "$dev-01", &user_bob, "\xf0\x9f\x91\x8d", yesterday + 2 * min);
+	react(tl, "$r-02", "$dev-01", &user_you, "\xf0\x9f\x91\x8d", yesterday + 3 * min);
+	react(tl, "$r-03", "$dev-01", &user_carol, "\xf0\x9f\x91\x8d", yesterday + 5 * min);
+	react(tl, "$r-04", "$dev-01", &user_carol, "\xf0\x9f\x9a\x80", yesterday + 5 * min);
+
+	/* today */
+	post(tl, message("$dev-06", &user_carol, today + span * 2 / 100, LATTICE_TIMELINE_ITEM_KIND_EMOTE,
+	                 "waves good morning \xe2\x98\x95", TRUE));
+	post(tl, message("$dev-07", &user_bob, today + span * 10 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 code_sample, TRUE));
+	react(tl, "$r-05", "$dev-07", &user_alice, "\xf0\x9f\x91\x80", today + span * 11 / 100);
+
+	data = message("$dev-08", &user_alice, today + span * 14 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Ah, that is the focus trap from AGENTS.md: parent the popover to the *scroller*, "
+	               "not the list.", TRUE);
+	lattice_event_data_set_reply(data, "$dev-07", NULL);
+	post(tl, data);
+
+	data = message("$dev-09", &user_alice, today + span * 15 / 100, LATTICE_TIMELINE_ITEM_KIND_IMAGE,
+	               NULL, TRUE);
+	lattice_event_data_set_body(data, "timeline-redesign.png", NULL);
+	lattice_event_data_set_media(data, "mxc://lattice.demo/timeline-redesign", "image/png",
+	                             245760, 1600, 1000, DEMO_BLURHASH_A);
+	post(tl, data);
+	react(tl, "$r-06", "$dev-09", &user_bob, "\xf0\x9f\x8e\x89", today + span * 16 / 100);
+	react(tl, "$r-07", "$dev-09", &user_carol, "\xf0\x9f\x8e\x89", today + span * 16 / 100);
+	react(tl, "$r-08", "$dev-09", &user_you, "\xf0\x9f\x8e\x89", today + span * 17 / 100);
+	react(tl, "$r-09", "$dev-09", &user_dana, "\xf0\x9f\x98\x8d", today + span * 18 / 100);
+
+	data = message("$dev-10", &user_dana, today + span * 30 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Writing from my new phone; I have not verified this session yet, sorry!", TRUE);
+	data->verification = LATTICE_VERIFICATION_UNVERIFIED;
+	post(tl, data);
+
+	post(tl, message("$dev-11", &user_you, today + span * 40 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Looks great \xf0\x9f\x8e\x89 Can someone share the release tarball?", TRUE));
+	react(tl, "$r-10", "$dev-11", &user_alice, "\xe2\x9d\xa4\xef\xb8\x8f", today + span * 41 / 100);
+
+	data = message("$dev-12", &user_alice, today + span * 50 / 100, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, TRUE);
+	lattice_event_data_set_body(data, "lattice-0.2.0.tar.xz", NULL);
+	lattice_event_data_set_media(data, "mxc://lattice.demo/lattice-0.2.0", "application/x-xz",
+	                             1234567, 0, 0, NULL);
+	post(tl, data);
+
+	/* an edit: the typo in the path is fixed a minute later */
+	post(tl, message("$dev-13", &user_alice, today + span * 52 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Release notes are in docs/rendring", TRUE));
+	data = message("$dev-13e", &user_alice, today + span * 53 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Release notes are in `docs/rendering/index.org` \xf0\x9f\x93\x84", TRUE);
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_REPLACE, "$dev-13", NULL);
+	post(tl, data);
+
+	post(tl, message("$dev-14", &user_ci, today + span * 70 / 100, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
+	                 "\xe2\x9c\x85 Build #482 passed on `main` (3m 05s)", FALSE));
+	post(tl, message("$dev-15", &user_bob, today + span * 80 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "\xf0\x9f\x9a\x80", TRUE));
+
+	/* a message of ours that the server refused */
+	data = message(NULL, &user_you, today + span * 95 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Pushing the screenshots now. Did the CI runner come back?", TRUE);
+	lattice_event_data_set_txn_id(data, "lattice.demo.failed");
+	lattice_timeline_model_add_local_echo(tl, data);
+	lattice_event_data_free(data);
+	lattice_timeline_model_set_send_state(tl, "lattice.demo.failed", LATTICE_SEND_STATE_FAILED);
+
+	lattice_timeline_model_set_fully_read(tl, "$dev-13");
+	lattice_timeline_model_set_receipt(tl, user_alice.id, "$dev-15");
+	lattice_timeline_model_set_receipt(tl, user_bob.id, "$dev-15");
+	lattice_timeline_model_set_receipt(tl, user_carol.id, "$dev-14");
+
+	publish_room(self, LATTICE_DEMO_ROOM_ID, today + span * 95 / 100,
+	             "You: Pushing the screenshots now. Did the CI runner come back?", 2, 0);
+}
+
+/* The other rooms: a few lines each, so switching rooms shows something. */
+static void
+fill_rooms(
+	LatticeDemoSource *self,
+	gint64             yesterday,
+	gint64             today,
+	gint64             span
+){
+	static const DemoUser *const dm_alice[] = { &user_you, &user_alice, NULL };
+	static const DemoUser *const dm_bob[] = { &user_you, &user_bob, NULL };
+	static const DemoUser *const hq[] = { &user_you, &user_eve, &user_bob, &user_carol, NULL };
+	static const DemoUser *const weekend[] = { &user_you, &user_carol, &user_dana, NULL };
+	static const DemoUser *const releases[] = { &user_you, &user_ci, NULL };
+	static const DemoUser *const gtk[] = { &user_you, &user_eve, NULL };
+	LatticeTimelineModel *tl;
+	const gint64 min = 60 * 1000;
+
+	tl = add_room(self, "!dm-alice:lattice.demo", "Alice Chen", NULL, NULL,
+	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED, dm_alice);
+	post(tl, message("$a-1", &user_you, yesterday - 30 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Did the theme refactor land?", TRUE));
+	post(tl, message("$a-2", &user_alice, today + span * 60 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Are you around for a quick call about the composer?", TRUE));
+	post(tl, message("$a-3", &user_alice, today + span * 61 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "No rush, whenever you are free.", TRUE));
+	lattice_timeline_model_set_fully_read(tl, "$a-1");
+	publish_room(self, "!dm-alice:lattice.demo", today + span * 61 / 100,
+	             "No rush, whenever you are free.", 2, 0);
+
+	tl = add_room(self, "!weekend:lattice.demo", "Weekend plans", NULL, "Saturday hike, Sunday brunch",
+	              LATTICE_ROOM_FLAGS_FAVOURITE, weekend);
+	post(tl, message("$w-1", &user_carol, yesterday - 120 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Hiking Saturday? \xe2\x9b\xb0\xef\xb8\x8f", FALSE));
+	post(tl, message("$w-2", &user_dana, yesterday - 100 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "In! I'll bring snacks.", FALSE));
+	publish_room(self, "!weekend:lattice.demo", yesterday - 100 * min, "Dana Kim: In! I'll bring snacks.", 0, 0);
+
+	tl = add_room(self, "!hq:matrix.org", "Matrix HQ", "#matrix:matrix.org",
+	              "The Official Matrix HQ \xc2\xb7 please read the room rules", LATTICE_ROOM_FLAGS_NONE, hq);
+	post(tl, message("$h-1", &user_eve, today + span * 20 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Has anyone tried simplified sliding sync on a small homeserver?", FALSE));
+	post(tl, message("$h-2", &user_eve, today + span * 45 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "@you:lattice.demo you were asking about MSC4186, this thread is for you", FALSE));
+	publish_room(self, "!hq:matrix.org", today + span * 45 / 100,
+	             "Eve Novak: you were asking about MSC4186, this thread is for you", 12, 1);
+
+	tl = add_room(self, "!dm-bob:lattice.demo", "Bob Martin", NULL, NULL,
+	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED, dm_bob);
+	post(tl, message("$b-1", &user_bob, yesterday - 300 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Sent you the keyboard layout file", TRUE));
+	post(tl, message("$b-2", &user_you, yesterday - 290 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Got it, thanks!", TRUE));
+	publish_room(self, "!dm-bob:lattice.demo", yesterday - 290 * min, "You: Got it, thanks!", 0, 0);
+
+	tl = add_room(self, "!gtk:lattice.demo", "GTK Developers", "#gtk:lattice.demo", "GTK4 and libadwaita",
+	              LATTICE_ROOM_FLAGS_INVITE, gtk);
+	publish_room(self, "!gtk:lattice.demo", today + span * 5 / 100, "Eve Novak invited you", 0, 0);
+
+	tl = add_room(self, "!releases:lattice.demo", "Release notes", NULL, "Automated release notices",
+	              LATTICE_ROOM_FLAGS_LOW_PRIORITY, releases);
+	post(tl, message("$rel-1", &user_ci, yesterday - 600 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
+	                 "**lattice 0.2.0** released: rendering and chat view-models", FALSE));
+	publish_room(self, "!releases:lattice.demo", yesterday - 600 * min,
+	             "CI Bot: lattice 0.2.0 released: rendering and chat view-models", 0, 0);
+}
+
+/* ── GObject ─────────────────────────────────────────────────────────── */
+
+static void
+lattice_demo_source_dispose(
+	GObject *object
+){
+	LatticeDemoSource *self;
+
+	self = LATTICE_DEMO_SOURCE(object);
+	g_clear_object(&self->rooms);
+	g_clear_pointer(&self->timelines, g_hash_table_unref);
+	g_clear_pointer(&self->members, g_hash_table_unref);
+	g_clear_pointer(&self->room_data, g_hash_table_unref);
+	G_OBJECT_CLASS(lattice_demo_source_parent_class)->dispose(object);
+}
+
+static void
+lattice_demo_source_class_init(
+	LatticeDemoSourceClass *klass
+){
+	G_OBJECT_CLASS(klass)->dispose = lattice_demo_source_dispose;
+}
+
+static void
+lattice_demo_source_init(
+	LatticeDemoSource *self
+){
+	self->rooms = lattice_room_list_model_new();
+	self->room_data = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
+	                                        (GDestroyNotify)lattice_room_data_free);
+	self->timelines = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+}
+
+/**
+ * lattice_demo_source_new:
+ * @now_ms: the time the sample conversations end at, in milliseconds
+ *   since the epoch; 0 for the clock
+ *
+ * The offline demo account, filled.  Its messages are placed relative to
+ * the given time, a run yesterday evening and a conversation over the last
+ * hours of today (or since midnight, early in the morning), so the day
+ * dividers read "Yesterday" and "Today".
+ *
+ * Returns: (transfer full): a new demo source
+ */
+LatticeDemoSource *
+lattice_demo_source_new(
+	gint64 now_ms
+){
+	LatticeDemoSource *self;
+	g_autoptr(GDateTime) now = NULL;
+	g_autoptr(GDateTime) midnight = NULL;
+	gint64 midnight_ms;
+	gint64 span;
+
+	self = g_object_new(LATTICE_TYPE_DEMO_SOURCE, NULL);
+	self->now_ms = (now_ms > 0) ? now_ms : g_get_real_time() / 1000;
+
+	/* local midnight: yesterday's run is at 18:00 the day before */
+	now = g_date_time_new_from_unix_local_usec(self->now_ms * 1000);
+	midnight = g_date_time_new_local(g_date_time_get_year(now), g_date_time_get_month(now),
+	                                 g_date_time_get_day_of_month(now), 0, 0, 0.0);
+	midnight_ms = g_date_time_to_unix(midnight) * 1000;
+
+	/* today's messages span the last three hours, never before midnight */
+	span = MIN(self->now_ms - midnight_ms, (gint64)3 * 60 * 60 * 1000);
+	if (span < 60 * 1000)
+		span = 60 * 1000;
+	fill_showcase(self, midnight_ms - (gint64)6 * 60 * 60 * 1000, self->now_ms - span, span);
+	fill_rooms(self, midnight_ms - (gint64)6 * 60 * 60 * 1000, self->now_ms - span, span);
+	return self;
+}
+
+/**
+ * lattice_demo_source_get_own_user_id:
+ * @self: a #LatticeDemoSource
+ *
+ * Returns: (transfer none): %LATTICE_DEMO_OWN_USER_ID
+ */
+const gchar *
+lattice_demo_source_get_own_user_id(
+	LatticeDemoSource *self
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	return LATTICE_DEMO_OWN_USER_ID;
+}
+
+/**
+ * lattice_demo_source_get_rooms:
+ * @self: a #LatticeDemoSource
+ *
+ * Returns: (transfer none): the demo's room list
+ */
+LatticeRoomListModel *
+lattice_demo_source_get_rooms(
+	LatticeDemoSource *self
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	return self->rooms;
+}
+
+/**
+ * lattice_demo_source_get_timeline:
+ * @self: a #LatticeDemoSource
+ * @room_id: a room of the demo
+ *
+ * Returns: (transfer none) (nullable): the room's timeline
+ */
+LatticeTimelineModel *
+lattice_demo_source_get_timeline(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->timelines, room_id);
+}
+
+/**
+ * lattice_demo_source_get_members:
+ * @self: a #LatticeDemoSource
+ * @room_id: a room of the demo
+ *
+ * Returns: (transfer none) (nullable): a #GListModel of #LatticeMember
+ */
+GListModel *
+lattice_demo_source_get_members(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->members, room_id);
+}
+
+/* ── the pretend server ──────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeDemoSource *self;
+	gchar             *room_id;
+	LatticeEventData  *data;
+} DemoAck;
+
+static void
+demo_ack_free(
+	gpointer data
+){
+	DemoAck *ack;
+
+	ack = data;
+	g_object_unref(ack->self);
+	g_free(ack->room_id);
+	lattice_event_data_free(ack->data);
+	g_free(ack);
+}
+
+/* The first line of @text, cut to a preview's length. */
+static gchar *
+preview_line(
+	const gchar *text
+){
+	g_autofree gchar *first = NULL;
+	gchar *nl;
+
+	first = g_strdup(text != NULL ? text : "");
+	nl = strchr(first, '\n');
+	if (nl != NULL)
+		*nl = '\0';
+	if (g_utf8_strlen(first, -1) > 120)
+	{
+		gchar *cut;
+
+		cut = g_utf8_substring(first, 0, 120);
+		g_free(first);
+		first = cut;
+	}
+	return g_steal_pointer(&first);
+}
+
+/*
+ * demo_ack:
+ *
+ * The "server" confirms: the event gets an id and today's time and is
+ * appended, which takes the local echo over (or applies the relation).
+ * A confirmed message also becomes the room's preview.
+ */
+static gboolean
+demo_ack(
+	gpointer user_data
+){
+	DemoAck *ack;
+	LatticeTimelineModel *timeline;
+	LatticeRoomData *room;
+	g_autofree gchar *event_id = NULL;
+
+	ack = user_data;
+	if (ack->self->timelines == NULL)
+		return G_SOURCE_REMOVE;
+	timeline = g_hash_table_lookup(ack->self->timelines, ack->room_id);
+	room = g_hash_table_lookup(ack->self->room_data, ack->room_id);
+	if (timeline == NULL || room == NULL)
+		return G_SOURCE_REMOVE;
+
+	ack->self->next_event++;
+	event_id = g_strdup_printf("$demo-%u", ack->self->next_event);
+	g_free(ack->data->event_id);
+	ack->data->event_id = g_steal_pointer(&event_id);
+	lattice_event_data_set_sender_profile(ack->data, user_you.name, NULL);
+	lattice_timeline_model_append_event(timeline, ack->data);
+
+	if (ack->data->relation == LATTICE_EVENT_RELATION_NONE)
+	{
+		g_autofree gchar *line = preview_line(ack->data->body);
+		g_autofree gchar *preview = NULL;
+
+		preview = (ack->data->kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE)
+		          ? g_strdup_printf("* You %s", line)
+		          : g_strdup_printf("You: %s", line);
+		lattice_room_data_set_activity(room, ack->data->timestamp_ms, preview);
+		lattice_room_data_set_counts(room, 0, 0);
+		lattice_room_list_model_update_room(ack->self->rooms, room);
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_outgoing(
+	LatticeChatController  *controller,
+	const LatticeEventData *data,
+	const gchar            *local_path,
+	gpointer                user_data
+){
+	DemoAck *ack;
+
+	(void)local_path; /* nothing is uploaded: the echo keeps its file name */
+	ack = g_new0(DemoAck, 1);
+	ack->self = g_object_ref(LATTICE_DEMO_SOURCE(user_data));
+	ack->room_id = g_strdup(lattice_chat_controller_get_room_id(controller));
+	ack->data = lattice_event_data_copy(data);
+	if (data->relation == LATTICE_EVENT_RELATION_NONE)
+		g_timeout_add_full(G_PRIORITY_DEFAULT, LATTICE_DEMO_ACK_DELAY_MS, demo_ack, ack, demo_ack_free);
+	else
+		g_idle_add_full(G_PRIORITY_DEFAULT, demo_ack, ack, demo_ack_free);
+}
+
+/**
+ * lattice_demo_source_attach:
+ * @self: a #LatticeDemoSource
+ * @controller: a controller for one of the demo's rooms
+ *
+ * Plays the server for @controller: its messages are confirmed after
+ * %LATTICE_DEMO_ACK_DELAY_MS on the default main context, and its edits,
+ * reactions and redactions are echoed back on the next idle.
+ */
+void
+lattice_demo_source_attach(
+	LatticeDemoSource     *self,
+	LatticeChatController *controller
+){
+	LatticeRoomData *room;
+
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(controller));
+	room = g_hash_table_lookup(self->room_data, lattice_chat_controller_get_room_id(controller));
+	if (room != NULL)
+		lattice_chat_controller_set_encrypted(controller, (room->flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+	lattice_chat_controller_set_own_name(controller, user_you.name);
+	g_signal_connect_object(controller, "outgoing", G_CALLBACK(on_outgoing), self, 0);
+}

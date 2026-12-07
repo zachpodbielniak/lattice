@@ -16,34 +16,23 @@
  * plus AdwStyleManager's colour scheme from the theme's variant.
  *
  * LATTICE_SCREENSHOT=/path.png renders the main window to a PNG once it
- * is drawn and quits: for docs and visual regression checks.
+ * is drawn and quits: for docs and visual regression checks.  With the
+ * demo account the first room is open; LATTICE_SCREENSHOT_SIZE=WxH sets
+ * the window size.  Only ever under tools/lattice-headless.sh.
+ *
+ * The window, its shortcuts and the preferences live here; the room list,
+ * the conversation, its rows and the composer have files of their own
+ * (lattice-gtk-private.h lists them).
  */
 
-#include <adwaita.h>
-#include <lattice.h>
+#include "lattice-gtk-private.h"
+
+#include <stdio.h>
 #include <string.h>
 
 #include "../clients.h"
 
 #define LATTICE_GTK_APP_ID "org.lattice.Client"
-
-/* ── the backend type ────────────────────────────────────────────────── */
-
-#define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())
-G_DECLARE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE, GTK_BACKEND, LatticeBackend)
-
-struct _LatticeGtkBackend
-{
-	LatticeBackend   parent_instance;
-
-	LatticeApp      *app;          /* borrowed for the duration of run() */
-	AdwApplication  *adw_app;
-	GtkWidget       *window;
-	AdwToastOverlay *toasts;
-	GtkCssProvider  *structure_css;
-	GtkCssProvider  *palette_css;
-	GtkCssProvider  *user_css;
-};
 
 G_DEFINE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE_TYPE_BACKEND)
 
@@ -124,12 +113,22 @@ install_css(
 
 /* ── toasts and errors ───────────────────────────────────────────────── */
 
-static void
-toast(
+/*
+ * lattice_gtk_toast:
+ *
+ * A transient message over the window.  @text is plain text from
+ * liblattice (an error, a command's output) and is shown as such: a toast
+ * title is markup unless told otherwise.
+ */
+void
+lattice_gtk_toast(
 	LatticeGtkBackend *self,
 	const gchar       *text
 ){
-	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(text));
+	g_autofree gchar *escaped = NULL;
+
+	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(escaped));
 }
 
 /* ── preferences ─────────────────────────────────────────────────────── */
@@ -146,7 +145,7 @@ save_or_toast(
 	g_autoptr(GError) error = NULL;
 
 	if (!lattice_config_save(lattice_app_get_config(self->app), &error))
-		toast(self, error->message);
+		lattice_gtk_toast(self, error->message);
 }
 
 static void
@@ -165,7 +164,7 @@ on_theme_selected(
 	if (theme == NULL)
 		return;
 	if (!lattice_app_set_theme(self->app, lattice_theme_get_nick(theme), &error))
-		toast(self, error->message);
+		lattice_gtk_toast(self, error->message);
 }
 
 /*
@@ -183,7 +182,7 @@ write_bool(
 
 	if (!lattice_config_set_boolean(lattice_app_get_config(self->app), key, value, &error))
 	{
-		toast(self, error->message);
+		lattice_gtk_toast(self, error->message);
 		return;
 	}
 	save_or_toast(self);
@@ -273,7 +272,7 @@ on_int_pref(
 	if (!lattice_config_set_int(lattice_app_get_config(self->app), key,
 	                            (gint64)adw_spin_row_get_value(row), &error))
 	{
-		toast(self, error->message);
+		lattice_gtk_toast(self, error->message);
 		return;
 	}
 	save_or_toast(self);
@@ -413,17 +412,6 @@ show_preferences(
 	adw_dialog_present(ADW_DIALOG(dialog), self->window);
 }
 
-/* ── sign-in placeholder ─────────────────────────────────────────────── */
-
-static void
-on_sign_in(
-	GtkButton *button,
-	gpointer   user_data
-){
-	(void)button;
-	toast(LATTICE_GTK_BACKEND(user_data), "Sign-in arrives with the matrix-glib auth milestone");
-}
-
 /* ── window ──────────────────────────────────────────────────────────── */
 
 static void
@@ -456,96 +444,6 @@ on_action_about(
 	adw_about_dialog_set_license_type(ADW_ABOUT_DIALOG(about), GTK_LICENSE_AGPL_3_0);
 	adw_about_dialog_set_comments(ADW_ABOUT_DIALOG(about), "A Matrix client, library first.");
 	adw_dialog_present(about, self->window);
-}
-
-static GtkWidget *
-build_sidebar(
-	LatticeGtkBackend *self
-){
-	GtkWidget *toolbar;
-	GtkWidget *header;
-	GtkWidget *menu_button;
-	GtkWidget *box;
-	GtkWidget *search;
-	GtkWidget *empty;
-	g_autoptr(GMenu) menu = NULL;
-
-	toolbar = adw_toolbar_view_new();
-	header = adw_header_bar_new();
-	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), adw_window_title_new("lattice", NULL));
-	menu = g_menu_new();
-	g_menu_append(menu, "Preferences", "app.preferences");
-	g_menu_append(menu, "About lattice", "app.about");
-	menu_button = gtk_menu_button_new();
-	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
-	gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
-	adw_header_bar_pack_end(ADW_HEADER_BAR(header), menu_button);
-	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
-
-	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
-	search = gtk_search_entry_new();
-	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(search), "Search rooms");
-	gtk_widget_set_margin_start(search, 8);
-	gtk_widget_set_margin_end(search, 8);
-	gtk_box_append(GTK_BOX(box), search);
-
-	empty = adw_status_page_new();
-	adw_status_page_set_icon_name(ADW_STATUS_PAGE(empty), "system-users-symbolic");
-	adw_status_page_set_title(ADW_STATUS_PAGE(empty), "No rooms yet");
-	adw_status_page_set_description(ADW_STATUS_PAGE(empty), "Sign in to see your chats");
-	gtk_widget_add_css_class(empty, "compact");
-	gtk_widget_set_vexpand(empty, TRUE);
-	gtk_box_append(GTK_BOX(box), empty);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), box);
-	(void)self;
-	return toolbar;
-}
-
-static GtkWidget *
-build_content(
-	LatticeGtkBackend *self
-){
-	GtkWidget *toolbar;
-	GtkWidget *header;
-	GtkWidget *status;
-	GtkWidget *button;
-	GtkWidget *clamp;
-	GtkWidget *box;
-	GtkWidget *note;
-	LatticeTheme *theme;
-	g_autofree gchar *desc = NULL;
-
-	toolbar = adw_toolbar_view_new();
-	header = adw_header_bar_new();
-	adw_header_bar_set_show_title(ADW_HEADER_BAR(header), FALSE);
-	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
-
-	theme = lattice_app_get_theme(self->app);
-	desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s · lattice %s",
-	                       lattice_theme_get_label(theme), lattice_get_version());
-	status = adw_status_page_new();
-	adw_status_page_set_icon_name(ADW_STATUS_PAGE(status), "user-available-symbolic");
-	adw_status_page_set_title(ADW_STATUS_PAGE(status), "Welcome to lattice");
-	adw_status_page_set_description(ADW_STATUS_PAGE(status), desc);
-
-	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-	button = gtk_button_new_with_label("Sign in");
-	gtk_widget_add_css_class(button, "pill");
-	gtk_widget_add_css_class(button, "suggested-action");
-	gtk_widget_set_halign(button, GTK_ALIGN_CENTER);
-	g_signal_connect(button, "clicked", G_CALLBACK(on_sign_in), self);
-	gtk_box_append(GTK_BOX(box), button);
-
-	note = gtk_label_new("Your keys never leave this device unencrypted.");
-	gtk_widget_add_css_class(note, "lattice-time");
-	gtk_box_append(GTK_BOX(box), note);
-
-	clamp = adw_clamp_new();
-	adw_clamp_set_maximum_size(ADW_CLAMP(clamp), 420);
-	adw_clamp_set_child(ADW_CLAMP(clamp), box);
-	adw_status_page_set_child(ADW_STATUS_PAGE(status), clamp);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), status);
-	return toolbar;
 }
 
 /*
@@ -589,18 +487,174 @@ screenshot_tick(
 	return G_SOURCE_REMOVE;
 }
 
+/* ── shortcuts ───────────────────────────────────────────────────────── */
+
+/*
+ * on_window_key:
+ *
+ * Window-wide keys, before any widget sees them: Ctrl+K room search,
+ * Alt+Up/Down previous and next room, Escape leaves reply or edit mode
+ * wherever focus is.
+ */
+static gboolean
+on_window_key(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	LatticeGtkBackend *self;
+	GdkModifierType mods;
+
+	(void)controller;
+	(void)keycode;
+	self = LATTICE_GTK_BACKEND(user_data);
+	mods = state & gtk_accelerator_get_default_mod_mask();
+	if (mods == GDK_CONTROL_MASK && (keyval == GDK_KEY_k || keyval == GDK_KEY_K))
+	{
+		lattice_gtk_sidebar_focus_search(self);
+		return TRUE;
+	}
+	if (mods == GDK_ALT_MASK && (keyval == GDK_KEY_Up || keyval == GDK_KEY_Down))
+	{
+		lattice_gtk_sidebar_move(self, keyval == GDK_KEY_Up ? -1 : 1);
+		return TRUE;
+	}
+	if (mods == GDK_ALT_MASK && keyval == GDK_KEY_End)
+	{
+		lattice_gtk_chat_scroll_to_bottom(self->chat);
+		return TRUE;
+	}
+	return FALSE;
+}
+
+static void
+on_action_shortcuts(
+	GSimpleAction *action,
+	GVariant      *param,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self;
+	AdwDialog *dialog;
+	GtkWidget *label;
+	static const gchar text[] =
+		"Ctrl+K\tsearch rooms\n"
+		"Alt+Up / Alt+Down\tprevious / next room\n"
+		"Enter\tsend (composer.send_on_enter)\n"
+		"Shift+Enter\tnew line\n"
+		"Up (empty composer)\tedit your last message\n"
+		"Escape\tclose completion, cancel reply or edit\n"
+		"Tab / Up / Down\tcompletion: / commands, @ people, : emoji, # rooms\n"
+		"Alt+End\tjump to the latest message\n"
+		"Right-click a message\treply, react, edit, copy, view source, delete\n"
+		"Ctrl+,\tpreferences\n"
+		"Ctrl+Q\tquit";
+
+	(void)action;
+	(void)param;
+	self = LATTICE_GTK_BACKEND(user_data);
+	label = gtk_label_new(text);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_label_set_selectable(GTK_LABEL(label), FALSE);
+	dialog = adw_alert_dialog_new("Keyboard shortcuts", NULL);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), label);
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
+	adw_dialog_present(dialog, self->window);
+}
+
+/* Appearance options the transcript draws with: rebuild its rows. */
+static void
+on_appearance_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self;
+
+	(void)config;
+	(void)key;
+	self = LATTICE_GTK_BACKEND(user_data);
+	if (self->chat != NULL)
+		lattice_gtk_chat_reload(self->chat);
+}
+
+static void
+on_demo_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	lattice_gtk_sidebar_bind(LATTICE_GTK_BACKEND(user_data));
+}
+
+/* The split view's collapsed state shows the "rooms" button in the header. */
+static void
+on_collapsed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self;
+
+	(void)pspec;
+	self = LATTICE_GTK_BACKEND(user_data);
+	gtk_widget_set_visible(self->chat->sidebar_button,
+	                       adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
+}
+
+/* Saves the open room's draft before the window goes. */
+static gboolean
+on_close_request(
+	GtkWindow *window,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self;
+
+	(void)window;
+	self = LATTICE_GTK_BACKEND(user_data);
+	if (self->chat != NULL)
+		lattice_gtk_composer_unbind(self->chat);
+	return FALSE;
+}
+
+/* "WxH" from LATTICE_SCREENSHOT_SIZE, for screenshots only. */
+static void
+screenshot_size(
+	gint *w,
+	gint *h
+){
+	const gchar *size;
+	gint parsed_w;
+	gint parsed_h;
+
+	size = g_getenv("LATTICE_SCREENSHOT_SIZE");
+	if (size != NULL && sscanf(size, "%dx%d", &parsed_w, &parsed_h) == 2 &&
+	    parsed_w >= 320 && parsed_w <= 4096 && parsed_h >= 240 && parsed_h <= 4096)
+	{
+		*w = parsed_w;
+		*h = parsed_h;
+	}
+}
+
 static void
 on_activate(
 	GApplication *application,
 	gpointer      user_data
 ){
 	LatticeGtkBackend *self;
-	AdwOverlaySplitView *split;
 	GtkWidget *sidebar;
-	GtkWidget *content;
+	AdwBreakpoint *breakpoint;
+	GtkEventController *keys;
+	LatticeConfig *config;
+	gint width;
+	gint height;
 	static const GActionEntry actions[] = {
 		{ "preferences", on_action_preferences, NULL, NULL, NULL, { 0 } },
 		{ "about", on_action_about, NULL, NULL, NULL, { 0 } },
+		{ "shortcuts", on_action_shortcuts, NULL, NULL, NULL, { 0 } },
 	};
 	static const gchar *prefs_accels[] = { "<Control>comma", NULL };
 	static const gchar *quit_accels[] = { "<Control>q", NULL };
@@ -619,25 +673,64 @@ on_activate(
 
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
 	gtk_window_set_title(GTK_WINDOW(self->window), "lattice");
-	gtk_window_set_default_size(GTK_WINDOW(self->window), 1100, 720);
+	width = 1100;
+	height = 720;
+	screenshot_size(&width, &height);
+	gtk_window_set_default_size(GTK_WINDOW(self->window), width, height);
+	gtk_widget_set_size_request(self->window, 360, 360);
+	g_signal_connect(self->window, "close-request", G_CALLBACK(on_close_request), self);
 
-	split = ADW_OVERLAY_SPLIT_VIEW(adw_overlay_split_view_new());
-	sidebar = build_sidebar(self);
-	content = build_content(self);
-	adw_overlay_split_view_set_sidebar(split, sidebar);
-	adw_overlay_split_view_set_content(split, content);
-	adw_overlay_split_view_set_min_sidebar_width(split, 280);
+	self->split = ADW_OVERLAY_SPLIT_VIEW(adw_overlay_split_view_new());
+	self->chat = lattice_gtk_chat_new(self);
+	sidebar = lattice_gtk_sidebar_new(self);
+	adw_overlay_split_view_set_sidebar(self->split, sidebar);
+	adw_overlay_split_view_set_content(self->split, self->chat->root);
+	adw_overlay_split_view_set_min_sidebar_width(self->split, 280);
+	adw_overlay_split_view_set_max_sidebar_width(self->split, 340);
+	g_signal_connect(self->split, "notify::collapsed", G_CALLBACK(on_collapsed), self);
 
 	self->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
-	adw_toast_overlay_set_child(self->toasts, GTK_WIDGET(split));
+	adw_toast_overlay_set_child(self->toasts, GTK_WIDGET(self->split));
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), GTK_WIDGET(self->toasts));
+
+	/* narrow windows: the room list slides over the conversation */
+	breakpoint = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 720sp"));
+	{
+		GValue yes = G_VALUE_INIT;
+
+		g_value_init(&yes, G_TYPE_BOOLEAN);
+		g_value_set_boolean(&yes, TRUE);
+		adw_breakpoint_add_setter(breakpoint, G_OBJECT(self->split), "collapsed", &yes);
+		g_value_unset(&yes);
+	}
+	adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(self->window), breakpoint);
+
+	keys = gtk_event_controller_key_new();
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_window_key), self);
+	gtk_widget_add_controller(self->window, keys);
+
+	config = lattice_app_get_config(self->app);
+	g_signal_connect_object(config, "changed::ui.compact", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.chat_width", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(self->app, "notify::demo", G_CALLBACK(on_demo_changed), self, 0);
+
+	lattice_gtk_sidebar_bind(self);
+	/* with an account, open the first room (the demo's showcase) */
+	if (lattice_app_get_demo(self->app))
+		lattice_gtk_sidebar_select_first(self);
 	gtk_window_present(GTK_WINDOW(self->window));
+	if (lattice_app_get_demo(self->app))
+		lattice_gtk_composer_focus(self->chat);
 
 	if (g_getenv("LATTICE_SCREENSHOT") != NULL)
 	{
 		if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_PREFS"), "1") == 0)
 			show_preferences(self);
-		g_timeout_add(1200, screenshot_tick, self);
+		g_timeout_add(1500, screenshot_tick, self);
 	}
 }
 
@@ -703,7 +796,15 @@ gtk_backend_run(
 	self->app = app;
 	self->adw_app = adw_application_new(LATTICE_GTK_APP_ID, G_APPLICATION_NON_UNIQUE);
 	g_signal_connect(self->adw_app, "activate", G_CALLBACK(on_activate), self);
+	/* plugins load once the frontend is up; their commands reach the composer */
+	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
+	g_clear_pointer(&self->chat, lattice_gtk_chat_free);
+	if (self->rooms != NULL && self->rooms_changed_id != 0)
+		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
+	self->rooms_changed_id = 0;
+	g_clear_object(&self->rooms);
+	g_clear_object(&self->room_selection);
 	g_clear_object(&self->adw_app);
 	self->window = NULL;
 	self->app = NULL;

@@ -1,0 +1,29 @@
+#+title: Frontends
+#+description: The GTK4/libadwaita and ncursesw presentations of liblattice, and how they share every decision
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+lattice ships two frontends in the =lattice= binary, both =LatticeBackend= subclasses (see [[file:../backends/index.org][backends]]): =gtk4= (alias =gtk=) and =tui=. Both are presentation only. They bind the same library objects and call the same library functions, so a room reads, sorts, groups and sends the same way in each; only pixels and keys differ.
+
+- [[file:gtk.org][gtk.org]] — the GTK4/libadwaita window: layout, widgets per model, keys, theming, screenshots.
+- [[file:tui.org][tui.org]] — the ncursesw terminal client: panes, keymaps, wide characters, inline images, the smoke test.
+
+* What both frontends take from liblattice
+
+| Need | Library object | GTK | TUI |
+|------+----------------+-----+-----|
+| the account | =LatticeApp= (=lattice_app_get_rooms()=, =_get_sync_state()=, =_get_account_label()=) | sidebar title, welcome page | status line |
+| the room list | =LatticeRoomListModel= (order, filters, search) | =GtkListView= + =GtkSingleSelection= | room pane, =/= filter |
+| a room's rows | =LatticeTimelineModel= / =LatticeTimelineItem= (runs, dividers, unread marker, edits, reactions, replies, receipts, send state) | =GtkListView= + row factory | lines laid out from the newest row |
+| message text | =LatticeTimelineItem:markup= (Pango) / =:rich-text= (text + spans) | =GtkLabel= markup | styled cells |
+| sticking to the bottom | =LatticeFollow= | adjustment signals, the jump pill | scroll offset in rows, "↓ N new" |
+| what Send does | =LatticeChatController= (commands, plugins' =before_send=, Markdown, local echo, reply/edit modes, reactions, redactions, retries, attachments, stickers) | composer | composer line |
+| completion | =LatticeComposerCompletion= with the controller's commands, the room's members (=LatticeMember=), the room list, emoji | revealer list over the composer | popup over the composer line |
+| drafts | =LatticeDraftStore= via =lattice_app_get_drafts()= | saved on room switch and close | saved on room switch and quit |
+| labels | =lattice_text_time_label()=, =_day_label()=, =_activity_label()=, =_format_size()=, =_sender_hue()= | times, sizes, name colours | the same |
+| placeholders | =lattice_blurhash_decode()= | =GdkMemoryTexture= | kitty / sixel, or =[image: …]= |
+| theme | =LatticeTheme= (named colours) | CSS providers | curses colour pairs from the same RGB |
+
+* The offline demo
+
+Until accounts and sync land (M1), =lattice --demo= (or =LATTICE_DEMO=1=) signs in to an offline demo account: =lattice_app_activate_demo()= installs a =LatticeDemoSource= whose rooms and timelines are filled through the same plain-data inputs the matrix-glib bridge will use, and which plays the server for the chat controllers (messages are confirmed after a moment, reactions, edits and redactions echoed back). Nothing reaches the network. Screenshots and the TUI smoke test use it; see [[file:../models/index.org][models]] for what it contains.

@@ -26,19 +26,30 @@ Design goals, in order:
 - A GTK4/libadwaita shell (welcome page, room-list placeholder, preferences dialog with live theme switching) and a TUI shell (same layout, same theme, theme cycling).
 - Headless screenshots on a private display, and a hermetic GTest suite.
 - Plugins (M4, library): Lua on LuaJIT and Tallow on suet, each in its own sandbox with instruction/step and memory budgets, deny-by-default capabilities (=plugins.grants=), typed hooks (=message_received=, =before_send=, =command=, =room_opened=, =timer=), =/commands=, per-plugin storage and failure isolation; =lattice --list-plugins=. Examples in =data/plugins/examples/=. See [[file:docs/plugins/index.org][docs/plugins]].
+- Chat (M3): the GTK4/libadwaita window and the ncursesw terminal client draw rooms and conversations from the library's models: grouped runs with avatars and bubbles (or a compact IRC-style layout), day dividers and the unread marker, replies, edits, reactions, BlurHash media placeholders, file cards, unverified-device warnings, failed sends with retry, jump to latest, and a composer with completion (=/commands=, =@people=, =:emoji:=, =#rooms=), reply/edit modes, attachments, stickers and per-room drafts. What Send does (commands, plugins' =before_send=, Markdown, the local echo) is =LatticeChatController=. Until sign-in lands, =lattice --demo= opens an offline demo account. See [[file:docs/frontends/index.org][docs/frontends]].
 - Stickers (M4, library): local packs, MSC2545 =im.ponies.*= packs (parse and build), import from a directory or a =.zip= with strict image validation, and shortcode search. See [[file:docs/stickers/index.org][docs/stickers]].
 
-matrix-glib is at v0.0.1, which provides the E2EE crypto provider layer only (vodozemac-backed Olm, Megolm, SAS and backup primitives). There is no HTTP transport, login or sync yet, so lattice cannot connect to a homeserver: the "Sign in" button is a placeholder. Sign-in arrives next, with the matrix-glib authentication milestone. The phases are in [[file:roadmap.org][roadmap.org]].
+matrix-glib is at v0.0.1, which provides the E2EE crypto provider layer only (vodozemac-backed Olm, Megolm, SAS and backup primitives). There is no HTTP transport, login or sync yet, so lattice cannot connect to a homeserver: the "Sign in" button is a placeholder (=lattice --demo= shows the chat on sample rooms instead). Sign-in arrives next, with the matrix-glib authentication milestone. The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Screenshots
 
-Both are rendered by =make screenshots= on a private headless display (see [[file:docs/development/screenshots.org][screenshots.org]]).
+All are rendered by =make screenshots= on a private headless display (the terminal capture in a private tmux); see [[file:docs/development/screenshots.org][screenshots.org]].
 
-The welcome page with the default =system= theme:
+The chat on the offline demo account (=lattice --demo=), =catppuccin-mocha=:
+
+[[file:docs/screenshots/gtk-chat-demo.png]]
+
+The same with =catppuccin-latte=, and in the compact layout (=ui.compact=):
+
+[[file:docs/screenshots/gtk-chat-demo-latte.png]]
+
+[[file:docs/screenshots/gtk-chat-compact.png]]
+
+The terminal client (=lattice --demo --backend tui=), as text: [[file:docs/screenshots/tui-chat-demo.txt][tui-chat-demo.txt]].
+
+The welcome page with the default =system= theme, and the preferences dialog with =catppuccin-mocha=:
 
 [[file:docs/screenshots/gtk-welcome.png]]
-
-The preferences dialog with the =catppuccin-mocha= theme:
 
 [[file:docs/screenshots/gtk-preferences-mocha.png]]
 
@@ -48,7 +59,7 @@ The target is feature parity with FluffyChat and Element, in both frontends:
 
 - Accounts: password, SSO and OIDC sign-in, multiple accounts, sync v2 and simplified sliding sync.
 - End-to-end encryption UX: SAS and QR verification, cross-signing bootstrap, key backup and recovery, device management, unverified-device warnings.
-- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]); the GTK and TUI widgets that draw them are next.
+- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]); sending waits for sync.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugin grant dialogs and the sticker picker in both frontends (the library parts are done).
 - Spaces, polls, location, push rules, room directory and moderation, full settings parity.
@@ -95,6 +106,7 @@ From =clients/main.c=. Unknown options are ignored by lattice and passed on to t
 | =--generate-yaml-config= | | print the complete, commented default configuration and exit |
 | =--list-backends= | | list the frontends in this build and whether they can run here |
 | =--list-themes= | | list built-in and user themes, marking the active one |
+| =--demo= | | start the offline demo account (sample rooms; nothing leaves this computer); also =LATTICE_DEMO=1= |
 | =-V=, =--version= | | print the version and git revision and exit |
 | =--license= | | print the license and exit |
 | =-h=, =--help= | | usage with examples |

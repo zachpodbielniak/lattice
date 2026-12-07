@@ -537,3 +537,65 @@ lattice_text_typing_summary(
 	return g_strdup_printf("%s, %s and %u others are typing\xe2\x80\xa6", (gchar *)list->pdata[0],
 	                       (gchar *)list->pdata[1], n - 2);
 }
+
+/* ── room list and sender helpers ────────────────────────────────────── */
+
+/**
+ * lattice_text_activity_label:
+ * @timestamp_ms: milliseconds since the epoch, or 0 for "never"
+ * @now_ms: the current time in milliseconds, or 0 for the clock
+ * @format: the clock style for today's times
+ *
+ * The short time a room list shows beside a room: the time of day for
+ * activity today ("15:04"), otherwise the day label
+ * (lattice_text_day_label(): "Yesterday", a weekday, a date).  Both
+ * frontends use this, so a room reads the same in each.
+ *
+ * Returns: (transfer full): the label, empty for no activity
+ */
+gchar *
+lattice_text_activity_label(
+	gint64             timestamp_ms,
+	gint64             now_ms,
+	LatticeTimeFormat  format
+){
+	gint64 now;
+
+	if (timestamp_ms <= 0)
+		return g_strdup("");
+	now = (now_ms > 0) ? now_ms : g_get_real_time() / 1000;
+	if (lattice_text_same_day(timestamp_ms, now))
+		return lattice_text_time_label(timestamp_ms, format);
+	return lattice_text_day_label(timestamp_ms, now);
+}
+
+/**
+ * lattice_text_sender_hue:
+ * @user_id: (nullable): a Matrix user id
+ *
+ * A stable colour slot for a sender's name, 0 to
+ * %LATTICE_TEXT_SENDER_HUES - 1, from a hash of the user id (not the
+ * display name, which anyone can change to imitate someone).  The GTK
+ * frontend maps the slot to a CSS class, the terminal to a colour pair, so
+ * one person has one colour in both.
+ *
+ * Returns: the colour slot
+ */
+guint
+lattice_text_sender_hue(
+	const gchar *user_id
+){
+	guint32 hash;
+	const guchar *p;
+
+	if (user_id == NULL)
+		return 0;
+	/* FNV-1a: stable across runs and builds, unlike g_str_hash() */
+	hash = 2166136261u;
+	for (p = (const guchar *)user_id; *p != '\0'; p++)
+	{
+		hash ^= *p;
+		hash *= 16777619u;
+	}
+	return hash % LATTICE_TEXT_SENDER_HUES;
+}

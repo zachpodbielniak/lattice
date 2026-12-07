@@ -1,0 +1,401 @@
+/* lattice-gtk-sidebar.c - the room list
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A GtkListView over LatticeRoomListModel: the model orders (favourites,
+ * activity, low priority), filters (the search entry calls
+ * lattice_room_list_model_set_filter_text()) and reports exact
+ * items-changed; this file draws a row per room:
+ *
+ *   [avatar]  Name                    🔒  12:04
+ *             Alice: last message…          (3)
+ *
+ * with the name bold while there is something unread, a red pill for
+ * mentions and an "Invite" tag for invitations.  Choosing a row opens the
+ * room (::notify::selected, which arrow keys drive as well); the
+ * selection is put back on the open room after the list reorders.
+ */
+
+#include "lattice-gtk-private.h"
+
+/* The widgets of one row, kept on the row so bind only fills them. */
+typedef struct
+{
+	GtkWidget *row;
+	GtkWidget *avatar;
+	GtkWidget *name;
+	GtkWidget *lock;
+	GtkWidget *dm;
+	GtkWidget *time;
+	GtkWidget *preview;
+	GtkWidget *badge;
+} RoomRow;
+
+static void
+on_setup(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	RoomRow *r;
+	GtkWidget *text;
+	GtkWidget *top;
+	GtkWidget *bottom;
+
+	(void)factory;
+	(void)user_data;
+	r = g_new0(RoomRow, 1);
+	r->row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_add_css_class(r->row, "lattice-room-row");
+	r->avatar = adw_avatar_new(40, NULL, TRUE);
+	gtk_box_append(GTK_BOX(r->row), r->avatar);
+
+	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_hexpand(text, TRUE);
+	gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
+	top = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	r->name = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(r->name), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(r->name), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_hexpand(r->name, TRUE);
+	gtk_widget_add_css_class(r->name, "lattice-room-name");
+	gtk_box_append(GTK_BOX(top), r->name);
+	r->dm = gtk_image_new_from_icon_name("avatar-default-symbolic");
+	gtk_widget_add_css_class(r->dm, "lattice-room-icon");
+	gtk_widget_set_tooltip_text(r->dm, "Direct message");
+	gtk_box_append(GTK_BOX(top), r->dm);
+	r->lock = gtk_image_new_from_icon_name("channel-secure-symbolic");
+	gtk_widget_add_css_class(r->lock, "lattice-room-icon");
+	gtk_widget_set_tooltip_text(r->lock, "End-to-end encrypted");
+	gtk_box_append(GTK_BOX(top), r->lock);
+	r->time = gtk_label_new(NULL);
+	gtk_widget_add_css_class(r->time, "lattice-room-time");
+	gtk_box_append(GTK_BOX(top), r->time);
+	gtk_box_append(GTK_BOX(text), top);
+
+	bottom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	r->preview = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(r->preview), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(r->preview), PANGO_ELLIPSIZE_END);
+	gtk_label_set_single_line_mode(GTK_LABEL(r->preview), TRUE);
+	gtk_widget_set_hexpand(r->preview, TRUE);
+	gtk_widget_add_css_class(r->preview, "lattice-room-preview");
+	gtk_box_append(GTK_BOX(bottom), r->preview);
+	r->badge = gtk_label_new(NULL);
+	gtk_widget_set_valign(r->badge, GTK_ALIGN_CENTER);
+	gtk_box_append(GTK_BOX(bottom), r->badge);
+	gtk_box_append(GTK_BOX(text), bottom);
+	gtk_box_append(GTK_BOX(r->row), text);
+
+	g_object_set_data_full(G_OBJECT(r->row), "lattice-room-row", r, g_free);
+	gtk_list_item_set_child(GTK_LIST_ITEM(object), r->row);
+}
+
+/*
+ * on_bind:
+ *
+ * Fills a row from the room.  Every string is the model's plain,
+ * control-stripped text, set with gtk_label_set_text() (never markup).
+ */
+static void
+on_bind(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	LatticeGtkBackend *self;
+	LatticeRoomListItem *room;
+	RoomRow *r;
+	LatticeRoomFlags flags;
+	guint unread;
+	guint highlight;
+	g_autofree gchar *when = NULL;
+	g_autofree gchar *format = NULL;
+	const gchar *preview;
+
+	(void)factory;
+	self = user_data;
+	room = gtk_list_item_get_item(GTK_LIST_ITEM(object));
+	r = g_object_get_data(G_OBJECT(gtk_list_item_get_child(GTK_LIST_ITEM(object))), "lattice-room-row");
+	flags = lattice_room_list_item_get_flags(room);
+	unread = lattice_room_list_item_get_unread_count(room);
+	highlight = lattice_room_list_item_get_highlight_count(room);
+
+	adw_avatar_set_text(ADW_AVATAR(r->avatar), lattice_room_list_item_get_name(room));
+	gtk_label_set_text(GTK_LABEL(r->name), lattice_room_list_item_get_name(room));
+	gtk_widget_set_visible(r->lock, (flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+	gtk_widget_set_visible(r->dm, (flags & LATTICE_ROOM_FLAGS_DM) != 0);
+
+	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
+	when = lattice_text_activity_label(lattice_room_list_item_get_last_activity(room), 0,
+	                                   lattice_time_format_from_string(format));
+	gtk_label_set_text(GTK_LABEL(r->time), when);
+
+	preview = lattice_room_list_item_get_last_message(room);
+	if (preview == NULL)
+		preview = lattice_room_list_item_get_topic(room);
+	gtk_label_set_text(GTK_LABEL(r->preview), preview != NULL ? preview : "");
+
+	/* the pill: mentions first (red), then unread; invitations get a tag */
+	gtk_widget_remove_css_class(r->badge, "lattice-unread-badge");
+	gtk_widget_remove_css_class(r->badge, "lattice-invite-badge");
+	gtk_widget_remove_css_class(r->badge, "highlight");
+	gtk_widget_remove_css_class(r->row, "unread");
+	gtk_widget_remove_css_class(r->row, "invite");
+	gtk_widget_set_visible(r->badge, TRUE);
+	if ((flags & LATTICE_ROOM_FLAGS_INVITE) != 0)
+	{
+		gtk_label_set_text(GTK_LABEL(r->badge), "Invite");
+		gtk_widget_add_css_class(r->badge, "lattice-invite-badge");
+		gtk_widget_add_css_class(r->row, "invite");
+	}
+	else if (unread > 0 || highlight > 0)
+	{
+		g_autofree gchar *count = NULL;
+		guint shown = (highlight > 0) ? highlight : unread;
+
+		count = (shown > 99) ? g_strdup("99+") : g_strdup_printf("%u", shown);
+		gtk_label_set_text(GTK_LABEL(r->badge), count);
+		gtk_widget_add_css_class(r->badge, "lattice-unread-badge");
+		if (highlight > 0)
+			gtk_widget_add_css_class(r->badge, "highlight");
+		gtk_widget_add_css_class(r->row, "unread");
+	}
+	else
+		gtk_widget_set_visible(r->badge, FALSE);
+}
+
+/* ── selection ───────────────────────────────────────────────────────── */
+
+static void
+on_selected(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self;
+	LatticeRoomListItem *room;
+
+	(void)pspec;
+	self = user_data;
+	room = gtk_single_selection_get_selected_item(GTK_SINGLE_SELECTION(object));
+	if (room == NULL)
+		return;
+	lattice_gtk_chat_open_room(self->chat, lattice_room_list_item_get_room_id(room));
+	if (adw_overlay_split_view_get_collapsed(self->split))
+		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);
+}
+
+/*
+ * on_rooms_changed:
+ *
+ * A room moved (new activity) or the filter changed: keep the open room
+ * selected wherever it went, without reopening it.
+ */
+static void
+on_rooms_changed(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self;
+	guint i;
+
+	(void)position;
+	(void)removed;
+	(void)added;
+	self = user_data;
+	if (self->chat->room_id == NULL)
+		return;
+	for (i = 0; i < g_list_model_get_n_items(model); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(model, i);
+
+		if (g_strcmp0(lattice_room_list_item_get_room_id(room), self->chat->room_id) == 0)
+		{
+			if (gtk_single_selection_get_selected(self->room_selection) != i)
+			{
+				g_signal_handlers_block_by_func(self->room_selection, on_selected, self);
+				gtk_single_selection_set_selected(self->room_selection, i);
+				g_signal_handlers_unblock_by_func(self->room_selection, on_selected, self);
+			}
+			return;
+		}
+	}
+}
+
+/*
+ * lattice_gtk_sidebar_move:
+ *
+ * Alt+Up / Alt+Down: the previous or next room.
+ */
+void
+lattice_gtk_sidebar_move(
+	LatticeGtkBackend *self,
+	gint               delta
+){
+	guint n;
+	guint current;
+	gint next;
+
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->room_selection));
+	if (n == 0)
+		return;
+	current = gtk_single_selection_get_selected(self->room_selection);
+	if (current == GTK_INVALID_LIST_POSITION)
+		next = 0;
+	else
+		next = CLAMP((gint)current + delta, 0, (gint)n - 1);
+	gtk_single_selection_set_selected(self->room_selection, (guint)next);
+	gtk_list_view_scroll_to(self->room_view, (guint)next, GTK_LIST_SCROLL_NONE, NULL);
+}
+
+void
+lattice_gtk_sidebar_select_first(
+	LatticeGtkBackend *self
+){
+	if (g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)) > 0)
+		gtk_single_selection_set_selected(self->room_selection, 0);
+}
+
+/* Ctrl+K: the room search. */
+void
+lattice_gtk_sidebar_focus_search(
+	LatticeGtkBackend *self
+){
+	adw_overlay_split_view_set_show_sidebar(self->split, TRUE);
+	gtk_widget_grab_focus(self->room_search);
+}
+
+static void
+on_search_changed(
+	GtkSearchEntry *entry,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self;
+
+	self = user_data;
+	lattice_room_list_model_set_filter_text(self->rooms, gtk_editable_get_text(GTK_EDITABLE(entry)));
+}
+
+/* Enter in the search opens the first match. */
+static void
+on_search_activate(
+	GtkSearchEntry *entry,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self;
+
+	(void)entry;
+	self = user_data;
+	lattice_gtk_sidebar_select_first(self);
+	if (self->chat->room_id != NULL)
+		lattice_gtk_composer_focus(self->chat);
+}
+
+/*
+ * lattice_gtk_sidebar_bind:
+ *
+ * (Re)binds the list to lattice_app_get_rooms(): at start-up, and when
+ * the app's room list changes (the demo account activating).
+ */
+void
+lattice_gtk_sidebar_bind(
+	LatticeGtkBackend *self
+){
+	LatticeRoomListModel *rooms;
+	g_autofree gchar *account = NULL;
+
+	rooms = lattice_app_get_rooms(self->app);
+	if (self->rooms != NULL && self->rooms_changed_id != 0)
+		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
+	g_clear_object(&self->rooms);
+	self->rooms = g_object_ref(rooms);
+	gtk_single_selection_set_model(self->room_selection, G_LIST_MODEL(rooms));
+	gtk_single_selection_set_selected(self->room_selection, GTK_INVALID_LIST_POSITION);
+	self->rooms_changed_id = g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
+	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
+	                                 lattice_room_list_model_get_n_rooms(rooms) > 0 ? "rooms" : "empty");
+
+	account = lattice_app_get_account_label(self->app);
+	adw_window_title_set_subtitle(ADW_WINDOW_TITLE(self->sidebar_title),
+	                              account != NULL ? lattice_sync_state_get_label(lattice_app_get_sync_state(self->app))
+	                                              : "");
+	if (account != NULL)
+		gtk_widget_set_tooltip_text(self->sidebar_title, account);
+}
+
+/*
+ * lattice_gtk_sidebar_new:
+ *
+ * The sidebar: a header with the app menu, the search entry and the room
+ * list (or, signed out, a status page).
+ */
+GtkWidget *
+lattice_gtk_sidebar_new(
+	LatticeGtkBackend *self
+){
+	GtkWidget *toolbar;
+	GtkWidget *header;
+	GtkWidget *menu_button;
+	GtkWidget *box;
+	GtkWidget *empty;
+	GtkWidget *scroller;
+	g_autoptr(GMenu) menu = NULL;
+	g_autoptr(GtkListItemFactory) factory = NULL;
+
+	toolbar = adw_toolbar_view_new();
+	header = adw_header_bar_new();
+	self->sidebar_title = adw_window_title_new("lattice", NULL);
+	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), self->sidebar_title);
+	menu = g_menu_new();
+	g_menu_append(menu, "Preferences", "app.preferences");
+	g_menu_append(menu, "Keyboard Shortcuts", "app.shortcuts");
+	g_menu_append(menu, "About lattice", "app.about");
+	menu_button = gtk_menu_button_new();
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu_button), "open-menu-symbolic");
+	gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
+	gtk_widget_set_tooltip_text(menu_button, "Main menu");
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), menu_button);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
+
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+	self->room_search = gtk_search_entry_new();
+	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(self->room_search), "Search rooms (Ctrl+K)");
+	gtk_widget_set_margin_start(self->room_search, 10);
+	gtk_widget_set_margin_end(self->room_search, 10);
+	gtk_widget_set_margin_top(self->room_search, 2);
+	g_signal_connect(self->room_search, "search-changed", G_CALLBACK(on_search_changed), self);
+	g_signal_connect(self->room_search, "activate", G_CALLBACK(on_search_activate), self);
+	gtk_box_append(GTK_BOX(box), self->room_search);
+
+	self->room_stack = gtk_stack_new();
+	gtk_widget_set_vexpand(self->room_stack, TRUE);
+	empty = adw_status_page_new();
+	adw_status_page_set_icon_name(ADW_STATUS_PAGE(empty), "system-users-symbolic");
+	adw_status_page_set_title(ADW_STATUS_PAGE(empty), "No rooms yet");
+	adw_status_page_set_description(ADW_STATUS_PAGE(empty), "Sign in to see your chats");
+	gtk_widget_add_css_class(empty, "compact");
+	gtk_stack_add_named(GTK_STACK(self->room_stack), empty, "empty");
+
+	factory = gtk_signal_list_item_factory_new();
+	g_signal_connect(factory, "setup", G_CALLBACK(on_setup), self);
+	g_signal_connect(factory, "bind", G_CALLBACK(on_bind), self);
+	self->room_selection = gtk_single_selection_new(NULL);
+	gtk_single_selection_set_autoselect(self->room_selection, FALSE);
+	gtk_single_selection_set_can_unselect(self->room_selection, TRUE);
+	g_signal_connect(self->room_selection, "notify::selected", G_CALLBACK(on_selected), self);
+	self->room_view = GTK_LIST_VIEW(gtk_list_view_new(g_object_ref(GTK_SELECTION_MODEL(self->room_selection)),
+	                                                  g_object_ref(factory)));
+	gtk_widget_add_css_class(GTK_WIDGET(self->room_view), "navigation-sidebar");
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(self->room_view));
+	gtk_stack_add_named(GTK_STACK(self->room_stack), scroller, "rooms");
+	gtk_box_append(GTK_BOX(box), self->room_stack);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), box);
+	return toolbar;
+}

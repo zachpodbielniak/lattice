@@ -118,6 +118,20 @@ lattice_timeline_model_get_n_events(
 	LatticeTimelineModel *self
 );
 
+LatticeTimelineItem *
+lattice_timeline_model_lookup_txn(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id
+);
+
+const gchar *
+lattice_timeline_model_find_reaction(
+	LatticeTimelineModel *self,
+	const gchar          *event_id,
+	const gchar          *key,
+	const gchar          *sender
+);
+
 void
 lattice_timeline_model_clear(
 	LatticeTimelineModel *self

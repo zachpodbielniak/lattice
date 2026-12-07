@@ -78,15 +78,16 @@ The toolkit-free library half is done ([[file:docs/rendering/index.org][renderin
 - [X] Library: =LatticeRichText= (sanitized HTML, Pango markup, terminal spans), the allowlist sanitizer, Markdown out, text helpers (links, big emoji, time and day labels, sizes, typing), BlurHash decode and encode, the generated emoji table.
 - [X] Library: =LatticeTimelineModel= (runs, day dividers, unread marker, edits, redactions, reactions, local echo, replies, receipts; exact =items-changed=), =LatticeRoomListModel= (ordering, filters, spaces, search), =LatticeFollow=, =LatticeComposerCompletion=, =LatticeDraftStore=.
 
-- [ ] Run grouping (consecutive messages from one sender), bubbles and the compact layout (=ui.compact=), day dividers, timestamps (=ui.time_format=), read receipts and typing (=ui.show_read_receipts=, =ui.show_typing=). (Library done; GTK and TUI widgets remain.)
-- [ ] Jump to latest, unread marker, scroll position kept across rebuilds. (Library done: =LatticeFollow=, the marker row; widgets remain.)
-- [ ] Composer: Markdown out (=composer.markdown=, libcmark), Enter behaviour (=composer.send_on_enter=), external editor (=composer.editor=), spellcheck. (Markdown and drafts done in the library; composer widgets remain.)
+- [X] Frontend chat buffers, GTK and TUI ([[file:docs/frontends/index.org][frontends]]): =LatticeChatController= (commands, =before_send=, Markdown, local echo, reply/edit, reactions, redactions, retry, attachments, stickers) and the offline demo account (=LatticeDemoSource=, =lattice --demo=) in the library; =make tui-smoke=; chat screenshots.
+- [X] Run grouping (consecutive messages from one sender), bubbles and the compact layout (=ui.compact=), day dividers, timestamps (=ui.time_format=), read receipts (=ui.show_read_receipts=). Typing notifications (=ui.show_typing=) wait for sync.
+- [X] Jump to latest, unread marker, following the bottom (=LatticeFollow= in both frontends).
+- [ ] Composer: Markdown out, Enter behaviour (=composer.send_on_enter=), completion and drafts done in both frontends; external editor (=composer.editor=) and spellcheck remain.
 - [X] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=. (Frontends draw the item markup or spans.)
-- [ ] Replies, threads, edits, reactions, redactions, mentions and pills. (Model done; widgets and sending remain.)
-- [ ] Media (BlurHash done in the library): images and video with blurhash placeholders, size limits (=media.auto_download_max_mb=), encrypted media cache (=media.cache_max_mb=); uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=).
-- [ ] File attachments; voice messages (GStreamer).
-- [ ] Emoji picker and =:shortcode:= completion (=composer.emoji_completion=). (Completion and the emoji table done in the library; the picker and popups remain.)
-- [ ] TUI: the same buffers with inline images over kitty or sixel (=ui.tui.images=), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=).
+- [ ] Replies, edits, reactions, redactions and mentions drawn and sent as intents (=LatticeChatController::outgoing=); threads and pills remain, and sending waits for sync (M1).
+- [ ] Media: BlurHash placeholders in both frontends (kitty/sixel inline in the TUI); downloads, size limits (=media.auto_download_max_mb=), the encrypted media cache (=media.cache_max_mb=), uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=) remain.
+- [ ] File attachments: chosen and queued (GTK file dialog, attachment chips, file cards); upload waits for M1; voice messages (GStreamer).
+- [X] Emoji picker (GTK) and =:shortcode:= completion in both frontends (=composer.emoji_completion=).
+- [X] TUI: the same buffers with inline BlurHash images over kitty or sixel (=ui.tui.images=, detected with a timeout), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=), UTF-8 line editing, history, completion, help.
 - [ ] Notifications honouring push rules, =notifications.*= (content hidden by default).
 - [ ] URL previews, off by default and never in encrypted rooms (=security.url_previews=).
 
@@ -100,9 +101,9 @@ Library side done; the frontend presentations remain.
 - [X] Tallow runtime on suet: =sandbox= and =restrict-gir= on, no Tallow capability, step and memory limits (=plugins.tallow_max_steps=, =plugins.tallow_max_memory_mb=); the =lattice= host module; =deps/tallow= built (=SUET=1=).
 - [X] Typed hooks: =message_received=, =before_send= (rewrite chain and veto), =command=, =room_opened=, =timer=; =/commands=.
 - [X] Capability grants from =plugins.grants= (=read_messages=, =send_messages=, =notify=, =storage=, =network= reserved, =commands=); =LATTICE_ERROR_DENIED= on refusal; per-plugin storage; failure isolation.
-- [ ] A grant UI in both frontends; the composers routed through =before_send= and =/commands=; plugin timers; the =network= capability's host function.
+- [ ] A grant UI in both frontends; plugin timers; the =network= capability's host function. (Done: both composers run =before_send= and =/commands= through =LatticeChatController=.)
 - [X] Stickers (library): local packs (=stickers.dirs=, =~/.local/share/lattice/stickers=), MSC2545 =im.ponies.*= packs parsed and built, import from a directory or =.zip= with =stickers.max_size_kb= and magic-byte checks, shortcode search.
-- [ ] Stickers (frontends and sync): sticker picker and custom emoji in both frontends; uploading and publishing packs; room packs from sync (=stickers.show_room_packs=).
+- [ ] Stickers (frontends and sync): the GTK sticker picker (local packs) is done; a TUI picker, custom emoji, uploading and publishing packs and room packs from sync (=stickers.show_room_packs=) remain.
 
 * TODO M5 — the rest of the client
 

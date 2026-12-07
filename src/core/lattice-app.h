@@ -13,8 +13,42 @@
 
 #include <gio/gio.h>
 #include "core/lattice-types.h"
+#include "model/lattice-room-list-model.h"
+#include "model/lattice-timeline-model.h"
+#include "model/lattice-chat-controller.h"
+#include "model/lattice-draft-store.h"
 
 G_BEGIN_DECLS
+
+/**
+ * LatticeSyncState:
+ * @LATTICE_SYNC_STATE_SIGNED_OUT: no account
+ * @LATTICE_SYNC_STATE_OFFLINE: an account that does not reach a server
+ *   (the offline demo, or no network)
+ * @LATTICE_SYNC_STATE_CONNECTING: the first sync is running
+ * @LATTICE_SYNC_STATE_SYNCING: catching up after a gap
+ * @LATTICE_SYNC_STATE_ONLINE: up to date
+ *
+ * What the status line says about the connection.  Values are
+ * append-only.
+ */
+typedef enum
+{
+	LATTICE_SYNC_STATE_SIGNED_OUT,
+	LATTICE_SYNC_STATE_OFFLINE,
+	LATTICE_SYNC_STATE_CONNECTING,
+	LATTICE_SYNC_STATE_SYNCING,
+	LATTICE_SYNC_STATE_ONLINE
+} LatticeSyncState;
+
+GType
+lattice_sync_state_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_SYNC_STATE (lattice_sync_state_get_type ())
+
+const gchar *
+lattice_sync_state_get_label(
+	LatticeSyncState state
+);
 
 #define LATTICE_TYPE_APP (lattice_app_get_type ())
 
@@ -74,6 +108,65 @@ lattice_app_select_backend(
 	const gchar  *cli_choice,
 	gchar       **notice,
 	GError      **error
+);
+
+gboolean
+lattice_app_wants_demo(
+	LatticeApp *self,
+	gboolean    cli_demo
+);
+
+void
+lattice_app_activate_demo(
+	LatticeApp *self
+);
+
+gboolean
+lattice_app_get_demo(
+	LatticeApp *self
+);
+
+LatticeSyncState
+lattice_app_get_sync_state(
+	LatticeApp *self
+);
+
+const gchar *
+lattice_app_get_own_user_id(
+	LatticeApp *self
+);
+
+gchar *
+lattice_app_get_account_label(
+	LatticeApp *self
+);
+
+LatticeRoomListModel *
+lattice_app_get_rooms(
+	LatticeApp *self
+);
+
+LatticeTimelineModel *
+lattice_app_get_timeline(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+GListModel *
+lattice_app_get_members(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+LatticeChatController *
+lattice_app_get_chat_controller(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+LatticeDraftStore *
+lattice_app_get_drafts(
+	LatticeApp *self
 );
 
 G_END_DECLS

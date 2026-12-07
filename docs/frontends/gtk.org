@@ -1,0 +1,107 @@
+#+title: The GTK frontend
+#+description: The GTK4/libadwaita chat window: layout, how each widget maps to a library model, keys, theming and screenshots
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =LatticeApp= and the models, every action is a library call.
+
+[[file:../screenshots/gtk-chat-demo.png]]
+
+* Files
+
+| File | Draws |
+|------+-------|
+| =lattice-gtk-private.h= | the backend struct, the conversation state (=LatticeGtkChat=), shared geometry, the functions the files call on each other |
+| =lattice-gtk-backend.c= | the =LatticeBackend=, the three CSS providers, the window, its breakpoint and shortcuts, preferences, about, screenshots |
+| =lattice-gtk-sidebar.c= | the room list |
+| =lattice-gtk-chat.c= | the conversation: header, transcript, following the bottom, the message menu, view source |
+| =lattice-gtk-timeline.c= | the transcript's row factory: one row per =LatticeTimelineItem= |
+| =lattice-gtk-composer.c= | the composer: banner, completion, attachments, emoji, stickers, sending, drafts |
+
+* Layout
+
+An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the room list as the sidebar (280 to 340 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header.
+
+** Room list (=LatticeRoomListModel=)
+
+- A =GtkListView= (style class =navigation-sidebar=) over a =GtkSingleSelection= of =lattice_app_get_rooms()=. The model orders (favourites, activity, low priority) and reports exact =items-changed=; the list only draws.
+- Each row: an =AdwAvatar= (initials and colour from the name), the name (bold while unread), a person icon for DMs, a lock for encrypted rooms, the activity time (=lattice_text_activity_label()=: a time today, else "Yesterday", a weekday, a date), the last-message preview, and a pill: the mention count in red (=.lattice-unread-badge.highlight=), else the unread count, or an "Invite" tag. Every string is set as plain text.
+- The search entry calls =lattice_room_list_model_set_filter_text()=; Enter opens the first match.
+- Choosing a row opens the room (=::notify::selected=, which arrow keys drive too). After the list reorders (a room moved up with new activity), the selection is put back on the open room without reopening it.
+- The sidebar title shows the sync state (=lattice_sync_state_get_label()=), with the account (=lattice_app_get_account_label()=) as its tooltip.
+
+** Header
+
+=AdwWindowTitle= with the room's name and topic (or alias), and a green lock (=.lattice-encrypted-badge=) for encrypted rooms.
+
+** Transcript (=LatticeTimelineModel=)
+
+- A =GtkListView= over a =GtkNoSelection= of the room's timeline, inside an =AdwClampScrollable= (=ui.chat_width= wide) inside a =GtkScrolledWindow= that never scrolls sideways. Only the rows on screen exist, so long histories cost nothing; the model's exact =items-changed= rebinds only rows that changed (a reaction, an edit, a send state).
+- The row factory (=lattice-gtk-timeline.c=) builds a row from the item alone on every bind:
+
+| Item | Cozy layout | Compact layout (=ui.compact=) |
+|------+-------------+-------------------------------|
+| others, =run-start= | =AdwAvatar= (=ui.show_avatars=) in a 48 px gutter, name (colour slot from =lattice_text_sender_hue()=) and time, body | time column, name column, body |
+| others, continuation | the time overlaid in the gutter (an overlay costs no width, so the body column never moves), body | time, empty name column, body |
+| own | right-aligned; the time over the first bubble of a run; the text in an accent bubble (=.lattice-bubble.own=, the second and later of a run drop a corner: =.cont=); media and big emoji without a bubble | like everyone's |
+| =DAY_DIVIDER= | a centred label between two rules | same |
+| =UNREAD_MARKER= | "New messages" between accent rules | same |
+| =STATE=, =CALL= | one centred dim line | same |
+
+- Inside a message: the reply quote (=reply-preview=, the sender in accent, the first line ellipsized, an accent bar), the body (=LatticeTimelineItem:markup= in a wrapping, selectable =GtkLabel=; the markup is checked with =pango_parse_markup()= after removing lattice's own =<a href>= tags and falls back to the plain body), and:
+  - =EMOTE=: "* Name text", italic; =NOTICE=: dim; big emoji (=big-emoji=): 34 px;
+  - =IMAGE=, =VIDEO=, =STICKER=: the BlurHash (=lattice_blurhash_decode()= at 32 px wide, as a =GdkMemoryTexture=, scaled by the GPU) in a rounded frame sized from the media's dimensions (at most 340x240), a badge with the size, the file name under it; nothing is fetched (media arrive with the authenticated =mxc= path in M1);
+  - =FILE=, =AUDIO=: a card with the type's icon, the name, the size (=lattice_text_format_size()=) and a download button;
+  - =REDACTED=: "Message deleted"; =ENCRYPTED_UNDECRYPTABLE=: "Unable to decrypt this message yet" with the reason as a tooltip;
+  - the meta line: "(edited)", "Unverified device" or "Unknown device" (=verification= of an encrypted event), "Sending…", or "Not sent" with a Retry button (=lattice_chat_controller_retry()=), and "Seen by …" (=read-by=, names from the room's members; =ui.show_read_receipts=);
+  - the reactions bar: one chip per key with its count, the own ones highlighted (=.lattice-reaction.mine=); a click toggles the own reaction (=lattice_chat_controller_toggle_reaction()=); a smiley chip opens an emoji chooser to add one.
+- Right-click (or long-press on touch) opens the message menu: Reply, React…, Edit (own text), Retry sending (failed), Copy text, View source (event id, sender, kind, the plain body and the sanitized HTML, as plain text), Delete (own; confirmed in an =AdwAlertDialog=, then =lattice_chat_controller_redact()=). Which entries appear is the controller's decision (=can_reply=, =can_edit=, =can_redact=). The menu is a popover of plain buttons parented to the overlay around the scroller, never to a row or the list (AGENTS.md: focus handed back to a list scrolls it to the top).
+
+** Following the bottom (=LatticeFollow=)
+
+The conversation reports the three events =LatticeFollow= asks for and scrolls when it says so: the reader scrolled (=value-changed=, counted as the reader's only within 400 ms of a wheel or touchpad scroll, or while the scrollbar is held, because =GtkListView= moves the value itself while it re-anchors rows), the layout changed (=notify::upper=, =notify::page-size=), items arrived at the end (the timeline's =items-changed=). Scrolling to the end asks =gtk_list_view_scroll_to()= for the last row, then sets the adjustment to its end. The "Jump to latest" pill (bottom right) is bound to =pill-visible=; its label is "N new messages" from =unseen=.
+
+** Composer (=LatticeChatController=, =LatticeComposerCompletion=)
+
+- A =GtkTextView= in a rounded frame, clamped to the same width as the transcript, with a placeholder ("Message Lattice Dev"), an attach button, an emoji chooser, the sticker picker and a Send button.
+- The reply/edit banner shows =lattice_chat_controller_describe_mode()= ("Replying to Alice Chen: …", "Editing your message") with a close button; it follows the controller's =reply-to= and =editing= properties.
+- Completion: every change asks =lattice_composer_completion_complete()= for up to eight candidates at the cursor (character offsets, as =GtkTextIter= counts them) and shows them in a list over the composer (a revealer, not a popover, so the text keeps focus). The commands offered are exactly those the controller runs (=lattice_chat_controller_update_completion()=: the built-ins and plugin commands); members come from =lattice_app_get_members()=, rooms from the room list, emoji from the generated table unless =composer.emoji_completion= is off. =lattice_composer_completion_apply()= inserts.
+- Attachments: =GtkFileDialog= (several files); each shows as a chip with its name and size and a remove button; Send queues each with =lattice_chat_controller_send_attachment()=.
+- Stickers: the picker lists every pack of =lattice_app_get_stickers()= with thumbnails decoded at 64 px; a click sends with =lattice_chat_controller_send_sticker()=.
+- Send hands the text to =lattice_chat_controller_send_text()=: on =TRUE= the composer clears and any feedback (a command's output, "Markdown is off in this room") is a toast; on =FALSE= the text stays and the error is a toast (unknown command, a plugin veto, too long, nothing to send).
+- Drafts: the text is kept per room in =lattice_app_get_drafts()= and saved when another room opens and when the window closes (an edit in progress is not a draft).
+
+* Keys
+
+| Key | Action |
+|-----+--------|
+| Ctrl+K | focus the room search |
+| Alt+Up / Alt+Down | previous / next room |
+| Alt+End | jump to the latest message |
+| Enter | send (=composer.send_on_enter=; with it off, Ctrl+Enter sends) |
+| Shift+Enter | new line |
+| Up in an empty composer | edit your last message |
+| Escape | close completion, else leave reply or edit mode |
+| Tab, Up, Down | in completion: accept, move |
+| Ctrl+, | preferences |
+| Ctrl+Q | quit |
+
+The main menu's "Keyboard Shortcuts" lists them.
+
+* Theming
+
+The structural CSS is =lattice_theme_get_structure_css()=, written in named colours only, so every palette applies. It also defines fallbacks for lattice's own colour names (=lattice_bubble_own_bg= from =accent_bg_color=, and so on) so the =system= theme, which emits no palette, still styles bubbles and links. Sender name colours =.lattice-sender.hue-0= to =hue-7= are derived from the palette (accent, success, warning, error, link and mixes), matching the terminal frontend's colour slots. Classes used by the chat: =.lattice-transcript=, =.lattice-bubble= (=.own=, =.cont=, =.sending=, =.failed=), =.lattice-sender=, =.lattice-time=, =.lattice-day-divider=, =.lattice-unread-marker=, =.lattice-state-event=, =.lattice-body=, =.lattice-emote=, =.lattice-notice=, =.lattice-big-emoji=, =.lattice-deleted=, =.lattice-undecryptable=, =.lattice-reply-quote=, =.lattice-media=, =.lattice-media-badge=, =.lattice-file-card=, =.lattice-meta=, =.lattice-failed=, =.lattice-reaction= (=.mine=), =.lattice-unverified-badge=, =.lattice-encrypted-badge=, =.lattice-jump-pill=, =.lattice-room-row= (=.unread=, =.invite=), =.lattice-unread-badge= (=.highlight=), =.lattice-invite-badge=, =.lattice-composer=, =.lattice-composer-banner=, =.lattice-completion=, =.lattice-completion-active=, =.lattice-attachment-chip=. Override any of them in =~/.config/lattice/style.css=.
+
+Changing =ui.compact=, =ui.chat_width=, =ui.show_avatars=, =ui.show_read_receipts= or =ui.time_format= in the preferences rebuilds the transcript at once.
+
+* Screenshots
+
+Rendered by =make screenshots= on a private headless display, never on a live session ([[file:../development/screenshots.org][screenshots.org]]): the demo with =catppuccin-mocha=, with =catppuccin-latte= and in compact mode.
+
+[[file:../screenshots/gtk-chat-demo-latte.png]]
+
+[[file:../screenshots/gtk-chat-compact.png]]
+
+* Not yet
+
+Media are placeholders until the authenticated =mxc= download path (M1); there is no external editor (=composer.editor=), spellcheck, typing notifications or threads view yet; the sticker picker lists local packs only (room packs arrive with sync).

@@ -23,6 +23,7 @@ static gboolean  opt_list_themes = FALSE;
 static gboolean  opt_list_plugins = FALSE;
 static gboolean  opt_version = FALSE;
 static gboolean  opt_license = FALSE;
+static gboolean  opt_demo = FALSE;
 
 static GOptionEntry entries[] = {
 	{ "backend", 'b', 0, G_OPTION_ARG_STRING, &opt_backend,
@@ -37,6 +38,8 @@ static GOptionEntry entries[] = {
 	  "List built-in and user themes", NULL },
 	{ "list-plugins", 0, 0, G_OPTION_ARG_NONE, &opt_list_plugins,
 	  "Load plugins and list them with their state, grants and commands", NULL },
+	{ "demo", 0, 0, G_OPTION_ARG_NONE, &opt_demo,
+	  "Start the offline demo account (sample rooms; nothing leaves this computer)", NULL },
 	{ "version", 'V', 0, G_OPTION_ARG_NONE, &opt_version, "Print version information and exit", NULL },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &opt_license, "Print the license and exit", NULL },
 	{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
@@ -50,6 +53,8 @@ static const gchar description[] =
 	"  lattice --generate-yaml-config > ~/.config/lattice/config.yaml\n"
 	"  LATTICE_BACKEND=tui lattice           Choose the frontend from the environment\n"
 	"  lattice --list-plugins                Show which plugins load and what they may do\n"
+	"  lattice --demo --backend tui          Try the terminal client on the offline demo account\n"
+	"  LATTICE_DEMO=1 lattice                The same demo, chosen from the environment\n"
 	"\n"
 	"Configuration is read from the first of: --config, $LATTICE_CONFIG,\n"
 	"~/.config/lattice/config.yaml, $XDG_CONFIG_DIRS/lattice/config.yaml,\n"
@@ -248,6 +253,10 @@ main(
 		}
 		return EXIT_SUCCESS;
 	}
+
+	/* the library decides (--demo or LATTICE_DEMO=1) and signs in */
+	if (lattice_app_wants_demo(app, opt_demo))
+		lattice_app_activate_demo(app);
 
 	backend = lattice_app_select_backend(app, opt_backend, &notice, &error);
 	if (backend == NULL)

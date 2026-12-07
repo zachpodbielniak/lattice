@@ -3,7 +3,7 @@
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-Everything a chat view *decides* lives in =src/model/= in liblattice, with no toolkit header in sight, so the GTK and terminal frontends cannot drift apart and every rule is tested headless. A frontend binds a =GListModel=, reads properties and calls a function when the user acts; it never re-implements grouping, ordering, filtering, aggregation or follow logic. The headers are =lattice-chat-run.h=, =lattice-follow.h=, =lattice-event-data.h=, =lattice-timeline-item.h=, =lattice-timeline-model.h=, =lattice-composer-completion.h=, =lattice-draft-store.h=, =lattice-room-list-item.h= and =lattice-room-list-model.h=; the function list is in [[file:../architecture/api.org][api.org]]. Rendering of message content is in [[file:../rendering/index.org][rendering]].
+Everything a chat view *decides* lives in =src/model/= in liblattice, with no toolkit header in sight, so the GTK and terminal frontends cannot drift apart and every rule is tested headless. A frontend binds a =GListModel=, reads properties and calls a function when the user acts; it never re-implements grouping, ordering, filtering, aggregation or follow logic. The headers are =lattice-chat-run.h=, =lattice-follow.h=, =lattice-event-data.h=, =lattice-timeline-item.h=, =lattice-timeline-model.h=, =lattice-composer-completion.h=, =lattice-draft-store.h=, =lattice-room-list-item.h=, =lattice-room-list-model.h=, =lattice-member.h=, =lattice-chat-controller.h= and =lattice-demo-source.h=; the function list is in [[file:../architecture/api.org][api.org]]. Rendering of message content is in [[file:../rendering/index.org][rendering]].
 
 * Inputs are plain data
 
@@ -124,6 +124,48 @@ drafts:
 - *Exact round trip:* every value is a double-quoted YAML scalar with backslash, quote, every C0 control, DEL, C1, BOM and the Unicode line breaks NEL, LS and PS escaped, so YAML can never fold or reinterpret what was typed. Output is sorted, so the same drafts give the same bytes.
 - *Caps:* a draft over =LATTICE_DRAFT_MAX_BYTES= (64 KiB, a Matrix event's limit), invalid UTF-8 or a bad room id (empty, over 255 bytes, control characters) is refused with =LATTICE_ERROR_INVALID= and the old draft kept; above =LATTICE_DRAFT_MAX_ROOMS= (500) the least recently changed draft is dropped (ties by room id); a file over =LATTICE_DRAFT_MAX_FILE= (8 MiB), with NUL bytes or invalid UTF-8, or not YAML, is refused with =LATTICE_ERROR_INVALID= — reported, never half-loaded. Entries of the wrong shape inside a valid file are skipped.
 
+* LatticeChatController (lattice-chat-controller.h)
+
+What the composer's actions do in one room; both frontends hand it their text and show what comes back. =lattice_app_get_chat_controller(app, room_id)= makes one per room (with the app's config and plugin manager) and keeps it, so a reply or edit in progress survives switching rooms.
+
+** Send (=lattice_chat_controller_send_text(text, &feedback, &error)=)
+
+1. *Bounds.* Invalid UTF-8, empty or whitespace-only text are refused (=LATTICE_ERROR_INVALID=). The text is trimmed of surrounding whitespace.
+2. *Edit mode.* With =editing= set, the text becomes an edit (=m.replace=) of that message and the mode ends.
+3. *Commands.* A first word =/name= (with no second =/=, so a path is text) is a command: the built-ins =/me text= (an =EMOTE=), =/shrug [text]= (=LATTICE_CHAT_SHRUG= in front of the body and the HTML), =/plain text= (no Markdown), =/md-off= and =/md-on= (Markdown for this room, with feedback); then the commands loaded plugins registered (=lattice_plugin_manager_run_command()=, whose output is the feedback; nothing is sent). An unknown command is refused (=LATTICE_ERROR_NOT_FOUND=), never sent by accident; =//text= sends =/text=. Commands are case-insensitive.
+4. *Plugins.* The text passes the =before_send= chain (rewrite or veto); a veto is =LATTICE_ERROR_DENIED= with "plugin-id: reason", and the composer keeps the text.
+5. *Bounds again.* The final body over =LATTICE_CHAT_MAX_MESSAGE_BYTES= (32 KiB: a Matrix event is at most 64 KiB and carries the body and its HTML) is refused, not truncated.
+6. *Markdown.* With =markdown= on (=composer.markdown=, per room with =/md-off=), =lattice_markdown_render()= gives the body and, when there is formatting, the =formatted_body=.
+7. *Local echo.* The event (own user, now, a fresh transaction id, the room's =encrypted= flag, =reply-to= if set) is added with =lattice_timeline_model_add_local_echo()= in state =SENDING=, the reply mode ends, and =::outgoing= carries it out.
+
+=TRUE= means the composer clears; =FALSE= leaves the text for the user to fix.
+
+** Other intents
+
+| Call | Emits |
+|------+-------|
+| =_edit(event_id, text)= | =REPLACE= of an own text message (=can_edit=: own, on the server, =TEXT= / =EMOTE= / =NOTICE=) |
+| =_toggle_reaction(event_id, key)= | an =ANNOTATION=, or, when the own reaction is there, a =REDACTION= of the reaction event (=lattice_timeline_model_find_reaction()=) |
+| =_redact(event_id, reason)= | a =REDACTION= of an own message (=can_redact=) |
+| =_retry(txn_id)= | the failed echo back to =SENDING= and out again with the same transaction id, so the server cannot store it twice |
+| =_send_attachment(path)= | a regular file's =IMAGE= / =VIDEO= / =AUDIO= / =FILE= echo (name, MIME type, size) and =outgoing= with the path |
+| =_send_sticker(sticker)= | a =STICKER= echo with the pack's =mxc://= URL, or the local image as the upload |
+
+Relations are intents only: the timeline changes when the server's echo arrives. Modes: =_set_reply_to(event_id)= (refused for rows that cannot be replied to), =_start_edit(event_id, &text)= and =_start_edit_last(&text)= (Up in an empty composer), =_cancel()= (Escape), =_describe_mode()= for the banner. =_update_completion(completion)= gives =LatticeComposerCompletion= exactly the commands the controller runs.
+
+* LatticeMember (lattice-member.h)
+
+A room member: =user-id=, =display-name= (control-stripped, capped, the user id when empty), =avatar-mxc=. The completion's =set_members()= takes a =GListModel= of them; the frontends use them for "Seen by" names.
+
+* LatticeDemoSource (lattice-demo-source.h)
+
+The offline demo account (=lattice --demo=, =LATTICE_DEMO=1=, =lattice_app_activate_demo()=). It fills a room list and timelines through =LatticeRoomData= and =LatticeEventData=, exactly as the matrix-glib bridge will, relative to a given time (a run yesterday evening, a conversation over the last hours of today):
+
+- rooms: the showcase =Lattice Dev= (encrypted, favourite, first), a DM with two unread, =Weekend plans= (favourite), =Matrix HQ= (twelve unread, one mention), another DM, an invitation (=GTK Developers=) and a low-priority bot room, each with members;
+- the showcase room: several senders, runs across the day boundary, a reply, an edit, reactions (some the own user's), an image with a BlurHash, a file, an emote, notices, a Markdown code block, a big-emoji message, a message from an unverified device, the unread marker, read receipts, and an own message that failed to send.
+
+=lattice_demo_source_attach(controller)= makes it play the server: messages are confirmed after =LATTICE_DEMO_ACK_DELAY_MS= (the echo becomes =SENT= in place and the room's preview follows), relations are echoed back on the next idle. Nothing reaches the network.
+
 * Tests
 
 | Binary | Covers |
@@ -132,4 +174,6 @@ drafts:
 | =test-model-room-list= | ordering tiers and ties, moves, in-place updates, no-op updates, removal, every filter, spaces, case-folded search, items and name fallbacks, hostile names |
 | =test-model-completion= | trigger detection (cursor in the middle, unicode before the trigger, hostile input), insertion, commands, ranked members, rooms, emoji lookup, expansion and search |
 | =test-model-draft-store= | default path, exact round trip of hostile text, =0600= / =0700=, deterministic output, caps and refusals, damaged and oversized files, an unwritable path |
+| =test-chat-controller= | plain sends and the echo taken over, Markdown, =composer.markdown= off, the built-in commands (case, =//=, paths, unknown), completion offers only runnable commands, refusals (empty, whitespace, invalid UTF-8, one byte over the cap and exactly at it), the =before_send= chain with Lua test plugins (rewrite, veto, a plugin command's output), reply and edit modes, reactions toggled and redactions, retry, attachments; the shared text helpers =activity_label= and =sender_hue= |
+| =test-demo-source= | the demo's rooms, flags and counts; every row kind in the showcase; the reply and the edit; the failed echo; the pretend server confirming a message and a retry, and echoing a reaction; =LatticeApp='s demo accessors and =LATTICE_DEMO= |
 | =test-model-follow= | the bottom predicate, arming and disarming, layout changes, own messages, the pill, saturation, a row threshold |

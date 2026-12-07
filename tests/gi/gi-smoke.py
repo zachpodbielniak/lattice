@@ -85,3 +85,23 @@ print("applied:", Lattice.ComposerCompletion.apply("see #a", -1, cands.get_item(
 store = Lattice.DraftStore.new(None)
 store.set("!a:example.org", "draft")
 print("drafts:", store.list_rooms())
+# M3 frontends' library half: the chat controller, members and the demo
+# account, as a binding would drive them (out strings, the outgoing signal).
+demo = Lattice.DemoSource.new(0)
+demo_rooms = demo.get_rooms()
+print("demo rooms:", [r.get_name() for r in demo_rooms])
+demo_tl = demo.get_timeline(Lattice.DEMO_ROOM_ID)
+ctl = Lattice.ChatController.new(Lattice.DEMO_ROOM_ID, demo_tl, None, None)
+outgoing = []
+ctl.connect("outgoing", lambda c, data, path: outgoing.append((data.body, data.txn_id is not None)))
+ok, feedback = ctl.send_text("hello *from* python")
+print("sent:", ok, feedback, outgoing)
+assert outgoing and outgoing[0][0] == "hello *from* python"
+ok, feedback = ctl.send_text("/md-off")
+print("command:", ok, feedback, ctl.get_markdown())
+print("members:", [m.get_display_name() for m in demo.get_members(Lattice.DEMO_ROOM_ID)])
+print("hue:", Lattice.text_sender_hue("@alice:example.org"), repr(Lattice.text_activity_label(0, 0, Lattice.TimeFormat(0))))
+app2 = Lattice.App.new(None)
+app2.activate_demo()
+print("app demo:", app2.get_demo(), app2.get_sync_state().value_nick, app2.get_account_label(),
+      app2.get_chat_controller(Lattice.DEMO_ROOM_ID).get_room_id())

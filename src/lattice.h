@@ -47,6 +47,9 @@
 #include "model/lattice-draft-store.h"
 #include "model/lattice-room-list-item.h"
 #include "model/lattice-room-list-model.h"
+#include "model/lattice-member.h"
+#include "model/lattice-chat-controller.h"
+#include "model/lattice-demo-source.h"
 
 #undef LATTICE_INSIDE
 

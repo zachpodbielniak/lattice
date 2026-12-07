@@ -1,0 +1,1430 @@
+/* lattice-chat-controller.c - what the composer's actions do in one room
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The composer of either frontend hands its text here and shows what
+ * comes back; every decision about sending lives in this file:
+ *
+ *   - slash commands: the built-ins (/me, /shrug, /plain, /md-off,
+ *     /md-on), then the commands plugins registered; "//" sends a
+ *     leading slash as text; an unknown command is refused, never sent;
+ *   - the plugin `before_send` chain (rewrite or veto);
+ *   - Markdown (`composer.markdown`, per room with /md-off) into body and
+ *     formatted_body;
+ *   - the bounds: empty and whitespace-only text, invalid UTF-8 and text
+ *     over LATTICE_CHAT_MAX_MESSAGE_BYTES are refused;
+ *   - the local echo, appended to the timeline in state SENDING;
+ *   - the composer's mode: replying to an event, or editing one.
+ *
+ * Nothing here talks to a homeserver.  Every intent leaves through
+ * LatticeChatController::outgoing as plain LatticeEventData; the sync
+ * bridge (or, offline, the demo account) sends it and appends the remote
+ * echo, which takes the local echo over in place.
+ */
+
+#include "lattice.h"
+
+#include <string.h>
+
+/**
+ * LatticeChatController:
+ *
+ * The composer's actions for one room.
+ */
+struct _LatticeChatController
+{
+	GObject               parent_instance;
+
+	gchar                *room_id;
+	LatticeTimelineModel *timeline;
+	LatticePluginManager *plugins;   /* nullable */
+	gboolean              markdown;
+	gboolean              encrypted;
+	gchar                *reply_to;
+	gchar                *editing;
+	gchar                *own_name;
+	guint                 txn_counter;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
+
+enum
+{
+	PROP_0,
+	PROP_ROOM_ID,
+	PROP_MARKDOWN,
+	PROP_ENCRYPTED,
+	PROP_REPLY_TO,
+	PROP_EDITING,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+enum
+{
+	SIGNAL_OUTGOING,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
+
+/* The built-in commands, in the order completion offers them. */
+typedef enum
+{
+	BUILTIN_NONE,
+	BUILTIN_ME,
+	BUILTIN_SHRUG,
+	BUILTIN_PLAIN,
+	BUILTIN_MD_OFF,
+	BUILTIN_MD_ON
+} Builtin;
+
+static const struct
+{
+	const gchar *name;
+	Builtin      id;
+	const gchar *description;
+} builtins[] = {
+	{ "me", BUILTIN_ME, "Send an action: /me waves" },
+	{ "shrug", BUILTIN_SHRUG, "Put " LATTICE_CHAT_SHRUG " in front of the message" },
+	{ "plain", BUILTIN_PLAIN, "Send the text as typed, without Markdown" },
+	{ "md-off", BUILTIN_MD_OFF, "Turn Markdown off in this room" },
+	{ "md-on", BUILTIN_MD_ON, "Turn Markdown back on in this room" },
+};
+
+/* ── GObject ─────────────────────────────────────────────────────────── */
+
+static void
+lattice_chat_controller_dispose(
+	GObject *object
+){
+	LatticeChatController *self;
+
+	self = LATTICE_CHAT_CONTROLLER(object);
+	g_clear_object(&self->timeline);
+	g_clear_object(&self->plugins);
+	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->dispose(object);
+}
+
+static void
+lattice_chat_controller_finalize(
+	GObject *object
+){
+	LatticeChatController *self;
+
+	self = LATTICE_CHAT_CONTROLLER(object);
+	g_free(self->room_id);
+	g_free(self->reply_to);
+	g_free(self->editing);
+	g_free(self->own_name);
+	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->finalize(object);
+}
+
+static void
+lattice_chat_controller_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeChatController *self;
+
+	self = LATTICE_CHAT_CONTROLLER(object);
+	switch (prop_id)
+	{
+	case PROP_ROOM_ID:
+		g_value_set_string(value, self->room_id);
+		break;
+	case PROP_MARKDOWN:
+		g_value_set_boolean(value, self->markdown);
+		break;
+	case PROP_ENCRYPTED:
+		g_value_set_boolean(value, self->encrypted);
+		break;
+	case PROP_REPLY_TO:
+		g_value_set_string(value, self->reply_to);
+		break;
+	case PROP_EDITING:
+		g_value_set_string(value, self->editing);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_chat_controller_set_property(
+	GObject      *object,
+	guint         prop_id,
+	const GValue *value,
+	GParamSpec   *pspec
+){
+	LatticeChatController *self;
+
+	self = LATTICE_CHAT_CONTROLLER(object);
+	switch (prop_id)
+	{
+	case PROP_MARKDOWN:
+		lattice_chat_controller_set_markdown(self, g_value_get_boolean(value));
+		break;
+	case PROP_ENCRYPTED:
+		lattice_chat_controller_set_encrypted(self, g_value_get_boolean(value));
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_chat_controller_class_init(
+	LatticeChatControllerClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->dispose = lattice_chat_controller_dispose;
+	object_class->finalize = lattice_chat_controller_finalize;
+	object_class->get_property = lattice_chat_controller_get_property;
+	object_class->set_property = lattice_chat_controller_set_property;
+
+	/**
+	 * LatticeChatController:room-id:
+	 *
+	 * The room this controller sends to.
+	 */
+	props[PROP_ROOM_ID] = g_param_spec_string("room-id", NULL, NULL, NULL,
+	                                          G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:markdown:
+	 *
+	 * Whether composer text is rendered as Markdown (`composer.markdown`,
+	 * toggled per room with /md-off and /md-on).
+	 */
+	props[PROP_MARKDOWN] = g_param_spec_boolean("markdown", NULL, NULL, TRUE,
+	                                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
+	                                            G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:encrypted:
+	 *
+	 * Whether the room is end-to-end encrypted; local echoes carry it.
+	 */
+	props[PROP_ENCRYPTED] = g_param_spec_boolean("encrypted", NULL, NULL, FALSE,
+	                                             G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
+	                                             G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:reply-to:
+	 *
+	 * The event the next message replies to, or %NULL.
+	 */
+	props[PROP_REPLY_TO] = g_param_spec_string("reply-to", NULL, NULL, NULL,
+	                                           G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                           G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:editing:
+	 *
+	 * The own event the composer is editing, or %NULL.
+	 */
+	props[PROP_EDITING] = g_param_spec_string("editing", NULL, NULL, NULL,
+	                                          G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                          G_PARAM_STATIC_STRINGS);
+	g_object_class_install_properties(object_class, N_PROPS, props);
+
+	/**
+	 * LatticeChatController::outgoing:
+	 * @self: the controller
+	 * @data: what to send: a message (with a transaction id, and a local
+	 *   echo already in the timeline), or a relation (an edit, a reaction,
+	 *   a redaction) whose @relates_to names the target
+	 * @local_path: (nullable): a file to upload first (attachments and
+	 *   local stickers), else %NULL
+	 *
+	 * Every intent leaves the controller here.  The sync bridge sends
+	 * @data to the room and appends the remote echo to the timeline (or
+	 * marks the transaction %LATTICE_SEND_STATE_FAILED); offline, the demo
+	 * account acknowledges it.  With no handler nothing is sent.
+	 */
+	signals[SIGNAL_OUTGOING] = g_signal_new("outgoing", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                        NULL, NULL, NULL, G_TYPE_NONE, 2,
+	                                        LATTICE_TYPE_EVENT_DATA | G_SIGNAL_TYPE_STATIC_SCOPE,
+	                                        G_TYPE_STRING);
+}
+
+static void
+lattice_chat_controller_init(
+	LatticeChatController *self
+){
+	self->markdown = TRUE;
+}
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+
+/*
+ * new_txn_id:
+ *
+ * A transaction id unique to this process run: the wall clock in
+ * microseconds when the controller first sends, and a counter.
+ */
+static gchar *
+new_txn_id(
+	LatticeChatController *self
+){
+	self->txn_counter++;
+	return g_strdup_printf("lattice.%" G_GINT64_FORMAT ".%u", g_get_real_time(), self->txn_counter);
+}
+
+/* A base event from the own user, now, with a fresh transaction id. */
+static LatticeEventData *
+own_event(
+	LatticeChatController   *self,
+	LatticeTimelineItemKind  kind
+){
+	LatticeEventData *data;
+	g_autofree gchar *txn = NULL;
+
+	data = lattice_event_data_new(NULL, lattice_timeline_model_get_own_user_id(self->timeline),
+	                              g_get_real_time() / 1000, kind);
+	txn = new_txn_id(self);
+	lattice_event_data_set_txn_id(data, txn);
+	lattice_event_data_set_sender_profile(data, self->own_name, NULL);
+	lattice_event_data_set_encryption(data, self->encrypted, LATTICE_VERIFICATION_NONE);
+	return data;
+}
+
+static void
+set_string_prop(
+	LatticeChatController  *self,
+	gchar                 **field,
+	const gchar            *value,
+	guint                   prop
+){
+	if (g_strcmp0(*field, value) == 0)
+		return;
+	g_free(*field);
+	*field = g_strdup(value);
+	g_object_notify_by_pspec(G_OBJECT(self), props[prop]);
+}
+
+/*
+ * check_body:
+ *
+ * The bounds every outgoing text meets: valid UTF-8, something other than
+ * whitespace, at most LATTICE_CHAT_MAX_MESSAGE_BYTES.
+ */
+static gboolean
+check_body(
+	const gchar  *text,
+	GError      **error
+){
+	const gchar *p;
+	gsize len;
+
+	if (!g_utf8_validate(text, -1, NULL))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the message is not valid UTF-8");
+		return FALSE;
+	}
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		if (!g_unichar_isspace(g_utf8_get_char(p)))
+			break;
+	}
+	if (*p == '\0')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "nothing to send");
+		return FALSE;
+	}
+	len = strlen(text);
+	if (len > LATTICE_CHAT_MAX_MESSAGE_BYTES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "the message is too long (%" G_GSIZE_FORMAT " bytes; at most %d)",
+		            len, LATTICE_CHAT_MAX_MESSAGE_BYTES);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* Text without leading and trailing whitespace (newlines included). */
+static gchar *
+trimmed(
+	const gchar *text
+){
+	return g_strstrip(g_strdup(text));
+}
+
+/*
+ * render:
+ *
+ * Plain body and, when Markdown is on and the text has formatting, the
+ * formatted body.
+ */
+static void
+render(
+	const gchar  *text,
+	gboolean      markdown,
+	gchar       **body,
+	gchar       **formatted
+){
+	*formatted = NULL;
+	if (!markdown || !lattice_markdown_render(text, body, formatted))
+	{
+		g_clear_pointer(formatted, g_free);
+		if (*body == NULL)
+			*body = g_strdup(text);
+	}
+}
+
+/*
+ * parse_command:
+ *
+ * Splits "/name args" into its parts.  Not a command: no leading "/",
+ * a "//" escape, or a first word with another "/" in it (a path).
+ */
+static gboolean
+parse_command(
+	const gchar  *text,
+	gchar       **name,
+	gchar       **args
+){
+	const gchar *end;
+	g_autofree gchar *word = NULL;
+
+	*name = NULL;
+	*args = NULL;
+	if (text[0] != '/' || text[1] == '/' || text[1] == '\0' || g_ascii_isspace(text[1]))
+		return FALSE;
+	end = text + 1;
+	while (*end != '\0' && !g_ascii_isspace(*end))
+		end++;
+	word = g_strndup(text + 1, (gsize)(end - text - 1));
+	if (strchr(word, '/') != NULL)
+		return FALSE;
+	*name = g_ascii_strdown(word, -1);
+	*args = trimmed(end);
+	return TRUE;
+}
+
+static Builtin
+lookup_builtin(
+	const gchar *name
+){
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(builtins); i++)
+	{
+		if (strcmp(builtins[i].name, name) == 0)
+			return builtins[i].id;
+	}
+	return BUILTIN_NONE;
+}
+
+/* The item of @event_id, or NULL. */
+static LatticeTimelineItem *
+lookup(
+	LatticeChatController *self,
+	const gchar           *event_id
+){
+	return lattice_timeline_model_lookup(self->timeline, event_id, NULL);
+}
+
+static gboolean
+is_message_kind(
+	LatticeTimelineItemKind kind
+){
+	switch (kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_TEXT:
+	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
+	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+	case LATTICE_TIMELINE_ITEM_KIND_POLL:
+	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/*
+ * queue_message:
+ *
+ * The end of every send: the local echo goes into the timeline in state
+ * SENDING, the reply target is consumed, and the intent leaves through
+ * ::outgoing.
+ */
+static gboolean
+queue_message(
+	LatticeChatController  *self,
+	LatticeEventData       *data,
+	const gchar            *local_path,
+	GError                **error
+){
+	if (self->reply_to != NULL && data->reply_to == NULL)
+		lattice_event_data_set_reply(data, self->reply_to, NULL);
+	if (!lattice_timeline_model_add_local_echo(self->timeline, data))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "could not queue the message");
+		return FALSE;
+	}
+	set_string_prop(self, &self->reply_to, NULL, PROP_REPLY_TO);
+	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, local_path);
+	return TRUE;
+}
+
+/* ── public API ──────────────────────────────────────────────────────── */
+
+/**
+ * lattice_chat_controller_new:
+ * @room_id: the room
+ * @timeline: the room's timeline; local echoes go into it
+ * @config: (nullable): the configuration (`composer.markdown`); %NULL
+ *   for defaults
+ * @plugins: (nullable): the plugin manager whose commands and
+ *   `before_send` chain apply, or %NULL for none
+ *
+ * Returns: (transfer full): a new controller
+ */
+LatticeChatController *
+lattice_chat_controller_new(
+	const gchar          *room_id,
+	LatticeTimelineModel *timeline,
+	LatticeConfig        *config,
+	LatticePluginManager *plugins
+){
+	LatticeChatController *self;
+
+	g_return_val_if_fail(room_id != NULL, NULL);
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(timeline), NULL);
+	g_return_val_if_fail(config == NULL || LATTICE_IS_CONFIG(config), NULL);
+	g_return_val_if_fail(plugins == NULL || LATTICE_IS_PLUGIN_MANAGER(plugins), NULL);
+
+	self = g_object_new(LATTICE_TYPE_CHAT_CONTROLLER, NULL);
+	self->room_id = g_strdup(room_id);
+	self->timeline = g_object_ref(timeline);
+	self->plugins = (plugins != NULL) ? g_object_ref(plugins) : NULL;
+	if (config != NULL)
+		self->markdown = lattice_config_get_boolean(config, "composer.markdown");
+	return self;
+}
+
+/**
+ * lattice_chat_controller_get_room_id:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none): the room id
+ */
+const gchar *
+lattice_chat_controller_get_room_id(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return self->room_id;
+}
+
+/**
+ * lattice_chat_controller_get_timeline:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none): the room's timeline
+ */
+LatticeTimelineModel *
+lattice_chat_controller_get_timeline(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return self->timeline;
+}
+
+/**
+ * lattice_chat_controller_get_markdown:
+ * @self: a #LatticeChatController
+ *
+ * Returns: whether text is sent as Markdown
+ */
+gboolean
+lattice_chat_controller_get_markdown(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	return self->markdown;
+}
+
+/**
+ * lattice_chat_controller_set_markdown:
+ * @self: a #LatticeChatController
+ * @markdown: whether to render Markdown
+ *
+ * Turns Markdown on or off for this room (what /md-on and /md-off do).
+ */
+void
+lattice_chat_controller_set_markdown(
+	LatticeChatController *self,
+	gboolean               markdown
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	markdown = !!markdown;
+	if (self->markdown == markdown)
+		return;
+	self->markdown = markdown;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_MARKDOWN]);
+}
+
+/**
+ * lattice_chat_controller_set_own_name:
+ * @self: a #LatticeChatController
+ * @display_name: (nullable): the own user's display name
+ *
+ * The name local echoes carry until the server's echo replaces them.
+ */
+void
+lattice_chat_controller_set_own_name(
+	LatticeChatController *self,
+	const gchar           *display_name
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_free(self->own_name);
+	self->own_name = g_strdup(display_name);
+}
+
+/**
+ * lattice_chat_controller_get_encrypted:
+ * @self: a #LatticeChatController
+ *
+ * Returns: whether the room is marked encrypted
+ */
+gboolean
+lattice_chat_controller_get_encrypted(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	return self->encrypted;
+}
+
+/**
+ * lattice_chat_controller_set_encrypted:
+ * @self: a #LatticeChatController
+ * @encrypted: whether the room is end-to-end encrypted
+ *
+ * Local echoes carry this (the bridge sets it from room state).
+ */
+void
+lattice_chat_controller_set_encrypted(
+	LatticeChatController *self,
+	gboolean               encrypted
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	encrypted = !!encrypted;
+	if (self->encrypted == encrypted)
+		return;
+	self->encrypted = encrypted;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ENCRYPTED]);
+}
+
+/**
+ * lattice_chat_controller_get_reply_to:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none) (nullable): the event the next message
+ *   replies to
+ */
+const gchar *
+lattice_chat_controller_get_reply_to(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return self->reply_to;
+}
+
+/**
+ * lattice_chat_controller_set_reply_to:
+ * @self: a #LatticeChatController
+ * @event_id: (nullable): the event to reply to, %NULL to stop replying
+ *
+ * Puts the composer in reply mode (leaving edit mode).  An event that
+ * cannot be replied to (not loaded, a divider, deleted, still being sent)
+ * is refused.
+ *
+ * Returns: %TRUE if the composer now replies to @event_id (or, for
+ *   %NULL, no longer replies)
+ */
+gboolean
+lattice_chat_controller_set_reply_to(
+	LatticeChatController *self,
+	const gchar           *event_id
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (event_id != NULL && !lattice_chat_controller_can_reply(self, lookup(self, event_id)))
+		return FALSE;
+	if (event_id != NULL)
+		set_string_prop(self, &self->editing, NULL, PROP_EDITING);
+	set_string_prop(self, &self->reply_to, event_id, PROP_REPLY_TO);
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_get_editing:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none) (nullable): the own event being edited
+ */
+const gchar *
+lattice_chat_controller_get_editing(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return self->editing;
+}
+
+/**
+ * lattice_chat_controller_start_edit:
+ * @self: a #LatticeChatController
+ * @event_id: an own message
+ * @text: (out) (optional) (transfer full): the message's current text,
+ *   for the composer
+ *
+ * Puts the composer in edit mode for @event_id (leaving reply mode): the
+ * next lattice_chat_controller_send_text() edits it instead of sending.
+ *
+ * Returns: %FALSE if @event_id cannot be edited (see
+ *   lattice_chat_controller_can_edit())
+ */
+gboolean
+lattice_chat_controller_start_edit(
+	LatticeChatController  *self,
+	const gchar            *event_id,
+	gchar                 **text
+){
+	LatticeTimelineItem *item;
+
+	if (text != NULL)
+		*text = NULL;
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	item = lookup(self, event_id);
+	if (!lattice_chat_controller_can_edit(self, item))
+		return FALSE;
+	set_string_prop(self, &self->reply_to, NULL, PROP_REPLY_TO);
+	set_string_prop(self, &self->editing, event_id, PROP_EDITING);
+	if (text != NULL)
+		*text = g_strdup(lattice_timeline_item_get_body(item));
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_start_edit_last:
+ * @self: a #LatticeChatController
+ * @text: (out) (optional) (transfer full): the message's current text
+ *
+ * Edits the newest own message (what Up in an empty composer does).
+ *
+ * Returns: %FALSE if there is nothing to edit
+ */
+gboolean
+lattice_chat_controller_start_edit_last(
+	LatticeChatController  *self,
+	gchar                 **text
+){
+	LatticeTimelineItem *item;
+
+	if (text != NULL)
+		*text = NULL;
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	item = lattice_chat_controller_get_last_editable(self);
+	if (item == NULL)
+		return FALSE;
+	return lattice_chat_controller_start_edit(self, lattice_timeline_item_get_event_id(item), text);
+}
+
+/**
+ * lattice_chat_controller_cancel:
+ * @self: a #LatticeChatController
+ *
+ * Leaves reply and edit mode (Escape).
+ */
+void
+lattice_chat_controller_cancel(
+	LatticeChatController *self
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	set_string_prop(self, &self->reply_to, NULL, PROP_REPLY_TO);
+	set_string_prop(self, &self->editing, NULL, PROP_EDITING);
+}
+
+/**
+ * lattice_chat_controller_describe_mode:
+ * @self: a #LatticeChatController
+ *
+ * The banner over the composer: "Replying to Alice: first line" or
+ * "Editing your message", plain text; %NULL in the normal mode.
+ *
+ * Returns: (transfer full) (nullable): the banner text
+ */
+gchar *
+lattice_chat_controller_describe_mode(
+	LatticeChatController *self
+){
+	LatticeTimelineItem *item;
+	g_autofree gchar *first = NULL;
+	const gchar *body;
+	gchar *nl;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	if (self->editing != NULL)
+		return g_strdup("Editing your message");
+	if (self->reply_to == NULL)
+		return NULL;
+	item = lookup(self, self->reply_to);
+	if (item == NULL)
+		return g_strdup("Replying");
+	body = lattice_timeline_item_get_body(item);
+	first = g_strdup(body != NULL ? body : "");
+	nl = strchr(first, '\n');
+	if (nl != NULL)
+		*nl = '\0';
+	if (g_utf8_strlen(first, -1) > 80)
+	{
+		g_autofree gchar *cut = g_utf8_substring(first, 0, 80);
+
+		g_free(first);
+		first = g_strconcat(cut, "\xe2\x80\xa6", NULL);
+	}
+	return g_strdup_printf("Replying to %s: %s", lattice_timeline_item_get_sender_name(item), first);
+}
+
+/**
+ * lattice_chat_controller_send_text:
+ * @self: a #LatticeChatController
+ * @text: what the composer holds
+ * @feedback: (out) (optional) (nullable) (transfer full): plain text to
+ *   show the user (a command's output, "Markdown is off"), never sent
+ * @error: return location for a #GError
+ *
+ * Does what pressing Send means.  In edit mode the text replaces the
+ * edited message.  Otherwise a command runs (built-in, then plugin;
+ * "//text" sends "/text"), or the text passes the plugins' `before_send`
+ * chain, is rendered as Markdown (unless /plain or /md-off) and is queued:
+ * a local echo in state %LATTICE_SEND_STATE_SENDING and
+ * #LatticeChatController::outgoing.
+ *
+ * Refused, with the composer's text to be kept: empty or whitespace-only
+ * text, invalid UTF-8, a body over %LATTICE_CHAT_MAX_MESSAGE_BYTES
+ * (%LATTICE_ERROR_INVALID); an unknown command (%LATTICE_ERROR_NOT_FOUND);
+ * a plugin veto (%LATTICE_ERROR_DENIED, the message says who and why); a
+ * failing plugin command (its error).
+ *
+ * Returns: %TRUE if the text was consumed (sent, edited, or a command
+ *   ran): the composer clears
+ */
+gboolean
+lattice_chat_controller_send_text(
+	LatticeChatController  *self,
+	const gchar            *text,
+	gchar                 **feedback,
+	GError                **error
+){
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *args = NULL;
+	g_autofree gchar *chosen = NULL;
+	g_autofree gchar *rewritten = NULL;
+	g_autofree gchar *reason = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *formatted = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	LatticeTimelineItemKind kind;
+	gboolean markdown;
+	gboolean shrug;
+
+	if (feedback != NULL)
+		*feedback = NULL;
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(text != NULL, FALSE);
+
+	if (!check_body(text, error))
+		return FALSE;
+	line = trimmed(text);
+
+	/* edit mode: the text replaces the message being edited */
+	if (self->editing != NULL)
+	{
+		g_autofree gchar *target = g_strdup(self->editing);
+
+		if (!lattice_chat_controller_edit(self, target, line, error))
+			return FALSE;
+		set_string_prop(self, &self->editing, NULL, PROP_EDITING);
+		return TRUE;
+	}
+
+	kind = LATTICE_TIMELINE_ITEM_KIND_TEXT;
+	markdown = self->markdown;
+	shrug = FALSE;
+
+	if (line[0] == '/' && line[1] == '/')
+	{
+		/* "//text" is the escape for a message that starts with "/" */
+		chosen = g_strdup(line + 1);
+	}
+	else if (parse_command(line, &name, &args))
+	{
+		switch (lookup_builtin(name))
+		{
+		case BUILTIN_ME:
+			if (*args == '\0')
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/me needs some text");
+				return FALSE;
+			}
+			kind = LATTICE_TIMELINE_ITEM_KIND_EMOTE;
+			chosen = g_strdup(args);
+			break;
+		case BUILTIN_SHRUG:
+			shrug = TRUE;
+			chosen = g_strdup(args);
+			break;
+		case BUILTIN_PLAIN:
+			if (*args == '\0')
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/plain needs some text");
+				return FALSE;
+			}
+			markdown = FALSE;
+			chosen = g_strdup(args);
+			break;
+		case BUILTIN_MD_OFF:
+		case BUILTIN_MD_ON:
+			lattice_chat_controller_set_markdown(self, lookup_builtin(name) == BUILTIN_MD_ON);
+			if (feedback != NULL)
+				*feedback = g_strdup(self->markdown ? "Markdown is on in this room"
+				                                    : "Markdown is off in this room");
+			return TRUE;
+		case BUILTIN_NONE:
+		default:
+			if (self->plugins != NULL && lattice_plugin_manager_is_command(self->plugins, line))
+				return lattice_plugin_manager_run_command(self->plugins, self->room_id, line, feedback, error);
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+			            "unknown command /%s (start with // to send it as text)", name);
+			return FALSE;
+		}
+	}
+	else
+	{
+		chosen = g_strdup(line);
+	}
+
+	/* the plugins' before_send chain sees the text as it will be sent */
+	if (*chosen != '\0' && self->plugins != NULL)
+	{
+		if (!lattice_plugin_manager_run_before_send(self->plugins, self->room_id, chosen, &rewritten, &reason))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "not sent: %s",
+			            reason != NULL ? reason : "a plugin vetoed it");
+			return FALSE;
+		}
+		if (rewritten != NULL)
+		{
+			g_free(chosen);
+			chosen = g_steal_pointer(&rewritten);
+		}
+	}
+	if (!shrug && !check_body(chosen, error))
+		return FALSE;
+
+	/* Markdown, then the shrug in front of both renderings */
+	if (*chosen != '\0')
+		render(chosen, markdown, &body, &formatted);
+	else
+		body = g_strdup("");
+	if (shrug)
+	{
+		gchar *with;
+
+		with = (*body != '\0') ? g_strconcat(LATTICE_CHAT_SHRUG, " ", body, NULL) : g_strdup(LATTICE_CHAT_SHRUG);
+		g_free(body);
+		body = with;
+		if (formatted != NULL)
+		{
+			with = g_strconcat(LATTICE_CHAT_SHRUG, " ", formatted, NULL);
+			g_free(formatted);
+			formatted = with;
+		}
+		if (!check_body(body, error))
+			return FALSE;
+	}
+
+	data = own_event(self, kind);
+	lattice_event_data_set_body(data, body, formatted);
+	return queue_message(self, data, NULL, error);
+}
+
+/**
+ * lattice_chat_controller_edit:
+ * @self: a #LatticeChatController
+ * @event_id: an own message
+ * @text: its new text (Markdown as for sending)
+ * @error: return location for a #GError
+ *
+ * Emits an edit (`m.replace`) of @event_id through
+ * #LatticeChatController::outgoing.  The timeline changes when the
+ * server's echo of the edit arrives.
+ *
+ * Returns: %TRUE if the edit was queued
+ */
+gboolean
+lattice_chat_controller_edit(
+	LatticeChatController  *self,
+	const gchar            *event_id,
+	const gchar            *text,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *formatted = NULL;
+	LatticeTimelineItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(text != NULL, FALSE);
+	item = lookup(self, event_id);
+	if (!lattice_chat_controller_can_edit(self, item))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that message cannot be edited");
+		return FALSE;
+	}
+	if (!check_body(text, error))
+		return FALSE;
+	line = trimmed(text);
+	render(line, self->markdown, &body, &formatted);
+
+	data = own_event(self, lattice_timeline_item_get_kind(item));
+	lattice_event_data_set_body(data, body, formatted);
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_REPLACE, event_id, NULL);
+	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_toggle_reaction:
+ * @self: a #LatticeChatController
+ * @event_id: the message reacted to
+ * @key: the reaction (an emoji)
+ * @error: return location for a #GError
+ *
+ * Adds the own reaction @key to @event_id, or takes it back (a redaction
+ * of the reaction event) when the own user already reacted with it.
+ *
+ * Returns: %TRUE if a reaction or its redaction was queued
+ */
+gboolean
+lattice_chat_controller_toggle_reaction(
+	LatticeChatController  *self,
+	const gchar            *event_id,
+	const gchar            *key,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+	LatticeTimelineItem *item;
+	GListModel *reactions;
+	const gchar *existing;
+	gboolean mine;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	item = lookup(self, event_id);
+	if (!lattice_chat_controller_can_reply(self, item) || key == NULL || *key == '\0' ||
+	    !g_utf8_validate(key, -1, NULL) || strlen(key) > 64)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "cannot react to that");
+		return FALSE;
+	}
+
+	/* is the own reaction already there? */
+	mine = FALSE;
+	reactions = lattice_timeline_item_get_reactions(item);
+	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+	{
+		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+
+		if (g_strcmp0(lattice_reaction_get_key(r), key) == 0 && lattice_reaction_get_mine(r))
+			mine = TRUE;
+	}
+	if (mine)
+	{
+		existing = lattice_timeline_model_find_reaction(self->timeline, event_id, key, NULL);
+		if (existing == NULL)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+			                    "the reaction is still being sent");
+			return FALSE;
+		}
+		data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_REDACTION, existing, NULL);
+	}
+	else
+	{
+		data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_ANNOTATION, event_id, key);
+	}
+	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_redact:
+ * @self: a #LatticeChatController
+ * @event_id: an own message
+ * @reason: (nullable): why, sent with the redaction
+ * @error: return location for a #GError
+ *
+ * Deletes an own message (an `m.room.redaction`).
+ *
+ * Returns: %TRUE if the redaction was queued
+ */
+gboolean
+lattice_chat_controller_redact(
+	LatticeChatController  *self,
+	const gchar            *event_id,
+	const gchar            *reason,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (!lattice_chat_controller_can_redact(self, lookup(self, event_id)))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "that message cannot be deleted");
+		return FALSE;
+	}
+	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_REDACTION, event_id, NULL);
+	if (reason != NULL && g_utf8_validate(reason, -1, NULL))
+		lattice_event_data_set_body(data, reason, NULL);
+	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_retry:
+ * @self: a #LatticeChatController
+ * @txn_id: the transaction of a message in state
+ *   %LATTICE_SEND_STATE_FAILED
+ * @error: return location for a #GError
+ *
+ * Sends a failed message again: back to %LATTICE_SEND_STATE_SENDING and
+ * out through #LatticeChatController::outgoing with the same transaction
+ * id, so the server cannot store it twice.
+ *
+ * Returns: %TRUE if the message was queued again
+ */
+gboolean
+lattice_chat_controller_retry(
+	LatticeChatController  *self,
+	const gchar            *txn_id,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+	LatticeTimelineItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	item = lattice_timeline_model_lookup_txn(self->timeline, txn_id);
+	if (item == NULL || lattice_timeline_item_get_send_state(item) != LATTICE_SEND_STATE_FAILED)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no failed message to retry");
+		return FALSE;
+	}
+	lattice_timeline_model_set_send_state(self->timeline, txn_id, LATTICE_SEND_STATE_SENDING);
+
+	/* rebuilt from the echo: what the server should receive */
+	data = lattice_event_data_new(NULL, lattice_timeline_item_get_sender_id(item),
+	                              lattice_timeline_item_get_timestamp(item), lattice_timeline_item_get_kind(item));
+	lattice_event_data_set_txn_id(data, txn_id);
+	lattice_event_data_set_body(data, lattice_timeline_item_get_body(item),
+	                            lattice_timeline_item_get_formatted_body(item));
+	lattice_event_data_set_reply(data, lattice_timeline_item_get_reply_to(item),
+	                             lattice_timeline_item_get_thread_root(item));
+	lattice_event_data_set_media(data, lattice_timeline_item_get_media_mxc(item),
+	                             lattice_timeline_item_get_media_mimetype(item),
+	                             lattice_timeline_item_get_media_size(item),
+	                             lattice_timeline_item_get_media_width(item),
+	                             lattice_timeline_item_get_media_height(item),
+	                             lattice_timeline_item_get_media_blurhash(item));
+	lattice_event_data_set_encryption(data, lattice_timeline_item_get_encrypted(item), LATTICE_VERIFICATION_NONE);
+	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_send_attachment:
+ * @self: a #LatticeChatController
+ * @path: a local file
+ * @error: return location for a #GError
+ *
+ * Queues a file for upload: an `m.image`, `m.video`, `m.audio` or
+ * `m.file` local echo named after the file, and
+ * #LatticeChatController::outgoing with @path.  Only regular files are
+ * accepted.
+ *
+ * Returns: %TRUE if the file was queued
+ */
+gboolean
+lattice_chat_controller_send_attachment(
+	LatticeChatController  *self,
+	const gchar            *path,
+	GError                **error
+){
+	g_autoptr(GFile) file = NULL;
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *mime = NULL;
+	const gchar *type;
+	LatticeTimelineItemKind kind;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+
+	file = g_file_new_for_path(path);
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE ","
+	                         G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE, G_FILE_QUERY_INFO_NONE, NULL, error);
+	if (info == NULL)
+		return FALSE;
+	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
+		return FALSE;
+	}
+
+	type = g_file_info_get_content_type(info);
+	mime = (type != NULL) ? g_content_type_get_mime_type(type) : NULL;
+	if (mime == NULL)
+		mime = g_strdup("application/octet-stream");
+	if (g_str_has_prefix(mime, "image/"))
+		kind = LATTICE_TIMELINE_ITEM_KIND_IMAGE;
+	else if (g_str_has_prefix(mime, "video/"))
+		kind = LATTICE_TIMELINE_ITEM_KIND_VIDEO;
+	else if (g_str_has_prefix(mime, "audio/"))
+		kind = LATTICE_TIMELINE_ITEM_KIND_AUDIO;
+	else
+		kind = LATTICE_TIMELINE_ITEM_KIND_FILE;
+
+	name = g_filename_display_basename(path);
+	data = own_event(self, kind);
+	lattice_event_data_set_body(data, name, NULL);
+	lattice_event_data_set_media(data, NULL, mime, (guint64)g_file_info_get_size(info), 0, 0, NULL);
+	return queue_message(self, data, path, error);
+}
+
+/**
+ * lattice_chat_controller_send_sticker:
+ * @self: a #LatticeChatController
+ * @sticker: a sticker from a pack
+ * @error: return location for a #GError
+ *
+ * Queues an `m.sticker`: its `mxc://` URL when the pack has one,
+ * otherwise its local image as the upload.
+ *
+ * Returns: %TRUE if the sticker was queued
+ */
+gboolean
+lattice_chat_controller_send_sticker(
+	LatticeChatController  *self,
+	LatticeSticker         *sticker,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+	const gchar *body;
+	const gchar *path;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_STICKER(sticker), FALSE);
+
+	path = lattice_sticker_get_path(sticker);
+	if (lattice_sticker_get_url(sticker) == NULL && path == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the sticker has no image");
+		return FALSE;
+	}
+	body = lattice_sticker_get_body(sticker);
+	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_STICKER);
+	lattice_event_data_set_body(data, (body != NULL && *body != '\0') ? body : lattice_sticker_get_shortcode(sticker),
+	                            NULL);
+	lattice_event_data_set_media(data, lattice_sticker_get_url(sticker), lattice_sticker_get_mimetype(sticker),
+	                             (guint64)MAX(lattice_sticker_get_size(sticker), 0),
+	                             (guint)MAX(lattice_sticker_get_width(sticker), 0),
+	                             (guint)MAX(lattice_sticker_get_height(sticker), 0), NULL);
+	return queue_message(self, data, lattice_sticker_get_url(sticker) == NULL ? path : NULL, error);
+}
+
+/**
+ * lattice_chat_controller_can_reply:
+ * @self: a #LatticeChatController
+ * @item: (nullable): a timeline row
+ *
+ * Whether the row is a message that can be replied or reacted to: on the
+ * server (it has an event id), not a divider, state event, deleted or
+ * undecryptable message.
+ *
+ * Returns: %TRUE if Reply and React apply
+ */
+gboolean
+lattice_chat_controller_can_reply(
+	LatticeChatController *self,
+	LatticeTimelineItem   *item
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (item == NULL || lattice_timeline_item_is_virtual(item) ||
+	    lattice_timeline_item_get_event_id(item) == NULL)
+		return FALSE;
+	return is_message_kind(lattice_timeline_item_get_kind(item));
+}
+
+/**
+ * lattice_chat_controller_can_edit:
+ * @self: a #LatticeChatController
+ * @item: (nullable): a timeline row
+ *
+ * Whether the row is an own text message (text, emote, notice) on the
+ * server, which may be edited.
+ *
+ * Returns: %TRUE if Edit applies
+ */
+gboolean
+lattice_chat_controller_can_edit(
+	LatticeChatController *self,
+	LatticeTimelineItem   *item
+){
+	LatticeTimelineItemKind kind;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (item == NULL || !lattice_timeline_item_get_is_own(item) ||
+	    lattice_timeline_item_get_event_id(item) == NULL ||
+	    lattice_timeline_item_get_send_state(item) != LATTICE_SEND_STATE_SENT)
+		return FALSE;
+	kind = lattice_timeline_item_get_kind(item);
+	return kind == LATTICE_TIMELINE_ITEM_KIND_TEXT || kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE ||
+	       kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE;
+}
+
+/**
+ * lattice_chat_controller_can_redact:
+ * @self: a #LatticeChatController
+ * @item: (nullable): a timeline row
+ *
+ * Whether the row is an own message on the server that may be deleted.
+ *
+ * Returns: %TRUE if Delete applies
+ */
+gboolean
+lattice_chat_controller_can_redact(
+	LatticeChatController *self,
+	LatticeTimelineItem   *item
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	return item != NULL && lattice_timeline_item_get_is_own(item) &&
+	       lattice_chat_controller_can_reply(self, item);
+}
+
+/**
+ * lattice_chat_controller_get_last_editable:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none) (nullable): the newest own message that
+ *   lattice_chat_controller_can_edit() allows
+ */
+LatticeTimelineItem *
+lattice_chat_controller_get_last_editable(
+	LatticeChatController *self
+){
+	GListModel *list;
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	list = G_LIST_MODEL(self->timeline);
+	for (n = g_list_model_get_n_items(list); n > 0; n--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, n - 1);
+
+		if (lattice_chat_controller_can_edit(self, item))
+			return item; /* the model holds its own reference */
+	}
+	return NULL;
+}
+
+/**
+ * lattice_chat_controller_get_last_failed:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none) (nullable): the newest message in state
+ *   %LATTICE_SEND_STATE_FAILED
+ */
+LatticeTimelineItem *
+lattice_chat_controller_get_last_failed(
+	LatticeChatController *self
+){
+	GListModel *list;
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	list = G_LIST_MODEL(self->timeline);
+	for (n = g_list_model_get_n_items(list); n > 0; n--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, n - 1);
+
+		if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
+			return item; /* the model holds its own reference */
+	}
+	return NULL;
+}
+
+/**
+ * lattice_chat_controller_update_completion:
+ * @self: a #LatticeChatController
+ * @completion: the composer's completion
+ *
+ * Offers exactly the commands this controller runs: the built-ins, then
+ * every command a loaded plugin registered.
+ */
+void
+lattice_chat_controller_update_completion(
+	LatticeChatController     *self,
+	LatticeComposerCompletion *completion
+){
+	g_autoptr(GPtrArray) names = NULL;
+	g_autoptr(GPtrArray) descriptions = NULL;
+	g_auto(GStrv) plugin_commands = NULL;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(LATTICE_IS_COMPOSER_COMPLETION(completion));
+
+	names = g_ptr_array_new();
+	descriptions = g_ptr_array_new();
+	for (i = 0; i < G_N_ELEMENTS(builtins); i++)
+	{
+		g_ptr_array_add(names, (gpointer)builtins[i].name);
+		g_ptr_array_add(descriptions, (gpointer)builtins[i].description);
+	}
+	if (self->plugins != NULL)
+	{
+		plugin_commands = lattice_plugin_manager_list_commands(self->plugins);
+		for (i = 0; plugin_commands[i] != NULL; i++)
+		{
+			const gchar *description;
+
+			if (lookup_builtin(plugin_commands[i]) != BUILTIN_NONE)
+				continue;
+			description = lattice_plugin_manager_get_command_description(self->plugins, plugin_commands[i]);
+			g_ptr_array_add(names, plugin_commands[i]);
+			/* a NULL here would end the array early */
+			g_ptr_array_add(descriptions, (gpointer)(description != NULL ? description : ""));
+		}
+	}
+	g_ptr_array_add(names, NULL);
+	g_ptr_array_add(descriptions, NULL);
+	lattice_composer_completion_set_commands(completion, (const gchar * const *)names->pdata,
+	                                         (const gchar * const *)descriptions->pdata);
+}

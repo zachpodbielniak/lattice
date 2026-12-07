@@ -1,0 +1,267 @@
+/* lattice-gtk-private.h - state shared by the GTK frontend's files
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The GTK frontend is split by what it draws, the way the sibling
+ * clients are:
+ *
+ *   lattice-gtk-backend.c   the LatticeBackend, theming, window,
+ *                           preferences, shortcuts, screenshots
+ *   lattice-gtk-sidebar.c   the room list (LatticeRoomListModel)
+ *   lattice-gtk-chat.c      the conversation: header, transcript,
+ *                           follow-the-bottom, the message menu
+ *   lattice-gtk-timeline.c  one transcript row per LatticeTimelineItem
+ *   lattice-gtk-composer.c  the composer: completion, attachments,
+ *                           emoji and stickers, reply/edit banner, drafts
+ *
+ * Presentation only: every decision comes from liblattice.
+ */
+
+#ifndef LATTICE_GTK_PRIVATE_H
+#define LATTICE_GTK_PRIVATE_H
+
+#include <adwaita.h>
+#include <lattice.h>
+
+G_BEGIN_DECLS
+
+/* Transcript geometry, in pixels. */
+#define LATTICE_GTK_AVATAR      (36)
+#define LATTICE_GTK_GUTTER      (LATTICE_GTK_AVATAR + 12)
+#define LATTICE_GTK_ROW_MARGIN  (16)
+#define LATTICE_GTK_RUN_SPACING (14)
+#define LATTICE_GTK_MSG_SPACING (3)
+
+/* The largest a media placeholder is drawn. */
+#define LATTICE_GTK_MEDIA_MAX_W (340)
+#define LATTICE_GTK_MEDIA_MAX_H (240)
+
+typedef struct _LatticeGtkChat LatticeGtkChat;
+
+#define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE, GTK_BACKEND, LatticeBackend)
+
+struct _LatticeGtkBackend
+{
+	LatticeBackend       parent_instance;
+
+	LatticeApp          *app;          /* borrowed for the duration of run() */
+	AdwApplication      *adw_app;
+	GtkWidget           *window;
+	AdwToastOverlay     *toasts;
+	AdwOverlaySplitView *split;
+	GtkCssProvider      *structure_css;
+	GtkCssProvider      *palette_css;
+	GtkCssProvider      *user_css;
+
+	/* sidebar */
+	GtkWidget           *sidebar_title;
+	GtkWidget           *room_stack;
+	GtkWidget           *room_search;
+	GtkListView         *room_view;
+	GtkSingleSelection  *room_selection;
+	gulong               rooms_changed_id;
+	LatticeRoomListModel *rooms;       /* the one room_selection wraps */
+
+	/* conversation */
+	LatticeGtkChat      *chat;
+};
+
+/*
+ * The open conversation.  One per window; switching rooms rebinds it.
+ */
+struct _LatticeGtkChat
+{
+	LatticeGtkBackend         *backend;
+
+	GtkWidget                 *root;            /* AdwToolbarView */
+	GtkWidget                 *stack;           /* "empty" | "room" */
+	GtkWidget                 *welcome;
+	AdwWindowTitle            *title;
+	GtkWidget                 *encrypted_icon;
+	GtkWidget                 *sidebar_button;
+	GtkWidget                 *overlay;         /* the scroller, the pill and popovers */
+	GtkWidget                 *scroller;
+	AdwClampScrollable        *clamp;
+	GtkListView               *view;
+	GtkWidget                 *pill;
+	GtkWidget                 *pill_label;
+
+	gchar                     *room_id;
+	LatticeTimelineModel      *timeline;        /* ref */
+	LatticeChatController     *controller;      /* ref */
+	LatticeFollow             *follow;
+	gulong                     items_changed_id;
+	gulong                     reply_notify_id;
+	gulong                     edit_notify_id;
+	gint64                     user_scroll_until; /* monotonic us */
+	gboolean                   programmatic;
+
+	/* how rows are drawn, read from the config when a room opens */
+	gboolean                   compact;
+	gboolean                   show_avatars;
+	gboolean                   show_receipts;
+	LatticeTimeFormat          time_format;
+
+	/* the composer */
+	GtkWidget                 *composer_clamp;
+	GtkWidget                 *banner_revealer;
+	GtkWidget                 *banner_icon;
+	GtkWidget                 *banner_label;
+	GtkWidget                 *completion_revealer;
+	GtkListBox                *completion_list;
+	GListModel                *completion_items;
+	gint                       completion_active;
+	LatticeComposerCompletion *completion;
+	GtkWidget                 *chips;
+	GPtrArray                 *attachments;     /* local paths */
+	GtkTextView               *text;
+	GtkTextBuffer             *buffer;          /* ref: outlives the window for the last draft */
+	gboolean                   composer_bound;
+	gboolean                   widgets_gone;    /* the window was destroyed */
+	GtkWidget                 *placeholder;
+	GtkWidget                 *sticker_box;
+	gboolean                   suppress_completion;
+
+	GtkWidget                 *menu;            /* the open message menu, weak */
+};
+
+/* lattice-gtk-backend.c */
+void
+lattice_gtk_toast(
+	LatticeGtkBackend *self,
+	const gchar       *text
+);
+
+/* lattice-gtk-sidebar.c */
+GtkWidget *
+lattice_gtk_sidebar_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_sidebar_bind(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_sidebar_move(
+	LatticeGtkBackend *self,
+	gint               delta
+);
+
+void
+lattice_gtk_sidebar_focus_search(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_sidebar_select_first(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-chat.c */
+LatticeGtkChat *
+lattice_gtk_chat_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_chat_free(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_open_room(
+	LatticeGtkChat *chat,
+	const gchar    *room_id
+);
+
+void
+lattice_gtk_chat_reload(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_scroll_to_bottom(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_show_menu(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *anchor,
+	gdouble              x,
+	gdouble              y
+);
+
+void
+lattice_gtk_chat_react_picker(
+	LatticeGtkChat *chat,
+	const gchar    *event_id,
+	GtkWidget      *anchor,
+	gdouble         x,
+	gdouble         y
+);
+
+const gchar *
+lattice_gtk_chat_member_name(
+	LatticeGtkChat *chat,
+	const gchar    *user_id
+);
+
+/* lattice-gtk-timeline.c */
+GtkListItemFactory *
+lattice_gtk_timeline_factory_new(
+	LatticeGtkChat *chat
+);
+
+GtkWidget *
+lattice_gtk_markup_label(
+	const gchar *markup,
+	const gchar *plain
+);
+
+GdkTexture *
+lattice_gtk_texture_from_file(
+	const gchar *path,
+	gint         size
+);
+
+/* lattice-gtk-composer.c */
+GtkWidget *
+lattice_gtk_composer_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_bind(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_unbind(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_focus(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_set_text(
+	LatticeGtkChat *chat,
+	const gchar    *text
+);
+
+gboolean
+lattice_gtk_composer_cancel(
+	LatticeGtkChat *chat
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_GTK_PRIVATE_H */

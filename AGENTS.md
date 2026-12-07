@@ -92,7 +92,8 @@ make deps                                # build the vendored yaml-glib, matrix-
 make config-files                        # regenerate data/default-config.yaml and docs/configuration/options.org
 make layering-check                      # library-first rules (see above)
 make docs-check                          # every public header is mentioned under docs/
-make screenshots                         # render docs/screenshots/*.png on a private headless display
+make screenshots                         # render docs/screenshots/*.png on a private headless display (+ TUI text capture)
+make tui-smoke                           # drive `lattice --demo --backend tui` in a private tmux (opt-in)
 make check-submodules                    # warn when a submodule is not at the recorded commit
 make version                             # print VERSION from config.mk
 make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
@@ -100,6 +101,7 @@ make uninstall PREFIX=/usr/local
 make list-deps [DISTRO=fedora|debian|arch]     # print the distro build packages
 make install-deps [DISTRO=fedora|debian|arch]  # install them; refuses on ostree/bootc hosts
 make run ARGS="--backend tui"            # interactive use only, on YOUR display; never from an agent
+                                         # (`--demo` opens the offline demo account)
 make help
 ```
 
@@ -121,12 +123,14 @@ src/plugin/                  LatticePlugin, LatticePluginRuntime (Lua, suet), La
 src/sticker/                 LatticeSticker, LatticeStickerPack (local, MSC2545), LatticeStickerStore (import, search)
 src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
 src/render/                  LatticeRichText, HTML sanitizer, Markdown, text helpers, BlurHash, emoji (table generated)
-src/model/                   timeline and room list models, runs, LatticeFollow, completion, LatticeDraftStore
-clients/main.c               the `lattice` entry point: options, config load, backend registration
-clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita)
-clients/tui/                 LatticeTuiBackend (ncursesw)
+src/model/                   timeline and room list models, runs, LatticeFollow, completion, LatticeDraftStore,
+                             LatticeChatController (what Send does), LatticeMember, LatticeDemoSource (offline demo)
+clients/main.c               the `lattice` entry point: options (--demo), config load, backend registration
+clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer}.c
+clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images}.c
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
+tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
@@ -139,7 +143,7 @@ docs/                        org-mode documentation
 deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
 ```
 
-- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry`, the active `LatticeTheme`, the `LatticePluginManager` and the `LatticeStickerStore` (both lazy), and will own accounts as they land. A frontend receives one `LatticeApp` in `run()` and never constructs these itself. Plugin effects leave through `LatticeApp::plugin-send-message` and `::plugin-notification`; the sync layer connects to the former.
+- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry`, the active `LatticeTheme`, the `LatticePluginManager` and the `LatticeStickerStore` (both lazy), the room list, one `LatticeChatController` per room and the `LatticeDraftStore`, and will own accounts as they land; until then `lattice_app_activate_demo()` (`--demo`, `LATTICE_DEMO=1`) installs the offline demo account. Frontends send only through `LatticeChatController`; its `::outgoing` signal is what the sync bridge will implement. A frontend receives one `LatticeApp` in `run()` and never constructs these itself. Plugin effects leave through `LatticeApp::plugin-send-message` and `::plugin-notification`; the sync layer connects to the former.
 - **matrix-glib** is built from `deps/matrix-glib` with `ORM_GLIB_DIR` pointing at `deps/orm-glib`, so the process has exactly one orm-glib. It stays a shared library (`libmatrix-glib-1.0.so.0`, copied beside our outputs and found through `$ORIGIN`) so the Matrix GTypes are registered once per process even when a consumer of liblattice also uses matrix-glib.
 - **yaml-glib** is linked statically and privately (`-Wl,--exclude-libs,libyaml-glib-1.0.a`): it is an implementation detail of config parsing and never clashes with a consumer's own copy.
 - **tallow** (`SUET=1`) is built as two static archives: the suet VM, and the Tallow runtime linked `--whole-archive` and exported (never `--exclude-libs`), because suet resolves runtime functions through `g_module_open(NULL)` and a process must hold exactly one runtime. Its standard library is read at run time from `$(DATADIR)/lattice/tallow-std` (installed) or `deps/tallow/std`.
@@ -241,14 +245,15 @@ The step-by-step procedure is `docs/development/release.org`.
 
 ## GTK4 and libadwaita
 
-The GTK frontend is `clients/gtk/lattice-gtk-backend.c`. These are the pitfalls that have already cost time in the sibling GTK clients; they apply here unchanged.
+The GTK frontend is `clients/gtk/` (`lattice-gtk-private.h` lists its files; details in `docs/frontends/gtk.org`). The transcript and the room list are `GtkListView`s bound to the library's models; keep them list views (never a `GtkListBox` of every row) so long histories stay cheap. These are the pitfalls that have already cost time in the sibling GTK clients; they apply here unchanged.
 
 ### Theming in lattice
 
 - **Three display-wide CSS providers, each created once and reloaded in place** (`gtk_css_provider_load_from_string()` on the existing provider): `structure` (`lattice_theme_get_structure_css()`, `GTK_STYLE_PROVIDER_PRIORITY_APPLICATION`), `palette` (the active theme's `@define-color` lines, `PRIORITY_APPLICATION + 1`) and `user` (`~/.config/lattice/style.css` if present, `PRIORITY_USER`). `gtk_style_context_add_provider_for_display()` adds rather than replaces and the oldest provider wins ties, so never add a fresh provider per theme change: styles will appear stuck after the first switch.
 - The colour scheme follows the theme's variant through `AdwStyleManager`: `system` -> `ADW_COLOR_SCHEME_DEFAULT`, `light` -> `FORCE_LIGHT`, `dark` -> `FORCE_DARK`. The `system` theme emits no palette CSS at all so libadwaita's own colours apply.
 - The structural CSS references named colours only (`/theme/structure-css` checks this), so every palette, built-in or user, applies to lattice's own widgets.
-- `LATTICE_SCREENSHOT=/path.png` renders the main window to a PNG once it is drawn and quits; `LATTICE_SCREENSHOT_PREFS=1` opens the preferences dialog first. Use them only under `tools/lattice-headless.sh` (`make screenshots` does).
+- `LATTICE_SCREENSHOT=/path.png` renders the main window to a PNG once it is drawn and quits; `LATTICE_SCREENSHOT_PREFS=1` opens the preferences dialog first; `LATTICE_SCREENSHOT_SIZE=WxH` sets the window size. Use them only under `tools/lattice-headless.sh` (`make screenshots` does).
+- The terminal frontend is tested the same way it is screenshotted: in a private tmux server (`tmux -L <own socket> -f /dev/null`, killed afterwards), never in the developer's tmux (`tools/lattice-tui-capture.sh`, `make tui-smoke`).
 
 ### Widgets that do not do what they look like they do
 

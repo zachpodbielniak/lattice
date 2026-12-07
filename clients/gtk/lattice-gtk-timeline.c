@@ -1,0 +1,1077 @@
+/* lattice-gtk-timeline.c - one transcript row per LatticeTimelineItem
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The transcript is a GtkListView over LatticeTimelineModel, so only the
+ * rows on screen exist and a 100 000-event room scrolls like a short one.
+ * This factory builds a row's widgets on bind from the item alone: the
+ * model has already decided runs, dividers, the unread marker, edits,
+ * reactions, reply previews and send states, and the item's Pango markup
+ * comes from the allowlist sanitizer or the Markdown renderer.
+ *
+ * The cozy layout follows clawtilla's transcript:
+ *
+ *   others, run start   [avatar] Name  12:04  (badges)
+ *                                body
+ *   others, continued   12:05    body          (time overlaid in the gutter)
+ *   own                                 12:06
+ *                                [ bubble ]    (right-aligned, accent)
+ *
+ * and ui.compact draws IRC-like lines: time, name on run starts, body,
+ * no bubbles, no avatars.  The model's items-changed is exact, so a
+ * reaction or an edit rebinds just that row.
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <string.h>
+
+/* ── small builders ──────────────────────────────────────────────────── */
+
+/*
+ * markup_parses:
+ *
+ * The markup came from liblattice, balanced and escaped by construction;
+ * this is the belt to that braces.  GtkLabel handles <a href> itself and
+ * pango_parse_markup() does not know it, so the link tags are taken out
+ * before asking Pango.
+ */
+static gboolean
+markup_parses(
+	const gchar *markup
+){
+	g_autoptr(GString) plain = NULL;
+	const gchar *p;
+
+	plain = g_string_sized_new(strlen(markup));
+	p = markup;
+	while (*p != '\0')
+	{
+		if (g_str_has_prefix(p, "<a href=\""))
+		{
+			const gchar *close = strstr(p, "\">");
+
+			if (close == NULL)
+				return FALSE;
+			p = close + 2;
+			continue;
+		}
+		if (g_str_has_prefix(p, "</a>"))
+		{
+			p += 4;
+			continue;
+		}
+		g_string_append_c(plain, *p);
+		p++;
+	}
+	return pango_parse_markup(plain->str, -1, 0, NULL, NULL, NULL, NULL);
+}
+
+/*
+ * lattice_gtk_markup_label:
+ *
+ * A wrapping, selectable body label from library markup, or from the plain
+ * text should the markup ever fail to parse (a label that cannot parse
+ * shows nothing at all).
+ */
+GtkWidget *
+lattice_gtk_markup_label(
+	const gchar *markup,
+	const gchar *plain
+){
+	GtkWidget *label;
+
+	label = gtk_label_new(NULL);
+	if (markup != NULL && markup_parses(markup))
+		gtk_label_set_markup(GTK_LABEL(label), markup);
+	else
+		gtk_label_set_text(GTK_LABEL(label), plain != NULL ? plain : "");
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_widget_set_halign(label, GTK_ALIGN_START);
+	gtk_widget_add_css_class(label, "lattice-body");
+	return label;
+}
+
+static GtkWidget *
+caption(
+	const gchar *text,
+	const gchar *css_class
+){
+	GtkWidget *label;
+
+	label = gtk_label_new(text);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	if (css_class != NULL)
+		gtk_widget_add_css_class(label, css_class);
+	return label;
+}
+
+/*
+ * lattice_gtk_texture_from_file:
+ *
+ * A local image decoded at @size (never at its own size: AGENTS.md,
+ * GtkPicture), copied into a GdkMemoryTexture.
+ */
+GdkTexture *
+lattice_gtk_texture_from_file(
+	const gchar *path,
+	gint         size
+){
+	g_autoptr(GdkPixbuf) pixbuf = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+
+	pixbuf = gdk_pixbuf_new_from_file_at_scale(path, size, size, TRUE, NULL);
+	if (pixbuf == NULL)
+		return NULL;
+	bytes = gdk_pixbuf_read_pixel_bytes(pixbuf);
+	return gdk_memory_texture_new(gdk_pixbuf_get_width(pixbuf), gdk_pixbuf_get_height(pixbuf),
+	                              gdk_pixbuf_get_has_alpha(pixbuf) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8,
+	                              bytes, (gsize)gdk_pixbuf_get_rowstride(pixbuf));
+}
+
+/*
+ * blurhash_texture:
+ *
+ * The BlurHash placeholder at a small size (it is a blur; the GPU scales
+ * it), keeping the media's aspect ratio.
+ */
+static GdkTexture *
+blurhash_texture(
+	const gchar *hash,
+	guint        media_w,
+	guint        media_h
+){
+	g_autoptr(GBytes) pixels = NULL;
+	guint w;
+	guint h;
+
+	w = 32;
+	h = (media_w > 0 && media_h > 0) ? MAX(1u, MIN(64u, 32u * media_h / media_w)) : 24;
+	pixels = lattice_blurhash_decode(hash, w, h, 1.0, NULL);
+	if (pixels == NULL)
+		return NULL;
+	return gdk_memory_texture_new((gint)w, (gint)h, GDK_MEMORY_R8G8B8A8, pixels, (gsize)w * 4);
+}
+
+/* The size a media placeholder is drawn at, within the caps, keeping aspect. */
+static void
+media_size(
+	guint  media_w,
+	guint  media_h,
+	gint   max_w,
+	gint   max_h,
+	gint  *w,
+	gint  *h
+){
+	gdouble scale;
+
+	if (media_w == 0 || media_h == 0)
+	{
+		*w = max_w;
+		*h = max_h * 2 / 3;
+		return;
+	}
+	scale = MIN((gdouble)max_w / media_w, (gdouble)max_h / media_h);
+	scale = MIN(scale, 1.0);
+	*w = MAX(48, (gint)(media_w * scale));
+	*h = MAX(48, (gint)(media_h * scale));
+}
+
+/* ── row parts ───────────────────────────────────────────────────────── */
+
+static GtkWidget *
+divider(
+	const gchar *text,
+	const gchar *css_class
+){
+	GtkWidget *row;
+	GtkWidget *left;
+	GtkWidget *right;
+	GtkWidget *label;
+
+	row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_add_css_class(row, css_class);
+	left = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+	right = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+	gtk_widget_set_valign(left, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(right, GTK_ALIGN_CENTER);
+	gtk_widget_set_hexpand(left, TRUE);
+	gtk_widget_set_hexpand(right, TRUE);
+	label = gtk_label_new(text);
+	gtk_box_append(GTK_BOX(row), left);
+	gtk_box_append(GTK_BOX(row), label);
+	gtk_box_append(GTK_BOX(row), right);
+	gtk_widget_set_margin_start(row, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_end(row, LATTICE_GTK_ROW_MARGIN);
+	return row;
+}
+
+/* "Name: first line" from the model, split so the name can be styled. */
+static GtkWidget *
+reply_quote(
+	LatticeTimelineItem *item
+){
+	const gchar *preview;
+	const gchar *colon;
+	GtkWidget *box;
+	GtkWidget *who;
+	GtkWidget *text;
+	g_autofree gchar *name = NULL;
+
+	preview = lattice_timeline_item_get_reply_preview(item);
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(box, "lattice-reply-quote");
+	gtk_widget_set_halign(box, GTK_ALIGN_START);
+	gtk_widget_set_margin_bottom(box, 4);
+	if (preview == NULL)
+	{
+		gtk_box_append(GTK_BOX(box), caption("In reply to an earlier message", NULL));
+		return box;
+	}
+	colon = strstr(preview, ": ");
+	if (colon != NULL)
+	{
+		name = g_strndup(preview, (gsize)(colon - preview));
+		who = caption(name, "lattice-reply-sender");
+		gtk_box_append(GTK_BOX(box), who);
+		preview = colon + 2;
+	}
+	text = caption(preview, NULL);
+	gtk_label_set_ellipsize(GTK_LABEL(text), PANGO_ELLIPSIZE_END);
+	gtk_label_set_max_width_chars(GTK_LABEL(text), 60);
+	gtk_label_set_single_line_mode(GTK_LABEL(text), TRUE);
+	gtk_box_append(GTK_BOX(box), text);
+	return box;
+}
+
+/* An image or sticker: the BlurHash (or a flat card), an icon, a caption. */
+static GtkWidget *
+media_block(
+	LatticeTimelineItem *item,
+	gboolean             sticker
+){
+	GtkWidget *box;
+	GtkWidget *frame;
+	GtkWidget *picture;
+	GtkWidget *badge;
+	g_autoptr(GdkTexture) texture = NULL;
+	const gchar *hash;
+	gint w;
+	gint h;
+
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	media_size(lattice_timeline_item_get_media_width(item), lattice_timeline_item_get_media_height(item),
+	           sticker ? 160 : LATTICE_GTK_MEDIA_MAX_W, sticker ? 160 : LATTICE_GTK_MEDIA_MAX_H, &w, &h);
+
+	frame = gtk_overlay_new();
+	gtk_widget_add_css_class(frame, "lattice-media");
+	gtk_widget_set_overflow(frame, GTK_OVERFLOW_HIDDEN);
+	gtk_widget_set_size_request(frame, w, h);
+	gtk_widget_set_halign(frame, GTK_ALIGN_START);
+
+	hash = lattice_timeline_item_get_media_blurhash(item);
+	if (hash != NULL)
+		texture = blurhash_texture(hash, lattice_timeline_item_get_media_width(item),
+		                           lattice_timeline_item_get_media_height(item));
+	picture = gtk_picture_new_for_paintable(texture != NULL ? GDK_PAINTABLE(texture) : NULL);
+	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
+	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+	gtk_widget_set_size_request(picture, w, h);
+	gtk_overlay_set_child(GTK_OVERLAY(frame), picture);
+
+	/* media is fetched only through the authenticated mxc path (M1) */
+	badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_widget_add_css_class(badge, "lattice-media-badge");
+	gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name(sticker ? "face-smile-symbolic"
+	                                                                     : "image-x-generic-symbolic"));
+	if (!sticker && lattice_timeline_item_get_media_size(item) > 0)
+	{
+		g_autofree gchar *size = lattice_text_format_size(lattice_timeline_item_get_media_size(item));
+
+		gtk_box_append(GTK_BOX(badge), gtk_label_new(size));
+	}
+	gtk_widget_set_halign(badge, GTK_ALIGN_START);
+	gtk_widget_set_valign(badge, GTK_ALIGN_END);
+	gtk_widget_set_margin_start(badge, 8);
+	gtk_widget_set_margin_bottom(badge, 8);
+	gtk_overlay_add_overlay(GTK_OVERLAY(frame), badge);
+	gtk_box_append(GTK_BOX(box), frame);
+
+	if (!sticker && lattice_timeline_item_get_body(item) != NULL)
+	{
+		GtkWidget *name = caption(lattice_timeline_item_get_body(item), "lattice-meta");
+
+		gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
+		gtk_label_set_max_width_chars(GTK_LABEL(name), 40);
+		gtk_box_append(GTK_BOX(box), name);
+	}
+	gtk_widget_set_tooltip_text(frame, lattice_timeline_item_get_body(item));
+	return box;
+}
+
+static void
+on_download_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_gtk_toast(chat->backend, "Downloads arrive with authenticated media (M1)");
+}
+
+/* A file: icon from its type, name, size, a download button. */
+static GtkWidget *
+file_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	GtkWidget *card;
+	GtkWidget *text;
+	GtkWidget *name;
+	GtkWidget *button;
+	GtkWidget *icon;
+	g_autoptr(GIcon) gicon = NULL;
+	g_autofree gchar *type = NULL;
+	g_autofree gchar *size = NULL;
+	const gchar *mime;
+
+	card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	gtk_widget_add_css_class(card, "lattice-file-card");
+	gtk_widget_set_halign(card, GTK_ALIGN_START);
+
+	mime = lattice_timeline_item_get_media_mimetype(item);
+	if (mime != NULL)
+		type = g_content_type_from_mime_type(mime);
+	gicon = (type != NULL) ? g_content_type_get_symbolic_icon(type) : NULL;
+	icon = (gicon != NULL) ? gtk_image_new_from_gicon(gicon) : gtk_image_new_from_icon_name("text-x-generic-symbolic");
+	gtk_image_set_pixel_size(GTK_IMAGE(icon), 32);
+	gtk_box_append(GTK_BOX(card), icon);
+
+	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
+	name = caption(lattice_timeline_item_get_body(item) != NULL ? lattice_timeline_item_get_body(item) : "file",
+	               "lattice-file-name");
+	gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
+	gtk_label_set_max_width_chars(GTK_LABEL(name), 36);
+	gtk_box_append(GTK_BOX(text), name);
+	size = lattice_text_format_size(lattice_timeline_item_get_media_size(item));
+	gtk_box_append(GTK_BOX(text), caption(size, "lattice-meta"));
+	gtk_box_append(GTK_BOX(card), text);
+
+	button = gtk_button_new_from_icon_name("folder-download-symbolic");
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_add_css_class(button, "circular");
+	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(button, "Download");
+	g_signal_connect(button, "clicked", G_CALLBACK(on_download_clicked), chat);
+	gtk_box_append(GTK_BOX(card), button);
+	return card;
+}
+
+/* The body of a text-like row: emote, notice, big emoji, deleted, undecryptable. */
+static GtkWidget *
+text_block(
+	LatticeTimelineItem *item
+){
+	LatticeTimelineItemKind kind;
+	GtkWidget *label;
+
+	kind = lattice_timeline_item_get_kind(item);
+	switch (kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
+	{
+		g_autofree gchar *name = g_markup_escape_text(lattice_timeline_item_get_sender_name(item), -1);
+		g_autofree gchar *markup = g_strdup_printf("* %s %s", name, lattice_timeline_item_get_markup(item));
+		g_autofree gchar *plain = g_strdup_printf("* %s %s", lattice_timeline_item_get_sender_name(item),
+		                                          lattice_timeline_item_get_body(item));
+
+		label = lattice_gtk_markup_label(markup, plain);
+		gtk_widget_add_css_class(label, "lattice-emote");
+		return label;
+	}
+	case LATTICE_TIMELINE_ITEM_KIND_REDACTED:
+		label = caption("Message deleted", "lattice-deleted");
+		return label;
+	case LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE:
+		label = caption("Unable to decrypt this message yet", "lattice-undecryptable");
+		gtk_widget_set_tooltip_text(label, "The key for this message has not arrived. It may arrive later.");
+		return label;
+	default:
+		break;
+	}
+	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
+		gtk_widget_add_css_class(label, "lattice-notice");
+	if (lattice_timeline_item_get_big_emoji(item))
+		gtk_widget_add_css_class(label, "lattice-big-emoji");
+	return label;
+}
+
+/* What the message is: text, media, a file. */
+static GtkWidget *
+content_block(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	switch (lattice_timeline_item_get_kind(item))
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+		return media_block(item, FALSE);
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+		return media_block(item, TRUE);
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		return file_card(chat, item);
+	default:
+		return text_block(item);
+	}
+}
+
+static gboolean
+is_media(
+	LatticeTimelineItem *item
+){
+	switch (lattice_timeline_item_get_kind(item))
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		return TRUE;
+	default:
+		return lattice_timeline_item_get_big_emoji(item);
+	}
+}
+
+/* ── reactions, state, receipts ──────────────────────────────────────── */
+
+static void
+on_reaction_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GError) error = NULL;
+
+	chat = user_data;
+	if (chat->controller == NULL)
+		return;
+	if (!lattice_chat_controller_toggle_reaction(chat->controller,
+	                                             g_object_get_data(G_OBJECT(button), "lattice-event"),
+	                                             g_object_get_data(G_OBJECT(button), "lattice-key"), &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
+static void
+on_add_reaction_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	chat = user_data;
+	lattice_gtk_chat_react_picker(chat, g_object_get_data(G_OBJECT(button), "lattice-event"), GTK_WIDGET(button),
+	                              gtk_widget_get_width(GTK_WIDGET(button)) / 2.0,
+	                              gtk_widget_get_height(GTK_WIDGET(button)) / 2.0);
+}
+
+/* One chip per key, the own ones highlighted; a click toggles the own one. */
+static GtkWidget *
+reactions_bar(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	gboolean             own
+){
+	GListModel *reactions;
+	GtkWidget *bar;
+	GtkWidget *add;
+	guint i;
+
+	reactions = lattice_timeline_item_get_reactions(item);
+	if (g_list_model_get_n_items(reactions) == 0)
+		return NULL;
+	bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+	gtk_widget_set_halign(bar, own ? GTK_ALIGN_END : GTK_ALIGN_START);
+	gtk_widget_set_margin_top(bar, 4);
+	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+	{
+		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+		g_autofree gchar *text = g_strdup_printf("%s %u", lattice_reaction_get_key(r), lattice_reaction_get_count(r));
+		GtkWidget *chip;
+
+		chip = gtk_button_new_with_label(text);
+		gtk_widget_add_css_class(chip, "lattice-reaction");
+		gtk_widget_add_css_class(chip, "flat");
+		if (lattice_reaction_get_mine(r))
+			gtk_widget_add_css_class(chip, "mine");
+		gtk_widget_set_tooltip_text(chip, lattice_reaction_get_mine(r) ? "Click to take yours back"
+		                                                               : "Click to add yours");
+		g_object_set_data_full(G_OBJECT(chip), "lattice-event",
+		                       g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
+		g_object_set_data_full(G_OBJECT(chip), "lattice-key", g_strdup(lattice_reaction_get_key(r)), g_free);
+		g_signal_connect(chip, "clicked", G_CALLBACK(on_reaction_clicked), chat);
+		gtk_box_append(GTK_BOX(bar), chip);
+	}
+	add = gtk_button_new_from_icon_name("face-smile-symbolic");
+	gtk_widget_add_css_class(add, "lattice-reaction");
+	gtk_widget_add_css_class(add, "flat");
+	gtk_widget_set_tooltip_text(add, "Add a reaction");
+	g_object_set_data_full(G_OBJECT(add), "lattice-event", g_strdup(lattice_timeline_item_get_event_id(item)), g_free);
+	g_signal_connect(add, "clicked", G_CALLBACK(on_add_reaction_clicked), chat);
+	gtk_box_append(GTK_BOX(bar), add);
+	return bar;
+}
+
+static void
+on_retry_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GError) error = NULL;
+
+	chat = user_data;
+	if (chat->controller != NULL &&
+	    !lattice_chat_controller_retry(chat->controller, g_object_get_data(G_OBJECT(button), "lattice-txn"), &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
+/*
+ * meta_line:
+ *
+ * The small line under a message: "(edited)", an unverified-device
+ * warning, "Sending…", "Not sent" with Retry, who has read it.  NULL when
+ * there is nothing to say.
+ */
+static GtkWidget *
+meta_line(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	gboolean             own
+){
+	GtkWidget *line;
+	gboolean any;
+	const gchar * const *read_by;
+	LatticeVerification trust;
+
+	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_widget_set_halign(line, own ? GTK_ALIGN_END : GTK_ALIGN_START);
+	gtk_widget_set_margin_top(line, 2);
+	any = FALSE;
+
+	if (lattice_timeline_item_get_edited(item))
+	{
+		gtk_box_append(GTK_BOX(line), caption("(edited)", "lattice-meta"));
+		any = TRUE;
+	}
+
+	trust = lattice_timeline_item_get_verification(item);
+	if (lattice_timeline_item_get_encrypted(item) &&
+	    (trust == LATTICE_VERIFICATION_UNVERIFIED || trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE))
+	{
+		GtkWidget *badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+
+		gtk_widget_add_css_class(badge, "lattice-unverified-badge");
+		gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name("dialog-warning-symbolic"));
+		gtk_box_append(GTK_BOX(badge), gtk_label_new(trust == LATTICE_VERIFICATION_UNVERIFIED
+		                                              ? "Unverified device" : "Unknown device"));
+		gtk_widget_set_tooltip_text(badge, "Encrypted by a device its owner has not verified. "
+		                                   "Verify them before trusting what it says.");
+		gtk_box_append(GTK_BOX(line), badge);
+		any = TRUE;
+	}
+
+	switch (lattice_timeline_item_get_send_state(item))
+	{
+	case LATTICE_SEND_STATE_SENDING:
+		gtk_box_append(GTK_BOX(line), caption("Sending\xe2\x80\xa6", "lattice-meta"));
+		any = TRUE;
+		break;
+	case LATTICE_SEND_STATE_FAILED:
+	{
+		GtkWidget *retry = gtk_button_new_with_label("Retry");
+
+		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-error-symbolic"));
+		gtk_box_append(GTK_BOX(line), caption("Not sent", "lattice-failed"));
+		gtk_widget_add_css_class(retry, "flat");
+		gtk_widget_add_css_class(retry, "small");
+		g_object_set_data_full(G_OBJECT(retry), "lattice-txn", g_strdup(lattice_timeline_item_get_txn_id(item)),
+		                       g_free);
+		g_signal_connect(retry, "clicked", G_CALLBACK(on_retry_clicked), chat);
+		gtk_box_append(GTK_BOX(line), retry);
+		gtk_widget_add_css_class(line, "lattice-failed");
+		any = TRUE;
+		break;
+	}
+	case LATTICE_SEND_STATE_SENT:
+	default:
+		break;
+	}
+
+	read_by = lattice_timeline_item_get_read_by(item);
+	if (chat->show_receipts && read_by != NULL && read_by[0] != NULL)
+	{
+		g_autoptr(GString) text = g_string_new("Seen by ");
+		guint total;
+		guint shown;
+		guint i;
+
+		/* "A", "A and B", "A, B and C", "A, B, C and 4 more" */
+		total = g_strv_length((gchar **)read_by);
+		shown = (total > 3) ? 3 : total;
+		for (i = 0; i < shown; i++)
+		{
+			if (i > 0)
+				g_string_append(text, (i == shown - 1 && total == shown) ? " and " : ", ");
+			g_string_append(text, lattice_gtk_chat_member_name(chat, read_by[i]));
+		}
+		if (total > shown)
+			g_string_append_printf(text, " and %u more", total - shown);
+		gtk_box_append(GTK_BOX(line), caption(text->str, "lattice-meta"));
+		any = TRUE;
+	}
+
+	if (!any)
+	{
+		g_object_ref_sink(line);
+		g_object_unref(line);
+		return NULL;
+	}
+	return line;
+}
+
+/* The message's time, in ui.time_format. */
+static gchar *
+time_text(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	return lattice_text_time_label(lattice_timeline_item_get_timestamp(item), chat->time_format);
+}
+
+static GtkWidget *
+sender_label(
+	LatticeTimelineItem *item
+){
+	GtkWidget *who;
+	g_autofree gchar *hue = NULL;
+
+	who = gtk_label_new(lattice_timeline_item_get_sender_name(item));
+	gtk_label_set_ellipsize(GTK_LABEL(who), PANGO_ELLIPSIZE_END);
+	gtk_label_set_xalign(GTK_LABEL(who), 0.0f);
+	gtk_widget_add_css_class(who, "lattice-sender");
+	hue = g_strdup_printf("hue-%u", lattice_text_sender_hue(lattice_timeline_item_get_sender_id(item)));
+	gtk_widget_add_css_class(who, hue);
+	gtk_widget_set_tooltip_text(who, lattice_timeline_item_get_sender_id(item));
+	return who;
+}
+
+/* ── context menu ────────────────────────────────────────────────────── */
+
+static void
+on_row_pressed(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+	GtkWidget *row;
+	LatticeTimelineItem *item;
+
+	(void)n_press;
+	chat = user_data;
+	row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	item = g_object_get_data(G_OBJECT(row), "lattice-item");
+	if (item == NULL || lattice_timeline_item_is_virtual(item))
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	lattice_gtk_chat_show_menu(chat, item, row, x, y);
+}
+
+/* Long-press (touch) opens the same menu. */
+static void
+on_row_long_press(
+	GtkGestureLongPress *gesture,
+	gdouble              x,
+	gdouble              y,
+	gpointer             user_data
+){
+	LatticeGtkChat *chat;
+	GtkWidget *row;
+	LatticeTimelineItem *item;
+
+	chat = user_data;
+	row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	item = g_object_get_data(G_OBJECT(row), "lattice-item");
+	if (item != NULL && !lattice_timeline_item_is_virtual(item))
+		lattice_gtk_chat_show_menu(chat, item, row, x, y);
+}
+
+/* ── layouts ─────────────────────────────────────────────────────────── */
+
+/*
+ * build_own:
+ *
+ * The own user's message: right-aligned, a time over the first bubble of
+ * a run, the bubble (or bare media), then state and reactions.
+ */
+static void
+build_own(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	GtkWidget *content;
+	GtkWidget *extra;
+	gboolean run_start;
+
+	run_start = lattice_timeline_item_get_run_start(item);
+	gtk_widget_set_margin_start(row, LATTICE_GTK_GUTTER + LATTICE_GTK_ROW_MARGIN);
+
+	if (run_start)
+	{
+		g_autofree gchar *at = time_text(chat, item);
+		GtkWidget *label = caption(at, "lattice-time");
+
+		gtk_widget_set_halign(label, GTK_ALIGN_END);
+		gtk_widget_set_margin_bottom(label, 2);
+		gtk_box_append(GTK_BOX(row), label);
+	}
+
+	if (is_media(item))
+	{
+		content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		if (lattice_timeline_item_get_reply_to(item) != NULL)
+			gtk_box_append(GTK_BOX(content), reply_quote(item));
+		gtk_box_append(GTK_BOX(content), content_block(chat, item));
+		gtk_widget_set_halign(content, GTK_ALIGN_END);
+	}
+	else
+	{
+		GtkWidget *body;
+
+		content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		gtk_widget_add_css_class(content, "lattice-bubble");
+		gtk_widget_add_css_class(content, "own");
+		if (!run_start)
+			gtk_widget_add_css_class(content, "cont");
+		if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
+			gtk_widget_add_css_class(content, "failed");
+		else if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
+			gtk_widget_add_css_class(content, "sending");
+		if (lattice_timeline_item_get_reply_to(item) != NULL)
+			gtk_box_append(GTK_BOX(content), reply_quote(item));
+		body = content_block(chat, item);
+		if (GTK_IS_LABEL(body))
+			gtk_label_set_max_width_chars(GTK_LABEL(body), 56);
+		gtk_box_append(GTK_BOX(content), body);
+		gtk_widget_set_halign(content, GTK_ALIGN_END);
+	}
+	gtk_box_append(GTK_BOX(row), content);
+
+	extra = meta_line(chat, item, TRUE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(row), extra);
+	extra = reactions_bar(chat, item, TRUE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(row), extra);
+}
+
+/*
+ * build_other:
+ *
+ * Someone else's message: the avatar and a header on a run's first
+ * message, the body indented past the avatar, and on continuations the
+ * time overlaid in the gutter (an overlay costs no width, so the body
+ * column never moves).
+ */
+static void
+build_other(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	GtkWidget *line;
+	GtkWidget *gutter;
+	GtkWidget *column;
+	GtkWidget *extra;
+	gboolean run_start;
+
+	run_start = lattice_timeline_item_get_run_start(item);
+	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+
+	gutter = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_set_size_request(gutter, LATTICE_GTK_GUTTER, -1);
+	if (run_start && chat->show_avatars)
+	{
+		GtkWidget *avatar = adw_avatar_new(LATTICE_GTK_AVATAR, lattice_timeline_item_get_sender_name(item), TRUE);
+
+		gtk_widget_set_valign(avatar, GTK_ALIGN_START);
+		gtk_widget_set_margin_top(avatar, 2);
+		gtk_box_append(GTK_BOX(gutter), avatar);
+	}
+	if (!run_start)
+	{
+		g_autofree gchar *at = time_text(chat, item);
+		GtkWidget *slot = gtk_overlay_new();
+		GtkWidget *label = caption(at, "lattice-time");
+
+		gtk_overlay_set_child(GTK_OVERLAY(slot), gutter);
+		gtk_widget_set_halign(label, GTK_ALIGN_END);
+		gtk_widget_set_valign(label, GTK_ALIGN_START);
+		gtk_widget_set_margin_end(label, 10);
+		gtk_widget_set_margin_top(label, 2);
+		gtk_widget_add_css_class(label, "lattice-gutter-time");
+		gtk_overlay_add_overlay(GTK_OVERLAY(slot), label);
+		gutter = slot;
+	}
+	gtk_box_append(GTK_BOX(line), gutter);
+
+	column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_hexpand(column, TRUE);
+	if (run_start)
+	{
+		GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+		g_autofree gchar *at = time_text(chat, item);
+
+		gtk_box_append(GTK_BOX(header), sender_label(item));
+		gtk_box_append(GTK_BOX(header), caption(at, "lattice-time"));
+		gtk_widget_set_margin_bottom(header, 2);
+		gtk_box_append(GTK_BOX(column), header);
+	}
+	if (lattice_timeline_item_get_reply_to(item) != NULL)
+		gtk_box_append(GTK_BOX(column), reply_quote(item));
+	gtk_box_append(GTK_BOX(column), content_block(chat, item));
+	extra = meta_line(chat, item, FALSE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(column), extra);
+	extra = reactions_bar(chat, item, FALSE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(column), extra);
+	gtk_box_append(GTK_BOX(line), column);
+	gtk_box_append(GTK_BOX(row), line);
+}
+
+/*
+ * build_compact:
+ *
+ * ui.compact: one column of times, the name on a run's first line, the
+ * body; no bubbles, no avatars, own messages drawn like everyone's.
+ */
+static void
+build_compact(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	GtkWidget *line;
+	GtkWidget *when;
+	GtkWidget *who;
+	GtkWidget *column;
+	GtkWidget *extra;
+	g_autofree gchar *at = NULL;
+
+	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	at = time_text(chat, item);
+	when = caption(at, "lattice-time");
+	gtk_label_set_width_chars(GTK_LABEL(when), chat->time_format == LATTICE_TIME_FORMAT_12H ? 8 : 5);
+	gtk_label_set_xalign(GTK_LABEL(when), 1.0f);
+	gtk_widget_set_valign(when, GTK_ALIGN_START);
+	gtk_widget_set_margin_top(when, 2);
+	gtk_box_append(GTK_BOX(line), when);
+
+	if (lattice_timeline_item_get_run_start(item))
+		who = sender_label(item);
+	else
+		who = gtk_label_new(NULL);
+	gtk_label_set_width_chars(GTK_LABEL(who), 14);
+	gtk_label_set_max_width_chars(GTK_LABEL(who), 14);
+	gtk_label_set_xalign(GTK_LABEL(who), 1.0f);
+	gtk_widget_set_valign(who, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(line), who);
+
+	column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_hexpand(column, TRUE);
+	if (lattice_timeline_item_get_reply_to(item) != NULL)
+		gtk_box_append(GTK_BOX(column), reply_quote(item));
+	gtk_box_append(GTK_BOX(column), content_block(chat, item));
+	extra = meta_line(chat, item, FALSE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(column), extra);
+	extra = reactions_bar(chat, item, FALSE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(column), extra);
+	gtk_box_append(GTK_BOX(line), column);
+	gtk_box_append(GTK_BOX(row), line);
+}
+
+/* A state change ("Alice changed the topic"): one centred line. */
+static void
+build_state(
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	GtkWidget *label;
+
+	label = gtk_label_new(lattice_timeline_item_get_body(item));
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+	gtk_widget_add_css_class(label, "lattice-state-event");
+	gtk_widget_set_margin_top(label, 6);
+	gtk_widget_set_margin_bottom(label, 6);
+	gtk_box_append(GTK_BOX(row), label);
+}
+
+/* ── the factory ─────────────────────────────────────────────────────── */
+
+static void
+on_setup(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	GtkListItem *list_item;
+	GtkWidget *row;
+	GtkGesture *click;
+	GtkGesture *press;
+
+	(void)factory;
+	list_item = GTK_LIST_ITEM(object);
+	gtk_list_item_set_activatable(list_item, FALSE);
+	gtk_list_item_set_selectable(list_item, FALSE);
+	gtk_list_item_set_focusable(list_item, FALSE);
+
+	row = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	click = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(click), GTK_PHASE_CAPTURE);
+	g_signal_connect(click, "pressed", G_CALLBACK(on_row_pressed), user_data);
+	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(click));
+	press = gtk_gesture_long_press_new();
+	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
+	g_signal_connect(press, "pressed", G_CALLBACK(on_row_long_press), user_data);
+	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(press));
+	gtk_list_item_set_child(list_item, row);
+}
+
+/* Removes every child of a row box (rows are rebuilt on each bind). */
+static void
+clear_box(
+	GtkWidget *box
+){
+	GtkWidget *child;
+
+	while ((child = gtk_widget_get_first_child(box)) != NULL)
+		gtk_box_remove(GTK_BOX(box), child);
+}
+
+static void
+on_bind(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	LatticeGtkChat *chat;
+	GtkListItem *list_item;
+	LatticeTimelineItem *item;
+	GtkWidget *row;
+	gboolean run_start;
+
+	(void)factory;
+	chat = user_data;
+	list_item = GTK_LIST_ITEM(object);
+	item = gtk_list_item_get_item(list_item);
+	row = gtk_list_item_get_child(list_item);
+	clear_box(row);
+	g_object_set_data_full(G_OBJECT(row), "lattice-item", g_object_ref(item), g_object_unref);
+
+	/* margins reset: a recycled row may have been any kind */
+	gtk_widget_set_margin_start(row, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_end(row, LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_top(row, 0);
+	gtk_widget_set_margin_bottom(row, 0);
+
+	switch (lattice_timeline_item_get_kind(item))
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
+		gtk_widget_set_margin_start(row, 0);
+		gtk_widget_set_margin_end(row, 0);
+		gtk_widget_set_margin_top(row, 10);
+		gtk_box_append(GTK_BOX(row), divider(lattice_timeline_item_get_body(item), "lattice-day-divider"));
+		return;
+	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
+		gtk_widget_set_margin_start(row, 0);
+		gtk_widget_set_margin_end(row, 0);
+		gtk_widget_set_margin_top(row, 10);
+		gtk_widget_set_margin_bottom(row, 2);
+		gtk_box_append(GTK_BOX(row), divider("New messages", "lattice-unread-marker"));
+		return;
+	case LATTICE_TIMELINE_ITEM_KIND_STATE:
+	case LATTICE_TIMELINE_ITEM_KIND_CALL:
+		build_state(item, row);
+		return;
+	default:
+		break;
+	}
+
+	run_start = lattice_timeline_item_get_run_start(item);
+	gtk_widget_set_margin_top(row, run_start ? LATTICE_GTK_RUN_SPACING : LATTICE_GTK_MSG_SPACING);
+	if (chat->compact)
+	{
+		gtk_widget_set_margin_top(row, run_start ? 6 : 1);
+		build_compact(chat, item, row);
+	}
+	else if (lattice_timeline_item_get_is_own(item))
+		build_own(chat, item, row);
+	else
+		build_other(chat, item, row);
+}
+
+static void
+on_unbind(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	GtkWidget *row;
+
+	(void)factory;
+	(void)user_data;
+	row = gtk_list_item_get_child(GTK_LIST_ITEM(object));
+	if (row != NULL)
+	{
+		clear_box(row);
+		g_object_set_data(G_OBJECT(row), "lattice-item", NULL);
+	}
+}
+
+/*
+ * lattice_gtk_timeline_factory_new:
+ *
+ * The transcript's row factory.  Rows are rebuilt on every bind: only
+ * the rows on screen exist, and the model rebinds exactly the rows that
+ * changed.
+ */
+GtkListItemFactory *
+lattice_gtk_timeline_factory_new(
+	LatticeGtkChat *chat
+){
+	GtkListItemFactory *factory;
+
+	factory = gtk_signal_list_item_factory_new();
+	g_signal_connect(factory, "setup", G_CALLBACK(on_setup), chat);
+	g_signal_connect(factory, "bind", G_CALLBACK(on_bind), chat);
+	g_signal_connect(factory, "unbind", G_CALLBACK(on_unbind), chat);
+	return factory;
+}

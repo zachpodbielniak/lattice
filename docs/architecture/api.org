@@ -19,7 +19,7 @@
 | =lattice-types.h= | =src/core/= | forward typedefs: =LatticeApp=, =LatticeConfig=, =LatticeTheme=, =LatticeBackend=, =LatticeBackendRegistry=, =LatticePlugin=, =LatticePluginManager=, =LatticeStickerStore= |
 | =lattice-version.h= | =src/core/= | =LATTICE_CHECK_VERSION()=, =lattice_get_version()=, =lattice_get_git_sha()=; includes the generated =lattice-version-generated.h= |
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
-| =lattice-app.h= | =src/core/= | =LatticeApp= |
+| =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
@@ -49,6 +49,9 @@
 | =lattice-draft-store.h= | =src/model/= | =LatticeDraftStore= |
 | =lattice-room-list-item.h= | =src/model/= | =LatticeRoomData= (boxed), =LatticeRoomFlags=, =LatticeRoomListItem= |
 | =lattice-room-list-model.h= | =src/model/= | =LatticeRoomListModel=, =LatticeRoomFilter= |
+| =lattice-member.h= | =src/model/= | =LatticeMember= |
+| =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
+| =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
@@ -89,7 +92,7 @@ Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= 
 
 * lattice-app.h — LatticeApp
 
-Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme= (=LatticeTheme=, read-only, notifies).
+Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme= (=LatticeTheme=, read-only, notifies), =demo= (boolean, read-only, notifies when the demo account starts), =sync-state= (=LatticeSyncState=, read-only).
 
 | Function | Returns | Notes |
 |----------+---------+-------|
@@ -103,6 +106,18 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_select_backend(self, cli_choice, notice, error)= | transfer none, nullable | see [[file:../backends/index.org][backends]] |
 | =lattice_app_get_plugins(self)= | transfer none | the =LatticePluginManager=, made lazily from the config; nothing loads until =lattice_plugin_manager_load_all()= |
 | =lattice_app_get_stickers(self)= | transfer none | the =LatticeStickerStore=, made lazily; local packs load on first search or =lattice_sticker_store_load()= |
+| =lattice_app_wants_demo(self, cli_demo)= | =gboolean= | =--demo= given, or =LATTICE_DEMO=1= |
+| =lattice_app_activate_demo(self)= | | signs in to the offline demo account (a =LatticeDemoSource=); idempotent; notifies =demo= and =sync-state= |
+| =lattice_app_get_demo(self)= / =lattice_app_get_sync_state(self)= | =gboolean= / =LatticeSyncState= | =SIGNED_OUT= without an account, =OFFLINE= for the demo |
+| =lattice_app_get_own_user_id(self)= | transfer none, nullable | |
+| =lattice_app_get_account_label(self)= | transfer full, nullable | "Demo account (@you:lattice.demo)" |
+| =lattice_app_get_rooms(self)= | transfer none | the room list: empty when signed out; a different object after =activate_demo= (read it again on =notify::demo=) |
+| =lattice_app_get_timeline(self, room_id)= | transfer none, nullable | the room's =LatticeTimelineModel=, with =ui.monospace_font= applied |
+| =lattice_app_get_members(self, room_id)= | transfer none, nullable | a =GListModel= of =LatticeMember= |
+| =lattice_app_get_chat_controller(self, room_id)= | transfer none, nullable | made on first use with the config and plugin manager, kept per room (reply/edit modes survive switching rooms) |
+| =lattice_app_get_drafts(self)= | transfer none | the =LatticeDraftStore= at the default path, loaded on first use |
+
+=LatticeSyncState= (=SIGNED_OUT=, =OFFLINE=, =CONNECTING=, =SYNCING=, =ONLINE=; append-only) and =lattice_sync_state_get_label(state)= ("Offline", "Online", …) for status lines.
 
 Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), the outbound sink the sync layer connects to for plugin messages; =plugin-notification= (=plugin_id=, =title=, =body=). Both are re-emitted from the plugin manager after the plugin's call returned.
 
@@ -331,6 +346,8 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | =lattice_text_same_day(a_ms, b_ms)= | local calendar day |
 | =lattice_text_format_size(bytes)= | transfer full |
 | =lattice_text_typing_summary(names)= | names zero-terminated, nullable; transfer full, nullable |
+| =lattice_text_activity_label(ms, now_ms, format)= | transfer full: the time for today, else the day label; "" for no activity |
+| =lattice_text_sender_hue(user_id)= | 0 .. =LATTICE_TEXT_SENDER_HUES= - 1 from a stable hash of the user id |
 
 * lattice-blurhash.h — BlurHash
 
@@ -401,6 +418,8 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_TIMELINE_ITEM
 | =_set_receipt(user_id, event_id)= | =event_id= nullable |
 | =_lookup(event_id, position)= | transfer none, nullable; =position= optional out |
 | =_get_n_events()=, =_clear()=, =_set_monospace_family(family)=, =_set_run_gap(gap_ms)=, =_get_own_user_id()= | |
+| =_lookup_txn(txn_id)= | transfer none, nullable: an own message by the transaction it was sent with, echo or confirmed |
+| =_find_reaction(event_id, key, sender)= | transfer none, nullable: the event id of a reaction (=sender= =NULL= for the own user), to take it back |
 | =LATTICE_TIMELINE_MAX_PENDING= | 1024 relations kept for targets not loaded yet |
 
 * lattice-composer-completion.h — completion
@@ -446,6 +465,31 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 | =_lookup(room_id)= | transfer none, nullable, shown or not |
 | =_set_filter(filter)= / =_set_space(space_id)= / =_set_filter_text(text)= and their getters | combined |
 | =_get_n_rooms()= / =_get_total_unread()= | filters ignored |
+
+* lattice-member.h — LatticeMember
+
+Final, read-only =GObject=: =user-id=, =display-name= (falls back to the user id; control-stripped, at most 256 characters, plain text), =avatar-mxc=. =lattice_member_new(user_id, display_name, avatar_mxc)= (transfer full) and a getter per property. A =GListModel= of these is what =lattice_composer_completion_set_members()= takes.
+
+* lattice-chat-controller.h — LatticeChatController
+
+Final =GObject=: what the composer's actions do in one room (see [[file:../models/index.org][models]]). Properties: =room-id=, =markdown= (read-write), =encrypted= (read-write), =reply-to=, =editing= (read-only, notify). Signal =outgoing(LatticeEventData *data, const gchar *local_path)=: every intent leaves here (a message with its transaction id, or a relation: =REPLACE=, =ANNOTATION=, =REDACTION=); =local_path= names a file to upload first, else =NULL=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_chat_controller_new(room_id, timeline, config, plugins)= | transfer full; =config= and =plugins= nullable |
+| =_send_text(text, feedback, error)= | =TRUE=: consumed (sent, edited or a command ran); =feedback= transfer full, nullable; errors: =INVALID= (empty, whitespace, invalid UTF-8, over =LATTICE_CHAT_MAX_MESSAGE_BYTES=), =NOT_FOUND= (unknown command), =DENIED= (plugin veto), a plugin command's error |
+| =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
+| =_send_attachment(path, error)= / =_send_sticker(sticker, error)= | local echo (=IMAGE=, =VIDEO=, =AUDIO=, =FILE=, =STICKER=) and =outgoing= with the file |
+| =_set_reply_to(event_id)= / =_start_edit(event_id, text)= / =_start_edit_last(text)= / =_cancel()= | composer modes; =text= out, transfer full |
+| =_describe_mode()= | transfer full, nullable: the banner text |
+| =_can_reply(item)= / =_can_edit(item)= / =_can_redact(item)= | menu decisions |
+| =_get_last_editable()= / =_get_last_failed()= | transfer none, nullable |
+| =_update_completion(completion)= | offers exactly the commands this controller runs |
+| =_get_room_id()=, =_get_timeline()=, =_get_markdown()= / =_set_markdown()=, =_get_encrypted()= / =_set_encrypted()=, =_get_reply_to()=, =_get_editing()=, =_set_own_name(name)= | |
+
+* lattice-demo-source.h — LatticeDemoSource
+
+Final =GObject=: the offline demo account. =lattice_demo_source_new(now_ms)= (0 for the clock; transfer full) fills a =LatticeRoomListModel= and one =LatticeTimelineModel= per room; =_get_rooms()=, =_get_timeline(room_id)=, =_get_members(room_id)= (transfer none, nullable), =_get_own_user_id()= (=LATTICE_DEMO_OWN_USER_ID=); =_attach(controller)= makes it play the server for a controller (messages confirmed after =LATTICE_DEMO_ACK_DELAY_MS= on the default main context, relations on the next idle). Normally reached through =lattice_app_activate_demo()=.
 
 * Using it through GI
 

@@ -1,0 +1,93 @@
+#+title: The terminal frontend
+#+description: The ncursesw chat client: panes, keymaps, wide characters, styled text, inline images and the smoke test
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+The =tui= backend (=clients/tui/=), ncursesw. It draws the same library objects as the GTK frontend (see [[file:index.org][frontends]]) with the same theme colours.
+
+#+begin_src sh
+lattice --demo --backend tui
+#+end_src
+
+#+include: "../screenshots/tui-chat-demo.txt" example
+
+The capture above is [[file:../screenshots/tui-chat-demo.txt][tui-chat-demo.txt]], written by =make screenshots=.
+
+* Files
+
+| File | Draws |
+|------+-------|
+| =lattice-tui-private.h= | the backend struct, colour pairs, lines and segments, the functions the files share |
+| =lattice-tui-backend.c= | the =LatticeBackend=, colours, the main loop, keys and the mouse, the status line, help |
+| =lattice-tui-text.c= | wide-character drawing and word wrapping of styled text |
+| =lattice-tui-rooms.c= | the room pane |
+| =lattice-tui-timeline.c= | the timeline pane |
+| =lattice-tui-composer.c= | the composer line, history, completion, banner, drafts |
+| =lattice-tui-images.c= | kitty / sixel detection and inline BlurHash placeholders |
+
+* Layout
+
+- *Room pane* (left, =ui.tui.room_list_width= columns): "lattice" (and "demo"), the filter line, then two lines per room from =LatticeRoomListModel=: the name (bold while unread) with the activity time (=lattice_text_activity_label()=), the preview with a badge: the unread count, "@N" mentions in the destructive colour, or "invite". The selected room has an accent bar. The model orders and filters; the pane keeps the selection in view and follows the open room when the list reorders.
+- *Timeline pane*: a header (name — topic, "encrypted"), then the room's rows laid out into lines, newest at the bottom:
+  - day dividers and the "New messages" marker as centred rules;
+  - a run start (=run-start=) gets a blank line, then the sender (colour from =lattice_text_sender_hue()=, the same slot as GTK; own name in accent) and the time; bodies are indented past a time gutter; a continuation shows its own time in that gutter, so lines of one run stay aligned;
+  - replies are quoted above the body: "▎ Name: first line";
+  - the body is the item's =LatticeRichText=: its plain text cut at the span boundaries, each span drawn with its style (bold and headings bold, italic, underline, code in the code colour, links underlined in the link colour (a link whose text is not its target already shows the target, from the library), mentions bold on the mention colour, quotes and lattice's own additions dim, spoilers as a blank reversed bar);
+  - emotes are "* Name text" in italic, notices dim, deleted messages "(message deleted)", undecryptable ones "(unable to decrypt this message yet)";
+  - media are placeholders: "[image: name 245.8 kB]", "[file: …]", "[video: …]", "[sticker: …]";
+  - " (edited)", " ⚠ unverified device", " …sending" follow the body; a failed message gets "✗ not sent  R to retry";
+  - reactions on one line, the own ones bracketed and highlighted: "[🎉 3]  😍 1";
+  - "seen by …" under rows others have read (=ui.show_read_receipts=).
+  Only the rows needed to fill the screen (plus the scroll offset) are laid out, walking back from the newest; a short history sits at the bottom like a chat.
+- *Composer*: the reply/edit banner (=lattice_chat_controller_describe_mode()=) and the line ("❯ " while typing), with the completion popup above it.
+- *Status line*: the account (=lattice_app_get_account_label()=), the sync state, the room, the theme, the mode (NORMAL / INSERT / FILTER, or EMACS) and whether inline images are on; transient messages (a command's output, an error) replace the right side until the next key.
+- *Help* (=?= or F1): an overlay listing the keys of the active keymap.
+
+* Keys (=ui.tui.keymap=)
+
+** vi (default)
+
+| Mode | Key | Action |
+|------+-----+--------|
+| normal | =j= / =k=, Down / Up | next / previous room (opens it) |
+| normal | =i=, =a=, Enter | insert mode (write) |
+| normal | =/= | filter rooms: type, Enter opens the first match, Esc clears |
+| normal | PgUp / PgDn, Ctrl+U / Ctrl+D | scroll; =G= or End: newest; Home: oldest loaded |
+| normal | =e= | edit your last message |
+| normal | =r= | reply to the newest message from someone else |
+| normal | =R= | retry the newest failed message |
+| normal | Esc | leave reply or edit mode |
+| normal | =t= | next theme (saved to the config, comments kept) |
+| normal | =?= | help; =q= quits |
+| insert | Enter | send (=LatticeChatController=); Alt+Enter: line break |
+| insert | Tab, Up, Down, Enter | completion: accept, move |
+| insert | Left, Right, Home, End, Backspace, Delete, Ctrl+W, Ctrl+U, Ctrl+K, Ctrl+A, Ctrl+E | line editing, by characters, UTF-8 aware |
+| insert | Up / Down | history (Up on an empty line edits your last message) |
+| insert | Esc | close completion, else back to normal mode |
+
+** emacs
+
+Always typing. Ctrl+A/E/B/F/D/K/U/W and the arrows edit; Up/Down and Ctrl+P/N walk the history; Alt+n / Alt+p next / previous room; Alt+/ filter; Alt+> newest; Alt+r reply; Alt+R retry; Alt+e edit last; Alt+t theme; Esc cancels reply or edit; F1 help; Ctrl+C quits.
+
+Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline and a click opens a room (=ui.tui.mouse=).
+
+* Text and terminals
+
+- Input is read with =get_wch()=, so UTF-8 arrives as characters; Escape followed at once by another key is Alt+that key (=ESCDELAY= is 25 ms).
+- Output goes through =lattice-tui-text.c=: every character is measured with =wcwidth()= (East Asian wide characters and emoji take two columns, combining marks none), wide characters are never split at a pane edge, and text is written with =waddnwstr()= / =mvadd_wch()= (=cchar_t=). Anything =wcwidth()= cannot measure is dropped, on top of the library's stripping of controls from untrusted text, so no message can put an escape sequence on the terminal.
+- Lines wrap at word boundaries (a word longer than the line breaks where it must).
+- Colours: each theme colour is installed exactly when the terminal can redefine colours, else mapped to the nearest xterm-256 entry; the sender colours are the palette's accent, success, warning, error and link and their mixes, as in the GTK stylesheet.
+- Resize: =SIGWINCH= (through =g_unix_signal_add()=) reads the new size and redraws.
+- The loop is a =GMainLoop= with stdin as a source, so the demo's pretend server (and later sync) runs while the terminal waits for keys; model changes queue one redraw on idle.
+
+* Inline images (=ui.tui.images=)
+
+=none= draws placeholders only; =kitty= or =sixel= trust the setting; =auto= asks the terminal once before curses starts: a kitty graphics query and a primary device attributes request (=ESC [c=), read from =/dev/tty= in raw mode until the DA1 answer arrives or 300 ms pass, so a silent terminal never hangs start-up. "_Gi=31;OK" means kitty; a 4 among the DA1 parameters means sixel. Inside tmux or screen, on the Linux console or without a terminal, =auto= means none. When on, an image row reserves eight lines under its placeholder and the message's BlurHash is drawn there (kitty: RGBA in base64 chunks, scaled to the cells; sixel: a 6x6x6 colour cube at an assumed 10x20 px cell); nothing is fetched. Before each frame kitty images are deleted, and after sixels curses repaints every cell.
+
+* Smoke test
+
+=make tui-smoke= runs =lattice --demo --backend tui= in a private tmux server (=tools/lattice-tui-capture.sh=: =tmux -L lattice-capture-<pid>=, no user configuration, killed afterwards; nothing else is touched), types a message, captures the pane as text and checks that the rooms, rows, the unread marker, the failed message, the typed message and the status line are there. It is opt-in (it needs tmux) and not part of =make tests=.
+
+* Not yet
+
+One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply and edit act on the newest messages); no external editor; media are placeholders until the authenticated =mxc= path (M1).
