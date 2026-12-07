@@ -20,6 +20,7 @@ static gchar    *opt_config = NULL;
 static gboolean  opt_generate = FALSE;
 static gboolean  opt_list_backends = FALSE;
 static gboolean  opt_list_themes = FALSE;
+static gboolean  opt_list_plugins = FALSE;
 static gboolean  opt_version = FALSE;
 static gboolean  opt_license = FALSE;
 
@@ -34,6 +35,8 @@ static GOptionEntry entries[] = {
 	  "List the frontends in this build and whether they can run here", NULL },
 	{ "list-themes", 0, 0, G_OPTION_ARG_NONE, &opt_list_themes,
 	  "List built-in and user themes", NULL },
+	{ "list-plugins", 0, 0, G_OPTION_ARG_NONE, &opt_list_plugins,
+	  "Load plugins and list them with their state, grants and commands", NULL },
 	{ "version", 'V', 0, G_OPTION_ARG_NONE, &opt_version, "Print version information and exit", NULL },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &opt_license, "Print the license and exit", NULL },
 	{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
@@ -46,6 +49,7 @@ static const gchar description[] =
 	"  lattice -c ~/alt.yaml -b gtk          Use another config file\n"
 	"  lattice --generate-yaml-config > ~/.config/lattice/config.yaml\n"
 	"  LATTICE_BACKEND=tui lattice           Choose the frontend from the environment\n"
+	"  lattice --list-plugins                Show which plugins load and what they may do\n"
 	"\n"
 	"Configuration is read from the first of: --config, $LATTICE_CONFIG,\n"
 	"~/.config/lattice/config.yaml, $XDG_CONFIG_DIRS/lattice/config.yaml,\n"
@@ -69,6 +73,56 @@ static const gchar license_text[] =
 	"\n"
 	"You should have received a copy of the GNU Affero General Public License\n"
 	"along with this program.  If not, see <https://www.gnu.org/licenses/>.\n";
+
+/*
+ * list_plugins:
+ *
+ * `--list-plugins`: liblattice discovers and loads the plugins; this only
+ * prints what it decided.
+ */
+static int
+list_plugins(
+	LatticeApp *app
+){
+	LatticePluginManager *manager;
+	GEnumClass *states;
+	GListModel *plugins;
+	g_auto(GStrv) warnings = NULL;
+	g_auto(GStrv) commands = NULL;
+	guint i;
+
+	states = g_type_class_ref(LATTICE_TYPE_PLUGIN_STATE);
+	manager = lattice_app_get_plugins(app);
+	lattice_plugin_manager_load_all(manager);
+	plugins = lattice_plugin_manager_get_plugins(manager);
+	if (g_list_model_get_n_items(plugins) == 0)
+		g_print("no plugins found\n");
+	for (i = 0; i < g_list_model_get_n_items(plugins); i++)
+	{
+		g_autoptr(LatticePlugin) p = g_list_model_get_item(plugins, i);
+		g_auto(GStrv) granted = lattice_plugin_get_granted_capabilities(p);
+		g_auto(GStrv) requested = lattice_plugin_get_requested_capabilities(p);
+		g_autofree gchar *granted_text = g_strjoinv(",", granted);
+		g_autofree gchar *requested_text = g_strjoinv(",", requested);
+		GEnumValue *state = g_enum_get_value(states, (gint)lattice_plugin_get_state(p));
+
+		g_print("%-20s %-10s %-7s %-9s granted=[%s] requested=[%s]\n", lattice_plugin_get_id(p),
+		        lattice_plugin_get_version(p), lattice_plugin_get_runtime(p),
+		        state != NULL ? state->value_nick : "?",
+		        granted_text, requested_text);
+		if (lattice_plugin_get_state_reason(p) != NULL)
+			g_print("    %s\n", lattice_plugin_get_state_reason(p));
+	}
+	commands = lattice_plugin_manager_list_commands(manager);
+	for (i = 0; commands[i] != NULL; i++)
+		g_print("/%-19s %s\n", commands[i],
+		        lattice_plugin_manager_get_command_description(manager, commands[i]));
+	warnings = lattice_plugin_manager_get_warnings(manager);
+	for (i = 0; warnings[i] != NULL; i++)
+		g_printerr("lattice: plugins: %s\n", warnings[i]);
+	g_type_class_unref(states);
+	return EXIT_SUCCESS;
+}
 
 /*
  * register_builtin_backends:
@@ -174,6 +228,8 @@ main(
 		}
 		return EXIT_SUCCESS;
 	}
+	if (opt_list_plugins)
+		return list_plugins(app);
 	if (opt_list_backends)
 	{
 		g_autoptr(GPtrArray) all = lattice_backend_registry_list(lattice_app_get_backends(app));

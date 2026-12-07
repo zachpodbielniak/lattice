@@ -20,6 +20,9 @@ typedef struct _LatticeConfig           LatticeConfig;
 typedef struct _LatticeTheme            LatticeTheme;
 typedef struct _LatticeBackend          LatticeBackend;
 typedef struct _LatticeBackendRegistry  LatticeBackendRegistry;
+typedef struct _LatticePlugin           LatticePlugin;
+typedef struct _LatticePluginManager    LatticePluginManager;
+typedef struct _LatticeStickerStore     LatticeStickerStore;
 
 G_END_DECLS
 

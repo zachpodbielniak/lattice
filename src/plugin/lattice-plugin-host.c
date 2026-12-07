@@ -1,0 +1,488 @@
+/* lattice-plugin-host.c - the host API every plugin runtime exposes
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The functions behind `lattice.log`, `lattice.register_command`,
+ * `lattice.send_message`, `lattice.notify`, `lattice.storage_get`,
+ * `lattice.storage_set`, `lattice.config_get` and `lattice.veto`, for Lua
+ * and Tallow alike.  Every one is a gate out of the sandbox, so every one:
+ *
+ * - checks the plugin's grants first and refuses with LATTICE_ERROR_DENIED
+ *   (deny by default: a capability is held only when plugins.grants lists
+ *   it AND the manifest requested it);
+ * - treats its arguments as untrusted: lengths capped, UTF-8 checked,
+ *   identifiers validated;
+ * - never hands the plugin anything secret: no tokens, keys, the store,
+ *   other plugins' storage, or config outside `ui.*`.
+ *
+ * Errors raised here are host errors (DENIED, FAILED, IO), not plugin
+ * crashes: the manager disables a plugin only for LATTICE_ERROR_PLUGIN.
+ */
+
+#include "lattice.h"
+#include "plugin/lattice-plugin-private.h"
+
+#include <string.h>
+#include <json-glib/json-glib.h>
+
+#define PLUGIN_LOG_DOMAIN "LatticePlugin"
+
+/*
+ * lattice_plugin_sanitize_text:
+ *
+ * Valid UTF-8, control characters (newlines included) replaced by spaces,
+ * truncated on a character boundary to at most @max_bytes.  Used for text
+ * that ends up in logs or on screen outside a message body.
+ */
+gchar *
+lattice_plugin_sanitize_text(
+	const gchar *text,
+	gsize        max_bytes
+){
+	g_autofree gchar *valid = NULL;
+	GString *out;
+	const gchar *p;
+
+	valid = g_utf8_make_valid(text != NULL ? text : "", -1);
+	out = g_string_new(NULL);
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+		gsize n = (gsize)(g_utf8_next_char(p) - p);
+
+		if (out->len + n > max_bytes)
+			break;
+		if (g_unichar_iscntrl(c))
+			g_string_append_c(out, ' ');
+		else
+			g_string_append_len(out, p, (gssize)n);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * require_capability:
+ *
+ * The one deny-by-default check every gated host function starts with.
+ */
+static gboolean
+require_capability(
+	LatticePlugin  *plugin,
+	const gchar    *capability,
+	const gchar    *function,
+	GError        **error
+){
+	if (lattice_plugin_has_capability(plugin, capability))
+		return TRUE;
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+	            "plugin %s: lattice.%s needs the \"%s\" capability (grant it with plugins.grants: \"%s:%s\")",
+	            lattice_plugin_get_id(plugin), function, capability, lattice_plugin_get_id(plugin), capability);
+	return FALSE;
+}
+
+/* text a plugin passes: present, valid UTF-8, no NUL, within @max bytes */
+static gboolean
+check_text(
+	const gchar  *what,
+	const gchar  *text,
+	gsize         max,
+	gboolean      allow_empty,
+	GError      **error
+){
+	if (text == NULL || (!allow_empty && *text == '\0') || strlen(text) > max ||
+	    !g_utf8_validate(text, -1, NULL))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		            "%s must be %sUTF-8 text of at most %" G_GSIZE_FORMAT " bytes",
+		            what, allow_empty ? "" : "non-empty ", max);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * lattice.log(message): an info-level line in the "LatticePlugin" log
+ * domain, sanitized and capped.  Needs no capability.
+ */
+void
+lattice_plugin_host_log(
+	LatticePlugin *plugin,
+	const gchar   *message
+){
+	g_autofree gchar *clean = NULL;
+
+	clean = lattice_plugin_sanitize_text(message, LATTICE_PLUGIN_LOG_MAX);
+	g_log(PLUGIN_LOG_DOMAIN, G_LOG_LEVEL_INFO, "%s: %s", lattice_plugin_get_id(plugin), clean);
+}
+
+/* a command name: [a-z0-9_-], 1 to 32 characters */
+static gboolean
+valid_command_name(
+	const gchar *name
+){
+	gsize len;
+	gsize i;
+
+	len = name != NULL ? strlen(name) : 0;
+	if (len == 0 || len > LATTICE_PLUGIN_COMMAND_NAME_MAX)
+		return FALSE;
+	for (i = 0; i < len; i++)
+	{
+		gchar c = name[i];
+
+		if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+			return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * lattice.register_command(name, description): only while the plugin
+ * registers (its load), only with the `commands` capability, only when
+ * the manifest declares the `command` hook that will receive it.
+ */
+gboolean
+lattice_plugin_host_register_command(
+	LatticePlugin  *plugin,
+	const gchar    *name,
+	const gchar    *description,
+	GError        **error
+){
+	g_autofree gchar *clean = NULL;
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "commands", "register_command", error))
+		return FALSE;
+	if (!lattice_plugin_is_registering(plugin))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		            "lattice.register_command is only available while the plugin loads");
+		return FALSE;
+	}
+	if (!lattice_plugin_has_hook(plugin, LATTICE_PLUGIN_HOOK_COMMAND))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		            "lattice.register_command needs the \"command\" hook in the manifest");
+		return FALSE;
+	}
+	if (!valid_command_name(name))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		            "command names are 1 to %d characters of a-z, 0-9, '-' and '_'",
+		            LATTICE_PLUGIN_COMMAND_NAME_MAX);
+		return FALSE;
+	}
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "plugin %s has no manager",
+		            lattice_plugin_get_id(plugin));
+		return FALSE;
+	}
+	clean = lattice_plugin_sanitize_text(description, LATTICE_PLUGIN_DESCRIPTION_MAX);
+	return lattice_plugin_manager_add_command(manager, plugin, name, clean, error);
+}
+
+/* a room id: `!opaque:server`, printable, no whitespace, at most 255 bytes */
+static gboolean
+valid_room_id(
+	const gchar *room_id
+){
+	const gchar *p;
+
+	if (room_id == NULL || room_id[0] != '!' || strlen(room_id) > LATTICE_PLUGIN_ROOM_ID_MAX ||
+	    strchr(room_id, ':') == NULL || room_id[1] == ':')
+		return FALSE;
+	for (p = room_id; *p != '\0'; p++)
+	{
+		if ((guchar)*p <= 0x20 || (guchar)*p == 0x7f)
+			return FALSE;
+	}
+	return g_utf8_validate(room_id, -1, NULL);
+}
+
+/*
+ * lattice.send_message(room_id, text): `send_messages` only, a valid room
+ * id, at most LATTICE_PLUGIN_MAX_SENDS_PER_CALL per call.  The message
+ * goes out through the manager's ::send-message signal, which the sync
+ * layer (and LatticeApp::plugin-send-message) connects to.
+ */
+gboolean
+lattice_plugin_host_send_message(
+	LatticePlugin  *plugin,
+	const gchar    *room_id,
+	const gchar    *text,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "send_messages", "send_message", error))
+		return FALSE;
+	if (!valid_room_id(room_id))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "lattice.send_message: invalid room id");
+		return FALSE;
+	}
+	if (!check_text("lattice.send_message: text", text, LATTICE_PLUGIN_TEXT_MAX, FALSE, error))
+		return FALSE;
+	if (!lattice_plugin_count_send(plugin))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "lattice.send_message: at most %d messages per call", LATTICE_PLUGIN_MAX_SENDS_PER_CALL);
+		return FALSE;
+	}
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager != NULL)
+		lattice_plugin_manager_emit_send_message(manager, plugin, room_id, text);
+	return TRUE;
+}
+
+/*
+ * lattice.notify(title, body): `notify` only; both sanitized to plain
+ * one-line text (notifications are rendered by a daemon we do not own).
+ */
+gboolean
+lattice_plugin_host_notify(
+	LatticePlugin  *plugin,
+	const gchar    *title,
+	const gchar    *body,
+	GError        **error
+){
+	g_autofree gchar *clean_title = NULL;
+	g_autofree gchar *clean_body = NULL;
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "notify", "notify", error))
+		return FALSE;
+	if (!check_text("lattice.notify: title", title, LATTICE_PLUGIN_DESCRIPTION_MAX, FALSE, error) ||
+	    !check_text("lattice.notify: body", body, 4096, TRUE, error))
+		return FALSE;
+	clean_title = lattice_plugin_sanitize_text(title, LATTICE_PLUGIN_DESCRIPTION_MAX);
+	clean_body = lattice_plugin_sanitize_text(body, 4096);
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager != NULL)
+		lattice_plugin_manager_emit_notify(manager, plugin, clean_title, clean_body);
+	return TRUE;
+}
+
+/* ── storage ─────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_plugin_host_storage_path:
+ *
+ * $XDG_DATA_HOME/lattice/plugin-data/<id>.json.  The id is validated
+ * ([a-z0-9-]) so it is a safe file name; no plugin can name another's file.
+ */
+gchar *
+lattice_plugin_host_storage_path(
+	LatticePlugin *plugin
+){
+	g_autofree gchar *file = NULL;
+
+	file = g_strconcat(lattice_plugin_get_id(plugin), ".json", NULL);
+	return g_build_filename(g_get_user_data_dir(), "lattice", "plugin-data", file, NULL);
+}
+
+/*
+ * storage_load:
+ *
+ * The plugin's store as a JSON object (empty when there is no file yet).
+ * A file over the cap or not a JSON object of strings is an error, never
+ * silently replaced.
+ */
+static JsonObject *
+storage_load(
+	LatticePlugin  *plugin,
+	GError        **error
+){
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(JsonParser) parser = NULL;
+	g_autoptr(GError) local = NULL;
+	JsonNode *root;
+	gsize len;
+
+	path = lattice_plugin_host_storage_path(plugin);
+	if (!g_file_test(path, G_FILE_TEST_EXISTS))
+		return json_object_new();
+	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR) || g_file_test(path, G_FILE_TEST_IS_SYMLINK) ||
+	    !g_file_get_contents(path, &text, &len, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "plugin storage for %s cannot be read",
+		            lattice_plugin_get_id(plugin));
+		return NULL;
+	}
+	if (len > LATTICE_PLUGIN_STORAGE_MAX_BYTES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "plugin storage for %s is over its size cap",
+		            lattice_plugin_get_id(plugin));
+		return NULL;
+	}
+	parser = json_parser_new();
+	if (!json_parser_load_from_data(parser, text, (gssize)len, NULL) ||
+	    (root = json_parser_get_root(parser)) == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "plugin storage for %s is corrupt",
+		            lattice_plugin_get_id(plugin));
+		return NULL;
+	}
+	return json_object_ref(json_node_get_object(root));
+}
+
+/* a storage key: non-empty UTF-8, at most LATTICE_PLUGIN_KEY_MAX bytes */
+static gboolean
+check_key(
+	const gchar  *key,
+	GError      **error
+){
+	return check_text("storage key", key, LATTICE_PLUGIN_KEY_MAX, FALSE, error);
+}
+
+/*
+ * lattice.storage_get(key) -> string or nil: `storage` only.  @value is
+ * NULL (and TRUE returned) when the key is absent.
+ */
+gboolean
+lattice_plugin_host_storage_get(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	gchar         **value,
+	GError        **error
+){
+	JsonObject *store;
+	JsonNode *member;
+
+	*value = NULL;
+	if (!require_capability(plugin, "storage", "storage_get", error) || !check_key(key, error))
+		return FALSE;
+	store = storage_load(plugin, error);
+	if (store == NULL)
+		return FALSE;
+	member = json_object_get_member(store, key);
+	if (member != NULL && JSON_NODE_HOLDS_VALUE(member) && json_node_get_value_type(member) == G_TYPE_STRING)
+		*value = g_strdup(json_node_get_string(member));
+	json_object_unref(store);
+	return TRUE;
+}
+
+/*
+ * lattice.storage_set(key, value): `storage` only; a NULL @value deletes
+ * the key.  The whole file stays under LATTICE_PLUGIN_STORAGE_MAX_BYTES
+ * (refused otherwise, the old file kept) and is written atomically, 0600,
+ * in a 0700 directory.
+ */
+gboolean
+lattice_plugin_host_storage_set(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	const gchar    *value,
+	GError        **error
+){
+	g_autoptr(JsonNode) root = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *path = NULL;
+	JsonObject *store;
+	gsize len;
+
+	if (!require_capability(plugin, "storage", "storage_set", error) || !check_key(key, error))
+		return FALSE;
+	if (value != NULL && !check_text("storage value", value, LATTICE_PLUGIN_STORAGE_MAX_BYTES, TRUE, error))
+		return FALSE;
+	store = storage_load(plugin, error);
+	if (store == NULL)
+		return FALSE;
+	if (value != NULL)
+		json_object_set_string_member(store, key, value);
+	else if (json_object_has_member(store, key))
+		json_object_remove_member(store, key);
+
+	root = json_node_new(JSON_NODE_OBJECT);
+	json_node_take_object(root, store);
+	text = json_to_string(root, FALSE);
+	len = strlen(text);
+	if (len > LATTICE_PLUGIN_STORAGE_MAX_BYTES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO,
+		            "plugin storage for %s would exceed its %d-byte cap", lattice_plugin_get_id(plugin),
+		            LATTICE_PLUGIN_STORAGE_MAX_BYTES);
+		return FALSE;
+	}
+	path = lattice_plugin_host_storage_path(plugin);
+	return lattice_file_write_atomic(path, text, (gssize)len, 0600, error);
+}
+
+/*
+ * lattice.config_get(key) -> string or nil: needs no capability, but only
+ * `ui.*` options are readable (appearance, never accounts, paths or
+ * security settings).  Lists come back comma-separated.
+ */
+gboolean
+lattice_plugin_host_config_get(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	gchar         **value,
+	GError        **error
+){
+	const LatticeConfigOption *option;
+	LatticePluginManager *manager;
+	LatticeConfig *config;
+
+	*value = NULL;
+	if (key == NULL || !g_str_has_prefix(key, "ui."))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "lattice.config_get: only ui.* options are readable by plugins");
+		return FALSE;
+	}
+	option = lattice_config_schema_lookup(key);
+	manager = lattice_plugin_get_manager(plugin);
+	if (option == NULL || option->type == LATTICE_CONFIG_TYPE_SECTION || manager == NULL)
+		return TRUE;
+	config = lattice_plugin_manager_get_config(manager);
+	switch (option->type)
+	{
+	case LATTICE_CONFIG_TYPE_BOOLEAN:
+		*value = g_strdup(lattice_config_get_boolean(config, key) ? "true" : "false");
+		break;
+	case LATTICE_CONFIG_TYPE_INT:
+		*value = g_strdup_printf("%" G_GINT64_FORMAT, lattice_config_get_int(config, key));
+		break;
+	case LATTICE_CONFIG_TYPE_STRING_LIST:
+	{
+		g_auto(GStrv) list = lattice_config_get_string_list(config, key);
+
+		*value = g_strjoinv(",", list);
+		break;
+	}
+	case LATTICE_CONFIG_TYPE_STRING:
+	case LATTICE_CONFIG_TYPE_ENUM:
+	case LATTICE_CONFIG_TYPE_SECTION:
+	default:
+		*value = lattice_config_get_string(config, key);
+		break;
+	}
+	return TRUE;
+}
+
+/*
+ * lattice.veto(reason): only inside on_before_send; stops the send.
+ */
+gboolean
+lattice_plugin_host_veto(
+	LatticePlugin  *plugin,
+	const gchar    *reason,
+	GError        **error
+){
+	g_autofree gchar *clean = NULL;
+
+	if (lattice_plugin_get_call_hook(plugin) != LATTICE_PLUGIN_HOOK_BEFORE_SEND)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		            "lattice.veto is only available in on_before_send");
+		return FALSE;
+	}
+	clean = lattice_plugin_sanitize_text(reason, LATTICE_PLUGIN_DESCRIPTION_MAX);
+	lattice_plugin_set_veto(plugin, clean);
+	return TRUE;
+}

@@ -87,13 +87,17 @@ GTK transcript in the clawtilla style; TUI equivalents for every item.
 
 * TODO M4 — plugins and stickers
 
-- [ ] Plugin manager on =LatticeApp=: discovery in =plugins.dirs=, =~/.local/share/lattice/plugins= and the system directory; =plugins.enabled=, =plugins.disabled=.
-- [ ] Manifest =plugin.yaml= (id, name, version, runtime, entry point, requested capabilities, hooks).
-- [ ] LuaJIT runtime: no =io=, =os=, =ffi=, =jit=, =debug=; instruction and memory limits (=plugins.lua_max_instructions=, =plugins.lua_max_memory_mb=).
-- [ ] Tallow runtime on suet: =sandbox= and =restrict-gir= on, step and memory limits (=plugins.tallow_max_steps=, =plugins.tallow_max_memory_mb=).
-- [ ] Typed hooks: =message-received=, =before-send=, =command=, =room-opened=, =timer=.
-- [ ] Capability grants from =plugins.grants= (=read_messages=, =send_messages=, =notify=, =storage=, =network=, =commands=); =LATTICE_ERROR_DENIED= on refusal; a grant UI.
-- [ ] Stickers: local packs (=stickers.dirs=, =~/.local/share/lattice/stickers=), MSC2545 =im.ponies.*= user and room packs (=stickers.show_room_packs=), import with =stickers.max_size_kb=; sticker picker and custom emoji in both frontends.
+Library side done; the frontend presentations remain.
+
+- [X] Plugin manager on =LatticeApp= (=lattice_app_get_plugins()=): discovery in =plugins.dirs=, =~/.local/share/lattice/plugins= and the system directory, first id wins; =plugins.enabled=, =plugins.disabled=; =lattice --list-plugins=.
+- [X] Manifest =plugin.yaml= (id, name, version, description, runtime, entry point, requested capabilities, hooks), strictly validated: id charset, unknown keys, path traversal and symlink escapes refused.
+- [X] LuaJIT runtime: no =io=, =os= (but =time=/=clock=/=date=), =package=, =ffi=, =jit=, =debug=; text-only loading; JIT off; instruction and memory limits (=plugins.lua_max_instructions=, =plugins.lua_max_memory_mb=).
+- [X] Tallow runtime on suet: =sandbox= and =restrict-gir= on, no Tallow capability, step and memory limits (=plugins.tallow_max_steps=, =plugins.tallow_max_memory_mb=); the =lattice= host module; =deps/tallow= built (=SUET=1=).
+- [X] Typed hooks: =message_received=, =before_send= (rewrite chain and veto), =command=, =room_opened=, =timer=; =/commands=.
+- [X] Capability grants from =plugins.grants= (=read_messages=, =send_messages=, =notify=, =storage=, =network= reserved, =commands=); =LATTICE_ERROR_DENIED= on refusal; per-plugin storage; failure isolation.
+- [ ] A grant UI in both frontends; the composers routed through =before_send= and =/commands=; plugin timers; the =network= capability's host function.
+- [X] Stickers (library): local packs (=stickers.dirs=, =~/.local/share/lattice/stickers=), MSC2545 =im.ponies.*= packs parsed and built, import from a directory or =.zip= with =stickers.max_size_kb= and magic-byte checks, shortcode search.
+- [ ] Stickers (frontends and sync): sticker picker and custom emoji in both frontends; uploading and publishing packs; room packs from sync (=stickers.show_room_packs=).
 
 * TODO M5 — the rest of the client
 

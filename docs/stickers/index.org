@@ -1,24 +1,25 @@
 #+title: Stickers and custom emoji
-#+description: Planned design (M4) for local sticker packs and MSC2545 image packs in lattice
+#+description: Local sticker packs, MSC2545 image packs, import and shortcode search in liblattice
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
+#+updated: 2026-12-07
 
-*Status: planned (M4).* The configuration options (=stickers.*=) are validated and documented today; the sticker store, import and pickers are not implemented yet. This page records the design the implementation must follow and will be updated in the same change that lands it.
+*Status: library implemented (M4).* =LatticeSticker=, =LatticeStickerPack= and =LatticeStickerStore= load local packs, parse and build MSC2545 JSON, import packs from a directory or a =.zip=, and answer shortcode completion; =test-sticker= covers them. Not yet: the pickers in the frontends, uploading images and publishing packs (both need the sync layer, M1), and fetching room packs.
 
 * Sources
 
-lattice offers images from two kinds of pack, merged in one picker:
+lattice offers images from two kinds of pack, merged in one store (=lattice_app_get_stickers()=):
 
 1. *Matrix packs* (MSC2545, the =im.ponies.*= event types FluffyChat, Cinny and others use):
-   - =im.ponies.user_emotes= in the user's account data: the personal pack, synced across the user's devices;
-   - =im.ponies.room_emotes= state events (one per state key) in a room: packs published by that room;
-   - =im.ponies.emote_rooms= in account data: the rooms whose packs the user enabled everywhere.
-   Room packs are offered when =stickers.show_room_packs= is true (default): packs of the current room plus the enabled rooms.
-2. *Local packs*: directories under =~/.local/share/lattice/stickers/= and each entry of =stickers.dirs=. Local packs are never published unless the user uploads them into a Matrix pack.
+   - =im.ponies.user_emotes= (=LATTICE_STICKER_EVENT_USER_EMOTES=) in the user's account data: the personal pack, synced across the user's devices;
+   - =im.ponies.room_emotes= (=LATTICE_STICKER_EVENT_ROOM_EMOTES=) state events, one per state key: packs published by a room;
+   - =im.ponies.emote_rooms= (=LATTICE_STICKER_EVENT_EMOTE_ROOMS=) in account data: rooms whose packs the user enabled everywhere.
+   The sync layer parses each with =lattice_sticker_pack_new_from_msc2545_json()= and adds it with =lattice_sticker_store_add_pack()=. Room packs are offered when =stickers.show_room_packs= is true (default).
+2. *Local packs*: directories under =$XDG_DATA_HOME/lattice/stickers/= (usually =~/.local/share/lattice/stickers/=), then each entry of =stickers.dirs=. Loaded lazily (=lattice_sticker_store_load()=, or the first search); the first pack with a given id wins. Local packs are never published unless the user uploads them into a Matrix pack.
 
-Each image in a pack has a shortcode and a usage: =sticker= (sent as an =m.sticker= event), =emoticon= (inline custom emoji in a formatted body), or both.
+Each image has a shortcode and a usage: =sticker= (sent as an =m.sticker= event), =emoticon= (inline custom emoji in a formatted body), or both (=LatticeStickerUsage=). An image's own usage overrides the pack's; =lattice_sticker_pack_get_sticker_usage()= gives the effective one.
 
-* Local pack format (planned)
+* Local pack format
 
 #+begin_example
 ~/.local/share/lattice/stickers/
@@ -31,30 +32,87 @@ Each image in a pack has a shortcode and a usage: =sticker= (sent as an =m.stick
 #+begin_src yaml
 # pack.yaml
 display_name: "Cats"
-usage: ["sticker", "emoticon"]   # default for every image
+avatar: "loaf.png"               # optional: an image of the pack
+attribution: "drawn by someone"  # optional
+usage: ["sticker", "emoticon"]   # default for every image (default: both)
 images:
   blep:
     file: "blep.webp"
-    body: "a cat blepping"         # alt text sent with the sticker
+    body: "a cat blepping"       # alt text sent with the sticker (default: the shortcode)
   loaf:
     file: "loaf.png"
     usage: ["sticker"]
 #+end_src
 
-A directory without =pack.yaml= is treated as a pack of every image file in it, shortcodes taken from file names.
+- The pack id is the directory name: 1 to 64 characters of =A-Z=, =a-z=, =0-9=, =_=, =-= and =.=, not starting with =.=.
+- A directory without =pack.yaml= is a pack of every image file in it (name order), shortcodes taken from the file names (extension dropped, other characters replaced by =_=).
+- Unknown keys in =pack.yaml= are warnings, not errors; =pack.yaml= itself is at most 64 KiB of UTF-8 and must be a regular file inside the pack.
+- An example pack ships in =data/stickers/examples/lattice-basics/=.
 
-* Import and limits
+* Validation
 
-- Images larger than =stickers.max_size_kb= (default 512 KiB) are refused on import and when reading local packs.
-- Images are decoded at display size only, never at their declared full size; dimensions are bounded before decode.
-- Uploading a local pack image to a Matrix pack goes through matrix-glib's media upload (encrypted when the target room is encrypted), with =media.strip_metadata= applied.
-- Images in remote packs are =mxc://= URIs fetched only through matrix-glib's authenticated media path; no =http(s)://= image URL from a pack or event is ever fetched.
+Pack images and pack metadata come from strangers. Each image is checked before it is accepted; a failing image is skipped and the reason listed in =lattice_sticker_pack_get_warnings()= (and =lattice_sticker_store_get_warnings()=), the rest of the pack still loads.
 
-* UI (planned)
+| Check | Rule |
+|-------+------|
+| Shortcode | 1 to 100 bytes of ASCII letters, digits, =_=, =-=, =+=, =.= (=lattice_sticker_validate_shortcode()=): no colons, spaces or markup |
+| Path | =file= is resolved with =lattice_path_resolve_inside()=: no absolute path, no =..= or =.=, and after resolving symlinks the image must lie inside the pack directory |
+| Size | at most =stickers.max_size_kb= (default 512 KiB), checked before the file is read |
+| Type | by magic bytes only, never by file name: PNG, JPEG, GIF or WebP (=lattice_sticker_probe_image()=) |
+| Dimensions | read from the header without decoding; zero or more than 4096 (=LATTICE_STICKER_MAX_DIMENSION=) on either side is refused |
+| Remote image | an =mxc://server/media-id= URI only (=lattice_sticker_validate_mxc_uri()=); =http(s)://=, =file://= and malformed URIs are refused, so no pack can make lattice contact a third party |
+| Pack size | at most 2000 images; MSC2545 JSON at most 1 MiB |
 
-- A sticker picker in both frontends: pack tabs, search by shortcode, recent stickers. In the TUI, previews use the kitty or sixel protocol per =ui.tui.images=, or the shortcode when images are off.
-- Custom emoji in =:shortcode:= completion (=composer.emoji_completion=) and in reactions.
-- Creating and editing the personal pack and room packs (with the right power level), and enabling a room's pack globally.
+Images are later decoded at display size only, through matrix-glib's authenticated media path for =mxc://= URIs.
+
+* MSC2545 JSON
+
+=lattice_sticker_pack_new_from_msc2545_json(id, json, &error)= parses the content of an =im.ponies.user_emotes= or =im.ponies.room_emotes= event:
+
+#+begin_src json
+{
+  "pack": { "display_name": "Room pack", "avatar_url": "mxc://example.org/abc",
+            "usage": ["emoticon"], "attribution": "by someone" },
+  "images": {
+    "wave": { "url": "mxc://example.org/wave1", "body": "waving",
+              "info": { "mimetype": "image/png", "w": 64, "h": 64, "size": 1234 },
+              "usage": ["sticker", "emoticon"] }
+  }
+}
+#+end_src
+
+The content must be an object with an =images= object; anything else fails with =LATTICE_ERROR_FAILED=. Images with a non-mxc URL, no URL or an invalid shortcode are skipped with a warning; a non-mxc =avatar_url= is dropped.
+
+=lattice_sticker_pack_to_msc2545_json(pack, &error)= builds the same content for the sync layer to send (account data or a state event). Every image must already have an =mxc://= URI: a local image that was not uploaded fails with =LATTICE_ERROR_FAILED= naming it. Parsing what it emits gives the same pack back (=/sticker/msc2545/roundtrip=).
+
+* Import
+
+=lattice_sticker_store_import(store, source, pack_id, &error)= copies a pack into the user pack directory and adds it to the store.
+
+- =source= is a pack directory, or a =.zip= when the build has libarchive (=ARCHIVE=1=, =lattice_sticker_store_can_import_zip()=); otherwise a =.zip= is =LATTICE_ERROR_NOT_SUPPORTED=.
+- =pack_id= defaults to the source's name (without =.zip=) and must be a valid pack id; an existing pack is =LATTICE_ERROR_CONFLICT=.
+- Every image is validated as above, re-read and re-probed (no gap between check and copy), and written as =<shortcode>.<ext>= with mode =0600=; =pack.yaml= is generated with every value quoted and escaped. Invalid images are skipped; a pack with no acceptable image is =LATTICE_ERROR_FAILED=.
+- Everything is assembled in a private staging directory (=.import-XXXXXX=, mode =0700=) beside the target and renamed into place; nothing is left behind on failure.
+- A =.zip= is read entry by entry (zip format only): only regular files, no absolute paths, no =..= (refused with =LATTICE_ERROR_DENIED=, nothing written), hidden files and =__MACOSX= skipped, entries flattened to their base names (duplicates refused), at most 2002 entries, each within =stickers.max_size_kb= (=pack.yaml= 64 KiB) and 64 MiB in all.
+
+* Search
+
+=lattice_sticker_store_search(store, query, usage, limit)= is the =:shortcode:= completion helper: case-insensitive, colons ignored, prefix matches first (in pack order), then substring matches; filtered by usage when =usage= is not =NONE=; at most =limit= results (0 means 50, capped at 500). It returns a =GListModel= of =LatticeSticker=. Unicode emoji are not part of the store; a frontend merges its own emoji table with these results.
+
+* API
+
+| Type | Header | Role |
+|------+--------+------|
+| =LatticeSticker= | =lattice-sticker.h= | one image: shortcode, body, local path and/or =mxc://= URL, mimetype, width, height, size, usage, pack id; shortcode, URI and image validation |
+| =LatticeStickerPack= | =lattice-sticker-pack.h= | a pack: id, display name, avatar, attribution, usage, =GListModel= of stickers; local and MSC2545 parsing, JSON and YAML output |
+| =LatticeStickerStore= | =lattice-sticker-store.h= | every pack: local loading, Matrix packs, import, search |
+
+=LatticeSticker= is a final =GObject= (not a boxed type) so collections of stickers can be =GListModel=s, which bindings handle safely. Details: [[file:../architecture/api.org][api.org]].
+
+* Not yet
+
+- Sticker picker, recent stickers and custom emoji in =:shortcode:= completion and reactions in both frontends; TUI previews through kitty or sixel per =ui.tui.images=.
+- Uploading local images (matrix-glib media upload, encrypted in encrypted rooms, =media.strip_metadata= applied) and publishing the personal pack and room packs; enabling a room's pack globally.
 
 * Related
 

@@ -16,18 +16,26 @@
 | Header | Path | Declares |
 |--------+------+----------|
 | =lattice.h= | =src/= | umbrella; includes everything below in dependency order |
-| =lattice-types.h= | =src/core/= | forward typedefs: =LatticeApp=, =LatticeConfig=, =LatticeTheme=, =LatticeBackend=, =LatticeBackendRegistry= |
+| =lattice-types.h= | =src/core/= | forward typedefs: =LatticeApp=, =LatticeConfig=, =LatticeTheme=, =LatticeBackend=, =LatticeBackendRegistry=, =LatticePlugin=, =LatticePluginManager=, =LatticeStickerStore= |
 | =lattice-version.h= | =src/core/= | =LATTICE_CHECK_VERSION()=, =lattice_get_version()=, =lattice_get_git_sha()=; includes the generated =lattice-version-generated.h= |
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp= |
-| =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()= |
+| =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
 | =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
 | =lattice-backend.h= | =src/backend/= | =LatticeBackend= and =LatticeBackendClass= |
 | =lattice-backend-registry.h= | =src/backend/= | =LatticeBackendRegistry=, =LATTICE_DEFAULT_BACKEND= |
+| =lattice-plugin.h= | =src/plugin/= | =LatticePlugin=, =LatticePluginState=, =LatticePluginHook=, manifest limits |
+| =lattice-plugin-runtime.h= | =src/plugin/= | =LatticePluginRuntime= interface, runtime factory |
+| =lattice-lua-runtime.h= | =src/plugin/= | =LatticeLuaRuntime= |
+| =lattice-suet-runtime.h= | =src/plugin/= | =LatticeSuetRuntime= |
+| =lattice-plugin-manager.h= | =src/plugin/= | =LatticePluginManager=, storage and send limits |
+| =lattice-sticker.h= | =src/sticker/= | =LatticeSticker=, =LatticeStickerUsage=, image and URI validation |
+| =lattice-sticker-pack.h= | =src/sticker/= | =LatticeStickerPack=, the MSC2545 event type names |
+| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore= |
 
-Generated (not hand-written, but installed): =lattice-version-generated.h= (=LATTICE_MAJOR_VERSION=, =LATTICE_MINOR_VERSION=, =LATTICE_MICRO_VERSION=, =LATTICE_VERSION_STRING=, =LATTICE_GIT_SHA=, from =config.mk=). Private to the library: =lattice-default-config.h= (=data/default-config.yaml= as a C string).
+Generated (not hand-written, but installed): =lattice-version-generated.h= (=LATTICE_MAJOR_VERSION=, =LATTICE_MINOR_VERSION=, =LATTICE_MICRO_VERSION=, =LATTICE_VERSION_STRING=, =LATTICE_GIT_SHA=, from =config.mk=). Private to the library: =lattice-default-config.h= (=data/default-config.yaml= as a C string), =lattice-tallow-host.h= (=src/plugin/lattice-tallow-host.tlw= as a C string), and the uninstalled =lattice-plugin-private.h= and =lattice-sticker-private.h= (the host API shared by both runtimes, internal setters; =G_GNUC_INTERNAL=, not introspected).
 
 Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= in the =Makefile= (which feeds install and =g-ir-scanner=), give it the inclusion guard, and add it to the table above so =make docs-check= passes.
 
@@ -51,9 +59,10 @@ Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= 
 | =LATTICE_ERROR_CONFLICT= | the config file changed on disk since it was loaded; saving would overwrite that edit |
 | =LATTICE_ERROR_BACKEND= | no usable frontend, unknown name, or a duplicate registration |
 | =LATTICE_ERROR_THEME= | invalid theme file or unknown theme nick |
-| =LATTICE_ERROR_PLUGIN= | a plugin failed to load or run (reserved for M4) |
-| =LATTICE_ERROR_DENIED= | a plugin asked for a capability it was not granted (reserved for M4) |
-| =LATTICE_ERROR_NOT_SUPPORTED= | not available in this build |
+| =LATTICE_ERROR_PLUGIN= | a plugin failed to load (manifest, compile, registration) or a call failed (runtime error, budget, memory); the plugin is disabled |
+| =LATTICE_ERROR_DENIED= | a plugin asked for a capability it was not granted, or for something no plugin may have (a non-=ui.*= option); a path or archive entry escaping its directory; a non-mxc image URI |
+| =LATTICE_ERROR_NOT_SUPPORTED= | not available in this build (a plugin runtime or =.zip= import compiled out) |
+| =LATTICE_ERROR_NOT_FOUND= | no such item: an unknown plugin command, a missing pack source |
 
 =lattice_error_get_type()= registers the enum (=LATTICE_TYPE_ERROR=) for GI.
 
@@ -71,6 +80,10 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_set_theme(self, nick, error)= | =gboolean= | applies, stores =ui.theme= and saves; =LATTICE_ERROR_THEME= for an unknown nick, save errors passed through |
 | =lattice_app_set_theme_dir(self, dir)= | | override the user theme directory (=NULL=: default); reloads the theme |
 | =lattice_app_select_backend(self, cli_choice, notice, error)= | transfer none, nullable | see [[file:../backends/index.org][backends]] |
+| =lattice_app_get_plugins(self)= | transfer none | the =LatticePluginManager=, made lazily from the config; nothing loads until =lattice_plugin_manager_load_all()= |
+| =lattice_app_get_stickers(self)= | transfer none | the =LatticeStickerStore=, made lazily; local packs load on first search or =lattice_sticker_store_load()= |
+
+Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), the outbound sink the sync layer connects to for plugin messages; =plugin-notification= (=plugin_id=, =title=, =body=). Both are re-emitted from the plugin manager after the plugin's call returned.
 
 * lattice-config-schema.h — the option schema
 
@@ -160,6 +173,100 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_file_write_atomic(path, contents, length, mode, error)= | temp file beside =path=, fsync (=G_FILE_SET_CONTENTS_CONSISTENT= and =G_FILE_SET_CONTENTS_DURABLE=), rename; missing parent directories created =0700=; =LATTICE_ERROR_IO= |
 | =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
+| =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
+
+* lattice-plugin.h — LatticePlugin
+
+Final =GObject=, made by the manager (or =lattice_plugin_new_from_dir()= alone, unloaded). Properties (read-only): =id=, =name=, =version=, =description=, =runtime=, =dir=, =state=, =state-reason=. =LatticePluginState=: =UNLOADED=, =LOADED=, =DISABLED=, =FAILED=. =LatticePluginHook=: =MESSAGE_RECEIVED=, =BEFORE_SEND=, =COMMAND=, =ROOM_OPENED=, =TIMER= (both append-only). Constants: =LATTICE_PLUGIN_MANIFEST= (="plugin.yaml"=), =LATTICE_PLUGIN_MANIFEST_MAX_BYTES= (64 KiB), =LATTICE_PLUGIN_ENTRY_MAX_BYTES= (1 MiB).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_plugin_new_from_dir(dir, error)= | transfer full, nullable: validated manifest, =LATTICE_ERROR_PLUGIN= on any violation |
+| =lattice_plugin_validate_id(id, error)= | =[a-z0-9-]{1,64}= |
+| =lattice_plugin_get_id= / =_get_name= / =_get_version= / =_get_description= / =_get_runtime= / =_get_dir= / =_get_entry_path= | transfer none |
+| =lattice_plugin_get_state(self)= / =lattice_plugin_get_state_reason(self)= | the reason is nullable, transfer none |
+| =lattice_plugin_get_requested_capabilities(self)= / =_get_granted_capabilities(self)= / =_get_commands(self)= | transfer full strv |
+| =lattice_plugin_has_capability(self, capability)= / =lattice_plugin_has_hook(self, hook)= | |
+| =lattice_plugin_hook_to_string(hook)= / =lattice_plugin_hook_from_string(name, hook)= / =lattice_plugin_hook_get_function(hook)= | manifest names (=before_send=) and functions (=on_before_send=) |
+| =lattice_plugin_capability_is_known(capability)= | |
+
+* lattice-plugin-runtime.h — LatticePluginRuntime
+
+=GInterface= (prerequisite =GObject=) with vfuncs =load=, =call_hook=, =unload= and =padding[8]=. One instance runs one plugin.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_plugin_runtime_load(self, plugin, error)= | =LATTICE_ERROR_NOT_SUPPORTED= when the vfunc is missing |
+| =lattice_plugin_runtime_call_hook(self, hook, payload, result, error)= | =payload= is =a{sv}=; =result= (out, nullable, transfer full) is =a{sv}= with =text= and/or =veto= |
+| =lattice_plugin_runtime_unload(self)= | |
+| =lattice_plugin_runtime_is_supported(runtime)= | =lua= / =tallow= compiled in |
+| =lattice_plugin_runtime_new_for_name(runtime, config, error)= | transfer full, nullable: budgets from =plugins.*= |
+
+* lattice-lua-runtime.h — LatticeLuaRuntime
+
+Final =GObject= implementing =LatticePluginRuntime=. =lattice_lua_runtime_new(max_instructions, max_memory_bytes)= (transfer full). The sandbox: [[file:../plugins/index.org][plugins]].
+
+* lattice-suet-runtime.h — LatticeSuetRuntime
+
+Final =GObject= implementing =LatticePluginRuntime=. =lattice_suet_runtime_new(max_steps, max_memory_bytes)= (transfer full); =lattice_suet_runtime_get_host_module_source()= (transfer none) is the =lattice= Tallow module plugins import.
+
+* lattice-plugin-manager.h — LatticePluginManager
+
+Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =plugin-failed= (=LatticePlugin=). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_plugin_manager_new(config)= | transfer full; =config= nullable |
+| =lattice_plugin_manager_get_config(self)= | transfer none |
+| =lattice_plugin_manager_set_search_path(self, dirs)= / =_get_search_path(self)= | =NULL= restores the default; the getter is transfer full strv |
+| =lattice_plugin_manager_load_all(self)= / =_unload_all(self)= / =_is_loaded(self)= | load never fails as a whole; outcomes are plugin states plus warnings |
+| =lattice_plugin_manager_get_plugins(self)= | transfer none =GListModel= of =LatticePlugin= |
+| =lattice_plugin_manager_lookup(self, id)= | transfer none, nullable |
+| =lattice_plugin_manager_get_warnings(self)= | transfer full strv |
+| =lattice_plugin_manager_disable(self, id, reason)= | for this session |
+| =lattice_plugin_manager_dispatch(self, hook, payload)= | =payload= =a{sv}= (floating sunk); returns how many plugins handled it |
+| =lattice_plugin_manager_run_before_send(self, room_id, text, out_text, veto_reason)= | =FALSE= when vetoed; outs transfer full, nullable |
+| =lattice_plugin_manager_is_command(self, line)= / =_run_command(self, room_id, line, output, error)= | =LATTICE_ERROR_NOT_FOUND= for an unknown command |
+| =lattice_plugin_manager_list_commands(self)= / =_get_command_description(self, name)= | sorted strv (transfer full) / transfer none |
+
+* lattice-sticker.h — LatticeSticker
+
+Final =GObject=. Properties (read-only): =shortcode=, =body=, =path=, =url=, =mimetype=, =usage=, =pack-id=. =LatticeStickerUsage= flags: =NONE=, =EMOTICON=, =STICKER=. Constants: =LATTICE_STICKER_SHORTCODE_MAX= (100), =LATTICE_STICKER_MAX_DIMENSION= (4096).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_sticker_new(shortcode, error)= | transfer full, nullable |
+| =lattice_sticker_validate_shortcode(shortcode, error)= / =lattice_sticker_validate_mxc_uri(uri, error)= | a non-mxc scheme is =LATTICE_ERROR_DENIED= |
+| =lattice_sticker_probe_image_data(data, length, mimetype, width, height, error)= / =lattice_sticker_probe_image(path, max_bytes, mimetype, width, height, size, error)= | magic bytes and header dimensions; outs optional |
+| getters and =lattice_sticker_set_body= / =_set_path= / =_set_url= (validated) / =_set_info= / =_set_usage= | |
+
+* lattice-sticker-pack.h — LatticeStickerPack
+
+Final =GObject=. Properties (read-only): =id=, =display-name=, =avatar=, =usage=. Constants: =LATTICE_STICKER_EVENT_USER_EMOTES=, =LATTICE_STICKER_EVENT_ROOM_EMOTES=, =LATTICE_STICKER_EVENT_EMOTE_ROOMS=, =LATTICE_STICKER_PACK_MANIFEST=, =LATTICE_STICKER_PACK_MAX_IMAGES= (2000), =LATTICE_STICKER_PACK_JSON_MAX_BYTES= (1 MiB).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_sticker_pack_new(id, display_name, error)= / =lattice_sticker_pack_validate_id(id, error)= | |
+| =lattice_sticker_pack_new_from_dir(dir, max_image_bytes, error)= | a local pack; invalid images become warnings |
+| =lattice_sticker_pack_new_from_msc2545_json(id, json, error)= / =lattice_sticker_pack_to_msc2545_json(self, error)= | parse / build event content; building needs every image on =mxc://= |
+| =lattice_sticker_pack_to_yaml(self)= | transfer full: a =pack.yaml= |
+| =lattice_sticker_pack_get_stickers(self)= | transfer none =GListModel= of =LatticeSticker= |
+| =lattice_sticker_pack_lookup(self, shortcode)= / =_add_sticker(self, sticker, error)= / =_get_sticker_usage(self, sticker)= / =_get_warnings(self)= | duplicate shortcodes are =LATTICE_ERROR_CONFLICT= |
+
+* lattice-sticker-store.h — LatticeStickerStore
+
+Final =GObject=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_sticker_store_new(config)= | transfer full |
+| =lattice_sticker_store_get_user_dir(self)= / =_set_user_dir(self, dir)= / =_get_search_path(self)= | |
+| =lattice_sticker_store_load(self)= / =_is_loaded(self)= / =_get_warnings(self)= | reloads local packs, keeps Matrix ones |
+| =lattice_sticker_store_get_packs(self)= | transfer none =GListModel= of =LatticeStickerPack= |
+| =lattice_sticker_store_lookup_pack(self, id)= / =_add_pack(self, pack, error)= / =_remove_pack(self, id)= | |
+| =lattice_sticker_store_can_import_zip()= / =lattice_sticker_store_import(self, source, pack_id, error)= | transfer none, nullable |
+| =lattice_sticker_store_search(self, query, usage, limit)= | transfer full =GListModel= of =LatticeSticker= |
+| =lattice_sticker_store_get_max_image_bytes(self)= | =stickers.max_size_kb= in bytes |
 
 * Using it through GI
 
@@ -178,4 +285,4 @@ for theme in app.list_themes():
     print(theme.props.nick, theme.props.label)
 #+end_src
 
-From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.
+From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=, the plugin manager with the shipped example plugins, sticker packs, store search); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.

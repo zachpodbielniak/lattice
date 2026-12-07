@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * lattice-tallow-host.tlw - the `lattice` module a Tallow plugin imports.
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * Embedded into liblattice (rules in the Makefile) and registered on every
+ * Tallow plugin's suet VM as a host module.  Each `extern fn` is bound to
+ * a C function in src/plugin/lattice-suet-runtime.c; being the host's own
+ * functions they pass suet's sandbox without a Tallow capability, so what
+ * a plugin can do outside its VM is exactly this list, each entry gated by
+ * the lattice capabilities granted in plugins.grants.  A refused call ends
+ * the plugin's call with LATTICE_ERROR_DENIED.
+ */
+module lattice;
+
+/*
+ * One hook event.  Every field is always present; a field the hook does
+ * not use is "".  hook is the hook's name ("before_send", ...).
+ */
+struct Event {
+	hook: own str,
+	room_id: own str,
+	sender: own str,
+	event_id: own str,
+	body: own str,
+	command: own str,
+	args: own str,
+	name: own str,
+}
+
+/* one line in lattice's log (info level, sanitized); no capability */
+extern fn log(message: str) = "lattice_tlw_log";
+
+/* a /command, only inside plugin_register(); capability `commands` */
+extern fn register_command(name: str, description: str) = "lattice_tlw_register_command";
+
+/* send text to a room as the user; capability `send_messages` */
+extern fn send_message(room_id: str, text: str) = "lattice_tlw_send_message";
+
+/* a desktop notification; capability `notify` */
+extern fn notify(title: str, body: str) = "lattice_tlw_notify";
+
+/* this plugin's private key-value store; capability `storage` */
+extern fn storage_get(key: str) -> own ?str = "lattice_tlw_storage_get";
+extern fn storage_set(key: str, value: str) = "lattice_tlw_storage_set";
+extern fn storage_delete(key: str) = "lattice_tlw_storage_delete";
+
+/* a ui.* option as text (none when unknown); no capability */
+extern fn config_get(key: str) -> own ?str = "lattice_tlw_config_get";
+
+/* stop the message being sent; only inside on_before_send */
+extern fn veto(reason: str) = "lattice_tlw_veto";

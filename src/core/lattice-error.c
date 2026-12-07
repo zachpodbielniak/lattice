@@ -18,6 +18,7 @@ static const GEnumValue error_values[] = {
 	{ LATTICE_ERROR_PLUGIN, "LATTICE_ERROR_PLUGIN", "plugin" },
 	{ LATTICE_ERROR_DENIED, "LATTICE_ERROR_DENIED", "denied" },
 	{ LATTICE_ERROR_NOT_SUPPORTED, "LATTICE_ERROR_NOT_SUPPORTED", "not-supported" },
+	{ LATTICE_ERROR_NOT_FOUND, "LATTICE_ERROR_NOT_FOUND", "not-found" },
 	{ 0, NULL, NULL }
 };
 

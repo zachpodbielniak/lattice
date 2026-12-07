@@ -34,6 +34,13 @@ lattice_path_expand(
 	const gchar *path
 );
 
+gchar *
+lattice_path_resolve_inside(
+	const gchar  *base_dir,
+	const gchar  *relative,
+	GError      **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_FILE_H */
