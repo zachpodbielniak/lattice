@@ -23,7 +23,7 @@ Each signed-in =LatticeAccount= owns one =LatticeMatrixBridge= (=src/bridge/latt
 | =name= | =matrix_room_get_display_name()= (name, alias or heroes), one clean line |
 | =canonical_alias=, =avatar_mxc=, =topic= | room state (validated by matrix-glib) |
 | =last_message=, =last_activity_ms= | the newest event that makes a preview: "You: …", "Bob: …", "* Bob waves", "Bob sent an image", "Bob: Encrypted message", "Bob deleted a message", a state summary; "Invitation" for invites |
-| =unread_count=, =highlight_count= | =unread_notifications= from sync |
+| =unread_count=, =highlight_count= | =unread_notifications= from sync; for encrypted rooms computed locally with the push rules after decryption (=matrix_room_compute_unread_counts()=) |
 | =flags= | =DM= (=m.direct=), =FAVOURITE= / =LOW_PRIORITY= (=m.tag=), =INVITE= (membership), =ENCRYPTED= (sticky), =SPACE= (=m.room.create= type) |
 | =spaces= | =m.space.parent= of the room, plus every joined space whose =m.space.child= lists it |
 
@@ -114,7 +114,9 @@ Every signed-in account runs matrix-glib's =MatrixCryptoMachine= as the client's
 The first completed sync marks the account live (=MatrixSyncProvider::synced=). From then on, messages appended by sync:
 
 - run the =message_received= plugin hook (=room_id=, =event_id=, =sender=, =name=, =body=; only plugins granted =read_messages= see it);
-- are collected per room and turned into notifications at the end of the batch (rules in [[file:../accounts/index.org][accounts]]).
+- are collected per room and turned into notifications at the end of the batch: the account's push rules decide on the plaintext, a message still encrypted waits up to =LATTICE_BRIDGE_DECRYPT_WAIT_MS= for its key, and no event notifies twice (rules in [[file:../accounts/index.org][accounts]]).
+
+The bridge follows =MatrixClient:sync-provider=: when matrix-glib switches between sliding sync and =/sync= v2, =::synced= of the new provider marks batches. =/notify= is answered here too, through the account's =LatticeNotificationSettings=.
 
 =lattice_app_open_room()= runs the =room_opened= hook (=room_id=, =name=).
 

@@ -72,6 +72,9 @@ typedef struct
 	GListModel           *mmembers;        /* matrix members model (ref) */
 	LatticeRoom          *wrapper;         /* NULL until asked for */
 	GPtrArray            *pending_notify;  /* live messages of this batch (refs) */
+	GPtrArray            *awaiting_keys;   /* AwaitingKey: live, still encrypted */
+	guint                 awaiting_id;     /* timeout: judge them as they are */
+	GHashTable           *notified;        /* event ids already notified */
 	guint                 seen_highlight;
 	guint                 seen_notification;
 	gchar                *last_read;
@@ -113,6 +116,9 @@ struct _LatticeMatrixBridge
 	GHashTable           *trust_cache;     /* user id -> LatticeTrustLevel + 1 */
 	gulong                devices_id;
 	gulong                identity_id;
+	MatrixSyncProvider   *provider;        /* ref: whose ::synced we follow */
+	gulong                provider_id;     /* notify::sync-provider */
+	gulong                rules_id;        /* push rules changed: counts */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, G_TYPE_OBJECT)
@@ -672,12 +678,15 @@ dispatch_message_hook(
  * Builds and shows one notification.  The body is included only with
  * notifications.show_content, and only for content that is not still
  * encrypted (a decrypted message may show; an undecryptable one never).
+ * The sound plays when notifications.sound is on and the push rule that
+ * matched asked for one.
  */
 static void
 notify_message(
 	RoomBridge                *rb,
 	MatrixEvent               *event,
-	LatticeNotificationReason  reason
+	LatticeNotificationReason  reason,
+	gboolean                   rule_sound
 ){
 	LatticeNotifier *notifier;
 	MatrixEvent *effective;
@@ -687,6 +696,15 @@ notify_message(
 	g_autofree gchar *room_name = NULL;
 	g_autofree gchar *title = NULL;
 	g_autofree gchar *body = NULL;
+	const gchar *event_id;
+
+	/* never twice for one event (late decryption, a re-announced item) */
+	event_id = matrix_event_get_event_id(event);
+	if (event_id == NULL || g_hash_table_contains(rb->notified, event_id))
+		return;
+	if (g_hash_table_size(rb->notified) >= LATTICE_BRIDGE_MAX_NOTIFIED)
+		g_hash_table_remove_all(rb->notified);
+	g_hash_table_add(rb->notified, g_strdup(event_id));
 
 	notifier = bridge_notifier(rb->bridge);
 	if (notifier == NULL)
@@ -708,10 +726,226 @@ notify_message(
 			body = lattice_convert_clean_line(text, 200);
 	}
 	notification = lattice_notification_new(lattice_account_get_user_id(rb->bridge->account), rb->room_id,
-	                                         matrix_event_get_event_id(event), title, body, reason);
-	lattice_notification_set_sound(notification, config_bool(rb->bridge, "notifications.sound"));
+	                                         event_id, title, body, reason);
+	lattice_notification_set_sound(notification, rule_sound && config_bool(rb->bridge, "notifications.sound"));
 	if (!lattice_notifier_show(notifier, notification, &error))
 		g_debug("notification not shown: %s", error->message);
+}
+
+/* Whether @event is encrypted and its plaintext has not arrived yet. */
+static gboolean
+awaits_key(
+	MatrixEvent *event
+){
+	return MATRIX_IS_ENCRYPTED_EVENT(event) && matrix_encrypted_event_get_decrypted(MATRIX_ENCRYPTED_EVENT(event)) == NULL;
+}
+
+/* Whether a message names the user (m.mentions, else id or name in the body). */
+static gboolean
+event_mentions_me(
+	RoomBridge  *rb,
+	MatrixEvent *event
+){
+	MatrixEvent *effective;
+	const gchar *own;
+	g_autofree gchar *own_name = NULL;
+	g_auto(GStrv) ids = NULL;
+
+	effective = lattice_convert_effective_event(event);
+	if (!MATRIX_IS_MESSAGE_EVENT(effective))
+		return FALSE;
+	own = own_user_id(rb->bridge);
+	ids = matrix_message_event_get_mentioned_user_ids(MATRIX_MESSAGE_EVENT(effective));
+	if (ids != NULL && g_strv_contains((const gchar * const *)ids, own))
+		return TRUE;
+	if (matrix_message_event_has_mentions(MATRIX_MESSAGE_EVENT(effective)))
+		return FALSE;
+	own_name = lattice_convert_sender_name(rb->room, own);
+	return mentions_me(matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)), own, own_name);
+}
+
+/*
+ * decide:
+ *
+ * The notification an event deserves, from the account's push rules
+ * (matrix-glib's evaluator, on the plaintext when the event was
+ * decrypted): -1 for none, else the reason.  A direct chat is DIRECT; a
+ * highlighting rule is MENTION when the message names the user, else
+ * HIGHLIGHT (keywords, @room); any other notifying rule is MESSAGE, which
+ * notifications.mentions_only drops.
+ *
+ * Room-specific rules are applied here as well: events from /sync carry
+ * no room_id (only decrypted plaintext does), so matrix-glib v0.5.0's
+ * evaluator cannot match the mute override (event_match room_id) or a
+ * room rule on them.  The order is the specification's: a muting
+ * override silences everything; content and other override rules come
+ * before the room rule; the room rule decides before sender and
+ * underride rules.
+ */
+static gint
+decide(
+	RoomBridge  *rb,
+	MatrixEvent *event,
+	gboolean    *sound
+){
+	LatticeMatrixBridge *self;
+	MatrixPushRules *rules;
+	MatrixPushRule *mute;
+	MatrixPushRule *room_rule;
+	g_autoptr(MatrixPushResult) result = NULL;
+	gboolean notify;
+	gboolean highlight;
+
+	self = rb->bridge;
+	*sound = FALSE;
+	if (self->client == NULL)
+		return -1;
+	rules = matrix_client_get_push_rules(self->client);
+	mute = matrix_push_rules_lookup(rules, MATRIX_PUSH_RULE_KIND_OVERRIDE, rb->room_id);
+	if (mute != NULL && matrix_push_rule_is_enabled(mute) && !matrix_push_rule_get_notify(mute))
+		return -1;
+	result = matrix_push_rules_evaluate(rules, event, rb->room, own_user_id(self));
+	if (result == NULL)
+		return -1;
+	notify = matrix_push_result_get_notify(result);
+	highlight = matrix_push_result_get_highlight(result);
+	*sound = (matrix_push_result_get_sound(result) != NULL);
+	room_rule = matrix_push_rules_lookup(rules, MATRIX_PUSH_RULE_KIND_ROOM, rb->room_id);
+	if (room_rule != NULL && matrix_push_rule_is_enabled(room_rule) &&
+	    (matrix_push_result_get_rule_id(result) == NULL ||
+	     matrix_push_result_get_kind(result) == MATRIX_PUSH_RULE_KIND_SENDER ||
+	     matrix_push_result_get_kind(result) == MATRIX_PUSH_RULE_KIND_UNDERRIDE))
+	{
+		notify = matrix_push_rule_get_notify(room_rule);
+		highlight = notify && matrix_push_rule_get_highlight(room_rule);
+		*sound = notify && matrix_push_rule_get_sound(room_rule) != NULL;
+	}
+	if (!notify)
+	{
+		*sound = FALSE;
+		return -1;
+	}
+	if (matrix_room_is_direct(rb->room))
+		return LATTICE_NOTIFICATION_REASON_DIRECT;
+	if (highlight)
+		return event_mentions_me(rb, event) ? LATTICE_NOTIFICATION_REASON_MENTION
+		                                    : LATTICE_NOTIFICATION_REASON_HIGHLIGHT;
+	if (config_bool(self, "notifications.mentions_only"))
+		return -1;
+	return LATTICE_NOTIFICATION_REASON_MESSAGE;
+}
+
+/* ── encrypted messages waiting for their key ────────────────────────── */
+
+typedef struct
+{
+	MatrixEvent *event;     /* ref */
+	gint64       deadline;  /* monotonic, microseconds */
+} AwaitingKey;
+
+static void
+awaiting_key_free(
+	gpointer data
+){
+	AwaitingKey *a;
+
+	a = data;
+	g_object_unref(a->event);
+	g_free(a);
+}
+
+static gboolean on_awaiting_timeout(gpointer user_data);
+
+/* (Re)arms the room's timer for its earliest deadline. */
+static void
+schedule_awaiting(
+	RoomBridge *rb
+){
+	gint64 earliest;
+	gint64 now;
+	guint i;
+
+	if (rb->awaiting_id != 0)
+	{
+		g_source_remove(rb->awaiting_id);
+		rb->awaiting_id = 0;
+	}
+	if (rb->awaiting_keys->len == 0)
+		return;
+	earliest = G_MAXINT64;
+	for (i = 0; i < rb->awaiting_keys->len; i++)
+		earliest = MIN(earliest, ((AwaitingKey *)rb->awaiting_keys->pdata[i])->deadline);
+	now = g_get_monotonic_time();
+	rb->awaiting_id = g_timeout_add((guint)MAX((earliest - now) / 1000, 0) + 1, on_awaiting_timeout, rb);
+}
+
+/*
+ * settle_awaiting:
+ *
+ * Judges the waiting messages whose plaintext arrived, and those whose
+ * wait ran out, as they are then:
+ * a late key lets keyword and room-level rules see the text; a key that
+ * never comes leaves the server's view (.m.rule.encrypted).  Each is a
+ * batch of its own: MESSAGE notifies too.
+ */
+static void
+settle_awaiting(
+	RoomBridge *rb
+){
+	gint64 now;
+	guint i;
+
+	now = g_get_monotonic_time();
+	for (i = rb->awaiting_keys->len; i > 0; i--)
+	{
+		AwaitingKey *a = rb->awaiting_keys->pdata[i - 1];
+		gboolean sound;
+		gint reason;
+
+		if (awaits_key(a->event) && now < a->deadline)
+			continue;
+		if (config_bool(rb->bridge, "notifications.enabled"))
+		{
+			reason = decide(rb, a->event, &sound);
+			if (reason >= 0)
+				notify_message(rb, a->event, (LatticeNotificationReason)reason, sound);
+		}
+		g_ptr_array_remove_index(rb->awaiting_keys, i - 1);
+	}
+	schedule_awaiting(rb);
+}
+
+static gboolean
+on_awaiting_timeout(
+	gpointer user_data
+){
+	RoomBridge *rb;
+
+	rb = user_data;
+	rb->awaiting_id = 0;
+	settle_awaiting(rb);
+	return G_SOURCE_REMOVE;
+}
+
+/* Parks a still-encrypted live message until its key or its deadline. */
+static void
+await_key(
+	RoomBridge  *rb,
+	MatrixEvent *event
+){
+	AwaitingKey *a;
+	guint i;
+
+	for (i = 0; i < rb->awaiting_keys->len; i++)
+		if (((AwaitingKey *)rb->awaiting_keys->pdata[i])->event == event)
+			return;
+	if (rb->awaiting_keys->len >= LATTICE_BRIDGE_MAX_AWAITING)
+		return;
+	a = g_new0(AwaitingKey, 1);
+	a->event = g_object_ref(event);
+	a->deadline = g_get_monotonic_time() + (gint64)LATTICE_BRIDGE_DECRYPT_WAIT_MS * 1000;
+	g_ptr_array_add(rb->awaiting_keys, a);
+	schedule_awaiting(rb);
 }
 
 /*
@@ -721,36 +955,28 @@ notify_message(
  * messages notify (docs/accounts/index.org, "Notifications"):
  *
  *   - never with notifications.enabled off, never for own messages;
- *   - every message in a direct chat (DIRECT);
- *   - a message naming the user: m.mentions, the user id, or the
- *     display name as a word (MENTION);
- *   - the newest message when the server raised the highlight count
- *     (HIGHLIGHT);
- *   - unless notifications.mentions_only, the newest message when the
- *     server raised the notification count (MESSAGE).
+ *   - the account's push rules decide, evaluated by matrix-glib on the
+ *     plaintext: a message still encrypted waits up to
+ *     LATTICE_BRIDGE_DECRYPT_WAIT_MS for its key (settle_awaiting());
+ *   - DIRECT, MENTION and HIGHLIGHT notify for every such message;
+ *   - MESSAGE (unless notifications.mentions_only) for the newest one of
+ *     the batch only;
+ *   - at most LATTICE_BRIDGE_MAX_NOTIFY_PER_BATCH per room and batch, and
+ *     never twice for one event.
  */
 static void
 flush_notifications(
 	RoomBridge *rb
 ){
 	LatticeMatrixBridge *self;
-	guint highlight;
-	guint count;
-	gboolean raised_highlight;
-	gboolean raised_count;
-	gboolean mentions_only;
-	const gchar *own;
-	g_autofree gchar *own_name = NULL;
+	MatrixEvent *last_message;
+	gboolean last_sound;
 	guint shown;
 	guint i;
 
 	self = rb->bridge;
-	highlight = matrix_room_get_highlight_count(rb->room);
-	count = matrix_room_get_notification_count(rb->room);
-	raised_highlight = highlight > rb->seen_highlight;
-	raised_count = count > rb->seen_notification;
-	rb->seen_highlight = highlight;
-	rb->seen_notification = count;
+	rb->seen_highlight = matrix_room_get_highlight_count(rb->room);
+	rb->seen_notification = matrix_room_get_notification_count(rb->room);
 	if (rb->pending_notify->len == 0)
 		return;
 	if (!config_bool(self, "notifications.enabled"))
@@ -759,42 +985,35 @@ flush_notifications(
 		return;
 	}
 
-	mentions_only = config_bool(self, "notifications.mentions_only");
-	own = own_user_id(self);
-	own_name = lattice_convert_sender_name(rb->room, own);
+	last_message = NULL;
+	last_sound = FALSE;
 	shown = 0;
 	for (i = 0; i < rb->pending_notify->len && shown < LATTICE_BRIDGE_MAX_NOTIFY_PER_BATCH; i++)
 	{
 		MatrixEvent *event;
-		MatrixEvent *effective;
-		gboolean newest;
-		gboolean mention;
+		gboolean sound;
+		gint reason;
 
 		event = rb->pending_notify->pdata[i];
-		newest = (i + 1 == rb->pending_notify->len);
-		effective = lattice_convert_effective_event(event);
-		mention = FALSE;
-		if (MATRIX_IS_MESSAGE_EVENT(effective))
+		if (awaits_key(event))
 		{
-			g_auto(GStrv) ids = matrix_message_event_get_mentioned_user_ids(MATRIX_MESSAGE_EVENT(effective));
-
-			mention = (ids != NULL && g_strv_contains((const gchar * const *)ids, own)) ||
-			          (!matrix_message_event_has_mentions(MATRIX_MESSAGE_EVENT(effective)) &&
-			           mentions_me(matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)), own, own_name));
-		}
-
-		if (matrix_room_is_direct(rb->room))
-			notify_message(rb, event, LATTICE_NOTIFICATION_REASON_DIRECT);
-		else if (mention)
-			notify_message(rb, event, LATTICE_NOTIFICATION_REASON_MENTION);
-		else if (newest && raised_highlight)
-			notify_message(rb, event, LATTICE_NOTIFICATION_REASON_HIGHLIGHT);
-		else if (newest && raised_count && !mentions_only)
-			notify_message(rb, event, LATTICE_NOTIFICATION_REASON_MESSAGE);
-		else
+			await_key(rb, event);
 			continue;
+		}
+		reason = decide(rb, event, &sound);
+		if (reason < 0)
+			continue;
+		if (reason == LATTICE_NOTIFICATION_REASON_MESSAGE)
+		{
+			last_message = event;
+			last_sound = sound;
+			continue;
+		}
+		notify_message(rb, event, (LatticeNotificationReason)reason, sound);
 		shown++;
 	}
+	if (last_message != NULL && shown < LATTICE_BRIDGE_MAX_NOTIFY_PER_BATCH)
+		notify_message(rb, last_message, LATTICE_NOTIFICATION_REASON_MESSAGE, last_sound);
 	g_ptr_array_set_size(rb->pending_notify, 0);
 }
 
@@ -967,6 +1186,9 @@ on_timeline_items_changed(
 		else
 			resync(rb);
 	}
+	/* a re-announced item may be a waiting message that just decrypted */
+	if (rb->awaiting_keys->len > 0)
+		settle_awaiting(rb);
 	room_bridge_update_list(rb);
 }
 
@@ -1339,8 +1561,21 @@ room_bridge_update_list(
 	if (preview == NULL && matrix_room_get_membership(rb->room) == MATRIX_MEMBERSHIP_INVITE)
 		preview = g_strdup("Invitation");
 	lattice_room_data_set_activity(data, last_ts, preview);
-	lattice_room_data_set_counts(data, matrix_room_get_notification_count(rb->room),
-	                             matrix_room_get_highlight_count(rb->room));
+	if (matrix_room_is_encrypted(rb->room))
+	{
+		guint notifications;
+		guint highlights;
+
+		/* the server cannot read encrypted rooms: count with the push
+		 * rules here, after decryption, from the user's read receipt */
+		notifications = 0;
+		highlights = 0;
+		matrix_room_compute_unread_counts(rb->room, NULL, &notifications, &highlights);
+		lattice_room_data_set_counts(data, notifications, highlights);
+	}
+	else
+		lattice_room_data_set_counts(data, matrix_room_get_notification_count(rb->room),
+		                             matrix_room_get_highlight_count(rb->room));
 
 	flags = LATTICE_ROOM_FLAGS_NONE;
 	if (matrix_room_is_direct(rb->room))
@@ -1433,8 +1668,13 @@ on_receipts_changed(
 	MatrixRoom *room,
 	gpointer    user_data
 ){
-	(void)room;
-	sync_receipts(user_data);
+	RoomBridge *rb;
+
+	rb = user_data;
+	sync_receipts(rb);
+	/* the local unread counts of an encrypted room start at the receipt */
+	if (matrix_room_is_encrypted(room))
+		room_bridge_update_list(rb);
 }
 
 static void
@@ -1468,6 +1708,10 @@ room_bridge_free(
 	rb = data;
 	if (rb->typing_stop_id != 0)
 		g_source_remove(rb->typing_stop_id);
+	if (rb->awaiting_id != 0)
+		g_source_remove(rb->awaiting_id);
+	g_ptr_array_unref(rb->awaiting_keys);
+	g_hash_table_unref(rb->notified);
 	g_clear_signal_handler(&rb->items_id, rb->mtimeline);
 	g_clear_signal_handler(&rb->notify_id, rb->room);
 	g_clear_signal_handler(&rb->receipts_id, rb->room);
@@ -1508,6 +1752,8 @@ add_room(
 	rb->mtimeline = g_object_ref(matrix_room_get_timeline(room));
 	rb->mirror = g_ptr_array_new_with_free_func(g_object_unref);
 	rb->pending_notify = g_ptr_array_new_with_free_func(g_object_unref);
+	rb->awaiting_keys = g_ptr_array_new_with_free_func(awaiting_key_free);
+	rb->notified = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	rb->fed_reactions = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_hash_table_unref);
 	rb->mmembers = g_object_ref(matrix_room_get_members(room));
 	rb->seen_highlight = matrix_room_get_highlight_count(room);
@@ -1596,6 +1842,56 @@ on_synced(
 	}
 }
 
+/*
+ * follow_provider:
+ *
+ * ::synced of the provider that runs now.  matrix-glib may switch
+ * providers (auto mode learning that the server has sliding sync, or
+ * matrix.sync_mode changing); live events and notifications must follow.
+ */
+static void
+follow_provider(
+	LatticeMatrixBridge *self
+){
+	MatrixSyncProvider *provider;
+
+	provider = matrix_client_get_sync_provider(self->client);
+	if (provider == self->provider)
+		return;
+	if (self->provider != NULL)
+		g_clear_signal_handler(&self->synced_id, self->provider);
+	g_set_object(&self->provider, provider);
+	if (provider != NULL)
+		self->synced_id = g_signal_connect(provider, "synced", G_CALLBACK(on_synced), self);
+}
+
+static void
+on_provider_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	follow_provider(LATTICE_MATRIX_BRIDGE(user_data));
+}
+
+/* The push rules changed: encrypted rooms' local counts follow them. */
+static void
+on_push_rules_changed(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	(void)model;
+	(void)position;
+	(void)removed;
+	(void)added;
+	update_all_rooms(LATTICE_MATRIX_BRIDGE(user_data));
+}
+
 static void
 on_account_data_changed(
 	MatrixClient *client,
@@ -1651,6 +1947,7 @@ lattice_matrix_bridge_finalize(
 	g_ptr_array_unref(self->controllers);
 	g_hash_table_unref(self->trust_cache);
 	g_free(self->sending_txn);
+	g_clear_object(&self->provider);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->config);
 	G_OBJECT_CLASS(lattice_matrix_bridge_parent_class)->finalize(object);
@@ -1703,8 +2000,10 @@ lattice_matrix_bridge_new(
 	self->room_removed_id = g_signal_connect(client, "room-removed", G_CALLBACK(on_room_removed), self);
 	self->account_data_id = g_signal_connect(client, "account-data-changed",
 	                                         G_CALLBACK(on_account_data_changed), self);
-	self->synced_id = g_signal_connect(matrix_client_get_sync_provider(client), "synced",
-	                                   G_CALLBACK(on_synced), self);
+	follow_provider(self);
+	self->provider_id = g_signal_connect(client, "notify::sync-provider", G_CALLBACK(on_provider_changed), self);
+	self->rules_id = g_signal_connect(matrix_client_get_push_rules(client), "items-changed",
+	                                  G_CALLBACK(on_push_rules_changed), self);
 	self->config_id = g_signal_connect(bridge_config(self), "changed::ui.show_hidden_events",
 	                                   G_CALLBACK(on_show_hidden_changed), self);
 	self->security = g_object_ref(lattice_account_get_security(account));
@@ -1743,7 +2042,11 @@ lattice_matrix_bridge_shutdown(
 		g_clear_signal_handler(&self->room_added_id, self->client);
 		g_clear_signal_handler(&self->room_removed_id, self->client);
 		g_clear_signal_handler(&self->account_data_id, self->client);
-		g_clear_signal_handler(&self->synced_id, matrix_client_get_sync_provider(self->client));
+		g_clear_signal_handler(&self->provider_id, self->client);
+		g_clear_signal_handler(&self->rules_id, matrix_client_get_push_rules(self->client));
+		if (self->provider != NULL)
+			g_clear_signal_handler(&self->synced_id, self->provider);
+		g_clear_object(&self->provider);
 	}
 	if (self->config_id != 0 && self->config != NULL)
 		g_clear_signal_handler(&self->config_id, self->config);
@@ -2831,6 +3134,45 @@ on_nick_done(
 	command_data_free(c);
 }
 
+static void
+on_notify_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CommandData *c;
+	g_autoptr(GError) error = NULL;
+
+	c = user_data;
+	if (!lattice_notification_settings_finish(LATTICE_NOTIFICATION_SETTINGS(source), result, &error))
+		report(c->self, c->what, error);
+	command_data_free(c);
+}
+
+/* /notify all|mentions|mute|default: the room's notification level. */
+static gboolean
+notify_command(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *argument
+){
+	LatticeNotificationSettings *settings;
+	LatticeRoomNotificationLevel level;
+	g_autoptr(GError) error = NULL;
+
+	settings = lattice_account_get_notification_settings(self->account);
+	if (settings == NULL || room_id == NULL)
+		return FALSE;
+	if (!lattice_room_notification_level_from_string(argument, &level, &error))
+	{
+		report(self, "/notify", error);
+		return TRUE;
+	}
+	lattice_notification_settings_set_room_level_async(settings, room_id, level, NULL, on_notify_done,
+	                                                   command_data_new(self, "notify"));
+	return TRUE;
+}
+
 /*
  * on_room_command:
  *
@@ -2855,6 +3197,8 @@ on_room_command(
 	self = LATTICE_MATRIX_BRIDGE(user_data);
 	if (g_strcmp0(command, "directory") == 0 || g_strcmp0(command, "export") == 0 || self->client == NULL)
 		return FALSE;
+	if (g_strcmp0(command, "notify") == 0)
+		return notify_command(self, lattice_chat_controller_get_room_id(controller), argument);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
 	words = g_strsplit(argument != NULL ? argument : "", " ", 2);
 	target = words[0];

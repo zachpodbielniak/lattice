@@ -829,8 +829,10 @@ test_notifications(void)
 	g_assert_cmpint(lattice_notification_get_reason(n), ==, LATTICE_NOTIFICATION_REASON_MENTION);
 	g_assert_cmpstr(lattice_notification_get_title(n), ==, "Bob in Main Hall");
 	g_assert_null(lattice_notification_get_body(n));
+	/* an encrypted message without its key waits for it, then is judged
+	 * as the server sees it (.m.rule.encrypted): no text, ever */
+	TH_WAIT_UNTIL(shown_for(&f, ENC_ROOM) != NULL);
 	n = shown_for(&f, ENC_ROOM);
-	g_assert_nonnull(n);
 	g_assert_null(lattice_notification_get_body(n));
 	g_assert_cmpuint(f.notifier->shown->len, ==, 3);
 
@@ -853,8 +855,8 @@ test_notifications(void)
 	n = shown_for(&f, DM_ROOM);
 	g_assert_nonnull(n);
 	g_assert_cmpstr(lattice_notification_get_body(n), ==, "pong");
+	TH_WAIT_UNTIL(shown_for(&f, ENC_ROOM) != NULL);
 	n = shown_for(&f, ENC_ROOM);
-	g_assert_nonnull(n);
 	g_assert_null(lattice_notification_get_body(n));
 	/* own messages never notify */
 	g_assert_cmpuint(f.notifier->shown->len, ==, 2);

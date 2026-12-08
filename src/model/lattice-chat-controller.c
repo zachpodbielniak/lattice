@@ -118,6 +118,7 @@ static const struct
 	{ "nick", BUILTIN_ROOM_ARG, "Set your display name: /nick name" },
 	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
 	{ "dm", BUILTIN_ROOM_ARG, "Start a direct chat: /dm @user:server" },
+	{ "notify", BUILTIN_ROOM_ARG, "Room notifications: /notify all|mentions|mute|default" },
 	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
 	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
 };

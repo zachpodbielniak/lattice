@@ -1,0 +1,74 @@
+----- after: Escape N
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter ro
+              Notifications
+▌ Lattice De  Rules of the demo account (kept in memory)
+▌ You: Pushi                                                                                                :
+              [x] Mentions           Your name, your user name, explicit mentions and @room                 oller, not
+  Weekend pl  [x] Direct messages    Every message in a direct chat, encrypted or not
+  Dana Kim:   [x] Group messages     Every message in group rooms, encrypted or not
+              [x] Invitations        When someone invites you to a room
+  Alice Chen  [ ] Calls              When someone calls you
+  From the h  [x] Keywords           Messages containing one of your keywords
+                                                                                                            ⚠
+  Matrix HQ       This room          Default
+  Eve Novak:
+              Keywords
+  GTK Develo      lattice
+  Eve Novak       release
+              +   Add a keyword
+  Bob Martin
+  Bob Martin
+
+  Release no                                                                                                ─────────
+  CI Bot: la
+
+
+
+
+
+
+
+
+
+
+              j/k move · Enter toggle, cycle or add · d remove keyword · Esc close
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
+----- final
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter ro
+              Notifications
+▌ Lattice De  Rules of the demo account (kept in memory)
+▌ You: Pushi                                                                                                :
+              [x] Mentions           Your name, your user name, explicit mentions and @room                 oller, not
+  Weekend pl  [x] Direct messages    Every message in a direct chat, encrypted or not
+  Dana Kim:   [x] Group messages     Every message in group rooms, encrypted or not
+              [x] Invitations        When someone invites you to a room
+  Alice Chen  [ ] Calls              When someone calls you
+  From the h  [x] Keywords           Messages containing one of your keywords
+                                                                                                            ⚠
+  Matrix HQ       This room          Default
+  Eve Novak:
+              Keywords
+  GTK Develo      lattice
+  Eve Novak       release
+              +   Add a keyword
+  Bob Martin
+  Bob Martin
+
+  Release no                                                                                                ─────────
+  CI Bot: la
+
+
+
+
+
+
+
+
+
+
+              j/k move · Enter toggle, cycle or add · d remove keyword · Esc close
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
