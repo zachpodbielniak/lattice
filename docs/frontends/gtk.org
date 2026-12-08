@@ -139,7 +139,11 @@ The conversation reports the three events =LatticeFollow= asks for and scrolls w
 
 ** Composer (=LatticeChatController=, =LatticeComposerCompletion=)
 
-- A =GtkTextView= in a rounded frame, clamped to the same width as the transcript, with a placeholder ("Message Lattice Dev"), an attach button, an emoji chooser, the sticker picker and a Send button.
+- A =GtkTextView= in a rounded frame (a =GtkSourceView= on a =GtkSourceBuffer= with libspelling's =SpellingTextBufferAdapter= when the build has libspelling: misspelled words underlined, suggestions in the context menu, on while =composer.spellcheck= is), clamped to the same width as the transcript, with a placeholder ("Message Lattice Dev"), an attach button, an emoji chooser, the sticker picker, the microphone (voice messages, =GST=1=) and a Send button.
+- Pills: every =@user:server= and =#alias:server= the library will send as a pill (=lattice_markdown_next_mention()=) is tinted while typing (a =lattice-pill= text tag); completing a member inserts their id, and the sent message links it with the display name and lists it in =m.mentions=. Incoming mentions are pills in the transcript (the library's markup).
+- Ctrl+G edits the draft in the external editor (=composer.editor=, else =$VISUAL=, =$EDITOR=; =lattice_editor_edit_async()=): the composer is insensitive until the editor exits, then holds the edited text (if the room changed meanwhile, the text becomes that room's draft). A terminal editor needs a command that opens a terminal (=gst -e vim=).
+- Voice messages: the microphone button opens the microphone (only then) and shows a bar above the composer with the time, a live level, Stop and Cancel; Stop leads to a preview (listen through =GtkMediaFile=, the waveform, Discard, Send); Send hands the recording to =lattice_chat_controller_send_voice()= (=clients/lattice-voice-client.c= runs the library's pipeline). Voice rows show play/pause, the waveform (the played part in the accent colour) and the duration; play downloads through authenticated media into a =GtkMediaFile=.
+- Link previews (=security.url_previews=, unencrypted rooms only): a card under the message with the site, the title, the description (plain text) and the image as a thumbnail.
 - The reply/edit banner shows =lattice_chat_controller_describe_mode()= ("Replying to Alice Chen: …", "Editing your message") with a close button; it follows the controller's =reply-to= and =editing= properties.
 - Completion: every change asks =lattice_composer_completion_complete()= for up to eight candidates at the cursor (character offsets, as =GtkTextIter= counts them) and shows them in a list over the composer (a revealer, not a popover, so the text keeps focus). The commands offered are exactly those the controller runs (=lattice_chat_controller_update_completion()=: the built-ins and plugin commands); members come from =lattice_app_get_members()=, rooms from the room list, emoji from the generated table unless =composer.emoji_completion= is off. =lattice_composer_completion_apply()= inserts.
 - Attachments: =GtkFileDialog= (several files); each shows as a chip with its name and size and a remove button; Send queues each with =lattice_chat_controller_send_attachment()=.
@@ -162,6 +166,16 @@ The conversation reports the three events =LatticeFollow= asks for and scrolls w
 ** Threads (=LatticeThread=, =lattice-gtk-threads.c=)
 
 The conversation sits in an =AdwOverlaySplitView= whose end sidebar is the threads pane, hidden until asked for. The header's threads button (=mail-reply-all-symbolic=) shows the room's threads (=lattice_app_get_threads()=) in a =GtkListView=: who started it, the root's first line, =lattice_thread_describe()= and an unread badge (red when it highlights); the list asks the server for more threads when it opens (=lattice_app_refresh_threads()=). Activating a thread, the summary button under a root message ("3 replies · Bob: …", with the thread's unread count) or "Reply in thread" in a message's menu opens the thread in the pane: a second =LatticeGtkChat= built by =lattice_gtk_chat_new_thread()= draws the thread view with the same row factory, and its composer uses =lattice_app_get_thread_controller()= (placeholder "Reply in thread", no draft). Back returns to the list, close hides the pane; reading the bottom of a thread sends its threaded receipt. Screenshot: [[file:../screenshots/gtk-threads.png][gtk-threads.png]].
+
+** Spaces, plugins, pushers, app lock
+
+- "New space…" in the account menu: name, topic, public, and a switch per joined room to add (=lattice_account_create_space_async()=).
+- Preferences > Plugins starts with *Installed plugins*: every plugin, its state, and a switch per requested capability; turning one on asks for consent ("Allow “shout” to read_messages?" with what it allows), turning one off does not; *Reload plugins* applies the grants. =/plugins= opens the page.
+- Account settings has *Push gateways*: the account's pushers with Remove, and a form (gateway URL, push key, device name) checked by the library before anything is sent. =/pushers= opens it.
+- "App lock…" in the account menu sets the app-lock PIN (typed twice) and locks now; =/lock= and =/lockpin= do the same. When the lock engages the window content becomes a lock page (a status page with one password row) and every dialog is closed; input anywhere in the window restarts the idle clock (a capture-phase =GtkEventControllerLegacy=). Turning =security.app_lock= on without a PIN opens "App lock…".
+- Security & Privacy: each other session with keys also offers "Verify by fingerprint…" (type or paste what the other session shows; =lattice_security_center_verify_device_manually()=) and Block/Unblock.
+- The sticker picker offers Delete on a room pack the user may change (asking first; =lattice_account_delete_room_pack_async()=).
+- =ui.font= and =ui.monospace_font= are applied through the structure provider (=lattice_theme_get_font_css()=: no rule for an empty option).
 
 * Keys
 
@@ -221,6 +235,9 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 - files and audio: Save as… (=GtkFileDialog=, the message's base name as the suggestion, written =G_FILE_CREATE_PRIVATE=), audio and video play through =GtkMediaFile= from memory (GStreamer when GTK has it).
 
 * Screenshots
+
+New this round (=make screenshots=): =gtk-voice-message.png= (the demo's chat with Alice, two voice messages), =gtk-url-preview.png= (the release room with =security.url_previews= on), =gtk-app-lock.png= (the lock page), =gtk-plugins-grants.png= (Preferences > Plugins with the example plugins), =gtk-mention-pills.png= (pills in the transcript and in the composer).
+
 
 Rendered by =make screenshots= on a private headless display, never on a live session ([[file:../development/screenshots.org][screenshots.org]]): the demo with =catppuccin-mocha=, with =catppuccin-latte= and in compact mode, the sign-in dialog, the demo's room settings and the schema-built preferences. Environment knobs (only under =tools/lattice-headless.sh=): =LATTICE_SCREENSHOT=/path.png=, =LATTICE_SCREENSHOT_SIZE=WxH=, =LATTICE_SCREENSHOT_PREFS=1= (with =LATTICE_SCREENSHOT_PREFS_PAGE=<section>= to pick the page), =LATTICE_SCREENSHOT_LOGIN=1= (the sign-in dialog on its first page; no network) and =LATTICE_SCREENSHOT_ROOM_SETTINGS=1= (the open room's settings; with =--demo=), =LATTICE_SCREENSHOT_SECURITY=1=, =LATTICE_SCREENSHOT_VERIFICATION=1=, =LATTICE_SCREENSHOT_UNVERIFIED=1= and =LATTICE_SCREENSHOT_ROOM=<room id>=. =LATTICE_GUI_SMOKE=1= is =make gui-smoke='s sign-in autopilot ([[file:../development/testing.org][testing.org]]).
 

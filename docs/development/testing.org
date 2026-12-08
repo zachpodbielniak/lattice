@@ -10,7 +10,7 @@ make tests                          # build and run everything (`make test` is a
 make DEBUG=1 ASAN=1 UBSAN=1 tests   # debug build with AddressSanitizer and UBSan
 #+end_src
 
-Every =tests/test-*.c= is picked up automatically (36 binaries today: configuration, themes and backends; the rendering and model suites; plugins and stickers; accounts, the bridge, sync modes, notifications, threads, polls, locations, spaces, moderation, emotes, end-to-end encryption, account administration, dehydrated devices, sign in with QR, QR codes, export and media), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
+Every =tests/test-*.c= is picked up automatically (41 binaries today: configuration, themes and backends; logging, the external editor, spelling, voice messages, the app lock; the rendering and model suites; plugins and stickers; accounts, the bridge, sync modes, notifications, threads, polls, locations, spaces, moderation, emotes, end-to-end encryption, account administration, dehydrated devices, sign in with QR, QR codes, export and media), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
 
 =make tests= prints =FAIL: <binary>= for each failing binary and finishes with =tests: all N binaries passed=, or fails if any binary failed *or did not run* (it counts that every binary ran).
 
@@ -233,6 +233,26 @@ Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device home
 ** test-account-admin — account administration
 
 Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file.
+
+** test-app-lock — the app lock
+
+PBKDF2-HMAC-SHA512 verifiers (round trip, salting, weakened and malformed records, refused secrets), the idle clock (never engages without a method, the timeout boundary, activity, the option off), unlocking (wrong PIN, the wait after three tries, the PIN in no file) and the start-up passphrase as the method. Details: [[file:../security/app-lock.org][app-lock]].
+
+** test-editor — composer.editor
+
+A fake editor script records the draft's and directory's modes (=0600=, =0700=), rewrites the draft and leaves a swap file; the text comes back and the private directory is gone; failing, binary, oversized and vanished drafts are errors with nothing left on disk; =$VISUAL= / =$EDITOR= fallbacks and quoting (never a shell).
+
+** test-spell — LatticeSpellChecker
+
+With an en_US or en_GB dictionary (skipped otherwise): right and wrong words, suggestions, session-only ignores, byte ranges after multi-byte text, everything never checked (links, mentions, rooms, shortcodes, a leading /command, inline code, e-mail, digits, overlong words), malformed tags and missing dictionaries.
+
+** test-voice — voice messages
+
+Waveforms from synthetic PCM and from dB / linear levels (normalisation, clamping, bounded memory over an hour of reports), resampling, the duration labels, the private recording path and its wiping, the pipeline description's refusals, and (=GST=1=) the very recording pipeline run from =audiotestsrc= — never a microphone — producing an Ogg file and a waveform. Sending is =tests/test-bridge.c= =/bridge/voice-message= (upload as =audio/ogg=, the MSC3245/MSC1767 content, encrypted rooms, refusals).
+
+** test-log — logging
+
+The line format, the threshold following =logging.level=, and (in a subprocess: the writer is once per process) the log file's modes, the dropped levels, control characters, a refused symbolic link and a narrowed existing file.
 
 ** test-dehydrated — dehydrated devices (MSC3814)
 

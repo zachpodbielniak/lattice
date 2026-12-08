@@ -38,6 +38,23 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 | =lattice-tui-poll.c= | the lines under poll and location rows, and the live-location line above the composer |
 | =lattice-tui-notifications.c= | the notification rules overlay (=N=, Alt+N in the emacs keymap): switches, the open room's level, keywords |
 
+
+* This round's features
+
+- Voice messages: a row reads =[voice 0:12]= with a block-character sparkline of the waveform (=lattice_tui_voice_line()=); Enter on an empty composer plays the newest voice message in the view and stops it (=/play= does the same): the recording is downloaded (decrypted in memory), written to a private =0700= directory for GStreamer's =playbin= and wiped when playback stops. =/voice= records (the microphone opens on that command only): the status line shows the time and a level meter; Enter stops and previews (=p= listens, Enter sends, Esc discards); Esc cancels.
+- Link previews (=security.url_previews=, unencrypted rooms only): three lines under the message (site, title in bold, description), cut to the width.
+- Pills: mentions in the composer line are drawn in the mention colours while typing; sent messages carry the display name and =m.mentions=; incoming mentions use the mention pair.
+- Spelling (=composer.spellcheck=, =SPELL=1=): misspelled words on the composer line are underlined (the library's =LatticeSpellChecker=, the locale's dictionary, else en_US); =Alt+$= offers suggestions for the word at the cursor in the status line (=1=-=9= replaces, =i= accepts it for the session).
+- Ctrl+G suspends curses (=endwin()=), runs the external editor in the foreground with the draft (=lattice_editor_edit_sync()=) and resumes with the edited text.
+- =/lock= locks, =/lockpin= sets the app-lock PIN (typed twice, masked); when locked the whole screen is the lock page with one masked field and nothing else is drawn.
+- =/plugins=: every plugin with its requested capabilities and =[x]= grants; Enter grants (after a y/n consent question with what it allows) or takes back; =r= reloads.
+- =/pushers=: the push gateways; =a= adds one (URL, then key), =d= removes.
+- =/acl= (also =/restricted=, =/upgrade=): the server ACL editor (=a= allow, =d= deny, =i= IP literals, =s= saves), restricted joins (=r= rooms, =k= knock, =J= applies) and the room upgrade (=u=, the version, =y=), on the same library calls as GTK's room settings.
+- =/sticker= alone opens the picker: every sticker with its shortcode, description and pack; typing filters, the arrows move, Enter sends. =/delpack [key]= deletes a room pack.
+- =/createspace name= (=/createspace + name= adds the open room).
+- Security overlay: =f= verifies the selected session by its fingerprint (typed, shown as typed), =B= blocks or unblocks it; =o= turning offline keys off asks =y= (keep the key) or =f= (forget it).
+- The voice capture is =docs/screenshots/tui-voice.txt=.
+
 * Accounts and signing in
 
 ** Start-up

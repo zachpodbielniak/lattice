@@ -237,6 +237,10 @@ A space is a room of type =m.space= whose =m.space.child= events name its rooms.
 
 Slash commands (the library's): =/knock #room [reason]=, =/report [reason]= (this room), =/report @user [reason]=, =/report $event [reason]=, =/ignore @user=, =/unignore @user=; failures arrive as =LatticeAccount::action-failed=. =/preview #room= and =/space name|all= are run by the frontends.
 
+* Push gateways
+
+A pusher asks the homeserver to forward notifications to a push gateway (=lattice-pushers.h=, over matrix-glib's =MatrixPusher=, v0.6.2). A desktop session has no platform push service, so lattice registers none by itself; a user with a UnifiedPush distributor (ntfy, NextPush) or an own gateway adds one: =lattice_account_add_pusher_async(url, pushkey, app_id, device)= with the gateway URL (https, ending in =/_matrix/push/v1/notify=; http only to loopback; matrix-glib's rule) and the push key (for UnifiedPush the distributor's endpoint), appended to the account's pushers. =lattice_pusher_check()= says what is wrong before anything is sent. =_get_pushers_async()= lists every session's pushers (cleaned), =_remove_pusher_async()= removes one. GTK: Account settings > Push gateways; terminal: =/pushers=.
+
 * Media
 
 =lattice_account_download_media_async(mxc, width, height)= fetches through matrix-glib's authenticated media API and encrypted cache: encrypted attachments the account has seen are decrypted (hash checked first), a server thumbnail is asked for when a size is given. The result is the encoded file and its sniffed type; frontends decode it at display size. Nothing is ever fetched from an =http(s)://= URL found in content.

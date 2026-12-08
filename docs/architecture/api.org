@@ -21,6 +21,7 @@
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
+| =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=): =lattice_editor_get_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
@@ -41,6 +42,9 @@
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
 | =lattice-blurhash.h= | =src/render/= | BlurHash validate, decode, average colour, encode |
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
+| =lattice-voice.h= | =src/media/= | =LatticeWaveformBuilder=, =lattice_voice_waveform_resample()=, =lattice_voice_format_duration()=, =lattice_voice_describe()=, =lattice_voice_pipeline_description()=, recording paths |
+| =lattice-url-preview.h= | =src/model/= | =LatticeUrlPreview= (security.url_previews), =lattice_url_preview_find_link()= |
+| =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
 | =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
@@ -260,6 +264,35 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_editor_get_argv(config, error)= | transfer full: =composer.editor=, else =$VISUAL=, else =$EDITOR=, split with =g_shell_parse_argv()= (shell quoting, never a shell); =NOT_FOUND= when none is set, =CONFIG= when it cannot be parsed |
 | =lattice_editor_edit_sync(config, text, error)= | runs the editor in the foreground on the caller's terminal (the TUI calls =endwin()= first); the edited text, final newlines trimmed; =FAILED= when the editor cannot start or exits non-zero, =TOO_LARGE= past =LATTICE_EDITOR_MAX_TEXT= (1 MiB), =INVALID= for a non-UTF-8 or non-regular file, =NOT_FOUND= when the editor removed it |
 | =lattice_editor_edit_async(config, text, ...)= / =_finish(result, error)= | the same without blocking (=GSubprocess=; the GTK frontend) |
+
+* lattice-log.h — logging
+
+=lattice_log_setup(config, error)= installs one log writer for the process (=g_log_set_writer_func()=, once; later calls re-read the config) and follows =logging.*=: =logging.level= is a threshold (=error= also covers criticals, =info= covers =g_message()= and =g_info()=), =logging.file= is appended (created =0600=, its directory =0700=, never through a symbolic link; a new file that cannot be opened closes the old one), lines go to stderr unless a frontend owning the terminal turned that off (=lattice_log_set_stderr()=). =lattice_log_format_line()= is the line: UTC time with milliseconds, domain, level, the message with control characters replaced, cut to =LATTICE_LOG_MAX_LINE=. A frontend with its own log handler (the terminal's status line) calls =lattice_log_write()= so the file still gets everything.
+
+* lattice-voice.h — voice messages
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeWaveformBuilder= | =_add_pcm_s16(samples, n, rate)= (an RMS level per 10 ms), =_add_level(linear)=, =_add_level_db(db)=, =_add_level_value(rms)= (a GStreamer =level= message's =rms= field), =_get_last_level()= (a live meter), =_finish(points, &n)= (transfer full: at most 1024 points of 0..1024, peak-normalised), =_reset()=; past =LATTICE_VOICE_MAX_LEVELS= levels are folded in pairs, so memory is bounded |
+| =lattice_voice_waveform_resample(wave, n, points, &n_out)= | a received waveform fitted to a drawing width, values clamped to 0..1024 |
+| =lattice_voice_format_duration(ms)= / =lattice_voice_describe(ms)= | ="0:12"=, ="1:02:03"=; ="[voice 0:12]"= (the terminal's row) |
+| =lattice_voice_pipeline_description(source, path, error)= | the recording pipeline both frontends =gst_parse_launch()=: =source ! audioconvert ! audioresample ! 48 kHz mono ! level name=level (50 ms) ! opusenc ! oggmux ! filesink=; the source and path are validated so they cannot change the pipeline |
+| =lattice_voice_recording_path_new(error)= / =lattice_voice_recording_discard(path)= | =voice.ogg= in a fresh =0700= directory; discarding wipes it (only =lattice-voice-= directories) |
+
+Sending: =lattice_chat_controller_send_voice(path, duration_ms, waveform, n)= (an Ogg file, =LATTICE_VOICE_MAX_DURATION_MS=); the bridge uploads it (encrypted in encrypted rooms), sends it with =matrix_room_send_voice_message()= and wipes a recording made at =lattice_voice_recording_path_new()=. Received: =lattice_timeline_item_get_is_voice()=, =_get_audio_duration()=, =_get_waveform()=.
+
+* lattice-url-preview.h — link previews
+
+=LatticeUrlPreview= (final, immutable): =_get_url()=, =_get_title()=, =_get_description()=, =_get_site_name()= (each one clean line, bounded: =LATTICE_URL_PREVIEW_MAX_TITLE=, =_MAX_DESCRIPTION=), =_get_image_mxc()= (=mxc://= only), =_get_image_width()= / =_height()=. =lattice_url_preview_new()= refuses a non-http(s) URL or a preview without text. =lattice_url_preview_find_link(text)= is the link a preview is asked for (the first http(s) URL, not a matrix.to permalink, not inside inline code). With =security.url_previews= on, the bridge fetches previews in unencrypted rooms only and sets them with =lattice_timeline_model_set_url_preview()=; frontends read =lattice_timeline_item_get_url_preview()=.
+
+* lattice-pushers.h — push gateways
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticePusher= | =_get_app_id()=, =_get_pushkey()=, =_get_kind()=, =_get_app_display_name()=, =_get_device_display_name()=, =_get_url()= (all cleaned); =lattice_pusher_describe()= one line with the gateway host and a shortened key |
+| =lattice_pusher_check(url, pushkey, app_id, error)= | matrix-glib's rules (=matrix_pusher_new_http()=): https ending in =/_matrix/push/v1/notify= (http only to loopback), no credentials, a key |
+| =lattice_account_get_pushers_async()= / =_finish()= | a =GListModel= of =LatticePusher= |
+| =lattice_account_add_pusher_async(url, pushkey, app_id, device)= / =_remove_pusher_async(app_id, pushkey)= | complete with =lattice_account_pusher_finish()=; =INVALID= before anything is sent |
 
 * lattice-plugin.h — LatticePlugin
 
