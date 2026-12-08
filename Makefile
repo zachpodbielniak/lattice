@@ -437,6 +437,8 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-verification-sas.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_SECURITY=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-security.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_SECURITY=restore \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-security-restore.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_QR_LOGIN=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-qr-login.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_UNVERIFIED=1 \
@@ -485,6 +487,8 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape j j' docs/screenshots/tui-voice.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape E' --keys 'R' docs/screenshots/tui-security-restore.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape N' docs/screenshots/tui-notifications.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
@@ -540,6 +544,8 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-voice.png -s 'keys:\e;wait:300;keys:jj;wait:600' \
 		-- $(abspath $(BIN_TARGET)) --demo --backend tui
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-verification.png -s 'keys:\e;wait:300;keys:V' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-security-restore.png -s 'keys:\e;wait:300;keys:E;wait:300;keys:R;wait:1200' \
 		-- $(abspath $(BIN_TARGET)) --demo --backend tui
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-notifications.png -s 'keys:\e;wait:300;keys:N' \
 		-- $(abspath $(BIN_TARGET)) --demo --backend tui
