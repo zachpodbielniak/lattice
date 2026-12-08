@@ -1,0 +1,82 @@
+#+title: Continuous integration
+#+description: lattice CI on Forgejo Actions and GitLab CI: the Fedora container image, the jobs, the integration job and what its runner needs
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Overview
+
+lattice is hosted on Forgejo and GitLab, so it carries two CI definitions that do the same thing:
+
+| File | Forge |
+|------+-------|
+| =.forgejo/workflows/ci.yml= | Forgejo Actions (=forgejo-runner=, a runner with the =docker= label; podman works as its container engine) |
+| =.gitlab-ci.yml= | GitLab CI (Docker or podman executor) |
+
+Neither holds build logic. Every job is one call of =ci/lattice-ci.sh <job>= (bash, ShellCheck-clean), so both forges, and a developer's own podman, run exactly the same commands. Every job runs in a Fedora container.
+
+* The container image
+
+- Default: =registry.fedoraproject.org/fedora:latest=. Each job's first step (=ci/lattice-ci.sh deps=) installs what =make list-deps DISTRO=fedora= prints (the one package list, kept in =tools/lattice-install-deps.sh=) plus the CI extras: =mutter=, =dbus-daemon=, Mesa (a software EGL for headless mutter), fonts for screenshots, =tmux=, =python3-gobject= (gi-check), =podman= with =fuse-overlayfs=, =slirp4netns= / =passt=, =curl= and =openssl= (integration).
+- Faster: build =ci/Containerfile= once, push it to the forge's registry and point the =LATTICE_CI_IMAGE= variable at it (a Forgejo Actions variable, or a GitLab CI/CD variable). The image runs the same =deps= step at build time and leaves =/etc/lattice-ci-image= behind, which makes the per-job =deps= a no-op. It also creates the unprivileged =lattice-ci= user with subordinate ids for the integration job.
+
+#+begin_src sh
+podman build -f ci/Containerfile -t lattice-ci .
+podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh build-tests
+#+end_src
+
+Submodules are fetched by the script (=git submodule update --init --recursive=, after marking the checkout a safe directory), not by the runner: GitLab sets =GIT_SUBMODULE_STRATEGY: none=, Forgejo checks out without submodules.
+
+* Jobs
+
+| Job | Command | Gate |
+|-----+---------+------|
+| =build-tests= | =make clean all=, =make tests= | the hermetic suite; zero warnings |
+| =sanitizers= | =make DEBUG=1 ASAN=1 UBSAN=1 clean all tests= | AddressSanitizer and UBSan over the whole suite |
+| =no-toolkit= | =make GTK=0 TUI=0 clean lib= | a toolkit-free liblattice (the library-first proof); =ldd= must show no GTK, libadwaita or ncurses |
+| =checks= | =make all=, =make layering-check docs-check gir gi-check= | layering, every public header documented, the GIR with =--warn-error=, the typelib from Python |
+| =screenshots= | =make screenshots= | every documentation screenshot renders on a private headless mutter; the PNGs are an artifact |
+| =tui-smoke= | =make tui-smoke= | the terminal frontend in a private tmux server, including =/export= |
+| =gui-smoke= | =make gui-smoke= | the GTK frontend signs in to the mock homeserver on a headless display |
+| =integration= | =make test-integration= | E2EE against a real Synapse in rootless podman; nightly or manual only |
+
+Zero warnings is enforced, not just hoped for: =run_logged= tees each build into =ci-logs/<step>.log= and fails the job if any line holds a compiler =warning:=. The logs are uploaded as artifacts on every run (=ci-logs/=).
+
+GUI jobs follow the same rule as a developer's machine: =make screenshots= and =make gui-smoke= go through =tools/lattice-headless.sh= (headless mutter, a private Wayland socket and runtime directory, a service-less session bus), =make tui-smoke= through a private =tmux -L= server. Nothing in CI needs a real display.
+
+** When jobs run
+
+| Event | Forgejo | GitLab |
+|-------+---------+--------|
+| push, merge/pull request | all but =integration= | all but =integration= (=integration= appears as a manual job) |
+| nightly schedule | everything (=cron: 17 3 * * *= in the workflow) | everything (create a pipeline schedule in the project settings) |
+| by hand | everything (=workflow_dispatch=) | =integration= on "Run pipeline" (=CI_PIPELINE_SOURCE == web=) or its manual button |
+
+* The integration job
+
+=make test-integration= starts a throwaway Synapse in *rootless* podman and refuses to run podman as root ([[file:integration.org][integration.org]]). CI jobs run as root in their container, so =ci/lattice-ci.sh integration= builds as root, gives the checkout to the unprivileged =lattice-ci= user (created on the fly in the plain Fedora image, prebuilt in =ci/Containerfile=), gives it subordinate ids (=/etc/subuid=, =/etc/subgid=) and a private =XDG_RUNTIME_DIR=, and runs =make test-integration= as that user with =runuser=.
+
+Podman inside a container needs more than the other jobs:
+
+- *A privileged job container* (or at least user namespaces, =/dev/fuse= and =CAP_SYS_ADMIN= inside it): Forgejo runs the job with =options: --privileged --device /dev/fuse=, which the runner must allow (=container.privileged: true= in the =forgejo-runner= config, or a runner whose engine is rootless podman, where "privileged" stays inside the runner user's namespace). GitLab needs a runner whose executor sets =privileged = true= (Docker executor) or the podman executor. Give such runners a tag and add it to the job if shared runners must not pick it up.
+- *Network* to pull the pinned Synapse image (=SYNAPSE_IMAGE= in =tools/lattice-integration.sh=) on the first run; a runner can pre-pull it as =lattice-ci=.
+- *Time*: the run takes a few minutes, mostly Synapse starting.
+
+Without podman (or curl or openssl) the script exits 77, which the job reports as a failure: an integration job that silently skipped would look green. That is why the job only runs nightly or by hand, on runners set up for it.
+
+* Running a job locally
+
+The jobs are ordinary commands; with the image built (above):
+
+#+begin_src sh
+podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh submodules
+podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh sanitizers
+podman run --rm --privileged --device /dev/fuse -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh integration
+#+end_src
+
+On an immutable host (Immutablue, Silverblue) this is also the way to run the full gate without layering the build packages. Never use docker; the image and the script assume podman-compatible engines only where podman itself runs (the integration job).
+
+* Limits
+
+- The CI definitions are validated for YAML syntax (=yq=) and the script with ShellCheck; they cannot be exercised outside a forge. The first run on each forge is the real test of the runner setup (labels, privileged containers, registry access).
+- =fedora:latest= moves: a new Fedora release can bring a new GCC with new warnings, which the zero-warnings gate turns into failures. That is intended; pin =LATTICE_CI_IMAGE= to a prebuilt image to decouple a release branch.
+- The camera path of QR scanning (GStreamer, a real camera) cannot run in CI; its message helper and the frame decoder are unit-tested ([[file:../e2ee-ux/index.org][e2ee-ux]]).

@@ -80,13 +80,19 @@ On matrix-glib v0.3.1 (=MatrixCryptoMachine=: Olm/Megolm, cross-signing, secret 
 Remaining:
 
 - [X] A first green =make test-integration= run against Synapse v1.166.0: all 10 cases passed (2026-12-07). It found that matrix-glib applied encrypted edits and reactions as plain messages, fixed in matrix-glib v0.3.4.
-- [ ] Run =make test-integration= in CI where podman is available.
-- [ ] Scanning QR codes (needs a decoder such as zbar; the library already takes the payload).
+- [X] Run =make test-integration= in CI where podman is available: the =integration= job of =.forgejo/workflows/ci.yml= and =.gitlab-ci.yml= (nightly or manual, on a runner that allows nested rootless podman; [[file:docs/development/ci.org][ci]]).
+- [X] Scanning QR codes: zbar in binary mode (=ZBAR=1=; =lattice_qr_decode_image()=, =_decode_gray()=, =_payload_from_scanner()=); GTK scans with the camera (GStreamer, =GST=1=) or from an image file, the terminal from an image file; =/e2ee/qr-scan= verifies end to end.
 - [ ] Dehydrated devices (MSC3814; deferred in matrix-glib).
 - [ ] Device management (list, rename, delete) through a matrix-glib API instead of its HTTP/UIA helpers.
 - [ ] Restore progress finer than running/done (needs matrix-glib to report it).
 - [ ] Manual local trust (verify or block by fingerprint).
 - [ ] The SQLCipher/libsqlite3 symbol clash fixed in matrix-glib's packaging (the binary links matrix-glib first as a workaround).
+
+* DONE Chat export and CI
+
+- [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them) and self-contained HTML (sanitized, no remote resources); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
+- [X] CI on Forgejo (=.forgejo/workflows/ci.yml=) and GitLab (=.gitlab-ci.yml=) in a Fedora image (=ci/Containerfile=), one script for both (=ci/lattice-ci.sh=): build and tests, sanitizers, the toolkit-free library, layering/docs/GIR/gi-check, screenshots, tui-smoke, gui-smoke, and the integration run ([[file:docs/development/ci.org][ci]]).
+- [ ] A first green run on each forge (the definitions are validated locally only).
 
 * TODO M3 — chat buffers
 

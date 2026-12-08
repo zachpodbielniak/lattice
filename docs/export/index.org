@@ -1,0 +1,84 @@
+#+title: Chat export
+#+description: lattice_room_export_async(): a room's history as org, JSON or HTML, with the plaintext gate, escaping rules and file permissions
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* What it is
+
+=lattice_room_export_async()= (=src/export/lattice-export.c=, public header =lattice-export.h=) writes the history the client holds of one room to one file. Both frontends call it: GTK from the "Export chat…" button in the room header and from =/export=, the terminal from =/export=. Everything the user decides (format, range, media, the plaintext question) is an option or an error code of the library; the frontends only ask.
+
+"The history the client holds" is the room's loaded timeline (=LatticeTimelineModel=): what sync delivered and what the user paged back to. Export does not page back by itself; scroll up (or "load older") first to export more.
+
+* Formats
+
+| Format | Extension | Content |
+|--------+-----------+---------|
+| =LATTICE_EXPORT_FORMAT_ORG= (default) | =.org= | the notes format: keywords (=#+title:=, =#+description:=, =#+authors:=, =#+categories:=, =#+created:=, =#+updated:=, =#+version:=), a heading per day (=* 2026-12-07 Monday=), a heading per message (=** 14:03 Alice Chen=), a property drawer (=:EVENT_ID:=, =:SENDER:=, =:TIME:= in ISO 8601 with offset, =:KIND:=, and =:ENCRYPTED:=, =:SENDER_VERIFICATION:=, =:EDITED:=, =:REPLY_TO:= when they apply), the body in a =#+begin_example= block, attachments as =- Attachment: [[file:chat_files/0003-photo.jpg][photo.jpg]]= (or the =mxc://= address verbatim when not saved) |
+| =LATTICE_EXPORT_FORMAT_JSON= | =.json= | ={"warning", "format": "lattice-chat-export", "version": 1, "exported_at", "generator", "room": {room_id, name, encrypted}, "events": [...]}=. Each event is the Matrix event *as received* (=matrix_event_to_json_string()=: an encrypted event stays =m.room.encrypted= with its ciphertext) with the decrypted event under ="decrypted"= when matrix-glib decrypted it, and ="lattice_media_file"= when its attachment was saved. Rooms without server JSON (the offline demo) get a Matrix-shaped event marked ="lattice_synthesized": true= |
+| =LATTICE_EXPORT_FORMAT_HTML= | =.html= | one self-contained page: inline CSS, no script, a =Content-Security-Policy= of =default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; form-action 'none'; base-uri 'none'= and =referrer: no-referrer=; saved images shown from the media directory, everything else a link |
+
+Times are local, as the user saw them; the ISO 8601 values carry the offset.
+
+* Options
+
+=LatticeExportOptions= (a final =GObject=):
+
+| Property | Default | Meaning |
+|----------+---------+---------|
+| =since= | 0 | oldest event, ms since the epoch, inclusive (0: no bound) |
+| =until= | 0 | first event left out, ms, exclusive (0: no bound) |
+| =include-media= | off | download every attachment (decrypted, through the account's authenticated media path, or the demo's generated media) into =lattice_room_export_media_dir(path)= |
+| =include-state= | on | state events (joins, renames, encryption turned on) |
+| =confirmed= | off | the user agreed to a plaintext export of an encrypted room |
+
+Day dividers, the unread marker and security cards are not history and are never exported; neither is a local echo that did not reach the server.
+
+=lattice_export_parse_arguments()= is the =/export= grammar, shared by both frontends:
+
+#+begin_example
+/export [org|json|html] [PATH] [--media] [--no-state] [--days N] [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+#+end_example
+
+Quotes group a path with spaces (GLib's argv tokenizer; nothing is executed or expanded except a leading =~/=, which the export itself expands). =--until= names the last day included. Without a path the terminal writes to the XDG documents directory (else home) under =lattice_room_export_suggest_filename()= (=Room_name-YYYY-MM-DD.org=); GTK opens its dialog instead. The plaintext confirmation is never an argument.
+
+* Security
+
+** The plaintext gate
+
+An export is plaintext. For an end-to-end encrypted room (=lattice_room_export_needs_confirmation()=) the export fails with =LATTICE_ERROR_NEEDS_CONFIRMATION= before it reads or writes anything, unless =LatticeExportOptions:confirmed= is set. The error message is the text to show. The frontends ask (GTK: an alert with Cancel / Export; terminal: an overlay, =y= / =Esc=) and run the export again with =confirmed= set; this is the same shape as the unverified-session send gate. Org and HTML exports of an encrypted room carry a plaintext warning at the top, JSON a ="warning"= member.
+
+** Files
+
+- The export file is written with =lattice_file_write_atomic()= (a temporary file beside it, fsync, rename) and mode =0600=; an existing file is replaced and ends up =0600= too. Missing parent directories are created =0700=.
+- A relative path, an empty path or a directory is =LATTICE_ERROR_INVALID=.
+- The media directory (=chat.org= -> =chat_files/=) is created =0700=; if it exists it must be a real directory, never a symlink (=LATTICE_ERROR_INVALID=). Each attachment is written atomically, =0600=, under a name lattice chooses: a four-digit index and the sender's file name reduced to =[A-Za-z0-9._-]= with no leading dot and at most 80 bytes, so no name from a stranger can leave the directory, hide, or collide. Attachments over =LATTICE_EXPORT_MAX_MEDIA_BYTES= (512 MiB), or that cannot be downloaded, are linked by address instead and do not fail the export.
+- Rendering and writing run on a worker thread over plain copies of the rows; the models are only read on the main thread.
+
+** Untrusted content in each format
+
+Every string in a timeline came from a stranger: bodies, formatted bodies, display names, event ids, file names, =mxc://= addresses. All are made valid UTF-8 first.
+
+- *Org*. A body is a hostile org document: headings, =#+= keywords (=#+begin_src= with =:results=, =#+end_example=), drawers, =[[shell:...]]= / =[[elisp:...]]= links, inline =src_sh{...}= and =call_= blocks, macros, targets. Bodies therefore go inside =#+begin_example= / =#+end_example= with org's own comma escape (=org-escape-code-in-region=): a line that starts, after blanks, with =*= or =#+= (or an already escaped =,*= / =,#+=) gets a comma, so nothing inside is markup, a link or the block's end. Control characters other than tab and newline are dropped. One-line values (the title, sender names in headings, property values, link descriptions) lose every control character (newlines included) and get a zero-width space, org's documented escape character, inside every =[[=, =]]=, ={{=, =<<=, =@@= and after =src= / =call= before =_=, and before a leading =#= or =:=; link descriptions also have their brackets replaced. Attachment links point only at lattice's own file names; an =mxc://= address is shown verbatim only when it has nothing but =[A-Za-z0-9._:/-]=.
+- *HTML*. =formatted_body= goes through the allowlist sanitizer (=lattice_html_sanitize()=, [[file:../rendering/index.org][rendering]]): known-safe tags and attributes, links only to safe schemes, images only =mxc://= (which a browser cannot fetch, and the CSP forbids anyway). Everything else (plain bodies, names, ids, times, file names) is escaped (=&<>"'=); control characters are dropped. No script, no remote resource, no form.
+- *JSON*. Strings are written by json-glib's generator, which escapes them; the event JSON is the server's, re-serialised.
+
+* Frontends
+
+- *GTK* (=clients/gtk/lattice-gtk-export.c=): the "Export chat…" button in the room header (and =/export=) opens a dialog: Format (Org, JSON, HTML), Days back (0 = everything loaded), Include media, Include room events, and a warning row in an encrypted room. "Export…" opens a save dialog with the suggested name; then the plaintext alert if the library asks; a toast reports the number of events written. Screenshot: [[file:../screenshots/gtk-export.png][gtk-export.png]].
+- *Terminal* (=clients/tui/lattice-tui-export.c=): =/export= with the grammar above; the plaintext question is an overlay (=y= export, =Esc= cancel); the status line reports the result. =make tui-smoke= exports the demo's encrypted room this way and checks the file is =0600=.
+
+* Tests
+
+=tests/test-export.c= runs against the offline demo's rooms (the same =LatticeTimelineModel= a signed-in account fills) with hostile events added:
+
+| Test | Checks |
+|------+--------|
+| =/export/org= | the keywords and the demo's messages; a column-0 structure check (only lattice's day and message headings, drawers, blocks and keywords; nothing inside a block that org would read as structure); hostile headings, =#+end_example=, =#+begin_src=, already-escaped lines comma-escaped; display names cannot start a heading or a link; an event id cannot end the drawer; control characters gone; =0600=; no media directory without media |
+| =/export/html= | the CSP; no =<script=, =javascript:=, event handlers, frames, remote images or style from a message; the sanitizer keeps a safe link; names and bodies escaped, attribute breakouts escaped |
+| =/export/json= | parses; the warning, format and room; the hostile body round-trips exactly; synthesized events marked |
+| =/export/confirmation= | every format refuses an encrypted room with =NEEDS_CONFIRMATION= (with and without options) and writes nothing; confirmed, the file carries the warning and =:ENCRYPTED:= |
+| =/export/media= | opt-in media: the directory =0700=, files =0600= with lattice's names, a path-traversing sender name stays inside, the org link; without gdk-pixbuf the address instead |
+| =/export/range-and-state= | =since= / =until=, =include-state= off |
+| =/export/paths-and-permissions= | relative, empty and directory paths refused; an existing =0644= file ends =0600=; =~/= expanded; a symlinked media directory refused; format names; the suggested file name |
+
+=tests/test-e2ee.c= =/e2ee/export-live= exports a live encrypted room between two real accounts: the gate, then JSON with the =m.room.encrypted= event (ciphertext) and the decrypted event beside it, and org with the plaintext under its warning. =tests/gi/gi-smoke.py= drives the options, the argument parser and the gate from Python.

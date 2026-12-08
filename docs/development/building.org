@@ -55,6 +55,8 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =SUET=0= or =SUET=1= | 1 if =libffi=, =gmodule-2.0= and =girepository-2.0= are found | Tallow plugins on suet (=-DLATTICE_HAVE_SUET=1=): builds =deps/tallow='s runtime and VM archives and links them into liblattice |
 | =ARCHIVE=0= or =ARCHIVE=1= | 1 if =libarchive= is found | =.zip= sticker pack import (=-DLATTICE_HAVE_ARCHIVE=1=); without it only directories import |
 | =QRENCODE=0= or =QRENCODE=1= | 1 if =libqrencode= is found | QR codes for verification (=-DLATTICE_HAVE_QRENCODE=1=, =lattice_qr_encode()=); without it verification offers emoji only (=lattice_qr_is_supported()=) |
+| =ZBAR=0= or =ZBAR=1= | 1 if =zbar= is found | QR code decoding for verification (=-DLATTICE_HAVE_ZBAR=1=, =lattice_qr_decode_image()= / =_decode_gray()=, zbar in binary mode); without it scanning is not offered (=lattice_qr_can_decode()=) |
+| =GST=0= or =GST=1= | 1 if =GTK=1= and =gstreamer-1.0=, =gstreamer-app-1.0= and =gstreamer-video-1.0= are found; 0 without GTK | the GTK frontend's "Scan with camera" (=-DLATTICE_HAVE_GST=1=; binary only, never liblattice); without it GTK scans from image files only |
 | =PIXBUF=0= or =PIXBUF=1= | 1 if =gdk-pixbuf-2.0= is found | image decoding (=-DLATTICE_HAVE_PIXBUF=1=): for uploads (dimensions from the decoder, BlurHash placeholders, =media.compress_images=) and for display (=lattice_media_decode_image()=: thumbnails, avatars, the demo's generated images); without it metadata is still stripped and dimensions read from the headers (=lattice_media_can_decode()=) |
 | =DEBUG=1= | 0 | =-O0 -g3 -DLATTICE_DEBUG=, output in =build/debug/=; release is =-O2 -g -DNDEBUG -D_FORTIFY_SOURCE=3= |
 | =ASAN=1= | 0 | AddressSanitizer |

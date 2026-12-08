@@ -65,7 +65,8 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Every E2EE decision is liblattice's (`src/security/`, the bridge): what is verified, what the shields say, whether a send needs confirmation, the policy. Frontends draw `LatticeSecurityCenter` / `LatticeVerificationSession` and never decide.
 - Recovery keys and passphrases are never logged, stored or put in an error; they are wiped (`lattice_secret_free()`, `matrix_secure_free_string()`) as soon as they are used. The recovery key is shown once, with a copy action and an explicit "I saved it". Terminal input of secrets is masked and wiped from the line editor.
 - A badge or shield never claims more than matrix-glib verified: unknown sessions count as unverified; only `MATRIX_EVENT_VERIFICATION_VERIFIED` is drawn as verified.
-- The QR module bitmap carries a one-time secret: it is wiped on free and never written anywhere (screenshots use the demo's stand-in code).
+- The QR module bitmap carries a one-time secret: it is wiped on free and never written anywhere (screenshots use the demo's stand-in code). Scanned codes are decoded only by liblattice (`lattice_qr_decode_*()`: zbar with `ZBAR_CFG_BINARY` and only QR enabled, input size-bounded before decoding, payload length checked, wiped on free) or checked by `lattice_qr_payload_from_scanner()` (GStreamer's `zbar` element, `symbol-bytes` only, never the lossy text `symbol`); frontends never parse a payload.
+- Chat export (`src/export/`) is plaintext: an end-to-end encrypted room is refused with `LATTICE_ERROR_NEEDS_CONFIRMATION` until the frontend has asked and set `LatticeExportOptions:confirmed`; files are written atomically, mode `0600`, media into a `0700` sibling directory under names lattice chooses. Bodies go into org example blocks with comma escaping and one-line values get org's zero-width-space escape; HTML goes through the sanitizer and a CSP without remote resources. Never weaken the gate or the escaping; extend `tests/test-export.c` with every new hostile case.
 - `make tests` runs every test binary under `env -i` with a private `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_DIRS`, `XDG_RUNTIME_DIR` and `TMPDIR` per binary, no `DISPLAY`, no `WAYLAND_DISPLAY`, no session bus, and `G_DEBUG=fatal-criticals`. A test must never touch the developer's real config, keyring, display or network. Backends in tests are fakes.
 - Changes to config parsing, theme parsing, the sanitizer, plugin sandboxing or anything else that reads untrusted input need negative tests (malformed, oversized, binary, wrong-type, out-of-range input), not only happy paths.
 
@@ -113,6 +114,7 @@ make check-submodules                    # warn when a submodule is not at the r
 make version                             # print VERSION from config.mk
 make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
 make uninstall PREFIX=/usr/local
+ci/lattice-ci.sh <job>                   # a CI job by hand (build-tests, sanitizers, no-toolkit, checks, screenshots, ...)
 make list-deps [DISTRO=fedora|debian|arch]     # print the distro build packages
 make install-deps [DISTRO=fedora|debian|arch]  # install them; refuses on ostree/bootc hosts
 make run ARGS="--backend tui"            # interactive use only, on YOUR display; never from an agent
@@ -120,7 +122,7 @@ make run ARGS="--backend tui"            # interactive use only, on YOUR display
 make help
 ```
 
-- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `ZBAR=0|1` (zbar QR decoding in binary mode for scanning the other side's code; without it no scanning; auto), `GST=0|1` (GStreamer camera scanning in the GTK frontend, binary only, needs `GTK=1`; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
 - Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
 - Dependencies under `deps/` are always built release with sanitizers off.
 - `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
@@ -147,12 +149,13 @@ src/bridge/                  LatticeMatrixBridge (private): MatrixRoomList/Matri
                              -> matrix-glib; lattice-event-convert.c: MatrixEvent -> LatticeEventData; shields,
                              identity-reset rows, the unverified-session gate
 src/security/                LatticeSecurityCenter (per account, over MatrixCryptoMachine), LatticeVerificationSession,
-                             LatticeDevice, lattice-qr (libqrencode)
+                             LatticeDevice, lattice-qr (libqrencode to show, zbar to scan)
+src/export/                  lattice_room_export_async(): org, JSON, HTML; the plaintext gate
 clients/main.c               the `lattice` entry point: options (--demo), config load, backend registration
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
-                             accounts,login,room-settings,directory,prefs,security,media}.c
+                             accounts,login,room-settings,directory,prefs,security,media,export,scan}.c
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
-                             account,overlay,security}.c
+                             account,overlay,security,export}.c
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
@@ -160,6 +163,8 @@ tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lat
 tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
+ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
+.forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/themes/                 reserved for shipped theme files
 data/plugins/examples/       example plugins: hello-lua, hello-tallow, shout
@@ -275,6 +280,7 @@ The step-by-step procedure is `docs/development/release.org`.
 - Documentation is updated in the same change as the code, never later. New public headers must appear under `docs/` (`make docs-check`); new options regenerate `docs/configuration/options.org` (`make config-files`); new security-flagged options are added to `docs/security/secure-defaults.org`; finished features flip their entry in `roadmap.org`.
 - Documentation is org-mode under `docs/` (this file is the one markdown exception). One paragraph per line; no hard wrapping.
 - Never commit secrets, `build/` or `trees/`.
+- CI (`docs/development/ci.org`): Forgejo and GitLab both call `ci/lattice-ci.sh <job>`; change a job there, never in only one forge's YAML. Validate YAML with `yq` and the script with ShellCheck. The CI build jobs fail on any compiler `warning:`.
 
 ## GTK4 and libadwaita
 

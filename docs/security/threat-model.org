@@ -86,6 +86,9 @@ Out of scope: an attacker with code execution as the user (they can read the key
 | Hostile plugin | LuaJIT without =io= / =os= / =ffi= / =jit= / =debug= and text-only loading; suet with =sandbox= and =restrict-gir=; instruction, step and memory limits; deny-by-default grants; failures isolated ([[file:plugin-sandbox.org][plugin-sandbox.org]]) | done |
 | Hostile sticker pack or archive | magic-byte type check, size and dimension caps, paths resolved inside the pack, =mxc://= only, zip entries confined to a staging directory | done (library) |
 | Plugin shadowing a frontend | registry refuses duplicate names and aliases | done |
+| Plaintext of an encrypted room leaking through an export | =lattice_room_export_async()= refuses an encrypted room with =LATTICE_ERROR_NEEDS_CONFIRMATION= until the user agrees; files =0600= written atomically, media in a =0700= directory under names lattice chooses; a warning at the top of the file | done (=test-export=, =/e2ee/export-live=) |
+| Markup injection into an exported file (org links that run shell or elisp, headings, block ends; HTML script) | org bodies inside =#+begin_example= with org's comma escape, one-line values with a zero-width space in every link/macro/target opener; HTML through the allowlist sanitizer plus escaping and a CSP with no remote resources | done (=test-export=) |
+| A hostile image scanned as a QR code | size-capped before reading, PGM parsed with bounded numbers, other formats through the bounded display decoder, at most 4096 pixels a side; the payload length checked; zbar in binary mode with only QR enabled | done (=test-qr=) |
 | Corrupt or partial config after a crash | atomic write (temp, fsync, rename) | done |
 | Overwriting a concurrent manual edit | SHA-256 conflict detection, =LATTICE_ERROR_CONFLICT= | done |
 | World-readable config or state | =0600= files, =0700= directories | done |

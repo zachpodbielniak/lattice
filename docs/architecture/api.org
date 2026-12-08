@@ -53,7 +53,7 @@
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
 | =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
 | =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps; decoding for display: =lattice_media_decode_image()= |
-| =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT= |
+| =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT=; decoding: =lattice_qr_can_decode()=, =lattice_qr_decode_image()=, =lattice_qr_decode_gray()=, =lattice_qr_payload_from_scanner()=, =LATTICE_QR_DECODE_MAX_BYTES=, =LATTICE_QR_DECODE_MAX_SIDE= |
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
 | =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState= |
@@ -63,6 +63,7 @@
 | =lattice-room.h= | =src/account/= | =LatticeRoom=, =LatticePublicRoom=, =LatticeJoinRule=, =LatticeHistoryVisibility=, =LatticeRoomPermission= |
 | =lattice-account.h= | =src/account/= | =LatticeAccount=, =LATTICE_ACCOUNT_LOGIN_TIMEOUT_S= |
 | =lattice-account-manager.h= | =src/account/= | =LatticeAccountManager=, =LATTICE_ACCOUNTS_FILE=, =LATTICE_ACCOUNTS_MAX= |
+| =lattice-export.h= | =src/export/= | =LatticeExportFormat=, =LatticeExportOptions=, =lattice_room_export_async()= / =_finish()=, =lattice_room_export_needs_confirmation()=, =lattice_room_export_suggest_filename()=, =lattice_room_export_media_dir()=, =lattice_export_parse_arguments()=, =LATTICE_EXPORT_MAX_MEDIA_BYTES= |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
@@ -535,6 +536,10 @@ The whole surface, with the states, the texts, the flows and the tests, is descr
 | Symbol | Notes |
 |--------+-------|
 | =lattice_qr_encode(data, width, error)= | transfer full: =width= x =width= module bytes (1 dark), wiped on free; =LATTICE_ERROR_NOT_SUPPORTED= without libqrencode, =LATTICE_ERROR_INVALID= for empty or > =LATTICE_QR_MAX_INPUT= input |
+| =lattice_qr_can_decode()= | zbar compiled in (=ZBAR=1=) |
+| =lattice_qr_decode_image(data, length, error)= | transfer full (wiped on free): the binary payload of the QR code in an image file (PGM directly; PNG/JPEG/GIF/WebP through gdk-pixbuf); at most =LATTICE_QR_DECODE_MAX_BYTES=; =INVALID=, =NOT_FOUND=, =NOT_SUPPORTED= |
+| =lattice_qr_decode_gray(pixels, length, width, height, stride, error)= | the same from an 8-bit grayscale frame (a camera); sides at most =LATTICE_QR_DECODE_MAX_SIDE= |
+| =lattice_qr_payload_from_scanner(type, symbol_bytes, error)= | checks a GStreamer =zbar= element's report (=QR-Code= and raw bytes only) |
 | =LatticeDevice= | read-only snapshot: =_get_user_id()=, =_get_device_id()=, =_get_display_name()= (cleaned), =_dup_label()=, =_get_last_seen()= (ms, 0 unknown), =_get_verified()=, =_get_locally_verified()=, =_get_blocked()=, =_get_is_current()=, =_get_has_keys()=, =_get_fingerprint()= (Ed25519 in groups of four) |
 | =LatticeVerificationSession= | =state= (=LatticeVerificationState=, append-only: =REQUESTED=, =READY=, =STARTED=, =KEYS_EXCHANGED=, =CONFIRMED=, =DONE=, =CANCELLED=, =RECIPROCATED=), =_get_title()=, =_dup_status_text()=, =_get_cancel_reason()=, =_get_incoming()=, =_get_is_self()=, =_accept()=, =_start_sas()=, =_get_emoji()= / =_get_emoji_names()= (transfer full, zero-terminated), =_get_decimals()=, =_confirm()=, =_mismatch()=, =_cancel()=, =_can_show_qr()=, =_can_scan_qr()=, =_get_qr_modules()=, =_scan_qr(payload)=, =_confirm_reciprocation()= |
 | =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=), =_needs_verification()=, =_dup_summary()= |
@@ -565,6 +570,21 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 | =_set_name_async=, =_set_topic_async=, =_set_avatar_async(path)=, =_enable_encryption_async= (irreversible), =_set_join_rule_async= (public, invite, knock), =_set_history_visibility_async=, =_set_guest_access_async=, =_set_power_level_async(user, level)=, =_invite_async=, =_kick_async(user, reason)=, =_ban_async(user, reason)=, =_unban_async=, =_leave_async=, =_forget_async=, =_accept_invite_async=, =_decline_invite_async= | all complete with =lattice_room_action_finish()= (GI: =finish-func=); an offline (demo) room fails with =LATTICE_ERROR_NOT_SUPPORTED= |
 
 =LatticePublicRoom= (final, read-only) is a directory entry: =_get_room_id()=, =_get_name()=, =_get_topic()= (one clean line each), =_get_canonical_alias()= and =_get_avatar_mxc()= (validated or =NULL=), =_get_member_count()=, =_get_world_readable()=.
+
+* lattice-export.h — chat export
+
+The format, the escaping and the security rules are in [[file:../export/index.org][export]].
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeExportFormat= | =ORG= (default), =JSON=, =HTML=; append-only; =lattice_export_format_get_extension()=, =lattice_export_format_from_string()= |
+| =LatticeExportOptions= | final; properties =since= / =until= (ms; 0 unbounded; =until= exclusive), =include-media= (off), =include-state= (on), =confirmed= (off; set only after asking); =_new()= and a getter and setter each |
+| =lattice_export_parse_arguments(args, format, path, error)= | the =/export= grammar: =[FORMAT] [PATH] [--media] [--no-state] [--days N] [--since DATE] [--until DATE]= (FORMAT: org, json or html); transfer full options, =path= transfer full nullable |
+| =lattice_room_export_needs_confirmation(room)= | the room is end-to-end encrypted: ask before a plaintext export |
+| =lattice_room_export_suggest_filename(room, format)= | transfer full: =Room_name-YYYY-MM-DD.ext= |
+| =lattice_room_export_media_dir(path)= | transfer full: =chat.org= -> =chat_files= beside it |
+| =lattice_room_export_async(room, format, path, options, cancellable, cb, data)= / =_finish(room, result, n_events, error)= | writes the file atomically, 0600; =NEEDS_CONFIRMATION= (encrypted, not confirmed), =INVALID= (relative path, a directory, a symlinked media directory), =NOT_FOUND= (no timeline), =IO= |
+| =LATTICE_EXPORT_MAX_MEDIA_BYTES= | 512 MiB: larger attachments are linked, not saved |
 
 * lattice-account.h — LatticeAccount
 

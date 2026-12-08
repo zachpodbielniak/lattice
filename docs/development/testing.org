@@ -133,7 +133,15 @@ A =LatticeApp= signed in to the mock, fed =tests/fixtures/bridge-sync-initial.js
 
 ** test-e2ee — end-to-end encryption between lattice accounts
 
-Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device homeserver ported from matrix-glib's =tests/mock-e2ee.c= onto =ThServer= that serves real =/sync= long polls (built from its state: to-device inboxes, device-list changes, account data, key counts, room timelines) on 127.0.0.1, with key upload/query/claim, cross-signing behind user-interactive auth, signatures, key backup, media and the device list. Every login is a new device. The cases (lifecycle, policy, the send gate, late keys, SAS, identity resets, recovery, devices, encrypted media, image decoding, QR bitmaps, identity providers, the demo) are tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]] (Tests).
+Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device homeserver ported from matrix-glib's =tests/mock-e2ee.c= onto =ThServer= that serves real =/sync= long polls (built from its state: to-device inboxes, device-list changes, account data, key counts, room timelines) on 127.0.0.1, with key upload/query/claim, cross-signing behind user-interactive auth, signatures, key backup, media and the device list. Every login is a new device. The cases (lifecycle, policy, the send gate, late keys, SAS, identity resets, recovery, devices, encrypted media, image decoding, QR bitmaps, QR verification end to end (shown, decoded, scanned), the export of a live encrypted room, identity providers, the demo) are tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]] (Tests).
+
+** test-qr — reading QR codes
+
+Codes from =lattice_qr_encode()= drawn into grayscale pixels (with and without a row stride), PGM (with a comment) and a PNG written by the test, read back with =lattice_qr_decode_gray()= / =lattice_qr_decode_image()= byte for byte, including NUL and high bytes and a payload of all 256 byte values (zbar's text mode would mangle them); blank and random images are =NOT_FOUND=; malformed PGM headers (missing fields, 16-bit, zero or oversized sides, too many digits), short buffers, impossible geometry, oversized files and payloads are =INVALID=; the GStreamer =zbar= message helper accepts QR bytes only. Skips without libqrencode or zbar. Details: [[file:../e2ee-ux/index.org][e2ee-ux]] (Decoding scanned codes).
+
+** test-export — chat export
+
+Org, JSON and HTML exports of the offline demo's rooms with hostile events (org markup injection, HTML injection, invalid UTF-8, control characters, a path-traversing attachment name), the plaintext gate for encrypted rooms, opt-in media, date ranges, state events, file modes (=0600= files, =0700= media directory) and bad paths. Details: [[file:../export/index.org][export]] (Tests).
 
 ** test-media — attachment preparation
 
