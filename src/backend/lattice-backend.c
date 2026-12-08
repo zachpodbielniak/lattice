@@ -88,6 +88,30 @@ lattice_backend_get_description(
 }
 
 /**
+ * lattice_backend_get_explicit_only:
+ * @self: a #LatticeBackend
+ *
+ * Whether @self runs only when it is named explicitly and is never
+ * chosen as the fallback for an unavailable default (a frontend that
+ * opens a listening port must not start because a display was missing).
+ * Defaults to %FALSE when the subclass does not say.
+ *
+ * Returns: %TRUE if @self is never a fallback
+ */
+gboolean
+lattice_backend_get_explicit_only(
+	LatticeBackend *self
+){
+	LatticeBackendClass *klass;
+
+	g_return_val_if_fail(LATTICE_IS_BACKEND(self), FALSE);
+	klass = LATTICE_BACKEND_GET_CLASS(self);
+	if (klass->get_explicit_only == NULL)
+		return FALSE;
+	return klass->get_explicit_only(self);
+}
+
+/**
  * lattice_backend_matches:
  * @self: a #LatticeBackend
  * @name: a name from `--backend`, the environment or the config

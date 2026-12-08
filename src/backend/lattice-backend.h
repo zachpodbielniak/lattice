@@ -31,6 +31,10 @@ G_DECLARE_DERIVABLE_TYPE(LatticeBackend, lattice_backend, LATTICE, BACKEND, GObj
  *   terminal for the TUI); optional, defaults to %TRUE
  * @run: runs the frontend until it quits and returns the exit status;
  *   required
+ * @get_explicit_only: whether the backend runs only when named
+ *   (`--backend`, `$LATTICE_BACKEND`, `ui.backend`) and is never the
+ *   fallback for a default that cannot run (the web frontend, which opens
+ *   a listening port); optional, defaults to %FALSE
  *
  * A frontend.  Backends hold presentation only: every decision (what to
  * show, what an action does) comes from #LatticeApp and the models it
@@ -45,9 +49,10 @@ struct _LatticeBackendClass
 	const gchar *         (*get_description)(LatticeBackend *self);
 	gboolean              (*is_available)(LatticeBackend *self, GError **error);
 	gint                  (*run)(LatticeBackend *self, LatticeApp *app, gint argc, gchar **argv);
+	gboolean              (*get_explicit_only)(LatticeBackend *self);
 
 	/*< private >*/
-	gpointer padding[8];
+	gpointer padding[7];
 };
 
 const gchar *
@@ -75,6 +80,11 @@ gboolean
 lattice_backend_is_available(
 	LatticeBackend  *self,
 	GError         **error
+);
+
+gboolean
+lattice_backend_get_explicit_only(
+	LatticeBackend *self
 );
 
 gint

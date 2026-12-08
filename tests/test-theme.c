@@ -189,6 +189,63 @@ test_font_css(void)
 	}
 }
 
+/*
+ * The web stylesheet: every required colour as a custom property, the
+ * variant's color-scheme, system following the browser, a partial user
+ * palette completed from the built-in one, hostile fonts never in CSS.
+ */
+static void
+test_web_css(void)
+{
+	g_autoptr(LatticeTheme) dark = lattice_theme_lookup("dark", NULL);
+	g_autoptr(LatticeTheme) light = lattice_theme_lookup("light", NULL);
+	g_autoptr(LatticeTheme) system = lattice_theme_lookup("system", NULL);
+	g_autoptr(LatticeTheme) partial = NULL;
+	g_autofree gchar *dark_css = NULL;
+	g_autofree gchar *light_css = NULL;
+	g_autofree gchar *system_css = NULL;
+	g_autofree gchar *partial_css = NULL;
+	g_autofree gchar *hostile = NULL;
+	const gchar * const *required = lattice_theme_get_required_colors();
+	guint i;
+
+	g_assert_nonnull(dark);
+	dark_css = lattice_theme_get_web_css(dark, NULL, NULL);
+	for (i = 0; required[i] != NULL; i++)
+	{
+		g_autofree gchar *name = g_strdup(required[i]);
+		g_autofree gchar *needle = NULL;
+
+		g_strdelimit(name, "_", '-');
+		needle = g_strdup_printf("--%s: %s;", name, lattice_theme_get_color(dark, required[i]));
+		g_assert_nonnull(strstr(dark_css, needle));
+	}
+	g_assert_nonnull(strstr(dark_css, "color-scheme: dark;"));
+	g_assert_null(strstr(dark_css, "font-family"));
+	light_css = lattice_theme_get_web_css(light, "Inter 11", "JetBrains Mono 10");
+	g_assert_nonnull(strstr(light_css, "color-scheme: light;"));
+	g_assert_nonnull(strstr(light_css, "body { font-family: \"Inter\"; font-size: 11pt; }"));
+	g_assert_nonnull(strstr(light_css, "code, pre, kbd { font-family: \"JetBrains Mono\"; }"));
+	system_css = lattice_theme_get_web_css(system, NULL, NULL);
+	g_assert_nonnull(strstr(system_css, "color-scheme: light dark;"));
+	g_assert_nonnull(strstr(system_css, "@media (prefers-color-scheme: dark)"));
+
+	/* a user palette with one colour: the rest from the dark built-in */
+	partial = lattice_theme_new_from_css("mine", "Mine", LATTICE_THEME_VARIANT_DARK,
+	                                     "@define-color accent_color #123456;\n"
+	                                     "@define-color window_bg_color red;\n");
+	partial_css = lattice_theme_get_web_css(partial, NULL, NULL);
+	g_assert_nonnull(strstr(partial_css, "--accent-color: #123456;"));
+	g_assert_nonnull(strstr(partial_css, "--window-bg-color: #242424;"));
+	g_assert_null(strstr(partial_css, "red"));
+
+	/* hostile font values never reach the CSS */
+	hostile = lattice_theme_get_web_css(dark, "Evil\"; } * { color: red; /*", "x{}");
+	g_assert_null(strstr(hostile, "Evil"));
+	g_assert_null(strstr(hostile, "x{}"));
+	g_assert_null(strstr(hostile, "font-family"));
+}
+
 /* Every shipped theme parses and defines the whole palette; they are listed. */
 static void
 test_shipped(void)
@@ -241,6 +298,7 @@ main(
 	g_test_add_func("/theme/user-themes", test_user_themes);
 	g_test_add_func("/theme/structure-css", test_structure_css);
 	g_test_add_func("/theme/font-css", test_font_css);
+	g_test_add_func("/theme/web-css", test_web_css);
 	g_test_add_func("/theme/shipped", test_shipped);
 	return g_test_run();
 }
