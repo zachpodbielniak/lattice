@@ -2,18 +2,18 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter ro
               Threads
-▌ Lattice De  You: Looks great 🎉 Can someone share the release tarball?                                1   ⚠
+▌ Lattice De  You: Looks great 🎉 Can someone share the release tarball?                                1   e, `sha256s
 ▌ You: Pushi    2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256sum -c` is
 
   Weekend pl  Alice Chen: Reviews welcome, especially on the `items-changed` diffing.
   Dana Kim:     3 replies · You: Read it through, LGTM 👍
-
-  Alice Chen                                                                                                e, `sha256s
+                                                                                                            ─────────
+  Alice Chen
   From the h
 
   Matrix HQ
   Eve Novak:
-                                                                                                            ─────────
+
   GTK Develo
   Eve Novak
 
@@ -27,7 +27,7 @@
 
 
 
-
+                                                                                                            28/13.37770
 
 
 
@@ -39,19 +39,19 @@
  lattice              demo  │ Lattice Dev — thread — Esc back to the room, T all thre… ⚠ encrypted, unverified sessions
  / filter rooms             │
                             │
-▌ Lattice Dev •       23:18 │
+▌ Lattice Dev •       23:33 │
 ▌ You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        22:21 │
+  Alice Chen •        22:36 │
   From the hike last w…  4  │
                             │
-  Matrix HQ           21:48 │
+  Matrix HQ           22:03 │
   Eve Novak: you were…  @1  │
                             │
-  GTK Developers      20:36 │
+  GTK Developers      20:51 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
@@ -61,13 +61,13 @@
   CI Bot: lattice 0.2.0 r…  │
                             │
                             │  ──────────────────────────────────────── Today ────────────────────────────────────────
-                            │ You  21:39
+                            │ You  21:54
                             │       Looks great 🎉 Can someone share the release tarball? ✓
                             │
-                            │ Carol Diaz  21:46
+                            │ Carol Diaz  22:01
                             │       Alice is uploading it; the checksums go in the release notes. ✓
                             │
-                            │ Dana Kim  23:06
+                            │ Dana Kim  23:21
                             │       @you:lattice.demo verified the tarball on my side, sha256sum -c is happy ✅ ✓
                             │
                             │    i to write, ? for help
@@ -76,19 +76,19 @@
  lattice              demo  │ Lattice Dev — thread — Esc back to the room, T all thre… ⚠ encrypted, unverified sessions
  / filter rooms             │
                             │
-▌ Lattice Dev •       23:18 │
+▌ Lattice Dev •       23:33 │
 ▌ You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        22:21 │
+  Alice Chen •        22:36 │
   From the hike last w…  4  │
                             │
-  Matrix HQ           21:48 │
+  Matrix HQ           22:03 │
   Eve Novak: you were…  @1  │
                             │
-  GTK Developers      20:36 │
+  GTK Developers      20:51 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
@@ -98,13 +98,13 @@
   CI Bot: lattice 0.2.0 r…  │
                             │
                             │  ──────────────────────────────────────── Today ────────────────────────────────────────
-                            │ You  21:39
+                            │ You  21:54
                             │       Looks great 🎉 Can someone share the release tarball? ✓
                             │
-                            │ Carol Diaz  21:46
+                            │ Carol Diaz  22:01
                             │       Alice is uploading it; the checksums go in the release notes. ✓
                             │
-                            │ Dana Kim  23:06
+                            │ Dana Kim  23:21
                             │       @you:lattice.demo verified the tarball on my side, sha256sum -c is happy ✅ ✓
                             │
                             │    i to write, ? for help

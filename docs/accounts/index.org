@@ -150,12 +150,12 @@ Applied at sign-in and again whenever the option changes:
 
 | Option | Effect |
 |--------+--------|
-| =matrix.sync_timeout= | =MatrixSyncV2:timeout-ms= (the long-poll timeout of =/sync=) |
+| =matrix.sync_timeout= | the long-poll timeout of whichever provider runs (=MatrixSyncV2:timeout-ms= or =MatrixSlidingSync:timeout-ms=; the provider is checked by type, never cast) |
 | =matrix.max_retries= | =MatrixHttp= retries and =MatrixSendQueue:max-retries= |
 | =matrix.allow_insecure_loopback= | plain =http://= for =127.0.0.1=, =::1= and =localhost= only (probe, discovery, the account's transport) |
 | =matrix.proxy= | every request through the proxy (=matrix_client_set_proxy()=; the probe's transport and discovery too, =matrix_discovery_resolve_with_http_async()=): http, https or socks5; empty uses the system's proxy settings. *Fail closed*: matrix-glib never falls back to a direct connection when the proxy is unreachable, and an unusable address refuses to probe, sign in or restore (=LATTICE_ERROR_CONFIG=) or stops a running account's sync until it is fixed |
 | =matrix.request_timeout= | per request attempt (=matrix_client_set_request_timeout()=, seconds, 5-600). It applies to uploads too: an attempt on a slow link that takes longer fails and is retried (=matrix.max_retries=), so raise it for large media on slow connections |
-| =matrix.sync_mode= | =auto= and =v2= use =/sync= v2; =sliding= falls back to v2 until matrix-glib has sliding sync |
+| =matrix.sync_mode= | =matrix_client_set_sync_mode()=: =auto= (simplified sliding sync, MSC4186, when the server's =/versions= advertises =org.matrix.simplified_msc3575=, else =/sync= v2; the account asks =/versions= of its own base URL at sign-in and hands =matrix_server_info_new_from_versions()= to the client), =sliding= (always sliding sync), =v2= (always =/sync= v2). =LatticeAccount:sync-api= says which runs (="sliding"=, ="v2"=) and is notified when matrix-glib switches; the bridge follows the provider (=notify::sync-provider=). Tests: =test-sync-mode= |
 | =matrix.lazy_load_members= | matrix-glib always lazy-loads members |
 | =security.send_read_receipts= | =m.read=, or =m.read.private= when off |
 | =security.send_typing= | typing notifications sent or not |
