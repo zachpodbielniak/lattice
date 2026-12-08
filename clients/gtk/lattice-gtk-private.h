@@ -341,6 +341,11 @@ lattice_gtk_create_room_show(
 );
 
 void
+lattice_gtk_create_space_show(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_start_dm_show(
 	LatticeGtkBackend *self
 );

@@ -129,6 +129,7 @@ static const struct
 	{ "topic", BUILTIN_ROOM_ARG, "Set the room topic: /topic text" },
 	{ "nick", BUILTIN_ROOM_ARG, "Set your display name: /nick name" },
 	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
+	{ "createspace", BUILTIN_ROOM_ARG, "Create a space: /createspace name (/createspace + name adds this room)" },
 	{ "dm", BUILTIN_ROOM_ARG, "Start a direct chat: /dm @user:server" },
 	{ "notify", BUILTIN_ROOM_ARG, "Room notifications: /notify all|mentions|mute|default" },
 	{ "knock", BUILTIN_ROOM_ARG, "Ask to join a room: /knock #room:server [reason]" },
@@ -349,7 +350,7 @@ lattice_chat_controller_class_init(
 	 * LatticeChatController::room-command:
 	 * @self: the controller
 	 * @command: the command without its slash (`join`, `leave`, `invite`,
-	 *   `kick`, `ban`, `unban`, `topic`, `nick`, `createroom`, `dm`,
+	 *   `kick`, `ban`, `unban`, `topic`, `nick`, `createroom`, `createspace`, `dm`,
 	 *   `directory`, `export`)
 	 * @argument: what followed it, trimmed (possibly empty)
 	 *

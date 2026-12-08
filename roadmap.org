@@ -136,7 +136,7 @@ Library side done; the frontend presentations remain.
 
 * TODO M5 — the rest of the client
 
-- [X] Spaces: a spaces rail (GTK) and switcher (TUI) filtering the room list (sub-spaces included), the =/hierarchy= browser with joins through via servers, adding and removing a space's rooms (power-checked). Creating a space waits for matrix-glib (its =createRoom= takes no room type).
+- [X] Spaces: a spaces rail (GTK) and switcher (TUI) filtering the room list (sub-spaces included), the =/hierarchy= browser with joins through via servers, adding and removing a space's rooms (power-checked). Creating a space (matrix-glib v0.6.2 =MatrixCreateRoomOptions=): GTK "New space…" with rooms to add, =/createspace= in both composers.
 - [X] Polls (MSC3381: live tallies, disclosed and undisclosed, vote, change, end; =/poll=, =/vote=, =/endpoll=), location sharing (MSC3488: coordinates and map links, no map ever fetched automatically) and live location (MSC3489: manual positions, stop).
 - [X] Push rules editor: mentions, keywords, direct and group messages, invitations, calls, per-room levels (all, mentions and keywords, mute), =/notify=. Pushers are not exposed (a desktop client has no push gateway). matrix-glib v0.5.0 matches room-scoped rules against the event's =room_id=, which =/sync= events lack, so the bridge applies mute and room rules itself until matrix-glib falls back to the room's id.
 - [X] Room directory, create room / DM, invites, join, leave; room previews before joining, knock with a reason, upgrades with tombstone links both ways.

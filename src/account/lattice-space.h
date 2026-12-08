@@ -145,6 +145,18 @@ lattice_account_join_room_via_async(
 	gpointer             user_data
 );
 
+void
+lattice_account_create_space_async(
+	LatticeAccount      *self,
+	const gchar         *name,
+	const gchar         *topic,
+	gboolean             public_space,
+	const gchar * const *children,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 /* ── the app (the active account or the offline demo) ────────────────── */
 
 void

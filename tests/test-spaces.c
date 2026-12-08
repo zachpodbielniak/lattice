@@ -458,6 +458,86 @@ test_children(
 	g_assert_cmpuint(th_count_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/"), ==, before);
 }
 
+/* creating a space: the request shape, children only from held rooms */
+static gchar *
+create_space(
+	LatticeAccount      *account,
+	const gchar         *name,
+	const gchar * const *children,
+	GError             **error
+){
+	GAsyncResult *result = NULL;
+	gchar *room_id;
+
+	lattice_account_create_space_async(account, name, "A topic", FALSE, children, NULL, mock_store_result, &result);
+	mock_await(&result);
+	room_id = lattice_account_room_finish(account, result, error);
+	g_object_unref(result);
+	return room_id;
+}
+
+static void
+test_create_space(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *room_id = NULL;
+	g_autoptr(JsonNode) body = NULL;
+	const MockRequest *request;
+	JsonObject *object;
+	JsonArray *state;
+	const gchar *held[] = { "!v1:mock.test", NULL };
+	const gchar *foreign[] = { "!v1:mock.test", "!stranger:evil.example", NULL };
+	const gchar *bad[] = { "#alias:mock.test", NULL };
+	gboolean found = FALSE;
+	guint before;
+	guint i;
+
+	(void)data;
+	room_id = create_space(f->account, "  Project  ", held, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(room_id, ==, "!created:mock.test");
+	request = th_last_prefix(f->th, "POST", "/_matrix/client/v3/createRoom");
+	g_assert_nonnull(request);
+	body = json_from_string(request->body, NULL);
+	g_assert_nonnull(body);
+	object = json_node_get_object(body);
+	g_assert_cmpstr(json_object_get_string_member(object, "name"), ==, "Project");
+	g_assert_cmpstr(json_object_get_string_member(object, "topic"), ==, "A topic");
+	g_assert_cmpstr(json_object_get_string_member(object, "preset"), ==, "private_chat");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(object, "creation_content"),
+	                                              "type"), ==, "m.space");
+	state = json_object_get_array_member(object, "initial_state");
+	for (i = 0; state != NULL && i < json_array_get_length(state); i++)
+	{
+		JsonObject *event = json_array_get_object_element(state, i);
+
+		if (g_strcmp0(json_object_get_string_member(event, "type"), "m.space.child") == 0 &&
+		    g_strcmp0(json_object_get_string_member(event, "state_key"), "!v1:mock.test") == 0)
+		{
+			JsonArray *via = json_object_get_array_member(json_object_get_object_member(event, "content"), "via");
+
+			g_assert_cmpstr(json_array_get_string_element(via, 0), ==, "mock.test");
+			found = TRUE;
+		}
+	}
+	g_assert_true(found);
+
+	/* refusals, nothing sent: no name, a room the account does not hold, not a room id */
+	before = th_count_prefix(f->th, "POST", "/_matrix/client/v3/createRoom");
+	g_assert_null(create_space(f->account, "   ", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(create_space(f->account, "Mine", foreign, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(create_space(f->account, "Mine", bad, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f->th, "POST", "/_matrix/client/v3/createRoom"), ==, before);
+}
+
 int
 main(
 	int   argc,
@@ -473,5 +553,7 @@ main(
 	           test_hierarchy_account, fixture_clear);
 	g_test_add("/spaces/children", Fixture, NULL, fixture_init,
 	           test_children, fixture_clear);
+	g_test_add("/spaces/create", Fixture, NULL, fixture_init,
+	           test_create_space, fixture_clear);
 	return g_test_run();
 }

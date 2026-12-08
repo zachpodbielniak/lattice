@@ -3352,6 +3352,26 @@ on_client_command_done(
 	command_data_free(c);
 }
 
+/* /createspace finished: like a created room, the frontend may switch to it. */
+static void
+on_space_command_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CommandData *c;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *room_id = NULL;
+
+	c = user_data;
+	room_id = lattice_account_room_finish(LATTICE_ACCOUNT(source), result, &error);
+	if (room_id == NULL)
+		report(c->self, c->what, error);
+	else if (!c->self->shut_down)
+		lattice_account_emit_room_joined_internal(c->self->account, room_id);
+	command_data_free(c);
+}
+
 static void
 on_nick_done(
 	GObject      *source,
@@ -3448,6 +3468,20 @@ on_room_command(
 	else if (g_strcmp0(command, "createroom") == 0)
 		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, TRUE, NULL,
 		                                FALSE, NULL, on_client_command_done, c);
+	else if (g_strcmp0(command, "createspace") == 0)
+	{
+		/* "/createspace + name": this room becomes the space's first room */
+		const gchar *name = argument != NULL ? argument : "";
+		const gchar *here[2] = { NULL, NULL };
+
+		if (g_str_has_prefix(name, "+ "))
+		{
+			here[0] = lattice_chat_controller_get_room_id(controller);
+			name += 2;
+		}
+		lattice_account_create_space_async(self->account, name, NULL, FALSE, here[0] != NULL ? here : NULL, NULL,
+		                                   on_space_command_done, c);
+	}
 	else if (g_strcmp0(command, "dm") == 0)
 		/* private chats are encrypted by default */
 		matrix_client_create_dm_async(self->client, target, TRUE, NULL, on_client_command_done, c);

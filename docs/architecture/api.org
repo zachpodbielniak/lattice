@@ -651,6 +651,7 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 | =lattice_account_get_space_hierarchy_async(space, from, limit)= / =_finish(next_batch)= | one page; children the account joined are marked |
 | =lattice_app_get_space_hierarchy_async()= / =_finish()= | the active account, or the demo's spaces |
 | =lattice_account_join_room_via_async(room, via)= | completes with =lattice_account_room_finish()= |
+| =lattice_account_create_space_async(name, topic, public, children)= | a new space (=m.space=) with held rooms as children; completes with =lattice_account_room_finish()= |
 | =lattice_room_get_space_children(space)= | transfer full, zero-terminated |
 | =lattice_room_add_space_child_async(space, child, via, suggested)=, =_remove_space_child_async(space, child)= | complete with =lattice_room_action_finish()=; =DENIED= without =MANAGE_SPACE= |
 | =LATTICE_SPACE_MAX_VIA=, =LATTICE_SPACE_HIERARCHY_MAX_ROOMS= | 20, 500 |
