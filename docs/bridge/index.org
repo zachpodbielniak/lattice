@@ -27,7 +27,9 @@ Each signed-in =LatticeAccount= owns one =LatticeMatrixBridge= (=src/bridge/latt
 | =flags= | =DM= (=m.direct=), =FAVOURITE= / =LOW_PRIORITY= (=m.tag=), =INVITE= (membership), =ENCRYPTED= (sticky), =SPACE= (=m.room.create= type) |
 | =spaces= | =m.space.parent= of the room, plus every joined space whose =m.space.child= lists it |
 
-The entry is republished on any room property change, timeline change, state change (a space's children change every room's spaces) and =m.direct= change.
+The entry is republished on any room property change, timeline change, state change (a space's children change every room's spaces) and =m.direct= change. Sub-spaces are not flattened here: =LatticeRoomListModel= follows them when it filters by a space (see [[file:../accounts/index.org][accounts]], Spaces).
+
+When =m.ignored_user_list= changes, matrix-glib removes the ignored users' events from the loaded timelines (=items-changed=) and the bridge removes their rows from the lattice timeline models the same way it follows any removal (=/moderation/ignore=).
 
 * Timeline rows
 
@@ -92,11 +94,39 @@ The server's copy (matched by =unsigned.transaction_id=) replaces matrix-glib's 
 | taking a reaction back, deleting (=REDACTION=) | =matrix_room_redact_async()= (with the reason) |
 | retry of a =FAILED= message | =matrix_send_queue_retry()= (same transaction id) |
 | discard | =matrix_send_queue_cancel()= |
-| attachment | =lattice_media= preparation on a worker thread, =matrix_media_manager_upload_async()= (=upload_encrypted_async()= in an encrypted room once an encryptor exists), =matrix_room_send_media()= with filename, size, dimensions and BlurHash; the msgtype follows the sniffed type |
-| sticker | its =mxc://= URL, or its local image uploaded once per session, =matrix_room_send_sticker()= |
+| attachment | =lattice_media= preparation on a worker thread; the prepared bytes checked against the server's upload limit (=matrix_media_manager_get_server_upload_limit()=, =LATTICE_ERROR_TOO_LARGE=, nothing uploaded); plain rooms: MSC2246 (=matrix_media_manager_create_content_async()= then =upload_to_async()= to the reserved URI), falling back for the session to =upload_async()= when the server has no =/media/v1/create=; encrypted rooms: =upload_encrypted_async()= once an encryptor exists; then =matrix_room_send_media()= with filename, size, dimensions and BlurHash; the msgtype follows the sniffed type |
+| sticker | its =mxc://= URL, or its local image uploaded once per session (keyed by SHA-256, shared with published image packs: =lattice_matrix_bridge_lookup_upload()= / =remember_upload()=), =matrix_room_send_sticker()= |
+| text with custom emoji | the controller already put =<img data-mx-emoticon>= into =formatted_body= (=lattice_sticker_packs_render_emoticons()=); sent like any formatted text |
 | plugin message | =matrix_room_send_text()= (plain) |
 
 Failures of edits, reactions and deletions (which have no row) surface as =LatticeAccount::action-failed=.
+
+* Threads
+
+=src/bridge/lattice-bridge-threads.c= keeps one record per room over matrix-glib's =MatrixThread= s (=matrix_room_get_threads()=: live replies, history, bundled summaries, =/threads=):
+
+| matrix-glib | lattice |
+|-------------+---------|
+| each =MatrixThread= (=notify=) | a =LatticeThread=: root sender and =lattice_convert_preview()= line, =get_count()= (the server's count, or the loaded replies when more), the latest event, =get_participated()=, =matrix_thread_get_unread_counts()= (local push-rule counts in encrypted rooms, the server's =unread_thread_notifications= otherwise; refreshed after every sync batch and on receipts) |
+| the room's threads | a =GListStore= of =LatticeThread=, newest activity first |
+| the main timeline | each root row carries its =LatticeThread= (=lattice_timeline_model_set_thread()=) |
+| a thread view (on request) | a =LatticeTimelineModel=: the root (from the thread, else the main timeline), then the replies; new replies at the end are appended, replies re-announced in place are reloaded, anything else (older replies from =matrix_thread_paginate_async()=) refills the view; edits, reactions, redactions and decryption reach it when the main timeline re-announces the event |
+
+A thread reply (the =m.thread= relation is read from the clear part of the event, so it works before decryption) is kept out of the main timeline unless =ui.thread_replies_in_timeline= is on; its local echo and send state go to the thread view. A thread controller's text is sent with =matrix_room_send_thread_reply()= (the reply fallback, =is_falling_back: true=, without an explicit reply; a real rich reply with one); emotes and notices carry the same relation. =lattice_app_mark_thread_read()= sends a threaded receipt (=thread_id= = the root) on the thread's newest reply, private with =security.send_read_receipts= off. =lattice_app_refresh_threads()= asks =GET /threads=.
+
+* Polls and live location
+
+=src/bridge/lattice-bridge-polls.c= keeps one record per room:
+
+| matrix-glib | lattice |
+|-------------+---------|
+| a poll start in the timeline (decrypted, not redacted) | its =MatrixPollTally= (=matrix_room_get_poll_tally()=, which follows the timeline; =matrix_poll_tally_load_async()= fetches the history once) as a =LatticePoll= registered on the room's model; the tally's =::changed= copies counts, the own vote, voters, ended and visibility; =can_end= is the creator or =matrix_room_can_user(REDACT_OTHERS)= |
+| =beacon_info= state (=matrix_room_get_live_locations()=) | the room's =LatticeLiveLocation= list, rebuilt when that state changes (shares still running keep their objects and positions) |
+| beacons in the timeline | the newest position per share |
+| =LatticeChatController::poll= | =matrix_room_send_poll_start()= / =_response()= / =_end()= |
+| =LatticeChatController::location= | =matrix_room_send_location_asset()= (a pin), =matrix_room_start_live_location_async()= (then the first beacon), =matrix_room_send_beacon()= (the own share), =matrix_room_stop_live_location_async()= |
+
+Poll responses, ends and beacons are never rows. Location rows carry the MSC3488 =geo:= URI (=LatticeEventData:geo_uri=). Send failures are =LatticeAccount::action-failed=.
 
 * Encryption
 
@@ -121,5 +151,9 @@ The bridge follows =MatrixClient:sync-provider=: when matrix-glib switches betwe
 =lattice_app_open_room()= runs the =room_opened= hook (=room_id=, =name=).
 
 * Tests
+
+=tests/test-polls.c= and =tests/test-location.c= cover polls (a synced poll's tally on its row, votes from sync, the vote, start and end requests, the end refused for a non-creator) and locations (rows with and without a valid URI, the live list from =beacon_info= and beacons, the pin, live start with a first beacon, and stop requests).
+
+=tests/test-threads.c= covers threads: the list and summaries from a sync with a bundled summary and a live reply, the thread view and its updates, replies hidden from the main timeline (and shown with the option), the request of a thread reply (plain, explicit reply, emote), the threaded receipt, the server's per-thread counts and =/threads=.
 
 =tests/test-bridge.c= signs a =LatticeApp= in to the mock homeserver and feeds =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=: the room list, every row kind above, hidden events, receipts and the read marker, edits, reactions and redactions arriving later, members and power levels, the request shapes of every send (text, Markdown, emote, reply, edit, reaction and its removal, deletion), failed sends with retry and discard, encrypted sends (ciphertext only on the wire, also for attachments), an upload whose body is checked for the EXIF and text markers of the source file, read receipts (public and private), debounced typing, notifications with and without =notifications.show_content=, the plugin hooks and a plugin message, back-pagination, room actions and slash commands.

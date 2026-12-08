@@ -759,6 +759,22 @@ lattice_room_list_item_in_space(
 }
 
 /**
+ * lattice_room_list_item_get_spaces:
+ * @self: a #LatticeRoomListItem
+ *
+ * Returns: (transfer none) (nullable) (array zero-terminated=1): the
+ *   spaces this room is directly in (its parents and the spaces that list
+ *   it as a child)
+ */
+const gchar * const *
+lattice_room_list_item_get_spaces(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
+	return (const gchar * const *)self->spaces;
+}
+
+/**
  * lattice_room_flags_get_trust:
  * @flags: a room's flags
  *

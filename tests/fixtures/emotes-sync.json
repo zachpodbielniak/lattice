@@ -1,0 +1,51 @@
+{
+  "next_batch": "e1",
+  "account_data": {
+    "events": [
+      {"type": "im.ponies.user_emotes", "content": {"pack": {"display_name": "Mine", "usage": ["emoticon"]}, "images": {"wave": {"url": "mxc://mock.test/wave", "body": "Waving"}, "evil": {"url": "https://evil.example/x.png"}}}},
+      {"type": "im.ponies.emote_rooms", "content": {"rooms": {"!other:mock.test": {"": {}}}}}
+    ]
+  },
+  "rooms": {
+    "join": {
+      "!emo:mock.test": {
+        "summary": {"m.joined_member_count": 2, "m.invited_member_count": 0},
+        "state": {
+          "events": [
+            {"type": "m.room.create", "state_key": "", "sender": "@alice:mock.test", "event_id": "$e0", "origin_server_ts": 100, "content": {"creator": "@alice:mock.test", "room_version": "11"}},
+            {"type": "m.room.member", "state_key": "@alice:mock.test", "sender": "@alice:mock.test", "event_id": "$e1", "origin_server_ts": 101, "content": {"membership": "join", "displayname": "Alice"}},
+            {"type": "m.room.power_levels", "state_key": "", "sender": "@alice:mock.test", "event_id": "$e2", "origin_server_ts": 102, "content": {"users": {"@alice:mock.test": 100}, "users_default": 0, "state_default": 50, "events_default": 0}},
+            {"type": "m.room.name", "state_key": "", "sender": "@alice:mock.test", "event_id": "$e3", "origin_server_ts": 103, "content": {"name": "Emotes"}},
+            {"type": "im.ponies.room_emotes", "state_key": "", "sender": "@alice:mock.test", "event_id": "$e4", "origin_server_ts": 104, "content": {"pack": {"display_name": "Room emoji"}, "images": {"blob": {"url": "mxc://mock.test/blob", "usage": ["emoticon"]}, "wave": {"url": "mxc://mock.test/roomwave", "usage": ["emoticon"]}}}},
+            {"type": "im.ponies.room_emotes", "state_key": "cats", "sender": "@alice:mock.test", "event_id": "$e5", "origin_server_ts": 105, "content": {"pack": {"display_name": "Cats", "usage": ["sticker"]}, "images": {"cat": {"url": "mxc://mock.test/cat", "info": {"mimetype": "image/png", "w": 128, "h": 128}}}}}
+          ]
+        },
+        "timeline": {"events": [
+          {"type": "m.room.message", "sender": "@bob:mock.test", "event_id": "$m1", "origin_server_ts": 200, "content": {"msgtype": "m.text", "body": "hi :blob:", "format": "org.matrix.custom.html", "formatted_body": "hi <img data-mx-emoticon src=\"mxc://mock.test/blob\" alt=\":blob:\" height=\"9999\" width=\"5000\">"}}
+        ], "limited": false}
+      },
+      "!other:mock.test": {
+        "summary": {"m.joined_member_count": 2, "m.invited_member_count": 0},
+        "state": {
+          "events": [
+            {"type": "m.room.create", "state_key": "", "sender": "@bob:mock.test", "event_id": "$o0", "origin_server_ts": 100, "content": {"creator": "@bob:mock.test", "room_version": "11"}},
+            {"type": "m.room.member", "state_key": "@alice:mock.test", "sender": "@alice:mock.test", "event_id": "$o1", "origin_server_ts": 101, "content": {"membership": "join"}},
+            {"type": "m.room.power_levels", "state_key": "", "sender": "@bob:mock.test", "event_id": "$o2", "origin_server_ts": 102, "content": {"users": {"@bob:mock.test": 100}, "users_default": 0, "state_default": 50, "events_default": 0}},
+            {"type": "im.ponies.room_emotes", "state_key": "", "sender": "@bob:mock.test", "event_id": "$o3", "origin_server_ts": 103, "content": {"pack": {"display_name": "Far away"}, "images": {"far": {"url": "mxc://mock.test/far"}}}}
+          ]
+        },
+        "timeline": {"events": [], "limited": false}
+      },
+      "!plain:mock.test": {
+        "summary": {"m.joined_member_count": 1, "m.invited_member_count": 0},
+        "state": {
+          "events": [
+            {"type": "m.room.create", "state_key": "", "sender": "@alice:mock.test", "event_id": "$p0", "origin_server_ts": 100, "content": {"creator": "@alice:mock.test", "room_version": "11"}},
+            {"type": "m.room.member", "state_key": "@alice:mock.test", "sender": "@alice:mock.test", "event_id": "$p1", "origin_server_ts": 101, "content": {"membership": "join"}}
+          ]
+        },
+        "timeline": {"events": [], "limited": false}
+      }
+    }
+  }
+}

@@ -14,6 +14,9 @@
 #include <gio/gio.h>
 #include "model/lattice-event-data.h"
 #include "render/lattice-rich-text.h"
+#include "model/lattice-thread.h"
+#include "model/lattice-poll.h"
+#include "render/lattice-location.h"
 
 G_BEGIN_DECLS
 
@@ -134,6 +137,11 @@ lattice_timeline_item_get_thread_root(
 	LatticeTimelineItem *self
 );
 
+LatticeThread *
+lattice_timeline_item_get_thread(
+	LatticeTimelineItem *self
+);
+
 GListModel *
 lattice_timeline_item_get_reactions(
 	LatticeTimelineItem *self
@@ -196,6 +204,16 @@ lattice_timeline_item_get_verification(
 
 const gchar *
 lattice_timeline_item_get_verification_detail(
+	LatticeTimelineItem *self
+);
+
+LatticeLocation *
+lattice_timeline_item_get_location(
+	LatticeTimelineItem *self
+);
+
+LatticePoll *
+lattice_timeline_item_get_poll(
 	LatticeTimelineItem *self
 );
 

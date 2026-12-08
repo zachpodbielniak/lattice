@@ -106,6 +106,21 @@ lattice_sticker_store_search(
 	guint                limit
 );
 
+GListModel *
+lattice_sticker_packs_search(
+	GListModel          *packs,
+	const gchar         *query,
+	LatticeStickerUsage  usage,
+	guint                limit
+);
+
+gchar *
+lattice_sticker_packs_render_emoticons(
+	GListModel  *packs,
+	const gchar *body,
+	const gchar *formatted
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_STICKER_STORE_H */

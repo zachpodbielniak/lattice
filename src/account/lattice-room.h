@@ -82,6 +82,10 @@ lattice_history_visibility_get_type(void) G_GNUC_CONST;
  * @LATTICE_ROOM_PERMISSION_BAN: ban and unban users
  * @LATTICE_ROOM_PERMISSION_REDACT_OTHERS: delete others' messages
  * @LATTICE_ROOM_PERMISSION_SEND_MESSAGE: send messages
+ * @LATTICE_ROOM_PERMISSION_MANAGE_SPACE: add rooms to or remove them from
+ *   this space (`m.space.child`)
+ * @LATTICE_ROOM_PERMISSION_UPGRADE: upgrade the room (`m.room.tombstone`)
+ * @LATTICE_ROOM_PERMISSION_SET_SERVER_ACL: change the server ACL
  *
  * What the signed-in user may do in a room, per its power levels.  The
  * server has the final say.  Append-only.
@@ -100,7 +104,10 @@ typedef enum
 	LATTICE_ROOM_PERMISSION_KICK,
 	LATTICE_ROOM_PERMISSION_BAN,
 	LATTICE_ROOM_PERMISSION_REDACT_OTHERS,
-	LATTICE_ROOM_PERMISSION_SEND_MESSAGE
+	LATTICE_ROOM_PERMISSION_SEND_MESSAGE,
+	LATTICE_ROOM_PERMISSION_MANAGE_SPACE,
+	LATTICE_ROOM_PERMISSION_UPGRADE,
+	LATTICE_ROOM_PERMISSION_SET_SERVER_ACL
 } LatticeRoomPermission;
 
 GType

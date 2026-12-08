@@ -93,6 +93,13 @@ lattice_media_decode_image(
 	GError **error
 );
 
+gboolean
+lattice_media_check_upload_size(
+	guint64  size,
+	guint64  limit,
+	GError **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_MEDIA_H */

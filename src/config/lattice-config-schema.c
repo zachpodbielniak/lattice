@@ -61,6 +61,8 @@ static const LatticeConfigOption schema[] = {
 	  "Show typing notifications from other users." },
 	{ "ui.show_hidden_events", B, NF, "false", NULL, 0, 0, NULL,
 	  "Show state events and events lattice cannot render (as their type)." },
+	{ "ui.thread_replies_in_timeline", B, NF, "false", NULL, 0, 0, NULL,
+	  "Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message." },
 	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enable interface animations (GTK)." },
 	{ "ui.tui", S, NF, NULL, NULL, 0, 0, NULL,

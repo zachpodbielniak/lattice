@@ -323,7 +323,7 @@ lattice_gtk_sidebar_update_status(
 	if (account == NULL)
 		line = g_strdup("");
 	else if (active != NULL && lattice_account_get_error(active) != NULL)
-		line = g_strdup_printf("%s Â· %s", state, lattice_account_get_error(active));
+		line = g_strdup_printf("%s \xc2\xb7 %s", state, lattice_account_get_error(active));
 	else
 		line = g_strdup(state);
 	adw_window_title_set_subtitle(ADW_WINDOW_TITLE(self->sidebar_title), line);
@@ -398,6 +398,7 @@ lattice_gtk_sidebar_bind(
 	                                 lattice_room_list_model_get_n_rooms(rooms) > 0 ? "rooms" : "empty");
 	(void)account;
 	lattice_gtk_sidebar_update_status(self);
+	lattice_gtk_spaces_bind(self);
 
 	/* the open room belongs to the previous list: close it if it is gone */
 	if (self->chat != NULL && self->chat->room_id != NULL)
@@ -479,6 +480,14 @@ lattice_gtk_sidebar_new(
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(self->room_view));
 	gtk_stack_add_named(GTK_STACK(self->room_stack), scroller, "rooms");
 	gtk_box_append(GTK_BOX(box), self->room_stack);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), box);
+	gtk_widget_set_hexpand(box, TRUE);
+	{
+		/* the spaces rail left of the list (hidden without spaces) */
+		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+
+		gtk_box_append(GTK_BOX(row), lattice_gtk_spaces_rail_new(self));
+		gtk_box_append(GTK_BOX(row), box);
+		adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), row);
+	}
 	return toolbar;
 }

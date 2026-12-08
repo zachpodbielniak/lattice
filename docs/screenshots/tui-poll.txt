@@ -1,0 +1,40 @@
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter rooms             │       Writing from my new phone; I have not verified this session yet, sorry! ⚠
+                            │       unverified session
+▌ Lattice Dev •       23:23 │
+▌ You: Pushing the scr…  2  │ You  21:44
+                            │       Looks great 🎉 Can someone share the release tarball? ✓
+  Weekend plans   Yesterday │       ❤️ 1
+  Dana Kim: In! I'll brin…  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+                            │
+  Alice Chen •        22:25 │ Alice Chen  22:02
+  From the hike last w…  4  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 22:05 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Matrix HQ           21:53 │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Eve Novak: you were…  @1  │ CI Bot  22:38
+                            │       ✅ Build #482 passed on main (3m 05s)
+  GTK Developers      20:41 │       seen by Carol Diaz
+  Eve Novak invit…  invite  │
+                            │ Bob Martin  22:56
+  Bob Martin •    Yesterday │       🚀 ✓
+  Bob Martin: New phone, …  │       seen by Alice Chen, Bob Martin
+                            │
+  Release notes   Yesterday │ Carol Diaz  23:05
+  CI Bot: lattice 0.2.0 r…  │       Two green builds in a row :lattice: :party: ✓
+                            │ 23:06 📊 Which code name for the 0.7 release? ✓
+                            │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+                            │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+                            │       6 votes · you voted  · /vote N
+                            │
+                            │ Bob Martin  23:10
+                            │       📍 Meetup: Brandenburg Gate ✓
+                            │       52.51628° N, 13.37770° E
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
+                            │
+                            │ You  23:23
+                            │       Pushing the screenshots now. Did the CI runner come back? ✓
+                            │       ✗ not sent  R retry · X discard
+                            │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
+                            │    i to write, ? for help
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help

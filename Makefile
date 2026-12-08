@@ -46,6 +46,7 @@ LIB_SOURCES = \
 	src/render/lattice-text.c \
 	src/render/lattice-blurhash.c \
 	src/render/lattice-emoji.c \
+	src/render/lattice-location.c \
 	src/render/lattice-emoji-table.c \
 	src/model/lattice-list-diff.c \
 	src/model/lattice-chat-run.c \
@@ -58,8 +59,13 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-item.c \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
+	src/model/lattice-poll.c \
+	src/model/lattice-thread.c \
+	src/model/lattice-demo-threads.c \
 	src/model/lattice-chat-controller.c \
+	src/model/lattice-chat-actions.c \
 	src/model/lattice-demo-source.c \
+	src/model/lattice-demo-polls.c \
 	src/media/lattice-media.c \
 	src/security/lattice-qr.c \
 	src/security/lattice-device.c \
@@ -75,7 +81,14 @@ LIB_SOURCES = \
 	src/account/lattice-account-manager.c \
 	src/account/lattice-account-admin.c \
 	src/account/lattice-qr-login.c \
+	src/account/lattice-account-emotes.c \
+	src/account/lattice-space.c \
+	src/account/lattice-room-preview.c \
+	src/account/lattice-moderation.c \
+	src/account/lattice-account-threads.c \
 	src/export/lattice-export.c \
+	src/bridge/lattice-bridge-threads.c \
+	src/bridge/lattice-bridge-polls.c \
 	src/bridge/lattice-event-convert.c \
 	src/bridge/lattice-matrix-bridge.c
 
@@ -105,9 +118,12 @@ PUBLIC_HEADERS = \
 	src/render/lattice-text.h \
 	src/render/lattice-blurhash.h \
 	src/render/lattice-emoji.h \
+	src/render/lattice-location.h \
 	src/model/lattice-chat-run.h \
 	src/model/lattice-follow.h \
 	src/model/lattice-event-data.h \
+	src/model/lattice-poll.h \
+	src/model/lattice-thread.h \
 	src/model/lattice-timeline-item.h \
 	src/model/lattice-timeline-model.h \
 	src/model/lattice-composer-completion.h \
@@ -130,7 +146,12 @@ PUBLIC_HEADERS = \
 	src/account/lattice-account.h \
 	src/account/lattice-account-manager.h \
 	src/account/lattice-account-admin.h \
+	src/account/lattice-account-threads.h \
 	src/account/lattice-qr-login.h \
+	src/account/lattice-account-emotes.h \
+	src/account/lattice-space.h \
+	src/account/lattice-room-preview.h \
+	src/account/lattice-moderation.h \
 	src/export/lattice-export.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
@@ -395,12 +416,28 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-media.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_EXPORT=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-export.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_SPACE='!space-lattice:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-spaces.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_SPACE='!space-lattice:lattice.demo' LATTICE_SCREENSHOT_SPACE_BROWSE=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-space-browser.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_THREADS=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-threads.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-poll.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape N' docs/screenshots/tui-notifications.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape P j j Enter' --keys 'P j j b' \
+		docs/screenshots/tui-spaces.txt -- env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape T' --keys 'Enter' docs/screenshots/tui-threads.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-chat-demo.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x40 docs/screenshots/tui-poll.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-login.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --backend tui

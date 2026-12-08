@@ -112,8 +112,15 @@ lattice_tui_rooms_draw(
 	g_autofree gchar *title = NULL;
 
 	lattice_tui_fill(0, 0, height, width, PAIR_SIDEBAR);
-	title = g_strdup_printf(" lattice");
-	lattice_tui_draw_text(0, 0, width, title, A_BOLD, PAIR_SIDEBAR);
+	{
+		/* the space filter, if any, names the space */
+		const gchar *space = lattice_room_list_model_get_space(self->rooms);
+		LatticeRoomListItem *item = (space != NULL) ? lattice_room_list_model_lookup(self->rooms, space) : NULL;
+
+		title = (item != NULL) ? g_strdup_printf(" lattice \xc2\xb7 %s", lattice_room_list_item_get_name(item))
+		                       : g_strdup(" lattice");
+	}
+	lattice_tui_draw_text(0, 0, lattice_app_get_demo(self->app) ? width - 7 : width, title, A_BOLD, PAIR_SIDEBAR);
 	if (lattice_app_get_demo(self->app))
 		lattice_tui_draw_text(0, width - 6, 5, "demo", A_NORMAL, PAIR_SIDEBAR_DIM);
 

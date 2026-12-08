@@ -158,6 +158,12 @@ lattice_app_get_members(
 	const gchar *room_id
 );
 
+GListModel *
+lattice_app_get_live_locations(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
 LatticeChatController *
 lattice_app_get_chat_controller(
 	LatticeApp  *self,
@@ -255,6 +261,65 @@ lattice_app_download_media_finish(
 	GAsyncResult  *result,
 	gchar        **mimetype,
 	GError       **error
+);
+
+GListModel *
+lattice_app_get_threads(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+void
+lattice_app_refresh_threads(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+LatticeTimelineModel *
+lattice_app_get_thread_timeline(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+);
+
+LatticeChatController *
+lattice_app_get_thread_controller(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+);
+
+void
+lattice_app_mark_thread_read(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+);
+
+gboolean
+lattice_app_can_load_older_thread(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+);
+
+void
+lattice_app_load_older_thread(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+);
+
+GListModel *
+lattice_app_get_sticker_packs(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeStickerUsage  usage
+);
+
+guint64
+lattice_app_get_upload_limit(
+	LatticeApp *self
 );
 
 G_END_DECLS

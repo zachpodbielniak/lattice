@@ -331,7 +331,7 @@ lattice_tui_rebind_rooms(
 	lattice_tui_queue_redraw(self);
 }
 
-/* /directory and /export: the overlays draw them; the sync bridge runs the rest. */
+/* /directory, /export and /sticker: the frontend runs them; the sync bridge runs the rest. */
 static gboolean
 on_room_command(
 	LatticeChatController *controller,
@@ -340,9 +340,18 @@ on_room_command(
 	gpointer               user_data
 ){
 	(void)controller;
+	if (lattice_tui_thread_command(LATTICE_TUI_BACKEND(user_data), command, argument))
+		return TRUE;
+	if (lattice_tui_spaces_command(LATTICE_TUI_BACKEND(user_data), command, argument))
+		return TRUE;
 	if (g_strcmp0(command, "export") == 0)
 	{
 		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "sticker") == 0)
+	{
+		lattice_tui_sticker_command(LATTICE_TUI_BACKEND(user_data), argument);
 		return TRUE;
 	}
 	if (g_strcmp0(command, "directory") != 0)
@@ -352,21 +361,23 @@ on_room_command(
 }
 
 /*
- * lattice_tui_open_room:
+ * open_view:
  *
- * Shows @room_id: its timeline, controller and draft.  The previous
- * room's draft is saved first.
+ * Shows @room_id (or, with @root_id, one of its threads): its timeline,
+ * controller and draft.  The previous room's draft is saved first.
  */
-void
-lattice_tui_open_room(
+static void
+open_view(
 	LatticeTuiBackend *self,
-	const gchar       *room_id
+	const gchar       *room_id,
+	const gchar       *root_id
 ){
 	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
 	LatticeConfig *config;
 	g_autofree gchar *format = NULL;
 
-	if (g_strcmp0(room_id, self->room_id) == 0)
+	if (g_strcmp0(room_id, self->room_id) == 0 && g_strcmp0(root_id, self->thread_root) == 0)
 		return;
 	if (self->room_id != NULL)
 		lattice_app_set_typing(self->app, self->room_id, FALSE);
@@ -377,10 +388,21 @@ lattice_tui_open_room(
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
 	g_clear_pointer(&self->room_id, g_free);
+	g_clear_pointer(&self->thread_root, g_free);
 	g_clear_object(&self->completion_items);
 
-	timeline = lattice_app_get_timeline(self->app, room_id);
-	if (timeline == NULL)
+	/* a room's timeline, or one thread of it (the thread view) */
+	if (root_id != NULL)
+	{
+		timeline = lattice_app_get_thread_timeline(self->app, room_id, root_id);
+		controller = lattice_app_get_thread_controller(self->app, room_id, root_id);
+	}
+	else
+	{
+		timeline = lattice_app_get_timeline(self->app, room_id);
+		controller = (timeline != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	}
+	if (timeline == NULL || controller == NULL)
 	{
 		lattice_tui_queue_redraw(self);
 		return;
@@ -391,8 +413,9 @@ lattice_tui_open_room(
 	self->show_receipts = lattice_config_get_boolean(config, "ui.show_read_receipts");
 
 	self->room_id = g_strdup(room_id);
+	self->thread_root = g_strdup(root_id);
 	self->timeline = g_object_ref(timeline);
-	self->controller = g_object_ref(lattice_app_get_chat_controller(self->app, room_id));
+	self->controller = g_object_ref(controller);
 	g_signal_handlers_disconnect_by_func(self->controller, on_room_command, self);
 	g_signal_connect(self->controller, "room-command", G_CALLBACK(on_room_command), self);
 	self->timeline_changed_id = g_signal_connect_after(timeline, "items-changed",
@@ -408,9 +431,49 @@ lattice_tui_open_room(
 	lattice_composer_completion_set_emoji_enabled(self->completion,
 	                                              lattice_config_get_boolean(config, "composer.emoji_completion"));
 	lattice_tui_composer_load_draft(self);
-	/* plugins' room_opened hook and the read marker */
-	lattice_app_open_room(self->app, room_id);
+	if (root_id != NULL)
+		lattice_app_mark_thread_read(self->app, room_id, root_id);
+	else
+		/* plugins' room_opened hook and the read marker */
+		lattice_app_open_room(self->app, room_id);
 	lattice_tui_queue_redraw(self);
+}
+
+/*
+ * lattice_tui_open_room:
+ *
+ * Shows @room_id: its timeline, controller and draft.  The previous
+ * room's draft is saved first.
+ */
+void
+lattice_tui_open_room(
+	LatticeTuiBackend *self,
+	const gchar       *room_id
+){
+	open_view(self, room_id, NULL);
+}
+
+/*
+ * lattice_tui_open_thread:
+ *
+ * Shows the thread of @root_id in @room_id in the main pane: the thread
+ * view, and a composer whose messages are replies in the thread (no
+ * draft).  Esc returns to the room.
+ */
+void
+lattice_tui_open_thread(
+	LatticeTuiBackend *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+){
+	if (room_id == NULL || root_id == NULL)
+		return;
+	if (lattice_app_get_thread_timeline(self->app, room_id, root_id) == NULL)
+	{
+		lattice_tui_set_status(self, "that message cannot start a thread");
+		return;
+	}
+	open_view(self, room_id, root_id);
 }
 
 /* ── help ────────────────────────────────────────────────────────────── */
@@ -432,11 +495,16 @@ static const gchar *const help_vi[] = {
 	"  E                   security & privacy (sessions, recovery, backup)",
 	"  V                   open a verification request",
 	"  N                   notification rules (switches, keywords, this room)",
+	"  T                   threads of this room (Enter opens; Esc in a thread: back)",
+	"  P                   spaces: filter the room list, browse a space (b), join",
 	"  message badges: \xe2\x9c\x93 verified  \xe2\x9a\xa0 not confirmed  \xe2\x9c\x97 undecryptable",
 	"  t                   next theme (saved)",
 	"  ?                   this help;  q quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
 	"  /createroom /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
+	"  /thread (reply in a thread on the newest message) /threads",
+	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
+	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
 	"Insert mode (Esc returns to normal)",
 	"  Enter send, Alt+Enter new line, Tab complete",
 	"  Left Right Home End Backspace Del ^W ^U ^K",
@@ -457,10 +525,15 @@ static const gchar *const help_emacs[] = {
 	"  Alt+i room info   Alt+a accounts   Alt+s settings   Alt+t theme",
 	"  Alt+E security & privacy   Alt+V verification request",
 	"  Alt+N notification rules (switches, keywords, this room)",
+	"  Alt+T threads of this room (Enter opens; Esc in a thread: back)",
+	"  Alt+P spaces: filter the room list, browse a space (b), join",
 	"  Esc                  cancel reply or edit",
 	"  F1 this help;  ^C quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
 	"  /createroom /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
+	"  /thread (reply in a thread on the newest message) /threads",
+	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
+	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
 	NULL
 };
 
@@ -543,10 +616,15 @@ draw(
 	else if (self->room_id != NULL)
 	{
 		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, self->room_id);
+		g_autofree gchar *live = NULL;
 
 		if (typing != NULL)
 			lattice_tui_draw_text(self->rows - 1 - composer_h - 1, main_x + 2, main_w - 4, typing, A_NORMAL,
 			                      PAIR_DIM);
+		/* nobody typing: the room's live-location shares (lattice-tui-poll.c) */
+		else if ((live = lattice_tui_live_line(self)) != NULL)
+			lattice_tui_draw_text(self->rows - 1 - composer_h - 1, main_x + 2, main_w - 4, live, A_NORMAL,
+			                      PAIR_ACCENT);
 	}
 	cursor_col = lattice_tui_composer_draw(self, self->rows - 1 - composer_h, main_x + 1, main_w - 2);
 	lattice_tui_completion_draw(self, self->rows - 2 - composer_h, main_x + 1, main_w - 2);
@@ -554,10 +632,11 @@ draw(
 	/* the status line */
 	account = lattice_app_get_account_label(self->app);
 	room = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
-	left = g_strdup_printf(" %s \xe2\x94\x82 %s \xe2\x94\x82 %s \xe2\x94\x82 %s",
+	left = g_strdup_printf(" %s \xe2\x94\x82 %s \xe2\x94\x82 %s%s \xe2\x94\x82 %s",
 	                       account != NULL ? account : "not signed in",
 	                       lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)),
 	                       room != NULL ? lattice_room_list_item_get_name(room) : "no room",
+	                       self->thread_root != NULL ? " \xe2\x96\xb8 thread" : "",
 	                       lattice_theme_get_label(theme));
 	if (self->status != NULL)
 		right = g_strdup_printf("%s ", self->status);
@@ -794,7 +873,17 @@ cancel_mode(
 		return FALSE;
 	editing = lattice_chat_controller_get_editing(self->controller) != NULL;
 	if (!editing && lattice_chat_controller_get_reply_to(self->controller) == NULL)
+	{
+		/* nothing to cancel in a thread: back to its room */
+		if (self->thread_root != NULL)
+		{
+			g_autofree gchar *room_id = g_strdup(self->room_id);
+
+			lattice_tui_open_room(self, room_id);
+			return TRUE;
+		}
 		return FALSE;
+	}
 	lattice_chat_controller_cancel(self->controller);
 	if (editing)
 		lattice_tui_composer_set_text(self, "");
@@ -940,6 +1029,8 @@ handle_key(
 			case 'E': lattice_tui_security_open(self); return TRUE;
 			case 'V': lattice_tui_verify_open(self); return TRUE;
 			case 'N': lattice_tui_notifications_open(self); return TRUE;
+			case 'T': lattice_tui_threads_open(self); return TRUE;
+			case 'P': lattice_tui_spaces_open(self); return TRUE;
 			default: break;
 			}
 		}
@@ -1015,6 +1106,8 @@ handle_key(
 	case 'E': lattice_tui_security_open(self); break;
 	case 'V': lattice_tui_verify_open(self); break;
 	case 'N': lattice_tui_notifications_open(self); break;
+	case 'T': lattice_tui_threads_open(self); break;
+	case 'P': lattice_tui_spaces_open(self); break;
 	case 27: cancel_mode(self); break;
 	default: break;
 	}
@@ -1306,6 +1399,7 @@ lattice_tui_backend_finalize(
 	self = LATTICE_TUI_BACKEND(object);
 	g_free(self->status);
 	g_free(self->room_id);
+	g_free(self->thread_root);
 	g_free(self->history_saved);
 	g_string_free(self->filter, TRUE);
 	g_string_free(self->line, TRUE);

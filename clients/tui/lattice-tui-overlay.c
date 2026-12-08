@@ -847,6 +847,12 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_ACCOUNT_ADMIN:
 		lattice_tui_qr_login_draw(self);
 		break;
+	case TUI_OVERLAY_THREADS:
+		lattice_tui_threads_draw(self);
+		break;
+	case TUI_OVERLAY_SPACES:
+		lattice_tui_spaces_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -892,6 +898,10 @@ lattice_tui_overlay_key(
 	case TUI_OVERLAY_QR_LOGIN:
 	case TUI_OVERLAY_ACCOUNT_ADMIN:
 		return lattice_tui_qr_login_key(self, ch, function_key);
+	case TUI_OVERLAY_THREADS:
+		return lattice_tui_threads_key(self, ch, function_key);
+	case TUI_OVERLAY_SPACES:
+		return lattice_tui_spaces_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;

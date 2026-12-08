@@ -49,6 +49,7 @@ typedef struct
 	gchar          *messages_body; /* /messages answer (back-pagination) */
 	guint           fail_sends;    /* answer this many sends with 403 */
 	GBytes         *last_upload;   /* the raw body of the last upload */
+	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
 } ThServer;
 
@@ -227,6 +228,23 @@ th_sync_idle(
 
 	q = g_hash_table_lookup(th->sync, token);
 	return q != NULL && q->pending != NULL && g_queue_is_empty(&q->bodies);
+}
+
+/* GET /versions: th->versions_body when a test set one (unstable features). */
+static void
+th_versions_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th;
+
+	(void)mock;
+	(void)request;
+	th = user_data;
+	th_respond(msg, 200, (th->versions_body != NULL) ? th->versions_body
+	                                                 : "{\"versions\":[\"v1.11\",\"v1.12\"]}");
 }
 
 /* POST /login: password and token logins for the two users. */
@@ -424,8 +442,7 @@ th_server_new(
 	th->oidc = oidc;
 	base = mock_homeserver_get_url(th->mock);
 
-	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/versions", 200,
-	                             "{\"versions\":[\"v1.11\",\"v1.12\"]}", NULL, NULL);
+	mock_homeserver_add_handler(th->mock, "GET", "/_matrix/client/versions", th_versions_handler, th);
 	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/login", 200,
 	                             "{\"flows\":[{\"type\":\"m.login.password\"},{\"type\":\"m.login.sso\"},"
 	                             "{\"type\":\"m.login.token\"}]}", NULL, NULL);
@@ -504,6 +521,7 @@ th_server_free(
 	g_hash_table_unref(th->sync);
 	g_free(th->oidc_device);
 	g_free(th->messages_body);
+	g_free(th->versions_body);
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
 	g_free(th);
 }

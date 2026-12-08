@@ -104,7 +104,7 @@ Completion in the composer. Cursors are *character* offsets (as =GtkTextIter= co
   - commands by prefix from the built-in list (=me=, =shrug=, =tableflip=, =unflip=, =lenny=, =plain=, =spoiler=, =join=, =leave=, =invite=, =kick=, =ban=, =unban=, =topic=, =roomname=, =nick=, =myroomnick=, =msg=, =ignore=, =unignore=) or a list set with =set_commands()=;
   - members from =set_members()= — any =GListModel= whose items have string properties =user-id= and =display-name= (objects without them are skipped) — ranked: a word of the display name starts with the query, then the user id does, then either contains it; case-folded; the replacement is the user id, which the Markdown renderer turns into a mention link;
   - rooms from =set_rooms()= (a =LatticeRoomListModel= fits) with a canonical alias, ranked by name and alias likewise; the replacement is the alias;
-  - emoji from =lattice_emoji_search()=, unless =set_emoji_enabled(FALSE)= (=composer.emoji_completion=).
+  - emoji from =lattice_emoji_search()=, unless =set_emoji_enabled(FALSE)= (=composer.emoji_completion=); custom emoji of =set_custom_emoji(packs)= first (=LATTICE_COMPLETION_KIND_CUSTOM_EMOJI=, see [[file:../stickers/index.org][stickers]]).
   At most =max= (=LATTICE_COMPLETION_MAX_RESULTS=, 50, when 0).
 - *Insertion* (=lattice_composer_completion_apply(text, cursor, item, &new_cursor)=): the trigger and query are replaced by the replacement and a space (unless a space already follows); text after the cursor is kept; the new cursor is after the space.
 
@@ -157,6 +157,16 @@ What the composer's actions do in one room; both frontends hand it their text an
 
 Relations are intents only: the timeline changes when the server's echo arrives. Modes: =_set_reply_to(event_id)= (refused for rows that cannot be replied to), =_start_edit(event_id, &text)= and =_start_edit_last(&text)= (Up in an empty composer), =_cancel()= (Escape), =_describe_mode()= for the banner. =_update_completion(completion)= gives =LatticeComposerCompletion= exactly the commands the controller runs.
 
+* LatticeThread (lattice-thread.h)
+
+One thread of a room (=m.thread=), live: who wrote the root and its first line, the reply count, the newest reply (sender, line, time), whether the user took part, and the unread and highlight counts. One object is shared by the room's thread list (=lattice_app_get_threads()=, newest activity first) and the root row of the timeline (=LatticeTimelineItem:thread=, registered with =lattice_timeline_model_set_thread()=; the model re-announces the root row on =LatticeThread::changed=). =lattice_thread_describe()= is the summary both frontends draw ("3 replies · Bob: sounds good").
+
+A thread view is a separate =LatticeTimelineModel= (=lattice_app_get_thread_timeline()=): the root first, then the replies oldest first, with the same rows, edits, reactions and local echoes as a room. Its =LatticeChatController= (=lattice_app_get_thread_controller()=) has =thread-root= set: every message it sends is a reply in the thread (=LatticeEventData.thread_root=), an explicit reply target becomes a rich reply inside the thread. Thread replies stay out of the room's main timeline unless =ui.thread_replies_in_timeline= is on.
+
+* Polls, locations and live location (lattice-poll.h, lattice-location.h)
+
+A POLL row carries a live =LatticePoll= (=lattice_timeline_item_get_poll()=, registered by its source with =lattice_timeline_model_set_poll()=; the row is re-announced on =LatticePoll::changed=) and a LOCATION row a =LatticeLocation= built from its validated =geo:= URI (=lattice_timeline_item_get_location()=). The library decides labels, visibility of results, what a click votes, who may end a poll, how coordinates read and which link opens a map; the chat controller sends polls, votes, ends, pins and live shares (=::poll=, =::location=, =/poll=, =/vote=, =/endpoll=, =/location=). Details: [[file:polls-location.org][polls-location.org]].
+
 * LatticeMember (lattice-member.h)
 
 A room member: =user-id=, =display-name= (control-stripped, capped, the user id when empty), =avatar-mxc=. The completion's =set_members()= takes a =GListModel= of them; the frontends use them for "Seen by" names.
@@ -168,6 +178,8 @@ The offline demo account (=lattice --demo=, =LATTICE_DEMO=1=, =lattice_app_activ
 - rooms: the showcase =Lattice Dev= (encrypted, favourite, first), a DM with two unread, =Weekend plans= (favourite), =Matrix HQ= (twelve unread, one mention), another DM, an invitation (=GTK Developers=) and a low-priority bot room, each with members;
 - the showcase room: several senders, runs across the day boundary, a reply, an edit, reactions (some the own user's), an image with a BlurHash, a file, an emote, notices, a Markdown code block, a big-emoji message, a message from an unverified device, the unread marker, read receipts, and an own message that failed to send.
 
+The showcase room has two threads: a finished review discussion under Alice's request from yesterday (three replies) and today's thread under our question (two replies, one unread that mentions us). A thread controller's messages are confirmed into the thread view and its summary.
+
 =lattice_demo_source_attach(controller)= makes it play the server: messages are confirmed after =LATTICE_DEMO_ACK_DELAY_MS= (the echo becomes =SENT= in place and the room's preview follows), relations are echoed back on the next idle. Nothing reaches the network.
 
 * Tests
@@ -177,6 +189,7 @@ The offline demo account (=lattice --demo=, =LATTICE_DEMO=1=, =lattice_app_activ
 | =test-model-timeline= | runs and dividers on append and prepend, divider identity, state events breaking runs, duplicates, edits (sender check, order, pending), redactions, reactions (distinct senders, mine, redaction, redaction before the reaction, pending, control characters), the pending bound, local echo (in-place takeover, failure), the unread marker and receipts, reply previews (late target, edit, redaction, removal), sanitized content in items, decryption by replace, 600 random operations; every signal through the spy |
 | =test-model-room-list= | ordering tiers and ties, moves, in-place updates, no-op updates, removal, every filter, spaces, case-folded search, items and name fallbacks, hostile names |
 | =test-model-completion= | trigger detection (cursor in the middle, unicode before the trigger, hostile input), insertion, commands, ranked members, rooms, emoji lookup, expansion and search |
+| =test-threads= | =LatticeThread= (setters, cleaning, =::changed=, ordering), the demo's threads, and threads from sync against the mock homeserver (see [[file:../bridge/index.org][bridge]]) |
 | =test-model-draft-store= | default path, exact round trip of hostile text, =0600= / =0700=, deterministic output, caps and refusals, damaged and oversized files, an unwritable path |
 | =test-chat-controller= | plain sends and the echo taken over, Markdown, =composer.markdown= off, the built-in commands (case, =//=, paths, unknown), completion offers only runnable commands, refusals (empty, whitespace, invalid UTF-8, one byte over the cap and exactly at it), the =before_send= chain with Lua test plugins (rewrite, veto, a plugin command's output), reply and edit modes, reactions toggled and redactions, retry, attachments; the shared text helpers =activity_label= and =sender_hue= |
 | =test-demo-source= | the demo's rooms, flags and counts; every row kind in the showcase; the reply and the edit; the failed echo; the pretend server confirming a message and a retry, and echoing a reaction; =LatticeApp='s demo accessors and =LATTICE_DEMO= |

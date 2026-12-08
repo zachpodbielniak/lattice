@@ -263,6 +263,7 @@ lattice_event_data_copy(
 	copy->media_mimetype = g_strdup(data->media_mimetype);
 	copy->media_blurhash = g_strdup(data->media_blurhash);
 	copy->verification_detail = g_strdup(data->verification_detail);
+	copy->geo_uri = g_strdup(data->geo_uri);
 	return copy;
 }
 
@@ -293,6 +294,7 @@ lattice_event_data_free(
 	g_free(data->media_mimetype);
 	g_free(data->media_blurhash);
 	g_free(data->verification_detail);
+	g_free(data->geo_uri);
 	g_free(data);
 }
 
@@ -470,4 +472,21 @@ lattice_event_data_set_verification_detail(
 ){
 	g_return_if_fail(data != NULL);
 	replace_string(&data->verification_detail, detail);
+}
+
+/**
+ * lattice_event_data_set_geo_uri:
+ * @data: event data
+ * @geo_uri: (nullable): the location of a LOCATION row, a `geo:` URI
+ *
+ * Sets the location (the timeline item validates it again before it is
+ * drawn).
+ */
+void
+lattice_event_data_set_geo_uri(
+	LatticeEventData *data,
+	const gchar      *geo_uri
+){
+	g_return_if_fail(data != NULL);
+	replace_string(&data->geo_uri, geo_uri);
 }

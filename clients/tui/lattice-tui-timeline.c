@@ -61,6 +61,12 @@ style_to_curses(
 	}
 	if ((style & LATTICE_TEXT_STYLE_SPOILER) != 0)
 		*attr |= A_REVERSE;
+	/* a custom emoji: its :shortcode:, set apart (no image in a text cell) */
+	if ((style & LATTICE_TEXT_STYLE_EMOTE) != 0)
+	{
+		*attr |= A_BOLD;
+		*pair = PAIR_MENTION;
+	}
 }
 
 static void
@@ -279,6 +285,12 @@ body_segs(
 	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
 		base_pair = PAIR_DIM;
 		break;
+	case LATTICE_TIMELINE_ITEM_KIND_POLL:
+	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
+		/* the question / description, bold, after a marker (lattice-tui-poll.c) */
+		add_text(segs, lattice_tui_poll_prefix(item), A_BOLD, PAIR_ACCENT);
+		base_attr = A_BOLD;
+		break;
 	default:
 		break;
 	}
@@ -409,6 +421,8 @@ layout_item(
 	segs = body_segs(self, item);
 	append_meta(segs, item);
 	lattice_tui_wrap(out, segs, width, gutter, gutter);
+	/* a poll's answers, a location's coordinates and link */
+	lattice_tui_poll_lines(self, item, width, gutter, out);
 
 	/* a continuation puts its time in the gutter of its first line */
 	if (!lattice_timeline_item_get_run_start(item) && first_body < out->len)
@@ -483,6 +497,26 @@ layout_item(
 			if (i > 0)
 				lattice_tui_line_add(line, "  ", A_NORMAL, PAIR_VIEW);
 			lattice_tui_line_add(line, chip, mine ? A_BOLD : A_NORMAL, mine ? PAIR_ACCENT : PAIR_DIM);
+		}
+		g_ptr_array_add(out, line);
+	}
+
+	/* a thread under its root: "↳ 3 replies · Bob: …  (2 new)"; T lists threads */
+	if (self->thread_root == NULL && lattice_timeline_item_get_thread(item) != NULL &&
+	    lattice_thread_get_reply_count(lattice_timeline_item_get_thread(item)) > 0)
+	{
+		LatticeThread *thread = lattice_timeline_item_get_thread(item);
+		g_autofree gchar *summary = lattice_thread_describe(thread);
+		g_autofree gchar *text = g_strdup_printf("\xe2\x86\xb3 %s", summary);
+		TuiLine *line = lattice_tui_line_new(gutter);
+
+		lattice_tui_line_add(line, text, A_NORMAL, PAIR_LINK);
+		if (lattice_thread_get_unread_count(thread) > 0)
+		{
+			g_autofree gchar *n = g_strdup_printf("  %u new", lattice_thread_get_unread_count(thread));
+
+			lattice_tui_line_add(line, n, A_BOLD,
+			                     lattice_thread_get_highlight_count(thread) > 0 ? PAIR_BADGE_HIGHLIGHT : PAIR_BADGE);
 		}
 		g_ptr_array_add(out, line);
 	}
@@ -574,6 +608,10 @@ lattice_tui_timeline_draw(
 
 		lattice_tui_draw_text(top, x + 1, width - 2 - right, lattice_room_list_item_get_name(room), A_BOLD, PAIR_HEADER);
 		used = 1 + lattice_tui_text_width(lattice_room_list_item_get_name(room));
+		/* a thread view says so instead of the topic */
+		if (self->thread_root != NULL)
+			topic = self->vi ? "thread \xe2\x80\x94 Esc back to the room, T all threads"
+			                 : "thread \xe2\x80\x94 Esc back to the room, Alt+T all threads";
 		if (topic != NULL && used + 4 < width - right)
 		{
 			g_autofree gchar *cut = lattice_tui_ellipsize(topic, width - used - 4 - right);

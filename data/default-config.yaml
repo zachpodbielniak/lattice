@@ -71,6 +71,10 @@ ui:
   # type: boolean, default: false
   show_hidden_events: false
 
+  # Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message.
+  # type: boolean, default: false
+  thread_replies_in_timeline: false
+
   # Enable interface animations (GTK).
   # type: boolean, default: true
   animations: true

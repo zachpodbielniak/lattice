@@ -4,7 +4,7 @@
 #+created: 2026-12-07
 #+updated: 2026-12-07
 
-*Status: library implemented (M4).* =LatticeSticker=, =LatticeStickerPack= and =LatticeStickerStore= load local packs, parse and build MSC2545 JSON, import packs from a directory or a =.zip=, and answer shortcode completion; =test-sticker= covers them. Not yet: the pickers in the frontends, uploading images and publishing packs (both need the sync layer, M1), and fetching room packs.
+*Status: done in the library and both frontends.* =LatticeSticker=, =LatticeStickerPack= and =LatticeStickerStore= load local packs, parse and build MSC2545 JSON, import packs from a directory or a =.zip=, and answer shortcode completion (=test-sticker=). Each account turns matrix-glib's =MatrixEmotePack= sources (the user's pack, the room's packs, the rooms enabled everywhere) into =LatticeStickerPack= objects, publishes local packs to the account or a room and enables room packs everywhere (=lattice-account-emotes.h=, =test-emotes=). Custom emoji are completed and sent inline and drawn inline in GTK; the sticker picker (GTK) and =/sticker= (both frontends) offer local and server packs.
 
 * Sources
 
@@ -14,7 +14,7 @@ lattice offers images from two kinds of pack, merged in one store (=lattice_app_
    - =im.ponies.user_emotes= (=LATTICE_STICKER_EVENT_USER_EMOTES=) in the user's account data: the personal pack, synced across the user's devices;
    - =im.ponies.room_emotes= (=LATTICE_STICKER_EVENT_ROOM_EMOTES=) state events, one per state key: packs published by a room;
    - =im.ponies.emote_rooms= (=LATTICE_STICKER_EVENT_EMOTE_ROOMS=) in account data: rooms whose packs the user enabled everywhere.
-   The sync layer parses each with =lattice_sticker_pack_new_from_msc2545_json()= and adds it with =lattice_sticker_store_add_pack()=. Room packs are offered when =stickers.show_room_packs= is true (default).
+   matrix-glib parses and validates them (=MatrixEmotePack=, de-duplicated, filtered by usage); the account converts each into a =LatticeStickerPack= (=lattice_account_get_emote_packs(account, room_id)=, see below). Room packs are offered when =stickers.show_room_packs= is true (default); with it off, only the user's personal pack is.
 2. *Local packs*: directories under =$XDG_DATA_HOME/lattice/stickers/= (usually =~/.local/share/lattice/stickers/=), then each entry of =stickers.dirs=. Loaded lazily (=lattice_sticker_store_load()=, or the first search); the first pack with a given id wins. Local packs are never published unless the user uploads them into a Matrix pack.
 
 Each image has a shortcode and a usage: =sticker= (sent as an =m.sticker= event), =emoticon= (inline custom emoji in a formatted body), or both (=LatticeStickerUsage=). An image's own usage overrides the pack's; =lattice_sticker_pack_get_sticker_usage()= gives the effective one.
@@ -95,9 +95,31 @@ The content must be an object with an =images= object; anything else fails with 
 - Everything is assembled in a private staging directory (=.import-XXXXXX=, mode =0700=) beside the target and renamed into place; nothing is left behind on failure.
 - A =.zip= is read entry by entry (zip format only): only regular files, no absolute paths, no =..= (refused with =LATTICE_ERROR_DENIED=, nothing written), hidden files and =__MACOSX= skipped, entries flattened to their base names (duplicates refused), at most 2002 entries, each within =stickers.max_size_kb= (=pack.yaml= 64 KiB) and 64 MiB in all.
 
+* Packs from the server
+
+=lattice_account_get_emote_packs(account, room_id)= is a live =GListModel= of =LatticeStickerPack= per room (made on first use, kept, updated in place when =im.ponies.user_emotes= / =im.ponies.emote_rooms= account data or a watched room's =im.ponies.room_emotes= state changes; empty while signed out). Its order is matrix-glib's: the user's pack, the room's packs, then the room packs enabled everywhere. Each pack is matrix-glib's content parsed again by =lattice_sticker_pack_new_from_msc2545_json()=, so lattice's own rules apply on top of matrix-glib's (mxc:// images only, shortcode charset, image and JSON caps); =lattice_sticker_pack_get_source()= (=LOCAL=, =USER=, =ROOM=), =get_room_id()= and =get_state_key()= say where it came from. Room packs get the id =room-= plus 16 hex characters of SHA-256(room id, state key); the personal pack is =user=. No matrix-glib type appears in the API.
+
+=lattice_app_get_sticker_packs(app, room_id, usage)= is what a picker offers: the sticker store's local packs, then the active account's packs (or the demo's), keeping packs with at least one image of =usage=. The account's model is also given to each =LatticeChatController= of the room (=lattice_chat_controller_set_custom_emoji()=), which hands it to =LatticeComposerCompletion= in =update_completion()=.
+
+** Publishing and enabling
+
+| Call | Effect |
+|------+--------|
+| =lattice_account_publish_sticker_pack_async(account, pack, NULL, NULL)= | the pack as the user's personal pack (=im.ponies.user_emotes= account data; replaces the old one) |
+| =lattice_account_publish_sticker_pack_async(account, pack, room_id, state_key)= | a room pack (=im.ponies.room_emotes= state with =state_key=); refused with =LATTICE_ERROR_DENIED=, before anything is uploaded, without the power to send that state (=lattice_account_can_publish_room_pack()=) |
+| =lattice_account_set_emote_room_enabled_async(account, room_id, state_key, enabled)= | offers a room's pack in every room (=im.ponies.emote_rooms=); =lattice_account_get_emote_room_enabled()= reads it |
+
+Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= URL is added as it is; a local image is prepared like an attachment (=media.strip_metadata=, refused over the server's upload limit), uploaded once and remembered by its SHA-256 in the account's sync bridge, so sending the same sticker later (or publishing again) reuses the upload. Each image carries its body and an =ImageInfo= (mimetype, size, dimensions); its own usage, or the pack's.
+
+* Custom emoji
+
+- *Inbound*: =<img data-mx-emoticon src="mxc://..." alt=":name:">= passes the sanitizer as an emoji (see [[file:../rendering/index.org][rendering]]): the HTML keeps it, the text gets the shortcode as one =LATTICE_TEXT_STYLE_EMOTE= run whose link is the image. GTK draws the image at text height inline (a read-only text view for such rows only; images through the authenticated media path, decoded at display size); the terminal draws the shortcode, bold.
+- *Completion*: =lattice_composer_completion_set_custom_emoji(completion, packs)= offers, on =:shortcode=, the packs' emoticons that have an =mxc://= image (=LATTICE_COMPLETION_KIND_CUSTOM_EMOJI=, =lattice_completion_item_get_image()=, replacement =:shortcode:=) before the Unicode table. Local-only images are not offered: they would have to be uploaded first (publish the pack).
+- *Outbound*: =lattice_sticker_packs_render_emoticons(packs, body, formatted)= turns each =:shortcode:= naming such an emoji into =<img data-mx-emoticon src="mxc://..." alt=":shortcode:" title=":shortcode:" height="32">= in the formatted body (a plain body is escaped and its newlines become =<br>= first), leaving text inside =<code>=, =<pre>= and tags alone; the plain =body= keeps =:shortcode:=. The controller does this for every send and edit when it has packs.
+
 * Search
 
-=lattice_sticker_store_search(store, query, usage, limit)= is the =:shortcode:= completion helper: case-insensitive, colons ignored, prefix matches first (in pack order), then substring matches; filtered by usage when =usage= is not =NONE=; at most =limit= results (0 means 50, capped at 500). It returns a =GListModel= of =LatticeSticker=. Unicode emoji are not part of the store; a frontend merges its own emoji table with these results.
+=lattice_sticker_store_search(store, query, usage, limit)= (the store's packs) and =lattice_sticker_packs_search(packs, query, usage, limit)= (any list of packs, e.g. =lattice_app_get_sticker_packs()=) are the =:shortcode:= helpers: case-insensitive, colons ignored, prefix matches first (in pack order), then substring matches; filtered by usage when =usage= is not =NONE=; at most =limit= results (0 means 50, capped at 500). It returns a =GListModel= of =LatticeSticker=. Unicode emoji are not part of the store; a frontend merges its own emoji table with these results.
 
 * API
 
@@ -105,14 +127,21 @@ The content must be an object with an =images= object; anything else fails with 
 |------+--------+------|
 | =LatticeSticker= | =lattice-sticker.h= | one image: shortcode, body, local path and/or =mxc://= URL, mimetype, width, height, size, usage, pack id; shortcode, URI and image validation |
 | =LatticeStickerPack= | =lattice-sticker-pack.h= | a pack: id, display name, avatar, attribution, usage, =GListModel= of stickers; local and MSC2545 parsing, JSON and YAML output |
-| =LatticeStickerStore= | =lattice-sticker-store.h= | every pack: local loading, Matrix packs, import, search |
+| =LatticeStickerStore= | =lattice-sticker-store.h= | local packs: loading, import, search; =lattice_sticker_packs_search()= and =lattice_sticker_packs_render_emoticons()= over any list of packs |
+| account functions | =lattice-account-emotes.h= | the account's packs from the server, publishing, enabling room packs, the upload limit |
 
 =LatticeSticker= is a final =GObject= (not a boxed type) so collections of stickers can be =GListModel=s, which bindings handle safely. Details: [[file:../architecture/api.org][api.org]].
 
+* Frontends
+
+- GTK: the sticker picker lists local and server packs (remote images as mxc:// thumbnails); each pack header offers *Publish* (to the account) and *To room* (when the library allows it) for a local pack, and an *Everywhere* toggle for a room pack. =/sticker NAME= sends the best match, =/sticker= opens the picker. Custom emoji are drawn inline and completed.
+- Terminal: =/sticker NAME= sends the best match; =/sticker= lists shortcodes in the status line. Custom emoji are completed and drawn as their shortcode.
+
 * Not yet
 
-- Sticker picker, recent stickers and custom emoji in =:shortcode:= completion and reactions in both frontends; TUI previews through kitty or sixel per =ui.tui.images=.
-- Uploading local images (matrix-glib media upload, encrypted in encrypted rooms, =media.strip_metadata= applied) and publishing the personal pack and room packs; enabling a room's pack globally.
+- Recent stickers; custom emoji as reactions; a TUI picker with image previews (kitty or sixel).
+- Deleting a room pack (matrix-glib has =matrix_room_delete_emote_pack_async()=; no UI yet).
+- Packs of enabled rooms are refreshed when the account data or a room that a model watches changes; a pack edited in an enabled room that no open model watches shows up at the next change.
 
 * Related
 

@@ -30,6 +30,7 @@ static const GEnumValue kind_values[] = {
 	{ LATTICE_COMPLETION_KIND_MENTION, "LATTICE_COMPLETION_KIND_MENTION", "mention" },
 	{ LATTICE_COMPLETION_KIND_EMOJI, "LATTICE_COMPLETION_KIND_EMOJI", "emoji" },
 	{ LATTICE_COMPLETION_KIND_ROOM, "LATTICE_COMPLETION_KIND_ROOM", "room" },
+	{ LATTICE_COMPLETION_KIND_CUSTOM_EMOJI, "LATTICE_COMPLETION_KIND_CUSTOM_EMOJI", "custom-emoji" },
 	{ 0, NULL, NULL }
 };
 
@@ -65,6 +66,7 @@ struct _LatticeCompletionItem
 	gchar                 *label;
 	gchar                 *detail;
 	gchar                 *replacement;
+	gchar                 *image;  /* a custom emoji's mxc:// image, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeCompletionItem, lattice_completion_item, G_TYPE_OBJECT)
@@ -91,6 +93,7 @@ lattice_completion_item_finalize(
 	g_free(self->label);
 	g_free(self->detail);
 	g_free(self->replacement);
+	g_free(self->image);
 	G_OBJECT_CLASS(lattice_completion_item_parent_class)->finalize(object);
 }
 
@@ -270,6 +273,7 @@ struct _LatticeComposerCompletion
 	GListModel *members;
 	GListModel *rooms;
 	gboolean    emoji_enabled;
+	GListModel *custom_emoji;  /* LatticeStickerPack, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeComposerCompletion, lattice_composer_completion, G_TYPE_OBJECT)
@@ -299,6 +303,7 @@ lattice_composer_completion_dispose(
 	self = LATTICE_COMPOSER_COMPLETION(object);
 	g_clear_object(&self->members);
 	g_clear_object(&self->rooms);
+	g_clear_object(&self->custom_emoji);
 	G_OBJECT_CLASS(lattice_composer_completion_parent_class)->dispose(object);
 }
 
@@ -671,6 +676,95 @@ add_ranked(
 	g_ptr_array_add(buckets[r], item);
 }
 
+/*
+ * emoji_candidates:
+ *
+ * `:query`: the custom emoji of the account's packs first (those with an
+ * mxc:// image and emoticon usage, the pack order kept), then the Unicode
+ * emoji table, @max_results in all.
+ */
+static GListModel *
+emoji_candidates(
+	LatticeComposerCompletion *self,
+	const gchar               *query,
+	guint                      max_results
+){
+	g_autoptr(GListModel) custom = NULL;
+	g_autoptr(GListModel) unicode = NULL;
+	GListStore *store;
+	guint n;
+	guint i;
+
+	if (self->custom_emoji == NULL)
+		return lattice_emoji_search(query, max_results);
+	store = g_list_store_new(LATTICE_TYPE_COMPLETION_ITEM);
+	custom = lattice_sticker_packs_search(self->custom_emoji, query, LATTICE_STICKER_USAGE_EMOTICON, max_results);
+	n = g_list_model_get_n_items(custom);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(custom, i);
+		g_autoptr(LatticeCompletionItem) item = NULL;
+		g_autofree gchar *code = NULL;
+		const gchar *body;
+
+		if (lattice_sticker_get_url(sticker) == NULL)
+			continue; /* a local image cannot be sent inline */
+		code = g_strconcat(":", lattice_sticker_get_shortcode(sticker), ":", NULL);
+		body = lattice_sticker_get_body(sticker);
+		item = lattice_completion_item_new(LATTICE_COMPLETION_KIND_CUSTOM_EMOJI, code,
+		                                   (body != NULL && *body != '\0') ? body : "Custom emoji", code);
+		item->image = g_strdup(lattice_sticker_get_url(sticker));
+		g_list_store_append(store, item);
+	}
+	n = g_list_model_get_n_items(G_LIST_MODEL(store));
+	if (n < max_results)
+	{
+		unicode = lattice_emoji_search(query, max_results - n);
+		for (i = 0; i < g_list_model_get_n_items(unicode); i++)
+		{
+			g_autoptr(GObject) item = g_list_model_get_item(unicode, i);
+
+			g_list_store_append(store, item);
+		}
+	}
+	return G_LIST_MODEL(store);
+}
+
+/**
+ * lattice_composer_completion_set_custom_emoji:
+ * @self: a #LatticeComposerCompletion
+ * @packs: (nullable): a #GListModel of #LatticeStickerPack (the room's
+ *   and the account's emote packs), or %NULL for none
+ *
+ * Custom emoji offered on `:shortcode` before the Unicode table (kind
+ * %LATTICE_COMPLETION_KIND_CUSTOM_EMOJI; the replacement is
+ * `:shortcode:`, sent as an inline image by #LatticeChatController).
+ */
+void
+lattice_composer_completion_set_custom_emoji(
+	LatticeComposerCompletion *self,
+	GListModel                *packs
+){
+	g_return_if_fail(LATTICE_IS_COMPOSER_COMPLETION(self));
+	g_return_if_fail(packs == NULL || G_IS_LIST_MODEL(packs));
+	g_set_object(&self->custom_emoji, packs);
+}
+
+/**
+ * lattice_completion_item_get_image:
+ * @self: a #LatticeCompletionItem
+ *
+ * Returns: (transfer none) (nullable): the `mxc://` image of a custom
+ *   emoji candidate, or %NULL
+ */
+const gchar *
+lattice_completion_item_get_image(
+	LatticeCompletionItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMPLETION_ITEM(self), NULL);
+	return self->image;
+}
+
 /**
  * lattice_composer_completion_complete:
  * @self: a #LatticeComposerCompletion
@@ -716,7 +810,7 @@ lattice_composer_completion_complete(
 		g_object_unref(store);
 		if (!self->emoji_enabled)
 			return G_LIST_MODEL(g_list_store_new(LATTICE_TYPE_COMPLETION_ITEM));
-		return lattice_emoji_search(query, max_results);
+		return emoji_candidates(self, query, max_results);
 	}
 
 	for (b = 0; b < 3; b++)

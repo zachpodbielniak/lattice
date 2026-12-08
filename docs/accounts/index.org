@@ -202,6 +202,41 @@ The room list's =unread_count= and =highlight_count= are the server's numbers fo
 
 The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory.
 
+* Spaces
+
+A space is a room of type =m.space= whose =m.space.child= events name its rooms. The bridge files every room under the spaces that list it and the spaces it names as parents (=LatticeRoomData.spaces=); =LatticeRoomListModel= follows sub-spaces when it filters (=lattice_room_list_model_set_space()=, =_room_in_space()=, at most 8 levels, cycles stop, only spaces the list holds count, so a stranger's space cannot pull rooms in). =_list_spaces()= gives the joined spaces for a sidebar or switcher, =_get_space_unread()= the unread total of a space's rooms (sub-spaces included), =_list_in_space(direct)= and =_list_rooms()= snapshots for pickers.
+
+=lattice-space.h=:
+
+- *Hierarchy.* =lattice_account_get_space_hierarchy_async(space, from, limit)= (matrix-glib's =matrix_client_get_space_hierarchy_async()=, =GET /hierarchy=) returns =LatticeSpaceChild= objects: room id, the parent that lists it, name and topic (one clean line each), alias (validated), avatar (=mxc://= only), members, join rule, sub-space, suggested, world-readable, already joined, and the =via= servers from the parent's =m.space.child= (server names only, at most =LATTICE_SPACE_MAX_VIA=; a child without a parent on the page routes through its own server). A page is read for at most =LATTICE_SPACE_HIERARCHY_MAX_ROOMS= rooms; the paging token is dropped when it holds control characters. =lattice_space_hierarchy_parse()= is the same parser for a body in hand (tests, bindings). =lattice_app_get_space_hierarchy_async()= serves the demo from its room list.
+- *Joining.* =lattice_account_join_room_via_async(room, via)= passes the servers on (a room id alone cannot be joined over federation).
+- *Children.* =lattice_room_add_space_child_async(space, child, via, suggested)= and =_remove_space_child_async()= send =m.space.child= state (an empty content removes). Refused before anything is sent: an offline room (=NOT_SUPPORTED=), a room that is not a space or a malformed id or server list (=INVALID=), and without the power to send =m.space.child= (=DENIED=, =LATTICE_ROOM_PERMISSION_MANAGE_SPACE=). =m.space.parent= on the child is not written.
+- *Creating a space* needs a room type in =createRoom=, which matrix-glib v0.5.0 does not offer; it waits for matrix-glib (lattice never speaks the client-server API itself).
+
+* Previews, knocking and moderation
+
+=lattice-room-preview.h=: =lattice_account_preview_room_async(room_id_or_alias, via)= asks matrix-glib for the room summary (MSC3266: =/v1/room_summary=, falling back to the unstable =im.nheko.summary= path) and returns a =LatticeRoomPreview=: name and topic (cleaned again: a stranger's text), avatar (=mxc://=), alias, members, join rule, space or room, version, encryption, world-readable, guest access, the user's membership; =_get_can_join()=, =_get_can_knock()= and =_describe()= decide what a frontend offers. Anything that is not a room id or alias is refused before a request. =lattice_account_knock_room_async(target, reason, via)= asks to join (a reason up to =LATTICE_KNOCK_REASON_MAX= bytes, valid UTF-8, never logged). =lattice_app_preview_room_async()= also previews the demo's rooms.
+
+=lattice-moderation.h=:
+
+| Call | Request | Refused before sending |
+|------+---------+------------------------|
+| =lattice_room_report_event_async(event, reason)= | =POST /rooms/{id}/report/{event}= | not an event id, reason too long |
+| =lattice_room_report_async(reason)= | =POST /rooms/{id}/report= (MSC4151) | reason too long |
+| =lattice_account_report_user_async(user, reason)= | =POST /users/{id}/report= | not a user id |
+| =lattice_room_set_server_acl_async(allow, deny, ip)= | =m.room.server_acl= state | no power (=DENIED=); an entry that is not a server name or glob (=lattice_server_acl_check_entry()=); an ACL that denies the user's own server (matrix-glib's check, reported as =LATTICE_ERROR_INVALID= "would lock your own server out") |
+| =lattice_room_set_restricted_join_async(spaces, allow_knock)= | =m.room.join_rules= =restricted= / =knock_restricted= | no power; no or invalid room ids; a room version without the rule (=NOT_SUPPORTED=, "upgrade the room first") |
+| =lattice_room_upgrade_async(version)= / =_finish()= (new room id) | =POST /rooms/{id}/upgrade= | no power to send =m.room.tombstone= (=DENIED=); a malformed version |
+| =lattice_account_ignore_user_async(user, ignore)= | =m.ignored_user_list= account data | not a user id, the user's own id |
+
+=lattice_room_get_server_acl()= (no ACL: everyone), =lattice_server_acl_parse_list()= (an editor's text, the error names the bad entry), =lattice_room_get_allowed_rooms()=, =lattice_room_get_room_version()=.
+
+*Tombstones.* =lattice_room_get_tombstoned()= and =_get_tombstone_message()= say a room was replaced; =_get_successor_id()= and =_get_predecessor_id()= give the other room only when matrix-glib validated both sides (the successor names this room as its predecessor, and the other way round), so a room cannot send users to an unrelated room. Frontends show the banner without a link otherwise.
+
+*Ignoring.* Once the server echoes the new =m.ignored_user_list= through sync, matrix-glib drops the user's events from every loaded timeline and from new syncs; the bridge removes their rows from lattice's models. =lattice_account_get_ignored_users()= and =_is_user_ignored()= read the list.
+
+Slash commands (the library's): =/knock #room [reason]=, =/report [reason]= (this room), =/report @user [reason]=, =/report $event [reason]=, =/ignore @user=, =/unignore @user=; failures arrive as =LatticeAccount::action-failed=. =/preview #room= and =/space name|all= are run by the frontends.
+
 * Media
 
 =lattice_account_download_media_async(mxc, width, height)= fetches through matrix-glib's authenticated media API and encrypted cache: encrypted attachments the account has seen are decrypted (hash checked first), a server thumbnail is asked for when a size is given. The result is the encoded file and its sniffed type; frontends decode it at display size. Nothing is ever fetched from an =http(s)://= URL found in content.
@@ -209,6 +244,8 @@ The same operations are slash commands in every composer (=LatticeChatController
 Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-sniffed from magic bytes, stripped of metadata and maybe compressed on a worker thread (=lattice-media.h=); images get their dimensions and a BlurHash. A local sticker image is uploaded once per session. In an encrypted room attachments are uploaded as encrypted files (the server sees ciphertext only). =lattice_app_download_media_async()= is the frontends' entry point (the active account, or the demo's generated images); =lattice_media_decode_image()= decodes for display, bounded.
 
 * Tests
+
+=tests/test-spaces.c= (=/spaces/filter-nested= nested filtering, cycles and unknown spaces, unread totals, the spaces list; =/spaces/demo=; =/spaces/hierarchy-parse= hostile hierarchy JSON; =/spaces/bridge= the bridge's space membership and =MANAGE_SPACE=; =/spaces/hierarchy-account= the request, joined flags, paging and joining with =via=; =/spaces/children= the =m.space.child= requests and the refusals) and =tests/test-moderation.c= (=/moderation/acl-validation=, =/preview= stable path and fallback, =/knock=, =/report=, =/acl= including the own-server lockout, =/restricted= including =NOT_SUPPORTED=, =/upgrade= with the tombstone links both ways, =/ignore= with the rows dropped, =/commands=) run against =tests/fixtures/spaces-sync.json=; every refusal is checked to send nothing.
 
 =tests/test-account-admin.c= checks the request every administration call makes against the mock (=/account-admin/list-3pids=, =/email-flow= (requestToken with the same client secret and the next attempt, add with UIA after one prompt, delete, malformed input refused before any request), =/change-password= (body, prompt once, cancelled prompt cancels, no password in any file), =/deactivate= (nothing sent without the typed id, then signed out and removed), =/devices= (rename and sign-out through matrix-glib's device API)). =tests/test-qr-login.c= runs sign in with QR between two lattice accounts ([[file:../e2ee-ux/index.org][e2ee-ux]]).
 

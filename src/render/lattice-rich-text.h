@@ -42,6 +42,9 @@ G_BEGIN_DECLS
  * @LATTICE_TEXT_STYLE_DIM: secondary text the renderer added (list bullets,
  *   quote bars, the shown target of a link, image placeholders)
  * @LATTICE_TEXT_STYLE_MENTION: a link to a Matrix user or room (a pill)
+ * @LATTICE_TEXT_STYLE_EMOTE: a custom emoji (`<img data-mx-emoticon>`):
+ *   the text is its shortcode and #LatticeTextSpan:link its `mxc://`
+ *   image; one run per emoji, never merged with its neighbours
  *
  * Style flags of a #LatticeTextSpan, combined bitwise.  Values are
  * append-only.
@@ -62,7 +65,8 @@ typedef enum /*< flags >*/
 	LATTICE_TEXT_STYLE_SUBSCRIPT     = 1 << 10,
 	LATTICE_TEXT_STYLE_MATHS         = 1 << 11,
 	LATTICE_TEXT_STYLE_DIM           = 1 << 12,
-	LATTICE_TEXT_STYLE_MENTION       = 1 << 13
+	LATTICE_TEXT_STYLE_MENTION       = 1 << 13,
+	LATTICE_TEXT_STYLE_EMOTE         = 1 << 14
 } LatticeTextStyle;
 
 GType
@@ -140,6 +144,19 @@ lattice_rich_text_get_html(
 
 const gchar *
 lattice_rich_text_get_markup(
+	LatticeRichText *self
+);
+
+/**
+ * LATTICE_RICH_TEXT_OBJECT:
+ *
+ * U+FFFC OBJECT REPLACEMENT CHARACTER (UTF-8), which stands for a custom
+ * emoji in lattice_rich_text_get_object_markup().
+ */
+#define LATTICE_RICH_TEXT_OBJECT "\xef\xbf\xbc"
+
+const gchar *
+lattice_rich_text_get_object_markup(
 	LatticeRichText *self
 );
 

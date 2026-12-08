@@ -940,16 +940,43 @@ lattice_sticker_store_search(
 	LatticeStickerUsage  usage,
 	guint                limit
 ){
+	g_return_val_if_fail(LATTICE_IS_STICKER_STORE(self), NULL);
+
+	if (!self->loaded)
+		lattice_sticker_store_load(self);
+	return lattice_sticker_packs_search(G_LIST_MODEL(self->packs), query, usage, limit);
+}
+
+/**
+ * lattice_sticker_packs_search:
+ * @packs: a #GListModel of #LatticeStickerPack (local, account or room
+ *   packs, in the order they are offered)
+ * @query: what the user typed, with or without colons; empty lists
+ *   everything
+ * @usage: only images usable this way (%LATTICE_STICKER_USAGE_NONE: any)
+ * @limit: the most results (0 means 50; capped at 500)
+ *
+ * The search of lattice_sticker_store_search() over any list of packs:
+ * case-insensitive, prefix matches first (in pack order), then
+ * substring matches.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeSticker
+ */
+GListModel *
+lattice_sticker_packs_search(
+	GListModel          *packs,
+	const gchar         *query,
+	LatticeStickerUsage  usage,
+	guint                limit
+){
 	g_autofree gchar *needle = NULL;
 	GListStore *results;
 	guint pass;
 	guint found;
 	guint n_packs;
 
-	g_return_val_if_fail(LATTICE_IS_STICKER_STORE(self), NULL);
+	g_return_val_if_fail(G_IS_LIST_MODEL(packs), NULL);
 
-	if (!self->loaded)
-		lattice_sticker_store_load(self);
 	if (limit == 0)
 		limit = 50;
 	limit = MIN(limit, 500);
@@ -960,7 +987,7 @@ lattice_sticker_store_search(
 
 	results = g_list_store_new(LATTICE_TYPE_STICKER);
 	found = 0;
-	n_packs = g_list_model_get_n_items(G_LIST_MODEL(self->packs));
+	n_packs = g_list_model_get_n_items(packs);
 	/* pass 0: prefix matches; pass 1: substring matches that are not prefixes */
 	for (pass = 0; pass < 2 && found < limit; pass++)
 	{
@@ -968,7 +995,7 @@ lattice_sticker_store_search(
 
 		for (p = 0; p < n_packs && found < limit; p++)
 		{
-			g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(G_LIST_MODEL(self->packs), p);
+			g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, p);
 			GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
 			guint i;
 
@@ -990,4 +1017,138 @@ lattice_sticker_store_search(
 		}
 	}
 	return G_LIST_MODEL(results);
+}
+
+/* ── custom emoji in outgoing messages ───────────────────────────────── */
+
+/* The emoticon @code names in @packs (first pack wins), with an mxc:// image. */
+static LatticeSticker *
+find_emoticon(
+	GListModel  *packs,
+	const gchar *code
+){
+	guint n;
+	guint i;
+
+	n = g_list_model_get_n_items(packs);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+		LatticeSticker *sticker;
+
+		sticker = lattice_sticker_pack_lookup(pack, code);
+		if (sticker != NULL && lattice_sticker_get_url(sticker) != NULL &&
+		    (lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_EMOTICON) != 0)
+			return sticker;
+	}
+	return NULL;
+}
+
+/* A shortcode as it may appear in escaped HTML text: no markup characters. */
+static gboolean
+emoticon_code_char(
+	gchar c
+){
+	return c != '\0' && c != ':' && c != '<' && c != '>' && c != '&' && c != '"' && c != '\'' &&
+	       !g_ascii_isspace(c);
+}
+
+/**
+ * lattice_sticker_packs_render_emoticons:
+ * @packs: a #GListModel of #LatticeStickerPack
+ * @body: the plain body about to be sent
+ * @formatted: (nullable): its HTML (Markdown output), or %NULL for plain text
+ *
+ * Turns every `:shortcode:` that names a custom emoji of @packs (an image
+ * with an `mxc://` URL and emoticon usage) into
+ * `<img data-mx-emoticon src="mxc://..." alt=":shortcode:"
+ * title=":shortcode:" height="32">` (MSC2545).  Text inside `<code>`
+ * and `<pre>` and inside tags is left alone.  The plain @body keeps the
+ * `:shortcode:` text, which is what clients without custom emoji show.
+ *
+ * Returns: (transfer full) (nullable): the new formatted body, or %NULL
+ *   when no custom emoji was used (send @formatted unchanged)
+ */
+gchar *
+lattice_sticker_packs_render_emoticons(
+	GListModel  *packs,
+	const gchar *body,
+	const gchar *formatted
+){
+	g_autofree gchar *base = NULL;
+	GString *out;
+	const gchar *p;
+	guint code_depth;
+	gboolean changed;
+
+	g_return_val_if_fail(G_IS_LIST_MODEL(packs), NULL);
+	if (body == NULL || strchr(body, ':') == NULL || g_list_model_get_n_items(packs) == 0)
+		return NULL;
+
+	/* plain text becomes HTML first: escaped, newlines as <br> */
+	if (formatted != NULL)
+		base = g_strdup(formatted);
+	else
+	{
+		g_autofree gchar *escaped = g_markup_escape_text(body, -1);
+		gchar **lines = g_strsplit(escaped, "\n", -1);
+
+		base = g_strjoinv("<br>", lines);
+		g_strfreev(lines);
+	}
+
+	out = g_string_sized_new(strlen(base) + 64);
+	code_depth = 0;
+	changed = FALSE;
+	p = base;
+	while (*p != '\0')
+	{
+		if (*p == '<')
+		{
+			const gchar *end = strchr(p, '>');
+			gsize len = (end != NULL) ? (gsize)(end - p + 1) : strlen(p);
+
+			/* track <code>/<pre>: emoji inside them stay text */
+			if (g_ascii_strncasecmp(p, "<code", 5) == 0 || g_ascii_strncasecmp(p, "<pre", 4) == 0)
+				code_depth++;
+			else if ((g_ascii_strncasecmp(p, "</code", 6) == 0 || g_ascii_strncasecmp(p, "</pre", 5) == 0) &&
+			         code_depth > 0)
+				code_depth--;
+			g_string_append_len(out, p, (gssize)len);
+			p += len;
+			continue;
+		}
+		if (*p == ':' && code_depth == 0)
+		{
+			const gchar *q = p + 1;
+
+			while (emoticon_code_char(*q) && (gsize)(q - p) <= 100)
+				q++;
+			if (*q == ':' && q > p + 1)
+			{
+				g_autofree gchar *code = g_strndup(p + 1, (gsize)(q - p - 1));
+				LatticeSticker *sticker = find_emoticon(packs, code);
+
+				if (sticker != NULL)
+				{
+					g_autofree gchar *src = g_markup_escape_text(lattice_sticker_get_url(sticker), -1);
+					g_autofree gchar *alt = g_markup_escape_text(code, -1);
+
+					g_string_append_printf(out, "<img data-mx-emoticon src=\"%s\" alt=\":%s:\" "
+					                       "title=\":%s:\" height=\"32\">", src, alt, alt);
+					changed = TRUE;
+					p = q + 1;
+					continue;
+				}
+			}
+		}
+		g_string_append_c(out, *p);
+		p++;
+	}
+	if (!changed)
+	{
+		g_string_free(out, TRUE);
+		return NULL;
+	}
+	return g_string_free(out, FALSE);
 }

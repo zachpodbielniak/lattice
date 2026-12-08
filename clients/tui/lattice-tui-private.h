@@ -96,7 +96,9 @@ typedef enum
 	TUI_OVERLAY_EXPORT_CONFIRM,
 	TUI_OVERLAY_NOTIFICATIONS,
 	TUI_OVERLAY_QR_LOGIN,          /* sign in with QR (lattice-tui-qr-login.c) */
-	TUI_OVERLAY_ACCOUNT_ADMIN       /* account settings (lattice-tui-qr-login.c) */
+	TUI_OVERLAY_ACCOUNT_ADMIN,      /* account settings (lattice-tui-qr-login.c) */
+	TUI_OVERLAY_THREADS,            /* the open room's threads (lattice-tui-threads.c) */
+	TUI_OVERLAY_SPACES             /* spaces, the space browser, previews (lattice-tui-spaces.c) */
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -198,6 +200,7 @@ struct _LatticeTuiBackend
 
 	/* the open room */
 	gchar                  *room_id;
+	gchar                  *thread_root;   /* the pane shows this thread, or NULL */
 	LatticeTimelineModel   *timeline;
 	LatticeChatController  *controller;
 	LatticeFollow          *follow;
@@ -298,10 +301,94 @@ lattice_tui_set_status(
 	const gchar       *text
 );
 
+/* lattice-tui-stickers.c */
+void
+lattice_tui_sticker_command(
+	LatticeTuiBackend *self,
+	const gchar       *argument
+);
+
 void
 lattice_tui_open_room(
 	LatticeTuiBackend *self,
 	const gchar       *room_id
+);
+
+void
+lattice_tui_open_thread(
+	LatticeTuiBackend *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+);
+
+/* lattice-tui-spaces.c */
+void
+lattice_tui_spaces_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_spaces_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_spaces_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+gboolean
+lattice_tui_spaces_command(
+	LatticeTuiBackend *self,
+	const gchar       *command,
+	const gchar       *argument
+);
+
+/* lattice-tui-poll.c */
+void
+lattice_tui_poll_lines(
+	LatticeTuiBackend   *self,
+	LatticeTimelineItem *item,
+	gint                 width,
+	gint                 gutter,
+	GPtrArray           *out
+);
+
+const gchar *
+lattice_tui_poll_prefix(
+	LatticeTimelineItem *item
+);
+
+gchar *
+lattice_tui_live_line(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-threads.c */
+void
+lattice_tui_threads_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_threads_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_threads_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+gboolean
+lattice_tui_thread_command(
+	LatticeTuiBackend *self,
+	const gchar       *command,
+	const gchar       *argument
 );
 
 void

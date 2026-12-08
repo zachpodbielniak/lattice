@@ -59,6 +59,7 @@ The builder drops, from every output: C0 control characters other than newline a
 | =SUPERSCRIPT=, =SUBSCRIPT= | =sup=, =sub= | =rise= and =size="smaller"= | none |
 | =MATHS= | =data-mx-maths= | monospace | none |
 | =DIM= | text lattice added: bullets, quote bars, rules, cell separators, =[image: alt]=, shown link targets | =alpha="60%"= | dim |
+| =EMOTE= | =img data-mx-emoticon= with an =mxc://= source: the text is the shortcode (its =alt=, else =:emoji:=), =LatticeTextSpan:link= the image; one run per emoji, never merged | plain text (no =<a>=; GTK replaces the run by the image) | the shortcode, bold |
 
 The monospace family is a parameter (=ui.monospace_font=, see =lattice_timeline_model_set_monospace_family()=); Pango's =<tt>= is never used because it cannot be themed.
 
@@ -86,6 +87,7 @@ Exactly the client-server specification's recommended set (=m.room.message=, "HT
 | =span= | =data-mx-bg-color=, =data-mx-color=, =data-mx-spoiler=, =data-mx-maths= | colours as above; spoiler reason and maths text are control-stripped and escaped |
 | =a= | =href=, =target= | =href=: entity-decoded, every ASCII whitespace and control character removed (browsers ignore them inside a scheme, so =java&#x09;script:= is =javascript:=), then the scheme must be =https=, =http=, =ftp=, =mailto=, =magnet= or =matrix=; relative links are dropped; at most 4096 bytes. =target=: only =_blank= |
 | =img= | =width=, =height=, =alt=, =title=, =src= | =src= must be =mxc://server/media-id= (server =[A-Za-z0-9.:\-\[\]]=, media id =[A-Za-z0-9_-]=); otherwise the whole =img= is dropped from the HTML and only its =alt= text kept; =width= / =height= at most five digits |
+| =img data-mx-emoticon= (custom emoji, MSC2545) | =data-mx-emoticon=, =src=, =alt=, =title=, =height= | =src= as for =img=; =height= only when a number from 1 to =LATTICE_HTML_EMOTICON_MAX_HEIGHT= (256), =width= never; =alt= and =title= are the control-stripped shortcode (=:emoji:= when missing). Any other source keeps the shortcode as plain words and nothing is fetched |
 | =ol= | =start= | at most six digits |
 | =code= | =class= | only one =language-<id>= token, =<id>= at most 32 characters of =[A-Za-z0-9_+#.-]= |
 | =div= | =data-mx-maths= | escaped |
@@ -96,6 +98,8 @@ Everything else is gone: event handlers (=on*=), =style=, =id=, =name=, =srcset=
 ** Remote images
 
 A remote image is never fetched. =<img>= survives only with an =mxc://= source, which a frontend loads through matrix-glib's authenticated media path, size-bounded (=media.auto_download_max_mb=) and decoded at display size. In the text and markup every image, mxc or not, is the placeholder =[image: alt]= (or =[image]= without alt text), dimmed. An =http(s)= image keeps only its alt text in the HTML.
+
+Custom emoji (=data-mx-emoticon=) are the exception to the placeholder: their shortcode is the text, as an =EMOTE= run carrying the =mxc://= URI, so a frontend can draw the image inline at text height (GTK) or the shortcode (terminal). The same mxc-only rule applies; a link around an emoji does not survive on its run.
 
 ** Links and the anti-phishing rule
 

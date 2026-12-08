@@ -415,6 +415,10 @@ on_member_action(
 		lattice_room_ban_async(s->room, user, NULL, NULL, on_action_done, s->self);
 	else if (g_strcmp0(action, "unban") == 0)
 		lattice_room_unban_async(s->room, user, NULL, on_action_done, s->self);
+	else if (g_strcmp0(action, "report") == 0)
+		lattice_gtk_report_show(s->self, lattice_room_get_room_id(s->room), NULL, user);
+	else if (g_strcmp0(action, "ignore") == 0)
+		lattice_gtk_ignore_user(s->self, user, TRUE);
 	else if (g_str_has_prefix(action, "level:"))
 		lattice_room_set_power_level_async(s->room, user, g_ascii_strtoll(action + 6, NULL, 10), NULL,
 		                                   on_action_done, s->self);
@@ -527,6 +531,8 @@ member_row(
 		gtk_box_append(GTK_BOX(box), member_button(s, "Remove from room", "kick", user));
 	if (membership != LATTICE_MEMBERSHIP_BAN && lattice_room_can(s->room, LATTICE_ROOM_PERMISSION_BAN))
 		gtk_box_append(GTK_BOX(box), member_button(s, "Ban", "ban", user));
+	gtk_box_append(GTK_BOX(box), member_button(s, "Report\xe2\x80\xa6", "report", user));
+	gtk_box_append(GTK_BOX(box), member_button(s, "Ignore", "ignore", user));
 	if (gtk_widget_get_first_child(box) == NULL)
 	{
 		g_object_ref_sink(box);
@@ -664,6 +670,7 @@ lattice_gtk_room_settings_show(
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-settings", s, settings_free);
 	adw_preferences_dialog_add(dialog, ADW_PREFERENCES_PAGE(general_page(s)));
 	adw_preferences_dialog_add(dialog, ADW_PREFERENCES_PAGE(members_page(s)));
+	adw_preferences_dialog_add(dialog, ADW_PREFERENCES_PAGE(lattice_gtk_moderation_page_new(self, room)));
 	adw_dialog_present(ADW_DIALOG(dialog), self->window);
 }
 
@@ -715,6 +722,8 @@ lattice_gtk_invite_bar_new(
 	gtk_widget_set_margin_top(bar, 8);
 	gtk_widget_set_margin_bottom(bar, 8);
 	label = gtk_label_new("You were invited to this room.");
+	g_object_set_data(G_OBJECT(bar), "lattice-invite-label", label);
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_widget_set_hexpand(label, TRUE);
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_box_append(GTK_BOX(bar), label);
@@ -744,4 +753,6 @@ lattice_gtk_invite_bar_update(
 	invite = item != NULL && (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE) != 0;
 	gtk_widget_set_visible(chat->invite_bar, invite);
 	gtk_widget_set_visible(chat->composer_clamp, !invite);
+	if (invite)
+		lattice_gtk_invite_bar_preview(chat);
 }

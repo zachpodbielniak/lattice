@@ -163,9 +163,28 @@ lattice_matrix_bridge_download_finish(
 	GError              **error
 );
 
+G_GNUC_INTERNAL GListModel *
+lattice_matrix_bridge_get_live_locations(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_matrix_bridge_describe_send_error(
 	const GError *error
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_matrix_bridge_lookup_upload(
+	LatticeMatrixBridge *self,
+	const gchar         *sha256
+);
+
+G_GNUC_INTERNAL void
+lattice_matrix_bridge_remember_upload(
+	LatticeMatrixBridge *self,
+	const gchar         *sha256,
+	const gchar         *mxc
 );
 
 G_END_DECLS

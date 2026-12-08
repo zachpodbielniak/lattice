@@ -40,6 +40,15 @@ G_BEGIN_DECLS
  */
 #define LATTICE_HTML_MAX_DEPTH (100)
 
+/**
+ * LATTICE_HTML_EMOTICON_MAX_HEIGHT:
+ *
+ * Largest `height` kept on a custom emoji (`<img data-mx-emoticon>`), in
+ * pixels; a larger or non-numeric one is dropped (frontends draw custom
+ * emoji at text height anyway).
+ */
+#define LATTICE_HTML_EMOTICON_MAX_HEIGHT (256)
+
 LatticeRichText *
 lattice_html_sanitize(
 	const gchar *html,

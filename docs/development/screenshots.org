@@ -30,6 +30,13 @@ This rebuilds =lattice= if needed and writes:
 | =docs/screenshots/tui-verification.txt= | the terminal's verification overlay on the demo (=V=), emoji with names |
 | =docs/screenshots/gtk-notifications-settings.png= | the Notifications page scrolled to the account's push rules and keywords, on the demo with =catppuccin-mocha= (=LATTICE_SCREENSHOT_PREFS_PAGE=notifications=, =LATTICE_SCREENSHOT_NOTIFICATIONS=1=) |
 | =docs/screenshots/tui-notifications.txt= | the terminal's notification rules overlay on the demo (=N=) |
+| =docs/screenshots/gtk-threads.png= | the threads pane beside the demo's showcase room: the review thread open with its own composer, the room scrolled to today's thread summary with its unread badge (=LATTICE_SCREENSHOT_THREADS=1=, =catppuccin-mocha=) |
+| =docs/screenshots/gtk-poll.png= | the demo's showcase room at its newest messages: Carol's poll (our vote, bars, the summary), Bob's location pin with "Open map", Alice's live location in the bar above the transcript (=catppuccin-mocha=) |
+| =docs/screenshots/tui-poll.txt= | the terminal at the same place (120x40): numbered answers with bars, the location's coordinates and link, the live share above the composer |
+| =docs/screenshots/tui-threads.txt= | the terminal's threads overlay (=T=) and the first thread opened in the main pane |
+| =docs/screenshots/gtk-spaces.png= | the spaces rail beside the room list, filtered to the demo's "Lattice Project" space (its rooms and the Upstream sub-space's) (=LATTICE_SCREENSHOT_SPACE='!space-lattice:lattice.demo'=, =catppuccin-mocha=) |
+| =docs/screenshots/gtk-space-browser.png= | the same space's browser: its rooms and sub-space with Open, and a suggested room to join (=LATTICE_SCREENSHOT_SPACE_BROWSE=1=) |
+| =docs/screenshots/tui-spaces.txt= | the terminal filtered to the project space (=P=, Enter), then browsing the Upstream sub-space (=b=) |
 | =docs/screenshots/tui-chat-demo.txt= | the terminal frontend on the demo, 120x36, as plain text |
 | =docs/screenshots/tui-login.txt= | the terminal frontend with no account: its sign-in screen, 120x36, as plain text |
 

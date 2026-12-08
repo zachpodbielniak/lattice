@@ -48,6 +48,9 @@ User interface settings shared by every backend.
 - =ui.show_hidden_events= :: Show state events and events lattice cannot render (as their type).
   - Type: boolean; default =false=
 
+- =ui.thread_replies_in_timeline= :: Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message.
+  - Type: boolean; default =false=
+
 - =ui.animations= :: Enable interface animations (GTK).
   - Type: boolean; default =true=
 

@@ -191,6 +191,12 @@ lattice_account_get_members(
 	const gchar    *room_id
 );
 
+GListModel *
+lattice_account_get_live_locations(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
 LatticeRoom *
 lattice_account_get_room(
 	LatticeAccount *self,

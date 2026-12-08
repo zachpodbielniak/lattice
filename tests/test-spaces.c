@@ -1,0 +1,477 @@
+/* test-spaces.c - spaces: room list filtering, the hierarchy, children
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The room list's space filter (nested spaces, unread totals, the spaces
+ * a sidebar offers), the hierarchy parser against hostile input, the
+ * account's hierarchy request and joining with `via`, and adding and
+ * removing a space's rooms (request shapes, the power refusal), against
+ * the in-process mock homeserver (lattice-test-homeserver.h) with
+ * tests/fixtures/spaces-sync.json.  The demo's spaces are checked too.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+typedef struct
+{
+	ThServer       *th;
+	LatticeConfig  *config;
+	LatticeApp     *app;
+	LatticeAccount *account;
+	gchar          *dir;
+} Fixture;
+
+static void
+fixture_init(
+	Fixture       *f,
+	gconstpointer  unused
+){
+	LatticeAccountManager *manager;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *body = NULL;
+
+	f->th = th_server_new(FALSE);
+	f->config = th_config_new();
+	f->app = lattice_app_new(f->config);
+	manager = lattice_app_get_accounts(f->app);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(manager, f->dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	path = g_build_filename(LATTICE_TEST_FIXTURES, "spaces-sync.json", NULL);
+	g_assert_true(g_file_get_contents(path, &body, NULL, NULL));
+	th_push_sync(f->th, TH_ALICE_TOKEN, body);
+	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN) &&
+	              lattice_room_list_model_lookup(lattice_account_get_rooms(f->account), "!v1:mock.test") != NULL);
+	th_spin(20);
+}
+
+static void
+fixture_clear(
+	Fixture       *f,
+	gconstpointer  unused
+){
+	lattice_account_manager_stop_all(lattice_app_get_accounts(f->app));
+	g_clear_object(&f->account);
+	g_clear_object(&f->app);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+	th_server_free(f->th);
+}
+
+/* ── the room list's space filter (no server) ────────────────────────── */
+
+static void
+add_room(
+	LatticeRoomListModel *model,
+	const gchar          *id,
+	LatticeRoomFlags      flags,
+	const gchar          *space,
+	guint                 unread
+){
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new(id, id);
+	const gchar *spaces[] = { space, NULL };
+
+	lattice_room_data_set_flags(data, flags);
+	if (space != NULL)
+		lattice_room_data_set_spaces(data, spaces);
+	lattice_room_data_set_counts(data, unread, 0);
+	lattice_room_list_model_update_room(model, data);
+}
+
+static void
+test_filter_nested(void)
+{
+	g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
+	g_autoptr(GListModel) spaces = NULL;
+	g_autoptr(GListModel) direct = NULL;
+	g_autoptr(GListModel) all = NULL;
+
+	add_room(model, "!top", LATTICE_ROOM_FLAGS_SPACE, NULL, 0);
+	add_room(model, "!sub", LATTICE_ROOM_FLAGS_SPACE, "!top", 0);
+	add_room(model, "!a", LATTICE_ROOM_FLAGS_NONE, "!top", 2);
+	add_room(model, "!b", LATTICE_ROOM_FLAGS_NONE, "!sub", 3);
+	add_room(model, "!c", LATTICE_ROOM_FLAGS_NONE, NULL, 7);
+	/* a cycle must not hang the filter */
+	add_room(model, "!loop1", LATTICE_ROOM_FLAGS_SPACE, "!loop2", 0);
+	add_room(model, "!loop2", LATTICE_ROOM_FLAGS_SPACE, "!loop1", 0);
+	/* an unknown "space" pulls nothing in */
+	add_room(model, "!d", LATTICE_ROOM_FLAGS_NONE, "!stranger", 1);
+
+	lattice_room_list_model_set_space(model, "!top");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(model)), ==, 2); /* !a, !b (spaces hidden) */
+	g_assert_true(lattice_room_list_model_room_in_space(model, "!b", "!top"));
+	g_assert_false(lattice_room_list_model_room_in_space(model, "!c", "!top"));
+	g_assert_false(lattice_room_list_model_room_in_space(model, "!d", "!top"));
+	g_assert_false(lattice_room_list_model_room_in_space(model, "!loop1", "!top"));
+	lattice_room_list_model_set_space(model, "!sub");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(model)), ==, 1);
+	lattice_room_list_model_set_space(model, NULL);
+
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(model, "!top"), ==, 5);
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(model, "!sub"), ==, 3);
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(model, NULL), ==, 13);
+
+	spaces = lattice_room_list_model_list_spaces(model);
+	g_assert_cmpuint(g_list_model_get_n_items(spaces), ==, 4);
+	direct = lattice_room_list_model_list_in_space(model, "!top", TRUE);
+	g_assert_cmpuint(g_list_model_get_n_items(direct), ==, 2); /* !a, !sub */
+	all = lattice_room_list_model_list_in_space(model, "!top", FALSE);
+	g_assert_cmpuint(g_list_model_get_n_items(all), ==, 3); /* !a, !sub, !b */
+}
+
+static void
+test_demo_spaces(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	LatticeRoomListModel *rooms;
+	g_autoptr(GListModel) spaces = NULL;
+	g_autoptr(GListModel) children = NULL;
+	GAsyncResult *result;
+	g_autoptr(GError) error = NULL;
+	guint i;
+	gboolean extra;
+
+	lattice_app_activate_demo(app);
+	rooms = lattice_app_get_rooms(app);
+	spaces = lattice_room_list_model_list_spaces(rooms);
+	g_assert_cmpuint(g_list_model_get_n_items(spaces), ==, 3);
+	/* Matrix HQ is in the Upstream sub-space of the project */
+	g_assert_true(lattice_room_list_model_room_in_space(rooms, "!hq:matrix.org", LATTICE_DEMO_SPACE_PROJECT));
+	g_assert_false(lattice_room_list_model_room_in_space(rooms, "!hq:matrix.org", LATTICE_DEMO_SPACE_FRIENDS));
+
+	result = NULL;
+	lattice_app_get_space_hierarchy_async(app, LATTICE_DEMO_SPACE_PROJECT, NULL, 0, NULL, mock_store_result, &result);
+	mock_await(&result);
+	children = lattice_app_get_space_hierarchy_finish(app, result, NULL, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	extra = FALSE;
+	for (i = 0; i < g_list_model_get_n_items(children); i++)
+	{
+		g_autoptr(LatticeSpaceChild) child = g_list_model_get_item(children, i);
+
+		if (g_strcmp0(lattice_space_child_get_room_id(child), "!offtopic:lattice.demo") == 0)
+		{
+			extra = TRUE;
+			g_assert_false(lattice_space_child_get_joined(child));
+			g_assert_true(lattice_space_child_get_suggested(child));
+		}
+	}
+	g_assert_true(extra);
+	g_assert_cmpuint(g_list_model_get_n_items(children), ==, 4); /* dev, releases, upstream, off-topic */
+}
+
+/* ── the hierarchy parser (hostile input) ────────────────────────────── */
+
+static const gchar hostile_hierarchy[] =
+	"{\"rooms\":["
+	" {\"room_id\":\"!space:mock.test\",\"name\":\"Space\",\"room_type\":\"m.space\",\"num_joined_members\":3,"
+	"  \"children_state\":["
+	"   {\"type\":\"m.space.child\",\"state_key\":\"!a:mock.test\",\"content\":{\"via\":[\"mock.test\",\"bad server!\","
+	"     \"other.test:8448\"],\"suggested\":true}},"
+	"   {\"type\":\"m.space.child\",\"state_key\":\"!removed:mock.test\",\"content\":{}},"
+	"   {\"type\":\"m.space.child\",\"state_key\":\"not-a-room\",\"content\":{\"via\":[\"x.test\"]}},"
+	"   {\"type\":\"m.room.name\",\"state_key\":\"!b:mock.test\",\"content\":{\"via\":[\"x.test\"]}},"
+	"   42]},"
+	" {\"room_id\":\"!a:mock.test\",\"name\":\"Evil\\u0007\\u202e name\\nsecond line\",\"topic\":5,"
+	"  \"avatar_url\":\"https://evil.example/pixel.png\",\"canonical_alias\":\"not an alias\","
+	"  \"num_joined_members\":-4,\"join_rule\":\"knock\",\"world_readable\":\"yes\"},"
+	" {\"room_id\":\"!a:mock.test\",\"name\":\"duplicate\"},"
+	" {\"room_id\":\"garbage\"},"
+	" \"string\","
+	" {\"room_id\":\"!sub:other.test\",\"room_type\":\"m.space\",\"avatar_url\":\"mxc://other.test/abc\","
+	"  \"canonical_alias\":\"#sub:other.test\",\"num_joined_members\":12,\"join_rule\":\"public\"}"
+	"],\"next_batch\":\"next\\u0001token\"}";
+
+static void
+test_hierarchy_parse(void)
+{
+	g_autoptr(GListModel) children = NULL;
+	g_autoptr(LatticeSpaceChild) a = NULL;
+	g_autoptr(LatticeSpaceChild) sub = NULL;
+	g_autofree gchar *next = NULL;
+	g_autofree gchar *line = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar * const *via;
+
+	children = lattice_space_hierarchy_parse(hostile_hierarchy, "!space:mock.test", &next, &error);
+	g_assert_no_error(error);
+	g_assert_null(next); /* a control character: dropped */
+	g_assert_cmpuint(g_list_model_get_n_items(children), ==, 2);
+	a = g_list_model_get_item(children, 0);
+	g_assert_cmpstr(lattice_space_child_get_room_id(a), ==, "!a:mock.test");
+	g_assert_null(strchr(lattice_space_child_get_name(a), '\n'));
+	g_assert_null(strchr(lattice_space_child_get_name(a), '\a'));
+	g_assert_null(strstr(lattice_space_child_get_name(a), "\xe2\x80\xae"));
+	g_assert_null(lattice_space_child_get_topic(a));
+	g_assert_null(lattice_space_child_get_avatar_mxc(a));
+	g_assert_null(lattice_space_child_get_canonical_alias(a));
+	g_assert_cmpuint(lattice_space_child_get_member_count(a), ==, 0);
+	g_assert_cmpint(lattice_space_child_get_join_rule(a), ==, LATTICE_JOIN_RULE_KNOCK);
+	g_assert_false(lattice_space_child_get_world_readable(a));
+	g_assert_true(lattice_space_child_get_suggested(a));
+	g_assert_cmpstr(lattice_space_child_get_parent_id(a), ==, "!space:mock.test");
+	via = lattice_space_child_get_via(a);
+	g_assert_cmpuint(g_strv_length((gchar **)via), ==, 2);
+	g_assert_cmpstr(via[0], ==, "mock.test");
+	g_assert_cmpstr(via[1], ==, "other.test:8448");
+	line = lattice_space_child_describe(a);
+	g_assert_nonnull(strstr(line, "ask to join"));
+
+	sub = g_list_model_get_item(children, 1);
+	g_assert_true(lattice_space_child_get_is_space(sub));
+	g_assert_cmpstr(lattice_space_child_get_avatar_mxc(sub), ==, "mxc://other.test/abc");
+	g_assert_cmpuint(lattice_space_child_get_member_count(sub), ==, 12);
+	/* not linked by anything on the page: its own server */
+	g_assert_cmpstr(lattice_space_child_get_via(sub)[0], ==, "other.test");
+
+	/* negative input */
+	g_assert_null(lattice_space_hierarchy_parse("not json", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(lattice_space_hierarchy_parse("[1,2]", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(lattice_space_hierarchy_parse("{\"rooms\":{}}", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(lattice_space_hierarchy_parse(NULL, NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+}
+
+/* ── against the mock ────────────────────────────────────────────────── */
+
+static void
+test_bridge_spaces(
+	Fixture       *f,
+	gconstpointer  data
+){
+	LatticeRoomListModel *rooms;
+	LatticeRoom *space;
+	g_auto(GStrv) children = NULL;
+
+	(void)data;
+	rooms = lattice_account_get_rooms(f->account);
+	g_assert_true(lattice_room_list_model_room_in_space(rooms, "!child:mock.test", "!space:mock.test"));
+	/* !deep is in !sub, which is in !space */
+	g_assert_true(lattice_room_list_model_room_in_space(rooms, "!deep:mock.test", "!space:mock.test"));
+	g_assert_false(lattice_room_list_model_room_in_space(rooms, "!old:mock.test", "!space:mock.test"));
+	lattice_room_list_model_set_space(rooms, "!space:mock.test");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(rooms)), ==, 2);
+	lattice_room_list_model_set_space(rooms, NULL);
+
+	space = lattice_account_get_room(f->account, "!space:mock.test");
+	g_assert_true(lattice_room_get_is_space(space));
+	children = lattice_room_get_space_children(space);
+	g_assert_true(g_strv_contains((const gchar * const *)children, "!child:mock.test"));
+	g_assert_true(g_strv_contains((const gchar * const *)children, "!sub:mock.test"));
+	g_assert_true(lattice_room_can(space, LATTICE_ROOM_PERMISSION_MANAGE_SPACE));
+	g_assert_false(lattice_room_can(lattice_account_get_room(f->account, "!sub:mock.test"),
+	                                LATTICE_ROOM_PERMISSION_MANAGE_SPACE));
+	g_assert_false(lattice_room_can(lattice_account_get_room(f->account, "!child:mock.test"),
+	                                LATTICE_ROOM_PERMISSION_MANAGE_SPACE));
+}
+
+static void
+test_hierarchy_account(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(GListModel) children = NULL;
+	g_autoptr(LatticeSpaceChild) joined = NULL;
+	g_autoptr(LatticeSpaceChild) other = NULL;
+	g_autofree gchar *next = NULL;
+	g_autofree gchar *room_id = NULL;
+	g_autoptr(GError) error = NULL;
+	const MockRequest *request;
+	GAsyncResult *result;
+
+	(void)data;
+	mock_homeserver_add_response(f->th->mock, "GET", "/_matrix/client/v1/rooms/!space:mock.test/hierarchy", 200,
+	                             "{\"rooms\":["
+	                             "{\"room_id\":\"!space:mock.test\",\"room_type\":\"m.space\",\"children_state\":["
+	                             "{\"type\":\"m.space.child\",\"state_key\":\"!child:mock.test\","
+	                             "\"content\":{\"via\":[\"mock.test\"]}},"
+	                             "{\"type\":\"m.space.child\",\"state_key\":\"!far:remote.test\","
+	                             "\"content\":{\"via\":[\"remote.test\",\"mirror.test\"]}}]},"
+	                             "{\"room_id\":\"!child:mock.test\",\"name\":\"Child Room\",\"num_joined_members\":2},"
+	                             "{\"room_id\":\"!far:remote.test\",\"name\":\"Far Away\",\"num_joined_members\":90,"
+	                             "\"join_rule\":\"public\"}],\"next_batch\":\"page2\"}", NULL, NULL);
+
+	result = NULL;
+	lattice_account_get_space_hierarchy_async(f->account, "!space:mock.test", "page1", 20, NULL, mock_store_result,
+	                                          &result);
+	mock_await(&result);
+	children = lattice_account_get_space_hierarchy_finish(f->account, result, &next, &error);
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	request = th_last_prefix(f->th, "GET", "/_matrix/client/v1/rooms/!space:mock.test/hierarchy");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->query, "from=page1"));
+	g_assert_nonnull(strstr(request->query, "limit=20"));
+	g_assert_cmpstr(next, ==, "page2");
+	g_assert_cmpuint(g_list_model_get_n_items(children), ==, 2);
+	joined = g_list_model_get_item(children, 0);
+	g_assert_true(lattice_space_child_get_joined(joined));
+	other = g_list_model_get_item(children, 1);
+	g_assert_false(lattice_space_child_get_joined(other));
+
+	/* joining from the hierarchy passes the via servers */
+	result = NULL;
+	lattice_account_join_room_via_async(f->account, lattice_space_child_get_room_id(other),
+	                                    lattice_space_child_get_via(other), NULL, mock_store_result, &result);
+	mock_await(&result);
+	room_id = lattice_account_room_finish(f->account, result, &error);
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_cmpstr(room_id, ==, "!joined:mock.test");
+	request = th_last_prefix(f->th, "POST", "/_matrix/client/v3/join/");
+	g_assert_nonnull(request);
+	g_assert_cmpstr(request->path, ==, "/_matrix/client/v3/join/!far:remote.test");
+	g_assert_nonnull(strstr(request->query, "remote.test"));
+	g_assert_nonnull(strstr(request->query, "mirror.test"));
+
+	/* refused before any request */
+	{
+		const gchar *bad[] = { "not a server", NULL };
+		guint before = th_count_prefix(f->th, "POST", "/_matrix/client/v3/join/");
+
+		result = NULL;
+		lattice_account_join_room_via_async(f->account, "!far:remote.test", bad, NULL, mock_store_result, &result);
+		mock_await(&result);
+		g_assert_null(lattice_account_room_finish(f->account, result, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_clear_object(&result);
+		g_assert_cmpuint(th_count_prefix(f->th, "POST", "/_matrix/client/v3/join/"), ==, before);
+
+		result = NULL;
+		lattice_account_get_space_hierarchy_async(f->account, "#alias:mock.test", NULL, 0, NULL, mock_store_result,
+		                                          &result);
+		mock_await(&result);
+		g_assert_null(lattice_account_get_space_hierarchy_finish(f->account, result, NULL, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+		g_clear_error(&error);
+		g_clear_object(&result);
+	}
+}
+
+static gboolean
+run_action(
+	LatticeRoom  *room,
+	void        (*start)(LatticeRoom *, GAsyncReadyCallback, gpointer),
+	GError      **error
+){
+	GAsyncResult *result;
+	gboolean ok;
+
+	result = NULL;
+	start(room, mock_store_result, &result);
+	mock_await(&result);
+	ok = lattice_room_action_finish(room, result, error);
+	g_object_unref(result);
+	return ok;
+}
+
+static const gchar *add_child_id;
+static const gchar * const *add_child_via;
+
+static void
+start_add(
+	LatticeRoom        *room,
+	GAsyncReadyCallback cb,
+	gpointer            data
+){
+	lattice_room_add_space_child_async(room, add_child_id, add_child_via, TRUE, NULL, cb, data);
+}
+
+static void
+start_remove(
+	LatticeRoom        *room,
+	GAsyncReadyCallback cb,
+	gpointer            data
+){
+	lattice_room_remove_space_child_async(room, add_child_id, NULL, cb, data);
+}
+
+static void
+test_children(
+	Fixture       *f,
+	gconstpointer  data
+){
+	LatticeRoom *space;
+	LatticeRoom *sub;
+	g_autoptr(GError) error = NULL;
+	const MockRequest *request;
+	const gchar *via[] = { "mock.test", "backup.test", NULL };
+	const gchar *bad_via[] = { "bad server", NULL };
+	guint before;
+
+	(void)data;
+	space = lattice_account_get_room(f->account, "!space:mock.test");
+	sub = lattice_account_get_room(f->account, "!sub:mock.test");
+
+	add_child_id = "!deep:mock.test";
+	add_child_via = via;
+	g_assert_true(run_action(space, start_add, &error));
+	g_assert_no_error(error);
+	request = th_last_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/");
+	g_assert_nonnull(request);
+	g_assert_cmpstr(request->path, ==, "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/!deep:mock.test");
+	g_assert_nonnull(strstr(request->body, "\"via\""));
+	g_assert_nonnull(strstr(request->body, "backup.test"));
+	g_assert_nonnull(strstr(request->body, "\"suggested\":true"));
+
+	/* no via: the room's own server */
+	add_child_via = NULL;
+	g_assert_true(run_action(space, start_add, &error));
+	request = th_last_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/");
+	g_assert_nonnull(strstr(request->body, "[\"mock.test\"]"));
+
+	g_assert_true(run_action(space, start_remove, &error));
+	g_assert_no_error(error);
+	request = th_last_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/!space:mock.test/state/m.space.child/");
+	g_assert_cmpstr(request->body, ==, "{}");
+
+	/* refusals, nothing sent */
+	before = th_count_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/");
+	add_child_via = NULL;
+	g_assert_false(run_action(sub, start_add, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_false(run_action(lattice_account_get_room(f->account, "!child:mock.test"), start_add, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	add_child_via = bad_via;
+	g_assert_false(run_action(space, start_add, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	add_child_id = "#not-an-id:mock.test";
+	add_child_via = NULL;
+	g_assert_false(run_action(space, start_remove, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f->th, "PUT", "/_matrix/client/v3/rooms/"), ==, before);
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/spaces/filter-nested", test_filter_nested);
+	g_test_add_func("/spaces/demo", test_demo_spaces);
+	g_test_add_func("/spaces/hierarchy-parse", test_hierarchy_parse);
+	g_test_add("/spaces/bridge", Fixture, NULL, fixture_init,
+	           test_bridge_spaces, fixture_clear);
+	g_test_add("/spaces/hierarchy-account", Fixture, NULL, fixture_init,
+	           test_hierarchy_account, fixture_clear);
+	g_test_add("/spaces/children", Fixture, NULL, fixture_init,
+	           test_children, fixture_clear);
+	return g_test_run();
+}
