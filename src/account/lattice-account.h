@@ -80,6 +80,16 @@ lattice_account_get_pending_uri(
 	LatticeAccount *self
 );
 
+const gchar *
+lattice_account_get_sync_api(
+	LatticeAccount *self
+);
+
+LatticeNotificationSettings *
+lattice_account_get_notification_settings(
+	LatticeAccount *self
+);
+
 LatticeSecurityCenter *
 lattice_account_get_security(
 	LatticeAccount *self
@@ -177,6 +187,12 @@ lattice_account_get_timeline(
 
 GListModel *
 lattice_account_get_members(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+GListModel *
+lattice_account_get_live_locations(
 	LatticeAccount *self,
 	const gchar    *room_id
 );

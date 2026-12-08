@@ -42,6 +42,7 @@ static const GFlagsValue style_values[] = {
 	{ LATTICE_TEXT_STYLE_MATHS, "LATTICE_TEXT_STYLE_MATHS", "maths" },
 	{ LATTICE_TEXT_STYLE_DIM, "LATTICE_TEXT_STYLE_DIM", "dim" },
 	{ LATTICE_TEXT_STYLE_MENTION, "LATTICE_TEXT_STYLE_MENTION", "mention" },
+	{ LATTICE_TEXT_STYLE_EMOTE, "LATTICE_TEXT_STYLE_EMOTE", "emote" },
 	{ 0, NULL, NULL }
 };
 
@@ -342,6 +343,7 @@ struct _LatticeRichText
 	gchar      *text;
 	gchar      *html;
 	gchar      *markup;
+	gchar      *object_markup;  /* custom emoji as U+FFFC, or NULL without any */
 	GListStore *spans;
 	gboolean    truncated;
 };
@@ -370,6 +372,7 @@ lattice_rich_text_finalize(
 	g_free(self->text);
 	g_free(self->html);
 	g_free(self->markup);
+	g_free(self->object_markup);
 	g_clear_object(&self->spans);
 	G_OBJECT_CLASS(lattice_rich_text_parent_class)->finalize(object);
 }
@@ -493,6 +496,26 @@ lattice_rich_text_get_markup(
 ){
 	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
 	return self->markup;
+}
+
+/**
+ * lattice_rich_text_get_object_markup:
+ * @self: a #LatticeRichText
+ *
+ * The Pango markup of lattice_rich_text_get_markup() with every custom
+ * emoji (each %LATTICE_TEXT_STYLE_EMOTE run, in order) replaced by one
+ * %LATTICE_RICH_TEXT_OBJECT character, for a frontend that draws the
+ * emoji's image in its place (a label with a shape attribute there).
+ *
+ * Returns: (transfer none) (nullable): the markup, or %NULL when the
+ *   text has no custom emoji
+ */
+const gchar *
+lattice_rich_text_get_object_markup(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	return self->object_markup;
 }
 
 /**
@@ -666,7 +689,8 @@ add_run(
 		return;
 	if (style == 0 && fg == NULL && bg == NULL && link == NULL)
 		return;
-	if (b->runs->len > 0)
+	/* each custom emoji is its own run: a frontend replaces it by one image */
+	if (b->runs->len > 0 && (style & LATTICE_TEXT_STYLE_EMOTE) == 0)
 	{
 		Run *last;
 
@@ -953,7 +977,8 @@ build_markup(
 	const gchar *text,
 	gsize        len,
 	GArray      *runs,
-	const gchar *mono
+	const gchar *mono,
+	gboolean     objects
 ){
 	GString *out;
 	gsize pos;
@@ -970,7 +995,15 @@ build_markup(
 		run = &g_array_index(runs, Run, i);
 		if (run->start > pos)
 			append_escaped(out, text + pos, run->start - pos);
-		if (run->link != NULL)
+		/* with @objects, a custom emoji is one U+FFFC an image takes the place of */
+		if (objects && (run->style & LATTICE_TEXT_STYLE_EMOTE) != 0)
+		{
+			g_string_append(out, LATTICE_RICH_TEXT_OBJECT);
+			pos = run->end;
+			continue;
+		}
+		/* an emoji's mxc:// image is not a link: the shortcode stays plain */
+		if (run->link != NULL && (run->style & LATTICE_TEXT_STYLE_EMOTE) == 0)
 		{
 			g_autofree gchar *href = g_markup_escape_text(run->link, -1);
 
@@ -983,7 +1016,7 @@ build_markup(
 		append_escaped(out, text + run->start, run->end - run->start);
 		if (has_attrs)
 			g_string_append(out, "</span>");
-		if (run->link != NULL)
+		if (run->link != NULL && (run->style & LATTICE_TEXT_STYLE_EMOTE) == 0)
 			g_string_append(out, "</a>");
 		g_string_free(attrs, TRUE);
 		pos = run->end;
@@ -1032,7 +1065,16 @@ lattice_rich_builder_finish(
 	if (truncated)
 		g_string_append(builder->text, "\xe2\x80\xa6");
 
-	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family);
+	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family, FALSE);
+	for (i = 0; i < builder->runs->len; i++)
+	{
+		if ((g_array_index(builder->runs, Run, i).style & LATTICE_TEXT_STYLE_EMOTE) != 0)
+		{
+			self->object_markup = build_markup(builder->text->str, builder->text->len, builder->runs,
+			                                   monospace_family, TRUE);
+			break;
+		}
+	}
 	for (i = 0; i < builder->runs->len; i++)
 	{
 		const Run *run;

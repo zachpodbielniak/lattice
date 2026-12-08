@@ -66,6 +66,8 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | size cap (=stickers.max_size_kb=) before reading | =/sticker/pack/invalid-images= |
 | image paths resolved through symlinks inside the pack | =/sticker/pack/invalid-images= |
 | remote images =mxc://= only; =http(s)://= avatars and images dropped | =/sticker/mxc-uris=, =/sticker/msc2545/roundtrip=, =/sticker/msc2545/malformed= |
+| packs from the server parsed twice (matrix-glib, then lattice's MSC2545 parser), so both rule sets apply; publishing to a room checks the power level before any upload | =/emotes/account-sources=, =/emotes/publish= |
+| custom emoji in messages: =data-mx-emoticon= kept only with an =mxc://= source and a bounded height, never a width | =/emotes/sanitize= |
 | shortcodes =[A-Za-z0-9_+.-]{1,100}= | =/sticker/shortcodes= |
 | import: re-probed copies under lattice's names, generated =pack.yaml= with escaped values, staging directory renamed into place, nothing left on failure | =/sticker/store/import-dir= |
 | =.zip=: regular files only, no absolute paths or =..= (=LATTICE_ERROR_DENIED=, nothing written), per-entry and total caps, entry-count cap | =/sticker/store/import-zip= |

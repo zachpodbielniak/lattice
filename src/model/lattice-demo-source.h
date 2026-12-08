@@ -19,6 +19,27 @@
 G_BEGIN_DECLS
 
 /**
+ * LATTICE_DEMO_SPACE_PROJECT:
+ *
+ * The demo's "Lattice Project" space (it holds the "Upstream" sub-space).
+ */
+#define LATTICE_DEMO_SPACE_PROJECT "!space-lattice:lattice.demo"
+
+/**
+ * LATTICE_DEMO_SPACE_UPSTREAM:
+ *
+ * The demo's "Upstream" space, a sub-space of the project.
+ */
+#define LATTICE_DEMO_SPACE_UPSTREAM "!space-upstream:lattice.demo"
+
+/**
+ * LATTICE_DEMO_SPACE_FRIENDS:
+ *
+ * The demo's "Friends" space.
+ */
+#define LATTICE_DEMO_SPACE_FRIENDS "!space-friends:lattice.demo"
+
+/**
  * LATTICE_DEMO_OWN_USER_ID:
  *
  * The user id of the demo account.
@@ -70,6 +91,12 @@ lattice_demo_source_get_members(
 	const gchar       *room_id
 );
 
+GListModel *
+lattice_demo_source_get_live_locations(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+);
+
 LatticeRoom *
 lattice_demo_source_get_room(
 	LatticeDemoSource *self,
@@ -82,11 +109,36 @@ lattice_demo_source_attach(
 	LatticeChatController *controller
 );
 
+GListModel *
+lattice_demo_source_get_emote_packs(
+	LatticeDemoSource *self
+);
+
 GBytes *
 lattice_demo_source_get_media(
 	LatticeDemoSource  *self,
 	const gchar        *mxc_uri,
 	GError            **error
+);
+
+GListModel *
+lattice_demo_source_get_threads(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+);
+
+LatticeTimelineModel *
+lattice_demo_source_get_thread_timeline(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+);
+
+void
+lattice_demo_source_mark_thread_read(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	const gchar       *root_id
 );
 
 G_END_DECLS

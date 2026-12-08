@@ -1360,6 +1360,18 @@ test_identity_providers(void)
 	                             NULL, NULL);
 	config = th_config_new();
 	manager = lattice_account_manager_new(config);
+	/* the mock answers its default GET /login (SSO without providers) first: one
+	 * probe reads the flows and the providers in one request (matrix-glib) */
+	result = NULL;
+	lattice_account_manager_probe_async(manager, th_url(th), NULL, mock_store_result, &result);
+	mock_await(&result);
+	homeserver = lattice_account_manager_probe_finish(manager, result, &error);
+	g_object_unref(result);
+	g_assert_no_error(error);
+	g_assert_true(lattice_homeserver_supports_sso(homeserver));
+	g_assert_false(lattice_homeserver_supports_qr_login(homeserver));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_homeserver_get_identity_providers(homeserver)), ==, 0);
+	g_clear_object(&homeserver);
 	result = NULL;
 	lattice_account_manager_probe_async(manager, th_url(th), NULL, mock_store_result, &result);
 	mock_await(&result);

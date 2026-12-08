@@ -31,6 +31,7 @@
  */
 
 #include "lattice.h"
+#include "model/lattice-chat-actions-private.h"
 
 #include <string.h>
 
@@ -55,6 +56,10 @@ struct _LatticeChatController
 	gchar                *unverified_key;      /* the room's unaccepted session set, or NULL */
 	gchar                *unverified_text;     /* what it says to the user */
 	gchar                *accepted_key;        /* the set the user said "send anyway" to */
+	gchar                *thread_root;         /* sends are replies in this thread, or NULL */
+	GListModel           *custom_emoji;        /* LatticeStickerPack: emoticons sent inline, or NULL */
+	guint64               upload_limit;        /* the server's m.upload.size, 0 unknown */
+	gboolean              compress_images;     /* media.compress_images: images may shrink */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
@@ -68,6 +73,7 @@ enum
 	PROP_REPLY_TO,
 	PROP_EDITING,
 	PROP_UNVERIFIED,
+	PROP_THREAD_ROOT,
 	N_PROPS
 };
 
@@ -79,6 +85,8 @@ enum
 	SIGNAL_DISCARD,
 	SIGNAL_ROOM_COMMAND,
 	SIGNAL_CHECK_TRUST,
+	SIGNAL_POLL,
+	SIGNAL_LOCATION,
 	N_SIGNALS
 };
 
@@ -94,7 +102,11 @@ typedef enum
 	BUILTIN_MD_OFF,
 	BUILTIN_MD_ON,
 	BUILTIN_ROOM,      /* a room or account command, run by the sync bridge */
-	BUILTIN_ROOM_ARG   /* the same, with a required argument */
+	BUILTIN_ROOM_ARG,  /* the same, with a required argument */
+	BUILTIN_POLL,      /* /poll: lattice-chat-actions.c */
+	BUILTIN_LOCATION,  /* /location: lattice-chat-actions.c */
+	BUILTIN_VOTE,      /* /vote: lattice-chat-actions.c */
+	BUILTIN_END_POLL   /* /endpoll: lattice-chat-actions.c */
 } Builtin;
 
 static const struct
@@ -118,6 +130,18 @@ static const struct
 	{ "nick", BUILTIN_ROOM_ARG, "Set your display name: /nick name" },
 	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
 	{ "dm", BUILTIN_ROOM_ARG, "Start a direct chat: /dm @user:server" },
+	{ "notify", BUILTIN_ROOM_ARG, "Room notifications: /notify all|mentions|mute|default" },
+	{ "knock", BUILTIN_ROOM_ARG, "Ask to join a room: /knock #room:server [reason]" },
+	{ "report", BUILTIN_ROOM, "Report to the server admins: /report [@user|$event] [reason] (no target: this room)" },
+	{ "ignore", BUILTIN_ROOM_ARG, "Hide everything from a user: /ignore @user:server" },
+	{ "unignore", BUILTIN_ROOM_ARG, "Stop ignoring a user: /unignore @user:server" },
+	{ "preview", BUILTIN_ROOM_ARG, "What a room is before joining: /preview #room:server" },
+	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
+	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
+	{ "poll", BUILTIN_POLL, "Start a poll: /poll [--undisclosed] [--multi N] Question? | Answer | Answer" },
+	{ "vote", BUILTIN_VOTE, "Vote in the newest poll: /vote N (the answer's number)" },
+	{ "endpoll", BUILTIN_END_POLL, "End the newest poll you started (or moderate)" },
+	{ "location", BUILTIN_LOCATION, "Share a location: /location lat,lon [description] | live MINUTES | update lat,lon | stop" },
 	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
 	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
 };
@@ -133,6 +157,7 @@ lattice_chat_controller_dispose(
 	self = LATTICE_CHAT_CONTROLLER(object);
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->plugins);
+	g_clear_object(&self->custom_emoji);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->dispose(object);
 }
 
@@ -150,6 +175,7 @@ lattice_chat_controller_finalize(
 	g_free(self->unverified_key);
 	g_free(self->unverified_text);
 	g_free(self->accepted_key);
+	g_free(self->thread_root);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->finalize(object);
 }
 
@@ -182,6 +208,9 @@ lattice_chat_controller_get_property(
 		break;
 	case PROP_UNVERIFIED:
 		g_value_set_string(value, lattice_chat_controller_get_unverified(self));
+		break;
+	case PROP_THREAD_ROOT:
+		g_value_set_string(value, self->thread_root);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -274,6 +303,15 @@ lattice_chat_controller_class_init(
 	props[PROP_UNVERIFIED] = g_param_spec_string("unverified", NULL, NULL, NULL,
 	                                             G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
 	                                             G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:thread-root:
+	 *
+	 * The thread this controller writes into (its messages are thread
+	 * replies, `m.thread`), or %NULL for the room's main timeline.
+	 */
+	props[PROP_THREAD_ROOT] = g_param_spec_string("thread-root", NULL, NULL, NULL,
+	                                              G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                              G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -340,6 +378,45 @@ lattice_chat_controller_class_init(
 	 */
 	signals[SIGNAL_CHECK_TRUST] = g_signal_new("check-trust", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                           NULL, NULL, NULL, G_TYPE_NONE, 0);
+
+	/**
+	 * LatticeChatController::poll:
+	 * @self: the controller
+	 * @action: start, vote or end
+	 * @poll: for %LATTICE_POLL_ACTION_START a draft (question, answers,
+	 *   kind, max selections; no event id), otherwise the poll acted on
+	 * @answer_ids: (nullable) (array zero-terminated=1): the vote for
+	 *   %LATTICE_POLL_ACTION_VOTE (empty withdraws it), else %NULL
+	 *
+	 * A poll action, validated by the controller
+	 * (lattice_chat_controller_send_poll(), _vote_poll(), _end_poll(),
+	 * /poll).  The sync bridge sends it; the demo account plays the
+	 * server.  A handler returns %TRUE when it took the action.
+	 *
+	 * Returns: %TRUE if a handler took the action
+	 */
+	signals[SIGNAL_POLL] = g_signal_new("poll", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                    g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 3,
+	                                    LATTICE_TYPE_POLL_ACTION, LATTICE_TYPE_POLL, G_TYPE_STRV);
+
+	/**
+	 * LatticeChatController::location:
+	 * @self: the controller
+	 * @action: share, start live, update live or stop live
+	 * @location: (nullable): the place (share, update; optional for start)
+	 * @description: (nullable): the live share's description
+	 * @duration_ms: how long a live share runs (start only), else 0
+	 *
+	 * A location action, validated by the controller
+	 * (lattice_chat_controller_share_location() and the live-location
+	 * calls, /location).  A handler returns %TRUE when it took it.
+	 *
+	 * Returns: %TRUE if a handler took the action
+	 */
+	signals[SIGNAL_LOCATION] = g_signal_new("location", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                        g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 4,
+	                                        LATTICE_TYPE_LOCATION_ACTION, LATTICE_TYPE_LOCATION, G_TYPE_STRING,
+	                                        G_TYPE_INT64);
 }
 
 static void
@@ -468,6 +545,30 @@ render(
 }
 
 /*
+ * apply_custom_emoji:
+ *
+ * `:shortcode:` naming a custom emoji of the room's packs becomes an
+ * inline `<img data-mx-emoticon>` in the formatted body (the plain body
+ * keeps the shortcode).
+ */
+static void
+apply_custom_emoji(
+	LatticeChatController  *self,
+	const gchar            *body,
+	gchar                 **formatted
+){
+	gchar *with;
+
+	if (self->custom_emoji == NULL || body == NULL)
+		return;
+	with = lattice_sticker_packs_render_emoticons(self->custom_emoji, body, *formatted);
+	if (with == NULL)
+		return;
+	g_free(*formatted);
+	*formatted = with;
+}
+
+/*
  * parse_command:
  *
  * Splits "/name args" into its parts.  Not a command: no leading "/",
@@ -580,6 +681,9 @@ queue_message(
 		return FALSE;
 	if (self->reply_to != NULL && data->reply_to == NULL)
 		lattice_event_data_set_reply(data, self->reply_to, NULL);
+	/* a thread controller's messages are replies in its thread */
+	if (self->thread_root != NULL && data->thread_root == NULL)
+		lattice_event_data_set_reply(data, data->reply_to, self->thread_root);
 	if (!lattice_timeline_model_add_local_echo(self->timeline, data))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "could not queue the message");
@@ -622,7 +726,10 @@ lattice_chat_controller_new(
 	self->timeline = g_object_ref(timeline);
 	self->plugins = (plugins != NULL) ? g_object_ref(plugins) : NULL;
 	if (config != NULL)
+	{
 		self->markdown = lattice_config_get_boolean(config, "composer.markdown");
+		self->compress_images = lattice_config_get_boolean(config, "media.compress_images");
+	}
 	return self;
 }
 
@@ -1038,12 +1145,21 @@ lattice_chat_controller_send_text(
 				            "/%s needs a signed-in account", name);
 				return FALSE;
 			}
-			/* the frontend draws the directory and runs exports itself; the
-			 * rest wait on the server */
-			if (feedback != NULL && g_strcmp0(name, "directory") != 0 && g_strcmp0(name, "export") != 0)
+			/* the frontend draws the directory, the sticker picker and runs
+			 * exports itself; the rest wait on the server */
+			if (feedback != NULL && g_strcmp0(name, "directory") != 0 && g_strcmp0(name, "export") != 0 &&
+			    g_strcmp0(name, "sticker") != 0)
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}
+		case BUILTIN_POLL:
+			return lattice_chat_controller_run_poll_command_internal(self, args, feedback, error);
+		case BUILTIN_LOCATION:
+			return lattice_chat_controller_run_location_command_internal(self, args, feedback, error);
+		case BUILTIN_VOTE:
+			return lattice_chat_controller_run_vote_command_internal(self, args, feedback, error);
+		case BUILTIN_END_POLL:
+			return lattice_chat_controller_run_end_poll_command_internal(self, args, feedback, error);
 		case BUILTIN_NONE:
 		default:
 			if (self->plugins != NULL && lattice_plugin_manager_is_command(self->plugins, line))
@@ -1078,7 +1194,10 @@ lattice_chat_controller_send_text(
 
 	/* Markdown, then the shrug in front of both renderings */
 	if (*chosen != '\0')
+	{
 		render(chosen, markdown, &body, &formatted);
+		apply_custom_emoji(self, body, &formatted);
+	}
 	else
 		body = g_strdup("");
 	if (shrug)
@@ -1143,6 +1262,7 @@ lattice_chat_controller_edit(
 		return FALSE;
 	line = trimmed(text);
 	render(line, self->markdown, &body, &formatted);
+	apply_custom_emoji(self, body, &formatted);
 
 	data = own_event(self, lattice_timeline_item_get_kind(item));
 	lattice_event_data_set_body(data, body, formatted);
@@ -1363,6 +1483,12 @@ lattice_chat_controller_send_attachment(
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
 	g_return_val_if_fail(path != NULL, FALSE);
+	if (self->thread_root != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Attachments cannot be sent into a thread yet");
+		return FALSE;
+	}
 
 	file = g_file_new_for_path(path);
 	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE ","
@@ -1376,6 +1502,15 @@ lattice_chat_controller_send_attachment(
 	}
 
 	type = g_file_info_get_content_type(info);
+	/*
+	 * The server's limit, before anything is queued: only an image that
+	 * media.compress_images may still shrink is let through to the upload
+	 * path, which checks again after preparing it.
+	 */
+	if (self->upload_limit > 0 && (guint64)g_file_info_get_size(info) > self->upload_limit &&
+	    !(self->compress_images && type != NULL && g_content_type_is_mime_type(type, "image/*")) &&
+	    !lattice_media_check_upload_size((guint64)g_file_info_get_size(info), self->upload_limit, error))
+		return FALSE;
 	mime = (type != NULL) ? g_content_type_get_mime_type(type) : NULL;
 	if (mime == NULL)
 		mime = g_strdup("application/octet-stream");
@@ -1418,6 +1553,12 @@ lattice_chat_controller_send_sticker(
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
 	g_return_val_if_fail(LATTICE_IS_STICKER(sticker), FALSE);
+	if (self->thread_root != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Stickers cannot be sent into a thread yet");
+		return FALSE;
+	}
 
 	path = lattice_sticker_get_path(sticker);
 	if (lattice_sticker_get_url(sticker) == NULL && path == NULL)
@@ -1425,6 +1566,9 @@ lattice_chat_controller_send_sticker(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the sticker has no image");
 		return FALSE;
 	}
+	if (lattice_sticker_get_url(sticker) == NULL &&
+	    !lattice_media_check_upload_size((guint64)MAX(lattice_sticker_get_size(sticker), 0), self->upload_limit, error))
+		return FALSE;
 	body = lattice_sticker_get_body(sticker);
 	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_STICKER);
 	lattice_event_data_set_body(data, (body != NULL && *body != '\0') ? body : lattice_sticker_get_shortcode(sticker),
@@ -1604,6 +1748,76 @@ lattice_chat_controller_update_completion(
 	g_ptr_array_add(descriptions, NULL);
 	lattice_composer_completion_set_commands(completion, (const gchar * const *)names->pdata,
 	                                         (const gchar * const *)descriptions->pdata);
+	lattice_composer_completion_set_custom_emoji(completion, self->custom_emoji);
+}
+
+/**
+ * lattice_chat_controller_set_custom_emoji:
+ * @self: a #LatticeChatController
+ * @packs: (nullable): a #GListModel of #LatticeStickerPack: the emote
+ *   packs usable in this room (the account's, the room's and the rooms
+ *   enabled everywhere), kept up to date by its owner
+ *
+ * The custom emoji this composer completes and sends inline: a
+ * `:shortcode:` naming one of them goes out as an
+ * `<img data-mx-emoticon>` in the formatted body.  The account (or the
+ * demo) sets this when it attaches the controller.
+ */
+void
+lattice_chat_controller_set_custom_emoji(
+	LatticeChatController *self,
+	GListModel            *packs
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(packs == NULL || G_IS_LIST_MODEL(packs));
+	g_set_object(&self->custom_emoji, packs);
+}
+
+/**
+ * lattice_chat_controller_get_custom_emoji:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none) (nullable): the #LatticeStickerPack list set
+ *   with lattice_chat_controller_set_custom_emoji()
+ */
+GListModel *
+lattice_chat_controller_get_custom_emoji(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return self->custom_emoji;
+}
+
+/**
+ * lattice_chat_controller_set_upload_limit:
+ * @self: a #LatticeChatController
+ * @limit: the homeserver's upload limit in bytes (`m.upload.size`), 0
+ *   when unknown
+ *
+ * Attachments and stickers larger than @limit are refused with
+ * %LATTICE_ERROR_TOO_LARGE before anything is queued or uploaded.
+ */
+void
+lattice_chat_controller_set_upload_limit(
+	LatticeChatController *self,
+	guint64                limit
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	self->upload_limit = limit;
+}
+
+/**
+ * lattice_chat_controller_get_upload_limit:
+ * @self: a #LatticeChatController
+ *
+ * Returns: the upload limit in bytes, 0 when unknown
+ */
+guint64
+lattice_chat_controller_get_upload_limit(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), 0);
+	return self->upload_limit;
 }
 
 /* ── the unverified-session gate ─────────────────────────────────────── */
@@ -1671,4 +1885,42 @@ lattice_chat_controller_accept_unverified(
 	g_free(self->accepted_key);
 	self->accepted_key = g_strdup(self->unverified_key);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_UNVERIFIED]);
+}
+
+/**
+ * lattice_chat_controller_get_thread_root:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (transfer none) (nullable): the thread this controller writes
+ *   into, or %NULL for the main timeline
+ */
+const gchar *
+lattice_chat_controller_get_thread_root(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	return self->thread_root;
+}
+
+/**
+ * lattice_chat_controller_set_thread_root:
+ * @self: a #LatticeChatController
+ * @root_id: (nullable): a thread root event id, or %NULL
+ *
+ * Makes every message this controller sends a reply in the thread of
+ * @root_id (lattice_app_get_thread_controller() sets it).  A reply
+ * target set with lattice_chat_controller_set_reply_to() becomes an
+ * explicit rich reply inside the thread.
+ */
+void
+lattice_chat_controller_set_thread_root(
+	LatticeChatController *self,
+	const gchar           *root_id
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	if (g_strcmp0(self->thread_root, root_id) == 0)
+		return;
+	g_free(self->thread_root);
+	self->thread_root = g_strdup(root_id);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_THREAD_ROOT]);
 }

@@ -147,6 +147,24 @@ qr_new(
 	return GDK_PAINTABLE(self);
 }
 
+/**
+ * lattice_gtk_qr_paintable_new:
+ * @modules: lattice_qr_encode() modules (a one-time secret)
+ * @width: their side
+ *
+ * A paintable drawing a QR code (the copy is wiped when it is freed);
+ * shared by verification and sign in with QR.
+ *
+ * Returns: (transfer full): the paintable
+ */
+GdkPaintable *
+lattice_gtk_qr_paintable_new(
+	GBytes *modules,
+	guint   width
+){
+	return qr_new(modules, width);
+}
+
 /* ── shields ─────────────────────────────────────────────────────────── */
 
 /**
@@ -311,7 +329,7 @@ on_verify_scan_camera(
 ){
 	VerifyView *view = user_data;
 
-	lattice_gtk_scan_camera(view->backend, view->session);
+	lattice_gtk_scan_camera(view->backend, G_OBJECT(view->session));
 }
 
 static void
@@ -321,7 +339,7 @@ on_verify_scan_file(
 ){
 	VerifyView *view = user_data;
 
-	lattice_gtk_scan_file(view->backend, view->session);
+	lattice_gtk_scan_file(view->backend, G_OBJECT(view->session));
 }
 
 static void
@@ -1137,6 +1155,65 @@ on_device_signout(
 	adw_dialog_present(dialog, view->backend->window);
 }
 
+static void
+on_link_device(
+	GtkButton *button,
+	gpointer   user_data
+){
+	SecurityView *view = user_data;
+
+	lattice_gtk_link_device_show(view->backend);
+}
+
+static void
+on_dehydrated_confirmed(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	SecurityView *view = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (g_strcmp0(response, "on") == 0 &&
+	    !lattice_config_set_boolean(lattice_app_get_config(view->backend->app), "security.dehydrated_device", TRUE,
+	                                &error))
+		lattice_gtk_toast(view->backend, error->message);
+	queue_rebuild(view);
+}
+
+/* The switch writes the option; turning it on is a security change: ask. */
+static gboolean
+on_dehydrated_switch(
+	GtkSwitch *widget,
+	gboolean   state,
+	gpointer   user_data
+){
+	SecurityView *view = user_data;
+	LatticeConfig *config = lattice_app_get_config(view->backend->app);
+	g_autoptr(GError) error = NULL;
+	AdwDialog *dialog;
+
+	if (lattice_app_get_demo(view->backend->app))
+		return TRUE;
+	if (state && lattice_config_needs_confirmation(config, "security.dehydrated_device", "true"))
+	{
+		dialog = adw_alert_dialog_new("Keep receiving keys while offline?",
+		                              "An extra device, encrypted with a key from your secret storage, is kept on "
+		                              "your homeserver and rotated weekly, so messages sent while none of your "
+		                              "sessions is online can be read later. Anyone with your recovery key could "
+		                              "also read them.");
+		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "on", "Turn on", NULL);
+		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "on", ADW_RESPONSE_SUGGESTED);
+		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+		g_signal_connect(dialog, "response", G_CALLBACK(on_dehydrated_confirmed), view);
+		adw_dialog_present(dialog, view->backend->window);
+		return TRUE;   /* the switch stays as it is until the answer */
+	}
+	if (!lattice_config_set_boolean(config, "security.dehydrated_device", state, &error))
+		lattice_gtk_toast(view->backend, error->message);
+	return FALSE;
+}
+
 static GtkWidget *
 add_group(
 	SecurityView *view,
@@ -1360,9 +1437,38 @@ security_rebuild(
 			adw_action_row_add_suffix(ADW_ACTION_ROW(row), adw_spinner_new());
 	}
 
+	/* offline messages: dehydrated devices (MSC3814) */
+	group = add_group(view, "Offline messages", NULL);
+	{
+		g_autofree gchar *line = lattice_security_center_dup_dehydrated_summary(s);
+		GtkWidget *toggle = gtk_switch_new();
+		LatticeDehydratedState state = lattice_security_center_get_dehydrated_state(s);
+
+		row = add_row(group, "Keep receiving keys while offline", line, "mail-send-receive-symbolic");
+		gtk_widget_set_valign(toggle, GTK_ALIGN_CENTER);
+		gtk_switch_set_active(GTK_SWITCH(toggle),
+		                      lattice_app_get_demo(view->backend->app) ||
+		                      lattice_config_get_boolean(lattice_app_get_config(view->backend->app),
+		                                                 "security.dehydrated_device"));
+		gtk_widget_set_sensitive(toggle, state != LATTICE_DEHYDRATED_UNAVAILABLE);
+		g_signal_connect(toggle, "state-set", G_CALLBACK(on_dehydrated_switch), view);
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), toggle);
+		if (state == LATTICE_DEHYDRATED_NEEDS_KEY)
+			row_button(row, "Enter recovery key", "suggested-action", G_CALLBACK(on_unlock_clicked), view);
+	}
+
 	/* sessions */
 	group = add_group(view, "Sessions", "Verify your sessions so they can read your encrypted messages; sign out "
 	                                    "the ones you do not recognise.");
+	row = add_row(group, "Link a new device", lattice_security_center_get_has_cross_signing_keys(s)
+	                                          ? "Sign in on another device with a QR code; it is verified at once"
+	                                          : "Needs this session to hold your cross-signing keys",
+	              "phone-symbolic");
+	{
+		GtkWidget *link = row_button(row, "Link\xe2\x80\xa6", NULL, G_CALLBACK(on_link_device), view);
+
+		gtk_widget_set_sensitive(link, lattice_security_center_get_has_cross_signing_keys(s));
+	}
 	for (i = 0; view->devices != NULL && i < g_list_model_get_n_items(view->devices); i++)
 	{
 		g_autoptr(LatticeDevice) device = g_list_model_get_item(view->devices, i);

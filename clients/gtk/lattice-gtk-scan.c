@@ -3,9 +3,10 @@
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Two ways to read a verification QR code; both end in
- * lattice_verification_session_scan_qr(), where matrix-glib checks every
- * key in the code:
+ * Two ways to read a QR code; both end in
+ * lattice_verification_session_scan_qr() (verification: matrix-glib
+ * checks every key in the code) or lattice_gtk_qr_login_scanned() (sign
+ * in with QR: liblattice parses the code strictly):
  *
  *   image file   GtkFileDialog, the size checked before the file is read,
  *                decoded by liblattice (lattice_qr_decode_image(): zbar in
@@ -42,10 +43,10 @@
 
 static void
 deliver(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session,
-	GBytes                     *payload,
-	GError                     *decode_error
+	LatticeGtkBackend *self,
+	GObject           *target,
+	GBytes            *payload,
+	GError            *decode_error
 ){
 	g_autoptr(GError) error = NULL;
 
@@ -54,7 +55,9 @@ deliver(
 		lattice_gtk_toast(self, decode_error != NULL ? decode_error->message : "No QR code was found");
 		return;
 	}
-	if (!lattice_verification_session_scan_qr(session, payload, &error))
+	if (LATTICE_IS_QR_LOGIN(target))
+		lattice_gtk_qr_login_scanned(self, LATTICE_QR_LOGIN(target), payload);
+	else if (!lattice_verification_session_scan_qr(LATTICE_VERIFICATION_SESSION(target), payload, &error))
 		lattice_gtk_toast(self, error->message);
 }
 
@@ -62,15 +65,15 @@ deliver(
 
 typedef struct
 {
-	LatticeGtkBackend          *backend;
-	LatticeVerificationSession *session;
+	LatticeGtkBackend *backend;
+	GObject           *target;   /* LatticeVerificationSession or LatticeQrLogin */
 } ScanFile;
 
 static void
 scan_file_free(
 	ScanFile *s
 ){
-	g_clear_object(&s->session);
+	g_clear_object(&s->target);
 	g_free(s);
 }
 
@@ -91,7 +94,7 @@ on_file_loaded(
 	else
 	{
 		payload = lattice_qr_decode_image((const guint8 *)data, len, &error);
-		deliver(s->backend, s->session, payload, error);
+		deliver(s->backend, s->target, payload, error);
 	}
 	scan_file_free(s);
 }
@@ -148,14 +151,15 @@ on_file_chosen(
 /**
  * lattice_gtk_scan_file:
  * @self: the backend
- * @session: a verification whose other side shows a QR code
+ * @target: a #LatticeVerificationSession whose other side shows a QR
+ *   code, or a #LatticeQrLogin to scan the other device's code for
  *
  * "Scan from image file…": a photo or screenshot of the other side's code.
  */
 void
 lattice_gtk_scan_file(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session
+	LatticeGtkBackend *self,
+	GObject           *target
 ){
 	g_autoptr(GtkFileDialog) chooser = gtk_file_dialog_new();
 	g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
@@ -173,7 +177,7 @@ lattice_gtk_scan_file(
 	gtk_file_dialog_set_title(chooser, "Scan a QR code from an image");
 	s = g_new0(ScanFile, 1);
 	s->backend = self;
-	s->session = g_object_ref(session);
+	s->target = g_object_ref(target);
 	gtk_file_dialog_open(chooser, GTK_WINDOW(self->window), NULL, on_file_chosen, s);
 }
 
@@ -204,7 +208,7 @@ lattice_gtk_scan_camera_available(void)
 typedef struct
 {
 	LatticeGtkBackend          *backend;
-	LatticeVerificationSession *session;
+	GObject                    *target;     /* session or QR login */
 	AdwDialog                  *dialog;     /* weak */
 	GtkWidget                  *picture;
 	GtkWidget                  *status;
@@ -250,9 +254,9 @@ on_cam_closed(
 	cam->dialog = NULL;
 	cam->picture = NULL;
 	if (cam->payload != NULL)
-		deliver(cam->backend, cam->session, cam->payload, NULL);
+		deliver(cam->backend, cam->target, cam->payload, NULL);
 	g_clear_pointer(&cam->payload, g_bytes_unref);
-	g_clear_object(&cam->session);
+	g_clear_object(&cam->target);
 	g_free(cam);
 }
 
@@ -433,15 +437,16 @@ cam_start(
 /**
  * lattice_gtk_scan_camera:
  * @self: the backend
- * @session: a verification whose other side shows a QR code
+ * @target: a #LatticeVerificationSession whose other side shows a QR
+ *   code, or a #LatticeQrLogin
  *
  * "Scan with camera": a live preview until a code is read, the dialog
  * closed, or the camera fails.
  */
 void
 lattice_gtk_scan_camera(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session
+	LatticeGtkBackend *self,
+	GObject           *target
 ){
 #ifdef LATTICE_HAVE_GST
 	ScanCam *cam;
@@ -450,7 +455,7 @@ lattice_gtk_scan_camera(
 
 	cam = g_new0(ScanCam, 1);
 	cam->backend = self;
-	cam->session = g_object_ref(session);
+	cam->target = g_object_ref(target);
 	cam->dialog = adw_dialog_new();
 	adw_dialog_set_title(cam->dialog, "Scan their QR code");
 	adw_dialog_set_content_width(cam->dialog, 680);
@@ -474,7 +479,7 @@ lattice_gtk_scan_camera(
 	adw_dialog_present(cam->dialog, self->window);
 	(void)cam_start(cam);
 #else
-	(void)session;
+	(void)target;
 	lattice_gtk_toast(self, "This build has no camera support (GStreamer); scan from an image file instead");
 #endif
 }

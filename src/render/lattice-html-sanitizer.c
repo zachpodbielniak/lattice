@@ -1282,6 +1282,59 @@ find_frame(
 	return NULL;
 }
 
+/*
+ * handle_emoticon:
+ *
+ * A custom emoji, `<img data-mx-emoticon src="mxc://..." alt=":name:">`
+ * (MSC2545).  With a valid mxc:// source it stays an <img> in the HTML
+ * (data-mx-emoticon, src, alt, title, and a height only when it is a
+ * number of at most LATTICE_HTML_EMOTICON_MAX_HEIGHT pixels: width is
+ * never kept, a frontend draws emoji at text height) and becomes one
+ * LATTICE_TEXT_STYLE_EMOTE run in the text: the shortcode, with the
+ * mxc:// URI as the run's link.  Any other source (http(s)://, data:,
+ * nothing) is never fetched: the alt text stays as plain text.
+ */
+static void
+handle_emoticon(
+	San         *s,
+	Token       *tok,
+	const gchar *src,
+	const gchar *alt
+){
+	const gchar *label;
+	const gchar *height;
+	guint style;
+	const gchar *fg;
+	const gchar *bg;
+	const gchar *link;
+
+	label = (alt != NULL && *alt != '\0') ? alt : ":emoji:";
+	if (!valid_mxc(src))
+	{
+		/* not an image lattice may load: the shortcode as words */
+		html_escape(s->html, label);
+		emit_text(s, label);
+		return;
+	}
+	g_string_append(s->html, "<img data-mx-emoticon");
+	html_attr(s->html, "src", src);
+	height = attr_get(tok, "height");
+	if (valid_number(height, 3) && atoi(height) > 0 && atoi(height) <= LATTICE_HTML_EMOTICON_MAX_HEIGHT)
+		html_attr(s->html, "height", height);
+	html_attr(s->html, "alt", label);
+	html_attr(s->html, "title", label);
+	g_string_append(s->html, ">");
+
+	current_style(s, &style, &fg, &bg, &link);
+	if (s->pending_space && !lattice_rich_builder_at_line_start(s->b))
+		lattice_rich_builder_append(s->b, " ", 1, style & LATTICE_TEXT_STYLE_QUOTE, NULL, NULL, NULL);
+	s->pending_space = FALSE;
+	/* a link around the emoji does not survive: the run's link is the image */
+	lattice_rich_builder_append(s->b, label, -1,
+	                            (style & ~(guint)(LATTICE_TEXT_STYLE_LINK | LATTICE_TEXT_STYLE_MENTION)) |
+	                            LATTICE_TEXT_STYLE_EMOTE, fg, bg, src);
+}
+
 /* <img>: kept in HTML only with an mxc:// source; text gets "[image: alt]". */
 static void
 handle_img(
@@ -1313,6 +1366,11 @@ handle_img(
 	}
 
 	src = attr_get(tok, "src");
+	if (attr_present(tok, "data-mx-emoticon"))
+	{
+		handle_emoticon(s, tok, src, alt);
+		return;
+	}
 	if (valid_mxc(src))
 	{
 		g_string_append(s->html, "<img");

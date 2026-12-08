@@ -19,7 +19,8 @@
  * is drawn and quits: for docs and visual regression checks.  With the
  * demo account the first room is open; LATTICE_SCREENSHOT_SIZE=WxH sets
  * the window size; LATTICE_SCREENSHOT_PREFS=1 opens the preferences
- * (LATTICE_SCREENSHOT_PREFS_PAGE=<section> picks the page),
+ * (LATTICE_SCREENSHOT_PREFS_PAGE=<section> picks the page;
+ * LATTICE_SCREENSHOT_NOTIFICATIONS=1 scrolls to the push-rule groups),
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy,
@@ -28,10 +29,14 @@
  * memory only), waits for the room list, takes the screenshot and exits
  * 0, or 1 when no room appeared in time;
  * LATTICE_SCREENSHOT_ROOM=<room id> opens that demo room first,
- * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step and
+ * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step,
+ * LATTICE_SCREENSHOT_QR_LOGIN=1 "Link a new device" with the demo's stand-in code,
  * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
  * the demo's direct chat with Bob), LATTICE_SCREENSHOT_EXPORT=1 the open
- * room's "Export chat" dialog.  Only ever under
+ * room's "Export chat" dialog, LATTICE_SCREENSHOT_THREADS=1 the demo's
+ * review thread in the threads pane, LATTICE_SCREENSHOT_SPACE=<room id>
+ * a space chosen in the rail (LATTICE_SCREENSHOT_SPACE_BROWSE=1 also its
+ * browser).  Only ever under
  * tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
@@ -485,9 +490,10 @@ on_activate(
 	self->chat = lattice_gtk_chat_new(self);
 	sidebar = lattice_gtk_sidebar_new(self);
 	adw_overlay_split_view_set_sidebar(self->split, sidebar);
-	adw_overlay_split_view_set_content(self->split, self->chat->root);
-	adw_overlay_split_view_set_min_sidebar_width(self->split, 280);
-	adw_overlay_split_view_set_max_sidebar_width(self->split, 340);
+	/* the conversation, with the threads pane at its end */
+	adw_overlay_split_view_set_content(self->split, lattice_gtk_threads_wrap(self, self->chat->root));
+	adw_overlay_split_view_set_min_sidebar_width(self->split, 300);
+	adw_overlay_split_view_set_max_sidebar_width(self->split, 400);
 	g_signal_connect(self->split, "notify::collapsed", G_CALLBACK(on_collapsed), self);
 
 	self->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
@@ -558,6 +564,10 @@ on_activate(
 			screenshot_unverified(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_EXPORT"), "1") == 0 && self->chat->room_id != NULL)
 			lattice_gtk_export_show(self, self->chat->room_id);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_QR_LOGIN"), "1") == 0)
+			lattice_gtk_link_device_show(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_THREADS"), "1") == 0 && self->chat->room_id != NULL)
+			lattice_gtk_threads_screenshot(self);
 		g_timeout_add(1500, screenshot_tick, self);
 	}
 }
@@ -635,6 +645,7 @@ gtk_backend_run(
 	g_clear_object(&self->security);
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;
+	lattice_gtk_threads_free(self);
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

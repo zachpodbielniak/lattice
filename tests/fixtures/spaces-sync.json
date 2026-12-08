@@ -1,0 +1,660 @@
+{
+ "next_batch": "sp1",
+ "rooms": {
+  "join": {
+   "!space:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp1",
+       "origin_server_ts": 101,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "11",
+        "type": "m.space"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp2",
+       "origin_server_ts": 102,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp3",
+       "origin_server_ts": 103,
+       "content": {
+        "users": {
+         "@alice:mock.test": 100
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp4",
+       "origin_server_ts": 104,
+       "content": {
+        "name": "Team Space"
+       }
+      },
+      {
+       "type": "m.space.child",
+       "state_key": "!child:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp5",
+       "origin_server_ts": 105,
+       "content": {
+        "via": [
+         "mock.test"
+        ]
+       }
+      },
+      {
+       "type": "m.space.child",
+       "state_key": "!sub:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp6",
+       "origin_server_ts": 106,
+       "content": {
+        "via": [
+         "mock.test"
+        ],
+        "suggested": true
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   },
+   "!sub:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp7",
+       "origin_server_ts": 107,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "11",
+        "type": "m.space"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp8",
+       "origin_server_ts": 108,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp9",
+       "origin_server_ts": 109,
+       "content": {
+        "users": {
+         "@alice:mock.test": 0
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp10",
+       "origin_server_ts": 110,
+       "content": {
+        "name": "Sub Space"
+       }
+      },
+      {
+       "type": "m.space.child",
+       "state_key": "!deep:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp11",
+       "origin_server_ts": 111,
+       "content": {
+        "via": [
+         "mock.test"
+        ]
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   },
+   "!child:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp12",
+       "origin_server_ts": 112,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "10"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp13",
+       "origin_server_ts": 113,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp14",
+       "origin_server_ts": 114,
+       "content": {
+        "users": {
+         "@alice:mock.test": 100
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp15",
+       "origin_server_ts": 115,
+       "content": {
+        "name": "Child Room"
+       }
+      },
+      {
+       "type": "m.room.server_acl",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp16",
+       "origin_server_ts": 116,
+       "content": {
+        "allow": [
+         "*"
+        ],
+        "deny": [
+         "evil.example"
+        ],
+        "allow_ip_literals": false
+       }
+      },
+      {
+       "type": "m.room.join_rules",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp17",
+       "origin_server_ts": 117,
+       "content": {
+        "join_rule": "restricted",
+        "allow": [
+         {
+          "type": "m.room_membership",
+          "room_id": "!space:mock.test"
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   },
+   "!deep:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp18",
+       "origin_server_ts": 118,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "11"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp19",
+       "origin_server_ts": 119,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@troll:mock.test",
+       "sender": "@troll:mock.test",
+       "event_id": "$sp20",
+       "origin_server_ts": 120,
+       "content": {
+        "membership": "join",
+        "displayname": "Troll"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@bob:mock.test",
+       "sender": "@bob:mock.test",
+       "event_id": "$sp21",
+       "origin_server_ts": 121,
+       "content": {
+        "membership": "join",
+        "displayname": "Bob"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp22",
+       "origin_server_ts": 122,
+       "content": {
+        "users": {
+         "@alice:mock.test": 0
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp23",
+       "origin_server_ts": 123,
+       "content": {
+        "name": "Deep Room"
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": [
+      {
+       "type": "m.room.message",
+       "sender": "@bob:mock.test",
+       "event_id": "$d1",
+       "origin_server_ts": 1000,
+       "content": {
+        "msgtype": "m.text",
+        "body": "hello"
+       }
+      },
+      {
+       "type": "m.room.message",
+       "sender": "@troll:mock.test",
+       "event_id": "$d2",
+       "origin_server_ts": 1001,
+       "content": {
+        "msgtype": "m.text",
+        "body": "spam"
+       }
+      },
+      {
+       "type": "m.room.message",
+       "sender": "@bob:mock.test",
+       "event_id": "$d3",
+       "origin_server_ts": 1002,
+       "content": {
+        "msgtype": "m.text",
+        "body": "still here"
+       }
+      }
+     ]
+    }
+   },
+   "!old:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp24",
+       "origin_server_ts": 124,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "11"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp25",
+       "origin_server_ts": 125,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp26",
+       "origin_server_ts": 126,
+       "content": {
+        "users": {
+         "@alice:mock.test": 100
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp27",
+       "origin_server_ts": 127,
+       "content": {
+        "name": "Old Room"
+       }
+      },
+      {
+       "type": "m.room.tombstone",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp28",
+       "origin_server_ts": 128,
+       "content": {
+        "body": "This room moved",
+        "replacement_room": "!new:mock.test"
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   },
+   "!new:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp29",
+       "origin_server_ts": 129,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "11",
+        "predecessor": {
+         "room_id": "!old:mock.test"
+        }
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp30",
+       "origin_server_ts": 130,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp31",
+       "origin_server_ts": 131,
+       "content": {
+        "users": {
+         "@alice:mock.test": 100
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp32",
+       "origin_server_ts": 132,
+       "content": {
+        "name": "New Room"
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   },
+   "!forged:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp33",
+       "origin_server_ts": 133,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "11"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp34",
+       "origin_server_ts": 134,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp35",
+       "origin_server_ts": 135,
+       "content": {
+        "users": {
+         "@alice:mock.test": 100
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp36",
+       "origin_server_ts": 136,
+       "content": {
+        "name": "Forged"
+       }
+      },
+      {
+       "type": "m.room.tombstone",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp37",
+       "origin_server_ts": 137,
+       "content": {
+        "body": "Go there",
+        "replacement_room": "!child:mock.test"
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   },
+   "!v1:mock.test": {
+    "summary": {
+     "m.joined_member_count": 2
+    },
+    "state": {
+     "events": [
+      {
+       "type": "m.room.create",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp38",
+       "origin_server_ts": 138,
+       "content": {
+        "creator": "@alice:mock.test",
+        "room_version": "1"
+       }
+      },
+      {
+       "type": "m.room.member",
+       "state_key": "@alice:mock.test",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp39",
+       "origin_server_ts": 139,
+       "content": {
+        "membership": "join"
+       }
+      },
+      {
+       "type": "m.room.power_levels",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp40",
+       "origin_server_ts": 140,
+       "content": {
+        "users": {
+         "@alice:mock.test": 100
+        },
+        "users_default": 0,
+        "state_default": 50,
+        "events_default": 0,
+        "kick": 50,
+        "ban": 50,
+        "redact": 50,
+        "invite": 0
+       }
+      },
+      {
+       "type": "m.room.name",
+       "state_key": "",
+       "sender": "@alice:mock.test",
+       "event_id": "$sp41",
+       "origin_server_ts": 141,
+       "content": {
+        "name": "Ancient"
+       }
+      }
+     ]
+    },
+    "timeline": {
+     "limited": false,
+     "events": []
+    }
+   }
+  }
+ }
+}

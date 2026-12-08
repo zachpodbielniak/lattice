@@ -37,6 +37,8 @@ G_BEGIN_DECLS
  * @LATTICE_COMPLETION_KIND_MENTION: `@user`
  * @LATTICE_COMPLETION_KIND_EMOJI: `:shortcode`
  * @LATTICE_COMPLETION_KIND_ROOM: `#room`
+ * @LATTICE_COMPLETION_KIND_CUSTOM_EMOJI: `:shortcode` matched a custom emoji
+ *   of an emote pack (lattice_completion_item_get_image() is its image)
  *
  * What is being completed.  Values are append-only.
  */
@@ -46,7 +48,8 @@ typedef enum
 	LATTICE_COMPLETION_KIND_COMMAND,
 	LATTICE_COMPLETION_KIND_MENTION,
 	LATTICE_COMPLETION_KIND_EMOJI,
-	LATTICE_COMPLETION_KIND_ROOM
+	LATTICE_COMPLETION_KIND_ROOM,
+	LATTICE_COMPLETION_KIND_CUSTOM_EMOJI
 } LatticeCompletionKind;
 
 GType
@@ -84,6 +87,11 @@ lattice_completion_item_get_detail(
 
 const gchar *
 lattice_completion_item_get_replacement(
+	LatticeCompletionItem *self
+);
+
+const gchar *
+lattice_completion_item_get_image(
 	LatticeCompletionItem *self
 );
 
@@ -135,6 +143,12 @@ void
 lattice_composer_completion_set_emoji_enabled(
 	LatticeComposerCompletion *self,
 	gboolean                   enabled
+);
+
+void
+lattice_composer_completion_set_custom_emoji(
+	LatticeComposerCompletion *self,
+	GListModel                *packs
 );
 
 GListModel *

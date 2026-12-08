@@ -1,0 +1,294 @@
+/* test-sync-mode.c - matrix.sync_mode: auto, sliding sync and /sync v2
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * An account signs in to the in-process mock homeserver
+ * (lattice-test-homeserver.h) with each value of matrix.sync_mode.  The
+ * mock answers /versions with or without the simplified sliding sync
+ * feature (org.matrix.simplified_msc3575) and serves both sync APIs: /sync
+ * v2 from the scripted queue, simplified sliding sync (MSC4186) from a
+ * handler here that returns one batch with a room and then holds its long
+ * poll.  The tests check which API the account uses
+ * (LatticeAccount:sync-api), that only that API is requested, and that a
+ * room delivered by sliding sync reaches the room list.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+#define SLIDING_PATH  "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"
+#define SLIDING_ROOM  "!sliding:mock.test"
+#define VERSIONS_PLAIN "{\"versions\":[\"v1.11\",\"v1.12\"]}"
+#define VERSIONS_SLIDING \
+	"{\"versions\":[\"v1.11\",\"v1.12\"],\"unstable_features\":{\"org.matrix.simplified_msc3575\":true}}"
+
+/* The first sliding sync answer: one joined room with a name and a message. */
+#define SLIDING_BODY \
+	"{\"pos\":\"p1\",\"lists\":{\"all\":{\"count\":1,\"ops\":[{\"op\":\"SYNC\",\"range\":[0,0]," \
+	"\"room_ids\":[\"" SLIDING_ROOM "\"]}]}},\"rooms\":{\"" SLIDING_ROOM "\":{" \
+	"\"required_state\":[{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\"," \
+	"\"event_id\":\"$create\",\"origin_server_ts\":1700000000000,\"content\":{\"room_version\":\"11\"}}," \
+	"{\"type\":\"m.room.name\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$name\"," \
+	"\"origin_server_ts\":1700000000001,\"content\":{\"name\":\"Sliding Lounge\"}}," \
+	"{\"type\":\"m.room.member\",\"state_key\":\"" TH_ALICE "\",\"sender\":\"" TH_ALICE "\"," \
+	"\"event_id\":\"$me\",\"origin_server_ts\":1700000000002,\"content\":{\"membership\":\"join\"}}]," \
+	"\"timeline\":[{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$hello\"," \
+	"\"origin_server_ts\":1700000000100,\"content\":{\"msgtype\":\"m.text\",\"body\":\"over sliding sync\"}}]," \
+	"\"joined_count\":2,\"invited_count\":0,\"notification_count\":1,\"highlight_count\":0}}}"
+
+/* ── a simplified sliding sync endpoint ──────────────────────────────── */
+
+typedef struct
+{
+	guint              requests;
+	SoupServerMessage *pending;  /* a held long poll */
+} SlidingServer;
+
+static void
+on_pending_finished(
+	SoupServerMessage *msg,
+	gpointer           user_data
+){
+	SlidingServer *ss;
+
+	ss = user_data;
+	if (ss->pending == msg)
+		g_clear_object(&ss->pending);
+}
+
+/* The first request gets SLIDING_BODY, every later one is held. */
+static void
+sliding_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	SlidingServer *ss;
+
+	(void)mock;
+	ss = user_data;
+	if (th_token_of(request) == NULL)
+	{
+		th_respond(msg, 401, "{\"errcode\":\"M_MISSING_TOKEN\",\"error\":\"no token\"}");
+		return;
+	}
+	ss->requests++;
+	if (ss->requests == 1)
+	{
+		th_respond(msg, 200, SLIDING_BODY);
+		return;
+	}
+	if (ss->pending != NULL)
+	{
+		/* only one poll is held; an older one is answered empty */
+		g_signal_handlers_disconnect_by_func(ss->pending, on_pending_finished, ss);
+		th_respond(ss->pending, 200, "{\"pos\":\"p2\"}");
+		soup_server_message_unpause(ss->pending);
+		g_clear_object(&ss->pending);
+	}
+	soup_server_message_pause(msg);
+	ss->pending = g_object_ref(msg);
+	g_signal_connect(msg, "finished", G_CALLBACK(on_pending_finished), ss);
+}
+
+/* ── fixture ─────────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	ThServer              *th;
+	SlidingServer          sliding;
+	LatticeConfig         *config;
+	LatticeAccountManager *manager;
+	LatticeAccount        *account;
+	gchar                 *dir;
+} Fixture;
+
+/*
+ * fixture_init:
+ * @mode: matrix.sync_mode
+ * @versions: the /versions answer
+ *
+ * A mock with both sync APIs and a manager whose config pins @mode.
+ */
+static void
+fixture_init(
+	Fixture     *f,
+	const gchar *mode,
+	const gchar *versions
+){
+	g_autoptr(GError) error = NULL;
+
+	memset(f, 0, sizeof(*f));
+	f->th = th_server_new(FALSE);
+	f->th->versions_body = g_strdup(versions);
+	mock_homeserver_add_handler(f->th->mock, "POST", SLIDING_PATH, sliding_handler, &f->sliding);
+	f->config = th_config_new();
+	g_assert_true(lattice_config_set_string(f->config, "matrix.sync_mode", mode, &error));
+	g_assert_no_error(error);
+	f->manager = lattice_account_manager_new(f->config);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(f->manager, f->dir);
+	lattice_account_manager_use_memory_secrets(f->manager);
+}
+
+/* Signs alice in without waiting for a particular sync API. */
+static void
+fixture_login(
+	Fixture *f
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+
+	f->account = lattice_account_manager_new_account(f->manager, th_url(f->th), &error);
+	g_assert_no_error(error);
+	g_object_ref(f->account);
+	result = NULL;
+	lattice_account_login_password_async(f->account, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(f->account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	if (f->manager != NULL)
+		lattice_account_manager_stop_all(f->manager);
+	if (f->sliding.pending != NULL)
+	{
+		g_signal_handlers_disconnect_by_func(f->sliding.pending, on_pending_finished, &f->sliding);
+		th_respond(f->sliding.pending, 200, "{\"pos\":\"end\"}");
+		soup_server_message_unpause(f->sliding.pending);
+		g_clear_object(&f->sliding.pending);
+	}
+	g_clear_object(&f->account);
+	g_clear_object(&f->manager);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+	th_server_free(f->th);
+}
+
+/* ── tests ───────────────────────────────────────────────────────────── */
+
+/* matrix.sync_mode: v2 keeps /sync v2 even when the server offers sliding sync. */
+static void
+test_v2_forced(void)
+{
+	Fixture f;
+
+	fixture_init(&f, "v2", VERSIONS_SLIDING);
+	fixture_login(&f);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	/* the server info has arrived by now (it is asked for at sign-in) */
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "GET", "/_matrix/client/versions") >= 1);
+	th_spin(100);
+	g_assert_cmpstr(lattice_account_get_sync_api(f.account), ==, "v2");
+	g_assert_cmpuint(f.sliding.requests, ==, 0);
+	fixture_clear(&f);
+}
+
+/* matrix.sync_mode: sliding uses sliding sync even when it is not advertised. */
+static void
+test_sliding_forced(void)
+{
+	Fixture f;
+	LatticeRoomListModel *rooms;
+	LatticeRoomListItem *item;
+
+	fixture_init(&f, "sliding", VERSIONS_PLAIN);
+	fixture_login(&f);
+	g_assert_cmpstr(lattice_account_get_sync_api(f.account), ==, "sliding");
+	TH_WAIT_UNTIL(f.sliding.requests >= 2);
+
+	/* the room from the first batch is in the room list, with its preview */
+	rooms = lattice_account_get_rooms(f.account);
+	TH_WAIT_UNTIL(lattice_room_list_model_lookup(rooms, SLIDING_ROOM) != NULL);
+	item = lattice_room_list_model_lookup(rooms, SLIDING_ROOM);
+	g_assert_cmpstr(lattice_room_list_item_get_name(item), ==, "Sliding Lounge");
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), !=, NULL);
+	g_assert_nonnull(strstr(lattice_room_list_item_get_last_message(item), "over sliding sync"));
+
+	/* /sync v2 was never asked */
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", TH_SYNC_PATH), ==, 0);
+	g_assert_cmpint(lattice_account_get_sync_state(f.account), ==, LATTICE_SYNC_STATE_ONLINE);
+	fixture_clear(&f);
+}
+
+static void
+on_sync_api(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	(*(guint *)user_data)++;
+}
+
+/* matrix.sync_mode: auto follows /versions: sliding sync when advertised. */
+static void
+test_auto_sliding(void)
+{
+	Fixture f;
+	guint notified;
+
+	fixture_init(&f, "auto", VERSIONS_SLIDING);
+	fixture_login(&f);
+	notified = 0;
+	g_signal_connect(f.account, "notify::sync-api", G_CALLBACK(on_sync_api), &notified);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_account_get_sync_api(f.account), "sliding") == 0);
+	TH_WAIT_UNTIL(f.sliding.requests >= 1);
+	TH_WAIT_UNTIL(lattice_room_list_model_lookup(lattice_account_get_rooms(f.account), SLIDING_ROOM) != NULL);
+	/* the switch (if it happened after the signal was connected) was announced */
+	g_assert_cmpuint(notified, <=, 1);
+	g_signal_handlers_disconnect_by_func(f.account, on_sync_api, &notified);
+	fixture_clear(&f);
+}
+
+/* matrix.sync_mode: auto without the feature stays on /sync v2. */
+static void
+test_auto_v2(void)
+{
+	Fixture f;
+
+	fixture_init(&f, "auto", VERSIONS_PLAIN);
+	fixture_login(&f);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "GET", "/_matrix/client/versions") >= 1);
+	th_spin(100);
+	g_assert_cmpstr(lattice_account_get_sync_api(f.account), ==, "v2");
+	g_assert_cmpuint(f.sliding.requests, ==, 0);
+	fixture_clear(&f);
+}
+
+/* An invalid value is reported by the schema and read as auto. */
+static void
+test_invalid_value(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *mode = NULL;
+
+	g_assert_false(lattice_config_set_string(config, "matrix.sync_mode", "sideways", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	mode = lattice_config_get_string(config, "matrix.sync_mode");
+	g_assert_cmpstr(mode, ==, "auto");
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/sync-mode/v2-forced", test_v2_forced);
+	g_test_add_func("/sync-mode/sliding-forced", test_sliding_forced);
+	g_test_add_func("/sync-mode/auto-sliding", test_auto_sliding);
+	g_test_add_func("/sync-mode/auto-v2", test_auto_v2);
+	g_test_add_func("/sync-mode/invalid-value", test_invalid_value);
+	return g_test_run();
+}

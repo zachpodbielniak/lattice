@@ -1191,14 +1191,17 @@ probe_complete(
 	gboolean  oidc
 ){
 	ProbeData *probe;
+	LatticeHomeserver *server;
 
 	probe = g_task_get_task_data(task);
-	g_task_return_pointer(task,
-	                      lattice_homeserver_new_internal(probe->base_url, probe->server_name,
-	                                                      (const gchar * const *)probe->flows, oidc,
-	                                                      oidc ? matrix_login_oidc_get_account_management_uri(probe->oidc)
-	                                                           : NULL, probe->idps),
-	                      g_object_unref);
+	server = lattice_homeserver_new_internal(probe->base_url, probe->server_name,
+	                                         (const gchar * const *)probe->flows, oidc,
+	                                         oidc ? matrix_login_oidc_get_account_management_uri(probe->oidc) : NULL,
+	                                         probe->idps);
+	/* sign in with QR (MSC4108) needs the device authorization grant */
+	lattice_homeserver_set_qr_login_internal(server,
+	                                         oidc && matrix_login_oidc_supports_device_authorization(probe->oidc));
+	g_task_return_pointer(task, server, g_object_unref);
 	g_object_unref(task);
 }
 
@@ -1226,30 +1229,13 @@ probe_oidc(
 	matrix_login_oidc_discover_async(probe->oidc, probe->http, g_task_get_cancellable(task), on_probe_oidc, task);
 }
 
-static void
-on_probe_idps(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	GTask *task;
-	ProbeData *probe;
-	g_autoptr(JsonNode) node = NULL;
-	g_autoptr(GError) error = NULL;
-	guint status;
-
-	task = G_TASK(user_data);
-	probe = g_task_get_task_data(task);
-	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
-	if (node != NULL)
-	{
-		g_autofree gchar *text = json_to_string(node, FALSE);
-
-		probe->idps = lattice_identity_providers_parse(text);
-	}
-	probe_oidc(task);
-}
-
+/*
+ * on_probe_flows:
+ *
+ * GET /login through matrix-glib: the flow types and, for m.login.sso,
+ * the identity providers (validated by matrix-glib, then by lattice's own
+ * rules for what reaches a button).
+ */
 static void
 on_probe_flows(
 	GObject      *source,
@@ -1258,26 +1244,23 @@ on_probe_flows(
 ){
 	GTask *task;
 	ProbeData *probe;
+	g_autoptr(GListModel) idps = NULL;
 	GError *error;
 
 	(void)source;
 	task = G_TASK(user_data);
 	probe = g_task_get_task_data(task);
 	error = NULL;
-	probe->flows = matrix_auth_get_login_flows_finish(result, &error);
-	if (probe->flows == NULL)
+	idps = matrix_login_flows_fetch_finish(result, &probe->flows, &error);
+	if (idps == NULL)
 	{
 		g_task_return_error(task, error);
 		g_object_unref(task);
 		return;
 	}
-	if (g_strv_contains((const gchar * const *)probe->flows, "m.login.sso"))
-	{
-		/* matrix-glib reports flow types only; the providers are in the body */
-		matrix_http_request_async(probe->http, "GET", "/_matrix/client/v3/login", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
-		                          g_task_get_cancellable(task), on_probe_idps, task);
-		return;
-	}
+	if (probe->flows == NULL)
+		probe->flows = g_new0(gchar *, 1);
+	probe->idps = lattice_identity_providers_from_matrix_internal(idps);
 	probe_oidc(task);
 }
 
@@ -1303,7 +1286,7 @@ probe_base_url(
 		g_object_unref(task);
 		return;
 	}
-	matrix_auth_get_login_flows_async(probe->http, g_task_get_cancellable(task), on_probe_flows, task);
+	matrix_login_flows_fetch_async(probe->http, g_task_get_cancellable(task), on_probe_flows, task);
 }
 
 static void

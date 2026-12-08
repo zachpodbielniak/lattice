@@ -195,3 +195,75 @@ assert outcome.get("code") == Lattice.Error.NEEDS_CONFIRMATION, outcome
 idps = Lattice.identity_providers_parse('{"flows":[{"type":"m.login.sso","identity_providers":[{"id":"gl","name":"GitLab"}]}]}')
 print("idps:", [(i.get_id(), i.get_name()) for i in idps])
 assert idps.get_n_items() == 1
+# notification settings: the demo's in-memory push rules, keywords as a string array
+notif = app.get_notification_settings()
+assert notif is not None and not notif.get_server_default()
+kw = notif.get_keywords()
+assert "lattice" in kw, kw
+ok, level = Lattice.room_notification_level_from_string("mute")
+assert ok and level == Lattice.RoomNotificationLevel.MUTE
+print("notifications:", Lattice.notification_toggle_get_label(Lattice.NotificationToggle.DIRECT), sorted(kw))
+# sign in with QR: the demo's stand-in, the half-block rendering (a string array)
+qr = Lattice.QrLogin.new_demo(True)
+assert qr.get_is_new_device() and qr.get_check_code() == 42
+assert qr.get_state() == Lattice.QrLoginState.SHOWING
+lines = Lattice.QrLogin.render_text(GLib.Bytes.new(bytes([1, 0, 0, 1])), 2)
+assert len(lines) == 3 and len(lines[0]) == 6, lines
+# dehydrated devices: the demo keeps one
+assert app.get_security().get_dehydrated_state() == Lattice.DehydratedState.ACTIVE
+print("qr-login:", qr.get_status_text(), len(lines))
+# threads: the demo room's thread list (a GListModel), a thread view and its summary
+threads = app.get_threads(Lattice.DEMO_ROOM_ID)
+assert threads is not None and threads.get_n_items() == 2
+first = threads.get_item(0)
+assert first.get_reply_count() == 2 and "replies" in first.describe()
+view = app.get_thread_timeline(Lattice.DEMO_ROOM_ID, first.get_root_id())
+assert view.get_n_events() == 3
+ctl = app.get_thread_controller(Lattice.DEMO_ROOM_ID, first.get_root_id())
+assert ctl.get_thread_root() == first.get_root_id()
+print("threads:", first.get_root_id(), first.describe()[:9])
+# image packs: the demo's pack for a picker (a GListModel), outgoing custom emoji, the upload-limit check
+packs = app.get_sticker_packs(Lattice.DEMO_ROOM_ID, Lattice.StickerUsage.EMOTICON)
+assert packs.get_n_items() >= 1 and packs.get_item(packs.get_n_items() - 1).get_source() == Lattice.StickerPackSource.USER
+html = Lattice.Sticker.packs_render_emoticons(packs, "yay :party:", None)
+assert html is not None and "data-mx-emoticon" in html, html
+assert Lattice.media_check_upload_size(10, 0)
+try:
+    Lattice.media_check_upload_size(11, 10)
+    raise AssertionError("over the limit")
+except GLib.Error as e:
+    assert e.matches(Lattice.error_quark(), Lattice.Error.TOO_LARGE), e
+print("emotes:", packs.get_n_items(), len(html))
+# spaces: the room list's spaces (GListModels), nested filtering, the hierarchy parser
+rooms = app.get_rooms()
+spaces = rooms.list_spaces()
+assert spaces.get_n_items() == 3
+assert rooms.room_in_space("!hq:matrix.org", Lattice.DEMO_SPACE_PROJECT)
+children, nxt = Lattice.space_hierarchy_parse(
+    '{"rooms":[{"room_id":"!s:x.test","children_state":[{"type":"m.space.child","state_key":"!a:x.test",'
+    '"content":{"via":["x.test"]}}]},{"room_id":"!a:x.test","name":"A"}],"next_batch":"n"}', "!s:x.test")
+assert children.get_n_items() == 1 and nxt == "n" and list(children.get_item(0).get_via()) == ["x.test"]
+assert Lattice.server_acl_check_entry("*.example.org")
+try:
+    Lattice.server_acl_parse_list("good.test bad/one")
+    raise AssertionError("a bad ACL entry")
+except GLib.Error as e:
+    assert e.matches(Lattice.error_quark(), Lattice.Error.INVALID), e
+preview = Lattice.RoomPreview.new("!r:x.test", "Room\nname", None, 3, Lattice.JoinRule.KNOCK)
+assert preview.get_can_knock() and "\n" not in preview.get_name()
+print("spaces:", spaces.get_n_items(), children.get_item(0).get_name())
+# polls and locations: the demo's live poll on its row, the vote a click makes (a new strv), typed coordinates
+timeline = app.get_timeline(Lattice.DEMO_ROOM_ID)
+poll = timeline.lookup_poll("$dev-poll")
+assert poll is not None and poll.get_answers().get_n_items() == 3
+assert list(poll.toggle_selection("a2")) == ["a2"] and list(poll.dup_own_selections()) == ["a1"]
+loc = Lattice.Location.parse_coordinates("52.52, 13.405", "Berlin")
+assert loc.dup_map_url().startswith("https://www.openstreetmap.org/") and loc.get_description() == "Berlin"
+try:
+    Lattice.Location.parse_coordinates("91, 0", None)
+    raise AssertionError("out of range")
+except GLib.Error as e:
+    assert e.matches(Lattice.error_quark(), Lattice.Error.INVALID), e
+live = app.get_live_locations(Lattice.DEMO_ROOM_ID)
+assert live.get_n_items() >= 1 and live.get_item(0).get_location() is not None
+print("polls:", poll.dup_summary(), loc.format_coordinates())

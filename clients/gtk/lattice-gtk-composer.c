@@ -520,24 +520,24 @@ on_sticker_clicked(
 /*
  * stickers_fill:
  *
- * The picker's content, built when it opens: every pack in the sticker
- * store, a thumbnail button per sticker (decoded at thumbnail size).
+ * The picker's content, built when it opens: the local packs of the
+ * sticker store and the account's packs from the server (its own, the
+ * room's, the rooms enabled everywhere: lattice_app_get_sticker_packs()),
+ * a thumbnail button per sticker (local images decoded at thumbnail
+ * size, remote ones fetched as mxc:// thumbnails), and per pack what may
+ * be done with it (publish, offer everywhere).
  */
 static void
 stickers_fill(
 	LatticeGtkChat *chat
 ){
-	LatticeStickerStore *store;
-	GListModel *packs;
+	g_autoptr(GListModel) packs = NULL;
 	GtkWidget *child;
 	guint i;
 
 	while ((child = gtk_widget_get_first_child(chat->sticker_box)) != NULL)
 		gtk_box_remove(GTK_BOX(chat->sticker_box), child);
-	store = lattice_app_get_stickers(chat->backend->app);
-	if (!lattice_sticker_store_is_loaded(store))
-		lattice_sticker_store_load(store);
-	packs = lattice_sticker_store_get_packs(store);
+	packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_STICKER);
 	if (g_list_model_get_n_items(packs) == 0)
 	{
 		GtkWidget *empty = gtk_label_new("No sticker packs yet.\nImport one into ~/.local/share/lattice/stickers.");
@@ -553,14 +553,10 @@ stickers_fill(
 	{
 		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
 		GListModel *stickers = lattice_sticker_pack_get_stickers(pack);
-		GtkWidget *title;
 		GtkWidget *grid;
 		guint j;
 
-		title = gtk_label_new(lattice_sticker_pack_get_display_name(pack));
-		gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
-		gtk_widget_add_css_class(title, "heading");
-		gtk_box_append(GTK_BOX(chat->sticker_box), title);
+		gtk_box_append(GTK_BOX(chat->sticker_box), lattice_gtk_emote_pack_header(chat, pack));
 		grid = gtk_flow_box_new();
 		gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(grid), GTK_SELECTION_NONE);
 		gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(grid), 5);
@@ -571,10 +567,14 @@ stickers_fill(
 			GtkWidget *button;
 			GtkWidget *picture;
 
+			if ((lattice_sticker_pack_get_sticker_usage(pack, sticker) & LATTICE_STICKER_USAGE_STICKER) == 0)
+				continue;
 			if (lattice_sticker_get_path(sticker) != NULL)
 				texture = lattice_gtk_texture_from_file(lattice_sticker_get_path(sticker), 64);
 			picture = gtk_picture_new_for_paintable(texture != NULL ? GDK_PAINTABLE(texture) : NULL);
 			gtk_widget_set_size_request(picture, 56, 56);
+			if (texture == NULL && lattice_sticker_get_url(sticker) != NULL)
+				lattice_gtk_media_load_picture(chat->backend, picture, lattice_sticker_get_url(sticker), 56, 56);
 			button = gtk_button_new();
 			gtk_button_set_child(GTK_BUTTON(button), picture);
 			gtk_widget_add_css_class(button, "flat");
@@ -726,12 +726,16 @@ lattice_gtk_composer_bind(
 	banner_update(chat);
 
 	title = adw_window_title_get_title(chat->title);
-	placeholder = g_strdup_printf("Message %s", title != NULL ? title : "");
+	if (chat->thread_root != NULL)
+		placeholder = g_strdup("Reply in thread");
+	else
+		placeholder = g_strdup_printf("Message %s", title != NULL ? title : "");
 	gtk_label_set_text(GTK_LABEL(chat->placeholder), placeholder);
 
 	drafts = lattice_app_get_drafts(app);
 	chat->composer_bound = TRUE;
-	lattice_gtk_composer_set_text(chat, lattice_draft_store_get(drafts, chat->room_id));
+	/* drafts are the room's; a thread composer starts empty */
+	lattice_gtk_composer_set_text(chat, chat->thread_root != NULL ? "" : lattice_draft_store_get(drafts, chat->room_id));
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(chat->buffer) == 0);
 	completion_hide(chat);
 }
@@ -760,6 +764,14 @@ lattice_gtk_composer_unbind(
 	chat->reply_notify_id = 0;
 	chat->edit_notify_id = 0;
 
+	/* a thread composer keeps no draft (drafts are per room) */
+	if (chat->thread_root != NULL)
+	{
+		lattice_gtk_composer_set_text(chat, "");
+		if (!chat->widgets_gone)
+			completion_hide(chat);
+		return;
+	}
 	/* an edit in progress is not a draft */
 	text = buffer_text(chat);
 	if (lattice_chat_controller_get_editing(chat->controller) != NULL)
@@ -871,6 +883,8 @@ lattice_gtk_composer_new(
 	attach = icon_button("list-add-symbolic", "Attach files");
 	g_signal_connect(attach, "clicked", G_CALLBACK(on_attach_clicked), chat);
 	gtk_box_append(GTK_BOX(row), attach);
+	/* "New poll" and "Share location" (lattice-gtk-poll.c) */
+	lattice_gtk_poll_composer_buttons(chat, row);
 
 	chat->text = GTK_TEXT_VIEW(gtk_text_view_new());
 	chat->buffer = g_object_ref(gtk_text_view_get_buffer(chat->text));

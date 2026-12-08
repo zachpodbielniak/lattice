@@ -180,6 +180,45 @@ compare_rooms(
 	return strcmp(lattice_room_list_item_get_room_id(a), lattice_room_list_item_get_room_id(b));
 }
 
+/* How deep nested spaces are followed (a cycle or a deep chain stops here). */
+#define LATTICE_SPACE_MAX_DEPTH (8)
+
+/*
+ * in_space_nested:
+ *
+ * Whether @item belongs to @space_id directly, or through spaces it is in
+ * that belong to @space_id themselves (sub-spaces), up to
+ * LATTICE_SPACE_MAX_DEPTH levels.  Only spaces the list knows are
+ * followed, so a stranger's space cannot pull rooms in.
+ */
+static gboolean
+in_space_nested(
+	LatticeRoomListModel *self,
+	LatticeRoomListItem  *item,
+	const gchar          *space_id,
+	guint                 depth
+){
+	const gchar * const *spaces;
+	guint i;
+
+	if (lattice_room_list_item_in_space(item, space_id))
+		return TRUE;
+	if (depth >= LATTICE_SPACE_MAX_DEPTH)
+		return FALSE;
+	spaces = lattice_room_list_item_get_spaces(item);
+	for (i = 0; spaces != NULL && spaces[i] != NULL; i++)
+	{
+		LatticeRoomListItem *parent = g_hash_table_lookup(self->rooms, spaces[i]);
+
+		if (parent == NULL || parent == item ||
+		    !(lattice_room_list_item_get_flags(parent) & LATTICE_ROOM_FLAGS_SPACE))
+			continue;
+		if (in_space_nested(self, parent, space_id, depth + 1))
+			return TRUE;
+	}
+	return FALSE;
+}
+
 static gboolean
 matches(
 	LatticeRoomListModel *self,
@@ -220,7 +259,7 @@ matches(
 			return FALSE;
 		break;
 	}
-	if (self->space != NULL && !lattice_room_list_item_in_space(item, self->space))
+	if (self->space != NULL && !in_space_nested(self, item, self->space, 0))
 		return FALSE;
 	if (self->filter_text != NULL &&
 	    strstr(lattice_room_list_item_get_search_key(item), self->filter_text) == NULL)
@@ -484,4 +523,188 @@ lattice_room_list_model_get_total_unread(
 		total = (total > G_MAXUINT - n) ? G_MAXUINT : total + n;
 	}
 	return total;
+}
+
+/**
+ * lattice_room_list_model_room_in_space:
+ * @self: a #LatticeRoomListModel
+ * @room_id: a room id
+ * @space_id: a space's room id
+ *
+ * Whether @room_id is in @space_id directly or through one of its
+ * sub-spaces (as the space filter applies it).
+ *
+ * Returns: %TRUE if the room is in the space
+ */
+gboolean
+lattice_room_list_model_room_in_space(
+	LatticeRoomListModel *self,
+	const gchar          *room_id,
+	const gchar          *space_id
+){
+	LatticeRoomListItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
+	if (room_id == NULL || space_id == NULL)
+		return FALSE;
+	item = g_hash_table_lookup(self->rooms, room_id);
+	return item != NULL && in_space_nested(self, item, space_id, 0);
+}
+
+static gint
+compare_spaces(
+	gconstpointer pa,
+	gconstpointer pb
+){
+	LatticeRoomListItem *a;
+	LatticeRoomListItem *b;
+	gint c;
+
+	a = *(LatticeRoomListItem * const *)pa;
+	b = *(LatticeRoomListItem * const *)pb;
+	c = strcmp(lattice_room_list_item_get_sort_name(a), lattice_room_list_item_get_sort_name(b));
+	return (c != 0) ? c : strcmp(lattice_room_list_item_get_room_id(a), lattice_room_list_item_get_room_id(b));
+}
+
+/**
+ * lattice_room_list_model_list_spaces:
+ * @self: a #LatticeRoomListModel
+ *
+ * The joined spaces (filters ignored, invitations left out), sorted by
+ * name: what a spaces sidebar or switcher offers.  A snapshot: call again
+ * on #GListModel::items-changed.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeRoomListItem
+ */
+GListModel *
+lattice_room_list_model_list_spaces(
+	LatticeRoomListModel *self
+){
+	g_autoptr(GPtrArray) spaces = NULL;
+	GListStore *store;
+	GHashTableIter it;
+	gpointer value;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	spaces = g_ptr_array_new();
+	g_hash_table_iter_init(&it, self->rooms);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		LatticeRoomFlags flags = lattice_room_list_item_get_flags(value);
+
+		if ((flags & LATTICE_ROOM_FLAGS_SPACE) && !(flags & LATTICE_ROOM_FLAGS_INVITE))
+			g_ptr_array_add(spaces, value);
+	}
+	g_ptr_array_sort(spaces, compare_spaces);
+	store = g_list_store_new(LATTICE_TYPE_ROOM_LIST_ITEM);
+	for (i = 0; i < spaces->len; i++)
+		g_list_store_append(store, spaces->pdata[i]);
+	return G_LIST_MODEL(store);
+}
+
+/**
+ * lattice_room_list_model_get_space_unread:
+ * @self: a #LatticeRoomListModel
+ * @space_id: (nullable): a space's room id, or %NULL for every room
+ *
+ * Unread notifications over the rooms of @space_id (nested spaces
+ * included, the spaces themselves not counted), for a sidebar badge.
+ *
+ * Returns: the unread total
+ */
+guint
+lattice_room_list_model_get_space_unread(
+	LatticeRoomListModel *self,
+	const gchar          *space_id
+){
+	GHashTableIter it;
+	gpointer value;
+	guint total;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), 0);
+	if (space_id == NULL)
+		return lattice_room_list_model_get_total_unread(self);
+	total = 0;
+	g_hash_table_iter_init(&it, self->rooms);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		guint n;
+
+		if ((lattice_room_list_item_get_flags(value) & LATTICE_ROOM_FLAGS_SPACE) ||
+		    !in_space_nested(self, value, space_id, 0))
+			continue;
+		n = lattice_room_list_item_get_unread_count(value);
+		total = (total > G_MAXUINT - n) ? G_MAXUINT : total + n;
+	}
+	return total;
+}
+
+/**
+ * lattice_room_list_model_list_in_space:
+ * @self: a #LatticeRoomListModel
+ * @space_id: a space's room id
+ * @direct: only the rooms the space lists itself (no sub-space contents)
+ *
+ * The rooms (and sub-spaces) of a space, filters ignored, sorted by
+ * name.  A snapshot.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeRoomListItem
+ */
+GListModel *
+lattice_room_list_model_list_in_space(
+	LatticeRoomListModel *self,
+	const gchar          *space_id,
+	gboolean              direct
+){
+	g_autoptr(GPtrArray) found = NULL;
+	GListStore *store;
+	GHashTableIter it;
+	gpointer value;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	found = g_ptr_array_new();
+	g_hash_table_iter_init(&it, self->rooms);
+	while (space_id != NULL && g_hash_table_iter_next(&it, NULL, &value))
+	{
+		if (direct ? lattice_room_list_item_in_space(value, space_id) : in_space_nested(self, value, space_id, 0))
+			g_ptr_array_add(found, value);
+	}
+	g_ptr_array_sort(found, compare_spaces);
+	store = g_list_store_new(LATTICE_TYPE_ROOM_LIST_ITEM);
+	for (i = 0; i < found->len; i++)
+		g_list_store_append(store, found->pdata[i]);
+	return G_LIST_MODEL(store);
+}
+
+/**
+ * lattice_room_list_model_list_rooms:
+ * @self: a #LatticeRoomListModel
+ *
+ * Every room the list holds, filters ignored, sorted by name (pickers
+ * such as "add a room to this space").  A snapshot.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeRoomListItem
+ */
+GListModel *
+lattice_room_list_model_list_rooms(
+	LatticeRoomListModel *self
+){
+	g_autoptr(GPtrArray) found = NULL;
+	GListStore *store;
+	GHashTableIter it;
+	gpointer value;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	found = g_ptr_array_new();
+	g_hash_table_iter_init(&it, self->rooms);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+		g_ptr_array_add(found, value);
+	g_ptr_array_sort(found, compare_spaces);
+	store = g_list_store_new(LATTICE_TYPE_ROOM_LIST_ITEM);
+	for (i = 0; i < found->len; i++)
+		g_list_store_append(store, found->pdata[i]);
+	return G_LIST_MODEL(store);
 }

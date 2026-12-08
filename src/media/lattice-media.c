@@ -1082,3 +1082,37 @@ lattice_media_prepare_finish(
 	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
+
+/* ── the server's upload limit ───────────────────────────────────────── */
+
+/**
+ * lattice_media_check_upload_size:
+ * @size: the bytes about to be uploaded
+ * @limit: the homeserver's limit (`m.upload.size`), 0 when unknown
+ * @error: return location for a #GError
+ *
+ * Whether @size fits the homeserver's upload limit.  Callers check before
+ * any upload starts, so a file the server would refuse never leaves the
+ * machine; an unknown limit (0) lets everything through (the server
+ * still has the last word).
+ *
+ * Returns: %TRUE if the upload may go ahead; otherwise
+ *   %LATTICE_ERROR_TOO_LARGE with both sizes in the message
+ */
+gboolean
+lattice_media_check_upload_size(
+	guint64  size,
+	guint64  limit,
+	GError **error
+){
+	g_autofree gchar *have = NULL;
+	g_autofree gchar *max = NULL;
+
+	if (limit == 0 || size <= limit)
+		return TRUE;
+	have = g_format_size(size);
+	max = g_format_size(limit);
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
+	            "This file is %s; the server accepts uploads of at most %s", have, max);
+	return FALSE;
+}

@@ -32,6 +32,14 @@ lattice_sticker_pack_load_dir(
 	GError      **error
 );
 
+G_GNUC_INTERNAL void
+lattice_sticker_pack_set_source_internal(
+	LatticeStickerPack       *self,
+	LatticeStickerPackSource  source,
+	const gchar              *room_id,
+	const gchar              *state_key
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_STICKER_PRIVATE_H */

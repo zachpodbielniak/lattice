@@ -150,6 +150,24 @@ lattice_timeline_model_clear(
 	LatticeTimelineModel *self
 );
 
+void
+lattice_timeline_model_set_thread(
+	LatticeTimelineModel *self,
+	LatticeThread        *thread
+);
+
+void
+lattice_timeline_model_set_poll(
+	LatticeTimelineModel *self,
+	LatticePoll          *poll
+);
+
+LatticePoll *
+lattice_timeline_model_lookup_poll(
+	LatticeTimelineModel *self,
+	const gchar          *event_id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_TIMELINE_MODEL_H */

@@ -32,6 +32,11 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 | =lattice-tui-images.c= | kitty / sixel detection and inline BlurHash placeholders |
 | =lattice-tui-account.c= | the secret prompt and notifier liblattice asks through, the login screen, the account switcher, the active account's signals |
 | =lattice-tui-overlay.c= | room info, the public room directory, the settings overlay (every schema option), y/n confirmations |
+| =lattice-tui-qr-login.c= | sign in with QR (both sides; the code as Unicode half blocks) and the account settings overlay |
+| =lattice-tui-stickers.c= | =/sticker NAME= (send the best match of the room's packs) and =/sticker= (list them in the status line) |
+| =lattice-tui-spaces.c= | the spaces overlay (=P=, Alt+P): the space switcher, the space browser (join, open), room previews (=/preview=, join or knock) and =/space= |
+| =lattice-tui-poll.c= | the lines under poll and location rows, and the live-location line above the composer |
+| =lattice-tui-notifications.c= | the notification rules overlay (=N=, Alt+N in the emacs keymap): switches, the open room's level, keywords |
 
 * Accounts and signing in
 
@@ -40,7 +45,7 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 Outside the demo the frontend installs two objects liblattice calls back into, then loads the stored accounts (=lattice_account_manager_load_async()=):
 
 - =LatticeTuiPrompt= (a =LatticeSecretPrompt=): with =security.secret_backend: passphrase= liblattice asks for the passphrase through it. A masked line, asked twice when the store is new ("the passphrases differ" otherwise); a wrong passphrase is reported and asked again; Esc cancels and leaves the accounts locked. The typed text lives in a buffer that is overwritten as soon as it is handed to the library.
-- =LatticeTuiNotifier= (a =LatticeNotifier=): a terminal bell (with =notifications.sound=) and a status-line message "Title: body". The library leaves the body empty unless =notifications.show_content= is on (and never for content that is still encrypted); the line then reads "Title: New message".
+- =LatticeTuiNotifier= (a =LatticeNotifier=): a terminal bell (=LatticeNotification:sound=: =notifications.sound= and a push rule that asked for a sound) and a status-line message "Title: body". The library leaves the body empty unless =notifications.show_content= is on (and never for content that is still encrypted); the line then reads "Title: New message".
 
 The room pane follows =LatticeApp::rooms-changed= (another account became active, one signed in or out): it rebinds to =lattice_app_get_rooms()=, closes a room that is not in the new list and opens the first. While curses owns the terminal, log messages go to the status line instead of stderr.
 
@@ -49,7 +54,7 @@ The room pane follows =LatticeApp::rooms-changed= (another account became active
 Shown when nothing is signed in (or the active account's session is gone), and from the account switcher (=a=). Steps:
 
 1. *Homeserver* (=matrix.org= to start with): a server name, a user id or an =https://= address. Enter probes it (=lattice_account_manager_probe_async()=: =.well-known= discovery, login flows, OAuth 2.0 metadata); a refused or unreachable server is reported under the field.
-2. *Method*, when the server offers more than a password: Password, Single sign-on, or OAuth 2.0 / OIDC, in that order, only those it offers.
+2. *Method*, when the server offers more than a password: Password, Single sign-on, OAuth 2.0 / OIDC, or "A QR code from a device that is already signed in" (when =lattice_homeserver_supports_qr_login()=), in that order, only those it offers.
 3. *Password*: User (a full user id or a localpart) and Password (masked); Tab switches fields, Enter signs in (=lattice_account_login_password_async()=). The password buffer is overwritten once the library has it.
 4. *Browser sign-in* (SSO, OIDC): the library listens on 127.0.0.1 and emits =LatticeAccount::open-uri=; the terminal cannot open a browser, so the screen shows "Open this address in a browser:" and the address, wrapped, with "Waiting for the browser… (Esc cancels)". The sign-in completes when the browser comes back to lattice's loopback listener.
 
@@ -92,7 +97,7 @@ One at a time over the panes; while one is up it has the keys (Ctrl+C still quit
 
 ** Room commands
 
-The library runs them (=LatticeChatController::room-command=; the sync bridge talks to the server): =/join #room:server=, =/leave=, =/invite @user:server=, =/kick @user:server [reason]=, =/ban @user:server [reason]=, =/unban @user:server=, =/topic text=, =/nick name=, =/createroom name=, =/dm @user:server=. Without a signed-in account (the demo) they answer "needs a signed-in account". A room made or joined by command opens once sync lists it (=LatticeAccount::room-joined=). =/directory [search]= is the frontend's: it opens the directory overlay. So is =/export [org|json|html] [PATH] [--media] [--no-state] [--days N] [--since DATE] [--until DATE]= (=lattice-tui-export.c=): the library parses the arguments (=lattice_export_parse_arguments()=) and writes the file (=lattice_room_export_async()=; without a path, the documents directory and the suggested name); for an encrypted room an overlay shows the library's plaintext question first (=y= export, Esc cancel). See [[file:../export/index.org][export]].
+The library runs them (=LatticeChatController::room-command=; the sync bridge talks to the server): =/join #room:server=, =/leave=, =/invite @user:server=, =/kick @user:server [reason]=, =/ban @user:server [reason]=, =/unban @user:server=, =/topic text=, =/nick name=, =/createroom name=, =/dm @user:server=, =/knock #room:server [reason]=, =/report [reason]= (this room), =/report @user:server [reason]=, =/report $event [reason]=, =/ignore @user:server=, =/unignore @user:server=. Without a signed-in account (the demo) they answer "needs a signed-in account". A room made or joined by command opens once sync lists it (=LatticeAccount::room-joined=). =/directory [search]= is the frontend's: it opens the directory overlay. So is =/export [org|json|html] [PATH] [--media] [--no-state] [--days N] [--since DATE] [--until DATE]= (=lattice-tui-export.c=): the library parses the arguments (=lattice_export_parse_arguments()=) and writes the file (=lattice_room_export_async()=; without a path, the documents directory and the suggested name); for an encrypted room an overlay shows the library's plaintext question first (=y= export, Esc cancel). See [[file:../export/index.org][export]]. =/sticker NAME= is the frontend's too (=lattice-tui-stickers.c=): it sends the best match of =lattice_app_get_sticker_packs()= (local packs and the account's packs from the server), and =/sticker= alone lists the shortcodes. Custom emoji complete on =:shortcode= like Unicode ones (the library sends them as inline images) and are drawn as their shortcode, bold, in the mention colour.
 
 ** The public room directory
 
@@ -120,6 +125,7 @@ A search line and the results (=lattice_account_query_directory_async()=): name,
 | normal | =I= | room info and members |
 | normal | =A= | accounts: switch, add, sign out |
 | normal | =S= | settings (every option) |
+| normal | =P= | spaces: switcher, space browser (=b=) |
 | normal | Esc | leave reply or edit mode |
 | normal | =t= | next theme (saved to the config, comments kept) |
 | normal | =?= | help; =q= quits |
@@ -131,7 +137,7 @@ A search line and the results (=lattice_account_query_directory_async()=): name,
 
 ** emacs
 
-Always typing. Ctrl+A/E/B/F/D/K/U/W and the arrows edit; Up/Down and Ctrl+P/N walk the history; Alt+n / Alt+p next / previous room; Alt+/ filter; Alt+> newest; Alt+r reply; Alt+R retry; Alt+d discard a failed message; Alt+e edit last; Alt+y / Alt+k accept / decline the open invitation; Alt+i room info; Alt+a accounts; Alt+s settings; Alt+t theme; Esc cancels reply or edit; F1 help; Ctrl+C quits.
+Always typing. Ctrl+A/E/B/F/D/K/U/W and the arrows edit; Up/Down and Ctrl+P/N walk the history; Alt+n / Alt+p next / previous room; Alt+/ filter; Alt+> newest; Alt+r reply; Alt+R retry; Alt+d discard a failed message; Alt+e edit last; Alt+y / Alt+k accept / decline the open invitation; Alt+i room info; Alt+a accounts; Alt+s settings; Alt+P spaces; Alt+t theme; Esc cancels reply or edit; F1 help; Ctrl+C quits.
 
 Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline and a click opens a room (=ui.tui.mouse=).
 
@@ -152,7 +158,9 @@ Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline
 
 See [[file:../e2ee-ux/index.org][e2ee-ux]] for the library side.
 
-- =E= (vi) or Alt+E (emacs): *Security & Privacy* — the summary, this session (verified or not), session id and fingerprint, recovery, key backup, the library's status line, the sessions (=j= / =k=). =v= verify the selected session, =n= rename it, =d= sign it out (asks y/n; the homeserver may ask for the password through the passphrase prompt), =u= enter the recovery key, =p= enter the passphrase, =R= restore from backup, =b= turn backup on, =s= set up recovery (optional passphrase), =X= reset (asks y/n). Secrets are masked as they are typed and wiped from the line editor as soon as the library has them; the recovery key from set-up is shown once, until =y= ("I saved it").
+- *Sign in with QR* (=L= in Security & Privacy, or the login screen's QR method): =s= shows the code as Unicode half blocks (=lattice_qr_login_render_text()=, light modules drawn so it scans on dark terminals; the lines are wiped after drawing), =f= reads an image of the other device's code (bounded, decoded by liblattice), then the two-digit check code is typed (this side showed the code) or shown (it scanned); the existing device shows the consent address to open. Esc cancels.
+- *Account settings* (=M= in Security & Privacy): email addresses (=a= add, =c= confirm after clicking the mailed link, =x= forget, =d= remove), =P= new password (masked, typed twice; =o= toggles signing out the other sessions), =D= deactivate after typing the user id (=e= toggles erasure).
+- =E= (vi) or Alt+E (emacs): *Security & Privacy* — the summary, this session (verified or not), session id and fingerprint, recovery, key backup, the library's status line, the sessions (=j= / =k=). =v= verify the selected session, =n= rename it, =d= sign it out (asks y/n; the homeserver may ask for the password through the passphrase prompt), =u= enter the recovery key, =p= enter the passphrase, =R= restore from backup, =b= turn backup on, =s= set up recovery (optional passphrase), =X= reset (asks y/n), =o= keep receiving keys while offline (=security.dehydrated_device=, asks y/n before turning it on; the "Offline keys" line shows the library's summary), =L= link a new device, =M= account settings. Secrets are masked as they are typed and wiped from the line editor as soon as the library has them; the recovery key from set-up is shown once, until =y= ("I saved it").
 - =V= / Alt+V: the *verification* overlay for a pending request (an incoming request puts "press V" in the status line; under =--demo= it starts a demo verification): the library's status line, the seven emoji in columns with their names under them, or the three numbers (=#=); =a= accept, =s= compare emoji, =y= they match, =n= they don't, Esc cancels. When the other side shows a QR code, =f= asks for the path of a photo or screenshot of it (=~/= expanded, size-capped before reading); liblattice decodes it (zbar, binary mode) and hands it to the session. A terminal has no camera.
 - Sending into a room with unverified sessions asks: =y= send anyway, =v= room info (to verify), Esc keeps the text in the composer.
 - Badges after a message: =✓= verified, =⚠ unverified session=, =⚠ unknown session=, =⚠ sender not confirmed= (a backed-up or forwarded key); undecryptable messages read "✗ unable to decrypt this message: reason". Identity resets are a warning block in the timeline. The timeline header shows the room's shield ("✓ encrypted, verified", "⚠ encrypted, unverified sessions", "✗ identity changed").
@@ -164,3 +172,21 @@ See [[file:../e2ee-ux/index.org][e2ee-ux]] for the library side.
 * Not yet
 
 One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply, edit, retry and discard act on the newest messages); no external editor; media are drawn only on kitty and sixel terminals (no viewer, no download command); room settings are changed by command, not edited in the room info overlay; signing in again to a listed account whose session is gone needs signing it out first (=d= in the switcher).
+
+* Threads
+
+=T= (Alt+T in the emacs keymap) or =/threads= opens the threads overlay of the open room (=lattice_app_get_threads()=): the root's line, =lattice_thread_describe()= and an unread badge per thread; =j=/=k= move, Enter opens the thread in the main pane (=lattice_tui_open_thread()=): the thread view as transcript, the header says "thread — Esc back to the room", the status line shows "Room ▸ thread", and the composer sends thread replies (no draft). Esc with nothing to cancel goes back to the room. =/thread= replies in a thread on the newest message from someone else (or opens the thread that message belongs to). Under a root message the timeline draws "↳ 3 replies · Bob: …" and the unread count. Capture: [[file:../screenshots/tui-threads.txt][tui-threads.txt]].
+
+* Polls and locations
+
+A POLL row shows the question after 📊, then one numbered line per answer: the own vote as =(•)= (or =[x]= when several answers count), a bar (=lattice_poll_format_bar()=) while results are visible, and the library's label; then the summary and the commands that apply (=/vote N=, =/endpoll=). A LOCATION row shows the description after 📍, the coordinates and the OpenStreetMap link as text (the terminal never loads a map). When nobody is typing, the line above the composer shows the room's running live shares ("📍 Alice Chen · On my way · updated 3 min ago · 32 min left", with =/location stop= for our own). Commands, all run by liblattice: =/poll [--undisclosed] [--multi N] Question? | A | B=, =/vote N=, =/endpoll=, =/location LAT,LON [description]=, =/location live MINUTES [description]=, =/location update LAT,LON=, =/location stop=. Capture: [[file:../screenshots/tui-poll.txt][tui-poll.txt]].
+
+* Notification rules
+
+=N= (Alt+N in the emacs keymap) opens the notification rules overlay over =lattice_app_get_notification_settings()=: one =[x]= / =[ ]= line per =LatticeNotificationToggle= (label and description from the library), the open room's level (Enter cycles default, all messages, mentions and keywords, mute), the keywords (=d= removes the selected one) and "Add a keyword" (Enter types one; the library checks it before anything is sent). Enter or Space toggles a switch. The status line says when an edit was refused; the overlay redraws on =LatticeNotificationSettings::changed=, so it shows the server's rules. =/notify all|mentions|mute|default= in the composer sets the open room's level as well. Capture: [[file:../screenshots/tui-notifications.txt][tui-notifications.txt]].
+
+* Spaces and previews
+
+=P= (Alt+P in the emacs keymap) opens the spaces overlay: "All rooms" and each joined space (=lattice_room_list_model_list_spaces()=) with the unread total of its rooms (=_get_space_unread()=, sub-spaces included) and its topic; ● marks the current one. Enter filters the room pane to the space (=lattice_room_list_model_set_space()=; the pane's title then names it, "lattice · Lattice Project"); =b= browses the space (=lattice_app_get_space_hierarchy_async()=): every room and sub-space with "Room · 4 members · invite only · joined"; Enter opens a joined room (clearing the filter if needed) or joins through the space's =via= servers, =b= on a sub-space browses it, =m= loads the next page, Esc goes back. =/space name|all= filters without the overlay.
+
+=/preview #room:server= shows a room before joining (=lattice_app_preview_room_async()=): name, id, "Room · 42 members · encrypted · ask to join" and the topic; =j= joins, or for a knock room =k= asks to join after typing a reason (Enter sends, Esc cancels). Every string from the server is drawn through the control-character filter. Capture: [[file:../screenshots/tui-spaces.txt][tui-spaces.txt]].

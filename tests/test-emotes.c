@@ -1,0 +1,776 @@
+/* test-emotes.c - custom emoji, image packs from the server, and upload limits
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Inbound `<img data-mx-emoticon>` through the allowlist sanitizer
+ * (hostile sources, sizes and alt texts), outgoing `:shortcode:` turned
+ * into inline images, completion of custom emoji, and, against the
+ * in-process mock homeserver (lattice-test-homeserver.h): image packs
+ * merged from the user's account data, the room's state and the rooms
+ * enabled everywhere (stickers.show_room_packs honoured), publishing a
+ * pack to the account and to a room (request shapes, the power check
+ * that sends nothing), enabling a room pack, the server's upload limit
+ * refusing a file before any request, and asynchronous uploads (MSC2246)
+ * with the fallback to a one-shot upload.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+#include <glib/gstdio.h>
+
+#define EMO_ROOM   "!emo:mock.test"
+#define OTHER_ROOM "!other:mock.test"
+#define PLAIN_ROOM "!plain:mock.test"
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+
+static LatticeStickerPack *
+emoticon_pack(void)
+{
+	LatticeStickerPack *pack;
+	LatticeSticker *sticker;
+	g_autoptr(GError) error = NULL;
+
+	pack = lattice_sticker_pack_new("mine", "Mine", &error);
+	g_assert_no_error(error);
+	lattice_sticker_pack_set_usage(pack, LATTICE_STICKER_USAGE_EMOTICON);
+	sticker = lattice_sticker_new("party", &error);
+	g_assert_true(lattice_sticker_set_url(sticker, "mxc://mock.test/party", &error));
+	lattice_sticker_set_body(sticker, "Party");
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, sticker, &error));
+	g_object_unref(sticker);
+	/* a local-only image: cannot be sent inline */
+	sticker = lattice_sticker_new("local", &error);
+	lattice_sticker_set_path(sticker, "/nonexistent/local.png");
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, sticker, &error));
+	g_object_unref(sticker);
+	/* a sticker-only image: not an emoji */
+	sticker = lattice_sticker_new("bigcat", &error);
+	g_assert_true(lattice_sticker_set_url(sticker, "mxc://mock.test/bigcat", &error));
+	lattice_sticker_set_usage(sticker, LATTICE_STICKER_USAGE_STICKER);
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, sticker, &error));
+	g_object_unref(sticker);
+	return pack;
+}
+
+static GListModel *
+packs_of(
+	LatticeStickerPack *pack
+){
+	GListStore *store;
+
+	store = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
+	g_list_store_append(store, pack);
+	return G_LIST_MODEL(store);
+}
+
+/* The spans of @rich with the EMOTE style. */
+static guint
+count_emote_spans(
+	LatticeRichText *rich,
+	const gchar     *mxc
+){
+	GListModel *spans;
+	guint n;
+	guint i;
+	guint found;
+
+	spans = lattice_rich_text_get_spans(rich);
+	n = g_list_model_get_n_items(spans);
+	found = 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
+
+		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_EMOTE) == 0)
+			continue;
+		if (mxc == NULL || g_strcmp0(lattice_text_span_get_link(span), mxc) == 0)
+			found++;
+	}
+	return found;
+}
+
+/* The JSON object body of @request (parsed into @parser). */
+static JsonObject *
+body_object_of(
+	const MockRequest *request,
+	JsonParser        *parser
+){
+	g_assert_nonnull(request);
+	g_assert_true(json_parser_load_from_data(parser, request->body, -1, NULL));
+	g_assert_true(JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)));
+	return json_node_get_object(json_parser_get_root(parser));
+}
+
+/* ── inbound: the sanitizer ──────────────────────────────────────────── */
+
+static void
+test_sanitize(void)
+{
+	g_autoptr(LatticeRichText) ok = NULL;
+	g_autoptr(LatticeRichText) http = NULL;
+	g_autoptr(LatticeRichText) huge = NULL;
+	g_autoptr(LatticeRichText) noalt = NULL;
+	g_autoptr(LatticeRichText) twice = NULL;
+	g_autoptr(LatticeRichText) linked = NULL;
+	g_autoptr(LatticeRichText) script = NULL;
+	g_autoptr(LatticeRichText) plain_img = NULL;
+
+	/* a valid custom emoji: kept, and one EMOTE run carrying the mxc */
+	ok = lattice_html_sanitize("hi <img data-mx-emoticon src=\"mxc://mock.test/blob\" alt=\":blob:\" "
+	                           "title=\":blob:\" height=\"32\">!", -1, NULL);
+	g_assert_cmpstr(lattice_rich_text_get_text(ok), ==, "hi :blob:!");
+	g_assert_nonnull(strstr(lattice_rich_text_get_html(ok), "data-mx-emoticon"));
+	g_assert_nonnull(strstr(lattice_rich_text_get_html(ok), "src=\"mxc://mock.test/blob\""));
+	g_assert_nonnull(strstr(lattice_rich_text_get_html(ok), "height=\"32\""));
+	g_assert_cmpuint(count_emote_spans(ok, "mxc://mock.test/blob"), ==, 1);
+	/* the mxc:// image is not a link in the markup */
+	g_assert_null(strstr(lattice_rich_text_get_markup(ok), "href"));
+	g_assert_null(strstr(lattice_rich_text_get_text(ok), "[image"));
+	/* the object markup: one U+FFFC where the image goes */
+	g_assert_nonnull(lattice_rich_text_get_object_markup(ok));
+	g_assert_nonnull(strstr(lattice_rich_text_get_object_markup(ok), "hi " LATTICE_RICH_TEXT_OBJECT "!"));
+	g_assert_null(strstr(lattice_rich_text_get_object_markup(ok), ":blob:"));
+
+	/* a remote image is never fetched: the alt text only, no image, no run */
+	http = lattice_html_sanitize("<img data-mx-emoticon src=\"https://evil.example/x.png\" alt=\":evil:\">", -1,
+	                             NULL);
+	g_assert_cmpstr(lattice_rich_text_get_text(http), ==, ":evil:");
+	g_assert_null(strstr(lattice_rich_text_get_html(http), "<img"));
+	g_assert_null(strstr(lattice_rich_text_get_html(http), "evil.example"));
+	g_assert_cmpuint(count_emote_spans(http, NULL), ==, 0);
+
+	/* a huge height and any width are dropped */
+	huge = lattice_html_sanitize("<img data-mx-emoticon src=\"mxc://mock.test/b\" alt=\":b:\" height=\"99999\" "
+	                             "width=\"5000\" onerror=\"alert(1)\">", -1, NULL);
+	g_assert_null(strstr(lattice_rich_text_get_html(huge), "height"));
+	g_assert_null(strstr(lattice_rich_text_get_html(huge), "width"));
+	g_assert_null(strstr(lattice_rich_text_get_html(huge), "onerror"));
+	g_assert_cmpuint(count_emote_spans(huge, "mxc://mock.test/b"), ==, 1);
+
+	/* no alt: a neutral label, never an empty run */
+	noalt = lattice_html_sanitize("<img data-mx-emoticon src=\"mxc://mock.test/b\">", -1, NULL);
+	g_assert_cmpstr(lattice_rich_text_get_text(noalt), ==, ":emoji:");
+	g_assert_cmpuint(count_emote_spans(noalt, NULL), ==, 1);
+
+	/* two identical emoji side by side stay two runs (one image each) */
+	twice = lattice_html_sanitize("<img data-mx-emoticon src=\"mxc://mock.test/b\" alt=\":b:\">"
+	                              "<img data-mx-emoticon src=\"mxc://mock.test/b\" alt=\":b:\">", -1, NULL);
+	g_assert_cmpuint(count_emote_spans(twice, "mxc://mock.test/b"), ==, 2);
+
+	/* inside a link the emoji's run carries its image, not the link */
+	linked = lattice_html_sanitize("<a href=\"https://example.org\"><img data-mx-emoticon "
+	                               "src=\"mxc://mock.test/b\" alt=\":b:\"></a>", -1, NULL);
+	g_assert_cmpuint(count_emote_spans(linked, "mxc://mock.test/b"), ==, 1);
+
+	/* a hostile alt is text, escaped, never markup */
+	script = lattice_html_sanitize("<img data-mx-emoticon src=\"mxc://mock.test/b\" alt=\"<b>x</b>&amp;\">", -1,
+	                               NULL);
+	g_assert_null(strstr(lattice_rich_text_get_html(script), "<b>"));
+	g_assert_null(strstr(lattice_rich_text_get_markup(script), "<b>"));
+
+	/* an ordinary image is unchanged: "[image: ...]", no EMOTE run */
+	plain_img = lattice_html_sanitize("<img src=\"mxc://mock.test/b\" alt=\"pic\">", -1, NULL);
+	g_assert_cmpuint(count_emote_spans(plain_img, NULL), ==, 0);
+	g_assert_nonnull(strstr(lattice_rich_text_get_text(plain_img), "[image: pic]"));
+	g_assert_null(lattice_rich_text_get_object_markup(plain_img));
+}
+
+/* ── outgoing: :shortcode: to <img> ──────────────────────────────────── */
+
+static void
+test_render_outgoing(void)
+{
+	g_autoptr(LatticeStickerPack) pack = emoticon_pack();
+	g_autoptr(GListModel) packs = packs_of(pack);
+	g_autofree gchar *plain = NULL;
+	g_autofree gchar *md = NULL;
+	g_autofree gchar *none = NULL;
+	g_autofree gchar *code = NULL;
+	g_autofree gchar *local = NULL;
+	g_autofree gchar *sticker = NULL;
+	g_autoptr(LatticeRichText) back = NULL;
+
+	/* plain text becomes escaped HTML with the image */
+	plain = lattice_sticker_packs_render_emoticons(packs, "a <b> :party:\nnext", NULL);
+	g_assert_nonnull(plain);
+	g_assert_cmpstr(plain, ==, "a &lt;b&gt; <img data-mx-emoticon src=\"mxc://mock.test/party\" alt=\":party:\" "
+	                           "title=\":party:\" height=\"32\"><br>next");
+
+	/* Markdown output keeps its tags; code is left alone */
+	md = lattice_sticker_packs_render_emoticons(packs, "**hi** :party: `:party:`",
+	                                            "<strong>hi</strong> :party: <code>:party:</code>");
+	g_assert_nonnull(md);
+	g_assert_nonnull(strstr(md, "<strong>hi</strong> <img data-mx-emoticon"));
+	g_assert_nonnull(strstr(md, "<code>:party:</code>"));
+
+	/* nothing to do: NULL */
+	none = lattice_sticker_packs_render_emoticons(packs, "time: 10:30 :unknown:", NULL);
+	g_assert_null(none);
+	code = lattice_sticker_packs_render_emoticons(packs, ":party:", "<pre><code>:party:</code></pre>");
+	g_assert_null(code);
+	local = lattice_sticker_packs_render_emoticons(packs, ":local:", NULL);
+	g_assert_null(local);
+	sticker = lattice_sticker_packs_render_emoticons(packs, ":bigcat:", NULL);
+	g_assert_null(sticker);
+
+	/* and what we send reads back as a custom emoji */
+	back = lattice_html_sanitize(plain, -1, NULL);
+	g_assert_cmpuint(count_emote_spans(back, "mxc://mock.test/party"), ==, 1);
+}
+
+/* ── completion ──────────────────────────────────────────────────────── */
+
+static void
+test_completion(void)
+{
+	g_autoptr(LatticeStickerPack) pack = emoticon_pack();
+	g_autoptr(GListModel) packs = packs_of(pack);
+	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
+	g_autoptr(GListModel) results = NULL;
+	g_autoptr(GListModel) without = NULL;
+	g_autoptr(LatticeCompletionItem) first = NULL;
+	guint i;
+
+	lattice_composer_completion_set_custom_emoji(completion, packs);
+	results = lattice_composer_completion_complete(completion, "so :par", 7, 10);
+	g_assert_cmpuint(g_list_model_get_n_items(results), >=, 1);
+	first = g_list_model_get_item(results, 0);
+	g_assert_cmpint(lattice_completion_item_get_kind(first), ==, LATTICE_COMPLETION_KIND_CUSTOM_EMOJI);
+	g_assert_cmpstr(lattice_completion_item_get_replacement(first), ==, ":party:");
+	g_assert_cmpstr(lattice_completion_item_get_image(first), ==, "mxc://mock.test/party");
+	/* Unicode emoji still follow (":partying_face:" and friends) */
+	for (i = 1; i < g_list_model_get_n_items(results); i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(results, i);
+
+		g_assert_cmpint(lattice_completion_item_get_kind(item), ==, LATTICE_COMPLETION_KIND_EMOJI);
+	}
+	/* local-only and sticker-only images are never offered */
+	g_clear_object(&results);
+	results = lattice_composer_completion_complete(completion, ":loc", 4, 10);
+	for (i = 0; i < g_list_model_get_n_items(results); i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(results, i);
+
+		g_assert_cmpint(lattice_completion_item_get_kind(item), !=, LATTICE_COMPLETION_KIND_CUSTOM_EMOJI);
+	}
+	g_clear_object(&results);
+	results = lattice_composer_completion_complete(completion, ":bigc", 5, 10);
+	for (i = 0; i < g_list_model_get_n_items(results); i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(results, i);
+
+		g_assert_cmpint(lattice_completion_item_get_kind(item), !=, LATTICE_COMPLETION_KIND_CUSTOM_EMOJI);
+	}
+	/* without packs: Unicode only */
+	lattice_composer_completion_set_custom_emoji(completion, NULL);
+	without = lattice_composer_completion_complete(completion, ":par", 4, 10);
+	for (i = 0; i < g_list_model_get_n_items(without); i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(without, i);
+
+		g_assert_null(lattice_completion_item_get_image(item));
+	}
+}
+
+/* ── the controller: sending emoji, the upload limit ─────────────────── */
+
+static void
+on_outgoing(
+	LatticeChatController *controller,
+	LatticeEventData      *data,
+	const gchar           *local_path,
+	gpointer               user_data
+){
+	GPtrArray *sent;
+
+	(void)controller;
+	(void)local_path;
+	sent = user_data;
+	g_ptr_array_add(sent, lattice_event_data_copy(data));
+}
+
+static gchar *
+write_bytes(
+	const gchar *name,
+	gsize        size
+){
+	g_autofree gchar *data = g_malloc0(size);
+	gchar *path;
+
+	path = g_build_filename(g_get_tmp_dir(), name, NULL);
+	g_assert_true(g_file_set_contents(path, data, (gssize)size, NULL));
+	return path;
+}
+
+static void
+test_controller(void)
+{
+	g_autoptr(LatticeStickerPack) pack = emoticon_pack();
+	g_autoptr(GListModel) packs = packs_of(pack);
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new("@me:mock.test");
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GPtrArray) sent = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_event_data_free);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
+	g_autoptr(GListModel) results = NULL;
+	g_autoptr(LatticeSticker) big = NULL;
+	g_autofree gchar *path = NULL;
+	LatticeEventData *data;
+	guint before;
+
+	controller = lattice_chat_controller_new("!r:mock.test", timeline, NULL, NULL);
+	g_signal_connect(controller, "outgoing", G_CALLBACK(on_outgoing), sent);
+	lattice_chat_controller_set_custom_emoji(controller, packs);
+	g_assert_true(lattice_chat_controller_get_custom_emoji(controller) == packs);
+
+	/* completion gets the controller's packs */
+	lattice_chat_controller_update_completion(controller, completion);
+	results = lattice_composer_completion_complete(completion, ":part", 5, 5);
+	g_assert_cmpuint(g_list_model_get_n_items(results), >=, 1);
+
+	/* plain text with an emoji: body keeps the shortcode, HTML the image */
+	g_assert_true(lattice_chat_controller_send_text(controller, "yay :party:", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(sent->len, ==, 1);
+	data = g_ptr_array_index(sent, 0);
+	g_assert_cmpstr(data->body, ==, "yay :party:");
+	g_assert_nonnull(data->formatted_body);
+	g_assert_nonnull(strstr(data->formatted_body, "<img data-mx-emoticon src=\"mxc://mock.test/party\""));
+
+	/* Markdown and an emoji together */
+	g_assert_true(lattice_chat_controller_send_text(controller, "**big** :party:", NULL, &error));
+	data = g_ptr_array_index(sent, 1);
+	g_assert_nonnull(strstr(data->formatted_body, "<strong>big</strong>"));
+	g_assert_nonnull(strstr(data->formatted_body, "data-mx-emoticon"));
+
+	/* no emoji: no formatted body made up */
+	g_assert_true(lattice_chat_controller_send_text(controller, "nothing :here:", NULL, &error));
+	data = g_ptr_array_index(sent, 2);
+	g_assert_null(data->formatted_body);
+
+	/* the upload limit refuses before anything is queued */
+	lattice_chat_controller_set_upload_limit(controller, 1000);
+	g_assert_cmpuint(lattice_chat_controller_get_upload_limit(controller), ==, 1000);
+	path = write_bytes("big.bin", 5000);
+	before = sent->len;
+	g_assert_false(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE);
+	g_assert_nonnull(strstr(error->message, "1.0"));
+	g_clear_error(&error);
+	g_assert_cmpuint(sent->len, ==, before);
+	g_assert_null(lattice_chat_controller_get_last_failed(controller));
+	/* a local sticker image over the limit too */
+	big = lattice_sticker_new("huge", &error);
+	lattice_sticker_set_path(big, path);
+	lattice_sticker_set_info(big, "image/png", 10, 10, 5000);
+	g_assert_false(lattice_chat_controller_send_sticker(controller, big, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE);
+	g_clear_error(&error);
+	g_assert_cmpuint(sent->len, ==, before);
+	/* under the limit it goes */
+	lattice_chat_controller_set_upload_limit(controller, 0);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_cmpuint(sent->len, ==, before + 1);
+	g_unlink(path);
+
+	/* the size check itself */
+	g_assert_true(lattice_media_check_upload_size(10, 0, NULL));
+	g_assert_true(lattice_media_check_upload_size(10, 10, NULL));
+	g_assert_false(lattice_media_check_upload_size(11, 10, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE);
+}
+
+/* ── the account: packs from the server ──────────────────────────────── */
+
+typedef struct
+{
+	ThServer       *th;
+	LatticeConfig  *config;
+	LatticeApp     *app;
+	LatticeAccount *account;
+	gchar          *dir;
+} Fixture;
+
+static void
+fixture_init(
+	Fixture  *f,
+	gboolean  async_uploads,
+	guint64   limit
+){
+	g_autofree gchar *path = g_build_filename(LATTICE_TEST_FIXTURES, "emotes-sync.json", NULL);
+	g_autofree gchar *body = NULL;
+	LatticeAccountManager *manager;
+
+	f->th = th_server_new(FALSE);
+	if (limit > 0)
+	{
+		g_autofree gchar *config = g_strdup_printf("{\"m.upload.size\":%" G_GUINT64_FORMAT "}", limit);
+
+		mock_homeserver_add_response(f->th->mock, "GET", "/_matrix/client/v1/media/config", 200, config, NULL,
+		                             NULL);
+		mock_homeserver_add_response(f->th->mock, "GET", "/_matrix/media/v3/config", 200, config, NULL, NULL);
+	}
+	if (async_uploads)
+	{
+		mock_homeserver_add_response(f->th->mock, "POST", "/_matrix/media/v1/create", 200,
+		                             "{\"content_uri\":\"mxc://mock.test/reserved1\"}", NULL, NULL);
+		mock_homeserver_add_response(f->th->mock, "PUT", "/_matrix/media/v3/upload/*", 200, "{}", NULL, NULL);
+	}
+	f->config = th_config_new();
+	f->app = lattice_app_new(f->config);
+	manager = lattice_app_get_accounts(f->app);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(manager, f->dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	g_assert_true(g_file_get_contents(path, &body, NULL, NULL));
+	th_push_sync(f->th, TH_ALICE_TOKEN, body);
+	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
+	th_spin(30);
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	lattice_account_manager_stop_all(lattice_app_get_accounts(f->app));
+	g_clear_object(&f->account);
+	g_clear_object(&f->app);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+	th_server_free(f->th);
+}
+
+static LatticeStickerPack *
+pack_at(
+	GListModel *packs,
+	guint       i
+){
+	LatticeStickerPack *pack;
+
+	pack = g_list_model_get_item(packs, i);
+	g_object_unref(pack); /* the model keeps it */
+	return pack;
+}
+
+static void
+test_account_sources(void)
+{
+	Fixture f = { 0 };
+	GListModel *packs;
+	GListModel *plain;
+	g_autoptr(GListModel) stickers = NULL;
+	g_autoptr(GListModel) emoji = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeStickerPack *pack;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	LatticeChatController *controller;
+
+	fixture_init(&f, FALSE, 0);
+	packs = lattice_account_get_emote_packs(f.account, EMO_ROOM);
+	/* the user's pack, the room's two, the enabled room's: four */
+	g_assert_cmpuint(g_list_model_get_n_items(packs), ==, 4);
+	pack = pack_at(packs, 0);
+	g_assert_cmpint(lattice_sticker_pack_get_source(pack), ==, LATTICE_STICKER_PACK_SOURCE_USER);
+	g_assert_cmpstr(lattice_sticker_pack_get_display_name(pack), ==, "Mine");
+	g_assert_nonnull(lattice_sticker_pack_lookup(pack, "wave"));
+	/* the http image was refused */
+	g_assert_null(lattice_sticker_pack_lookup(pack, "evil"));
+	pack = pack_at(packs, 1);
+	g_assert_cmpint(lattice_sticker_pack_get_source(pack), ==, LATTICE_STICKER_PACK_SOURCE_ROOM);
+	g_assert_cmpstr(lattice_sticker_pack_get_room_id(pack), ==, EMO_ROOM);
+	g_assert_cmpstr(lattice_sticker_pack_get_state_key(pack), ==, "");
+	g_assert_nonnull(lattice_sticker_pack_lookup(pack, "blob"));
+	pack = pack_at(packs, 2);
+	g_assert_cmpstr(lattice_sticker_pack_get_state_key(pack), ==, "cats");
+	pack = pack_at(packs, 3);
+	g_assert_cmpstr(lattice_sticker_pack_get_room_id(pack), ==, OTHER_ROOM);
+	g_assert_nonnull(lattice_sticker_pack_lookup(pack, "far"));
+	/* the same model each time */
+	g_assert_true(lattice_account_get_emote_packs(f.account, EMO_ROOM) == packs);
+
+	/* another room: the user's and the enabled pack only */
+	plain = lattice_account_get_emote_packs(f.account, PLAIN_ROOM);
+	g_assert_cmpuint(g_list_model_get_n_items(plain), ==, 2);
+	g_assert_true(lattice_account_get_emote_room_enabled(f.account, OTHER_ROOM, ""));
+	g_assert_false(lattice_account_get_emote_room_enabled(f.account, EMO_ROOM, ""));
+	g_assert_true(lattice_account_can_publish_room_pack(f.account, EMO_ROOM));
+	g_assert_false(lattice_account_can_publish_room_pack(f.account, OTHER_ROOM));
+	g_assert_false(lattice_account_can_publish_room_pack(f.account, "!nowhere:mock.test"));
+
+	/* the picker: stickers vs emoji */
+	stickers = lattice_app_get_sticker_packs(f.app, EMO_ROOM, LATTICE_STICKER_USAGE_STICKER);
+	emoji = lattice_app_get_sticker_packs(f.app, EMO_ROOM, LATTICE_STICKER_USAGE_EMOTICON);
+	g_assert_cmpuint(g_list_model_get_n_items(stickers), >=, 1);
+	g_assert_cmpuint(g_list_model_get_n_items(emoji), >=, 3);
+	{
+		g_autoptr(GListModel) found = lattice_sticker_packs_search(stickers, "cat", LATTICE_STICKER_USAGE_STICKER, 5);
+		g_autoptr(GListModel) none = lattice_sticker_packs_search(emoji, "cat", LATTICE_STICKER_USAGE_EMOTICON, 5);
+
+		g_assert_cmpuint(g_list_model_get_n_items(found), ==, 1);
+		g_assert_cmpuint(g_list_model_get_n_items(none), ==, 0);
+	}
+
+	/* the room's controller sends the room's emoji inline */
+	controller = lattice_app_get_chat_controller(f.app, EMO_ROOM);
+	g_assert_true(lattice_chat_controller_get_custom_emoji(controller) == packs);
+	g_assert_true(lattice_chat_controller_send_text(controller, "look :blob:", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.room.message/") == 1);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/")->body,
+	                        "data-mx-emoticon"));
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/")->body,
+	                        "mxc://mock.test/blob"));
+
+	/* the inbound emoji in the timeline: an EMOTE run, the hostile size gone */
+	timeline = lattice_account_get_timeline(f.account, EMO_ROOM);
+	item = lattice_timeline_model_lookup(timeline, "$m1", NULL);
+	g_assert_nonnull(item);
+	g_assert_cmpuint(count_emote_spans(lattice_timeline_item_get_rich_text(item), "mxc://mock.test/blob"), ==, 1);
+	g_assert_null(strstr(lattice_rich_text_get_html(lattice_timeline_item_get_rich_text(item)), "9999"));
+
+	/* stickers.show_room_packs off: only the user's pack, updated in place */
+	g_assert_true(lattice_config_set_boolean(f.config, "stickers.show_room_packs", FALSE, &error));
+	{
+		/* a change of the account data refreshes; push an unrelated one */
+		th_push_sync(f.th, TH_ALICE_TOKEN,
+		             "{\"next_batch\":\"e2\",\"account_data\":{\"events\":[{\"type\":\"im.ponies.emote_rooms\","
+		             "\"content\":{\"rooms\":{}}}]}}");
+		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+		th_spin(30);
+	}
+	g_assert_cmpuint(g_list_model_get_n_items(packs), ==, 1);
+	g_assert_cmpint(lattice_sticker_pack_get_source(pack_at(packs, 0)), ==, LATTICE_STICKER_PACK_SOURCE_USER);
+	g_assert_false(lattice_account_get_emote_room_enabled(f.account, OTHER_ROOM, ""));
+	fixture_clear(&f);
+}
+
+/* ── publishing and enabling ─────────────────────────────────────────── */
+
+static void
+publish(
+	Fixture             *f,
+	LatticeStickerPack  *pack,
+	const gchar         *room_id,
+	const gchar         *state_key,
+	GError             **error,
+	gboolean            *ok
+){
+	GAsyncResult *result = NULL;
+
+	lattice_account_publish_sticker_pack_async(f->account, pack, room_id, state_key, NULL, mock_store_result,
+	                                           &result);
+	mock_await(&result);
+	*ok = lattice_account_publish_sticker_pack_finish(f->account, result, error);
+	g_object_unref(result);
+}
+
+static void
+test_publish(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeStickerPack) pack = NULL;
+	g_autoptr(LatticeSticker) local = NULL;
+	g_autoptr(LatticeSticker) remote = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	static const guint8 png[] = {
+		0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+		0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82
+	};
+	const MockRequest *put;
+	JsonObject *body;
+	JsonObject *images;
+	GAsyncResult *result = NULL;
+	guint requests;
+	gboolean ok;
+
+	fixture_init(&f, FALSE, 0);
+	path = g_build_filename(g_get_tmp_dir(), "frog.png", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)png, sizeof png, NULL));
+	pack = lattice_sticker_pack_new("frogs", "Frogs", &error);
+	lattice_sticker_pack_set_usage(pack, LATTICE_STICKER_USAGE_EMOTICON);
+	local = lattice_sticker_new("frog", &error);
+	lattice_sticker_set_path(local, path);
+	lattice_sticker_set_body(local, "A frog");
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, local, &error));
+	remote = lattice_sticker_new("toad", &error);
+	g_assert_true(lattice_sticker_set_url(remote, "mxc://mock.test/toad", &error));
+	g_assert_true(lattice_sticker_pack_add_sticker(pack, remote, &error));
+
+	/* to the account: one upload, then the account data */
+	publish(&f, pack, NULL, NULL, &error, &ok);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/user/");
+	g_assert_nonnull(put);
+	g_assert_true(g_str_has_suffix(put->path, "/account_data/im.ponies.user_emotes"));
+	body = body_object_of(put, parser);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "pack"), "display_name"), ==,
+	                "Frogs");
+	images = json_object_get_object_member(body, "images");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(images, "frog"), "url"), ==,
+	                "mxc://mock.test/up1");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(images, "frog"), "body"), ==,
+	                "A frog");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(images, "toad"), "url"), ==,
+	                "mxc://mock.test/toad");
+
+	/* to a room: the image is not uploaded again; a state event */
+	publish(&f, pack, EMO_ROOM, "frogs", &error, &ok);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/state/im.ponies.room_emotes/frogs");
+	g_assert_nonnull(put);
+	body = body_object_of(put, parser);
+	images = json_object_get_object_member(body, "images");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(images, "frog"), "url"), ==,
+	                "mxc://mock.test/up1");
+
+	/* a room where we may not: refused, nothing sent, nothing uploaded */
+	requests = mock_homeserver_count(f.th->mock, NULL);
+	publish(&f, pack, OTHER_ROOM, "", &error, &ok);
+	g_assert_false(ok);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" OTHER_ROOM "/state/"));
+	(void)requests;
+
+	/* enabling a room pack everywhere */
+	lattice_account_set_emote_room_enabled_async(f.account, EMO_ROOM, "frogs", TRUE, NULL, mock_store_result,
+	                                             &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_set_emote_room_enabled_finish(f.account, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/user/");
+	g_assert_true(g_str_has_suffix(put->path, "/account_data/im.ponies.emote_rooms"));
+	body = body_object_of(put, parser);
+	g_assert_true(json_object_has_member(json_object_get_object_member(
+		json_object_get_object_member(body, "rooms"), EMO_ROOM), "frogs"));
+	/* the existing entry is kept */
+	g_assert_true(json_object_has_member(json_object_get_object_member(body, "rooms"), OTHER_ROOM));
+	g_unlink(path);
+	fixture_clear(&f);
+}
+
+/* ── the server's upload limit, asynchronous uploads ─────────────────── */
+
+static void
+test_upload_limit(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *big = NULL;
+
+	fixture_init(&f, FALSE, 1000);
+	TH_WAIT_UNTIL(lattice_account_get_upload_limit(f.account) == 1000);
+	g_assert_cmpuint(lattice_app_get_upload_limit(f.app), ==, 1000);
+	controller = lattice_app_get_chat_controller(f.app, EMO_ROOM);
+	TH_WAIT_UNTIL(lattice_chat_controller_get_upload_limit(controller) == 1000);
+	big = write_bytes("big.bin", 4000);
+	g_assert_false(lattice_chat_controller_send_attachment(controller, big, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE);
+	g_clear_error(&error);
+	th_spin(50);
+	g_assert_cmpuint(f.th->uploads, ==, 0);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/media/v1/create"), ==, 0);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/"), ==, 0);
+	g_unlink(big);
+	fixture_clear(&f);
+}
+
+static void
+test_async_upload(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *file = NULL;
+	JsonObject *body;
+
+	/* MSC2246: reserve, upload to the reserved URI, then send */
+	fixture_init(&f, TRUE, 0);
+	controller = lattice_app_get_chat_controller(f.app, EMO_ROOM);
+	file = write_bytes("notes.bin", 64);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, file, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.room.message/") == 1);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/media/v1/create"), ==, 1);
+	g_assert_nonnull(th_last_prefix(f.th, "PUT", "/_matrix/media/v3/upload/mock.test/reserved1"));
+	g_assert_cmpuint(f.th->uploads, ==, 0);
+	body = body_object_of(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.room.message/"),
+	                      parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/reserved1");
+	fixture_clear(&f);
+
+	/* without /create: one-shot upload, and no second /create attempt */
+	fixture_init(&f, FALSE, 0);
+	controller = lattice_app_get_chat_controller(f.app, EMO_ROOM);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, file, &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.room.message/") == 1);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, file, &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.room.message/") == 2);
+	g_assert_cmpuint(f.th->uploads, ==, 2);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/media/v1/create"), ==, 1);
+	body = body_object_of(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/send/m.room.message/"),
+	                      parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/up1");
+	g_unlink(file);
+	fixture_clear(&f);
+}
+
+/* ── the demo ────────────────────────────────────────────────────────── */
+
+static void
+test_demo(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GListModel) packs = NULL;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+
+	lattice_app_activate_demo(app);
+	packs = lattice_app_get_sticker_packs(app, LATTICE_DEMO_ROOM_ID, LATTICE_STICKER_USAGE_EMOTICON);
+	g_assert_cmpuint(g_list_model_get_n_items(packs), >=, 1);
+	g_assert_true(lattice_chat_controller_get_custom_emoji(lattice_app_get_chat_controller(app,
+	                                                                                       LATTICE_DEMO_ROOM_ID))
+	              != NULL);
+	timeline = lattice_app_get_timeline(app, LATTICE_DEMO_ROOM_ID);
+	item = lattice_timeline_model_lookup(timeline, "$dev-16", NULL);
+	g_assert_nonnull(item);
+	g_assert_cmpuint(count_emote_spans(lattice_timeline_item_get_rich_text(item), NULL), ==, 2);
+	g_assert_cmpuint(lattice_app_get_upload_limit(app), ==, 0);
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/emotes/sanitize", test_sanitize);
+	g_test_add_func("/emotes/render-outgoing", test_render_outgoing);
+	g_test_add_func("/emotes/completion", test_completion);
+	g_test_add_func("/emotes/controller", test_controller);
+	g_test_add_func("/emotes/account-sources", test_account_sources);
+	g_test_add_func("/emotes/publish", test_publish);
+	g_test_add_func("/emotes/demo", test_demo);
+	g_test_add_func("/media/upload-limit", test_upload_limit);
+	g_test_add_func("/media/async-upload", test_async_upload);
+	return g_test_run();
+}

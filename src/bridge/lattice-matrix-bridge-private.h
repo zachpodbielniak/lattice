@@ -28,6 +28,17 @@ G_BEGIN_DECLS
 /* The most notifications one room raises per sync batch. */
 #define LATTICE_BRIDGE_MAX_NOTIFY_PER_BATCH (10)
 
+/* How long a live encrypted message may wait for its room key before it
+ * is judged as the server sees it (still encrypted): push rules must see
+ * the plaintext (keywords, mentions, room levels), and keys normally
+ * arrive in the same batch or shortly after. */
+#define LATTICE_BRIDGE_DECRYPT_WAIT_MS (2000)
+
+/* The most events one room keeps waiting for a key, and remembers as
+ * already notified (no event notifies twice). */
+#define LATTICE_BRIDGE_MAX_AWAITING  (100)
+#define LATTICE_BRIDGE_MAX_NOTIFIED  (512)
+
 #define LATTICE_TYPE_MATRIX_BRIDGE (lattice_matrix_bridge_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, LATTICE, MATRIX_BRIDGE, GObject)
@@ -152,9 +163,28 @@ lattice_matrix_bridge_download_finish(
 	GError              **error
 );
 
+G_GNUC_INTERNAL GListModel *
+lattice_matrix_bridge_get_live_locations(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_matrix_bridge_describe_send_error(
 	const GError *error
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_matrix_bridge_lookup_upload(
+	LatticeMatrixBridge *self,
+	const gchar         *sha256
+);
+
+G_GNUC_INTERNAL void
+lattice_matrix_bridge_remember_upload(
+	LatticeMatrixBridge *self,
+	const gchar         *sha256,
+	const gchar         *mxc
 );
 
 G_END_DECLS

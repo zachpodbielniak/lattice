@@ -34,6 +34,7 @@ struct _LatticeApp
 	LatticeStickerStore     *stickers;  /* lazy */
 	LatticeDemoSource       *demo;      /* the offline demo account, or NULL */
 	LatticeSecurityCenter   *demo_security; /* the demo's, or NULL */
+	LatticeNotificationSettings *demo_notifications; /* the demo's (in memory), or NULL */
 	LatticeRoomListModel    *rooms;     /* the demo's, or an empty list */
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
@@ -128,6 +129,7 @@ lattice_app_dispose(
 	g_clear_object(&self->drafts);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->demo_security);
+	g_clear_object(&self->demo_notifications);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->stickers);
@@ -831,6 +833,33 @@ lattice_app_get_members(
 }
 
 /**
+ * lattice_app_get_live_locations:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ *
+ * The room's running live-location shares (the demo's, or the active
+ * account's).
+ *
+ * Returns: (transfer none) (nullable): a #GListModel of
+ *   #LatticeLiveLocation
+ */
+GListModel *
+lattice_app_get_live_locations(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	if (self->demo != NULL)
+		return lattice_demo_source_get_live_locations(self->demo, room_id);
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_live_locations(account, room_id) : NULL;
+}
+
+/**
  * lattice_app_get_chat_controller:
  * @self: a #LatticeApp
  * @room_id: a room id
@@ -870,6 +899,246 @@ lattice_app_get_chat_controller(
 		lattice_account_attach_controller(account, controller);
 	g_hash_table_replace(self->controllers, g_steal_pointer(&key), controller);
 	return controller;
+}
+
+/**
+ * lattice_app_get_notification_settings:
+ * @self: a #LatticeApp
+ *
+ * The notification settings of the active account (push rules on its
+ * homeserver), or of the offline demo (kept in memory).
+ *
+ * Returns: (transfer none) (nullable): the settings, or %NULL when signed
+ *   out
+ */
+LatticeNotificationSettings *
+lattice_app_get_notification_settings(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->demo != NULL)
+	{
+		if (self->demo_notifications == NULL)
+		{
+			self->demo_notifications = lattice_notification_settings_new_local();
+			/* the demo's showcase: a keyword and a muted room */
+			lattice_notification_settings_add_keyword_async(self->demo_notifications, "lattice", NULL, NULL, NULL);
+			lattice_notification_settings_add_keyword_async(self->demo_notifications, "release", NULL, NULL, NULL);
+			lattice_notification_settings_set_enabled_async(self->demo_notifications,
+			                                                LATTICE_NOTIFICATION_TOGGLE_CALLS, FALSE, NULL, NULL,
+			                                                NULL);
+		}
+		return self->demo_notifications;
+	}
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_notification_settings(account) : NULL;
+}
+
+/* ── threads ─────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_app_get_threads:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ *
+ * The room's threads (the active account's, or the demo's), newest
+ * activity first, each with its reply count, newest reply and unread
+ * counts.  The list updates itself; lattice_app_refresh_threads() asks
+ * the server for threads the loaded history does not show.
+ *
+ * Returns: (transfer none) (nullable): a #GListModel of #LatticeThread
+ */
+GListModel *
+lattice_app_get_threads(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	if (self->demo != NULL)
+		return lattice_demo_source_get_threads(self->demo, room_id);
+	account = lattice_app_get_active_account(self);
+	return (account != NULL) ? lattice_account_get_threads(account, room_id) : NULL;
+}
+
+/**
+ * lattice_app_refresh_threads:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ *
+ * Asks the server for the room's threads (nothing to do in the demo).
+ */
+void
+lattice_app_refresh_threads(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	account = lattice_app_get_active_account(self);
+	if (account != NULL)
+		lattice_account_refresh_threads(account, room_id);
+}
+
+/**
+ * lattice_app_get_thread_timeline:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ * @root_id: the event id of the thread root (any message can start one)
+ *
+ * The thread view: the root, then its replies oldest first.
+ *
+ * Returns: (transfer none) (nullable): the thread's timeline
+ */
+LatticeTimelineModel *
+lattice_app_get_thread_timeline(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+){
+	LatticeTimelineModel *timeline;
+	LatticeAccount *account;
+	g_autofree gchar *mono = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (room_id == NULL || root_id == NULL)
+		return NULL;
+	if (self->demo != NULL)
+		timeline = lattice_demo_source_get_thread_timeline(self->demo, room_id, root_id);
+	else
+	{
+		account = lattice_app_get_active_account(self);
+		timeline = (account != NULL) ? lattice_account_get_thread_timeline(account, room_id, root_id) : NULL;
+	}
+	if (timeline != NULL)
+	{
+		mono = lattice_config_get_string(self->config, "ui.monospace_font");
+		lattice_timeline_model_set_monospace_family(timeline, mono);
+	}
+	return timeline;
+}
+
+/**
+ * lattice_app_get_thread_controller:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ * @root_id: the thread root
+ *
+ * The composer's actions for one thread: like
+ * lattice_app_get_chat_controller(), but bound to the thread view and
+ * with #LatticeChatController:thread-root set, so what it sends are
+ * replies in the thread.  Made on first use and kept.
+ *
+ * Returns: (transfer none) (nullable): the controller, %NULL when the
+ *   thread has no view
+ */
+LatticeChatController *
+lattice_app_get_thread_controller(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+){
+	LatticeChatController *controller;
+	LatticeTimelineModel *timeline;
+	LatticeAccount *account;
+	g_autofree gchar *key = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (room_id == NULL || root_id == NULL)
+		return NULL;
+	account = (self->demo == NULL) ? lattice_account_manager_get_active(self->accounts) : NULL;
+	key = g_strdup_printf("%s\n%s\n%s", account != NULL ? lattice_account_get_user_id(account) : "demo", room_id,
+	                      root_id);
+	timeline = lattice_app_get_thread_timeline(self, room_id, root_id);
+	if (timeline == NULL)
+		return NULL;
+	controller = g_hash_table_lookup(self->controllers, key);
+	if (controller != NULL && lattice_chat_controller_get_timeline(controller) == timeline)
+		return controller;
+	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
+	lattice_chat_controller_set_thread_root(controller, root_id);
+	if (self->demo != NULL)
+		lattice_demo_source_attach(self->demo, controller);
+	else if (account != NULL)
+		lattice_account_attach_controller(account, controller);
+	g_hash_table_replace(self->controllers, g_steal_pointer(&key), controller);
+	return controller;
+}
+
+/**
+ * lattice_app_mark_thread_read:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ * @root_id: the thread root
+ *
+ * The thread is on screen: a threaded read receipt, unread counts reset.
+ */
+void
+lattice_app_mark_thread_read(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	if (self->demo != NULL)
+	{
+		lattice_demo_source_mark_thread_read(self->demo, room_id, root_id);
+		return;
+	}
+	account = lattice_app_get_active_account(self);
+	if (account != NULL)
+		lattice_account_mark_thread_read(account, room_id, root_id);
+}
+
+/**
+ * lattice_app_can_load_older_thread:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ * @root_id: the thread root
+ *
+ * Returns: whether the thread has older replies on the server
+ */
+gboolean
+lattice_app_can_load_older_thread(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	account = lattice_app_get_active_account(self);
+	return account != NULL && lattice_account_can_load_older_thread(account, room_id, root_id);
+}
+
+/**
+ * lattice_app_load_older_thread:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ * @root_id: the thread root
+ *
+ * Loads older replies into the thread view.
+ */
+void
+lattice_app_load_older_thread(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *root_id
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	account = lattice_app_get_active_account(self);
+	if (account != NULL)
+		lattice_account_load_older_thread(account, room_id, root_id);
 }
 
 /**
@@ -1286,4 +1555,110 @@ lattice_app_download_media_finish(
 	if (bytes != NULL && mimetype != NULL)
 		*mimetype = lattice_media_sniff_mimetype(bytes, NULL);
 	return bytes;
+}
+
+/* ── image packs and uploads (lattice-account-emotes.c) ──────────────── */
+
+/* Whether @pack has an image usable as @usage (NONE: any image). */
+static gboolean
+pack_offers(
+	LatticeStickerPack  *pack,
+	LatticeStickerUsage  usage
+){
+	GListModel *stickers;
+	guint i;
+
+	stickers = lattice_sticker_pack_get_stickers(pack);
+	for (i = 0; i < g_list_model_get_n_items(stickers); i++)
+	{
+		g_autoptr(LatticeSticker) sticker = g_list_model_get_item(stickers, i);
+
+		if (usage == LATTICE_STICKER_USAGE_NONE ||
+		    (lattice_sticker_pack_get_sticker_usage(pack, sticker) & usage) != 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void
+append_packs(
+	GListStore          *out,
+	GListModel          *packs,
+	LatticeStickerUsage  usage
+){
+	guint i;
+
+	for (i = 0; packs != NULL && i < g_list_model_get_n_items(packs); i++)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(packs, i);
+
+		if (pack_offers(pack, usage))
+			g_list_store_append(out, pack);
+	}
+}
+
+/**
+ * lattice_app_get_sticker_packs:
+ * @self: a #LatticeApp
+ * @room_id: (nullable): the room being written in
+ * @usage: only packs with images usable this way
+ *   (%LATTICE_STICKER_USAGE_STICKER for a sticker picker,
+ *   %LATTICE_STICKER_USAGE_EMOTICON for custom emoji,
+ *   %LATTICE_STICKER_USAGE_NONE for every pack)
+ *
+ * What a picker offers in @room_id: the local packs of the sticker store
+ * (loaded on first use), then the active account's packs from the server
+ * (its personal pack and, with `stickers.show_room_packs`, the room's and
+ * the enabled rooms' packs; see lattice_account_get_emote_packs()), or
+ * the demo's pack.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeStickerPack
+ */
+GListModel *
+lattice_app_get_sticker_packs(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	LatticeStickerUsage  usage
+){
+	LatticeStickerStore *store;
+	LatticeAccount *account;
+	GListStore *out;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	out = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
+	store = lattice_app_get_stickers(self);
+	if (!lattice_sticker_store_is_loaded(store))
+		lattice_sticker_store_load(store);
+	append_packs(out, lattice_sticker_store_get_packs(store), usage);
+	if (self->demo != NULL)
+		append_packs(out, lattice_demo_source_get_emote_packs(self->demo), usage);
+	else
+	{
+		account = lattice_account_manager_get_active(self->accounts);
+		if (account != NULL)
+			append_packs(out, lattice_account_get_emote_packs(account, room_id), usage);
+	}
+	return G_LIST_MODEL(out);
+}
+
+/**
+ * lattice_app_get_upload_limit:
+ * @self: a #LatticeApp
+ *
+ * The active account's upload limit (see
+ * lattice_account_get_upload_limit()).
+ *
+ * Returns: the limit in bytes, 0 when unknown (and in the demo)
+ */
+guint64
+lattice_app_get_upload_limit(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), 0);
+	if (self->demo != NULL)
+		return 0;
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_upload_limit(account) : 0;
 }

@@ -522,6 +522,22 @@ content_block(
 	case LATTICE_TIMELINE_ITEM_KIND_FILE:
 	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
 		return file_card(chat, item);
+	case LATTICE_TIMELINE_ITEM_KIND_POLL:
+		return lattice_gtk_poll_card(chat, item);
+	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
+		return lattice_gtk_location_card(chat, item);
+	case LATTICE_TIMELINE_ITEM_KIND_TEXT:
+	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
+		/* custom emoji are drawn as images, in a text view of their own */
+		if (lattice_gtk_emote_present(item))
+		{
+			GtkWidget *view = lattice_gtk_emote_text(chat, item);
+
+			if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
+				gtk_widget_add_css_class(view, "lattice-notice");
+			return view;
+		}
+		return text_block(item);
 	default:
 		return text_block(item);
 	}
@@ -621,6 +637,70 @@ reactions_bar(
 	g_signal_connect(add, "clicked", G_CALLBACK(on_add_reaction_clicked), chat);
 	gtk_box_append(GTK_BOX(bar), add);
 	return bar;
+}
+
+/* The summary under a thread root opens the thread beside the room. */
+static void
+on_thread_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	chat = user_data;
+	if (chat->room_id != NULL)
+		lattice_gtk_threads_open(chat->backend, chat->room_id, g_object_get_data(G_OBJECT(button), "lattice-root"));
+}
+
+/*
+ * thread_bar:
+ *
+ * "3 replies · Bob: sounds good" under a message that starts a thread
+ * (lattice_thread_describe(), plain text), with the thread's unread
+ * count; not drawn inside the thread view itself.
+ */
+static GtkWidget *
+thread_bar(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	gboolean             own
+){
+	LatticeThread *thread;
+	GtkWidget *button;
+	GtkWidget *box;
+	GtkWidget *label;
+	g_autofree gchar *text = NULL;
+
+	thread = lattice_timeline_item_get_thread(item);
+	if (thread == NULL || chat->thread_root != NULL || lattice_thread_get_reply_count(thread) == 0)
+		return NULL;
+	text = lattice_thread_describe(thread);
+	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name("mail-reply-all-symbolic"));
+	label = gtk_label_new(text);
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
+	gtk_box_append(GTK_BOX(box), label);
+	if (lattice_thread_get_unread_count(thread) > 0)
+	{
+		g_autofree gchar *n = g_strdup_printf("%u", lattice_thread_get_unread_count(thread));
+		GtkWidget *badge = gtk_label_new(n);
+
+		gtk_widget_add_css_class(badge, "lattice-unread-badge");
+		if (lattice_thread_get_highlight_count(thread) > 0)
+			gtk_widget_add_css_class(badge, "highlight");
+		gtk_box_append(GTK_BOX(box), badge);
+	}
+	button = gtk_button_new();
+	gtk_button_set_child(GTK_BUTTON(button), box);
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_add_css_class(button, "lattice-thread-summary");
+	gtk_widget_set_halign(button, own ? GTK_ALIGN_END : GTK_ALIGN_START);
+	gtk_widget_set_margin_top(button, 2);
+	gtk_widget_set_tooltip_text(button, "Open the thread");
+	g_object_set_data_full(G_OBJECT(button), "lattice-root", g_strdup(lattice_thread_get_root_id(thread)), g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_thread_clicked), chat);
+	return button;
 }
 
 static void
@@ -928,6 +1008,9 @@ build_own(
 	extra = reactions_bar(chat, item, TRUE);
 	if (extra != NULL)
 		gtk_box_append(GTK_BOX(row), extra);
+	extra = thread_bar(chat, item, TRUE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(row), extra);
 }
 
 /*
@@ -1003,6 +1086,9 @@ build_other(
 	extra = reactions_bar(chat, item, FALSE);
 	if (extra != NULL)
 		gtk_box_append(GTK_BOX(column), extra);
+	extra = thread_bar(chat, item, FALSE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(column), extra);
 	gtk_box_append(GTK_BOX(line), column);
 	gtk_box_append(GTK_BOX(row), line);
 }
@@ -1054,6 +1140,9 @@ build_compact(
 	if (extra != NULL)
 		gtk_box_append(GTK_BOX(column), extra);
 	extra = reactions_bar(chat, item, FALSE);
+	if (extra != NULL)
+		gtk_box_append(GTK_BOX(column), extra);
+	extra = thread_bar(chat, item, FALSE);
 	if (extra != NULL)
 		gtk_box_append(GTK_BOX(column), extra);
 	gtk_box_append(GTK_BOX(line), column);

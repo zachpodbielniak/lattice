@@ -223,8 +223,14 @@ on_items_changed(
 	}
 	if (lattice_follow_items_added(chat->follow, added - removed, own))
 		lattice_gtk_chat_scroll_to_bottom(chat);
-	/* read while the user looks at the bottom of this room */
-	if (lattice_gtk_window_shows_room(chat->backend, chat->room_id) && !lattice_follow_get_pill_visible(chat->follow))
+	/* read while the user looks at the bottom of this room (or thread) */
+	if (chat->thread_root != NULL)
+	{
+		if (!lattice_follow_get_pill_visible(chat->follow))
+			lattice_app_mark_thread_read(chat->backend->app, chat->room_id, chat->thread_root);
+	}
+	else if (lattice_gtk_window_shows_room(chat->backend, chat->room_id) &&
+	         !lattice_follow_get_pill_visible(chat->follow))
 		lattice_app_mark_read(chat->backend->app, chat->room_id);
 }
 
@@ -265,10 +271,27 @@ on_room_command(
 	LatticeGtkBackend *self;
 
 	self = user_data;
+	if (g_strcmp0(command, "sticker") == 0 && self->chat != NULL)
+	{
+		lattice_gtk_emote_sticker_command(self->chat, argument);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "export") == 0)
 	{
 		/* the dialog asks for the rest (format, range, media, the path) */
 		lattice_gtk_export_show(self, lattice_chat_controller_get_room_id(controller));
+		return TRUE;
+	}
+	if (g_strcmp0(command, "space") == 0)
+	{
+		lattice_gtk_spaces_command(self, argument);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "preview") == 0)
+	{
+		g_autofree gchar *target = g_strstrip(g_strdup(argument != NULL ? argument : ""));
+
+		lattice_gtk_room_preview_show(self, target);
 		return TRUE;
 	}
 	if (g_strcmp0(command, "directory") != 0 || lattice_app_get_active_account(self->app) == NULL)
@@ -542,6 +565,8 @@ on_menu_action(
 		lattice_chat_controller_set_reply_to(chat->controller, event_id);
 		lattice_gtk_composer_focus(chat);
 	}
+	else if (g_strcmp0(action, "thread") == 0 && chat->room_id != NULL)
+		lattice_gtk_threads_open(chat->backend, chat->room_id, event_id);
 	else if (g_strcmp0(action, "react") == 0)
 		lattice_gtk_chat_react_picker(chat, event_id, chat->overlay, ctx->x, ctx->y);
 	else if (g_strcmp0(action, "edit") == 0)
@@ -563,6 +588,8 @@ on_menu_action(
 	}
 	else if (g_strcmp0(action, "source") == 0)
 		show_source(chat, ctx->item);
+	else if (g_strcmp0(action, "report") == 0)
+		lattice_gtk_report_show(chat->backend, chat->room_id, event_id, NULL);
 	else if (g_strcmp0(action, "retry") == 0)
 	{
 		if (!lattice_chat_controller_retry(chat->controller, lattice_timeline_item_get_txn_id(ctx->item), &error))
@@ -644,6 +671,9 @@ lattice_gtk_chat_show_menu(
 	if (lattice_chat_controller_can_reply(chat->controller, item))
 	{
 		menu_button(box, ctx, "Reply", "mail-reply-sender-symbolic", "reply");
+		/* threads start from the main timeline (no threads in threads) */
+		if (chat->thread_root == NULL && lattice_timeline_item_get_thread_root(item) == NULL)
+			menu_button(box, ctx, "Reply in thread", "mail-reply-all-symbolic", "thread");
 		menu_button(box, ctx, "React\xe2\x80\xa6", "face-smile-symbolic", "react");
 	}
 	if (lattice_chat_controller_can_edit(chat->controller, item))
@@ -654,6 +684,8 @@ lattice_gtk_chat_show_menu(
 	menu_button(box, ctx, "View source", "text-x-generic-symbolic", "source");
 	if (lattice_chat_controller_can_redact(chat->controller, item))
 		menu_button(box, ctx, "Delete", "user-trash-symbolic", "delete");
+	if (!lattice_timeline_item_get_is_own(item) && lattice_timeline_item_get_event_id(item) != NULL)
+		menu_button(box, ctx, "Report\xe2\x80\xa6", "dialog-warning-symbolic", "report");
 
 	popover = popover_at(chat, anchor, x, y, box);
 	ctx->popover = popover;
@@ -723,11 +755,15 @@ close_room(
 		g_clear_object(&chat->room_item);
 	}
 	g_clear_pointer(&chat->room_id, g_free);
+	g_clear_pointer(&chat->thread_root, g_free);
 	g_clear_pointer(&chat->topic_line, g_free);
 	if (!chat->widgets_gone)
 	{
+		lattice_gtk_live_bar_bind(chat, NULL);
 		gtk_widget_set_visible(chat->details_button, FALSE);
 		gtk_widget_set_visible(chat->export_button, FALSE);
+		if (chat->threads_button != NULL)
+			gtk_widget_set_visible(chat->threads_button, FALSE);
 	}
 }
 
@@ -794,6 +830,8 @@ lattice_gtk_chat_open_room(
 	lattice_gtk_chat_update_subtitle(chat);
 	gtk_widget_set_visible(chat->details_button, lattice_app_get_room(app, room_id) != NULL);
 	gtk_widget_set_visible(chat->export_button, lattice_app_get_room(app, room_id) != NULL);
+	if (chat->threads_button != NULL)
+		gtk_widget_set_visible(chat->threads_button, lattice_app_get_threads(app, room_id) != NULL);
 	if (g_object_get_data(G_OBJECT(chat->controller), "lattice-gtk-hooked") == NULL)
 	{
 		/* once per controller: the app keeps them across room switches */
@@ -817,9 +855,85 @@ lattice_gtk_chat_open_room(
 	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "room");
 	lattice_gtk_composer_bind(chat);
 	lattice_gtk_invite_bar_update(chat);
+	lattice_gtk_tombstone_update(chat);
+	lattice_gtk_live_bar_bind(chat, room_id);
 	lattice_gtk_chat_scroll_to_bottom(chat);
 	/* the room_opened hook and the read marker */
 	lattice_app_open_room(app, room_id);
+	/* the threads pane follows the open room */
+	lattice_gtk_threads_room_changed(chat->backend, room_id);
+}
+
+/*
+ * lattice_gtk_chat_open_thread:
+ *
+ * Shows the thread of @root_id in @room_id in a thread chat (one made by
+ * lattice_gtk_chat_new_thread()): the thread view as transcript, a
+ * composer whose sends are thread replies; the thread is marked read.
+ */
+void
+lattice_gtk_chat_open_thread(
+	LatticeGtkChat *chat,
+	const gchar    *room_id,
+	const gchar    *root_id
+){
+	LatticeApp *app;
+	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
+	LatticeThread *thread;
+	g_autoptr(GtkSelectionModel) selection = NULL;
+	g_autofree gchar *subtitle = NULL;
+
+	if (g_strcmp0(room_id, chat->room_id) == 0 && g_strcmp0(root_id, chat->thread_root) == 0)
+		return;
+	app = chat->backend->app;
+	close_room(chat);
+	timeline = lattice_app_get_thread_timeline(app, room_id, root_id);
+	controller = lattice_app_get_thread_controller(app, room_id, root_id);
+	if (timeline == NULL || controller == NULL)
+	{
+		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
+		return;
+	}
+	chat->room_id = g_strdup(room_id);
+	chat->thread_root = g_strdup(root_id);
+	chat->timeline = g_object_ref(timeline);
+	chat->controller = g_object_ref(controller);
+	read_options(chat);
+
+	/* header: "Thread", and whose message started it */
+	adw_window_title_set_title(chat->title, "Thread");
+	thread = NULL;
+	{
+		GListModel *threads = lattice_app_get_threads(app, room_id);
+		guint i;
+
+		for (i = 0; threads != NULL && i < g_list_model_get_n_items(threads) && thread == NULL; i++)
+		{
+			g_autoptr(LatticeThread) t = g_list_model_get_item(threads, i);
+
+			if (g_strcmp0(lattice_thread_get_root_id(t), root_id) == 0)
+				thread = t;
+		}
+	}
+	if (thread != NULL && lattice_thread_get_root_sender(thread) != NULL)
+		subtitle = g_strdup_printf("Started by %s", lattice_thread_get_root_sender(thread));
+	chat->topic_line = g_strdup(subtitle != NULL ? subtitle : "");
+	adw_window_title_set_subtitle(chat->title, chat->topic_line);
+
+	g_clear_object(&chat->follow);
+	chat->follow = lattice_follow_new();
+	g_object_bind_property(chat->follow, "pill-visible", chat->pill, "visible", G_BINDING_SYNC_CREATE);
+	g_signal_connect(chat->follow, "notify::unseen", G_CALLBACK(on_unseen), chat);
+	on_unseen(NULL, NULL, chat);
+	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(timeline))));
+	gtk_list_view_set_model(chat->view, selection);
+	chat->items_changed_id = g_signal_connect_after(timeline, "items-changed", G_CALLBACK(on_items_changed), chat);
+	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "room");
+	lattice_gtk_composer_bind(chat);
+	gtk_widget_set_visible(chat->invite_bar, FALSE);
+	lattice_gtk_chat_scroll_to_bottom(chat);
+	lattice_app_mark_thread_read(app, room_id, root_id);
 }
 
 /* ── building the view ───────────────────────────────────────────────── */
@@ -944,17 +1058,47 @@ on_root_destroy(
 	chat->widgets_gone = TRUE;
 }
 
-/*
- * lattice_gtk_chat_new:
- *
- * The conversation pane: a header with the room's name, topic and an
- * encryption badge; the transcript (GtkListView in an AdwClampScrollable,
- * ui.chat_width wide, never scrolling sideways) with the jump pill over
- * it; the composer below.
- */
-LatticeGtkChat *
-lattice_gtk_chat_new(
-	LatticeGtkBackend *self
+/* The header's threads button opens or closes the threads pane. */
+static void
+on_threads_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_gtk_threads_toggle(chat->backend);
+}
+
+static void
+on_thread_back(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_gtk_threads_show_list(chat->backend);
+}
+
+static void
+on_thread_close(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_gtk_threads_close(chat->backend);
+}
+
+static LatticeGtkChat *
+chat_build(
+	LatticeGtkBackend *self,
+	gboolean           thread
 ){
 	LatticeGtkChat *chat;
 	GtkWidget *header;
@@ -995,11 +1139,47 @@ lattice_gtk_chat_new(
 	g_signal_connect(chat->export_button, "clicked", G_CALLBACK(on_export_clicked), chat);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->export_button);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->encrypted_icon);
+	if (thread)
+	{
+		GtkWidget *back;
+		GtkWidget *close;
+
+		/* a thread pane: back to the thread list, close the pane */
+		back = gtk_button_new_from_icon_name("go-previous-symbolic");
+		gtk_widget_set_tooltip_text(back, "All threads");
+		g_signal_connect(back, "clicked", G_CALLBACK(on_thread_back), chat);
+		adw_header_bar_pack_start(ADW_HEADER_BAR(header), back);
+		close = gtk_button_new_from_icon_name("window-close-symbolic");
+		gtk_widget_set_tooltip_text(close, "Close the thread");
+		g_signal_connect(close, "clicked", G_CALLBACK(on_thread_close), chat);
+		adw_header_bar_pack_end(ADW_HEADER_BAR(header), close);
+		adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+		adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+	}
+	else
+	{
+		chat->threads_button = gtk_button_new_from_icon_name("mail-reply-all-symbolic");
+		gtk_widget_set_tooltip_text(chat->threads_button, "Threads");
+		gtk_widget_set_visible(chat->threads_button, FALSE);
+		g_signal_connect(chat->threads_button, "clicked", G_CALLBACK(on_threads_clicked), chat);
+		adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->threads_button);
+	}
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), header);
-	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_security_banner_new(self));
+	if (!thread)
+	{
+		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_security_banner_new(self));
+		adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_tombstone_banner_new(chat));
+	}
 
 	chat->stack = gtk_stack_new();
-	chat->welcome = build_welcome(chat);
+	if (thread)
+	{
+		chat->welcome = adw_status_page_new();
+		adw_status_page_set_icon_name(ADW_STATUS_PAGE(chat->welcome), "mail-reply-all-symbolic");
+		adw_status_page_set_title(ADW_STATUS_PAGE(chat->welcome), "No thread");
+	}
+	else
+		chat->welcome = build_welcome(chat);
 	gtk_stack_add_named(GTK_STACK(chat->stack), chat->welcome, "empty");
 
 	/* the transcript */
@@ -1051,6 +1231,8 @@ lattice_gtk_chat_new(
 	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->pill);
 
 	room = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	chat->live_bar = lattice_gtk_live_bar_new(chat);
+	gtk_box_append(GTK_BOX(room), chat->live_bar);
 	gtk_box_append(GTK_BOX(room), chat->overlay);
 	chat->invite_bar = lattice_gtk_invite_bar_new(chat);
 	gtk_box_append(GTK_BOX(room), chat->invite_bar);
@@ -1063,6 +1245,34 @@ lattice_gtk_chat_new(
 	read_options(chat);
 	g_signal_connect(chat->root, "destroy", G_CALLBACK(on_root_destroy), chat);
 	return chat;
+}
+
+/*
+ * lattice_gtk_chat_new:
+ *
+ * The conversation pane: a header with the room's name, topic and an
+ * encryption badge; the transcript (GtkListView in an AdwClampScrollable,
+ * ui.chat_width wide, never scrolling sideways) with the jump pill over
+ * it; the composer below.
+ */
+LatticeGtkChat *
+lattice_gtk_chat_new(
+	LatticeGtkBackend *self
+){
+	return chat_build(self, FALSE);
+}
+
+/*
+ * lattice_gtk_chat_new_thread:
+ *
+ * The same pane for one thread (lattice_gtk_chat_open_thread()): back
+ * and close buttons instead of the room's, no security banner.
+ */
+LatticeGtkChat *
+lattice_gtk_chat_new_thread(
+	LatticeGtkBackend *self
+){
+	return chat_build(self, TRUE);
 }
 
 /*

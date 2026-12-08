@@ -33,17 +33,20 @@
 | =lattice-plugin-manager.h= | =src/plugin/= | =LatticePluginManager=, storage and send limits |
 | =lattice-sticker.h= | =src/sticker/= | =LatticeSticker=, =LatticeStickerUsage=, image and URI validation |
 | =lattice-sticker-pack.h= | =src/sticker/= | =LatticeStickerPack=, the MSC2545 event type names |
-| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore= |
-| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle=, =LATTICE_RICH_TEXT_MAX_TEXT= |
+| =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
+| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT= |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
 | =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
 | =lattice-blurhash.h= | =src/render/= | BlurHash validate, decode, average colour, encode |
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
+| =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
 | =lattice-follow.h= | =src/model/= | =LatticeFollow= |
 | =lattice-event-data.h= | =src/model/= | =LatticeEventData= (boxed), =LatticeTimelineItemKind=, =LatticeSendState=, =LatticeVerification= (+ =lattice_verification_describe()=), =LatticeTrustLevel= (+ =lattice_trust_level_describe()=), =LatticeEventRelation= |
-| =lattice-timeline-item.h= | =src/model/= | =LatticeTimelineItem=, =LatticeReaction= |
+| =lattice-poll.h= | =src/model/= | =LatticePoll=, =LatticePollAnswer=, =LatticePollKind=, =LatticePollAction=: the tally and every poll decision |
+| =lattice-thread.h= | =src/model/= | =LatticeThread= (one thread: root, reply count, newest reply, participation, unread counts; =lattice_thread_describe()=) |
+| =lattice-timeline-item.h= | =src/model/= | =LatticeTimelineItem= (=get_thread()= on a thread root), =LatticeReaction= |
 | =lattice-timeline-model.h= | =src/model/= | =LatticeTimelineModel= |
 | =lattice-composer-completion.h= | =src/model/= | =LatticeComposerCompletion=, =LatticeCompletionItem=, =LatticeCompletionKind= |
 | =lattice-draft-store.h= | =src/model/= | =LatticeDraftStore= |
@@ -52,17 +55,25 @@
 | =lattice-member.h= | =src/model/= | =LatticeMember= |
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
 | =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
-| =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps; decoding for display: =lattice_media_decode_image()= |
+| =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps, =lattice_media_check_upload_size()= (the server's limit, =LATTICE_ERROR_TOO_LARGE=); decoding for display: =lattice_media_decode_image()= |
 | =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT=; decoding: =lattice_qr_can_decode()=, =lattice_qr_decode_image()=, =lattice_qr_decode_gray()=, =lattice_qr_payload_from_scanner()=, =LATTICE_QR_DECODE_MAX_BYTES=, =LATTICE_QR_DECODE_MAX_SIDE= |
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
-| =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState= |
+| =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState=, =LatticeDehydratedState= |
 | =lattice-secret-prompt.h= | =src/account/= | =LatticeSecretPrompt= (interface the frontends implement), =lattice_secret_free()= |
 | =lattice-notifier.h= | =src/account/= | =LatticeNotifier= (interface the frontends implement), =LatticeNotification=, =LatticeNotificationReason= |
-| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows), =LatticeIdentityProvider=, =lattice_identity_providers_parse()= |
+| =lattice-notification-settings.h= | =src/account/= | =LatticeNotificationSettings= (an account's push rules as switches, keywords and room levels), =LatticeNotificationToggle=, =LatticeRoomNotificationLevel= |
+| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows, =supports_qr_login()=), =LatticeIdentityProvider=, =lattice_identity_providers_parse()= |
 | =lattice-room.h= | =src/account/= | =LatticeRoom=, =LatticePublicRoom=, =LatticeJoinRule=, =LatticeHistoryVisibility=, =LatticeRoomPermission= |
 | =lattice-account.h= | =src/account/= | =LatticeAccount=, =LATTICE_ACCOUNT_LOGIN_TIMEOUT_S= |
 | =lattice-account-manager.h= | =src/account/= | =LatticeAccountManager=, =LATTICE_ACCOUNTS_FILE=, =LATTICE_ACCOUNTS_MAX= |
+| =lattice-space.h= | =src/account/= | =LatticeSpaceChild=; space hierarchies, joining with =via=, adding and removing a space's rooms |
+| =lattice-room-preview.h= | =src/account/= | =LatticeRoomPreview=; previews before joining, knocking |
+| =lattice-moderation.h= | =src/account/= | reports, server ACLs, restricted joins, upgrades and tombstones, ignoring users |
+| =lattice-account-admin.h= | =src/account/= | =LatticeThirdPartyId=; account administration on =LatticeAccount=: email addresses, password, deactivation |
+| =lattice-account-threads.h= | =src/account/= | an account's threads on =LatticeAccount=: =get_threads()=, =get_thread()=, =get_thread_timeline()=, =refresh_threads()=, =load_older_thread()=, =mark_thread_read()= |
+| =lattice-account-emotes.h= | =src/account/= | an account's image packs from the server (=lattice_account_get_emote_packs()=), publishing (=lattice_account_publish_sticker_pack_async()=), enabling room packs everywhere, =lattice_account_can_publish_room_pack()=, the server's upload limit (=lattice_account_get_upload_limit()=) |
+| =lattice-qr-login.h= | =src/account/= | =LatticeQrLogin=, =LatticeQrLoginState=: sign in with QR (MSC4108), link a new device; =lattice_account_check_qr_login_async()= |
 | =lattice-export.h= | =src/export/= | =LatticeExportFormat=, =LatticeExportOptions=, =lattice_room_export_async()= / =_finish()=, =lattice_room_export_needs_confirmation()=, =lattice_room_export_suggest_filename()=, =lattice_room_export_media_dir()=, =lattice_export_parse_arguments()=, =LATTICE_EXPORT_MAX_MEDIA_BYTES= |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
@@ -99,6 +110,7 @@ Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= 
 | =LATTICE_ERROR_DENIED= | a plugin asked for a capability it was not granted (reserved for M4) |
 | =LATTICE_ERROR_NOT_SUPPORTED= | not available in this build |
 | =LATTICE_ERROR_INVALID= | untrusted input is malformed or over a size limit (a blurhash, an image buffer for encoding, a draft over its cap, a drafts file too large) |
+| =LATTICE_ERROR_TOO_LARGE= | a file is larger than the homeserver accepts for uploads (=m.upload.size=); refused before anything is uploaded (=lattice_media_check_upload_size()=) |
 
 =lattice_error_get_type()= registers the enum (=LATTICE_TYPE_ERROR=) for GI.
 
@@ -117,6 +129,8 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_set_theme_dir(self, dir)= | | override the user theme directory (=NULL=: default); reloads the theme |
 | =lattice_app_select_backend(self, cli_choice, notice, error)= | transfer none, nullable | see [[file:../backends/index.org][backends]] |
 | =lattice_app_get_plugins(self)= | transfer none | the =LatticePluginManager=, made lazily from the config; nothing loads until =lattice_plugin_manager_load_all()= |
+| =lattice_app_get_sticker_packs(self, room_id, usage)= | transfer full, a =GListModel= of =LatticeStickerPack= | what a picker offers: the store's local packs, then the active account's (or the demo's) packs from the server, keeping packs with an image of =usage= |
+| =lattice_app_get_upload_limit(self)= | =guint64= | the active account's =m.upload.size=, 0 when unknown or in the demo |
 | =lattice_app_get_stickers(self)= | transfer none | the =LatticeStickerStore=, made lazily; local packs load on first search or =lattice_sticker_store_load()= |
 | =lattice_app_wants_demo(self, cli_demo)= | =gboolean= | =--demo= given, or =LATTICE_DEMO=1= |
 | =lattice_app_activate_demo(self)= | | signs in to the offline demo account (a =LatticeDemoSource=); idempotent; notifies =demo= and =sync-state= |
@@ -456,6 +470,7 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_TIMELINE_ITEM
 | =lattice_composer_completion_apply(text, cursor, item, new_cursor)= | static; transfer full |
 | =lattice_composer_completion_new()= | built-in commands, emoji on |
 | =_set_commands(names, descriptions)= / =_set_members(model)= / =_set_rooms(model)= / =_set_emoji_enabled(enabled)= | members and rooms are read by property name (=user-id=, =display-name=; =room-id=, =name=, =canonical-alias=) |
+| =_set_custom_emoji(packs)= | a =GListModel= of =LatticeStickerPack= (or =NULL=): their emoticons with an =mxc://= image come first on =:shortcode= (=LATTICE_COMPLETION_KIND_CUSTOM_EMOJI=, =lattice_completion_item_get_image()=, replacement =:shortcode:=) |
 | =_complete(text, cursor, max_results)= | transfer full =GListModel= of =LatticeCompletionItem= |
 | =LATTICE_COMPLETION_EMOJI_MIN= / =LATTICE_COMPLETION_MAX_RESULTS= | 2 / 50 |
 
@@ -494,6 +509,41 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 
 Final, read-only =GObject=: =user-id=, =display-name= (falls back to the user id; control-stripped, at most 256 characters, plain text), =avatar-mxc=, =membership= (=LatticeMembership=: =NONE=, =JOIN=, =INVITE=, =LEAVE=, =BAN=, =KNOCK=; append-only), =power-level=. =lattice_member_new(user_id, display_name, avatar_mxc)= (transfer full), a getter per property, and =lattice_member_set_room_state(membership, power_level)= (the sync bridge sets them). A =GListModel= of these is what =lattice_composer_completion_set_members()= takes.
 
+* lattice-thread.h — LatticeThread
+
+Final =GObject=, one per thread of a room, shared by the thread list and the summary under the root message and updated in place by its source (the matrix-glib bridge, the demo). Read-only properties: =room-id=, =root-id=, =root-sender=, =root-preview= (one plain-text line, "Alice: ..."), =reply-count=, =latest-sender=, =latest-preview=, =latest-timestamp=, =participated=, =unread-count=, =highlight-count=; =::changed= is emitted once per update after the notifications. Every string is made valid UTF-8, control-stripped and capped (names 256, previews 240 characters): plain text, never markup.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_thread_new(room_id, root_id)= | transfer full; for sources and tests |
+| =_set_root(sender, preview, ts)=, =_set_summary(count, participated)=, =_set_latest(sender, preview, ts)=, =_set_unread(n, highlights)= | return whether anything changed; emit =::changed= then |
+| =_describe()= | "3 replies · Bob: sounds good", "1 reply", "No replies yet" (transfer full) |
+| =_get_activity()= | newest reply, else the root; orders thread lists |
+| =lattice_thread_compare_activity()= | a =GCompareDataFunc=: newest first, then by root id |
+
+=LatticeTimelineItem:thread= (=lattice_timeline_item_get_thread()=) is the thread a row starts; =lattice_timeline_model_set_thread()= registers one so its root row carries it (now or once loaded) and is re-announced whenever it changes. =LatticeChatController:thread-root= (=lattice_chat_controller_set_thread_root()=) makes a controller's messages replies in that thread; attachments and stickers are refused there with =LATTICE_ERROR_NOT_SUPPORTED=. On =LatticeApp=: =get_threads(room)= (a =GListModel= of =LatticeThread=, newest activity first), =refresh_threads(room)=, =get_thread_timeline(room, root)= (the root, then its replies), =get_thread_controller(room, root)=, =mark_thread_read(room, root)=, =can_load_older_thread()= / =load_older_thread()=; =lattice-account-threads.h= has the same per account. The demo serves threads too (=lattice_demo_source_get_threads()=, =_get_thread_timeline()=, =_mark_thread_read()=).
+
+* lattice-poll.h — LatticePoll
+
+Final, live =GObject= per poll (MSC3381), made by its source (the sync bridge from =MatrixPollTally=, the demo, a test) and updated in place; =::changed= once per change. Getters: =event_id=, =sender=, =question= (cleaned: one line, no control or bidi characters), =kind= (=LatticePollKind=: =DISCLOSED=, =UNDISCLOSED=; append-only), =max_selections= (clamped to the answers), =answers= (=GListModel= of =LatticePollAnswer=: =id=, =text=, =count=, =percent=, =selected=, =winning=), =n_voters=, =ended=, =results_visible=, =can_end=, =dup_own_selections()=, =has_voted=. Counts and percentages read 0 while results are hidden.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_poll_new(event_id, sender, question, kind, max)= / =_add_answer(id, text)= | transfer full; duplicates, empty ids and more than =LATTICE_POLL_MAX_ANSWERS= refused |
+| =_set_answer_count()=, =_set_own_selections()=, =_set_state(n_voters, ended, visible)=, =_set_can_end()= | for sources; emit =::changed= when something differs |
+| =_can_vote()= | sent and not ended |
+| =_toggle_selection(answer, error)= | the vote a click makes (transfer full strv); =INVALID= beyond the maximum or for an unknown answer, =DENIED= when ended |
+| =_dup_answer_label(answer)=, =_dup_summary()=, =lattice_poll_format_bar(percent, width)= | text both frontends draw |
+| =lattice_poll_check_new(question, answers, max, error)= | a new poll's validity (=LATTICE_POLL_MIN_ANSWERS= .. =_MAX_ANSWERS=, =_MAX_QUESTION=, =_MAX_ANSWER=) |
+
+=LatticePollAction= (=START=, =VOTE=, =END=) is the first argument of =LatticeChatController::poll=. =lattice_timeline_item_get_poll()=, =lattice_timeline_model_set_poll()= / =_lookup_poll()= tie polls to rows. Details: [[file:../models/polls-location.org][polls-location.org]].
+
+* lattice-location.h — LatticeLocation and LatticeLiveLocation
+
+=LatticeLocation= (final, immutable): =lattice_location_new(lat, lon, uncertainty, description, error)=, =_new_from_geo_uri(uri, description, error)= (matrix-glib's strict parser), =_parse_coordinates(text, description, error)= ("lat,lon", "lat lon" or a =geo:= URI; range-checked; =LATTICE_ERROR_INVALID=); getters =latitude=, =longitude=, =uncertainty= (-1 when unknown), =description= (cleaned); =dup_geo_uri()=, =dup_map_url()= (OpenStreetMap, https; never fetched by lattice), =format_coordinates()=, =describe()=. =lattice_timeline_item_get_location()= is a LOCATION row's (only for a valid URI); =lattice_event_data_set_geo_uri()= / =LatticeEventData:geo_uri= carry it.
+
+=LatticeLiveLocation= (final, live): =lattice_live_location_new(share_id, user_id, display_name, description, started_ms, duration_ms, own)=, getters =share_id=, =user_id=, =display_name=, =description=, =started=, =expires=, =own=, =location= (property, notified), =updated=; =_set_position(location, updated_ms)= (older positions ignored), =_is_live_at(now)=, =_describe(now)=. =lattice_app_get_live_locations(room_id)= (and =lattice_account_get_live_locations()=, =lattice_demo_source_get_live_locations()=) is a room's running shares. =LatticeLocationAction= (=SHARE=, =START_LIVE=, =UPDATE_LIVE=, =STOP_LIVE=) is the first argument of =LatticeChatController::location=; =LATTICE_LIVE_LOCATION_MAX_MS= (24 h), =LATTICE_LOCATION_MAX_INPUT=, =LATTICE_LOCATION_MAP_ZOOM= are the limits.
+
 * lattice-chat-controller.h — LatticeChatController
 
 Final =GObject=: what the composer's actions do in one room (see [[file:../models/index.org][models]]). Properties: =room-id=, =markdown= (read-write), =encrypted= (read-write), =reply-to=, =editing= (read-only, notify). Signal =outgoing(LatticeEventData *data, const gchar *local_path)=: every intent leaves here (a message with its transaction id, or a relation: =REPLACE=, =ANNOTATION=, =REDACTION=); =local_path= names a file to upload first, else =NULL=. Signal =discard(txn_id)=: a message that never reached the server was dropped. Signal =room-command(command, argument)= (returns =gboolean=, first handler that returns =TRUE= wins): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm=, =/directory=; the sync bridge runs all but =directory=, which frontends draw; unhandled, the command fails with =LATTICE_ERROR_NOT_SUPPORTED=.
@@ -509,7 +559,9 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =_describe_mode()= | transfer full, nullable: the banner text |
 | =_can_reply(item)= / =_can_edit(item)= / =_can_redact(item)= | menu decisions |
 | =_get_last_editable()= / =_get_last_failed()= | transfer none, nullable |
-| =_update_completion(completion)= | offers exactly the commands this controller runs |
+| =_update_completion(completion)= | offers exactly the commands this controller runs, and its custom emoji |
+| =_set_custom_emoji(packs)= / =_get_custom_emoji()= | the room's image packs (set by the account or the demo on attach): =:shortcode:= naming one of their emoji is sent as =<img data-mx-emoticon>= in the formatted body, the body keeps the shortcode |
+| =_set_upload_limit(bytes)= / =_get_upload_limit()= | the server's =m.upload.size= (set by the account): =send_attachment()= and =send_sticker()= of a local image refuse larger files with =LATTICE_ERROR_TOO_LARGE= before queueing (an image =media.compress_images= may shrink is checked again after preparing) |
 | =_get_room_id()=, =_get_timeline()=, =_get_markdown()= / =_set_markdown()=, =_get_encrypted()= / =_set_encrypted()=, =_get_reply_to()=, =_get_editing()=, =_set_own_name(name)= | |
 
 * lattice-demo-source.h — LatticeDemoSource
@@ -542,7 +594,7 @@ The whole surface, with the states, the texts, the flows and the tests, is descr
 | =lattice_qr_payload_from_scanner(type, symbol_bytes, error)= | checks a GStreamer =zbar= element's report (=QR-Code= and raw bytes only) |
 | =LatticeDevice= | read-only snapshot: =_get_user_id()=, =_get_device_id()=, =_get_display_name()= (cleaned), =_dup_label()=, =_get_last_seen()= (ms, 0 unknown), =_get_verified()=, =_get_locally_verified()=, =_get_blocked()=, =_get_is_current()=, =_get_has_keys()=, =_get_fingerprint()= (Ed25519 in groups of four) |
 | =LatticeVerificationSession= | =state= (=LatticeVerificationState=, append-only: =REQUESTED=, =READY=, =STARTED=, =KEYS_EXCHANGED=, =CONFIRMED=, =DONE=, =CANCELLED=, =RECIPROCATED=), =_get_title()=, =_dup_status_text()=, =_get_cancel_reason()=, =_get_incoming()=, =_get_is_self()=, =_accept()=, =_start_sas()=, =_get_emoji()= / =_get_emoji_names()= (transfer full, zero-terminated), =_get_decimals()=, =_confirm()=, =_mismatch()=, =_cancel()=, =_can_show_qr()=, =_can_scan_qr()=, =_get_qr_modules()=, =_scan_qr(payload)=, =_confirm_reciprocation()= |
-| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=), =_needs_verification()=, =_dup_summary()= |
+| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=; the session list, rename and sign-out go through matrix-glib's account API), =_needs_verification()=, =_dup_summary()=; dehydrated devices: property =dehydrated-state= (=LatticeDehydratedState=, append-only: =UNAVAILABLE=, =OFF=, =NEEDS_SETUP=, =NEEDS_KEY=, =ACTIVE=, =REHYDRATED=, =FAILED=), =_get_dehydrated_state()=, =_get_rehydrated_keys()=, =_dup_dehydrated_summary()= |
 
 Also: =lattice_account_get_security()=, =lattice_app_get_security()=, =lattice_app_download_media_async()= / =_finish()=, =lattice_chat_controller_set_unverified()= / =_get_unverified()= / =_accept_unverified()= and =::check-trust=, =lattice_member_get_trust()= / =_set_trust()=, =lattice_room_flags_get_trust()=, =lattice_timeline_item_get_verification_detail()=, =lattice_event_data_set_verification_detail()=, =lattice_demo_source_get_media()=, =LATTICE_ERROR_NEEDS_CONFIRMATION=, =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING=, =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=.
 
@@ -554,9 +606,28 @@ Interface (=LATTICE_TYPE_SECRET_PROMPT=) a frontend implements for =security.sec
 
 =LatticeNotifier= is an interface (=show(notification, error)= required, =withdraw(account_id, room_id)= optional); =lattice_notifier_show()= fails with =LATTICE_ERROR_NOT_SUPPORTED= without =show=. =LatticeNotification= is final and read-only: =account-id=, =room-id=, =event-id=, =title= (plain text), =body= (plain text, =NULL= when the content must not be shown), =reason= (=LatticeNotificationReason=: =MESSAGE=, =DIRECT=, =MENTION=, =HIGHLIGHT=; append-only), =sound=. =lattice_notification_new()= (transfer full) and =_set_sound()= exist for the library and tests. The rules are in [[file:../accounts/index.org][accounts]].
 
+* lattice-notification-settings.h — LatticeNotificationSettings
+
+Final; an account's notification settings, kept as push rules on its homeserver: =lattice_account_get_notification_settings()= (transfer none, =NULL= while signed out) or =lattice_app_get_notification_settings()= (the active account, or the demo's in-memory copy). =lattice_notification_settings_new_local()= (transfer full) makes settings kept in memory only. Signal =changed=: the rules moved (an edit came back through sync, another client edited them, the first =m.push_rules= arrived); read everything again.
+
+| Function | Notes |
+|----------+-------|
+| =_get_enabled(toggle)= | =LatticeNotificationToggle= (append-only): =MENTIONS= (=.m.rule.is_user_mention=, =contains_display_name=, =contains_user_name=, =is_room_mention=, =roomnotif=), =DIRECT= (=.m.rule.room_one_to_one=, =encrypted_room_one_to_one=), =GROUP= (=.m.rule.message=, =encrypted=), =INVITES= (=.m.rule.invite_for_me=), =CALLS= (=.m.rule.call=), =KEYWORDS= (every keyword rule); on when the first such rule is enabled and notifies |
+| =_set_enabled_async(toggle, enabled)= | sets each rule's actions to =notify= with its usual tweaks, or to none (the rule then matches silently, so the next rule cannot notify instead); re-enables a disabled rule when turning on; the keyword switch enables or disables the keyword rules |
+| =_get_keywords()= | transfer full, zero-terminated |
+| =lattice_notification_settings_check_keyword(keyword, normalized, error)= | trimmed, 1-512 bytes, valid UTF-8, no control or bidi characters, no leading =.=, no =*= / =?=; =LATTICE_ERROR_INVALID= otherwise |
+| =_add_keyword_async()=, =_remove_keyword_async()= | a content rule that notifies, highlights and plays the default sound / its deletion; invalid, duplicate or more than =LATTICE_NOTIFICATION_MAX_KEYWORDS= (100) is =INVALID=, removing an unknown keyword =NOT_FOUND=; nothing is sent then |
+| =_get_room_level(room_id)= | =LatticeRoomNotificationLevel= (append-only): =MUTE= (an enabled silent override named after the room), =ALL= / =MENTIONS= (an enabled room rule that does / does not notify), =DEFAULT= |
+| =_set_room_level_async(room_id, level)= | unmutes first when leaving =MUTE=; =ALL=: a room rule with =notify= and the default sound; =MENTIONS=: a room rule without actions; =MUTE=: =matrix_client_set_room_muted_async()=; =DEFAULT=: deletes the room rule; an invalid room id is =INVALID= |
+| =lattice_notification_settings_finish()= | completes every edit (GI: =finish-func=) |
+| =_get_server_default()= | =TRUE= while the server's rules have not arrived |
+| =lattice_notification_toggle_get_label()= / =_get_description()=, =lattice_room_notification_level_get_label()= / =_to_string()= / =_from_string()= | the frontends' texts; =_from_string()= parses =/notify= (=all=, =mentions= or =keywords=, =mute= or =off=, =default=) |
+
+Edits never change the local state: it follows the server's =m.push_rules=, so a frontend draws what the server holds. The local settings change at once and emit =changed=.
+
 * lattice-homeserver.h — LatticeHomeserver
 
-Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_get_account_management_uri()= (nullable), =_get_identity_providers()= (transfer none: =GListModel= of =LatticeIdentityProvider= — =_get_id()=, =_get_name()=, =_get_brand()=, =_get_icon_mxc()=). =lattice_identity_providers_parse(json)= (transfer full) validates a =/login= body: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=.
+Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_supports_qr_login()= (that metadata also offers the device authorization grant, which sign in with QR needs), =_get_account_management_uri()= (nullable), =_get_identity_providers()= (transfer none: =GListModel= of =LatticeIdentityProvider= — =_get_id()=, =_get_name()=, =_get_brand()=, =_get_icon_mxc()=). The probe reads =GET /login= once through matrix-glib's =matrix_login_flows_fetch_async()= (flow types and identity providers together) and applies the same rules as =lattice_identity_providers_parse(json)= (transfer full, kept for offline parsing and bindings), which validates a =/login= body: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=.
 
 * lattice-room.h — LatticeRoom, LatticePublicRoom
 
@@ -566,10 +637,49 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 |----------+-------|
 | getters for every property, =_get_joined_member_count()=, =_get_own_power_level()= | strings transfer none |
 | =_get_members()= | transfer none: =GListModel= of =LatticeMember= with membership and power level |
-| =_can(permission)= | =LatticeRoomPermission=: =SET_NAME=, =SET_TOPIC=, =SET_AVATAR=, =ENABLE_ENCRYPTION= (never in an encrypted room), =SET_JOIN_RULE=, =SET_HISTORY_VISIBILITY=, =SET_GUEST_ACCESS=, =SET_POWER_LEVELS=, =INVITE=, =KICK=, =BAN=, =REDACT_OTHERS=, =SEND_MESSAGE= (power levels; the server decides) |
+| =_can(permission)= | =LatticeRoomPermission=: =SET_NAME=, =SET_TOPIC=, =SET_AVATAR=, =ENABLE_ENCRYPTION= (never in an encrypted room), =SET_JOIN_RULE=, =SET_HISTORY_VISIBILITY=, =SET_GUEST_ACCESS=, =SET_POWER_LEVELS=, =INVITE=, =KICK=, =BAN=, =REDACT_OTHERS=, =SEND_MESSAGE=, =MANAGE_SPACE= (=m.space.child=, spaces only), =UPGRADE= (=m.room.tombstone=), =SET_SERVER_ACL= (power levels; the server decides) |
 | =_set_name_async=, =_set_topic_async=, =_set_avatar_async(path)=, =_enable_encryption_async= (irreversible), =_set_join_rule_async= (public, invite, knock), =_set_history_visibility_async=, =_set_guest_access_async=, =_set_power_level_async(user, level)=, =_invite_async=, =_kick_async(user, reason)=, =_ban_async(user, reason)=, =_unban_async=, =_leave_async=, =_forget_async=, =_accept_invite_async=, =_decline_invite_async= | all complete with =lattice_room_action_finish()= (GI: =finish-func=); an offline (demo) room fails with =LATTICE_ERROR_NOT_SUPPORTED= |
 
 =LatticePublicRoom= (final, read-only) is a directory entry: =_get_room_id()=, =_get_name()=, =_get_topic()= (one clean line each), =_get_canonical_alias()= and =_get_avatar_mxc()= (validated or =NULL=), =_get_member_count()=, =_get_world_readable()=.
+
+* lattice-space.h — spaces
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeSpaceChild= | final, read-only: =_get_room_id()=, =_get_parent_id()=, =_get_name()=, =_get_topic()=, =_get_canonical_alias()=, =_get_avatar_mxc()=, =_get_member_count()=, =_get_join_rule()=, =_get_is_space()=, =_get_suggested()=, =_get_world_readable()=, =_get_joined()=, =_get_via()= (zero-terminated, transfer none), =_describe()= (transfer full, plain text) |
+| =lattice_space_hierarchy_parse(json, space_id, next_batch, error)= | transfer full =GListModel= of =LatticeSpaceChild=; =INVALID= for anything but a body with a =rooms= array |
+| =lattice_account_get_space_hierarchy_async(space, from, limit)= / =_finish(next_batch)= | one page; children the account joined are marked |
+| =lattice_app_get_space_hierarchy_async()= / =_finish()= | the active account, or the demo's spaces |
+| =lattice_account_join_room_via_async(room, via)= | completes with =lattice_account_room_finish()= |
+| =lattice_room_get_space_children(space)= | transfer full, zero-terminated |
+| =lattice_room_add_space_child_async(space, child, via, suggested)=, =_remove_space_child_async(space, child)= | complete with =lattice_room_action_finish()=; =DENIED= without =MANAGE_SPACE= |
+| =LATTICE_SPACE_MAX_VIA=, =LATTICE_SPACE_HIERARCHY_MAX_ROOMS= | 20, 500 |
+
+=LatticeRoomListModel= gained =_room_in_space()= (sub-spaces followed), =_list_spaces()=, =_list_in_space(space, direct)=, =_list_rooms()= (transfer full snapshots) and =_get_space_unread()=; =LatticeRoomListItem= gained =_get_spaces()=.
+
+* lattice-room-preview.h — previews and knocking
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeRoomPreview= | final, read-only: =_get_room_id()=, =_get_name()=, =_get_topic()=, =_get_avatar_mxc()=, =_get_canonical_alias()=, =_get_member_count()=, =_get_join_rule()=, =_get_is_space()=, =_get_room_version()=, =_get_encrypted()=, =_get_world_readable()=, =_get_guest_can_join()=, =_get_membership()=, =_get_can_join()=, =_get_can_knock()=, =_describe()=; =_new(room_id, name, topic, members, join_rule)= for offline sources and tests |
+| =lattice_account_preview_room_async(target, via)= / =_finish()= | =INVALID= for something that is not a room id or alias |
+| =lattice_app_preview_room_async(target)= / =_finish()= | the active account, or the demo's rooms |
+| =lattice_account_knock_room_async(target, reason, via)= | completes with =lattice_account_room_finish()= |
+| =LATTICE_KNOCK_REASON_MAX= | 1000 bytes, for knock and report reasons |
+
+* lattice-moderation.h — reports, ACLs, joins, upgrades, ignoring
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_room_report_async(reason)=, =lattice_room_report_event_async(event, reason)= | complete with =lattice_room_action_finish()= |
+| =lattice_account_report_user_async(user, reason)=, =lattice_account_ignore_user_async(user, ignore)= | complete with =lattice_account_moderation_finish()= |
+| =lattice_account_is_user_ignored()=, =_get_ignored_users()= | transfer full, zero-terminated |
+| =lattice_server_acl_check_entry(entry, error)=, =lattice_server_acl_parse_list(text, error)= | an editor's validation; =LATTICE_SERVER_ACL_MAX_ENTRIES= (500) |
+| =lattice_room_get_server_acl(allow, deny, ip)= | out, transfer full; FALSE (and everyone allowed) without an ACL |
+| =lattice_room_set_server_acl_async(allow, deny, ip)= | =DENIED=, =INVALID= (entries, own-server lockout) before sending |
+| =lattice_room_get_allowed_rooms()=, =lattice_room_set_restricted_join_async(spaces, allow_knock)= | =NOT_SUPPORTED= for room versions without the rule |
+| =lattice_room_get_tombstoned()=, =_get_tombstone_message()=, =_get_successor_id()=, =_get_predecessor_id()=, =_get_room_version()= | links only when both sides agree |
+| =lattice_room_upgrade_async(version)= / =_upgrade_finish()= | the new room id |
 
 * lattice-export.h — chat export
 
@@ -626,6 +736,38 @@ Final =GObject= owned by =LatticeApp=. Properties: =config= (construct-only), =a
 | =_get_accounts()= | transfer none: =GListModel= of =LatticeAccount= |
 | =_lookup(user_id)=, =_get_active()=, =_set_active(user_id, error)=, =_find_room_account(room_id)= | |
 | =_save(error)= / =_stop_all()= | the account list (atomic, =0600=); stop every sync loop |
+
+* lattice-account-admin.h — account administration
+
+Everything goes through matrix-glib's account management API (=matrix-account.h=). User-interactive auth asks the account manager's =LatticeSecretPrompt= for the current password when the server wants it ("Confirm it is you"), then runs the request again; a cancelled prompt is =G_IO_ERROR_CANCELLED=. Every call completes with =lattice_account_admin_finish()= except the list.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_account_list_3pids_async()= / =_finish()= | transfer full: =GListModel= of =LatticeThirdPartyId= (=medium=, =address= cleaned, =added_at=, =validated_at=) |
+| =lattice_account_request_email_async(email)= | step 1 of adding an address: the server mails a link; a fresh client secret per address (memory only, wiped), asking again resends (next =send_attempt=); malformed addresses are =LATTICE_ERROR_INVALID= before any request |
+| =lattice_account_get_email_pending()= / =_cancel_email()= | an address waits for its link to be clicked; forgetting it wipes the secret |
+| =lattice_account_confirm_email_async()= | step 2: =POST /account/3pid/add= (UIA); nothing pending is =LATTICE_ERROR_NOT_FOUND= |
+| =lattice_account_remove_3pid_async(medium, address)= | =POST /account/3pid/delete= |
+| =lattice_account_change_password_async(new, sign_out_others)= | =POST /account/password= (UIA); the new password is copied and wiped when done; at most =LATTICE_ACCOUNT_PASSWORD_MAX= bytes |
+| =lattice_account_deactivation_confirmed(typed)= | the confirmation rule: the full user id, exactly (blanks around ignored); frontends enable their button with it |
+| =lattice_account_deactivate_async(confirmation, erase)= | without the typed user id nothing is sent (=LATTICE_ERROR_NEEDS_CONFIRMATION=); then =POST /account/deactivate= (UIA) and the account is signed out here with its local data deleted |
+
+* lattice-qr-login.h — LatticeQrLogin
+
+Sign in with QR ([[file:../e2ee-ux/index.org][e2ee-ux]], MSC4108 over the MSC4388 rendezvous, through matrix-glib's =MatrixQrLogin=). Final =GObject=; properties =state=, =status-text=, =check-code=, =user-code=, =verification-uri= (all read-only, notify).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_qr_login_new_link(account, error)= | "Link a new device": the account must run encryption and hold the cross-signing keys (else =LATTICE_ERROR_NOT_SUPPORTED=) |
+| =lattice_qr_login_new_sign_in(manager, base_url, error)= | "Sign in with QR" for this device; =base_url= (the probed homeserver) is needed to show a code, =NULL= when only scanning |
+| =lattice_qr_login_new_demo(new_device)= | the offline stand-in (screenshots): a code with no secret in it, check code 42 |
+| =_start_async(scanned)= / =_finish()= | the whole attempt; =scanned= =NULL= shows a code (=_get_qr_modules()=), else the bytes =lattice_qr_decode_image()= read; one attempt per object (=LATTICE_ERROR_CONFLICT= after) |
+| =_confirm_check_code(code, error)= | the side that showed the code types the two digits the other side shows; a mismatch ends the attempt for good |
+| =_get_check_code()=, =_get_user_code()=, =_get_verification_uri()= | what to show; the consent URI also goes out as =LatticeAccount::open-uri= |
+| =_get_account()= | the new account once a new device signed in (or the linking one) |
+| =_cancel()= | tells the other device and stops |
+| =lattice_qr_login_render_text(modules, width)= / =lattice_qr_login_free_text()= | the code as Unicode half blocks for terminals (light modules drawn); the lines are wiped when freed |
+| =lattice_account_check_qr_login_async()= / =_finish()= | whether the account's server offers the device authorization grant ("Link a new device" can work) |
 
 * Using it through GI
 

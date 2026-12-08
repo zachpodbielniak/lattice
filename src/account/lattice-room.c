@@ -86,6 +86,9 @@ lattice_room_permission_get_type(void)
 		{ LATTICE_ROOM_PERMISSION_BAN, "LATTICE_ROOM_PERMISSION_BAN", "ban" },
 		{ LATTICE_ROOM_PERMISSION_REDACT_OTHERS, "LATTICE_ROOM_PERMISSION_REDACT_OTHERS", "redact-others" },
 		{ LATTICE_ROOM_PERMISSION_SEND_MESSAGE, "LATTICE_ROOM_PERMISSION_SEND_MESSAGE", "send-message" },
+		{ LATTICE_ROOM_PERMISSION_MANAGE_SPACE, "LATTICE_ROOM_PERMISSION_MANAGE_SPACE", "manage-space" },
+		{ LATTICE_ROOM_PERMISSION_UPGRADE, "LATTICE_ROOM_PERMISSION_UPGRADE", "upgrade" },
+		{ LATTICE_ROOM_PERMISSION_SET_SERVER_ACL, "LATTICE_ROOM_PERMISSION_SET_SERVER_ACL", "set-server-acl" },
 		{ 0, NULL, NULL }
 	};
 
@@ -868,6 +871,17 @@ lattice_room_can(
 		break;
 	case LATTICE_ROOM_PERMISSION_SET_POWER_LEVELS:
 		state_type = "m.room.power_levels";
+		break;
+	case LATTICE_ROOM_PERMISSION_MANAGE_SPACE:
+		if (!matrix_room_is_space(self->room))
+			return FALSE;
+		state_type = "m.space.child";
+		break;
+	case LATTICE_ROOM_PERMISSION_UPGRADE:
+		state_type = "m.room.tombstone";
+		break;
+	case LATTICE_ROOM_PERMISSION_SET_SERVER_ACL:
+		state_type = "m.room.server_acl";
 		break;
 	default:
 		return FALSE;

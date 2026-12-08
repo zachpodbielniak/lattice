@@ -201,6 +201,7 @@ typedef struct _LatticeEventData LatticeEventData;
  * @verification: trust in the sending device
  * @verification_detail: (nullable): one line of plain text explaining
  *   @verification (why decryption failed, which device sent it)
+ * @geo_uri: (nullable): for LOCATION rows, the `geo:` URI (validated)
  *
  * One event as the timeline model takes it: plain data with no
  * matrix-glib type in it, so the model is testable on its own.  The
@@ -231,6 +232,7 @@ struct _LatticeEventData
 	gboolean                  encrypted;
 	LatticeVerification       verification;
 	gchar                    *verification_detail;
+	gchar                    *geo_uri;
 };
 
 GType
@@ -312,6 +314,12 @@ void
 lattice_event_data_set_verification_detail(
 	LatticeEventData *data,
 	const gchar      *detail
+);
+
+void
+lattice_event_data_set_geo_uri(
+	LatticeEventData *data,
+	const gchar      *geo_uri
 );
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeEventData, lattice_event_data_free)

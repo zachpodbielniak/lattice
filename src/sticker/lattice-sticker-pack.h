@@ -60,6 +60,29 @@ G_BEGIN_DECLS
  */
 #define LATTICE_STICKER_PACK_JSON_MAX_BYTES (1024 * 1024)
 
+/**
+ * LatticeStickerPackSource:
+ * @LATTICE_STICKER_PACK_SOURCE_LOCAL: a pack on disk (a local directory or
+ *   an import)
+ * @LATTICE_STICKER_PACK_SOURCE_USER: the account's personal pack
+ *   (`im.ponies.user_emotes` account data)
+ * @LATTICE_STICKER_PACK_SOURCE_ROOM: a room's pack (`im.ponies.room_emotes`
+ *   state); lattice_sticker_pack_get_room_id() and
+ *   lattice_sticker_pack_get_state_key() say which
+ *
+ * Where a #LatticeStickerPack comes from.  Values are append-only.
+ */
+typedef enum
+{
+	LATTICE_STICKER_PACK_SOURCE_LOCAL,
+	LATTICE_STICKER_PACK_SOURCE_USER,
+	LATTICE_STICKER_PACK_SOURCE_ROOM
+} LatticeStickerPackSource;
+
+GType
+lattice_sticker_pack_source_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_STICKER_PACK_SOURCE (lattice_sticker_pack_source_get_type ())
+
 #define LATTICE_TYPE_STICKER_PACK (lattice_sticker_pack_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeStickerPack, lattice_sticker_pack, LATTICE, STICKER_PACK, GObject)
@@ -170,6 +193,21 @@ lattice_sticker_pack_get_sticker_usage(
 
 gchar **
 lattice_sticker_pack_get_warnings(
+	LatticeStickerPack *self
+);
+
+LatticeStickerPackSource
+lattice_sticker_pack_get_source(
+	LatticeStickerPack *self
+);
+
+const gchar *
+lattice_sticker_pack_get_room_id(
+	LatticeStickerPack *self
+);
+
+const gchar *
+lattice_sticker_pack_get_state_key(
 	LatticeStickerPack *self
 );
 

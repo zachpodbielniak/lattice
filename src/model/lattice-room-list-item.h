@@ -205,6 +205,11 @@ lattice_room_list_item_get_flags(
 	LatticeRoomListItem *self
 );
 
+const gchar * const *
+lattice_room_list_item_get_spaces(
+	LatticeRoomListItem *self
+);
+
 gboolean
 lattice_room_list_item_in_space(
 	LatticeRoomListItem *self,

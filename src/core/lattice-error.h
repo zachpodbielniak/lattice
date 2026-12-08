@@ -42,6 +42,8 @@ G_BEGIN_DECLS
  * @LATTICE_ERROR_NEEDS_CONFIRMATION: the action is allowed but needs the
  *   user's explicit confirmation first (sending into a room with
  *   unverified sessions); the message says why
+ * @LATTICE_ERROR_TOO_LARGE: a file is larger than the homeserver accepts
+ *   for uploads (refused before anything is uploaded)
  *
  * Error codes for %LATTICE_ERROR.  New codes are only ever appended.
  */
@@ -58,7 +60,8 @@ typedef enum
 	LATTICE_ERROR_NOT_SUPPORTED,
 	LATTICE_ERROR_NOT_FOUND,
 	LATTICE_ERROR_INVALID,
-	LATTICE_ERROR_NEEDS_CONFIRMATION
+	LATTICE_ERROR_NEEDS_CONFIRMATION,
+	LATTICE_ERROR_TOO_LARGE
 } LatticeError;
 
 GQuark

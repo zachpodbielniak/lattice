@@ -489,7 +489,9 @@ on_join_response(
 	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
 		return;
 	room = g_strstrip(g_strdup(field(ADW_DIALOG(dialog), "room")));
-	lattice_account_join_room_async(account, room, NULL, on_room_ready, self);
+	/* what the room is first, then Join or "Ask to join" */
+	(void)account;
+	lattice_gtk_room_preview_show(self, room);
 }
 
 /* Join by address (#room:server) or id (!id:server). */

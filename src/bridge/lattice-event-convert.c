@@ -537,6 +537,9 @@ lattice_convert_event(
 	{
 		data = new_data(room, event, kind_for_msgtype(MATRIX_MESSAGE_EVENT(effective)));
 		fill_message(data, MATRIX_MESSAGE_EVENT(effective));
+		/* MSC3488 location blocks, else geo_uri (matrix-glib validates) */
+		if (data->kind == LATTICE_TIMELINE_ITEM_KIND_LOCATION)
+			lattice_event_data_set_geo_uri(data, matrix_event_get_location_uri(effective));
 		lattice_convert_verification(event, data);
 		return data;
 	}

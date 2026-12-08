@@ -45,6 +45,9 @@ struct _LatticeStickerPack
 	GListStore          *stickers;
 	GHashTable          *by_shortcode; /* shortcode -> LatticeSticker (borrowed) */
 	GPtrArray           *warnings;
+	LatticeStickerPackSource source;
+	gchar               *room_id;    /* SOURCE_ROOM only */
+	gchar               *state_key;  /* SOURCE_ROOM only */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeStickerPack, lattice_sticker_pack, G_TYPE_OBJECT)
@@ -85,6 +88,8 @@ lattice_sticker_pack_finalize(
 	g_free(self->display_name);
 	g_free(self->avatar);
 	g_free(self->attribution);
+	g_free(self->room_id);
+	g_free(self->state_key);
 	g_free(self->dir);
 	g_hash_table_unref(self->by_shortcode);
 	g_ptr_array_unref(self->warnings);
@@ -1262,4 +1267,95 @@ lattice_sticker_pack_get_warnings(
 	result = g_strv_builder_end(builder);
 	g_strv_builder_unref(builder);
 	return result;
+}
+
+/* ── where a pack comes from ─────────────────────────────────────────── */
+
+static const GEnumValue source_values[] = {
+	{ LATTICE_STICKER_PACK_SOURCE_LOCAL, "LATTICE_STICKER_PACK_SOURCE_LOCAL", "local" },
+	{ LATTICE_STICKER_PACK_SOURCE_USER, "LATTICE_STICKER_PACK_SOURCE_USER", "user" },
+	{ LATTICE_STICKER_PACK_SOURCE_ROOM, "LATTICE_STICKER_PACK_SOURCE_ROOM", "room" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_sticker_pack_source_get_type:
+ *
+ * Returns: the #GType of #LatticeStickerPackSource
+ */
+GType
+lattice_sticker_pack_source_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeStickerPackSource"),
+		                                              source_values));
+	return (GType)id;
+}
+
+/**
+ * lattice_sticker_pack_get_source:
+ * @self: a #LatticeStickerPack
+ *
+ * Returns: where the pack comes from (local packs and parsed JSON are
+ *   %LATTICE_STICKER_PACK_SOURCE_LOCAL until an account says otherwise)
+ */
+LatticeStickerPackSource
+lattice_sticker_pack_get_source(
+	LatticeStickerPack *self
+){
+	g_return_val_if_fail(LATTICE_IS_STICKER_PACK(self), LATTICE_STICKER_PACK_SOURCE_LOCAL);
+	return self->source;
+}
+
+/**
+ * lattice_sticker_pack_get_room_id:
+ * @self: a #LatticeStickerPack
+ *
+ * Returns: (transfer none) (nullable): the room a room pack is published
+ *   in, or %NULL
+ */
+const gchar *
+lattice_sticker_pack_get_room_id(
+	LatticeStickerPack *self
+){
+	g_return_val_if_fail(LATTICE_IS_STICKER_PACK(self), NULL);
+	return self->room_id;
+}
+
+/**
+ * lattice_sticker_pack_get_state_key:
+ * @self: a #LatticeStickerPack
+ *
+ * Returns: (transfer none) (nullable): the state key of a room pack
+ *   (often empty), or %NULL
+ */
+const gchar *
+lattice_sticker_pack_get_state_key(
+	LatticeStickerPack *self
+){
+	g_return_val_if_fail(LATTICE_IS_STICKER_PACK(self), NULL);
+	return self->state_key;
+}
+
+/*
+ * lattice_sticker_pack_set_source_internal:
+ *
+ * Records where an account found the pack (the user's account data, or
+ * a room's state with its state key).
+ */
+void
+lattice_sticker_pack_set_source_internal(
+	LatticeStickerPack       *self,
+	LatticeStickerPackSource  source,
+	const gchar              *room_id,
+	const gchar              *state_key
+){
+	g_return_if_fail(LATTICE_IS_STICKER_PACK(self));
+	self->source = source;
+	g_free(self->room_id);
+	g_free(self->state_key);
+	self->room_id = g_strdup(room_id);
+	self->state_key = g_strdup(state_key);
 }

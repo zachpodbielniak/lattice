@@ -35,6 +35,17 @@ lattice_homeserver_new_internal(
 	GListModel          *idps
 );
 
+G_GNUC_INTERNAL void
+lattice_homeserver_set_qr_login_internal(
+	LatticeHomeserver *self,
+	gboolean           supported
+);
+
+G_GNUC_INTERNAL GListModel *
+lattice_identity_providers_from_matrix_internal(
+	GListModel *idps
+);
+
 /* ── LatticeAccountManager ───────────────────────────────────────────── */
 
 G_GNUC_INTERNAL MatrixSecretStore *
@@ -135,6 +146,42 @@ lattice_account_emit_room_joined_internal(
 );
 
 G_GNUC_INTERNAL void
+lattice_account_login_session_internal(
+	LatticeAccount      *self,
+	const MatrixSession *session,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+G_GNUC_INTERNAL struct _LatticeMatrixBridge *
+lattice_account_get_bridge_internal(
+	LatticeAccount *self
+);
+
+/* lattice-account-emotes.c: image packs and the upload limit */
+G_GNUC_INTERNAL void
+lattice_account_emotes_adopt_internal(
+	LatticeAccount *account
+);
+
+G_GNUC_INTERNAL void
+lattice_account_emotes_release_internal(
+	LatticeAccount *account
+);
+
+G_GNUC_INTERNAL void
+lattice_account_emotes_attach_internal(
+	LatticeAccount        *account,
+	LatticeChatController *controller
+);
+
+G_GNUC_INTERNAL MatrixSyncMode
+lattice_account_sync_mode_internal(
+	const gchar *mode
+);
+
+G_GNUC_INTERNAL void
 lattice_account_report_internal(
 	LatticeAccount *self,
 	const gchar    *message
@@ -178,6 +225,14 @@ lattice_room_new_offline_internal(
 	const gchar      *topic,
 	LatticeRoomFlags  flags,
 	GListModel       *members
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_moderation_room_command_internal(
+	LatticeAccount *account,
+	const gchar    *room_id,
+	const gchar    *command,
+	const gchar    *argument
 );
 
 G_GNUC_INTERNAL MatrixRoom *

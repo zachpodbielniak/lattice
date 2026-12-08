@@ -48,6 +48,9 @@ User interface settings shared by every backend.
 - =ui.show_hidden_events= :: Show state events and events lattice cannot render (as their type).
   - Type: boolean; default =false=
 
+- =ui.thread_replies_in_timeline= :: Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message.
+  - Type: boolean; default =false=
+
 - =ui.animations= :: Enable interface animations (GTK).
   - Type: boolean; default =true=
 
@@ -149,6 +152,10 @@ Encryption and privacy. Defaults are the strictest reasonable choice; loosening 
 
 - =security.key_backup= :: Back up room keys to the server (encrypted with your recovery key) so history survives losing devices.
   - Type: boolean; default =true=
+
+- =security.dehydrated_device= :: Keep receiving room keys while no session is online: a dehydrated device (MSC3814), encrypted with a key from your secret storage, is kept on the server and rotated weekly; a new sign-in imports its keys. Needs cross-signing and recovery set up.
+  - Type: boolean; default =false=
+  - Security-relevant: loosening it asks for confirmation
 
 - =security.secret_backend= :: Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems).
   - One of =libsecret|passphrase=; default =libsecret=

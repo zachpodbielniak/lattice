@@ -211,6 +211,17 @@ it_user_id(
 
 /* ── sessions ────────────────────────────────────────────────────────── */
 
+/* A failed action (an edit, a reaction, a send) goes to the test log. */
+static void
+on_action_failed(
+	LatticeAccount *account,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)user_data;
+	g_message("integration: %s: action failed: %s", lattice_account_get_user_id(account), message);
+}
+
 /*
  * party_login:
  * A fresh manager with its own data directory and in-memory secret store,
@@ -251,6 +262,7 @@ party_login(
 	if (!lattice_account_login_finish(p->account, result, &error))
 		g_error("integration: %s could not sign in: %s", p->user_id, error->message);
 	g_assert_cmpstr(lattice_account_get_user_id(p->account), ==, p->user_id);
+	g_signal_connect(p->account, "action-failed", G_CALLBACK(on_action_failed), NULL);
 	p->security = lattice_account_get_security(p->account);
 	g_assert_nonnull(p->security);
 
@@ -452,6 +464,9 @@ static const guint8 tiny_png[] = {
 #define BODY_EDITED      "a message that was edited"
 #define BODY_RECOVERY    "written after recovery was set up"
 #define REACTION_KEY     "\xf0\x9f\x91\x8d" /* thumbs up */
+#define BODY_THREAD_ROOT "a message that starts a thread"
+#define BODY_THREAD_REPLY "a reply inside the thread"
+#define POLL_QUESTION    "Which release name?"
 
 /* ── the cases ───────────────────────────────────────────────────────── */
 
@@ -747,6 +762,201 @@ test_edit_react_redact(void)
 	g_assert_null(find_body(it.bob, it.room_id, BODY_EDITED));
 }
 
+/* One controller action that may meet the unverified-session gate. */
+typedef gboolean (*ItSendFunc)(LatticeChatController *controller, gpointer data, GError **error);
+
+/*
+ * retry_unverified:
+ * Runs @op once; if the unverified-session gate asks
+ * (LATTICE_ERROR_NEEDS_CONFIRMATION), accepts it on @controller and runs
+ * @op again.  Any other failure fails the test, naming @what.
+ */
+static void
+retry_unverified(
+	LatticeChatController *controller,
+	ItSendFunc             op,
+	gpointer               data,
+	const gchar           *what
+){
+	g_autoptr(GError) error = NULL;
+
+	if (op(controller, data, &error))
+		return;
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	lattice_chat_controller_accept_unverified(controller);
+	if (!op(controller, data, &error))
+		g_error("integration: %s failed: %s", what, error->message);
+}
+
+/* The thread @root_id as @p's account sees it, or NULL. */
+static LatticeThread *
+find_thread(
+	Party       *p,
+	const gchar *root_id
+){
+	return lattice_account_get_thread(p->account, it.room_id, root_id);
+}
+
+/* Whether @p's thread view of @root_id holds a row with @body. */
+static gboolean
+thread_has_body(
+	Party       *p,
+	const gchar *root_id,
+	const gchar *body
+){
+	LatticeTimelineModel *timeline;
+	guint i;
+
+	timeline = lattice_account_get_thread_timeline(p->account, it.room_id, root_id);
+	if (timeline == NULL)
+		return FALSE;
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+		if (g_strcmp0(lattice_timeline_item_get_body(item), body) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* bob replies in a thread on alice's message; alice sees the summary and the reply in the thread view. */
+static void
+test_thread_reply(void)
+{
+	g_autofree gchar *root_id = NULL;
+	g_autoptr(LatticeChatController) bob_thread = NULL;
+	LatticeTimelineModel *bob_view;
+	LatticeThread *thread;
+
+	g_assert_nonnull(it.alice_chat);
+	send_text(it.alice_chat, BODY_THREAD_ROOT);
+	IT_WAIT_UNTIL(own_sent(it.alice, BODY_THREAD_ROOT), "the thread root to be sent");
+	root_id = g_strdup(lattice_timeline_item_get_event_id(find_body(it.alice, it.room_id, BODY_THREAD_ROOT)));
+	IT_WAIT_UNTIL(find_event(it.bob, it.room_id, root_id) != NULL, "bob to receive the thread root");
+
+	/* bob's composer for the thread: its messages are m.thread replies */
+	bob_view = lattice_account_get_thread_timeline(it.bob->account, it.room_id, root_id);
+	g_assert_nonnull(bob_view);
+	bob_thread = lattice_chat_controller_new(it.room_id, bob_view, NULL, NULL);
+	lattice_chat_controller_set_thread_root(bob_thread, root_id);
+	lattice_account_attach_controller(it.bob->account, bob_thread);
+	send_text(bob_thread, BODY_THREAD_REPLY);
+
+	/* alice: a thread with one reply, the reply in the thread view, not in the room */
+	IT_WAIT_UNTIL((thread = find_thread(it.alice, root_id)) != NULL && lattice_thread_get_reply_count(thread) >= 1,
+	              "alice to see the thread summary");
+	IT_WAIT_UNTIL(thread_has_body(it.alice, root_id, BODY_THREAD_REPLY), "alice to see the reply in the thread");
+	g_assert_null(find_body(it.alice, it.room_id, BODY_THREAD_REPLY));
+	g_assert_cmpstr(lattice_thread_get_latest_preview(thread), !=, NULL);
+}
+
+/* alice's send_poll() as an ItSendFunc. */
+static gboolean
+it_send_poll(
+	LatticeChatController  *controller,
+	gpointer                data,
+	GError                **error
+){
+	static const gchar *const answers[] = { "Aurora", "Basalt", "Cobalt", NULL };
+
+	(void)data;
+	return lattice_chat_controller_send_poll(controller, POLL_QUESTION, answers, LATTICE_POLL_KIND_DISCLOSED, 1,
+	                                         error);
+}
+
+typedef struct
+{
+	const gchar *event_id;
+	const gchar *answer_id;
+} ItVote;
+
+/* bob's vote_poll() as an ItSendFunc. */
+static gboolean
+it_vote(
+	LatticeChatController  *controller,
+	gpointer                data,
+	GError                **error
+){
+	ItVote *vote;
+
+	vote = data;
+	return lattice_chat_controller_vote_poll(controller, vote->event_id, vote->answer_id, error);
+}
+
+/* alice's end_poll() as an ItSendFunc (@data: the poll's event id). */
+static gboolean
+it_end_poll(
+	LatticeChatController  *controller,
+	gpointer                data,
+	GError                **error
+){
+	return lattice_chat_controller_end_poll(controller, data, error);
+}
+
+/* The poll row in @p's room whose question is POLL_QUESTION, or NULL. */
+static LatticePoll *
+find_poll(
+	Party *p
+){
+	LatticeTimelineItem *item;
+
+	item = find_body(p, it.room_id, POLL_QUESTION);
+	if (item == NULL || lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_POLL)
+		return NULL;
+	return lattice_timeline_item_get_poll(item);
+}
+
+/* The vote count of @poll's first answer. */
+static guint
+first_answer_count(
+	LatticePoll *poll
+){
+	g_autoptr(LatticePollAnswer) answer = NULL;
+
+	if (poll == NULL || g_list_model_get_n_items(lattice_poll_get_answers(poll)) == 0)
+		return 0;
+	answer = g_list_model_get_item(lattice_poll_get_answers(poll), 0);
+	return lattice_poll_answer_get_count(answer);
+}
+
+/* alice starts a poll, bob votes, alice sees the tally; alice ends it, bob sees it ended. */
+static void
+test_poll_vote(void)
+{
+	g_autoptr(LatticePollAnswer) first = NULL;
+	LatticePoll *poll;
+	ItVote vote;
+
+	g_assert_nonnull(it.alice_chat);
+	g_assert_nonnull(it.bob_chat);
+	retry_unverified(it.alice_chat, it_send_poll, NULL, "starting the poll");
+	IT_WAIT_UNTIL((poll = find_poll(it.alice)) != NULL && lattice_poll_get_event_id(poll) != NULL &&
+	              g_str_has_prefix(lattice_poll_get_event_id(poll), "$"),
+	              "alice's poll to be sent");
+	IT_WAIT_UNTIL((poll = find_poll(it.bob)) != NULL && lattice_poll_can_vote(poll), "bob to receive the poll");
+	g_assert_cmpstr(lattice_poll_get_question(poll), ==, POLL_QUESTION);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_poll_get_answers(poll)), ==, 3);
+
+	first = g_list_model_get_item(lattice_poll_get_answers(poll), 0);
+	vote.event_id = lattice_poll_get_event_id(poll);
+	vote.answer_id = lattice_poll_answer_get_id(first);
+	retry_unverified(it.bob_chat, it_vote, &vote, "voting");
+
+	/* both see one vote for the first answer; bob's own selection is marked */
+	IT_WAIT_UNTIL(first_answer_count(find_poll(it.alice)) == 1, "alice to see bob's vote");
+	IT_WAIT_UNTIL(first_answer_count(find_poll(it.bob)) == 1 && lattice_poll_get_has_voted(find_poll(it.bob)),
+	              "bob to see his own vote");
+
+	/* the creator ends it; bob sees it ended and can no longer vote */
+	poll = find_poll(it.alice);
+	g_assert_true(lattice_poll_get_can_end(poll));
+	retry_unverified(it.alice_chat, it_end_poll, (gpointer)lattice_poll_get_event_id(poll), "ending the poll");
+	IT_WAIT_UNTIL(lattice_poll_get_ended(find_poll(it.bob)), "bob to see the poll ended");
+	g_assert_false(lattice_poll_can_vote(find_poll(it.bob)));
+}
+
 /* alice sets up recovery with a recovery key; cross-signing and key backup come with it. */
 static void
 test_recovery(void)
@@ -947,6 +1157,8 @@ main(
 	g_test_add_func("/integration/verified-message", test_verified_message);
 	g_test_add_func("/integration/encrypted-image", test_encrypted_image);
 	g_test_add_func("/integration/edit-react-redact", test_edit_react_redact);
+	g_test_add_func("/integration/thread-reply", test_thread_reply);
+	g_test_add_func("/integration/poll-vote", test_poll_vote);
 	g_test_add_func("/integration/recovery", test_recovery);
 	g_test_add_func("/integration/second-device", test_second_device);
 	g_test_add_func("/integration/logout", test_logout);

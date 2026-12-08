@@ -199,7 +199,8 @@ lattice_tui_composer_save_draft(
 	LatticeDraftStore *drafts;
 	g_autoptr(GError) error = NULL;
 
-	if (self->room_id == NULL || self->controller == NULL)
+	/* drafts are per room; a thread composer keeps none */
+	if (self->room_id == NULL || self->controller == NULL || self->thread_root != NULL)
 		return;
 	drafts = lattice_app_get_drafts(self->app);
 	if (!lattice_draft_store_set(drafts, self->room_id,
@@ -214,7 +215,8 @@ void
 lattice_tui_composer_load_draft(
 	LatticeTuiBackend *self
 ){
-	lattice_tui_composer_set_text(self, lattice_draft_store_get(lattice_app_get_drafts(self->app), self->room_id));
+	lattice_tui_composer_set_text(self, self->thread_root != NULL ? ""
+	                                    : lattice_draft_store_get(lattice_app_get_drafts(self->app), self->room_id));
 	g_clear_object(&self->completion_items);
 }
 

@@ -22,6 +22,8 @@ One GTest binary, cases run in order on shared sessions; every wait names the st
 | =/integration/verified-message= | alice's next message is =LATTICE_VERIFICATION_VERIFIED= for bob, and bob's reply for alice |
 | =/integration/encrypted-image= | alice sends a PNG (=lattice_chat_controller_send_attachment()=); bob gets an encrypted =IMAGE= row with an =mxc://= URI, downloads the original (=lattice_account_download_media_async()=, decrypted and hash-checked by matrix-glib) and the bytes equal what lattice uploaded (=lattice_media_strip_metadata()= of the file, a no-op for this PNG) |
 | =/integration/edit-react-redact= | on one message: the edit replaces the body on bob's row (same event id, =edited=), a reaction shows with count 1, the redaction turns the row =REDACTED= |
+| =/integration/thread-reply= | bob replies in a thread on alice's message through a thread controller (=lattice_chat_controller_set_thread_root()=, an encrypted =m.thread= reply); alice's =LatticeThread= counts it, her thread view (=lattice_account_get_thread_timeline()=) holds the reply and her main timeline does not |
+| =/integration/poll-vote= | alice starts a disclosed poll (=lattice_chat_controller_send_poll()=) in the encrypted room; bob's =LatticePoll= has the question and three answers; bob votes (=lattice_chat_controller_vote_poll()=); both tallies show one vote, bob's own selection marked; alice (the creator, =can-end=) ends it and bob sees it ended and can no longer vote |
 | =/integration/recovery= | alice sets up recovery without a passphrase (=lattice_security_center_setup_recovery_async()=): a recovery key, cross-signing =TRUSTED= (UIA answered by the test's =LatticeSecretPrompt= with the password), secret storage, key backup =ENABLED=; one more message so its key goes to the backup |
 | =/integration/second-device= | alice signs in on a second session (a new device): untrusted, the banner (=needs_verification=); unlocks with the recovery key (=lattice_security_center_unlock_async()=): cross-signing =TRUSTED=, backup =ENABLED=, keys restored; history decrypts, including the first message (sent before the backup existed, uploaded when it was created), paging back if needed; the key is wiped |
 | =/integration/logout= | all three sessions sign out (=lattice_account_logout_async()=, local data deleted) |
@@ -39,6 +41,7 @@ SYNAPSE_IMAGE="${SYNAPSE_IMAGE:-docker.io/matrixdotorg/synapse:v1.166.0}"
 #+end_src
 
 - Pinned to =v1.166.0=, a stable release current when the harness was written (2026-12). The first run pulls it (=--pull=missing=); later runs reuse the local copy.
+- Synapse v1.166.0 advertises simplified sliding sync (=org.matrix.simplified_msc3575=), so with the default =matrix.sync_mode: auto= every party syncs with MSC4186; the whole run exercises sliding sync, not =/sync= v2. A green run on 2026-12-07 (matrix-glib v0.5.0) passed all 12 cases; it found that matrix-glib refuses edits of encrypted own messages whose remote copy replaced the echo (worked around in the bridge, see [[file:../bridge/index.org][bridge]]).
 - Bump it deliberately, in its own commit (=test(integration): synapse vX.Y.Z=), after a green run against the new tag, and update this paragraph.
 - Override it for one run from the environment: =SYNAPSE_IMAGE=docker.io/matrixdotorg/synapse:vX.Y.Z make test-integration=.
 

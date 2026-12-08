@@ -33,6 +33,8 @@
  *                           plaintext question
  *   lattice-gtk-scan.c      scanning a verification QR code: an image
  *                           file, or the camera (GStreamer, GST=1)
+ *   lattice-gtk-threads.c   the threads pane: a room's threads and one
+ *                           thread view with its own composer
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -94,6 +96,7 @@ struct _LatticeGtkBackend
 
 	/* conversation */
 	LatticeGtkChat      *chat;
+	struct _LatticeGtkThreads *threads;    /* the threads pane (lattice-gtk-threads.c) */
 
 	/* end-to-end encryption and media */
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
@@ -170,6 +173,13 @@ struct _LatticeGtkChat
 	gboolean                   suppress_completion;
 
 	GtkWidget                 *menu;            /* the open message menu, weak */
+
+	/* threads */
+	gchar                     *thread_root;     /* this pane shows a thread, or NULL */
+	GtkWidget                 *threads_button;  /* the main chat's "Threads" toggle */
+
+	/* polls and locations (lattice-gtk-poll.c) */
+	GtkWidget                 *live_bar;        /* running live-location shares */
 };
 
 /* lattice-gtk-backend.c */
@@ -189,6 +199,19 @@ AdwDialog *
 lattice_gtk_prefs_new(
 	LatticeGtkBackend *self,
 	const gchar       *page
+);
+
+/* lattice-gtk-notifications.c */
+void
+lattice_gtk_notifications_add_groups(
+	LatticeGtkBackend  *self,
+	AdwPreferencesPage *page
+);
+
+GtkWidget *
+lattice_gtk_notifications_room_group_new(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
 );
 
 /* lattice-gtk-accounts.c */
@@ -261,8 +284,8 @@ lattice_gtk_export_show(
 /* lattice-gtk-scan.c */
 void
 lattice_gtk_scan_file(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session
+	LatticeGtkBackend *self,
+	GObject           *target
 );
 
 gboolean
@@ -270,8 +293,39 @@ lattice_gtk_scan_camera_available(void);
 
 void
 lattice_gtk_scan_camera(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session
+	LatticeGtkBackend *self,
+	GObject           *target
+);
+
+/* lattice-gtk-security.c: a QR code as a paintable */
+GdkPaintable *
+lattice_gtk_qr_paintable_new(
+	GBytes *modules,
+	guint   width
+);
+
+/* lattice-gtk-account-admin.c */
+void
+lattice_gtk_qr_login_show(
+	LatticeGtkBackend *self,
+	LatticeQrLogin    *login
+);
+
+void
+lattice_gtk_qr_login_scanned(
+	LatticeGtkBackend *self,
+	LatticeQrLogin    *login,
+	GBytes            *payload
+);
+
+void
+lattice_gtk_link_device_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_account_admin_show(
+	LatticeGtkBackend *self
 );
 
 /* lattice-gtk-directory.c */
@@ -329,6 +383,77 @@ lattice_gtk_sidebar_select_room(
 	const gchar       *room_id
 );
 
+/* lattice-gtk-moderation.c: previews, reports, ACLs, upgrades, ignoring */
+void
+lattice_gtk_report_show(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id,
+	const gchar       *user_id
+);
+
+void
+lattice_gtk_ignore_user(
+	LatticeGtkBackend *self,
+	const gchar       *user_id,
+	gboolean           ignore
+);
+
+GtkWidget *
+lattice_gtk_ignored_group_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_preview_show(
+	LatticeGtkBackend *self,
+	const gchar       *target
+);
+
+GtkWidget *
+lattice_gtk_tombstone_banner_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_tombstone_update(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_invite_bar_preview(
+	LatticeGtkChat *chat
+);
+
+GtkWidget *
+lattice_gtk_moderation_page_new(
+	LatticeGtkBackend *self,
+	LatticeRoom       *room
+);
+
+/* lattice-gtk-spaces.c: the spaces rail and the space browser */
+GtkWidget *
+lattice_gtk_spaces_rail_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_spaces_bind(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_space_browser_show(
+	LatticeGtkBackend *self,
+	const gchar       *space_id
+);
+
+void
+lattice_gtk_spaces_command(
+	LatticeGtkBackend *self,
+	const gchar       *argument
+);
+
 void
 lattice_gtk_sidebar_update_status(
 	LatticeGtkBackend *self
@@ -337,6 +462,103 @@ lattice_gtk_sidebar_update_status(
 /* lattice-gtk-chat.c */
 LatticeGtkChat *
 lattice_gtk_chat_new(
+	LatticeGtkBackend *self
+);
+
+LatticeGtkChat *
+lattice_gtk_chat_new_thread(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_chat_open_thread(
+	LatticeGtkChat *chat,
+	const gchar    *room_id,
+	const gchar    *root_id
+);
+
+/* lattice-gtk-poll.c */
+GtkWidget *
+lattice_gtk_poll_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+GtkWidget *
+lattice_gtk_location_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+GtkWidget *
+lattice_gtk_live_bar_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_live_bar_bind(
+	LatticeGtkChat *chat,
+	const gchar    *room_id
+);
+
+void
+lattice_gtk_poll_dialog(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_location_dialog(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_poll_composer_buttons(
+	LatticeGtkChat *chat,
+	GtkWidget      *row
+);
+
+/* lattice-gtk-threads.c */
+GtkWidget *
+lattice_gtk_threads_wrap(
+	LatticeGtkBackend *self,
+	GtkWidget         *content
+);
+
+void
+lattice_gtk_threads_free(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_room_changed(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_gtk_threads_toggle(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_show_list(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_close(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_open(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+);
+
+void
+lattice_gtk_threads_screenshot(
 	LatticeGtkBackend *self
 );
 
@@ -553,6 +775,30 @@ lattice_gtk_composer_send(
 gboolean
 lattice_gtk_composer_cancel(
 	LatticeGtkChat *chat
+);
+
+/* lattice-gtk-emote.c: custom emoji inline, image pack actions */
+gboolean
+lattice_gtk_emote_present(
+	LatticeTimelineItem *item
+);
+
+GtkWidget *
+lattice_gtk_emote_text(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+GtkWidget *
+lattice_gtk_emote_pack_header(
+	LatticeGtkChat     *chat,
+	LatticeStickerPack *pack
+);
+
+void
+lattice_gtk_emote_sticker_command(
+	LatticeGtkChat *chat,
+	const gchar    *argument
 );
 
 G_END_DECLS

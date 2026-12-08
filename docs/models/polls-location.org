@@ -1,0 +1,105 @@
+#+title: Polls, locations and live location
+#+description: LatticePoll, LatticeLocation and LatticeLiveLocation: what the library decides, how sources feed them, how actions leave, and what the frontends draw
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Overview
+
+Polls (MSC3381), location messages (MSC3488) and live location (MSC3489) are library features like every other: liblattice owns the models and every decision, matrix-glib owns the protocol (=MatrixPollTally=, =matrix_geo_uri_parse()=, the send calls), and the GTK and terminal frontends only draw what the library hands them.
+
+| Header | Declares |
+|--------+----------|
+| =lattice-poll.h= (=src/model/=) | =LatticePoll=, =LatticePollAnswer=, =LatticePollKind=, =LatticePollAction=, the limits |
+| =lattice-location.h= (=src/render/=) | =LatticeLocation=, =LatticeLiveLocation=, =LatticeLocationAction=, the limits |
+| =lattice-chat-controller.h= | =send_poll()=, =vote_poll()=, =end_poll()=, =share_location()=, =start_live_location()=, =update_live_location()=, =stop_live_location()=, the =::poll= and =::location= signals |
+| =lattice-timeline-item.h= / =lattice-timeline-model.h= | =get_poll()=, =get_location()=; =lattice_timeline_model_set_poll()= / =_lookup_poll()= |
+| =lattice-app.h= / =lattice-account.h= / =lattice-demo-source.h= | =get_live_locations(room_id)= |
+
+* Polls
+
+** LatticePoll
+
+A live =GObject= per poll start event, made by its source (the sync bridge from =MatrixPollTally=, the demo, a test) and updated in place; it emits =::changed= once per change.
+
+| Accessor | Meaning |
+|----------+---------|
+| =get_event_id()=, =get_sender()=, =get_question()= | the start event; the question is untrusted text, made valid UTF-8, one line, control and bidi characters stripped, at most 512 characters |
+| =get_kind()= | =DISCLOSED= or =UNDISCLOSED= |
+| =get_max_selections()= | as asked, clamped to 1..answers |
+| =get_answers()= | a =GListModel= of =LatticePollAnswer=: =id=, =text= (cleaned like the question), =count=, =percent= (0..100, of the voters), =selected= (in the own vote), =winning= |
+| =get_n_voters()= | voters with a valid vote; known even while results are hidden |
+| =get_ended()=, =get_results_visible()= | an undisclosed poll hides counts until it ends: =count= and =percent= read 0 meanwhile, while the raw counts are kept for the moment it ends |
+| =get_can_end()= | the source says the own user may end it (MSC3381: its creator, or whoever may redact other people's events) and it still runs |
+| =dup_own_selections()=, =get_has_voted()= | the own current vote |
+
+Setters for sources: =lattice_poll_add_answer()= (empty, duplicate or over-long ids and more than =LATTICE_POLL_MAX_ANSWERS= answers are refused), =set_answer_count()=, =set_own_selections()= (unknown ids ignored), =set_state(n_voters, ended, results_visible)=, =set_can_end()=.
+
+** Decisions
+
+| Function | Decision |
+|----------+----------|
+| =lattice_poll_can_vote()= | a sent poll that has not ended |
+| =lattice_poll_toggle_selection(answer)= | the vote a click makes: a single-choice poll replaces the vote; a multiple-choice poll toggles the answer (removing the last one withdraws the vote; adding beyond the maximum is =LATTICE_ERROR_INVALID=); an ended poll is =LATTICE_ERROR_DENIED= |
+| =lattice_poll_dup_answer_label(answer)= | "Bacon · 3 votes (75%)" while results are visible, the answer alone otherwise |
+| =lattice_poll_dup_summary()= | "Final results · 4 votes", "2 votes · results when the poll ends · you voted · choose up to 2", "No votes yet" |
+| =lattice_poll_format_bar(percent, width)= | a text bar for terminals (full blocks and light shade) |
+| =lattice_poll_check_new(question, answers, max)= | a new poll: a non-empty question (at most =LATTICE_POLL_MAX_QUESTION= characters), 2..20 non-empty, distinct (case-folded) answers of at most =LATTICE_POLL_MAX_ANSWER= characters, 1 <= max <= answers |
+
+** Rows
+
+The event converter makes a =POLL= row for a poll start (its question as the body); responses and ends are never rows. The source registers the =LatticePoll= on the room's timeline model (=lattice_timeline_model_set_poll()=); the start row carries it (=lattice_timeline_item_get_poll()=, now or once the row loads) and is re-announced with one =items-changed= whenever the poll changes, so frontends simply redraw the row. A row without its poll yet shows the question.
+
+** Actions
+
+| Call | Sends (matrix-glib) |
+|------+---------------------|
+| =lattice_chat_controller_send_poll(question, answers, kind, max)=, =/poll [--undisclosed] [--multi N] Question? \vert A \vert B= | =matrix_room_send_poll_start()= |
+| =lattice_chat_controller_vote_poll(poll_id, answer_id)=, =/vote N= (the newest poll's Nth answer) | =matrix_room_send_poll_response()= with the selection =toggle_selection()= computed |
+| =lattice_chat_controller_end_poll(poll_id)=, =/endpoll= (the newest poll the user may end) | =matrix_room_send_poll_end()=, refused with =LATTICE_ERROR_DENIED= unless =get_can_end()= |
+
+The controller validates and emits =::poll(action, poll, answer_ids)=: the bridge sends it, the demo plays the server; with no handler (signed out) the call fails with =LATTICE_ERROR_NOT_SUPPORTED=. A failed send is reported as =LatticeAccount::action-failed=.
+
+* Locations
+
+** LatticeLocation
+
+An immutable point with an optional description (untrusted: first line, valid UTF-8, no control or bidi characters, at most 200 characters).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_location_new(lat, lon, uncertainty, description)= | off the globe (or not finite) is =LATTICE_ERROR_INVALID= |
+| =lattice_location_new_from_geo_uri(uri, description)= | matrix-glib's strict RFC 5870 parser (WGS-84 only, ranges checked); input over =LATTICE_LOCATION_MAX_INPUT= bytes refused |
+| =lattice_location_parse_coordinates(text, description)= | what people type: "lat,lon", "lat, lon", "lat lon" or a =geo:= URI; plain decimals only (no exponents, hex, =inf=, =nan=), exactly two numbers |
+| =format_coordinates()= | "52.51628° N, 13.37770° E", five decimals, independent of the locale |
+| =dup_geo_uri()= | =geo:lat,lon[;u=n]= |
+| =dup_map_url()= | =https://www.openstreetmap.org/?mlat=..&mlon=..#map=16/lat/lon= |
+| =describe()= | "Brandenburg Gate · 52.51628° N, 13.37770° E (±25 m)" |
+
+*Privacy.* lattice never fetches a map, a tile or anything else for a location: the coordinates are shown as text and the map link is opened by the desktop only when the user clicks it ([[file:../security/index.org][security]]). The event converter puts the MSC3488 location (else =geo_uri=) into =LatticeEventData:geo_uri=; a =LOCATION= row carries a =LatticeLocation= only when that URI validates (=lattice_timeline_item_get_location()=), otherwise it shows its body only.
+
+** Sharing
+
+=lattice_chat_controller_share_location(location)= and =/location LAT,LON [description]= send a pin (=matrix_room_send_location_asset()= with =m.pin=; the body is the description, or the described coordinates).
+
+* Live location
+
+=LatticeLiveLocation= is one running share: =share_id= (the =beacon_info= event), =user_id=, =display_name=, =description= (both cleaned), =started= and =expires= (ms since the epoch), =own=, and the last position (=location=, =updated=; =notify::location= fires; a position older than the one held is ignored). =is_live_at(now)= and =describe(now)= ("Alice Chen · On my way · updated 3 min ago · 32 min left", "… · no position yet", "… · ended").
+
+=lattice_app_get_live_locations(room_id)= (and the account's and the demo's) is a =GListModel= of the room's running shares. The bridge builds it from the room's =beacon_info= state (=matrix_room_get_live_locations()=) and the beacons in the loaded timeline (newest per share wins), rebuilds it when =beacon_info= state changes (keeping the objects, and their positions, of shares that still run) and moves a share when a beacon arrives.
+
+| Call | Sends |
+|------+-------|
+| =start_live_location(description, duration_ms, location)=, =/location live MINUTES [description]= | =matrix_room_start_live_location_async()= (one minute to 24 hours), then the first position if given |
+| =update_live_location(location)=, =/location update LAT,LON= | =matrix_room_send_beacon()= for the own running share |
+| =stop_live_location()=, =/location stop= | =matrix_room_stop_live_location_async()= |
+
+lattice has no background positioning: positions are sent when the user sends them. The GTK share dialog can fill the coordinates from the XDG location portal when the session has one (a single fix, then the session is closed); it is never required and is never activated by lattice.
+
+* Frontends
+
+- GTK ([[file:../frontends/gtk.org][gtk.org]]): the poll card (answer buttons with the library's labels and bars, the summary, "End poll" behind a confirmation), the location card ("Open map", "Copy geo: link"), the live-location bar above the transcript ("Stop sharing" on the own share), and the composer's "New poll" and "Share location" dialogs.
+- Terminal ([[file:../frontends/tui.org][tui.org]]): numbered answers with the own vote marked and bars, the summary and the commands that apply; coordinates and the map link under a location; the live shares on the line above the composer; =/poll=, =/vote=, =/endpoll=, =/location=.
+
+* Tests
+
+=tests/test-polls.c= and =tests/test-location.c= ([[file:../development/testing.org][testing]]).

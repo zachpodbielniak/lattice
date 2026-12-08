@@ -60,6 +60,8 @@ struct _LatticeTimelineModel
 	LatticeTimelineItem  *marker;
 	gchar                *fully_read;
 	GHashTable           *dirty;     /* items changed in place since the last rebuild */
+	GHashTable           *threads;   /* root event id -> LatticeThread (summaries) */
+	GHashTable           *polls;     /* poll start event id -> LatticePoll */
 };
 
 static void lattice_timeline_model_list_init(GListModelInterface *iface);
@@ -149,6 +151,8 @@ lattice_timeline_model_finalize(
 	g_hash_table_unref(self->receipts);
 	g_hash_table_unref(self->dividers);
 	g_hash_table_unref(self->dirty);
+	g_hash_table_unref(self->threads);
+	g_hash_table_unref(self->polls);
 	g_clear_object(&self->marker);
 	G_OBJECT_CLASS(lattice_timeline_model_parent_class)->finalize(object);
 }
@@ -225,6 +229,8 @@ lattice_timeline_model_init(
 	self->receipts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->dividers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->dirty = g_hash_table_new(g_direct_hash, g_direct_equal);
+	self->threads = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->polls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->marker = lattice_timeline_item_new_virtual(LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER, 0, "New messages");
 }
 
@@ -635,6 +641,36 @@ lattice_timeline_model_set_run_gap(
 	rebuild(self);
 }
 
+/* Gives @item its thread summary, if it is the root of a known thread. */
+static void
+attach_thread(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	const gchar *event_id;
+
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (event_id == NULL)
+		return;
+	if (lattice_timeline_item_set_thread(item, g_hash_table_lookup(self->threads, event_id)))
+		mark_dirty(self, item);
+}
+
+/* Gives a POLL row its live poll, if its source registered one. */
+static void
+attach_poll(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	const gchar *event_id;
+
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (event_id == NULL || lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_POLL)
+		return;
+	if (lattice_timeline_item_set_poll(item, g_hash_table_lookup(self->polls, event_id)))
+		mark_dirty(self, item);
+}
+
 /*
  * add_event:
  *
@@ -666,6 +702,8 @@ add_event(
 			lattice_timeline_item_set_send_state(item, LATTICE_SEND_STATE_SENT);
 			if (data->event_id != NULL)
 				g_hash_table_insert(self->by_id, g_strdup(data->event_id), item);
+			attach_thread(self, item);
+			attach_poll(self, item);
 			mark_dirty(self, item);
 			register_reply(self, item);
 			apply_pending(self, data->event_id);
@@ -684,6 +722,8 @@ add_event(
 	}
 
 	item = lattice_timeline_item_new_from_event(data, self->own_user_id, self->mono);
+	attach_thread(self, item);
+	attach_poll(self, item);
 	if (at_start)
 		g_ptr_array_insert(self->events, 0, item);
 	else
@@ -1130,4 +1170,123 @@ lattice_timeline_model_find_reaction(
 			return reaction_id;
 	}
 	return NULL;
+}
+
+/* A thread changed: its root row redraws (one items-changed). */
+static void
+on_thread_changed(
+	LatticeThread *thread,
+	gpointer       user_data
+){
+	LatticeTimelineModel *self;
+	LatticeTimelineItem *item;
+
+	self = LATTICE_TIMELINE_MODEL(user_data);
+	item = g_hash_table_lookup(self->by_id, lattice_thread_get_root_id(thread));
+	if (item == NULL || lattice_timeline_item_get_thread(item) != thread)
+		return;
+	mark_dirty(self, item);
+	rebuild(self);
+}
+
+/**
+ * lattice_timeline_model_set_thread:
+ * @self: a #LatticeTimelineModel
+ * @thread: a thread of this room
+ *
+ * Registers @thread so the row of its root (now or once it is loaded)
+ * carries it (lattice_timeline_item_get_thread()) and redraws whenever
+ * the thread changes.  Registering the same root again replaces the
+ * thread.
+ */
+void
+lattice_timeline_model_set_thread(
+	LatticeTimelineModel *self,
+	LatticeThread        *thread
+){
+	LatticeTimelineItem *item;
+	const gchar *root_id;
+
+	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
+	g_return_if_fail(LATTICE_IS_THREAD(thread));
+	root_id = lattice_thread_get_root_id(thread);
+	if (g_hash_table_lookup(self->threads, root_id) == thread)
+		return;
+	g_hash_table_replace(self->threads, g_strdup(root_id), g_object_ref(thread));
+	g_signal_connect_object(thread, "changed", G_CALLBACK(on_thread_changed), self, 0);
+	item = g_hash_table_lookup(self->by_id, root_id);
+	if (item != NULL)
+	{
+		attach_thread(self, item);
+		rebuild(self);
+	}
+}
+
+/* A poll changed (a vote, the end): its row redraws (one items-changed). */
+static void
+on_poll_changed(
+	LatticePoll *poll,
+	gpointer     user_data
+){
+	LatticeTimelineModel *self;
+	LatticeTimelineItem *item;
+	const gchar *event_id;
+
+	self = LATTICE_TIMELINE_MODEL(user_data);
+	event_id = lattice_poll_get_event_id(poll);
+	item = (event_id != NULL) ? g_hash_table_lookup(self->by_id, event_id) : NULL;
+	if (item == NULL || lattice_timeline_item_get_poll(item) != poll)
+		return;
+	mark_dirty(self, item);
+	rebuild(self);
+}
+
+/**
+ * lattice_timeline_model_set_poll:
+ * @self: a #LatticeTimelineModel
+ * @poll: a poll of this room (with its start event id)
+ *
+ * Registers @poll so the row of its start event (now or once it is
+ * loaded) carries it (lattice_timeline_item_get_poll()) and redraws
+ * whenever the poll changes.  Registering the same event again replaces
+ * the poll.
+ */
+void
+lattice_timeline_model_set_poll(
+	LatticeTimelineModel *self,
+	LatticePoll          *poll
+){
+	LatticeTimelineItem *item;
+	const gchar *event_id;
+
+	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
+	g_return_if_fail(LATTICE_IS_POLL(poll));
+	event_id = lattice_poll_get_event_id(poll);
+	g_return_if_fail(event_id != NULL);
+	if (g_hash_table_lookup(self->polls, event_id) == poll)
+		return;
+	g_hash_table_replace(self->polls, g_strdup(event_id), g_object_ref(poll));
+	g_signal_connect_object(poll, "changed", G_CALLBACK(on_poll_changed), self, 0);
+	item = g_hash_table_lookup(self->by_id, event_id);
+	if (item != NULL)
+	{
+		attach_poll(self, item);
+		rebuild(self);
+	}
+}
+
+/**
+ * lattice_timeline_model_lookup_poll:
+ * @self: a #LatticeTimelineModel
+ * @event_id: a poll start event id
+ *
+ * Returns: (transfer none) (nullable): the registered poll
+ */
+LatticePoll *
+lattice_timeline_model_lookup_poll(
+	LatticeTimelineModel *self,
+	const gchar          *event_id
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), NULL);
+	return (event_id != NULL) ? g_hash_table_lookup(self->polls, event_id) : NULL;
 }

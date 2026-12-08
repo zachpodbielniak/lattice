@@ -1,0 +1,479 @@
+/* lattice-gtk-emote.c - custom emoji inline in messages, and image pack actions
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A message with custom emoji (LATTICE_TEXT_STYLE_EMOTE runs from the
+ * library's sanitizer) is drawn by LatticeGtkEmoteLabel: the library's
+ * object markup in an ordinary label, a text-height square reserved for
+ * each emoji, and a GtkPicture laid over it, filled from the run's
+ * mxc:// image through the authenticated media path (decoded at that
+ * size).  Rows without custom emoji keep the plain label.  Remote http(s) images never reach this code: the sanitizer
+ * keeps mxc:// only.
+ *
+ * The sticker picker's pack headers get their actions here: publish a
+ * local pack to the account or to the open room (the library refuses
+ * without the power), and offer a room pack in every room.
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <string.h>
+
+/* How tall a custom emoji is drawn inline, in pixels (about text height). */
+#define EMOTE_INLINE_SIZE (20)
+
+/* Whether @item's text has a custom emoji. */
+gboolean
+lattice_gtk_emote_present(
+	LatticeTimelineItem *item
+){
+	LatticeRichText *rich;
+	GListModel *spans;
+	guint n;
+	guint i;
+
+	rich = lattice_timeline_item_get_rich_text(item);
+	if (rich == NULL)
+		return FALSE;
+	spans = lattice_rich_text_get_spans(rich);
+	n = g_list_model_get_n_items(spans);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
+
+		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_EMOTE) != 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * LatticeGtkEmoteLabel: a body label with custom emoji drawn in it.
+ *
+ * The label shows the library's object markup
+ * (lattice_rich_text_get_object_markup()), where each emoji is one
+ * U+FFFC; a Pango shape attribute reserves an EMOTE_INLINE_SIZE square
+ * for it, so wrapping and line height are the label's own.  The images
+ * are child GtkPictures placed over those squares after the label is
+ * allocated (pango_layout_index_to_pos()).  Measuring is the label's.
+ */
+#define LATTICE_TYPE_GTK_EMOTE_LABEL (lattice_gtk_emote_label_get_type())
+G_DECLARE_FINAL_TYPE(LatticeGtkEmoteLabel, lattice_gtk_emote_label, LATTICE, GTK_EMOTE_LABEL, GtkWidget)
+
+struct _LatticeGtkEmoteLabel
+{
+	GtkWidget  parent_instance;
+
+	GtkWidget *label;
+	GPtrArray *pictures;  /* GtkPicture, borrowed (children) */
+	GArray    *indices;   /* gint: byte index of each U+FFFC in the label text */
+};
+
+G_DEFINE_FINAL_TYPE(LatticeGtkEmoteLabel, lattice_gtk_emote_label, GTK_TYPE_WIDGET)
+
+static void
+lattice_gtk_emote_label_dispose(
+	GObject *object
+){
+	LatticeGtkEmoteLabel *self;
+	GtkWidget *child;
+
+	self = LATTICE_GTK_EMOTE_LABEL(object);
+	while ((child = gtk_widget_get_first_child(GTK_WIDGET(self))) != NULL)
+		gtk_widget_unparent(child);
+	self->label = NULL;
+	g_clear_pointer(&self->pictures, g_ptr_array_unref);
+	g_clear_pointer(&self->indices, g_array_unref);
+	G_OBJECT_CLASS(lattice_gtk_emote_label_parent_class)->dispose(object);
+}
+
+static GtkSizeRequestMode
+lattice_gtk_emote_label_get_request_mode(
+	GtkWidget *widget
+){
+	LatticeGtkEmoteLabel *self;
+
+	self = LATTICE_GTK_EMOTE_LABEL(widget);
+	return (self->label != NULL) ? gtk_widget_get_request_mode(self->label) : GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static void
+lattice_gtk_emote_label_measure(
+	GtkWidget      *widget,
+	GtkOrientation  orientation,
+	int             for_size,
+	int            *minimum,
+	int            *natural,
+	int            *minimum_baseline,
+	int            *natural_baseline
+){
+	LatticeGtkEmoteLabel *self;
+
+	self = LATTICE_GTK_EMOTE_LABEL(widget);
+	*minimum = *natural = 0;
+	if (self->label != NULL)
+		gtk_widget_measure(self->label, orientation, for_size, minimum, natural, minimum_baseline,
+		                   natural_baseline);
+}
+
+static void
+lattice_gtk_emote_label_size_allocate(
+	GtkWidget *widget,
+	int        width,
+	int        height,
+	int        baseline
+){
+	LatticeGtkEmoteLabel *self;
+	PangoLayout *layout;
+	gint ox;
+	gint oy;
+	guint i;
+
+	self = LATTICE_GTK_EMOTE_LABEL(widget);
+	if (self->label == NULL)
+		return;
+	gtk_widget_allocate(self->label, width, height, baseline, NULL);
+	layout = gtk_label_get_layout(GTK_LABEL(self->label));
+	gtk_label_get_layout_offsets(GTK_LABEL(self->label), &ox, &oy);
+	for (i = 0; i < self->pictures->len && i < self->indices->len; i++)
+	{
+		PangoRectangle rect;
+		GskTransform *where;
+		gint x;
+		gint y;
+
+		pango_layout_index_to_pos(layout, g_array_index(self->indices, gint, i), &rect);
+		x = ox + PANGO_PIXELS(rect.x);
+		y = oy + PANGO_PIXELS(rect.y) + MAX(0, (PANGO_PIXELS(rect.height) - EMOTE_INLINE_SIZE) / 2);
+		where = gsk_transform_translate(NULL, &GRAPHENE_POINT_INIT((float)x, (float)y));
+		gtk_widget_allocate(g_ptr_array_index(self->pictures, i), EMOTE_INLINE_SIZE, EMOTE_INLINE_SIZE, -1, where);
+	}
+}
+
+static void
+lattice_gtk_emote_label_class_init(
+	LatticeGtkEmoteLabelClass *klass
+){
+	GtkWidgetClass *widget_class;
+
+	G_OBJECT_CLASS(klass)->dispose = lattice_gtk_emote_label_dispose;
+	widget_class = GTK_WIDGET_CLASS(klass);
+	widget_class->get_request_mode = lattice_gtk_emote_label_get_request_mode;
+	widget_class->measure = lattice_gtk_emote_label_measure;
+	widget_class->size_allocate = lattice_gtk_emote_label_size_allocate;
+}
+
+static void
+lattice_gtk_emote_label_init(
+	LatticeGtkEmoteLabel *self
+){
+	self->pictures = g_ptr_array_new();
+	self->indices = g_array_new(FALSE, FALSE, sizeof(gint));
+}
+
+/*
+ * lattice_gtk_emote_text:
+ *
+ * The body of a message with custom emoji: the object markup in a
+ * wrapping, selectable label, a square reserved for each emoji, the
+ * images (fetched through the authenticated media path at that size)
+ * laid over them.  Falls back to the plain label if the markup does not
+ * parse or does not match the emoji runs.
+ */
+GtkWidget *
+lattice_gtk_emote_text(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	LatticeRichText *rich;
+	LatticeGtkEmoteLabel *self;
+	PangoAttrList *attrs;
+	GListModel *spans;
+	const gchar *markup;
+	const gchar *text;
+	const gchar *p;
+	guint n;
+	guint i;
+	guint k;
+
+	rich = lattice_timeline_item_get_rich_text(item);
+	markup = (rich != NULL) ? lattice_rich_text_get_object_markup(rich) : NULL;
+	if (markup == NULL || !pango_parse_markup(markup, -1, 0, NULL, NULL, NULL, NULL))
+		return lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
+
+	self = g_object_new(LATTICE_TYPE_GTK_EMOTE_LABEL, NULL);
+	self->label = lattice_gtk_markup_label(markup, NULL);
+	gtk_widget_set_parent(self->label, GTK_WIDGET(self));
+	gtk_widget_set_halign(GTK_WIDGET(self), GTK_ALIGN_START);
+
+	/* a square per U+FFFC; the images go there, in order */
+	attrs = pango_attr_list_new();
+	text = gtk_label_get_text(GTK_LABEL(self->label));
+	for (p = strstr(text, LATTICE_RICH_TEXT_OBJECT); p != NULL; p = strstr(p + 3, LATTICE_RICH_TEXT_OBJECT))
+	{
+		PangoRectangle box = { 0, -EMOTE_INLINE_SIZE * PANGO_SCALE * 4 / 5, EMOTE_INLINE_SIZE * PANGO_SCALE,
+		                       EMOTE_INLINE_SIZE * PANGO_SCALE };
+		PangoAttribute *shape;
+		gint index;
+
+		index = (gint)(p - text);
+		shape = pango_attr_shape_new(&box, &box);
+		shape->start_index = (guint)index;
+		shape->end_index = (guint)index + 3;
+		pango_attr_list_insert(attrs, shape);
+		g_array_append_val(self->indices, index);
+	}
+	gtk_label_set_attributes(GTK_LABEL(self->label), attrs);
+	pango_attr_list_unref(attrs);
+
+	spans = lattice_rich_text_get_spans(rich);
+	n = g_list_model_get_n_items(spans);
+	k = 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, i);
+		g_autofree gchar *code = NULL;
+		GtkWidget *picture;
+
+		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_EMOTE) == 0)
+			continue;
+		if (k >= self->indices->len)
+			break;
+		code = g_strndup(lattice_rich_text_get_text(rich) + lattice_text_span_get_start(span),
+		                 lattice_text_span_get_end(span) - lattice_text_span_get_start(span));
+		picture = gtk_picture_new();
+		gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
+		gtk_widget_set_tooltip_text(picture, code);
+		gtk_accessible_update_property(GTK_ACCESSIBLE(picture), GTK_ACCESSIBLE_PROPERTY_LABEL, code, -1);
+		gtk_widget_set_parent(picture, GTK_WIDGET(self));
+		g_ptr_array_add(self->pictures, picture);
+		lattice_gtk_media_load_picture(chat->backend, picture, lattice_text_span_get_link(span), EMOTE_INLINE_SIZE,
+		                               EMOTE_INLINE_SIZE);
+		k++;
+	}
+	return GTK_WIDGET(self);
+}
+
+/* ── pack actions in the sticker picker ──────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkChat *chat;
+	gchar          *what;
+	gboolean        publish;  /* which call this completes */
+} ActionData;
+
+static void
+action_data_free(
+	ActionData *a
+){
+	g_free(a->what);
+	g_free(a);
+}
+
+static void
+on_emotes_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ActionData *a;
+	g_autoptr(GError) error = NULL;
+
+	a = user_data;
+	if (a->publish ? lattice_account_publish_sticker_pack_finish(LATTICE_ACCOUNT(source), result, &error)
+	               : lattice_account_set_emote_room_enabled_finish(LATTICE_ACCOUNT(source), result, &error))
+		lattice_gtk_toast(a->chat->backend, a->what);
+	else
+		lattice_gtk_toast(a->chat->backend, error->message);
+	action_data_free(a);
+}
+
+static ActionData *
+action_new(
+	LatticeGtkChat *chat,
+	const gchar    *what,
+	gboolean        publish
+){
+	ActionData *a;
+
+	a = g_new0(ActionData, 1);
+	a->chat = chat;
+	a->what = g_strdup(what);
+	a->publish = publish;
+	return a;
+}
+
+static void
+on_publish_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	LatticeAccount *account;
+	LatticeStickerPack *pack;
+	const gchar *room;
+	GtkWidget *popover;
+
+	chat = user_data;
+	account = lattice_app_get_active_account(chat->backend->app);
+	pack = g_object_get_data(G_OBJECT(button), "lattice-pack");
+	room = g_object_get_data(G_OBJECT(button), "lattice-room");
+	popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	if (account == NULL || pack == NULL)
+		return;
+	lattice_account_publish_sticker_pack_async(account, pack, room, lattice_sticker_pack_get_id(pack), NULL,
+	                                           on_emotes_done,
+	                                           action_new(chat, room != NULL ? "Pack published in this room"
+	                                                                         : "Pack published to your account", TRUE));
+}
+
+static void
+on_everywhere_toggled(
+	GtkToggleButton *button,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+	LatticeAccount *account;
+	LatticeStickerPack *pack;
+	gboolean on;
+
+	chat = user_data;
+	account = lattice_app_get_active_account(chat->backend->app);
+	pack = g_object_get_data(G_OBJECT(button), "lattice-pack");
+	if (account == NULL || pack == NULL)
+		return;
+	on = gtk_toggle_button_get_active(button);
+	lattice_account_set_emote_room_enabled_async(account, lattice_sticker_pack_get_room_id(pack),
+	                                             lattice_sticker_pack_get_state_key(pack), on, NULL, on_emotes_done,
+	                                             action_new(chat, on ? "Pack offered in every room"
+	                                                                 : "Pack offered in its room only", FALSE));
+}
+
+static GtkWidget *
+small_button(
+	const gchar *label,
+	const gchar *tooltip
+){
+	GtkWidget *button;
+
+	button = gtk_button_new_with_label(label);
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_add_css_class(button, "caption");
+	gtk_widget_set_tooltip_text(button, tooltip);
+	return button;
+}
+
+/*
+ * lattice_gtk_emote_pack_header:
+ *
+ * The title of one pack in the picker, with what may be done with it:
+ * a local pack can be published (to the account, or to the open room
+ * when the library says the user may), a room pack can be offered in
+ * every room.  The demo and signed-out states show the title only.
+ */
+GtkWidget *
+lattice_gtk_emote_pack_header(
+	LatticeGtkChat     *chat,
+	LatticeStickerPack *pack
+){
+	LatticeAccount *account;
+	GtkWidget *box;
+	GtkWidget *title;
+	GtkWidget *button;
+
+	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	title = gtk_label_new(lattice_sticker_pack_get_display_name(pack));
+	gtk_label_set_xalign(GTK_LABEL(title), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(title), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_hexpand(title, TRUE);
+	gtk_widget_add_css_class(title, "heading");
+	gtk_box_append(GTK_BOX(box), title);
+	account = lattice_app_get_active_account(chat->backend->app);
+	if (account == NULL)
+		return box;
+
+	switch (lattice_sticker_pack_get_source(pack))
+	{
+	case LATTICE_STICKER_PACK_SOURCE_LOCAL:
+		button = small_button("Publish", "Publish this pack to your account (usable on every device)");
+		g_object_set_data_full(G_OBJECT(button), "lattice-pack", g_object_ref(pack), g_object_unref);
+		g_signal_connect(button, "clicked", G_CALLBACK(on_publish_clicked), chat);
+		gtk_box_append(GTK_BOX(box), button);
+		if (chat->room_id != NULL && lattice_account_can_publish_room_pack(account, chat->room_id))
+		{
+			button = small_button("To room", "Publish this pack in this room, for everyone here");
+			g_object_set_data_full(G_OBJECT(button), "lattice-pack", g_object_ref(pack), g_object_unref);
+			g_object_set_data_full(G_OBJECT(button), "lattice-room", g_strdup(chat->room_id), g_free);
+			g_signal_connect(button, "clicked", G_CALLBACK(on_publish_clicked), chat);
+			gtk_box_append(GTK_BOX(box), button);
+		}
+		break;
+	case LATTICE_STICKER_PACK_SOURCE_ROOM:
+		button = gtk_toggle_button_new_with_label("Everywhere");
+		gtk_widget_add_css_class(button, "flat");
+		gtk_widget_add_css_class(button, "caption");
+		gtk_widget_set_tooltip_text(button, "Offer this room's pack in every room");
+		gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button),
+		                             lattice_account_get_emote_room_enabled(account,
+		                                                                    lattice_sticker_pack_get_room_id(pack),
+		                                                                    lattice_sticker_pack_get_state_key(pack)));
+		g_object_set_data_full(G_OBJECT(button), "lattice-pack", g_object_ref(pack), g_object_unref);
+		g_signal_connect(button, "toggled", G_CALLBACK(on_everywhere_toggled), chat);
+		gtk_box_append(GTK_BOX(box), button);
+		break;
+	case LATTICE_STICKER_PACK_SOURCE_USER:
+	default:
+		break;
+	}
+	return box;
+}
+
+/* ── /sticker ────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_gtk_emote_sticker_command:
+ *
+ * `/sticker NAME` sends the best match of the room's sticker packs
+ * (local and from the server; the library searches); `/sticker` alone
+ * opens the picker.
+ */
+void
+lattice_gtk_emote_sticker_command(
+	LatticeGtkChat *chat,
+	const gchar    *argument
+){
+	g_autoptr(GListModel) packs = NULL;
+	g_autoptr(GListModel) found = NULL;
+	g_autoptr(LatticeSticker) sticker = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *name = NULL;
+	GtkWidget *popover;
+	GtkWidget *button;
+
+	name = g_strstrip(g_strdup(argument != NULL ? argument : ""));
+	if (*name == '\0')
+	{
+		/* the picker's popover belongs to the composer's sticker button */
+		popover = (chat->sticker_box != NULL) ? gtk_widget_get_ancestor(chat->sticker_box, GTK_TYPE_POPOVER) : NULL;
+		button = (popover != NULL) ? gtk_widget_get_parent(popover) : NULL;
+		if (button != NULL && GTK_IS_MENU_BUTTON(button))
+			gtk_menu_button_popup(GTK_MENU_BUTTON(button));
+		return;
+	}
+	packs = lattice_app_get_sticker_packs(chat->backend->app, chat->room_id, LATTICE_STICKER_USAGE_STICKER);
+	found = lattice_sticker_packs_search(packs, name, LATTICE_STICKER_USAGE_STICKER, 1);
+	if (g_list_model_get_n_items(found) == 0)
+	{
+		g_autofree gchar *text = g_strdup_printf("No sticker called \xe2\x80\x9c%s\xe2\x80\x9d", name);
+
+		lattice_gtk_toast(chat->backend, text);
+		return;
+	}
+	sticker = g_list_model_get_item(found, 0);
+	if (chat->controller != NULL && !lattice_chat_controller_send_sticker(chat->controller, sticker, &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}

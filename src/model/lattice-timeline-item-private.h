@@ -106,6 +106,18 @@ lattice_timeline_item_set_reply_preview(
 	const gchar         *preview
 );
 
+gboolean
+lattice_timeline_item_set_thread(
+	LatticeTimelineItem *self,
+	LatticeThread       *thread
+);
+
+gboolean
+lattice_timeline_item_set_poll(
+	LatticeTimelineItem *self,
+	LatticePoll         *poll
+);
+
 gchar *
 lattice_timeline_item_dup_preview(
 	LatticeTimelineItem *self

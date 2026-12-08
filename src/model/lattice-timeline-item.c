@@ -199,6 +199,7 @@ struct _LatticeTimelineItem
 	gchar                   *reply_to;
 	gchar                   *reply_preview;
 	gchar                   *thread_root;
+	LatticeThread           *thread;           /* the thread this item is the root of */
 	GListStore              *reactions;
 	GHashTable              *reaction_senders; /* key -> set of senders */
 	GStrv                    read_by;
@@ -213,6 +214,8 @@ struct _LatticeTimelineItem
 	gboolean                 encrypted;
 	LatticeVerification      verification;
 	gchar                   *verification_detail;
+	LatticeLocation         *location;         /* LOCATION rows with a valid geo: URI */
+	LatticePoll             *poll;             /* POLL rows, set by the model */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeTimelineItem, lattice_timeline_item, G_TYPE_OBJECT)
@@ -251,6 +254,7 @@ enum
 	PROP_VERIFICATION,
 	PROP_SEND_ERROR,
 	PROP_VERIFICATION_DETAIL,
+	PROP_THREAD,
 	N_PROPS
 };
 
@@ -273,6 +277,7 @@ lattice_timeline_item_finalize(
 	g_free(self->reply_to);
 	g_free(self->reply_preview);
 	g_free(self->thread_root);
+	g_clear_object(&self->thread);
 	g_clear_object(&self->reactions);
 	g_clear_pointer(&self->reaction_senders, g_hash_table_unref);
 	g_strfreev(self->read_by);
@@ -281,6 +286,8 @@ lattice_timeline_item_finalize(
 	g_free(self->media_blurhash);
 	g_free(self->send_error);
 	g_free(self->verification_detail);
+	g_clear_object(&self->location);
+	g_clear_object(&self->poll);
 	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
 }
 
@@ -349,6 +356,9 @@ lattice_timeline_item_get_property(
 		break;
 	case PROP_THREAD_ROOT:
 		g_value_set_string(value, self->thread_root);
+		break;
+	case PROP_THREAD:
+		g_value_set_object(value, self->thread);
 		break;
 	case PROP_REACTIONS:
 		g_value_set_object(value, self->reactions);
@@ -600,6 +610,13 @@ lattice_timeline_item_class_init(
 	 * (why decryption failed), or %NULL.
 	 */
 	props[PROP_VERIFICATION_DETAIL] = g_param_spec_string("verification-detail", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeTimelineItem:thread:
+	 *
+	 * The thread this message is the root of (its summary: reply count,
+	 * newest reply), or %NULL.
+	 */
+	props[PROP_THREAD] = g_param_spec_object("thread", NULL, NULL, LATTICE_TYPE_THREAD, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -715,6 +732,10 @@ lattice_timeline_item_load(
 	self->encrypted = data->encrypted;
 	self->verification = data->verification;
 	set_string(&self->verification_detail, data->verification_detail);
+	/* a location is drawn only from a geo: URI that parses (untrusted) */
+	g_clear_object(&self->location);
+	if (data->geo_uri != NULL && self->kind == LATTICE_TIMELINE_ITEM_KIND_LOCATION)
+		self->location = lattice_location_new_from_geo_uri(data->geo_uri, data->body, NULL);
 	self->edited = FALSE;
 	self->edit_ts = 0;
 	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
@@ -1297,6 +1318,36 @@ lattice_timeline_item_get_thread_root(
 }
 
 /**
+ * lattice_timeline_item_get_thread:
+ * @self: a #LatticeTimelineItem
+ *
+ * The thread this message starts, for the summary under it ("3 replies
+ * · Bob: …", lattice_thread_describe()) and to open the thread view.
+ *
+ * Returns: (transfer none) (nullable): the thread, or %NULL
+ */
+LatticeThread *
+lattice_timeline_item_get_thread(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->thread;
+}
+
+/* The model's mutator: which thread this item is the root of. */
+gboolean
+lattice_timeline_item_set_thread(
+	LatticeTimelineItem *self,
+	LatticeThread       *thread
+){
+	if (self->thread == thread)
+		return FALSE;
+	g_set_object(&self->thread, thread);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_THREAD]);
+	return TRUE;
+}
+
+/**
  * lattice_timeline_item_get_reactions:
  * @self: a #LatticeTimelineItem
  *
@@ -1478,6 +1529,53 @@ lattice_timeline_item_get_verification_detail(
 ){
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
 	return self->verification_detail;
+}
+
+/**
+ * lattice_timeline_item_get_location:
+ * @self: a #LatticeTimelineItem
+ *
+ * The place a LOCATION row shows (coordinates, description, links); %NULL
+ * for other rows and for a location whose `geo:` URI is invalid (the
+ * row then shows its body only).
+ *
+ * Returns: (transfer none) (nullable): the location
+ */
+LatticeLocation *
+lattice_timeline_item_get_location(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->location;
+}
+
+/**
+ * lattice_timeline_item_get_poll:
+ * @self: a #LatticeTimelineItem
+ *
+ * The live poll of a POLL row: answers, tally, the own vote.  %NULL until
+ * its source has built it (the row then shows the question only).
+ *
+ * Returns: (transfer none) (nullable): the poll
+ */
+LatticePoll *
+lattice_timeline_item_get_poll(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->poll;
+}
+
+/* The model's mutator: the poll a POLL row shows. */
+gboolean
+lattice_timeline_item_set_poll(
+	LatticeTimelineItem *self,
+	LatticePoll         *poll
+){
+	if (self->poll == poll)
+		return FALSE;
+	g_set_object(&self->poll, poll);
+	return TRUE;
 }
 
 /**

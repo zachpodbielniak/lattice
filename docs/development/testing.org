@@ -10,8 +10,7 @@ make tests                          # build and run everything (`make test` is a
 make DEBUG=1 ASAN=1 UBSAN=1 tests   # debug build with AddressSanitizer and UBSan
 #+end_src
 
-Every =tests/test-*.c= is picked up automatically (eight binaries today: =test-config=, =test-config-schema=, =test-theme=, =test-backend=, =test-plugin-manifest=, =test-plugin-lua=, =test-plugin-suet=, =test-sticker=), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
-Every =tests/test-*.c= is picked up automatically (thirteen binaries today: =test-config=, =test-config-schema=, =test-theme=, =test-backend=, the rendering suites =test-render-sanitizer=, =test-render-markdown=, =test-render-text=, =test-render-blurhash= and the model suites =test-model-timeline=, =test-model-room-list=, =test-model-completion=, =test-model-draft-store=, =test-model-follow=, =test-chat-controller=, =test-demo-source=, plus the plugin and sticker suites), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
+Every =tests/test-*.c= is picked up automatically (36 binaries today: configuration, themes and backends; the rendering and model suites; plugins and stickers; accounts, the bridge, sync modes, notifications, threads, polls, locations, spaces, moderation, emotes, end-to-end encryption, account administration, dehydrated devices, sign in with QR, QR codes, export and media), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
 
 =make tests= prints =FAIL: <binary>= for each failing binary and finishes with =tests: all N binaries passed=, or fails if any binary failed *or did not run* (it counts that every binary ran).
 
@@ -131,9 +130,117 @@ Runs real =LatticeAccount= / =LatticeAccountManager= objects (and so a real =Mat
 
 A =LatticeApp= signed in to the mock, fed =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=; see [[file:../bridge/index.org][bridge]] (Tests) for the list: room list items, every timeline row kind and hidden events, later edits/reactions/redactions/receipts/members, the HTTP request of every outgoing intent, failed sends with retry and discard, the encrypted-room refusal, a stripped upload, read receipts and typing, notifications and =notifications.show_content=, plugin hooks and plugin messages, back-pagination, room actions and slash commands.
 
+** test-sync-mode — =matrix.sync_mode=
+
+| Test path | Checks |
+|-----------+--------|
+| =/sync-mode/v2-forced= | =v2= stays on =/sync= even when =/versions= advertises sliding sync; =LatticeAccount:sync-api= is ="v2"=; the sliding endpoint is never asked |
+| =/sync-mode/sliding-forced= | =sliding= uses simplified sliding sync without the feature; the room of the first batch (name, preview) reaches the room list; =/sync= is never asked; the account is =ONLINE= |
+| =/sync-mode/auto-sliding= | =auto= with =org.matrix.simplified_msc3575= switches to sliding sync once =/versions= arrives; the room arrives |
+| =/sync-mode/auto-v2= | =auto= without the feature stays on =/sync= v2 |
+| =/sync-mode/invalid-value= | an invalid value is refused by the schema and read as =auto= |
+
+** test-spaces — spaces
+
+Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child room and a sub-space whose room alice cannot moderate, a tombstoned room and its successor, a forged tombstone, a version-1 room).
+
+| Test path | Checks |
+|-----------+--------|
+| =/spaces/filter-nested= | the room list's space filter follows sub-spaces; a cycle terminates; a "space" the list does not hold pulls nothing in; unread totals per space and overall; =_list_spaces()=, =_list_in_space()= direct and nested |
+| =/spaces/demo= | the demo's three spaces, a room in the project through the Upstream sub-space, the demo hierarchy with the suggested unjoined room |
+| =/spaces/hierarchy-parse= | hostile hierarchy JSON: control and bidi characters cleaned, a non-mxc avatar and a bad alias dropped, negative counts, wrong types, invalid room ids and servers, a removed child (no =via=), duplicates, a paging token with a control character; non-JSON, an array, no room list, =NULL= |
+| =/spaces/bridge= | the bridge files rooms under spaces (nested through =!sub=), the filter, =lattice_room_get_space_children()=, =MANAGE_SPACE= for the space admin only |
+| =/spaces/hierarchy-account= | =GET /v1/rooms/{id}/hierarchy= with =from= and =limit=, the paging token, joined flags; joining with the child's =via= (=server_name= query); a bad server list and an alias as space refused without a request |
+| =/spaces/children= | =PUT .../state/m.space.child/{child}= with =via= and =suggested=, the default =via=, removal (={}=); no power (=DENIED=), not a space, bad servers, not a room id: nothing sent |
+
+** test-moderation — previews, knocking, reports, ACLs, restricted joins, upgrades, ignoring
+
+| Test path | Checks |
+|-----------+--------|
+| =/moderation/acl-validation= | =lattice_server_acl_check_entry()= on names, globs, IPv6 literals, ports and hostile entries (whitespace, control characters, slashes, non-ASCII, 256 bytes); =lattice_server_acl_parse_list()= splitting and naming the bad entry |
+| =/moderation/preview= | the stable room summary: fields cleaned, an https avatar dropped, membership, =can_knock=, =describe()=; the unstable fallback on =M_UNRECOGNIZED=; a URL refused without a request |
+| =/moderation/knock= | =POST /knock/{alias}= with the reason and =via=; an over-long reason and a non-room refused without a request |
+| =/moderation/report= | event, room and user report paths and reasons; malformed targets send nothing |
+| =/moderation/acl= | the current ACL and the no-ACL default; the =m.room.server_acl= body; the own-server lockout, a bad entry and missing power refused with nothing sent |
+| =/moderation/restricted= | the allowed spaces; =restricted= and =knock_restricted= bodies; a version-1 room (=NOT_SUPPORTED=), no spaces, an alias, missing power: nothing sent |
+| =/moderation/upgrade= | tombstone links both ways and none for a forged tombstone; =POST /upgrade= with =new_version= and the replacement id; no power and a malformed version send nothing |
+| =/moderation/ignore= | the =m.ignored_user_list= body; after the list comes back by sync the user's rows leave the lattice timeline and others stay; unignoring; the own id and a malformed id send nothing |
+| =/moderation/commands= | =/report @user=, =/report $event=, =/report= (the room), =/knock=, =/ignore= through =LatticeChatController= |
+
+** test-notifications — push-rule notifications and their settings
+
+| Test path | Checks |
+|-----------+--------|
+| =/notifications/levels-parse= | =/notify= levels (case, spaces, aliases, invalid and =NULL= input), labels for every level and switch |
+| =/notifications/local= | the in-memory settings: switches, keywords, room levels, =::changed= per edit |
+| =/notifications/decisions= | a pushed =m.push_rules= replaces the defaults: a mentions-only room stays quiet but a keyword highlights (with sound), a muted DM never notifies, a display-name mention is =MENTION=, =notifications.sound= off silences any rule, an undecryptable message waits for its key and then notifies as =.m.rule.encrypted= without text, =notifications.mentions_only= drops it but keeps keywords |
+| =/notifications/settings-requests= | each edit's method, path and body: direct chats off (both underrides, empty actions), calls on (the ring sound), mentions on (five highlighting rules), a trimmed keyword, room levels (room rule with and without actions, the mute override); reserved, glob, empty, control, invalid UTF-8 keywords, an unknown keyword and a bad room id send nothing; =/notify mute= sends, =/notify loudly= does not |
+| =/notifications/settings-reflect= | switches, keywords and room levels read back from a pushed =m.push_rules= (=::changed=); duplicate keywords refused; removing a keyword, leaving a mute and returning to the default level send the right =DELETE= |
+| =/notifications/encrypted-after-decryption= | two accounts on the E2EE mock: a keyword message whose key is held back does not notify while encrypted, notifies (=HIGHLIGHT=, text, sound) once the key arrives, exactly once; a message in the mentions-only room stays quiet; the room list's counts are computed locally (one highlight, the quiet message not counted) |
+
+** test-polls — polls (MSC3381)
+
+| Test path | Checks |
+|-----------+--------|
+| =/polls/model= | cleaned question, duplicate and empty answer ids refused, counts, percentages, own vote, labels, summary, =::changed= only on change, winners and no voting or ending once ended, the terminal bar |
+| =/polls/undisclosed= | counts and percentages hidden while running (kept underneath), revealed with the winner when it ends |
+| =/polls/selection= | single choice replaces, multiple choice toggles up to the maximum, unknown answers, ended polls, drafts, the maximum clamped to the answers |
+| =/polls/check-new= | valid poll; missing, blank, invalid UTF-8 and over-long questions; one answer, none, duplicates (case-folded), blank, invalid UTF-8, over-long and too many answers; maximum 0 or above the answers |
+| =/polls/controller= | no account: =NOT_SUPPORTED=; =send_poll()= and =/poll= with =--undisclosed= / =--multi= (trimmed); malformed =/poll= refused; a poll on its row; =vote_poll()=, =/vote N= and its range; =end_poll()= and =/endpoll= refused without the right, allowed with it, nothing after the end |
+| =/polls/bridge= | the mock homeserver: a synced poll with two votes becomes a =LatticePoll= on its row; responses are not rows; a later vote changes it in place; the vote's =m.poll.response= (reference and answer), the end refused for alice (nothing sent), a start's =m.poll.start= (question, answers); Bob's end ends it |
+| =/polls/bridge-end-own= | alice's undisclosed poll: hidden results, =can_end=, the =m.poll.end= request |
+| =/polls/demo= | the demo's poll: changing the own vote moves one count and keeps the voters; Carol's poll cannot be ended |
+
+** test-location — locations and live location (MSC3488, MSC3489)
+
+| Test path | Checks |
+|-----------+--------|
+| =/location/geo-uri= | a valid URI with uncertainty and a hostile description (escape, bidi override, second line stripped), coordinates text, the OpenStreetMap link, =geo:= round trip, both hemispheres; fifteen invalid URIs (ranges, CRS, negative =u=, NaN, Inf, control bytes, http) and an oversized one refused |
+| =/location/manual= | typed coordinates: valid forms, and refused input (missing, extra, out of range, words, exponents, hex, =inf=, =nan=, empty fields, separators, invalid UTF-8, oversized) |
+| =/location/row-and-live-model= | a LOCATION row with a valid URI carries a location, an invalid one does not; a live share's name cleaned, positions newest-first, age, time left, ended, expiry |
+| =/location/controller= | no account: =NOT_SUPPORTED=; =/location= pin with description, =geo:= input, =live= with a duration, =update=, =stop=; nine malformed commands refused before anything leaves |
+| =/location/bridge= | the mock homeserver: a synced location row; an =https= "geo_uri" draws no location; beacons are not rows; the live list from =m.beacon_info= and =m.beacon= and a later beacon moving it; the pin's =m.room.message= (=m.location=, =geo:=); the live start (=beacon_info= state keyed by the user, =live=, =timeout=) and its first beacon; the echoed share listed; the stop (=live: false=); no map or media request |
+| =/location/demo= | the demo's pin and live share; a live share of our own started, moved and stopped |
+
+** test-threads — threads (m.thread)
+
+| Test path | Checks |
+|-----------+--------|
+| =/threads/thread-object= | =LatticeThread= setters, control characters stripped, =::changed= only on change, =describe()=, activity order |
+| =/threads/demo= | the demo's two threads (order, counts, unread), the summary on the root row, replies not in the main timeline, the thread view, a thread reply confirmed into the view and the summary, the list re-ordered, attachments refused in a thread, reading clears the counts, any message can start a thread |
+| =/threads/sync= | the mock homeserver: a bundled summary (server count, latest), a live reply into the view, replies hidden from the main timeline, the server's per-thread unread counts, =GET /threads= |
+| =/threads/inline-option= | =ui.thread_replies_in_timeline= shows replies in the main timeline too |
+| =/threads/reply-and-receipt= | the thread controller's requests: =m.thread= with the fallback, an explicit reply (=is_falling_back: false=, =m.in_reply_to=), an emote; the echo only in the thread view; the threaded receipt (=thread_id=) on the newest reply |
+
 ** test-e2ee — end-to-end encryption between lattice accounts
 
 Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device homeserver ported from matrix-glib's =tests/mock-e2ee.c= onto =ThServer= that serves real =/sync= long polls (built from its state: to-device inboxes, device-list changes, account data, key counts, room timelines) on 127.0.0.1, with key upload/query/claim, cross-signing behind user-interactive auth, signatures, key backup, media and the device list. Every login is a new device. The cases (lifecycle, policy, the send gate, late keys, SAS, identity resets, recovery, devices, encrypted media, image decoding, QR bitmaps, QR verification end to end (shown, decoded, scanned), the export of a live encrypted room, identity providers, the demo) are tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]] (Tests).
+
+** test-emotes — custom emoji, image packs from the server, upload limits
+
+| Test path | Checks |
+|-----------+--------|
+| =/emotes/sanitize= | =data-mx-emoticon= with an mxc:// source: kept in the HTML, one =EMOTE= run with the image as its link, no =<a>= in the markup, the object markup has U+FFFC; an =https= source: the shortcode as words, no =img=, nothing fetched; a huge height and any width dropped, =onerror= gone; no alt: =:emoji:=; two identical emoji stay two runs; inside a link; a hostile alt escaped; an ordinary =img= unchanged |
+| =/emotes/render-outgoing= | =:shortcode:= to =<img data-mx-emoticon>= in plain text (escaped, =<br>=) and in Markdown output; code and unknown shortcodes left alone; local-only and sticker-only images never sent inline; the result reads back as an emoji |
+| =/emotes/completion= | custom emoji first (kind, replacement, image), then Unicode; local-only and sticker-only images not offered; none without packs |
+| =/emotes/controller= | the controller's packs reach completion; sending with an emoji (plain, Markdown), without one; the upload limit refuses an attachment and a local sticker with =LATTICE_ERROR_TOO_LARGE= before anything is queued; =lattice_media_check_upload_size()= |
+| =/emotes/account-sources= | the user's pack (an =https= image dropped), the room's two packs and an enabled room's pack, in order, with their sources; another room; =get_emote_room_enabled()=, =can_publish_room_pack()=; the picker's sticker/emoji split and search; an emoji sent through the mock (=data-mx-emoticon= in the request); the inbound emoji row; =stickers.show_room_packs= off (only the user's pack, the model updated in place) |
+| =/emotes/publish= | a pack to the account (one upload, =PUT .../account_data/im.ponies.user_emotes=, body and URLs), to a room (no second upload, =PUT .../state/im.ponies.room_emotes/frogs=), to a room without power (=LATTICE_ERROR_DENIED=, nothing uploaded or sent); enabling a room pack (=im.ponies.emote_rooms=, existing entries kept) |
+| =/emotes/demo= | the demo's pack in the picker and the controller, its inline emoji row |
+| =/media/upload-limit= | =m.upload.size= from the media configuration reaches the account, the app and the room's controller; a larger attachment refused with no upload, no =/create= and no send |
+| =/media/async-upload= | MSC2246: =/media/v1/create=, =PUT= to the reserved URI, the event points at it; without =/create=: one-shot uploads, and =/create= is not asked again |
+
+** test-account-admin — account administration
+
+Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file.
+
+** test-dehydrated — dehydrated devices (MSC3814)
+
+=tests/lattice-test-e2ee.h= with the MSC3814 endpoints (ported from matrix-glib): the option, the states, creation once recovery exists, a message sent while every session was offline decrypted after a fresh sign-in and the recovery key (rehydration), the device replaced; no secret in a file. Tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]].
+
+** test-qr-login — sign in with QR (MSC4108)
+
+=tests/lattice-test-e2ee.h= plus an in-process MSC4388 rendezvous and an OAuth 2.0 device-grant server (ported from matrix-glib's =tests/test-qr-login.c=): two lattice accounts, either side showing the code (drawn and decoded with zbar), check code, consent through =open-uri=, the new account signed in and verified; a wrong code, refusals, the probe, terminal rendering. Tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]]. It takes about ten seconds (the rendezvous and the token endpoint are polled every second, as in production).
 
 ** test-qr — reading QR codes
 

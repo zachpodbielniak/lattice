@@ -89,6 +89,38 @@ GType
 lattice_key_backup_state_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_KEY_BACKUP_STATE (lattice_key_backup_state_get_type ())
 
+/**
+ * LatticeDehydratedState:
+ * @LATTICE_DEHYDRATED_UNAVAILABLE: no encryption running (signed out)
+ * @LATTICE_DEHYDRATED_OFF: no dehydrated device; security.dehydrated_device is off
+ * @LATTICE_DEHYDRATED_NEEDS_SETUP: the option is on, but cross-signing and
+ *   recovery (secret storage) must be set up on this session first
+ * @LATTICE_DEHYDRATED_NEEDS_KEY: a dehydrated device waits on the server
+ *   but this session lacks its key: unlock with the recovery key
+ * @LATTICE_DEHYDRATED_ACTIVE: this session keeps a dehydrated device on
+ *   the server and rotates it
+ * @LATTICE_DEHYDRATED_REHYDRATED: the keys sent to it were imported and
+ *   it was removed (no replacement made)
+ * @LATTICE_DEHYDRATED_FAILED: creating one failed; see the status text
+ *
+ * Whether room keys keep arriving while no session is online (MSC3814
+ * dehydrated devices).  Append-only.
+ */
+typedef enum
+{
+	LATTICE_DEHYDRATED_UNAVAILABLE,
+	LATTICE_DEHYDRATED_OFF,
+	LATTICE_DEHYDRATED_NEEDS_SETUP,
+	LATTICE_DEHYDRATED_NEEDS_KEY,
+	LATTICE_DEHYDRATED_ACTIVE,
+	LATTICE_DEHYDRATED_REHYDRATED,
+	LATTICE_DEHYDRATED_FAILED
+} LatticeDehydratedState;
+
+GType
+lattice_dehydrated_state_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_DEHYDRATED_STATE (lattice_dehydrated_state_get_type ())
+
 #define LATTICE_TYPE_SECURITY_CENTER (lattice_security_center_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeSecurityCenter, lattice_security_center, LATTICE, SECURITY_CENTER, GObject)
@@ -287,6 +319,21 @@ lattice_security_center_restore_backup_async(
 	GCancellable          *cancellable,
 	GAsyncReadyCallback    callback,
 	gpointer               user_data
+);
+
+LatticeDehydratedState
+lattice_security_center_get_dehydrated_state(
+	LatticeSecurityCenter *self
+);
+
+guint
+lattice_security_center_get_rehydrated_keys(
+	LatticeSecurityCenter *self
+);
+
+gchar *
+lattice_security_center_dup_dehydrated_summary(
+	LatticeSecurityCenter *self
 );
 
 guint

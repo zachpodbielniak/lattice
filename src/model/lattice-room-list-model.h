@@ -111,6 +111,36 @@ lattice_room_list_model_get_total_unread(
 	LatticeRoomListModel *self
 );
 
+gboolean
+lattice_room_list_model_room_in_space(
+	LatticeRoomListModel *self,
+	const gchar          *room_id,
+	const gchar          *space_id
+);
+
+GListModel *
+lattice_room_list_model_list_spaces(
+	LatticeRoomListModel *self
+);
+
+GListModel *
+lattice_room_list_model_list_rooms(
+	LatticeRoomListModel *self
+);
+
+GListModel *
+lattice_room_list_model_list_in_space(
+	LatticeRoomListModel *self,
+	const gchar          *space_id,
+	gboolean              direct
+);
+
+guint
+lattice_room_list_model_get_space_unread(
+	LatticeRoomListModel *self,
+	const gchar          *space_id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ROOM_LIST_MODEL_H */

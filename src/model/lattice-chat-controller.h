@@ -219,6 +219,28 @@ lattice_chat_controller_update_completion(
 );
 
 void
+lattice_chat_controller_set_custom_emoji(
+	LatticeChatController *self,
+	GListModel            *packs
+);
+
+GListModel *
+lattice_chat_controller_get_custom_emoji(
+	LatticeChatController *self
+);
+
+void
+lattice_chat_controller_set_upload_limit(
+	LatticeChatController *self,
+	guint64                limit
+);
+
+guint64
+lattice_chat_controller_get_upload_limit(
+	LatticeChatController *self
+);
+
+void
 lattice_chat_controller_set_unverified(
 	LatticeChatController *self,
 	const gchar           *key,
@@ -233,6 +255,71 @@ lattice_chat_controller_get_unverified(
 void
 lattice_chat_controller_accept_unverified(
 	LatticeChatController *self
+);
+
+const gchar *
+lattice_chat_controller_get_thread_root(
+	LatticeChatController *self
+);
+
+void
+lattice_chat_controller_set_thread_root(
+	LatticeChatController *self,
+	const gchar           *root_id
+);
+
+gboolean
+lattice_chat_controller_send_poll(
+	LatticeChatController  *self,
+	const gchar            *question,
+	const gchar * const    *answers,
+	LatticePollKind         kind,
+	guint                   max_selections,
+	GError                **error
+);
+
+gboolean
+lattice_chat_controller_vote_poll(
+	LatticeChatController  *self,
+	const gchar            *poll_event_id,
+	const gchar            *answer_id,
+	GError                **error
+);
+
+gboolean
+lattice_chat_controller_end_poll(
+	LatticeChatController  *self,
+	const gchar            *poll_event_id,
+	GError                **error
+);
+
+gboolean
+lattice_chat_controller_share_location(
+	LatticeChatController  *self,
+	LatticeLocation        *location,
+	GError                **error
+);
+
+gboolean
+lattice_chat_controller_start_live_location(
+	LatticeChatController  *self,
+	const gchar            *description,
+	gint64                  duration_ms,
+	LatticeLocation        *location,
+	GError                **error
+);
+
+gboolean
+lattice_chat_controller_update_live_location(
+	LatticeChatController  *self,
+	LatticeLocation        *location,
+	GError                **error
+);
+
+gboolean
+lattice_chat_controller_stop_live_location(
+	LatticeChatController  *self,
+	GError                **error
 );
 
 G_END_DECLS

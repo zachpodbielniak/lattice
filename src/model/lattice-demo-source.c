@@ -29,6 +29,9 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "sticker/lattice-sticker-private.h"
+#include "model/lattice-demo-threads-private.h"
+#include "model/lattice-demo-polls-private.h"
 
 #include <math.h>
 #include <string.h>
@@ -63,6 +66,12 @@ static const DemoUser user_eve = { "@eve:matrix.org", "Eve Novak", NULL, LATTICE
 #define DEMO_BLURHASH_A "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
 #define DEMO_BLURHASH_B "LKO2?U%2Tw=w]~RBVZRi};RPxuwH"
 
+/* The demo's custom emoji (lattice_demo_source_get_emote_packs()). */
+#define DEMO_EMOTE_PREFIX  "mxc://lattice.demo/emote-"
+#define DEMO_EMOTE_LATTICE DEMO_EMOTE_PREFIX "lattice"
+#define DEMO_EMOTE_PARTY   DEMO_EMOTE_PREFIX "party"
+#define DEMO_EMOTE_SHIP    DEMO_EMOTE_PREFIX "ship"
+
 /**
  * LatticeDemoSource:
  *
@@ -79,7 +88,10 @@ struct _LatticeDemoSource
 	GHashTable           *timelines;  /* room id -> LatticeTimelineModel */
 	GHashTable           *members;    /* room id -> GListStore of LatticeMember */
 	GHashTable           *details;    /* room id -> offline LatticeRoom, made on demand */
+	LatticeDemoThreads   *threads;    /* thread lists, summaries and views */
+	LatticeDemoPolls     *polls;      /* polls, locations, live shares (lattice-demo-polls.c) */
 	guint                 next_event;
+	GListStore           *emotes;     /* LatticeStickerPack: the demo's custom emoji, on demand */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDemoSource, lattice_demo_source, G_TYPE_OBJECT)
@@ -201,6 +213,79 @@ publish_room(
 	lattice_room_list_model_update_room(self->rooms, data);
 }
 
+/* ── spaces ──────────────────────────────────────────────────────────── */
+
+/* The demo's spaces: which rooms each holds (sub-spaces nest). */
+static const gchar *const demo_space_project[] = {
+	LATTICE_DEMO_ROOM_ID, "!releases:lattice.demo", LATTICE_DEMO_SPACE_UPSTREAM, NULL
+};
+static const gchar *const demo_space_upstream[] = { "!hq:matrix.org", "!gtk:lattice.demo", NULL };
+static const gchar *const demo_space_friends[] = {
+	"!weekend:lattice.demo", "!dm-alice:lattice.demo", NULL
+};
+
+/* Files @room_id under @space_id (the room's LatticeRoomData.spaces). */
+static void
+demo_room_in_space(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	const gchar       *space_id
+){
+	LatticeRoomData *data;
+	g_autoptr(GPtrArray) spaces = NULL;
+	guint i;
+
+	data = g_hash_table_lookup(self->room_data, room_id);
+	if (data == NULL)
+		return;
+	spaces = g_ptr_array_new();
+	for (i = 0; data->spaces != NULL && data->spaces[i] != NULL; i++)
+		g_ptr_array_add(spaces, data->spaces[i]);
+	g_ptr_array_add(spaces, (gpointer)space_id);
+	g_ptr_array_add(spaces, NULL);
+	lattice_room_data_set_spaces(data, (const gchar * const *)spaces->pdata);
+	lattice_room_list_model_update_room(self->rooms, data);
+}
+
+/* One space room, with its children. */
+static void
+add_demo_space(
+	LatticeDemoSource    *self,
+	const gchar          *space_id,
+	const gchar          *name,
+	const gchar          *topic,
+	const gchar *const   *children,
+	gint64                ts
+){
+	static const DemoUser *const nobody[] = { &user_you, NULL };
+	guint i;
+
+	add_room(self, space_id, name, NULL, topic, LATTICE_ROOM_FLAGS_SPACE, nobody);
+	publish_room(self, space_id, ts, NULL, 0, 0);
+	for (i = 0; children[i] != NULL; i++)
+		demo_room_in_space(self, children[i], space_id);
+}
+
+/*
+ * add_demo_spaces:
+ *
+ * Two spaces and a sub-space: "Lattice Project" (the dev room, release
+ * notes and the "Upstream" sub-space with Matrix HQ and the GTK invite)
+ * and "Friends" (weekend plans and Alice).  The spaces sidebar and the
+ * space filter of the room list draw these.
+ */
+static void
+add_demo_spaces(
+	LatticeDemoSource *self,
+	gint64             ts
+){
+	add_demo_space(self, LATTICE_DEMO_SPACE_UPSTREAM, "Upstream", "Projects lattice builds on",
+	               demo_space_upstream, ts);
+	add_demo_space(self, LATTICE_DEMO_SPACE_PROJECT, "Lattice Project", "Everything about lattice",
+	               demo_space_project, ts);
+	add_demo_space(self, LATTICE_DEMO_SPACE_FRIENDS, "Friends", NULL, demo_space_friends, ts);
+}
+
 /* ── the sample conversations ────────────────────────────────────────── */
 
 static const gchar code_sample[] =
@@ -306,6 +391,19 @@ fill_showcase(
 	post(tl, message("$dev-15", &user_bob, today + span * 80 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "\xf0\x9f\x9a\x80", TRUE));
 
+	/* custom emoji from the demo's image pack, inline (MSC2545) */
+	data = message("$dev-16", &user_carol, today + span * 85 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT, NULL, TRUE);
+	lattice_event_data_set_body(data, "Two green builds in a row :lattice: :party:",
+	                            "Two green builds in a row "
+	                            "<img data-mx-emoticon src=\"" DEMO_EMOTE_LATTICE "\" alt=\":lattice:\" "
+	                            "title=\":lattice:\" height=\"32\"> "
+	                            "<img data-mx-emoticon src=\"" DEMO_EMOTE_PARTY "\" alt=\":party:\" "
+	                            "title=\":party:\" height=\"32\">");
+	post(tl, data);
+
+	/* a poll, a location pin and a live share (lattice-demo-polls.c) */
+	lattice_demo_polls_fill_showcase(self->polls, LATTICE_DEMO_ROOM_ID, tl, self->now_ms, today, span);
+
 	/* a message of ours that the server refused */
 	data = message(NULL, &user_you, today + span * 95 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	               "Pushing the screenshots now. Did the CI runner come back?", TRUE);
@@ -321,6 +419,55 @@ fill_showcase(
 
 	publish_room(self, LATTICE_DEMO_ROOM_ID, today + span * 95 / 100,
 	             "You: Pushing the screenshots now. Did the CI runner come back?", 2, 0);
+}
+
+/*
+ * fill_threads:
+ *
+ * Two threads in the showcase room: a finished review discussion under
+ * Alice's request from yesterday, and today's thread under our question
+ * with one unread reply that mentions us.
+ */
+static void
+fill_threads(
+	LatticeDemoSource *self,
+	gint64             yesterday,
+	gint64             today,
+	gint64             span
+){
+	LatticeTimelineModel *tl;
+	LatticeEventData *data;
+	const gint64 min = 60 * 1000;
+
+	tl = g_hash_table_lookup(self->timelines, LATTICE_DEMO_ROOM_ID);
+	if (tl == NULL)
+		return;
+	data = message("$thr-01", &user_bob, yesterday + 20 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Is the diff exact? I worried a move would show up as remove + add.", TRUE);
+	lattice_event_data_set_reply(data, NULL, "$dev-02");
+	lattice_demo_threads_add_reply(self->threads, LATTICE_DEMO_ROOM_ID, tl, data, FALSE);
+	lattice_event_data_free(data);
+	data = message("$thr-02", &user_alice, yesterday + 24 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Exact for appends and in-place edits. A move *is* remove + add, and GTK copes.", TRUE);
+	lattice_event_data_set_reply(data, NULL, "$dev-02");
+	lattice_demo_threads_add_reply(self->threads, LATTICE_DEMO_ROOM_ID, tl, data, FALSE);
+	lattice_event_data_free(data);
+	data = message("$thr-03", &user_you, yesterday + 31 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Read it through, LGTM \xf0\x9f\x91\x8d", TRUE);
+	lattice_event_data_set_reply(data, NULL, "$dev-02");
+	lattice_demo_threads_add_reply(self->threads, LATTICE_DEMO_ROOM_ID, tl, data, FALSE);
+	lattice_event_data_free(data);
+
+	data = message("$thr-04", &user_carol, today + span * 44 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "Alice is uploading it; the checksums go in the release notes.", TRUE);
+	lattice_event_data_set_reply(data, NULL, "$dev-11");
+	lattice_demo_threads_add_reply(self->threads, LATTICE_DEMO_ROOM_ID, tl, data, FALSE);
+	lattice_event_data_free(data);
+	data = message("$thr-05", &user_dana, today + span * 88 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	               "@you:lattice.demo verified the tarball on my side, `sha256sum -c` is happy \xe2\x9c\x85", TRUE);
+	lattice_event_data_set_reply(data, NULL, "$dev-11");
+	lattice_demo_threads_add_reply(self->threads, LATTICE_DEMO_ROOM_ID, tl, data, TRUE);
+	lattice_event_data_free(data);
 }
 
 /* The other rooms: a few lines each, so switching rooms shows something. */
@@ -429,6 +576,8 @@ fill_rooms(
 	                 "**lattice 0.2.0** released: rendering and chat view-models", FALSE));
 	publish_room(self, "!releases:lattice.demo", yesterday - 600 * min,
 	             "CI Bot: lattice 0.2.0 released: rendering and chat view-models", 0, 0);
+
+	add_demo_spaces(self, yesterday - 30 * min);
 }
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
@@ -441,10 +590,14 @@ lattice_demo_source_dispose(
 
 	self = LATTICE_DEMO_SOURCE(object);
 	g_clear_object(&self->rooms);
+	g_clear_object(&self->emotes);
 	g_clear_pointer(&self->timelines, g_hash_table_unref);
 	g_clear_pointer(&self->members, g_hash_table_unref);
 	g_clear_pointer(&self->room_data, g_hash_table_unref);
 	g_clear_pointer(&self->details, g_hash_table_unref);
+	g_clear_pointer(&self->threads, lattice_demo_threads_free);
+	g_object_set_data(object, "lattice-demo-polls", NULL);
+	g_clear_pointer(&self->polls, lattice_demo_polls_free);
 	G_OBJECT_CLASS(lattice_demo_source_parent_class)->dispose(object);
 }
 
@@ -465,6 +618,8 @@ lattice_demo_source_init(
 	self->timelines = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->details = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->threads = lattice_demo_threads_new(LATTICE_DEMO_OWN_USER_ID);
+	self->polls = lattice_demo_polls_new(LATTICE_DEMO_OWN_USER_ID);
 }
 
 /**
@@ -503,6 +658,7 @@ lattice_demo_source_new(
 	if (span < 60 * 1000)
 		span = 60 * 1000;
 	fill_showcase(self, midnight_ms - (gint64)6 * 60 * 60 * 1000, self->now_ms - span, span);
+	fill_threads(self, midnight_ms - (gint64)6 * 60 * 60 * 1000, self->now_ms - span, span);
 	fill_rooms(self, midnight_ms - (gint64)6 * 60 * 60 * 1000, self->now_ms - span, span);
 	return self;
 }
@@ -679,6 +835,12 @@ demo_ack(
 	g_free(ack->data->event_id);
 	ack->data->event_id = g_steal_pointer(&event_id);
 	lattice_event_data_set_sender_profile(ack->data, user_you.name, NULL);
+	if (ack->data->thread_root != NULL && ack->data->relation == LATTICE_EVENT_RELATION_NONE)
+	{
+		/* a thread reply: into its thread view, the summary follows */
+		lattice_demo_threads_add_reply(ack->self->threads, ack->room_id, timeline, ack->data, FALSE);
+		return G_SOURCE_REMOVE;
+	}
 	lattice_timeline_model_append_event(timeline, ack->data);
 
 	if (ack->data->relation == LATTICE_EVENT_RELATION_NONE)
@@ -743,6 +905,8 @@ lattice_demo_source_attach(
 		                                       "1 session in this room is not verified: Bob Martin (1). "
 		                                       "Send anyway, or verify first?");
 	g_signal_connect_object(controller, "outgoing", G_CALLBACK(on_outgoing), self, 0);
+	lattice_demo_polls_attach(self->polls, G_OBJECT(self), controller);
+	lattice_chat_controller_set_custom_emoji(controller, lattice_demo_source_get_emote_packs(self));
 }
 
 #ifdef LATTICE_HAVE_PIXBUF
@@ -881,6 +1045,11 @@ lattice_demo_source_get_media(
 			w = h = 96;
 			seed = (guint)g_str_hash(mxc_uri);
 		}
+		else if (g_str_has_prefix(mxc_uri, DEMO_EMOTE_PREFIX))
+		{
+			w = h = 64;
+			seed = (guint)g_str_hash(mxc_uri) * 7u;
+		}
 		else
 		{
 			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the demo has no such media");
@@ -899,4 +1068,132 @@ lattice_demo_source_get_media(
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "this build cannot make images");
 	return NULL;
 #endif
+}
+
+/**
+ * lattice_demo_source_get_threads:
+ * @self: a #LatticeDemoSource
+ * @room_id: a room id
+ *
+ * Returns: (transfer none) (nullable): the room's threads, a
+ *   #GListModel of #LatticeThread (newest activity first), or %NULL for a
+ *   room the demo does not have
+ */
+GListModel *
+lattice_demo_source_get_threads(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (room_id == NULL || !g_hash_table_contains(self->timelines, room_id))
+		return NULL;
+	return lattice_demo_threads_get_list(self->threads, room_id);
+}
+
+/**
+ * lattice_demo_source_get_thread_timeline:
+ * @self: a #LatticeDemoSource
+ * @room_id: a room id
+ * @root_id: the event id of a message in that room
+ *
+ * The thread view of @root_id (made on first use: any message can start
+ * a thread).
+ *
+ * Returns: (transfer none) (nullable): the thread's timeline
+ */
+LatticeTimelineModel *
+lattice_demo_source_get_thread_timeline(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	return lattice_demo_threads_get_view(self->threads, room_id, root_id,
+	                                     g_hash_table_lookup(self->timelines, room_id));
+}
+
+/**
+ * lattice_demo_source_mark_thread_read:
+ * @self: a #LatticeDemoSource
+ * @room_id: a room id
+ * @root_id: a thread root
+ *
+ * The thread was read: its unread counts go to zero.
+ */
+void
+lattice_demo_source_mark_thread_read(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+){
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	if (room_id != NULL && root_id != NULL)
+		lattice_demo_threads_mark_read(self->threads, room_id, root_id);
+}
+
+/**
+ * lattice_demo_source_get_emote_packs:
+ * @self: a #LatticeDemoSource
+ *
+ * The demo account's image pack ("Lattice": :lattice:, :party:, :ship:),
+ * as an account's personal pack, for the custom emoji in completion, the
+ * sticker picker and the inline emoji of the showcase room.
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeStickerPack
+ */
+GListModel *
+lattice_demo_source_get_emote_packs(
+	LatticeDemoSource *self
+){
+	static const struct
+	{
+		const gchar *code;
+		const gchar *url;
+		const gchar *body;
+	} emotes[] = {
+		{ "lattice", DEMO_EMOTE_LATTICE, "The lattice logo" },
+		{ "party", DEMO_EMOTE_PARTY, "Party" },
+		{ "ship", DEMO_EMOTE_SHIP, "Ship it" },
+	};
+	g_autoptr(LatticeStickerPack) pack = NULL;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (self->emotes != NULL)
+		return G_LIST_MODEL(self->emotes);
+	self->emotes = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
+	pack = lattice_sticker_pack_new("user", "Lattice", NULL);
+	lattice_sticker_pack_set_usage(pack, LATTICE_STICKER_USAGE_EMOTICON | LATTICE_STICKER_USAGE_STICKER);
+	lattice_sticker_pack_set_source_internal(pack, LATTICE_STICKER_PACK_SOURCE_USER, NULL, NULL);
+	for (i = 0; i < G_N_ELEMENTS(emotes); i++)
+	{
+		g_autoptr(LatticeSticker) sticker = lattice_sticker_new(emotes[i].code, NULL);
+
+		lattice_sticker_set_url(sticker, emotes[i].url, NULL);
+		lattice_sticker_set_body(sticker, emotes[i].body);
+		lattice_sticker_set_info(sticker, "image/png", 64, 64, 0);
+		lattice_sticker_pack_add_sticker(pack, sticker, NULL);
+	}
+	g_list_store_append(self->emotes, pack);
+	return G_LIST_MODEL(self->emotes);
+}
+
+/**
+ * lattice_demo_source_get_live_locations:
+ * @self: a #LatticeDemoSource
+ * @room_id: a demo room id
+ *
+ * Returns: (transfer none): the room's live-location shares, a
+ *   #GListModel of #LatticeLiveLocation
+ */
+GListModel *
+lattice_demo_source_get_live_locations(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	g_return_val_if_fail(room_id != NULL, NULL);
+	return lattice_demo_polls_get_live(self->polls, room_id);
 }

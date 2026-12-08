@@ -71,6 +71,10 @@ ui:
   # type: boolean, default: false
   show_hidden_events: false
 
+  # Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message.
+  # type: boolean, default: false
+  thread_replies_in_timeline: false
+
   # Enable interface animations (GTK).
   # type: boolean, default: true
   animations: true
@@ -190,6 +194,10 @@ security:
   # Back up room keys to the server (encrypted with your recovery key) so history survives losing devices.
   # type: boolean, default: true
   key_backup: true
+
+  # Keep receiving room keys while no session is online: a dehydrated device (MSC3814), encrypted with a key from your secret storage, is kept on the server and rotated weekly; a new sign-in imports its keys. Needs cross-signing and recovery set up.
+  # type: boolean, default: false
+  dehydrated_device: false
 
   # Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems).
   # one of: libsecret|passphrase, default: libsecret
