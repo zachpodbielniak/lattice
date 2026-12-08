@@ -107,7 +107,8 @@ typedef enum
 	BUILTIN_POLL,      /* /poll: lattice-chat-actions.c */
 	BUILTIN_LOCATION,  /* /location: lattice-chat-actions.c */
 	BUILTIN_VOTE,      /* /vote: lattice-chat-actions.c */
-	BUILTIN_END_POLL   /* /endpoll: lattice-chat-actions.c */
+	BUILTIN_END_POLL,  /* /endpoll: lattice-chat-actions.c */
+	BUILTIN_REACT      /* /react: the reply target, else the newest message of someone else */
 } Builtin;
 
 static const struct
@@ -117,6 +118,7 @@ static const struct
 	const gchar *description;
 } builtins[] = {
 	{ "me", BUILTIN_ME, "Send an action: /me waves" },
+	{ "react", BUILTIN_REACT, "React: /react \xf0\x9f\x91\x8d or /react :thumbs_up: (to the message you reply to, else the newest one)" },
 	{ "shrug", BUILTIN_SHRUG, "Put " LATTICE_CHAT_SHRUG " in front of the message" },
 	{ "plain", BUILTIN_PLAIN, "Send the text as typed, without Markdown" },
 	{ "md-off", BUILTIN_MD_OFF, "Turn Markdown off in this room" },
@@ -727,6 +729,86 @@ is_message_kind(
 }
 
 /*
+ * newest_reaction_target:
+ *
+ * The event /react reacts to without a reply target: the newest message
+ * someone else sent that the server has (an event id), skipping state,
+ * dividers and our own lines.  NULL when there is none.
+ */
+static const gchar *
+newest_reaction_target(
+	LatticeChatController *self
+){
+	guint n;
+	guint i;
+
+	if (self->timeline == NULL)
+		return NULL;
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->timeline));
+	for (i = n; i > 0; i--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(self->timeline), i - 1);
+		LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+
+		if (kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER || kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER ||
+		    kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_CALL ||
+		    kind == LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING)
+			continue;
+		if (lattice_timeline_item_get_is_own(item) || lattice_timeline_item_get_event_id(item) == NULL)
+			continue;
+		/* the item outlives this frame: the model holds it */
+		return lattice_timeline_item_get_event_id(item);
+	}
+	return NULL;
+}
+
+/*
+ * run_react:
+ *
+ * /react KEY: toggles the reaction KEY (an emoji, or a :shortcode: the
+ * emoji table knows) on the message being replied to, else on the newest
+ * message of someone else.  The reply target is consumed.  A frontend
+ * without a reaction picker (the terminal) reacts with this.
+ */
+static gboolean
+run_react(
+	LatticeChatController  *self,
+	const gchar            *args,
+	gchar                 **feedback,
+	GError                **error
+){
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *target = NULL;
+	const gchar *emoji;
+
+	key = g_strstrip(g_strdup(args));
+	if (*key == '\0' || strchr(key, ' ') != NULL || strlen(key) > 64)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/react needs one emoji: /react :thumbs_up:");
+		return FALSE;
+	}
+	emoji = (key[0] == ':') ? lattice_emoji_lookup(key) : NULL;
+	if (key[0] == ':' && emoji == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no emoji called %s", key);
+		return FALSE;
+	}
+	target = g_strdup(self->reply_to != NULL ? self->reply_to : newest_reaction_target(self));
+	if (target == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "nothing to react to here");
+		return FALSE;
+	}
+	if (!lattice_chat_controller_toggle_reaction(self, target, emoji != NULL ? emoji : key, error))
+		return FALSE;
+	if (self->reply_to != NULL)
+		set_string_prop(self, &self->reply_to, NULL, PROP_REPLY_TO);
+	if (feedback != NULL)
+		*feedback = g_strdup_printf("Reacted with %s", emoji != NULL ? emoji : key);
+	return TRUE;
+}
+
+/*
  * trust_gate:
  *
  * The unverified-session gate: asks the bridge for the room's state, then
@@ -1245,6 +1327,8 @@ lattice_chat_controller_send_text(
 			return lattice_chat_controller_run_vote_command_internal(self, args, feedback, error);
 		case BUILTIN_END_POLL:
 			return lattice_chat_controller_run_end_poll_command_internal(self, args, feedback, error);
+		case BUILTIN_REACT:
+			return run_react(self, args, feedback, error);
 		case BUILTIN_NONE:
 		default:
 			if (self->plugins != NULL && lattice_plugin_manager_is_command(self->plugins, line))

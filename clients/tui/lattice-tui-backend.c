@@ -1149,7 +1149,8 @@ handle_key(
 	case 'a':
 	case '\r':
 	case '\n':
-		if (self->controller != NULL)
+		/* with no room open, signed in: type /join, /dm or /createroom */
+		if (self->controller != NULL || (ch == 'i' && lattice_app_get_active_account(self->app) != NULL))
 			self->mode = TUI_MODE_INSERT;
 		break;
 	case '/': self->mode = TUI_MODE_FILTER; break;

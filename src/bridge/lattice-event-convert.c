@@ -574,6 +574,32 @@ lattice_convert_event(
 		return data;
 	}
 
+	/* an in-room verification request is a message (msgtype
+	 * m.key.verification.request) whose body is a fallback for clients
+	 * without verification ("...your client does not support in-chat key
+	 * verification"); lattice supports it, so the row says what happened
+	 * and the frontends' verification prompt does the rest */
+	if (MATRIX_IS_MESSAGE_EVENT(effective) &&
+	    g_strcmp0(matrix_message_event_get_msgtype_string(MATRIX_MESSAGE_EVENT(effective)),
+	              "m.key.verification.request") == 0)
+	{
+		g_autofree gchar *who = lattice_convert_sender_name(room, matrix_event_get_sender(event));
+		JsonObject *content = matrix_event_get_content(effective);
+		JsonNode *to_node = (content != NULL) ? json_object_get_member(content, "to") : NULL;
+		/* untrusted content: a string or nothing */
+		const gchar *to = (to_node != NULL && JSON_NODE_HOLDS_VALUE(to_node) &&
+		                   json_node_get_value_type(to_node) == G_TYPE_STRING)
+		                  ? json_node_get_string(to_node) : NULL;
+		g_autofree gchar *whom = (to != NULL) ? lattice_convert_sender_name(room, to) : NULL;
+		g_autofree gchar *line = NULL;
+
+		line = (whom != NULL) ? g_strdup_printf("%s asked %s to verify them", who, whom)
+		                      : g_strdup_printf("%s asked to verify", who);
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_STATE);
+		lattice_event_data_set_body(data, line, NULL);
+		return data;
+	}
+
 	if (MATRIX_IS_MESSAGE_EVENT(effective))
 	{
 		data = new_data(room, event, kind_for_msgtype(MATRIX_MESSAGE_EVENT(effective)));

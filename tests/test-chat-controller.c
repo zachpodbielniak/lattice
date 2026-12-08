@@ -499,6 +499,68 @@ test_reply_and_edit(void)
 	fixture_clear(&f);
 }
 
+/*
+ * /react: the frontends without a picker (the terminal) react with it.
+ * It goes to the reply target if there is one, else to the newest
+ * message of someone else (never our own, never a state row); an emoji
+ * or a known :shortcode:, one word.
+ */
+static void
+test_react_command(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+	LatticeEventData *data;
+	guint before;
+
+	fixture_init(&f, NULL);
+
+	/* nothing to react to yet */
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/react :thumbs_up:", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	remote(&f, "$alice", "@alice:test", "hi");
+	remote(&f, "$bob", "@bob:test", "hello");
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "mine, not a target", NULL, &error));
+	g_assert_no_error(error);
+	echo(&f, "$mine");
+
+	/* a shortcode, to the newest message of someone else (bob's, not ours) */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/react :thumbs_up:", &feedback, &error));
+	g_assert_no_error(error);
+	data = last_sent(&f);
+	g_assert_cmpint(data->relation, ==, LATTICE_EVENT_RELATION_ANNOTATION);
+	g_assert_cmpstr(data->relates_to, ==, "$bob");
+	g_assert_cmpstr(data->reaction_key, ==, "\xf0\x9f\x91\x8d");
+	g_assert_nonnull(strstr(feedback, "Reacted"));
+	echo(&f, "$r1");
+
+	/* a raw emoji, to the reply target, which is consumed */
+	lattice_chat_controller_set_reply_to(f.controller, "$alice");
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/react \xf0\x9f\x8e\x89", NULL, &error));
+	g_assert_no_error(error);
+	data = last_sent(&f);
+	g_assert_cmpstr(data->relates_to, ==, "$alice");
+	g_assert_cmpstr(data->reaction_key, ==, "\xf0\x9f\x8e\x89");
+	g_assert_null(lattice_chat_controller_get_reply_to(f.controller));
+
+	/* refused, nothing sent: no argument, two words, an unknown shortcode */
+	before = f.sent->len;
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/react", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/react a b", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/react :no_such_emoji_here:", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	g_assert_cmpuint(f.sent->len, ==, before);
+	fixture_clear(&f);
+}
+
 static void
 test_reactions_and_redaction(void)
 {
@@ -645,6 +707,7 @@ main(
 	g_test_add_func("/chat-controller/plugin-chain", test_plugin_chain);
 	g_test_add_func("/chat-controller/reply-and-edit", test_reply_and_edit);
 	g_test_add_func("/chat-controller/reactions-and-redaction", test_reactions_and_redaction);
+	g_test_add_func("/chat-controller/react-command", test_react_command);
 	g_test_add_func("/chat-controller/retry", test_retry);
 	g_test_add_func("/chat-controller/attachment", test_attachment);
 	g_test_add_func("/chat-controller/text-helpers", test_text_helpers);

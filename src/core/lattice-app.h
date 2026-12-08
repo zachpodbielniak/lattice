@@ -345,6 +345,28 @@ lattice_app_get_upload_limit(
 	LatticeApp *self
 );
 
+/* account commands, for a frontend with no room open */
+gboolean
+lattice_app_is_account_command(
+	const gchar *line
+);
+
+void
+lattice_app_run_account_command_async(
+	LatticeApp          *self,
+	const gchar         *line,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gchar *
+lattice_app_run_account_command_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_APP_H */

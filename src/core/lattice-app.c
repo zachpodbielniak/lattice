@@ -18,6 +18,8 @@
 #include "security/lattice-security-private.h"
 #include "call/lattice-call-private.h"
 
+#include <string.h>
+
 /**
  * LatticeApp:
  *
@@ -1808,4 +1810,155 @@ lattice_app_get_upload_limit(
 		return 0;
 	account = lattice_account_manager_get_active(self->accounts);
 	return (account != NULL) ? lattice_account_get_upload_limit(account) : 0;
+}
+
+/* ── account commands (no room open) ─────────────────────────────────── */
+
+/*
+ * The commands that need an account but no room: a terminal user with a
+ * fresh account has no room to type them in, so the frontend runs them
+ * here.  Everything else in the composer's command list acts on the open
+ * room and is refused with "needs an open room".
+ */
+static const gchar *const account_commands[] = { "join", "dm", "createroom", NULL };
+
+/* Splits "/name args" into a static-free name and the trimmed argument. */
+static gboolean
+split_command(
+	const gchar  *line,
+	gchar       **name,
+	gchar       **argument
+){
+	const gchar *p;
+	const gchar *space;
+
+	if (line == NULL)
+		return FALSE;
+	while (g_ascii_isspace(*line))
+		line++;
+	if (line[0] != '/' || line[1] == '/' || line[1] == '\0')
+		return FALSE;
+	p = line + 1;
+	space = strchr(p, ' ');
+	*name = (space != NULL) ? g_strndup(p, (gsize)(space - p)) : g_strdup(p);
+	*argument = g_strstrip(g_strdup(space != NULL ? space + 1 : ""));
+	return TRUE;
+}
+
+/**
+ * lattice_app_is_account_command:
+ * @line: (nullable): a composer line
+ *
+ * Returns: whether @line is a command lattice_app_run_account_command_async()
+ *   runs (/join, /dm, /createroom), which need no open room
+ */
+gboolean
+lattice_app_is_account_command(
+	const gchar *line
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *argument = NULL;
+
+	if (!split_command(line, &name, &argument))
+		return FALSE;
+	return g_strv_contains(account_commands, name);
+}
+
+static void
+on_account_command_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+	gchar *room_id;
+
+	room_id = lattice_account_room_finish(LATTICE_ACCOUNT(source), result, &error);
+	if (room_id == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, room_id, g_free);
+}
+
+/**
+ * lattice_app_run_account_command_async:
+ * @self: a #LatticeApp
+ * @line: the composer line: `/join #room:server`, `/dm @user:server` or
+ *   `/createroom name`
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_app_run_account_command_finish()
+ * @user_data: data for @callback
+ *
+ * Runs an account command with the active account, for a frontend with no
+ * room open (a fresh account has none to type commands in).  Direct chats
+ * and new rooms are end-to-end encrypted and private.  Fails with
+ * %LATTICE_ERROR_INVALID (not one of these commands, or no argument; the
+ * message names what is missing), %LATTICE_ERROR_NOT_SUPPORTED (demo or
+ * signed out), or the server's error.
+ */
+void
+lattice_app_run_account_command_async(
+	LatticeApp          *self,
+	const gchar         *line,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LatticeAccount *account;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *argument = NULL;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_run_account_command_async);
+	if (!split_command(line, &name, &argument) || !g_strv_contains(account_commands, name))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                        "%s needs an open room; without one: /join #room:server, /dm @user:server or "
+		                        "/createroom name", name != NULL ? name : "this");
+		g_object_unref(task);
+		return;
+	}
+	if (*argument == '\0' || !g_utf8_validate(argument, -1, NULL) || strlen(argument) > 255)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/%s needs an argument", name);
+		g_object_unref(task);
+		return;
+	}
+	account = (self->demo == NULL) ? lattice_account_manager_get_active(self->accounts) : NULL;
+	if (account == NULL || !lattice_account_get_signed_in(account))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "/%s needs a signed-in account",
+		                        name);
+		g_object_unref(task);
+		return;
+	}
+	if (g_strcmp0(name, "join") == 0)
+		lattice_account_join_room_async(account, argument, cancellable, on_account_command_done, task);
+	else if (g_strcmp0(name, "dm") == 0)
+		lattice_account_create_dm_async(account, argument, TRUE, cancellable, on_account_command_done, task);
+	else
+		lattice_account_create_room_async(account, argument, NULL, FALSE, TRUE, NULL, cancellable,
+		                                  on_account_command_done, task);
+}
+
+/**
+ * lattice_app_run_account_command_finish:
+ * @self: a #LatticeApp
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the room id to open (joined,
+ *   created, or the direct chat), or %NULL with @error set
+ */
+gchar *
+lattice_app_run_account_command_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
 }

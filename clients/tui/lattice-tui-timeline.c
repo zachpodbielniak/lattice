@@ -319,7 +319,9 @@ append_meta(
 		add_text(segs, " (edited)", A_NORMAL, PAIR_DIM);
 	/* the badges: \xe2\x9c\x93 verified, \xe2\x9a\xa0 not confirmed (\xe2\x9c\x97 is undecryptable, in the body) */
 	trust = lattice_timeline_item_get_verification(item);
-	if (lattice_timeline_item_get_encrypted(item))
+	/* only a sent event has a trust verdict: never "✓" on a failed echo */
+	if (lattice_timeline_item_get_encrypted(item) &&
+	    lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT)
 	{
 		if (trust == LATTICE_VERIFICATION_VERIFIED)
 			add_text(segs, " \xe2\x9c\x93", A_NORMAL, PAIR_SUCCESS);

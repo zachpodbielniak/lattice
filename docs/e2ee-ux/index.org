@@ -85,6 +85,7 @@ Both the explicit restore and the one that follows =lattice_security_center_unlo
 | =lattice_security_center_verify_device(center, user, device)= | to-device, for another session of one's own or a known session of another user (the recommended path) |
 | =lattice_security_center_verify_user(center, room, user)= | in a room, answered by any of the user's sessions; verifying their master key trusts every session they cross-signed |
 | =LatticeSecurityCenter::verification-requested= | an incoming request; GTK shows a toast with Verify, the terminal a status line ("press V") |
+| an in-room request in the timeline | a summary row ("Bob asked Alice to verify them") instead of the request's fallback body, which tells clients without verification that they do not support it (a malformed =to= gives "Bob asked to verify") |
 
 =lattice_security_center_get_sessions()= lists the flows in progress; finished ones leave it.
 
@@ -240,6 +241,7 @@ Rules: the side that showed the code does nothing before the check code matches 
 - *Recovery key dialog*: once, selectable, Copy, "I saved my recovery key" before Done.
 - *Banner*: "Verify this session…" on an untrusted new login.
 - *Toasts*: incoming verification requests, with Verify.
+- *Trust marks* (✓, ⚠) belong to events the server has: a local echo that is still sending, or failed, shows none (the web frontend showed "✓ not sent").
 - *Shields*: the room header, member rows (with Verify), message badges, identity-reset cards (Verify…, I understand).
 - *Send confirmation*: Send anyway / Verify… (room members) / Cancel. Screenshot: [[file:../screenshots/gtk-unverified-warning.png][gtk-unverified-warning.png]].
 

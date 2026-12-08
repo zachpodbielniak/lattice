@@ -329,6 +329,17 @@ test_timeline_kinds(void)
 	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t9")), ==,
 	                LATTICE_TIMELINE_ITEM_KIND_LOCATION);
 
+	/* an in-room verification request is a summary row, not its fallback
+	 * body; a malformed "to" (not a string) is ignored */
+	item = event_item(timeline, "$tv1");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_STATE);
+	g_assert_null(strstr(lattice_timeline_item_get_body(item), "does not support"));
+	g_assert_nonnull(strstr(lattice_timeline_item_get_body(item), "asked"));
+	g_assert_nonnull(strstr(lattice_timeline_item_get_body(item), "to verify"));
+	item = event_item(timeline, "$tv2");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_STATE);
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "Bob asked to verify");
+
 	/* state: human summaries */
 	item = event_item(timeline, "$t10");
 	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_STATE);
