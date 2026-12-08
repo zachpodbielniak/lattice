@@ -1,0 +1,1025 @@
+/* test-calls.c - LatticeCall: decisions, the demo, and MatrixRTC against mocks
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The call options and their secure defaults; the commands; the offline
+ * demo's call (participants before and after joining, the local tile,
+ * mute, the one-call rule, test-pattern frames when GStreamer is built
+ * in, ringing, declining, accepting without the camera, the ring
+ * timeout); and, in a CALLS=1 build, a real MatrixClient joining with
+ * media OFF against matrix-glib's in-process mock homeserver, a mock
+ * LiveKit JWT service and a mock SFU (a libsoup WebSocket server on
+ * 127.0.0.1 speaking hand-encoded protobuf): the state machine,
+ * participant mapping from room members, speaking indicators, leaving,
+ * a call in progress (room list icon, banner), an incoming ring
+ * (LatticeApp::incoming-call, declining), the outgoing ring of a direct
+ * chat, call rows in the timeline, and the refusal of an unencrypted call
+ * in an encrypted room unless calls.allow_unencrypted is on and the user
+ * confirmed.  No device is opened, nothing leaves 127.0.0.1.
+ *
+ * The media path (webrtcbin, frame encryption) is matrix-glib's and is
+ * tested there (test-rtc-frame's webrtcbin loopback); MatrixRtcCall has
+ * no loopback mode a lattice test could drive end to end.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+#define DM_ROOM    "!dm:mock.test"
+#define GROUP_ROOM "!group:mock.test"
+#define ENC_ROOM   "!enc:mock.test"
+#define BOB_DEVICE "BOBDEV"
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+
+static gboolean
+call_in_state(
+	LatticeCall      *call,
+	LatticeCallState  state
+){
+	return lattice_call_get_state(call) == state;
+}
+
+static LatticeCallParticipant *
+nth_participant(
+	LatticeCall *call,
+	guint        i
+){
+	LatticeCallParticipant *p;
+
+	p = g_list_model_get_item(lattice_call_get_participants(call), i);
+	g_assert_nonnull(p);
+	g_object_unref(p);   /* the store keeps it */
+	return p;
+}
+
+static void
+on_incoming(
+	LatticeApp  *app,
+	LatticeCall *call,
+	gpointer     user_data
+){
+	(void)app;
+	*(LatticeCall **)user_data = call;
+}
+
+static void
+store_result(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+/* ── the options ─────────────────────────────────────────────────────── */
+
+static void
+test_config(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	const LatticeConfigOption *o;
+	g_autofree gchar *audio = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(lattice_config_get_boolean(config, "calls.enabled"));
+	g_assert_false(lattice_config_get_boolean(config, "calls.default_camera_on"));
+	g_assert_false(lattice_config_get_boolean(config, "calls.allow_unencrypted"));
+	g_assert_cmpint(lattice_config_get_int(config, "calls.ring_timeout"), ==, 60);
+	audio = lattice_config_get_string(config, "calls.audio_device");
+	g_assert_cmpstr(audio, ==, "");
+	/* weakening encryption is a SECURITY option; devices are commented */
+	o = lattice_config_schema_lookup("calls.allow_unencrypted");
+	g_assert_nonnull(o);
+	g_assert_true((o->flags & LATTICE_CONFIG_FLAG_SECURITY) != 0);
+	o = lattice_config_schema_lookup("calls.video_device");
+	g_assert_true((o->flags & LATTICE_CONFIG_FLAG_COMMENTED) != 0);
+	/* out of range is refused */
+	g_assert_false(lattice_config_set_int(config, "calls.ring_timeout", 5000, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_assert_true(lattice_call_is_command("videocall"));
+	g_assert_false(lattice_call_is_command("leave"));
+}
+
+/* ── the demo ────────────────────────────────────────────────────────── */
+
+static gboolean
+has_frame(
+	LatticeCallParticipant *p
+){
+	return lattice_call_participant_get_has_frame(p);
+}
+
+static void
+test_demo_call(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *summary = NULL;
+	g_autofree gchar *feedback = NULL;
+	g_autofree gchar *line = NULL;
+	LatticeCall *call;
+	LatticeCall *other;
+	LatticeCallParticipant *local;
+	LatticeCallParticipant *alice;
+	LatticeRoomListItem *item;
+	GAsyncResult *result;
+
+	lattice_app_activate_demo(app);
+	call = lattice_app_get_call(app, LATTICE_DEMO_CALL_ROOM_ID);
+	g_assert_nonnull(call);
+	g_assert_true(call == lattice_app_get_call(app, LATTICE_DEMO_CALL_ROOM_ID));
+	g_assert_null(lattice_app_get_call(app, "!gtk:lattice.demo"));   /* an invitation */
+	g_assert_true(lattice_call_get_available(call));
+	g_assert_true(lattice_call_get_ongoing(call));
+	g_assert_true(lattice_call_get_encrypted(call));
+	g_assert_cmpstr(lattice_call_get_encryption_label(call), ==, "End-to-end encrypted");
+	item = lattice_room_list_model_lookup(lattice_app_get_rooms(app), LATTICE_DEMO_CALL_ROOM_ID);
+	g_assert_true((lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_CALL) != 0);
+
+	/* before joining: who is in it, no media */
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_call_get_participants(call)), ==, 3);
+	g_assert_null(lattice_call_get_local_participant(call));
+	summary = lattice_call_dup_summary(call);
+	g_assert_cmpstr(summary, ==, "Alice Chen, Eve Novak and Carol Diaz are in the call");
+
+	/* the camera never starts by itself; /camera needs a video call */
+	g_assert_false(lattice_call_run_command(call, "camera", "on", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+
+	/* a video join: connecting, then connected with the local tile first */
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_VIDEO, NULL, store_result, &result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTING);
+	g_assert_true(lattice_app_get_active_call(app) == call);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_true(lattice_call_get_camera_enabled(call));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_call_get_participants(call)), ==, 4);
+	local = lattice_call_get_local_participant(call);
+	g_assert_nonnull(local);
+	g_assert_true(lattice_call_participant_get_is_local(local));
+	alice = nth_participant(call, 1);
+	g_assert_cmpstr(lattice_call_participant_get_display_name(alice), ==, "Alice Chen");
+	g_assert_cmpstr(lattice_call_participant_get_avatar_mxc(alice), ==, "mxc://lattice.demo/avatar-alice");
+	g_assert_true(lattice_call_participant_get_speaking(alice));
+	g_assert_true(lattice_call_participant_get_has_video(alice));
+	g_assert_true(lattice_call_participant_get_encrypted(alice));
+	g_assert_cmpint(lattice_call_participant_get_trust(alice), ==, LATTICE_TRUST_LEVEL_VERIFIED);
+	g_assert_true(lattice_call_participant_get_video_muted(nth_participant(call, 3)));   /* Carol: camera off */
+
+	/* test-pattern video, as RGBA, when GStreamer is built in */
+	if (lattice_call_is_supported())
+	{
+		g_autoptr(GBytes) frame = NULL;
+		guint w;
+		guint h;
+		guint stride;
+
+		TH_WAIT_UNTIL(has_frame(alice));
+		frame = lattice_call_participant_get_frame(alice, &w, &h, &stride);
+		g_assert_nonnull(frame);
+		g_assert_cmpuint(w, ==, 640);
+		g_assert_cmpuint(h, ==, 360);
+		g_assert_cmpuint(stride, >=, w * 4);
+		g_assert_cmpuint(g_bytes_get_size(frame), >=, (gsize)stride * h);
+		TH_WAIT_UNTIL(has_frame(local));
+	}
+
+	/* mute through the command; the local tile and the status line follow */
+	g_assert_true(lattice_call_run_command(call, "mute", NULL, &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(feedback, ==, "Microphone muted");
+	g_assert_true(lattice_call_get_microphone_muted(call));
+	g_assert_true(lattice_call_participant_get_audio_muted(local));
+	g_assert_false(lattice_call_run_command(call, "mute", "maybe", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	line = lattice_call_dup_status_line(call);
+	g_assert_cmpstr(line, ==, "In call (video, encrypted): You [muted \xc2\xb7 camera on] \xc2\xb7 Alice Chen "
+	                          "[speaking \xc2\xb7 camera on] \xc2\xb7 Eve Novak [muted \xc2\xb7 camera on] \xc2\xb7 "
+	                          "Carol Diaz");
+
+	/* camera off: the local frame goes */
+	lattice_call_set_camera_enabled(call, FALSE);
+	g_assert_false(lattice_call_participant_get_has_frame(local));
+	g_assert_true(lattice_call_participant_get_video_muted(local));
+
+	/* one call at a time */
+	other = lattice_app_get_call(app, LATTICE_DEMO_ROOM_ID);
+	g_assert_false(lattice_call_check_join(other, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_clear_error(&error);
+	g_assert_false(lattice_call_run_command(call, "call", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_clear_error(&error);
+
+	/* hang up: back to the people in the call */
+	g_assert_true(lattice_call_run_command(call, "hangup", NULL, NULL, &error));
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+	g_assert_null(lattice_app_get_active_call(app));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_call_get_participants(call)), ==, 3);
+	g_assert_true(lattice_call_get_ongoing(call));
+	g_assert_false(lattice_call_run_command(call, "hangup", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* the other room's call is free now, and waits alone */
+	g_assert_true(lattice_call_run_command(other, "call", NULL, NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(call_in_state(other, LATTICE_CALL_STATE_CONNECTED));
+	g_clear_pointer(&summary, g_free);
+	summary = lattice_call_dup_summary(other);
+	g_assert_cmpstr(summary, ==, "In the call, waiting for others");
+	g_assert_false(lattice_call_get_camera_enabled(other));   /* a voice call has no camera */
+	lattice_call_hang_up(other);
+	TH_WAIT_UNTIL(call_in_state(other, LATTICE_CALL_STATE_ENDED));
+}
+
+static void
+test_demo_ring(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *summary = NULL;
+	LatticeCall *incoming;
+	LatticeCall *call;
+	GAsyncResult *result;
+
+	g_assert_false(lattice_app_demo_ring(app, "!dm-alice:lattice.demo"));   /* not the demo */
+	lattice_app_activate_demo(app);
+	incoming = NULL;
+	g_signal_connect(app, "incoming-call", G_CALLBACK(on_incoming), &incoming);
+	g_assert_true(lattice_app_demo_ring(app, "!dm-alice:lattice.demo"));
+	call = lattice_app_get_call(app, "!dm-alice:lattice.demo");
+	g_assert_true(incoming == call);
+	g_assert_true(lattice_call_get_ringing(call));
+	g_assert_cmpstr(lattice_call_get_caller_name(call), ==, "Alice Chen");
+	g_assert_cmpint(lattice_call_get_ring_intent(call), ==, LATTICE_CALL_INTENT_VIDEO);
+	summary = lattice_call_dup_summary(call);
+	g_assert_cmpstr(summary, ==, "Alice Chen is calling (video)");
+
+	/* decline: it stops; declining again has nothing to decline */
+	g_assert_true(lattice_call_run_command(call, "decline", NULL, NULL, &error));
+	g_assert_no_error(error);
+	g_assert_false(lattice_call_get_ringing(call));
+	g_assert_false(lattice_call_decline(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* ring again and answer: the video call starts with the camera OFF
+	 * (calls.default_camera_on is false) */
+	g_assert_true(lattice_app_demo_ring(app, "!dm-alice:lattice.demo"));
+	result = NULL;
+	lattice_call_accept_async(call, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_accept_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_false(lattice_call_get_ringing(call));
+	g_assert_cmpint(lattice_call_get_intent(call), ==, LATTICE_CALL_INTENT_VIDEO);
+	g_assert_false(lattice_call_get_camera_enabled(call));
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+
+	/* with calls.default_camera_on the answer turns it on */
+	g_assert_true(lattice_config_set_boolean(config, "calls.default_camera_on", TRUE, &error));
+	g_assert_true(lattice_app_demo_ring(app, "!dm-alice:lattice.demo"));
+	g_assert_true(lattice_call_run_command(call, "answer", NULL, NULL, &error));
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_CONNECTED));
+	g_assert_true(lattice_call_get_camera_enabled(call));
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+}
+
+static gboolean
+not_ringing(
+	LatticeCall *call
+){
+	return !lattice_call_get_ringing(call);
+}
+
+/* An unanswered ring stops after calls.ring_timeout (missed). */
+static void
+test_ring_timeout(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GError) error = NULL;
+	LatticeCall *call;
+	gint64 started;
+
+	g_assert_true(lattice_config_set_int(config, "calls.ring_timeout", 10, &error));
+	lattice_app_activate_demo(app);
+	g_assert_true(lattice_app_demo_ring(app, "!dm-alice:lattice.demo"));
+	call = lattice_app_get_call(app, "!dm-alice:lattice.demo");
+	started = g_get_monotonic_time();
+	TH_WAIT_UNTIL(not_ringing(call));
+	g_assert_cmpint(g_get_monotonic_time() - started, >=, 9 * G_USEC_PER_SEC);
+}
+
+/* ── MatrixRTC against mocks (CALLS=1) ───────────────────────────────── */
+
+/* Protobuf, written by hand: just what a JoinResponse and a
+ * SpeakersChanged need (varints, length-delimited fields, a float). */
+static void
+pb_varint(
+	GByteArray *out,
+	guint64     v
+){
+	guint8 b;
+
+	do
+	{
+		b = (guint8)(v & 0x7f);
+		v >>= 7;
+		if (v != 0)
+			b |= 0x80;
+		g_byte_array_append(out, &b, 1);
+	} while (v != 0);
+}
+
+static void
+pb_uint(
+	GByteArray *out,
+	guint       field,
+	guint64     v
+){
+	pb_varint(out, (guint64)field << 3);
+	pb_varint(out, v);
+}
+
+static void
+pb_bytes(
+	GByteArray   *out,
+	guint         field,
+	const guint8 *data,
+	gsize         len
+){
+	pb_varint(out, ((guint64)field << 3) | 2);
+	pb_varint(out, len);
+	g_byte_array_append(out, data, (guint)len);
+}
+
+static void
+pb_string(
+	GByteArray  *out,
+	guint        field,
+	const gchar *s
+){
+	pb_bytes(out, field, (const guint8 *)s, strlen(s));
+}
+
+static void
+pb_message(
+	GByteArray *out,
+	guint       field,
+	GByteArray *sub
+){
+	pb_bytes(out, field, sub->data, sub->len);
+	g_byte_array_unref(sub);
+}
+
+/* ParticipantInfo: sid, identity, state, one microphone track. */
+static GByteArray *
+pb_participant(
+	const gchar *sid,
+	const gchar *identity,
+	guint        state,
+	gboolean     with_track
+){
+	GByteArray *p;
+
+	p = g_byte_array_new();
+	pb_string(p, 1, sid);
+	pb_string(p, 2, identity);
+	pb_uint(p, 3, state);
+	if (with_track)
+	{
+		GByteArray *t = g_byte_array_new();
+
+		pb_string(t, 1, "TR_bob_mic");
+		pb_uint(t, 2, 0);    /* AUDIO */
+		pb_uint(t, 9, 2);    /* MICROPHONE */
+		pb_message(p, 4, t);
+	}
+	pb_string(p, 9, "SFU-NAME-NOT-TRUSTED");
+	return p;
+}
+
+typedef struct
+{
+	SoupServer              *server;
+	gchar                   *url;
+	SoupWebsocketConnection *conn;
+	guint                    connections;
+	gchar                   *last_token;
+} MockSfu;
+
+static void
+sfu_send(
+	MockSfu    *sfu,
+	GByteArray *frame
+){
+	soup_websocket_connection_send_binary(sfu->conn, frame->data, frame->len);
+	g_byte_array_unref(frame);
+}
+
+static void
+sfu_on_connection(
+	SoupServer              *server,
+	SoupServerMessage       *msg,
+	const char              *path,
+	SoupWebsocketConnection *conn,
+	gpointer                 user_data
+){
+	MockSfu *sfu;
+	g_autoptr(GHashTable) params = NULL;
+	GByteArray *join;
+	GByteArray *room;
+	GByteArray *top;
+
+	(void)server;
+	(void)path;
+	sfu = user_data;
+	params = g_uri_parse_params(g_uri_get_query(soup_server_message_get_uri(msg)), -1, "&", G_URI_PARAMS_NONE,
+	                            NULL);
+	g_free(sfu->last_token);
+	sfu->last_token = g_strdup(params != NULL ? g_hash_table_lookup(params, "access_token") : NULL);
+	g_clear_object(&sfu->conn);
+	sfu->conn = g_object_ref(conn);
+	sfu->connections++;
+
+	/* SignalResponse { join: JoinResponse { room, participant, others } } */
+	join = g_byte_array_new();
+	room = g_byte_array_new();
+	pb_string(room, 1, "RM_1");
+	pb_message(join, 1, room);
+	pb_message(join, 2, pb_participant("PA_me", TH_ALICE ":ALICEDEV", 1, FALSE));
+	pb_message(join, 3, pb_participant("PA_bob", TH_BOB ":" BOB_DEVICE, 2, TRUE));
+	top = g_byte_array_new();
+	pb_message(top, 1, join);
+	sfu_send(sfu, top);
+}
+
+static MockSfu *
+mock_sfu_new(void)
+{
+	MockSfu *sfu;
+	GSList *uris;
+	g_autoptr(GError) error = NULL;
+
+	sfu = g_new0(MockSfu, 1);
+	sfu->server = soup_server_new(NULL, NULL);
+	soup_server_add_websocket_handler(sfu->server, "/sfu/rtc", NULL, NULL, sfu_on_connection, sfu, NULL);
+	g_assert_true(soup_server_listen_local(sfu->server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error));
+	g_assert_no_error(error);
+	uris = soup_server_get_uris(sfu->server);
+	sfu->url = g_strdup_printf("ws://127.0.0.1:%d/sfu", g_uri_get_port(uris->data));
+	g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+	return sfu;
+}
+
+static void
+mock_sfu_free(
+	MockSfu *sfu
+){
+	if (sfu->conn != NULL && soup_websocket_connection_get_state(sfu->conn) == SOUP_WEBSOCKET_STATE_OPEN)
+		soup_websocket_connection_close(sfu->conn, SOUP_WEBSOCKET_CLOSE_NORMAL, NULL);
+	g_clear_object(&sfu->conn);
+	soup_server_disconnect(sfu->server);
+	g_object_unref(sfu->server);
+	g_free(sfu->url);
+	g_free(sfu->last_token);
+	g_free(sfu);
+}
+
+typedef struct
+{
+	ThServer       *th;
+	MockSfu        *sfu;
+	LatticeConfig  *config;
+	LatticeApp     *app;
+	LatticeAccount *account;
+	gchar          *dir;
+	gchar          *jwt_answer;
+} Fixture;
+
+/* Moves the route added last to the front (the first match wins). */
+static void
+route_first(
+	ThServer *th
+){
+	gpointer route;
+
+	route = g_ptr_array_steal_index(th->mock->routes, th->mock->routes->len - 1);
+	g_ptr_array_insert(th->mock->routes, 0, route);
+}
+
+static void
+h_sfu_get(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	(void)mock;
+	(void)request;
+	th_respond(msg, 200, ((Fixture *)user_data)->jwt_answer);
+}
+
+/* The rooms: a direct chat with Bob, a group room, an encrypted room. */
+static gchar *
+initial_sync(void)
+{
+	return g_strdup(
+		"{\"next_batch\":\"s1\",\"account_data\":{\"events\":[{\"type\":\"m.direct\",\"content\":{\"" TH_BOB
+		"\":[\"" DM_ROOM "\"]}}]},\"rooms\":{\"join\":{"
+		"\"" DM_ROOM "\":{\"state\":{\"events\":["
+		"{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$c1\","
+		"\"origin_server_ts\":1,\"content\":{\"room_version\":\"11\"}},"
+		"{\"type\":\"m.room.member\",\"state_key\":\"" TH_ALICE "\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$m1\","
+		"\"origin_server_ts\":2,\"content\":{\"membership\":\"join\"}},"
+		"{\"type\":\"m.room.member\",\"state_key\":\"" TH_BOB "\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$m2\","
+		"\"origin_server_ts\":3,\"content\":{\"membership\":\"join\",\"displayname\":\"Bob \\u202eBuilder\","
+		"\"avatar_url\":\"mxc://mock.test/bob\"}}]},\"timeline\":{\"events\":[]}},"
+		"\"" GROUP_ROOM "\":{\"state\":{\"events\":["
+		"{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$c2\","
+		"\"origin_server_ts\":1,\"content\":{\"room_version\":\"11\"}},"
+		"{\"type\":\"m.room.member\",\"state_key\":\"" TH_ALICE "\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$m3\","
+		"\"origin_server_ts\":2,\"content\":{\"membership\":\"join\"}}]},\"timeline\":{\"events\":[]}},"
+		"\"" ENC_ROOM "\":{\"state\":{\"events\":["
+		"{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$c3\","
+		"\"origin_server_ts\":1,\"content\":{\"room_version\":\"11\"}},"
+		"{\"type\":\"m.room.member\",\"state_key\":\"" TH_ALICE "\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$m4\","
+		"\"origin_server_ts\":2,\"content\":{\"membership\":\"join\"}},"
+		"{\"type\":\"m.room.encryption\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$e3\","
+		"\"origin_server_ts\":3,\"content\":{\"algorithm\":\"m.megolm.v1.aes-sha2\"}}]},"
+		"\"timeline\":{\"events\":[]}}}}}");
+}
+
+static void
+fixture_init(
+	Fixture  *f,
+	gboolean  break_crypto
+){
+	LatticeAccountManager *manager;
+	g_autofree gchar *transports = NULL;
+	g_autofree gchar *sync = NULL;
+
+	memset(f, 0, sizeof(*f));
+	f->th = th_server_new(FALSE);
+	f->sfu = mock_sfu_new();
+	f->jwt_answer = g_strdup_printf("{\"url\":\"%s\",\"jwt\":\"sfu-jwt\"}", f->sfu->url);
+	transports = g_strdup_printf("{\"transports\":[{\"type\":\"livekit\",\"livekit_service_url\":\"%s/jwt\"}]}",
+	                             th_url(f->th));
+	mock_homeserver_add_response(f->th->mock, "GET", "/_matrix/client/v1/rtc/transports", 200, transports, NULL,
+	                             NULL);
+	mock_homeserver_add_response(f->th->mock, "POST", "/_matrix/client/v3/user/" TH_ALICE "/openid/request_token",
+	                             200, "{\"access_token\":\"openid-tok\",\"token_type\":\"Bearer\","
+	                             "\"matrix_server_name\":\"mock.test\",\"expires_in\":60}", NULL, NULL);
+	route_first(f->th);
+	mock_homeserver_add_handler(f->th->mock, "POST", "/jwt/sfu/get", h_sfu_get, f);
+	if (break_crypto)
+	{
+		guint i;
+
+		/* the device keys never reach the server (matrix-glib warns):
+		 * end-to-end encryption never comes up, so this session cannot
+		 * encrypt calls */
+		for (i = 0; i < f->th->mock->routes->len; i++)
+		{
+			MockRoute *route = g_ptr_array_index(f->th->mock->routes, i);
+
+			if (g_strcmp0(route->path, "/_matrix/client/v3/keys/upload") == 0)
+				g_queue_clear_full(&route->responses, canned_response_free);
+		}
+		mock_homeserver_add_response(f->th->mock, "POST", "/_matrix/client/v3/keys/upload", 400,
+		                             "{\"errcode\":\"M_BAD_JSON\",\"error\":\"no\"}", NULL, NULL);
+		g_test_expect_message("Matrix", G_LOG_LEVEL_WARNING, "E2EE: key upload failed*");
+	}
+	f->config = th_config_new();
+	f->app = lattice_app_new(f->config);
+	manager = lattice_app_get_accounts(f->app);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(manager, f->dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	sync = initial_sync();
+	th_push_sync(f->th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
+	th_spin(20);
+	if (break_crypto)
+		g_test_assert_expected_messages();
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	lattice_account_manager_stop_all(lattice_app_get_accounts(f->app));
+	g_clear_object(&f->account);
+	g_clear_object(&f->app);
+	g_clear_object(&f->config);
+	th_spin(20);
+	mock_sfu_free(f->sfu);
+	g_free(f->dir);
+	g_free(f->jwt_answer);
+	th_server_free(f->th);
+}
+
+static gboolean
+participant_speaking(
+	LatticeCall *call
+){
+	return g_list_model_get_n_items(lattice_call_get_participants(call)) == 2 &&
+	       lattice_call_participant_get_speaking(nth_participant(call, 1));
+}
+
+static gboolean
+two_participants(
+	LatticeCall *call
+){
+	return g_list_model_get_n_items(lattice_call_get_participants(call)) == 2;
+}
+
+/* Join, participants, speaking, mute, leave: the state machine with media off. */
+static void
+test_rtc_join_leave(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	LatticeCallParticipant *bob;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+	const MockRequest *last;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	g_assert_nonnull(call);
+	g_assert_true(lattice_call_get_available(call));
+	g_assert_false(lattice_call_get_ongoing(call));
+	g_assert_false(lattice_call_get_encrypted(call));
+	lattice_call_set_media_enabled(call, FALSE);
+
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTING);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_true(lattice_app_get_active_call(f.app) == call);
+	/* the JWT service's token reached the SFU; the membership was published */
+	g_assert_cmpstr(f.sfu->last_token, ==, "sfu-jwt");
+	g_assert_nonnull(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM
+	                                             "/state/org.matrix.msc3401.call.member/"));
+	/* a group room we started gets a call notification */
+	TH_WAIT_UNTIL(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM
+	                                          "/send/org.matrix.msc4075.rtc.notification/") != NULL);
+
+	/* participants: us first, then Bob, named by identity's user (Bob is
+	 * no member of this room: the SFU's name is never used) */
+	TH_WAIT_UNTIL(two_participants(call));
+	g_assert_true(lattice_call_participant_get_is_local(nth_participant(call, 0)));
+	bob = nth_participant(call, 1);
+	g_assert_cmpstr(lattice_call_participant_get_user_id(bob), ==, TH_BOB);
+	g_assert_cmpstr(lattice_call_participant_get_device_id(bob), ==, BOB_DEVICE);
+	g_assert_cmpstr(lattice_call_participant_get_display_name(bob), ==, TH_BOB);
+	g_assert_true(lattice_call_participant_get_has_audio(bob));
+	g_assert_false(lattice_call_participant_get_audio_muted(bob));
+	g_assert_false(lattice_call_participant_get_encrypted(bob));
+	g_assert_cmpint(lattice_call_participant_get_trust(bob), ==, LATTICE_TRUST_LEVEL_NONE);
+
+	/* SpeakersChanged { speakers: [{ sid: PA_bob, level: 0.9, active }] } */
+	{
+		GByteArray *speaker = g_byte_array_new();
+		GByteArray *changed = g_byte_array_new();
+		GByteArray *top = g_byte_array_new();
+		gfloat level = 0.9f;
+		guint32 bits;
+		guint8 key = (2 << 3) | 5;
+
+		pb_string(speaker, 1, "PA_bob");
+		memcpy(&bits, &level, sizeof(bits));
+		bits = GUINT32_TO_LE(bits);
+		g_byte_array_append(speaker, &key, 1);
+		g_byte_array_append(speaker, (const guint8 *)&bits, 4);
+		pb_uint(speaker, 3, 1);
+		pb_message(changed, 1, speaker);
+		pb_message(top, 10, changed);
+		sfu_send(f.sfu, top);
+		TH_WAIT_UNTIL(participant_speaking(call));
+	}
+
+	/* mute: the local tile follows */
+	lattice_call_set_microphone_muted(call, TRUE);
+	g_assert_true(lattice_call_participant_get_audio_muted(nth_participant(call, 0)));
+
+	/* leave: ENDED, the membership withdrawn ({}) */
+	result = NULL;
+	lattice_call_leave_async(call, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_leave_finish(call, result, &error));
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_ENDED);
+	g_assert_null(lattice_app_get_active_call(f.app));
+	last = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM
+	                                   "/state/org.matrix.msc3401.call.member/");
+	g_assert_nonnull(last);
+	g_assert_cmpstr(last->body, ==, "{}");
+	fixture_clear(&f);
+}
+
+static gboolean
+call_ongoing(
+	LatticeCall *call
+){
+	return lattice_call_get_ongoing(call);
+}
+
+static gboolean
+row_with_body(
+	LatticeTimelineModel *timeline,
+	const gchar          *body
+){
+	guint i;
+	guint n;
+
+	n = g_list_model_get_n_items(G_LIST_MODEL(timeline));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_CALL &&
+		    g_strcmp0(lattice_timeline_item_get_body(item), body) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/* Bob is in the DM's call and rings us: banner, room list icon, prompt, decline. */
+static void
+test_rtc_incoming(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	LatticeCall *incoming;
+	LatticeRoomListItem *item;
+	LatticeTimelineModel *timeline;
+	LatticeCallParticipant *bob;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sync = NULL;
+	g_autofree gchar *summary = NULL;
+	const MockRequest *decline;
+	gint64 now;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	g_assert_nonnull(call);
+	timeline = lattice_app_get_timeline(f.app, DM_ROOM);
+	g_assert_nonnull(timeline);
+	incoming = NULL;
+	g_signal_connect(f.app, "incoming-call", G_CALLBACK(on_incoming), &incoming);
+
+	/* Bob's membership (legacy state), then his ring naming us */
+	now = g_get_real_time() / 1000;
+	sync = g_strdup_printf(
+		"{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_" TH_BOB "_" BOB_DEVICE "_m.call\","
+		"\"sender\":\"" TH_BOB "\",\"event_id\":\"$member\",\"origin_server_ts\":%" G_GINT64_FORMAT ","
+		"\"content\":{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"" BOB_DEVICE
+		"\",\"created_ts\":%" G_GINT64_FORMAT ",\"expires\":14400000,\"m.call.intent\":\"video\","
+		"\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"%s/jwt\",\"livekit_alias\":\""
+		DM_ROOM "\"}]}},"
+		"{\"type\":\"org.matrix.msc4075.rtc.notification\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$ring\","
+		"\"origin_server_ts\":%" G_GINT64_FORMAT ",\"content\":{\"notification_type\":\"ring\",\"sender_ts\":%"
+		G_GINT64_FORMAT ",\"lifetime\":90000,\"m.call.intent\":\"video\",\"m.mentions\":{\"user_ids\":[\""
+		TH_ALICE "\"],\"room\":false},\"m.relates_to\":{\"rel_type\":\"m.reference\",\"event_id\":\"$member\"}}}"
+		"],\"limited\":false}}}}}",
+		now, now, th_url(f.th), now + 1, now + 1);
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+
+	/* a call in progress: the room list icon, the banner's people */
+	TH_WAIT_UNTIL(call_ongoing(call));
+	item = lattice_room_list_model_lookup(lattice_app_get_rooms(f.app), DM_ROOM);
+	g_assert_true((lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_CALL) != 0);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_call_get_participants(call)) == 1);
+	bob = nth_participant(call, 0);
+	/* the member's name, cleaned (no bidi override), and avatar */
+	g_assert_cmpstr(lattice_call_participant_get_display_name(bob), ==, "Bob Builder");
+	g_assert_cmpstr(lattice_call_participant_get_avatar_mxc(bob), ==, "mxc://mock.test/bob");
+
+	/* the ring: the app's signal, the prompt's text, the timeline row */
+	TH_WAIT_UNTIL(incoming != NULL);
+	g_assert_true(incoming == call);
+	g_assert_true(lattice_call_get_ringing(call));
+	g_assert_cmpstr(lattice_call_get_caller_id(call), ==, TH_BOB);
+	summary = lattice_call_dup_summary(call);
+	g_assert_cmpstr(summary, ==, "Bob Builder is calling (video)");
+	g_assert_true(row_with_body(timeline, "Bob Builder started a video call"));
+	g_assert_true(row_with_body(timeline, "Bob Builder joined the call"));
+
+	/* decline: MSC4310 referencing the ring */
+	g_assert_true(lattice_call_decline(call, &error));
+	g_assert_no_error(error);
+	g_assert_false(lattice_call_get_ringing(call));
+	TH_WAIT_UNTIL((decline = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM
+	                                                      "/send/org.matrix.msc4310.rtc.decline/")) != NULL);
+	g_assert_nonnull(strstr(decline->body, "$ring"));
+
+	/* Bob leaves: no more call in progress, the icon goes */
+	g_free(sync);
+	sync = g_strdup_printf(
+		"{\"next_batch\":\"s3\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_" TH_BOB "_" BOB_DEVICE "_m.call\","
+		"\"sender\":\"" TH_BOB "\",\"event_id\":\"$left\",\"origin_server_ts\":%" G_GINT64_FORMAT ",\"content\":{}}"
+		"],\"limited\":false}}}}}", now + 2);
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(!lattice_call_get_ongoing(call));
+	item = lattice_room_list_model_lookup(lattice_app_get_rooms(f.app), DM_ROOM);
+	g_assert_true((lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_CALL) == 0);
+	TH_WAIT_UNTIL(row_with_body(timeline, "Bob Builder left the call"));
+	fixture_clear(&f);
+}
+
+/* Starting a call in a direct chat rings the other side. */
+static void
+test_rtc_outgoing_ring(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GError) error = NULL;
+	const MockRequest *ring;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	lattice_call_set_media_enabled(call, FALSE);
+	g_assert_true(lattice_call_run_command(call, "videocall", NULL, NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_CONNECTED));
+	TH_WAIT_UNTIL((ring = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM
+	                                                   "/send/org.matrix.msc4075.rtc.notification/")) != NULL);
+	g_assert_nonnull(strstr(ring->body, "\"notification_type\":\"ring\""));
+	g_assert_nonnull(strstr(ring->body, TH_BOB));
+	g_assert_nonnull(strstr(ring->body, "\"m.call.intent\":\"video\""));
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+	fixture_clear(&f);
+}
+
+/* An encrypted room this session cannot encrypt for: refused, unless
+ * calls.allow_unencrypted is on AND the user confirmed this call. */
+static void
+test_rtc_unencrypted_refusal(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, TRUE);
+	call = lattice_app_get_call(f.app, ENC_ROOM);
+	g_assert_nonnull(call);
+	lattice_call_set_media_enabled(call, FALSE);
+	g_assert_true(lattice_call_get_encrypted(call));
+
+	/* secure default: refused, nothing published */
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_join_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_IDLE);
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/state/"));
+
+	/* the option on: it still asks, per call */
+	g_assert_true(lattice_config_set_boolean(f.config, "calls.allow_unencrypted", TRUE, &error));
+	g_assert_false(lattice_call_run_command(call, "call", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/state/"));
+
+	/* confirmed: an unencrypted call, and it says so */
+	lattice_call_confirm_unencrypted(call);
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_false(lattice_call_get_encrypted(call));
+	g_assert_cmpstr(lattice_call_get_encryption_label(call), ==, "Not encrypted: this session cannot encrypt calls");
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+
+	/* the confirmation was for that call only */
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	fixture_clear(&f);
+}
+
+/* calls.enabled off: no call buttons, nothing watched. */
+static void
+test_rtc_disabled(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GError) error = NULL;
+
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	if (!lattice_call_is_supported())
+	{
+		g_assert_false(lattice_call_get_available(call));
+		g_assert_false(lattice_call_check_join(call, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+		fixture_clear(&f);
+		return;
+	}
+	g_assert_true(lattice_call_get_available(call));
+	fixture_clear(&f);
+
+	/* the option is read when the rooms are set up (it needs a restart) */
+	memset(&f, 0, sizeof(f));
+	{
+		LatticeAccountManager *manager;
+		g_autofree gchar *sync = NULL;
+
+		f.th = th_server_new(FALSE);
+		f.sfu = mock_sfu_new();
+		f.config = th_config_new();
+		g_assert_true(lattice_config_set_boolean(f.config, "calls.enabled", FALSE, &error));
+		f.app = lattice_app_new(f.config);
+		manager = lattice_app_get_accounts(f.app);
+		f.dir = th_fresh_dir();
+		lattice_account_manager_set_data_dir(manager, f.dir);
+		lattice_account_manager_use_memory_secrets(manager);
+		f.account = th_login(f.th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+		sync = initial_sync();
+		th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+		th_spin(20);
+	}
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	g_assert_nonnull(call);
+	g_assert_false(lattice_call_get_available(call));
+	g_assert_cmpstr(lattice_call_get_unavailable_reason(call), ==, "Calls are turned off (calls.enabled)");
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	fixture_clear(&f);
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/calls/config", test_config);
+	g_test_add_func("/calls/demo/call", test_demo_call);
+	g_test_add_func("/calls/demo/ring", test_demo_ring);
+	g_test_add_func("/calls/demo/ring-timeout", test_ring_timeout);
+	g_test_add_func("/calls/rtc/join-participants-leave", test_rtc_join_leave);
+	g_test_add_func("/calls/rtc/incoming-ring-decline", test_rtc_incoming);
+	g_test_add_func("/calls/rtc/outgoing-ring", test_rtc_outgoing_ring);
+	g_test_add_func("/calls/rtc/unencrypted-refusal", test_rtc_unencrypted_refusal);
+	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
+	return g_test_run();
+}

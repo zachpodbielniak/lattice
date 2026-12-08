@@ -197,6 +197,12 @@ lattice_account_get_live_locations(
 	const gchar    *room_id
 );
 
+LatticeCall *
+lattice_account_get_call(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
 LatticeRoom *
 lattice_account_get_room(
 	LatticeAccount *self,

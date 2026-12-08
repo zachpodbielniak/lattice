@@ -1,0 +1,357 @@
+/* lattice-call-private.h - LatticeCall internals shared by the call sources
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A LatticeCall is drawn by the frontends and fed by one of two sources:
+ * the MatrixRTC glue (lattice-call-rtc.c, CALLS=1 only: matrix-glib's
+ * MatrixRtcSession watches the room, MatrixRtcCall joins it) or the
+ * offline demo (lattice-call-demo.c: synthetic participants, test-pattern
+ * video when GStreamer is built in).  lattice-call.c holds the decisions
+ * both share: availability, the encryption gate, one joined call per
+ * process, ringing and its timeout, the commands.
+ */
+
+#ifndef LATTICE_CALL_PRIVATE_H
+#define LATTICE_CALL_PRIVATE_H
+
+#ifndef LATTICE_COMPILATION
+#error "lattice-call-private.h is internal to liblattice."
+#endif
+
+#include "lattice.h"
+#include "matrix-glib.h"
+
+G_BEGIN_DECLS
+
+/* The longest name kept for a participant or caller, in characters. */
+#define LATTICE_CALL_NAME_MAX (64)
+
+/* How long the demo takes to "connect", in milliseconds. */
+#define LATTICE_CALL_DEMO_CONNECT_MS (300)
+
+typedef struct _LatticeCallRtc  LatticeCallRtc;
+typedef struct _LatticeCallDemo LatticeCallDemo;
+
+struct _LatticeCall
+{
+	GObject           parent_instance;
+
+	gchar            *room_id;
+	LatticeConfig    *config;          /* ref */
+	LatticeCallState  state;
+	LatticeCallIntent intent;
+	gchar            *error_message;
+	gboolean          ongoing;         /* someone else holds a membership */
+	gboolean          ringing;         /* an incoming ring for us is live */
+	gchar            *caller_id;
+	gchar            *caller_name;
+	gchar            *ring_event_id;
+	LatticeCallIntent ring_intent;
+	guint             ring_timeout_id;
+	gboolean          room_encrypted;
+	gboolean          encrypted;       /* the call is (or would be) end-to-end encrypted */
+	gboolean          is_direct;
+	gboolean          mic_muted;
+	gboolean          camera_enabled;
+	gboolean          media_enabled;
+	gboolean          unencrypted_confirmed;
+	GListStore       *participants;    /* LatticeCallParticipant */
+	GListStore       *microphones;     /* LatticeCallDevice, lazy */
+	GListStore       *cameras;         /* LatticeCallDevice, lazy */
+	gboolean          demo;
+	LatticeCallRtc   *rtc;             /* MatrixRTC glue, or NULL */
+	LatticeCallDemo  *demo_media;      /* the demo's pipelines, or NULL */
+};
+
+/* ── LatticeCall (lattice-call.c) ────────────────────────────────────── */
+
+G_GNUC_INTERNAL LatticeCall *
+lattice_call_new_internal(
+	const gchar   *room_id,
+	LatticeConfig *config,
+	gboolean       room_encrypted,
+	gboolean       is_direct
+);
+
+G_GNUC_INTERNAL void
+lattice_call_set_state_internal(
+	LatticeCall      *self,
+	LatticeCallState  state,
+	const gchar      *error_message
+);
+
+G_GNUC_INTERNAL void
+lattice_call_set_ongoing_internal(
+	LatticeCall *self,
+	gboolean     ongoing
+);
+
+G_GNUC_INTERNAL void
+lattice_call_set_encrypted_internal(
+	LatticeCall *self,
+	gboolean     room_encrypted,
+	gboolean     encrypted
+);
+
+G_GNUC_INTERNAL void
+lattice_call_start_ringing_internal(
+	LatticeCall       *self,
+	const gchar       *caller_id,
+	const gchar       *caller_name,
+	const gchar       *event_id,
+	LatticeCallIntent  intent,
+	gint64             expires_in_ms
+);
+
+G_GNUC_INTERNAL void
+lattice_call_stop_ringing_internal(
+	LatticeCall *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_set_mic_internal(
+	LatticeCall *self,
+	gboolean     muted
+);
+
+G_GNUC_INTERNAL void
+lattice_call_set_camera_internal(
+	LatticeCall *self,
+	gboolean     enabled
+);
+
+G_GNUC_INTERNAL void
+lattice_call_shutdown_internal(
+	LatticeCall *self
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_call_clean_name_internal(
+	const gchar *text
+);
+
+/* ── LatticeCallParticipant (lattice-call-participant.c) ─────────────── */
+
+G_GNUC_INTERNAL LatticeCallParticipant *
+lattice_call_participant_new_internal(
+	const gchar *key,
+	const gchar *user_id,
+	const gchar *device_id,
+	gboolean     is_local
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_call_participant_get_key_internal(
+	LatticeCallParticipant *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_participant_set_profile_internal(
+	LatticeCallParticipant *self,
+	const gchar            *display_name,
+	const gchar            *avatar_mxc
+);
+
+G_GNUC_INTERNAL void
+lattice_call_participant_set_media_internal(
+	LatticeCallParticipant *self,
+	gboolean                has_audio,
+	gboolean                has_video,
+	gboolean                audio_muted,
+	gboolean                video_muted,
+	gboolean                encrypted
+);
+
+G_GNUC_INTERNAL void
+lattice_call_participant_set_speaking_internal(
+	LatticeCallParticipant *self,
+	gboolean                speaking
+);
+
+G_GNUC_INTERNAL void
+lattice_call_participant_set_trust_internal(
+	LatticeCallParticipant *self,
+	LatticeTrustLevel       trust
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_call_participant_push_frame_internal(
+	LatticeCallParticipant *self,
+	GBytes                 *rgba,
+	guint                   width,
+	guint                   height,
+	guint                   stride
+);
+
+G_GNUC_INTERNAL void
+lattice_call_participant_clear_frame_internal(
+	LatticeCallParticipant *self
+);
+
+/* ── LatticeCallDevice (lattice-call-device.c) ───────────────────────── */
+
+G_GNUC_INTERNAL void
+lattice_call_device_set_selected_internal(
+	LatticeCallDevice *self,
+	gboolean           selected
+);
+
+G_GNUC_INTERNAL GObject *
+lattice_call_device_get_handle_internal(
+	LatticeCallDevice *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_device_set_handle_internal(
+	LatticeCallDevice *self,
+	GObject           *handle
+);
+
+/* ── the MatrixRTC glue (lattice-call-rtc.c; stubs when CALLS=0) ────── */
+
+G_GNUC_INTERNAL LatticeCallRtc *
+lattice_call_rtc_new(
+	LatticeCall    *call,
+	LatticeAccount *account,
+	MatrixClient   *client,
+	MatrixRoom     *room
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_free(
+	LatticeCallRtc *self
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_call_rtc_e2ee_available(
+	LatticeCallRtc *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_join(
+	LatticeCallRtc    *self,
+	LatticeCallIntent  intent,
+	gboolean           allow_unencrypted,
+	GTask             *task
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_leave(
+	LatticeCallRtc *self,
+	GTask          *task
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_set_microphone_muted(
+	LatticeCallRtc *self,
+	gboolean        muted
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_set_camera_enabled(
+	LatticeCallRtc *self,
+	gboolean        enabled
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_call_rtc_decline(
+	LatticeCallRtc  *self,
+	const gchar     *event_id,
+	GError         **error
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_list_devices(
+	LatticeCallRtc *self,
+	GListStore     *microphones,
+	GListStore     *cameras
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_call_rtc_select_device(
+	LatticeCallRtc     *self,
+	LatticeCallDevice  *device,
+	GError            **error
+);
+
+/* ── the demo (lattice-call-demo.c) ──────────────────────────────────── */
+
+typedef struct
+{
+	const gchar *user_id;
+	const gchar *name;
+	const gchar *avatar_mxc;
+	const gchar *pattern;   /* videotestsrc pattern, or NULL: camera off */
+	gboolean     audio_muted;
+	gboolean     speaking;
+} LatticeCallDemoPerson;
+
+G_GNUC_INTERNAL LatticeCall *
+lattice_call_new_demo_internal(
+	const gchar                 *room_id,
+	LatticeConfig               *config,
+	gboolean                     room_encrypted,
+	gboolean                     is_direct,
+	const LatticeCallDemoPerson *people,
+	guint                        n_people
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_free(
+	LatticeCallDemo *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_join(
+	LatticeCall       *call,
+	LatticeCallIntent  intent,
+	GTask             *task
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_leave(
+	LatticeCall *call,
+	GTask       *task
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_set_camera_enabled(
+	LatticeCall *call,
+	gboolean     enabled
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_list_devices(
+	GListStore *microphones,
+	GListStore *cameras
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_ring(
+	LatticeCall *call,
+	const gchar *caller_id,
+	const gchar *caller_name
+);
+
+G_GNUC_INTERNAL LatticeCall *
+lattice_call_get_joined_internal(void);
+
+/* lattice-demo-source.c: the demo's calls */
+G_GNUC_INTERNAL LatticeCall *
+lattice_demo_source_get_call_internal(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	LatticeConfig     *config
+);
+
+G_GNUC_INTERNAL LatticeCall *
+lattice_demo_source_ring_internal(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	LatticeConfig     *config
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_CALL_PRIVATE_H */

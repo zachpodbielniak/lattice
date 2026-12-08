@@ -240,6 +240,32 @@ Sticker and custom emoji packs (MSC2545 im.ponies.* packs plus local packs).
 - =stickers.max_size_kb= :: Largest sticker image accepted on import, in KiB.
   - Type: integer 16..8192; default =512=
 
+* =calls=
+
+MatrixRTC voice and video calls (Element Call compatible; needs a build with CALLS=1).
+
+- =calls.enabled= :: Offer calls and show incoming ones. Off: no call buttons, no ringing, no call sessions.
+  - Type: boolean; default =true=
+  - Takes effect after a restart
+
+- =calls.default_camera_on= :: Turn the camera on when accepting or joining a call. The camera never starts by itself otherwise.
+  - Type: boolean; default =false=
+
+- =calls.ring_timeout= :: How long an incoming call rings before it counts as missed, in seconds.
+  - Type: integer 10..120; default =60=
+
+- =calls.allow_unencrypted= :: Allow joining a call in an encrypted room when this session cannot encrypt it (asked per call).
+  - Type: boolean; default =false=
+  - Security-relevant: loosening it asks for confirmation
+
+- =calls.audio_device= :: Microphone to use, by name as the device list shows it. Empty: the system default.
+  - Type: string; default =""=
+  - Optional; example =Built-in Audio Analog Stereo=
+
+- =calls.video_device= :: Camera to use, by name as the device list shows it. Empty: the system default.
+  - Type: string; default =""=
+  - Optional; example =Integrated Camera=
+
 * =logging=
 
 Diagnostics. Logs never contain tokens, keys or message content.

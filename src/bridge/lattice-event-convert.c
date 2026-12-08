@@ -20,7 +20,10 @@
  *                                     TRUE) once matrix-glib attached it,
  *                                     else ENCRYPTED_UNDECRYPTABLE
  *   m.poll.start (and unstable)       POLL, the question as body
- *   m.call.member                     CALL, "joined / left the call"
+ *   m.call.member (and MSC3401)       CALL, "joined / left the call"
+ *   org.matrix.msc4075.rtc.notification
+ *                                     CALL, "started a (video) call"
+ *   org.matrix.msc4310.rtc.decline    CALL, "declined the call"
  *   redacted events                   REDACTED
  *   state events                      STATE with a human summary: always
  *                                     for membership, name, topic, avatar,
@@ -243,6 +246,34 @@ member_summary(
 }
 
 /*
+ * lattice_convert_call_summary:
+ *
+ * The line for a MatrixRTC call notification (MSC4075: "Alice started a
+ * video call") or decline (MSC4310: "Bob declined the call"), or NULL for
+ * any other event.  The intent is read from the content; anything but
+ * "video" counts as a voice call.
+ */
+gchar *
+lattice_convert_call_summary(
+	MatrixRoom  *room,
+	MatrixEvent *event
+){
+	const gchar *type;
+	JsonObject *content;
+	g_autofree gchar *sender = NULL;
+
+	type = matrix_event_get_event_type(event);
+	if (g_strcmp0(type, LATTICE_CALL_NOTIFICATION_TYPE) != 0 && g_strcmp0(type, LATTICE_CALL_DECLINE_TYPE) != 0)
+		return NULL;
+	content = matrix_event_get_content(event);
+	sender = lattice_convert_sender_name(room, matrix_event_get_sender(event));
+	if (g_strcmp0(type, LATTICE_CALL_DECLINE_TYPE) == 0)
+		return g_strdup_printf("%s declined the call", sender);
+	return g_strdup_printf("%s started a %scall", sender,
+	                       g_strcmp0(json_string(content, "m.call.intent"), "video") == 0 ? "video " : "");
+}
+
+/*
  * lattice_convert_state_summary:
  *
  * One line of plain text for a state event, or NULL when the event is
@@ -268,7 +299,7 @@ lattice_convert_state_summary(
 	{
 		if (matrix_call_member_event_is_active(MATRIX_CALL_MEMBER_EVENT(event)))
 			return g_strdup_printf("%s joined the call", sender);
-		return show_hidden ? g_strdup_printf("%s left the call", sender) : NULL;
+		return g_strdup_printf("%s left the call", sender);
 	}
 	if (g_strcmp0(type, "m.room.name") == 0)
 	{
@@ -577,6 +608,16 @@ lattice_convert_event(
 		return data;
 	}
 
+	/* MatrixRTC ringing and declines: who started the call, who said no */
+	summary = lattice_convert_call_summary(room, effective);
+	if (summary != NULL)
+	{
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_CALL);
+		lattice_event_data_set_body(data, summary, NULL);
+		lattice_convert_verification(event, data);
+		return data;
+	}
+
 	/* an event type lattice does not draw */
 	if (!show_hidden)
 		return NULL;
@@ -663,7 +704,7 @@ lattice_convert_preview(
 		return g_strdup_printf("%s: Poll: %s", who, line);
 	}
 	if (!MATRIX_IS_MESSAGE_EVENT(effective))
-		return NULL;
+		return lattice_convert_call_summary(room, effective);
 
 	what = NULL;
 	switch (kind_for_msgtype(MATRIX_MESSAGE_EVENT(effective)))

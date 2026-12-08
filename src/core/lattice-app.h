@@ -17,6 +17,7 @@
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-chat-controller.h"
 #include "model/lattice-draft-store.h"
+#include "call/lattice-call.h"
 
 G_BEGIN_DECLS
 
@@ -154,6 +155,23 @@ lattice_app_get_timeline(
 
 GListModel *
 lattice_app_get_members(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+LatticeCall *
+lattice_app_get_call(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+LatticeCall *
+lattice_app_get_active_call(
+	LatticeApp *self
+);
+
+gboolean
+lattice_app_demo_ring(
 	LatticeApp  *self,
 	const gchar *room_id
 );

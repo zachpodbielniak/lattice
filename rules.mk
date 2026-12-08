@@ -20,7 +20,7 @@ FORCE:
 $(BUILD_FLAGS_STAMP): FORCE
 	@mkdir -p $(OUTDIR)
 	@printf '%s\n' "CC=$(CC)" "LIB_CFLAGS=$(LIB_CFLAGS)" "CLIENT=$(CLIENT_ALL_CFLAGS)" \
-		"GTK=$(GTK)" "TUI=$(TUI)" "GST=$(GST)" > $@.tmp
+		"GTK=$(GTK)" "TUI=$(TUI)" "GST=$(GST)" "CALLS=$(CALLS)" > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
@@ -40,7 +40,7 @@ TEST_MATRIX_CFLAGS = -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT)
 $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) -MMD -MP -Itests \
 		-DLATTICE_TEST_FIXTURES='"$(CURDIR)/tests/fixtures"' -DLATTICE_SRCDIR='"$(CURDIR)"' \
-		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
+		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
 		$(LIB_PKG_LIBS) $(LDFLAGS_SAN)
 
 # The integration test (tests/integration/) is a pure liblattice consumer:
@@ -48,7 +48,7 @@ $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 # <lattice.h> can be used.  One directory deeper, hence $$ORIGIN/../..
 $(INTEGRATION_BIN): tests/integration/test-synapse.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' -L$(OUTDIR) -l:$(LIB_SONAME) \
+	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) \
 		-l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(LDFLAGS_SAN)
 
 .PHONY: clean  ## Remove this build type's output (deps kept)
@@ -77,6 +77,6 @@ help:
 		for (j = 1; j <= n; j++) { if (t[j] == "" || t[j] ~ /\$$/ || seen[t[j]]++) continue; \
 		printf "  %-17s %s\n", t[j], (desc == "" ? "(undocumented)" : desc); } }' Makefile rules.mk
 	@echo ""
-	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 PREFIX=/path"
+	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 CALLS=0|1 PREFIX=/path"
 
 -include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)

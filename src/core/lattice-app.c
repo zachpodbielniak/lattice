@@ -16,6 +16,7 @@
 
 #include "lattice.h"
 #include "security/lattice-security-private.h"
+#include "call/lattice-call-private.h"
 
 /**
  * LatticeApp:
@@ -63,6 +64,7 @@ enum
 	SIGNAL_PLUGIN_SEND_MESSAGE,
 	SIGNAL_PLUGIN_NOTIFICATION,
 	SIGNAL_ROOMS_CHANGED,
+	SIGNAL_INCOMING_CALL,
 	N_SIGNALS
 };
 
@@ -312,6 +314,18 @@ lattice_app_class_init(
 	 */
 	signals[SIGNAL_ROOMS_CHANGED] = g_signal_new("rooms-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticeApp::incoming-call:
+	 * @self: the app
+	 * @call: the #LatticeCall that rings (#LatticeCall:ringing)
+	 *
+	 * A call rings for us in one of the active account's rooms (an MSC4075
+	 * ring naming us, in a room without our session in the call).
+	 * Frontends show an accept / decline prompt until the call stops
+	 * ringing (notify::ringing: answered, declined, missed or hung up).
+	 */
+	signals[SIGNAL_INCOMING_CALL] = g_signal_new("incoming-call", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             NULL, NULL, NULL, G_TYPE_NONE, 1, LATTICE_TYPE_CALL);
 }
 
 static void
@@ -860,6 +874,80 @@ lattice_app_get_live_locations(
 }
 
 /**
+ * lattice_app_get_call:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ *
+ * The room's call (made on first use and kept): whether one is going
+ * on, whether it rings, and this session's part in it.  Every joined
+ * room has one; lattice_call_get_available() says whether call buttons
+ * are offered.
+ *
+ * Returns: (transfer none) (nullable): the call, %NULL for an unknown
+ *   room, an invitation or a space
+ */
+LatticeCall *
+lattice_app_get_call(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	if (self->demo != NULL)
+		return lattice_demo_source_get_call_internal(self->demo, room_id, self->config);
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_call(account, room_id) : NULL;
+}
+
+/**
+ * lattice_app_get_active_call:
+ * @self: a #LatticeApp
+ *
+ * The call this process is in (connecting, connected or reconnecting);
+ * there is at most one.
+ *
+ * Returns: (transfer none) (nullable): the joined call, or %NULL
+ */
+LatticeCall *
+lattice_app_get_active_call(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	return lattice_call_get_joined_internal();
+}
+
+/**
+ * lattice_app_demo_ring:
+ * @self: a #LatticeApp
+ * @room_id: a demo room
+ *
+ * The offline demo only: makes @room_id's call ring as if its first
+ * other member called, and emits #LatticeApp::incoming-call.  For
+ * screenshots and trying the prompt; does nothing for a real account.
+ *
+ * Returns: %TRUE if the call now rings
+ */
+gboolean
+lattice_app_demo_ring(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeCall *call;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	if (self->demo == NULL || room_id == NULL)
+		return FALSE;
+	call = lattice_demo_source_ring_internal(self->demo, room_id, self->config);
+	if (call == NULL || !lattice_call_get_ringing(call))
+		return FALSE;
+	g_signal_emit(self, signals[SIGNAL_INCOMING_CALL], 0, call);
+	return TRUE;
+}
+
+/**
  * lattice_app_get_chat_controller:
  * @self: a #LatticeApp
  * @room_id: a room id
@@ -1191,6 +1279,16 @@ on_account_rooms_changed(
 
 /* Follows the active account: its sync state and its room list. */
 static void
+on_account_incoming_call(
+	LatticeAccount *account,
+	LatticeCall    *call,
+	gpointer        user_data
+){
+	(void)account;
+	g_signal_emit(user_data, signals[SIGNAL_INCOMING_CALL], 0, call);
+}
+
+static void
 on_active_account_changed(
 	GObject    *object,
 	GParamSpec *pspec,
@@ -1210,6 +1308,7 @@ on_active_account_changed(
 	{
 		g_signal_connect(active, "notify::sync-state", G_CALLBACK(on_account_sync_state), self);
 		g_signal_connect(active, "rooms-changed", G_CALLBACK(on_account_rooms_changed), self);
+		g_signal_connect(active, "incoming-call", G_CALLBACK(on_account_incoming_call), self);
 	}
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE_ACCOUNT]);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATE]);

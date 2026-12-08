@@ -62,6 +62,17 @@ lattice_convert_is_message(
 	MatrixEvent *event
 );
 
+/* MatrixRTC event types drawn as call rows (the same strings as
+ * matrix-glib's RTC library; spelled here so a CALLS=0 build draws them). */
+#define LATTICE_CALL_NOTIFICATION_TYPE "org.matrix.msc4075.rtc.notification"
+#define LATTICE_CALL_DECLINE_TYPE      "org.matrix.msc4310.rtc.decline"
+
+G_GNUC_INTERNAL gchar *
+lattice_convert_call_summary(
+	MatrixRoom  *room,
+	MatrixEvent *event
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_convert_clean_line(
 	const gchar *text,

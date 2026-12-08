@@ -57,6 +57,7 @@
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
 #include "security/lattice-security-private.h"
+#include "call/lattice-call-private.h"
 
 #include <string.h>
 
@@ -92,6 +93,9 @@ typedef struct
 	GPtrArray            *warnings;        /* LatticeEventData: identity-reset rows */
 	LatticeBridgeThreads *threads;         /* the room's threads (lattice-bridge-threads.c) */
 	LatticeBridgePolls   *polls;           /* polls and live locations (lattice-bridge-polls.c) */
+	LatticeCall          *call;            /* the room's call (src/call/) */
+	gulong                call_ongoing_id;
+	gulong                call_ringing_id;
 } RoomBridge;
 
 struct _LatticeMatrixBridge
@@ -129,6 +133,7 @@ struct _LatticeMatrixBridge
 G_DEFINE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, G_TYPE_OBJECT)
 
 static void room_bridge_update_list(RoomBridge *rb);
+static void room_bridge_update_call(RoomBridge *rb);
 static void on_controller_gone(gpointer data, GObject *where);
 static LatticeTrustLevel user_trust(LatticeMatrixBridge *self, const gchar *user_id);
 static LatticeTrustLevel room_trust(RoomBridge *rb);
@@ -200,6 +205,25 @@ lookup_room(
 	if (room_id == NULL)
 		return NULL;
 	return g_hash_table_lookup(self->room_bridges, room_id);
+}
+
+/*
+ * lattice_matrix_bridge_get_call:
+ *
+ * The room's LatticeCall, or NULL for an unknown room or a space.
+ */
+LatticeCall *
+lattice_matrix_bridge_get_call(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	RoomBridge *rb;
+
+	rb = (room_id != NULL) ? g_hash_table_lookup(self->room_bridges, room_id) : NULL;
+	if (rb == NULL || matrix_room_is_space(rb->room) ||
+	    matrix_room_get_membership(rb->room) == MATRIX_MEMBERSHIP_INVITE)
+		return NULL;
+	return rb->call;
 }
 
 /*
@@ -1557,6 +1581,63 @@ spaces_of(
 }
 
 /* Publishes the room's LatticeRoomData. */
+/* ── calls ───────────────────────────────────────────────────────────── */
+
+static void
+on_call_ongoing(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	room_bridge_update_list(user_data);
+}
+
+static void
+on_call_ringing(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	RoomBridge *rb;
+
+	(void)pspec;
+	rb = user_data;
+	if (lattice_call_get_ringing(LATTICE_CALL(object)))
+		lattice_account_emit_incoming_call_internal(rb->bridge->account, LATTICE_CALL(object));
+}
+
+/*
+ * room_bridge_update_call:
+ *
+ * Keeps the room's LatticeCall in step with the room: encryption and
+ * direct-chat state while not joined, and the MatrixRTC watcher once the
+ * room is joined (never for spaces or invitations, never with
+ * calls.enabled off or in a CALLS=0 build).
+ */
+static void
+room_bridge_update_call(
+	RoomBridge *rb
+){
+	LatticeCall *call;
+	gboolean encrypted;
+
+	call = rb->call;
+	if (call == NULL)
+		return;
+	encrypted = matrix_room_is_encrypted(rb->room);
+	if (!lattice_call_get_joined(call))
+	{
+		call->is_direct = matrix_room_is_direct(rb->room);
+		lattice_call_set_encrypted_internal(call, encrypted, encrypted);
+	}
+	if (call->rtc == NULL && lattice_call_is_supported() && !matrix_room_is_space(rb->room) &&
+	    matrix_room_get_membership(rb->room) == MATRIX_MEMBERSHIP_JOIN &&
+	    lattice_config_get_boolean(rb->bridge->config, "calls.enabled"))
+		call->rtc = lattice_call_rtc_new(call, rb->bridge->account, rb->bridge->client, rb->room);
+}
+
 static void
 room_bridge_update_list(
 	RoomBridge *rb
@@ -1637,6 +1718,9 @@ room_bridge_update_list(
 			break;
 		}
 	}
+	room_bridge_update_call(rb);
+	if (rb->call != NULL && lattice_call_get_ongoing(rb->call))
+		flags |= LATTICE_ROOM_FLAGS_CALL;
 	lattice_room_data_set_flags(data, flags);
 	spaces = spaces_of(self, rb);
 	lattice_room_data_set_spaces(data, (const gchar * const *)spaces);
@@ -1757,6 +1841,13 @@ room_bridge_free(
 	g_clear_pointer(&rb->warnings, g_ptr_array_unref);
 	g_clear_pointer(&rb->threads, lattice_bridge_threads_free);
 	g_clear_pointer(&rb->polls, lattice_bridge_polls_free);
+	if (rb->call != NULL)
+	{
+		g_clear_signal_handler(&rb->call_ongoing_id, rb->call);
+		g_clear_signal_handler(&rb->call_ringing_id, rb->call);
+		lattice_call_shutdown_internal(rb->call);
+		g_clear_object(&rb->call);
+	}
 	g_clear_object(&rb->timeline);
 	g_clear_object(&rb->members);
 	g_clear_object(&rb->mmembers);
@@ -1805,6 +1896,10 @@ add_room(
 	g_hash_table_insert(self->room_bridges, g_strdup(rb->room_id), rb);
 	rb->threads = lattice_bridge_threads_new(self, room);
 	rb->polls = lattice_bridge_polls_new(self->account, room, own_user_id(self));
+	rb->call = lattice_call_new_internal(rb->room_id, self->config, matrix_room_is_encrypted(room),
+	                                     matrix_room_is_direct(room));
+	rb->call_ongoing_id = g_signal_connect(rb->call, "notify::ongoing", G_CALLBACK(on_call_ongoing), rb);
+	rb->call_ringing_id = g_signal_connect(rb->call, "notify::ringing", G_CALLBACK(on_call_ringing), rb);
 	rb->items_id = g_signal_connect(rb->mtimeline, "items-changed", G_CALLBACK(on_timeline_items_changed), rb);
 	rb->notify_id = g_signal_connect(room, "notify", G_CALLBACK(on_room_notify), rb);
 	rb->receipts_id = g_signal_connect(room, "receipts-changed", G_CALLBACK(on_receipts_changed), rb);

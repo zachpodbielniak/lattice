@@ -90,7 +90,12 @@ LIB_SOURCES = \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
 	src/bridge/lattice-event-convert.c \
-	src/bridge/lattice-matrix-bridge.c
+	src/bridge/lattice-matrix-bridge.c \
+	src/call/lattice-call-device.c \
+	src/call/lattice-call-participant.c \
+	src/call/lattice-call.c \
+	src/call/lattice-call-rtc.c \
+	src/call/lattice-call-demo.c
 
 PUBLIC_HEADERS = \
 	src/lattice.h \
@@ -152,7 +157,10 @@ PUBLIC_HEADERS = \
 	src/account/lattice-space.h \
 	src/account/lattice-room-preview.h \
 	src/account/lattice-moderation.h \
-	src/export/lattice-export.h
+	src/export/lattice-export.h \
+	src/call/lattice-call-device.h \
+	src/call/lattice-call-participant.h \
+	src/call/lattice-call.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
                     $(OUTDIR)/lattice-tallow-host.h
@@ -231,6 +239,9 @@ $(YAML_GLIB_LIB): FORCE
 $(MATRIX_GLIB_SO): FORCE
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
 
+# CALLS=1: the MatrixRTC library comes out of the same sub-make (RTC=1).
+$(MATRIX_GLIB_RTC_SO): $(MATRIX_GLIB_SO)
+
 # The Tallow runtime and the suet VM archives (SUET=1 only), always built
 # release and without the runtime's optional features (GMP, libdex, Lua,
 # libgccjit), so the archives need nothing but GLib, libffi and girepository.
@@ -239,6 +250,9 @@ $(TALLOW_SUET_LIB) $(TALLOW_RT_LIB) &: FORCE
 
 # The shared dependency lives beside our outputs so `$ORIGIN` finds it.
 $(OUTDIR)/libmatrix-glib-1.0.so.0: $(MATRIX_GLIB_SO) | $(OBJ_DIRS_STAMP)
+	cp -L $< $@
+
+$(OUTDIR)/libmatrix-glib-rtc-1.0.so.0: $(MATRIX_GLIB_RTC_SO) | $(OBJ_DIRS_STAMP)
 	cp -L $< $@
 
 .PHONY: deps  ## Build the vendored dependencies
@@ -253,6 +267,7 @@ $(LIB_STATIC): $(LIB_OBJECTS)
 # with a consumer's own copy; matrix-glib stays a shared library so the
 # Matrix GTypes exist once per process.
 $(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0 \
+               $(if $(filter 1,$(CALLS)),$(OUTDIR)/libmatrix-glib-rtc-1.0.so.0) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB))
 	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -Wl,--exclude-libs,libyaml-glib-1.0.a \
 		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LIB_LDFLAGS)
@@ -272,7 +287,7 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # encrypted store crashes.
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED)
 	$(CC) -o $@ $(CLIENT_OBJECTS) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie -Wl,-rpath,'$$ORIGIN' \
-		-L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(CLIENT_LIBS)
+		-Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(CLIENT_LIBS)
 
 # ── generated config files ─────────────────────────────────────────────
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
@@ -511,6 +526,9 @@ install: all
 	ln -sf $(notdir $(LIB_SHARED)) $(DESTDIR)$(LIBDIR)/$(LIB_SONAME)
 	ln -sf $(LIB_SONAME) $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).so
 	install -m 0755 $(OUTDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(LIBDIR)/
+ifeq ($(CALLS),1)
+	install -m 0755 $(OUTDIR)/libmatrix-glib-rtc-1.0.so.0 $(DESTDIR)$(LIBDIR)/
+endif
 	install -m 0644 $(LIB_STATIC) $(PC_FILE:%=%) $(DESTDIR)$(LIBDIR)/
 	mv -f $(DESTDIR)$(LIBDIR)/$(notdir $(PC_FILE)) $(DESTDIR)$(PKGCONFIGDIR)/
 	cd src && for h in $(patsubst src/%,%,$(PUBLIC_HEADERS)); do \
@@ -528,7 +546,8 @@ endif
 .PHONY: uninstall  ## Remove what install put under PREFIX
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/lattice $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).* \
-		$(DESTDIR)$(LIBDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(PKGCONFIGDIR)/$(notdir $(PC_FILE))
+		$(DESTDIR)$(LIBDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(LIBDIR)/libmatrix-glib-rtc-1.0.so.0 \
+		$(DESTDIR)$(PKGCONFIGDIR)/$(notdir $(PC_FILE))
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
 	rm -f $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE)) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
 

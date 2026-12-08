@@ -54,6 +54,13 @@ G_BEGIN_DECLS
 #define LATTICE_DEMO_ROOM_ID "!lattice-dev:lattice.demo"
 
 /**
+ * LATTICE_DEMO_CALL_ROOM_ID:
+ *
+ * The demo room with a call in progress ("Design sync").
+ */
+#define LATTICE_DEMO_CALL_ROOM_ID "!design:lattice.demo"
+
+/**
  * LATTICE_DEMO_ACK_DELAY_MS:
  *
  * How long the demo "server" takes to confirm a message.

@@ -32,6 +32,7 @@
 #include "sticker/lattice-sticker-private.h"
 #include "model/lattice-demo-threads-private.h"
 #include "model/lattice-demo-polls-private.h"
+#include "call/lattice-call-private.h"
 
 #include <math.h>
 #include <string.h>
@@ -92,6 +93,7 @@ struct _LatticeDemoSource
 	LatticeDemoPolls     *polls;      /* polls, locations, live shares (lattice-demo-polls.c) */
 	guint                 next_event;
 	GListStore           *emotes;     /* LatticeStickerPack: the demo's custom emoji, on demand */
+	GHashTable           *calls;      /* room id -> LatticeCall, on demand */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDemoSource, lattice_demo_source, G_TYPE_OBJECT)
@@ -484,6 +486,7 @@ fill_rooms(
 	static const DemoUser *const weekend[] = { &user_you, &user_carol, &user_dana, NULL };
 	static const DemoUser *const releases[] = { &user_you, &user_ci, NULL };
 	static const DemoUser *const gtk[] = { &user_you, &user_eve, NULL };
+	static const DemoUser *const design[] = { &user_you, &user_alice, &user_carol, &user_eve, NULL };
 	LatticeTimelineModel *tl;
 	const gint64 min = 60 * 1000;
 
@@ -577,6 +580,31 @@ fill_rooms(
 	publish_room(self, "!releases:lattice.demo", yesterday - 600 * min,
 	             "CI Bot: lattice 0.2.0 released: rendering and chat view-models", 0, 0);
 
+	/* a call in progress (lattice-call-demo.c plays its participants) */
+	tl = add_room(self, LATTICE_DEMO_CALL_ROOM_ID, "Design sync", NULL, "Weekly design review",
+	              LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_VERIFIED | LATTICE_ROOM_FLAGS_CALL, design);
+	post(tl, message("$d-1", &user_carol, today + span * 22 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Mockups for the call grid are in the shared folder.", TRUE));
+	post(tl, message("$d-2", &user_eve, today + span * 24 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Rounded tiles and a name pill, nice. Let's talk it through.", TRUE));
+	{
+		LatticeEventData *data;
+
+		data = message("$d-3", &user_alice, today + span * 26 / 100, LATTICE_TIMELINE_ITEM_KIND_CALL, NULL, TRUE);
+		lattice_event_data_set_body(data, "Alice Chen started a video call", NULL);
+		post(tl, data);
+		data = message("$d-4", &user_carol, today + span * 26 / 100 + min, LATTICE_TIMELINE_ITEM_KIND_CALL, NULL,
+		               TRUE);
+		lattice_event_data_set_body(data, "Carol Diaz joined the call", NULL);
+		post(tl, data);
+		data = message("$d-5", &user_eve, today + span * 26 / 100 + 2 * min, LATTICE_TIMELINE_ITEM_KIND_CALL, NULL,
+		               TRUE);
+		lattice_event_data_set_body(data, "Eve Novak joined the call", NULL);
+		post(tl, data);
+	}
+	publish_room(self, LATTICE_DEMO_CALL_ROOM_ID, today + span * 26 / 100 + 2 * min, "Eve Novak joined the call",
+	             0, 0);
+
 	add_demo_spaces(self, yesterday - 30 * min);
 }
 
@@ -595,6 +623,7 @@ lattice_demo_source_dispose(
 	g_clear_pointer(&self->members, g_hash_table_unref);
 	g_clear_pointer(&self->room_data, g_hash_table_unref);
 	g_clear_pointer(&self->details, g_hash_table_unref);
+	g_clear_pointer(&self->calls, g_hash_table_unref);
 	g_clear_pointer(&self->threads, lattice_demo_threads_free);
 	g_object_set_data(object, "lattice-demo-polls", NULL);
 	g_clear_pointer(&self->polls, lattice_demo_polls_free);
@@ -618,6 +647,7 @@ lattice_demo_source_init(
 	self->timelines = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->details = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->calls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->threads = lattice_demo_threads_new(LATTICE_DEMO_OWN_USER_ID);
 	self->polls = lattice_demo_polls_new(LATTICE_DEMO_OWN_USER_ID);
 }
@@ -1196,4 +1226,82 @@ lattice_demo_source_get_live_locations(
 	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
 	g_return_val_if_fail(room_id != NULL, NULL);
 	return lattice_demo_polls_get_live(self->polls, room_id);
+}
+
+/* ── calls (lattice-call-demo.c) ─────────────────────────────────────── */
+
+/* The people already in the demo's call (Design sync). */
+static const LatticeCallDemoPerson demo_call_people[] = {
+	{ "@alice:lattice.demo", "Alice Chen", "mxc://lattice.demo/avatar-alice", "ball", FALSE, TRUE },
+	{ "@eve:matrix.org", "Eve Novak", NULL, "smpte", TRUE, FALSE },
+	{ "@carol:lattice.demo", "Carol Diaz", "mxc://lattice.demo/avatar-carol", NULL, FALSE, FALSE },
+};
+
+/*
+ * lattice_demo_source_get_call_internal:
+ *
+ * The demo room's LatticeCall, made on first use with @config: Design
+ * sync has three people in it; every other room starts empty (joining
+ * shows "waiting for others").  NULL for a room the demo does not have.
+ */
+LatticeCall *
+lattice_demo_source_get_call_internal(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	LatticeConfig     *config
+){
+	LatticeCall *call;
+	LatticeRoomData *data;
+	gboolean with_people;
+
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	call = g_hash_table_lookup(self->calls, room_id);
+	if (call != NULL)
+		return call;
+	data = g_hash_table_lookup(self->room_data, room_id);
+	if (data == NULL || (data->flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE)) != 0)
+		return NULL;
+	with_people = g_strcmp0(room_id, LATTICE_DEMO_CALL_ROOM_ID) == 0;
+	call = lattice_call_new_demo_internal(room_id, config, (data->flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0,
+	                                      (data->flags & LATTICE_ROOM_FLAGS_DM) != 0,
+	                                      with_people ? demo_call_people : NULL,
+	                                      with_people ? G_N_ELEMENTS(demo_call_people) : 0);
+	g_hash_table_insert(self->calls, g_strdup(room_id), call);
+	return call;
+}
+
+/*
+ * lattice_demo_source_ring_internal:
+ *
+ * Makes @room_id's call ring as if its first other member called (a video
+ * call).  Returns the call, or NULL.
+ */
+LatticeCall *
+lattice_demo_source_ring_internal(
+	LatticeDemoSource *self,
+	const gchar       *room_id,
+	LatticeConfig     *config
+){
+	LatticeCall *call;
+	GListStore *members;
+	guint i;
+	guint n;
+
+	call = lattice_demo_source_get_call_internal(self, room_id, config);
+	members = g_hash_table_lookup(self->members, room_id);
+	if (call == NULL || members == NULL)
+		return NULL;
+	n = g_list_model_get_n_items(G_LIST_MODEL(members));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(G_LIST_MODEL(members), i);
+
+		if (g_strcmp0(lattice_member_get_user_id(m), LATTICE_DEMO_OWN_USER_ID) == 0)
+			continue;
+		lattice_call_demo_ring(call, lattice_member_get_user_id(m), lattice_member_get_display_name(m));
+		return call;
+	}
+	return NULL;
 }

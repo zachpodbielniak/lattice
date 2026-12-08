@@ -31,6 +31,8 @@ G_BEGIN_DECLS
  *   verified
  * @LATTICE_ROOM_FLAGS_IDENTITY_CHANGED: a member's encryption identity was
  *   reset
+ * @LATTICE_ROOM_FLAGS_CALL: a call is in progress (someone holds a
+ *   MatrixRTC membership)
  *
  * Room properties, combined bitwise.  Values are append-only.
  */
@@ -45,7 +47,8 @@ typedef enum /*< flags >*/
 	LATTICE_ROOM_FLAGS_SPACE        = 1 << 5,
 	LATTICE_ROOM_FLAGS_UNVERIFIED   = 1 << 6,
 	LATTICE_ROOM_FLAGS_VERIFIED     = 1 << 7,
-	LATTICE_ROOM_FLAGS_IDENTITY_CHANGED = 1 << 8
+	LATTICE_ROOM_FLAGS_IDENTITY_CHANGED = 1 << 8,
+	LATTICE_ROOM_FLAGS_CALL         = 1 << 9
 } LatticeRoomFlags;
 
 GType

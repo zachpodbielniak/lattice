@@ -300,6 +300,34 @@ stickers:
   max_size_kb: 512
 
 # ────────────────────────────────────────────────────────────────────
+# MatrixRTC voice and video calls (Element Call compatible; needs a build with CALLS=1).
+calls:
+
+  # Offer calls and show incoming ones. Off: no call buttons, no ringing, no call sessions.
+  # type: boolean, default: true
+  enabled: true
+
+  # Turn the camera on when accepting or joining a call. The camera never starts by itself otherwise.
+  # type: boolean, default: false
+  default_camera_on: false
+
+  # How long an incoming call rings before it counts as missed, in seconds.
+  # type: integer 10..120, default: 60
+  ring_timeout: 60
+
+  # Allow joining a call in an encrypted room when this session cannot encrypt it (asked per call).
+  # type: boolean, default: false
+  allow_unencrypted: false
+
+  # Microphone to use, by name as the device list shows it. Empty: the system default.
+  # type: string, default: ""
+  # audio_device: "Built-in Audio Analog Stereo"
+
+  # Camera to use, by name as the device list shows it. Empty: the system default.
+  # type: string, default: ""
+  # video_device: "Integrated Camera"
+
+# ────────────────────────────────────────────────────────────────────
 # Diagnostics. Logs never contain tokens, keys or message content.
 logging:
 

@@ -124,6 +124,7 @@ enum
 	SIGNAL_TYPING_CHANGED,
 	SIGNAL_ROOMS_CHANGED,
 	SIGNAL_ROOM_JOINED,
+	SIGNAL_INCOMING_CALL,
 	N_SIGNALS
 };
 
@@ -430,6 +431,16 @@ lattice_account_class_init(
 	 */
 	signals[SIGNAL_ROOM_JOINED] = g_signal_new("room-joined", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                           NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+	/**
+	 * LatticeAccount::incoming-call:
+	 * @self: the account
+	 * @call: the #LatticeCall that rings
+	 *
+	 * A call rings for this account (see #LatticeApp::incoming-call,
+	 * which relays it for the active account).
+	 */
+	signals[SIGNAL_INCOMING_CALL] = g_signal_new("incoming-call", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             NULL, NULL, NULL, G_TYPE_NONE, 1, LATTICE_TYPE_CALL);
 }
 
 static void
@@ -493,6 +504,14 @@ lattice_account_emit_typing_changed_internal(
 	const gchar    *room_id
 ){
 	g_signal_emit(self, signals[SIGNAL_TYPING_CHANGED], 0, room_id);
+}
+
+void
+lattice_account_emit_incoming_call_internal(
+	LatticeAccount *self,
+	LatticeCall    *call
+){
+	g_signal_emit(self, signals[SIGNAL_INCOMING_CALL], 0, call);
 }
 
 void
@@ -2342,6 +2361,24 @@ lattice_account_get_members(
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_members(self->bridge, room_id) : NULL;
+}
+
+/**
+ * lattice_account_get_call:
+ * @self: a #LatticeAccount
+ * @room_id: a room id
+ *
+ * The room's #LatticeCall (see lattice_app_get_call()).
+ *
+ * Returns: (transfer none) (nullable): the call, or %NULL
+ */
+LatticeCall *
+lattice_account_get_call(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_call(self->bridge, room_id) : NULL;
 }
 
 /**
