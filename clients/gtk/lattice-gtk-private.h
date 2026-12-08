@@ -662,6 +662,11 @@ lattice_gtk_threads_screenshot(
 	LatticeGtkBackend *self
 );
 
+GObject *
+lattice_gtk_threads_get_split(
+	LatticeGtkBackend *self
+);
+
 void
 lattice_gtk_chat_free(
 	LatticeGtkChat *chat

@@ -213,6 +213,25 @@ bind_list(
 }
 
 /*
+ * lattice_gtk_threads_get_split:
+ *
+ * The split view holding the conversation and the threads pane, for the
+ * window's breakpoints (narrow windows overlay the pane on the
+ * conversation instead of squeezing both).  %NULL before
+ * lattice_gtk_threads_wrap().
+ *
+ * Returns: (transfer none) (nullable): the #AdwOverlaySplitView
+ */
+GObject *
+lattice_gtk_threads_get_split(
+	LatticeGtkBackend *self
+){
+	if (self->threads == NULL)
+		return NULL;
+	return G_OBJECT(self->threads->split);
+}
+
+/*
  * lattice_gtk_threads_wrap:
  *
  * Puts @content (the conversation) in a split view with the threads pane
@@ -419,7 +438,20 @@ screenshot_scroll(
 	gtk_list_view_scroll_to(chat->view, position + 1 < g_list_model_get_n_items(G_LIST_MODEL(chat->timeline))
 	                                    ? position + 1 : position, GTK_LIST_SCROLL_NONE, NULL);
 	return G_SOURCE_REMOVE;
+}/* LATTICE_SCREENSHOT_THREADS: the review thread, then its scroll position. */
+static gboolean
+screenshot_open(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->chat != NULL && self->chat->room_id != NULL)
+		lattice_gtk_threads_open(self, self->chat->room_id, "$dev-02");
+	g_timeout_add(600, screenshot_scroll, self);
+	return G_SOURCE_REMOVE;
 }
+
+
 
 /*
  * lattice_gtk_threads_screenshot:
@@ -433,6 +465,8 @@ lattice_gtk_threads_screenshot(
 ){
 	if (self->chat == NULL || self->chat->room_id == NULL)
 		return;
-	lattice_gtk_threads_open(self, self->chat->room_id, "$dev-02");
-	g_timeout_add(600, screenshot_scroll, self);
+	/* after the window's first layout, as a user would: opened before
+	 * the window has a size, the split view lays its panes out at width
+	 * 0 and GTK warns about negative allocations */
+	g_timeout_add(300, screenshot_open, self);
 }

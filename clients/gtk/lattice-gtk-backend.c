@@ -720,17 +720,33 @@ on_activate(
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window),
 	                                   lattice_gtk_lock_wrap(self, GTK_WIDGET(self->toasts)));
 
-	/* narrow windows: the room list slides over the conversation */
-	breakpoint = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 720sp"));
+	/*
+	 * Breakpoints (the last one added that matches wins, so narrowest last):
+	 *   - up to 1100sp the threads pane slides over the conversation
+	 *     instead of sitting beside it: rail, room list, conversation and
+	 *     a 300sp pane do not fit side by side;
+	 *   - up to 720sp the room list slides over the conversation too.
+	 */
 	{
 		GValue yes = G_VALUE_INIT;
+		GObject *threads_split;
 
 		g_value_init(&yes, G_TYPE_BOOLEAN);
 		g_value_set_boolean(&yes, TRUE);
+		threads_split = lattice_gtk_threads_get_split(self);
+
+		breakpoint = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 1100sp"));
+		if (threads_split != NULL)
+			adw_breakpoint_add_setter(breakpoint, threads_split, "collapsed", &yes);
+		adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(self->window), breakpoint);
+
+		breakpoint = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 720sp"));
 		adw_breakpoint_add_setter(breakpoint, G_OBJECT(self->split), "collapsed", &yes);
+		if (threads_split != NULL)
+			adw_breakpoint_add_setter(breakpoint, threads_split, "collapsed", &yes);
+		adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(self->window), breakpoint);
 		g_value_unset(&yes);
 	}
-	adw_application_window_add_breakpoint(ADW_APPLICATION_WINDOW(self->window), breakpoint);
 
 	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
