@@ -151,6 +151,9 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =storage_delete(key)= | =storage= | deletes a key |
 | =config_get(key)= | none | a =ui.*= option as text (booleans ="true"= / ="false"=, lists comma-separated), =nil= / =none= for an unknown key; any other section is =LATTICE_ERROR_DENIED= |
 | =veto(reason)= | none | inside =on_before_send= only: stop the send |
+| =set_timer(name, seconds, repeat)= | none (the manifest must declare =timer=) | =on_timer(ev)= with =ev.name= after =seconds= (1 to 86400), once or every =seconds=; the same name replaces the timer; at most 16 per plugin; gone when the plugin is unloaded, disabled or fails |
+| =cancel_timer(name)= | none | stops a timer (nothing when there is none) |
+| =http_get(url)= | =network= (and the =http_response= hook) | an =https://= GET (no credentials in the URL, redirects not followed) through =matrix.proxy= (a proxy that cannot be used gives no network at all, never a direct connection); at most 4 in flight per plugin; returns the request id; the answer arrives in =on_http_response(ev)=: =ev.name= the id, =ev.args= the HTTP status (="0"= when the request failed), =ev.body= the text, cut to 64 KiB |
 
 Storage is one JSON object per plugin in =$XDG_DATA_HOME/lattice/plugin-data/<id>.json=, written atomically, mode =0600= in a =0700= directory, at most 256 KiB (=LATTICE_PLUGIN_STORAGE_MAX_BYTES=). A write that would exceed the cap is refused (=LATTICE_ERROR_IO=) and the old file kept; a corrupt file is an error, never silently replaced.
 
@@ -166,7 +169,8 @@ A plugin declares the hooks it handles in its manifest and defines one function 
 | =before_send= | =on_before_send(ev)= | the user sends from the composer (=lattice_plugin_manager_run_before_send()=) | =read_messages= | replacement text; Lua =false= (or =lattice.veto()=) vetoes |
 | =command= | =on_command(ev)= | the user typed a =/command= the plugin registered (=lattice_plugin_manager_run_command()=) | =commands= | text shown to the user (never sent) |
 | =room_opened= | =on_room_opened(ev)= | a frontend opened a room | none | ignored |
-| =timer= | =on_timer(ev)= | the host fires a timer (=dispatch=) | none | ignored |
+| =timer= | =on_timer(ev)= | a timer the plugin set fires (or the host dispatches one) | none | ignored |
+| =http_response= | =on_http_response(ev)= | a =lattice.http_get()= answered | =network= | ignored |
 
 The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's name), =room_id=, =sender=, =event_id=, =body=, =command=, =args= (the command line after the name), =name= (a timer's name).
 
@@ -264,10 +268,12 @@ The log line for a failed plugin names the plugin and the hook only: the reason 
 
 =lattice_app_get_plugins()= returns the app's manager (made lazily from its config; plugins load on =lattice_plugin_manager_load_all()=). Signatures and ownership: [[file:../architecture/api.org][api.org]].
 
+* Consent
+
+Preferences > Plugins (GTK) and =/plugins= (terminal) list every plugin with the capabilities its manifest requests and whether =plugins.grants= grants each; granting asks for consent with what the capability allows (=lattice_plugin_capability_describe()=), the library edits =plugins.grants= (=lattice_plugin_manager_set_granted()=, other entries kept), the frontend saves, and =lattice_plugin_manager_reload()= applies it.
+
 * Not yet
 
-- A grant dialog in the frontends (granting writes =plugins.grants= through =LatticeConfig=); the GTK and TUI composers routing through =before_send= and =/commands=.
-- Scheduling timers from a plugin (=on_timer= is dispatched by the host only); the =network= capability's host function.
 - Hot reload of a single plugin (=lattice_plugin_manager_load_all()= reloads everything).
 
 * Related

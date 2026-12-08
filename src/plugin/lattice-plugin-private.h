@@ -180,12 +180,65 @@ lattice_plugin_host_veto(
 	GError        **error
 );
 
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_set_timer(
+	LatticePlugin  *plugin,
+	const gchar    *name,
+	gint64          seconds,
+	gboolean        repeat,
+	GError        **error
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_host_cancel_timer(
+	LatticePlugin *plugin,
+	const gchar   *name
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_http_get(
+	LatticePlugin  *plugin,
+	const gchar    *url,
+	GError        **error
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_plugin_host_storage_path(
 	LatticePlugin *plugin
 );
 
 /* ── manager internals (lattice-plugin-manager.c) ───────────────────── */
+
+/* the most timers one plugin may hold */
+#define LATTICE_PLUGIN_MAX_TIMERS (16)
+/* lattice.http_get: requests in flight per plugin, body bytes kept */
+#define LATTICE_PLUGIN_HTTP_MAX_INFLIGHT (4)
+#define LATTICE_PLUGIN_HTTP_MAX_BYTES (64 * 1024)
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_set_timer_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *name,
+	gint64                 seconds,
+	gboolean               repeat,
+	GError               **error
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_cancel_timer_internal(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *name
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_manager_http_get_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *url,
+	GError               **error
+);
 
 G_GNUC_INTERNAL gboolean
 lattice_plugin_manager_add_command(

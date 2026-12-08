@@ -5,8 +5,9 @@
  *
  * The functions behind `lattice.log`, `lattice.register_command`,
  * `lattice.send_message`, `lattice.notify`, `lattice.storage_get`,
- * `lattice.storage_set`, `lattice.config_get` and `lattice.veto`, for Lua
- * and Tallow alike.  Every one is a gate out of the sandbox, so every one:
+ * `lattice.storage_set`, `lattice.config_get`, `lattice.veto`,
+ * `lattice.set_timer`, `lattice.cancel_timer` and `lattice.http_get`, for
+ * Lua and Tallow alike.  Every one is a gate out of the sandbox, so every one:
  *
  * - checks the plugin's grants first and refuses with LATTICE_ERROR_DENIED
  *   (deny by default: a capability is held only when plugins.grants lists
@@ -264,6 +265,80 @@ lattice_plugin_host_notify(
 	if (manager != NULL)
 		lattice_plugin_manager_emit_notify(manager, plugin, clean_title, clean_body);
 	return TRUE;
+}
+
+/* ── timers ──────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_plugin_host_set_timer:
+ *
+ * lattice.set_timer(name, seconds, repeat): on_timer(ev) with ev.name
+ * after @seconds (1 .. 86400), once or repeatedly.  No capability (a
+ * timer only calls the plugin itself), but the manifest must declare
+ * the timer hook; names are 1 .. 64 printable characters; at most 16
+ * timers per plugin.
+ */
+gboolean
+lattice_plugin_host_set_timer(
+	LatticePlugin  *plugin,
+	const gchar    *name,
+	gint64          seconds,
+	gboolean        repeat,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!check_text("lattice.set_timer: name", name, 64, FALSE, error))
+		return FALSE;
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+		return FALSE;
+	}
+	return lattice_plugin_manager_set_timer_internal(manager, plugin, name, seconds, repeat, error);
+}
+
+/* lattice.cancel_timer(name). */
+void
+lattice_plugin_host_cancel_timer(
+	LatticePlugin *plugin,
+	const gchar   *name
+){
+	LatticePluginManager *manager = lattice_plugin_get_manager(plugin);
+
+	if (manager != NULL && name != NULL)
+		lattice_plugin_manager_cancel_timer_internal(manager, plugin, name);
+}
+
+/* ── network ─────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_plugin_host_http_get:
+ *
+ * lattice.http_get(url) with the `network` capability: an https:// GET
+ * through matrix.proxy; returns the request id the answer
+ * (on_http_response) carries.
+ */
+gchar *
+lattice_plugin_host_http_get(
+	LatticePlugin  *plugin,
+	const gchar    *url,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "network", "http_get", error))
+		return NULL;
+	if (!check_text("lattice.http_get: url", url, 2048, FALSE, error))
+		return NULL;
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+		return NULL;
+	}
+	return lattice_plugin_manager_http_get_internal(manager, plugin, url, error);
 }
 
 /* ── storage ─────────────────────────────────────────────────────────── */
