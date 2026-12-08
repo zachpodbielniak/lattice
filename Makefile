@@ -441,6 +441,14 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-threads.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-poll.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!design:lattice.demo' LATTICE_SCREENSHOT_CALL=video \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-call-video.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_CALL=incoming \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-call-incoming.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!design:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-call-join-banner.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
@@ -456,6 +464,9 @@ screenshots: $(BIN_TARGET)
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-login.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape j j j j' --keys 'i' --text '/videocall' \
+		--keys 'Enter Enter' --keys 'Escape' docs/screenshots/tui-call.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	@rm -rf $(SHOT_TMP)
 
 # The terminal frontend, driven in a private tmux server (tmux -L, its own
@@ -463,7 +474,8 @@ screenshots: $(BIN_TARGET)
 # typed message must appear, and the settings overlay (every schema
 # option), the room info overlay and /directory must draw, and /export
 # must ask before writing the encrypted room's plaintext, then write a
-# 0600 file.  Opt-in: needs tmux.
+# 0600 file; an incoming demo call is answered (a), muted and hung up.
+# Opt-in: needs tmux.
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
@@ -485,6 +497,13 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'a' --expect 'In call (video' \
+		--keys 'i' --text '/mute' --keys 'Enter Enter' --expect 'You [muted]' \
+		--keys 'Escape i' --text '/hangup' --keys 'Enter Enter' --expect 'Left the call' \
+		$(SMOKE_TMP)/call.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		LATTICE_TUI_CALL_RING=1 $(abspath $(BIN_TARGET)) --demo --backend tui
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
 

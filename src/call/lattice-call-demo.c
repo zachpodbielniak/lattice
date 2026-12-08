@@ -22,8 +22,9 @@
 #include <gst/video/video.h>
 #endif
 
-/* The local preview's pattern and the size of every demo stream. */
-#define DEMO_LOCAL_PATTERN "ball"
+/* The local preview's test pattern (videotestsrc properties) and the
+ * size of every demo stream. */
+#define DEMO_LOCAL_PATTERN "pattern=ball background-color=0xff181825 foreground-color=0xfff5c2e7"
 #define DEMO_WIDTH  (640)
 #define DEMO_HEIGHT (360)
 
@@ -91,14 +92,11 @@ start_stream(
 		g_message("demo call: no GStreamer: %s", error->message);
 		return NULL;
 	}
-	description = g_strdup_printf("videotestsrc pattern=%s is-live=true %s ! "
+	description = g_strdup_printf("videotestsrc %s is-live=true ! "
 	                              "video/x-raw,width=%d,height=%d,framerate=15/1 ! videoconvert ! "
 	                              "video/x-raw,format=RGBA ! appsink name=sink max-buffers=1 drop=true sync=false "
 	                              "audiotestsrc wave=silence volume=0 is-live=true ! fakesink sync=false",
-	                              pattern,
-	                              g_strcmp0(pattern, "ball") == 0
-	                              ? "background-color=0xff1e1e2e foreground-color=0xff89b4fa motion=sweep" : "",
-	                              DEMO_WIDTH, DEMO_HEIGHT);
+	                              pattern, DEMO_WIDTH, DEMO_HEIGHT);
 	pipeline = gst_parse_launch(description, &error);
 	if (pipeline == NULL)
 	{

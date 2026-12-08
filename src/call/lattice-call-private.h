@@ -282,7 +282,7 @@ typedef struct
 	const gchar *user_id;
 	const gchar *name;
 	const gchar *avatar_mxc;
-	const gchar *pattern;   /* videotestsrc pattern, or NULL: camera off */
+	const gchar *pattern;   /* videotestsrc properties (a static string), or NULL: camera off */
 	gboolean     audio_muted;
 	gboolean     speaking;
 } LatticeCallDemoPerson;

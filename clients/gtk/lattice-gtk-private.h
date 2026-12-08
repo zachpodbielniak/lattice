@@ -35,6 +35,8 @@
  *                           file, or the camera (GStreamer, GST=1)
  *   lattice-gtk-threads.c   the threads pane: a room's threads and one
  *                           thread view with its own composer
+ *   lattice-gtk-call.c      calls: header buttons, the call banner, the
+ *                           in-call grid and controls, the incoming card
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -59,6 +61,7 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkChat LatticeGtkChat;
+typedef struct _LatticeGtkCallView LatticeGtkCallView;
 
 #define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE, GTK_BACKEND, LatticeBackend)
@@ -102,6 +105,15 @@ struct _LatticeGtkBackend
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
+
+	/* calls (lattice-gtk-call.c) */
+	GtkWidget           *incoming;         /* GtkRevealer: the incoming-call card */
+	GtkWidget           *incoming_avatar;
+	GtkWidget           *incoming_title;
+	GtkWidget           *incoming_detail;
+	GtkWidget           *incoming_accept;
+	LatticeCall         *incoming_call;    /* ref, while the card shows */
+	LatticeCall         *active_call;      /* ref: the call we joined, followed */
 
 	/* make gui-smoke (headless only) */
 	gboolean             smoke;
@@ -180,6 +192,18 @@ struct _LatticeGtkChat
 
 	/* polls and locations (lattice-gtk-poll.c) */
 	GtkWidget                 *live_bar;        /* running live-location shares */
+
+	/* calls (lattice-gtk-call.c; the main chat only) */
+	LatticeCall               *call;            /* ref: the open room's call */
+	LatticeGtkCallView        *call_view;       /* the "call" page */
+	GtkWidget                 *call_voice_button;
+	GtkWidget                 *call_video_button;
+	GtkWidget                 *call_banner;     /* GtkRevealer */
+	GtkWidget                 *call_banner_label;
+	GtkWidget                 *call_banner_detail;
+	GtkWidget                 *call_banner_voice;
+	GtkWidget                 *call_banner_video;
+	GtkWidget                 *call_banner_return;
 };
 
 /* lattice-gtk-backend.c */
@@ -799,6 +823,77 @@ void
 lattice_gtk_emote_sticker_command(
 	LatticeGtkChat *chat,
 	const gchar    *argument
+);
+
+/* lattice-gtk-call.c */
+void
+lattice_gtk_call_join(
+	LatticeGtkBackend *self,
+	LatticeCall       *call,
+	LatticeCallIntent  intent,
+	gboolean           accept
+);
+
+void
+lattice_gtk_call_header_buttons(
+	LatticeGtkChat *chat,
+	GtkWidget      *header
+);
+
+GtkWidget *
+lattice_gtk_call_banner_new(
+	LatticeGtkChat *chat
+);
+
+GtkWidget *
+lattice_gtk_call_view_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_call_bind(
+	LatticeGtkChat *chat,
+	const gchar    *room_id
+);
+
+void
+lattice_gtk_call_update(
+	LatticeGtkChat *chat
+);
+
+GtkWidget *
+lattice_gtk_call_incoming_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_call_track(
+	LatticeGtkBackend *self,
+	LatticeCall       *call
+);
+
+void
+lattice_gtk_call_stop(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_call_command(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *command,
+	const gchar       *argument
+);
+
+void
+lattice_gtk_call_report(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_call_screenshot(
+	LatticeGtkBackend *self,
+	const gchar       *what
 );
 
 G_END_DECLS

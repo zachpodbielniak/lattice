@@ -3611,9 +3611,10 @@ on_room_command(
 	CommandData *c;
 
 	self = LATTICE_MATRIX_BRIDGE(user_data);
-	/* the frontends draw these: the directory, exports, the sticker picker */
+	/* the frontends draw these: the directory, exports, the sticker
+	 * picker, and the calls (lattice_call_run_command()) */
 	if (g_strcmp0(command, "directory") == 0 || g_strcmp0(command, "export") == 0 ||
-	    g_strcmp0(command, "sticker") == 0 || self->client == NULL)
+	    g_strcmp0(command, "sticker") == 0 || lattice_call_is_command(command) || self->client == NULL)
 		return FALSE;
 	if (g_strcmp0(command, "notify") == 0)
 		return notify_command(self, lattice_chat_controller_get_room_id(controller), argument);

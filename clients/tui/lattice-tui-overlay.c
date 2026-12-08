@@ -853,6 +853,9 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_SPACES:
 		lattice_tui_spaces_draw(self);
 		break;
+	case TUI_OVERLAY_CALL:
+		lattice_tui_call_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -902,6 +905,8 @@ lattice_tui_overlay_key(
 		return lattice_tui_threads_key(self, ch, function_key);
 	case TUI_OVERLAY_SPACES:
 		return lattice_tui_spaces_key(self, ch, function_key);
+	case TUI_OVERLAY_CALL:
+		return lattice_tui_call_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;
