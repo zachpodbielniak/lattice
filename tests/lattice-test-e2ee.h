@@ -234,12 +234,29 @@ h_login(
 
 	server = user_data;
 	body = e2_parse(request->body);
-	identifier = json_object_has_member(body, "identifier") ? json_object_get_object_member(body, "identifier") : NULL;
-	user = (identifier != NULL) ? json_object_get_string_member_with_default(identifier, "user", "") : "";
-	who = (g_strcmp0(user, "alice") == 0 || g_strcmp0(user, TH_ALICE) == 0) ? TH_ALICE
-	      : (g_strcmp0(user, "bob") == 0 || g_strcmp0(user, TH_BOB) == 0) ? TH_BOB : NULL;
-	if (who == NULL || g_strcmp0(json_object_get_string_member_with_default(body, "password", ""),
-	                             e2_password_of(who)) != 0)
+	/* single sign-on: the scripted login token is alice's (as th_login_handler) */
+	if (g_strcmp0(json_object_get_string_member_with_default(body, "type", ""), "m.login.token") == 0)
+	{
+		who = g_strcmp0(json_object_get_string_member_with_default(body, "token", ""), TH_SSO_TOKEN) == 0
+		      ? TH_ALICE : NULL;
+		if (who == NULL)
+		{
+			th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"Invalid login token\"}");
+			return;
+		}
+	}
+	else
+	{
+		identifier = json_object_has_member(body, "identifier") ? json_object_get_object_member(body, "identifier")
+		                                                        : NULL;
+		user = (identifier != NULL) ? json_object_get_string_member_with_default(identifier, "user", "") : "";
+		who = (g_strcmp0(user, "alice") == 0 || g_strcmp0(user, TH_ALICE) == 0) ? TH_ALICE
+		      : (g_strcmp0(user, "bob") == 0 || g_strcmp0(user, TH_BOB) == 0) ? TH_BOB : NULL;
+		if (who != NULL && g_strcmp0(json_object_get_string_member_with_default(body, "password", ""),
+		                             e2_password_of(who)) != 0)
+			who = NULL;
+	}
+	if (who == NULL)
 	{
 		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"Invalid username or password\"}");
 		return;

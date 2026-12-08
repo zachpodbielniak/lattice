@@ -1415,6 +1415,9 @@ signin_done(
 	self->signin_busy = FALSE;
 	g_free(self->signin_error);
 	self->signin_error = g_strdup(error);
+	g_clear_pointer(&self->signin_uri, g_free);
+	if (self->signin_account != NULL)
+		g_signal_handlers_disconnect_by_data(self->signin_account, self);
 	if (self->signin_password != NULL)
 		lattice_secret_free(g_steal_pointer(&self->signin_password));
 	self->rooms_dirty = TRUE;
@@ -1443,6 +1446,30 @@ on_logged_in(
 	}
 	g_clear_object(&self->signin_account);
 	g_object_unref(self);
+}
+
+/*
+ * on_signin_open_uri:
+ *
+ * The library's SSO or OIDC address (the homeserver's or provider's
+ * page, with lattice's loopback redirect and random state): the gate
+ * shows it as a link to open; a browser cannot be opened for the user
+ * from here.  Only http(s) addresses are shown.
+ */
+static void
+on_signin_open_uri(
+	LatticeAccount *account,
+	const gchar    *uri,
+	gpointer        user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+
+	(void)account;
+	g_clear_pointer(&self->signin_uri, g_free);
+	if (uri != NULL && (g_str_has_prefix(uri, "https://") || g_str_has_prefix(uri, "http://")))
+		self->signin_uri = g_strdup(uri);
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
 }
 
 /* The secret store is open: make the account, sign in, wipe the password. */
@@ -1478,6 +1505,17 @@ on_unlocked_for_signin(
 	g_clear_object(&self->signin_account);
 	self->signin_account = account;
 	/* our reference passes on to on_logged_in() */
+	if (self->signin_oidc || self->signin_idp != NULL)
+	{
+		/* the library listens on 127.0.0.1 and says what to open */
+		g_signal_connect(account, "open-uri", G_CALLBACK(on_signin_open_uri), self);
+		if (self->signin_oidc)
+			lattice_account_login_oidc_async(account, self->signin_cancel, on_logged_in, self);
+		else
+			lattice_account_login_sso_async(account, g_strcmp0(self->signin_idp, "") == 0 ? NULL : self->signin_idp,
+			                                self->signin_cancel, on_logged_in, self);
+		return;
+	}
 	lattice_account_login_password_async(account, self->signin_user, self->signin_password,
 	                                     self->signin_cancel, on_logged_in, self);
 	lattice_secret_free(g_steal_pointer(&self->signin_password));
@@ -1501,10 +1539,22 @@ on_probed(
 		g_object_unref(self);
 		return;
 	}
-	if (!lattice_homeserver_supports_password(hs))
+	/* "other ways to sign in": keep the server and show its methods */
+	if (self->signin_password == NULL && !self->signin_oidc && self->signin_idp == NULL)
+	{
+		g_clear_object(&self->signin_hs);
+		self->signin_hs = hs;
+		if (!lattice_homeserver_supports_sso(hs) && !lattice_homeserver_supports_oidc(hs))
+			signin_done(self, "This server offers no single sign-on; sign in with a password.");
+		else
+			signin_done(self, NULL);
+		g_object_unref(self);
+		return;
+	}
+	if (self->signin_password != NULL && !lattice_homeserver_supports_password(hs))
 	{
 		g_object_unref(hs);
-		signin_done(self, "This server offers no password sign-in; use the GTK or terminal frontend.");
+		signin_done(self, "This server offers no password sign-in; try the other ways to sign in.");
 		g_object_unref(self);
 		return;
 	}
@@ -1512,6 +1562,121 @@ on_probed(
 	/* our reference passes on */
 	lattice_account_manager_unlock_async(LATTICE_ACCOUNT_MANAGER(source), self->signin_cancel,
 	                                     on_unlocked_for_signin, self);
+}
+
+/*
+ * handle_signin_options:
+ *
+ * POST /signin/options (server): probes the homeserver and shows what
+ * else it offers: one button per SSO identity provider, and OIDC.
+ */
+static HtmxResponse *
+handle_signin_options(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	const gchar *server;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self))
+		return see_page();
+	server = lattice_web_valid_id(htmx_request_get_form_value(request, "server"));
+	g_clear_pointer(&self->signin_error, g_free);
+	if (server == NULL)
+	{
+		self->signin_error = g_strdup("Fill in the homeserver.");
+		return see_page();
+	}
+	g_free(self->signin_server);
+	self->signin_server = g_strdup(server);
+	if (self->signin_password != NULL)
+		lattice_secret_free(g_steal_pointer(&self->signin_password));
+	g_clear_pointer(&self->signin_idp, g_free);
+	self->signin_oidc = FALSE;
+	g_clear_object(&self->signin_hs);
+	self->signin_busy = TRUE;
+	g_clear_object(&self->signin_cancel);
+	self->signin_cancel = g_cancellable_new();
+	lattice_account_manager_probe_async(lattice_app_get_accounts(self->app), server, self->signin_cancel, on_probed,
+	                                    g_object_ref(self));
+	return see_page();
+}
+
+/*
+ * handle_signin_sso:
+ *
+ * POST /signin/sso (idp, or method=oidc): signs in on the probed server
+ * that way.  The identity provider must be one the server listed.
+ */
+static HtmxResponse *
+handle_signin_sso(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	const gchar *idp;
+	gboolean oidc;
+	GListModel *idps;
+	gboolean known;
+	guint i;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self) ||
+	    self->signin_hs == NULL)
+		return see_page();
+	oidc = g_strcmp0(htmx_request_get_form_value(request, "method"), "oidc") == 0;
+	idp = htmx_request_get_form_value(request, "idp");
+	g_clear_pointer(&self->signin_error, g_free);
+	if (oidc && !lattice_homeserver_supports_oidc(self->signin_hs))
+		return see_page();
+	if (!oidc)
+	{
+		if (!lattice_homeserver_supports_sso(self->signin_hs))
+			return see_page();
+		/* "" is the server's choice; anything else must be listed */
+		known = idp != NULL && *idp == '\0';
+		idps = lattice_homeserver_get_identity_providers(self->signin_hs);
+		for (i = 0; !known && idp != NULL && idps != NULL && i < g_list_model_get_n_items(idps); i++)
+		{
+			g_autoptr(LatticeIdentityProvider) p = g_list_model_get_item(idps, i);
+
+			known = g_strcmp0(lattice_identity_provider_get_id(p), idp) == 0;
+		}
+		if (!known)
+			return see_page();
+	}
+	g_free(self->signin_idp);
+	self->signin_idp = oidc ? NULL : g_strdup(idp);
+	self->signin_oidc = oidc;
+	self->signin_busy = TRUE;
+	g_clear_object(&self->signin_cancel);
+	self->signin_cancel = g_cancellable_new();
+	g_object_set_data_full(G_OBJECT(self), "lattice-web-homeserver", g_object_ref(self->signin_hs), g_object_unref);
+	lattice_account_manager_unlock_async(lattice_app_get_accounts(self->app), self->signin_cancel,
+	                                     on_unlocked_for_signin, g_object_ref(self));
+	return see_page();
+}
+
+/* POST /signin/cancel: stops waiting for the browser. */
+static HtmxResponse *
+handle_signin_cancel(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+
+	(void)request;
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (self->signin_cancel != NULL)
+		g_cancellable_cancel(self->signin_cancel);
+	return see_page();
 }
 
 /* POST /signin: homeserver, user and password; the rest is the library's. */
@@ -1546,6 +1711,8 @@ handle_signin(
 	if (self->signin_password != NULL)
 		lattice_secret_free(self->signin_password);
 	self->signin_password = g_strdup(password);
+	g_clear_pointer(&self->signin_idp, g_free);
+	self->signin_oidc = FALSE;
 	self->signin_busy = TRUE;
 	g_clear_object(&self->signin_cancel);
 	self->signin_cancel = g_cancellable_new();
@@ -1677,6 +1844,9 @@ lattice_web_routes_register(
 	htmx_router_post(router, "/vote", handle_vote, self);
 	htmx_router_post(router, "/endpoll", handle_endpoll, self);
 	htmx_router_post(router, "/signin", handle_signin, self);
+	htmx_router_post(router, "/signin/options", handle_signin_options, self);
+	htmx_router_post(router, "/signin/sso", handle_signin_sso, self);
+	htmx_router_post(router, "/signin/cancel", handle_signin_cancel, self);
 	htmx_router_post(router, "/passphrase", handle_passphrase, self);
 	htmx_router_post(router, "/unlock", handle_unlock, self);
 }

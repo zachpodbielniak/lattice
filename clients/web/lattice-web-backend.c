@@ -1262,6 +1262,9 @@ lattice_web_backend_finalize(
 	g_free(self->signin_user);
 	if (self->signin_password != NULL)
 		lattice_secret_free(self->signin_password);
+	g_clear_object(&self->signin_hs);
+	g_free(self->signin_idp);
+	g_free(self->signin_uri);
 	g_free(self->unlock_error);
 	G_OBJECT_CLASS(lattice_web_backend_parent_class)->finalize(object);
 }

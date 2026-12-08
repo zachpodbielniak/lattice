@@ -47,6 +47,12 @@ $(OUTDIR)/tests/test-web: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(abspath $(B
                                               $(if $(filter 1,$(WEB)),-DLATTICE_TEST_WEB=1)
 $(OUTDIR)/tests/test-web: $(if $(filter 1,$(WEB)),$(BIN_TARGET))
 
+# test-web-signin drives `lattice --backend web` against lattice-mock-hs
+$(OUTDIR)/tests/test-web-signin: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(abspath $(BIN_TARGET))"' \
+                                                     -DLATTICE_TEST_MOCK_HS='"$(abspath $(MOCK_HS))"' \
+                                                     $(if $(filter 1,$(WEB)),-DLATTICE_TEST_WEB=1)
+$(OUTDIR)/tests/test-web-signin: $(if $(filter 1,$(WEB)),$(BIN_TARGET) $(MOCK_HS))
+
 # test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
 $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 

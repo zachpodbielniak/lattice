@@ -2074,7 +2074,31 @@ lattice_web_render_gate(
 		adopt(card, dress(htmx_p_new(), "error", self->signin_error));
 	if (self->signin_busy)
 	{
-		adopt(card, dress(htmx_p_new(), NULL, "Signing in\xe2\x80\xa6"));
+		/* SSO or OIDC: the address to open, and a way out */
+		if (self->signin_uri != NULL)
+		{
+			HtmxA *open = htmx_a_new_with_href(self->signin_uri);
+			HtmxForm *cancel = gate_form("/signin/cancel", csrf);
+			HtmxButton *stop = htmx_button_new_with_label("Cancel");
+
+			adopt(card, dress(htmx_p_new(), NULL,
+			                  "Sign in with your account provider in a new tab; lattice waits here until it "
+			                  "comes back."));
+			htmx_a_set_target(open, "_blank");
+			htmx_a_set_rel(open, "noopener noreferrer");
+			dress(open, "button-link", self->signin_oidc ? "Continue with your account provider"
+			                                             : "Continue with single sign-on");
+			adopt(card, open);
+			if (!lattice_net_address_is_loopback(self->listen))
+				adopt(card, dress(htmx_p_new(), "dim",
+				                  "The provider sends you back to 127.0.0.1 on the computer lattice runs on: "
+				                  "this works only from a browser on that computer."));
+			htmx_button_set_button_type(stop, HTMX_BUTTON_SUBMIT);
+			adopt(cancel, stop);
+			adopt(card, cancel);
+		}
+		else
+			adopt(card, dress(htmx_p_new(), NULL, "Signing in\xe2\x80\xa6"));
 		return finish(card);
 	}
 	form = gate_form("/signin", csrf);
@@ -2086,8 +2110,59 @@ lattice_web_render_gate(
 	htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
 	adopt(form, go);
 	adopt(card, form);
-	adopt(card, dress(htmx_p_new(), "dim",
-	                  "Single sign-on, OIDC and QR sign-in are offered by the GTK and terminal frontends."));
+
+	/* other ways: single sign-on and OIDC, once the server is known */
+	adopt(card, dress(htmx_h3_new(), NULL, "Other ways to sign in"));
+	if (self->signin_hs != NULL &&
+	    (lattice_homeserver_supports_sso(self->signin_hs) || lattice_homeserver_supports_oidc(self->signin_hs)))
+	{
+		g_autofree gchar *where = g_strdup_printf("%s offers:", lattice_homeserver_get_server_name(self->signin_hs));
+
+		adopt(card, dress(htmx_p_new(), "dim", where));
+		if (lattice_homeserver_supports_oidc(self->signin_hs))
+		{
+			HtmxForm *oidc = gate_form("/signin/sso", csrf);
+			HtmxButton *b = htmx_button_new_with_label("Continue with your account provider");
+
+			adopt(oidc, htmx_input_new_hidden("method", "oidc"));
+			htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
+			adopt(oidc, b);
+			adopt(card, oidc);
+		}
+		if (lattice_homeserver_supports_sso(self->signin_hs))
+		{
+			GListModel *idps = lattice_homeserver_get_identity_providers(self->signin_hs);
+			guint n = (idps != NULL) ? g_list_model_get_n_items(idps) : 0;
+			guint i;
+
+			for (i = 0; i < MAX(n, 1); i++)
+			{
+				g_autoptr(LatticeIdentityProvider) p = (n > 0) ? g_list_model_get_item(idps, i) : NULL;
+				g_autofree gchar *label = g_strdup_printf("Continue with %s",
+				                                          p != NULL ? lattice_identity_provider_get_name(p)
+				                                                    : "single sign-on");
+				HtmxForm *sso = gate_form("/signin/sso", csrf);
+				HtmxButton *b = htmx_button_new_with_label(label);
+
+				adopt(sso, htmx_input_new_hidden("idp", p != NULL ? lattice_identity_provider_get_id(p) : ""));
+				htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
+				adopt(sso, b);
+				adopt(card, sso);
+			}
+		}
+	}
+	else
+	{
+		HtmxForm *options = gate_form("/signin/options", csrf);
+		HtmxButton *find = htmx_button_new_with_label("Find sign-in options");
+
+		adopt(options, field("Homeserver", HTMX_INPUT_TEXT, "server",
+		                     self->signin_server != NULL ? self->signin_server : "matrix.org", "url"));
+		htmx_button_set_button_type(find, HTMX_BUTTON_SUBMIT);
+		adopt(options, find);
+		adopt(card, options);
+	}
+	adopt(card, dress(htmx_p_new(), "dim", "Sign-in with a QR code is offered by the GTK and terminal frontends."));
 	return finish(card);
 }
 

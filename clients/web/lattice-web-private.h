@@ -117,6 +117,10 @@ struct _LatticeWebBackend
 	gchar           *signin_server;
 	gchar           *signin_user;
 	gchar           *signin_password;  /* wiped as soon as it is handed over */
+	LatticeHomeserver *signin_hs;      /* "other ways to sign in": the probed server */
+	gchar           *signin_idp;       /* the SSO identity provider chosen, or NULL */
+	gboolean         signin_oidc;      /* the sign-in in progress is OIDC */
+	gchar           *signin_uri;       /* the address the user opens (SSO/OIDC) */
 
 	/* the app lock */
 	gboolean         unlock_busy;
