@@ -43,6 +43,14 @@ $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
 		$(LIB_PKG_LIBS) $(LDFLAGS_SAN)
 
+# The integration test (tests/integration/) is a pure liblattice consumer:
+# unlike the suites above it gets no matrix-glib include path, so only
+# <lattice.h> can be used.  One directory deeper, hence $$ORIGIN/../..
+$(INTEGRATION_BIN): tests/integration/test-synapse.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' -L$(OUTDIR) -l:$(LIB_SONAME) \
+		-l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(LDFLAGS_SAN)
+
 .PHONY: clean  ## Remove this build type's output (deps kept)
 clean:
 	rm -rf $(OUTDIR)

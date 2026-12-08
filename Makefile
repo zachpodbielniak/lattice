@@ -137,6 +137,8 @@ LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
 TEST_SOURCES   = $(wildcard tests/test-*.c)
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
+# The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
+INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse
 TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
 
 .DEFAULT_GOAL := all
@@ -418,6 +420,19 @@ tui-smoke: $(BIN_TARGET)
 .PHONY: gui-smoke  ## Sign the GTK frontend in to a mock homeserver, headless, and check the room list
 gui-smoke: $(BIN_TARGET) $(MOCK_HS)
 	tools/lattice-gui-smoke.sh $(OUTDIR)
+
+# The integration test against a real Synapse (tests/integration/
+# test-synapse.c) in a throwaway rootless podman container on 127.0.0.1.
+# Opt-in, never part of `make tests`: it needs podman and, the first time,
+# the network to pull the pinned image (SYNAPSE_IMAGE in the script).
+# Skips (exit 77) without podman.  INTEGRATION_ARGS=--dry-run prints the
+# podman commands instead of running them.  See docs/development/integration.org.
+.PHONY: test-integration  ## Run the E2EE integration test against a real Synapse in rootless podman (opt-in, pulls an image)
+test-integration: $(LIB_SHARED) $(INTEGRATION_BIN)
+	tools/lattice-integration.sh $(INTEGRATION_ARGS) $(OUTDIR)
+
+.PHONY: integration-bin  ## Build the integration test binary only (no container, no network)
+integration-bin: $(INTEGRATION_BIN)
 
 .PHONY: version  ## Print the version from config.mk
 version:

@@ -34,7 +34,11 @@ make GTK=0 TUI=0 clean lib
 make layering-check
 make docs-check
 make gir
+make gi-check
+make test-integration   # when podman and the network are available (pulls the pinned Synapse image)
 #+end_src
+
+=make test-integration= is the only step that needs more than the build tree: it runs the E2EE flow against a real Synapse in a throwaway rootless podman container ([[file:integration.org][integration.org]]). Run it whenever podman and the network are available; skip it (and say so) otherwise.
 
 The =GTK=0 TUI=0= build proves liblattice has no toolkit dependency. =make clean= removes only one build type, so the gate rebuilds release, debug and the toolkit-free release explicitly. A problem a later gate run finds is fixed in its own change and released as its own micro.
 

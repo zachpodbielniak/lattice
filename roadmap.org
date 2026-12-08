@@ -75,9 +75,11 @@ On matrix-glib v0.3.1 (=MatrixCryptoMachine=: Olm/Megolm, cross-signing, secret 
 - [X] Both frontends: GTK (Security & Privacy, verification dialog, recovery key dialog, banner, toasts, shields, send confirmation) and the terminal (=E=, =V=, badges, confirmation).
 - [X] Real media in both frontends (thumbnails, avatars, viewer, downloads, playback in GTK; kitty/sixel thumbnails in the terminal); SSO identity-provider buttons.
 - [X] =make gui-smoke=: the GTK frontend signs in to a scripted mock homeserver on a headless display.
+- [X] =make test-integration=: an opt-in E2EE run against a real Synapse (pinned =v1.166.0=) in a throwaway rootless podman container on 127.0.0.1: DM, SAS, verified badges, encrypted media, edits/reactions/redactions, recovery on a second session ([[file:docs/development/integration.org][integration]]).
 
 Remaining:
 
+- [ ] A first green =make test-integration= run against Synapse (the harness is ready; it needs the image pulled), then in CI where podman is available.
 - [ ] Scanning QR codes (needs a decoder such as zbar; the library already takes the payload).
 - [ ] Dehydrated devices (MSC3814; deferred in matrix-glib).
 - [ ] Device management (list, rename, delete) through a matrix-glib API instead of its HTTP/UIA helpers.

@@ -111,6 +111,7 @@ git clone --recursive <lattice-url> lattice
 cd lattice
 make                                   # deps, liblattice and build/release/lattice
 make tests                             # hermetic test suite
+make test-integration                  # opt-in: E2EE against a real Synapse in rootless podman (pulls an image)
 ./build/release/lattice                # GTK frontend: sign in (falls back to the TUI with no display)
 ./build/release/lattice --backend tui  # terminal frontend
 ./build/release/lattice --generate-yaml-config > ~/.config/lattice/config.yaml
