@@ -708,8 +708,12 @@ compute_dehydrated(
 	state = matrix_crypto_machine_get_dehydrated_device_state(self->machine);
 	if (state == MATRIX_DEHYDRATED_DEVICE_STATE_ACTIVE)
 		return LATTICE_DEHYDRATED_ACTIVE;
-	/* without secret storage there is no key anywhere: nothing can wait */
-	if (state == MATRIX_DEHYDRATED_DEVICE_STATE_NO_KEY && self->secret_storage)
+	/* without secret storage there is no key anywhere: nothing can wait.
+	 * NO_KEY only says a dehydrated device *may* exist, so with the option
+	 * off it is not worth a "keys are waiting" line: a new session of an
+	 * account that never used offline keys showed it, telling the user to
+	 * unlock with a recovery key it had just used. */
+	if (state == MATRIX_DEHYDRATED_DEVICE_STATE_NO_KEY && self->secret_storage && dehydration_wanted(self))
 		return LATTICE_DEHYDRATED_NEEDS_KEY;
 	if (!dehydration_wanted(self))
 		return state == MATRIX_DEHYDRATED_DEVICE_STATE_REHYDRATED ? LATTICE_DEHYDRATED_REHYDRATED
@@ -1390,18 +1394,25 @@ rebuild_devices(
 		g_autoptr(MatrixDevice) device = g_list_model_get_item(known, i);
 		ServerDevice *record;
 		const gchar *name;
+		gboolean current;
 
 		/* the dehydrated device is not a session anyone uses: not listed */
 		if (matrix_device_is_dehydrated(device))
 			continue;
 		record = own ? server_device(self, matrix_device_get_device_id(device)) : NULL;
 		name = (record != NULL && record->name != NULL) ? record->name : matrix_device_get_display_name(device);
+		/* this session: "verified" means cross-signed, as the summary says
+		 * (matrix-glib trusts its own device locally, which made the list
+		 * show a check mark next to "this session" while the line above it
+		 * said "not verified") */
+		current = own && g_strcmp0(matrix_device_get_device_id(device), self->device_id) == 0;
 		g_ptr_array_add(fresh, lattice_device_new_internal(
 			user_id, matrix_device_get_device_id(device), name, matrix_device_get_ed25519_key(device),
-			record != NULL ? record->last_seen : 0, matrix_device_is_verified(device),
+			record != NULL ? record->last_seen : 0,
+			current ? lattice_security_center_get_cross_signing(self) == LATTICE_CROSS_SIGNING_TRUSTED
+			        : matrix_device_is_verified(device),
 			matrix_device_get_local_trust(device) == MATRIX_DEVICE_LOCAL_TRUST_VERIFIED,
-			matrix_device_is_blocked(device),
-			own && g_strcmp0(matrix_device_get_device_id(device), self->device_id) == 0));
+			matrix_device_is_blocked(device), current));
 		g_hash_table_add(seen, (gpointer)matrix_device_get_device_id(device));
 	}
 	/* own sessions the server lists that published no keys */

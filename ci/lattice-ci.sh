@@ -142,6 +142,7 @@ job_no_toolkit () {
 job_checks () {
 	run_logged checks-build make all -j"$(ncpu)"
 	make layering-check
+	make encoding-check
 	make docs-check
 	run_logged gir make gir
 	make gi-check

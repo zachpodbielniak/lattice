@@ -1182,7 +1182,7 @@ on_device_fingerprint(
 	                              "(its key). Type or paste it here: only an exact match verifies it, on this "
 	                              "device only.");
 	entry = gtk_entry_new();
-	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "abcd efgh ijkl â¦");
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "abcd efgh ijkl …");
 	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), entry);
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "verify", "Verify", NULL);
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "verify", ADW_RESPONSE_SUGGESTED);

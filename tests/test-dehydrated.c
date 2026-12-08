@@ -451,6 +451,42 @@ test_rehydrate_offline_message(void)
 	e2_server_free(server);
 }
 
+/*
+ * Offline keys off: a second session of an account with recovery set up
+ * must not say "keys are waiting on the server".  matrix-glib reports
+ * NO_KEY there (a dehydrated device *may* exist); the line used to show
+ * whatever the option said, telling a freshly verified session to
+ * unlock with the recovery key (found in the Element interop run).
+ */
+static void
+test_off_no_waiting_line(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autofree gchar *summary = NULL;
+	gchar *key;
+	Party *alice;
+	Party *alice2;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = dehydrating_config(FALSE);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	key = setup_recovery(alice);
+	lattice_secret_free(key);
+	party_free(alice);
+
+	alice2 = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice2, E2_ROOM);
+	th_spin(300);
+	g_assert_cmpint(lattice_security_center_get_dehydrated_state(alice2->security), ==, LATTICE_DEHYDRATED_OFF);
+	summary = lattice_security_center_dup_dehydrated_summary(alice2->security);
+	g_assert_null(strstr(summary, "waiting"));
+	party_free(alice2);
+	e2_server_free(server);
+}
+
 /* The demo shows the feature on; signed out shows unavailable. */
 static void
 test_states(void)
@@ -482,5 +518,6 @@ main(
 	g_test_add_func("/dehydrated/toggle", test_toggle);
 	g_test_add_func("/dehydrated/rehydrate-offline-message", test_rehydrate_offline_message);
 	g_test_add_func("/dehydrated/states", test_states);
+	g_test_add_func("/dehydrated/off-no-waiting-line", test_off_no_waiting_line);
 	return g_test_run();
 }

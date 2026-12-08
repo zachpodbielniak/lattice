@@ -399,6 +399,18 @@ tests test: $(TEST_BINS)
 #
 # Library first, enforced: the binary may not reach past liblattice into
 # matrix-glib, and the library may not touch a toolkit.
+# UTF-8 that was encoded twice (an em dash or an ellipsis read as
+# Latin-1 and written back: "Invitation â\x80\x94 y accept" on screen).
+# The pattern is the double-encoded form of a three-byte character,
+# C3 xx C2 xx, so ordinary accented text never matches.
+ENCODING_CHECK_FILES = $(shell git ls-files 'src/*.[ch]' 'clients/*.[ch]' 'tests/*.[ch]' 'tools/*' 'data/*' \
+                         'docs/*.org' 'ci/*' AGENTS.md README.org roadmap.org 2>/dev/null)
+.PHONY: encoding-check  ## Fail on double-encoded UTF-8 in sources and docs
+encoding-check:
+	@perl -ne 'if (/\xC3[\x80-\xBF]\xC2[\x80-\xBF]/) { print "$$ARGV:$$.: double-encoded UTF-8\n"; $$bad = 1 } \
+		close ARGV if eof; END { exit($$bad ? 1 : 0) }' $(ENCODING_CHECK_FILES) \
+		&& echo "encoding-check: no double-encoded UTF-8"
+
 .PHONY: layering-check  ## Fail if clients/ uses matrix-glib or src/ uses a toolkit
 layering-check:
 	@bad=0; \
