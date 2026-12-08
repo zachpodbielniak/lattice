@@ -1793,10 +1793,28 @@ void
 lattice_gtk_security_banner_update(
 	LatticeGtkBackend *self
 ){
+	gboolean verify;
+	gboolean setup;
+
 	if (self->banner == NULL)
 		return;
-	adw_banner_set_revealed(ADW_BANNER(self->banner), self->security != NULL &&
-	                        lattice_security_center_needs_verification(self->security));
+	verify = self->security != NULL && lattice_security_center_needs_verification(self->security);
+	setup = self->security != NULL && lattice_security_center_needs_setup(self->security);
+	/* a new account: no identity yet, so nobody can verify it */
+	if (setup)
+	{
+		adw_banner_set_title(ADW_BANNER(self->banner),
+		                     "Set up recovery so you never lose access to encrypted messages and others can "
+		                     "verify you");
+		adw_banner_set_button_label(ADW_BANNER(self->banner), "Set up\xe2\x80\xa6");
+	}
+	else
+	{
+		adw_banner_set_title(ADW_BANNER(self->banner),
+		                     "Verify this session to read your encrypted history and be trusted by others");
+		adw_banner_set_button_label(ADW_BANNER(self->banner), "Verify\xe2\x80\xa6");
+	}
+	adw_banner_set_revealed(ADW_BANNER(self->banner), verify || setup);
 }
 
 static void
@@ -1852,7 +1870,8 @@ on_banner_clicked(
  * lattice_gtk_security_banner_new:
  * @self: the backend
  *
- * Returns: the "verify this session" banner (hidden until needed)
+ * Returns: the "verify this session" / "set up recovery" banner (hidden
+ *     until needed)
  */
 GtkWidget *
 lattice_gtk_security_banner_new(

@@ -38,7 +38,7 @@ Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first)
 | =busy=, =status-text=, =restored-keys= | the running operation and what it said | spinner and status line |
 | =restoring=, =restore-progress=, =restore-total=, =restore-imported=, =restore-failed= | a key backup restore runs; the share handled (0.0 to 1.0, -1.0 while the total is unknown) and the counts | progress bar (spinner while indeterminate) with Cancel; the terminal's text bar |
 
-=lattice_security_center_dup_summary()= is the one-line summary; =lattice_security_center_needs_verification()= says when to show the "verify this session" banner (an untrusted new login). =lattice_security_center_get_fingerprint()= is this session's Ed25519 key in groups of four, for comparing by eye.
+=lattice_security_center_dup_summary()= is the one-line summary; =lattice_security_center_needs_verification()= says when to show the "verify this session" banner (an untrusted new login); =lattice_security_center_needs_setup()= when to show "set up recovery" instead (encryption runs and the server confirmed the account has no cross-signing identity: a new account). Without an identity nobody can verify the account, so every frontend asks: GTK in the same banner (Set up… opens Security & Privacy), the terminal once in the status line ("press E, then s"), the web frontend in its status area (it cannot set up recovery itself, so it points to the other two). =needs_setup= is never true before our own keys were queried, so an existing identity is never offered for replacement, and never in the demo. =lattice_security_center_get_fingerprint()= is this session's Ed25519 key in groups of four, for comparing by eye.
 
 * Recovery
 
@@ -239,7 +239,7 @@ Rules: the side that showed the code does nothing before the check code matches 
 - *Sign in with QR* (=clients/gtk/lattice-gtk-account-admin.c=): one dialog for both sides: "Show a QR code", "Scan their code from an image…", "Scan their code with the camera" (=lattice-gtk-scan.c=), then the check code (an entry, or the two digits large), the user code, the status line. "Link a new device" opens it from Security & Privacy, "Sign in with a QR code from another device" from the sign-in dialog when the server supports it. Screenshot: [[file:../screenshots/gtk-qr-login.png][gtk-qr-login.png]] (the demo's stand-in code).
 - *Verification dialog*: every state above; the emoji as seven tiles with names, "Compare numbers instead", the QR code; "Scan with camera" / "Scan from image file…" when the other side shows one. Screenshot: [[file:../screenshots/gtk-verification-sas.png][gtk-verification-sas.png]].
 - *Recovery key dialog*: once, selectable, Copy, "I saved my recovery key" before Done.
-- *Banner*: "Verify this session…" on an untrusted new login.
+- *Banner*: "Verify this session…" on an untrusted new login; "Set up recovery…" on an account with no identity yet.
 - *Toasts*: incoming verification requests, with Verify.
 - *Trust marks* (✓, ⚠) belong to events the server has: a local echo that is still sending, or failed, shows none (the web frontend showed "✓ not sent").
 - *Shields*: the room header, member rows (with Verify), message badges, identity-reset cards (Verify…, I understand).

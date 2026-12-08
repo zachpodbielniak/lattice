@@ -218,10 +218,21 @@ on_security_notify(
 	gpointer    user_data
 ){
 	LatticeTuiBackend *self = user_data;
+	gint hint;
 
-	/* the new-login hint, once: verify or enter the recovery key */
-	if (lattice_security_center_needs_verification(self->security) && self->overlay == TUI_OVERLAY_NONE)
-		lattice_tui_set_status(self, "Verify this session: press E for Security & Privacy");
+	/* the new-login hints, once each time they become true: verify this
+	 * session, or (a new account) set up recovery; other notifications
+	 * of the center must not overwrite the status line again */
+	hint = lattice_security_center_needs_verification(self->security) ? 1
+	       : lattice_security_center_needs_setup(self->security) ? 2 : 0;
+	if (hint != self->sec_hint)
+	{
+		self->sec_hint = hint;
+		if (hint == 1 && self->overlay == TUI_OVERLAY_NONE)
+			lattice_tui_set_status(self, "Verify this session: press E for Security & Privacy");
+		else if (hint == 2 && self->overlay == TUI_OVERLAY_NONE)
+			lattice_tui_set_status(self, "Set up recovery so others can verify you: press E, then s");
+	}
 	lattice_tui_queue_redraw(self);
 }
 
@@ -247,6 +258,7 @@ lattice_tui_security_follow(
 	if (security == NULL)
 		return;
 	self->security = g_object_ref(security);
+	self->sec_hint = 0;
 	g_signal_connect(security, "verification-requested", G_CALLBACK(on_requested), self);
 	g_signal_connect(security, "notify", G_CALLBACK(on_security_notify), self);
 	on_security_notify(NULL, NULL, self);

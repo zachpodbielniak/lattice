@@ -61,7 +61,7 @@ The frontend is compiled into the =lattice= binary when =WEB=1= (auto-detected: 
 
 * The page
 
-One document (=GET /=) with two panes: the sidebar (room list, status line with the account and the connection, the last notice, "Close this browser session") and the chat pane (room header with name, topic and the encryption mark; the timeline; the typing line; the composer). Every interaction is an htmx request that swaps a fragment:
+One document (=GET /=) with two panes: the sidebar (room list, status line with the account and the connection, the last notice, a security hint when the account has no cross-signing identity yet or this session is not verified (the browser cannot do either, so it points to the desktop or terminal app), "Close this browser session") and the chat pane (room header with name, topic and the encryption mark; the timeline; the typing line; the composer). Every interaction is an htmx request that swaps a fragment:
 
 | Request | Answers | Swaps |
 |---------+---------+-------|
@@ -80,7 +80,7 @@ Ids from requests are validated (present, at most 512 bytes, UTF-8, no control c
 
 ** Live updates
 
-=GET /events= is an =HtmxSseConnection= per open page. The backend follows the active room list (=items-changed=, rebinding on =LatticeApp::rooms-changed=), every timeline a page has shown, =notify::theme=, =notify::sync-state=, =notify::sync-status= and =notify::active-account=, gathers changes for 60 ms and sends:
+=GET /events= is an =HtmxSseConnection= per open page. The backend follows the active room list (=items-changed=, rebinding on =LatticeApp::rooms-changed=), every timeline a page has shown, =notify::theme=, =notify::sync-state=, =notify::sync-status=, =notify::active-account= and the active account's =LatticeSecurityCenter= (=notify::cross-signing=, =notify::crypto-state=), gathers changes for 60 ms and sends:
 
 - =rooms= — the room list (or a gate) changed;
 - =timeline= with a room id — that room's rows changed;

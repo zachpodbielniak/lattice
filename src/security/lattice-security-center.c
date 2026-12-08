@@ -3285,6 +3285,29 @@ lattice_security_center_get_fingerprint(
 }
 
 /**
+ * lattice_security_center_needs_setup:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Whether to show the "set up recovery" prompt: encryption runs and the
+ * server confirmed the account has no cross-signing identity yet (a new
+ * account, or one only ever used by clients without cross-signing).
+ * Never %TRUE before our own keys were queried, so an existing identity
+ * is never offered for replacement by mistake; never in the demo.
+ * Setting up recovery (lattice_security_center_setup_recovery_async())
+ * makes the identity, so other people can verify this account.
+ *
+ * Returns: %TRUE when the prompt should show
+ */
+gboolean
+lattice_security_center_needs_setup(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return !self->demo && self->crypto_state == LATTICE_CRYPTO_STATE_READY &&
+	       self->cross_signing == LATTICE_CROSS_SIGNING_NOT_SET_UP;
+}
+
+/**
  * lattice_security_center_needs_verification:
  * @self: a #LatticeSecurityCenter
  *

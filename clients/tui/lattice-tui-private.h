@@ -285,6 +285,7 @@ struct _LatticeTuiBackend
 	gboolean                verify_pending; /* a request arrived while busy: open when idle */
 	gint64                  verify_shown_at; /* monotonic µs the prompt opened by itself, else 0 */
 	gboolean                verify_demo_armed; /* LATTICE_TUI_VERIFY_REQUEST=typing fired once */
+	gint                    sec_hint;        /* last security hint shown: 0 none, 1 verify, 2 set up */
 	gchar                  *recovery_key;  /* shown once; wiped on "saved" */
 	TuiSecEdit              sec_edit;
 	gboolean                sec_reset;     /* setup: a reset */

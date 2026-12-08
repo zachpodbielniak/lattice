@@ -78,6 +78,7 @@ struct _LatticeWebBackend
 	LatticeRoomListModel *rooms;       /* the active account's list */
 	gulong           rooms_changed_id;
 	GSList          *app_handlers;     /* signal ids on the app */
+	LatticeSecurityCenter *security;   /* the active account's, followed for the setup notice */
 	guint            idle_id;          /* the app lock's idle check */
 
 	/* accounts (outside the demo) */

@@ -192,6 +192,11 @@ lattice_security_center_needs_verification(
 	LatticeSecurityCenter *self
 );
 
+gboolean
+lattice_security_center_needs_setup(
+	LatticeSecurityCenter *self
+);
+
 gchar *
 lattice_security_center_dup_summary(
 	LatticeSecurityCenter *self

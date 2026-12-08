@@ -276,6 +276,19 @@ lattice_web_render_rooms(
 		adopt(status, span("account", line));
 		if (self->status != NULL)
 			adopt(status, span("notice", self->status));
+		/* the browser cannot verify or set up recovery: say where to */
+		{
+			LatticeSecurityCenter *security = lattice_app_get_security(self->app);
+
+			if (security != NULL && lattice_security_center_needs_setup(security))
+				adopt(status, span("security-hint",
+				                   "Set up recovery in the desktop or terminal app (Security & Privacy) "
+				                   "so others can verify you"));
+			else if (security != NULL && lattice_security_center_needs_verification(security))
+				adopt(status, span("security-hint",
+				                   "Verify this session from the desktop or terminal app to read your "
+				                   "encrypted history"));
+		}
 		adopt(nav, status);
 	}
 	return finish(nav);

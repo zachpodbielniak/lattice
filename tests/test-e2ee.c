@@ -920,6 +920,8 @@ test_recovery(void)
 	g_assert_cmpstr(lattice_security_center_get_device_id(alice2->security), ==, "ALICE2");
 	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice2->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
 	g_assert_true(lattice_security_center_needs_verification(alice2->security));
+	/* the identity exists: never offer to set it up (that would replace it) */
+	g_assert_false(lattice_security_center_needs_setup(alice2->security));
 	TH_WAIT_UNTIL(find_body(alice2, E2_ROOM, "Unable to decrypt this message") != NULL);
 
 	/* a wrong key is refused with a plain message */
@@ -1520,10 +1522,14 @@ test_qr_scan(void)
 
 			TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(who[i]->security) ==
 			              LATTICE_CROSS_SIGNING_NOT_SET_UP);
+			/* a new account: the "set up recovery" prompt, not "verify" */
+			g_assert_true(lattice_security_center_needs_setup(who[i]->security));
+			g_assert_false(lattice_security_center_needs_verification(who[i]->security));
 			lattice_security_center_setup_recovery_async(who[i]->security, NULL, FALSE, NULL, op_done, &result);
 			mock_await(&result);
 			key = lattice_security_center_setup_recovery_finish(who[i]->security, result, &error);
 			g_assert_no_error(error);
+			TH_WAIT_UNTIL(!lattice_security_center_needs_setup(who[i]->security));
 			lattice_secret_free(key);
 			g_object_unref(result);
 		}
@@ -1694,6 +1700,7 @@ test_demo_security(void)
 	g_assert_nonnull(security);
 	g_assert_cmpint(lattice_security_center_get_crypto_state(security), ==, LATTICE_CRYPTO_STATE_READY);
 	g_assert_cmpint(lattice_security_center_get_cross_signing(security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+	g_assert_false(lattice_security_center_needs_setup(security));
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_security_center_get_devices(security, NULL)), ==, 3);
 	session = lattice_security_center_verify_device(security, LATTICE_DEMO_OWN_USER_ID, "PHONE7QX2", &error);
 	g_assert_no_error(error);

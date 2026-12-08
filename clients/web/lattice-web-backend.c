@@ -331,6 +331,43 @@ on_app_notify(
 	lattice_web_queue_push(self, NULL);
 }
 
+/*
+ * follow_security:
+ *
+ * Follows the active account's security center, so the status area's
+ * "set up recovery" / "verify this session" notice appears as soon as
+ * the library knows (after the first key query), not at the next sync.
+ */
+static void
+follow_security(
+	LatticeWebBackend *self
+){
+	LatticeSecurityCenter *security;
+
+	security = (self->app != NULL) ? lattice_app_get_security(self->app) : NULL;
+	if (security == self->security)
+		return;
+	if (self->security != NULL)
+		g_signal_handlers_disconnect_by_data(self->security, self);
+	g_clear_object(&self->security);
+	if (security == NULL)
+		return;
+	self->security = g_object_ref(security);
+	g_signal_connect(security, "notify::cross-signing", G_CALLBACK(on_app_notify), self);
+	g_signal_connect(security, "notify::crypto-state", G_CALLBACK(on_app_notify), self);
+}
+
+/* The active account changed: the list repaints, the notice follows. */
+static void
+on_active_account(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	follow_security(LATTICE_WEB_BACKEND(user_data));
+	on_app_notify(object, pspec, user_data);
+}
+
 /* ── sessions ────────────────────────────────────────────────────────── */
 
 /* The session id in the request's cookie, if it names a live session. */
@@ -968,6 +1005,9 @@ web_shutdown(
 	for (l = self->app_handlers; l != NULL && self->app != NULL; l = l->next)
 		g_signal_handler_disconnect(self->app, (gulong)GPOINTER_TO_SIZE(l->data));
 	g_clear_pointer(&self->app_handlers, g_slist_free);
+	if (self->security != NULL)
+		g_signal_handlers_disconnect_by_data(self->security, self);
+	g_clear_object(&self->security);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	self->rooms_changed_id = 0;
@@ -1060,7 +1100,8 @@ web_run(
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect(app, "notify::sync-status", G_CALLBACK(on_app_notify), self)));
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
-		g_signal_connect(app, "notify::active-account", G_CALLBACK(on_app_notify), self)));
+		g_signal_connect(app, "notify::active-account", G_CALLBACK(on_active_account), self)));
+	follow_security(self);
 	lattice_web_accounts_start(self);
 	self->idle_id = g_timeout_add_seconds(5, check_idle, self);
 
