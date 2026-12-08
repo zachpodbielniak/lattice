@@ -85,6 +85,7 @@
 | =lattice-call.h= | =src/call/= | =LatticeCall= (a room's MatrixRTC call: state, participants, toggles, devices, join/accept/leave, ringing, decline, the encryption gate, commands), =LatticeCallState=, =LatticeCallIntent=, =lattice_call_is_supported()= |
 | =lattice-call-participant.h= | =src/call/= | =LatticeCallParticipant= (one device in a call: name, avatar, media, speaking, encryption, trust, RGBA video frames), =LATTICE_CALL_MAX_FRAME_SIDE= |
 | =lattice-call-device.h= | =src/call/= | =LatticeCallDevice=, =LatticeCallDeviceKind=: a microphone or camera to choose |
+| =lattice-screen-cast.h= | =src/call/= | =LatticeScreenCast=: the XDG ScreenCast portal (which screen or window to share; asked every time), its PipeWire fd and node |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
@@ -589,9 +590,9 @@ Final, live =GObject= per poll (MSC3381), made by its source (the sync bridge fr
 
 =LatticePollAction= (=START=, =VOTE=, =END=) is the first argument of =LatticeChatController::poll=. =lattice_timeline_item_get_poll()=, =lattice_timeline_model_set_poll()= / =_lookup_poll()= tie polls to rows. Details: [[file:../models/polls-location.org][polls-location.org]].
 
-* lattice-call.h — LatticeCall, LatticeCallParticipant, LatticeCallDevice
+* lattice-call.h — LatticeCall, LatticeCallParticipant, LatticeCallDevice, LatticeScreenCast
 
-Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one per room, transfer none from =lattice_app_get_call(room_id)= / =lattice_account_get_call()=; =NULL= for invitations and spaces). Properties (read-only unless noted, all notify): =room-id=, =state= (=LatticeCallState=: =IDLE=, =CONNECTING=, =CONNECTED=, =RECONNECTING=, =ENDED=, =FAILED=; append-only), =joined=, =intent= (=LatticeCallIntent=: =AUDIO=, =VIDEO=; append-only), =error-message=, =ongoing=, =ringing=, =caller-name=, =encrypted=, =microphone-muted= and =camera-enabled= (read-write).
+Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one per room, transfer none from =lattice_app_get_call(room_id)= / =lattice_account_get_call()=; =NULL= for invitations and spaces). Properties (read-only unless noted, all notify): =room-id=, =state= (=LatticeCallState=: =IDLE=, =CONNECTING=, =CONNECTED=, =RECONNECTING=, =ENDED=, =FAILED=; append-only), =joined=, =intent= (=LatticeCallIntent=: =AUDIO=, =VIDEO=; append-only), =error-message=, =ongoing=, =ringing=, =caller-name=, =encrypted=, =screen-sharing=, =microphone-muted= and =camera-enabled= (read-write).
 
 | Function | Notes |
 |----------+-------|
@@ -611,9 +612,14 @@ Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one 
 | =_leave_async()= / =_leave_finish()=, =_hang_up()= | leave |
 | =_decline(error)= | MSC4310; =NOT_FOUND= when nothing rings |
 | =_get_microphones()=, =_get_cameras()=, =_select_device(device, error)= | =GListModel= of =LatticeCallDevice= (listed on first use; opens nothing); the choice applies from the next join |
-| =lattice_call_is_command(name)=, =_run_command(command, argument, feedback, error)= | =/call=, =/videocall=, =/hangup=, =/mute=, =/camera=, =/answer=, =/decline= |
+| =_check_screen_share(error)= | =INVALID= (not connected), =NOT_SUPPORTED= (no calls, media off) |
+| =_set_screen_share_enabled_async(enabled, parent_window)= / =_finish()=, =_get_screen_sharing()= | share this session's screen (the desktop's portal asks which, every time; the demo shares a test pattern) or stop; =G_IO_ERROR_CANCELLED= when the user cancels the picker, =NOT_SUPPORTED= without a portal or =pipewiresrc= |
+| =_get_presenter()=, =_dup_screen_share_notice()= | whose shared screen to show large (another's first; transfer none, nullable), and a line about who shares (transfer full, nullable) |
+| =lattice_call_is_command(name)=, =_run_command(command, argument, feedback, error)= | =/call=, =/videocall=, =/hangup=, =/mute=, =/camera=, =/screenshare=, =/answer=, =/decline= |
 
-=LatticeCallParticipant= (final, read-only properties, notify): =user-id=, =device-id=, =display-name= (the room member's, cleaned), =avatar-mxc= (=mxc://= only), =is-local=, =has-audio=, =has-video=, =audio-muted=, =video-muted=, =speaking=, =encrypted=, =trust= (=LatticeTrustLevel=), =has-frame=; signal =::frame= (a new video frame, on the main context); =lattice_call_participant_get_frame(width, height, stride)= (transfer full =GBytes=, RGBA, nullable), =_dup_status()= ("speaking · camera on"). =LatticeCallDevice= (final): =lattice_call_device_new(name, kind)=, =name=, =kind= (=LatticeCallDeviceKind=: =MICROPHONE=, =CAMERA=; append-only), =selected=.
+=LatticeCallParticipant= (final, read-only properties, notify): =user-id=, =device-id=, =display-name= (the room member's, cleaned), =avatar-mxc= (=mxc://= only), =is-local=, =has-audio=, =has-video=, =audio-muted=, =video-muted=, =speaking=, =encrypted=, =trust= (=LatticeTrustLevel=), =has-frame=, =has-screen-share=, =has-screen-frame=; signals =::frame= (a new video frame, on the main context) and =::screen-frame= (a new frame of their shared screen); =lattice_call_participant_get_frame(width, height, stride)= and =_get_screen_frame(width, height, stride)= (transfer full =GBytes=, RGBA, nullable), =_get_has_screen_share()=, =_dup_status()= ("speaking · camera on · sharing screen"). =LatticeCallDevice= (final): =lattice_call_device_new(name, kind)=, =name=, =kind= (=LatticeCallDeviceKind=: =MICROPHONE=, =CAMERA=; append-only), =selected=.
+
+=LatticeScreenCast= (final; =lattice-screen-cast.h=): =lattice_screen_cast_new()=, =_start_async(parent_window)= / =_start_finish()= (the portal's picker; =G_IO_ERROR_CANCELLED=, =NOT_SUPPORTED= without a portal, =CONFLICT= while asking or active), =_get_active()=, =_get_fd()= (the PipeWire remote, owned by the cast), =_get_node_id()=, =_stop()=; properties =active=, =node-id=; signal =::closed= (the desktop ended the session). Used by =LatticeCall=; frontends need not touch it.
 
 On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =demo_ring(room_id)= (the offline demo only) and the signal =::incoming-call(LatticeCall *call)=; =LatticeAccount::incoming-call= is the per-account signal. =LATTICE_ROOM_FLAGS_CALL= marks a room with a call in progress; =LATTICE_DEMO_CALL_ROOM_ID= is the demo's call room.
 

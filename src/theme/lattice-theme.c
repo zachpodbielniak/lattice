@@ -279,6 +279,8 @@ static const gchar structure_css[] =
 	".lattice-call-control { min-width: 46px; min-height: 46px; border-radius: 999px; padding: 0;"
 	" background-color: alpha(currentColor, 0.10); }\n"
 	".lattice-call-control.off { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"
+	".lattice-call-control.on { background-color: @accent_bg_color; color: @accent_fg_color; }\n"
+	".lattice-call-stage { background-color: black; border-radius: 18px; }\n"
 	"menubutton.lattice-call-control > button { min-width: 46px; min-height: 46px; border-radius: 999px;"
 	" padding: 0; background: none; }\n"
 	".lattice-call-hangup { min-width: 58px; min-height: 46px; border-radius: 999px;"

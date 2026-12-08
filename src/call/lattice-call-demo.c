@@ -10,7 +10,10 @@
  * built in (CALLS=1) each participant with a camera plays a videotestsrc
  * pattern through an RGBA appsink, and the local preview is a test
  * pattern too (with a silent audiotestsrc beside it: no microphone is
- * ever opened).  Without GStreamer the tiles show avatars.
+ * ever opened).  A person may share a screen (another test pattern, into
+ * the participant's screen frame), and "sharing your screen" in the demo
+ * shares a test pattern: no portal is asked, nothing is captured.
+ * Without GStreamer the tiles show avatars.
  */
 
 #include "lattice.h"
@@ -28,6 +31,11 @@
 #define DEMO_WIDTH  (640)
 #define DEMO_HEIGHT (360)
 
+/* A shared screen in the demo: its pattern (ours) and size. */
+#define DEMO_LOCAL_SCREEN_PATTERN "pattern=checkers-8"
+#define DEMO_SCREEN_WIDTH  (1280)
+#define DEMO_SCREEN_HEIGHT (720)
+
 struct _LatticeCallDemo
 {
 	LatticeCallDemoPerson *people;
@@ -35,6 +43,7 @@ struct _LatticeCallDemo
 	GPtrArray             *participants;  /* LatticeCallParticipant, one per person */
 	GPtrArray             *pipelines;     /* GstElement (CALLS=1), the remote streams */
 	gpointer               local_pipeline;/* GstElement (CALLS=1), the preview, or NULL */
+	gpointer               local_screen;  /* GstElement (CALLS=1), our shared screen, or NULL */
 	guint                  connect_id;
 	GTask                 *task;          /* the join in progress */
 };
@@ -43,11 +52,30 @@ struct _LatticeCallDemo
 
 #ifdef LATTICE_HAVE_CALLS
 
+/* Where a demo stream's frames go: a participant's camera or screen. */
+typedef struct
+{
+	LatticeCallParticipant *participant;   /* ref */
+	gboolean                screen;
+} DemoTarget;
+
+static void
+demo_target_free(
+	gpointer data
+){
+	DemoTarget *t;
+
+	t = data;
+	g_object_unref(t->participant);
+	g_free(t);
+}
+
 static GstFlowReturn
 on_demo_sample(
 	GstAppSink *sink,
 	gpointer    user_data
 ){
+	DemoTarget *target;
 	GstSample *sample;
 	GstBuffer *buffer;
 	GstVideoInfo info;
@@ -67,25 +95,32 @@ on_demo_sample(
 		if ((guint64)stride * height <= map.size)
 			bytes = g_bytes_new(map.data, (gsize)stride * height);
 		gst_buffer_unmap(buffer, &map);
-		if (bytes != NULL)
-			lattice_call_participant_push_frame_internal(LATTICE_CALL_PARTICIPANT(user_data), bytes,
-			                                             GST_VIDEO_INFO_WIDTH(&info), height, stride);
+		target = user_data;
+		if (bytes != NULL && target->screen)
+			lattice_call_participant_push_screen_frame_internal(target->participant, bytes,
+			                                                    GST_VIDEO_INFO_WIDTH(&info), height, stride);
+		else if (bytes != NULL)
+			lattice_call_participant_push_frame_internal(target->participant, bytes, GST_VIDEO_INFO_WIDTH(&info),
+			                                             height, stride);
 	}
 	gst_sample_unref(sample);
 	return GST_FLOW_OK;
 }
 
-/* A test-pattern stream into @participant, playing; NULL on failure. */
+/* A test-pattern stream into @participant's camera (or, with @screen,
+ * shared screen) frames, playing; NULL on failure. */
 static gpointer
 start_stream(
 	const gchar            *pattern,
-	LatticeCallParticipant *participant
+	LatticeCallParticipant *participant,
+	gboolean                screen
 ){
 	GstElement *pipeline;
 	GstElement *sink;
 	GstAppSinkCallbacks callbacks = { 0 };
 	g_autofree gchar *description = NULL;
 	g_autoptr(GError) error = NULL;
+	DemoTarget *target;
 
 	if (!gst_init_check(NULL, NULL, &error))
 	{
@@ -93,10 +128,11 @@ start_stream(
 		return NULL;
 	}
 	description = g_strdup_printf("videotestsrc %s is-live=true ! "
-	                              "video/x-raw,width=%d,height=%d,framerate=15/1 ! videoconvert ! "
+	                              "video/x-raw,width=%d,height=%d,framerate=%d/1 ! videoconvert ! "
 	                              "video/x-raw,format=RGBA ! appsink name=sink max-buffers=1 drop=true sync=false "
 	                              "audiotestsrc wave=silence volume=0 is-live=true ! fakesink sync=false",
-	                              pattern, DEMO_WIDTH, DEMO_HEIGHT);
+	                              pattern, screen ? DEMO_SCREEN_WIDTH : DEMO_WIDTH,
+	                              screen ? DEMO_SCREEN_HEIGHT : DEMO_HEIGHT, screen ? 5 : 15);
 	pipeline = gst_parse_launch(description, &error);
 	if (pipeline == NULL)
 	{
@@ -105,7 +141,10 @@ start_stream(
 	}
 	sink = gst_bin_get_by_name(GST_BIN(pipeline), "sink");
 	callbacks.new_sample = on_demo_sample;
-	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(participant), g_object_unref);
+	target = g_new0(DemoTarget, 1);
+	target->participant = g_object_ref(participant);
+	target->screen = screen;
+	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, target, demo_target_free);
 	gst_object_unref(sink);
 	gst_element_set_state(pipeline, GST_STATE_PLAYING);
 	return pipeline;
@@ -126,10 +165,12 @@ stop_stream(
 static gpointer
 start_stream(
 	const gchar            *pattern,
-	LatticeCallParticipant *participant
+	LatticeCallParticipant *participant,
+	gboolean                screen
 ){
 	(void)pattern;
 	(void)participant;
+	(void)screen;
 	return NULL;
 }
 
@@ -160,6 +201,7 @@ show_memberships(
 
 		lattice_call_participant_set_media_internal(p, FALSE, FALSE, TRUE, TRUE, FALSE);
 		lattice_call_participant_set_speaking_internal(p, FALSE);
+		lattice_call_participant_set_screen_share_internal(p, FALSE);
 		g_list_store_append(call->participants, p);
 	}
 	lattice_call_set_ongoing_internal(call, self->n_people > 0);
@@ -173,6 +215,8 @@ stop_all(
 		g_ptr_array_set_size(self->pipelines, 0);
 	stop_stream(self->local_pipeline);
 	self->local_pipeline = NULL;
+	stop_stream(self->local_screen);
+	self->local_screen = NULL;
 }
 
 LatticeCall *
@@ -261,7 +305,10 @@ on_demo_connected(
 		lattice_call_participant_set_trust_internal(p, call->encrypted ? LATTICE_TRUST_LEVEL_VERIFIED
 		                                                               : LATTICE_TRUST_LEVEL_NONE);
 		g_list_store_append(call->participants, p);
-		if (who->pattern != NULL && (stream = start_stream(who->pattern, p)) != NULL)
+		if (who->pattern != NULL && (stream = start_stream(who->pattern, p, FALSE)) != NULL)
+			g_ptr_array_add(self->pipelines, stream);
+		lattice_call_participant_set_screen_share_internal(p, who->screen != NULL);
+		if (who->screen != NULL && (stream = start_stream(who->screen, p, TRUE)) != NULL)
 			g_ptr_array_add(self->pipelines, stream);
 	}
 	lattice_call_demo_set_camera_enabled(call, call->camera_enabled);
@@ -330,13 +377,36 @@ lattice_call_demo_set_camera_enabled(
 	    call->state != LATTICE_CALL_STATE_ENDED && call->state != LATTICE_CALL_STATE_FAILED)
 	{
 		if (self->local_pipeline == NULL)
-			self->local_pipeline = start_stream(DEMO_LOCAL_PATTERN, local);
+			self->local_pipeline = start_stream(DEMO_LOCAL_PATTERN, local, FALSE);
 		return;
 	}
 	stop_stream(self->local_pipeline);
 	self->local_pipeline = NULL;
 	if (local != NULL)
 		lattice_call_participant_clear_frame_internal(local);
+}
+
+/* The demo's "share your screen": a test pattern into our tile's screen
+ * frames (no portal, nothing captured); FALSE stops it. */
+void
+lattice_call_demo_set_screen_share(
+	LatticeCall *call,
+	gboolean     enabled
+){
+	LatticeCallDemo *self;
+	LatticeCallParticipant *local;
+
+	self = call->demo_media;
+	if (self == NULL)
+		return;
+	local = lattice_call_get_local_participant(call);
+	stop_stream(self->local_screen);
+	self->local_screen = NULL;
+	if (local == NULL)
+		return;
+	lattice_call_participant_set_screen_share_internal(local, enabled);
+	if (enabled)
+		self->local_screen = start_stream(DEMO_LOCAL_SCREEN_PATTERN, local, TRUE);
 }
 
 void

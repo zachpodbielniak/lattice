@@ -24,6 +24,16 @@
  * GStreamer.  A video join wraps the camera in a bin whose tee feeds a
  * small RGBA preview appsink for the local tile.
  *
+ * Screen sharing.  Only on the user's request: LatticeScreenCast asks the
+ * desktop's ScreenCast portal (its picker, every time), the chosen stream
+ * becomes a pipewiresrc in a bin whose tee also feeds a small preview for
+ * our own tile, and matrix-glib publishes it as the call's screen share
+ * track (encrypted like the camera).  Stopping, leaving, the call failing
+ * and the desktop's own "stop sharing" control all end the capture and
+ * the portal session.  Remote screen shares arrive on their own RGBA
+ * appsink (::remote-screen-share-added) and become the participant's
+ * screen frames.
+ *
  * Starting a call.  When nobody else is in the call after we join, a
  * direct chat rings the other members (MSC4075 "ring", mentioning them)
  * and a group room gets a "notification" (Element Call's behaviour).
@@ -46,6 +56,9 @@
 /* The local preview's width; the height keeps the camera's aspect. */
 #define PREVIEW_WIDTH (480)
 
+/* Our own shared screen's preview width (the tile shows it large). */
+#define SCREEN_PREVIEW_WIDTH (960)
+
 struct _LatticeCallRtc
 {
 	LatticeCall          *call;          /* owner, not a reference */
@@ -62,6 +75,8 @@ struct _LatticeCallRtc
 	gchar                *end_message;   /* shown when the call ends (a decline) */
 	GstDevice            *audio_device;  /* chosen microphone (ref), or NULL: default */
 	GstDevice            *video_device;  /* chosen camera (ref), or NULL: default */
+	LatticeScreenCast    *cast;          /* the portal's screen while asking or sharing, or NULL */
+	GCancellable         *share_cancel;  /* the portal request in progress, or NULL */
 };
 
 /* What an asynchronous join or leave needs when it completes. */
@@ -158,7 +173,8 @@ apply_profile(
 static void
 frame_from_sample(
 	GstSample              *sample,
-	LatticeCallParticipant *participant
+	LatticeCallParticipant *participant,
+	gboolean                screen
 ){
 	GstCaps *caps;
 	GstBuffer *buffer;
@@ -184,7 +200,9 @@ frame_from_sample(
 	if ((guint64)stride * height <= map.size)
 		bytes = g_bytes_new(map.data, (gsize)stride * height);
 	gst_buffer_unmap(buffer, &map);
-	if (bytes != NULL)
+	if (bytes != NULL && screen)
+		lattice_call_participant_push_screen_frame_internal(participant, bytes, width, height, stride);
+	else if (bytes != NULL)
 		lattice_call_participant_push_frame_internal(participant, bytes, width, height, stride);
 }
 
@@ -199,7 +217,47 @@ on_remote_sample(
 	sample = gst_app_sink_pull_sample(sink);
 	if (sample == NULL)
 		return GST_FLOW_EOS;
-	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data));
+	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data), FALSE);
+	gst_sample_unref(sample);
+	return GST_FLOW_OK;
+}
+
+/* A remote participant's shared screen. */
+static GstFlowReturn
+on_remote_screen_sample(
+	GstAppSink *sink,
+	gpointer    user_data
+){
+	GstSample *sample;
+
+	sample = gst_app_sink_pull_sample(sink);
+	if (sample == NULL)
+		return GST_FLOW_EOS;
+	frame_from_sample(sample, LATTICE_CALL_PARTICIPANT(user_data), TRUE);
+	gst_sample_unref(sample);
+	return GST_FLOW_OK;
+}
+
+/* Our own shared screen's preview: into our tile while we share. */
+static GstFlowReturn
+on_screen_preview_sample(
+	GstAppSink *sink,
+	gpointer    user_data
+){
+	GstSample *sample;
+	g_autoptr(LatticeCall) call = NULL;
+
+	sample = gst_app_sink_pull_sample(sink);
+	if (sample == NULL)
+		return GST_FLOW_EOS;
+	call = g_weak_ref_get((GWeakRef *)user_data);
+	if (call != NULL && lattice_call_get_screen_sharing(call))
+	{
+		LatticeCallParticipant *local = lattice_call_get_local_participant(call);
+
+		if (local != NULL)
+			frame_from_sample(sample, local, TRUE);
+	}
 	gst_sample_unref(sample);
 	return GST_FLOW_OK;
 }
@@ -222,7 +280,7 @@ on_preview_sample(
 		LatticeCallParticipant *local = lattice_call_get_local_participant(call);
 
 		if (local != NULL)
-			frame_from_sample(sample, local);
+			frame_from_sample(sample, local, FALSE);
 	}
 	gst_sample_unref(sample);
 	return GST_FLOW_OK;
@@ -237,18 +295,22 @@ weak_ref_free(
 }
 
 /*
- * make_camera:
+ * wrap_with_preview:
  *
- * The camera (the chosen device, else autovideosrc) in a bin whose tee
- * also feeds a small RGBA preview appsink; the bin's ghost "src" pad is
- * what matrix-glib encodes.  NULL when an element is missing.
+ * @source (floating, consumed) in a bin whose tee also feeds a small RGBA
+ * appsink (@preview_width wide, square pixels) calling @on_sample with a
+ * weak reference to the call; the bin's ghost "src" pad is what
+ * matrix-glib encodes.  NULL when an element is missing.
  */
 static GstElement *
-make_camera(
-	LatticeCallRtc *self
+wrap_with_preview(
+	LatticeCallRtc              *self,
+	GstElement                  *source,
+	const gchar                 *name,
+	gint                         preview_width,
+	GstAppSinkNewSampleCallback  on_sample
 ){
 	GstElement *bin;
-	GstElement *source;
 	GstElement *tee;
 	GstElement *out_queue;
 	GstElement *preview_queue;
@@ -261,8 +323,6 @@ make_camera(
 	g_autoptr(GstCaps) caps = NULL;
 	GWeakRef *ref;
 
-	source = (self->video_device != NULL) ? gst_device_create_element(self->video_device, NULL)
-	                                      : gst_element_factory_make("autovideosrc", NULL);
 	tee = gst_element_factory_make("tee", NULL);
 	out_queue = gst_element_factory_make("queue", NULL);
 	preview_queue = gst_element_factory_make("queue", NULL);
@@ -281,15 +341,15 @@ make_camera(
 				gst_object_unref(gst_object_ref_sink(all[i]));
 		return NULL;
 	}
-	bin = gst_bin_new("lattice-camera");
-	caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT, PREVIEW_WIDTH,
+	bin = gst_bin_new(name);
+	caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "width", G_TYPE_INT, preview_width,
 	                           "pixel-aspect-ratio", GST_TYPE_FRACTION, 1, 1, NULL);
 	g_object_set(filter, "caps", caps, NULL);
 	g_object_set(preview_queue, "leaky", 2, "max-size-buffers", 2u, NULL);
 	g_object_set(sink, "drop", TRUE, "max-buffers", 1u, "sync", FALSE, NULL);
 	ref = g_new0(GWeakRef, 1);
 	g_weak_ref_init(ref, self->call);
-	callbacks.new_sample = on_preview_sample;
+	callbacks.new_sample = on_sample;
 	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, ref, weak_ref_free);
 	gst_bin_add_many(GST_BIN(bin), source, tee, out_queue, preview_queue, convert, scale, filter, sink, NULL);
 	if (!gst_element_link(source, tee) || !gst_element_link(tee, out_queue) ||
@@ -302,6 +362,54 @@ make_camera(
 	gst_element_add_pad(bin, gst_ghost_pad_new("src", pad));
 	gst_object_unref(pad);
 	return bin;
+}
+
+/*
+ * make_camera:
+ *
+ * The camera (the chosen device, else autovideosrc) with a preview for
+ * the local tile.  NULL when an element is missing.
+ */
+static GstElement *
+make_camera(
+	LatticeCallRtc *self
+){
+	GstElement *source;
+
+	source = (self->video_device != NULL) ? gst_device_create_element(self->video_device, NULL)
+	                                      : gst_element_factory_make("autovideosrc", NULL);
+	return wrap_with_preview(self, source, "lattice-camera", PREVIEW_WIDTH, on_preview_sample);
+}
+
+/*
+ * make_screen:
+ *
+ * The screen the user picked through the portal: pipewiresrc on the
+ * portal's PipeWire remote and stream node, copying buffers out of
+ * PipeWire (no DMA-BUF reaches the encoder) and repeating the last frame
+ * once a second while the screen is still (PipeWire sends damage only),
+ * with a preview for our own tile.  NULL without pipewiresrc.
+ */
+static GstElement *
+make_screen(
+	LatticeCallRtc    *self,
+	LatticeScreenCast *cast
+){
+	GstElement *source;
+	g_autofree gchar *node = NULL;
+	GObjectClass *klass;
+
+	source = gst_element_factory_make("pipewiresrc", NULL);
+	if (source == NULL)
+		return NULL;
+	klass = G_OBJECT_GET_CLASS(source);
+	node = g_strdup_printf("%u", lattice_screen_cast_get_node_id(cast));
+	g_object_set(source, "fd", lattice_screen_cast_get_fd(cast), "path", node, NULL);
+	if (g_object_class_find_property(klass, "always-copy") != NULL)
+		g_object_set(source, "always-copy", TRUE, NULL);
+	if (g_object_class_find_property(klass, "keepalive-time") != NULL)
+		g_object_set(source, "keepalive-time", 1000, NULL);
+	return wrap_with_preview(self, source, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_screen_preview_sample);
 }
 
 /* ── participants ────────────────────────────────────────────────────── */
@@ -466,6 +574,10 @@ sync_from_call(
 			                                            matrix_rtc_participant_is_audio_muted(mp),
 			                                            matrix_rtc_participant_is_video_muted(mp),
 			                                            encrypted && matrix_rtc_participant_is_encrypted(mp));
+		/* a paused share shows no stale picture */
+		lattice_call_participant_set_screen_share_internal(p, local ? self->call->screen_sharing
+		                                                            : matrix_rtc_participant_has_screen_share(mp) &&
+		                                                              !matrix_rtc_participant_is_screen_share_muted(mp));
 		lattice_call_participant_set_speaking_internal(p, matrix_rtc_participant_is_speaking(mp));
 		lattice_call_participant_set_trust_internal(p, local ? LATTICE_TRUST_LEVEL_NONE
 		                                                     : device_trust(self, user, device, encrypted));
@@ -600,6 +712,34 @@ map_state(
 	}
 }
 
+/* Ends our screen share, if any: matrix-glib stops the capture, then the
+ * portal session and its fd are closed (in that order: pipewiresrc reads
+ * the fd), and a portal request still up is cancelled. */
+static void
+stop_share(
+	LatticeCallRtc *self
+){
+	LatticeCallParticipant *local;
+
+	if (self->share_cancel != NULL)
+	{
+		g_cancellable_cancel(self->share_cancel);
+		g_clear_object(&self->share_cancel);
+	}
+	if (self->rtc != NULL)
+		matrix_rtc_call_stop_screen_share(self->rtc);
+	if (self->cast != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->cast, self);
+		lattice_screen_cast_stop(self->cast);
+		g_clear_object(&self->cast);
+	}
+	local = lattice_call_get_local_participant(self->call);
+	if (local != NULL)
+		lattice_call_participant_clear_screen_frame_internal(local);
+	lattice_call_set_screen_sharing_internal(self->call, FALSE);
+}
+
 /* Drops the MatrixRtcCall (left or failed); the participants go back to the memberships. */
 static void
 drop_call(
@@ -607,6 +747,7 @@ drop_call(
 ){
 	if (self->rtc == NULL)
 		return;
+	stop_share(self);
 	g_signal_handlers_disconnect_by_data(self->rtc, self);
 	g_signal_handlers_disconnect_by_data(matrix_rtc_call_get_participants(self->rtc), self);
 	unwatch_participants(self);
@@ -697,6 +838,29 @@ on_remote_track(
 	if (p == NULL)
 		return;
 	callbacks.new_sample = on_remote_sample;
+	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
+}
+
+static void
+on_remote_screen_share(
+	MatrixRtcCall        *rtc,
+	MatrixRtcParticipant *mp,
+	GstElement           *sink,
+	gpointer              user_data
+){
+	LatticeCallRtc *self;
+	LatticeCallParticipant *p;
+	GstAppSinkCallbacks callbacks = { 0 };
+
+	(void)rtc;
+	self = user_data;
+	if (!GST_IS_APP_SINK(sink))
+		return;
+	sync_from_call(self);
+	p = g_hash_table_lookup(self->by_identity, matrix_rtc_participant_get_identity(mp));
+	if (p == NULL)
+		return;
+	callbacks.new_sample = on_remote_screen_sample;
 	gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, g_object_ref(p), g_object_unref);
 }
 
@@ -881,6 +1045,7 @@ lattice_call_rtc_free(
 		matrix_rtc_call_leave_async(rtc, NULL, NULL, NULL);
 		g_object_unref(rtc);
 	}
+	stop_share(self);
 	if (self->sync_id != 0)
 		g_source_remove(self->sync_id);
 	if (self->drop_id != 0)
@@ -939,6 +1104,7 @@ lattice_call_rtc_join(
 	matrix_rtc_call_set_camera_enabled(self->rtc, call->camera_enabled);
 	g_signal_connect(self->rtc, "notify::state", G_CALLBACK(on_call_state), self);
 	g_signal_connect(self->rtc, "remote-track-added", G_CALLBACK(on_remote_track), self);
+	g_signal_connect(self->rtc, "remote-screen-share-added", G_CALLBACK(on_remote_screen_share), self);
 	g_signal_connect(matrix_rtc_call_get_participants(self->rtc), "items-changed", G_CALLBACK(on_items_changed),
 	                 self);
 	matrix_rtc_call_join_async(self->rtc, intent == LATTICE_CALL_INTENT_VIDEO ? MATRIX_RTC_CALL_INTENT_VIDEO
@@ -982,6 +1148,129 @@ lattice_call_rtc_set_camera_enabled(
 	local = lattice_call_get_local_participant(self->call);
 	if (!enabled && local != NULL)
 		lattice_call_participant_clear_frame_internal(local);
+}
+
+/* The desktop's own "stop sharing" control ended the portal session. */
+static void
+on_cast_closed(
+	LatticeScreenCast *cast,
+	gpointer           user_data
+){
+	LatticeCallRtc *self;
+
+	(void)cast;
+	self = user_data;
+	stop_share(self);
+}
+
+/* The user picked a screen (or did not): publish it. */
+static void
+on_cast_started(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Pending *p;
+	LatticeCallRtc *self;
+	g_autoptr(GError) error = NULL;
+	GstElement *screen;
+
+	p = user_data;
+	self = p->call->rtc;
+	if (!lattice_screen_cast_start_finish(LATTICE_SCREEN_CAST(source), result, &error))
+	{
+		if (self != NULL && self->cast == LATTICE_SCREEN_CAST(source))
+		{
+			g_clear_object(&self->cast);
+			g_clear_object(&self->share_cancel);
+		}
+		g_task_return_error(p->task, g_steal_pointer(&error));
+		pending_free(p);
+		return;
+	}
+	/* the call ended (or the share was stopped) while the picker was up */
+	if (self == NULL || self->cast != LATTICE_SCREEN_CAST(source) || self->rtc == NULL ||
+	    matrix_rtc_call_get_state(self->rtc) != MATRIX_RTC_CALL_STATE_CONNECTED)
+	{
+		lattice_screen_cast_stop(LATTICE_SCREEN_CAST(source));
+		g_task_return_new_error(p->task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                        "The call ended before the screen could be shared");
+		pending_free(p);
+		return;
+	}
+	g_clear_object(&self->share_cancel);
+	screen = make_screen(self, self->cast);
+	if (screen == NULL || !matrix_rtc_call_start_screen_share(self->rtc, screen, &error))
+	{
+		g_signal_handlers_disconnect_by_data(self->cast, self);
+		lattice_screen_cast_stop(self->cast);
+		g_clear_object(&self->cast);
+		if (screen == NULL)
+			g_task_return_new_error(p->task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+			                        "Could not capture the screen (GStreamer's PipeWire source failed)");
+		else
+			g_task_return_new_error(p->task, LATTICE_ERROR,
+			                        g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_NOT_SUPPORTED)
+			                        ? LATTICE_ERROR_NOT_SUPPORTED : LATTICE_ERROR_FAILED,
+			                        "Could not share the screen: %s", error->message);
+		pending_free(p);
+		return;
+	}
+	g_signal_connect(self->cast, "closed", G_CALLBACK(on_cast_closed), self);
+	lattice_call_set_screen_sharing_internal(p->call, TRUE);
+	g_task_return_boolean(p->task, TRUE);
+	pending_free(p);
+}
+
+/*
+ * lattice_call_rtc_start_screen_share:
+ *
+ * Asks the desktop (LatticeScreenCast: the ScreenCast portal shows its
+ * picker every time) and publishes the picked screen.  Needs a connected
+ * call with media and GStreamer's pipewiresrc.
+ */
+void
+lattice_call_rtc_start_screen_share(
+	LatticeCallRtc *self,
+	const gchar    *parent_window,
+	GTask          *task
+){
+	g_autoptr(GstElementFactory) pipewire = NULL;
+
+	if (self->rtc == NULL || matrix_rtc_call_get_state(self->rtc) != MATRIX_RTC_CALL_STATE_CONNECTED)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Join the call before sharing your screen");
+		g_object_unref(task);
+		return;
+	}
+	if (self->cast != NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "Already asking which screen to share");
+		g_object_unref(task);
+		return;
+	}
+	pipewire = gst_element_factory_find("pipewiresrc");
+	if (pipewire == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "GStreamer's PipeWire source (pipewiresrc) is missing; install pipewire-gstreamer");
+		g_object_unref(task);
+		return;
+	}
+	self->cast = lattice_screen_cast_new();
+	self->share_cancel = g_cancellable_new();
+	if (g_task_get_cancellable(task) != NULL)
+		g_cancellable_connect(g_task_get_cancellable(task), G_CALLBACK(g_cancellable_cancel),
+		                      g_object_ref(self->share_cancel), g_object_unref);
+	lattice_screen_cast_start_async(self->cast, parent_window, self->share_cancel, on_cast_started,
+	                                pending_new(self->call, task));
+}
+
+void
+lattice_call_rtc_stop_screen_share(
+	LatticeCallRtc *self
+){
+	stop_share(self);
 }
 
 gboolean
@@ -1139,6 +1428,25 @@ lattice_call_rtc_set_camera_enabled(
 ){
 	(void)self;
 	(void)enabled;
+}
+
+void
+lattice_call_rtc_start_screen_share(
+	LatticeCallRtc *self,
+	const gchar    *parent_window,
+	GTask          *task
+){
+	(void)self;
+	(void)parent_window;
+	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "This build has no calls (CALLS=0)");
+	g_object_unref(task);
+}
+
+void
+lattice_call_rtc_stop_screen_share(
+	LatticeCallRtc *self
+){
+	(void)self;
 }
 
 gboolean

@@ -161,6 +161,7 @@ static const struct
 	{ "hangup", BUILTIN_ROOM, "Leave the call" },
 	{ "mute", BUILTIN_ROOM, "Mute or unmute the microphone in a call: /mute [on|off]" },
 	{ "camera", BUILTIN_ROOM, "Turn the camera on or off in a video call: /camera [on|off]" },
+	{ "screenshare", BUILTIN_ROOM, "Share a screen or window in the call (the desktop asks which): /screenshare [on|off]" },
 	{ "answer", BUILTIN_ROOM, "Answer the call ringing in this room" },
 	{ "decline", BUILTIN_ROOM, "Decline the call ringing in this room" },
 };

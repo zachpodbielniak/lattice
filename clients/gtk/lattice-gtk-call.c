@@ -17,8 +17,11 @@
  *                    frames as a GdkMemoryTexture, else the avatar; a
  *                    name pill with a muted mark; a ring while speaking;
  *                    a shield on a remote device that is not verified)
- *                    and the controls (microphone, camera, devices, hang
- *                    up)
+ *                    and the controls (microphone, camera, screen share,
+ *                    devices, hang up); while someone shares a screen
+ *                    (lattice_call_get_presenter()), the shared screen
+ *                    fills a large "stage" tile and the participants
+ *                    shrink to a strip under it
  *   incoming         a card over the window: caller, accept, decline
  *
  * The camera never starts by itself (liblattice decides; a video join is
@@ -27,12 +30,22 @@
  * (LATTICE_ERROR_NEEDS_CONFIRMATION) and is refused outright with
  * calls.allow_unencrypted off.
  *
+ * Screen sharing asks the desktop's ScreenCast portal through liblattice,
+ * with this window as the picker's parent (an exported xdg-foreign handle
+ * on Wayland); the frontend never captures anything itself.
+ *
  * Screenshots (headless only): LATTICE_SCREENSHOT_CALL=video joins the
- * demo's call with video, =incoming makes the demo's direct chat ring;
- * the banner needs nothing but opening the demo's call room.
+ * demo's call with video (Carol Diaz presents a test pattern),
+ * =screenshare also shares this session's screen (the demo's test
+ * pattern: no portal), =incoming makes the demo's direct chat ring; the
+ * banner needs nothing but opening the demo's call room.
  */
 
 #include "lattice-gtk-private.h"
+
+#ifdef GDK_WINDOWING_WAYLAND
+#include <gdk/wayland/gdkwayland.h>
+#endif
 
 /* One tile of the grid. */
 typedef struct
@@ -57,16 +70,27 @@ struct _LatticeGtkCallView
 	GtkWidget      *status_icon;
 	GtkWidget      *status_label;
 	GtkWidget      *state_label;
+	GtkWidget      *stage;                /* the presenter's screen, large */
+	GtkWidget      *stage_picture;
+	GtkWidget      *stage_caption;
+	GtkWidget      *strip;                /* AdwClamp around the grid */
 	GtkWidget      *grid;
 	GtkWidget      *mic;
 	GtkWidget      *camera;
+	GtkWidget      *share;
 	GtkWidget      *devices;
 	GtkWidget      *devices_box;
 	GPtrArray      *tiles;                /* Tile */
 	LatticeCall    *call;                 /* ref, while bound */
 	gulong          items_id;
 	gulong          notify_id;
+	LatticeCallParticipant *presenter;    /* ref: whose screen the stage shows */
+	gulong          presenter_frame_id;
+	gboolean        presenting;           /* the grid is a strip */
+	gboolean        share_pending;        /* the desktop's picker is up */
 };
+
+static void update_stage(LatticeGtkCallView *view);
 
 /* ── joining ─────────────────────────────────────────────────────────── */
 
@@ -268,9 +292,14 @@ on_tile_notify(
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
+	Tile *t;
+
 	(void)object;
-	(void)pspec;
-	tile_update(user_data);
+	t = user_data;
+	tile_update(t);
+	/* someone started or stopped sharing: who presents may change */
+	if (g_strcmp0(g_param_spec_get_name(pspec), "has-screen-share") == 0)
+		update_stage(t->view);
 }
 
 static void
@@ -351,6 +380,44 @@ tile_new(
 	return t;
 }
 
+/*
+ * layout_tiles:
+ *
+ * A near-square grid, ourselves first; while someone presents, one row
+ * (a strip under the stage, its height capped by the clamp).  Tiles are
+ * moved, never rebuilt.
+ */
+static void
+layout_tiles(
+	LatticeGtkCallView *view
+){
+	GtkLayoutManager *layout;
+	guint columns;
+	guint n;
+	guint i;
+
+	n = view->tiles->len;
+	columns = 1;
+	while (columns * columns < n)
+		columns++;
+	if (view->presenting)
+		columns = MAX(n, 1u);
+	layout = gtk_widget_get_layout_manager(view->grid);
+	for (i = 0; i < n; i++)
+	{
+		Tile *t = g_ptr_array_index(view->tiles, i);
+		GtkGridLayoutChild *child;
+
+		child = GTK_GRID_LAYOUT_CHILD(gtk_layout_manager_get_layout_child(layout, t->root));
+		gtk_grid_layout_child_set_column(child, (gint)(i % columns));
+		gtk_grid_layout_child_set_row(child, (gint)(i / columns));
+	}
+	adw_clamp_set_maximum_size(ADW_CLAMP(view->strip), view->presenting ? 150 : 100000);
+	adw_clamp_set_tightening_threshold(ADW_CLAMP(view->strip), view->presenting ? 150 : 100000);
+	gtk_widget_set_vexpand(view->strip, !view->presenting);
+	gtk_widget_set_visible(view->stage, view->presenting);
+}
+
 /* Lays the participants out in a near-square grid, ourselves first. */
 static void
 rebuild_grid(
@@ -380,6 +447,78 @@ rebuild_grid(
 
 		g_ptr_array_add(view->tiles, t);
 		gtk_grid_attach(GTK_GRID(view->grid), t->root, (gint)(i % columns), (gint)(i / columns), 1, 1);
+	}
+	update_stage(view);
+	layout_tiles(view);
+}
+
+/* ── the stage: a shared screen, large ───────────────────────────────── */
+
+/* The presenter's newest screen frame on the stage. */
+static void
+stage_frame(
+	LatticeGtkCallView *view
+){
+	g_autoptr(GBytes) frame = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	guint width;
+	guint height;
+	guint stride;
+
+	frame = view->presenter != NULL
+	        ? lattice_call_participant_get_screen_frame(view->presenter, &width, &height, &stride) : NULL;
+	if (frame != NULL)
+		texture = gdk_memory_texture_new((gint)width, (gint)height, GDK_MEMORY_R8G8B8A8, frame, stride);
+	gtk_picture_set_paintable(GTK_PICTURE(view->stage_picture), texture != NULL ? GDK_PAINTABLE(texture) : NULL);
+}
+
+static void
+on_stage_frame(
+	LatticeCallParticipant *participant,
+	gpointer                user_data
+){
+	(void)participant;
+	stage_frame(user_data);
+}
+
+/*
+ * update_stage:
+ *
+ * Follows liblattice's presenter (another participant's share before our
+ * own): its frames on the stage, its notice as the caption, and the grid
+ * a strip while anyone presents.
+ */
+static void
+update_stage(
+	LatticeGtkCallView *view
+){
+	LatticeCallParticipant *presenter;
+	g_autofree gchar *notice = NULL;
+	gboolean presenting;
+
+	presenter = view->call != NULL ? lattice_call_get_presenter(view->call) : NULL;
+	if (presenter != view->presenter)
+	{
+		if (view->presenter != NULL)
+		{
+			g_clear_signal_handler(&view->presenter_frame_id, view->presenter);
+			g_clear_object(&view->presenter);
+		}
+		if (presenter != NULL)
+		{
+			view->presenter = g_object_ref(presenter);
+			view->presenter_frame_id = g_signal_connect(presenter, "screen-frame", G_CALLBACK(on_stage_frame),
+			                                            view);
+		}
+	}
+	notice = view->call != NULL ? lattice_call_dup_screen_share_notice(view->call) : NULL;
+	gtk_label_set_text(GTK_LABEL(view->stage_caption), notice != NULL ? notice : "");
+	stage_frame(view);
+	presenting = view->presenter != NULL;
+	if (presenting != view->presenting)
+	{
+		view->presenting = presenting;
+		layout_tiles(view);
 	}
 }
 
@@ -432,6 +571,24 @@ update_controls(
 		gtk_widget_remove_css_class(view->camera, "off");
 	else
 		gtk_widget_add_css_class(view->camera, "off");
+	/* sharing: highlighted; greyed out when liblattice says it cannot start */
+	if (lattice_call_get_screen_sharing(call))
+	{
+		gtk_widget_add_css_class(view->share, "on");
+		gtk_widget_set_tooltip_text(view->share, "Stop sharing your screen");
+		gtk_widget_set_sensitive(view->share, TRUE);
+	}
+	else
+	{
+		g_autoptr(GError) why = NULL;
+		gboolean can;
+
+		gtk_widget_remove_css_class(view->share, "on");
+		can = lattice_call_check_screen_share(call, &why) && !view->share_pending;
+		gtk_widget_set_sensitive(view->share, can);
+		gtk_widget_set_tooltip_text(view->share, can ? "Share your screen" : why != NULL ? why->message
+		                                                                              : "Choosing a screen\xe2\x80\xa6");
+	}
 
 	/* the encryption line, then the state */
 	gtk_label_set_text(GTK_LABEL(view->status_label), lattice_call_get_encryption_label(call));
@@ -491,6 +648,146 @@ on_camera_clicked(
 	lattice_call_set_camera_enabled(view->call, on);
 	if (on && lattice_call_get_camera_enabled(view->call))
 		lattice_gtk_toast(view->chat->backend, "Your camera is on: everyone in the call can see you");
+}
+
+/* ── screen sharing ──────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkBackend *self;
+	LatticeCall       *call;        /* ref */
+	GtkWidget         *window;      /* weak: the picker's parent */
+	gchar             *handle;      /* an exported Wayland handle to drop, or NULL */
+} ShareRequest;
+
+static void
+share_request_free(
+	ShareRequest *r
+){
+#ifdef GDK_WINDOWING_WAYLAND
+	if (r->handle != NULL && r->window != NULL)
+	{
+		GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(r->window));
+
+		if (GDK_IS_WAYLAND_TOPLEVEL(surface))
+			gdk_wayland_toplevel_drop_exported_handle(GDK_TOPLEVEL(surface), r->handle);
+	}
+#endif
+	if (r->window != NULL)
+		g_object_remove_weak_pointer(G_OBJECT(r->window), (gpointer *)&r->window);
+	g_free(r->handle);
+	g_object_unref(r->call);
+	g_free(r);
+}
+
+static void
+on_shared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ShareRequest *r;
+	g_autoptr(GError) error = NULL;
+	LatticeGtkBackend *self;
+
+	r = user_data;
+	self = r->self;
+	if (self->chat != NULL && self->chat->call_view != NULL)
+		self->chat->call_view->share_pending = FALSE;
+	if (!lattice_call_set_screen_share_enabled_finish(LATTICE_CALL(source), result, &error) &&
+	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->window != NULL)
+		lattice_gtk_toast(self, error->message);
+	else if (lattice_call_get_screen_sharing(LATTICE_CALL(source)) && self->window != NULL)
+		lattice_gtk_toast(self, "You are sharing your screen: everyone in the call can see it");
+	if (self->chat != NULL && self->chat->call_view != NULL)
+		update_controls(self->chat->call_view);
+	share_request_free(r);
+}
+
+static void
+share_with_parent(
+	ShareRequest *r,
+	const gchar  *parent
+){
+	lattice_call_set_screen_share_enabled_async(r->call, TRUE, parent, NULL, on_shared, r);
+}
+
+#ifdef GDK_WINDOWING_WAYLAND
+static void
+on_handle_exported(
+	GdkToplevel *toplevel,
+	const char  *handle,
+	gpointer     user_data
+){
+	ShareRequest *r;
+	g_autofree gchar *parent = NULL;
+
+	(void)toplevel;
+	r = user_data;
+	r->handle = g_strdup(handle);
+	parent = g_strdup_printf("wayland:%s", handle);
+	share_with_parent(r, parent);
+}
+#endif
+
+/*
+ * share_screen:
+ *
+ * Starts sharing (asking the desktop which screen, with this window as
+ * the picker's parent) or stops.  liblattice decides whether it may.
+ */
+static void
+share_screen(
+	LatticeGtkBackend *self,
+	LatticeCall       *call,
+	gboolean           enable
+){
+	ShareRequest *r;
+	g_autoptr(GError) error = NULL;
+	GdkSurface *surface;
+
+	if (!enable)
+	{
+		lattice_call_set_screen_share_enabled_async(call, FALSE, NULL, NULL, NULL, NULL);
+		return;
+	}
+	if (!lattice_call_check_screen_share(call, &error))
+	{
+		lattice_gtk_toast(self, error->message);
+		return;
+	}
+	if (self->chat != NULL && self->chat->call_view != NULL)
+	{
+		self->chat->call_view->share_pending = TRUE;
+		update_controls(self->chat->call_view);
+	}
+	r = g_new0(ShareRequest, 1);
+	r->self = self;
+	r->call = g_object_ref(call);
+	r->window = self->window != NULL ? GTK_WIDGET(self->window) : NULL;
+	if (r->window != NULL)
+		g_object_add_weak_pointer(G_OBJECT(r->window), (gpointer *)&r->window);
+	surface = r->window != NULL ? gtk_native_get_surface(GTK_NATIVE(r->window)) : NULL;
+#ifdef GDK_WINDOWING_WAYLAND
+	if (GDK_IS_WAYLAND_TOPLEVEL(surface) &&
+	    gdk_wayland_toplevel_export_handle(GDK_TOPLEVEL(surface), on_handle_exported, r, NULL))
+		return;
+#endif
+	(void)surface;
+	share_with_parent(r, NULL);
+}
+
+static void
+on_share_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkCallView *view;
+
+	(void)button;
+	view = user_data;
+	if (view->call != NULL)
+		share_screen(view->chat->backend, view->call, !lattice_call_get_screen_sharing(view->call));
 }
 
 static void
@@ -668,6 +965,30 @@ lattice_gtk_call_view_new(
 	gtk_box_append(GTK_BOX(status), view->state_label);
 	gtk_box_append(GTK_BOX(view->root), status);
 
+	/* the stage: the presenter's screen, letterboxed, with a caption */
+	view->stage = gtk_overlay_new();
+	gtk_widget_add_css_class(view->stage, "lattice-call-stage");
+	gtk_widget_set_overflow(view->stage, GTK_OVERFLOW_HIDDEN);
+	gtk_widget_set_vexpand(view->stage, TRUE);
+	gtk_widget_set_hexpand(view->stage, TRUE);
+	gtk_widget_set_margin_start(view->stage, 16);
+	gtk_widget_set_margin_end(view->stage, 16);
+	gtk_widget_set_margin_top(view->stage, 10);
+	gtk_widget_set_visible(view->stage, FALSE);
+	view->stage_picture = gtk_picture_new();
+	gtk_picture_set_content_fit(GTK_PICTURE(view->stage_picture), GTK_CONTENT_FIT_CONTAIN);
+	gtk_picture_set_can_shrink(GTK_PICTURE(view->stage_picture), TRUE);
+	gtk_overlay_set_child(GTK_OVERLAY(view->stage), view->stage_picture);
+	view->stage_caption = gtk_label_new(NULL);
+	gtk_widget_add_css_class(view->stage_caption, "lattice-call-name");
+	gtk_label_set_ellipsize(GTK_LABEL(view->stage_caption), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_halign(view->stage_caption, GTK_ALIGN_START);
+	gtk_widget_set_valign(view->stage_caption, GTK_ALIGN_END);
+	gtk_widget_set_margin_start(view->stage_caption, 12);
+	gtk_widget_set_margin_bottom(view->stage_caption, 12);
+	gtk_overlay_add_overlay(GTK_OVERLAY(view->stage), view->stage_caption);
+	gtk_box_append(GTK_BOX(view->root), view->stage);
+
 	view->grid = gtk_grid_new();
 	gtk_grid_set_row_spacing(GTK_GRID(view->grid), 12);
 	gtk_grid_set_column_spacing(GTK_GRID(view->grid), 12);
@@ -679,9 +1000,18 @@ lattice_gtk_call_view_new(
 	gtk_widget_set_margin_end(view->grid, 16);
 	gtk_widget_set_margin_top(view->grid, 10);
 	gtk_widget_set_margin_bottom(view->grid, 14);
-	gtk_box_append(GTK_BOX(view->root), view->grid);
+	/* caps the grid's height while it is a strip under the stage (a
+	 * size request is a floor, not a cap: GtkPictures want their video's
+	 * size) */
+	view->strip = adw_clamp_new();
+	gtk_orientable_set_orientation(GTK_ORIENTABLE(view->strip), GTK_ORIENTATION_VERTICAL);
+	adw_clamp_set_maximum_size(ADW_CLAMP(view->strip), 100000);
+	adw_clamp_set_tightening_threshold(ADW_CLAMP(view->strip), 100000);
+	gtk_widget_set_vexpand(view->strip, TRUE);
+	adw_clamp_set_child(ADW_CLAMP(view->strip), view->grid);
+	gtk_box_append(GTK_BOX(view->root), view->strip);
 
-	/* the controls: microphone, camera, devices, hang up */
+	/* the controls: microphone, camera, screen share, devices, hang up */
 	controls = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(controls, "lattice-call-controls");
 	gtk_widget_set_halign(controls, GTK_ALIGN_CENTER);
@@ -692,6 +1022,10 @@ lattice_gtk_call_view_new(
 	view->camera = control_button("camera-video-symbolic", "lattice-call-control");
 	g_signal_connect(view->camera, "clicked", G_CALLBACK(on_camera_clicked), view);
 	gtk_box_append(GTK_BOX(controls), view->camera);
+	view->share = control_button("screen-shared-symbolic", "lattice-call-control");
+	gtk_widget_set_tooltip_text(view->share, "Share your screen");
+	g_signal_connect(view->share, "clicked", G_CALLBACK(on_share_clicked), view);
+	gtk_box_append(GTK_BOX(controls), view->share);
 	view->devices = gtk_menu_button_new();
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(view->devices), "emblem-system-symbolic");
 	gtk_widget_add_css_class(view->devices, "lattice-call-control");
@@ -727,6 +1061,7 @@ view_bind(
 		g_clear_signal_handler(&view->items_id, lattice_call_get_participants(view->call));
 		g_clear_signal_handler(&view->notify_id, view->call);
 		g_clear_object(&view->call);
+		view->share_pending = FALSE;
 	}
 	if (call != NULL)
 	{
@@ -1251,6 +1586,24 @@ lattice_gtk_call_command(
 		lattice_gtk_call_join(self, call, lattice_call_get_ring_intent(call), TRUE);
 		return TRUE;
 	}
+	/* /screenshare: the picker gets this window as its parent */
+	if (g_strcmp0(command, "screenshare") == 0)
+	{
+		g_autofree gchar *arg = g_strstrip(g_strdup(argument != NULL ? argument : ""));
+		gboolean on;
+
+		if (*arg == '\0')
+			on = !lattice_call_get_screen_sharing(call);
+		else if (g_ascii_strcasecmp(arg, "on") == 0 || g_ascii_strcasecmp(arg, "off") == 0)
+			on = g_ascii_strcasecmp(arg, "on") == 0;
+		else
+		{
+			lattice_gtk_toast(self, "/screenshare: expected on, off or nothing");
+			return TRUE;
+		}
+		share_screen(self, call, on);
+		return TRUE;
+	}
 	if (!lattice_call_run_command(call, command, argument, &feedback, &error))
 		lattice_gtk_toast(self, error->message);
 	else if (feedback != NULL)
@@ -1258,11 +1611,30 @@ lattice_gtk_call_command(
 	return TRUE;
 }
 
+/* LATTICE_SCREENSHOT_CALL=screenshare: once the demo call connects, share
+ * (the demo shares a test pattern; no portal is asked). */
+static void
+on_screenshot_joined(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeCall *call;
+
+	(void)pspec;
+	call = LATTICE_CALL(object);
+	if (lattice_call_get_state(call) != LATTICE_CALL_STATE_CONNECTED)
+		return;
+	g_signal_handlers_disconnect_by_func(call, on_screenshot_joined, user_data);
+	share_screen(user_data, call, TRUE);
+}
+
 /*
  * lattice_gtk_call_screenshot:
  *
  * LATTICE_SCREENSHOT_CALL (headless screenshots of the demo only):
- * "video" joins the open room's call with video, "incoming" makes the
+ * "video" joins the open room's call with video, "screenshare" also
+ * shares this session's screen once connected, "incoming" makes the
  * demo's direct chat with Alice ring.
  */
 void
@@ -1270,8 +1642,13 @@ lattice_gtk_call_screenshot(
 	LatticeGtkBackend *self,
 	const gchar       *what
 ){
-	if (g_strcmp0(what, "video") == 0 && self->chat != NULL && self->chat->call != NULL)
+	if ((g_strcmp0(what, "video") == 0 || g_strcmp0(what, "screenshare") == 0) && self->chat != NULL &&
+	    self->chat->call != NULL)
+	{
 		lattice_gtk_call_join(self, self->chat->call, LATTICE_CALL_INTENT_VIDEO, FALSE);
+		if (g_strcmp0(what, "screenshare") == 0)
+			g_signal_connect(self->chat->call, "notify::state", G_CALLBACK(on_screenshot_joined), self);
+	}
 	else if (g_strcmp0(what, "incoming") == 0)
 		lattice_app_demo_ring(self->app, "!dm-alice:lattice.demo");
 }
@@ -1301,4 +1678,7 @@ lattice_gtk_call_report(
 	g_print("gui-smoke: call view with %u tiles, %u showing video, %s (%s)\n", view->tiles->len, video,
 	        view->call != NULL ? lattice_call_get_encryption_label(view->call) : "no call",
 	        lattice_call_is_supported() ? "calls built in" : "no calls in this build");
+	g_print("gui-smoke: screen share stage %s, %s\n", gtk_widget_get_visible(view->stage) ? "shown" : "hidden",
+	        gtk_picture_get_paintable(GTK_PICTURE(view->stage_picture)) != NULL ? "drawing a shared screen"
+	                                                                             : "no shared screen drawn");
 }

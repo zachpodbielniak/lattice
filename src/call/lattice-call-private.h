@@ -54,6 +54,7 @@ struct _LatticeCall
 	gboolean          is_direct;
 	gboolean          mic_muted;
 	gboolean          camera_enabled;
+	gboolean          screen_sharing;  /* this session shares a screen */
 	gboolean          media_enabled;
 	gboolean          unencrypted_confirmed;
 	GListStore       *participants;    /* LatticeCallParticipant */
@@ -119,6 +120,12 @@ G_GNUC_INTERNAL void
 lattice_call_set_camera_internal(
 	LatticeCall *self,
 	gboolean     enabled
+);
+
+G_GNUC_INTERNAL void
+lattice_call_set_screen_sharing_internal(
+	LatticeCall *self,
+	gboolean     sharing
 );
 
 G_GNUC_INTERNAL void
@@ -189,6 +196,26 @@ lattice_call_participant_clear_frame_internal(
 	LatticeCallParticipant *self
 );
 
+G_GNUC_INTERNAL void
+lattice_call_participant_set_screen_share_internal(
+	LatticeCallParticipant *self,
+	gboolean                sharing
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_call_participant_push_screen_frame_internal(
+	LatticeCallParticipant *self,
+	GBytes                 *rgba,
+	guint                   width,
+	guint                   height,
+	guint                   stride
+);
+
+G_GNUC_INTERNAL void
+lattice_call_participant_clear_screen_frame_internal(
+	LatticeCallParticipant *self
+);
+
 /* ── LatticeCallDevice (lattice-call-device.c) ───────────────────────── */
 
 G_GNUC_INTERNAL void
@@ -254,6 +281,18 @@ lattice_call_rtc_set_camera_enabled(
 	gboolean        enabled
 );
 
+G_GNUC_INTERNAL void
+lattice_call_rtc_start_screen_share(
+	LatticeCallRtc *self,
+	const gchar    *parent_window,
+	GTask          *task
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_stop_screen_share(
+	LatticeCallRtc *self
+);
+
 G_GNUC_INTERNAL gboolean
 lattice_call_rtc_decline(
 	LatticeCallRtc  *self,
@@ -285,6 +324,7 @@ typedef struct
 	const gchar *pattern;   /* videotestsrc properties (a static string), or NULL: camera off */
 	gboolean     audio_muted;
 	gboolean     speaking;
+	const gchar *screen;    /* videotestsrc properties of a shared screen, or NULL: not sharing */
 } LatticeCallDemoPerson;
 
 G_GNUC_INTERNAL LatticeCall *
@@ -317,6 +357,12 @@ lattice_call_demo_leave(
 
 G_GNUC_INTERNAL void
 lattice_call_demo_set_camera_enabled(
+	LatticeCall *call,
+	gboolean     enabled
+);
+
+G_GNUC_INTERNAL void
+lattice_call_demo_set_screen_share(
 	LatticeCall *call,
 	gboolean     enabled
 );

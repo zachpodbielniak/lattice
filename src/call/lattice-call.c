@@ -25,7 +25,12 @@
  *   ringing        a live MSC4075 ring for us rings for at most
  *                  calls.ring_timeout seconds (and never past the ring's
  *                  own lifetime), then counts as missed
- *   commands       /call /videocall /hangup /mute /camera /answer /decline
+ *   screen share   only while connected with media, only when the user
+ *                  asks (the desktop's portal shows its picker every
+ *                  time; the demo shares a test pattern); a remote
+ *                  share is shown large (lattice_call_get_presenter())
+ *   commands       /call /videocall /hangup /mute /camera /screenshare
+ *                  /answer /decline
  */
 
 #include "lattice.h"
@@ -95,6 +100,7 @@ enum
 	PROP_ENCRYPTED,
 	PROP_MICROPHONE_MUTED,
 	PROP_CAMERA_ENABLED,
+	PROP_SCREEN_SHARING,
 	N_PROPS
 };
 
@@ -155,6 +161,7 @@ lattice_call_get_property(
 	case PROP_ENCRYPTED:        g_value_set_boolean(value, self->encrypted); break;
 	case PROP_MICROPHONE_MUTED: g_value_set_boolean(value, self->mic_muted); break;
 	case PROP_CAMERA_ENABLED:   g_value_set_boolean(value, self->camera_enabled); break;
+	case PROP_SCREEN_SHARING:   g_value_set_boolean(value, self->screen_sharing); break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -266,6 +273,13 @@ lattice_call_class_init(
 	 * Whether this session's camera sends (video calls only).
 	 */
 	props[PROP_CAMERA_ENABLED] = g_param_spec_boolean("camera-enabled", NULL, NULL, FALSE, rw);
+	/**
+	 * LatticeCall:screen-sharing:
+	 *
+	 * Whether this session shares a screen or window in the call
+	 * (lattice_call_set_screen_share_enabled_async()).
+	 */
+	props[PROP_SCREEN_SHARING] = g_param_spec_boolean("screen-sharing", NULL, NULL, FALSE, ro);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -338,6 +352,12 @@ lattice_call_set_state_internal(
 		joined_call = self;
 	else if (joined_call == self)
 		joined_call = NULL;
+	/* a share never outlives the call */
+	if (!state_is_joined(state) && self->screen_sharing)
+	{
+		self->screen_sharing = FALSE;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SCREEN_SHARING]);
+	}
 	if (was_joined != state_is_joined(state))
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_JOINED]);
 	g_object_thaw_notify(G_OBJECT(self));
@@ -461,6 +481,24 @@ lattice_call_set_camera_internal(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CAMERA_ENABLED]);
 }
 
+/* This session's share started or stopped: the property and our tile. */
+void
+lattice_call_set_screen_sharing_internal(
+	LatticeCall *self,
+	gboolean     sharing
+){
+	LatticeCallParticipant *local;
+
+	sharing = sharing != FALSE;
+	local = lattice_call_get_local_participant(self);
+	if (local != NULL)
+		lattice_call_participant_set_screen_share_internal(local, sharing);
+	if (self->screen_sharing == sharing)
+		return;
+	self->screen_sharing = sharing;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SCREEN_SHARING]);
+}
+
 /*
  * lattice_call_shutdown_internal:
  *
@@ -485,6 +523,7 @@ lattice_call_shutdown_internal(
 	}
 	if (state_is_joined(self->state))
 		lattice_call_set_state_internal(self, LATTICE_CALL_STATE_ENDED, NULL);
+	lattice_call_set_screen_sharing_internal(self, FALSE);
 	if (joined_call == self)
 		joined_call = NULL;
 }
@@ -923,6 +962,7 @@ sync_local_tile(
 	lattice_call_participant_set_media_internal(local, TRUE, self->intent == LATTICE_CALL_INTENT_VIDEO,
 	                                            self->mic_muted, !self->camera_enabled,
 	                                            lattice_call_participant_get_encrypted(local));
+	lattice_call_participant_set_screen_share_internal(local, self->screen_sharing);
 }
 
 /**
@@ -1403,10 +1443,238 @@ lattice_call_select_device(
 	return TRUE;
 }
 
+/* ── public: screen sharing ──────────────────────────────────────────── */
+
+/**
+ * lattice_call_get_screen_sharing:
+ * @self: a #LatticeCall
+ *
+ * Returns: whether this session shares a screen or window in the call
+ */
+gboolean
+lattice_call_get_screen_sharing(
+	LatticeCall *self
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), FALSE);
+	return self->screen_sharing;
+}
+
+/**
+ * lattice_call_check_screen_share:
+ * @self: a #LatticeCall
+ * @error: return location for a #GError
+ *
+ * Whether starting a screen share could go ahead now (a frontend greys
+ * its share button out otherwise): the call must be connected
+ * (%LATTICE_ERROR_INVALID) and carry media (%LATTICE_ERROR_NOT_SUPPORTED:
+ * a build without calls, or a call joined with media off).  Whether the
+ * desktop can capture is only known when it is asked.
+ *
+ * Returns: %TRUE if lattice_call_set_screen_share_enabled_async() may ask
+ */
+gboolean
+lattice_call_check_screen_share(
+	LatticeCall  *self,
+	GError      **error
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), FALSE);
+	if (self->state != LATTICE_CALL_STATE_CONNECTED)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Join the call before sharing your screen");
+		return FALSE;
+	}
+	if (!self->demo && (!lattice_call_is_supported() || self->rtc == NULL))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "This build has no calls (CALLS=0)");
+		return FALSE;
+	}
+	if (!self->media_enabled)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "This call has no media (it was joined with media off)");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/**
+ * lattice_call_set_screen_share_enabled_async:
+ * @self: a #LatticeCall
+ * @enabled: %TRUE to share a screen or window, %FALSE to stop
+ * @parent_window: (nullable): the frontend's window for the desktop's
+ *   picker, in the XDG portal notation (`wayland:<exported handle>`,
+ *   `x11:<xid>`), or %NULL
+ * @cancellable: (nullable): a #GCancellable (closes the picker)
+ * @callback: (scope async): called when sharing (or not)
+ * @user_data: data for @callback
+ *
+ * Starts or stops sharing this session's screen in the call.  Nothing is
+ * ever captured without asking: starting asks the desktop's ScreenCast
+ * portal, which shows its own picker every time (#LatticeScreenCast:
+ * nothing is remembered), and shares the chosen screen or window as the
+ * call's screen share track, end-to-end encrypted like the camera.  The
+ * offline demo shares a test pattern instead.  Stopping ends the capture
+ * and the portal session at once; leaving the call stops it too, as does
+ * the desktop's own "stop sharing" control.
+ *
+ * Starting fails as lattice_call_check_screen_share() says, with
+ * %G_IO_ERROR_CANCELLED when the user cancels the picker, and with
+ * %LATTICE_ERROR_NOT_SUPPORTED when the desktop has no ScreenCast portal or
+ * GStreamer's PipeWire source (Fedora: `pipewire-gstreamer`) is missing.
+ */
+void
+lattice_call_set_screen_share_enabled_async(
+	LatticeCall         *self,
+	gboolean             enabled,
+	const gchar         *parent_window,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	GError *error;
+
+	g_return_if_fail(LATTICE_IS_CALL(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_call_set_screen_share_enabled_async);
+	error = NULL;
+	if (!enabled)
+	{
+		if (self->demo)
+			lattice_call_demo_set_screen_share(self, FALSE);
+		else if (self->rtc != NULL)
+			lattice_call_rtc_stop_screen_share(self->rtc);
+		lattice_call_set_screen_sharing_internal(self, FALSE);
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	if (self->screen_sharing)
+	{
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	if (!lattice_call_check_screen_share(self, &error))
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	if (self->demo)
+	{
+		lattice_call_demo_set_screen_share(self, TRUE);
+		lattice_call_set_screen_sharing_internal(self, TRUE);
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	/* the portal asks; the glue sets the flag once the share runs */
+	lattice_call_rtc_start_screen_share(self->rtc, parent_window, task);
+}
+
+/**
+ * lattice_call_set_screen_share_enabled_finish:
+ * @self: a #LatticeCall
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Completes lattice_call_set_screen_share_enabled_async().
+ *
+ * Returns: %TRUE when sharing started (or stopped, as asked)
+ */
+gboolean
+lattice_call_set_screen_share_enabled_finish(
+	LatticeCall   *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/**
+ * lattice_call_get_presenter:
+ * @self: a #LatticeCall
+ *
+ * Whose shared screen the call view shows large: the first other
+ * participant who shares one, else this session while it shares (you
+ * know what your own screen looks like, so another's comes first).
+ *
+ * Returns: (transfer none) (nullable): the participant, or %NULL when
+ *   nobody shares
+ */
+LatticeCallParticipant *
+lattice_call_get_presenter(
+	LatticeCall *self
+){
+	LatticeCallParticipant *local;
+	guint i;
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	if (!state_is_joined(self->state))
+		return NULL;
+	local = NULL;
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->participants));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeCallParticipant) p = g_list_model_get_item(G_LIST_MODEL(self->participants), i);
+
+		if (!lattice_call_participant_get_has_screen_share(p))
+			continue;
+		if (!lattice_call_participant_get_is_local(p))
+			return p;   /* the store keeps it */
+		local = p;
+	}
+	return local;
+}
+
+/**
+ * lattice_call_dup_screen_share_notice:
+ * @self: a #LatticeCall
+ *
+ * One line about screen sharing for a caption or a terminal: "Carol Diaz
+ * is sharing their screen", "Carol Diaz and 1 other are sharing their
+ * screens", "You are sharing your screen", or %NULL when nobody shares.
+ *
+ * Returns: (transfer full) (nullable): the notice, plain text
+ */
+gchar *
+lattice_call_dup_screen_share_notice(
+	LatticeCall *self
+){
+	LatticeCallParticipant *presenter;
+	guint i;
+	guint n;
+	guint sharing;
+
+	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	presenter = lattice_call_get_presenter(self);
+	if (presenter == NULL)
+		return NULL;
+	if (lattice_call_participant_get_is_local(presenter))
+		return g_strdup("You are sharing your screen");
+	sharing = 0;
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->participants));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeCallParticipant) p = g_list_model_get_item(G_LIST_MODEL(self->participants), i);
+
+		if (lattice_call_participant_get_has_screen_share(p))
+			sharing++;
+	}
+	if (sharing > 1)
+		return g_strdup_printf("%s and %u other%s are sharing their screens",
+		                       lattice_call_participant_get_display_name(presenter), sharing - 1,
+		                       sharing - 1 == 1 ? "" : "s");
+	return g_strdup_printf("%s is sharing their screen", lattice_call_participant_get_display_name(presenter));
+}
+
 /* ── public: commands ────────────────────────────────────────────────── */
 
 static const gchar *const call_commands[] = {
-	"call", "videocall", "hangup", "mute", "camera", "answer", "decline", NULL
+	"call", "videocall", "hangup", "mute", "camera", "screenshare", "answer", "decline", NULL
 };
 
 /**
@@ -1436,6 +1704,22 @@ on_command_joined(
 		g_message("call: %s", error->message);
 }
 
+/* A command's screen share finished: failures go to the log (the
+ * frontends use the async API and show them). */
+static void
+on_command_shared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_call_set_screen_share_enabled_finish(LATTICE_CALL(source), result, &error) &&
+	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		g_message("call: screen sharing: %s", error->message);
+}
+
 /* "on"/"off" or nothing (toggle) into the new value. */
 static gboolean
 parse_toggle(
@@ -1463,9 +1747,10 @@ parse_toggle(
 /**
  * lattice_call_run_command:
  * @self: a #LatticeCall
- * @command: `call`, `videocall`, `hangup`, `mute`, `camera`, `answer` or
- *   `decline` (no slash)
- * @argument: (nullable): the rest of the line (`mute on|off`, `camera on|off`)
+ * @command: `call`, `videocall`, `hangup`, `mute`, `camera`,
+ *   `screenshare`, `answer` or `decline` (no slash)
+ * @argument: (nullable): the rest of the line (`mute on|off`, `camera on|off`,
+ *   `screenshare on|off`)
  * @feedback: (out) (optional) (transfer full): a status line to show
  * @error: return location for a #GError
  *
@@ -1474,7 +1759,10 @@ parse_toggle(
  * %LATTICE_ERROR_NEEDS_CONFIRMATION error means the frontend asks,
  * calls lattice_call_confirm_unencrypted() and runs the command again.
  * `/mute` mutes the microphone, `/mute off` unmutes, `/mute` alone
- * toggles; `/camera` works the same.
+ * toggles; `/camera` works the same, and so does `/screenshare`, which
+ * asks the desktop which screen to share (without a parent window: a
+ * frontend with windows uses lattice_call_set_screen_share_enabled_async()
+ * directly).
  *
  * Returns: %TRUE when the command ran
  */
@@ -1562,6 +1850,19 @@ lattice_call_run_command(
 		lattice_call_set_camera_enabled(self, value);
 		if (feedback != NULL)
 			*feedback = g_strdup(value ? "Camera on: the others in the call can see you" : "Camera off");
+		return TRUE;
+	}
+	if (g_strcmp0(command, "screenshare") == 0)
+	{
+		if (!parse_toggle(argument, self->screen_sharing, &value, error))
+			return FALSE;
+		if (value && !lattice_call_check_screen_share(self, error))
+			return FALSE;
+		lattice_call_set_screen_share_enabled_async(self, value, NULL, NULL, on_command_shared, NULL);
+		if (feedback != NULL)
+			*feedback = g_strdup(value ? (self->demo ? "Sharing your screen (the demo shares a test pattern)"
+			                                         : "Choose a screen or window to share\xe2\x80\xa6")
+			                           : "Stopped sharing your screen");
 		return TRUE;
 	}
 	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "/%s is not a call command",
