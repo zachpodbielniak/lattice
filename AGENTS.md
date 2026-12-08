@@ -57,6 +57,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 ### Tests are hermetic
 
 - Account and bridge tests run a real `MatrixClient` against matrix-glib's in-process mock homeserver on 127.0.0.1 (`tests/lattice-test-homeserver.h`, which includes `deps/matrix-glib/tests/mock-homeserver.c`); E2EE tests run several real accounts against `tests/lattice-test-e2ee.h`. Tests may include matrix-glib's public headers (`clients/` may not), never its private ones or `_internal` symbols. Never point a test at a real homeserver.
+- The one exception is `make test-integration` (opt-in, never in `make tests`): `tools/lattice-integration.sh` starts a throwaway Synapse (the image pinned in `SYNAPSE_IMAGE` in the script) in a **rootless** podman container published on 127.0.0.1 only, on a podman-chosen port, with a generated `homeserver.yaml` (no federation, no open registration, a random shared secret per run), registers two users through the shared-secret admin API, runs `tests/integration/test-synapse.c` (public liblattice API only, memory-only secrets, private `HOME`/XDG) and removes its uniquely named container and scratch data on every exit path. Never touch other containers; never use docker; never weaken any of these. The test binary refuses any `HS_URL` that is not `http://127.0.0.1:<port>`. Agents do not pull the image or run it without the user's go-ahead (it downloads an image). Details: `docs/development/integration.org`.
 - `make gui-smoke` (`LATTICE_GUI_SMOKE=1`) is the only path where the GTK frontend signs in by itself, and only to `tests/lattice-mock-hs` on 127.0.0.1, under `tools/lattice-headless.sh`, with memory-only secrets; the knobs do nothing without `LATTICE_SCREENSHOT`.
 
 ### End-to-end encryption
@@ -106,6 +107,8 @@ make docs-check                          # every public header is mentioned unde
 make screenshots                         # render docs/screenshots/*.png on a private headless display (+ TUI text capture)
 make tui-smoke                           # drive `lattice --demo --backend tui` in a private tmux (opt-in)
 make gui-smoke                           # GTK signs in to a mock homeserver on a headless display (opt-in)
+make test-integration                    # E2EE against a real Synapse in rootless podman (opt-in; pulls an image)
+make integration-bin                     # build that test binary only (no container, no network)
 make check-submodules                    # warn when a submodule is not at the recorded commit
 make version                             # print VERSION from config.mk
 make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
@@ -154,6 +157,7 @@ tools/lattice-genconfig.c    renders the schema into data/default-config.yaml an
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
 tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lattice-headless.sh, password sign-in
+tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
@@ -165,6 +169,7 @@ tests/test-*.c               GTest suites (picked up automatically)
 tests/lattice-test-homeserver.h  the scripted mock homeserver (on matrix-glib's tests/mock-homeserver.c)
 tests/lattice-test-e2ee.h    a multi-device E2EE homeserver on ThServer (ported from matrix-glib's mock-e2ee.c), real /sync
 tests/lattice-mock-hs.c      that homeserver as a standalone program on 127.0.0.1 (gui-smoke; not a test)
+tests/integration/           test-synapse.c: the opt-in real-homeserver E2EE test (not in `make tests`)
 tests/fixtures/              sync fixtures for the bridge tests
 docs/                        org-mode documentation
 deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
@@ -242,6 +247,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   make docs-check
   make gir
   make gi-check
+  make test-integration   # run when podman + network are available (pulls the pinned Synapse image)
   ```
 
   A fix a later run needs lands as its own micro.
@@ -256,7 +262,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   ```
 
 - Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
-- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.3.3`, `deps/orm-glib` `v0.2.2`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.3.4`, `deps/orm-glib` `v0.2.2`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
 - **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
 - A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
 
