@@ -71,6 +71,7 @@ LIB_SOURCES = \
 	src/security/lattice-device.c \
 	src/security/lattice-verification-session.c \
 	src/security/lattice-security-center.c \
+	src/security/lattice-app-lock.c \
 	src/account/lattice-secret-prompt.c \
 	src/account/lattice-notifier.c \
 	src/account/lattice-notification-settings.c \
@@ -138,6 +139,7 @@ PUBLIC_HEADERS = \
 	src/security/lattice-device.h \
 	src/security/lattice-verification-session.h \
 	src/security/lattice-security-center.h \
+	src/security/lattice-app-lock.h \
 	src/account/lattice-secret-prompt.h \
 	src/account/lattice-notifier.h \
 	src/account/lattice-notification-settings.h \

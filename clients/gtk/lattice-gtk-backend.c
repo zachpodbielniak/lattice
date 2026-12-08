@@ -24,6 +24,7 @@
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy,
+ * LATTICE_SCREENSHOT_APP_LOCK=1 the app lock's page (the demo is not locked),
  * LATTICE_GUI_SMOKE=1 (make gui-smoke) signs in to a scripted mock
  * homeserver (LATTICE_GUI_SMOKE_SERVER, _USER, _PASSWORD; secrets kept in
  * memory only), waits for the room list, takes the screenshot and exits
@@ -498,7 +499,9 @@ on_activate(
 
 	self->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
 	adw_toast_overlay_set_child(self->toasts, GTK_WIDGET(self->split));
-	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), GTK_WIDGET(self->toasts));
+	/* the app lock's page sits beside everything else */
+	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window),
+	                                   lattice_gtk_lock_wrap(self, GTK_WIDGET(self->toasts)));
 
 	/* narrow windows: the room list slides over the conversation */
 	breakpoint = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 720sp"));
@@ -558,6 +561,8 @@ on_activate(
 			lattice_gtk_room_settings_show(self, self->chat->room_id);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "1") == 0)
 			lattice_gtk_security_show(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_APP_LOCK"), "1") == 0)
+			lattice_gtk_lock_show_page(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VERIFICATION"), "1") == 0)
 			screenshot_verification(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_UNVERIFIED"), "1") == 0)
@@ -653,6 +658,8 @@ gtk_backend_run(
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->room_selection);
 	g_clear_object(&self->adw_app);
+	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(app), self);
+	self->lock_stack = self->lock_page = self->lock_entry = self->lock_error = self->lock_unlock = NULL;
 	self->window = NULL;
 	self->app = NULL;
 	return self->smoke_failed ? 1 : status;

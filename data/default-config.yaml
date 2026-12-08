@@ -215,7 +215,7 @@ security:
   # type: boolean, default: false
   url_previews: false
 
-  # Require the passphrase to reopen lattice after it has been idle.
+  # Lock lattice after it has been idle. Unlocking needs the start-up passphrase (security.secret_backend: passphrase) or an app-lock PIN (App lock… in GTK, /lockpin); while locked nothing of your rooms is shown and notifications carry no sender or text.
   # type: boolean, default: false
   app_lock: false
 

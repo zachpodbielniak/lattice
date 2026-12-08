@@ -142,7 +142,7 @@ Library side done; the frontend presentations remain.
 - [X] Room directory, create room / DM, invites, join, leave; room previews before joining, knock with a reason, upgrades with tombstone links both ways.
 - [X] Moderation: kick, ban, unban, basic power levels; server ACLs (own-server lockout refused), restricted joins from spaces, reporting messages, rooms and users, ignoring users. The ACL, restricted-join and upgrade editors are GTK only; the terminal has =/report=, =/knock=, =/ignore=.
 - [X] Settings parity: every schema option editable in both frontends (generated from the schema), with confirmation for =SECURITY= options.
-- [ ] App lock (=security.app_lock=, =security.app_lock_timeout=).
+- [X] App lock (=security.app_lock=, =security.app_lock_timeout=): the idle clock in the library, unlock with the start-up passphrase or an app-lock PIN kept as a salted PBKDF2-HMAC-SHA512 verifier (OpenSSL, 600000 rounds, constant-time compare), content and notification text hidden while locked, in both frontends ([[file:docs/security/app-lock.org][app-lock]]).
 - [X] Private read receipts (=security.send_read_receipts=), typing opt-out (=security.send_typing=).
 
 * TODO M6 — calls

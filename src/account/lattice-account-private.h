@@ -53,6 +53,24 @@ lattice_account_manager_get_secret_store_internal(
 	LatticeAccountManager *self
 );
 
+/* the app lock: notifications carry nothing while it is closed */
+G_GNUC_INTERNAL void
+lattice_account_manager_set_content_locked_internal(
+	LatticeAccountManager *self,
+	gboolean               locked
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_account_manager_get_content_locked_internal(
+	LatticeAccountManager *self
+);
+
+/* the start-up passphrase's salted PBKDF2 verifier (memory only), or NULL */
+G_GNUC_INTERNAL const gchar *
+lattice_account_manager_get_passphrase_verifier_internal(
+	LatticeAccountManager *self
+);
+
 /* matrix.proxy and matrix.request_timeout onto a transport: an invalid
  * proxy fails (the caller must not connect), an empty one means the
  * system's proxy settings. */

@@ -185,6 +185,11 @@ lattice_app_get_accounts(
 	LatticeApp *self
 );
 
+LatticeAppLock *
+lattice_app_get_app_lock(
+	LatticeApp *self
+);
+
 LatticeAccount *
 lattice_app_get_active_account(
 	LatticeApp *self

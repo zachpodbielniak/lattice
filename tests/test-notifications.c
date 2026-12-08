@@ -289,6 +289,25 @@ test_decisions(void)
 	n = shown_event(f.notifier, "$kw2");
 	g_assert_nonnull(n);
 	g_assert_cmpstr(lattice_notification_get_body(n), ==, "deploy again");
+
+	/* the app lock closed: no sender, room or text, whatever show_content says */
+	{
+		LatticeAppLock *lock = lattice_app_get_app_lock(f.app);
+		GAsyncResult *result = NULL;
+
+		lattice_app_lock_set_secret_async(lock, "2468", NULL, mock_store_result, &result);
+		mock_await(&result);
+		g_assert_true(lattice_app_lock_set_secret_finish(lock, result, &error));
+		g_assert_no_error(error);
+		g_clear_object(&result);
+		g_assert_true(lattice_app_lock_lock(lock, &error));
+		push_and_wait(&f, "{\"next_batch\":\"m7\",\"rooms\":{\"join\":{"
+		                  MSG(MAIN_ROOM, "$kw3", "9600", "deploy while locked") "}}}");
+		n = shown_event(f.notifier, "$kw3");
+		g_assert_nonnull(n);
+		g_assert_cmpstr(lattice_notification_get_title(n), ==, "New message");
+		g_assert_null(lattice_notification_get_body(n));
+	}
 	fixture_clear(&f);
 }
 

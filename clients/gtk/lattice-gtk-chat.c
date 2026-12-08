@@ -287,6 +287,16 @@ on_room_command(
 		lattice_gtk_spaces_command(self, argument);
 		return TRUE;
 	}
+	if (g_strcmp0(command, "lock") == 0)
+	{
+		lattice_gtk_lock_now(self);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "lockpin") == 0)
+	{
+		lattice_gtk_lock_settings_show(self);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "preview") == 0)
 	{
 		g_autofree gchar *target = g_strstrip(g_strdup(argument != NULL ? argument : ""));

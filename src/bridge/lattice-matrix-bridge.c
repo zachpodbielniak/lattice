@@ -739,6 +739,18 @@ notify_message(
 	notifier = bridge_notifier(rb->bridge);
 	if (notifier == NULL)
 		return;
+	/* the app lock is closed: nothing about the message leaves */
+	if (bridge_manager(rb->bridge) != NULL &&
+	    lattice_account_manager_get_content_locked_internal(bridge_manager(rb->bridge)))
+	{
+		notification = lattice_notification_new(lattice_account_get_user_id(rb->bridge->account), rb->room_id,
+		                                         event_id, "New message", NULL, reason);
+		lattice_notification_set_sound(notification,
+		                               rule_sound && config_bool(rb->bridge, "notifications.sound"));
+		if (!lattice_notifier_show(notifier, notification, &error))
+			g_debug("notification not shown: %s", error->message);
+		return;
+	}
 	sender = lattice_convert_sender_name(rb->room, matrix_event_get_sender(event));
 	room_name = lattice_convert_clean_line(matrix_room_get_display_name(rb->room), 64);
 	if (matrix_room_is_direct(rb->room) || g_strcmp0(sender, room_name) == 0)

@@ -287,6 +287,14 @@ struct _LatticeTuiBackend
 	GObject                *export_options;  /* LatticeExportOptions */
 	gchar                  *export_confirm;  /* the library's plaintext question */
 	gboolean                export_busy;
+
+	/* the app lock (lattice-tui-lock.c) */
+	GString                *lock_buf;      /* masked, wiped */
+	GString                *lock_buf2;     /* /lockpin: the repeat */
+	gboolean                lock_setting;  /* the /lockpin page is up */
+	gint                    lock_focus;
+	gboolean                lock_busy;
+	gchar                  *lock_error;
 };
 
 /* lattice-tui-backend.c */
@@ -436,6 +444,30 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-lock.c: the app lock */
+void
+lattice_tui_lock_attach(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_lock_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_lock_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+gboolean
+lattice_tui_lock_command(
+	LatticeTuiBackend *self,
+	const gchar       *command
 );
 
 void

@@ -344,6 +344,8 @@ on_room_command(
 		return TRUE;
 	if (lattice_tui_spaces_command(LATTICE_TUI_BACKEND(user_data), command, argument))
 		return TRUE;
+	if (lattice_tui_lock_command(LATTICE_TUI_BACKEND(user_data), command))
+		return TRUE;
 	if (g_strcmp0(command, "export") == 0)
 	{
 		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
@@ -501,7 +503,7 @@ static const gchar *const help_vi[] = {
 	"  t                   next theme (saved)",
 	"  ?                   this help;  q quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
-	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
+	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute /lock /lockpin",
 	"  /thread (reply in a thread on the newest message) /threads",
 	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
@@ -530,7 +532,7 @@ static const gchar *const help_emacs[] = {
 	"  Esc                  cancel reply or edit",
 	"  F1 this help;  ^C quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
-	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
+	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute /lock /lockpin",
 	"  /thread (reply in a thread on the newest message) /threads",
 	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
@@ -594,6 +596,13 @@ draw(
 	main_x = side_w + 1;
 	main_w = self->cols - main_x;
 
+	/* the app lock hides everything (lattice-tui-lock.c) */
+	if (lattice_tui_lock_draw(self))
+	{
+		refresh();
+		lattice_tui_images_flush(self);
+		return;
+	}
 	erase();
 	lattice_tui_fill(0, 0, self->rows, self->cols, PAIR_VIEW);
 
@@ -945,6 +954,9 @@ handle_key(
 	if (!function_key && ch == 3) /* Ctrl+C in raw mode */
 		return FALSE;
 	if (function_key && ch == KEY_RESIZE)
+		return TRUE;
+	/* the app lock: every key restarts its clock; locked, it takes them all */
+	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_lock_key(self, ch, function_key))
 		return TRUE;
 	if (self->overlay != TUI_OVERLAY_NONE)
 	{
@@ -1344,6 +1356,7 @@ tui_run(
 
 	/* outside the demo: prompt, notifier, stored accounts, the login screen */
 	lattice_tui_accounts_start(self);
+	lattice_tui_lock_attach(self);
 
 	self->loop = g_main_loop_new(NULL, FALSE);
 	stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
@@ -1406,6 +1419,11 @@ lattice_tui_backend_finalize(
 	lattice_tui_wipe_string(self->login_pass);
 	lattice_tui_wipe_string(self->pass1);
 	lattice_tui_wipe_string(self->pass2);
+	lattice_tui_wipe_string(self->lock_buf);
+	lattice_tui_wipe_string(self->lock_buf2);
+	g_string_free(self->lock_buf, TRUE);
+	g_string_free(self->lock_buf2, TRUE);
+	g_free(self->lock_error);
 	g_string_free(self->login_pass, TRUE);
 	g_string_free(self->pass1, TRUE);
 	g_string_free(self->pass2, TRUE);
@@ -1455,6 +1473,8 @@ lattice_tui_backend_init(
 	self->login_pass = g_string_new(NULL);
 	self->pass1 = g_string_new(NULL);
 	self->pass2 = g_string_new(NULL);
+	self->lock_buf = g_string_new(NULL);
+	self->lock_buf2 = g_string_new(NULL);
 	self->history = g_ptr_array_new_with_free_func(g_free);
 	self->history_pos = -1;
 	self->images = g_ptr_array_new_with_free_func(tui_image_free);

@@ -103,6 +103,13 @@ struct _LatticeGtkBackend
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
 
+	/* the app lock (lattice-gtk-lock.c) */
+	GtkWidget           *lock_stack;       /* "app" | "locked" */
+	GtkWidget           *lock_page;
+	GtkWidget           *lock_entry;
+	GtkWidget           *lock_error;
+	GtkWidget           *lock_unlock;
+
 	/* make gui-smoke (headless only) */
 	gboolean             smoke;
 	gboolean             smoke_failed;
@@ -342,6 +349,28 @@ lattice_gtk_create_room_show(
 
 void
 lattice_gtk_create_space_show(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-lock.c: the app lock */
+GtkWidget *
+lattice_gtk_lock_wrap(
+	LatticeGtkBackend *self,
+	GtkWidget         *app
+);
+
+void
+lattice_gtk_lock_show_page(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_lock_settings_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_lock_now(
 	LatticeGtkBackend *self
 );
 

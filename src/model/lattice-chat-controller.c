@@ -139,6 +139,8 @@ static const struct
 	{ "preview", BUILTIN_ROOM_ARG, "What a room is before joining: /preview #room:server" },
 	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
 	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
+	{ "lock", BUILTIN_ROOM, "Lock lattice now (security.app_lock; needs a PIN or the start-up passphrase)" },
+	{ "lockpin", BUILTIN_ROOM, "Set the app-lock PIN or passphrase" },
 	{ "poll", BUILTIN_POLL, "Start a poll: /poll [--undisclosed] [--multi N] Question? | Answer | Answer" },
 	{ "vote", BUILTIN_VOTE, "Vote in the newest poll: /vote N (the answer's number)" },
 	{ "endpoll", BUILTIN_END_POLL, "End the newest poll you started (or moderate)" },

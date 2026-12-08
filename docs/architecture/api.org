@@ -60,6 +60,7 @@
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
 | =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState=, =LatticeDehydratedState= |
+| =lattice-app-lock.h= | =src/security/= | =LatticeAppLock=, =LatticeAppLockMethod= (the app lock: idle clock, PBKDF2 verifiers; [[file:../security/app-lock.org][app-lock]]) |
 | =lattice-secret-prompt.h= | =src/account/= | =LatticeSecretPrompt= (interface the frontends implement), =lattice_secret_free()= |
 | =lattice-notifier.h= | =src/account/= | =LatticeNotifier= (interface the frontends implement), =LatticeNotification=, =LatticeNotificationReason= |
 | =lattice-notification-settings.h= | =src/account/= | =LatticeNotificationSettings= (an account's push rules as switches, keywords and room levels), =LatticeNotificationToggle=, =LatticeRoomNotificationLevel= |
@@ -597,6 +598,18 @@ The whole surface, with the states, the texts, the flows and the tests, is descr
 | =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=; the session list, rename and sign-out go through matrix-glib's account API), =_needs_verification()=, =_dup_summary()=; dehydrated devices: property =dehydrated-state= (=LatticeDehydratedState=, append-only: =UNAVAILABLE=, =OFF=, =NEEDS_SETUP=, =NEEDS_KEY=, =ACTIVE=, =REHYDRATED=, =FAILED=), =_get_dehydrated_state()=, =_get_rehydrated_keys()=, =_dup_dehydrated_summary()=, =_delete_dehydrated_async(forget_key)= (turns the option off, deletes the server's device, optionally clears the key; finish with =_finish()=) |
 
 Also: =lattice_account_get_security()=, =lattice_app_get_security()=, =lattice_app_download_media_async()= / =_finish()=, =lattice_chat_controller_set_unverified()= / =_get_unverified()= / =_accept_unverified()= and =::check-trust=, =lattice_member_get_trust()= / =_set_trust()=, =lattice_room_flags_get_trust()=, =lattice_timeline_item_get_verification_detail()=, =lattice_event_data_set_verification_detail()=, =lattice_demo_source_get_media()=, =LATTICE_ERROR_NEEDS_CONFIRMATION=, =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING=, =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=.
+
+* lattice-app-lock.h — the app lock
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeAppLock= | =lattice_app_get_app_lock()= (transfer none); properties =enabled=, =locked=, =method= (=LatticeAppLockMethod=, append-only: =NONE=, =PASSPHRASE=, =SECRET=); =_report_activity()=, =_check_idle(now_us)=, =_lock(error)=, =_get_timeout()= (minutes) |
+| =lattice_app_lock_unlock_async(secret)= / =_finish()= | checks in a worker thread; =DENIED= for a wrong secret and during the wait after three wrong tries |
+| =lattice_app_lock_set_secret_async(secret)= / =_finish()= | stores a salted PBKDF2 verifier in the secret store; =INVALID= under 4 characters, =DENIED= while locked |
+| =lattice_app_lock_refresh_async()= / =_finish()= | looks up whether a PIN is stored (the =method= property follows) |
+| =lattice_app_lock_hash_secret(secret, error)=, =lattice_app_lock_verify_secret(encoded, secret)= | the verifier format: =pbkdf2-sha512$iterations$salt$hash=, =LATTICE_APP_LOCK_ITERATIONS= (600000) to =LATTICE_APP_LOCK_MAX_ITERATIONS=, constant-time compare |
+
+Details: [[file:../security/app-lock.org][app-lock]].
 
 * lattice-secret-prompt.h — LatticeSecretPrompt
 

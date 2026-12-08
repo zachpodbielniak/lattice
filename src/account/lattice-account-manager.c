@@ -52,6 +52,9 @@ struct _LatticeAccountManager
 	gulong                config_id;
 	gboolean              loading;
 	GHashTable           *oidc_clients;  /* issuer -> client id, lazy */
+	gboolean              content_locked;       /* the app lock is closed */
+	gchar                *passphrase_verifier;  /* PBKDF2 verifier, memory only */
+	gchar                *pending_passphrase;   /* wiped once verified or refused */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccountManager, lattice_account_manager, G_TYPE_OBJECT)
@@ -116,6 +119,8 @@ lattice_account_manager_finalize(
 	GObject *object
 ){
 	g_free(LATTICE_ACCOUNT_MANAGER(object)->data_dir);
+	g_free(LATTICE_ACCOUNT_MANAGER(object)->passphrase_verifier);
+	lattice_secret_free(LATTICE_ACCOUNT_MANAGER(object)->pending_passphrase);
 	g_clear_pointer(&LATTICE_ACCOUNT_MANAGER(object)->oidc_clients, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_account_manager_parent_class)->finalize(object);
 }
@@ -462,6 +467,31 @@ lattice_account_manager_get_secret_store_internal(
 	return self->secrets;
 }
 
+/* The app lock is closed: notifications carry no sender, room or text. */
+void
+lattice_account_manager_set_content_locked_internal(
+	LatticeAccountManager *self,
+	gboolean               locked
+){
+	self->content_locked = locked;
+}
+
+gboolean
+lattice_account_manager_get_content_locked_internal(
+	LatticeAccountManager *self
+){
+	return self->content_locked;
+}
+
+/* The start-up passphrase's app-lock verifier, or NULL (another backend,
+ * not entered yet, still being derived). */
+const gchar *
+lattice_account_manager_get_passphrase_verifier_internal(
+	LatticeAccountManager *self
+){
+	return self->passphrase_verifier;
+}
+
 /* `<data dir>/accounts/<first 32 hex digits of sha256(user id)>`. */
 gchar *
 lattice_account_hash_user_id(
@@ -510,6 +540,71 @@ passphrase_store_exists(
 	return FALSE;
 }
 
+/* ── the start-up passphrase's verifier (for the app lock) ───────────── */
+
+static void
+verifier_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	gchar *verifier;
+
+	verifier = lattice_app_lock_hash_secret(task_data, NULL);
+	if (verifier == NULL)
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "no verifier");
+	else
+		g_task_return_pointer(task, verifier, g_free);
+}
+
+static void
+on_verifier(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccountManager *self;
+	gchar *verifier;
+
+	self = LATTICE_ACCOUNT_MANAGER(source);
+	verifier = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (verifier != NULL)
+	{
+		g_free(self->passphrase_verifier);
+		self->passphrase_verifier = verifier;
+	}
+}
+
+/*
+ * remember_passphrase:
+ *
+ * The passphrase opened the store: derive its app-lock verifier (a
+ * salted PBKDF2 hash, in a worker thread, kept in memory only) and wipe
+ * the copy.  @accepted FALSE only wipes it.
+ */
+static void
+remember_passphrase(
+	LatticeAccountManager *self,
+	gboolean               accepted
+){
+	GTask *task;
+	gchar *passphrase;
+
+	passphrase = g_steal_pointer(&self->pending_passphrase);
+	if (passphrase == NULL)
+		return;
+	if (!accepted)
+	{
+		lattice_secret_free(passphrase);
+		return;
+	}
+	task = g_task_new(self, NULL, on_verifier, NULL);
+	g_task_set_task_data(task, passphrase, (GDestroyNotify)lattice_secret_free);
+	g_task_run_in_thread(task, verifier_thread);
+	g_object_unref(task);
+}
+
 static void
 on_passphrase_checked(
 	GObject      *source,
@@ -528,9 +623,11 @@ on_passphrase_checked(
 	{
 		/* a wrong passphrase: forget the store, the user may try again */
 		g_clear_object(&self->secrets);
+		remember_passphrase(self, FALSE);
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "wrong passphrase");
 		return;
 	}
+	remember_passphrase(self, TRUE);
 	g_task_return_boolean(task, TRUE);
 }
 
@@ -559,9 +656,12 @@ on_passphrase(
 	}
 	dir = secrets_dir(self);
 	store = matrix_secret_store_passphrase_new(dir, passphrase, &error);
-	lattice_secret_free(passphrase);
+	/* kept (wiped later) until the store accepted it: the app lock's verifier */
+	lattice_secret_free(self->pending_passphrase);
+	self->pending_passphrase = passphrase;
 	if (store == NULL)
 	{
+		remember_passphrase(self, FALSE);
 		g_task_return_error(task, error);
 		g_object_unref(task);
 		return;
@@ -583,6 +683,7 @@ on_passphrase(
 			return;
 		}
 	}
+	remember_passphrase(self, TRUE);
 	g_task_return_boolean(task, TRUE);
 	g_object_unref(task);
 }

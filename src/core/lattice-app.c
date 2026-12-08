@@ -41,6 +41,7 @@ struct _LatticeApp
 	LatticeAccountManager   *accounts;
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
+	LatticeAppLock          *app_lock;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeApp, lattice_app, G_TYPE_OBJECT)
@@ -124,6 +125,9 @@ lattice_app_dispose(
 		lattice_account_manager_stop_all(self->accounts);
 	}
 	g_clear_pointer(&self->controllers, g_hash_table_unref);
+	if (self->app_lock != NULL)
+		g_object_run_dispose(G_OBJECT(self->app_lock));
+	g_clear_object(&self->app_lock);
 	g_clear_object(&self->accounts);
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
@@ -215,6 +219,7 @@ lattice_app_constructed(
 	reload_theme(self);
 	self->accounts = lattice_account_manager_new(self->config);
 	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);
+	self->app_lock = lattice_app_lock_new_internal(self->config, self->accounts);
 }
 
 static void
@@ -476,8 +481,17 @@ on_plugin_notification(
 	const gchar          *body,
 	gpointer              user_data
 ){
+	LatticeApp *self;
+
 	(void)manager;
-	g_signal_emit(user_data, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
+	self = LATTICE_APP(user_data);
+	/* the app lock is closed: a plugin's text waits behind it too */
+	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
+	{
+		g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, "lattice", NULL);
+		return;
+	}
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
 }
 
 /**
@@ -1233,6 +1247,23 @@ lattice_app_get_accounts(
 ){
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	return self->accounts;
+}
+
+/**
+ * lattice_app_get_app_lock:
+ * @self: a #LatticeApp
+ *
+ * The app lock (security.app_lock): frontends report input to it, hide
+ * all content while #LatticeAppLock:locked is set and unlock through it.
+ *
+ * Returns: (transfer none): the app lock
+ */
+LatticeAppLock *
+lattice_app_get_app_lock(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	return self->app_lock;
 }
 
 /**

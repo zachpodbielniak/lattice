@@ -143,7 +143,7 @@ static const LatticeConfigOption schema[] = {
 	{ "security.url_previews", B, SC, "false", NULL, 0, 0, NULL,
 	  "Fetch link previews through your homeserver. Off by default: previews reveal the links you receive to the server, and are never fetched in encrypted rooms." },
 	{ "security.app_lock", B, NF, "false", NULL, 0, 0, NULL,
-	  "Require the passphrase to reopen lattice after it has been idle." },
+	  "Lock lattice after it has been idle. Unlocking needs the start-up passphrase (security.secret_backend: passphrase) or an app-lock PIN (App lock… in GTK, /lockpin); while locked nothing of your rooms is shown and notifications carry no sender or text." },
 	{ "security.app_lock_timeout", I, NF, "15", NULL, 1, 1440, NULL,
 	  "Idle minutes before the app lock engages." },
 
