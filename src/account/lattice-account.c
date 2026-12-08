@@ -20,7 +20,11 @@
  *
  * Configuration (re-applied when it changes):
  *
- *   matrix.sync_timeout          MatrixSyncV2:timeout-ms
+ *   matrix.sync_mode             matrix_client_set_sync_mode(): auto
+ *                                (sliding sync when /versions advertises
+ *                                it, else v2), sliding, v2
+ *   matrix.sync_timeout          the provider's long-poll timeout
+ *                                (MatrixSyncV2 or MatrixSlidingSync)
  *   matrix.max_retries           MatrixHttp and MatrixSendQueue retries
  *   matrix.allow_insecure_loopback  plain http:// for 127.0.0.1/::1 only
  *   matrix.proxy                 every request through the proxy
@@ -89,6 +93,7 @@ struct _LatticeAccount
 	LatticeRoomListModel  *empty_rooms;
 	gulong                 sync_state_id;
 	gulong                 invalidated_id;
+	gulong                 provider_id;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccount, lattice_account, G_TYPE_OBJECT)
@@ -104,6 +109,7 @@ enum
 	PROP_ERROR,
 	PROP_SIGNED_IN,
 	PROP_PENDING_URI,
+	PROP_SYNC_API,
 	N_PROPS
 };
 
@@ -210,6 +216,7 @@ release_client(
 		matrix_client_stop_sync(self->client);
 		g_clear_signal_handler(&self->sync_state_id, self->client);
 		g_clear_signal_handler(&self->invalidated_id, self->client);
+		g_clear_signal_handler(&self->provider_id, self->client);
 		g_clear_object(&self->machine);
 		g_clear_object(&self->client);
 	}
@@ -286,6 +293,9 @@ lattice_account_get_property(
 	case PROP_PENDING_URI:
 		g_value_set_string(value, self->pending_uri);
 		break;
+	case PROP_SYNC_API:
+		g_value_set_string(value, lattice_account_get_sync_api(self));
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -354,6 +364,13 @@ lattice_account_class_init(
 	 * user must open; %NULL otherwise.
 	 */
 	props[PROP_PENDING_URI] = g_param_spec_string("pending-uri", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeAccount:sync-api:
+	 *
+	 * Which sync API runs: "sliding" (simplified sliding sync, MSC4186),
+	 * "v2" (/sync), or %NULL while signed out (see matrix.sync_mode).
+	 */
+	props[PROP_SYNC_API] = g_param_spec_string("sync-api", NULL, NULL, NULL, ro);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -520,6 +537,97 @@ ensure_http(
 }
 
 /*
+ * lattice_account_sync_mode_internal:
+ * @mode: (nullable): the value of matrix.sync_mode
+ *
+ * Maps the option to matrix-glib's sync mode: "sliding" and "v2" pin the
+ * provider, anything else (including a missing or invalid value, which
+ * the schema already reports) is "auto".
+ */
+MatrixSyncMode
+lattice_account_sync_mode_internal(
+	const gchar *mode
+){
+	if (g_strcmp0(mode, "sliding") == 0)
+		return MATRIX_SYNC_MODE_SLIDING;
+	if (g_strcmp0(mode, "v2") == 0)
+		return MATRIX_SYNC_MODE_V2;
+	return MATRIX_SYNC_MODE_AUTO;
+}
+
+/*
+ * apply_sync_timeout:
+ *
+ * matrix.sync_timeout on whichever provider runs; the provider is checked
+ * by type, never cast blindly (sliding sync and v2 are both possible).
+ */
+static void
+apply_sync_timeout(
+	LatticeAccount     *self,
+	MatrixSyncProvider *provider
+){
+	guint timeout;
+
+	timeout = (guint)CLAMP(cfg_int(self, "matrix.sync_timeout"), 1000, 120000);
+	if (MATRIX_IS_SYNC_V2(provider))
+		matrix_sync_v2_set_timeout_ms(MATRIX_SYNC_V2(provider), timeout);
+	else if (MATRIX_IS_SLIDING_SYNC(provider))
+		g_object_set(provider, "timeout-ms", timeout, NULL);
+}
+
+/*
+ * on_sync_provider_changed:
+ *
+ * matrix-glib re-selected the provider (auto mode learned what the server
+ * supports, or the mode changed): the timeout applies to the new one, and
+ * the frontends may show which API runs.
+ */
+static void
+on_sync_provider_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeAccount *self;
+
+	(void)pspec;
+	self = LATTICE_ACCOUNT(user_data);
+	apply_sync_timeout(self, matrix_client_get_sync_provider(MATRIX_CLIENT(object)));
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_API]);
+}
+
+/*
+ * on_versions:
+ *
+ * GET /_matrix/client/versions answered: the server info goes to the
+ * client, so auto mode picks sliding sync when it is advertised.  A
+ * failure keeps /sync v2 (auto mode's choice without server info).
+ */
+static void
+on_versions(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccount *self;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(MatrixServerInfo) info = NULL;
+	g_autoptr(GError) error = NULL;
+	guint status;
+
+	self = LATTICE_ACCOUNT(user_data);
+	status = 0;
+	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (node != NULL && self->client != NULL && self->http == MATRIX_HTTP(source))
+		info = matrix_server_info_new_from_versions(self->homeserver, node, &error);
+	if (info != NULL)
+		matrix_client_set_server_info(self->client, info);
+	else if (error != NULL)
+		g_debug("versions: %s", error->message);
+	g_object_unref(self);
+}
+
+/*
  * lattice_account_apply_config_internal:
  *
  * Pushes the matrix.*, security.* and media.* options into the client.
@@ -561,10 +669,16 @@ lattice_account_apply_config_internal(
 		                                  (guint)CLAMP(cfg_int(self, "matrix.request_timeout"), 5, 600));
 	}
 	matrix_send_queue_set_max_retries(matrix_client_get_send_queue(self->client), retries);
+	{
+		g_autofree gchar *mode = (account_config(self) != NULL)
+		                         ? lattice_config_get_string(account_config(self), "matrix.sync_mode")
+		                         : NULL;
+
+		/* the provider may change here (auto/sliding/v2): read it after */
+		matrix_client_set_sync_mode(self->client, lattice_account_sync_mode_internal(mode));
+	}
 	provider = matrix_client_get_sync_provider(self->client);
-	if (MATRIX_IS_SYNC_V2(provider))
-		matrix_sync_v2_set_timeout_ms(MATRIX_SYNC_V2(provider),
-		                              (guint)CLAMP(cfg_int(self, "matrix.sync_timeout"), 1000, 120000));
+	apply_sync_timeout(self, provider);
 	matrix_media_manager_set_allow_url_previews(matrix_client_get_media_manager(self->client),
 	                                            cfg_bool(self, "security.url_previews"));
 	if (self->machine != NULL)
@@ -738,7 +852,12 @@ adopt_client(
 	                                       G_CALLBACK(on_sync_state_changed), self);
 	self->invalidated_id = g_signal_connect(self->client, "session-invalidated",
 	                                        G_CALLBACK(on_session_invalidated), self);
+	self->provider_id = g_signal_connect(self->client, "notify::sync-provider",
+	                                     G_CALLBACK(on_sync_provider_changed), self);
 	lattice_account_apply_config_internal(self);
+	/* what the server supports decides auto mode (sliding sync or v2) */
+	matrix_http_request_async(self->http, "GET", "/_matrix/client/versions", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
+	                          NULL, on_versions, g_object_ref(self));
 
 	hash = lattice_account_hash_user_id(self->user_id);
 	cache_dir = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
@@ -2060,6 +2179,32 @@ lattice_account_get_pending_uri(
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
 	return self->pending_uri;
+}
+
+/**
+ * lattice_account_get_sync_api:
+ * @self: a #LatticeAccount
+ *
+ * The sync API the account uses now, chosen from matrix.sync_mode: with
+ * `auto`, simplified sliding sync when the server advertises it.
+ *
+ * Returns: (nullable): "sliding", "v2", or %NULL while signed out
+ */
+const gchar *
+lattice_account_get_sync_api(
+	LatticeAccount *self
+){
+	MatrixSyncProvider *provider;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->client == NULL)
+		return NULL;
+	provider = matrix_client_get_sync_provider(self->client);
+	if (MATRIX_IS_SLIDING_SYNC(provider))
+		return "sliding";
+	if (MATRIX_IS_SYNC_V2(provider))
+		return "v2";
+	return NULL;
 }
 
 /* ── rooms ───────────────────────────────────────────────────────────── */

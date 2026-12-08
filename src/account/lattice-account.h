@@ -80,6 +80,11 @@ lattice_account_get_pending_uri(
 	LatticeAccount *self
 );
 
+const gchar *
+lattice_account_get_sync_api(
+	LatticeAccount *self
+);
+
 LatticeSecurityCenter *
 lattice_account_get_security(
 	LatticeAccount *self

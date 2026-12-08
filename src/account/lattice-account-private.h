@@ -134,6 +134,11 @@ lattice_account_emit_room_joined_internal(
 	const gchar    *room_id
 );
 
+G_GNUC_INTERNAL MatrixSyncMode
+lattice_account_sync_mode_internal(
+	const gchar *mode
+);
+
 G_GNUC_INTERNAL void
 lattice_account_report_internal(
 	LatticeAccount *self,
