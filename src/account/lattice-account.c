@@ -1209,7 +1209,7 @@ logged_in(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_USER_ID]);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_DISPLAY_NAME]);
 
-	secrets = lattice_account_manager_get_secret_store_internal(self->manager);
+	secrets = lattice_account_manager_open_secret_store_internal(self->manager);
 	if (secrets == NULL)
 	{
 		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED, "the secret store is locked"));
@@ -1253,7 +1253,8 @@ login_begin(
 		g_object_unref(task);
 		return NULL;
 	}
-	if (self->manager == NULL || lattice_account_manager_get_secret_store_internal(self->manager) == NULL)
+	/* the keyring opens here; the passphrase store must have been unlocked */
+	if (self->manager == NULL || lattice_account_manager_open_secret_store_internal(self->manager) == NULL)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
 		                        "the secret store is locked; unlock it first");

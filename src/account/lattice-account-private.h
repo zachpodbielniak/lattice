@@ -53,6 +53,12 @@ lattice_account_manager_get_secret_store_internal(
 	LatticeAccountManager *self
 );
 
+/* opens the store when that needs no passphrase (the keyring backend) */
+G_GNUC_INTERNAL MatrixSecretStore *
+lattice_account_manager_open_secret_store_internal(
+	LatticeAccountManager *self
+);
+
 /* the app lock: notifications carry nothing while it is closed */
 G_GNUC_INTERNAL void
 lattice_account_manager_set_content_locked_internal(

@@ -467,6 +467,31 @@ lattice_account_manager_get_secret_store_internal(
 	return self->secrets;
 }
 
+/*
+ * lattice_account_manager_open_secret_store_internal:
+ *
+ * The secret store, opened now when that needs nothing from the user:
+ * the keyring backend (libsecret; a locked keyring prompts on first use
+ * through its own agent).  The passphrase backend stays closed until
+ * lattice_account_manager_unlock_async() asked for the passphrase, so
+ * this returns NULL for it.  Sign-in and QR login call this, so a first
+ * sign-in works whether or not the frontend unlocked first.
+ */
+MatrixSecretStore *
+lattice_account_manager_open_secret_store_internal(
+	LatticeAccountManager *self
+){
+	g_autofree gchar *backend = NULL;
+
+	if (self->secrets != NULL)
+		return self->secrets;
+	backend = lattice_config_get_string(self->config, "security.secret_backend");
+	if (g_strcmp0(backend, "passphrase") == 0)
+		return NULL;
+	self->secrets = MATRIX_SECRET_STORE(matrix_secret_store_libsecret_new());
+	return self->secrets;
+}
+
 /* The app lock is closed: notifications carry no sender, room or text. */
 void
 lattice_account_manager_set_content_locked_internal(
@@ -724,7 +749,7 @@ lattice_account_manager_unlock_async(
 	backend = lattice_config_get_string(self->config, "security.secret_backend");
 	if (g_strcmp0(backend, "passphrase") != 0)
 	{
-		self->secrets = MATRIX_SECRET_STORE(matrix_secret_store_libsecret_new());
+		lattice_account_manager_open_secret_store_internal(self);
 		g_task_return_boolean(task, TRUE);
 		g_object_unref(task);
 		return;
