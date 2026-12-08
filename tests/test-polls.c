@@ -601,6 +601,18 @@ test_bridge_end_own(void)
 
 /* ── the demo ────────────────────────────────────────────────────────── */
 
+/* Counts notify signals. */
+static void
+on_notify_count(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	(*(guint *)user_data)++;
+}
+
 static void
 test_demo(void)
 {
@@ -613,6 +625,7 @@ test_demo(void)
 	g_autoptr(GError) error = NULL;
 	guint voters;
 	guint ironwood;
+	guint notified = 0;
 
 	lattice_app_activate_demo(app);
 	timeline = lattice_app_get_timeline(app, LATTICE_DEMO_ROOM_ID);
@@ -624,9 +637,13 @@ test_demo(void)
 	voters = lattice_poll_get_n_voters(poll);
 	ironwood = lattice_poll_answer_get_count(answer(poll, "a1"));
 	controller = lattice_app_get_chat_controller(app, LATTICE_DEMO_ROOM_ID);
+	/* the row's item notifies :poll on a vote, so a row that follows its
+	 * item (the GTK timeline) redraws at once, not only on its next bind */
+	g_signal_connect(item, "notify::poll", G_CALLBACK(on_notify_count), &notified);
 	/* changing the vote moves one count, keeps the voters */
 	g_assert_true(lattice_chat_controller_vote_poll(controller, "$dev-poll", "a2", &error));
 	g_assert_no_error(error);
+	g_assert_cmpuint(notified, >, 0);
 	g_assert_cmpuint(lattice_poll_get_n_voters(poll), ==, voters);
 	g_assert_cmpuint(lattice_poll_answer_get_count(answer(poll, "a1")), ==, ironwood - 1);
 	g_assert_true(lattice_poll_answer_get_selected(answer(poll, "a2")));

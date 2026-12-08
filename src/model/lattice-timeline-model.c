@@ -1237,6 +1237,9 @@ on_poll_changed(
 	item = (event_id != NULL) ? g_hash_table_lookup(self->by_id, event_id) : NULL;
 	if (item == NULL || lattice_timeline_item_get_poll(item) != poll)
 		return;
+	/* the item notifies (rows that follow it redraw), the model says the
+	 * row changed (views that rebind on items-changed) */
+	lattice_timeline_item_poll_changed(item);
 	mark_dirty(self, item);
 	rebuild(self);
 }

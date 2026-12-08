@@ -124,6 +124,11 @@ lattice_timeline_item_set_poll(
 	LatticePoll         *poll
 );
 
+void
+lattice_timeline_item_poll_changed(
+	LatticeTimelineItem *self
+);
+
 gchar *
 lattice_timeline_item_dup_preview(
 	LatticeTimelineItem *self

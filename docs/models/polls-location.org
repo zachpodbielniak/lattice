@@ -47,7 +47,7 @@ Setters for sources: =lattice_poll_add_answer()= (empty, duplicate or over-long 
 
 ** Rows
 
-The event converter makes a =POLL= row for a poll start (its question as the body); responses and ends are never rows. The source registers the =LatticePoll= on the room's timeline model (=lattice_timeline_model_set_poll()=); the start row carries it (=lattice_timeline_item_get_poll()=, now or once the row loads) and is re-announced with one =items-changed= whenever the poll changes, so frontends simply redraw the row. A row without its poll yet shows the question.
+The event converter makes a =POLL= row for a poll start (its question as the body); responses and ends are never rows. The source registers the =LatticePoll= on the room's timeline model (=lattice_timeline_model_set_poll()=); the start row carries it (=lattice_timeline_item_get_poll()=, now or once the row loads) and is re-announced whenever the poll changes: the item notifies =LatticeTimelineItem:poll= (rows that follow their item's =notify=, like the GTK timeline's, redraw at once) and the model emits one =items-changed= for the row (views that rebind on it), so frontends simply redraw the row. Test: =/polls/demo= (a vote notifies =:poll=). A row without its poll yet shows the question.
 
 ** Actions
 

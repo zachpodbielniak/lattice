@@ -260,6 +260,7 @@ enum
 	PROP_SEND_ERROR,
 	PROP_VERIFICATION_DETAIL,
 	PROP_THREAD,
+	PROP_POLL,
 	N_PROPS
 };
 
@@ -366,6 +367,9 @@ lattice_timeline_item_get_property(
 		break;
 	case PROP_THREAD:
 		g_value_set_object(value, self->thread);
+		break;
+	case PROP_POLL:
+		g_value_set_object(value, self->poll);
 		break;
 	case PROP_REACTIONS:
 		g_value_set_object(value, self->reactions);
@@ -624,6 +628,14 @@ lattice_timeline_item_class_init(
 	 * newest reply), or %NULL.
 	 */
 	props[PROP_THREAD] = g_param_spec_object("thread", NULL, NULL, LATTICE_TYPE_THREAD, RO);
+	/**
+	 * LatticeTimelineItem:poll:
+	 *
+	 * The poll a poll start event carries (votes, counts, whether it
+	 * ended), or %NULL.  Notified when the poll is attached and whenever
+	 * it changes (a vote, the end), so a row bound to the item redraws.
+	 */
+	props[PROP_POLL] = g_param_spec_object("poll", NULL, NULL, LATTICE_TYPE_POLL, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -1681,7 +1693,22 @@ lattice_timeline_item_set_poll(
 	if (self->poll == poll)
 		return FALSE;
 	g_set_object(&self->poll, poll);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_POLL]);
 	return TRUE;
+}
+
+/*
+ * lattice_timeline_item_poll_changed:
+ *
+ * The item's poll changed in place (a vote, the end): notifies
+ * #LatticeTimelineItem:poll, so rows that follow the item redraw.
+ */
+void
+lattice_timeline_item_poll_changed(
+	LatticeTimelineItem *self
+){
+	g_return_if_fail(LATTICE_IS_TIMELINE_ITEM(self));
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_POLL]);
 }
 
 /**
