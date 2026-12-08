@@ -354,6 +354,20 @@ lattice_gtk_create_space_show(
 	LatticeGtkBackend *self
 );
 
+/* lattice-gtk-voice.c: voice messages */
+GtkWidget *
+lattice_gtk_voice_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_voice_composer_button(
+	LatticeGtkChat *chat,
+	GtkWidget      *outer,
+	GtkWidget      *row
+);
+
 /* lattice-gtk-lock.c: the app lock */
 GtkWidget *
 lattice_gtk_lock_wrap(

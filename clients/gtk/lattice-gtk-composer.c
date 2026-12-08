@@ -1128,6 +1128,9 @@ lattice_gtk_composer_new(
 	gtk_box_append(GTK_BOX(frame), sticker);
 	gtk_box_append(GTK_BOX(row), frame);
 
+	/* voice messages: the microphone button and the recording bar (GST=1) */
+	lattice_gtk_voice_composer_button(chat, outer, row);
+
 	send = gtk_button_new_from_icon_name("go-up-symbolic");
 	gtk_widget_add_css_class(send, "circular");
 	gtk_widget_add_css_class(send, "suggested-action");

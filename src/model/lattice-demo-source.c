@@ -490,6 +490,40 @@ fill_threads(
 	lattice_event_data_free(data);
 }
 
+/*
+ * demo_voice:
+ *
+ * A voice message with a waveform made up from @seed (speech-like bursts
+ * and pauses); its mxc:// URI is the demo's and plays nothing.
+ */
+static LatticeEventData *
+demo_voice(
+	const gchar    *event_id,
+	const DemoUser *who,
+	gint64          ts,
+	gint64          duration_ms,
+	guint           seed
+){
+	LatticeEventData *data;
+	guint16 wave[LATTICE_VOICE_WAVEFORM_POINTS];
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(wave); i++)
+	{
+		gdouble burst = 0.5 + 0.5 * sin((gdouble)(i + seed) * 0.21);
+		gdouble ripple = 0.5 + 0.5 * sin((gdouble)(i * seed) * 0.9);
+		gdouble pause = ((i / 17 + seed) % 5 == 0) ? 0.08 : 1.0;
+
+		wave[i] = (guint16)CLAMP((0.15 + 0.85 * burst * (0.6 + 0.4 * ripple)) * pause * LATTICE_VOICE_WAVEFORM_MAX,
+		                         0, LATTICE_VOICE_WAVEFORM_MAX);
+	}
+	data = message(event_id, who, ts, LATTICE_TIMELINE_ITEM_KIND_AUDIO, NULL, TRUE);
+	lattice_event_data_set_body(data, "Voice message", NULL);
+	lattice_event_data_set_media(data, "mxc://lattice.demo/voice-note", "audio/ogg", 48000, 0, 0, NULL);
+	lattice_event_data_set_voice(data, duration_ms, wave, G_N_ELEMENTS(wave));
+	return data;
+}
+
 /* The other rooms: a few lines each, so switching rooms shows something. */
 static void
 fill_rooms(
@@ -529,9 +563,12 @@ fill_rooms(
 	}
 	post(tl, message("$a-5", &user_alice, today + span * 63 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "From the hike last weekend \xe2\x9b\xb0\xef\xb8\x8f", TRUE));
+	/* voice messages (MSC3245) with made-up waveforms: one each way */
+	post(tl, demo_voice("$a-6", &user_alice, today + span * 64 / 100, 12000, 7));
+	post(tl, demo_voice("$a-7", &user_you, today + span * 65 / 100, 5000, 3));
 	lattice_timeline_model_set_fully_read(tl, "$a-1");
-	publish_room(self, "!dm-alice:lattice.demo", today + span * 63 / 100,
-	             "From the hike last weekend", 4, 0);
+	publish_room(self, "!dm-alice:lattice.demo", today + span * 65 / 100,
+	             "You: Voice message", 5, 0);
 
 	tl = add_room(self, "!weekend:lattice.demo", "Weekend plans", NULL, "Saturday hike, Sunday brunch",
 	              LATTICE_ROOM_FLAGS_FAVOURITE, weekend);
@@ -887,7 +924,9 @@ on_outgoing(
 ){
 	DemoAck *ack;
 
-	(void)local_path; /* nothing is uploaded: the echo keeps its file name */
+	/* nothing is uploaded: the echo keeps its file name; a voice recording is wiped */
+	if (data->voice)
+		lattice_voice_recording_discard(local_path);
 	ack = g_new0(DemoAck, 1);
 	ack->self = g_object_ref(LATTICE_DEMO_SOURCE(user_data));
 	ack->room_id = g_strdup(lattice_chat_controller_get_room_id(controller));

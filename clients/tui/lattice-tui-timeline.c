@@ -237,10 +237,19 @@ body_segs(
 
 	switch (kind)
 	{
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		/* a voice message: "[voice 0:12]" and its waveform; Enter plays it */
+		if (lattice_timeline_item_get_is_voice(item))
+		{
+			g_autofree gchar *text = lattice_tui_voice_line(item);
+
+			add_seg(segs, text, strlen(text), A_NORMAL, PAIR_ACCENT);
+			return segs;
+		}
+		/* fall through */
 	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
 	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
 	case LATTICE_TIMELINE_ITEM_KIND_FILE:
-	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
 	{
 		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker" };

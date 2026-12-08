@@ -140,6 +140,8 @@ static const struct
 	{ "preview", BUILTIN_ROOM_ARG, "What a room is before joining: /preview #room:server" },
 	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
 	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
+	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
+	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
 	{ "lock", BUILTIN_ROOM, "Lock lattice now (security.app_lock; needs a PIN or the start-up passphrase)" },
 	{ "lockpin", BUILTIN_ROOM, "Set the app-lock PIN or passphrase" },
 	{ "poll", BUILTIN_POLL, "Start a poll: /poll [--undisclosed] [--multi N] Question? | Answer | Answer" },
@@ -1615,8 +1617,9 @@ lattice_chat_controller_send_attachment(
  * queued: not a regular Ogg file (%LATTICE_ERROR_INVALID), a duration or
  * waveform out of range (%LATTICE_ERROR_INVALID), larger than the
  * server's upload limit (%LATTICE_ERROR_TOO_LARGE), or a thread
- * (%LATTICE_ERROR_NOT_SUPPORTED).  The caller keeps (and later wipes)
- * the file only after the upload: the bridge reads it right away.
+ * (%LATTICE_ERROR_NOT_SUPPORTED).  A recording made at
+ * lattice_voice_recording_path_new() is wiped by the library once it has
+ * been read for the upload; other files are left alone.
  *
  * Returns: %TRUE if the voice message was queued
  */

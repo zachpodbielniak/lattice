@@ -519,8 +519,11 @@ content_block(
 		return media_block(chat, item, FALSE);
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
 		return media_block(chat, item, TRUE);
-	case LATTICE_TIMELINE_ITEM_KIND_FILE:
 	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		if (lattice_timeline_item_get_is_voice(item))
+			return lattice_gtk_voice_card(chat, item);
+		return file_card(chat, item);
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
 		return file_card(chat, item);
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:
 		return lattice_gtk_poll_card(chat, item);

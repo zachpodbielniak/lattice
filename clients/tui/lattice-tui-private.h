@@ -295,6 +295,11 @@ struct _LatticeTuiBackend
 	gsize                   spell_start;   /* the word they would replace (bytes) */
 	gsize                   spell_end;
 
+	/* voice messages (lattice-tui-voice.c) */
+	struct _LatticeVoiceRecorder *voice_recorder;  /* recording or previewing, or NULL */
+	gboolean                voice_preview;
+	guint                   voice_tick;
+
 	/* the app lock (lattice-tui-lock.c) */
 	GString                *lock_buf;      /* masked, wiped */
 	GString                *lock_buf2;     /* /lockpin: the repeat */
@@ -451,6 +456,40 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-voice.c: voice messages */
+gchar *
+lattice_tui_voice_line(
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_tui_voice_play_newest(
+	LatticeTuiBackend *self
+);
+
+gchar *
+lattice_tui_voice_status(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_voice_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+gboolean
+lattice_tui_voice_command(
+	LatticeTuiBackend *self,
+	const gchar       *command
+);
+
+void
+lattice_tui_voice_shutdown(
+	LatticeTuiBackend *self
 );
 
 /* lattice-tui-lock.c: the app lock */

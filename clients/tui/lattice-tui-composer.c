@@ -564,6 +564,9 @@ lattice_tui_composer_key(
 	{
 	case '\r':
 	case '\n':
+		/* an empty line: Enter plays (or stops) the newest voice message */
+		if (self->line->len == 0 && lattice_tui_voice_play_newest(self))
+			return TRUE;
 		send_line(self);
 		return TRUE;
 	case 127:

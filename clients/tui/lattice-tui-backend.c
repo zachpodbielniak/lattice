@@ -346,6 +346,8 @@ on_room_command(
 		return TRUE;
 	if (lattice_tui_lock_command(LATTICE_TUI_BACKEND(user_data), command))
 		return TRUE;
+	if (lattice_tui_voice_command(LATTICE_TUI_BACKEND(user_data), command))
+		return TRUE;
 	if (g_strcmp0(command, "export") == 0)
 	{
 		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
@@ -647,9 +649,11 @@ draw(
 	                       room != NULL ? lattice_room_list_item_get_name(room) : "no room",
 	                       self->thread_root != NULL ? " \xe2\x96\xb8 thread" : "",
 	                       lattice_theme_get_label(theme));
-	if (self->status != NULL)
+	/* a voice recording's state wins over the transient status */
+	right = lattice_tui_voice_status(self);
+	if (right == NULL && self->status != NULL)
 		right = g_strdup_printf("%s ", self->status);
-	else
+	else if (right == NULL)
 		right = g_strdup_printf("%s%s \xc2\xb7 %s ", self->vi ? (self->mode == TUI_MODE_NORMAL ? "NORMAL" :
 		                                                         self->mode == TUI_MODE_FILTER ? "FILTER"
 		                                                                                       : "INSERT")
@@ -664,7 +668,8 @@ draw(
 
 		if (lw + rw + 1 < self->cols)
 			lattice_tui_draw_text(self->rows - 1, self->cols - rw, rw, right,
-			                      self->status != NULL ? A_BOLD : A_NORMAL, PAIR_STATUS);
+			                      (self->status != NULL || self->voice_recorder != NULL) ? A_BOLD : A_NORMAL,
+			                      PAIR_STATUS);
 	}
 
 	if (self->overlay != TUI_OVERLAY_NONE)
@@ -957,6 +962,9 @@ handle_key(
 		return TRUE;
 	/* the app lock: every key restarts its clock; locked, it takes them all */
 	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_lock_key(self, ch, function_key))
+		return TRUE;
+	/* a voice message being recorded or previewed has the keys */
+	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_voice_key(self, ch, function_key))
 		return TRUE;
 	if (self->overlay != TUI_OVERLAY_NONE)
 	{
@@ -1379,6 +1387,7 @@ tui_run(
 	lattice_tui_images_forget(self);
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
+	lattice_tui_voice_shutdown(self);
 	endwin();
 	g_log_set_default_handler(log_handler, NULL);
 
