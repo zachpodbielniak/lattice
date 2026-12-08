@@ -40,7 +40,8 @@
  * room's "Export chat" dialog, LATTICE_SCREENSHOT_THREADS=1 the demo's
  * review thread in the threads pane, LATTICE_SCREENSHOT_SPACE=<room id>
  * a space chosen in the rail (LATTICE_SCREENSHOT_SPACE_BROWSE=1 also its
- * browser).  Only ever under
+ * browser), LATTICE_SCREENSHOT_SCROLL=top the open room's transcript
+ * scrolled to its oldest loaded message (the demo's reactions).  Only ever under
  * tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
@@ -390,6 +391,21 @@ send_report(
 		return;
 	g_print("gui-smoke: after the echo, %u row(s) still read Sending\xe2\x80\xa6\n",
 	        count_labels(GTK_WIDGET(self->chat->view), "Sending\xe2\x80\xa6"));
+}
+
+/* LATTICE_SCREENSHOT_SCROLL=top: the transcript at its oldest loaded message. */
+static gboolean
+screenshot_scroll_top(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkAdjustment *adjustment;
+
+	if (self->chat == NULL || self->chat->scroller == NULL)
+		return G_SOURCE_REMOVE;
+	adjustment = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+	gtk_adjustment_set_value(adjustment, gtk_adjustment_get_lower(adjustment));
+	return G_SOURCE_REMOVE;
 }
 
 /*
@@ -818,6 +834,8 @@ on_activate(
 			lattice_gtk_threads_screenshot(self);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SCROLL"), "top") == 0)
+			g_timeout_add(700, screenshot_scroll_top, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") == 0)
 			smoke_send(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") == 0)
