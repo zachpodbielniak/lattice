@@ -475,6 +475,19 @@ lattice_tui_wipe_string(
 	GString *text
 );
 
+/* lattice-tui-stickers.c: the sticker picker */
+void
+lattice_tui_stickers_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_stickers_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
 /* lattice-tui-moderation.c: server ACL, restricted joins, upgrade */
 void
 lattice_tui_moderation_open(
