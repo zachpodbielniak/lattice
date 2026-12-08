@@ -26,6 +26,7 @@ LIB_SOURCES = \
 	src/core/lattice-version.c \
 	src/core/lattice-app.c \
 	src/util/lattice-file.c \
+	src/util/lattice-editor.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
@@ -100,6 +101,7 @@ PUBLIC_HEADERS = \
 	src/core/lattice-error.h \
 	src/core/lattice-app.h \
 	src/util/lattice-file.h \
+	src/util/lattice-editor.h \
 	src/config/lattice-config-schema.h \
 	src/config/lattice-config.h \
 	src/theme/lattice-theme.h \

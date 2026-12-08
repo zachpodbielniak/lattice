@@ -16,7 +16,8 @@
  * Keys: Enter sends and Shift+Enter breaks the line (composer.send_on_enter;
  * off, Ctrl+Enter sends); Up in an empty composer edits the last own
  * message; Escape closes completion, then leaves reply or edit mode;
- * Tab, Up and Down drive the completion list.
+ * Tab, Up and Down drive the completion list; Ctrl+G edits the draft in the
+ * external editor (composer.editor, lattice_editor_edit_async()).
  *
  * What Send does is LatticeChatController's: commands, plugins, Markdown,
  * the local echo.  On TRUE the composer clears; on FALSE the text stays
@@ -598,6 +599,70 @@ on_sticker_menu(
 		stickers_fill(user_data);
 }
 
+/* ── the external editor (composer.editor, Ctrl+G) ───────────────────── */
+
+typedef struct
+{
+	LatticeGtkChat *chat;
+	gchar          *room_id;  /* the room the draft belongs to */
+} EditorJob;
+
+static void
+on_editor_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	EditorJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	LatticeGtkChat *chat = job->chat;
+
+	text = lattice_editor_edit_finish(result, &error);
+	if (chat->widgets_gone)
+	{
+		g_free(job->room_id);
+		g_free(job);
+		return;
+	}
+	if (text == NULL)
+		lattice_gtk_toast(chat->backend, error->message);
+	else if (g_strcmp0(chat->room_id, job->room_id) == 0)
+		lattice_gtk_composer_set_text(chat, text);
+	else
+	{
+		/* the user moved on: the text becomes that room's draft */
+		g_autoptr(GError) save_error = NULL;
+		LatticeDraftStore *drafts = lattice_app_get_drafts(chat->backend->app);
+
+		if (!lattice_draft_store_set(drafts, job->room_id, text, &save_error))
+			lattice_gtk_toast(chat->backend, save_error->message);
+		else
+			lattice_gtk_toast(chat->backend, "The edited text was kept as that room's draft");
+	}
+	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), TRUE);
+	g_free(job->room_id);
+	g_free(job);
+}
+
+/* Ctrl+G: the draft goes to the external editor and comes back. */
+static void
+edit_externally(
+	LatticeGtkChat *chat
+){
+	EditorJob *job;
+	g_autofree gchar *text = NULL;
+
+	if (chat->room_id == NULL)
+		return;
+	job = g_new0(EditorJob, 1);
+	job->chat = chat;
+	job->room_id = g_strdup(chat->room_id);
+	text = buffer_text(chat);
+	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), FALSE);
+	lattice_editor_edit_async(lattice_app_get_config(chat->backend->app), text, NULL, on_editor_done, job);
+}
+
 /* ── keys ────────────────────────────────────────────────────────────── */
 
 static gboolean
@@ -649,6 +714,11 @@ on_key_pressed(
 		}
 	}
 
+	if (ctrl && (keyval == GDK_KEY_g || keyval == GDK_KEY_G))
+	{
+		edit_externally(chat);
+		return TRUE;
+	}
 	switch (keyval)
 	{
 	case GDK_KEY_Return:

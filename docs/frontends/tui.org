@@ -171,7 +171,7 @@ See [[file:../e2ee-ux/index.org][e2ee-ux]] for the library side.
 
 * Not yet
 
-One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply, edit, retry and discard act on the newest messages); no external editor; media are drawn only on kitty and sixel terminals (no viewer, no download command); room settings are changed by command, not edited in the room info overlay; signing in again to a listed account whose session is gone needs signing it out first (=d= in the switcher).
+One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply, edit, retry and discard act on the newest messages); media are drawn only on kitty and sixel terminals (no viewer, no download command); room settings are changed by command, not edited in the room info overlay; signing in again to a listed account whose session is gone needs signing it out first (=d= in the switcher).
 
 * Threads
 

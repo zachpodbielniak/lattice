@@ -256,6 +256,35 @@ send_line(
  *
  * Returns: %TRUE if the key was used
  */
+/*
+ * edit_externally:
+ *
+ * Ctrl+G: curses steps aside (endwin()), the external editor runs in the
+ * foreground on this terminal with the draft (lattice_editor_edit_sync(),
+ * a private 0600 file that is wiped afterwards), and the screen comes
+ * back with the edited text in the composer.
+ */
+static void
+edit_externally(
+	LatticeTuiBackend *self
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *draft = g_strndup(self->line->str, self->line->len);
+
+	def_prog_mode();
+	endwin();
+	text = lattice_editor_edit_sync(lattice_app_get_config(self->app), draft, &error);
+	reset_prog_mode();
+	clearok(curscr, TRUE);
+	refresh();
+	if (text == NULL)
+		lattice_tui_set_status(self, error->message);
+	else
+		lattice_tui_composer_set_text(self, text);
+	lattice_tui_queue_redraw(self);
+}
+
 gboolean
 lattice_tui_composer_key(
 	LatticeTuiBackend *self,
@@ -383,6 +412,9 @@ lattice_tui_composer_key(
 	case 23: /* Ctrl+W */
 		delete_word(self);
 		break;
+	case 7:  /* Ctrl+G: the external editor */
+		edit_externally(self);
+		return TRUE;
 	case 16: /* Ctrl+P */
 		history_step(self, -1);
 		return TRUE;

@@ -21,6 +21,7 @@
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
+| =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=): =lattice_editor_get_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
 | =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
@@ -248,6 +249,16 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 | =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
+
+* lattice-editor.h — the external editor
+
+=composer.editor= (Ctrl+G in both composers). The draft is written to =draft.md= in a fresh private directory (=mkdtemp()= under =$XDG_RUNTIME_DIR=, else the temporary directory, mode =0700=), created exclusively with mode =0600= and =O_NOFOLLOW=; afterwards the text is read back and every file in that directory (the draft, swap and backup files the editor left) is overwritten with zeros, synced and removed, then the directory, on every path.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_editor_get_argv(config, error)= | transfer full: =composer.editor=, else =$VISUAL=, else =$EDITOR=, split with =g_shell_parse_argv()= (shell quoting, never a shell); =NOT_FOUND= when none is set, =CONFIG= when it cannot be parsed |
+| =lattice_editor_edit_sync(config, text, error)= | runs the editor in the foreground on the caller's terminal (the TUI calls =endwin()= first); the edited text, final newlines trimmed; =FAILED= when the editor cannot start or exits non-zero, =TOO_LARGE= past =LATTICE_EDITOR_MAX_TEXT= (1 MiB), =INVALID= for a non-UTF-8 or non-regular file, =NOT_FOUND= when the editor removed it |
+| =lattice_editor_edit_async(config, text, ...)= / =_finish(result, error)= | the same without blocking (=GSubprocess=; the GTK frontend) |
 
 * lattice-plugin.h — LatticePlugin
 

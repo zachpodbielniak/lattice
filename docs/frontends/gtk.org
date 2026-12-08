@@ -238,4 +238,4 @@ Rendered by =make screenshots= on a private headless display, never on a live se
 
 * Not yet
 
-There is no external editor (=composer.editor=) or spellcheck yet; attachments and stickers cannot be sent into a thread; restricted join rules and a full power-level editor are not offered. Scanning a verification QR code needs a build with zbar (=ZBAR=1=); the camera needs GStreamer (=GST=1=) and a camera GStreamer can open.
+attachments and stickers cannot be sent into a thread; restricted join rules and a full power-level editor are not offered. Scanning a verification QR code needs a build with zbar (=ZBAR=1=); the camera needs GStreamer (=GST=1=) and a camera GStreamer can open.
