@@ -1830,7 +1830,12 @@ handle_signin_qr_cancel(
 	return see_page();
 }
 
-/* POST /signin/cancel: stops waiting for the browser. */
+/*
+ * POST /signin/cancel: stops waiting for the browser.  The sign-in form
+ * is back at once: the page this redirects to must not still offer the
+ * identity provider's link.  The cancelled operation finishes later with
+ * signin_done(NULL) again, which changes nothing then.
+ */
 static HtmxResponse *
 handle_signin_cancel(
 	HtmxRequest *request,
@@ -1844,6 +1849,8 @@ handle_signin_cancel(
 	self = LATTICE_WEB_BACKEND(user_data);
 	if (self->signin_cancel != NULL)
 		g_cancellable_cancel(self->signin_cancel);
+	if (self->signin_busy)
+		signin_done(self, NULL);
 	return see_page();
 }
 

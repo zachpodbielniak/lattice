@@ -459,7 +459,9 @@ test_sso_cancel(void)
 	g_assert_cmpuint(post_form(&run, "/signin/sso", "idp="), ==, 303);
 	waiting = after_choice(&run, "/login/sso/redirect?redirectUrl=");
 	g_assert_cmpuint(post_form(&run, "/signin/cancel", "x=1"), ==, 303);
-	back = wait_for_page(&run, "Sign in to Matrix");
+	/* the very next page: the form, no longer the provider's link */
+	back = page(&run, "/");
+	g_assert_nonnull(strstr(back, "Sign in to Matrix"));
 	g_assert_null(strstr(back, "/login/sso/redirect"));
 	g_assert_null(strstr(back, "id=\"rooms\""));
 	run_stop(&run);
