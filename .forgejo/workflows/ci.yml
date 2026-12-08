@@ -1,0 +1,206 @@
+# .forgejo/workflows/ci.yml - lattice CI on Forgejo Actions
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Every job runs in a Fedora container (registry.fedoraproject.org/
+# fedora:latest, or the prebuilt image from ci/Containerfile when the
+# LATTICE_CI_IMAGE variable names it) and calls ci/lattice-ci.sh, the
+# same script .gitlab-ci.yml calls.  The integration job (a real Synapse
+# in rootless podman) runs only nightly or by hand, on a runner that
+# allows privileged containers.  Details: docs/development/ci.org.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+jobs:
+  build-tests:
+    name: Build and test (zero warnings)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh build-tests
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: build-tests-logs
+          path: ci-logs/
+
+  sanitizers:
+    name: Sanitizers (ASan + UBSan, debug)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh sanitizers
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: sanitizers-logs
+          path: ci-logs/
+
+  no-toolkit:
+    name: Toolkit-free liblattice (GTK=0 TUI=0)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh no-toolkit
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: no-toolkit-logs
+          path: ci-logs/
+
+  checks:
+    name: Layering, docs, GIR, gi-check
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh checks
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: checks-logs
+          path: ci-logs/
+
+  screenshots:
+    name: Screenshots (headless mutter)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh screenshots
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: screenshots-logs
+          path: ci-logs/
+      - name: Screenshots
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: screenshots
+          path: docs/screenshots/
+
+  tui-smoke:
+    name: Terminal smoke test (private tmux)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh tui-smoke
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: tui-smoke-logs
+          path: ci-logs/
+
+  gui-smoke:
+    name: GTK smoke test (headless, mock homeserver)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh gui-smoke
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: gui-smoke-logs
+          path: ci-logs/
+
+  integration:
+    name: Integration (real Synapse, rootless podman; nightly or manual)
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # nested rootless podman: user namespaces and /dev/fuse inside the job
+      options: --privileged --device /dev/fuse
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh integration
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: integration-logs
+          path: ci-logs/

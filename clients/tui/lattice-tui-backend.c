@@ -331,7 +331,7 @@ lattice_tui_rebind_rooms(
 	lattice_tui_queue_redraw(self);
 }
 
-/* /directory: the overlay draws it; the sync bridge runs the rest. */
+/* /directory and /export: the overlays draw them; the sync bridge runs the rest. */
 static gboolean
 on_room_command(
 	LatticeChatController *controller,
@@ -340,6 +340,11 @@ on_room_command(
 	gpointer               user_data
 ){
 	(void)controller;
+	if (g_strcmp0(command, "export") == 0)
+	{
+		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "directory") != 0)
 		return FALSE;
 	lattice_tui_directory_open(LATTICE_TUI_BACKEND(user_data), argument);
@@ -1260,6 +1265,7 @@ tui_run(
 		lattice_app_set_typing(app, self->room_id, FALSE);
 	lattice_tui_accounts_stop(self);
 	lattice_tui_security_stop(self);
+	lattice_tui_export_stop(self);
 	lattice_tui_images_forget(self);
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);

@@ -30,7 +30,8 @@
  * LATTICE_SCREENSHOT_ROOM=<room id> opens that demo room first,
  * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step and
  * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
- * the demo's direct chat with Bob).  Only ever under
+ * the demo's direct chat with Bob), LATTICE_SCREENSHOT_EXPORT=1 the open
+ * room's "Export chat" dialog.  Only ever under
  * tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
@@ -555,6 +556,8 @@ on_activate(
 			screenshot_verification(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_UNVERIFIED"), "1") == 0)
 			screenshot_unverified(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_EXPORT"), "1") == 0 && self->chat->room_id != NULL)
+			lattice_gtk_export_show(self, self->chat->room_id);
 		g_timeout_add(1500, screenshot_tick, self);
 	}
 }

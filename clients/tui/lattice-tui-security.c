@@ -14,8 +14,10 @@
  *   verification  the library's status line, then the seven emoji with
  *                 their names (or the three numbers with #); a accept,
  *                 s compare emoji, y they match, n they don't, Esc
- *                 cancels.  QR codes need a camera: the terminal offers
- *                 emoji only.
+ *                 cancels.  When the other side shows a QR code, f asks
+ *                 for the path of a photo or screenshot of it (PNG, JPEG,
+ *                 PGM...); liblattice decodes it (zbar, binary mode) and
+ *                 checks it.  A terminal has no camera.
  *   send confirm  the library's "unverified sessions" message: y send
  *                 anyway, v room info (to verify), Esc keep the text
  *
@@ -28,7 +30,9 @@
 
 #include "lattice-tui-private.h"
 
+#include <glib/gstdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define EDIT_MAX (512)
 
@@ -525,7 +529,10 @@ draw_verify(
 		keys = lattice_verification_session_get_incoming(v) ? "a accept \xc2\xb7 Esc decline" : "Esc cancel";
 		break;
 	case LATTICE_VERIFICATION_STATE_READY:
-		keys = "s compare emoji \xc2\xb7 Esc cancel   (QR codes need a camera: use emoji here)";
+		if (lattice_verification_session_can_scan_qr(v) && lattice_qr_can_decode())
+			keys = "s compare emoji \xc2\xb7 f scan their QR code from an image file \xc2\xb7 Esc cancel";
+		else
+			keys = "s compare emoji \xc2\xb7 Esc cancel";
 		break;
 	case LATTICE_VERIFICATION_STATE_RECIPROCATED:
 		keys = "y it scanned \xc2\xb7 n it did not";
@@ -540,6 +547,18 @@ draw_verify(
 		keys = "waiting\xe2\x80\xa6 \xc2\xb7 Esc cancel";
 		break;
 	}
+	/* the image path being typed, or what became of the last scan */
+	if (self->ov_editing && self->sec_edit == TUI_SEC_EDIT_QR_PATH)
+	{
+		g_autofree gchar *shown = g_strdup_printf("%s_", self->ov_edit->str);
+
+		lattice_tui_draw_text(y + h - 3, x + 2, 12, "Image file:", A_BOLD, PAIR_POPUP);
+		lattice_tui_fill(y + h - 3, x + 14, 1, w - 16, PAIR_COMPOSER);
+		lattice_tui_draw_text(y + h - 3, x + 15, w - 18, shown, A_NORMAL, PAIR_COMPOSER);
+		keys = "Enter scan \xc2\xb7 Esc back";
+	}
+	else if (self->ov_status != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_WARNING);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, keys, A_NORMAL, PAIR_POPUP_DIM);
 }
 
@@ -761,6 +780,53 @@ security_key(
 	lattice_tui_queue_redraw(self);
 }
 
+/*
+ * scan_qr_file:
+ *
+ * Reads an image of the other side's QR code (size-capped before it is
+ * read), lets liblattice decode it and hands the payload to the session;
+ * the payload is wiped when dropped.
+ */
+static void
+scan_qr_file(
+	LatticeTuiBackend          *self,
+	LatticeVerificationSession *v,
+	const gchar                *typed
+){
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *data = NULL;
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GError) error = NULL;
+	GStatBuf st;
+	gsize len;
+
+	if (typed == NULL || *typed == '\0')
+		return;
+	path = lattice_path_expand(typed);
+	if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+	{
+		set_ov_status(self, "No such image file");
+		return;
+	}
+	if (st.st_size <= 0 || st.st_size > LATTICE_QR_DECODE_MAX_BYTES)
+	{
+		set_ov_status(self, "That file is empty or too large for a QR code image");
+		return;
+	}
+	if (!g_file_get_contents(path, &data, &len, &error))
+	{
+		set_ov_status(self, error->message);
+		return;
+	}
+	payload = lattice_qr_decode_image((const guint8 *)data, len, &error);
+	if (payload == NULL || !lattice_verification_session_scan_qr(v, payload, &error))
+	{
+		set_ov_status(self, error != NULL ? error->message : "The code could not be read");
+		return;
+	}
+	set_ov_status(self, "Code scanned: waiting for the other side");
+}
+
 static void
 verify_key(
 	LatticeTuiBackend *self,
@@ -771,7 +837,26 @@ verify_key(
 	g_autoptr(GError) error = NULL;
 	LatticeVerificationState state;
 
-	if (v == NULL || function_key)
+	if (v == NULL)
+		return;
+	/* typing the path of a QR code image */
+	if (self->ov_editing && self->sec_edit == TUI_SEC_EDIT_QR_PATH)
+	{
+		if (!function_key && ch == 27)
+			edit_done(self);
+		else if (is_enter(ch, function_key))
+		{
+			g_autofree gchar *path = g_strdup(self->ov_edit->str);
+
+			edit_done(self);
+			scan_qr_file(self, v, path);
+		}
+		else
+			lattice_tui_field_key(self->ov_edit, ch, function_key, EDIT_MAX);
+		lattice_tui_queue_redraw(self);
+		return;
+	}
+	if (function_key)
 		return;
 	state = lattice_verification_session_get_state(v);
 	if (ch == 27 || ch == 'q')
@@ -786,6 +871,9 @@ verify_key(
 		(void)lattice_verification_session_accept(v, &error);
 	else if (state == LATTICE_VERIFICATION_STATE_READY && ch == 's')
 		(void)lattice_verification_session_start_sas(v, &error);
+	else if (state == LATTICE_VERIFICATION_STATE_READY && ch == 'f' &&
+	         lattice_verification_session_can_scan_qr(v) && lattice_qr_can_decode())
+		start_edit(self, TUI_SEC_EDIT_QR_PATH, NULL);
 	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED && ch == 'y')
 		(void)lattice_verification_session_confirm(v, &error);
 	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED && ch == 'n')

@@ -1,0 +1,96 @@
+# .gitlab-ci.yml - lattice CI on GitLab
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Every job runs in a Fedora container (registry.fedoraproject.org/
+# fedora:latest, or the prebuilt image from ci/Containerfile when
+# LATTICE_CI_IMAGE names it) and calls ci/lattice-ci.sh, the same script
+# .forgejo/workflows/ci.yml calls.  Submodules are fetched by the script
+# (git submodule update --init --recursive), not by the runner.  The
+# integration job (a real Synapse in rootless podman) runs on schedules
+# or by hand, on a runner whose executor allows privileged containers.
+# Details: docs/development/ci.org.
+
+variables:
+  LATTICE_CI_IMAGE: registry.fedoraproject.org/fedora:latest
+  GIT_SUBMODULE_STRATEGY: none
+
+default:
+  image: $LATTICE_CI_IMAGE
+  interruptible: true
+
+stages:
+  - build
+  - check
+  - gui
+  - integration
+
+.lattice:
+  before_script:
+    - ci/lattice-ci.sh deps
+    - ci/lattice-ci.sh submodules
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - ci-logs/
+
+build-tests:
+  extends: .lattice
+  stage: build
+  script:
+    - ci/lattice-ci.sh build-tests
+
+sanitizers:
+  extends: .lattice
+  stage: build
+  script:
+    - ci/lattice-ci.sh sanitizers
+
+no-toolkit:
+  extends: .lattice
+  stage: build
+  script:
+    - ci/lattice-ci.sh no-toolkit
+
+checks:
+  extends: .lattice
+  stage: check
+  script:
+    - ci/lattice-ci.sh checks
+
+screenshots:
+  extends: .lattice
+  stage: gui
+  script:
+    - ci/lattice-ci.sh screenshots
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - ci-logs/
+      - docs/screenshots/
+
+tui-smoke:
+  extends: .lattice
+  stage: gui
+  script:
+    - ci/lattice-ci.sh tui-smoke
+
+gui-smoke:
+  extends: .lattice
+  stage: gui
+  script:
+    - ci/lattice-ci.sh gui-smoke
+
+integration:
+  extends: .lattice
+  stage: integration
+  script:
+    - ci/lattice-ci.sh integration
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+    - when: manual
+      allow_failure: true

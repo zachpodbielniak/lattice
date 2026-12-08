@@ -19,20 +19,21 @@ Design goals, in order:
 
 *A working Matrix client with end-to-end encryption*: sign in with a password, SSO (one button per identity provider) or OIDC, sync, read and write in plain and encrypted rooms, verify sessions and people, recover on a new session, manage rooms, on several accounts, in GTK or the terminal.
 
-- End-to-end encryption (M2): every account runs matrix-glib's crypto machine with the key-sharing policy from the config; encrypted rooms send text, edits, reactions, attachments and stickers; messages carry verification badges and are re-rendered when a late key arrives; rooms and members carry shields; identity resets leave a warning in the timeline; sending into a room with unverified sessions asks first. =LatticeSecurityCenter= sets up and resets recovery (recovery key or passphrase, shown once), unlocks a new session, turns key backup on and restores it, lists, renames and signs out sessions; =LatticeVerificationSession= runs SAS (seven emoji with names, or numbers) and shows QR codes (libqrencode). See [[file:docs/e2ee-ux/index.org][docs/e2ee-ux]].
+- End-to-end encryption (M2): every account runs matrix-glib's crypto machine with the key-sharing policy from the config; encrypted rooms send text, edits, reactions, attachments and stickers; messages carry verification badges and are re-rendered when a late key arrives; rooms and members carry shields; identity resets leave a warning in the timeline; sending into a room with unverified sessions asks first. =LatticeSecurityCenter= sets up and resets recovery (recovery key or passphrase, shown once), unlocks a new session, turns key backup on and restores it, lists, renames and signs out sessions; =LatticeVerificationSession= runs SAS (seven emoji with names, or numbers), shows QR codes (libqrencode) and scans them (zbar in binary mode): from an image file in both frontends, or the camera in GTK (GStreamer). See [[file:docs/e2ee-ux/index.org][docs/e2ee-ux]].
 - Media: real thumbnails (decrypted for encrypted rooms, decoded by the library at display size), avatars, an image viewer, downloads, audio/video playback in GTK; real thumbnails over kitty or sixel in the terminal.
 
 - Accounts and sync (M1): =LatticeAccount= and =LatticeAccountManager= in liblattice drive matrix-glib's client: password, SSO and OAuth 2.0/OIDC sign-in (PKCE, a hardened loopback redirect listener), homeserver discovery, session restore from the secret store (libsecret, or a start-up passphrase), sign-out, several accounts with one active, and the account list (=accounts.yaml=, no secrets). See [[file:docs/accounts/index.org][docs/accounts]].
 - The sync bridge: rooms, timelines and members from matrix-glib become the library's models (names, previews, unread and highlight counts, DM/encrypted/invite/space flags, every message kind, state summaries, edits, reactions, redactions, receipts, typing, back-pagination); the composer's intents become sends (Markdown, emotes, replies, edits, reactions, deletions, retries, attachments with EXIF/GPS stripped, stickers), read receipts (private ones with =security.send_read_receipts= off) and debounced typing notifications. See [[file:docs/bridge/index.org][docs/bridge]].
 - Notifications decided by the library (direct chats, mentions, the server's counts), shown by the frontends, without message text unless =notifications.show_content= is on.
 - Room management: create rooms and direct chats, join, the public directory, invitations, leave, room settings (name, topic, avatar, encryption, join rule, history, guests, power levels), kick and ban, profile; also as =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/topic=, =/nick=, =/createroom=, =/dm=, =/directory=.
+- Chat export: a room's history as org (headings per day, the notes format), JSON (the Matrix events as received, decrypted beside them) or self-contained HTML; date ranges, state events, optional media; an encrypted room's plaintext is written only after the user agrees, files are =0600=. "Export chat…" in GTK, =/export= in both. See [[file:docs/export/index.org][docs/export]].
 - Frontends: the GTK4/libadwaita window and the ncursesw terminal client both sign in, switch accounts, show sync status, open room details and the directory, and offer *every* config option in a settings view generated from the schema (loosening a security option asks first).
 - Chat (M3): grouped runs with avatars and bubbles (or a compact layout), day dividers and the unread marker, replies, edits, reactions, BlurHash media placeholders, file cards, failed sends with retry and discard, jump to latest, and a composer with completion, reply/edit modes, attachments, stickers and per-room drafts. =lattice --demo= still opens an offline demo account. See [[file:docs/frontends/index.org][docs/frontends]].
 - Plugins (M4, library): Lua on LuaJIT and Tallow on suet, sandboxed with budgets and deny-by-default capabilities; their =message_received= and =room_opened= hooks run on live events, and =send_messages= sends from the user's account. See [[file:docs/plugins/index.org][docs/plugins]].
 - Stickers (M4, library): local and MSC2545 packs, import, search; local sticker images are uploaded once per session. See [[file:docs/stickers/index.org][docs/stickers]].
 - The base: configuration from one schema with a comment-preserving writer, seven themes shared by both frontends, the backend registry, headless screenshots and a hermetic test suite that runs a real matrix-glib client against an in-process mock homeserver.
 
-Not yet: scanning QR codes (lattice can show them; scanning needs a decoder), dehydrated devices, sliding sync. The phases are in [[file:roadmap.org][roadmap.org]].
+Not yet: dehydrated devices, sliding sync. The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Signing in
 
@@ -81,7 +82,7 @@ The terminal sign-in screen, as text: [[file:docs/screenshots/tui-login.txt][tui
 The target is feature parity with FluffyChat and Element, in both frontends:
 
 - Accounts: simplified sliding sync.
-- End-to-end encryption UX (done; see Status): QR scanning and dehydrated devices remain.
+- End-to-end encryption UX (done; see Status): dehydrated devices remain.
 - Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]); threads and voice messages remain.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugin grant dialogs and the sticker picker in both frontends (the library parts are done).
@@ -94,9 +95,9 @@ Run =make list-deps= to print the packages for the detected distribution (or =ma
 
 | Distribution | Packages |
 |--------------+----------|
-| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
-| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
-| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode gstreamer gst-plugins-base= |
+| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel zbar-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
+| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libzbar-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
+| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode zbar gstreamer gst-plugins-base= |
 
 For =make screenshots= and other headless GUI runs, also install =mutter= and =dbus-daemon= (Fedora names). =gtk4= / =libadwaita= and =ncursesw= are optional: without them the matching frontend is simply not built (=GTK=0= / =TUI=0=).
 
@@ -112,6 +113,7 @@ cd lattice
 make                                   # deps, liblattice and build/release/lattice
 make tests                             # hermetic test suite
 make test-integration                  # opt-in: E2EE against a real Synapse in rootless podman (pulls an image)
+ci/lattice-ci.sh build-tests           # one CI job by hand (Forgejo and GitLab run the same script; docs/development/ci.org)
 ./build/release/lattice                # GTK frontend: sign in (falls back to the TUI with no display)
 ./build/release/lattice --backend tui  # terminal frontend
 ./build/release/lattice --generate-yaml-config > ~/.config/lattice/config.yaml

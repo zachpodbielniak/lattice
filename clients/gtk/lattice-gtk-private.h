@@ -29,6 +29,10 @@
  *                           session" banner, the unverified-send dialog
  *   lattice-gtk-media.c     thumbnails, avatars, the image viewer,
  *                           downloads and playback
+ *   lattice-gtk-export.c    "Export chat…" (org, JSON, HTML) and its
+ *                           plaintext question
+ *   lattice-gtk-scan.c      scanning a verification QR code: an image
+ *                           file, or the camera (GStreamer, GST=1)
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -118,6 +122,7 @@ struct _LatticeGtkChat
 	LatticeRoomListItem       *room_item;       /* ref: the open room's list item (shield) */
 	gulong                     room_flags_id;
 	GtkWidget                 *details_button;
+	GtkWidget                 *export_button;   /* "Export chat…" */
 	GtkWidget                 *invite_bar;      /* Accept / Decline */
 	gchar                     *topic_line;      /* the header subtitle without typing */
 	GtkWidget                 *sidebar_button;
@@ -244,6 +249,29 @@ lattice_gtk_invite_bar_new(
 void
 lattice_gtk_invite_bar_update(
 	LatticeGtkChat *chat
+);
+
+/* lattice-gtk-export.c */
+void
+lattice_gtk_export_show(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+/* lattice-gtk-scan.c */
+void
+lattice_gtk_scan_file(
+	LatticeGtkBackend          *self,
+	LatticeVerificationSession *session
+);
+
+gboolean
+lattice_gtk_scan_camera_available(void);
+
+void
+lattice_gtk_scan_camera(
+	LatticeGtkBackend          *self,
+	LatticeVerificationSession *session
 );
 
 /* lattice-gtk-directory.c */

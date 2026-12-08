@@ -9,9 +9,9 @@
 
 | Distribution | Packages |
 |--------------+----------|
-| Fedora (also RHEL, CentOS, Rocky, Alma) | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
-| Debian (also Ubuntu, Mint, Pop) | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
-| Arch (also Manjaro, EndeavourOS, CachyOS) | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode gstreamer gst-plugins-base= |
+| Fedora (also RHEL, CentOS, Rocky, Alma) | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel zbar-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
+| Debian (also Ubuntu, Mint, Pop) | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libzbar-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
+| Arch (also Manjaro, EndeavourOS, CachyOS) | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode zbar gstreamer gst-plugins-base= |
 
 What they are for:
 
@@ -28,8 +28,9 @@ What they are for:
 | =luajit-devel= | Lua plugins (optional: =LUA=0=) | used |
 | =libffi-devel=, =gobject-introspection-devel= (=girepository-2.0=) | Tallow plugins on suet (optional: =SUET=0=) | used |
 | =libarchive-devel= | =.zip= sticker pack import (optional: =ARCHIVE=0=) | used |
-| =qrencode-devel= | QR verification | planned (M2) |
-| =gstreamer1-devel=, =gstreamer1-plugins-base-devel= | voice messages and media | planned (M3) |
+| =qrencode-devel= | showing QR codes for verification (optional: =QRENCODE=0=) | used |
+| =zbar-devel= | scanning QR codes for verification: image files and camera frames, binary mode (optional: =ZBAR=0=) | used |
+| =gstreamer1-devel=, =gstreamer1-plugins-base-devel= | the GTK frontend's "Scan with camera" (optional: =GST=0=; =gstreamer1-plugins-bad-free='s =zbar= element is used at run time when installed); voice messages later (M3) | used |
 | =gobject-introspection-devel= | =Lattice-1.0.gir= / =.typelib= (optional, auto-detected) | used |
 
 For headless GUI runs (=make screenshots=, =tools/lattice-headless.sh=) also install =mutter= and =dbus-daemon=.

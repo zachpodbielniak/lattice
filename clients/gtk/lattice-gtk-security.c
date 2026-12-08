@@ -17,9 +17,10 @@
  *   verification         one dialog for every state: accept, emoji (seven
  *                        tiles with names) or numbers, the QR code drawn
  *                        module by module with GtkSnapshot, waiting,
- *                        done, cancelled with the reason.  Scanning a QR
- *                        code needs a decoder lattice does not ship
- *                        (zbar): the dialog offers emoji instead.
+ *                        done, cancelled with the reason.  When the other
+ *                        side shows a code: "Scan with camera" (GST=1)
+ *                        and "Scan from image file…"
+ *                        (lattice-gtk-scan.c; decoded by liblattice)
  *   banner               "verify this session" on a new, untrusted login
  *   toasts               an incoming verification request
  *   shields              the room header and member rows
@@ -304,6 +305,26 @@ on_verify_reciprocate(
 }
 
 static void
+on_verify_scan_camera(
+	GtkButton *button,
+	gpointer   user_data
+){
+	VerifyView *view = user_data;
+
+	lattice_gtk_scan_camera(view->backend, view->session);
+}
+
+static void
+on_verify_scan_file(
+	GtkButton *button,
+	gpointer   user_data
+){
+	VerifyView *view = user_data;
+
+	lattice_gtk_scan_file(view->backend, view->session);
+}
+
+static void
 on_verify_cancel(
 	GtkButton *button,
 	gpointer   user_data
@@ -486,6 +507,23 @@ verify_rebuild(
 				gtk_widget_add_css_class(hint, "dim-label");
 				gtk_box_append(GTK_BOX(view->box), hint);
 			}
+		}
+		/* their code, read here: the camera or a picture of it */
+		if (lattice_verification_session_can_scan_qr(s) && lattice_qr_can_decode())
+		{
+			GtkWidget *scan_row = buttons_row();
+
+			gtk_widget_set_margin_top(scan_row, 0);
+			if (lattice_gtk_scan_camera_available())
+			{
+				button = pill_button("Scan with camera", NULL);
+				g_signal_connect(button, "clicked", G_CALLBACK(on_verify_scan_camera), view);
+				gtk_box_append(GTK_BOX(scan_row), button);
+			}
+			button = pill_button("Scan from image file\xe2\x80\xa6", NULL);
+			g_signal_connect(button, "clicked", G_CALLBACK(on_verify_scan_file), view);
+			gtk_box_append(GTK_BOX(scan_row), button);
+			gtk_box_append(GTK_BOX(view->box), scan_row);
 		}
 		button = pill_button("Cancel", NULL);
 		g_signal_connect(button, "clicked", G_CALLBACK(on_verify_cancel), view);

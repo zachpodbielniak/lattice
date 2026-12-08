@@ -23,7 +23,10 @@
  *                           room directory, the settings (every schema
  *                           option), y/n confirmations
  *   lattice-tui-security.c  security & privacy, verification (SAS emoji
- *                           and numbers), the unverified-send question
+ *                           and numbers, scanning a QR image file), the
+ *                           unverified-send question
+ *   lattice-tui-export.c    /export: runs the library's export and asks
+ *                           before writing an encrypted room's plaintext
  *
  * Presentation only: rooms, rows, runs, commands and completion come from
  * liblattice.
@@ -89,7 +92,8 @@ typedef enum
 	TUI_OVERLAY_SETTINGS,
 	TUI_OVERLAY_SECURITY,
 	TUI_OVERLAY_VERIFY,
-	TUI_OVERLAY_SEND_CONFIRM
+	TUI_OVERLAY_SEND_CONFIRM,
+	TUI_OVERLAY_EXPORT_CONFIRM
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -99,7 +103,8 @@ typedef enum
 	TUI_SEC_EDIT_RECOVERY_KEY,
 	TUI_SEC_EDIT_PASSPHRASE,
 	TUI_SEC_EDIT_SETUP_PASSPHRASE,
-	TUI_SEC_EDIT_RENAME
+	TUI_SEC_EDIT_RENAME,
+	TUI_SEC_EDIT_QR_PATH     /* the verification overlay: an image of the other side's code */
 } TuiSecEdit;
 
 /* Where the login screen is. */
@@ -268,6 +273,14 @@ struct _LatticeTuiBackend
 	gboolean                sec_reset;     /* setup: a reset */
 	gchar                  *sec_device;    /* the device a confirmation is about */
 	gchar                  *send_confirm;  /* the library's unverified-session message */
+
+	/* /export */
+	gchar                  *export_room;     /* the room being exported */
+	gchar                  *export_path;
+	LatticeExportFormat     export_format;
+	GObject                *export_options;  /* LatticeExportOptions */
+	gchar                  *export_confirm;  /* the library's plaintext question */
+	gboolean                export_busy;
 };
 
 /* lattice-tui-backend.c */
@@ -547,6 +560,30 @@ lattice_tui_composer_update_completion(
 /* lattice-tui-security.c */
 void
 lattice_tui_security_follow(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-export.c */
+void
+lattice_tui_export_command(
+	LatticeTuiBackend *self,
+	const gchar       *argument
+);
+
+void
+lattice_tui_export_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_export_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+void
+lattice_tui_export_stop(
 	LatticeTuiBackend *self
 );
 

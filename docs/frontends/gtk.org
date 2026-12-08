@@ -58,6 +58,10 @@ On success the dialog closes with a toast; on failure the method page shows the 
 
 [[file:../screenshots/gtk-login.png]]
 
+** Export chat
+
+The room header's "Export chat…" button (=document-save-as=) and =/export= open =lattice-gtk-export.c=: Format (Org, JSON, HTML), Days back, Include media, Include room events, and a warning row in an encrypted room; "Export…" opens a save dialog with =lattice_room_export_suggest_filename()=, then the library's plaintext question (an alert: Cancel / Export) when the room is encrypted, then a toast with the number of events. Details: [[file:../export/index.org][export]]. Screenshot: [[file:../screenshots/gtk-export.png][gtk-export.png]].
+
 ** Room settings
 
 The gear button in the conversation header opens an =AdwPreferencesDialog= for =lattice_app_get_room()= (the demo's rooms are offline =LatticeRoom= objects: everything is shown, every change fails with a toast):
@@ -168,7 +172,7 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 
 - *Security & Privacy* (main menu, account menu, the banner's Verify…): this session (verified or not, Enter recovery key, the fingerprint), Recovery (Set up… with an optional passphrase, Reset… behind a destructive alert), Key backup (Turn on / Restore, the library's status line and a spinner), Sessions (Verify, rename, Sign out — the homeserver's password prompt comes through the frontend's =LatticeSecretPrompt=).
 - *Recovery key*: an alert with the key (selectable, monospace), Copy, and "I saved my recovery key" before Done; the dialog cannot be closed before; the string is freed with =lattice_secret_free()= and the label cleared when it closes.
-- *Verification dialog*: one =AdwDialog= rebuilt on each state: Accept / Decline, waiting with a spinner, Compare emoji, the QR code (=LatticeGtkQr=, a =GdkPaintable= drawing the library's module bitmap with =GtkSnapshot= rectangles and a quiet zone), the seven emoji as tiles with names and "Compare numbers instead", They match / They don't match, Yes, it scanned, done, cancelled with the reason. Closing it cancels an unfinished flow.
+- *Verification dialog*: one =AdwDialog= rebuilt on each state: Accept / Decline, waiting with a spinner, Compare emoji, the QR code (=LatticeGtkQr=, a =GdkPaintable= drawing the library's module bitmap with =GtkSnapshot= rectangles and a quiet zone), the seven emoji as tiles with names and "Compare numbers instead", They match / They don't match, Yes, it scanned, done, cancelled with the reason. When the other side shows a code: "Scan with camera" (=GST=1=) and "Scan from image file…" (=lattice-gtk-scan.c=; a GStreamer appsink preview, frames or the =zbar= element's messages decoded by liblattice). Closing it cancels an unfinished flow.
 - *Toasts* for incoming requests (Verify opens the dialog) and the *banner* "Verify this session…" while =lattice_security_center_needs_verification()=.
 - *Shields*: the header icon (=lattice_gtk_shield_update()=: green, amber, red; hidden when not encrypted), member rows in room settings with Verify, a green shield after the time of a verified message's header, "Unverified session" / "Unknown session" / "Sender not confirmed" under messages, undecryptable messages with the reason, identity-reset cards (Verify…, I understand).
 - *Send confirmation*: =LATTICE_ERROR_NEEDS_CONFIRMATION= from the controller opens "Unverified sessions in this room" with Send anyway (accept, send again), Verify… (room members), Cancel; the composer keeps the text and the attachments not sent yet.
@@ -199,4 +203,4 @@ Rendered by =make screenshots= on a private headless display, never on a live se
 
 * Not yet
 
-There is no external editor (=composer.editor=), spellcheck or threads view yet; the sticker picker lists local packs only (room packs arrive with sync); restricted join rules and a full power-level editor are not offered. Scanning a verification QR code needs a decoder lattice does not ship (zbar): the dialog shows lattice's own code and offers emoji.
+There is no external editor (=composer.editor=), spellcheck or threads view yet; the sticker picker lists local packs only (room packs arrive with sync); restricted join rules and a full power-level editor are not offered. Scanning a verification QR code needs a build with zbar (=ZBAR=1=); the camera needs GStreamer (=GST=1=) and a camera GStreamer can open.

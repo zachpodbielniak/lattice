@@ -23,7 +23,8 @@ lattice ships two frontends in the =lattice= binary, both =LatticeBackend= subcl
 | labels | =lattice_text_time_label()=, =_day_label()=, =_activity_label()=, =_format_size()=, =_sender_hue()= | times, sizes, name colours | the same |
 | placeholders | =lattice_blurhash_decode()= | =GdkMemoryTexture= | kitty / sixel, or =[image: …]= |
 | media | =lattice_app_download_media_async()=, =lattice_media_decode_image()= | thumbnails, avatars, viewer, Save as, playback | kitty / sixel thumbnails |
-| encryption | =LatticeSecurityCenter= (=lattice_app_get_security()=), =LatticeVerificationSession=, =LatticeVerification= badges, room / member =LatticeTrustLevel=, =LATTICE_ERROR_NEEDS_CONFIRMATION= | Security & Privacy, verification dialog, banner, shields, send dialog | =E= / =V= overlays, badges, header shield, =y= / =v= / Esc |
+| encryption | =LatticeSecurityCenter= (=lattice_app_get_security()=), =LatticeVerificationSession=, =LatticeVerification= badges, room / member =LatticeTrustLevel=, =LATTICE_ERROR_NEEDS_CONFIRMATION=, =lattice_qr_decode_image()= / =_decode_gray()= / =_payload_from_scanner()= | Security & Privacy, verification dialog (scan with camera or from an image file), banner, shields, send dialog | =E= / =V= overlays (=f= scans an image file), badges, header shield, =y= / =v= / Esc |
+| export | =lattice_room_export_async()=, =LatticeExportOptions=, =lattice_export_parse_arguments()=, =lattice_room_export_needs_confirmation()= | "Export chat…" dialog, =/export=, the plaintext alert | =/export=, the plaintext overlay |
 | theme | =LatticeTheme= (named colours) | CSS providers | curses colour pairs from the same RGB |
 
 * The offline demo

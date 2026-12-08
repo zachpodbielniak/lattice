@@ -185,6 +185,28 @@ lattice_room_get_matrix_room_internal(
 	LatticeRoom *self
 );
 
+G_GNUC_INTERNAL LatticeAccount *
+lattice_room_get_account_internal(
+	LatticeRoom *self
+);
+
+G_GNUC_INTERNAL void
+lattice_room_set_offline_source_internal(
+	LatticeRoom          *self,
+	LatticeTimelineModel *timeline,
+	LatticeDemoSource    *demo
+);
+
+G_GNUC_INTERNAL LatticeTimelineModel *
+lattice_room_get_offline_timeline_internal(
+	LatticeRoom *self
+);
+
+G_GNUC_INTERNAL LatticeDemoSource *
+lattice_room_get_offline_demo_internal(
+	LatticeRoom *self
+);
+
 G_GNUC_INTERNAL LatticePublicRoom *
 lattice_public_room_new_from_json_internal(
 	JsonObject *chunk

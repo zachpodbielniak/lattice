@@ -21,6 +21,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).
 - [[file:accounts/index.org][Accounts]] — sign-in (password, SSO, OIDC), secret backends, storage layout, several accounts, configuration mapping, notifications, room management, media.
 - [[file:e2ee-ux/index.org][End-to-end encryption]] — the security center, recovery, key backup, sessions, SAS and QR verification, badges and shields, policies, the unverified-session send gate, media decoding, SSO identity providers.
+- [[file:export/index.org][Chat export]] — a room's history as org (notes), JSON or HTML: the plaintext gate for encrypted rooms, escaping of hostile content, file modes, media.
 - [[file:bridge/index.org][The sync bridge]] — how matrix-glib's rooms and timelines become the lattice models (mapping tables) and how sends go out.
 - [[file:rendering/index.org][Rendering]] — Markdown out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
 - [[file:models/index.org][View-models]] — the timeline and room list models, run grouping, follow, composer completion, drafts; exact =items-changed=.
@@ -42,6 +43,8 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:development/testing.org][testing.org]] — the hermetic sandbox and what each test binary covers.
   - [[file:development/release.org][release.org]] — versioning, the release gate, tags, submodule pins.
   - [[file:development/screenshots.org][screenshots.org]] — rendering the documentation screenshots.
+  - [[file:development/integration.org][integration.org]] — the opt-in E2EE run against a real Synapse.
+  - [[file:development/ci.org][ci.org]] — Forgejo and GitLab CI: the Fedora image, the jobs, the integration job's runner.
 - [[file:screenshots/index.org][Screenshots]] — the rendered images.
 
 * Documentation rules

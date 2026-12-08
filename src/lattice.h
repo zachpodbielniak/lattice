@@ -61,6 +61,7 @@
 #include "account/lattice-room.h"
 #include "account/lattice-account.h"
 #include "account/lattice-account-manager.h"
+#include "export/lattice-export.h"
 
 #undef LATTICE_INSIDE
 

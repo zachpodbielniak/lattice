@@ -13,6 +13,7 @@ Every signed-in account runs matrix-glib's =MatrixCryptoMachine= (Olm, Megolm, c
 | =LatticeVerificationSession= | =lattice-verification-session.h= | one interactive verification (SAS emoji and numbers, QR), with the text the user reads in every state |
 | =LatticeDevice= | =lattice-device.h= | one session of a user: name, id, last activity, verified, blocked, current, fingerprint |
 | =lattice_qr_encode()= | =lattice-qr.h= | a QR payload as a square module bitmap (libqrencode, =QRENCODE=1=) |
+| =lattice_qr_decode_image()=, =lattice_qr_decode_gray()=, =lattice_qr_payload_from_scanner()= | =lattice-qr.h= | reading the other side's code: an image file, a camera frame, or what GStreamer's =zbar= element reported (zbar in binary mode, =ZBAR=1=) |
 | badges and shields | =lattice-event-data.h= | =LatticeVerification= on every timeline item, =LatticeTrustLevel= for rooms (=LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=) and members (=lattice_member_get_trust()=) |
 | the send gate | =lattice-chat-controller.h= | =LATTICE_ERROR_NEEDS_CONFIRMATION= while a room holds unverified sessions (=security.warn_unverified_devices=) |
 
@@ -96,7 +97,28 @@ Nothing is trusted before both sides confirmed (matrix-glib checks both MACs). A
 
 =lattice_verification_session_get_qr_modules()= returns the code to show as a module bitmap (=lattice_qr_encode()=: one byte per module, 1 dark, drawn with a four-module quiet zone); GTK draws it with =GtkSnapshot= rectangles. The payload carries a one-time secret: the bitmap is wiped when freed and never written anywhere. Without libqrencode (=QRENCODE=0=) =lattice_verification_session_can_show_qr()= is %FALSE and the dialog offers emoji only.
 
-Scanning: =lattice_verification_session_scan_qr()= takes the bytes a decoder read; matrix-glib checks every key in them. lattice ships no decoder (zbar is not available on the target systems), so neither frontend offers scanning yet; the other side can scan lattice's code, or both compare emoji.
+Scanning: =lattice_verification_session_scan_qr()= takes the bytes a decoder read; matrix-glib checks every key in them, and a code that does not match cancels the flow. The other side shows a code when =lattice_verification_session_can_scan_qr()= is %TRUE.
+
+** Decoding scanned codes
+
+liblattice decodes with zbar (=ZBAR=0|1=, auto-detected like =QRENCODE=; =lattice_qr_can_decode()=). Matrix verification codes are binary (=MATRIX=, a version, a mode, a transaction id, two raw keys and a one-time secret), and zbar's default turns QR byte segments into text by guessing a character set, which mangles exactly those bytes. lattice therefore runs zbar with =ZBAR_CFG_BINARY= and every symbology but QR switched off, and returns the payload byte for byte.
+
+| Function | Input | Bounds |
+|----------+-------+--------|
+| =lattice_qr_decode_image(data, length, error)= | an image file: a binary PGM (=P5=, 8-bit grayscale) read directly; PNG, JPEG, GIF, WebP through =lattice_media_decode_image()= (gdk-pixbuf, magic bytes only), flattened onto white and converted to luma | at most =LATTICE_QR_DECODE_MAX_BYTES= (16 MiB) of file, decoded at most =LATTICE_QR_DECODE_MAX_SIDE= (4096) pixels a side, the 64-megapixel source cap of the media decoder |
+| =lattice_qr_decode_gray(pixels, length, width, height, stride, error)= | an 8-bit grayscale frame (a camera) | geometry checked against the buffer before anything is read; at most 4096 a side |
+| =lattice_qr_payload_from_scanner(type, symbol_bytes, error)= | the =type= and =symbol-bytes= fields of a GStreamer =zbar= element's "barcode" message | only =QR-Code=; raw bytes required (the text =symbol= field is never used) |
+
+Every result is checked like an encoder input: empty or longer than =LATTICE_QR_MAX_INPUT= is =LATTICE_ERROR_INVALID=; no code is =LATTICE_ERROR_NOT_FOUND=; a build without zbar (or, for encoded formats, without gdk-pixbuf) is =LATTICE_ERROR_NOT_SUPPORTED=. The payload is returned in wiped-on-free memory and every working copy of the pixels lattice makes is wiped; zbar's and GStreamer's internal buffers are not under lattice's control.
+
+** Scanning in the frontends
+
+- *GTK* (verification dialog, =READY=, when the other side shows a code): "Scan with camera" and "Scan from image file…" (=clients/gtk/lattice-gtk-scan.c=).
+  - The file path: =GtkFileDialog= (PNG, JPEG, GIF, WebP, PGM), the size checked with =g_file_query_info()= before the file is read, then =lattice_qr_decode_image()=.
+  - The camera (=GST=1=, auto-detected with GTK): a GStreamer pipeline =autovideosrc ! videoconvert ! videoscale ! video/x-raw,format=GRAY8,width=640,height=480 ! [zbar binary=true !] appsink=. The appsink's newest frame is pulled from the main loop 15 times a second and drawn as a =GDK_MEMORY_G8= texture (=GtkMediaStream= gives no frames, so the preview is the appsink). When gst-plugins-bad's =zbar= element is installed and has its =binary= property, its "barcode" element messages are read (=type=, =symbol-bytes=) through =lattice_qr_payload_from_scanner()=; otherwise the frames themselves go to =lattice_qr_decode_gray()= four times a second. No camera, or a pipeline that cannot start, says so in the dialog and leaves the image-file path.
+- *Terminal* (verification overlay, =READY=): =f= asks for the path of an image of the code (=~/= expanded, size-capped before reading); the library decodes it. A terminal has no camera.
+
+The camera path needs hardware and is not unit-tested; what it hands over is: =lattice_qr_payload_from_scanner()= has its own tests (=/qr/scanner-message=), and the frame decoder is the same =lattice_qr_decode_gray()= the round trips use.
 
 * Badges and shields
 
@@ -154,7 +176,7 @@ matrix-glib v0.3.x has no device-management API: the list, rename and sign-out g
 ** GTK
 
 - *Security & Privacy* (main menu, account menu, the banner): this session (verified or not, fingerprint, Enter recovery key), Recovery (Set up… / Reset…), Key backup (Turn on / Restore, the status line and spinner), Sessions (Verify, rename, sign out). Screenshot: [[file:../screenshots/gtk-security.png][gtk-security.png]].
-- *Verification dialog*: every state above; the emoji as seven tiles with names, "Compare numbers instead", the QR code. Screenshot: [[file:../screenshots/gtk-verification-sas.png][gtk-verification-sas.png]].
+- *Verification dialog*: every state above; the emoji as seven tiles with names, "Compare numbers instead", the QR code; "Scan with camera" / "Scan from image file…" when the other side shows one. Screenshot: [[file:../screenshots/gtk-verification-sas.png][gtk-verification-sas.png]].
 - *Recovery key dialog*: once, selectable, Copy, "I saved my recovery key" before Done.
 - *Banner*: "Verify this session…" on an untrusted new login.
 - *Toasts*: incoming verification requests, with Verify.
@@ -163,7 +185,7 @@ matrix-glib v0.3.x has no device-management API: the list, rename and sign-out g
 
 ** Terminal
 
-=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore, =b= backup on, =s= set up recovery, =X= reset (asks). =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =y= / =n= they match / don't, =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway, =v= room info, =Esc= keep the text. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
+=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore, =b= backup on, =s= set up recovery, =X= reset (asks). =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =f= scan the other side's QR code from an image file, =y= / =n= they match / don't (or it scanned / did not), =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway, =v= room info, =Esc= keep the text. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
 
 * Media
 
@@ -190,14 +212,17 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library |
 | =/e2ee/decode-negative= | junk, wrong types, truncated images refused; the size box honoured |
 | =/e2ee/qr= | module bitmaps (or =NOT_SUPPORTED= with =QRENCODE=0=), the finder pattern, empty input refused |
+| =/e2ee/qr-scan= | QR verification end to end: both sides set up cross-signing, alice shows her code, its modules are drawn into pixels and decoded (zbar, binary), bob scans the bytes, alice confirms the reciprocation, both =DONE= |
+| =/e2ee/export-live= | a live encrypted room: the export's plaintext gate, then JSON with the =m.room.encrypted= event as received (ciphertext) and the decrypted event beside it, and org under its warning |
 | =/e2ee/identity-providers= | malformed and hostile =/login= bodies, the cap, a probe of the mock |
 | =/e2ee/demo-security= | the demo's security center, demo verification, the demo's send gate, generated media |
+
+=tests/test-qr.c= covers the decoder alone: codes from =lattice_qr_encode()= drawn as raw grayscale (with and without a row stride), PGM and PNG, read back byte for byte, including a payload of all 256 byte values; blank and noise images (=NOT_FOUND=), malformed PGM headers, short buffers, impossible geometry, oversized files and payloads (=INVALID=); the scanner-message helper.
 
 =make gui-smoke= signs the GTK frontend in to =tests/lattice-mock-hs.c= (the same homeserver as a standalone program on 127.0.0.1) under =tools/lattice-headless.sh= and checks it reaches the room list ([[file:../development/testing.org][testing.org]]).
 
 * Not yet
 
-- Scanning QR codes (needs a decoder such as zbar; the API takes the payload bytes already).
 - Dehydrated devices (MSC3814; deferred in matrix-glib).
 - A finer restore progress than "running / done" (matrix-glib reports the count at the end).
 - Device management through matrix-glib (today through its HTTP and UIA helpers).
