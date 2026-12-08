@@ -20,6 +20,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
 - [[file:configuration/index.org][Configuration]] — how the config is found, loaded, validated and written back; the schema workflow.
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).
 - [[file:accounts/index.org][Accounts]] — sign-in (password, SSO, OIDC), secret backends, storage layout, several accounts, configuration mapping, notifications, room management, media.
+- [[file:e2ee-ux/index.org][End-to-end encryption]] — the security center, recovery, key backup, sessions, SAS and QR verification, badges and shields, policies, the unverified-session send gate, media decoding, SSO identity providers.
 - [[file:bridge/index.org][The sync bridge]] — how matrix-glib's rooms and timelines become the lattice models (mapping tables) and how sends go out.
 - [[file:rendering/index.org][Rendering]] — Markdown out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
 - [[file:models/index.org][View-models]] — the timeline and room list models, run grouping, follow, composer completion, drafts; exact =items-changed=.

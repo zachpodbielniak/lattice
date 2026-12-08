@@ -13,6 +13,10 @@ lattice renders untrusted content from strangers on every sync and holds end-to-
 
 Protocol and cryptography are matrix-glib's responsibility; its own security documentation (=deps/matrix-glib/docs/security/=) covers secret handling, the vodozemac shim and the E2EE invariants that are stricter than the spec. lattice relies on those and adds the client-side rules: what is displayed, stored, logged, notified and executed.
 
+* End-to-end encryption
+
+The encryption UX and its rules (secrets wiped, recovery key shown once, policies strict by default, the unverified-session send gate, badges that never claim more than matrix-glib verified) are in [[file:../e2ee-ux/index.org][e2ee-ux]].
+
 * Summary of the rules
 
 - Protocol and crypto only through matrix-glib and its =MatrixCryptoProvider=; =clients/= never touches matrix-glib.

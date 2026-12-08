@@ -56,7 +56,15 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 
 ### Tests are hermetic
 
-- Account and bridge tests run a real `MatrixClient` against matrix-glib's in-process mock homeserver on 127.0.0.1 (`tests/lattice-test-homeserver.h`, which includes `deps/matrix-glib/tests/mock-homeserver.c`); tests may include matrix-glib headers (`clients/` may not). Never point a test at a real homeserver.
+- Account and bridge tests run a real `MatrixClient` against matrix-glib's in-process mock homeserver on 127.0.0.1 (`tests/lattice-test-homeserver.h`, which includes `deps/matrix-glib/tests/mock-homeserver.c`); E2EE tests run several real accounts against `tests/lattice-test-e2ee.h`. Tests may include matrix-glib's public headers (`clients/` may not), never its private ones or `_internal` symbols. Never point a test at a real homeserver.
+- `make gui-smoke` (`LATTICE_GUI_SMOKE=1`) is the only path where the GTK frontend signs in by itself, and only to `tests/lattice-mock-hs` on 127.0.0.1, under `tools/lattice-headless.sh`, with memory-only secrets; the knobs do nothing without `LATTICE_SCREENSHOT`.
+
+### End-to-end encryption
+
+- Every E2EE decision is liblattice's (`src/security/`, the bridge): what is verified, what the shields say, whether a send needs confirmation, the policy. Frontends draw `LatticeSecurityCenter` / `LatticeVerificationSession` and never decide.
+- Recovery keys and passphrases are never logged, stored or put in an error; they are wiped (`lattice_secret_free()`, `matrix_secure_free_string()`) as soon as they are used. The recovery key is shown once, with a copy action and an explicit "I saved it". Terminal input of secrets is masked and wiped from the line editor.
+- A badge or shield never claims more than matrix-glib verified: unknown sessions count as unverified; only `MATRIX_EVENT_VERIFICATION_VERIFIED` is drawn as verified.
+- The QR module bitmap carries a one-time secret: it is wiped on free and never written anywhere (screenshots use the demo's stand-in code).
 - `make tests` runs every test binary under `env -i` with a private `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_DIRS`, `XDG_RUNTIME_DIR` and `TMPDIR` per binary, no `DISPLAY`, no `WAYLAND_DISPLAY`, no session bus, and `G_DEBUG=fatal-criticals`. A test must never touch the developer's real config, keyring, display or network. Backends in tests are fakes.
 - Changes to config parsing, theme parsing, the sanitizer, plugin sandboxing or anything else that reads untrusted input need negative tests (malformed, oversized, binary, wrong-type, out-of-range input), not only happy paths.
 
@@ -97,6 +105,7 @@ make layering-check                      # library-first rules (see above)
 make docs-check                          # every public header is mentioned under docs/
 make screenshots                         # render docs/screenshots/*.png on a private headless display (+ TUI text capture)
 make tui-smoke                           # drive `lattice --demo --backend tui` in a private tmux (opt-in)
+make gui-smoke                           # GTK signs in to a mock homeserver on a headless display (opt-in)
 make check-submodules                    # warn when a submodule is not at the recorded commit
 make version                             # print VERSION from config.mk
 make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
@@ -108,7 +117,7 @@ make run ARGS="--backend tui"            # interactive use only, on YOUR display
 make help
 ```
 
-- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `PIXBUF=0|1` (gdk-pixbuf image decoding for uploads: BlurHash, compression; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
 - Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
 - Dependencies under `deps/` are always built release with sanitizers off.
 - `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
@@ -132,15 +141,19 @@ src/media/                   lattice-media: type sniffing, EXIF/GPS stripping, u
 src/account/                 LatticeAccount, LatticeAccountManager, LatticeRoom, LatticeHomeserver, LatticeNotifier,
                              LatticeSecretPrompt, the SSO/OIDC loopback listener (lattice-loopback.c, private)
 src/bridge/                  LatticeMatrixBridge (private): MatrixRoomList/MatrixTimeline -> lattice models, outgoing
-                             -> matrix-glib; lattice-event-convert.c: MatrixEvent -> LatticeEventData
+                             -> matrix-glib; lattice-event-convert.c: MatrixEvent -> LatticeEventData; shields,
+                             identity-reset rows, the unverified-session gate
+src/security/                LatticeSecurityCenter (per account, over MatrixCryptoMachine), LatticeVerificationSession,
+                             LatticeDevice, lattice-qr (libqrencode)
 clients/main.c               the `lattice` entry point: options (--demo), config load, backend registration
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
-                             accounts,login,room-settings,directory,prefs}.c
+                             accounts,login,room-settings,directory,prefs,security,media}.c
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
-                             account,overlay}.c
+                             account,overlay,security}.c
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
+tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lattice-headless.sh, password sign-in
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
@@ -150,6 +163,8 @@ data/stickers/examples/      an example local sticker pack
 data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
 tests/test-*.c               GTest suites (picked up automatically)
 tests/lattice-test-homeserver.h  the scripted mock homeserver (on matrix-glib's tests/mock-homeserver.c)
+tests/lattice-test-e2ee.h    a multi-device E2EE homeserver on ThServer (ported from matrix-glib's mock-e2ee.c), real /sync
+tests/lattice-mock-hs.c      that homeserver as a standalone program on 127.0.0.1 (gui-smoke; not a test)
 tests/fixtures/              sync fixtures for the bridge tests
 docs/                        org-mode documentation
 deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
@@ -241,7 +256,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   ```
 
 - Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
-- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.2.0`, `deps/orm-glib` `v0.2.1`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.3.1`, `deps/orm-glib` `v0.2.1`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
 - **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
 - A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
 
