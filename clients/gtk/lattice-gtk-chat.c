@@ -251,8 +251,9 @@ lattice_gtk_chat_update_subtitle(
 /*
  * on_room_command:
  *
- * /directory is the frontend's: open the directory with the search.
- * The rest are the library's (the sync bridge).
+ * /directory and /export are the frontend's: open the directory with
+ * the search, or the export dialog.  The rest are the library's (the
+ * sync bridge).
  */
 static gboolean
 on_room_command(
@@ -263,8 +264,13 @@ on_room_command(
 ){
 	LatticeGtkBackend *self;
 
-	(void)controller;
 	self = user_data;
+	if (g_strcmp0(command, "export") == 0)
+	{
+		/* the dialog asks for the rest (format, range, media, the path) */
+		lattice_gtk_export_show(self, lattice_chat_controller_get_room_id(controller));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "directory") != 0 || lattice_app_get_active_account(self->app) == NULL)
 		return FALSE;
 	lattice_gtk_directory_show(self, argument);
@@ -719,7 +725,10 @@ close_room(
 	g_clear_pointer(&chat->room_id, g_free);
 	g_clear_pointer(&chat->topic_line, g_free);
 	if (!chat->widgets_gone)
+	{
 		gtk_widget_set_visible(chat->details_button, FALSE);
+		gtk_widget_set_visible(chat->export_button, FALSE);
+	}
 }
 
 /* The header shield follows the room's trust (liblattice decides it). */
@@ -784,6 +793,7 @@ lattice_gtk_chat_open_room(
 	chat->topic_line = g_strdup(topic != NULL ? topic : "");
 	lattice_gtk_chat_update_subtitle(chat);
 	gtk_widget_set_visible(chat->details_button, lattice_app_get_room(app, room_id) != NULL);
+	gtk_widget_set_visible(chat->export_button, lattice_app_get_room(app, room_id) != NULL);
 	if (g_object_get_data(G_OBJECT(chat->controller), "lattice-gtk-hooked") == NULL)
 	{
 		/* once per controller: the app keeps them across room switches */
@@ -850,6 +860,19 @@ on_details_clicked(
 	chat = user_data;
 	if (chat->room_id != NULL)
 		lattice_gtk_room_settings_show(chat->backend, chat->room_id);
+}
+
+static void
+on_export_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	if (chat->room_id != NULL)
+		lattice_gtk_export_show(chat->backend, chat->room_id);
 }
 
 /* "Try the offline demo": the library signs in to the demo account. */
@@ -966,6 +989,11 @@ lattice_gtk_chat_new(
 	gtk_widget_set_visible(chat->details_button, FALSE);
 	g_signal_connect(chat->details_button, "clicked", G_CALLBACK(on_details_clicked), chat);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->details_button);
+	chat->export_button = gtk_button_new_from_icon_name("document-save-as-symbolic");
+	gtk_widget_set_tooltip_text(chat->export_button, "Export chat\xe2\x80\xa6");
+	gtk_widget_set_visible(chat->export_button, FALSE);
+	g_signal_connect(chat->export_button, "clicked", G_CALLBACK(on_export_clicked), chat);
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->export_button);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->encrypted_icon);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), header);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_security_banner_new(self));
