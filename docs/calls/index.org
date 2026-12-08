@@ -186,7 +186,7 @@ The mock SFU sends only what a media-off join needs; matrix-glib's own suites co
 
 * Interoperability
 
-On 2026-12-08 lattice v0.20.2 (matrix-glib v0.10.2) called Element Call over real servers, all on 127.0.0.1: Synapse 1.166 (=interop.test=, MSC4140 delayed events, MSC4143 =rtc_foci= in its client =.well-known=), LiveKit server v1.13.11, Element's =lk-jwt-service= (image of 2026-11-11) and Element Call v0.30.1 standalone.  Erin used the terminal frontend with =LATTICE_CALL_TEST_SOURCES=1= (below); Bob used Element Call in a browser with no camera or microphone.  The room, "Erin and Bob", is end-to-end encrypted.
+On 2026-12-08 lattice v0.20.2 to v0.20.7 (matrix-glib v0.10.2, then v0.10.3) called Element Call over real servers, all on 127.0.0.1: Synapse 1.166 (=interop.test=, MSC4140 delayed events, MSC4143 =rtc_foci= in its client =.well-known=), LiveKit server v1.13.11, Element's =lk-jwt-service= (image of 2026-11-11) and Element Call v0.30.1 standalone.  Erin used the terminal frontend with =LATTICE_CALL_TEST_SOURCES=1= (below); Bob used Element Call in a browser that has no camera or microphone; for the reverse direction the test page's =navigator.mediaDevices.getUserMedia= was replaced with a synthetic stream (an animated canvas, =captureStream()=, and a 440 Hz WebAudio tone), which Element Call offered as "Synthetic camera" and published like a real device.  The room, "Erin and Bob", is end-to-end encrypted.
 
 | Checked | Result |
 |---------+--------|
@@ -194,10 +194,11 @@ On 2026-12-08 lattice v0.20.2 (matrix-glib v0.10.2) called Element Call over rea
 | joining | erin's membership and delayed leave published; LiveKit "participant active"; Opus audio and VP8 640x480 camera tracks published |
 | the other side | Element Call lists erin and bob; lattice shows "bob joined the call" |
 | media keys | with =share_keys_with: verified= none exchanged with Bob's standalone Element Call device (logged as excluded by the trust policy); with =all= exchanged both ways |
-| media | Element Call decodes erin's frame-encrypted VP8 (480x240 after LiveKit's simulcast layer choice; the =videotestsrc= ball on screen) and plays her audio track |
+| media, lattice → Element Call | Element Call decodes erin's frame-encrypted VP8 (480x240 after LiveKit's simulcast layer choice; the =videotestsrc= ball on screen) and plays her audio track |
+| media, Element Call → lattice | before matrix-glib v0.10.3: nothing; the subscriber transport stopped (=NOT_LINKED=) half a second into every join, because the first packets reached a remote track before its decoding branch was linked.  From v0.10.3 (the new pad is held until linked): Bob's Opus and VP8 decrypted and decoded at erin's sinks, about 2,090 audio and 830 video sink renders in 15 s, the same in three joins in a row; the call line shows =bob [speaking · camera on]= |
 | token refresh mid-call | one delayed-leave restart failed on an expired access token; the client refreshed it and the next restart (4 s later, well inside the 18 s delay) succeeded |
 
-Not run: Element Call publishing media to lattice; a second SFU; screen sharing to Element Call.
+Not run: a second SFU; screen sharing to or from Element Call.
 
 The environment needs one addition for =lk-jwt-service=: it checks the OpenID token over the federation API, =https://<server_name>:8448/_matrix/federation/v1/openid/userinfo=, not through =LIVEKIT_CS_API_URL_OVERRIDES=.  For a loopback test server the container maps =interop.test= to 127.0.0.1 (=--add-host=), a TLS hop on 127.0.0.1:8448 forwards to Synapse, and the hop's leaf certificate is signed by a throwaway CA that is the only CA mounted into the container.  A self-signed leaf alone is refused (rustls: =CaUsedAsEndEntity=).
 
@@ -207,7 +208,7 @@ The environment needs one addition for =lk-jwt-service=: it checks the OpenID to
 
 * Limitations
 
-- Interoperability was run once against real servers (see "Interoperability"), lattice publishing and Element Call receiving; Element Call publishing to lattice was not run (no capture device in that browser).
+- Interoperability was run against real servers in both directions (see "Interoperability"), with one LiveKit SFU and without screen sharing.
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
 - The camera stays open while muted in a video call (see Privacy).
 - No call history beyond the timeline rows.
