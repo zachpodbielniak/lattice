@@ -5,7 +5,6 @@
 
 # One mkdir behind one stamp: parallel per-object mkdirs race.
 OBJ_DIRS       := $(sort $(dir $(LIB_OBJECTS) $(CLIENT_OBJECTS))) $(OUTDIR)/tests
-OBJ_DIRS_STAMP := $(OBJDIR)/.dirs-stamp
 
 # Also depends on the flags stamp: GTK=0|1 and TUI=0|1 change the
 # directory list without touching the Makefile.

@@ -75,6 +75,11 @@ BUILDDIR = build
 OUTDIR   = $(BUILDDIR)/$(BUILD_TYPE)
 OBJDIR   = $(OUTDIR)/obj
 BUILD_FLAGS_STAMP = $(OUTDIR)/.build-flags
+# Defined here, not in rules.mk: the Makefile names it as an order-only
+# prerequisite before rules.mk is included, and a prerequisite list is
+# expanded when it is read -- so a later definition left it empty and a
+# fresh `make -j` raced to write into build/ before it existed.
+OBJ_DIRS_STAMP = $(OBJDIR)/.dirs-stamp
 
 # ── Library dependencies (no toolkit here, ever) ───────────────────────
 LIB_PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 json-glib-1.0 yaml-0.1 \
