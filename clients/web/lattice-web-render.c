@@ -267,8 +267,10 @@ lattice_web_render_rooms(
 	{
 		HtmxDiv *status = htmx_div_new();
 		g_autofree gchar *label = lattice_app_get_account_label(self->app);
+		const gchar *state = lattice_app_get_sync_status(self->app);   /* "Syncing 120 of 400 rooms" */
 		g_autofree gchar *line = g_strdup_printf("%s \xc2\xb7 %s", label != NULL ? label : "",
-		                                         lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));
+		                                         state != NULL ? state
+		                                         : lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));
 
 		dress(status, "status", NULL);
 		adopt(status, span("account", line));

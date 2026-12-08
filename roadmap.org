@@ -60,6 +60,7 @@ On matrix-glib v0.2.0 (transport, auth, sync v2, rooms, timeline, send queue, me
 - [X] Timeline model fed from sync: every message kind, state summaries, edits, reactions, redactions, receipts, back-pagination, local echo and send queue with =matrix.max_retries=, failed-send state with a reason, retry and discard.
 - [X] GTK and TUI sign-in, account switcher, sync status, invites; notifications through =LatticeNotifier= (content only with =notifications.show_content=).
 - [X] Sliding sync (MSC4186): =matrix.sync_mode= maps to matrix-glib's sync modes (=auto= follows =/versions=, =sliding=, =v2=); =LatticeAccount:sync-api= says which runs (matrix-glib v0.5.0, =test-sync-mode=).
+- [X] A responsive first sync with visible progress ([[file:docs/architecture/index.org][architecture]]: "The first sync after signing in"): matrix-glib parses large responses off the main thread and applies rooms in chunks, each one store batch, with the position committed in the last; the sliding sync room list grows from 20 rooms by 100 per request; =LatticeAccount= / =LatticeApp= =sync-status= ("Syncing 120 of 400 rooms") and =sync-fraction=, shown in the GTK sidebar (subtitle and progress bar), the terminal's status line and the web page; GStreamer starts on a call's first use instead of with the first room. 300 encrypted rooms: 221 s frozen before, 2.6 s with no stall over 150 ms after (=/account/sync-progress=; matrix-glib =test-sync-batch=).
 
 * DONE M2 — E2EE user experience
 

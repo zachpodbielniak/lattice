@@ -81,6 +81,11 @@ struct _LatticeAccount
 	gchar                 *error;
 	gchar                 *pending_uri;
 	LatticeSyncState       sync_state;
+	MatrixSyncState        matrix_sync_state; /* the provider's, before the load is considered */
+	gboolean               sync_loading;      /* the first sync of the session is loading rooms */
+	guint                  sync_rooms_loaded;
+	guint                  sync_rooms_total;
+	gchar                 *sync_status;       /* one line for the status bar, or NULL */
 	gboolean               signed_in;
 	gboolean               busy;          /* a sign-in or restore runs */
 	gboolean               proxy_broken;  /* matrix.proxy unusable: not connecting */
@@ -96,6 +101,7 @@ struct _LatticeAccount
 	gulong                 sync_state_id;
 	gulong                 invalidated_id;
 	gulong                 provider_id;
+	gulong                 progress_id;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccount, lattice_account, G_TYPE_OBJECT)
@@ -112,6 +118,10 @@ enum
 	PROP_SIGNED_IN,
 	PROP_PENDING_URI,
 	PROP_SYNC_API,
+	PROP_SYNC_LOADING,
+	PROP_SYNC_ROOMS_LOADED,
+	PROP_SYNC_ROOMS_TOTAL,
+	PROP_SYNC_STATUS,
 	N_PROPS
 };
 
@@ -226,8 +236,19 @@ release_client(
 		g_clear_signal_handler(&self->sync_state_id, self->client);
 		g_clear_signal_handler(&self->invalidated_id, self->client);
 		g_clear_signal_handler(&self->provider_id, self->client);
+		g_clear_signal_handler(&self->progress_id, matrix_client_get_sync_progress(self->client));
 		g_clear_object(&self->machine);
 		g_clear_object(&self->client);
+	}
+	/* no client, no load: the progress reads empty */
+	if (self->sync_loading || self->sync_status != NULL)
+	{
+		g_object_freeze_notify(G_OBJECT(self));
+		self->sync_loading = FALSE;
+		g_clear_pointer(&self->sync_status, g_free);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_LOADING]);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATUS]);
+		g_object_thaw_notify(G_OBJECT(self));
 	}
 	g_clear_object(&self->machine);
 	g_clear_object(&self->store);
@@ -262,6 +283,7 @@ lattice_account_finalize(
 	g_free(self->avatar_mxc);
 	g_free(self->error);
 	g_free(self->pending_uri);
+	g_free(self->sync_status);
 	g_clear_object(&self->empty_rooms);
 	G_OBJECT_CLASS(lattice_account_parent_class)->finalize(object);
 }
@@ -292,6 +314,18 @@ lattice_account_get_property(
 		break;
 	case PROP_SYNC_STATE:
 		g_value_set_enum(value, self->sync_state);
+		break;
+	case PROP_SYNC_LOADING:
+		g_value_set_boolean(value, self->sync_loading);
+		break;
+	case PROP_SYNC_ROOMS_LOADED:
+		g_value_set_uint(value, self->sync_rooms_loaded);
+		break;
+	case PROP_SYNC_ROOMS_TOTAL:
+		g_value_set_uint(value, self->sync_rooms_total);
+		break;
+	case PROP_SYNC_STATUS:
+		g_value_set_string(value, self->sync_status);
 		break;
 	case PROP_ERROR:
 		g_value_set_string(value, self->error);
@@ -354,6 +388,35 @@ lattice_account_class_init(
 	 */
 	props[PROP_SYNC_STATE] = g_param_spec_enum("sync-state", NULL, NULL, LATTICE_TYPE_SYNC_STATE,
 	                                           LATTICE_SYNC_STATE_SIGNED_OUT, ro);
+	/**
+	 * LatticeAccount:sync-loading:
+	 *
+	 * Whether the first sync of the session is still loading rooms
+	 * (#LatticeAccount:sync-state is %LATTICE_SYNC_STATE_SYNCING until it
+	 * is done).
+	 */
+	props[PROP_SYNC_LOADING] = g_param_spec_boolean("sync-loading", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeAccount:sync-rooms-loaded:
+	 *
+	 * Rooms loaded so far by the first sync (kept once it is done).
+	 */
+	props[PROP_SYNC_ROOMS_LOADED] = g_param_spec_uint("sync-rooms-loaded", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	/**
+	 * LatticeAccount:sync-rooms-total:
+	 *
+	 * Rooms the first sync loads, as far as the server has said (0 while
+	 * unknown).
+	 */
+	props[PROP_SYNC_ROOMS_TOTAL] = g_param_spec_uint("sync-rooms-total", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	/**
+	 * LatticeAccount:sync-status:
+	 *
+	 * One line for a status bar while the first sync loads ("Syncing 120
+	 * of 400 rooms"), or %NULL.  Decided here, so every frontend says the
+	 * same.
+	 */
+	props[PROP_SYNC_STATUS] = g_param_spec_string("sync-status", NULL, NULL, NULL, ro);
 	/**
 	 * LatticeAccount:error:
 	 *
@@ -599,7 +662,16 @@ apply_sync_timeout(
 	if (MATRIX_IS_SYNC_V2(provider))
 		matrix_sync_v2_set_timeout_ms(MATRIX_SYNC_V2(provider), timeout);
 	else if (MATRIX_IS_SLIDING_SYNC(provider))
+	{
+		MatrixSlidingSyncList *all;
+
 		g_object_set(provider, "timeout-ms", timeout, NULL);
+		/* the room list loads in steps (first a screenful, then batches),
+		 * so it paints at once instead of after the whole account */
+		all = matrix_sliding_sync_get_list(MATRIX_SLIDING_SYNC(provider), MATRIX_SLIDING_SYNC_DEFAULT_LIST);
+		if (all != NULL && !matrix_sliding_sync_list_get_growing(all))
+			matrix_sliding_sync_list_set_growing(all, LATTICE_ACCOUNT_SYNC_FIRST_ROOMS, LATTICE_ACCOUNT_SYNC_BATCH_ROOMS);
+	}
 }
 
 /*
@@ -745,6 +817,114 @@ map_sync_state(
 	}
 }
 
+/*
+ * effective_sync_state:
+ *
+ * The provider's state, except that an account still loading its first
+ * sync is "syncing" (catching up), not "online", even after the first
+ * small batch of a growing room list arrived.
+ */
+static LatticeSyncState
+effective_sync_state(
+	LatticeAccount *self
+){
+	LatticeSyncState state;
+
+	state = map_sync_state(self->matrix_sync_state);
+	if (state == LATTICE_SYNC_STATE_ONLINE && self->sync_loading)
+		return LATTICE_SYNC_STATE_SYNCING;
+	return state;
+}
+
+/*
+ * lattice_account_sync_status_label_internal:
+ *
+ * The status line for a first sync: what it waits for, or how many rooms
+ * are in.  NULL when nothing loads.  Shared by every frontend through
+ * LatticeAccount:sync-status and LatticeApp:sync-status.
+ */
+gchar *
+lattice_account_sync_status_label_internal(
+	gboolean        loading,
+	MatrixSyncStage stage,
+	guint           loaded,
+	guint           total
+){
+	if (!loading)
+		return NULL;
+	if (total > 0)
+		return g_strdup_printf("Syncing %u of %u rooms", MIN(loaded, total), total);
+	if (loaded > 0)
+		return g_strdup_printf("Syncing %u rooms", loaded);
+	switch (stage)
+	{
+	case MATRIX_SYNC_STAGE_ENCRYPTION:
+		return g_strdup("Setting up encryption");
+	case MATRIX_SYNC_STAGE_ROOMS:
+		return g_strdup("Loading rooms");
+	case MATRIX_SYNC_STAGE_WAITING:
+	case MATRIX_SYNC_STAGE_IDLE:
+	default:
+		return g_strdup("Waiting for the server");
+	}
+}
+
+/*
+ * on_sync_progress:
+ *
+ * matrix-glib's MatrixSyncProgress moved (a room applied, a stage, the
+ * total): mirror it in the account's properties and status line.  Called
+ * once per applied room during a first sync, so it only compares and
+ * notifies.
+ */
+static void
+on_sync_progress(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeAccount *self;
+	MatrixSyncProgress *progress;
+	g_autofree gchar *status = NULL;
+	gboolean loading;
+	guint loaded;
+	guint total;
+
+	(void)pspec;
+	self = LATTICE_ACCOUNT(user_data);
+	progress = MATRIX_SYNC_PROGRESS(object);
+	loading = matrix_sync_progress_get_loading(progress);
+	loaded = matrix_sync_progress_get_rooms_loaded(progress);
+	total = matrix_sync_progress_get_rooms_total(progress);
+	status = lattice_account_sync_status_label_internal(loading, matrix_sync_progress_get_stage(progress), loaded,
+	                                                    total);
+	g_object_freeze_notify(G_OBJECT(self));
+	if (self->sync_loading != loading)
+	{
+		self->sync_loading = loading;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_LOADING]);
+	}
+	if (self->sync_rooms_loaded != loaded)
+	{
+		self->sync_rooms_loaded = loaded;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_ROOMS_LOADED]);
+	}
+	if (self->sync_rooms_total != total)
+	{
+		self->sync_rooms_total = total;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_ROOMS_TOTAL]);
+	}
+	if (g_strcmp0(self->sync_status, status) != 0)
+	{
+		g_free(self->sync_status);
+		self->sync_status = g_steal_pointer(&status);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATUS]);
+	}
+	if (self->signed_in)
+		set_sync_state(self, effective_sync_state(self));
+	g_object_thaw_notify(G_OBJECT(self));
+}
+
 static void
 on_sync_state_changed(
 	MatrixClient    *client,
@@ -757,7 +937,8 @@ on_sync_state_changed(
 	self = LATTICE_ACCOUNT(user_data);
 	if (!self->signed_in)
 		return;
-	set_sync_state(self, map_sync_state(state));
+	self->matrix_sync_state = state;
+	set_sync_state(self, effective_sync_state(self));
 	provider = matrix_client_get_sync_provider(client);
 	if ((state == MATRIX_SYNC_STATE_BACKOFF || state == MATRIX_SYNC_STATE_ERROR) && MATRIX_IS_SYNC_V2(provider) &&
 	    matrix_sync_v2_get_last_error(MATRIX_SYNC_V2(provider)) != NULL)
@@ -884,6 +1065,8 @@ adopt_client(
 	                                        G_CALLBACK(on_session_invalidated), self);
 	self->provider_id = g_signal_connect(self->client, "notify::sync-provider",
 	                                     G_CALLBACK(on_sync_provider_changed), self);
+	self->progress_id = g_signal_connect(matrix_client_get_sync_progress(self->client), "notify",
+	                                     G_CALLBACK(on_sync_progress), self);
 	lattice_account_apply_config_internal(self);
 	/* what the server supports decides auto mode (sliding sync or v2) */
 	matrix_http_request_async(self->http, "GET", "/_matrix/client/versions", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
@@ -2216,6 +2399,85 @@ lattice_account_get_sync_state(
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), LATTICE_SYNC_STATE_SIGNED_OUT);
 	return self->sync_state;
+}
+
+/**
+ * lattice_account_get_sync_loading:
+ * @self: a #LatticeAccount
+ *
+ * Returns: whether the first sync of the session is still loading rooms
+ */
+gboolean
+lattice_account_get_sync_loading(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return self->sync_loading;
+}
+
+/**
+ * lattice_account_get_sync_rooms_loaded:
+ * @self: a #LatticeAccount
+ *
+ * Returns: rooms loaded so far by the first sync
+ */
+guint
+lattice_account_get_sync_rooms_loaded(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), 0);
+	return self->sync_rooms_loaded;
+}
+
+/**
+ * lattice_account_get_sync_rooms_total:
+ * @self: a #LatticeAccount
+ *
+ * Returns: rooms the first sync loads, or 0 while the server has not
+ *   said
+ */
+guint
+lattice_account_get_sync_rooms_total(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), 0);
+	return self->sync_rooms_total;
+}
+
+/**
+ * lattice_account_get_sync_fraction:
+ * @self: a #LatticeAccount
+ *
+ * How far the first sync is, for a progress bar.
+ *
+ * Returns: 0.0 to 1.0 while the first sync loads (0.0 while the total is
+ *   unknown), or -1.0 when nothing loads
+ */
+gdouble
+lattice_account_get_sync_fraction(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), -1.0);
+	if (!self->sync_loading)
+		return -1.0;
+	if (self->sync_rooms_total == 0)
+		return 0.0;
+	return (gdouble)MIN(self->sync_rooms_loaded, self->sync_rooms_total) / (gdouble)self->sync_rooms_total;
+}
+
+/**
+ * lattice_account_get_sync_status:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): one line for a status bar while
+ *   the first sync loads ("Syncing 120 of 400 rooms"), or %NULL
+ */
+const gchar *
+lattice_account_get_sync_status(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->sync_status;
 }
 
 /**

@@ -66,6 +66,8 @@ Outside the demo the frontend installs two objects liblattice calls back into, t
 
 The room pane follows =LatticeApp::rooms-changed= (another account became active, one signed in or out): it rebinds to =lattice_app_get_rooms()=, closes a room that is not in the new list and opens the first. While curses owns the terminal, log messages go to the status line instead of stderr.
 
+While a first sync loads, the status line's connection field is the library's line (=lattice_app_get_sync_status()=: "Waiting for the server", "Syncing 120 of 400 rooms"), redrawn on =notify::sync-status=; the account switcher shows each account's =lattice_account_get_sync_status()= the same way. The room pane fills in as rooms arrive and keys keep working: matrix-glib applies the sync in chunks between which the main loop (and curses input) runs.
+
 ** The login screen
 
 Shown when nothing is signed in (or the active account's session is gone), and from the account switcher (=a=). Steps:

@@ -53,7 +53,7 @@ The frontend is compiled into the =lattice= binary when =WEB=1= (auto-detected: 
 | a room's rows | =LatticeTimelineModel= / =LatticeTimelineItem= (run starts, day dividers, the unread marker, edits, reactions, replies, send state, trust) | the newest 200 rows as an =<ol>=; a header on the first row of a run, the time in the gutter of the others |
 | message text | =lattice_rich_text_get_html()=: the allowlist sanitizer's output | inserted as the message body; nothing else is ever inserted raw |
 | what Send does | =LatticeChatController= (=send_text()=, =set_reply_to()=, =start_edit()=, =toggle_reaction()=, =cancel()=, =describe_mode()=, =can_reply()=, =can_edit()=) | the composer form, the reply/edit banner, the row actions |
-| labels | =lattice_text_time_label()=, =_format_size()=, =_sender_hue()=, =lattice_sync_state_get_label()=, =lattice_app_get_typing_label()= | times, sizes, name colours (=.hue-0= … =.hue-7=), the status line |
+| labels | =lattice_text_time_label()=, =_format_size()=, =_sender_hue()=, =lattice_sync_state_get_label()= (or =lattice_app_get_sync_status()= while a first sync loads: "Syncing 120 of 400 rooms"), =lattice_app_get_typing_label()= | times, sizes, name colours (=.hue-0= … =.hue-7=), the status line |
 | the theme | =lattice_theme_get_web_css()=: the palette as CSS custom properties (=--window-bg-color=, …), =color-scheme=, fonts | =/theme.css=; =lattice.css= uses only those properties, so the same theme colours GTK, the terminal and the browser. The =system= theme follows the browser's =prefers-color-scheme= |
 | addresses | =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()=, =lattice_net_format_origin()= | where to listen, whether to ask, the Host check |
 | accounts | =LatticeAccountManager= (=load_async()=, =probe_async()=, =unlock_async()=, =new_account()=), =LatticeAccount= (=login_password_async()=) | the sign-in gate (password; SSO, OIDC and QR sign-in stay in the GTK and terminal frontends) |
@@ -80,7 +80,7 @@ Ids from requests are validated (present, at most 512 bytes, UTF-8, no control c
 
 ** Live updates
 
-=GET /events= is an =HtmxSseConnection= per open page. The backend follows the active room list (=items-changed=, rebinding on =LatticeApp::rooms-changed=), every timeline a page has shown, =notify::theme=, =notify::sync-state= and =notify::active-account=, gathers changes for 60 ms and sends:
+=GET /events= is an =HtmxSseConnection= per open page. The backend follows the active room list (=items-changed=, rebinding on =LatticeApp::rooms-changed=), every timeline a page has shown, =notify::theme=, =notify::sync-state=, =notify::sync-status= and =notify::active-account=, gathers changes for 60 ms and sends:
 
 - =rooms= — the room list (or a gate) changed;
 - =timeline= with a room id — that room's rows changed;

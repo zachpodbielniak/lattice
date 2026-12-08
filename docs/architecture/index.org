@@ -124,6 +124,26 @@ homeserver ──TLS──> matrix-glib (transport, sync, store, send queue, med
                                       └─> LatticeNotifier (frontend) / plugin hooks for live messages
 #+end_example
 
+** The first sync after signing in
+
+A fresh sign-in on an account with hundreds of encrypted rooms is the heaviest thing lattice does. Before, it froze the window for as long as it took: every room of the first sync was applied in one main-loop dispatch, every stored row was its own SQLite commit (an fsync each on a real disk; about 220 s for 300 encrypted rooms), and the first room each account saw started GStreamer for its call watcher. Now:
+
+1. *matrix-glib* parses large responses on a worker thread, applies rooms in chunks of about 20 ms that yield to the main loop (each chunk one store batch, the sync position committed in the last chunk's batch, a failed chunk rolled back), and reports a =MatrixSyncProgress= (stage, rooms loaded of rooms expected). See =deps/matrix-glib/docs/sync/index.org= (Chunked processing, Progress).
+2. *Sliding sync grows its window.* =LatticeAccount= makes matrix-glib's =all= list grow (=matrix_sliding_sync_list_set_growing()=): =LATTICE_ACCOUNT_SYNC_FIRST_ROOMS= (20) rooms first, so the room list paints within half a second, then =LATTICE_ACCOUNT_SYNC_BATCH_ROOMS= (100) per request until the whole list is in.
+3. *Progress, decided in the library.* =LatticeAccount= mirrors the progress (=sync-loading=, =sync-rooms-loaded=, =sync-rooms-total=, =lattice_account_get_sync_fraction()=) and composes the one line every frontend shows (=sync-status=: "Waiting for the server", "Setting up encryption", "Syncing 120 of 400 rooms"); while a first sync loads, =sync-state= stays =SYNCING= ("catching up") instead of =ONLINE=. =LatticeApp:sync-status= and =:sync-fraction= follow the active account. The GTK sidebar shows the line as its subtitle and a thin progress bar under the header, the terminal puts the line in its status line and the account switcher, the web page in its status line.
+4. *GStreamer starts on first use.* A room's =LatticeCall= watches call memberships without GStreamer; joining a call, listing devices or sharing the screen starts it (=media_init()= in =lattice-call-rtc.c=). Starting it scanned the plugin registry on the main loop (0.8 s with nothing cached) in the middle of the first sync.
+
+With =G_MESSAGES_DEBUG=Matrix,Lattice= every batch logs matrix-glib's stages (server wait, parse time and thread, E2EE, conversion, chunks) and the bridge's share ("bridge: N rooms added in X ms, M timeline updates in Y ms").
+
+Measured against a real Synapse on loopback, a fresh sign-in, the store on btrfs over LUKS:
+
+| Account | Before: first room listed / all rooms / longest stall | After |
+|---------+-------------------------------------------------------+-------|
+| 150 unencrypted rooms × 25 messages | 2.5 s / 109 s / 108 s | 0.56 s / 1.4 s / 0.15 s |
+| 300 encrypted rooms × 25 messages | 3.1 s / 221 s / 219 s | 0.54 s / 2.6 s / 0.15 s |
+
+The remaining 150 ms stall is creating the new account's store (orm-glib's migrator commits each schema migration on its own), once per sign-in.
+
 ** A message from the composer
 
 #+begin_example

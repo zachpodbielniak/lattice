@@ -329,6 +329,9 @@ lattice_gtk_sidebar_select_room(
  *
  * The sidebar title's subtitle: the active account's connection state
  * (its error after it when there is one), or nothing when signed out.
+ * While the first sync loads, the library's status line ("Syncing 120 of
+ * 400 rooms") replaces the state and the progress bar under the header
+ * shows how far it is.
  */
 void
 lattice_gtk_sidebar_update_status(
@@ -343,7 +346,17 @@ lattice_gtk_sidebar_update_status(
 		return;
 	account = lattice_app_get_account_label(self->app);
 	active = lattice_app_get_active_account(self->app);
-	state = lattice_sync_state_get_label(lattice_app_get_sync_state(self->app));
+	state = lattice_app_get_sync_status(self->app);
+	if (state == NULL)
+		state = lattice_sync_state_get_label(lattice_app_get_sync_state(self->app));
+	if (self->sync_bar != NULL)
+	{
+		gdouble fraction = lattice_app_get_sync_fraction(self->app);
+
+		gtk_widget_set_visible(self->sync_bar, fraction >= 0.0);
+		if (fraction >= 0.0)
+			gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(self->sync_bar), fraction);
+	}
 	if (account == NULL)
 		line = g_strdup("");
 	else if (active != NULL && lattice_account_get_error(active) != NULL)
@@ -469,6 +482,13 @@ lattice_gtk_sidebar_new(
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), menu_button);
 	adw_header_bar_pack_start(ADW_HEADER_BAR(header), lattice_gtk_account_button_new(self));
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
+	/* the first sync's progress: a thin bar under the header, hidden
+	 * unless a first sync loads (lattice_gtk_sidebar_update_status()) */
+	self->sync_bar = gtk_progress_bar_new();
+	gtk_widget_add_css_class(self->sync_bar, "osd");
+	gtk_widget_set_visible(self->sync_bar, FALSE);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(self->sync_bar), GTK_ACCESSIBLE_PROPERTY_LABEL, "Sync progress", -1);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), self->sync_bar);
 
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
 	self->room_search = gtk_search_entry_new();

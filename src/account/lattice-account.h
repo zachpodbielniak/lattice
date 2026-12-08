@@ -29,6 +29,22 @@ G_BEGIN_DECLS
  */
 #define LATTICE_ACCOUNT_LOGIN_TIMEOUT_S (300)
 
+/**
+ * LATTICE_ACCOUNT_SYNC_FIRST_ROOMS:
+ *
+ * Rooms the first request of a sliding sync session asks for: a small,
+ * fast answer, so the room list paints at once.
+ */
+#define LATTICE_ACCOUNT_SYNC_FIRST_ROOMS (20)
+
+/**
+ * LATTICE_ACCOUNT_SYNC_BATCH_ROOMS:
+ *
+ * Rooms every following request of a first sliding sync adds, until the
+ * whole room list is loaded.
+ */
+#define LATTICE_ACCOUNT_SYNC_BATCH_ROOMS (100)
+
 #define LATTICE_TYPE_ACCOUNT (lattice_account_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeAccount, lattice_account, LATTICE, ACCOUNT, GObject)
@@ -62,6 +78,31 @@ lattice_account_get_label(
 
 LatticeSyncState
 lattice_account_get_sync_state(
+	LatticeAccount *self
+);
+
+gboolean
+lattice_account_get_sync_loading(
+	LatticeAccount *self
+);
+
+guint
+lattice_account_get_sync_rooms_loaded(
+	LatticeAccount *self
+);
+
+guint
+lattice_account_get_sync_rooms_total(
+	LatticeAccount *self
+);
+
+gdouble
+lattice_account_get_sync_fraction(
+	LatticeAccount *self
+);
+
+const gchar *
+lattice_account_get_sync_status(
 	LatticeAccount *self
 );
 

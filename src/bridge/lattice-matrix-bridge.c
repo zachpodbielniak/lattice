@@ -130,6 +130,10 @@ struct _LatticeMatrixBridge
 	MatrixSyncProvider   *provider;        /* ref: whose ::synced we follow */
 	gulong                provider_id;     /* notify::sync-provider */
 	gulong                rules_id;        /* push rules changed: counts */
+	gint64                debug_rooms_us;  /* conversion time since the last ::synced (debug line) */
+	guint                 debug_rooms;
+	gint64                debug_timeline_us;
+	guint                 debug_timeline;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, G_TYPE_OBJECT)
@@ -1273,7 +1277,7 @@ mirror_contains(
  * the model; anything else (a gap reset) rebuilds it.
  */
 static void
-on_timeline_items_changed(
+timeline_items_changed(
 	GListModel *model,
 	guint       position,
 	guint       removed,
@@ -1367,6 +1371,25 @@ on_timeline_items_changed(
 	if (rb->awaiting_keys->len > 0)
 		settle_awaiting(rb);
 	room_bridge_update_list(rb);
+}
+
+/* Times the conversion for the per-batch debug line (on_synced()). */
+static void
+on_timeline_items_changed(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	RoomBridge *rb;
+	gint64 started;
+
+	rb = user_data;
+	started = g_get_monotonic_time();
+	timeline_items_changed(model, position, removed, added, user_data);
+	rb->bridge->debug_timeline_us += g_get_monotonic_time() - started;
+	rb->bridge->debug_timeline++;
 }
 
 
@@ -2040,8 +2063,15 @@ on_room_added(
 	MatrixRoom   *room,
 	gpointer      user_data
 ){
+	LatticeMatrixBridge *self;
+	gint64 started;
+
 	(void)client;
-	add_room(LATTICE_MATRIX_BRIDGE(user_data), room);
+	self = LATTICE_MATRIX_BRIDGE(user_data);
+	started = g_get_monotonic_time();
+	add_room(self, room);
+	self->debug_rooms_us += g_get_monotonic_time() - started;
+	self->debug_rooms++;
 }
 
 static void
@@ -2074,6 +2104,12 @@ on_synced(
 	(void)provider;
 	(void)initial;
 	self = LATTICE_MATRIX_BRIDGE(user_data);
+	/* what the batch cost the bridge (matrix-glib logs its own stages) */
+	if (self->debug_rooms > 0 || self->debug_timeline > 0)
+		g_debug("bridge: %u rooms added in %.1f ms, %u timeline updates in %.1f ms", self->debug_rooms,
+		        self->debug_rooms_us / 1000.0, self->debug_timeline, self->debug_timeline_us / 1000.0);
+	self->debug_rooms = self->debug_timeline = 0;
+	self->debug_rooms_us = self->debug_timeline_us = 0;
 	/* per-thread unread counts (the server's, or local ones) after a batch */
 	g_hash_table_iter_init(&iter, self->room_bridges);
 	while (g_hash_table_iter_next(&iter, NULL, &value))

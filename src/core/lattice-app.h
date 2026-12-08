@@ -133,6 +133,16 @@ lattice_app_get_sync_state(
 );
 
 const gchar *
+lattice_app_get_sync_status(
+	LatticeApp *self
+);
+
+gdouble
+lattice_app_get_sync_fraction(
+	LatticeApp *self
+);
+
+const gchar *
 lattice_app_get_own_user_id(
 	LatticeApp *self
 );

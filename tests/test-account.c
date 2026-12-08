@@ -987,6 +987,128 @@ test_directory_and_profile(void)
 	fixture_clear(&f);
 }
 
+/* ── the first sync's progress ───────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeApp *app;
+	GPtrArray  *statuses;     /* every LatticeApp:sync-status, "-" for NULL */
+	gboolean    online_while_loading;
+	gboolean    fraction_out_of_range;
+} ProgressWatch;
+
+static void
+on_app_sync_status(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	ProgressWatch *w;
+	LatticeAccount *account;
+	const gchar *status;
+	gdouble fraction;
+
+	(void)object;
+	(void)pspec;
+	w = user_data;
+	status = lattice_app_get_sync_status(w->app);
+	g_ptr_array_add(w->statuses, g_strdup(status != NULL ? status : "-"));
+	account = lattice_app_get_active_account(w->app);
+	if (account != NULL && lattice_account_get_sync_loading(account) &&
+	    lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE)
+		w->online_while_loading = TRUE;
+	fraction = lattice_app_get_sync_fraction(w->app);
+	if (fraction != -1.0 && (fraction < 0.0 || fraction > 1.0))
+		w->fraction_out_of_range = TRUE;
+}
+
+/* Whether @w recorded @status. */
+static gboolean
+watch_saw(
+	ProgressWatch *w,
+	const gchar   *status
+){
+	guint i;
+
+	for (i = 0; i < w->statuses->len; i++)
+	{
+		if (g_strcmp0(g_ptr_array_index(w->statuses, i), status) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * /account/sync-progress: a first sync of 30 rooms is reported room by
+ * room through LatticeAccount and mirrored by LatticeApp: "Waiting for the
+ * server", then "Syncing k of 30 rooms" for every k, then nothing.  The
+ * account says "syncing" (never "online") until the load is done.
+ */
+static void
+test_sync_progress(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GString) body = NULL;
+	ProgressWatch w = { 0 };
+	LatticeAccountManager *manager;
+	guint i;
+
+	fixture_init(&f, FALSE);
+	app = lattice_app_new(f.config);
+	manager = lattice_app_get_accounts(app);
+	lattice_account_manager_set_data_dir(manager, f.dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	g_assert_null(lattice_app_get_sync_status(app));
+	g_assert_cmpfloat(lattice_app_get_sync_fraction(app), ==, -1.0);
+
+	/* the first /sync: 30 joined rooms */
+	body = g_string_new("{\"next_batch\":\"s1\",\"rooms\":{\"join\":{");
+	for (i = 0; i < 30; i++)
+		g_string_append_printf(body,
+			"%s\"!p%u:mock.test\":{\"state\":{\"events\":[{\"type\":\"m.room.name\",\"state_key\":\"\","
+			"\"event_id\":\"$n%u\",\"sender\":\"@bob:mock.test\",\"origin_server_ts\":1,"
+			"\"content\":{\"name\":\"Room %u\"}}]},\"timeline\":{\"events\":[{\"type\":\"m.room.message\","
+			"\"event_id\":\"$m%u\",\"sender\":\"@bob:mock.test\",\"origin_server_ts\":2,"
+			"\"content\":{\"msgtype\":\"m.text\",\"body\":\"hello %u\"}}]}}",
+			i == 0 ? "" : ",", i, i, i, i, i);
+	g_string_append(body, "}}}");
+	th_push_sync(f.th, TH_ALICE_TOKEN, body->str);
+
+	w.app = app;
+	w.statuses = g_ptr_array_new_with_free_func(g_free);
+	g_signal_connect(app, "notify::sync-status", G_CALLBACK(on_app_sync_status), &w);
+	account = th_login(f.th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+
+	/* the library's lines, in order of a load */
+	g_assert_true(watch_saw(&w, "Waiting for the server"));
+	g_assert_true(watch_saw(&w, "Syncing 1 of 30 rooms"));
+	g_assert_true(watch_saw(&w, "Syncing 15 of 30 rooms"));
+	g_assert_true(watch_saw(&w, "Syncing 30 of 30 rooms"));
+	g_assert_cmpstr(g_ptr_array_index(w.statuses, w.statuses->len - 1), ==, "-");
+	g_assert_false(w.online_while_loading);
+	g_assert_false(w.fraction_out_of_range);
+
+	/* done: the counts stay, the line and the bar go */
+	g_assert_false(lattice_account_get_sync_loading(account));
+	g_assert_cmpuint(lattice_account_get_sync_rooms_loaded(account), ==, 30);
+	g_assert_cmpuint(lattice_account_get_sync_rooms_total(account), ==, 30);
+	g_assert_cmpfloat(lattice_account_get_sync_fraction(account), ==, -1.0);
+	g_assert_null(lattice_account_get_sync_status(account));
+	g_assert_null(lattice_app_get_sync_status(app));
+	g_assert_cmpfloat(lattice_app_get_sync_fraction(app), ==, -1.0);
+	g_assert_cmpuint(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)), ==, 30);
+
+	g_signal_handlers_disconnect_by_data(app, &w);
+	g_ptr_array_unref(w.statuses);
+	lattice_account_manager_stop_all(manager);
+	g_clear_object(&account);
+	g_clear_object(&app);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int   argc,
@@ -996,6 +1118,7 @@ main(
 	g_test_add_func("/account/probe", test_probe);
 	g_test_add_func("/account/proxy-fail-closed", test_proxy_fail_closed);
 	g_test_add_func("/account/password-login", test_password_login);
+	g_test_add_func("/account/sync-progress", test_sync_progress);
 	g_test_add_func("/account/wrong-password", test_wrong_password);
 	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);
