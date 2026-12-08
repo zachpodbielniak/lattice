@@ -166,6 +166,8 @@ start_server(void)
 	g_assert_true(g_file_set_contents(config, "web:\n  port: 0\n  max_request_kb: 16\n", -1, NULL));
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDIN_PIPE);
 	g_subprocess_launcher_set_child_setup(launcher, die_with_parent, NULL, NULL);
+	/* the demo's Alice asks to verify us at start (/web/security) */
+	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_VERIFY_REQUEST", "1", TRUE);
 	server.process = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--demo", "--backend", "web",
 	                                             "-c", config, NULL);
 	g_assert_no_error(error);
@@ -774,6 +776,89 @@ test_media(void)
 	}
 }
 
+/*
+ * Security & Privacy: the sidebar announces the waiting request; the
+ * pane walks it through accept, emoji and match; one of our sessions
+ * can be verified; a step without a verification or an unknown action
+ * is refused; nothing on the page is a recovery secret; POSTs need the
+ * CSRF token.
+ */
+static void
+test_security(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+
+	/* the sidebar's notice and link */
+	{
+		g_autoptr(Reply) rooms = request("GET", "/rooms", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(rooms->body, "Verify Alice Chen"));
+		g_assert_nonnull(strstr(rooms->body, "hx-get=\"/security\""));
+	}
+
+	/* the pane: summary, fingerprint, the request, our sessions */
+	{
+		g_autoptr(Reply) pane = request("GET", "/security", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(pane->status, ==, 200);
+		g_assert_nonnull(strstr(pane->body, "Security &amp; Privacy"));
+		g_assert_nonnull(strstr(pane->body, "Alice Chen wants to verify you"));
+		g_assert_nonnull(strstr(pane->body, "Sessions (3)"));
+		g_assert_nonnull(strstr(pane->body, "LAPTOPOLD"));
+		g_assert_null(strstr(pane->body, "recovery key:"));
+	}
+
+	/* without the CSRF token a step is refused and nothing moves */
+	{
+		g_autoptr(Reply) r = request("POST", "/verification", "action=accept", TRUE, NULL);
+		g_autoptr(Reply) pane = request("GET", "/security?part=1", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 403);
+		g_assert_nonnull(strstr(pane->body, "wants to verify you"));
+	}
+
+	/* accept, compare emoji, they match */
+	{
+		g_autoptr(Reply) a = post_csrf("/verification", "action=accept");
+		g_autoptr(Reply) b = NULL;
+		g_autoptr(Reply) c = NULL;
+		g_autoptr(Reply) bad = NULL;
+
+		g_assert_cmpuint(a->status, ==, 200);
+		g_assert_nonnull(strstr(a->body, "Compare emoji"));
+		b = post_csrf("/verification", "action=sas");
+		g_assert_nonnull(strstr(b->body, "sas-emoji"));
+		g_assert_nonnull(strstr(b->body, "They match"));
+		bad = post_csrf("/verification", "action=launch-missiles");
+		g_assert_cmpuint(bad->status, ==, 404);
+		c = post_csrf("/verification", "action=match");
+		g_assert_nonnull(strstr(c->body, "Verified"));
+		g_assert_nonnull(strstr(c->body, "Close"));
+	}
+	{
+		g_autoptr(Reply) closed = post_csrf("/verification", "action=close");
+		g_autoptr(Reply) again = post_csrf("/verification", "action=accept");
+
+		g_assert_null(strstr(closed->body, "Verify Alice Chen"));
+		/* nothing to act on any more */
+		g_assert_cmpuint(again->status, ==, 404);
+	}
+
+	/* one of our sessions; then cancel it */
+	{
+		g_autoptr(Reply) v = post_csrf("/verify", "device=LAPTOPOLD");
+		g_autoptr(Reply) bad = post_csrf("/verify", "device=");
+		g_autoptr(Reply) cancel = NULL;
+
+		g_assert_cmpuint(v->status, ==, 200);
+		g_assert_nonnull(strstr(v->body, "They match"));
+		g_assert_cmpuint(bad->status, ==, 404);
+		cancel = post_csrf("/verification", "action=cancel");
+		g_assert_nonnull(strstr(cancel->body, "Close"));
+	}
+}
+
 /* Logging out ends the session. */
 static void
 test_logout(void)
@@ -814,6 +899,7 @@ main(
 	g_test_add_func("/web/size-limit", test_size_limit);
 	g_test_add_func("/web/security-headers", test_security_headers);
 	g_test_add_func("/web/media", test_media);
+	g_test_add_func("/web/security", test_security);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();

@@ -140,12 +140,15 @@ push_now(
 		broadcast(self, "rooms", "1");
 	if (self->theme_dirty)
 		broadcast(self, "theme", "1");
+	if (self->security_dirty)
+		broadcast(self, "security", "1");
 	g_hash_table_iter_init(&iter, self->dirty);
 	while (g_hash_table_iter_next(&iter, &key, NULL))
 		broadcast(self, "timeline", key);
 	g_hash_table_remove_all(self->dirty);
 	self->rooms_dirty = FALSE;
 	self->theme_dirty = FALSE;
+	self->security_dirty = FALSE;
 	return G_SOURCE_REMOVE;
 }
 
@@ -331,6 +334,76 @@ on_app_notify(
 	lattice_web_queue_push(self, NULL);
 }
 
+/* Anything about the account's encryption changed: the pane refreshes. */
+static void
+on_security_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+
+	(void)object;
+	(void)pspec;
+	/* the pane, and the sidebar's notice of a waiting request */
+	self->security_dirty = TRUE;
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+}
+
+static void
+on_devices_changed(
+	LatticeSecurityCenter *security,
+	const gchar           *user_id,
+	gpointer               user_data
+){
+	on_security_changed(G_OBJECT(security), NULL, user_data);
+}
+
+/*
+ * lattice_web_set_verification:
+ * @self: the backend
+ * @session: (nullable): the verification the security pane shows
+ *
+ * Follows @session's state (the pane refreshes on every step) and drops
+ * the previous one; the sidebar shows a notice while a request waits.
+ */
+void
+lattice_web_set_verification(
+	LatticeWebBackend          *self,
+	LatticeVerificationSession *session
+){
+	if (self->verify == session)
+		return;
+	if (self->verify != NULL)
+		g_signal_handlers_disconnect_by_data(self->verify, self);
+	g_set_object(&self->verify, session);
+	if (session != NULL)
+		g_signal_connect(session, "notify::state", G_CALLBACK(on_security_changed), self);
+	self->security_dirty = TRUE;
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+}
+
+/*
+ * on_verification_requested:
+ *
+ * Someone asks to verify us: the security pane shows the request (with
+ * Accept), the sidebar a notice that opens it.  A browser has no modal
+ * to interrupt typing with; the notice is the prompt.
+ */
+static void
+on_verification_requested(
+	LatticeSecurityCenter      *security,
+	LatticeVerificationSession *session,
+	gpointer                    user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+
+	(void)security;
+	lattice_web_set_verification(self, session);
+}
+
 /*
  * follow_security:
  *
@@ -350,11 +423,16 @@ follow_security(
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
+	/* another account: its verification is not this one's */
+	lattice_web_set_verification(self, NULL);
 	if (security == NULL)
 		return;
 	self->security = g_object_ref(security);
 	g_signal_connect(security, "notify::cross-signing", G_CALLBACK(on_app_notify), self);
 	g_signal_connect(security, "notify::crypto-state", G_CALLBACK(on_app_notify), self);
+	g_signal_connect(security, "notify", G_CALLBACK(on_security_changed), self);
+	g_signal_connect(security, "devices-changed", G_CALLBACK(on_devices_changed), self);
+	g_signal_connect(security, "verification-requested", G_CALLBACK(on_verification_requested), self);
 }
 
 /* The active account changed: the list repaints, the notice follows. */
@@ -1008,6 +1086,9 @@ web_shutdown(
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
+	if (self->verify != NULL)
+		g_signal_handlers_disconnect_by_data(self->verify, self);
+	g_clear_object(&self->verify);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	self->rooms_changed_id = 0;
@@ -1102,6 +1183,10 @@ web_run(
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect(app, "notify::active-account", G_CALLBACK(on_active_account), self)));
 	follow_security(self);
+	/* tests and captures of the demo only: Alice asks to verify us */
+	if (self->security != NULL && lattice_app_get_demo(self->app) &&
+	    g_strcmp0(g_getenv("LATTICE_WEB_VERIFY_REQUEST"), "1") == 0)
+		lattice_security_center_demo_request(self->security, "@alice:lattice.demo", "ALICEPHONE");
 	lattice_web_accounts_start(self);
 	self->idle_id = g_timeout_add_seconds(5, check_idle, self);
 

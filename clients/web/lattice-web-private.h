@@ -74,6 +74,7 @@ struct _LatticeWebBackend
 	guint            push_id;          /* coalesces SSE pushes */
 	gboolean         rooms_dirty;
 	gboolean         theme_dirty;
+	gboolean         security_dirty;   /* the security pane needs a refresh */
 
 	gchar           *token;            /* the per-launch access token (wiped) */
 	gchar           *listen;           /* web.listen */
@@ -86,6 +87,7 @@ struct _LatticeWebBackend
 	gulong           rooms_changed_id;
 	GSList          *app_handlers;     /* signal ids on the app */
 	LatticeSecurityCenter *security;   /* the active account's, followed for the setup notice */
+	LatticeVerificationSession *verify; /* the verification the security pane shows (ref) */
 	guint            idle_id;          /* the app lock's idle check */
 
 	/* accounts (outside the demo) */
@@ -180,6 +182,12 @@ lattice_web_render_composer(
 );
 
 gchar *
+lattice_web_render_security(
+	LatticeWebBackend *self,
+	gboolean           pane
+);
+
+gchar *
 lattice_web_render_token_page(
 	const gchar *error
 );
@@ -193,6 +201,12 @@ lattice_web_render_gate(
 gboolean
 lattice_web_needs_gate(
 	LatticeWebBackend *self
+);
+
+void
+lattice_web_set_verification(
+	LatticeWebBackend          *self,
+	LatticeVerificationSession *session
 );
 
 /* lattice-web-routes.c */

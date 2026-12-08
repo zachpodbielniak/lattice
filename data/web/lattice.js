@@ -5,7 +5,8 @@
  *
  * Small on purpose: htmx does the requests and swaps, this file only
  *   - listens to /events (server-sent events) and asks htmx to refresh
- *     the room list or the open room's timeline; the stream carries
+ *     the room list, the open room's timeline or the security pane; the
+ *     stream carries
  *     event names and room ids, never markup, and nothing is evaluated;
  *   - sends the composer on Enter (Shift+Enter is a new line);
  *   - keeps the timeline scrolled to the newest row while it was there;
@@ -44,7 +45,7 @@
 
 		if (!window.EventSource) {
 			/* no server-sent events: poll instead */
-			window.setInterval(function () { onRooms(); refresh("timeline"); }, 5000);
+			window.setInterval(function () { onRooms(); refresh("timeline"); refresh("security"); }, 5000);
 			return;
 		}
 		source = new window.EventSource("/events");
@@ -53,6 +54,10 @@
 			if (event.data === currentRoom()) {
 				refresh("timeline");
 			}
+		});
+		/* the security pane, when it is open (a verification moved on) */
+		source.addEventListener("security", function () {
+			refresh("security");
 		});
 		source.addEventListener("theme", function () {
 			var link = document.getElementById("theme-css");

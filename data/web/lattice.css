@@ -352,3 +352,23 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 	.sidebar { max-height: 35vh; }
 	.chat { height: 65vh; }
 }
+
+/* Security & Privacy */
+.security { padding: 1rem 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+.security .card { border: 1px solid var(--lattice-dim-fg); border-radius: 10px; padding: 0.8rem 1rem; }
+.security h3 { margin: 0 0 0.5rem; font-size: 1rem; }
+.security .summary.warning { color: var(--warning-color, var(--accent-color)); font-weight: 600; }
+.security .fingerprint, .security .session-id { font-family: var(--lattice-monospace, monospace); font-size: 0.9em; }
+.security .sessions { list-style: none; margin: 0; padding: 0; }
+.security .session { display: flex; gap: 0.6rem; align-items: center; padding: 0.3rem 0; }
+.security .trust.verified { color: var(--success-color, var(--accent-color)); }
+.security .trust.unverified { color: var(--warning-color, var(--accent-color)); }
+.security .sas-emoji { list-style: none; display: flex; flex-wrap: wrap; gap: 1rem; padding: 0; margin: 0.5rem 0; }
+.security .sas-emoji li { display: flex; flex-direction: column; align-items: center; min-width: 4.5rem; }
+.security .sas-glyph { font-size: 2.2rem; }
+.security .sas-name { font-size: 0.85rem; }
+.security .verify-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.status .security-link { display: block; margin-top: 0.3rem; }
+.status .verify-request { font-weight: 600; }
+.security .verify-actions button:not(.suggested):not(.destructive) { background: var(--view-bg-color); color: var(--view-fg-color); border-color: var(--lattice-dim-fg); }
+.security .verify-actions button.destructive { background: var(--error-color); border-color: var(--error-color); }

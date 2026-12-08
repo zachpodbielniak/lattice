@@ -293,6 +293,26 @@ lattice_web_render_rooms(
 
 		dress(status, "status", NULL);
 		adopt(status, span("account", line));
+		/* Security & Privacy, and a waiting verification request */
+		if (lattice_app_get_security(self->app) != NULL)
+		{
+			HtmxA *link;
+			gboolean waiting = self->verify != NULL && lattice_verification_session_get_incoming(self->verify) &&
+			                   lattice_verification_session_get_state(self->verify) ==
+			                   LATTICE_VERIFICATION_STATE_REQUESTED;
+			g_autofree gchar *text = NULL;
+
+			if (waiting)
+				text = g_strdup_printf("%s \xe2\x80\x94 open",
+				                       lattice_verification_session_get_title(self->verify));
+			link = htmx_a_new_with_href("/");
+			htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-get", "/security");
+			htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-target", "#chat");
+			htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-swap", "outerHTML");
+			dress(link, waiting ? "security-link verify-request" : "security-link",
+			      waiting ? text : "Security & Privacy");
+			adopt(status, link);
+		}
 		if (self->status != NULL)
 			adopt(status, span("notice", self->status));
 		/* the browser cannot verify or set up recovery: say where to */
@@ -823,6 +843,237 @@ lattice_web_render_chat(
 		adopt(chat, holder);
 	}
 	return finish(chat);
+}
+
+/* ── Security & Privacy ──────────────────────────────────────────────── */
+
+/* hx-vals {"action": @action} or {"device": @device}, escaped by json-glib. */
+static gchar *
+vals_one(
+	const gchar *key,
+	const gchar *value
+){
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonGenerator) generator = json_generator_new();
+	g_autoptr(JsonNode) root = NULL;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, key);
+	json_builder_add_string_value(builder, value);
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	json_generator_set_root(generator, root);
+	return json_generator_to_data(generator, NULL);
+}
+
+/* A button that POSTs {"action": @action} to /verification. */
+static HtmxButton *
+verify_button(
+	const gchar *label,
+	const gchar *cls,
+	const gchar *action
+){
+	g_autofree gchar *vals = vals_one("action", action);
+
+	return action_button(label, cls, "/verification", vals, "#security", NULL);
+}
+
+/*
+ * verification_card:
+ *
+ * The verification the pane follows: the library's title and status
+ * line, the seven emoji with their names while they are to be compared,
+ * and the buttons the state allows (the same steps as the terminal's
+ * overlay).  QR codes need a camera or a second screen and stay with
+ * the desktop and terminal apps.
+ */
+static HtmxSection *
+verification_card(
+	LatticeVerificationSession *v
+){
+	HtmxSection *card;
+	HtmxDiv *actions;
+	LatticeVerificationState state;
+	g_autofree gchar *status = NULL;
+
+	card = htmx_section_new();
+	dress(card, "card verification", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(card), "aria-live", "polite");
+	adopt(card, dress(htmx_h3_new(), NULL, lattice_verification_session_get_title(v)));
+	status = lattice_verification_session_dup_status_text(v);
+	adopt(card, dress(htmx_p_new(), "verify-status", status));
+	state = lattice_verification_session_get_state(v);
+
+	/* the emoji, each with its name */
+	if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED)
+	{
+		g_auto(GStrv) emoji = lattice_verification_session_get_emoji(v);
+		g_auto(GStrv) names = lattice_verification_session_get_emoji_names(v);
+		HtmxUl *list = htmx_ul_new();
+		guint i;
+
+		dress(list, "sas-emoji", NULL);
+		for (i = 0; emoji != NULL && emoji[i] != NULL; i++)
+		{
+			HtmxLi *li = htmx_li_new();
+
+			adopt(li, span("sas-glyph", emoji[i]));
+			adopt(li, span("sas-name", names != NULL && i < g_strv_length(names) ? names[i] : ""));
+			adopt(list, li);
+		}
+		adopt(card, list);
+	}
+
+	actions = htmx_div_new();
+	dress(actions, "verify-actions", NULL);
+	if (state == LATTICE_VERIFICATION_STATE_REQUESTED && lattice_verification_session_get_incoming(v))
+		adopt(actions, verify_button("Accept", "suggested", "accept"));
+	else if (state == LATTICE_VERIFICATION_STATE_READY)
+		adopt(actions, verify_button("Compare emoji", "suggested", "sas"));
+	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED)
+	{
+		adopt(actions, verify_button("They match", "suggested", "match"));
+		adopt(actions, verify_button("They don't match", "destructive", "mismatch"));
+	}
+	if (lattice_verification_session_is_finished(v))
+		adopt(actions, verify_button("Close", NULL, "close"));
+	else
+		adopt(actions, verify_button(state == LATTICE_VERIFICATION_STATE_REQUESTED &&
+		                             lattice_verification_session_get_incoming(v) ? "Decline" : "Cancel",
+		                             NULL, "cancel"));
+	adopt(card, actions);
+	return card;
+}
+
+/* One of our sessions: its name, id, trust, and Verify when it needs it. */
+static HtmxLi *
+session_row(
+	LatticeDevice *device
+){
+	HtmxLi *li;
+	g_autofree gchar *label = lattice_device_dup_label(device);
+	gboolean verified = lattice_device_get_verified(device);
+
+	li = htmx_li_new();
+	dress(li, "session", NULL);
+	adopt(li, span(verified ? "trust verified" : "trust unverified", verified ? "\xe2\x9c\x93" : "\xe2\x9a\xa0"));
+	adopt(li, span("session-name", label));
+	adopt(li, dress(htmx_code_new(), "session-id", lattice_device_get_device_id(device)));
+	if (lattice_device_get_is_current(device))
+		adopt(li, span("dim", "this session"));
+	else if (lattice_device_get_blocked(device))
+		adopt(li, span("error", "blocked"));
+	else if (!verified && lattice_device_get_has_keys(device))
+	{
+		g_autofree gchar *vals = vals_one("device", lattice_device_get_device_id(device));
+
+		adopt(li, action_button("Verify", NULL, "/verify", vals, "#security", NULL));
+	}
+	else if (!verified)
+		adopt(li, span("dim", "not verified"));
+	return li;
+}
+
+/**
+ * lattice_web_render_security:
+ * @self: the backend
+ * @pane: %TRUE for the whole chat pane (with its heading), %FALSE for
+ *   the refreshable part only
+ *
+ * Security & Privacy: the library's summary, this session's
+ * fingerprint, a verification in progress (an incoming request, or one
+ * of our sessions being verified), and our sessions with Verify.  What
+ * shows or asks for a secret (recovery key, passphrase, reset) is not
+ * here: those stay in the desktop and terminal apps, where the key is
+ * shown once and wiped.
+ *
+ * Returns: (transfer full): the HTML
+ */
+gchar *
+lattice_web_render_security(
+	LatticeWebBackend *self,
+	gboolean           pane
+){
+	HtmxDiv *part;
+	LatticeSecurityCenter *security;
+	g_autofree gchar *summary = NULL;
+	g_autofree gchar *html = NULL;
+
+	part = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(part), "security");
+	dress(part, "security", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-get", "/security?part=1");
+	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-trigger", "lattice-refresh");
+	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-swap", "outerHTML");
+
+	security = lattice_app_get_security(self->app);
+	if (security == NULL)
+		adopt(part, dress(htmx_p_new(), "placeholder", "Sign in to use end-to-end encryption."));
+	else
+	{
+		/* the summary and this session */
+		summary = lattice_security_center_dup_summary(security);
+		adopt(part, dress(htmx_p_new(), lattice_security_center_needs_verification(security) ||
+		                              lattice_security_center_needs_setup(security) ? "summary warning" : "summary",
+		                  summary));
+		if (lattice_security_center_get_fingerprint(security) != NULL)
+		{
+			HtmxP *p = htmx_p_new();
+
+			adopt(p, span("field-label", "This session's fingerprint "));
+			adopt(p, dress(htmx_code_new(), "fingerprint", lattice_security_center_get_fingerprint(security)));
+			adopt(part, p);
+		}
+		if (lattice_security_center_needs_setup(security) || lattice_security_center_needs_verification(security))
+			adopt(part, dress(htmx_p_new(), "dim",
+			                  "Recovery (setting it up, entering the key) is done in the desktop or terminal app: "
+			                  "a recovery key is never shown in a browser."));
+
+		/* a verification in progress */
+		if (self->verify != NULL)
+			adopt(part, verification_card(self->verify));
+
+		/* our sessions */
+		{
+			HtmxSection *sessions = htmx_section_new();
+			HtmxUl *list = htmx_ul_new();
+			GListModel *devices = lattice_security_center_get_devices(security, NULL);
+			guint n = devices != NULL ? g_list_model_get_n_items(devices) : 0;
+			g_autofree gchar *heading = g_strdup_printf("Sessions (%u)", n);
+			guint i;
+
+			dress(sessions, "card", NULL);
+			adopt(sessions, dress(htmx_h3_new(), NULL, heading));
+			dress(list, "sessions", NULL);
+			for (i = 0; i < n; i++)
+			{
+				g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, i);
+
+				adopt(list, session_row(device));
+			}
+			adopt(sessions, list);
+			adopt(part, sessions);
+		}
+	}
+	if (!pane)
+		return finish(part);
+
+	/* the whole pane: it takes the chat pane's place */
+	{
+		HtmxMain *chat = htmx_main_new();
+		HtmxHeader *header = htmx_header_new();
+		HtmxDiv *body = htmx_div_new();
+
+		htmx_element_set_id(HTMX_ELEMENT(chat), "chat");
+		dress(chat, "chat security-page", NULL);
+		dress(header, "chat-header", NULL);
+		adopt(header, dress(htmx_h2_new(), NULL, "Security & Privacy"));
+		adopt(chat, header);
+		dress(body, "chat-body", NULL);
+		adopt(body, part);
+		adopt(chat, body);
+		return finish(chat);
+	}
 }
 
 /* ── the gates: token, app lock, passphrase, sign-in ─────────────────── */

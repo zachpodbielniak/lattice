@@ -190,6 +190,121 @@ handle_timeline(
 	return lattice_web_html(lattice_web_render_timeline(self, room_id));
 }
 
+/* ── Security & Privacy ──────────────────────────────────────────────── */
+
+/* GET /security: the pane (part=1: the refreshable part only). */
+static HtmxResponse *
+handle_security(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	gboolean part;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	part = g_strcmp0(htmx_request_get_query_param(request, "part"), "1") == 0;
+	return lattice_web_html(lattice_web_render_security(self, !part));
+}
+
+/* The security part with @error (if any) as its notice. */
+static HtmxResponse *
+security_part(
+	LatticeWebBackend *self,
+	const GError      *error
+){
+	if (error != NULL)
+		lattice_web_set_status(self, error->message);
+	return lattice_web_html(lattice_web_render_security(self, FALSE));
+}
+
+/*
+ * handle_verify:
+ *
+ * POST /verify (device=ID): verify another of our own sessions.  Other
+ * people are verified from their request (or from the desktop and
+ * terminal apps); the web frontend starts flows with our sessions only.
+ */
+static HtmxResponse *
+handle_verify(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeSecurityCenter *security;
+	const gchar *device_id;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeVerificationSession) session = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	security = lattice_app_get_security(self->app);
+	device_id = lattice_web_valid_id(param(request, "device"));
+	if (security == NULL || device_id == NULL)
+		return not_found();
+	session = lattice_security_center_verify_device(security, lattice_security_center_get_user_id(security),
+	                                                device_id, &error);
+	if (session != NULL)
+		lattice_web_set_verification(self, session);
+	return security_part(self, error);
+}
+
+/*
+ * handle_verification:
+ *
+ * POST /verification (action=accept|sas|match|mismatch|cancel|close):
+ * one step of the verification the pane shows.  A step the state does
+ * not allow is the library's error, shown as the notice.
+ */
+static HtmxResponse *
+handle_verification(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeVerificationSession *v;
+	const gchar *action;
+	g_autoptr(GError) error = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	v = self->verify;
+	action = param(request, "action");
+	if (v == NULL || action == NULL)
+		return not_found();
+	if (g_strcmp0(action, "accept") == 0)
+		(void)lattice_verification_session_accept(v, &error);
+	else if (g_strcmp0(action, "sas") == 0)
+		(void)lattice_verification_session_start_sas(v, &error);
+	else if (g_strcmp0(action, "match") == 0)
+		(void)lattice_verification_session_confirm(v, &error);
+	else if (g_strcmp0(action, "mismatch") == 0)
+		lattice_verification_session_mismatch(v);
+	else if (g_strcmp0(action, "cancel") == 0)
+		lattice_verification_session_cancel(v);
+	else if (g_strcmp0(action, "close") == 0)
+	{
+		if (!lattice_verification_session_is_finished(v))
+			lattice_verification_session_cancel(v);
+		lattice_web_set_verification(self, NULL);
+	}
+	else
+		return not_found();
+	return security_part(self, error);
+}
+
 /* ── media ───────────────────────────────────────────────────────────── */
 
 /* One /media request waiting for the library's download. */
@@ -1027,6 +1142,9 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/chat", handle_chat, self);
 	htmx_router_get(router, "/timeline", handle_timeline, self);
 	htmx_router_get(router, "/media", handle_media, self);
+	htmx_router_get(router, "/security", handle_security, self);
+	htmx_router_post(router, "/verify", handle_verify, self);
+	htmx_router_post(router, "/verification", handle_verification, self);
 	htmx_router_post(router, "/send", handle_send, self);
 	htmx_router_post(router, "/reply", handle_reply, self);
 	htmx_router_post(router, "/edit", handle_edit, self);

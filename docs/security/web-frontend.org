@@ -26,6 +26,8 @@ The web frontend ([[file:../frontends/web.org][frontends/web.org]]) is an HTTP s
 | a sender's file served as a page of this origin (stored XSS through an HTML or SVG "image") | =/media= sniffs the bytes: only magic-checked PNG, JPEG, GIF and WebP are =inline=; everything else is =application/octet-stream= with =attachment=, plus =nosniff= | =/web/media= |
 | header injection through a file name | the plain =filename= keeps =[A-Za-z0-9._-]= only; =filename*= is percent-encoded | =/web/media= |
 | the frontend as a proxy for any media (fetching an =mxc= the page never showed) | =/media= takes a room and an event of that room's timeline; the one address it accepts (=inline=, a custom emoji) must appear verbatim in that event's sanitized HTML | =/web/media= |
+| a recovery key or passphrase in a page (history, screen capture, extensions) | the security pane verifies with emoji only; recovery setup and entry stay in the desktop and terminal apps | =/web/security= |
+| a verification step forged by another site | =/verify= and =/verification= are POSTs behind the guard (session, CSRF token, Origin) | =/web/security= |
 | decrypted media left in the browser's disk cache | =Cache-Control: no-store= on every answer, media included | =/web/media=, =/web/security-headers= |
 
 * What it does not protect
