@@ -69,6 +69,7 @@ The result, a =LatticeHomeserver=, carries the base URL and the login types of =
 3. The account's SQLCipher store is opened, the =MatrixClient= made and the session (tokens included) saved in the secret store under the user id.
 4. The account joins the list, becomes active and =accounts.yaml= is written; the profile is fetched, the encrypted media cache enabled and the sync bridge built.
 5. The account's =MatrixCryptoMachine= is made with the policy from =security.share_keys_with= / =security.accept_forwarded_keys= and started (device and one-time keys uploaded on the first start of a device); sync starts once it is up — or failed, in which case the account works without encryption and its =LatticeSecurityCenter= says why ([[file:../e2ee-ux/index.org][e2ee-ux]]).
+6. The first sync loads in steps without blocking the frontends (sliding sync asks for 20 rooms, then 100 per request; matrix-glib applies rooms in chunks between which the main loop runs) and reports its progress: =LatticeAccount:sync-loading=, =:sync-rooms-loaded=, =:sync-rooms-total=, =lattice_account_get_sync_fraction()= and the status line =:sync-status= ("Syncing 120 of 400 rooms"), mirrored by =LatticeApp:sync-status= and =:sync-fraction= for the active account; =sync-state= is =SYNCING= until the load is done. See [[file:../architecture/index.org][architecture]] ("The first sync after signing in"). Tests: =/account/sync-progress=.
 
 * Account administration
 

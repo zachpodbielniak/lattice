@@ -687,9 +687,13 @@ draw(
 	/* the status line */
 	account = lattice_app_get_account_label(self->app);
 	room = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
+	/* while the first sync loads, the library's line ("Syncing 120 of 400
+	 * rooms") stands in for the connection state */
 	left = g_strdup_printf(" %s \xe2\x94\x82 %s \xe2\x94\x82 %s%s \xe2\x94\x82 %s",
 	                       account != NULL ? account : "not signed in",
-	                       lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)),
+	                       lattice_app_get_sync_status(self->app) != NULL
+	                       ? lattice_app_get_sync_status(self->app)
+	                       : lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)),
 	                       room != NULL ? lattice_room_list_item_get_name(room) : "no room",
 	                       self->thread_root != NULL ? " \xe2\x96\xb8 thread" : "",
 	                       lattice_theme_get_label(theme));

@@ -543,6 +543,7 @@ lattice_tui_accounts_start(
 	g_signal_connect(self->app, "rooms-changed", G_CALLBACK(on_app_rooms_changed), self);
 	g_signal_connect(self->app, "notify::active-account", G_CALLBACK(on_active_account), self);
 	g_signal_connect(self->app, "notify::sync-state", G_CALLBACK(on_sync_state), self);
+	g_signal_connect(self->app, "notify::sync-status", G_CALLBACK(on_sync_state), self);
 	if (lattice_app_get_demo(self->app))
 		return;
 
@@ -1184,7 +1185,9 @@ draw_accounts(
 		gshort pair = sel ? PAIR_POPUP_SEL : PAIR_POPUP;
 
 		line = g_strdup_printf("%s %s", account == active ? "\xe2\x97\x8f" : " ", label);
-		state = g_strdup_printf("  %s%s%s", lattice_sync_state_get_label(lattice_account_get_sync_state(account)),
+		state = g_strdup_printf("  %s%s%s", lattice_account_get_sync_status(account) != NULL
+		                                    ? lattice_account_get_sync_status(account)
+		                                    : lattice_sync_state_get_label(lattice_account_get_sync_state(account)),
 		                        lattice_account_get_error(account) != NULL ? " \xe2\x80\x94 " : "",
 		                        lattice_account_get_error(account) != NULL ? lattice_account_get_error(account) : "");
 		lattice_tui_fill(row, x + 1, 2, w - 2, pair);

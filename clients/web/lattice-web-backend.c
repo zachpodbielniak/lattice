@@ -1058,6 +1058,8 @@ web_run(
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect(app, "notify::sync-state", G_CALLBACK(on_app_notify), self)));
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
+		g_signal_connect(app, "notify::sync-status", G_CALLBACK(on_app_notify), self)));
+	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect(app, "notify::active-account", G_CALLBACK(on_app_notify), self)));
 	lattice_web_accounts_start(self);
 	self->idle_id = g_timeout_add_seconds(5, check_idle, self);

@@ -57,6 +57,8 @@ enum
 	PROP_DEMO,
 	PROP_SYNC_STATE,
 	PROP_ACTIVE_ACCOUNT,
+	PROP_SYNC_STATUS,
+	PROP_SYNC_FRACTION,
 	N_PROPS
 };
 
@@ -179,6 +181,12 @@ lattice_app_get_property(
 	case PROP_SYNC_STATE:
 		g_value_set_enum(value, lattice_app_get_sync_state(self));
 		break;
+	case PROP_SYNC_STATUS:
+		g_value_set_string(value, lattice_app_get_sync_status(self));
+		break;
+	case PROP_SYNC_FRACTION:
+		g_value_set_double(value, lattice_app_get_sync_fraction(self));
+		break;
 	case PROP_ACTIVE_ACCOUNT:
 		g_value_set_object(value, lattice_app_get_active_account(self));
 		break;
@@ -281,6 +289,24 @@ lattice_app_class_init(
 	 */
 	props[PROP_ACTIVE_ACCOUNT] = g_param_spec_object("active-account", NULL, NULL, G_TYPE_OBJECT,
 	                                                 G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * LatticeApp:sync-status:
+	 *
+	 * The active account's first-sync status line ("Syncing 120 of 400
+	 * rooms"), or %NULL when nothing loads.
+	 */
+	props[PROP_SYNC_STATUS] = g_param_spec_string("sync-status", NULL, NULL, NULL,
+	                                              G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * LatticeApp:sync-fraction:
+	 *
+	 * The active account's first-sync progress, 0.0 to 1.0, or -1.0 when
+	 * nothing loads (lattice_account_get_sync_fraction()).
+	 */
+	props[PROP_SYNC_FRACTION] = g_param_spec_double("sync-fraction", NULL, NULL, -1.0, 1.0, -1.0,
+	                                                G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -754,6 +780,49 @@ lattice_app_get_sync_state(
 		return LATTICE_SYNC_STATE_OFFLINE;
 	account = lattice_account_manager_get_active(self->accounts);
 	return (account != NULL) ? lattice_account_get_sync_state(account) : LATTICE_SYNC_STATE_SIGNED_OUT;
+}
+
+/**
+ * lattice_app_get_sync_status:
+ * @self: a #LatticeApp
+ *
+ * What the status line says while the active account's first sync loads
+ * (lattice_account_get_sync_status()): "Syncing 120 of 400 rooms".
+ *
+ * Returns: (transfer none) (nullable): the line, or %NULL when nothing
+ *   loads (signed out, the demo, or up to date)
+ */
+const gchar *
+lattice_app_get_sync_status(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->demo != NULL)
+		return NULL;
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_sync_status(account) : NULL;
+}
+
+/**
+ * lattice_app_get_sync_fraction:
+ * @self: a #LatticeApp
+ *
+ * Returns: the active account's first-sync progress, 0.0 to 1.0, or
+ *   -1.0 when nothing loads
+ */
+gdouble
+lattice_app_get_sync_fraction(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), -1.0);
+	if (self->demo != NULL)
+		return -1.0;
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_sync_fraction(account) : -1.0;
 }
 
 /**
@@ -1302,6 +1371,28 @@ on_account_sync_state(
 }
 
 static void
+on_account_sync_status(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	g_object_notify_by_pspec(G_OBJECT(user_data), props[PROP_SYNC_STATUS]);
+}
+
+static void
+on_account_sync_fraction(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	g_object_notify_by_pspec(G_OBJECT(user_data), props[PROP_SYNC_FRACTION]);
+}
+
+static void
 on_account_rooms_changed(
 	LatticeAccount *account,
 	gpointer        user_data
@@ -1340,11 +1431,18 @@ on_active_account_changed(
 	if (active != NULL)
 	{
 		g_signal_connect(active, "notify::sync-state", G_CALLBACK(on_account_sync_state), self);
+		g_signal_connect(active, "notify::sync-status", G_CALLBACK(on_account_sync_status), self);
+		/* the fraction moves with any of these */
+		g_signal_connect(active, "notify::sync-loading", G_CALLBACK(on_account_sync_fraction), self);
+		g_signal_connect(active, "notify::sync-rooms-loaded", G_CALLBACK(on_account_sync_fraction), self);
+		g_signal_connect(active, "notify::sync-rooms-total", G_CALLBACK(on_account_sync_fraction), self);
 		g_signal_connect(active, "rooms-changed", G_CALLBACK(on_account_rooms_changed), self);
 		g_signal_connect(active, "incoming-call", G_CALLBACK(on_account_incoming_call), self);
 	}
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE_ACCOUNT]);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATE]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATUS]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_FRACTION]);
 	if (self->demo == NULL)
 		g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
 }

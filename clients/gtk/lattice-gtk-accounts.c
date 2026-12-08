@@ -436,6 +436,8 @@ lattice_gtk_accounts_start(
 	g_signal_connect_object(self->app, "rooms-changed", G_CALLBACK(on_rooms_changed), self, 0);
 	g_signal_connect_object(self->app, "notify::active-account", G_CALLBACK(on_active_account), self, 0);
 	g_signal_connect_object(self->app, "notify::sync-state", G_CALLBACK(on_sync_state), self, 0);
+	g_signal_connect_object(self->app, "notify::sync-status", G_CALLBACK(on_sync_state), self, 0);
+	g_signal_connect_object(self->app, "notify::sync-fraction", G_CALLBACK(on_sync_state), self, 0);
 	if (lattice_app_get_demo(self->app))
 		return;
 

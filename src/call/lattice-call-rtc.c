@@ -993,6 +993,39 @@ on_left(
 
 /* ── LatticeCallRtc ──────────────────────────────────────────────────── */
 
+/*
+ * media_init:
+ *
+ * GStreamer and MatrixRTC's elements, started on first use: joining a
+ * call, listing devices or sharing the screen.  Watching a room's call
+ * memberships (every joined room has a LatticeCallRtc) needs neither, and
+ * starting GStreamer scans its plugin registry, which took most of a
+ * second on the main loop during the first sync of an account with
+ * nothing cached.  The answer is remembered; a failure is reported to the
+ * action that needed media, not logged per room.
+ */
+static gboolean
+media_init(
+	GError **error
+){
+	static gsize inited = 0;
+	static gboolean ok = FALSE;
+
+	if (g_once_init_enter(&inited))
+	{
+		g_autoptr(GError) local_error = NULL;
+
+		ok = matrix_rtc_init(&local_error);
+		if (!ok)
+			g_warning("calls: MatrixRTC is unavailable: %s", local_error->message);
+		g_once_init_leave(&inited, 1);
+	}
+	if (!ok)
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Calls are unavailable: GStreamer could not be started");
+	return ok;
+}
+
 LatticeCallRtc *
 lattice_call_rtc_new(
 	LatticeCall    *call,
@@ -1000,21 +1033,8 @@ lattice_call_rtc_new(
 	MatrixClient   *client,
 	MatrixRoom     *room
 ){
-	static gsize inited = 0;
-	static gboolean ok = FALSE;
 	LatticeCallRtc *self;
 
-	if (g_once_init_enter(&inited))
-	{
-		g_autoptr(GError) error = NULL;
-
-		ok = matrix_rtc_init(&error);
-		if (!ok)
-			g_warning("calls: MatrixRTC is unavailable: %s", error->message);
-		g_once_init_leave(&inited, 1);
-	}
-	if (!ok)
-		return NULL;
 	self = g_new0(LatticeCallRtc, 1);
 	self->call = call;
 	g_weak_ref_init(&self->account, account);
@@ -1079,8 +1099,17 @@ lattice_call_rtc_join(
 	GTask             *task
 ){
 	LatticeCall *call;
+	GError *init_error;
 
 	call = self->call;
+	init_error = NULL;
+	if (!media_init(&init_error))
+	{
+		lattice_call_set_state_internal(call, LATTICE_CALL_STATE_FAILED, init_error->message);
+		g_task_return_error(task, init_error);
+		g_object_unref(task);
+		return;
+	}
 	drop_call(self);
 	g_clear_pointer(&self->end_message, g_free);
 	self->rtc = matrix_rtc_call_new(self->client, self->room, machine_of(self));
@@ -1236,7 +1265,15 @@ lattice_call_rtc_start_screen_share(
 	GTask          *task
 ){
 	g_autoptr(GstElementFactory) pipewire = NULL;
+	GError *error;
 
+	error = NULL;
+	if (!media_init(&error))
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
 	if (self->rtc == NULL || matrix_rtc_call_get_state(self->rtc) != MATRIX_RTC_CALL_STATE_CONNECTED)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Join the call before sharing your screen");
@@ -1304,6 +1341,8 @@ lattice_call_rtc_list_devices(
 	GList *devices;
 	GList *l;
 
+	if (!media_init(NULL))
+		return;   /* no GStreamer: no devices to offer */
 	want_audio = lattice_config_get_string(self->call->config, "calls.audio_device");
 	want_video = lattice_config_get_string(self->call->config, "calls.video_device");
 	monitor = gst_device_monitor_new();

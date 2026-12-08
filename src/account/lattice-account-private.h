@@ -351,6 +351,15 @@ lattice_loopback_free(
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeLoopback, lattice_loopback_free)
 
+/* The first-sync status line (LatticeAccount:sync-status), or NULL. */
+G_GNUC_INTERNAL gchar *
+lattice_account_sync_status_label_internal(
+	gboolean        loading,
+	MatrixSyncStage stage,
+	guint           loaded,
+	guint           total
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ACCOUNT_PRIVATE_H */

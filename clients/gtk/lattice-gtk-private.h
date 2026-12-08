@@ -90,6 +90,7 @@ struct _LatticeGtkBackend
 
 	/* sidebar */
 	GtkWidget           *sidebar_title;
+	GtkWidget           *sync_bar;         /* first-sync progress, under the header */
 	GtkWidget           *room_stack;
 	GtkWidget           *room_search;
 	GtkListView         *room_view;
