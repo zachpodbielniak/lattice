@@ -40,6 +40,7 @@
 #include "render/lattice-blurhash.h"
 #include "render/lattice-emoji.h"
 #include "render/lattice-location.h"
+#include "render/lattice-spell.h"
 #include "model/lattice-chat-run.h"
 #include "model/lattice-follow.h"
 #include "model/lattice-event-data.h"

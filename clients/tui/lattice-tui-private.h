@@ -288,6 +288,13 @@ struct _LatticeTuiBackend
 	gchar                  *export_confirm;  /* the library's plaintext question */
 	gboolean                export_busy;
 
+	/* spell checking (composer.spellcheck; lattice-tui-composer.c) */
+	LatticeSpellChecker    *spell;         /* lazy; NULL when off or unavailable */
+	gboolean                spell_tried;
+	gchar                 **spell_suggest; /* Alt+$: the offered words, or NULL */
+	gsize                   spell_start;   /* the word they would replace (bytes) */
+	gsize                   spell_end;
+
 	/* the app lock (lattice-tui-lock.c) */
 	GString                *lock_buf;      /* masked, wiped */
 	GString                *lock_buf2;     /* /lockpin: the repeat */

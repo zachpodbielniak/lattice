@@ -285,6 +285,151 @@ edit_externally(
 	lattice_tui_queue_redraw(self);
 }
 
+/* ── spell checking (composer.spellcheck) ──────────────────────────────── */
+
+/*
+ * spell_checker:
+ *
+ * The library's checker (enchant, the locale's language), made on first
+ * use; NULL when composer.spellcheck is off or nothing can check.
+ */
+static LatticeSpellChecker *
+spell_checker(
+	LatticeTuiBackend *self
+){
+	if (!lattice_config_get_boolean(lattice_app_get_config(self->app), "composer.spellcheck"))
+		return NULL;
+	if (self->spell == NULL && !self->spell_tried)
+	{
+		self->spell_tried = TRUE;
+		self->spell = lattice_spell_checker_new(NULL, NULL);
+	}
+	return self->spell;
+}
+
+/* Alt+$: suggestions for the misspelled word at (or before) the cursor. */
+static void
+spell_offer(
+	LatticeTuiBackend *self
+){
+	LatticeSpellChecker *checker = spell_checker(self);
+	GString *line;
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *word = NULL;
+	gsize from = 0;
+	gsize start;
+	gsize end;
+	gboolean found = FALSE;
+	guint i;
+
+	if (checker == NULL)
+	{
+		lattice_tui_set_status(self, "Spell checking is off or not available");
+		return;
+	}
+	/* the last misspelled word that starts at or before the cursor */
+	while (lattice_spell_checker_next_misspelled(checker, self->line->str, from, &start, &end) &&
+	       start <= self->cursor)
+	{
+		self->spell_start = start;
+		self->spell_end = end;
+		found = TRUE;
+		from = end;
+	}
+	if (!found)
+	{
+		lattice_tui_set_status(self, "No misspelled word here");
+		return;
+	}
+	word = g_strndup(self->line->str + self->spell_start, self->spell_end - self->spell_start);
+	g_strfreev(self->spell_suggest);
+	self->spell_suggest = lattice_spell_checker_suggest(checker, word);
+	line = g_string_new(NULL);
+	g_string_append_printf(line, "%s:", word);
+	for (i = 0; self->spell_suggest != NULL && self->spell_suggest[i] != NULL; i++)
+		g_string_append_printf(line, " %u %s", i + 1, self->spell_suggest[i]);
+	g_string_append(line, " \xc2\xb7 i ignore \xc2\xb7 Esc");
+	message = g_string_free(line, FALSE);
+	lattice_tui_set_status(self, message);
+}
+
+/* The key after Alt+$: a digit replaces, i ignores, anything else closes. */
+static void
+spell_choose(
+	LatticeTuiBackend *self,
+	wint_t             ch
+){
+	guint n = (self->spell_suggest != NULL) ? g_strv_length(self->spell_suggest) : 0;
+
+	if (ch >= '1' && ch <= '9' && (guint)(ch - '1') < n && self->spell_end <= self->line->len)
+	{
+		const gchar *with = self->spell_suggest[ch - '1'];
+
+		g_string_erase(self->line, (gssize)self->spell_start, (gssize)(self->spell_end - self->spell_start));
+		g_string_insert(self->line, (gssize)self->spell_start, with);
+		self->cursor = self->spell_start + strlen(with);
+	}
+	else if (ch == 'i' && self->spell != NULL && self->spell_end <= self->line->len)
+	{
+		g_autofree gchar *word = g_strndup(self->line->str + self->spell_start, self->spell_end - self->spell_start);
+
+		lattice_spell_checker_ignore_word(self->spell, word);
+	}
+	g_clear_pointer(&self->spell_suggest, g_strfreev);
+}
+
+/* Screen columns of line[from, to) as the composer draws it (⏎ is one). */
+static gint
+line_cols(
+	const gchar *from,
+	const gchar *to
+){
+	const gchar *p;
+	gint cols = 0;
+
+	for (p = from; p < to && *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+		gint w = (c == '\n') ? 1 : wcwidth((wchar_t)c);
+
+		if (w > 0)
+			cols += w;
+	}
+	return cols;
+}
+
+/* Underlines the misspelled words on the composer line. */
+static void
+spell_underline(
+	LatticeTuiBackend *self,
+	gint               y,
+	gint               x,
+	gint               avail,
+	gint               skip
+){
+	LatticeSpellChecker *checker = spell_checker(self);
+	const gchar *text = self->line->str;
+	gsize from = 0;
+	gsize start;
+	gsize end;
+
+	if (checker == NULL)
+		return;
+	while (lattice_spell_checker_next_misspelled(checker, text, from, &start, &end))
+	{
+		gint col = line_cols(text, text + start) - skip;
+		g_autofree gchar *word = g_strndup(text + start, end - start);
+
+		from = end;
+		/* the word under the cursor is still being typed */
+		if (self->cursor >= start && self->cursor <= end)
+			continue;
+		if (col < 0 || col >= avail)
+			continue;
+		lattice_tui_draw_text(y, x + col, avail - col, word, A_UNDERLINE, PAIR_ERROR);
+	}
+}
+
 gboolean
 lattice_tui_composer_key(
 	LatticeTuiBackend *self,
@@ -292,6 +437,17 @@ lattice_tui_composer_key(
 	gboolean           function_key,
 	gboolean           alt
 ){
+	/* the key after Alt+$ picks a suggestion */
+	if (self->spell_suggest != NULL)
+	{
+		spell_choose(self, function_key ? 0 : ch);
+		return TRUE;
+	}
+	if (alt && !function_key && ch == '$')
+	{
+		spell_offer(self);
+		return TRUE;
+	}
 	/* the completion popup has the keys it needs while open */
 	if (completion_open(self))
 	{
@@ -538,6 +694,7 @@ lattice_tui_composer_draw(
 		shown = g_string_free(g_steal_pointer(&visible), FALSE);
 	}
 	lattice_tui_draw_text(y, x + 1 + prompt_w, avail, shown, A_NORMAL, PAIR_COMPOSER);
+	spell_underline(self, y, x + 1 + prompt_w, avail, skip);
 	return x + 1 + prompt_w + cursor_col - skip;
 }
 

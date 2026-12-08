@@ -1301,6 +1301,10 @@ lattice_gtk_chat_free(
 	g_clear_object(&chat->follow);
 	g_clear_object(&chat->completion);
 	g_clear_object(&chat->completion_items);
+	if (chat->spelling_id != 0 && chat->backend->app != NULL)
+		g_signal_handler_disconnect(lattice_app_get_config(chat->backend->app), chat->spelling_id);
+	chat->spelling_id = 0;
+	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
 	g_ptr_array_unref(chat->attachments);
 	g_free(chat);

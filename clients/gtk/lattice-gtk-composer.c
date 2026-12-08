@@ -27,6 +27,10 @@
 
 #include "lattice-gtk-private.h"
 
+#ifdef LATTICE_HAVE_LIBSPELLING
+#include <libspelling.h>
+#endif
+
 #include <glib/gstdio.h>
 #include <string.h>
 
@@ -663,6 +667,64 @@ edit_externally(
 	lattice_editor_edit_async(lattice_app_get_config(chat->backend->app), text, NULL, on_editor_done, job);
 }
 
+/* ── the text view, spell-checked where libspelling is available ─────── */
+
+#ifdef LATTICE_HAVE_LIBSPELLING
+static void
+on_spellcheck_option(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	if (chat->spelling != NULL)
+		spelling_text_buffer_adapter_set_enabled(SPELLING_TEXT_BUFFER_ADAPTER(chat->spelling),
+		                                         lattice_config_get_boolean(config, "composer.spellcheck"));
+}
+#endif
+
+/*
+ * composer_view:
+ *
+ * The composer's text view.  With libspelling (SPELL=1, GTK_SPELLING) it
+ * is a GtkSourceView on a GtkSourceBuffer (no highlighting, no style
+ * scheme, so it looks like a plain text view) with libspelling's adapter:
+ * misspelled words underlined, suggestions and "add to dictionary" in
+ * the context menu, on while composer.spellcheck is.
+ */
+static GtkTextView *
+composer_view(
+	LatticeGtkChat *chat
+){
+#ifdef LATTICE_HAVE_LIBSPELLING
+	GtkSourceBuffer *source;
+	GtkWidget *view;
+	SpellingTextBufferAdapter *adapter;
+	LatticeConfig *config = lattice_app_get_config(chat->backend->app);
+
+	source = gtk_source_buffer_new(NULL);
+	gtk_source_buffer_set_highlight_syntax(source, FALSE);
+	gtk_source_buffer_set_highlight_matching_brackets(source, FALSE);
+	gtk_source_buffer_set_style_scheme(source, NULL);
+	view = gtk_source_view_new_with_buffer(source);
+	adapter = spelling_text_buffer_adapter_new(source, spelling_checker_get_default());
+	g_object_unref(source);
+	gtk_text_view_set_extra_menu(GTK_TEXT_VIEW(view), spelling_text_buffer_adapter_get_menu_model(adapter));
+	gtk_widget_insert_action_group(view, "spelling", G_ACTION_GROUP(adapter));
+	spelling_text_buffer_adapter_set_enabled(adapter, lattice_config_get_boolean(config, "composer.spellcheck"));
+	g_clear_object(&chat->spelling);
+	chat->spelling = G_OBJECT(adapter);
+	/* disconnected in lattice_gtk_chat_free() */
+	chat->spelling_id = g_signal_connect(config, "changed::composer.spellcheck", G_CALLBACK(on_spellcheck_option),
+	                                     chat);
+	return GTK_TEXT_VIEW(view);
+#else
+	(void)chat;
+	return GTK_TEXT_VIEW(gtk_text_view_new());
+#endif
+}
+
 /* ── keys ────────────────────────────────────────────────────────────── */
 
 static gboolean
@@ -956,7 +1018,7 @@ lattice_gtk_composer_new(
 	/* "New poll" and "Share location" (lattice-gtk-poll.c) */
 	lattice_gtk_poll_composer_buttons(chat, row);
 
-	chat->text = GTK_TEXT_VIEW(gtk_text_view_new());
+	chat->text = composer_view(chat);
 	chat->buffer = g_object_ref(gtk_text_view_get_buffer(chat->text));
 	gtk_text_view_set_wrap_mode(chat->text, GTK_WRAP_WORD_CHAR);
 	gtk_text_view_set_top_margin(chat->text, 7);

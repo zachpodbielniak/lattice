@@ -1424,6 +1424,8 @@ lattice_tui_backend_finalize(
 	g_string_free(self->lock_buf, TRUE);
 	g_string_free(self->lock_buf2, TRUE);
 	g_free(self->lock_error);
+	g_clear_object(&self->spell);
+	g_strfreev(self->spell_suggest);
 	g_string_free(self->login_pass, TRUE);
 	g_string_free(self->pass1, TRUE);
 	g_string_free(self->pass2, TRUE);

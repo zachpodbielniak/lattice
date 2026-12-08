@@ -41,6 +41,7 @@
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
 | =lattice-blurhash.h= | =src/render/= | BlurHash validate, decode, average colour, encode |
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
+| =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
 | =lattice-follow.h= | =src/model/= | =LatticeFollow= |
@@ -549,6 +550,19 @@ Final, live =GObject= per poll (MSC3381), made by its source (the sync bridge fr
 | =lattice_poll_check_new(question, answers, max, error)= | a new poll's validity (=LATTICE_POLL_MIN_ANSWERS= .. =_MAX_ANSWERS=, =_MAX_QUESTION=, =_MAX_ANSWER=) |
 
 =LatticePollAction= (=START=, =VOTE=, =END=) is the first argument of =LatticeChatController::poll=. =lattice_timeline_item_get_poll()=, =lattice_timeline_model_set_poll()= / =_lookup_poll()= tie polls to rows. Details: [[file:../models/polls-location.org][polls-location.org]].
+
+* lattice-spell.h — LatticeSpellChecker
+
+=composer.spellcheck= for composers that draw their own text (the terminal; the GTK composer is a =GtkSourceView= with libspelling's =SpellingTextBufferAdapter=). A thin layer over enchant-2 (=SPELL=1=, auto-detected); without it the checker cannot be made (=NOT_SUPPORTED=) and the API stays.
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_spell_is_supported()=, =lattice_spell_list_languages()= | enchant compiled in; installed dictionaries (sorted tags) |
+| =lattice_spell_checker_new(language, error)= | =NULL= follows the locale, then =en_US=; tags are letters, digits, =_= and =-= only (=INVALID=); =NOT_FOUND= without that dictionary |
+| =lattice_spell_checker_check_word(word)= | empty, overlong (> =LATTICE_SPELL_MAX_WORD= bytes) or non-UTF-8 words count as right |
+| =lattice_spell_checker_next_misspelled(text, from, &start, &end)= | byte ranges for underlining; never checked: links, =@mentions=, =#rooms=, =!room= ids, =:shortcodes:=, a leading =/command=, =`inline code`=, e-mail addresses, words touching digits |
+| =lattice_spell_checker_suggest(word)= | at most =LATTICE_SPELL_MAX_SUGGESTIONS= (8) |
+| =lattice_spell_checker_ignore_word(word)= | for this checker's life only: nothing is written to the personal word list |
 
 * lattice-location.h — LatticeLocation and LatticeLiveLocation
 

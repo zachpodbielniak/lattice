@@ -140,14 +140,22 @@ QRENCODE ?= $(shell pkg-config --exists $(QRENCODE_PKG_DEPS) 2>/dev/null && echo
 ZBAR_PKG_DEPS = zbar
 ZBAR ?= $(shell pkg-config --exists $(ZBAR_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
-OPT_PKG_DEPS = $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(ZBAR)),$(ZBAR_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
+# SPELL=0|1  spell checking: liblattice's checker over enchant-2 (the
+#            terminal composer underlines misspelled words); the GTK
+#            composer uses libspelling-1 (GtkSourceView) when GTK=1 and it
+#            is installed.  Auto-detected from enchant-2.
+SPELL_PKG_DEPS = enchant-2
+SPELL ?= $(shell pkg-config --exists $(SPELL_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+
+OPT_PKG_DEPS = $(if $(filter 1,$(SPELL)),$(SPELL_PKG_DEPS)) $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(ZBAR)),$(ZBAR_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
                $(if $(filter 1,$(ARCHIVE)),$(ARCHIVE_PKG_DEPS))
 OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG_DEPS) 2>/dev/null)) \
                $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
                $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1) \
                $(if $(filter 1,$(QRENCODE)),-DLATTICE_HAVE_QRENCODE=1) \
                $(if $(filter 1,$(ZBAR)),-DLATTICE_HAVE_ZBAR=1) \
-               $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1)
+               $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1) \
+               $(if $(filter 1,$(SPELL)),-DLATTICE_HAVE_SPELL=1)
 OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
 
 # suet resolves the Tallow runtime's functions with g_module_open(NULL),
@@ -183,11 +191,21 @@ else
     GST := 0
 endif
 
+# The GTK composer's spell checking (libspelling-1, on a GtkSourceBuffer):
+# with SPELL=1, GTK=1 and libspelling installed.
+GTK_SPELLING_PKG_DEPS = libspelling-1
+ifeq ($(GTK)$(SPELL),11)
+    GTK_SPELLING := $(shell pkg-config --exists $(GTK_SPELLING_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+else
+    GTK_SPELLING := 0
+endif
+
 CLIENT_PKG_DEPS = $(if $(filter 1,$(GTK)),$(GTK_PKG_DEPS)) $(if $(filter 1,$(TUI)),$(TUI_PKG_DEPS)) \
-                  $(if $(filter 1,$(GST)),$(GST_PKG_DEPS))
+                  $(if $(filter 1,$(GST)),$(GST_PKG_DEPS)) $(if $(filter 1,$(GTK_SPELLING)),$(GTK_SPELLING_PKG_DEPS))
 CLIENT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CLIENT_PKG_DEPS) 2>/dev/null)) \
                   $(if $(filter 1,$(GTK)),-DLATTICE_HAVE_GTK=1) $(if $(filter 1,$(TUI)),-DLATTICE_HAVE_TUI=1) \
-                  $(if $(filter 1,$(GST)),-DLATTICE_HAVE_GST=1)
+                  $(if $(filter 1,$(GST)),-DLATTICE_HAVE_GST=1) \
+                  $(if $(filter 1,$(GTK_SPELLING)),-DLATTICE_HAVE_LIBSPELLING=1)
 CLIENT_LIBS    := $(shell pkg-config --libs $(CLIENT_PKG_DEPS) 2>/dev/null)
 
 # ── Library and binary names ───────────────────────────────────────────

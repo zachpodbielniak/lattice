@@ -173,6 +173,8 @@ struct _LatticeGtkChat
 	GPtrArray                 *attachments;     /* local paths */
 	GtkTextView               *text;
 	GtkTextBuffer             *buffer;          /* ref: outlives the window for the last draft */
+	GObject                   *spelling;        /* SpellingTextBufferAdapter (LIBSPELLING), or NULL */
+	gulong                     spelling_id;     /* changed::composer.spellcheck */
 	gboolean                   composer_bound;
 	gboolean                   widgets_gone;    /* the window was destroyed */
 	GtkWidget                 *placeholder;

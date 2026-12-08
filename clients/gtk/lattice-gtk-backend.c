@@ -47,6 +47,10 @@
 
 #include "lattice-gtk-private.h"
 
+#ifdef LATTICE_HAVE_LIBSPELLING
+#include <libspelling.h>
+#endif
+
 #include <stdio.h>
 #include <string.h>
 
@@ -473,6 +477,11 @@ on_activate(
 		gtk_window_present(GTK_WINDOW(self->window));
 		return;
 	}
+#ifdef LATTICE_HAVE_LIBSPELLING
+	/* the composer is a GtkSourceView with libspelling's adapter */
+	gtk_source_init();
+	spelling_init();
+#endif
 	install_css(self);
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "app.preferences", prefs_accels);
