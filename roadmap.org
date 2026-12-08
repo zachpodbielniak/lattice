@@ -79,7 +79,8 @@ On matrix-glib v0.3.1 (=MatrixCryptoMachine=: Olm/Megolm, cross-signing, secret 
 
 Remaining:
 
-- [ ] A first green =make test-integration= run against Synapse (the harness is ready; it needs the image pulled), then in CI where podman is available.
+- [X] A first green =make test-integration= run against Synapse v1.166.0: all 10 cases passed (2026-12-07). It found that matrix-glib applied encrypted edits and reactions as plain messages, fixed in matrix-glib v0.3.4.
+- [ ] Run =make test-integration= in CI where podman is available.
 - [ ] Scanning QR codes (needs a decoder such as zbar; the library already takes the payload).
 - [ ] Dehydrated devices (MSC3814; deferred in matrix-glib).
 - [ ] Device management (list, rename, delete) through a matrix-glib API instead of its HTTP/UIA helpers.
