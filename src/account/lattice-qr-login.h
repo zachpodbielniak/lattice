@@ -153,6 +153,12 @@ lattice_qr_login_render_text(
 	guint   width
 );
 
+gchar *
+lattice_qr_login_render_svg(
+	GBytes *modules,
+	guint   width
+);
+
 void
 lattice_qr_login_free_text(
 	gchar **lines

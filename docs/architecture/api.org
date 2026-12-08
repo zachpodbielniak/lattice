@@ -895,6 +895,7 @@ Sign in with QR ([[file:../e2ee-ux/index.org][e2ee-ux]], MSC4108 over the MSC438
 | =_get_account()= | the new account once a new device signed in (or the linking one) |
 | =_cancel()= | tells the other device and stops |
 | =lattice_qr_login_render_text(modules, width)= / =lattice_qr_login_free_text()= | the code as Unicode half blocks for terminals (light modules drawn); the lines are wiped when freed |
+| =lattice_qr_login_render_svg(modules, width)= | the code as SVG for web pages: a white square with a four-module quiet zone and one black path, colours as attributes (no style); free with =lattice_secret_free()= |
 | =lattice_account_check_qr_login_async()= / =_finish()= | whether the account's server offers the device authorization grant ("Link a new device" can work) |
 
 * Using it through GI

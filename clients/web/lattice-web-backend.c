@@ -1263,6 +1263,7 @@ lattice_web_backend_finalize(
 	if (self->signin_password != NULL)
 		lattice_secret_free(self->signin_password);
 	g_clear_object(&self->signin_hs);
+	g_clear_object(&self->signin_qr);
 	g_free(self->signin_idp);
 	g_free(self->signin_uri);
 	g_free(self->unlock_error);

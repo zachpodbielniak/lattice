@@ -221,7 +221,7 @@ The dehydration key and the pickle never cross lattice's code. =lattice_security
 | State | The frontend shows |
 |-------+--------------------|
 | =IDLE= | "Show a QR code" / "Scan their code" |
-| =STARTING=, =SHOWING= | the code (=_get_qr_modules()=: GTK a paintable, the terminal half blocks from =lattice_qr_login_render_text()=) |
+| =STARTING=, =SHOWING= | the code (=_get_qr_modules()=: GTK a paintable, the terminal half blocks from =lattice_qr_login_render_text()=, the web frontend SVG from =lattice_qr_login_render_svg()=) |
 | =CONNECTING= | a status line |
 | =CONFIRM_CODE= | (this side showed the code) an entry for the two digits the other device shows → =_confirm_check_code()= |
 | =SHOW_CODE= | (this side scanned) the two digits, to type on the other device |

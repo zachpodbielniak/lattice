@@ -1728,6 +1728,8 @@ session_row(
 	return li;
 }
 
+
+
 /**
  * lattice_web_render_security:
  * @self: the backend
@@ -1962,6 +1964,79 @@ page_shell(
 	return htmx_builder_render(builder);
 }
 
+/* ── sign in with a QR code ──────────────────────────────────────────── */
+
+/*
+ * qr_card:
+ *
+ * The sign-in gate while a QR sign-in runs: the library's status line,
+ * then what the state needs: the code to scan, the two digits to type,
+ * the code to approve in the other device's browser; a failure keeps
+ * its reason; Cancel (or Back) always.
+ */
+static HtmxSection *
+qr_card(
+	LatticeWebBackend *self,
+	const gchar       *csrf
+){
+	HtmxSection *card;
+	LatticeQrLogin *qr = self->signin_qr;
+	LatticeQrLoginState state = lattice_qr_login_get_state(qr);
+	const gchar *status = lattice_qr_login_get_status_text(qr);
+	HtmxForm *cancel;
+	HtmxButton *stop;
+
+	card = gate_card("Sign in with a QR code", NULL);
+	if (status != NULL)
+		adopt(card, dress(htmx_p_new(), state == LATTICE_QR_LOGIN_STATE_FAILED ? "error" : NULL, status));
+	if (self->signin_error != NULL)
+		adopt(card, dress(htmx_p_new(), "error", self->signin_error));
+	if (state == LATTICE_QR_LOGIN_STATE_SHOWING)
+	{
+		guint width = 0;
+		g_autoptr(GBytes) modules = lattice_qr_login_get_qr_modules(qr, &width);
+		gchar *svg = lattice_qr_login_render_svg(modules, width);
+
+		if (svg != NULL)
+		{
+			HtmxDiv *holder = htmx_div_new();
+
+			dress(holder, "qr-holder", NULL);
+			/* the library's markup: numbers only */
+			htmx_node_set_html_content(HTMX_NODE(holder), svg);
+			adopt(card, holder);
+			lattice_secret_free(svg);
+		}
+		adopt(card, dress(htmx_p_new(), "dim",
+		                  "On a device that is signed in (Element, lattice), choose \"Link new device\" and "
+		                  "scan this code."));
+	}
+	else if (state == LATTICE_QR_LOGIN_STATE_CONFIRM_CODE)
+	{
+		HtmxForm *form = gate_form("/signin/qr/code", csrf);
+		HtmxButton *go = htmx_button_new_with_label("Confirm");
+		HtmxLabel *wrap = field("The two digits the other device shows", HTMX_INPUT_TEXT, "code", NULL, "off");
+
+		adopt(form, wrap);
+		htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+		adopt(form, go);
+		adopt(card, form);
+	}
+	else if (state == LATTICE_QR_LOGIN_STATE_WAITING && lattice_qr_login_get_user_code(qr) != NULL)
+	{
+		g_autofree gchar *line = g_strdup_printf("Approve this device on the other one; it shows the code %s.",
+		                                         lattice_qr_login_get_user_code(qr));
+
+		adopt(card, dress(htmx_p_new(), NULL, line));
+	}
+	cancel = gate_form("/signin/qr/cancel", csrf);
+	stop = htmx_button_new_with_label(state == LATTICE_QR_LOGIN_STATE_FAILED ? "Back" : "Cancel");
+	htmx_button_set_button_type(stop, HTMX_BUTTON_SUBMIT);
+	adopt(cancel, stop);
+	adopt(card, cancel);
+	return card;
+}
+
 /*
  * lattice_web_render_token_page:
  *
@@ -2072,6 +2147,11 @@ lattice_web_render_gate(
 	card = gate_card("Sign in to Matrix", self->loaded ? NULL : "Loading stored accounts\xe2\x80\xa6");
 	if (self->signin_error != NULL)
 		adopt(card, dress(htmx_p_new(), "error", self->signin_error));
+	if (self->signin_qr != NULL)
+	{
+		g_object_unref(card);
+		return finish(qr_card(self, csrf));
+	}
 	if (self->signin_busy)
 	{
 		/* SSO or OIDC: the address to open, and a way out */
@@ -2114,7 +2194,8 @@ lattice_web_render_gate(
 	/* other ways: single sign-on and OIDC, once the server is known */
 	adopt(card, dress(htmx_h3_new(), NULL, "Other ways to sign in"));
 	if (self->signin_hs != NULL &&
-	    (lattice_homeserver_supports_sso(self->signin_hs) || lattice_homeserver_supports_oidc(self->signin_hs)))
+	    (lattice_homeserver_supports_sso(self->signin_hs) || lattice_homeserver_supports_oidc(self->signin_hs) ||
+	     lattice_homeserver_supports_qr_login(self->signin_hs)))
 	{
 		g_autofree gchar *where = g_strdup_printf("%s offers:", lattice_homeserver_get_server_name(self->signin_hs));
 
@@ -2128,6 +2209,15 @@ lattice_web_render_gate(
 			htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
 			adopt(oidc, b);
 			adopt(card, oidc);
+		}
+		if (lattice_homeserver_supports_qr_login(self->signin_hs))
+		{
+			HtmxForm *qr = gate_form("/signin/qr", csrf);
+			HtmxButton *b = htmx_button_new_with_label("Sign in with a QR code");
+
+			htmx_button_set_button_type(b, HTMX_BUTTON_SUBMIT);
+			adopt(qr, b);
+			adopt(card, qr);
 		}
 		if (lattice_homeserver_supports_sso(self->signin_hs))
 		{
@@ -2162,7 +2252,6 @@ lattice_web_render_gate(
 		adopt(options, find);
 		adopt(card, options);
 	}
-	adopt(card, dress(htmx_p_new(), "dim", "Sign-in with a QR code is offered by the GTK and terminal frontends."));
 	return finish(card);
 }
 

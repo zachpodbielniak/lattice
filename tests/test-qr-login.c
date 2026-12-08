@@ -860,6 +860,21 @@ test_render_and_demo(void)
 	g_assert_null(lattice_qr_login_render_text(two, 3));
 	g_assert_null(lattice_qr_login_render_text(NULL, 2));
 
+	/* SVG: a 4-module quiet zone, one square per dark module, no style */
+	{
+		gchar *svg = lattice_qr_login_render_svg(two, 2);
+
+		g_assert_nonnull(svg);
+		g_assert_nonnull(strstr(svg, "viewBox=\"0 0 10 10\""));
+		g_assert_nonnull(strstr(svg, "d=\"M4 4h1v1h-1zM5 5h1v1h-1z\""));
+		g_assert_null(strstr(svg, "style"));
+		g_assert_null(strstr(svg, "<script"));
+		lattice_secret_free(svg);
+		g_assert_null(lattice_qr_login_render_svg(two, 3));
+		g_assert_null(lattice_qr_login_render_svg(NULL, 2));
+		g_assert_null(lattice_qr_login_render_svg(two, 0));
+	}
+
 	demo = lattice_qr_login_new_demo(TRUE);
 	g_assert_cmpint(lattice_qr_login_get_state(demo), ==, LATTICE_QR_LOGIN_STATE_SHOWING);
 	g_assert_cmpuint(lattice_qr_login_get_check_code(demo), ==, 42);

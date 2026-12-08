@@ -166,7 +166,7 @@ Library side done; the frontend presentations remain.
 - [X] The web frontend's composer completion (commands, mentions, rooms, emoji; Tab or click).
 - [X] The web frontend's room settings (name, topic, notifications, encryption, who can join, history, members, leave).
 - [X] The web frontend's single sign-on and OAuth 2.0 (OIDC) sign-in, through the library's loopback listener.
-- [ ] The web frontend's QR sign-in.
+- [X] The web frontend's QR sign-in (this side shows the code; the library's flow, SVG rendering).
 - [ ] Pin =deps/htmx-glib= to a tag once htmx-glib tags a release (pinned to commit 728baca for now).
 
 * TODO Later

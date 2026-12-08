@@ -1069,6 +1069,58 @@ dark_at(
 	return (modules[(gsize)y * width + (gsize)x] & 1) != 0;
 }
 
+/* the light border of the SVG code, in modules (the standard asks four) */
+#define SVG_QUIET_ZONE (4)
+
+/**
+ * lattice_qr_login_render_svg:
+ * @modules: lattice_qr_encode() modules
+ * @width: their side
+ *
+ * The code as SVG for a web page: a white square with a four-module
+ * quiet zone and one black path of the dark modules, colours as
+ * attributes (no style, so a strict Content-Security-Policy allows it),
+ * black on white whatever the page's theme so phones read it.  Only
+ * numbers come from @modules.  It shows a one-time secret: free it with
+ * lattice_secret_free(), which wipes it.
+ *
+ * Returns: (transfer full) (nullable): the markup, or %NULL for bad input
+ */
+gchar *
+lattice_qr_login_render_svg(
+	GBytes *modules,
+	guint   width
+){
+	const guint8 *data;
+	gsize size;
+	GString *svg;
+	guint side;
+	guint x;
+	guint y;
+
+	if (modules == NULL || width == 0 || width > 512)
+		return NULL;
+	data = g_bytes_get_data(modules, &size);
+	if (size < (gsize)width * width)
+		return NULL;
+	side = width + 2 * SVG_QUIET_ZONE;
+	svg = g_string_sized_new((gsize)width * width * 4);
+	g_string_append_printf(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"qr-code\" viewBox=\"0 0 %u %u\" "
+	                            "shape-rendering=\"crispEdges\" role=\"img\" aria-label=\"QR code to scan\">"
+	                            "<rect width=\"%u\" height=\"%u\" fill=\"#ffffff\"/><path fill=\"#000000\" d=\"",
+	                       side, side, side, side);
+	for (y = 0; y < width; y++)
+	{
+		for (x = 0; x < width; x++)
+		{
+			if (dark_at(data, width, (gint)x, (gint)y))
+				g_string_append_printf(svg, "M%u %uh1v1h-1z", x + SVG_QUIET_ZONE, y + SVG_QUIET_ZONE);
+		}
+	}
+	g_string_append(svg, "\"/></svg>");
+	return g_string_free(svg, FALSE);
+}
+
 /**
  * lattice_qr_login_render_text:
  * @modules: lattice_qr_encode() modules

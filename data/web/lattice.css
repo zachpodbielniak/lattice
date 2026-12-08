@@ -411,3 +411,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .room-settings .members li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.15rem 0; }
 .room-settings .member-id { font-size: 0.85em; color: var(--lattice-dim-fg); }
 .room-settings > button.destructive { align-self: flex-start; background: var(--error-color); border-color: var(--error-color); }
+
+/* sign in with a QR code */
+.gate .qr-holder { display: flex; justify-content: center; margin: 0.8rem 0; }
+.gate .qr-code { width: min(18rem, 80vw); height: auto; border-radius: 6px; }

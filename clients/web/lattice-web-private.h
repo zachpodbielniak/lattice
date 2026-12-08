@@ -121,6 +121,7 @@ struct _LatticeWebBackend
 	gchar           *signin_idp;       /* the SSO identity provider chosen, or NULL */
 	gboolean         signin_oidc;      /* the sign-in in progress is OIDC */
 	gchar           *signin_uri;       /* the address the user opens (SSO/OIDC) */
+	LatticeQrLogin  *signin_qr;        /* a sign-in with a QR code in progress, or its failure */
 
 	/* the app lock */
 	gboolean         unlock_busy;

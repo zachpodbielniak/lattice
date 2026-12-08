@@ -1662,6 +1662,174 @@ handle_signin_sso(
 	return see_page();
 }
 
+/* ── sign in with a QR code ──────────────────────────────────────────── */
+
+/* Every step of the QR sign-in: the gate reloads (it shows the state). */
+static void
+on_qr_state(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+
+	(void)object;
+	(void)pspec;
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+}
+
+/*
+ * on_qr_finished:
+ *
+ * Done: the new account is the manager's and the gate goes.  Failed: the
+ * attempt stays so the gate shows the library's reason, until Back.
+ */
+static void
+on_qr_finished(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_qr_login_finish(LATTICE_QR_LOGIN(source), result, &error))
+	{
+		if (self->signin_qr != NULL)
+			g_signal_handlers_disconnect_by_data(self->signin_qr, self);
+		g_clear_object(&self->signin_qr);
+		signin_done(self, NULL);
+		lattice_web_set_status(self, "signed in with a QR code");
+	}
+	else
+	{
+		self->signin_busy = FALSE;
+		self->rooms_dirty = TRUE;
+		lattice_web_queue_push(self, NULL);
+	}
+	g_object_unref(self);
+}
+
+/* The store is open: show the code and wait for the other device. */
+static void
+on_unlocked_for_qr(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error) ||
+	    self->signin_qr == NULL)
+	{
+		g_clear_object(&self->signin_qr);
+		signin_done(self, error != NULL ? error->message : "the sign-in was cancelled");
+		g_object_unref(self);
+		return;
+	}
+	/* this device shows the code (no scanned bytes); our reference passes on */
+	lattice_qr_login_start_async(self->signin_qr, NULL, self->signin_cancel, on_qr_finished, self);
+}
+
+/*
+ * handle_signin_qr:
+ *
+ * POST /signin/qr: sign in as a new session of an account signed in on
+ * another device, which scans the code this page shows.  Only for a
+ * probed server that offers it (lattice_homeserver_supports_qr_login()).
+ */
+static HtmxResponse *
+handle_signin_qr(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	(void)request;
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self) ||
+	    self->signin_hs == NULL || !lattice_homeserver_supports_qr_login(self->signin_hs))
+		return see_page();
+	g_clear_pointer(&self->signin_error, g_free);
+	g_clear_object(&self->signin_qr);
+	self->signin_qr = lattice_qr_login_new_sign_in(lattice_app_get_accounts(self->app),
+	                                               lattice_homeserver_get_base_url(self->signin_hs), &error);
+	if (self->signin_qr == NULL)
+	{
+		self->signin_error = g_strdup(error->message);
+		return see_page();
+	}
+	g_signal_connect(self->signin_qr, "notify", G_CALLBACK(on_qr_state), self);
+	self->signin_busy = TRUE;
+	g_clear_object(&self->signin_cancel);
+	self->signin_cancel = g_cancellable_new();
+	lattice_account_manager_unlock_async(lattice_app_get_accounts(self->app), self->signin_cancel, on_unlocked_for_qr,
+	                                     g_object_ref(self));
+	return see_page();
+}
+
+/* POST /signin/qr/code (code): the two digits the other device shows. */
+static HtmxResponse *
+handle_signin_qr_code(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	const gchar *value;
+	g_autofree gchar *trimmed = NULL;
+	guint64 code;
+	g_autoptr(GError) error = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (self->signin_qr == NULL ||
+	    lattice_qr_login_get_state(self->signin_qr) != LATTICE_QR_LOGIN_STATE_CONFIRM_CODE)
+		return see_page();
+	value = htmx_request_get_form_value(request, "code");
+	g_clear_pointer(&self->signin_error, g_free);
+	trimmed = (value != NULL) ? g_strstrip(g_strndup(value, 16)) : NULL;
+	if (trimmed == NULL || !g_ascii_string_to_unsigned(trimmed, 10, 0, 99, &code, NULL))
+	{
+		self->signin_error = g_strdup("Type the two digits the other device shows.");
+		return see_page();
+	}
+	if (!lattice_qr_login_confirm_check_code(self->signin_qr, (guint)code, &error))
+		self->signin_error = g_strdup(error->message);
+	return see_page();
+}
+
+/* POST /signin/qr/cancel: stops (or, after a failure, leaves) the QR sign-in. */
+static HtmxResponse *
+handle_signin_qr_cancel(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+
+	(void)request;
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (self->signin_qr != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->signin_qr, self);
+		lattice_qr_login_cancel(self->signin_qr);
+		g_clear_object(&self->signin_qr);
+	}
+	if (self->signin_cancel != NULL)
+		g_cancellable_cancel(self->signin_cancel);
+	self->signin_busy = FALSE;
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+	return see_page();
+}
+
 /* POST /signin/cancel: stops waiting for the browser. */
 static HtmxResponse *
 handle_signin_cancel(
@@ -1847,6 +2015,9 @@ lattice_web_routes_register(
 	htmx_router_post(router, "/signin/options", handle_signin_options, self);
 	htmx_router_post(router, "/signin/sso", handle_signin_sso, self);
 	htmx_router_post(router, "/signin/cancel", handle_signin_cancel, self);
+	htmx_router_post(router, "/signin/qr", handle_signin_qr, self);
+	htmx_router_post(router, "/signin/qr/code", handle_signin_qr_code, self);
+	htmx_router_post(router, "/signin/qr/cancel", handle_signin_qr_cancel, self);
 	htmx_router_post(router, "/passphrase", handle_passphrase, self);
 	htmx_router_post(router, "/unlock", handle_unlock, self);
 }
