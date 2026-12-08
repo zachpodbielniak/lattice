@@ -69,6 +69,7 @@ lattice_tui_voice_line(
 /* ── playback ────────────────────────────────────────────────────────── */
 
 static gchar *play_dir;  /* the private directory of what plays */
+static gboolean play_loading;  /* a download for playback runs */
 
 static void
 play_cleanup(void)
@@ -97,6 +98,7 @@ on_play_bytes(
 	g_autofree gchar *path = NULL;
 
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	play_loading = FALSE;
 	if (bytes == NULL)
 		lattice_tui_set_status(job->self, error->message);
 	else if ((play_dir = lattice_file_make_private_dir("lattice-play", &error)) == NULL)
@@ -154,18 +156,23 @@ lattice_tui_voice_play_newest(
 	g_autoptr(LatticeTimelineItem) item = NULL;
 	PlayJob *job;
 
-	if (lattice_voice_is_playing() || play_dir != NULL)
+	if (play_loading)
+		return TRUE;
+	if (lattice_voice_is_playing())
 	{
 		play_cleanup();
 		lattice_tui_set_status(self, "Stopped");
 		return TRUE;
 	}
+	/* a finished playback leaves its file: wipe it before the next one */
+	play_cleanup();
 	item = newest_voice(self);
 	if (item == NULL)
 		return FALSE;
 	job = g_new0(PlayJob, 1);
 	job->self = g_object_ref(self);
 	job->event_id = g_strdup(lattice_timeline_item_get_event_id(item));
+	play_loading = TRUE;
 	lattice_tui_set_status(self, "Loading the voice message\xe2\x80\xa6");
 	lattice_app_download_media_async(self->app, lattice_timeline_item_get_media_mxc(item), 0, 0, NULL, on_play_bytes,
 	                                 job);
