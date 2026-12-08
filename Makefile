@@ -341,21 +341,35 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-compact.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_LOGIN=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-login.png $(BIN_TARGET)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x860 LATTICE_SCREENSHOT_ROOM_SETTINGS=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-settings.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
+		LATTICE_SCREENSHOT_PREFS_PAGE=security \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-all.png $(BIN_TARGET)
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-chat-demo.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-login.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --backend tui
 	@rm -rf $(SHOT_TMP)
 
 # The terminal frontend, driven in a private tmux server (tmux -L, its own
-# socket; never the user's): the demo must draw its rooms and rows, and a
-# typed message must appear.  Opt-in: needs tmux.
+# socket; never the user's): the demo must draw its rooms and rows, a
+# typed message must appear, and the settings overlay (every schema
+# option), the room info overlay and /directory must draw.  Opt-in: needs
+# tmux.
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
 	@rm -rf $(SMOKE_TMP) && mkdir -p $(SMOKE_TMP)/.config
 	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
+		--keys 'Escape S NPage NPage NPage' --keys 'q I' --keys 'Escape i' --text '/directory' --keys 'Enter Enter' \
 		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
 		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \
+		--expect 'Settings (every option' --expect 'Sync timeout' --expect 'Who can read history' \
+		--expect 'Members (6)' --expect 'needs a signed-in account' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \

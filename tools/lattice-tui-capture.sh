@@ -4,25 +4,30 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Usage: lattice-tui-capture.sh [--size WxH] [--type TEXT] [--expect TEXT]... OUT -- COMMAND [ARGS...]
+# Usage: lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]...
+#                               [--expect TEXT]... OUT -- COMMAND [ARGS...]
 #
 # Starts COMMAND in a detached tmux session on a private server socket
 # (tmux -L lattice-capture-<pid>, no user tmux.conf), waits until it has
 # drawn, optionally types TEXT into it (vi keymap: "i", TEXT, Enter),
-# writes the pane as plain text to OUT, kills that private server and
-# nothing else, then checks every --expect string is in the capture.
+# then runs the --keys (tmux key names, space-separated) and --text
+# (literal text) steps in the order given, saving the pane after each
+# step, writes those snapshots and the final pane as plain text to OUT,
+# kills that private server and nothing else, then checks every
+# --expect string is somewhere in OUT.
 #
 # Nothing here touches a display: tmux is a terminal, not a window.
 #
 # Examples:
 #   tools/lattice-tui-capture.sh shot.txt -- env HOME=/tmp/h build/release/lattice --demo --backend tui
 #   tools/lattice-tui-capture.sh --type 'hello' --expect 'hello' out.txt -- build/release/lattice --demo -b tui
+#   tools/lattice-tui-capture.sh --keys 'Escape S' --expect 'Sync timeout' out.txt -- build/release/lattice --demo -b tui
 
 set -euo pipefail
 
 usage () {
 	echo 'lattice-tui-capture.sh requires an output file and a command'
-	echo 'lattice-tui-capture.sh [--size WxH] [--type TEXT] [--expect TEXT]... OUT -- COMMAND [ARGS...]'
+	echo 'lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]... [--expect TEXT]... OUT -- COMMAND [ARGS...]'
 	exit 2
 }
 
@@ -49,6 +54,7 @@ main () {
 	local size="120x36"
 	local typed=""
 	local -a expect=()
+	local -a steps=()
 	local out=""
 
 	while [[ $# -gt 0 ]]
@@ -57,6 +63,8 @@ main () {
 			--size) size="${2}"; shift 2 ;;
 			--type) typed="${2}"; shift 2 ;;
 			--expect) expect+=("${2}"); shift 2 ;;
+			--keys) steps+=("k:${2}"); shift 2 ;;
+			--text) steps+=("t:${2}"); shift 2 ;;
 			--) shift; break ;;
 			-*) usage ;;
 			*) out="${1}"; shift ;;
@@ -102,7 +110,41 @@ main () {
 		sleep 0.8
 	fi
 
-	tmux -L "${socket}" capture-pane -p -t capture | sed 's/[[:space:]]*$//' > "${out}"
+	# the steps, each followed by a snapshot of the pane
+	: > "${out}"
+	local step
+	local -a keys
+	for step in "${steps[@]}"
+	do
+		if [[ ${status} -ne 0 ]]
+		then
+			break
+		fi
+		case "${step}" in
+			k:*)
+				read -r -a keys <<< "${step#k:}"
+				local key
+				for key in "${keys[@]}"
+				do
+					# one key at a time: Escape then a letter must not read as Alt+letter
+					tmux -L "${socket}" send-keys -t capture "${key}"
+					sleep 0.15
+				done
+				;;
+			t:*) tmux -L "${socket}" send-keys -t capture -l -- "${step#t:}" ;;
+		esac
+		sleep 0.6
+		{
+			echo "----- after: ${step#?:}"
+			tmux -L "${socket}" capture-pane -p -t capture | sed 's/[[:space:]]*$//'
+		} >> "${out}"
+	done
+
+	if [[ ${#steps[@]} -gt 0 ]]
+	then
+		echo "----- final" >> "${out}"
+	fi
+	tmux -L "${socket}" capture-pane -p -t capture | sed 's/[[:space:]]*$//' >> "${out}"
 	tmux -L "${socket}" kill-server 2>/dev/null || true
 	trap - EXIT
 

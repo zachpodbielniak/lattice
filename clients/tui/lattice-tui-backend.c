@@ -257,6 +257,9 @@ on_timeline_changed(
 
 		if (lattice_follow_items_added(self->follow, added - removed, lattice_timeline_item_get_is_own(last)))
 			self->scroll = 0;
+		/* new messages in view: the read marker follows */
+		if (self->scroll == 0 && self->room_id != NULL)
+			lattice_app_mark_read(self->app, self->room_id);
 	}
 	lattice_tui_queue_redraw(self);
 }
@@ -284,7 +287,61 @@ on_rooms_changed(
 		if (g_strcmp0(lattice_room_list_item_get_room_id(room), self->room_id) == 0)
 			self->room_sel = (gint)i;
 	}
+	/* a room joined by command opens once sync lists it */
+	if (self->pending_room != NULL && lattice_room_list_model_lookup(self->rooms, self->pending_room) != NULL)
+	{
+		g_autofree gchar *room_id = g_steal_pointer(&self->pending_room);
+
+		lattice_tui_open_room(self, room_id);
+	}
 	lattice_tui_queue_redraw(self);
+}
+
+/*
+ * lattice_tui_rebind_rooms:
+ *
+ * LatticeApp::rooms-changed: another account (or none) is active; follow
+ * its room list, close a room that is not in it and open the first.
+ */
+void
+lattice_tui_rebind_rooms(
+	LatticeTuiBackend *self
+){
+	LatticeRoomListModel *rooms;
+
+	rooms = lattice_app_get_rooms(self->app);
+	if (rooms != self->rooms)
+	{
+		if (self->rooms != NULL && self->rooms_changed_id != 0)
+			g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
+		g_set_object(&self->rooms, rooms);
+		self->rooms_changed_id = g_signal_connect_after(self->rooms, "items-changed",
+		                                                G_CALLBACK(on_rooms_changed), self);
+		lattice_room_list_model_set_filter_text(self->rooms, self->filter->str);
+	}
+	if (self->room_id != NULL && lattice_room_list_model_lookup(self->rooms, self->room_id) == NULL)
+		lattice_tui_open_room(self, NULL);
+	if (self->room_id == NULL && g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
+	{
+		self->room_sel = 0;
+		lattice_tui_rooms_open_selected(self);
+	}
+	lattice_tui_queue_redraw(self);
+}
+
+/* /directory: the overlay draws it; the sync bridge runs the rest. */
+static gboolean
+on_room_command(
+	LatticeChatController *controller,
+	const gchar           *command,
+	const gchar           *argument,
+	gpointer               user_data
+){
+	(void)controller;
+	if (g_strcmp0(command, "directory") != 0)
+		return FALSE;
+	lattice_tui_directory_open(LATTICE_TUI_BACKEND(user_data), argument);
+	return TRUE;
 }
 
 /*
@@ -304,6 +361,8 @@ lattice_tui_open_room(
 
 	if (g_strcmp0(room_id, self->room_id) == 0)
 		return;
+	if (self->room_id != NULL)
+		lattice_app_set_typing(self->app, self->room_id, FALSE);
 	lattice_tui_composer_save_draft(self);
 	if (self->timeline != NULL && self->timeline_changed_id != 0)
 		g_signal_handler_disconnect(self->timeline, self->timeline_changed_id);
@@ -327,6 +386,8 @@ lattice_tui_open_room(
 	self->room_id = g_strdup(room_id);
 	self->timeline = g_object_ref(timeline);
 	self->controller = g_object_ref(lattice_app_get_chat_controller(self->app, room_id));
+	g_signal_handlers_disconnect_by_func(self->controller, on_room_command, self);
+	g_signal_connect(self->controller, "room-command", G_CALLBACK(on_room_command), self);
 	self->timeline_changed_id = g_signal_connect_after(timeline, "items-changed",
 	                                                   G_CALLBACK(on_timeline_changed), self);
 	g_clear_object(&self->follow);
@@ -340,6 +401,8 @@ lattice_tui_open_room(
 	lattice_composer_completion_set_emoji_enabled(self->completion,
 	                                              lattice_config_get_boolean(config, "composer.emoji_completion"));
 	lattice_tui_composer_load_draft(self);
+	/* plugins' room_opened hook and the read marker */
+	lattice_app_open_room(self->app, room_id);
 	lattice_tui_queue_redraw(self);
 }
 
@@ -353,10 +416,16 @@ static const gchar *const help_vi[] = {
 	"  PgUp / PgDn, ^U ^D  scroll the timeline; G or End: newest",
 	"  e                   edit your last message",
 	"  r                   reply to the newest message",
-	"  R                   retry the last message that failed",
+	"  R / X               retry / discard the last message that failed",
 	"  Esc                 cancel reply or edit",
+	"  y / n               accept / decline the open invitation",
+	"  I                   room info and members",
+	"  A                   accounts (switch, add, sign out)",
+	"  S                   settings (every option)",
 	"  t                   next theme (saved)",
 	"  ?                   this help;  q quit",
+	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
+	"  /createroom /dm /directory [search]  (and /me /shrug /plain)",
 	"Insert mode (Esc returns to normal)",
 	"  Enter send, Alt+Enter new line, Tab complete",
 	"  Left Right Home End Backspace Del ^W ^U ^K",
@@ -372,9 +441,13 @@ static const gchar *const help_emacs[] = {
 	"  Alt+n / Alt+p        next / previous room",
 	"  Alt+/                filter rooms (Enter opens, Esc clears)",
 	"  PgUp / PgDn          scroll the timeline; Alt+> newest",
-	"  Alt+r reply   Alt+R retry failed   Alt+t next theme",
+	"  Alt+r reply   Alt+R retry failed   Alt+d discard failed",
+	"  Alt+y / Alt+k        accept / decline the open invitation",
+	"  Alt+i room info   Alt+a accounts   Alt+s settings   Alt+t theme",
 	"  Esc                  cancel reply or edit",
 	"  F1 this help;  ^C quit",
+	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
+	"  /createroom /dm /directory [search]  (and /me /shrug /plain)",
 	NULL
 };
 
@@ -421,6 +494,7 @@ draw(
 	g_autofree gchar *account = NULL;
 	g_autofree gchar *left = NULL;
 	g_autofree gchar *right = NULL;
+	g_autofree gchar *sync_text = NULL;
 	cchar_t bar;
 	LatticeRoomListItem *room;
 
@@ -447,6 +521,20 @@ draw(
 	composer_h = lattice_tui_composer_height(self);
 	lattice_tui_timeline_draw(self, 0, main_x, main_w, self->rows - 1 - composer_h - 1);
 	lattice_tui_fill(self->rows - 1 - composer_h - 1, main_x, 1, main_w, PAIR_VIEW);
+	room = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
+	if (room != NULL && (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE) != 0)
+		lattice_tui_draw_text(self->rows - 1 - composer_h - 1, main_x + 2, main_w - 4,
+		                      self->vi ? "Invitation â y accept / n decline"
+		                               : "Invitation â Alt+y accept / Alt+k decline",
+		                      A_BOLD, PAIR_WARNING);
+	else if (self->room_id != NULL)
+	{
+		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, self->room_id);
+
+		if (typing != NULL)
+			lattice_tui_draw_text(self->rows - 1 - composer_h - 1, main_x + 2, main_w - 4, typing, A_NORMAL,
+			                      PAIR_DIM);
+	}
 	cursor_col = lattice_tui_composer_draw(self, self->rows - 1 - composer_h, main_x + 1, main_w - 2);
 	lattice_tui_completion_draw(self, self->rows - 2 - composer_h, main_x + 1, main_w - 2);
 
@@ -478,11 +566,13 @@ draw(
 			                      self->status != NULL ? A_BOLD : A_NORMAL, PAIR_STATUS);
 	}
 
+	if (self->overlay != TUI_OVERLAY_NONE)
+		lattice_tui_overlay_draw(self);
 	if (self->help)
 		draw_help(self);
 
 	/* the cursor sits in the composer while typing, else hides */
-	if (self->mode == TUI_MODE_INSERT && cursor_col >= 0 && !self->help)
+	if (self->mode == TUI_MODE_INSERT && cursor_col >= 0 && !self->help && self->overlay == TUI_OVERLAY_NONE)
 	{
 		curs_set(1);
 		move(self->rows - 1 - 1, cursor_col);
@@ -553,6 +643,91 @@ retry_failed(
 		lattice_tui_set_status(self, error->message);
 	else
 		lattice_tui_set_status(self, "sending again");
+}
+
+static void
+discard_failed(
+	LatticeTuiBackend *self
+){
+	LatticeTimelineItem *failed;
+	g_autoptr(GError) error = NULL;
+
+	if (self->controller == NULL)
+		return;
+	failed = lattice_chat_controller_get_last_failed(self->controller);
+	if (failed == NULL)
+	{
+		lattice_tui_set_status(self, "nothing to discard");
+		return;
+	}
+	if (!lattice_chat_controller_discard(self->controller, lattice_timeline_item_get_txn_id(failed), &error))
+		lattice_tui_set_status(self, error->message);
+	else
+		lattice_tui_set_status(self, "discarded");
+}
+
+static void
+on_invite_answered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_TUI_BACKEND(user_data);
+	if (!lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		lattice_tui_set_status(self, error->message);
+	g_object_unref(self);
+}
+
+/*
+ * answer_invite:
+ *
+ * y / n on an open invitation.  Returns FALSE when the open room is not
+ * an invitation (the key means something else then).
+ */
+static gboolean
+answer_invite(
+	LatticeTuiBackend *self,
+	gboolean           accept
+){
+	LatticeRoomListItem *item;
+	LatticeRoom *room;
+
+	item = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
+	if (item == NULL || (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE) == 0)
+		return FALSE;
+	room = lattice_app_get_room(self->app, self->room_id);
+	if (room == NULL)
+		return FALSE;
+	if (accept)
+		lattice_room_accept_invite_async(room, NULL, on_invite_answered, g_object_ref(self));
+	else
+		lattice_room_decline_invite_async(room, NULL, on_invite_answered, g_object_ref(self));
+	lattice_tui_set_status(self, accept ? "joiningâ¦" : "decliningâ¦");
+	return TRUE;
+}
+
+/*
+ * composer_key:
+ *
+ * A key for the composer, plus typing notifications: an edit that
+ * leaves text says "typing" (liblattice debounces), an empty line or a
+ * sent message says "stopped".
+ */
+static void
+composer_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key,
+	gboolean           alt
+){
+	g_autofree gchar *before = g_strdup(self->line->str);
+
+	lattice_tui_composer_key(self, ch, function_key, alt);
+	if (self->room_id != NULL && g_strcmp0(before, self->line->str) != 0)
+		lattice_app_set_typing(self->app, self->room_id, self->line->len > 0);
 }
 
 /* Reply to the newest message from someone else. */
@@ -669,6 +844,18 @@ handle_key(
 		return FALSE;
 	if (function_key && ch == KEY_RESIZE)
 		return TRUE;
+	if (self->overlay != TUI_OVERLAY_NONE)
+	{
+		if (!(function_key && ch == KEY_MOUSE))
+			lattice_tui_overlay_key(self, ch, function_key, alt);
+		else
+		{
+			MEVENT ignored;
+
+			(void)getmouse(&ignored);
+		}
+		return TRUE;
+	}
 
 	/* everywhere: scrolling and the mouse */
 	if (function_key && ch == KEY_PPAGE)
@@ -731,17 +918,23 @@ handle_key(
 			case 'R': retry_failed(self); return TRUE;
 			case 't': next_theme(self); return TRUE;
 			case 'e': edit_last(self); return TRUE;
+			case 'd': discard_failed(self); return TRUE;
+			case 'y': answer_invite(self, TRUE); return TRUE;
+			case 'k': answer_invite(self, FALSE); return TRUE;
+			case 'i': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); return TRUE;
+			case 'a': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); return TRUE;
+			case 's': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); return TRUE;
 			default: break;
 			}
 		}
 		if (!function_key && !alt && ch == 27)
 		{
 			if (!cancel_mode(self))
-				lattice_tui_composer_key(self, ch, FALSE, FALSE);
+				composer_key(self, ch, FALSE, FALSE);
 			return TRUE;
 		}
 		self->mode = TUI_MODE_INSERT;
-		lattice_tui_composer_key(self, ch, function_key, alt);
+		composer_key(self, ch, function_key, alt);
 		return TRUE;
 	}
 
@@ -752,12 +945,12 @@ handle_key(
 		{
 			/* Esc closes completion first, then leaves insert mode */
 			if (self->completion_items != NULL)
-				lattice_tui_composer_key(self, ch, FALSE, FALSE);
+				composer_key(self, ch, FALSE, FALSE);
 			else
 				self->mode = TUI_MODE_NORMAL;
 			return TRUE;
 		}
-		lattice_tui_composer_key(self, ch, function_key, alt);
+		composer_key(self, ch, function_key, alt);
 		return TRUE;
 	}
 
@@ -797,6 +990,12 @@ handle_key(
 	case 'e': edit_last(self); break;
 	case 'r': reply_newest(self); break;
 	case 'R': retry_failed(self); break;
+	case 'X': discard_failed(self); break;
+	case 'y': answer_invite(self, TRUE); break;
+	case 'n': answer_invite(self, FALSE); break;
+	case 'I': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); break;
+	case 'A': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); break;
+	case 'S': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); break;
 	case 27: cancel_mode(self); break;
 	default: break;
 	}
@@ -886,6 +1085,35 @@ on_theme_notify(
 	lattice_tui_queue_redraw(LATTICE_TUI_BACKEND(user_data));
 }
 
+/*
+ * on_log:
+ *
+ * While curses owns the terminal a log line on stderr would scribble
+ * over the screen: messages and warnings go to the status line instead
+ * (liblattice logs no secrets and no message content).  Errors keep the
+ * default handler, which aborts.
+ */
+static void
+on_log(
+	const gchar    *domain,
+	GLogLevelFlags  level,
+	const gchar    *message,
+	gpointer        user_data
+){
+	LatticeTuiBackend *self;
+
+	(void)domain;
+	self = LATTICE_TUI_BACKEND(user_data);
+	if ((level & (G_LOG_LEVEL_ERROR | G_LOG_FLAG_FATAL)) != 0)
+	{
+		g_log_default_handler(domain, level, message, NULL);
+		return;
+	}
+	if ((level & G_LOG_LEVEL_DEBUG) != 0)
+		return;
+	lattice_tui_set_status(self, message);
+}
+
 /* ── LatticeBackend ──────────────────────────────────────────────────── */
 
 static const gchar *
@@ -952,6 +1180,7 @@ tui_run(
 	guint winch_id;
 	guint term_id;
 	gulong theme_id;
+	GLogFunc log_handler;
 
 	(void)argc;
 	(void)argv;
@@ -974,6 +1203,7 @@ tui_run(
 	setlocale(LC_ALL, "");
 	set_escdelay(25);
 	initscr();
+	log_handler = g_log_set_default_handler(on_log, self);
 	raw();
 	noecho();
 	nonl();
@@ -999,6 +1229,9 @@ tui_run(
 	if (!self->vi)
 		self->mode = TUI_MODE_INSERT;
 
+	/* outside the demo: prompt, notifier, stored accounts, the login screen */
+	lattice_tui_accounts_start(self);
+
 	self->loop = g_main_loop_new(NULL, FALSE);
 	stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
 	winch_id = g_unix_signal_add(SIGWINCH, on_resize, self);
@@ -1012,18 +1245,30 @@ tui_run(
 	if (self->redraw_id != 0)
 		g_source_remove(self->redraw_id);
 	self->redraw_id = 0;
+	if (self->room_id != NULL)
+		lattice_app_set_typing(app, self->room_id, FALSE);
+	lattice_tui_accounts_stop(self);
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
 	endwin();
+	g_log_set_default_handler(log_handler, NULL);
 
 	g_signal_handler_disconnect(app, theme_id);
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	if (self->timeline != NULL && self->timeline_changed_id != 0)
 		g_signal_handler_disconnect(self->timeline, self->timeline_changed_id);
 	self->timeline_changed_id = 0;
+	if (self->controller != NULL)
+		g_signal_handlers_disconnect_by_func(self->controller, on_room_command, self);
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
 	g_clear_object(&self->rooms);
+	g_clear_object(&self->dir_rooms);
+	g_clear_object(&self->dir_cancel);
+	g_clear_object(&self->login_cancel);
+	g_clear_object(&self->login_account);
+	g_clear_object(&self->login_hs);
+	g_clear_object(&self->ov_pending_account);
 	g_clear_pointer(&self->loop, g_main_loop_unref);
 	self->app = NULL;
 	return 0;
@@ -1041,6 +1286,24 @@ lattice_tui_backend_finalize(
 	g_free(self->history_saved);
 	g_string_free(self->filter, TRUE);
 	g_string_free(self->line, TRUE);
+	lattice_tui_wipe_string(self->login_pass);
+	lattice_tui_wipe_string(self->pass1);
+	lattice_tui_wipe_string(self->pass2);
+	g_string_free(self->login_pass, TRUE);
+	g_string_free(self->pass1, TRUE);
+	g_string_free(self->pass2, TRUE);
+	g_string_free(self->login_server, TRUE);
+	g_string_free(self->login_user, TRUE);
+	g_string_free(self->ov_edit, TRUE);
+	g_free(self->ov_status);
+	g_free(self->ov_confirm);
+	g_free(self->ov_pending_key);
+	g_free(self->ov_pending_value);
+	g_free(self->login_error);
+	g_free(self->login_uri);
+	g_free(self->pass_title);
+	g_free(self->pass_error);
+	g_free(self->pending_room);
 	g_ptr_array_unref(self->history);
 	g_ptr_array_unref(self->images);
 	g_clear_object(&self->follow);
@@ -1069,6 +1332,12 @@ lattice_tui_backend_init(
 ){
 	self->filter = g_string_new(NULL);
 	self->line = g_string_new(NULL);
+	self->ov_edit = g_string_new(NULL);
+	self->login_server = g_string_new(NULL);
+	self->login_user = g_string_new(NULL);
+	self->login_pass = g_string_new(NULL);
+	self->pass1 = g_string_new(NULL);
+	self->pass2 = g_string_new(NULL);
 	self->history = g_ptr_array_new_with_free_func(g_free);
 	self->history_pos = -1;
 	self->images = g_ptr_array_new_with_free_func(tui_image_free);

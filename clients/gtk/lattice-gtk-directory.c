@@ -1,0 +1,509 @@
+/* lattice-gtk-directory.c - public room directory, create room, direct chat, join
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Dialogs for finding and making rooms, all on the active account's
+ * library calls:
+ *
+ *   directory   a search over lattice_account_query_directory_async(),
+ *               a row per LatticePublicRoom (plain text: every field is
+ *               the server's) with Join, and "More" while the server has
+ *               another page; also opened by /directory
+ *   new room    name, topic, public or private, encryption (with the
+ *               note that this version cannot send encrypted messages
+ *               yet), people to invite
+ *   direct chat a user id
+ *   join        a room address or id
+ *
+ * A room the user joins or creates is opened once it reaches the room
+ * list (the backend's pending room).
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <string.h>
+
+/* ── opening the result ──────────────────────────────────────────────── */
+
+static void
+open_when_ready(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+){
+	if (!lattice_gtk_sidebar_select_room(self, room_id))
+	{
+		g_free(self->pending_room);
+		self->pending_room = g_strdup(room_id);
+	}
+}
+
+static void
+on_room_ready(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *room_id = NULL;
+
+	self = user_data;
+	room_id = lattice_account_room_finish(LATTICE_ACCOUNT(source), result, &error);
+	if (room_id == NULL)
+	{
+		lattice_gtk_toast(self, error->message);
+		return;
+	}
+	open_when_ready(self, room_id);
+}
+
+static LatticeAccount *
+active_or_toast(
+	LatticeGtkBackend *self
+){
+	LatticeAccount *account;
+
+	account = lattice_app_get_active_account(self->app);
+	if (account == NULL || !lattice_account_get_signed_in(account))
+	{
+		lattice_gtk_toast(self, "Sign in first");
+		return NULL;
+	}
+	return account;
+}
+
+/* ── the directory ───────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkBackend *self;
+	GtkWidget         *search;
+	GtkWidget         *list;
+	GtkWidget         *more;
+	GtkWidget         *status;
+	gchar             *next;
+	gchar             *term;
+	GCancellable      *cancellable;
+} Directory;
+
+static void
+directory_free(
+	gpointer data
+){
+	Directory *d;
+
+	d = data;
+	g_cancellable_cancel(d->cancellable);
+	g_object_unref(d->cancellable);
+	g_free(d->next);
+	g_free(d->term);
+	g_free(d);
+}
+
+static void
+on_join_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Directory *d;
+	LatticeAccount *account;
+
+	d = user_data;
+	account = active_or_toast(d->self);
+	if (account == NULL)
+		return;
+	gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
+	gtk_button_set_label(button, "Joining\xe2\x80\xa6");
+	lattice_account_join_room_async(account, g_object_get_data(G_OBJECT(button), "lattice-room"), NULL,
+	                                on_room_ready, d->self);
+}
+
+/* One result: name, address and member count, topic; all plain text. */
+static GtkWidget *
+result_row(
+	Directory         *d,
+	LatticePublicRoom *room
+){
+	GtkWidget *row;
+	GtkWidget *button;
+	const gchar *name;
+	g_autofree gchar *subtitle = NULL;
+	const gchar *alias;
+
+	name = lattice_public_room_get_name(room);
+	if (name == NULL)
+		name = lattice_public_room_get_canonical_alias(room);
+	if (name == NULL)
+		name = lattice_public_room_get_room_id(room);
+	alias = lattice_public_room_get_canonical_alias(room);
+	subtitle = g_strdup_printf("%s%s%u member%s%s%s", alias != NULL ? alias : "", alias != NULL ? " \xc2\xb7 " : "",
+	                           lattice_public_room_get_member_count(room),
+	                           lattice_public_room_get_member_count(room) == 1 ? "" : "s",
+	                           lattice_public_room_get_topic(room) != NULL ? "\n" : "",
+	                           lattice_public_room_get_topic(room) != NULL ? lattice_public_room_get_topic(room) : "");
+	row = adw_action_row_new();
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), name);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+	adw_action_row_set_subtitle_lines(ADW_ACTION_ROW(row), 3);
+	adw_action_row_add_prefix(ADW_ACTION_ROW(row), adw_avatar_new(36, name, TRUE));
+	button = gtk_button_new_with_label("Join");
+	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+	g_object_set_data_full(G_OBJECT(button), "lattice-room", g_strdup(lattice_public_room_get_room_id(room)), g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_join_clicked), d);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), button);
+	return row;
+}
+
+static void
+on_directory_page(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Directory *d;
+	g_autoptr(GListModel) rooms = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *next = NULL;
+	guint i;
+
+	rooms = lattice_account_query_directory_finish(LATTICE_ACCOUNT(source), result, &next, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return;
+	d = user_data;
+	if (rooms == NULL)
+	{
+		gtk_label_set_text(GTK_LABEL(d->status), error->message);
+		return;
+	}
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticePublicRoom) room = g_list_model_get_item(rooms, i);
+
+		gtk_list_box_append(GTK_LIST_BOX(d->list), result_row(d, room));
+	}
+	g_free(d->next);
+	d->next = g_steal_pointer(&next);
+	gtk_widget_set_visible(d->more, d->next != NULL);
+	gtk_label_set_text(GTK_LABEL(d->status), gtk_widget_get_first_child(d->list) == NULL ? "No rooms found" : "");
+}
+
+/* Asks for a page: the first of a new search, or the next one. */
+static void
+directory_query(
+	Directory *d,
+	gboolean   more
+){
+	LatticeAccount *account;
+
+	account = active_or_toast(d->self);
+	if (account == NULL)
+		return;
+	if (!more)
+	{
+		g_cancellable_cancel(d->cancellable);
+		g_object_unref(d->cancellable);
+		d->cancellable = g_cancellable_new();
+		gtk_list_box_remove_all(GTK_LIST_BOX(d->list));
+		g_clear_pointer(&d->next, g_free);
+		g_free(d->term);
+		d->term = g_strstrip(g_strdup(gtk_editable_get_text(GTK_EDITABLE(d->search))));
+	}
+	gtk_label_set_text(GTK_LABEL(d->status), "Searching\xe2\x80\xa6");
+	lattice_account_query_directory_async(account, NULL, *d->term != '\0' ? d->term : NULL, 30,
+	                                      more ? d->next : NULL, d->cancellable, on_directory_page, d);
+}
+
+static void
+on_search(
+	GtkWidget *widget,
+	gpointer   user_data
+){
+	(void)widget;
+	directory_query(user_data, FALSE);
+}
+
+static void
+on_more(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	directory_query(user_data, TRUE);
+}
+
+/*
+ * lattice_gtk_directory_show:
+ *
+ * The public room directory of the active account's homeserver,
+ * searching for @search (or listing) at once.
+ */
+void
+lattice_gtk_directory_show(
+	LatticeGtkBackend *self,
+	const gchar       *search
+){
+	AdwDialog *dialog;
+	GtkWidget *toolbar;
+	GtkWidget *header;
+	GtkWidget *column;
+	GtkWidget *scroller;
+	GtkWidget *clamp;
+	Directory *d;
+
+	if (active_or_toast(self) == NULL)
+		return;
+	d = g_new0(Directory, 1);
+	d->self = self;
+	d->cancellable = g_cancellable_new();
+	dialog = adw_dialog_new();
+	adw_dialog_set_title(dialog, "Explore public rooms");
+	adw_dialog_set_content_width(dialog, 560);
+	adw_dialog_set_content_height(dialog, 640);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-directory", d, directory_free);
+
+	toolbar = adw_toolbar_view_new();
+	header = adw_header_bar_new();
+	d->search = gtk_search_entry_new();
+	gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(d->search), "Search rooms");
+	gtk_editable_set_text(GTK_EDITABLE(d->search), search != NULL ? search : "");
+	gtk_widget_set_hexpand(d->search, TRUE);
+	g_signal_connect(d->search, "activate", G_CALLBACK(on_search), d);
+	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), d->search);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
+
+	column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	gtk_widget_set_margin_top(column, 12);
+	gtk_widget_set_margin_bottom(column, 12);
+	gtk_widget_set_margin_start(column, 12);
+	gtk_widget_set_margin_end(column, 12);
+	d->status = gtk_label_new(NULL);
+	gtk_widget_add_css_class(d->status, "dim-label");
+	gtk_label_set_wrap(GTK_LABEL(d->status), TRUE);
+	gtk_box_append(GTK_BOX(column), d->status);
+	d->list = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(d->list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(d->list, "boxed-list");
+	gtk_widget_set_valign(d->list, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(column), d->list);
+	d->more = gtk_button_new_with_label("More");
+	gtk_widget_set_halign(d->more, GTK_ALIGN_CENTER);
+	gtk_widget_set_visible(d->more, FALSE);
+	g_signal_connect(d->more, "clicked", G_CALLBACK(on_more), d);
+	gtk_box_append(GTK_BOX(column), d->more);
+	clamp = adw_clamp_new();
+	adw_clamp_set_child(ADW_CLAMP(clamp), column);
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), clamp);
+	gtk_widget_set_vexpand(scroller, TRUE);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), scroller);
+	adw_dialog_set_child(dialog, toolbar);
+	adw_dialog_present(dialog, self->window);
+	directory_query(d, FALSE);
+}
+
+/* ── create room, direct chat, join ──────────────────────────────────── */
+
+static GtkWidget *
+form_list(void)
+{
+	GtkWidget *list;
+
+	list = gtk_list_box_new();
+	gtk_list_box_set_selection_mode(GTK_LIST_BOX(list), GTK_SELECTION_NONE);
+	gtk_widget_add_css_class(list, "boxed-list");
+	return list;
+}
+
+static GtkWidget *
+form_entry(
+	GtkWidget   *list,
+	const gchar *title
+){
+	GtkWidget *row;
+
+	row = adw_entry_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	return row;
+}
+
+static GtkWidget *
+form_switch(
+	GtkWidget   *list,
+	const gchar *title,
+	const gchar *subtitle
+){
+	GtkWidget *row;
+
+	row = adw_switch_row_new();
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+	gtk_list_box_append(GTK_LIST_BOX(list), row);
+	return row;
+}
+
+static AdwDialog *
+form_dialog(
+	const gchar *title,
+	const gchar *body,
+	GtkWidget   *list,
+	const gchar *ok
+){
+	AdwDialog *dialog;
+
+	dialog = adw_alert_dialog_new(title, body);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), list);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "ok", ok, NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "ok", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "ok");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	return dialog;
+}
+
+static const gchar *
+field(
+	AdwDialog   *dialog,
+	const gchar *name
+){
+	GtkWidget *row = g_object_get_data(G_OBJECT(dialog), name);
+
+	return gtk_editable_get_text(GTK_EDITABLE(row));
+}
+
+static gboolean
+toggle(
+	AdwDialog   *dialog,
+	const gchar *name
+){
+	return adw_switch_row_get_active(ADW_SWITCH_ROW(g_object_get_data(G_OBJECT(dialog), name)));
+}
+
+static void
+on_create_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self;
+	LatticeAccount *account;
+	g_auto(GStrv) invite = NULL;
+	const gchar *name;
+	const gchar *topic;
+	guint i;
+
+	self = user_data;
+	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
+		return;
+	name = field(ADW_DIALOG(dialog), "name");
+	topic = field(ADW_DIALOG(dialog), "topic");
+	/* invitees: user ids separated by commas or spaces */
+	invite = g_strsplit_set(field(ADW_DIALOG(dialog), "invite"), ", ", -1);
+	for (i = 0; invite[i] != NULL; i++)
+		g_strstrip(invite[i]);
+	{
+		g_autoptr(GPtrArray) ids = g_ptr_array_new();
+
+		for (i = 0; invite[i] != NULL; i++)
+			if (*invite[i] != '\0')
+				g_ptr_array_add(ids, invite[i]);
+		g_ptr_array_add(ids, NULL);
+		lattice_account_create_room_async(account, *name != '\0' ? name : NULL, *topic != '\0' ? topic : NULL,
+		                                  toggle(ADW_DIALOG(dialog), "public"), toggle(ADW_DIALOG(dialog), "encrypted"),
+		                                  (const gchar * const *)ids->pdata, NULL, on_room_ready, self);
+	}
+}
+
+/* A new room: name, topic, public or private, encryption, invitees. */
+void
+lattice_gtk_create_room_show(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog;
+	GtkWidget *list;
+
+	if (active_or_toast(self) == NULL)
+		return;
+	list = form_list();
+	dialog = form_dialog("New room", NULL, list, "Create");
+	g_object_set_data(G_OBJECT(dialog), "name", form_entry(list, "Name"));
+	g_object_set_data(G_OBJECT(dialog), "topic", form_entry(list, "Topic"));
+	g_object_set_data(G_OBJECT(dialog), "public",
+	                  form_switch(list, "Public", "Anyone can find and join it"));
+	g_object_set_data(G_OBJECT(dialog), "encrypted",
+	                  form_switch(list, "End-to-end encryption",
+	                              "Cannot be turned off; this version cannot send encrypted messages yet"));
+	g_object_set_data(G_OBJECT(dialog), "invite", form_entry(list, "Invite (@user:server, \xe2\x80\xa6)"));
+	g_signal_connect(dialog, "response", G_CALLBACK(on_create_response), self);
+	adw_dialog_present(dialog, self->window);
+}
+
+static void
+on_dm_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self;
+	LatticeAccount *account;
+	g_autofree gchar *user = NULL;
+
+	self = user_data;
+	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
+		return;
+	user = g_strstrip(g_strdup(field(ADW_DIALOG(dialog), "user")));
+	lattice_account_create_dm_async(account, user, FALSE, NULL, on_room_ready, self);
+}
+
+/* A direct chat with one user. */
+void
+lattice_gtk_start_dm_show(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog;
+	GtkWidget *list;
+
+	if (active_or_toast(self) == NULL)
+		return;
+	list = form_list();
+	dialog = form_dialog("Start a direct chat", NULL, list, "Start");
+	g_object_set_data(G_OBJECT(dialog), "user", form_entry(list, "Matrix ID (@user:server)"));
+	g_signal_connect(dialog, "response", G_CALLBACK(on_dm_response), self);
+	adw_dialog_present(dialog, self->window);
+}
+
+static void
+on_join_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self;
+	LatticeAccount *account;
+	g_autofree gchar *room = NULL;
+
+	self = user_data;
+	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
+		return;
+	room = g_strstrip(g_strdup(field(ADW_DIALOG(dialog), "room")));
+	lattice_account_join_room_async(account, room, NULL, on_room_ready, self);
+}
+
+/* Join by address (#room:server) or id (!id:server). */
+void
+lattice_gtk_join_room_show(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog;
+	GtkWidget *list;
+
+	if (active_or_toast(self) == NULL)
+		return;
+	list = form_list();
+	dialog = form_dialog("Join a room", NULL, list, "Join");
+	g_object_set_data(G_OBJECT(dialog), "room", form_entry(list, "Address (#room:server)"));
+	g_signal_connect(dialog, "response", G_CALLBACK(on_join_response), self);
+	adw_dialog_present(dialog, self->window);
+}
