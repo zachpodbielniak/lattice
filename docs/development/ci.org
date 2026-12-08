@@ -33,7 +33,7 @@ Submodules are fetched by the script (=git submodule update --init --recursive=,
 | =build-tests= | =make clean all=, =make tests= | the hermetic suite; zero warnings |
 | =sanitizers= | =make DEBUG=1 ASAN=1 UBSAN=1 clean all tests= | AddressSanitizer and UBSan over the whole suite |
 | =no-toolkit= | =make GTK=0 TUI=0 clean lib= | a toolkit-free liblattice (the library-first proof); =ldd= must show no GTK, libadwaita or ncurses |
-| =checks= | =make all=, =make layering-check docs-check gir gi-check= | layering, every public header documented, the GIR with =--warn-error=, the typelib from Python |
+| =checks= | =make all=, =make layering-check encoding-check docs-check gir gi-check= | layering, every public header documented, the GIR with =--warn-error=, the typelib from Python |
 | =screenshots= | =make screenshots= | every documentation screenshot renders on a private headless mutter; the PNGs are an artifact |
 | =tui-smoke= | =make tui-smoke= | the terminal frontend in a private tmux server, including =/export= |
 | =gui-smoke= | =make gui-smoke= | the GTK frontend signs in to the mock homeserver on a headless display |

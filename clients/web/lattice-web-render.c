@@ -375,7 +375,10 @@ message_meta(
 	if (lattice_timeline_item_get_edited(item))
 		adopt(meta, span("dim", "(edited)"));
 	trust = lattice_timeline_item_get_verification(item);
-	if (lattice_timeline_item_get_encrypted(item))
+	/* a trust mark is about a received event: a local echo that is still
+	 * sending, or failed, has none (it read "✓ not sent") */
+	if (lattice_timeline_item_get_encrypted(item) &&
+	    lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT)
 	{
 		if (trust == LATTICE_VERIFICATION_VERIFIED)
 			adopt(meta, span("trust verified", "\xe2\x9c\x93"));

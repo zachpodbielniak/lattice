@@ -28,6 +28,7 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =gi-check= | run =tests/gi/gi-smoke.py= against the typelib with python3-gobject, a scratch =HOME= / =XDG_CONFIG_HOME= under =build/= and no display |
 | =config-files= | regenerate =data/default-config.yaml= and =docs/configuration/options.org= from the schema |
 | =emoji-table= | regenerate =src/render/lattice-emoji-table.c= from =data/emoji/= with =tools/lattice-gen-emoji-table.sh= (needs =yq= v4, =gawk=, =iconv=; deterministic, see [[file:../rendering/index.org][rendering]]) |
+| =encoding-check= | fail on UTF-8 encoded twice (the =C3 xx C2 xx= pattern of a dash or an ellipsis read as Latin-1 and written back; it put "Invitation â\x80\x94 y accept" on screen) in sources, tools, data and docs |
 | =layering-check= | fail if =clients/= uses matrix-glib or =LATTICE_COMPILATION=, =src/= includes a toolkit or htmx-glib, or =clients/web/= includes a GTK or curses header |
 | =docs-check= | fail if a public header's file name appears nowhere under =docs/= |
 | =check-submodules= | warn when a submodule is not at the recorded commit |

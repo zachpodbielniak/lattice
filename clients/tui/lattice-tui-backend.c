@@ -665,8 +665,8 @@ draw(
 	room = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
 	if (room != NULL && (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE) != 0)
 		lattice_tui_draw_text(self->rows - 1 - composer_h - 1, main_x + 2, main_w - 4,
-		                      self->vi ? "Invitation â y accept / n decline"
-		                               : "Invitation â Alt+y accept / Alt+k decline",
+		                      self->vi ? "Invitation — y accept / n decline"
+		                               : "Invitation — Alt+y accept / Alt+k decline",
 		                      A_BOLD, PAIR_WARNING);
 	else if (self->room_id != NULL)
 	{
@@ -855,7 +855,7 @@ answer_invite(
 		lattice_room_accept_invite_async(room, NULL, on_invite_answered, g_object_ref(self));
 	else
 		lattice_room_decline_invite_async(room, NULL, on_invite_answered, g_object_ref(self));
-	lattice_tui_set_status(self, accept ? "joiningâ¦" : "decliningâ¦");
+	lattice_tui_set_status(self, accept ? "joining…" : "declining…");
 	return TRUE;
 }
 
@@ -1149,7 +1149,8 @@ handle_key(
 	case 'a':
 	case '\r':
 	case '\n':
-		if (self->controller != NULL)
+		/* with no room open, signed in: type /join, /dm or /createroom */
+		if (self->controller != NULL || (ch == 'i' && lattice_app_get_active_account(self->app) != NULL))
 			self->mode = TUI_MODE_INSERT;
 		break;
 	case '/': self->mode = TUI_MODE_FILTER; break;

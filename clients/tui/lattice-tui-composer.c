@@ -222,6 +222,54 @@ lattice_tui_composer_load_draft(
 
 /* ── sending ─────────────────────────────────────────────────────────── */
 
+/* An account command finished: open its room once it is listed. */
+static void
+on_account_command(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeTuiBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+	gchar *room_id;
+
+	room_id = lattice_app_run_account_command_finish(LATTICE_APP(source), result, &error);
+	if (room_id == NULL)
+	{
+		lattice_tui_set_status(self, error->message);
+		return;
+	}
+	g_free(self->pending_room);
+	self->pending_room = room_id;
+	lattice_tui_set_status(self, "Opening the room\xe2\x80\xa6");
+}
+
+/*
+ * send_line_no_room:
+ *
+ * No room is open (a fresh account has none): /join, /dm and /createroom
+ * still work, through the library's account commands; anything else
+ * says how to start.
+ */
+static void
+send_line_no_room(
+	LatticeTuiBackend *self
+){
+	g_autofree gchar *text = NULL;
+
+	text = g_strdup(self->line->str);
+	if (!lattice_app_is_account_command(text))
+	{
+		lattice_tui_set_status(self, "No room open: /join #room:server, /dm @user:server or /createroom name");
+		return;
+	}
+	history_add(self, text);
+	self->history_pos = -1;
+	lattice_tui_composer_set_text(self, "");
+	lattice_tui_set_status(self, "Working on it\xe2\x80\xa6");
+	lattice_app_run_account_command_async(self->app, text, NULL, on_account_command, g_object_ref(self));
+}
+
 static void
 send_line(
 	LatticeTuiBackend *self
@@ -230,8 +278,13 @@ send_line(
 	g_autofree gchar *text = NULL;
 	g_autoptr(GError) error = NULL;
 
-	if (self->controller == NULL || self->line->len == 0)
+	if (self->line->len == 0)
 		return;
+	if (self->controller == NULL)
+	{
+		send_line_no_room(self);
+		return;
+	}
 	text = g_strdup(self->line->str);
 	if (!lattice_chat_controller_send_text(self->controller, text, &feedback, &error))
 	{
@@ -677,9 +730,13 @@ lattice_tui_composer_draw(
 	}
 
 	lattice_tui_fill(y, x, 1, width, PAIR_COMPOSER);
-	if (self->controller == NULL)
+	/* no room: commands only (i to type /join, /dm, /createroom) */
+	if (self->controller == NULL && self->mode != TUI_MODE_INSERT)
 	{
-		lattice_tui_draw_text(y, x + 1, width - 2, "Open a room to write", A_DIM, PAIR_COMPOSER);
+		lattice_tui_draw_text(y, x + 1, width - 2,
+		                      lattice_app_get_active_account(self->app) != NULL
+		                      ? "Open a room, or press i: /join #room:server, /dm @user:server, /createroom name"
+		                      : "Open a room to write", A_DIM, PAIR_COMPOSER);
 		return -1;
 	}
 	prompt = (self->mode == TUI_MODE_INSERT) ? "\xe2\x9d\xaf " : "  ";
@@ -689,8 +746,9 @@ lattice_tui_composer_draw(
 
 	if (self->line->len == 0)
 	{
-		const gchar *hint = (self->mode == TUI_MODE_INSERT) ? "Message (Enter sends, / commands, @ people, : emoji)"
-		                                                    : "i to write, ? for help";
+		const gchar *hint = (self->controller == NULL) ? "/join #room:server, /dm @user:server or /createroom name"
+		                    : (self->mode == TUI_MODE_INSERT) ? "Message (Enter sends, / commands, @ people, : emoji)"
+		                                                      : "i to write, ? for help";
 
 		lattice_tui_draw_text(y, x + 1 + prompt_w, avail, hint, A_DIM, PAIR_COMPOSER);
 		return x + 1 + prompt_w;

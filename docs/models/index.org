@@ -157,6 +157,9 @@ What the composer's actions do in one room; both frontends hand it their text an
 | =_discard(txn_id)= | an unsent message leaves the timeline; =discard= tells the sync bridge to drop it from its queue |
 | =/join= =/leave= =/invite= =/kick= =/ban= =/unban= =/topic= =/nick= =/createroom= =/dm= =/directory= | =room-command(command, argument)=: the sync bridge runs them (failures as =LatticeAccount::action-failed=), the frontend draws =/directory=; without an account they fail with =NOT_SUPPORTED= |
 | =_send_sticker(sticker)= | a =STICKER= echo with the pack's =mxc://= URL, or the local image as the upload |
+| =/react KEY= | =_toggle_reaction()= on the reply target if one is set (consumed), else the newest message of someone else that is on the server (never one of ours, never a state row); =KEY= is one emoji or a =:shortcode:= the emoji table knows (=:thumbs_up:=, =:+1:=); no target is =NOT_FOUND=, a missing or two-word key =INVALID=. The terminal has no reaction picker and reacts with it |
+
+With *no room open* (a fresh account has none) a frontend runs =/join=, =/dm= and =/createroom= through =lattice_app_run_account_command_async()= (=lattice_app_is_account_command()= tells them apart): the active account joins, opens an encrypted direct chat, or creates a private encrypted room, and the finish function returns the room id to open. Every other command says it needs an open room. The terminal uses it (=i= with no room open types a command); GTK has dialogs for the same.
 
 Relations are intents only: the timeline changes when the server's echo arrives. Modes: =_set_reply_to(event_id)= (refused for rows that cannot be replied to), =_start_edit(event_id, &text)= and =_start_edit_last(&text)= (Up in an empty composer), =_cancel()= (Escape), =_describe_mode()= for the banner. =_update_completion(completion)= gives =LatticeComposerCompletion= exactly the commands the controller runs.
 
