@@ -69,3 +69,23 @@ The demo's messages are placed relative to the current time, so the times in the
 - Look at the output: check the run printed no GTK criticals or CSS warnings, and look at every image.
 - Re-render after any visible change to either frontend or the built-in themes, and commit the outputs in the same change.
 - To add a screenshot, add a step to the =screenshots= target (a scratch config if needed, an environment hook in the frontend if it needs a particular view) and list it in the table above.
+
+* Terminal screenshots as images
+
+The =tui-*.txt= files are plain-text captures from a private tmux server, used by the smoke tests and readable in diffs. The =tui-*.png= files are real images of the terminal frontend, rendered by =make tui-screenshots=, which =make screenshots= runs whenever VTE is available (=VTE=1=, auto-detected from =vte-2.91-gtk4=).
+
+=tools/lattice-tui-shot.c= is a small GTK4 program. It runs a command inside a VTE terminal widget at a fixed grid (130x38, truecolor, =TERM=xterm-256color=, =COLORTERM=truecolor=, so the TUI installs the theme's exact colours) and types a scripted sequence of keys. Script steps are =wait:MS= and =keys:TEXT=, where TEXT may contain =\e=, =\r= and =\t=. The tool then snapshots the window with its own GSK renderer to PNG and kills the child.
+
+It opens a window, so the Makefile only ever starts it through =tools/lattice-headless.sh=, the same private headless display the GTK screenshots use. A scratch =HOME= and =catppuccin-mocha= theme are used, so no personal path or setting reaches an image. Escape is always followed by a short pause, so ncurses does not read the next key as Alt+key.
+
+| Image | What it shows |
+|-+-|
+| =tui-chat-demo.png= | the demo, Lattice Dev: replies, threads summary, poll with bars, location, live share, failed send |
+| =tui-login.png= | the sign-in screen with no account |
+| =tui-threads.png= | the threads overlay (=T=), first thread opened |
+| =tui-verification.png= | the SAS verification overlay (=V=), seven emoji with names |
+| =tui-notifications.png= | the notification rules overlay (=N=) |
+| =tui-spaces.png= | filtered to the project space, browsing a sub-space |
+| =tui-call.png= | Design sync after =/videocall=: the call line with participants' speaking/mute/camera marks |
+
+Build dependency (Fedora): =vte291-gtk4-devel=. It is optional: without it, =make screenshots= writes only the text captures.

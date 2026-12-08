@@ -67,7 +67,9 @@ The same with =catppuccin-latte=, and in the compact layout (=ui.compact=):
 
 [[file:docs/screenshots/gtk-chat-compact.png]]
 
-The terminal client (=lattice --demo --backend tui=), as text: [[file:docs/screenshots/tui-chat-demo.txt][tui-chat-demo.txt]].
+The terminal client (=lattice --demo --backend tui=):
+
+[[file:docs/screenshots/tui-chat-demo.png]]
 
 The welcome page with the default =system= theme, and the preferences dialog with =catppuccin-mocha=:
 
@@ -83,17 +85,27 @@ Signing in, a room's settings, and the preferences generated from the config sch
 
 [[file:docs/screenshots/gtk-preferences-all.png]]
 
-The terminal sign-in screen, as text: [[file:docs/screenshots/tui-login.txt][tui-login.txt]].
+The terminal sign-in screen:
 
-Threads: the room with the threads pane open on a thread (GTK), and the terminal's threads list and thread view: [[file:docs/screenshots/tui-threads.txt][tui-threads.txt]].
+[[file:docs/screenshots/tui-login.png]]
+
+Threads: the room with the threads pane open on a thread (GTK), and the terminal's thread view:
+
+[[file:docs/screenshots/tui-threads.png]]
 
 [[file:docs/screenshots/gtk-threads.png]]
 
-A poll with live tallies, a location pin with its "Open map" link and a live location share; the terminal's poll as text: [[file:docs/screenshots/tui-poll.txt][tui-poll.txt]].
+A poll with live tallies, a location pin with its "Open map" link and a live location share; the terminal draws the poll with bars in its main view (above).
 
 [[file:docs/screenshots/gtk-poll.png]]
 
-A video call in the demo (test-pattern video, no camera or network: =lattice --demo=), the incoming-call card, and the banner for a call in progress; the terminal's call line: [[file:docs/screenshots/tui-call.txt][tui-call.txt]].
+A video call in the demo (test-pattern video, no camera or network: =lattice --demo=), the incoming-call card, and the banner for a call in progress; the terminal's call line:
+
+[[file:docs/screenshots/tui-call.png]]
+
+The terminal's verification overlay (SAS emoji):
+
+[[file:docs/screenshots/tui-verification.png]]
 
 [[file:docs/screenshots/gtk-call-video.png]]
 

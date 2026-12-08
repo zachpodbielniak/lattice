@@ -468,6 +468,52 @@ screenshots: $(BIN_TARGET)
 		--keys 'Enter Enter' --keys 'Escape' docs/screenshots/tui-call.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	@rm -rf $(SHOT_TMP)
+	@if [ "$(VTE)" = "1" ]; then $(MAKE) --no-print-directory tui-screenshots; \
+	else echo "screenshots: VTE=0 (no vte-2.91-gtk4), terminal PNGs skipped; text captures written"; fi
+
+# ── terminal screenshots as images ──────────────────────────────────────
+#
+# The text captures above are for tests and diffs; these are real images
+# of the terminal frontend.  lattice-tui-shot runs the TUI inside a VTE
+# terminal widget (truecolor, fixed grid), types the scripted keys, and
+# snapshots the window -- always on the private headless display, like
+# every GUI run.  Escape is followed by a pause so ncurses does not read
+# the next key as Alt+key.
+VTE ?= $(shell pkg-config --exists vte-2.91-gtk4 gtk4 2>/dev/null && echo 1 || echo 0)
+TUI_SHOT = $(OUTDIR)/lattice-tui-shot
+TUI_SHOT_TMP = $(OUTDIR)/tui-shot-home
+TUI_SHOT_ENV = HOME=$(abspath $(TUI_SHOT_TMP)) XDG_CONFIG_HOME=$(abspath $(TUI_SHOT_TMP))/.config \
+               XDG_STATE_HOME=$(abspath $(TUI_SHOT_TMP))/.local/state \
+               XDG_DATA_HOME=$(abspath $(TUI_SHOT_TMP))/.local/share \
+               XDG_CACHE_HOME=$(abspath $(TUI_SHOT_TMP))/.cache
+TUI_SHOT_RUN = tools/lattice-headless.sh --size 1440x960 env $(TUI_SHOT_ENV) $(abspath $(TUI_SHOT)) -c 130 -r 38
+
+$(TUI_SHOT): tools/lattice-tui-shot.c | $(OBJ_DIRS_STAMP)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_OPT) $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags gtk4 vte-2.91-gtk4)) \
+		-o $@ $< $(HARDEN_LDFLAGS) $(shell pkg-config --libs gtk4 vte-2.91-gtk4)
+
+.PHONY: tui-screenshots  ## Render the terminal frontend to docs/screenshots/tui-*.png (headless, needs VTE)
+tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
+	@rm -rf $(TUI_SHOT_TMP) && mkdir -p $(TUI_SHOT_TMP)/.config/lattice docs/screenshots
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' \
+		> $(TUI_SHOT_TMP)/.config/lattice/config.yaml
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-chat-demo.png \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-login.png \
+		-- $(abspath $(BIN_TARGET)) --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-threads.png -s 'keys:\e;wait:300;keys:T;wait:600;keys:\r' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-verification.png -s 'keys:\e;wait:300;keys:V' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-notifications.png -s 'keys:\e;wait:300;keys:N' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-spaces.png \
+		-s 'keys:\e;wait:300;keys:Pjj\r;wait:600;keys:Pjjb' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-call.png \
+		-s 'keys:\e;wait:300;keys:jjjj;wait:400;keys:i;wait:300;keys:/videocall;wait:300;keys:\r\r;wait:1200;keys:\e' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	@rm -rf $(TUI_SHOT_TMP)
 
 # The terminal frontend, driven in a private tmux server (tmux -L, its own
 # socket; never the user's): the demo must draw its rooms and rows, a
