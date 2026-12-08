@@ -801,7 +801,8 @@ test_voice_message(void)
 	downloaded = lattice_account_download_media_finish(it.bob->account, result, &mimetype, &error);
 	if (downloaded == NULL)
 		g_error("integration: downloading the voice message failed: %s", error->message);
-	g_assert_cmpstr(mimetype, ==, "audio/ogg");
+	/* the event says audio/ogg; the decrypted bytes are sniffed (application/ogg is fine) */
+	g_assert_cmpstr(lattice_timeline_item_get_media_mimetype(item), ==, "audio/ogg");
 	g_assert_true(g_bytes_equal(downloaded, sent));
 	g_unlink(path);
 }

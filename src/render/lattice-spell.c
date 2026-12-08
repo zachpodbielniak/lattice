@@ -202,14 +202,19 @@ lattice_spell_checker_new(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "spell checking is not available");
 		return NULL;
 	}
-	/* the locale's language without a dictionary falls back to en_US */
-	if (language == NULL && !enchant_broker_dict_exists(self->broker, wanted))
+	/*
+	 * Asked for directly: enchant_broker_dict_exists() leaks inside the
+	 * hunspell provider (enchant 2.8), request_dict() answers the same.
+	 * The locale's language without a dictionary falls back to en_US.
+	 */
+	self->dict = enchant_broker_request_dict(self->broker, wanted);
+	if (self->dict == NULL && language == NULL && g_strcmp0(wanted, "en_US") != 0)
 	{
 		g_free(wanted);
 		wanted = g_strdup("en_US");
+		self->dict = enchant_broker_request_dict(self->broker, wanted);
 	}
-	if (!enchant_broker_dict_exists(self->broker, wanted) ||
-	    (self->dict = enchant_broker_request_dict(self->broker, wanted)) == NULL)
+	if (self->dict == NULL)
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no %s dictionary is installed", wanted);
 		return NULL;
