@@ -10,6 +10,10 @@
 # (git submodule update --init --recursive), not by the runner.  The
 # integration job (a real Synapse in rootless podman) runs on schedules
 # or by hand, on a runner whose executor allows privileged containers.
+# The image jobs need the runner's Docker/podman executor to start
+# containers with `security_opt = ["label=disable"]` (config.toml):
+# glycin runs image decoders in bubblewrap, whose devpts mount SELinux's
+# container_t forbids.
 # Details: docs/development/ci.org.
 
 variables:

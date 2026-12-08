@@ -966,6 +966,258 @@ test_recovery(void)
 	e2_server_free(server);
 }
 
+/* ── key backup restore progress ─────────────────────────────────────── */
+
+/* Puts @n fresh Megolm sessions into the server's backup for @room_id,
+ * encrypted to the backup's public key as an upload would (public
+ * matrix-glib API only), plus two broken entries. */
+static void
+fill_backup(
+	E2Server    *server,
+	const gchar *room_id,
+	guint        n
+){
+	MatrixCryptoProvider *provider;
+	JsonObject *sessions;
+	const gchar *public_key;
+	guint i;
+
+	provider = matrix_crypto_provider_get_default();
+	public_key = json_object_get_string_member(json_object_get_object_member(server->backup, "auth_data"),
+	                                           "public_key");
+	sessions = e2_child(e2_child(e2_child(server->backup_keys, "rooms"), room_id), "sessions");
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(MatrixMegolmSession) outbound = NULL;
+		g_autoptr(MatrixMegolmInboundSession) inbound = NULL;
+		g_autoptr(JsonObject) plain = NULL;
+		g_autoptr(GBytes) bytes = NULL;
+		g_autofree gchar *session_key = NULL;
+		g_autofree gchar *exported = NULL;
+		g_autofree gchar *json = NULL;
+		g_autofree gchar *id = NULL;
+		g_autofree gchar *ciphertext = NULL;
+		g_autofree gchar *mac = NULL;
+		g_autofree gchar *ephemeral = NULL;
+		JsonObject *data;
+		JsonObject *entry;
+
+		outbound = matrix_crypto_provider_create_megolm_session(provider, NULL);
+		g_assert_nonnull(outbound);
+		session_key = matrix_megolm_session_get_session_key(outbound, NULL);
+		inbound = matrix_crypto_provider_create_megolm_inbound_session(provider, session_key, NULL);
+		g_assert_nonnull(inbound);
+		exported = matrix_megolm_inbound_session_export_at(inbound, 0, NULL);
+		g_assert_nonnull(exported);
+		plain = json_object_new();
+		json_object_set_string_member(plain, "algorithm", "m.megolm.v1.aes-sha2");
+		json_object_set_string_member(plain, "sender_key", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+		json_object_set_object_member(plain, "sender_claimed_keys", json_object_new());
+		json_object_set_array_member(plain, "forwarding_curve25519_key_chain", json_array_new());
+		json_object_set_string_member(plain, "session_key", exported);
+		{
+			g_autoptr(JsonNode) node = json_node_init_object(json_node_alloc(), plain);
+
+			json = json_to_string(node, FALSE);
+		}
+		bytes = g_bytes_new(json, strlen(json));
+		g_assert_true(matrix_crypto_provider_pk_encrypt(provider, public_key, bytes, &ciphertext, &mac, &ephemeral,
+		                                                NULL));
+		data = json_object_new();
+		json_object_set_string_member(data, "ciphertext", ciphertext);
+		json_object_set_string_member(data, "mac", mac);
+		json_object_set_string_member(data, "ephemeral", ephemeral);
+		entry = json_object_new();
+		json_object_set_int_member(entry, "first_message_index", 0);
+		json_object_set_int_member(entry, "forwarded_count", 0);
+		json_object_set_boolean_member(entry, "is_verified", FALSE);
+		json_object_set_object_member(entry, "session_data", data);
+		id = matrix_megolm_session_get_session_id(outbound);
+		json_object_set_object_member(sessions, id, entry);
+	}
+	/* broken entries: counted as failed, never stopping the restore */
+	json_object_set_int_member(sessions, "not-an-object", 7);
+	json_object_set_object_member(sessions, "no-session-data", json_object_new());
+}
+
+typedef struct
+{
+	LatticeSecurityCenter *security;
+	GArray                *fractions;   /* gdouble, every restore-progress change */
+	guint                  went_on;     /* restoring FALSE -> TRUE */
+	guint                  went_off;    /* restoring TRUE -> FALSE */
+	gboolean               cancel;      /* cancel once something was imported */
+	gboolean               cancelled;
+} ProgressWatch;
+
+static void
+on_watch_progress(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	ProgressWatch *w;
+	gdouble fraction;
+
+	w = user_data;
+	fraction = lattice_security_center_get_restore_progress(w->security, NULL, NULL, NULL);
+	g_array_append_val(w->fractions, fraction);
+}
+
+static void
+on_watch_restoring(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	ProgressWatch *w;
+
+	w = user_data;
+	if (lattice_security_center_is_restoring(w->security))
+		w->went_on++;
+	else
+		w->went_off++;
+}
+
+static void
+on_watch_imported(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	ProgressWatch *w;
+	guint imported;
+
+	w = user_data;
+	(void)lattice_security_center_get_restore_progress(w->security, NULL, &imported, NULL);
+	if (w->cancel && !w->cancelled && imported > 0)
+	{
+		g_assert_true(lattice_security_center_cancel_restore(w->security));
+		w->cancelled = TRUE;
+	}
+}
+
+static void
+watch_init(
+	ProgressWatch         *w,
+	LatticeSecurityCenter *security
+){
+	memset(w, 0, sizeof(*w));
+	w->security = security;
+	w->fractions = g_array_new(FALSE, FALSE, sizeof(gdouble));
+	g_signal_connect(security, "notify::restore-progress", G_CALLBACK(on_watch_progress), w);
+	g_signal_connect(security, "notify::restoring", G_CALLBACK(on_watch_restoring), w);
+	g_signal_connect(security, "notify::restore-imported", G_CALLBACK(on_watch_imported), w);
+}
+
+static void
+watch_clear(
+	ProgressWatch *w
+){
+	g_signal_handlers_disconnect_by_data(w->security, w);
+	g_array_unref(w->fractions);
+}
+
+static void
+test_restore_progress(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	GAsyncResult *result;
+	ProgressWatch watch;
+	Party *alice;
+	Party *alice2;
+	Party *alice3;
+	gboolean ok;
+	gdouble last;
+	guint total;
+	guint imported;
+	guint failed;
+	guint i;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	result = NULL;
+	lattice_security_center_setup_recovery_async(alice->security, NULL, FALSE, NULL, op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(alice->security, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	TH_WAIT_UNTIL(lattice_security_center_get_key_backup(alice->security) == LATTICE_KEY_BACKUP_ENABLED);
+	fill_backup(server, E2_ROOM, 150);
+
+	/* 1. A new session unlocks: the restore reports its progress. */
+	alice2 = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice2, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice2->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	g_assert_false(lattice_security_center_cancel_restore(alice2->security));
+	g_assert_false(lattice_security_center_is_restoring(alice2->security));
+	watch_init(&watch, alice2->security);
+	RUN_OP(alice2->security, lattice_security_center_unlock_async(alice2->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_cmpuint(watch.went_on, ==, 1);
+	g_assert_cmpuint(watch.went_off, ==, 1);
+	g_assert_false(lattice_security_center_is_restoring(alice2->security));
+	/* indeterminate first, then only growing, ending at 1.0, in several steps */
+	g_assert_cmpuint(watch.fractions->len, >=, 4);
+	last = -1.0;
+	for (i = 0; i < watch.fractions->len; i++)
+	{
+		gdouble f = g_array_index(watch.fractions, gdouble, i);
+
+		g_assert_cmpfloat(f, >=, last);
+		g_assert_cmpfloat(f, <=, 1.0);
+		last = f;
+	}
+	g_assert_cmpfloat(last, ==, 1.0);
+	g_assert_cmpfloat(lattice_security_center_get_restore_progress(alice2->security, &total, &imported, &failed), ==,
+	                  1.0);
+	g_assert_cmpuint(failed, ==, 2);
+	g_assert_cmpuint(imported, >=, 150);
+	g_assert_cmpuint(total, ==, imported + failed);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(alice2->security), ==, imported);
+	g_assert_nonnull(strstr(lattice_security_center_get_status_text(alice2->security), "2 could not be restored"));
+	watch_clear(&watch);
+
+	/* 2. A third session cancels midway: what came in stays, and says so. */
+	alice3 = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice3, NULL);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice3->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	watch_init(&watch, alice3->security);
+	watch.cancel = TRUE;
+	RUN_OP(alice3->security, lattice_security_center_unlock_async(alice3->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_false(ok);
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&error);
+	g_assert_true(watch.cancelled);
+	g_assert_false(lattice_security_center_is_restoring(alice3->security));
+	g_assert_false(lattice_security_center_cancel_restore(alice3->security));
+	(void)lattice_security_center_get_restore_progress(alice3->security, &total, &imported, &failed);
+	g_assert_cmpuint(imported, >, 0);
+	g_assert_cmpuint(imported + failed, <, total);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(alice3->security), ==, imported);
+	g_assert_true(g_str_has_prefix(lattice_security_center_get_status_text(alice3->security), "Restore cancelled"));
+	/* the unlock itself happened before the restore */
+	g_assert_cmpint(lattice_security_center_get_cross_signing(alice3->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+	watch_clear(&watch);
+
+	lattice_secret_free(g_steal_pointer(&key));
+	party_free(alice);
+	party_free(alice2);
+	party_free(alice3);
+	e2_server_free(server);
+}
+
 /* ── sessions: list, rename, sign out ────────────────────────────────── */
 
 static void
@@ -1435,6 +1687,28 @@ test_demo_security(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
 	g_clear_error(&error);
 
+	/* the demo's pretend restore: progress to the end, and cancellable */
+	g_assert_false(lattice_security_center_cancel_restore(security));
+	RUN_OP(security, lattice_security_center_restore_backup_async(security, NULL, NULL, op_done, &r_), ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_false(lattice_security_center_is_restoring(security));
+	g_assert_cmpfloat(lattice_security_center_get_restore_progress(security, NULL, NULL, NULL), ==, 1.0);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(security), ==, 1840);
+	result = NULL;
+	lattice_security_center_restore_backup_async(security, NULL, NULL, op_done, &result);
+	g_assert_true(lattice_security_center_is_restoring(security));
+	TH_WAIT_UNTIL(lattice_security_center_get_restore_progress(security, NULL, NULL, NULL) > 0.0);
+	g_assert_true(lattice_security_center_cancel_restore(security));
+	mock_await(&result);
+	g_assert_false(lattice_security_center_finish(security, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&error);
+	g_object_unref(result);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(security), <, 1840);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(security), >, 0);
+	g_assert_true(g_str_has_prefix(lattice_security_center_get_status_text(security), "Restore cancelled"));
+
 	/* the demo's Bob DM asks before sending */
 	controller = lattice_app_get_chat_controller(app, "!dm-bob:lattice.demo");
 	g_object_ref(controller);
@@ -1567,6 +1841,7 @@ main(
 	g_test_add_func("/e2ee/sas-mismatch", test_sas_mismatch);
 	g_test_add_func("/e2ee/identity-reset", test_identity_reset);
 	g_test_add_func("/e2ee/recovery", test_recovery);
+	g_test_add_func("/e2ee/restore-progress", test_restore_progress);
 	g_test_add_func("/e2ee/devices", test_devices);
 	g_test_add_func("/e2ee/encrypted-media", test_encrypted_media);
 	g_test_add_func("/e2ee/decode-negative", test_decode_negative);

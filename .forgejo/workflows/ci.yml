@@ -25,6 +25,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -47,6 +50,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -69,6 +75,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -91,6 +100,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -113,6 +125,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -141,6 +156,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -163,6 +181,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
@@ -185,6 +206,9 @@ jobs:
     runs-on: docker
     container:
       image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin and WebKitGTK's web process run in bubblewrap, whose devpts
+      # mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
     steps:
       - name: Tools the checkout action needs
         run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git

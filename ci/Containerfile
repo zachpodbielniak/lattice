@@ -11,7 +11,7 @@
 # from the repository root:
 #
 #   podman build -f ci/Containerfile -t lattice-ci .
-#   podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh build-tests
+#   podman run --rm --security-opt label=disable -v "$PWD:/src" -w /src lattice-ci ci/lattice-ci.sh build-tests
 #
 # The integration job additionally needs nested rootless podman, e.g.
 #   podman run --rm --privileged --device /dev/fuse -v "$PWD:/src:Z" -w /src lattice-ci \

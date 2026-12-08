@@ -38,6 +38,7 @@ set -euo pipefail
 # smoke test, gi-check, fonts for screenshots, nested podman.
 readonly -a CI_EXTRA_PACKAGES=(
 	mutter dbus-daemon mesa-dri-drivers mesa-libEGL tmux python3-gobject git findutils procps-ng which
+	libasan libubsan bubblewrap
 	shadow-utils util-linux podman fuse-overlayfs slirp4netns passt curl openssl
 	dejavu-sans-fonts dejavu-sans-mono-fonts google-noto-color-emoji-fonts
 )
@@ -101,12 +102,30 @@ job_submodules () {
 	git submodule update --init --recursive
 }
 
+# gdk-pixbuf decodes through glycin, which sandboxes every loader with
+# bubblewrap, with a fresh /dev (a devpts mount).  Under SELinux a
+# container's container_t label forbids that mount, and every image test
+# then fails with "the image could not be read".  Say so up front; the fix
+# is the runner's container option, never turning the decoder sandbox off.
+# The probe uses the same mounts glycin does.
+require_bwrap () {
+	if ! bwrap --unshare-all --die-with-parent --ro-bind /usr /usr --dev /dev \
+		--symlink /usr/lib64 /lib64 --symlink /usr/lib /lib /usr/bin/true 2>/dev/null
+	then
+		echo "lattice-ci: bubblewrap cannot build its sandbox here, so image decoding (glycin) fails." >&2
+		echo "lattice-ci: run the job container with --security-opt label=disable (docs/development/ci.org)." >&2
+		exit 1
+	fi
+}
+
 job_build_tests () {
+	require_bwrap
 	run_logged build make clean all -j"$(ncpu)"
 	run_logged tests make tests -j"$(ncpu)"
 }
 
 job_sanitizers () {
+	require_bwrap
 	run_logged sanitizers make DEBUG=1 ASAN=1 UBSAN=1 clean all tests -j"$(ncpu)"
 }
 
@@ -144,6 +163,8 @@ job_gui_smoke () {
 }
 
 job_web_smoke () {
+	# WebKitGTK's web process runs in bubblewrap, like glycin's loaders
+	require_bwrap
 	run_logged web-smoke-build make all -j"$(ncpu)"
 	make web-smoke
 }
