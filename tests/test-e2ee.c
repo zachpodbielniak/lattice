@@ -1453,6 +1453,21 @@ test_qr(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 }
 
+/* The QR modules of @session, or NULL while the keys are not known yet. */
+static GBytes *
+qr_modules_or_null(
+	LatticeVerificationSession *session,
+	guint                      *width
+){
+	g_autoptr(GError) error = NULL;
+	GBytes *modules;
+
+	modules = lattice_verification_session_get_qr_modules(session, width, &error);
+	if (modules == NULL)
+		g_assert_error(error, MATRIX_ERROR, MATRIX_ERROR_KEY);
+	return modules;
+}
+
 /*
  * QR verification end to end: alice shows the code, its modules are drawn
  * into grayscale pixels and read back with the zbar decoder (binary mode),
@@ -1524,10 +1539,12 @@ test_qr_scan(void)
 	g_assert_true(lattice_verification_session_can_show_qr(outgoing));
 	g_assert_true(lattice_verification_session_can_scan_qr(incoming));
 
-	/* alice's code, drawn 3 px per module with a 4-module quiet zone */
-	modules = lattice_verification_session_get_qr_modules(outgoing, &width, &error);
-	g_assert_no_error(error);
-	g_assert_nonnull(modules);
+	/* alice's code, drawn 3 px per module with a 4-module quiet zone.
+	 * It needs bob's master key, which reaches alice only with the
+	 * device-list update after bob set up cross-signing: wait for it
+	 * (bob's device was already known, so the wait above does not cover
+	 * it, and slow builds raced here) */
+	TH_WAIT_UNTIL((modules = qr_modules_or_null(outgoing, &width)) != NULL);
 	m = g_bytes_get_data(modules, NULL);
 	side = (width + 8) * 3;
 	px = g_malloc(side * side);
