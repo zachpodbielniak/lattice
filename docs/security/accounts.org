@@ -1,5 +1,5 @@
 #+title: Accounts, tokens and sign-in
-#+description: How lattice keeps tokens and keys out of files, logs and errors, hardens the SSO/OIDC loopback redirect, fails closed on an unsupported proxy and strips metadata from uploads
+#+description: How lattice keeps tokens and keys out of files, logs and errors, hardens the SSO/OIDC loopback redirect, routes through the configured proxy without ever falling back and strips metadata from uploads
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
@@ -36,7 +36,7 @@ Tests: =/account/sso= (wrong state with a valid token refused, missing token ref
 * Transport
 
 - TLS verification is matrix-glib's and is never disabled. Plain =http://= is refused for anything but loopback hosts, and for those only with =matrix.allow_insecure_loopback= (=/account/probe=).
-- *Proxy: fail closed.* matrix-glib v0.2.0 has no way to route through a proxy. A user who sets =matrix.proxy= (for example to reach the server only through Tor) must not have lattice connect around it, so with a proxy set every probe, sign-in and restore fails with =LATTICE_ERROR_NOT_SUPPORTED= before a single request (=/account/proxy-fail-closed=). The option takes effect once matrix-glib supports it.
+- *Proxy: fail closed.* A user who sets =matrix.proxy= (for example to reach the server only through Tor) must never have lattice connect around it. Every transport lattice makes (the account's client, the homeserver probe, discovery, the clean-up logout of a duplicate sign-in) gets the proxy through matrix-glib (v0.3.2), which never falls back to a direct connection: an unreachable proxy fails the request. An address matrix-glib cannot use refuses to probe, sign in or restore (=LATTICE_ERROR_CONFIG=), and a running account whose proxy becomes unusable stops syncing until it is fixed. =/account/proxy-fail-closed= checks that an unreachable proxy produces no direct request, that an unusable one is refused, and that a working one carries the requests.
 - Media is fetched only as =mxc://= through matrix-glib's authenticated media API; encrypted attachments are hash-checked before decryption.
 
 * Uploads

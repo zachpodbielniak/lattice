@@ -13,11 +13,15 @@ lattice renders untrusted content from strangers on every sync and holds end-to-
 
 Protocol and cryptography are matrix-glib's responsibility; its own security documentation (=deps/matrix-glib/docs/security/=) covers secret handling, the vodozemac shim and the E2EE invariants that are stricter than the spec. lattice relies on those and adds the client-side rules: what is displayed, stored, logged, notified and executed.
 
+* End-to-end encryption
+
+The encryption UX and its rules (secrets wiped, recovery key shown once, policies strict by default, the unverified-session send gate, badges that never claim more than matrix-glib verified) are in [[file:../e2ee-ux/index.org][e2ee-ux]].
+
 * Summary of the rules
 
 - Protocol and crypto only through matrix-glib and its =MatrixCryptoProvider=; =clients/= never touches matrix-glib.
 - Secrets never in config files, logs, error messages or notifications; =notifications.show_content= is off by default.
-- Secrets live in libsecret or the passphrase store (=security.secret_backend=) and matrix-glib's SQLCipher store; =accounts.yaml= names accounts only. The SSO/OIDC loopback redirect is bound to 127.0.0.1, unguessable and state-checked in constant time. A configured proxy that cannot be honoured blocks connecting.
+- Secrets live in libsecret or the passphrase store (=security.secret_backend=) and matrix-glib's SQLCipher store; =accounts.yaml= names accounts only. The SSO/OIDC loopback redirect is bound to 127.0.0.1, unguessable and state-checked in constant time. All traffic goes through a configured proxy, never around it; one that cannot be used blocks connecting.
 - Uploads are stripped of EXIF/GPS and other metadata (=media.strip_metadata=); unparseable images are refused.
 - Strict defaults in the schema; loosening a =SECURITY= option asks for confirmation.
 - Inbound HTML through an allowlist sanitizer; no remote images, only =mxc://=.

@@ -15,6 +15,7 @@
  */
 
 #include "lattice.h"
+#include "security/lattice-security-private.h"
 
 /**
  * LatticeApp:
@@ -32,6 +33,7 @@ struct _LatticeApp
 	LatticePluginManager    *plugins;   /* lazy */
 	LatticeStickerStore     *stickers;  /* lazy */
 	LatticeDemoSource       *demo;      /* the offline demo account, or NULL */
+	LatticeSecurityCenter   *demo_security; /* the demo's, or NULL */
 	LatticeRoomListModel    *rooms;     /* the demo's, or an empty list */
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
@@ -125,6 +127,7 @@ lattice_app_dispose(
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
 	g_clear_object(&self->demo);
+	g_clear_object(&self->demo_security);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->stickers);
@@ -659,6 +662,7 @@ lattice_app_activate_demo(
 	if (self->demo != NULL)
 		return;
 	self->demo = lattice_demo_source_new(0);
+	self->demo_security = lattice_security_center_new_demo_internal(lattice_demo_source_get_own_user_id(self->demo));
 
 	/*
 	 * The demo's own list is the one it updates, so it becomes the app's
@@ -1149,4 +1153,137 @@ lattice_app_load_older(
 	account = lattice_app_get_active_account(self);
 	if (account != NULL && lattice_account_can_load_older(account, room_id))
 		lattice_account_load_older_async(account, room_id, 0, NULL, on_older_loaded, NULL);
+}
+
+/* ── end-to-end encryption and media ─────────────────────────────────── */
+
+/**
+ * lattice_app_get_security:
+ * @self: a #LatticeApp
+ *
+ * The active account's end-to-end encryption (the demo account's offline
+ * one under `--demo`), or %NULL when signed out.  Frontends draw the
+ * Security & Privacy page, the verification dialogs and the "verify this
+ * session" banner from it.
+ *
+ * Returns: (transfer none) (nullable): the security center
+ */
+LatticeSecurityCenter *
+lattice_app_get_security(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->demo_security != NULL)
+		return self->demo_security;
+	account = lattice_app_get_active_account(self);
+	return (account != NULL) ? lattice_account_get_security(account) : NULL;
+}
+
+static void
+on_app_media(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	GBytes *bytes;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	bytes = lattice_account_download_media_finish(LATTICE_ACCOUNT(source), result, NULL, &error);
+	if (bytes == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, bytes, (GDestroyNotify)g_bytes_unref);
+	g_object_unref(task);
+}
+
+/**
+ * lattice_app_download_media_async:
+ * @self: a #LatticeApp
+ * @mxc_uri: an `mxc://` address from a timeline item, room or member
+ * @thumbnail_width: a thumbnail width, or 0 for the original
+ * @thumbnail_height: a thumbnail height, or 0 for the original
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_app_download_media_finish()
+ * @user_data: data for @callback
+ *
+ * Media for display or saving, from the active account
+ * (lattice_account_download_media_async(): authenticated media,
+ * encrypted attachments decrypted and checked) or, under `--demo`, the
+ * demo's generated images.  Frontends decode the bytes with
+ * lattice_media_decode_image().
+ */
+void
+lattice_app_download_media_async(
+	LatticeApp          *self,
+	const gchar         *mxc_uri,
+	guint                thumbnail_width,
+	guint                thumbnail_height,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_download_media_async);
+	if (mxc_uri == NULL || !g_str_has_prefix(mxc_uri, "mxc://"))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an mxc:// address");
+		g_object_unref(task);
+		return;
+	}
+	if (self->demo != NULL)
+	{
+		GError *error = NULL;
+		GBytes *bytes = lattice_demo_source_get_media(self->demo, mxc_uri, &error);
+
+		if (bytes == NULL)
+			g_task_return_error(task, error);
+		else
+			g_task_return_pointer(task, bytes, (GDestroyNotify)g_bytes_unref);
+		g_object_unref(task);
+		return;
+	}
+	account = lattice_app_get_active_account(self);
+	if (account == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "signed out");
+		g_object_unref(task);
+		return;
+	}
+	lattice_account_download_media_async(account, mxc_uri, thumbnail_width, thumbnail_height, cancellable,
+	                                     on_app_media, task);
+}
+
+/**
+ * lattice_app_download_media_finish:
+ * @self: a #LatticeApp
+ * @result: the #GAsyncResult
+ * @mimetype: (out) (optional) (transfer full): the type sniffed from the
+ *   bytes
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the encoded bytes
+ */
+GBytes *
+lattice_app_download_media_finish(
+	LatticeApp  *self,
+	GAsyncResult *result,
+	gchar      **mimetype,
+	GError     **error
+){
+	GBytes *bytes;
+
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	bytes = g_task_propagate_pointer(G_TASK(result), error);
+	if (bytes != NULL && mimetype != NULL)
+		*mimetype = lattice_media_sniff_mimetype(bytes, NULL);
+	return bytes;
 }

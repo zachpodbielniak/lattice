@@ -11,7 +11,7 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 4
+VERSION_MINOR = 5
 VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
@@ -129,11 +129,17 @@ ARCHIVE ?= $(shell pkg-config --exists $(ARCHIVE_PKG_DEPS) 2>/dev/null && echo 1
 PIXBUF_PKG_DEPS  = gdk-pixbuf-2.0
 PIXBUF ?= $(shell pkg-config --exists $(PIXBUF_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
-OPT_PKG_DEPS = $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
+# QRENCODE=0|1  QR codes for verification (libqrencode); without it the
+#               verification dialogs offer emoji comparison only.
+QRENCODE_PKG_DEPS = libqrencode
+QRENCODE ?= $(shell pkg-config --exists $(QRENCODE_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+
+OPT_PKG_DEPS = $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
                $(if $(filter 1,$(ARCHIVE)),$(ARCHIVE_PKG_DEPS))
 OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG_DEPS) 2>/dev/null)) \
                $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
                $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1) \
+               $(if $(filter 1,$(QRENCODE)),-DLATTICE_HAVE_QRENCODE=1) \
                $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1)
 OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
 

@@ -87,6 +87,7 @@ lattice_tui_line_free(
 		seg_free(g_ptr_array_index(line->segs, i));
 	g_ptr_array_unref(line->segs);
 	g_free(line->image_hash);
+	g_free(line->image_mxc);
 	g_free(line);
 }
 

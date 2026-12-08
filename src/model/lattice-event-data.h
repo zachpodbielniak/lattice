@@ -35,6 +35,9 @@ G_BEGIN_DECLS
  * @LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER: a date line the model inserts
  * @LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER: the "new messages" line the
  *   model inserts after the fully-read event
+ * @LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING: a notice liblattice inserts
+ *   itself (a member's encryption identity was reset); the body says what
+ *   happened and what to do
  *
  * What a timeline row is.  Values are append-only.
  */
@@ -55,7 +58,8 @@ typedef enum
 	LATTICE_TIMELINE_ITEM_KIND_POLL,
 	LATTICE_TIMELINE_ITEM_KIND_LOCATION,
 	LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER,
-	LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER
+	LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER,
+	LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING
 } LatticeTimelineItemKind;
 
 GType
@@ -89,6 +93,11 @@ lattice_send_state_get_type(void) G_GNUC_CONST;
  *   verified
  * @LATTICE_VERIFICATION_UNKNOWN_DEVICE: sent from a device lattice does
  *   not know (or the sender's identity cannot be established)
+ * @LATTICE_VERIFICATION_UNTRUSTED_FORWARDED: decrypted with a key that was
+ *   forwarded or restored from key backup: the content is genuine but the
+ *   sender cannot be authenticated
+ * @LATTICE_VERIFICATION_UNDECRYPTABLE: decryption failed; the item's
+ *   verification detail says why
  *
  * Trust in the device that sent an encrypted event.  Values are
  * append-only.
@@ -98,12 +107,49 @@ typedef enum
 	LATTICE_VERIFICATION_NONE,
 	LATTICE_VERIFICATION_VERIFIED,
 	LATTICE_VERIFICATION_UNVERIFIED,
-	LATTICE_VERIFICATION_UNKNOWN_DEVICE
+	LATTICE_VERIFICATION_UNKNOWN_DEVICE,
+	LATTICE_VERIFICATION_UNTRUSTED_FORWARDED,
+	LATTICE_VERIFICATION_UNDECRYPTABLE
 } LatticeVerification;
 
 GType
 lattice_verification_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_VERIFICATION (lattice_verification_get_type ())
+
+const gchar *
+lattice_verification_describe(
+	LatticeVerification verification
+);
+
+/**
+ * LatticeTrustLevel:
+ * @LATTICE_TRUST_LEVEL_NONE: not encrypted, or nothing known yet
+ * @LATTICE_TRUST_LEVEL_VERIFIED: encrypted, and every device involved is
+ *   verified
+ * @LATTICE_TRUST_LEVEL_UNVERIFIED: encrypted, but at least one device
+ *   involved is not verified
+ * @LATTICE_TRUST_LEVEL_IDENTITY_CHANGED: someone's encryption identity was
+ *   reset since it was last seen: verify them again
+ *
+ * The shield of a room or a member: what the room header, the room list
+ * and the member list draw.  Values are append-only.
+ */
+typedef enum
+{
+	LATTICE_TRUST_LEVEL_NONE,
+	LATTICE_TRUST_LEVEL_VERIFIED,
+	LATTICE_TRUST_LEVEL_UNVERIFIED,
+	LATTICE_TRUST_LEVEL_IDENTITY_CHANGED
+} LatticeTrustLevel;
+
+GType
+lattice_trust_level_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_TRUST_LEVEL (lattice_trust_level_get_type ())
+
+const gchar *
+lattice_trust_level_describe(
+	LatticeTrustLevel level
+);
 
 /**
  * LatticeEventRelation:
@@ -153,6 +199,8 @@ typedef struct _LatticeEventData LatticeEventData;
  * @media_blurhash: (nullable): placeholder hash (MSC2448)
  * @encrypted: whether the event was encrypted
  * @verification: trust in the sending device
+ * @verification_detail: (nullable): one line of plain text explaining
+ *   @verification (why decryption failed, which device sent it)
  *
  * One event as the timeline model takes it: plain data with no
  * matrix-glib type in it, so the model is testable on its own.  The
@@ -182,6 +230,7 @@ struct _LatticeEventData
 	gchar                    *media_blurhash;
 	gboolean                  encrypted;
 	LatticeVerification       verification;
+	gchar                    *verification_detail;
 };
 
 GType
@@ -257,6 +306,12 @@ lattice_event_data_set_encryption(
 	LatticeEventData    *data,
 	gboolean             encrypted,
 	LatticeVerification  verification
+);
+
+void
+lattice_event_data_set_verification_detail(
+	LatticeEventData *data,
+	const gchar      *detail
 );
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeEventData, lattice_event_data_free)

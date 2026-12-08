@@ -257,7 +257,8 @@ breaks_runs(
 	LatticeTimelineItemKind kind;
 
 	kind = lattice_timeline_item_get_kind(item);
-	return kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_CALL;
+	return kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_CALL ||
+	       kind == LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING;
 }
 
 /*

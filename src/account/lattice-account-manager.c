@@ -51,6 +51,7 @@ struct _LatticeAccountManager
 	LatticePluginManager *plugins;
 	gulong                config_id;
 	gboolean              loading;
+	GHashTable           *oidc_clients;  /* issuer -> client id, lazy */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccountManager, lattice_account_manager, G_TYPE_OBJECT)
@@ -115,6 +116,7 @@ lattice_account_manager_finalize(
 	GObject *object
 ){
 	g_free(LATTICE_ACCOUNT_MANAGER(object)->data_dir);
+	g_clear_pointer(&LATTICE_ACCOUNT_MANAGER(object)->oidc_clients, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_account_manager_parent_class)->finalize(object);
 }
 
@@ -255,6 +257,7 @@ lattice_account_manager_set_data_dir(
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
 	g_free(self->data_dir);
+	g_clear_pointer(&self->oidc_clients, g_hash_table_unref);
 	self->data_dir = (dir != NULL) ? g_strdup(dir) : g_build_filename(g_get_user_data_dir(), "lattice", NULL);
 }
 
@@ -323,6 +326,51 @@ lattice_account_manager_get_notifier(
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
 	return self->notifier;
+}
+
+/*
+ * lattice_transport_configure_internal:
+ *
+ * matrix.proxy (http, https or socks5; empty: the system's settings) and
+ * matrix.request_timeout (seconds, per request attempt) onto @http.
+ * matrix-glib never falls back to a direct connection when the proxy
+ * cannot be reached; an invalid proxy URI fails here, and the caller must
+ * then not connect at all (fail closed).
+ */
+gboolean
+lattice_transport_configure_internal(
+	MatrixHttp    *http,
+	LatticeConfig *config,
+	GError       **error
+){
+	g_autofree gchar *proxy = NULL;
+	g_autoptr(GError) local = NULL;
+
+	if (config == NULL)
+		return TRUE;
+	proxy = lattice_config_get_string(config, "matrix.proxy");
+	if (!matrix_http_set_proxy(http, (proxy != NULL && *proxy != '\0') ? proxy : NULL, &local))
+	{
+		/* the URI is the user's, not a secret, but keep the error generic */
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+		                    "matrix.proxy is not a usable proxy address (http://, https:// or socks5://host:port); "
+		                    "lattice will not connect without it");
+		return FALSE;
+	}
+	matrix_http_set_timeout(http, (guint)CLAMP(lattice_config_get_int(config, "matrix.request_timeout"), 5, 600));
+	return TRUE;
+}
+
+/*
+ * lattice_account_manager_get_secret_prompt_internal:
+ *
+ * The frontend's prompt (for user-interactive auth), or NULL.
+ */
+LatticeSecretPrompt *
+lattice_account_manager_get_secret_prompt_internal(
+	LatticeAccountManager *self
+){
+	return self->prompt;
 }
 
 /**
@@ -614,6 +662,146 @@ lattice_account_manager_unlock_finish(
 }
 
 /* ── the account list file ───────────────────────────────────────────── */
+
+static void yaml_quote(GString *out, const gchar *text);
+static const gchar *mapping_scalar(YamlMapping *mapping, const gchar *key);
+
+/* ── OAuth 2.0 client registrations (oidc-clients.yaml) ──────────────── */
+
+/* The file: issuer -> client id of lattice's dynamic registration there. */
+#define OIDC_CLIENTS_FILE "oidc-clients.yaml"
+#define OIDC_CLIENTS_MAX  (32)
+#define OIDC_CLIENTS_MAX_FILE (64 * 1024)
+
+static gboolean
+oidc_value_ok(
+	const gchar *text,
+	gsize        max
+){
+	gsize i;
+
+	if (text == NULL || *text == '\0' || strlen(text) > max)
+		return FALSE;
+	for (i = 0; text[i] != '\0'; i++)
+		if (!g_ascii_isgraph(text[i]))
+			return FALSE;
+	return TRUE;
+}
+
+/*
+ * oidc_clients:
+ *
+ * The registrations, read from the data directory on first use.  The file
+ * is untrusted input: size-capped, UTF-8, entries checked, at most
+ * OIDC_CLIENTS_MAX kept; a broken file is ignored (lattice registers again).
+ */
+static GHashTable *
+oidc_clients(
+	LatticeAccountManager *self
+){
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(YamlParser) parser = NULL;
+	YamlNode *root;
+	YamlNode *node;
+	YamlSequence *list;
+	gsize len;
+	guint i;
+
+	if (self->oidc_clients != NULL)
+		return self->oidc_clients;
+	self->oidc_clients = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	path = g_build_filename(self->data_dir, OIDC_CLIENTS_FILE, NULL);
+	if (!g_file_get_contents(path, &text, &len, NULL) || len > OIDC_CLIENTS_MAX_FILE ||
+	    memchr(text, '\0', len) != NULL || !g_utf8_validate(text, len, NULL))
+		return self->oidc_clients;
+	parser = yaml_parser_new();
+	if (!yaml_parser_load_from_data(parser, text, (gssize)len, NULL))
+		return self->oidc_clients;
+	root = yaml_parser_get_root(parser);
+	if (root == NULL || yaml_node_get_node_type(root) != YAML_NODE_MAPPING)
+		return self->oidc_clients;
+	node = yaml_mapping_get_member(yaml_node_get_mapping(root), "clients");
+	if (node == NULL || yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+		return self->oidc_clients;
+	list = yaml_node_get_sequence(node);
+	for (i = 0; i < yaml_sequence_get_length(list) && g_hash_table_size(self->oidc_clients) < OIDC_CLIENTS_MAX; i++)
+	{
+		YamlNode *entry = yaml_sequence_get_element(list, i);
+		const gchar *issuer;
+		const gchar *client_id;
+
+		if (entry == NULL || yaml_node_get_node_type(entry) != YAML_NODE_MAPPING)
+			continue;
+		issuer = mapping_scalar(yaml_node_get_mapping(entry), "issuer");
+		client_id = mapping_scalar(yaml_node_get_mapping(entry), "client_id");
+		if (oidc_value_ok(issuer, 1024) && oidc_value_ok(client_id, 256))
+			g_hash_table_replace(self->oidc_clients, g_strdup(issuer), g_strdup(client_id));
+	}
+	return self->oidc_clients;
+}
+
+/*
+ * lattice_account_manager_get_oidc_client_internal:
+ *
+ * The client id lattice registered with @issuer before, or NULL.
+ */
+const gchar *
+lattice_account_manager_get_oidc_client_internal(
+	LatticeAccountManager *self,
+	const gchar           *issuer
+){
+	if (issuer == NULL)
+		return NULL;
+	return g_hash_table_lookup(oidc_clients(self), issuer);
+}
+
+/*
+ * lattice_account_manager_remember_oidc_client_internal:
+ *
+ * Keeps @client_id for @issuer (NULL forgets it) in oidc-clients.yaml:
+ * atomic, 0600, in the 0700 data directory.  A public client has no
+ * secret: the issuer and the client id are all there is.
+ */
+void
+lattice_account_manager_remember_oidc_client_internal(
+	LatticeAccountManager *self,
+	const gchar           *issuer,
+	const gchar           *client_id
+){
+	GHashTable *clients;
+	GHashTableIter iter;
+	gpointer key;
+	gpointer value;
+	g_autoptr(GString) out = NULL;
+	g_autofree gchar *path = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (!oidc_value_ok(issuer, 1024) || (client_id != NULL && !oidc_value_ok(client_id, 256)))
+		return;
+	clients = oidc_clients(self);
+	if (g_strcmp0(g_hash_table_lookup(clients, issuer), client_id) == 0)
+		return;
+	if (client_id == NULL)
+		g_hash_table_remove(clients, issuer);
+	else if (g_hash_table_size(clients) < OIDC_CLIENTS_MAX || g_hash_table_contains(clients, issuer))
+		g_hash_table_replace(clients, g_strdup(issuer), g_strdup(client_id));
+	out = g_string_new("# lattice: OAuth 2.0 client registrations (public clients, nothing secret)\nclients:\n");
+	g_hash_table_iter_init(&iter, clients);
+	while (g_hash_table_iter_next(&iter, &key, &value))
+	{
+		g_string_append(out, "  - issuer: ");
+		yaml_quote(out, key);
+		g_string_append(out, "\n    client_id: ");
+		yaml_quote(out, value);
+		g_string_append_c(out, '\n');
+	}
+	if (g_mkdir_with_parents(self->data_dir, 0700) != 0)
+		return;
+	path = g_build_filename(self->data_dir, OIDC_CLIENTS_FILE, NULL);
+	if (!lattice_file_write_atomic(path, out->str, (gssize)out->len, 0600, &error))
+		g_message("could not save the OAuth 2.0 client registration: %s", error->message);
+}
 
 static gchar *
 accounts_path(
@@ -977,6 +1165,7 @@ typedef struct
 	gchar       *base_url;
 	MatrixHttp  *http;
 	gchar      **flows;
+	GListModel  *idps;
 	MatrixLoginOidc *oidc;
 } ProbeData;
 
@@ -991,6 +1180,7 @@ probe_data_free(
 	g_free(probe->base_url);
 	g_clear_object(&probe->http);
 	g_strfreev(probe->flows);
+	g_clear_object(&probe->idps);
 	g_clear_object(&probe->oidc);
 	g_free(probe);
 }
@@ -1007,7 +1197,7 @@ probe_complete(
 	                      lattice_homeserver_new_internal(probe->base_url, probe->server_name,
 	                                                      (const gchar * const *)probe->flows, oidc,
 	                                                      oidc ? matrix_login_oidc_get_account_management_uri(probe->oidc)
-	                                                           : NULL),
+	                                                           : NULL, probe->idps),
 	                      g_object_unref);
 	g_object_unref(task);
 }
@@ -1023,6 +1213,41 @@ on_probe_oidc(
 	/* no metadata (or none usable with PKCE S256): no OIDC button */
 	probe_complete(G_TASK(user_data),
 	               matrix_login_oidc_discover_finish(MATRIX_LOGIN_OIDC(source), result, &error));
+}
+
+static void
+probe_oidc(
+	GTask *task
+){
+	ProbeData *probe;
+
+	probe = g_task_get_task_data(task);
+	probe->oidc = matrix_login_oidc_new("http://127.0.0.1/", "lattice", "https://gitlab.com/zachpodbielniak/lattice");
+	matrix_login_oidc_discover_async(probe->oidc, probe->http, g_task_get_cancellable(task), on_probe_oidc, task);
+}
+
+static void
+on_probe_idps(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	ProbeData *probe;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GError) error = NULL;
+	guint status;
+
+	task = G_TASK(user_data);
+	probe = g_task_get_task_data(task);
+	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (node != NULL)
+	{
+		g_autofree gchar *text = json_to_string(node, FALSE);
+
+		probe->idps = lattice_identity_providers_parse(text);
+	}
+	probe_oidc(task);
 }
 
 static void
@@ -1046,8 +1271,14 @@ on_probe_flows(
 		g_object_unref(task);
 		return;
 	}
-	probe->oidc = matrix_login_oidc_new("http://127.0.0.1/", "lattice", "https://gitlab.com/zachpodbielniak/lattice");
-	matrix_login_oidc_discover_async(probe->oidc, probe->http, g_task_get_cancellable(task), on_probe_oidc, task);
+	if (g_strv_contains((const gchar * const *)probe->flows, "m.login.sso"))
+	{
+		/* matrix-glib reports flow types only; the providers are in the body */
+		matrix_http_request_async(probe->http, "GET", "/_matrix/client/v3/login", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
+		                          g_task_get_cancellable(task), on_probe_idps, task);
+		return;
+	}
+	probe_oidc(task);
 }
 
 /* The base URL is known: check it speaks Matrix, then read its flows. */
@@ -1064,6 +1295,8 @@ probe_base_url(
 	error = NULL;
 	probe->http = matrix_http_new(probe->base_url,
 	                              lattice_config_get_boolean(self->config, "matrix.allow_insecure_loopback"), &error);
+	if (probe->http != NULL && !lattice_transport_configure_internal(probe->http, self->config, &error))
+		g_clear_object(&probe->http);
 	if (probe->http == NULL)
 	{
 		g_task_return_error(task, error);
@@ -1124,7 +1357,7 @@ lattice_account_manager_probe_async(
 	GTask *task;
 	ProbeData *probe;
 	g_autofree gchar *trimmed = NULL;
-	g_autofree gchar *proxy = NULL;
+	g_autoptr(MatrixHttp) settings = NULL;
 	gboolean insecure;
 	GError *error;
 
@@ -1135,15 +1368,6 @@ lattice_account_manager_probe_async(
 	g_task_set_task_data(task, probe, probe_data_free);
 	error = NULL;
 
-	proxy = lattice_config_get_string(self->config, "matrix.proxy");
-	if (proxy != NULL && *proxy != '\0')
-	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
-		                        "matrix.proxy is set, but this version cannot send Matrix traffic through a proxy; "
-		                        "lattice will not connect around it");
-		g_object_unref(task);
-		return;
-	}
 	trimmed = g_strstrip(g_strdup(server != NULL ? server : ""));
 	if (*trimmed == '\0' || strlen(trimmed) > 1024 || !g_utf8_validate(trimmed, -1, NULL))
 	{
@@ -1170,7 +1394,16 @@ lattice_account_manager_probe_async(
 		probe_base_url(task);
 		return;
 	}
-	matrix_discovery_resolve_async(trimmed, insecure, cancellable, on_discovered, task);
+	/* discovery goes through the same proxy and timeout as everything else */
+	settings = matrix_http_new("https://localhost", FALSE, NULL);
+	if (settings == NULL || !lattice_transport_configure_internal(settings, self->config, &error))
+	{
+		g_task_return_error(task, error != NULL ? error
+		                    : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "no transport"));
+		g_object_unref(task);
+		return;
+	}
+	matrix_discovery_resolve_with_http_async(trimmed, insecure, settings, cancellable, on_discovered, task);
 }
 
 /**

@@ -248,12 +248,44 @@ reply_quote(
 	return box;
 }
 
-/* An image or sticker: the BlurHash (or a flat card), an icon, a caption. */
+static void
+on_media_pressed(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkChat *chat;
+	LatticeTimelineItem *item;
+
+	chat = user_data;
+	item = g_object_get_data(G_OBJECT(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture))),
+	                         "lattice-item");
+	if (item == NULL)
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+		lattice_gtk_media_play(chat->backend, item);
+	else
+		lattice_gtk_media_view(chat->backend, item);
+}
+
+/*
+ * media_block:
+ *
+ * An image, video or sticker: the BlurHash (or a flat card) at once, the
+ * real thumbnail in its place when it arrives (within
+ * media.auto_download_max_mb), an icon and size badge, a caption.  A
+ * click opens the viewer (or plays a video).
+ */
 static GtkWidget *
 media_block(
+	LatticeGtkChat      *chat,
 	LatticeTimelineItem *item,
 	gboolean             sticker
 ){
+	GtkGesture *click;
 	GtkWidget *box;
 	GtkWidget *frame;
 	GtkWidget *picture;
@@ -282,8 +314,29 @@ media_block(
 	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
 	gtk_widget_set_size_request(picture, w, h);
 	gtk_overlay_set_child(GTK_OVERLAY(frame), picture);
+	/* the real image, through the library's authenticated (and decrypted) media path */
+	if (lattice_timeline_item_get_media_mxc(item) != NULL &&
+	    lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_VIDEO &&
+	    lattice_gtk_media_auto_ok(chat->backend, lattice_timeline_item_get_media_size(item)))
+		lattice_gtk_media_load_picture(chat->backend, picture, lattice_timeline_item_get_media_mxc(item), (guint)w,
+		                               (guint)h);
+	g_object_set_data_full(G_OBJECT(frame), "lattice-item", g_object_ref(item), g_object_unref);
+	click = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+	g_signal_connect(click, "pressed", G_CALLBACK(on_media_pressed), chat);
+	gtk_widget_add_controller(frame, GTK_EVENT_CONTROLLER(click));
+	gtk_widget_set_cursor_from_name(frame, "pointer");
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+	{
+		GtkWidget *play = gtk_image_new_from_icon_name("media-playback-start-symbolic");
 
-	/* media is fetched only through the authenticated mxc path (M1) */
+		gtk_image_set_pixel_size(GTK_IMAGE(play), 48);
+		gtk_widget_set_halign(play, GTK_ALIGN_CENTER);
+		gtk_widget_set_valign(play, GTK_ALIGN_CENTER);
+		gtk_widget_add_css_class(play, "lattice-media-badge");
+		gtk_overlay_add_overlay(GTK_OVERLAY(frame), play);
+	}
+
 	badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_widget_add_css_class(badge, "lattice-media-badge");
 	gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name(sticker ? "face-smile-symbolic"
@@ -320,9 +373,22 @@ on_download_clicked(
 ){
 	LatticeGtkChat *chat;
 
-	(void)button;
 	chat = user_data;
-	lattice_gtk_toast(chat->backend, "Downloads arrive with authenticated media (M1)");
+	lattice_gtk_media_save_clicked(chat->backend, GTK_WIDGET(button));
+}
+
+static void
+on_play_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	LatticeTimelineItem *item;
+
+	chat = user_data;
+	item = g_object_get_data(G_OBJECT(button), "lattice-item");
+	if (item != NULL)
+		lattice_gtk_media_play(chat->backend, item);
 }
 
 /* A file: icon from its type, name, size, a download button. */
@@ -368,9 +434,21 @@ file_card(
 	gtk_widget_add_css_class(button, "flat");
 	gtk_widget_add_css_class(button, "circular");
 	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
-	gtk_widget_set_tooltip_text(button, "Download");
+	gtk_widget_set_tooltip_text(button, "Save as\xe2\x80\xa6");
+	g_object_set_data_full(G_OBJECT(button), "lattice-item", g_object_ref(item), g_object_unref);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_download_clicked), chat);
 	gtk_box_append(GTK_BOX(card), button);
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO)
+	{
+		button = gtk_button_new_from_icon_name("media-playback-start-symbolic");
+		gtk_widget_add_css_class(button, "flat");
+		gtk_widget_add_css_class(button, "circular");
+		gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
+		gtk_widget_set_tooltip_text(button, "Play");
+		g_object_set_data_full(G_OBJECT(button), "lattice-item", g_object_ref(item), g_object_unref);
+		g_signal_connect(button, "clicked", G_CALLBACK(on_play_clicked), chat);
+		gtk_box_append(GTK_BOX(card), button);
+	}
 	return card;
 }
 
@@ -400,9 +478,23 @@ text_block(
 		label = caption("Message deleted", "lattice-deleted");
 		return label;
 	case LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE:
-		label = caption("Unable to decrypt this message yet", "lattice-undecryptable");
-		gtk_widget_set_tooltip_text(label, "The key for this message has not arrived. It may arrive later.");
-		return label;
+	{
+		GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+		const gchar *detail = lattice_timeline_item_get_verification_detail(item);
+		GtkWidget *line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+
+		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-password-symbolic"));
+		gtk_box_append(GTK_BOX(line), caption("Unable to decrypt this message", NULL));
+		gtk_widget_add_css_class(line, "lattice-undecryptable");
+		gtk_box_append(GTK_BOX(box), line);
+		if (detail != NULL)
+		{
+			label = caption(detail, "lattice-meta");
+			gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+			gtk_box_append(GTK_BOX(box), label);
+		}
+		return box;
+	}
 	default:
 		break;
 	}
@@ -424,9 +516,9 @@ content_block(
 	{
 	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
 	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
-		return media_block(item, FALSE);
+		return media_block(chat, item, FALSE);
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
-		return media_block(item, TRUE);
+		return media_block(chat, item, TRUE);
 	case LATTICE_TIMELINE_ITEM_KIND_FILE:
 	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
 		return file_card(chat, item);
@@ -590,16 +682,20 @@ meta_line(
 
 	trust = lattice_timeline_item_get_verification(item);
 	if (lattice_timeline_item_get_encrypted(item) &&
-	    (trust == LATTICE_VERIFICATION_UNVERIFIED || trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE))
+	    (trust == LATTICE_VERIFICATION_UNVERIFIED || trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE ||
+	     trust == LATTICE_VERIFICATION_UNTRUSTED_FORWARDED))
 	{
 		GtkWidget *badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+		const gchar *text;
 
+		text = (trust == LATTICE_VERIFICATION_UNVERIFIED) ? "Unverified session"
+		       : (trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE) ? "Unknown session" : "Sender not confirmed";
 		gtk_widget_add_css_class(badge, "lattice-unverified-badge");
-		gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name("dialog-warning-symbolic"));
-		gtk_box_append(GTK_BOX(badge), gtk_label_new(trust == LATTICE_VERIFICATION_UNVERIFIED
-		                                              ? "Unverified device" : "Unknown device"));
-		gtk_widget_set_tooltip_text(badge, "Encrypted by a device its owner has not verified. "
-		                                   "Verify them before trusting what it says.");
+		gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name(trust == LATTICE_VERIFICATION_UNTRUSTED_FORWARDED
+		                                                            ? "dialog-information-symbolic"
+		                                                            : "dialog-warning-symbolic"));
+		gtk_box_append(GTK_BOX(badge), gtk_label_new(text));
+		gtk_widget_set_tooltip_text(badge, lattice_verification_describe(trust));
 		gtk_box_append(GTK_BOX(line), badge);
 		any = TRUE;
 	}
@@ -684,6 +780,24 @@ time_text(
 	LatticeTimelineItem *item
 ){
 	return lattice_text_time_label(lattice_timeline_item_get_timestamp(item), chat->time_format);
+}
+
+/* A small green shield after the time of a verified message's header. */
+static void
+append_verified(
+	GtkWidget           *header,
+	LatticeTimelineItem *item
+){
+	GtkWidget *icon;
+
+	if (!lattice_timeline_item_get_encrypted(item) ||
+	    lattice_timeline_item_get_verification(item) != LATTICE_VERIFICATION_VERIFIED)
+		return;
+	icon = gtk_image_new_from_icon_name("channel-secure-symbolic");
+	gtk_image_set_pixel_size(GTK_IMAGE(icon), 12);
+	gtk_widget_add_css_class(icon, "lattice-verified-badge");
+	gtk_widget_set_tooltip_text(icon, lattice_verification_describe(LATTICE_VERIFICATION_VERIFIED));
+	gtk_box_append(GTK_BOX(header), icon);
 }
 
 static GtkWidget *
@@ -845,6 +959,7 @@ build_other(
 	{
 		GtkWidget *avatar = adw_avatar_new(LATTICE_GTK_AVATAR, lattice_timeline_item_get_sender_name(item), TRUE);
 
+		lattice_gtk_media_load_avatar(chat->backend, avatar, lattice_timeline_item_get_avatar_mxc(item));
 		gtk_widget_set_valign(avatar, GTK_ALIGN_START);
 		gtk_widget_set_margin_top(avatar, 2);
 		gtk_box_append(GTK_BOX(gutter), avatar);
@@ -875,6 +990,7 @@ build_other(
 
 		gtk_box_append(GTK_BOX(header), sender_label(item));
 		gtk_box_append(GTK_BOX(header), caption(at, "lattice-time"));
+		append_verified(header, item);
 		gtk_widget_set_margin_bottom(header, 2);
 		gtk_box_append(GTK_BOX(column), header);
 	}
@@ -959,6 +1075,83 @@ build_state(
 	gtk_widget_set_margin_top(label, 6);
 	gtk_widget_set_margin_bottom(label, 6);
 	gtk_box_append(GTK_BOX(row), label);
+}
+
+static void
+on_warning_verify(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	const gchar *user = g_object_get_data(G_OBJECT(button), "lattice-user");
+
+	if (chat->room_id != NULL && user != NULL)
+		lattice_gtk_verify_member(chat->backend, chat->room_id, user);
+}
+
+static void
+on_warning_dismiss(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	LatticeSecurityCenter *security = lattice_app_get_security(chat->backend->app);
+	g_autoptr(GError) error = NULL;
+
+	if (security != NULL &&
+	    !lattice_security_center_acknowledge_identity(security, g_object_get_data(G_OBJECT(button), "lattice-user"),
+	                                                  &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
+/*
+ * build_warning:
+ *
+ * liblattice's identity-reset notice: a warning card with what happened
+ * (the library's text) and two actions, verify again or acknowledge.
+ */
+static void
+build_warning(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	GtkWidget *card;
+	GtkWidget *head;
+	GtkWidget *title;
+	GtkWidget *body;
+	GtkWidget *actions;
+	GtkWidget *button;
+
+	card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	gtk_widget_add_css_class(card, "lattice-security-warning");
+	gtk_widget_set_margin_top(row, 10);
+	gtk_widget_set_margin_bottom(row, 6);
+	head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+	gtk_box_append(GTK_BOX(head), gtk_image_new_from_icon_name("dialog-warning-symbolic"));
+	title = caption("Encryption identity changed", "lattice-security-warning-title");
+	gtk_box_append(GTK_BOX(head), title);
+	gtk_box_append(GTK_BOX(card), head);
+	body = caption(lattice_timeline_item_get_body(item), NULL);
+	gtk_label_set_wrap(GTK_LABEL(body), TRUE);
+	gtk_box_append(GTK_BOX(card), body);
+	actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	button = gtk_button_new_with_label("Verify\xe2\x80\xa6");
+	gtk_widget_add_css_class(button, "small");
+	g_object_set_data_full(G_OBJECT(button), "lattice-user", g_strdup(lattice_timeline_item_get_sender_id(item)),
+	                       g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_warning_verify), chat);
+	gtk_box_append(GTK_BOX(actions), button);
+	button = gtk_button_new_with_label("I understand");
+	gtk_widget_add_css_class(button, "small");
+	gtk_widget_add_css_class(button, "flat");
+	g_object_set_data_full(G_OBJECT(button), "lattice-user", g_strdup(lattice_timeline_item_get_sender_id(item)),
+	                       g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_warning_dismiss), chat);
+	gtk_box_append(GTK_BOX(actions), button);
+	gtk_widget_set_margin_top(actions, 4);
+	gtk_box_append(GTK_BOX(card), actions);
+	gtk_box_append(GTK_BOX(row), card);
 }
 
 /* ── the factory ─────────────────────────────────────────────────────── */
@@ -1048,6 +1241,9 @@ on_bind(
 	case LATTICE_TIMELINE_ITEM_KIND_STATE:
 	case LATTICE_TIMELINE_ITEM_KIND_CALL:
 		build_state(item, row);
+		return;
+	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
+		build_warning(chat, item, row);
 		return;
 	default:
 		break;

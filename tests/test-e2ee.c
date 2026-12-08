@@ -1,0 +1,1241 @@
+/* test-e2ee.c - end-to-end encryption between lattice accounts, against a multi-device mock
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Every test signs real LatticeAccounts in to the in-process homeserver of
+ * lattice-test-e2ee.h (127.0.0.1 only) and drives them through the public
+ * API: the crypto machine's lifecycle, the key-sharing policy from the
+ * config, encrypted send and receive with badges, re-rendering when a key
+ * arrives late, the unverified-session gate, SAS verification between two
+ * accounts, identity resets, recovery on a second session, encrypted
+ * media, the device list, QR bitmaps and SSO identity providers.
+ */
+
+#include "lattice-test-e2ee.h"
+
+#include <glib/gstdio.h>
+#include <string.h>
+
+/* ── a secret prompt that answers with a fixed password ──────────────── */
+
+#define TEST_TYPE_PROMPT (test_prompt_get_type())
+G_DECLARE_FINAL_TYPE(TestPrompt, test_prompt, TEST, PROMPT, GObject)
+
+struct _TestPrompt
+{
+	GObject  parent_instance;
+	gchar   *answer;   /* NULL: the user cancels */
+	guint    asked;
+};
+
+static void test_prompt_iface_init(LatticeSecretPromptInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestPrompt, test_prompt, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SECRET_PROMPT, test_prompt_iface_init))
+
+static void
+test_prompt_finalize(
+	GObject *object
+){
+	g_free(TEST_PROMPT(object)->answer);
+	G_OBJECT_CLASS(test_prompt_parent_class)->finalize(object);
+}
+
+static void
+test_prompt_class_init(
+	TestPromptClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = test_prompt_finalize;
+}
+
+static void
+test_prompt_init(
+	TestPrompt *self
+){
+}
+
+static void
+test_prompt_ask_async(
+	LatticeSecretPrompt *prompt,
+	const gchar         *title,
+	const gchar         *description,
+	gboolean             create,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	TestPrompt *self = TEST_PROMPT(prompt);
+	GTask *task;
+
+	self->asked++;
+	g_assert_nonnull(title);
+	task = g_task_new(self, cancellable, callback, user_data);
+	if (self->answer != NULL)
+		g_task_return_pointer(task, g_strdup(self->answer), g_free);
+	else
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+	g_object_unref(task);
+}
+
+static gchar *
+test_prompt_ask_finish(
+	LatticeSecretPrompt  *prompt,
+	GAsyncResult         *result,
+	GError              **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+test_prompt_iface_init(
+	LatticeSecretPromptInterface *iface
+){
+	iface->ask_passphrase_async = test_prompt_ask_async;
+	iface->ask_passphrase_finish = test_prompt_ask_finish;
+}
+
+/* ── parties: one manager (process) and one account each ─────────────── */
+
+typedef struct
+{
+	LatticeAccountManager *manager;
+	LatticeAccount        *account;
+	LatticeSecurityCenter *security;
+	TestPrompt            *prompt;
+	GObject               *secrets;
+	gchar                 *dir;
+} Party;
+
+static LatticeConfig *
+e2_config_new(
+	const gchar *share
+){
+	LatticeConfig *config;
+	g_autoptr(GError) error = NULL;
+
+	config = th_config_new();
+	if (share != NULL)
+	{
+		g_assert_true(lattice_config_set_string(config, "security.share_keys_with", share, &error));
+		g_assert_no_error(error);
+	}
+	return config;
+}
+
+/* Waits until the account's crypto is READY and @room_id is known. */
+static void
+party_wait_ready(
+	Party       *p,
+	const gchar *room_id
+){
+	TH_WAIT_UNTIL(lattice_security_center_get_crypto_state(p->security) == LATTICE_CRYPTO_STATE_READY);
+	if (room_id != NULL)
+		TH_WAIT_UNTIL(lattice_account_get_room(p->account, room_id) != NULL);
+}
+
+static Party *
+party_login(
+	E2Server      *server,
+	LatticeConfig *config,
+	const gchar   *user,
+	const gchar   *password,
+	GObject       *secrets
+){
+	Party *p;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+
+	p = g_new0(Party, 1);
+	p->manager = lattice_account_manager_new(config);
+	p->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(p->manager, p->dir);
+	p->secrets = (secrets != NULL) ? g_object_ref(secrets) : G_OBJECT(matrix_secret_store_memory_new());
+	g_assert_true(lattice_account_manager_set_secret_store(p->manager, p->secrets, &error));
+	p->prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
+	p->prompt->answer = g_strdup(password);
+	lattice_account_manager_set_secret_prompt(p->manager, LATTICE_SECRET_PROMPT(p->prompt));
+	p->account = lattice_account_manager_new_account(p->manager, th_url(server->th), &error);
+	g_assert_no_error(error);
+	result = NULL;
+	lattice_account_login_password_async(p->account, user, password, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(p->account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	p->security = lattice_account_get_security(p->account);
+	return p;
+}
+
+static void
+party_free(
+	Party *p
+){
+	if (p->manager != NULL)
+		lattice_account_manager_stop_all(p->manager);
+	g_clear_object(&p->account);
+	g_clear_object(&p->manager);
+	g_clear_object(&p->prompt);
+	g_clear_object(&p->secrets);
+	g_free(p->dir);
+	g_free(p);
+}
+
+static LatticeChatController *
+party_controller(
+	Party       *p,
+	const gchar *room_id
+){
+	LatticeChatController *controller;
+
+	controller = lattice_chat_controller_new(room_id, lattice_account_get_timeline(p->account, room_id), NULL, NULL);
+	lattice_account_attach_controller(p->account, controller);
+	return controller;
+}
+
+/* The row whose body is @body, or NULL. */
+static LatticeTimelineItem *
+find_body(
+	Party       *p,
+	const gchar *room_id,
+	const gchar *body
+){
+	GListModel *model;
+	guint i;
+
+	model = G_LIST_MODEL(lattice_account_get_timeline(p->account, room_id));
+	for (i = 0; i < g_list_model_get_n_items(model); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(model, i);
+
+		if (g_strcmp0(lattice_timeline_item_get_body(item), body) == 0)
+			return item;
+	}
+	return NULL;
+}
+
+static guint
+count_kind(
+	Party                   *p,
+	const gchar             *room_id,
+	LatticeTimelineItemKind  kind
+){
+	GListModel *model;
+	guint i;
+	guint n;
+
+	model = G_LIST_MODEL(lattice_account_get_timeline(p->account, room_id));
+	n = 0;
+	for (i = 0; i < g_list_model_get_n_items(model); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(model, i);
+
+		if (lattice_timeline_item_get_kind(item) == kind)
+			n++;
+	}
+	return n;
+}
+
+static LatticeRoomFlags
+room_flags(
+	Party       *p,
+	const gchar *room_id
+){
+	LatticeRoomListItem *item = lattice_room_list_model_lookup(lattice_account_get_rooms(p->account), room_id);
+
+	return (item != NULL) ? lattice_room_list_item_get_flags(item) : LATTICE_ROOM_FLAGS_NONE;
+}
+
+/* How many key uploads carried device keys (a new identity). */
+static guint
+device_key_uploads(
+	E2Server *server
+){
+	guint i;
+	guint n;
+
+	n = 0;
+	for (i = 0; i < server->th->mock->requests->len; i++)
+	{
+		const MockRequest *request = g_ptr_array_index(server->th->mock->requests, i);
+
+		if (g_strcmp0(request->path, "/_matrix/client/v3/keys/upload") == 0 &&
+		    strstr(request->body, "\"device_keys\"") != NULL)
+			n++;
+	}
+	return n;
+}
+
+static void
+op_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+/* Runs a lattice_security_center_*_async() and returns its finish. */
+#define RUN_OP(center, call, ok, err) \
+	G_STMT_START { \
+		GAsyncResult *r_ = NULL; \
+		call; \
+		mock_await(&r_); \
+		ok = lattice_security_center_finish(center, r_, err); \
+		g_object_unref(r_); \
+	} G_STMT_END
+
+static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+
+/* ── lifecycle ───────────────────────────────────────────────────────── */
+
+static void
+test_lifecycle(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GObject) secrets = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *fingerprint = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *summary = NULL;
+	LatticeAccountManager *again;
+	LatticeAccount *account;
+	LatticeSecurityCenter *security;
+	GAsyncResult *result;
+	Party *alice;
+	guint uploads;
+
+	server = e2_server_new();
+	config = e2_config_new(NULL);
+	secrets = G_OBJECT(matrix_secret_store_memory_new());
+	alice = party_login(server, config, "alice", "correct horse", secrets);
+	g_assert_cmpint(lattice_security_center_get_crypto_state(alice->security), !=, LATTICE_CRYPTO_STATE_UNAVAILABLE);
+	party_wait_ready(alice, NULL);
+	g_assert_cmpstr(lattice_security_center_get_device_id(alice->security), ==, "ALICE1");
+	g_assert_nonnull(lattice_security_center_get_fingerprint(alice->security));
+	fingerprint = g_strdup(lattice_security_center_get_fingerprint(alice->security));
+	uploads = device_key_uploads(server);
+	g_assert_cmpuint(uploads, ==, 1);
+	/* no cross-signing yet: recovery should be set up */
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	summary = lattice_security_center_dup_summary(alice->security);
+	g_assert_nonnull(strstr(summary, "recovery"));
+	g_assert_false(lattice_security_center_needs_verification(alice->security));
+
+	/* a restart restores the same identity: no new device keys */
+	dir = g_strdup(alice->dir);
+	lattice_account_manager_stop_all(alice->manager);
+	g_clear_object(&alice->account);
+	g_clear_object(&alice->manager);
+	again = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(again, dir);
+	g_assert_true(lattice_account_manager_set_secret_store(again, secrets, &error));
+	result = NULL;
+	lattice_account_manager_load_async(again, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(again, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	account = lattice_account_manager_get_active(again);
+	g_assert_nonnull(account);
+	security = lattice_account_get_security(account);
+	TH_WAIT_UNTIL(lattice_security_center_get_crypto_state(security) == LATTICE_CRYPTO_STATE_READY);
+	g_assert_cmpstr(lattice_security_center_get_fingerprint(security), ==, fingerprint);
+	g_assert_cmpstr(lattice_security_center_get_device_id(security), ==, "ALICE1");
+	th_spin(100);
+	g_assert_cmpuint(device_key_uploads(server), ==, uploads);
+
+	/* signing out leaves the center unavailable */
+	lattice_account_manager_stop_all(again);
+	g_object_unref(again);
+	party_free(alice);
+	e2_server_free(server);
+}
+
+/* ── sending, receiving, policy and the gate ─────────────────────────── */
+
+static void
+test_send_receive_policy(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineItem *item;
+	Party *alice;
+	Party *bob;
+	guint puts;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	g_assert_true(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_ENCRYPTED);
+
+	/* alice learns bob's session; the room is not all verified */
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_UNVERIFIED);
+	g_assert_cmpint(lattice_room_flags_get_trust(room_flags(alice, E2_ROOM)), ==, LATTICE_TRUST_LEVEL_UNVERIFIED);
+	g_assert_cmpint(lattice_security_center_get_user_trust(alice->security, TH_BOB), ==,
+	                LATTICE_TRUST_LEVEL_UNVERIFIED);
+
+	/* the gate: an unverified session asks first (security.warn_unverified_devices) */
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_false(lattice_chat_controller_send_text(controller, "withheld", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_assert_nonnull(strstr(error->message, "not verified"));
+	g_assert_nonnull(lattice_chat_controller_get_unverified(controller));
+	g_clear_error(&error);
+	puts = th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/" E2_ROOM "/send/");
+	g_assert_cmpuint(puts, ==, 0);
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_null(lattice_chat_controller_get_unverified(controller));
+
+	/* share_keys_with: verified (the default): bob's unverified session gets no key */
+	g_assert_true(lattice_chat_controller_send_text(controller, "withheld", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(bob, E2_ROOM, "Unable to decrypt this message")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNDECRYPTABLE);
+	g_assert_nonnull(lattice_timeline_item_get_verification_detail(item));
+	g_assert_null(find_body(bob, E2_ROOM, "withheld"));
+	/* nothing in clear on the wire */
+	{
+		const MockRequest *put = th_last_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/" E2_ROOM "/send/");
+
+		g_assert_true(put != NULL && strstr(put->body, "withheld") == NULL);
+	}
+
+	/* the policy follows the config at once: share with everyone */
+	g_assert_true(lattice_config_set_string(config, "security.share_keys_with", "all", &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_chat_controller_send_text(controller, "hello bob", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(bob, E2_ROOM, "hello bob")) != NULL);
+	g_assert_true(lattice_timeline_item_get_encrypted(item));
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNVERIFIED);
+	g_assert_cmpstr(lattice_verification_describe(LATTICE_VERIFICATION_UNVERIFIED), !=, "");
+	/* alice's own copy */
+	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "hello bob")) != NULL &&
+	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);
+
+	/* the warning off: no gate */
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", FALSE, &error));
+	{
+		g_autoptr(LatticeChatController) fresh = party_controller(alice, E2_ROOM);
+
+		g_assert_true(lattice_chat_controller_send_text(fresh, "no gate", NULL, &error));
+		g_assert_no_error(error);
+	}
+	TH_WAIT_UNTIL(find_body(bob, E2_ROOM, "no gate") != NULL);
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/* A key that arrives after its message: the row re-renders in place. */
+static void
+test_late_key_rerender(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *event_id = NULL;
+	LatticeTimelineItem *item;
+	Party *alice;
+	Party *bob;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", FALSE, &error));
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+
+	server->hold_to_device = TRUE;
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "late key", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(bob, E2_ROOM, "Unable to decrypt this message")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE);
+	event_id = g_strdup(lattice_timeline_item_get_event_id(item));
+
+	e2_release_to_device(server);
+	TH_WAIT_UNTIL((item = find_body(bob, E2_ROOM, "late key")) != NULL);
+	/* the same row (same event), now text */
+	g_assert_cmpstr(lattice_timeline_item_get_event_id(item), ==, event_id);
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	g_assert_cmpuint(count_kind(bob, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE), ==, 0);
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/* ── SAS verification between two accounts ───────────────────────────── */
+
+static void
+on_requested(
+	LatticeSecurityCenter      *center,
+	LatticeVerificationSession *session,
+	gpointer                    user_data
+){
+	g_set_object((LatticeVerificationSession **)user_data, session);
+}
+
+static void
+test_sas(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeVerificationSession) outgoing = NULL;
+	g_autoptr(LatticeVerificationSession) incoming = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) emoji_a = NULL;
+	g_auto(GStrv) emoji_b = NULL;
+	g_auto(GStrv) names = NULL;
+	g_autofree gchar *status = NULL;
+	LatticeTimelineItem *item;
+	guint a1;
+	guint a2;
+	guint a3;
+	guint b1;
+	guint b2;
+	guint b3;
+	Party *alice;
+	Party *bob;
+	GListModel *devices;
+	g_autoptr(LatticeDevice) device = NULL;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(bob->security, TH_ALICE)) == 1);
+	g_signal_connect(bob->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+
+	/* alice asks bob's session */
+	outgoing = lattice_security_center_verify_device(alice->security, TH_BOB, "BOB2", &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(outgoing);
+	g_assert_false(lattice_verification_session_get_incoming(outgoing));
+	g_assert_true(g_str_has_prefix(lattice_verification_session_get_title(outgoing), "Verify "));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_security_center_get_sessions(alice->security)), ==, 1);
+	TH_WAIT_UNTIL(incoming != NULL);
+	g_assert_true(lattice_verification_session_get_incoming(incoming));
+	status = lattice_verification_session_dup_status_text(incoming);
+	g_assert_nonnull(strstr(status, "wants to verify"));
+	g_assert_true(lattice_verification_session_accept(incoming, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_READY);
+	g_assert_null(lattice_verification_session_get_emoji(outgoing));
+	g_assert_true(lattice_verification_session_start_sas(outgoing, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED &&
+	              lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED);
+
+	/* both sides see the same seven emoji, with names, and the same numbers */
+	emoji_a = lattice_verification_session_get_emoji(outgoing);
+	emoji_b = lattice_verification_session_get_emoji(incoming);
+	names = lattice_verification_session_get_emoji_names(outgoing);
+	g_assert_cmpuint(g_strv_length(emoji_a), ==, 7);
+	g_assert_cmpuint(g_strv_length(names), ==, 7);
+	g_assert_true(g_strv_equal((const gchar * const *)emoji_a, (const gchar * const *)emoji_b));
+	g_assert_true(lattice_verification_session_get_decimals(outgoing, &a1, &a2, &a3));
+	g_assert_true(lattice_verification_session_get_decimals(incoming, &b1, &b2, &b3));
+	g_assert_cmpuint(a1, ==, b1);
+	g_assert_cmpuint(a2, ==, b2);
+	g_assert_cmpuint(a3, ==, b3);
+	g_assert_cmpuint(a1, >=, 1000);
+
+	/* nothing is verified before both confirm */
+	device = g_list_model_get_item(lattice_security_center_get_devices(alice->security, TH_BOB), 0);
+	g_assert_false(lattice_device_get_verified(device));
+	g_assert_true(lattice_verification_session_confirm(outgoing, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_CONFIRMED);
+	g_assert_true(lattice_verification_session_confirm(incoming, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_DONE &&
+	              lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_DONE);
+	g_clear_pointer(&status, g_free);
+	status = lattice_verification_session_dup_status_text(outgoing);
+	g_assert_nonnull(strstr(status, "Verified"));
+	/* finished sessions leave the list */
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_security_center_get_sessions(alice->security)), ==, 0);
+
+	/* bob's session is verified for alice: device, user, room, member shields */
+	devices = lattice_security_center_get_devices(alice->security, TH_BOB);
+	g_clear_object(&device);
+	device = g_list_model_get_item(devices, 0);
+	g_assert_true(lattice_device_get_verified(device));
+	g_assert_cmpint(lattice_security_center_get_user_trust(alice->security, TH_BOB), ==, LATTICE_TRUST_LEVEL_VERIFIED);
+	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_VERIFIED);
+	{
+		GListModel *members = lattice_account_get_members(alice->account, E2_ROOM);
+		guint i;
+		gboolean seen = FALSE;
+
+		for (i = 0; i < g_list_model_get_n_items(members); i++)
+		{
+			g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+
+			if (g_strcmp0(lattice_member_get_user_id(m), TH_BOB) == 0)
+			{
+				g_assert_cmpint(lattice_member_get_trust(m), ==, LATTICE_TRUST_LEVEL_VERIFIED);
+				seen = TRUE;
+			}
+		}
+		g_assert_true(seen);
+	}
+
+	/* bob writes: alice shows the verified badge */
+	controller = party_controller(bob, E2_ROOM);
+	lattice_chat_controller_accept_unverified(controller);
+	if (!lattice_chat_controller_send_text(controller, "verified hello", NULL, &error))
+	{
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+		g_clear_error(&error);
+		lattice_chat_controller_accept_unverified(controller);
+		g_assert_true(lattice_chat_controller_send_text(controller, "verified hello", NULL, &error));
+	}
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "verified hello")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_VERIFIED);
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/* A mismatch cancels with a reason and trusts nothing. */
+static void
+test_sas_mismatch(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeVerificationSession) outgoing = NULL;
+	g_autoptr(LatticeVerificationSession) incoming = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *status = NULL;
+	g_autoptr(LatticeDevice) device = NULL;
+	Party *alice;
+	Party *bob;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(bob->security, TH_ALICE)) == 1);
+	g_signal_connect(bob->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+	outgoing = lattice_security_center_verify_device(alice->security, TH_BOB, "BOB2", &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(incoming != NULL);
+	g_assert_true(lattice_verification_session_accept(incoming, &error));
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_READY);
+	g_assert_true(lattice_verification_session_start_sas(outgoing, &error));
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED);
+	lattice_verification_session_mismatch(incoming);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_CANCELLED);
+	g_assert_true(lattice_verification_session_is_finished(incoming));
+	status = lattice_verification_session_dup_status_text(outgoing);
+	g_assert_nonnull(strstr(status, "cancelled"));
+	g_assert_nonnull(lattice_verification_session_get_cancel_reason(outgoing));
+	device = g_list_model_get_item(lattice_security_center_get_devices(alice->security, TH_BOB), 0);
+	g_assert_false(lattice_device_get_verified(device));
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/* ── identity reset ──────────────────────────────────────────────────── */
+
+static void
+test_identity_reset(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	GAsyncResult *result;
+	Party *alice;
+	Party *bob;
+	gboolean ok;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	(void)lattice_account_get_timeline(alice->account, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(bob->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+
+	/* bob sets up recovery: cross-signing behind the password prompt */
+	result = NULL;
+	lattice_security_center_setup_recovery_async(bob->security, NULL, FALSE, NULL, op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(bob->security, result, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(key);
+	g_object_unref(result);
+	g_assert_cmpuint(bob->prompt->asked, ==, 1);
+	g_assert_cmpint(lattice_security_center_get_cross_signing(bob->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+	g_assert_true(lattice_security_center_get_has_cross_signing_keys(bob->security));
+	g_assert_true(lattice_security_center_get_has_secret_storage(bob->security));
+	g_assert_false(lattice_security_center_get_busy(bob->security));
+	lattice_secret_free(g_steal_pointer(&key));
+	th_spin(300);
+	g_assert_cmpuint(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING), ==, 0);
+
+	/* then resets it: alice gets a warning row and the room shield */
+	result = NULL;
+	lattice_security_center_setup_recovery_async(bob->security, NULL, TRUE, NULL, op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(bob->security, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	lattice_secret_free(g_steal_pointer(&key));
+	TH_WAIT_UNTIL(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING) == 1);
+	TH_WAIT_UNTIL(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_IDENTITY_CHANGED);
+	g_assert_cmpint(lattice_room_flags_get_trust(room_flags(alice, E2_ROOM)), ==,
+	                LATTICE_TRUST_LEVEL_IDENTITY_CHANGED);
+	g_assert_cmpint(lattice_security_center_get_user_trust(alice->security, TH_BOB), ==,
+	                LATTICE_TRUST_LEVEL_IDENTITY_CHANGED);
+
+	/* acknowledging clears the shield; the row stays */
+	g_assert_true(lattice_security_center_acknowledge_identity(alice->security, TH_BOB, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(!(room_flags(alice, E2_ROOM) & LATTICE_ROOM_FLAGS_IDENTITY_CHANGED));
+	g_assert_cmpuint(count_kind(alice, E2_ROOM, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING), ==, 1);
+
+	/* a cancelled password prompt fails cleanly */
+	g_clear_pointer(&bob->prompt->answer, g_free);
+	result = NULL;
+	lattice_security_center_setup_recovery_async(bob->security, NULL, TRUE, NULL, op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(bob->security, result, &error);
+	g_assert_null(key);
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&error);
+	g_object_unref(result);
+	(void)ok;
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/* ── recovery on a second session ────────────────────────────────────── */
+
+static void
+test_recovery(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	LatticeTimelineItem *item;
+	GAsyncResult *result;
+	Party *alice;
+	Party *alice2;
+	gboolean ok;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+
+	/* set up recovery with a passphrase: key backup comes with it */
+	result = NULL;
+	lattice_security_center_setup_recovery_async(alice->security, "a long and memorable passphrase", FALSE, NULL,
+	                                             op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(alice->security, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	g_assert_nonnull(key);
+	g_assert_cmpuint(strlen(key), >, 40);
+	TH_WAIT_UNTIL(lattice_security_center_get_key_backup(alice->security) == LATTICE_KEY_BACKUP_ENABLED);
+
+	/* a message whose key goes to the backup */
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "remember me", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(server->backup_keys != NULL && json_object_has_member(server->backup_keys, "rooms"));
+
+	/* a new session: not trusted yet, the banner shows */
+	alice2 = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice2, E2_ROOM);
+	g_assert_cmpstr(lattice_security_center_get_device_id(alice2->security), ==, "ALICE2");
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice2->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+	g_assert_true(lattice_security_center_needs_verification(alice2->security));
+	TH_WAIT_UNTIL(find_body(alice2, E2_ROOM, "Unable to decrypt this message") != NULL);
+
+	/* a wrong key is refused with a plain message */
+	RUN_OP(alice2->security,
+	       lattice_security_center_unlock_async(alice2->security, "EsTc 1234 5678 9abc", FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_false(ok);
+	g_assert_nonnull(error);
+	g_assert_nonnull(lattice_security_center_get_status_text(alice2->security));
+	g_clear_error(&error);
+
+	/* the recovery key: cross-signing back, backup restored, history readable */
+	RUN_OP(alice2->security, lattice_security_center_unlock_async(alice2->security, key, FALSE, NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	lattice_secret_free(g_steal_pointer(&key));
+	g_assert_cmpint(lattice_security_center_get_cross_signing(alice2->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+	g_assert_true(lattice_security_center_get_has_cross_signing_keys(alice2->security));
+	g_assert_cmpint(lattice_security_center_get_key_backup(alice2->security), ==, LATTICE_KEY_BACKUP_ENABLED);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(alice2->security), >=, 1);
+	g_assert_false(lattice_security_center_needs_verification(alice2->security));
+	TH_WAIT_UNTIL((item = find_body(alice2, E2_ROOM, "remember me")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNTRUSTED_FORWARDED);
+
+	/* the passphrase opens it too (on a third session) */
+	{
+		Party *alice3 = party_login(server, config, "alice", "correct horse", NULL);
+
+		party_wait_ready(alice3, NULL);
+		TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice3->security) == LATTICE_CROSS_SIGNING_UNTRUSTED);
+		RUN_OP(alice3->security,
+		       lattice_security_center_unlock_async(alice3->security, "a long and memorable passphrase", TRUE, NULL,
+		                                            op_done, &r_), ok, &error);
+		g_assert_no_error(error);
+		g_assert_true(ok);
+		g_assert_cmpint(lattice_security_center_get_cross_signing(alice3->security), ==,
+		                LATTICE_CROSS_SIGNING_TRUSTED);
+		party_free(alice3);
+	}
+
+	party_free(alice);
+	party_free(alice2);
+	e2_server_free(server);
+}
+
+/* ── sessions: list, rename, sign out ────────────────────────────────── */
+
+static void
+test_devices(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeDevice) first = NULL;
+	GListModel *devices;
+	Party *alice;
+	Party *other;
+	gboolean ok;
+	guint i;
+
+	server = e2_server_new();
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	other = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, NULL);
+	party_wait_ready(other, NULL);
+
+	RUN_OP(alice->security, lattice_security_center_refresh_async(alice->security, NULL, op_done, &r_), ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	devices = lattice_security_center_get_devices(alice->security, NULL);
+	g_assert_cmpuint(g_list_model_get_n_items(devices), ==, 2);
+	first = g_list_model_get_item(devices, 0);
+	g_assert_true(lattice_device_get_is_current(first));
+	g_assert_cmpstr(lattice_device_get_device_id(first), ==, "ALICE1");
+	g_assert_cmpint(lattice_device_get_last_seen(first), >, 0);
+	g_assert_nonnull(lattice_device_get_fingerprint(first));
+
+	/* rename the other session (names are cleaned) */
+	RUN_OP(alice->security,
+	       lattice_security_center_rename_device_async(alice->security, "ALICE2", "Work\x07 laptop", NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	for (i = 0; i < g_list_model_get_n_items(devices); i++)
+	{
+		g_autoptr(LatticeDevice) d = g_list_model_get_item(devices, i);
+
+		if (g_strcmp0(lattice_device_get_device_id(d), "ALICE2") == 0)
+			g_assert_cmpstr(lattice_device_get_display_name(d), ==, "Work laptop");
+	}
+
+	/* the current session is never deleted from here */
+	RUN_OP(alice->security, lattice_security_center_delete_device_async(alice->security, "ALICE1", NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_false(ok);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	/* signing out the other one asks for the password (UIA) */
+	RUN_OP(alice->security, lattice_security_center_delete_device_async(alice->security, "ALICE2", NULL, op_done, &r_),
+	       ok, &error);
+	g_assert_no_error(error);
+	g_assert_true(ok);
+	g_assert_cmpuint(alice->prompt->asked, ==, 1);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(devices) == 1);
+
+	party_free(other);
+	party_free(alice);
+	e2_server_free(server);
+}
+
+/* ── encrypted media reaches the frontend API decrypted ──────────────── */
+
+static const guint8 tiny_png[] = {
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+	0x00, 0x06, 0x00, 0x00, 0x00, 0x04, 0x08, 0x06, 0x00, 0x00, 0x00, 0xad, 0x04, 0x4e, 0x43, 0x00, 0x00, 0x00,
+	0x24, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38, 0xc1, 0x20, 0xf7, 0x1f, 0x1b, 0x66, 0x38, 0xa1, 0x21,
+	0xf7, 0x1f, 0x1b, 0x66, 0x38, 0x11, 0x20, 0xf7, 0x1f, 0x1b, 0x66, 0x38, 0x51, 0x21, 0xf7, 0x1f, 0x1b, 0x06,
+	0x00, 0x80, 0x17, 0x33, 0x19, 0x68, 0x6b, 0x30, 0xb3, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+	0x42, 0x60, 0x82
+};
+
+static void
+test_encrypted_media(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GBytes) rgba = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *mimetype = NULL;
+	LatticeTimelineItem *item;
+	GAsyncResult *result;
+	Party *alice;
+	Party *bob;
+	guint w;
+	guint h;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", FALSE, &error));
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+
+	path = g_build_filename(g_get_tmp_dir(), "pixel.png", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)tiny_png, sizeof tiny_png, NULL));
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL((item = find_body(bob, E2_ROOM, "pixel.png")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	g_assert_nonnull(lattice_timeline_item_get_media_mxc(item));
+	/* the server only ever held ciphertext */
+	g_assert_null(memmem(g_bytes_get_data(server->th->last_upload, NULL), g_bytes_get_size(server->th->last_upload),
+	                     "IHDR", 4));
+
+	result = NULL;
+	lattice_account_download_media_async(bob->account, lattice_timeline_item_get_media_mxc(item), 64, 64, NULL,
+	                                     mock_store_result, &result);
+	mock_await(&result);
+	bytes = lattice_account_download_media_finish(bob->account, result, &mimetype, &error);
+	g_object_unref(result);
+	g_assert_no_error(error);
+	g_assert_nonnull(bytes);
+	g_assert_cmpstr(mimetype, ==, "image/png");
+	g_assert_nonnull(memmem(g_bytes_get_data(bytes, NULL), g_bytes_get_size(bytes), "IHDR", 4));
+
+	/* decoded for display by the library, bounded */
+	rgba = lattice_media_decode_image(bytes, 64, 64, &w, &h, &error);
+	if (lattice_media_can_decode())
+	{
+		g_assert_no_error(error);
+		g_assert_cmpuint(w, ==, 6);
+		g_assert_cmpuint(h, ==, 4);
+		g_assert_cmpuint(g_bytes_get_size(rgba), ==, 6 * 4 * 4);
+	}
+	else
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_unlink(path);
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
+/* ── decoding untrusted images ───────────────────────────────────────── */
+
+static void
+test_decode_negative(void)
+{
+	g_autoptr(GBytes) junk = NULL;
+	g_autoptr(GBytes) png = NULL;
+	g_autoptr(GBytes) out = NULL;
+	g_autoptr(GError) error = NULL;
+	guint w;
+	guint h;
+	guint8 *cut;
+
+	junk = g_bytes_new_static("GIF89a not really", 17);
+	g_assert_null(lattice_media_decode_image(junk, 32, 32, &w, &h, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_clear_pointer(&junk, g_bytes_unref);
+	junk = g_bytes_new_static("plain text", 10);
+	g_assert_null(lattice_media_decode_image(junk, 32, 32, &w, &h, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	/* a truncated PNG */
+	cut = g_memdup2(tiny_png, 40);
+	png = g_bytes_new_take(cut, 40);
+	g_assert_null(lattice_media_decode_image(png, 32, 32, &w, &h, &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	/* scaled down to the box */
+	g_clear_pointer(&png, g_bytes_unref);
+	png = g_bytes_new_static(tiny_png, sizeof tiny_png);
+	out = lattice_media_decode_image(png, 3, 3, &w, &h, &error);
+	if (lattice_media_can_decode())
+	{
+		g_assert_no_error(error);
+		g_assert_cmpuint(w, <=, 3);
+		g_assert_cmpuint(h, <=, 3);
+	}
+}
+
+/* ── QR module bitmaps ───────────────────────────────────────────────── */
+
+static void
+test_qr(void)
+{
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GBytes) modules = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) empty = NULL;
+	const guint8 *m;
+	gsize len;
+	guint width;
+	guint dark;
+	gsize i;
+
+	payload = g_bytes_new_static("MATRIX\x02\x00\x00\x0f$flow:example.org", 26);
+	modules = lattice_qr_encode(payload, &width, &error);
+	if (!lattice_qr_is_supported())
+	{
+		g_assert_null(modules);
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+		g_test_skip("built without libqrencode (QRENCODE=0)");
+		return;
+	}
+	g_assert_no_error(error);
+	g_assert_nonnull(modules);
+	g_assert_cmpuint(width, >=, 21);
+	g_assert_cmpuint((width - 17) % 4, ==, 0);
+	m = g_bytes_get_data(modules, &len);
+	g_assert_cmpuint(len, ==, (gsize)width * width);
+	dark = 0;
+	for (i = 0; i < len; i++)
+	{
+		g_assert_true(m[i] == 0 || m[i] == 1);
+		dark += m[i];
+	}
+	g_assert_cmpuint(dark, >, len / 4);
+	g_assert_cmpuint(dark, <, len * 3 / 4);
+	/* the finder pattern: the top-left corner is dark, (1,1) light, (2,2) dark */
+	g_assert_cmpuint(m[0], ==, 1);
+	g_assert_cmpuint(m[width + 1], ==, 0);
+	g_assert_cmpuint(m[2 * width + 2], ==, 1);
+
+	empty = g_bytes_new_static("", 0);
+	g_assert_null(lattice_qr_encode(empty, &width, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+}
+
+/* ── SSO identity providers ──────────────────────────────────────────── */
+
+static void
+test_identity_providers(void)
+{
+	g_autoptr(GListModel) list = NULL;
+	g_autoptr(LatticeIdentityProvider) idp = NULL;
+	ThServer *th;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeAccountManager) manager = NULL;
+	g_autoptr(LatticeHomeserver) homeserver = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+	GListModel *idps;
+	static const gchar *const bad[] = {
+		NULL, "", "not json", "[]", "{\"flows\":3}", "{\"flows\":[1,\"x\",null]}",
+		"{\"flows\":[{\"type\":\"m.login.sso\",\"identity_providers\":{}}]}",
+		"{\"flows\":[{\"type\":\"m.login.password\",\"identity_providers\":[{\"id\":\"x\",\"name\":\"X\"}]}]}",
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++)
+	{
+		g_autoptr(GListModel) none = lattice_identity_providers_parse(bad[i]);
+
+		g_assert_cmpuint(g_list_model_get_n_items(none), ==, 0);
+	}
+
+	list = lattice_identity_providers_parse(
+		"{\"flows\":[{\"type\":\"m.login.password\"},{\"type\":\"m.login.sso\",\"identity_providers\":["
+		"{\"id\":\"oidc-gitlab\",\"name\":\"GitLab\\u0007\",\"brand\":\"gitlab\",\"icon\":\"mxc://x.y/gl\"},"
+		"{\"id\":\"oidc-gitlab\",\"name\":\"Duplicate\"},"
+		"{\"id\":\"has space\",\"name\":\"Bad id\"},"
+		"{\"name\":\"No id\"},"
+		"{\"id\":\"forgejo\",\"icon\":\"https://tracker.example/pixel.png\"},"
+		"{\"id\":\"\",\"name\":\"Empty\"},7]}]}");
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 2);
+	idp = g_list_model_get_item(list, 0);
+	g_assert_cmpstr(lattice_identity_provider_get_id(idp), ==, "oidc-gitlab");
+	g_assert_cmpstr(lattice_identity_provider_get_name(idp), ==, "GitLab");
+	g_assert_cmpstr(lattice_identity_provider_get_brand(idp), ==, "gitlab");
+	g_assert_cmpstr(lattice_identity_provider_get_icon_mxc(idp), ==, "mxc://x.y/gl");
+	g_clear_object(&idp);
+	idp = g_list_model_get_item(list, 1);
+	g_assert_cmpstr(lattice_identity_provider_get_name(idp), ==, "forgejo");
+	g_assert_null(lattice_identity_provider_get_icon_mxc(idp));
+
+	/* many providers are capped */
+	{
+		g_autoptr(GString) many = g_string_new("{\"flows\":[{\"type\":\"m.login.sso\",\"identity_providers\":[");
+		g_autoptr(GListModel) capped = NULL;
+
+		for (i = 0; i < 100; i++)
+			g_string_append_printf(many, "%s{\"id\":\"idp%u\"}", i > 0 ? "," : "", i);
+		g_string_append(many, "]}]}");
+		capped = lattice_identity_providers_parse(many->str);
+		g_assert_cmpuint(g_list_model_get_n_items(capped), ==, LATTICE_HOMESERVER_MAX_IDPS);
+	}
+
+	/* through a probe of the mock homeserver */
+	th = th_server_new(FALSE);
+	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/login", 200,
+	                             "{\"flows\":[{\"type\":\"m.login.password\"},{\"type\":\"m.login.sso\","
+	                             "\"identity_providers\":[{\"id\":\"github\",\"name\":\"GitHub\"},"
+	                             "{\"id\":\"gitlab\",\"name\":\"GitLab\"}]},{\"type\":\"m.login.token\"}]}",
+	                             NULL, NULL);
+	config = th_config_new();
+	manager = lattice_account_manager_new(config);
+	result = NULL;
+	lattice_account_manager_probe_async(manager, th_url(th), NULL, mock_store_result, &result);
+	mock_await(&result);
+	homeserver = lattice_account_manager_probe_finish(manager, result, &error);
+	g_object_unref(result);
+	g_assert_no_error(error);
+	g_assert_true(lattice_homeserver_supports_sso(homeserver));
+	idps = lattice_homeserver_get_identity_providers(homeserver);
+	g_assert_cmpuint(g_list_model_get_n_items(idps), ==, 2);
+	th_server_free(th);
+}
+
+/* ── the offline demo's security center ──────────────────────────────── */
+
+static void
+test_demo_security(void)
+{
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(LatticeVerificationSession) session = NULL;
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) emoji = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	LatticeSecurityCenter *security;
+	GAsyncResult *result;
+	gboolean ok;
+
+	config = lattice_config_new();
+	app = lattice_app_new(config);
+	g_assert_null(lattice_app_get_security(app));
+	lattice_app_activate_demo(app);
+	security = lattice_app_get_security(app);
+	g_assert_nonnull(security);
+	g_assert_cmpint(lattice_security_center_get_crypto_state(security), ==, LATTICE_CRYPTO_STATE_READY);
+	g_assert_cmpint(lattice_security_center_get_cross_signing(security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_security_center_get_devices(security, NULL)), ==, 3);
+	session = lattice_security_center_verify_device(security, LATTICE_DEMO_OWN_USER_ID, "PHONE7QX2", &error);
+	g_assert_no_error(error);
+	emoji = lattice_verification_session_get_emoji(session);
+	g_assert_cmpuint(g_strv_length(emoji), ==, 7);
+	g_assert_true(lattice_verification_session_confirm(session, &error));
+	g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_DONE);
+	RUN_OP(security, lattice_security_center_refresh_async(security, NULL, op_done, &r_), ok, &error);
+	g_assert_false(ok);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+
+	/* the demo's Bob DM asks before sending */
+	controller = lattice_app_get_chat_controller(app, "!dm-bob:lattice.demo");
+	g_object_ref(controller);
+	g_assert_false(lattice_chat_controller_send_text(controller, "hi", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_true(lattice_chat_controller_send_text(controller, "hi", NULL, &error));
+
+	/* demo media: an image and avatars, generated */
+	result = NULL;
+	lattice_app_download_media_async(app, "mxc://lattice.demo/timeline-redesign", 320, 200, NULL, mock_store_result,
+	                                 &result);
+	mock_await(&result);
+	{
+		g_autofree gchar *mime = NULL;
+		g_autoptr(GBytes) bytes = lattice_app_download_media_finish(app, result, &mime, &error);
+
+		if (lattice_media_can_decode())
+		{
+			g_assert_no_error(error);
+			g_assert_cmpstr(mime, ==, "image/png");
+			g_assert_cmpuint(g_bytes_get_size(bytes), >, 1000);
+		}
+		g_clear_error(&error);
+	}
+	g_object_unref(result);
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/e2ee/lifecycle", test_lifecycle);
+	g_test_add_func("/e2ee/send-receive-policy", test_send_receive_policy);
+	g_test_add_func("/e2ee/late-key-rerender", test_late_key_rerender);
+	g_test_add_func("/e2ee/sas", test_sas);
+	g_test_add_func("/e2ee/sas-mismatch", test_sas_mismatch);
+	g_test_add_func("/e2ee/identity-reset", test_identity_reset);
+	g_test_add_func("/e2ee/recovery", test_recovery);
+	g_test_add_func("/e2ee/devices", test_devices);
+	g_test_add_func("/e2ee/encrypted-media", test_encrypted_media);
+	g_test_add_func("/e2ee/decode-negative", test_decode_negative);
+	g_test_add_func("/e2ee/qr", test_qr);
+	g_test_add_func("/e2ee/identity-providers", test_identity_providers);
+	g_test_add_func("/e2ee/demo-security", test_demo_security);
+	return g_test_run();
+}

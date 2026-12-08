@@ -115,7 +115,7 @@ Runs real =LatticeAccount= / =LatticeAccountManager= objects (and so a real =Mat
 | Path | Checks |
 |------+--------|
 | =/account/probe= | base URL, password/SSO/OIDC flags; non-loopback =http://= and empty input refused; without =matrix.allow_insecure_loopback= the mock is unreachable |
-| =/account/proxy-fail-closed= | with =matrix.proxy= set nothing is requested (=LATTICE_ERROR_NOT_SUPPORTED=) |
+| =/account/proxy-fail-closed= | an unreachable =matrix.proxy=: probe and sign-in fail with no direct request; an unusable address is refused (=LATTICE_ERROR_CONFIG=); a working HTTP proxy (the mock itself) carries the probe |
 | =/account/password-login= | listed, active, profile, =ONLINE=; =matrix.sync_timeout= in the long poll; the token in the secret store and in *no* file under the XDG data, config and cache directories (nor the password); =accounts.yaml= 0600 without tokens; the store directory hashed and 0700 |
 | =/account/wrong-password= | =M_FORBIDDEN= without the password in the message; nothing listed or written; empty credentials never sent |
 | =/account/restore= | a second manager on the same data directory and secret store restores and syncs; without the session the account stays listed, signed out, with an error; signing in again replaces it |
@@ -130,6 +130,10 @@ Runs real =LatticeAccount= / =LatticeAccountManager= objects (and so a real =Mat
 ** test-bridge — matrix-glib's rooms and timelines as lattice models
 
 A =LatticeApp= signed in to the mock, fed =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=; see [[file:../bridge/index.org][bridge]] (Tests) for the list: room list items, every timeline row kind and hidden events, later edits/reactions/redactions/receipts/members, the HTTP request of every outgoing intent, failed sends with retry and discard, the encrypted-room refusal, a stripped upload, read receipts and typing, notifications and =notifications.show_content=, plugin hooks and plugin messages, back-pagination, room actions and slash commands.
+
+** test-e2ee — end-to-end encryption between lattice accounts
+
+Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device homeserver ported from matrix-glib's =tests/mock-e2ee.c= onto =ThServer= that serves real =/sync= long polls (built from its state: to-device inboxes, device-list changes, account data, key counts, room timelines) on 127.0.0.1, with key upload/query/claim, cross-signing behind user-interactive auth, signatures, key backup, media and the device list. Every login is a new device. The cases (lifecycle, policy, the send gate, late keys, SAS, identity resets, recovery, devices, encrypted media, image decoding, QR bitmaps, identity providers, the demo) are tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]] (Tests).
 
 ** test-media — attachment preparation
 
@@ -156,4 +160,6 @@ What each covers is tabulated in [[file:../rendering/index.org][rendering]] (Tes
 Not part of =make tests=: they need tmux or a headless compositor.
 
 - =make tui-smoke= runs =lattice --demo --backend tui= in a private tmux server (=tools/lattice-tui-capture.sh=, its own =-L= socket, no user configuration, a scratch =HOME=), types a message and checks the capture for the rooms, rows, the unread marker, the failed message, the typed message and the status line. See [[file:../frontends/tui.org][tui.org]].
-- The GTK frontend is exercised by =make screenshots=, on the private headless display only; check its output for GTK criticals after visible changes.
+- =make tui-smoke= also opens the security overlay (=E=: "Security & Privacy", "Sessions (3)") and a demo verification (=V=: "Horse", "they match").
+- =make gui-smoke= runs =tests/lattice-mock-hs= (=tests/lattice-mock-hs.c=, built like a test but not one: the E2EE mock homeserver as a program, two rooms, printing its 127.0.0.1 URL), writes a scratch config allowing plain http to loopback, and runs =lattice --backend gtk= under =tools/lattice-headless.sh= with =LATTICE_GUI_SMOKE=1= (=tools/lattice-gui-smoke.sh=): the frontend types the homeserver into its sign-in dialog, signs in as the mock's alice with password, keeps the session in memory (no keyring), waits for the room list and saves =build/<type>/gui-smoke.png=. It fails unless the log says =gui-smoke: signed in as @alice:mock.test= and the PNG exists. The knobs only act together with =LATTICE_SCREENSHOT=, i.e. under the headless script.
+- The GTK frontend is also exercised by =make screenshots=, on the private headless display only; check its output for GTK criticals after visible changes.

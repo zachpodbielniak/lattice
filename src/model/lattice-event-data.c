@@ -26,6 +26,8 @@ static const GEnumValue kind_values[] = {
 	{ LATTICE_TIMELINE_ITEM_KIND_LOCATION, "LATTICE_TIMELINE_ITEM_KIND_LOCATION", "location" },
 	{ LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER, "LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER", "day-divider" },
 	{ LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER, "LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER", "unread-marker" },
+	{ LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING, "LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING",
+	  "security-warning" },
 	{ 0, NULL, NULL }
 };
 
@@ -41,6 +43,16 @@ static const GEnumValue verification_values[] = {
 	{ LATTICE_VERIFICATION_VERIFIED, "LATTICE_VERIFICATION_VERIFIED", "verified" },
 	{ LATTICE_VERIFICATION_UNVERIFIED, "LATTICE_VERIFICATION_UNVERIFIED", "unverified" },
 	{ LATTICE_VERIFICATION_UNKNOWN_DEVICE, "LATTICE_VERIFICATION_UNKNOWN_DEVICE", "unknown-device" },
+	{ LATTICE_VERIFICATION_UNTRUSTED_FORWARDED, "LATTICE_VERIFICATION_UNTRUSTED_FORWARDED", "untrusted-forwarded" },
+	{ LATTICE_VERIFICATION_UNDECRYPTABLE, "LATTICE_VERIFICATION_UNDECRYPTABLE", "undecryptable" },
+	{ 0, NULL, NULL }
+};
+
+static const GEnumValue trust_values[] = {
+	{ LATTICE_TRUST_LEVEL_NONE, "LATTICE_TRUST_LEVEL_NONE", "none" },
+	{ LATTICE_TRUST_LEVEL_VERIFIED, "LATTICE_TRUST_LEVEL_VERIFIED", "verified" },
+	{ LATTICE_TRUST_LEVEL_UNVERIFIED, "LATTICE_TRUST_LEVEL_UNVERIFIED", "unverified" },
+	{ LATTICE_TRUST_LEVEL_IDENTITY_CHANGED, "LATTICE_TRUST_LEVEL_IDENTITY_CHANGED", "identity-changed" },
 	{ 0, NULL, NULL }
 };
 
@@ -98,6 +110,79 @@ lattice_verification_get_type(void)
 		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeVerification"),
 		                                              verification_values));
 	return (GType)id;
+}
+
+/**
+ * lattice_verification_describe:
+ * @verification: a #LatticeVerification
+ *
+ * What a message badge means, as one line of plain text a frontend shows
+ * in a tooltip or a status line.
+ *
+ * Returns: (transfer none): a static string; empty for
+ *   %LATTICE_VERIFICATION_NONE
+ */
+const gchar *
+lattice_verification_describe(
+	LatticeVerification verification
+){
+	switch (verification)
+	{
+	case LATTICE_VERIFICATION_VERIFIED:
+		return "Encrypted by a verified session";
+	case LATTICE_VERIFICATION_UNVERIFIED:
+		return "Encrypted by a session its owner has not verified";
+	case LATTICE_VERIFICATION_UNKNOWN_DEVICE:
+		return "Encrypted by an unknown or deleted session: the sender cannot be confirmed";
+	case LATTICE_VERIFICATION_UNTRUSTED_FORWARDED:
+		return "The key came from a backup or another session: the sender cannot be confirmed";
+	case LATTICE_VERIFICATION_UNDECRYPTABLE:
+		return "This message could not be decrypted";
+	case LATTICE_VERIFICATION_NONE:
+	default:
+		return "";
+	}
+}
+
+/**
+ * lattice_trust_level_get_type:
+ *
+ * Returns: the #GType of #LatticeTrustLevel
+ */
+GType
+lattice_trust_level_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeTrustLevel"), trust_values));
+	return (GType)id;
+}
+
+/**
+ * lattice_trust_level_describe:
+ * @level: a #LatticeTrustLevel
+ *
+ * What a room or member shield means, as one line of plain text.
+ *
+ * Returns: (transfer none): a static string
+ */
+const gchar *
+lattice_trust_level_describe(
+	LatticeTrustLevel level
+){
+	switch (level)
+	{
+	case LATTICE_TRUST_LEVEL_VERIFIED:
+		return "Encrypted; every session is verified";
+	case LATTICE_TRUST_LEVEL_UNVERIFIED:
+		return "Encrypted; some sessions are not verified";
+	case LATTICE_TRUST_LEVEL_IDENTITY_CHANGED:
+		return "Someone's encryption identity changed: verify them again";
+	case LATTICE_TRUST_LEVEL_NONE:
+	default:
+		return "Not encrypted";
+	}
 }
 
 /**
@@ -177,6 +262,7 @@ lattice_event_data_copy(
 	copy->media_mxc = g_strdup(data->media_mxc);
 	copy->media_mimetype = g_strdup(data->media_mimetype);
 	copy->media_blurhash = g_strdup(data->media_blurhash);
+	copy->verification_detail = g_strdup(data->verification_detail);
 	return copy;
 }
 
@@ -206,6 +292,7 @@ lattice_event_data_free(
 	g_free(data->media_mxc);
 	g_free(data->media_mimetype);
 	g_free(data->media_blurhash);
+	g_free(data->verification_detail);
 	g_free(data);
 }
 
@@ -366,4 +453,21 @@ lattice_event_data_set_encryption(
 	g_return_if_fail(data != NULL);
 	data->encrypted = encrypted;
 	data->verification = verification;
+}
+
+/**
+ * lattice_event_data_set_verification_detail:
+ * @data: event data
+ * @detail: (nullable): one line of plain text explaining the verification
+ *   (why decryption failed); never message content
+ *
+ * Sets the verification detail.
+ */
+void
+lattice_event_data_set_verification_detail(
+	LatticeEventData *data,
+	const gchar      *detail
+){
+	g_return_if_fail(data != NULL);
+	replace_string(&data->verification_detail, detail);
 }

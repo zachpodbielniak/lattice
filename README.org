@@ -17,7 +17,10 @@ Design goals, in order:
 
 * Status
 
-*A working Matrix client* (unencrypted rooms): sign in with a password, SSO or OIDC, sync, read and write, manage rooms, on several accounts, in GTK or the terminal. End-to-end encryption (reading and sending in encrypted rooms) is the next milestone and waits for matrix-glib's E2EE layer.
+*A working Matrix client with end-to-end encryption*: sign in with a password, SSO (one button per identity provider) or OIDC, sync, read and write in plain and encrypted rooms, verify sessions and people, recover on a new session, manage rooms, on several accounts, in GTK or the terminal.
+
+- End-to-end encryption (M2): every account runs matrix-glib's crypto machine with the key-sharing policy from the config; encrypted rooms send text, edits, reactions, attachments and stickers; messages carry verification badges and are re-rendered when a late key arrives; rooms and members carry shields; identity resets leave a warning in the timeline; sending into a room with unverified sessions asks first. =LatticeSecurityCenter= sets up and resets recovery (recovery key or passphrase, shown once), unlocks a new session, turns key backup on and restores it, lists, renames and signs out sessions; =LatticeVerificationSession= runs SAS (seven emoji with names, or numbers) and shows QR codes (libqrencode). See [[file:docs/e2ee-ux/index.org][docs/e2ee-ux]].
+- Media: real thumbnails (decrypted for encrypted rooms, decoded by the library at display size), avatars, an image viewer, downloads, audio/video playback in GTK; real thumbnails over kitty or sixel in the terminal.
 
 - Accounts and sync (M1): =LatticeAccount= and =LatticeAccountManager= in liblattice drive matrix-glib's client: password, SSO and OAuth 2.0/OIDC sign-in (PKCE, a hardened loopback redirect listener), homeserver discovery, session restore from the secret store (libsecret, or a start-up passphrase), sign-out, several accounts with one active, and the account list (=accounts.yaml=, no secrets). See [[file:docs/accounts/index.org][docs/accounts]].
 - The sync bridge: rooms, timelines and members from matrix-glib become the library's models (names, previews, unread and highlight counts, DM/encrypted/invite/space flags, every message kind, state summaries, edits, reactions, redactions, receipts, typing, back-pagination); the composer's intents become sends (Markdown, emotes, replies, edits, reactions, deletions, retries, attachments with EXIF/GPS stripped, stickers), read receipts (private ones with =security.send_read_receipts= off) and debounced typing notifications. See [[file:docs/bridge/index.org][docs/bridge]].
@@ -29,7 +32,7 @@ Design goals, in order:
 - Stickers (M4, library): local and MSC2545 packs, import, search; local sticker images are uploaded once per session. See [[file:docs/stickers/index.org][docs/stickers]].
 - The base: configuration from one schema with a comment-preserving writer, seven themes shared by both frontends, the backend registry, headless screenshots and a hermetic test suite that runs a real matrix-glib client against an in-process mock homeserver.
 
-Not yet: sending to or reading encrypted rooms (sends fail with a clear reason; encrypted messages show as undecryptable), verification, key backup, sliding sync, routing through =matrix.proxy= (lattice refuses to connect while it is set rather than bypass it). The phases are in [[file:roadmap.org][roadmap.org]].
+Not yet: scanning QR codes (lattice can show them; scanning needs a decoder), dehydrated devices, sliding sync. The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Signing in
 
@@ -77,8 +80,8 @@ The terminal sign-in screen, as text: [[file:docs/screenshots/tui-login.txt][tui
 
 The target is feature parity with FluffyChat and Element, in both frontends:
 
-- Accounts: simplified sliding sync; proxy support once matrix-glib has it.
-- End-to-end encryption UX: SAS and QR verification, cross-signing bootstrap, key backup and recovery, device management, unverified-device warnings.
+- Accounts: simplified sliding sync.
+- End-to-end encryption UX (done; see Status): QR scanning and dehydrated devices remain.
 - Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]); threads and voice messages remain.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugin grant dialogs and the sticker picker in both frontends (the library parts are done).

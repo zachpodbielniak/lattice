@@ -24,6 +24,11 @@
  *   lattice-gtk-directory.c the public room directory, create room,
  *                           direct chat and join dialogs
  *   lattice-gtk-prefs.c     the preferences dialog, built from the schema
+ *   lattice-gtk-security.c  Security & Privacy, verification dialogs, the
+ *                           recovery key, shields, the "verify this
+ *                           session" banner, the unverified-send dialog
+ *   lattice-gtk-media.c     thumbnails, avatars, the image viewer,
+ *                           downloads and playback
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -85,6 +90,17 @@ struct _LatticeGtkBackend
 
 	/* conversation */
 	LatticeGtkChat      *chat;
+
+	/* end-to-end encryption and media */
+	GtkWidget           *banner;           /* AdwBanner: verify this session */
+	LatticeSecurityCenter *security;       /* the followed center, ref */
+	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
+
+	/* make gui-smoke (headless only) */
+	gboolean             smoke;
+	gboolean             smoke_failed;
+	gint64               smoke_deadline;
+	gint64               smoke_seen;       /* when the rooms appeared */
 };
 
 /*
@@ -99,6 +115,8 @@ struct _LatticeGtkChat
 	GtkWidget                 *welcome;
 	AdwWindowTitle            *title;
 	GtkWidget                 *encrypted_icon;
+	LatticeRoomListItem       *room_item;       /* ref: the open room's list item (shield) */
+	gulong                     room_flags_id;
 	GtkWidget                 *details_button;
 	GtkWidget                 *invite_bar;      /* Accept / Decline */
 	gchar                     *topic_line;      /* the header subtitle without typing */
@@ -203,6 +221,11 @@ lattice_gtk_window_shows_room(
 /* lattice-gtk-login.c */
 void
 lattice_gtk_login_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_login_autopilot(
 	LatticeGtkBackend *self
 );
 
@@ -357,6 +380,116 @@ lattice_gtk_texture_from_file(
 	gint         size
 );
 
+/* lattice-gtk-security.c */
+void
+lattice_gtk_security_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_unlock_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_verification_show(
+	LatticeGtkBackend          *self,
+	LatticeVerificationSession *session
+);
+
+void
+lattice_gtk_verify_member(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *user_id
+);
+
+void
+lattice_gtk_recovery_key_show(
+	LatticeGtkBackend *self,
+	gchar             *key
+);
+
+void
+lattice_gtk_shield_update(
+	GtkWidget         *image,
+	LatticeTrustLevel  level
+);
+
+void
+lattice_gtk_security_follow(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_security_banner_update(
+	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_security_banner_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_unverified_confirm(
+	LatticeGtkChat *chat,
+	const gchar    *message,
+	void          (*resend)(LatticeGtkChat *chat)
+);
+
+/* lattice-gtk-media.c */
+void
+lattice_gtk_media_load_picture(
+	LatticeGtkBackend *self,
+	GtkWidget         *picture,
+	const gchar       *mxc,
+	guint              w,
+	guint              h
+);
+
+void
+lattice_gtk_media_load_avatar(
+	LatticeGtkBackend *self,
+	GtkWidget         *avatar,
+	const gchar       *mxc
+);
+
+gboolean
+lattice_gtk_media_auto_ok(
+	LatticeGtkBackend *self,
+	guint64            size
+);
+
+void
+lattice_gtk_media_view(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_media_save(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_media_save_clicked(
+	LatticeGtkBackend *self,
+	GtkWidget         *button
+);
+
+void
+lattice_gtk_media_play(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_media_clear(
+	LatticeGtkBackend *self
+);
+
 /* lattice-gtk-composer.c */
 GtkWidget *
 lattice_gtk_composer_new(
@@ -382,6 +515,11 @@ void
 lattice_gtk_composer_set_text(
 	LatticeGtkChat *chat,
 	const gchar    *text
+);
+
+void
+lattice_gtk_composer_send(
+	LatticeGtkChat *chat
 );
 
 gboolean

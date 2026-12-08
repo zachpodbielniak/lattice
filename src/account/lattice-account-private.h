@@ -31,13 +31,42 @@ lattice_homeserver_new_internal(
 	const gchar         *server_name,
 	const gchar * const *flows,
 	gboolean             oidc,
-	const gchar         *account_management_uri
+	const gchar         *account_management_uri,
+	GListModel          *idps
 );
 
 /* ── LatticeAccountManager ───────────────────────────────────────────── */
 
 G_GNUC_INTERNAL MatrixSecretStore *
 lattice_account_manager_get_secret_store_internal(
+	LatticeAccountManager *self
+);
+
+/* matrix.proxy and matrix.request_timeout onto a transport: an invalid
+ * proxy fails (the caller must not connect), an empty one means the
+ * system's proxy settings. */
+G_GNUC_INTERNAL gboolean
+lattice_transport_configure_internal(
+	MatrixHttp    *http,
+	LatticeConfig *config,
+	GError       **error
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_account_manager_get_oidc_client_internal(
+	LatticeAccountManager *self,
+	const gchar           *issuer
+);
+
+G_GNUC_INTERNAL void
+lattice_account_manager_remember_oidc_client_internal(
+	LatticeAccountManager *self,
+	const gchar           *issuer,
+	const gchar           *client_id
+);
+
+G_GNUC_INTERNAL LatticeSecretPrompt *
+lattice_account_manager_get_secret_prompt_internal(
 	LatticeAccountManager *self
 );
 
@@ -80,6 +109,11 @@ lattice_account_new_internal(
 
 G_GNUC_INTERNAL MatrixClient *
 lattice_account_get_client_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL MatrixCryptoMachine *
+lattice_account_get_crypto_internal(
 	LatticeAccount *self
 );
 

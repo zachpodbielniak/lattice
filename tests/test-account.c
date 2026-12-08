@@ -209,32 +209,78 @@ test_probe(void)
 	fixture_clear(&f);
 }
 
-/* matrix.proxy cannot be honoured yet, so nothing connects around it. */
+/* A free loopback port with nothing listening (for an unreachable proxy). */
+static guint
+closed_port(void)
+{
+	g_autoptr(GSocket) socket = NULL;
+	g_autoptr(GInetAddress) loopback = NULL;
+	g_autoptr(GSocketAddress) any = NULL;
+	g_autoptr(GSocketAddress) bound = NULL;
+	guint port;
+
+	socket = g_socket_new(G_SOCKET_FAMILY_IPV4, G_SOCKET_TYPE_STREAM, G_SOCKET_PROTOCOL_TCP, NULL);
+	g_assert_nonnull(socket);
+	loopback = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+	any = g_inet_socket_address_new(loopback, 0);
+	g_assert_true(g_socket_bind(socket, any, FALSE, NULL));
+	bound = g_socket_get_local_address(socket, NULL);
+	port = g_inet_socket_address_get_port(G_INET_SOCKET_ADDRESS(bound));
+	g_socket_close(socket, NULL);
+	return port;
+}
+
+/*
+ * matrix.proxy: everything goes through it; an unreachable proxy fails
+ * without a single direct request, an unusable address refuses to
+ * connect at all, and a working proxy (the mock itself, as an HTTP proxy)
+ * carries the sign-in.
+ */
 static void
 test_proxy_fail_closed(void)
 {
 	Fixture f = { 0 };
 	g_autoptr(GError) error = NULL;
 	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(LatticeHomeserver) hs = NULL;
+	g_autofree gchar *dead = NULL;
 	GAsyncResult *result;
 	guint before;
 
 	fixture_init(&f, FALSE);
-	g_assert_true(lattice_config_set_string(f.config, "matrix.proxy", "socks5://127.0.0.1:9050", &error));
+
+	/* unreachable: fails, and nothing reached the homeserver directly */
+	dead = g_strdup_printf("http://127.0.0.1:%u", closed_port());
+	g_assert_true(lattice_config_set_string(f.config, "matrix.proxy", dead, &error));
 	before = f.th->mock->requests->len;
 	g_assert_null(probe(f.manager, th_url(f.th), &error));
-	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_assert_nonnull(error);
 	g_clear_error(&error);
-
 	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
 	g_assert_no_error(error);
 	result = NULL;
 	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
 	mock_await(&result);
 	g_assert_false(lattice_account_login_finish(account, result, &error));
-	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_assert_nonnull(error);
+	g_clear_error(&error);
 	g_object_unref(result);
+	g_clear_object(&account);
 	g_assert_cmpuint(f.th->mock->requests->len, ==, before);
+
+	/* not a proxy address: refused before anything connects */
+	g_assert_true(lattice_config_set_string(f.config, "matrix.proxy", "ftp://127.0.0.1:21", &error));
+	g_assert_null(probe(f.manager, th_url(f.th), &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	g_clear_error(&error);
+	g_assert_cmpuint(f.th->mock->requests->len, ==, before);
+
+	/* a working HTTP proxy (the mock answers absolute-URI requests) */
+	g_assert_true(lattice_config_set_string(f.config, "matrix.proxy", th_url(f.th), &error));
+	hs = probe(f.manager, th_url(f.th), &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(hs);
+	g_assert_cmpuint(f.th->mock->requests->len, >, before);
 	fixture_clear(&f);
 }
 
@@ -783,6 +829,44 @@ test_oidc(void)
 	files = all_written_files();
 	g_assert_false(contains(files, "oidc_access_TOKEN"));
 	g_assert_false(contains(files, "oidc_refresh_TOKEN"));
+
+	/* the registration (issuer and client id only) is kept for next time */
+	{
+		g_autofree gchar *path = g_build_filename(f.dir, "oidc-clients.yaml", NULL);
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+		g_assert_nonnull(strstr(text, "lattice-client"));
+		g_assert_nonnull(strstr(text, th_url(f.th)));
+		g_assert_null(strstr(text, "TOKEN"));
+	}
+
+	/* a fresh process signing in again reuses it: no second /register */
+	{
+		g_autoptr(LatticeAccountManager) again = lattice_account_manager_new(f.config);
+		g_autoptr(LatticeAccount) second = NULL;
+		g_autoptr(GCancellable) cancel = g_cancellable_new();
+		g_autofree gchar *uri2 = NULL;
+
+		lattice_account_manager_set_data_dir(again, f.dir);
+		lattice_account_manager_use_memory_secrets(again);
+		second = lattice_account_manager_new_account(again, th_url(f.th), &error);
+		g_assert_no_error(error);
+		g_signal_connect(second, "open-uri", G_CALLBACK(on_open_uri), &uri2);
+		result = NULL;
+		lattice_account_login_oidc_async(second, cancel, mock_store_result, &result);
+		TH_WAIT_UNTIL(uri2 != NULL);
+		g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/register"), ==, 1);
+		{
+			g_autofree gchar *client = query_value(uri2, "client_id");
+
+			g_assert_cmpstr(client, ==, "lattice-client");
+		}
+		g_cancellable_cancel(cancel);
+		mock_await(&result);
+		g_assert_false(lattice_account_login_finish(second, result, NULL));
+		g_object_unref(result);
+	}
 	fixture_clear(&f);
 }
 

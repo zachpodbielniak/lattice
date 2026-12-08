@@ -163,8 +163,8 @@ yaml-glib is an implementation detail of =LatticeConfig= (the comment-capturing 
 
 | Submodule | Pinned at | Built | Role |
 |-----------+-----------+-------+------|
-| =deps/matrix-glib= | =v0.0.1= | =make deps=, shared | protocol and E2EE |
-| =deps/orm-glib= | =v0.2.1= | by matrix-glib | SQLCipher store |
+| =deps/matrix-glib= | =v0.3.3= | =make deps=, shared | protocol and E2EE |
+| =deps/orm-glib= | =v0.2.2= | by matrix-glib | SQLCipher store |
 | =deps/yaml-glib= | an untagged master commit | =make deps=, static | config parsing with comments |
 | =deps/tallow= | =v0.37.0= | =make deps= (=SUET=1=), static: runtime and VM | Tallow plugins on suet |
 

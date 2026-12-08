@@ -17,6 +17,7 @@
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-chat-controller.h"
 #include "account/lattice-room.h"
+#include "security/lattice-security-center.h"
 
 G_BEGIN_DECLS
 
@@ -76,6 +77,11 @@ lattice_account_get_signed_in(
 
 const gchar *
 lattice_account_get_pending_uri(
+	LatticeAccount *self
+);
+
+LatticeSecurityCenter *
+lattice_account_get_security(
 	LatticeAccount *self
 );
 

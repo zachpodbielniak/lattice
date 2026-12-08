@@ -39,6 +39,9 @@ G_BEGIN_DECLS
  *   pack, a file to import)
  * @LATTICE_ERROR_INVALID: untrusted input (a blurhash, an image buffer, a
  *   draft) is malformed or exceeds a size limit
+ * @LATTICE_ERROR_NEEDS_CONFIRMATION: the action is allowed but needs the
+ *   user's explicit confirmation first (sending into a room with
+ *   unverified sessions); the message says why
  *
  * Error codes for %LATTICE_ERROR.  New codes are only ever appended.
  */
@@ -54,7 +57,8 @@ typedef enum
 	LATTICE_ERROR_DENIED,
 	LATTICE_ERROR_NOT_SUPPORTED,
 	LATTICE_ERROR_NOT_FOUND,
-	LATTICE_ERROR_INVALID
+	LATTICE_ERROR_INVALID,
+	LATTICE_ERROR_NEEDS_CONFIRMATION
 } LatticeError;
 
 GQuark

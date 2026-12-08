@@ -12,6 +12,7 @@
 #endif
 
 #include <glib-object.h>
+#include "model/lattice-event-data.h"
 
 G_BEGIN_DECLS
 
@@ -24,6 +25,12 @@ G_BEGIN_DECLS
  * @LATTICE_ROOM_FLAGS_INVITE: an invitation not yet accepted
  * @LATTICE_ROOM_FLAGS_ENCRYPTED: end-to-end encrypted
  * @LATTICE_ROOM_FLAGS_SPACE: a space, not a chat
+ * @LATTICE_ROOM_FLAGS_UNVERIFIED: encrypted, and some member session is
+ *   not verified
+ * @LATTICE_ROOM_FLAGS_VERIFIED: encrypted, and every member session is
+ *   verified
+ * @LATTICE_ROOM_FLAGS_IDENTITY_CHANGED: a member's encryption identity was
+ *   reset
  *
  * Room properties, combined bitwise.  Values are append-only.
  */
@@ -35,7 +42,10 @@ typedef enum /*< flags >*/
 	LATTICE_ROOM_FLAGS_LOW_PRIORITY = 1 << 2,
 	LATTICE_ROOM_FLAGS_INVITE       = 1 << 3,
 	LATTICE_ROOM_FLAGS_ENCRYPTED    = 1 << 4,
-	LATTICE_ROOM_FLAGS_SPACE        = 1 << 5
+	LATTICE_ROOM_FLAGS_SPACE        = 1 << 5,
+	LATTICE_ROOM_FLAGS_UNVERIFIED   = 1 << 6,
+	LATTICE_ROOM_FLAGS_VERIFIED     = 1 << 7,
+	LATTICE_ROOM_FLAGS_IDENTITY_CHANGED = 1 << 8
 } LatticeRoomFlags;
 
 GType
@@ -199,6 +209,11 @@ gboolean
 lattice_room_list_item_in_space(
 	LatticeRoomListItem *self,
 	const gchar         *space_id
+);
+
+LatticeTrustLevel
+lattice_room_flags_get_trust(
+	LatticeRoomFlags flags
 );
 
 G_END_DECLS

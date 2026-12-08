@@ -123,6 +123,9 @@ on_bind(
 	highlight = lattice_room_list_item_get_highlight_count(room);
 
 	adw_avatar_set_text(ADW_AVATAR(r->avatar), lattice_room_list_item_get_name(room));
+	adw_avatar_set_custom_image(ADW_AVATAR(r->avatar), NULL);
+	g_object_set_data(G_OBJECT(r->avatar), "lattice-media-key", NULL);
+	lattice_gtk_media_load_avatar(self, r->avatar, lattice_room_list_item_get_avatar_mxc(room));
 	gtk_label_set_text(GTK_LABEL(r->name), lattice_room_list_item_get_name(room));
 	gtk_widget_set_visible(r->lock, (flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
 	gtk_widget_set_visible(r->dm, (flags & LATTICE_ROOM_FLAGS_DM) != 0);
@@ -431,6 +434,7 @@ lattice_gtk_sidebar_new(
 	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), self->sidebar_title);
 	menu = g_menu_new();
 	g_menu_append(menu, "Preferences", "app.preferences");
+	g_menu_append(menu, "Security & Privacy", "app.security");
 	g_menu_append(menu, "Keyboard Shortcuts", "app.shortcuts");
 	g_menu_append(menu, "About lattice", "app.about");
 	menu_button = gtk_menu_button_new();

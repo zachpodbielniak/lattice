@@ -42,7 +42,7 @@
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
 | =lattice-follow.h= | =src/model/= | =LatticeFollow= |
-| =lattice-event-data.h= | =src/model/= | =LatticeEventData= (boxed), =LatticeTimelineItemKind=, =LatticeSendState=, =LatticeVerification=, =LatticeEventRelation= |
+| =lattice-event-data.h= | =src/model/= | =LatticeEventData= (boxed), =LatticeTimelineItemKind=, =LatticeSendState=, =LatticeVerification= (+ =lattice_verification_describe()=), =LatticeTrustLevel= (+ =lattice_trust_level_describe()=), =LatticeEventRelation= |
 | =lattice-timeline-item.h= | =src/model/= | =LatticeTimelineItem=, =LatticeReaction= |
 | =lattice-timeline-model.h= | =src/model/= | =LatticeTimelineModel= |
 | =lattice-composer-completion.h= | =src/model/= | =LatticeComposerCompletion=, =LatticeCompletionItem=, =LatticeCompletionKind= |
@@ -52,10 +52,14 @@
 | =lattice-member.h= | =src/model/= | =LatticeMember= |
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
 | =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
-| =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps |
+| =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps; decoding for display: =lattice_media_decode_image()= |
+| =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT= |
+| =lattice-device.h= | =src/security/= | =LatticeDevice= |
+| =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
+| =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState= |
 | =lattice-secret-prompt.h= | =src/account/= | =LatticeSecretPrompt= (interface the frontends implement), =lattice_secret_free()= |
 | =lattice-notifier.h= | =src/account/= | =LatticeNotifier= (interface the frontends implement), =LatticeNotification=, =LatticeNotificationReason= |
-| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows) |
+| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows), =LatticeIdentityProvider=, =lattice_identity_providers_parse()= |
 | =lattice-room.h= | =src/account/= | =LatticeRoom=, =LatticePublicRoom=, =LatticeJoinRule=, =LatticeHistoryVisibility=, =LatticeRoomPermission= |
 | =lattice-account.h= | =src/account/= | =LatticeAccount=, =LATTICE_ACCOUNT_LOGIN_TIMEOUT_S= |
 | =lattice-account-manager.h= | =src/account/= | =LatticeAccountManager=, =LATTICE_ACCOUNTS_FILE=, =LATTICE_ACCOUNTS_MAX= |
@@ -524,6 +528,19 @@ Final =GObject=: the offline demo account. =lattice_demo_source_new(now_ms)= (0 
 
 The sync bridge runs all of this on a worker thread before each upload; see [[file:../accounts/index.org][accounts]].
 
+* lattice-qr.h, lattice-device.h, lattice-verification-session.h, lattice-security-center.h — end-to-end encryption
+
+The whole surface, with the states, the texts, the flows and the tests, is described in [[file:../e2ee-ux/index.org][e2ee-ux]]. In short:
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_qr_encode(data, width, error)= | transfer full: =width= x =width= module bytes (1 dark), wiped on free; =LATTICE_ERROR_NOT_SUPPORTED= without libqrencode, =LATTICE_ERROR_INVALID= for empty or > =LATTICE_QR_MAX_INPUT= input |
+| =LatticeDevice= | read-only snapshot: =_get_user_id()=, =_get_device_id()=, =_get_display_name()= (cleaned), =_dup_label()=, =_get_last_seen()= (ms, 0 unknown), =_get_verified()=, =_get_locally_verified()=, =_get_blocked()=, =_get_is_current()=, =_get_has_keys()=, =_get_fingerprint()= (Ed25519 in groups of four) |
+| =LatticeVerificationSession= | =state= (=LatticeVerificationState=, append-only: =REQUESTED=, =READY=, =STARTED=, =KEYS_EXCHANGED=, =CONFIRMED=, =DONE=, =CANCELLED=, =RECIPROCATED=), =_get_title()=, =_dup_status_text()=, =_get_cancel_reason()=, =_get_incoming()=, =_get_is_self()=, =_accept()=, =_start_sas()=, =_get_emoji()= / =_get_emoji_names()= (transfer full, zero-terminated), =_get_decimals()=, =_confirm()=, =_mismatch()=, =_cancel()=, =_can_show_qr()=, =_can_scan_qr()=, =_get_qr_modules()=, =_scan_qr(payload)=, =_confirm_reciprocation()= |
+| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=), =_needs_verification()=, =_dup_summary()= |
+
+Also: =lattice_account_get_security()=, =lattice_app_get_security()=, =lattice_app_download_media_async()= / =_finish()=, =lattice_chat_controller_set_unverified()= / =_get_unverified()= / =_accept_unverified()= and =::check-trust=, =lattice_member_get_trust()= / =_set_trust()=, =lattice_room_flags_get_trust()=, =lattice_timeline_item_get_verification_detail()=, =lattice_event_data_set_verification_detail()=, =lattice_demo_source_get_media()=, =LATTICE_ERROR_NEEDS_CONFIRMATION=, =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING=, =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=.
+
 * lattice-secret-prompt.h — LatticeSecretPrompt
 
 Interface (=LATTICE_TYPE_SECRET_PROMPT=) a frontend implements for =security.secret_backend: passphrase=: =ask_passphrase_async(title, description, create)= / =_finish()= (transfer full; wipe with =lattice_secret_free()=). A missing vfunc fails with =LATTICE_ERROR_NOT_SUPPORTED=. =lattice_secret_free(secret)= overwrites a secret string (not optimised away) and frees it.
@@ -534,7 +551,7 @@ Interface (=LATTICE_TYPE_SECRET_PROMPT=) a frontend implements for =security.sec
 
 * lattice-homeserver.h — LatticeHomeserver
 
-Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_get_account_management_uri()= (nullable).
+Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_get_account_management_uri()= (nullable), =_get_identity_providers()= (transfer none: =GListModel= of =LatticeIdentityProvider= — =_get_id()=, =_get_name()=, =_get_brand()=, =_get_icon_mxc()=). =lattice_identity_providers_parse(json)= (transfer full) validates a =/login= body: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=.
 
 * lattice-room.h — LatticeRoom, LatticePublicRoom
 

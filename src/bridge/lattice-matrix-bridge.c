@@ -32,6 +32,17 @@
  * follows MatrixEvent:send-state and which the server's copy takes over
  * in place.
  *
+ * End-to-end encryption.  Encrypted rows carry matrix-glib's verdict
+ * (lattice_convert_verification()) and are re-rendered in place when a
+ * key arrives later (the matrix timeline re-announces the item).  The
+ * account's LatticeSecurityCenter tells the bridge when a user's sessions
+ * or identity change: room shields (LATTICE_ROOM_FLAGS_VERIFIED /
+ * _UNVERIFIED / _IDENTITY_CHANGED), member shields and, for an identity
+ * reset, a SECURITY_WARNING row in every encrypted room shared with that
+ * user.  Before a message goes out, ::check-trust on the controller asks
+ * for the room's unverified sessions (security.warn_unverified_devices);
+ * the controller refuses until the user accepts them.
+ *
  * Live events.  Events that arrive after the first completed sync are
  * "live": they raise notifications (the rules are in
  * docs/accounts/index.org) and the MESSAGE_RECEIVED plugin hook.  Events
@@ -43,6 +54,7 @@
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
+#include "security/lattice-security-private.h"
 
 #include <string.h>
 
@@ -72,6 +84,7 @@ typedef struct
 	gulong                receipts_id;
 	gulong                state_id;
 	gulong                members_id;
+	GPtrArray            *warnings;        /* LatticeEventData: identity-reset rows */
 } RoomBridge;
 
 struct _LatticeMatrixBridge
@@ -88,7 +101,6 @@ struct _LatticeMatrixBridge
 	gchar                *sending_txn;     /* lattice txn of the send in progress */
 	GHashTable           *encrypted_files; /* mxc -> MatrixEncryptedFile (ref) */
 	GHashTable           *sticker_mxc;     /* file sha256 -> mxc (this session) */
-	GHashTable           *local_ids;       /* "$local.<txn>" -> the id the server gave */
 	GPtrArray            *controllers;     /* weak */
 	gboolean              live;
 	gboolean              shut_down;
@@ -97,11 +109,19 @@ struct _LatticeMatrixBridge
 	gulong                synced_id;
 	gulong                account_data_id;
 	gulong                config_id;
+	LatticeSecurityCenter *security;       /* ref */
+	GHashTable           *trust_cache;     /* user id -> LatticeTrustLevel + 1 */
+	gulong                devices_id;
+	gulong                identity_id;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, G_TYPE_OBJECT)
 
 static void room_bridge_update_list(RoomBridge *rb);
+static void on_controller_gone(gpointer data, GObject *where);
+static LatticeTrustLevel user_trust(LatticeMatrixBridge *self, const gchar *user_id);
+static LatticeTrustLevel room_trust(RoomBridge *rb);
+static void on_check_trust(LatticeChatController *controller, gpointer user_data);
 static void on_outgoing(LatticeChatController *controller, LatticeEventData *data, const gchar *local_path,
                         gpointer user_data);
 static void on_discard(LatticeChatController *controller, const gchar *txn_id, gpointer user_data);
@@ -185,8 +205,8 @@ lattice_matrix_bridge_describe_send_error(
 	if (error == NULL)
 		return g_strdup("Not sent");
 	if (g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_UNTRUSTED))
-		return g_strdup("Not sent: this room is end-to-end encrypted, and sending encrypted messages "
-		                "is not available yet");
+		return g_strdup("Not sent: this room is end-to-end encrypted, and encryption is not running "
+		                "for this account (see Security & Privacy)");
 	if (g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_TOO_LARGE))
 		return g_strdup("Not sent: too large");
 	if (g_error_matches(error, MATRIX_SERVER_ERROR, MATRIX_SERVER_ERROR_FORBIDDEN))
@@ -237,6 +257,9 @@ on_members_changed(
 		g_autoptr(MatrixRoomMember) member = g_list_model_get_item(model, position + i);
 
 		g_ptr_array_add(fresh, member_from_matrix(rb->room, member));
+		if (matrix_room_is_encrypted(rb->room))
+			lattice_member_set_trust(fresh->pdata[fresh->len - 1],
+			                         user_trust(rb->bridge, matrix_room_member_get_user_id(member)));
 	}
 	g_list_store_splice(rb->members, position, removed, fresh->pdata, fresh->len);
 }
@@ -348,10 +371,6 @@ sync_reactions(
 				gchar *id;
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
-				/* matrix-glib v0.2.0 keeps an own reaction's placeholder id
-				 * after it was sent: use the real one we recorded */
-				if (rid != NULL && g_hash_table_contains(rb->bridge->local_ids, rid))
-					rid = g_hash_table_lookup(rb->bridge->local_ids, rid);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
 				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
 			}
@@ -560,13 +579,26 @@ resync(
 	RoomBridge *rb
 ){
 	guint i;
+	guint w;
 
 	if (rb->timeline == NULL)
 		return;
+
 	lattice_timeline_model_clear(rb->timeline);
 	g_hash_table_remove_all(rb->fed_reactions);
+	/* identity-reset rows go back where they happened, by time */
+	w = 0;
 	for (i = 0; i < rb->mirror->len; i++)
+	{
+		gint64 ts = matrix_event_get_origin_server_ts(rb->mirror->pdata[i]);
+
+		while (rb->warnings != NULL && w < rb->warnings->len &&
+		       ((LatticeEventData *)rb->warnings->pdata[w])->timestamp_ms < ts)
+			lattice_timeline_model_append_event(rb->timeline, rb->warnings->pdata[w++]);
 		feed_event(rb, rb->mirror->pdata[i], FALSE);
+	}
+	while (rb->warnings != NULL && w < rb->warnings->len)
+		lattice_timeline_model_append_event(rb->timeline, rb->warnings->pdata[w++]);
 	sync_receipts(rb);
 }
 
@@ -938,6 +970,298 @@ on_timeline_items_changed(
 	room_bridge_update_list(rb);
 }
 
+
+/* ── end-to-end encryption: shields, warnings, the send gate ─────────── */
+
+/* The trust of @user_id, cached until their sessions change. */
+static LatticeTrustLevel
+user_trust(
+	LatticeMatrixBridge *self,
+	const gchar         *user_id
+){
+	gpointer cached;
+	LatticeTrustLevel level;
+
+	if (self->security == NULL || user_id == NULL)
+		return LATTICE_TRUST_LEVEL_NONE;
+	if (g_hash_table_lookup_extended(self->trust_cache, user_id, NULL, &cached))
+		return (LatticeTrustLevel)(GPOINTER_TO_INT(cached) - 1);
+	level = lattice_security_center_get_user_trust(self->security, user_id);
+	g_hash_table_insert(self->trust_cache, g_strdup(user_id), GINT_TO_POINTER((gint)level + 1));
+	return level;
+}
+
+/* Joined and invited members: the people who receive room keys. */
+static GPtrArray *
+key_recipients(
+	RoomBridge *rb
+){
+	GPtrArray *ids;
+	GListModel *members;
+	guint i;
+
+	ids = g_ptr_array_new_with_free_func(g_free);
+	members = rb->mmembers;
+	for (i = 0; members != NULL && i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(MatrixRoomMember) member = g_list_model_get_item(members, i);
+		MatrixMembership membership = matrix_room_member_get_membership(member);
+
+		if (membership == MATRIX_MEMBERSHIP_JOIN || membership == MATRIX_MEMBERSHIP_INVITE)
+			g_ptr_array_add(ids, g_strdup(matrix_room_member_get_user_id(member)));
+	}
+	return ids;
+}
+
+/*
+ * room_trust:
+ *
+ * An identity reset of anyone in the room outranks an unverified session,
+ * which outranks "all verified".  A member whose sessions are not known
+ * yet counts as unverified: the shield never claims more than is known.
+ */
+static LatticeTrustLevel
+room_trust(
+	RoomBridge *rb
+){
+	g_autoptr(GPtrArray) ids = NULL;
+	LatticeTrustLevel worst;
+	guint i;
+
+	if (!matrix_room_is_encrypted(rb->room) || rb->bridge->security == NULL ||
+	    lattice_security_center_get_crypto_state(rb->bridge->security) != LATTICE_CRYPTO_STATE_READY)
+		return LATTICE_TRUST_LEVEL_NONE;
+	ids = key_recipients(rb);
+	worst = LATTICE_TRUST_LEVEL_VERIFIED;
+	for (i = 0; i < ids->len; i++)
+	{
+		LatticeTrustLevel level = user_trust(rb->bridge, ids->pdata[i]);
+
+		if (level == LATTICE_TRUST_LEVEL_IDENTITY_CHANGED)
+			return level;
+		if (level != LATTICE_TRUST_LEVEL_VERIFIED)
+			worst = LATTICE_TRUST_LEVEL_UNVERIFIED;
+	}
+	return worst;
+}
+
+/* Whether @user_id is in the room (joined or invited). */
+static gboolean
+room_has_member(
+	RoomBridge  *rb,
+	const gchar *user_id
+){
+	MatrixRoomMember *member;
+	MatrixMembership membership;
+
+	member = matrix_room_get_member(rb->room, user_id);
+	if (member == NULL)
+		return FALSE;
+	membership = matrix_room_member_get_membership(member);
+	return membership == MATRIX_MEMBERSHIP_JOIN || membership == MATRIX_MEMBERSHIP_INVITE;
+}
+
+/* Brings the member shields of one room up to date. */
+static void
+refresh_member_trust(
+	RoomBridge *rb
+){
+	guint i;
+	guint n;
+
+	if (rb->members == NULL || !matrix_room_is_encrypted(rb->room))
+		return;
+	n = g_list_model_get_n_items(G_LIST_MODEL(rb->members));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(G_LIST_MODEL(rb->members), i);
+
+		lattice_member_set_trust(m, user_trust(rb->bridge, lattice_member_get_user_id(m)));
+	}
+}
+
+/*
+ * unverified_sessions:
+ *
+ * The room's key recipients' sessions that are neither verified nor
+ * blocked (this session excluded): an opaque key naming the set and one
+ * line for the user.  NULL key when there are none.
+ */
+static void
+unverified_sessions(
+	RoomBridge  *rb,
+	gchar      **key,
+	gchar      **description
+){
+	LatticeMatrixBridge *self;
+	MatrixCryptoMachine *machine;
+	g_autoptr(GPtrArray) ids = NULL;
+	g_autoptr(GPtrArray) parts = NULL;
+	g_autoptr(GString) who = NULL;
+	guint people;
+	guint sessions;
+	guint i;
+
+	*key = NULL;
+	*description = NULL;
+	self = rb->bridge;
+	machine = lattice_account_get_crypto_internal(self->account);
+	if (machine == NULL || !matrix_room_is_encrypted(rb->room))
+		return;
+	ids = key_recipients(rb);
+	parts = g_ptr_array_new_with_free_func(g_free);
+	who = g_string_new(NULL);
+	people = 0;
+	sessions = 0;
+	for (i = 0; i < ids->len; i++)
+	{
+		g_autoptr(GListModel) devices = matrix_crypto_machine_get_devices(machine, ids->pdata[i]);
+		guint mine;
+		guint j;
+
+		mine = 0;
+		for (j = 0; devices != NULL && j < g_list_model_get_n_items(devices); j++)
+		{
+			g_autoptr(MatrixDevice) device = g_list_model_get_item(devices, j);
+
+			if (matrix_device_is_verified(device) || matrix_device_is_blocked(device))
+				continue;
+			if (g_strcmp0(ids->pdata[i], own_user_id(self)) == 0 &&
+			    g_strcmp0(matrix_device_get_device_id(device), matrix_crypto_machine_get_device_id(machine)) == 0)
+				continue;
+			g_ptr_array_add(parts, g_strconcat((const gchar *)ids->pdata[i], "|",
+			                                   matrix_device_get_device_id(device), NULL));
+			mine++;
+		}
+		if (mine == 0)
+			continue;
+		sessions += mine;
+		if (++people <= 3)
+		{
+			g_autofree gchar *name = g_strcmp0(ids->pdata[i], own_user_id(self)) == 0
+			                         ? g_strdup("you") : lattice_convert_sender_name(rb->room, ids->pdata[i]);
+
+			if (who->len > 0)
+				g_string_append(who, ", ");
+			g_string_append_printf(who, "%s (%u)", name, mine);
+		}
+	}
+	if (parts->len == 0)
+		return;
+	g_ptr_array_sort_values(parts, (GCompareFunc)g_strcmp0);
+	g_ptr_array_add(parts, NULL);
+	*key = g_strjoinv(",", (gchar **)parts->pdata);
+	if (people > 3)
+		g_string_append_printf(who, " and %u more", people - 3);
+	*description = g_strdup_printf(sessions == 1
+	                               ? "%u session in this room is not verified: %s. Send anyway, or verify first?"
+	                               : "%u sessions in this room are not verified: %s. Send anyway, or verify first?",
+	                               sessions, who->str);
+}
+
+/* LatticeChatController::check-trust: refresh the gate for its room. */
+static void
+on_check_trust(
+	LatticeChatController *controller,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self;
+	RoomBridge *rb;
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *description = NULL;
+
+	self = LATTICE_MATRIX_BRIDGE(user_data);
+	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
+	if (rb != NULL && config_bool(self, "security.warn_unverified_devices"))
+		unverified_sessions(rb, &key, &description);
+	lattice_chat_controller_set_unverified(controller, key, description);
+}
+
+/* Someone's sessions or trust changed: shields of the rooms they are in. */
+static void
+on_trust_changed(
+	LatticeSecurityCenter *security,
+	const gchar           *user_id,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self;
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	self = LATTICE_MATRIX_BRIDGE(user_data);
+	if (self->shut_down)
+		return;
+	g_hash_table_remove(self->trust_cache, user_id);
+	g_hash_table_iter_init(&iter, self->room_bridges);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		RoomBridge *rb = value;
+
+		if (!matrix_room_is_encrypted(rb->room) || !room_has_member(rb, user_id))
+			continue;
+		refresh_member_trust(rb);
+		room_bridge_update_list(rb);
+	}
+	/* open composers show the new gate state */
+	for (i = 0; i < self->controllers->len; i++)
+		if (self->controllers->pdata[i] != NULL)
+			on_check_trust(self->controllers->pdata[i], self);
+}
+
+/*
+ * on_identity_changed:
+ *
+ * An identity reset: a warning row in every encrypted room shared with
+ * the user (kept across timeline rebuilds), then the shields.
+ */
+static void
+on_identity_changed(
+	LatticeSecurityCenter *security,
+	const gchar           *user_id,
+	gboolean               was_verified,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self;
+	GHashTableIter iter;
+	gpointer value;
+	gint64 now;
+
+	self = LATTICE_MATRIX_BRIDGE(user_data);
+	if (self->shut_down)
+		return;
+	now = g_get_real_time() / 1000;
+	g_hash_table_iter_init(&iter, self->room_bridges);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		RoomBridge *rb = value;
+		g_autoptr(LatticeEventData) data = NULL;
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *id = NULL;
+		g_autofree gchar *body = NULL;
+
+		if (!matrix_room_is_encrypted(rb->room) || !room_has_member(rb, user_id))
+			continue;
+		name = lattice_convert_sender_name(rb->room, user_id);
+		id = g_strdup_printf("$lattice.identity.%" G_GINT64_FORMAT ".%u", now,
+		                     rb->warnings != NULL ? rb->warnings->len : 0);
+		body = was_verified
+		       ? g_strdup_printf("%s's encryption identity changed. You had verified them: verify them again "
+		                         "before trusting new messages.", name)
+		       : g_strdup_printf("%s's encryption identity changed. If you did not expect this, check with "
+		                         "them another way.", name);
+		data = lattice_event_data_new(id, user_id, now, LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING);
+		lattice_event_data_set_body(data, body, NULL);
+		lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_NONE);
+		if (rb->warnings == NULL)
+			rb->warnings = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_event_data_free);
+		g_ptr_array_add(rb->warnings, lattice_event_data_copy(data));
+		if (rb->timeline != NULL)
+			lattice_timeline_model_append_event(rb->timeline, data);
+	}
+	on_trust_changed(security, user_id, self);
+}
+
 /* ── the room list ───────────────────────────────────────────────────── */
 
 /* The spaces @room_id is a child of (by the spaces' m.space.child). */
@@ -1031,6 +1355,23 @@ room_bridge_update_list(
 		flags |= LATTICE_ROOM_FLAGS_ENCRYPTED;
 	if (matrix_room_is_space(rb->room))
 		flags |= LATTICE_ROOM_FLAGS_SPACE;
+	if (matrix_room_is_encrypted(rb->room))
+	{
+		switch (room_trust(rb))
+		{
+		case LATTICE_TRUST_LEVEL_IDENTITY_CHANGED:
+			flags |= LATTICE_ROOM_FLAGS_IDENTITY_CHANGED | LATTICE_ROOM_FLAGS_UNVERIFIED;
+			break;
+		case LATTICE_TRUST_LEVEL_VERIFIED:
+			flags |= LATTICE_ROOM_FLAGS_VERIFIED;
+			break;
+		case LATTICE_TRUST_LEVEL_UNVERIFIED:
+		case LATTICE_TRUST_LEVEL_NONE:
+		default:
+			flags |= LATTICE_ROOM_FLAGS_UNVERIFIED;
+			break;
+		}
+	}
 	lattice_room_data_set_flags(data, flags);
 	spaces = spaces_of(self, rb);
 	lattice_room_data_set_spaces(data, (const gchar * const *)spaces);
@@ -1137,6 +1478,7 @@ room_bridge_free(
 	g_ptr_array_unref(rb->mirror);
 	g_ptr_array_unref(rb->pending_notify);
 	g_hash_table_unref(rb->fed_reactions);
+	g_clear_pointer(&rb->warnings, g_ptr_array_unref);
 	g_clear_object(&rb->timeline);
 	g_clear_object(&rb->members);
 	g_clear_object(&rb->mmembers);
@@ -1306,8 +1648,8 @@ lattice_matrix_bridge_finalize(
 	g_hash_table_unref(self->echoes);
 	g_hash_table_unref(self->encrypted_files);
 	g_hash_table_unref(self->sticker_mxc);
-	g_hash_table_unref(self->local_ids);
 	g_ptr_array_unref(self->controllers);
+	g_hash_table_unref(self->trust_cache);
 	g_free(self->sending_txn);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->config);
@@ -1333,8 +1675,8 @@ lattice_matrix_bridge_init(
 	self->encrypted_files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
 	                                              (GDestroyNotify)matrix_encrypted_file_unref);
 	self->sticker_mxc = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-	self->local_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->controllers = g_ptr_array_new();
+	self->trust_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
 
 /*
@@ -1365,6 +1707,10 @@ lattice_matrix_bridge_new(
 	                                   G_CALLBACK(on_synced), self);
 	self->config_id = g_signal_connect(bridge_config(self), "changed::ui.show_hidden_events",
 	                                   G_CALLBACK(on_show_hidden_changed), self);
+	self->security = g_object_ref(lattice_account_get_security(account));
+	self->devices_id = g_signal_connect(self->security, "devices-changed", G_CALLBACK(on_trust_changed), self);
+	self->identity_id = g_signal_connect(self->security, "identity-changed", G_CALLBACK(on_identity_changed),
+	                                     self);
 	rooms = matrix_client_get_rooms(client);
 	n = g_list_model_get_n_items(rooms);
 	for (i = 0; i < n; i++)
@@ -1389,7 +1735,7 @@ lattice_matrix_bridge_shutdown(
 	for (i = 0; i < self->controllers->len; i++)
 	{
 		g_signal_handlers_disconnect_by_data(self->controllers->pdata[i], self);
-		g_object_remove_weak_pointer(self->controllers->pdata[i], &self->controllers->pdata[i]);
+		g_object_weak_unref(self->controllers->pdata[i], on_controller_gone, self);
 	}
 	g_ptr_array_set_size(self->controllers, 0);
 	if (self->client != NULL)
@@ -1401,6 +1747,12 @@ lattice_matrix_bridge_shutdown(
 	}
 	if (self->config_id != 0 && self->config != NULL)
 		g_clear_signal_handler(&self->config_id, self->config);
+	if (self->security != NULL)
+	{
+		g_clear_signal_handler(&self->devices_id, self->security);
+		g_clear_signal_handler(&self->identity_id, self->security);
+		g_clear_object(&self->security);
+	}
 	g_hash_table_remove_all(self->room_bridges);
 	g_clear_object(&self->client);
 }
@@ -1539,6 +1891,7 @@ lattice_matrix_bridge_attach_controller(
 	g_signal_connect(controller, "outgoing", G_CALLBACK(on_outgoing), self);
 	g_signal_connect(controller, "discard", G_CALLBACK(on_discard), self);
 	g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), self);
+	g_signal_connect(controller, "check-trust", G_CALLBACK(on_check_trust), self);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
 	if (rb != NULL)
 	{
@@ -2252,13 +2605,7 @@ on_reaction_echo_state(
 
 	(void)pspec;
 	watch = user_data;
-	if (matrix_event_get_send_state(MATRIX_EVENT(object)) == MATRIX_SEND_STATE_SENT &&
-	    matrix_event_get_transaction_id(MATRIX_EVENT(object)) != NULL &&
-	    matrix_event_get_event_id(MATRIX_EVENT(object)) != NULL &&
-	    !g_str_has_prefix(matrix_event_get_event_id(MATRIX_EVENT(object)), "$local."))
-		g_hash_table_replace(watch->self->local_ids,
-		                     g_strconcat("$local.", matrix_event_get_transaction_id(MATRIX_EVENT(object)), NULL),
-		                     g_strdup(matrix_event_get_event_id(MATRIX_EVENT(object))));
+	/* matrix-glib (v0.3.2) gives the sent reaction its real id itself */
 	rb = lookup_room(watch->self, watch->room_id);
 	if (rb == NULL)
 		return;
@@ -2517,10 +2864,11 @@ on_room_command(
 	if (g_strcmp0(command, "join") == 0)
 		matrix_client_join_room_async(self->client, target, NULL, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "createroom") == 0)
-		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, FALSE, NULL,
+		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, TRUE, NULL,
 		                                FALSE, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "dm") == 0)
-		matrix_client_create_dm_async(self->client, target, FALSE, NULL, on_client_command_done, c);
+		/* private chats are encrypted by default */
+		matrix_client_create_dm_async(self->client, target, TRUE, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "nick") == 0)
 		matrix_client_set_display_name_async(self->client, argument, NULL, on_nick_done, c);
 	else if (rb == NULL)

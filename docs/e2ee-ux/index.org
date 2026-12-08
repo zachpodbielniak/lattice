@@ -1,0 +1,204 @@
+#+title: End-to-end encryption
+#+description: How lattice encrypts, verifies and recovers: the security center, verification, badges, policies, recovery, devices and the frontends
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Overview
+
+Every signed-in account runs matrix-glib's =MatrixCryptoMachine= (Olm, Megolm, cross-signing, secret storage, key backup, verification; matrix-glib's =docs/e2ee/=). liblattice wraps it so frontends never see a matrix-glib type and never make an encryption decision:
+
+| Piece | Header | What it is |
+|-------+--------+------------|
+| =LatticeSecurityCenter= | =lattice-security-center.h= | one per account (=lattice_account_get_security()=, or =lattice_app_get_security()= for the active one): status, recovery, key backup, sessions, verification, user trust |
+| =LatticeVerificationSession= | =lattice-verification-session.h= | one interactive verification (SAS emoji and numbers, QR), with the text the user reads in every state |
+| =LatticeDevice= | =lattice-device.h= | one session of a user: name, id, last activity, verified, blocked, current, fingerprint |
+| =lattice_qr_encode()= | =lattice-qr.h= | a QR payload as a square module bitmap (libqrencode, =QRENCODE=1=) |
+| badges and shields | =lattice-event-data.h= | =LatticeVerification= on every timeline item, =LatticeTrustLevel= for rooms (=LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=) and members (=lattice_member_get_trust()=) |
+| the send gate | =lattice-chat-controller.h= | =LATTICE_ERROR_NEEDS_CONFIRMATION= while a room holds unverified sessions (=security.warn_unverified_devices=) |
+
+Rules that hold throughout ([[file:../../AGENTS.md][AGENTS.md]], Security first): all cryptography is matrix-glib's; recovery keys and passphrases are never logged, never stored by lattice, never in an error message, and are wiped (=matrix_secure_free_string()=, =lattice_secret_free()=) once used; the recovery key is shown exactly once.
+
+* The crypto machine's lifecycle
+
+1. Sign-in or restore adopts the client; the account makes a =MatrixCryptoMachine= with the policy from the config ([[*Policies][Policies]]) and starts it *before* the first sync, so the timeline's decryption hook and room keys are in place from the first batch.
+2. Start uploads the device keys once (a restart restores the same identity from the encrypted store; =/e2ee/lifecycle= checks no second identity is published) and one-time keys; the security center goes =LATTICE_CRYPTO_STATE_STARTING= → =READY=.
+3. If start fails (a damaged crypto store, a missing pickle key), the account stays usable without encryption: =LATTICE_CRYPTO_STATE_FAILED= with a one-line reason; encrypted rooms then show messages as undecryptable and refuse to send.
+4. Signing out drops the machine. With "delete local data" the device's crypto secrets (=e2ee-pickle-key=, the cross-signing seeds, the backup key) are wiped from the secret store together with the store itself.
+
+* Status
+
+| Property | Values | Shown as |
+|----------+--------+----------|
+| =crypto-state= | =UNAVAILABLE=, =STARTING=, =READY=, =FAILED= (+ =crypto-error=) | |
+| =cross-signing= | =UNKNOWN=, =NOT_SET_UP= (no identity yet), =UNTRUSTED= (this new session is not verified), =TRUSTED= | "This session": verified / not verified yet / no identity |
+| =has-cross-signing-keys= | this session holds the private keys | |
+| =has-secret-storage= | the account has a recovery key | "Recovery is set up" |
+| =key-backup= | =UNKNOWN=, =NONE=, =UNTRUSTED=, =TRUSTED_NO_KEY=, =ENABLED= | key backup row |
+| =busy=, =status-text=, =restored-keys= | the running operation and what it said | spinner and status line |
+
+=lattice_security_center_dup_summary()= is the one-line summary; =lattice_security_center_needs_verification()= says when to show the "verify this session" banner (an untrusted new login). =lattice_security_center_get_fingerprint()= is this session's Ed25519 key in groups of four, for comparing by eye.
+
+* Recovery
+
+** Setting up
+
+=lattice_security_center_setup_recovery_async(center, passphrase, reset_identity, ...)=:
+
+1. If the account has no cross-signing identity (or =reset_identity=), it bootstraps one.  The homeserver asks for user-interactive auth: lattice first tries without a password; if the server wants =m.login.password=, the account's =LatticeSecretPrompt= asks ("Confirm it is you") and the step runs again; the password is wiped when the operation ends. A cancelled prompt is =G_IO_ERROR_CANCELLED=.
+2. Secret storage: a random key, or one derived from the optional passphrase (PBKDF2, 500 000 rounds), holding the cross-signing keys.
+3. Key backup (=security.key_backup=): a new backup when none exists that this session can restore; its key goes into secret storage too.
+4. The finish function returns the recovery key. Frontends show it once (GTK: selectable, a Copy button, closable only after "I saved my recovery key"; terminal: shown until =y=), then =lattice_secret_free()=.
+
+A session that is not verified and holds no cross-signing keys cannot set up recovery without a reset (=LATTICE_ERROR_DENIED=): verify it or enter the recovery key first.
+
+** Resetting
+
+=reset_identity= makes a new cross-signing identity: everyone who verified the user sees an identity reset and must verify again, and the old recovery key stops working. Frontends ask first and say this (GTK: a destructive alert; terminal: =X=, then =y=).
+
+** Unlocking a new session
+
+=lattice_security_center_unlock_async(center, secret, is_passphrase, ...)=: the current backup is checked, secret storage is opened with the recovery key (or passphrase), the cross-signing keys come back (the session becomes =TRUSTED=), the backup key comes back and the backup is restored. Messages decrypted with restored keys are marked =LATTICE_VERIFICATION_UNTRUSTED_FORWARDED=. A wrong key fails with "That recovery key or passphrase is not right", a typo in a recovery key with "That is not a valid recovery key: check it for typos".
+
+** Key backup
+
+=lattice_security_center_enable_backup_async()= creates a backup; =lattice_security_center_restore_backup_async(center, recovery_key_or_NULL, ...)= restores (with the key this session holds, or the recovery key). Progress is the =status-text= ("Restoring keys from backup…", "Restored 12 keys from backup") and =restored-keys=; matrix-glib reports no finer progress.
+
+* Verification
+
+** Starting
+
+| Call | Flow |
+|------+------|
+| =lattice_security_center_verify_device(center, user, device)= | to-device, for another session of one's own or a known session of another user (the recommended path) |
+| =lattice_security_center_verify_user(center, room, user)= | in a room, answered by any of the user's sessions; verifying their master key trusts every session they cross-signed |
+| =LatticeSecurityCenter::verification-requested= | an incoming request; GTK shows a toast with Verify, the terminal a status line ("press V") |
+
+=lattice_security_center_get_sessions()= lists the flows in progress; finished ones leave it.
+
+** States and what the user reads
+
+=lattice_verification_session_dup_status_text()= gives the line for every state; =get_title()= the dialog title ("Verify this session", "Verify Alice Chen").
+
+| State | The user | Actions |
+|-------+----------+---------|
+| =REQUESTED= (incoming) | someone wants to verify | Accept / Decline |
+| =REQUESTED= (outgoing) | waiting for the other side | Cancel |
+| =READY= | both ready | Compare emoji (=start_sas()=); the QR code when the other side can scan it |
+| =STARTED=, =CONFIRMED= | waiting | Cancel |
+| =KEYS_EXCHANGED= | compare | the seven emoji with their names (=get_emoji()=, =get_emoji_names()=, the spec's table), or the three numbers (=get_decimals()=); They match (=confirm()=) / They don't match (=mismatch()=) |
+| =RECIPROCATED= | the other session scanned our code | Yes (=confirm_reciprocation()=) / No |
+| =DONE= | verified | |
+| =CANCELLED= | why: =get_cancel_reason()= ("The emoji did not match", "It took too long and timed out", "The keys did not match: do not trust this session", …) | |
+
+Nothing is trusted before both sides confirmed (matrix-glib checks both MACs). After a successful self-verification the session asks the other one for the cross-signing secrets and the backup key (=matrix_crypto_machine_request_secrets()=).
+
+** QR codes
+
+=lattice_verification_session_get_qr_modules()= returns the code to show as a module bitmap (=lattice_qr_encode()=: one byte per module, 1 dark, drawn with a four-module quiet zone); GTK draws it with =GtkSnapshot= rectangles. The payload carries a one-time secret: the bitmap is wiped when freed and never written anywhere. Without libqrencode (=QRENCODE=0=) =lattice_verification_session_can_show_qr()= is %FALSE and the dialog offers emoji only.
+
+Scanning: =lattice_verification_session_scan_qr()= takes the bytes a decoder read; matrix-glib checks every key in them. lattice ships no decoder (zbar is not available on the target systems), so neither frontend offers scanning yet; the other side can scan lattice's code, or both compare emoji.
+
+* Badges and shields
+
+** Messages
+
+=lattice_timeline_item_get_verification()= with =lattice_verification_describe()= for the tooltip and =lattice_timeline_item_get_verification_detail()= for the reason:
+
+| =LatticeVerification= | Meaning | GTK | Terminal |
+|-----------------------+---------+-----+----------|
+| =VERIFIED= | sent by a verified session | green shield after the time | =✓= |
+| =UNVERIFIED= | sent by a known session its owner has not verified | "Unverified session" (amber) | =⚠ unverified session= |
+| =UNKNOWN_DEVICE= | the session is unknown or deleted: the sender is not authenticated | "Unknown session" | =⚠ unknown session= |
+| =UNTRUSTED_FORWARDED= | decrypted with a forwarded or backed-up key | "Sender not confirmed" | =⚠ sender not confirmed= |
+| =UNDECRYPTABLE= | no key; the detail says why (not arrived yet, withheld from an unverified session, joined later, replayed, unsupported) | "Unable to decrypt this message" and the reason | =✗ unable to decrypt…: reason= |
+
+A message that could not be decrypted is re-rendered in place when its key arrives (a to-device key, a restored backup): the matrix-glib timeline re-announces the event, the bridge reloads the row (=/e2ee/late-key-rerender=).
+
+** Rooms and members
+
+The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.
+
+** Identity resets
+
+When a user's master key changes (=MatrixCryptoMachine::identity-changed=), the bridge adds a =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING= row to every encrypted room shared with them (it survives timeline rebuilds), and their shields turn red. =lattice_security_center_acknowledge_identity()= clears the shield ("I understand"); verification does not come back by itself.
+
+* Sending
+
+- Encrypted rooms send text, Markdown, emotes, replies, edits, reactions, redactions, attachments (uploaded as encrypted files) and stickers; the server sees ciphertext only (=/bridge/encrypted-refused=, =/bridge/attachment-stripped=, =/e2ee/encrypted-media=).
+- *The unverified-session gate* (=security.warn_unverified_devices=, on by default): before a message (or an edit, attachment, sticker) goes out, the controller emits =::check-trust=; the bridge answers with =lattice_chat_controller_set_unverified()= naming the room's unverified sessions. While there are any the user has not accepted, the send fails with =LATTICE_ERROR_NEEDS_CONFIRMATION= and a message ("1 session in this room is not verified: Bob Martin (1). Send anyway, or verify first?"). The frontends ask Send anyway / Verify / Cancel; Send anyway calls =lattice_chat_controller_accept_unverified()= and sends again. A session that appears later asks again. Reactions and redactions are not gated.
+- Private rooms and direct chats lattice creates are encrypted by default.
+
+* Policies
+
+| Option | Maps to | Default |
+|--------+---------+---------|
+| =security.share_keys_with= | =MatrixCryptoPolicy= share mode: =verified= → =MATRIX_KEY_SHARE_VERIFIED=, =cross_signed= → =CROSS_SIGNED=, =all= → =ALL= | =verified= |
+| =security.accept_forwarded_keys= | =own_verified= → =MATRIX_FORWARDED_KEYS_OWN_VERIFIED=, =none= → =NONE= | =own_verified= |
+| =security.warn_unverified_devices= | the send gate above | =true= |
+| =security.key_backup= | recovery setup also turns on key backup | =true= |
+
+The policy is applied at start and again whenever the config changes (only when it actually changed: a new policy rotates every outbound session). Under =verified=, a session nobody verified gets a withheld notice instead of the room key and shows the message as undecryptable ("The sender did not share the key with this session"): =/e2ee/send-receive-policy= checks both sides. Loosening either option is =SECURITY=-flagged and asks for confirmation in both frontends ([[file:../security/secure-defaults.org][secure-defaults.org]]).
+
+* Sessions (devices)
+
+=lattice_security_center_get_devices(center, user_or_NULL)= is a =GListModel= of =LatticeDevice=, kept current (=::devices-changed=). The own list merges the crypto machine's sessions with the homeserver's device list (names, last activity, sessions without keys); the current session comes first. =lattice_security_center_refresh_async()= reloads it with the key backup state.
+
+- Rename: =lattice_security_center_rename_device_async()= (names are visible to people in encrypted rooms; cleaned, at most 100 characters).
+- Sign out another session: =lattice_security_center_delete_device_async()=, behind user-interactive auth (the password prompt as above). The current session is signed out with =lattice_account_logout_async()= instead.
+- Verify: =lattice_security_center_verify_device()=.
+
+matrix-glib v0.3.x has no device-management API: the list, rename and sign-out go through matrix-glib's =MatrixHttp= / =MatrixUia= (=GET /devices=, =PUT /devices/{id}=, =POST /delete_devices=) in =lattice-security-center.c=, to move into matrix-glib when it grows one ([[file:../../roadmap.org][roadmap.org]]).
+
+* Frontends
+
+** GTK
+
+- *Security & Privacy* (main menu, account menu, the banner): this session (verified or not, fingerprint, Enter recovery key), Recovery (Set up… / Reset…), Key backup (Turn on / Restore, the status line and spinner), Sessions (Verify, rename, sign out). Screenshot: [[file:../screenshots/gtk-security.png][gtk-security.png]].
+- *Verification dialog*: every state above; the emoji as seven tiles with names, "Compare numbers instead", the QR code. Screenshot: [[file:../screenshots/gtk-verification-sas.png][gtk-verification-sas.png]].
+- *Recovery key dialog*: once, selectable, Copy, "I saved my recovery key" before Done.
+- *Banner*: "Verify this session…" on an untrusted new login.
+- *Toasts*: incoming verification requests, with Verify.
+- *Shields*: the room header, member rows (with Verify), message badges, identity-reset cards (Verify…, I understand).
+- *Send confirmation*: Send anyway / Verify… (room members) / Cancel. Screenshot: [[file:../screenshots/gtk-unverified-warning.png][gtk-unverified-warning.png]].
+
+** Terminal
+
+=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore, =b= backup on, =s= set up recovery, =X= reset (asks). =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =y= / =n= they match / don't, =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway, =v= room info, =Esc= keep the text. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
+
+* Media
+
+Media for display comes from =lattice_app_download_media_async()= (the active account's authenticated media path, encrypted attachments decrypted and hash-checked by matrix-glib; the demo's generated images) and is decoded by =lattice_media_decode_image()= at the size it is drawn, never at a stranger's full size: at most =LATTICE_MEDIA_MAX_DECODE_BYTES= of input and =LATTICE_MEDIA_MAX_DECODE_PIXELS= of source image, PNG, JPEG, GIF and WebP by magic bytes only. GTK replaces the BlurHash with the thumbnail in place (within =media.auto_download_max_mb=), loads avatars, opens a viewer, saves files (Save as) and plays audio and video through =GtkMediaFile=; the terminal draws real thumbnails over kitty or sixel. Screenshot: [[file:../screenshots/gtk-chat-media.png][gtk-chat-media.png]].
+
+* SSO identity providers
+
+The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=lattice_homeserver_get_identity_providers()=, parsed and validated by =lattice_identity_providers_parse()=: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=). The GTK sign-in dialog shows one "Continue with …" button per provider (=lattice_account_login_sso_async()= with its id), or the generic SSO button when the server lists none.
+
+* Tests
+
+=tests/test-e2ee.c= runs real =LatticeAccount= s against =tests/lattice-test-e2ee.h=, a multi-device homeserver ported from matrix-glib's =tests/mock-e2ee.c= that serves real =/sync= long polls on 127.0.0.1:
+
+| Test | Checks |
+|------+--------|
+| =/e2ee/lifecycle= | the machine starts with the account, the session needs recovery set up, a restart restores the same identity (no new device keys) |
+| =/e2ee/send-receive-policy= | shields, the send gate (refuse, accept, off), the default policy withholds the key from an unverified session (undecryptable with a reason), =share_keys_with: all= at runtime decrypts as =UNVERIFIED=, nothing in clear on the wire |
+| =/e2ee/late-key-rerender= | a held key makes the row undecryptable; releasing it turns the same row into the text |
+| =/e2ee/sas= | to-device SAS between two accounts: same emoji, names and numbers on both sides, nothing trusted before both confirm, done, devices, room and member shields verified, the next message badged =VERIFIED= |
+| =/e2ee/sas-mismatch= | "they don't match" cancels with a reason, nothing trusted |
+| =/e2ee/identity-reset= | recovery setup with the password prompt, then a reset: the warning row, the red shield, acknowledging; a cancelled prompt fails cleanly |
+| =/e2ee/recovery= | set up with a passphrase (backup on), a second session is untrusted, a wrong key is refused, the recovery key restores cross-signing and the backup and the old message decrypts as =UNTRUSTED_FORWARDED=; the passphrase works on a third session |
+| =/e2ee/devices= | the own list with names and last activity, rename (cleaned), the current session refused, sign out behind UIA |
+| =/e2ee/encrypted-media= | an encrypted attachment: ciphertext on the server, the decrypted PNG through the account's media API, decoded by the library |
+| =/e2ee/decode-negative= | junk, wrong types, truncated images refused; the size box honoured |
+| =/e2ee/qr= | module bitmaps (or =NOT_SUPPORTED= with =QRENCODE=0=), the finder pattern, empty input refused |
+| =/e2ee/identity-providers= | malformed and hostile =/login= bodies, the cap, a probe of the mock |
+| =/e2ee/demo-security= | the demo's security center, demo verification, the demo's send gate, generated media |
+
+=make gui-smoke= signs the GTK frontend in to =tests/lattice-mock-hs.c= (the same homeserver as a standalone program on 127.0.0.1) under =tools/lattice-headless.sh= and checks it reaches the room list ([[file:../development/testing.org][testing.org]]).
+
+* Not yet
+
+- Scanning QR codes (needs a decoder such as zbar; the API takes the payload bytes already).
+- Dehydrated devices (MSC3814; deferred in matrix-glib).
+- A finer restore progress than "running / done" (matrix-glib reports the count at the end).
+- Device management through matrix-glib (today through its HTTP and UIA helpers).
+- Manual local trust (verify or block a session by comparing fingerprints, without SAS).

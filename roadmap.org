@@ -55,22 +55,35 @@ On matrix-glib v0.2.0 (transport, auth, sync v2, rooms, timeline, send queue, me
 - [X] =LatticeAccount= and =LatticeAccountManager= on =LatticeApp=; multiple accounts, one active, the account list in =accounts.yaml= (no secrets).
 - [X] Login: password, SSO (loopback redirect with a constant-time state check), OIDC (MSC2965 / MSC3861 with PKCE S256); homeserver discovery (=.well-known=); soft logout surfaces as "sign in again"; logout with optional local data deletion.
 - [X] Secrets through =security.secret_backend= (libsecret, or a start-up passphrase via =LatticeSecretPrompt=); the SQLCipher store from matrix-glib with a random key from the secret store.
-- [X] Sync loop with =matrix.sync_timeout= and =matrix.max_retries=; offline / reconnecting states. =matrix.proxy= fails closed until matrix-glib can route through a proxy; =matrix.request_timeout= waits for a matrix-glib setter; =matrix.sync_mode= =sliding= waits for sliding sync.
+- [X] Sync loop with =matrix.sync_timeout= and =matrix.max_retries=; offline / reconnecting states. =matrix.proxy= routes everything through the proxy and never falls back (matrix-glib v0.3.2); =matrix.request_timeout= per request attempt; OAuth 2.0 client registrations reused per issuer; =matrix.sync_mode= =sliding= waits for sliding sync.
 - [X] Room list model fed from sync: names, avatars, previews, unread and highlight counts, DMs, invites, spaces, tags.
 - [X] Timeline model fed from sync: every message kind, state summaries, edits, reactions, redactions, receipts, back-pagination, local echo and send queue with =matrix.max_retries=, failed-send state with a reason, retry and discard.
 - [X] GTK and TUI sign-in, account switcher, sync status, invites; notifications through =LatticeNotifier= (content only with =notifications.show_content=).
 - [ ] Sliding sync (MSC4186), once matrix-glib has it.
 
-* TODO M2 — E2EE user experience
+* DONE M2 — E2EE user experience
 
-Pending matrix-glib's E2EE milestone (an =MatrixEncryptor= and inbound decryption). Until then encrypted rooms refuse sends with a clear reason and show messages as undecryptable; the bridge already re-renders a row in place once matrix-glib attaches the decrypted event.
+On matrix-glib v0.3.1 (=MatrixCryptoMachine=: Olm/Megolm, cross-signing, secret storage, key backup, SAS and QR verification). Details: [[file:docs/e2ee-ux/index.org][docs/e2ee-ux]].
 
-- [ ] Interactive verification: SAS (emoji and decimal) and QR (=qrencode=), for own devices and other users.
-- [ ] Cross-signing bootstrap and reset; secret storage (SSSS) setup.
-- [ ] Key backup and recovery: recovery key and passphrase, restore on a new device (=security.key_backup=).
-- [ ] Device list and management: rename, sign out, verification state.
-- [ ] Unverified-device warnings before sending (=security.warn_unverified_devices=); room key sharing policy from =security.share_keys_with=; forwarded-key policy from =security.accept_forwarded_keys=.
-- [ ] Unable-to-decrypt handling with clear reasons; encrypted and unverified badges.
+- [X] A crypto machine per account, started before the first sync; policy from =security.share_keys_with= and =security.accept_forwarded_keys= (re-applied on change); encrypted sends (text, edits, reactions, attachments as encrypted files, stickers).
+- [X] Interactive verification: SAS (seven emoji with names, decimals), to-device and in-room, incoming and outgoing; QR codes shown (=libqrencode=, =QRENCODE=1=); scanned payloads accepted by the API.
+- [X] Cross-signing bootstrap and reset (user-interactive auth through =LatticeSecretPrompt=); secret storage with a recovery key or passphrase, shown once.
+- [X] Key backup and recovery: enable, restore with progress text, unlock a new session with the recovery key or passphrase (=security.key_backup=).
+- [X] Device list and management: names, last activity, verification state; rename, sign out (UIA), verify.
+- [X] Unverified-session confirmation before sending (=security.warn_unverified_devices=); identity resets as timeline warnings and red shields.
+- [X] Unable-to-decrypt with clear reasons; verified / unverified / unknown / forwarded / undecryptable badges; rows re-rendered when a key arrives; room and member shields.
+- [X] Both frontends: GTK (Security & Privacy, verification dialog, recovery key dialog, banner, toasts, shields, send confirmation) and the terminal (=E=, =V=, badges, confirmation).
+- [X] Real media in both frontends (thumbnails, avatars, viewer, downloads, playback in GTK; kitty/sixel thumbnails in the terminal); SSO identity-provider buttons.
+- [X] =make gui-smoke=: the GTK frontend signs in to a scripted mock homeserver on a headless display.
+
+Remaining:
+
+- [ ] Scanning QR codes (needs a decoder such as zbar; the library already takes the payload).
+- [ ] Dehydrated devices (MSC3814; deferred in matrix-glib).
+- [ ] Device management (list, rename, delete) through a matrix-glib API instead of its HTTP/UIA helpers.
+- [ ] Restore progress finer than running/done (needs matrix-glib to report it).
+- [ ] Manual local trust (verify or block by fingerprint).
+- [ ] The SQLCipher/libsqlite3 symbol clash fixed in matrix-glib's packaging (the binary links matrix-glib first as a workaround).
 
 * TODO M3 — chat buffers
 
@@ -87,7 +100,7 @@ The toolkit-free library half is done ([[file:docs/rendering/index.org][renderin
 - [ ] Composer: Markdown out, Enter behaviour (=composer.send_on_enter=), completion and drafts done in both frontends; external editor (=composer.editor=) and spellcheck remain.
 - [X] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=. (Frontends draw the item markup or spans.)
 - [ ] Replies, edits, reactions, redactions and mentions drawn and sent (=LatticeChatController::outgoing= through the sync bridge); threads and pills remain.
-- [ ] Media: BlurHash placeholders in both frontends (kitty/sixel inline in the TUI); downloads, size limits (=media.auto_download_max_mb=), the encrypted media cache (=media.cache_max_mb=), uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=) remain.
+- [X] Media: BlurHash placeholders replaced by real thumbnails in both frontends (kitty/sixel in the TUI), avatars, the image viewer, downloads, size limits (=media.auto_download_max_mb=), the encrypted media cache (=media.cache_max_mb=), uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=); audio and video play in GTK (=GtkMediaFile=).
 - [ ] File attachments: chosen, uploaded with metadata stripped (=media.strip_metadata=) and optionally compressed (=media.compress_images=), sent; voice messages (GStreamer) remain.
 - [X] Emoji picker (GTK) and =:shortcode:= completion in both frontends (=composer.emoji_completion=).
 - [X] TUI: the same buffers with inline BlurHash images over kitty or sixel (=ui.tui.images=, detected with a timeout), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=), UTF-8 line editing, history, completion, help.

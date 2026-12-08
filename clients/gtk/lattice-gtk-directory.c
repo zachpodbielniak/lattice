@@ -10,9 +10,9 @@
  *               a row per LatticePublicRoom (plain text: every field is
  *               the server's) with Join, and "More" while the server has
  *               another page; also opened by /directory
- *   new room    name, topic, public or private, encryption (with the
- *               note that this version cannot send encrypted messages
- *               yet), people to invite
+ *   new room    name, topic, public or private, encryption (on by
+ *               default for private rooms; it cannot be turned off),
+ *               people to invite
  *   direct chat a user id
  *   join        a room address or id
  *
@@ -434,7 +434,8 @@ lattice_gtk_create_room_show(
 	                  form_switch(list, "Public", "Anyone can find and join it"));
 	g_object_set_data(G_OBJECT(dialog), "encrypted",
 	                  form_switch(list, "End-to-end encryption",
-	                              "Cannot be turned off; this version cannot send encrypted messages yet"));
+	                              "Recommended; it cannot be turned off later"));
+	adw_switch_row_set_active(ADW_SWITCH_ROW(g_object_get_data(G_OBJECT(dialog), "encrypted")), TRUE);
 	g_object_set_data(G_OBJECT(dialog), "invite", form_entry(list, "Invite (@user:server, \xe2\x80\xa6)"));
 	g_signal_connect(dialog, "response", G_CALLBACK(on_create_response), self);
 	adw_dialog_present(dialog, self->window);
@@ -454,7 +455,7 @@ on_dm_response(
 	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
 		return;
 	user = g_strstrip(g_strdup(field(ADW_DIALOG(dialog), "user")));
-	lattice_account_create_dm_async(account, user, FALSE, NULL, on_room_ready, self);
+	lattice_account_create_dm_async(account, user, TRUE, NULL, on_room_ready, self);
 }
 
 /* A direct chat with one user. */

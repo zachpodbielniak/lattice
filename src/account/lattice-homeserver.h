@@ -11,9 +11,44 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
+
+/**
+ * LATTICE_HOMESERVER_MAX_IDPS:
+ * The most SSO identity providers kept from a homeserver's login flows.
+ */
+#define LATTICE_HOMESERVER_MAX_IDPS (32)
+
+#define LATTICE_TYPE_IDENTITY_PROVIDER (lattice_identity_provider_get_type ())
+
+G_DECLARE_FINAL_TYPE(LatticeIdentityProvider, lattice_identity_provider, LATTICE, IDENTITY_PROVIDER, GObject)
+
+const gchar *
+lattice_identity_provider_get_id(
+	LatticeIdentityProvider *self
+);
+
+const gchar *
+lattice_identity_provider_get_name(
+	LatticeIdentityProvider *self
+);
+
+const gchar *
+lattice_identity_provider_get_brand(
+	LatticeIdentityProvider *self
+);
+
+const gchar *
+lattice_identity_provider_get_icon_mxc(
+	LatticeIdentityProvider *self
+);
+
+GListModel *
+lattice_identity_providers_parse(
+	const gchar *login_flows_json
+);
 
 #define LATTICE_TYPE_HOMESERVER (lattice_homeserver_get_type ())
 
@@ -46,6 +81,11 @@ lattice_homeserver_supports_sso(
 
 gboolean
 lattice_homeserver_supports_oidc(
+	LatticeHomeserver *self
+);
+
+GListModel *
+lattice_homeserver_get_identity_providers(
 	LatticeHomeserver *self
 );
 

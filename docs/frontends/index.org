@@ -22,6 +22,8 @@ lattice ships two frontends in the =lattice= binary, both =LatticeBackend= subcl
 | drafts | =LatticeDraftStore= via =lattice_app_get_drafts()= | saved on room switch and close | saved on room switch and quit |
 | labels | =lattice_text_time_label()=, =_day_label()=, =_activity_label()=, =_format_size()=, =_sender_hue()= | times, sizes, name colours | the same |
 | placeholders | =lattice_blurhash_decode()= | =GdkMemoryTexture= | kitty / sixel, or =[image: …]= |
+| media | =lattice_app_download_media_async()=, =lattice_media_decode_image()= | thumbnails, avatars, viewer, Save as, playback | kitty / sixel thumbnails |
+| encryption | =LatticeSecurityCenter= (=lattice_app_get_security()=), =LatticeVerificationSession=, =LatticeVerification= badges, room / member =LatticeTrustLevel=, =LATTICE_ERROR_NEEDS_CONFIRMATION= | Security & Privacy, verification dialog, banner, shields, send dialog | =E= / =V= overlays, badges, header shield, =y= / =v= / Esc |
 | theme | =LatticeTheme= (named colours) | CSS providers | curses colour pairs from the same RGB |
 
 * The offline demo

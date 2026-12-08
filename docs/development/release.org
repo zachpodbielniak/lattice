@@ -68,8 +68,8 @@ Bump =config.mk= in the change's own commit (or the last commit of a run), run t
 
 | Submodule | Pin |
 |-----------+-----|
-| =deps/matrix-glib= | =v0.0.1= |
-| =deps/orm-glib= | =v0.2.1= |
+| =deps/matrix-glib= | =v0.3.3= |
+| =deps/orm-glib= | =v0.2.2= |
 | =deps/tallow= | =v0.37.0= |
 | =deps/yaml-glib= | untagged master commit (until yaml-glib tags a release) |
 

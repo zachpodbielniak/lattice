@@ -13,6 +13,9 @@
  *                                     the media info and BlurHash
  *   m.room.message m.location         LOCATION
  *   m.sticker                         STICKER
+ *   (encrypted events carry matrix-glib's verdict: LatticeVerification
+ *   and a plain-text detail for undecryptable ones; see
+ *   lattice_convert_verification())
  *   m.room.encrypted                  the decrypted event (encrypted =
  *                                     TRUE) once matrix-glib attached it,
  *                                     else ENCRYPTED_UNDECRYPTABLE
@@ -410,6 +413,85 @@ new_data(
 }
 
 /*
+ * lattice_convert_verification:
+ *
+ * matrix-glib's verdict on an encrypted event as a badge and a reason the
+ * user reads.  Plain events get no badge.
+ */
+void
+lattice_convert_verification(
+	MatrixEvent      *event,
+	LatticeEventData *data
+){
+	MatrixEncryptedEvent *encrypted;
+	const GError *failure;
+	LatticeVerification verification;
+	const gchar *detail;
+
+	if (!MATRIX_IS_ENCRYPTED_EVENT(event))
+	{
+		lattice_event_data_set_encryption(data, FALSE, LATTICE_VERIFICATION_NONE);
+		return;
+	}
+	encrypted = MATRIX_ENCRYPTED_EVENT(event);
+	detail = NULL;
+	switch (matrix_encrypted_event_get_verification(encrypted))
+	{
+	case MATRIX_EVENT_VERIFICATION_VERIFIED:
+		verification = LATTICE_VERIFICATION_VERIFIED;
+		break;
+	case MATRIX_EVENT_VERIFICATION_UNVERIFIED_DEVICE:
+		verification = LATTICE_VERIFICATION_UNVERIFIED;
+		break;
+	case MATRIX_EVENT_VERIFICATION_UNKNOWN_DEVICE:
+		verification = LATTICE_VERIFICATION_UNKNOWN_DEVICE;
+		break;
+	case MATRIX_EVENT_VERIFICATION_UNTRUSTED_FORWARDED:
+		verification = LATTICE_VERIFICATION_UNTRUSTED_FORWARDED;
+		break;
+	case MATRIX_EVENT_VERIFICATION_UNDECRYPTABLE:
+		verification = LATTICE_VERIFICATION_UNDECRYPTABLE;
+		failure = matrix_encrypted_event_get_decryption_error(encrypted);
+		if (failure != NULL && failure->domain == MATRIX_ERROR)
+		{
+			switch (failure->code)
+			{
+			case MATRIX_ERROR_KEY:
+				detail = "The key has not arrived yet; it may come from another of your sessions or the backup";
+				break;
+			case MATRIX_ERROR_UNTRUSTED:
+				detail = "The sender did not share the key with this session (it may not be verified)";
+				break;
+			case MATRIX_ERROR_UNKNOWN_MESSAGE_INDEX:
+				detail = "This session received the key after the message was sent";
+				break;
+			case MATRIX_ERROR_REPLAY:
+				detail = "Refused: this message was replayed";
+				break;
+			case MATRIX_ERROR_NOT_SUPPORTED:
+				detail = "Encrypted with a method lattice does not support";
+				break;
+			default:
+				detail = "The message is damaged or was not meant for this session";
+				break;
+			}
+		}
+		else
+			detail = "The message could not be decrypted";
+		break;
+	case MATRIX_EVENT_VERIFICATION_PENDING:
+	default:
+		verification = matrix_encrypted_event_get_decrypted(encrypted) != NULL ? LATTICE_VERIFICATION_UNVERIFIED
+		                                                                        : LATTICE_VERIFICATION_UNDECRYPTABLE;
+		if (verification == LATTICE_VERIFICATION_UNDECRYPTABLE)
+			detail = "Waiting for the key to decrypt this message";
+		break;
+	}
+	lattice_event_data_set_encryption(data, TRUE, verification);
+	lattice_event_data_set_verification_detail(data, detail);
+}
+
+/*
  * lattice_convert_event:
  *
  * The row for @event, or NULL when it is not shown (a hidden state
@@ -455,17 +537,21 @@ lattice_convert_event(
 	{
 		data = new_data(room, event, kind_for_msgtype(MATRIX_MESSAGE_EVENT(effective)));
 		fill_message(data, MATRIX_MESSAGE_EVENT(effective));
-		/* sender verification is M2's: until then, no badge */
-		lattice_event_data_set_encryption(data, encrypted, LATTICE_VERIFICATION_NONE);
+		lattice_convert_verification(event, data);
 		return data;
 	}
 
 	if (MATRIX_IS_ENCRYPTED_EVENT(effective))
 	{
-		/* not decrypted (yet): end-to-end encryption arrives with M2 */
+		/* not decrypted (yet): the row is re-rendered when the key arrives */
 		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE);
+		lattice_convert_verification(event, data);
+		if (data->verification != LATTICE_VERIFICATION_UNDECRYPTABLE)
+		{
+			lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_UNDECRYPTABLE);
+			lattice_event_data_set_verification_detail(data, "Waiting for the key to decrypt this message");
+		}
 		lattice_event_data_set_body(data, "Unable to decrypt this message", NULL);
-		lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_NONE);
 		return data;
 	}
 
@@ -474,7 +560,7 @@ lattice_convert_event(
 		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_POLL);
 		lattice_event_data_set_body(data, matrix_poll_start_event_get_question(MATRIX_POLL_START_EVENT(effective)),
 		                            NULL);
-		lattice_event_data_set_encryption(data, encrypted, LATTICE_VERIFICATION_NONE);
+		lattice_convert_verification(event, data);
 		return data;
 	}
 

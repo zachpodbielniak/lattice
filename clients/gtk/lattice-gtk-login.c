@@ -40,6 +40,7 @@ typedef struct
 	GtkWidget         *password_entry;
 	GtkWidget         *sign_in_button;
 	GtkWidget         *sso_button;
+	GtkWidget         *idp_box;      /* one button per identity provider */
 	GtkWidget         *oidc_button;
 	GtkWidget         *none_label;
 	GtkWidget         *methods_error;
@@ -97,6 +98,7 @@ set_busy(
 	gtk_widget_set_visible(login->server_spinner, busy);
 	gtk_widget_set_sensitive(login->sign_in_button, !busy);
 	gtk_widget_set_sensitive(login->sso_button, !busy);
+	gtk_widget_set_sensitive(login->idp_box, !busy);
 	gtk_widget_set_sensitive(login->oidc_button, !busy);
 }
 
@@ -228,7 +230,9 @@ on_browser_sign_in(
 	if (oidc)
 		lattice_account_login_oidc_async(login->account, next_cancellable(login), on_logged_in, login);
 	else
-		lattice_account_login_sso_async(login->account, NULL, next_cancellable(login), on_logged_in, login);
+		/* an identity provider's button carries its id; the generic one none */
+		lattice_account_login_sso_async(login->account, g_object_get_data(G_OBJECT(button), "lattice-idp"),
+		                                next_cancellable(login), on_logged_in, login);
 }
 
 static void
@@ -262,6 +266,43 @@ on_browser_reopen(
 
 /* ── probing ─────────────────────────────────────────────────────────── */
 
+static GtkWidget *wide_button(const gchar *label, gboolean suggested);
+
+/*
+ * fill_idps:
+ *
+ * SSO: one button per identity provider the server lists (names are the
+ * server's: plain text), or the generic button when it lists none.
+ */
+static void
+fill_idps(
+	Login             *login,
+	LatticeHomeserver *homeserver
+){
+	GListModel *idps;
+	GtkWidget *child;
+	guint i;
+	guint n;
+
+	while ((child = gtk_widget_get_first_child(login->idp_box)) != NULL)
+		gtk_box_remove(GTK_BOX(login->idp_box), child);
+	idps = lattice_homeserver_get_identity_providers(homeserver);
+	n = lattice_homeserver_supports_sso(homeserver) ? g_list_model_get_n_items(idps) : 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeIdentityProvider) idp = g_list_model_get_item(idps, i);
+		g_autofree gchar *text = g_strdup_printf("Continue with %s", lattice_identity_provider_get_name(idp));
+		GtkWidget *button = wide_button(text, FALSE);
+
+		g_object_set_data_full(G_OBJECT(button), "lattice-idp", g_strdup(lattice_identity_provider_get_id(idp)),
+		                       g_free);
+		g_signal_connect(button, "clicked", G_CALLBACK(on_browser_sign_in), login);
+		gtk_box_append(GTK_BOX(login->idp_box), button);
+	}
+	gtk_widget_set_visible(login->idp_box, n > 0);
+	gtk_widget_set_visible(login->sso_button, lattice_homeserver_supports_sso(homeserver) && n == 0);
+}
+
 static void
 on_probed(
 	GObject      *source,
@@ -287,18 +328,29 @@ on_probed(
 	set_busy(login, FALSE);
 	g_clear_object(&login->homeserver);
 	login->homeserver = homeserver;
+	if (login->self->smoke && g_getenv("LATTICE_GUI_SMOKE_USER") != NULL)
+	{
+		/* make gui-smoke: the scripted mock's user, signing in by itself */
+		gtk_editable_set_text(GTK_EDITABLE(login->user_entry), g_getenv("LATTICE_GUI_SMOKE_USER"));
+		gtk_editable_set_text(GTK_EDITABLE(login->password_entry),
+		                      g_getenv("LATTICE_GUI_SMOKE_PASSWORD") != NULL ? g_getenv("LATTICE_GUI_SMOKE_PASSWORD")
+		                                                                     : "");
+	}
 
 	/* the methods page offers exactly what the server does */
 	title = g_strdup_printf("Sign in to %s", lattice_homeserver_get_server_name(homeserver));
 	gtk_label_set_text(GTK_LABEL(login->methods_title), title);
 	gtk_widget_set_visible(login->password_group, lattice_homeserver_supports_password(homeserver));
-	gtk_widget_set_visible(login->sso_button, lattice_homeserver_supports_sso(homeserver));
+	fill_idps(login, homeserver);
 	gtk_widget_set_visible(login->oidc_button, lattice_homeserver_supports_oidc(homeserver));
 	any = lattice_homeserver_supports_password(homeserver) || lattice_homeserver_supports_sso(homeserver) ||
 	      lattice_homeserver_supports_oidc(homeserver);
 	gtk_widget_set_visible(login->none_label, !any);
 	show_error(login->methods_error, NULL);
 	adw_navigation_view_push_by_tag(login->nav, "methods");
+	if (login->self->smoke && g_getenv("LATTICE_GUI_SMOKE_USER") != NULL &&
+	    lattice_homeserver_supports_password(homeserver))
+		on_password_sign_in(NULL, login);
 }
 
 static void
@@ -446,6 +498,9 @@ methods_page(
 	login->sso_button = wide_button("Continue with single sign-on", FALSE);
 	g_signal_connect(login->sso_button, "clicked", G_CALLBACK(on_browser_sign_in), login);
 	gtk_box_append(GTK_BOX(column), login->sso_button);
+	login->idp_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+	gtk_widget_set_visible(login->idp_box, FALSE);
+	gtk_box_append(GTK_BOX(column), login->idp_box);
 	login->oidc_button = wide_button("Continue with your account provider (OIDC)", FALSE);
 	g_signal_connect(login->oidc_button, "clicked", G_CALLBACK(on_browser_sign_in), login);
 	gtk_box_append(GTK_BOX(column), login->oidc_button);
@@ -495,6 +550,28 @@ browser_page(
 	gtk_box_append(GTK_BOX(buttons), button);
 	gtk_box_append(GTK_BOX(column), buttons);
 	return column;
+}
+
+/*
+ * lattice_gtk_login_autopilot:
+ *
+ * `make gui-smoke` only (LATTICE_GUI_SMOKE=1 under the headless display):
+ * opens the dialog, types LATTICE_GUI_SMOKE_SERVER and continues; the
+ * probe then signs in with LATTICE_GUI_SMOKE_USER and _PASSWORD, the
+ * scripted mock homeserver's test user.  Never a real account.
+ */
+void
+lattice_gtk_login_autopilot(
+	LatticeGtkBackend *self
+){
+	Login *login;
+
+	lattice_gtk_login_show(self);
+	if (self->login == NULL || g_getenv("LATTICE_GUI_SMOKE_SERVER") == NULL)
+		return;
+	login = g_object_get_data(G_OBJECT(self->login), "lattice-login");
+	gtk_editable_set_text(GTK_EDITABLE(login->server_entry), g_getenv("LATTICE_GUI_SMOKE_SERVER"));
+	on_continue(NULL, login);
 }
 
 /*

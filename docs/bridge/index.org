@@ -63,7 +63,7 @@ matrix-glib aggregates relations onto their targets (they are not list items) an
 | receipts (=MatrixRoom::receipts-changed=) | =lattice_timeline_model_set_receipt()= for every member but the user |
 | =m.fully_read= | =lattice_timeline_model_set_fully_read()= |
 
-matrix-glib v0.2.0 keeps the placeholder id (=$local.<txn>=) of the user's own reaction in its summary after the reaction was sent; the bridge records the real id when the reaction's echo is confirmed and uses it, so taking a reaction back redacts the right event.
+Since matrix-glib v0.3.2 the user's own reaction carries the id the server returned as soon as it is sent (no =$local.<txn>= placeholder left in the summary); the bridge re-reads the summary when the reaction's echo is confirmed, so taking a reaction back redacts the real event (=/bridge/outgoing= checks this before any sync). A reaction still being sent cannot be taken back yet.
 
 ** Keeping in step
 
@@ -77,7 +77,7 @@ The composer's =LatticeChatController= shows its own echo (a lattice transaction
 |--------------------------+-----|
 | =QUEUED=, =SENDING= | =LATTICE_SEND_STATE_SENDING= |
 | =SENT= | the row takes the real event id and =SENT= |
-| =FAILED= | =FAILED= with =send-error= ("Not sent: you are not allowed to post here", "Not sent: this room is end-to-end encrypted, and sending encrypted messages is not available yet", ...) |
+| =FAILED= | =FAILED= with =send-error= ("Not sent: you are not allowed to post here", "Not sent: this room is end-to-end encrypted, and encryption is not running for this account", ...) |
 | =CANCELLED= | the row is removed |
 
 The server's copy (matched by =unsigned.transaction_id=) replaces matrix-glib's echo in place and reloads the same row.
@@ -100,10 +100,14 @@ Failures of edits, reactions and deletions (which have no row) surface as =Latti
 
 * Encryption
 
-Until the E2EE milestone (M2) lands in matrix-glib and lattice, the client has no =MatrixEncryptor=:
+Every signed-in account runs matrix-glib's =MatrixCryptoMachine= as the client's =MatrixEncryptor= ([[file:../e2ee-ux/index.org][e2ee-ux]]):
 
-- matrix-glib refuses every send to an encrypted room (=MATRIX_ERROR_UNTRUSTED=) and queues nothing; the row shows =FAILED= with the reason. Attachments fail before anything is uploaded.
-- incoming =m.room.encrypted= events are =ENCRYPTED_UNDECRYPTABLE= rows. When decryption exists, matrix-glib attaches the decrypted event (=matrix_encrypted_event_set_decrypted()=) and re-announces the item; the bridge then converts the decrypted event with =encrypted= set and the row re-renders in place. Notifications for encrypted rooms never carry content until then.
+- Sends to encrypted rooms are encrypted by matrix-glib's send queue (text, edits, reactions, redactions); attachments are uploaded with =upload_encrypted_async()= and stickers re-sent as encrypted files. Only without a running machine (it failed to start) does matrix-glib refuse with =MATRIX_ERROR_UNTRUSTED=; the row then says "Not sent: this room is end-to-end encrypted, and encryption is not running for this account".
+- Incoming =m.room.encrypted= events become the decrypted event's row with =encrypted= set and =lattice_convert_verification()='s verdict (=LatticeVerification= and a detail line for undecryptable ones); still-encrypted events are =ENCRYPTED_UNDECRYPTABLE= rows with the reason. When a key arrives later the matrix timeline re-announces the item and the row is reloaded in place.
+- Room trust: =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED= from the members' sessions (=lattice_security_center_get_user_trust()=, cached per user until =::devices-changed=), member shields (=LatticeMember:trust=).
+- Identity resets add a =SECURITY_WARNING= row to every encrypted room shared with the user (kept across rebuilds, placed by time).
+- =LatticeChatController::check-trust= is answered with the room's unverified sessions (=security.warn_unverified_devices=).
+- Notifications for messages that stay encrypted never carry content.
 
 * Live events
 
@@ -116,4 +120,4 @@ The first completed sync marks the account live (=MatrixSyncProvider::synced=). 
 
 * Tests
 
-=tests/test-bridge.c= signs a =LatticeApp= in to the mock homeserver and feeds =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=: the room list, every row kind above, hidden events, receipts and the read marker, edits, reactions and redactions arriving later, members and power levels, the request shapes of every send (text, Markdown, emote, reply, edit, reaction and its removal, deletion), failed sends with retry and discard, the encrypted-room refusal, an upload whose body is checked for the EXIF and text markers of the source file, read receipts (public and private), debounced typing, notifications with and without =notifications.show_content=, the plugin hooks and a plugin message, back-pagination, room actions and slash commands.
+=tests/test-bridge.c= signs a =LatticeApp= in to the mock homeserver and feeds =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=: the room list, every row kind above, hidden events, receipts and the read marker, edits, reactions and redactions arriving later, members and power levels, the request shapes of every send (text, Markdown, emote, reply, edit, reaction and its removal, deletion), failed sends with retry and discard, encrypted sends (ciphertext only on the wire, also for attachments), an upload whose body is checked for the EXIF and text markers of the source file, read receipts (public and private), debounced typing, notifications with and without =notifications.show_content=, the plugin hooks and a plugin message, back-pagination, room actions and slash commands.

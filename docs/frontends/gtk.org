@@ -62,7 +62,7 @@ On success the dialog closes with a toast; on failure the method page shows the 
 
 The gear button in the conversation header opens an =AdwPreferencesDialog= for =lattice_app_get_room()= (the demo's rooms are offline =LatticeRoom= objects: everything is shown, every change fails with a toast):
 
-- *General.* Name and topic (entry rows, applied with their apply buttons), avatar (=GtkFileDialog=); *Privacy*: end-to-end encryption (turning it on asks first: it cannot be undone, and this version cannot send encrypted messages yet), who can join (anyone, invited people, anyone can ask), who can read the history, guests; the address and room id (selectable); Leave room (confirmed).
+- *General.* Name and topic (entry rows, applied with their apply buttons), avatar (=GtkFileDialog=); *Privacy*: end-to-end encryption (turning it on asks first: it cannot be undone), who can join (anyone, invited people, anyone can ask), who can read the history, guests; the address and room id (selectable); Leave room (confirmed).
 - *Members.* Invite by user id; a row per member (=lattice_room_get_members()=, at most 200 drawn) with avatar, name, user id and role (admin, moderator, invited, banned), and a menu of what the user may do to them: make admin, moderator or regular member, remove, ban, unban. Rows rebuild when the member list changes.
 
 Every row the user may not change is insensitive (=lattice_room_can()=); every change is the matching =lattice_room_*_async()= and a failure is a toast. Names, topics and ids are plain text.
@@ -76,7 +76,7 @@ A room with =LATTICE_ROOM_FLAGS_INVITE= shows a bar instead of the composer: Acc
 ** Directory, new rooms, direct chats
 
 - *Explore public rooms* (switcher, or =/directory [search]=, which the frontend handles through =LatticeChatController::room-command=): a search over =lattice_account_query_directory_async()=, a row per =LatticePublicRoom= (name, address, members, topic; plain text) with Join, and More while the server has another page.
-- *New room*: name, topic, public, end-to-end encryption (with the same note), people to invite; =lattice_account_create_room_async()=.
+- *New room*: name, topic, public, end-to-end encryption (on by default), people to invite; direct chats are created encrypted; =lattice_account_create_room_async()=.
 - *Start a direct chat*: a user id; =lattice_account_create_dm_async()=.
 - *Join a room*: an address or id; =lattice_account_join_room_async()=.
 
@@ -84,7 +84,7 @@ A room created or joined is opened once it reaches the room list.
 
 ** Header
 
-=AdwWindowTitle= with the room's name and topic (or alias), replaced by "Alice is typing…" (=lattice_app_get_typing_label()=, with =ui.show_typing=) while someone types; a green lock (=.lattice-encrypted-badge=) for encrypted rooms; and a gear button for the room settings.
+=AdwWindowTitle= with the room's name and topic (or alias), replaced by "Alice is typing…" (=lattice_app_get_typing_label()=, with =ui.show_typing=) while someone types; the room's shield for encrypted rooms (green: every session verified, amber: some are not, red: an identity changed); and a gear button for the room settings.
 
 Opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook and the read marker); new messages arriving while the room is visible at the bottom of the focused window call =lattice_app_mark_read()=. Scrolling to the top by hand calls =lattice_app_load_older()= (back-pagination; older rows appear at the start).
 
@@ -105,9 +105,9 @@ Opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook an
 - Inside a message: the reply quote (=reply-preview=, the sender in accent, the first line ellipsized, an accent bar), the body (=LatticeTimelineItem:markup= in a wrapping, selectable =GtkLabel=; the markup is checked with =pango_parse_markup()= after removing lattice's own =<a href>= tags and falls back to the plain body), and:
   - =EMOTE=: "* Name text", italic; =NOTICE=: dim; big emoji (=big-emoji=): 34 px;
   - =IMAGE=, =VIDEO=, =STICKER=: the BlurHash (=lattice_blurhash_decode()= at 32 px wide, as a =GdkMemoryTexture=, scaled by the GPU) in a rounded frame sized from the media's dimensions (at most 340x240), a badge with the size, the file name under it; nothing is fetched (media arrive with the authenticated =mxc= path in M1);
-  - =FILE=, =AUDIO=: a card with the type's icon, the name, the size (=lattice_text_format_size()=) and a download button;
-  - =REDACTED=: "Message deleted"; =ENCRYPTED_UNDECRYPTABLE=: "Unable to decrypt this message yet" with the reason as a tooltip;
-  - the meta line: "(edited)", "Unverified device" or "Unknown device" (=verification= of an encrypted event), "Sending…", or "Not sent" with a Retry button (=lattice_chat_controller_retry()=), and "Seen by …" (=read-by=, names from the room's members; =ui.show_read_receipts=);
+  - =FILE=, =AUDIO=: a card with the type's icon, the name, the size (=lattice_text_format_size()=), Save as… and (audio) Play;
+  - =REDACTED=: "Message deleted"; =ENCRYPTED_UNDECRYPTABLE=: "Unable to decrypt this message" with the library's reason under it; =SECURITY_WARNING=: an identity-reset card;
+  - the meta line: "(edited)", "Unverified session", "Unknown session" or "Sender not confirmed" (=verification= of an encrypted event), "Sending…", or "Not sent" with a Retry button (=lattice_chat_controller_retry()=), and "Seen by …" (=read-by=, names from the room's members; =ui.show_read_receipts=);
   - the reactions bar: one chip per key with its count, the own ones highlighted (=.lattice-reaction.mine=); a click toggles the own reaction (=lattice_chat_controller_toggle_reaction()=); a smiley chip opens an emoji chooser to add one.
 - Right-click (or long-press on touch) opens the message menu: Reply, React…, Edit (own text), Retry sending (failed), Copy text, View source (event id, sender, kind, the plain body and the sanitized HTML, as plain text), Delete (own; confirmed in an =AdwAlertDialog=, then =lattice_chat_controller_redact()=). Which entries appear is the controller's decision (=can_reply=, =can_edit=, =can_redact=). The menu is a popover of plain buttons parented to the overlay around the scroller, never to a row or the list (AGENTS.md: focus handed back to a list scrolls it to the top).
 
@@ -162,9 +162,36 @@ The structural CSS is =lattice_theme_get_structure_css()=, written in named colo
 
 Changing =ui.compact=, =ui.chat_width=, =ui.show_avatars=, =ui.show_read_receipts= or =ui.time_format= in the preferences rebuilds the transcript at once.
 
+* End-to-end encryption
+
+Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =lattice-gtk-security.c= has the views:
+
+- *Security & Privacy* (main menu, account menu, the banner's Verify…): this session (verified or not, Enter recovery key, the fingerprint), Recovery (Set up… with an optional passphrase, Reset… behind a destructive alert), Key backup (Turn on / Restore, the library's status line and a spinner), Sessions (Verify, rename, Sign out — the homeserver's password prompt comes through the frontend's =LatticeSecretPrompt=).
+- *Recovery key*: an alert with the key (selectable, monospace), Copy, and "I saved my recovery key" before Done; the dialog cannot be closed before; the string is freed with =lattice_secret_free()= and the label cleared when it closes.
+- *Verification dialog*: one =AdwDialog= rebuilt on each state: Accept / Decline, waiting with a spinner, Compare emoji, the QR code (=LatticeGtkQr=, a =GdkPaintable= drawing the library's module bitmap with =GtkSnapshot= rectangles and a quiet zone), the seven emoji as tiles with names and "Compare numbers instead", They match / They don't match, Yes, it scanned, done, cancelled with the reason. Closing it cancels an unfinished flow.
+- *Toasts* for incoming requests (Verify opens the dialog) and the *banner* "Verify this session…" while =lattice_security_center_needs_verification()=.
+- *Shields*: the header icon (=lattice_gtk_shield_update()=: green, amber, red; hidden when not encrypted), member rows in room settings with Verify, a green shield after the time of a verified message's header, "Unverified session" / "Unknown session" / "Sender not confirmed" under messages, undecryptable messages with the reason, identity-reset cards (Verify…, I understand).
+- *Send confirmation*: =LATTICE_ERROR_NEEDS_CONFIRMATION= from the controller opens "Unverified sessions in this room" with Send anyway (accept, send again), Verify… (room members), Cancel; the composer keeps the text and the attachments not sent yet.
+
+* Media
+
+=lattice-gtk-media.c= fetches through =lattice_app_download_media_async()= and decodes with =lattice_media_decode_image()= at the drawn size (twice for HiDPI), into =GdkMemoryTexture= s kept in a small cache (emptied on account switches):
+
+- thumbnails replace the BlurHash in the same =GtkPicture= when they arrive (only within =media.auto_download_max_mb=; recycled rows ignore late arrivals); a click opens the viewer (=SCALE_DOWN=, at most 1600 px) or plays a video;
+- avatars: senders, rooms in the sidebar, members (=adw_avatar_set_custom_image()=);
+- files and audio: Save as… (=GtkFileDialog=, the message's base name as the suggestion, written =G_FILE_CREATE_PRIVATE=), audio and video play through =GtkMediaFile= from memory (GStreamer when GTK has it).
+
 * Screenshots
 
-Rendered by =make screenshots= on a private headless display, never on a live session ([[file:../development/screenshots.org][screenshots.org]]): the demo with =catppuccin-mocha=, with =catppuccin-latte= and in compact mode, the sign-in dialog, the demo's room settings and the schema-built preferences. Environment knobs (only under =tools/lattice-headless.sh=): =LATTICE_SCREENSHOT=/path.png=, =LATTICE_SCREENSHOT_SIZE=WxH=, =LATTICE_SCREENSHOT_PREFS=1= (with =LATTICE_SCREENSHOT_PREFS_PAGE=<section>= to pick the page), =LATTICE_SCREENSHOT_LOGIN=1= (the sign-in dialog on its first page; no network) and =LATTICE_SCREENSHOT_ROOM_SETTINGS=1= (the open room's settings; with =--demo=).
+Rendered by =make screenshots= on a private headless display, never on a live session ([[file:../development/screenshots.org][screenshots.org]]): the demo with =catppuccin-mocha=, with =catppuccin-latte= and in compact mode, the sign-in dialog, the demo's room settings and the schema-built preferences. Environment knobs (only under =tools/lattice-headless.sh=): =LATTICE_SCREENSHOT=/path.png=, =LATTICE_SCREENSHOT_SIZE=WxH=, =LATTICE_SCREENSHOT_PREFS=1= (with =LATTICE_SCREENSHOT_PREFS_PAGE=<section>= to pick the page), =LATTICE_SCREENSHOT_LOGIN=1= (the sign-in dialog on its first page; no network) and =LATTICE_SCREENSHOT_ROOM_SETTINGS=1= (the open room's settings; with =--demo=), =LATTICE_SCREENSHOT_SECURITY=1=, =LATTICE_SCREENSHOT_VERIFICATION=1=, =LATTICE_SCREENSHOT_UNVERIFIED=1= and =LATTICE_SCREENSHOT_ROOM=<room id>=. =LATTICE_GUI_SMOKE=1= is =make gui-smoke='s sign-in autopilot ([[file:../development/testing.org][testing.org]]).
+
+[[file:../screenshots/gtk-verification-sas.png]]
+
+[[file:../screenshots/gtk-security.png]]
+
+[[file:../screenshots/gtk-unverified-warning.png]]
+
+[[file:../screenshots/gtk-chat-media.png]]
 
 [[file:../screenshots/gtk-chat-demo-latte.png]]
 
@@ -172,4 +199,4 @@ Rendered by =make screenshots= on a private headless display, never on a live se
 
 * Not yet
 
-Media are BlurHash placeholders: the library's authenticated download (=lattice_account_download_media_async()=) is not drawn yet; there is no external editor (=composer.editor=), spellcheck or threads view yet; the sticker picker lists local packs only (room packs arrive with sync). Identity-provider choice for SSO (one button for the server's default), restricted join rules and a full power-level editor are not offered. Device verification, key backup and the rest of the end-to-end encryption UX wait for matrix-glib M2.
+There is no external editor (=composer.editor=), spellcheck or threads view yet; the sticker picker lists local packs only (room packs arrive with sync); restricted join rules and a full power-level editor are not offered. Scanning a verification QR code needs a decoder lattice does not ship (zbar): the dialog shows lattice's own code and offers emoji.

@@ -24,6 +24,9 @@ static const GFlagsValue flag_values[] = {
 	{ LATTICE_ROOM_FLAGS_INVITE, "LATTICE_ROOM_FLAGS_INVITE", "invite" },
 	{ LATTICE_ROOM_FLAGS_ENCRYPTED, "LATTICE_ROOM_FLAGS_ENCRYPTED", "encrypted" },
 	{ LATTICE_ROOM_FLAGS_SPACE, "LATTICE_ROOM_FLAGS_SPACE", "space" },
+	{ LATTICE_ROOM_FLAGS_UNVERIFIED, "LATTICE_ROOM_FLAGS_UNVERIFIED", "unverified" },
+	{ LATTICE_ROOM_FLAGS_VERIFIED, "LATTICE_ROOM_FLAGS_VERIFIED", "verified" },
+	{ LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, "LATTICE_ROOM_FLAGS_IDENTITY_CHANGED", "identity-changed" },
 	{ 0, NULL, NULL }
 };
 
@@ -753,4 +756,29 @@ lattice_room_list_item_in_space(
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), FALSE);
 	return space_id != NULL && self->spaces != NULL &&
 	       g_strv_contains((const gchar * const *)self->spaces, space_id);
+}
+
+/**
+ * lattice_room_flags_get_trust:
+ * @flags: a room's flags
+ *
+ * The room's shield, from its flags: an identity reset outranks an
+ * unverified session, which outranks "all verified"; an unencrypted room
+ * has none.
+ *
+ * Returns: the shield to draw
+ */
+LatticeTrustLevel
+lattice_room_flags_get_trust(
+	LatticeRoomFlags flags
+){
+	if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) == 0)
+		return LATTICE_TRUST_LEVEL_NONE;
+	if ((flags & LATTICE_ROOM_FLAGS_IDENTITY_CHANGED) != 0)
+		return LATTICE_TRUST_LEVEL_IDENTITY_CHANGED;
+	if ((flags & LATTICE_ROOM_FLAGS_UNVERIFIED) != 0)
+		return LATTICE_TRUST_LEVEL_UNVERIFIED;
+	if ((flags & LATTICE_ROOM_FLAGS_VERIFIED) != 0)
+		return LATTICE_TRUST_LEVEL_VERIFIED;
+	return LATTICE_TRUST_LEVEL_UNVERIFIED;
 }
