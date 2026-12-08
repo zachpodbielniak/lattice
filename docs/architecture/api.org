@@ -75,6 +75,9 @@
 | =lattice-account-emotes.h= | =src/account/= | an account's image packs from the server (=lattice_account_get_emote_packs()=), publishing (=lattice_account_publish_sticker_pack_async()=), enabling room packs everywhere, =lattice_account_can_publish_room_pack()=, the server's upload limit (=lattice_account_get_upload_limit()=) |
 | =lattice-qr-login.h= | =src/account/= | =LatticeQrLogin=, =LatticeQrLoginState=: sign in with QR (MSC4108), link a new device; =lattice_account_check_qr_login_async()= |
 | =lattice-export.h= | =src/export/= | =LatticeExportFormat=, =LatticeExportOptions=, =lattice_room_export_async()= / =_finish()=, =lattice_room_export_needs_confirmation()=, =lattice_room_export_suggest_filename()=, =lattice_room_export_media_dir()=, =lattice_export_parse_arguments()=, =LATTICE_EXPORT_MAX_MEDIA_BYTES= |
+| =lattice-call.h= | =src/call/= | =LatticeCall= (a room's MatrixRTC call: state, participants, toggles, devices, join/accept/leave, ringing, decline, the encryption gate, commands), =LatticeCallState=, =LatticeCallIntent=, =lattice_call_is_supported()= |
+| =lattice-call-participant.h= | =src/call/= | =LatticeCallParticipant= (one device in a call: name, avatar, media, speaking, encryption, trust, RGBA video frames), =LATTICE_CALL_MAX_FRAME_SIDE= |
+| =lattice-call-device.h= | =src/call/= | =LatticeCallDevice=, =LatticeCallDeviceKind=: a microphone or camera to choose |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
@@ -537,6 +540,34 @@ Final, live =GObject= per poll (MSC3381), made by its source (the sync bridge fr
 | =lattice_poll_check_new(question, answers, max, error)= | a new poll's validity (=LATTICE_POLL_MIN_ANSWERS= .. =_MAX_ANSWERS=, =_MAX_QUESTION=, =_MAX_ANSWER=) |
 
 =LatticePollAction= (=START=, =VOTE=, =END=) is the first argument of =LatticeChatController::poll=. =lattice_timeline_item_get_poll()=, =lattice_timeline_model_set_poll()= / =_lookup_poll()= tie polls to rows. Details: [[file:../models/polls-location.org][polls-location.org]].
+
+* lattice-call.h — LatticeCall, LatticeCallParticipant, LatticeCallDevice
+
+Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one per room, transfer none from =lattice_app_get_call(room_id)= / =lattice_account_get_call()=; =NULL= for invitations and spaces). Properties (read-only unless noted, all notify): =room-id=, =state= (=LatticeCallState=: =IDLE=, =CONNECTING=, =CONNECTED=, =RECONNECTING=, =ENDED=, =FAILED=; append-only), =joined=, =intent= (=LatticeCallIntent=: =AUDIO=, =VIDEO=; append-only), =error-message=, =ongoing=, =ringing=, =caller-name=, =encrypted=, =microphone-muted= and =camera-enabled= (read-write).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_call_is_supported()= | =CALLS=1= build |
+| =_get_available()=, =_get_unavailable_reason()= | whether to offer call buttons, and why not (transfer none) |
+| =_get_state()=, =_get_joined()=, =_get_intent()=, =_get_error_message()= | this session's part |
+| =_get_ongoing()=, =_get_ringing()=, =_get_caller_id()=, =_get_caller_name()=, =_get_ring_intent()= | others in the call; an incoming ring |
+| =_get_encrypted()=, =_get_encryption_label()= | whether the call is (would be) end-to-end encrypted, and the line to show |
+| =_get_participants()= | =GListModel= of =LatticeCallParticipant= (transfer none): the members in the call before joining, every device (ourselves first) while joined |
+| =_get_local_participant()= | transfer none, nullable |
+| =_dup_summary()=, =_dup_status_line()= | banner and terminal text (transfer full) |
+| =_set_microphone_muted()=, =_set_camera_enabled()= | toggles; the camera only in a video call |
+| =_set_media_enabled(FALSE)= | membership, keys and signalling only (tests, headless) |
+| =_check_join(error)= | =NOT_SUPPORTED=, =CONFLICT= (another call joined), =DENIED= (encrypted room, no E2EE, =calls.allow_unencrypted= off), =NEEDS_CONFIRMATION= (the same with the option on) |
+| =_confirm_unencrypted()= | the user said yes, for this call |
+| =_join_async(intent)= / =_join_finish()=, =_accept_async()= / =_accept_finish()= | join (a video join turns the camera on); answer a ring (camera only with =calls.default_camera_on=) |
+| =_leave_async()= / =_leave_finish()=, =_hang_up()= | leave |
+| =_decline(error)= | MSC4310; =NOT_FOUND= when nothing rings |
+| =_get_microphones()=, =_get_cameras()=, =_select_device(device, error)= | =GListModel= of =LatticeCallDevice= (listed on first use; opens nothing); the choice applies from the next join |
+| =lattice_call_is_command(name)=, =_run_command(command, argument, feedback, error)= | =/call=, =/videocall=, =/hangup=, =/mute=, =/camera=, =/answer=, =/decline= |
+
+=LatticeCallParticipant= (final, read-only properties, notify): =user-id=, =device-id=, =display-name= (the room member's, cleaned), =avatar-mxc= (=mxc://= only), =is-local=, =has-audio=, =has-video=, =audio-muted=, =video-muted=, =speaking=, =encrypted=, =trust= (=LatticeTrustLevel=), =has-frame=; signal =::frame= (a new video frame, on the main context); =lattice_call_participant_get_frame(width, height, stride)= (transfer full =GBytes=, RGBA, nullable), =_dup_status()= ("speaking · camera on"). =LatticeCallDevice= (final): =lattice_call_device_new(name, kind)=, =name=, =kind= (=LatticeCallDeviceKind=: =MICROPHONE=, =CAMERA=; append-only), =selected=.
+
+On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =demo_ring(room_id)= (the offline demo only) and the signal =::incoming-call(LatticeCall *call)=; =LatticeAccount::incoming-call= is the per-account signal. =LATTICE_ROOM_FLAGS_CALL= marks a room with a call in progress; =LATTICE_DEMO_CALL_ROOM_ID= is the demo's call room.
 
 * lattice-location.h — LatticeLocation and LatticeLiveLocation
 

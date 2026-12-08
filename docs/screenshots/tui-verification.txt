@@ -2,11 +2,11 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter rooms             │       Looks great 🎉 Can someone share the release tarball? ✓
                             │       ❤️ 1
-▌ Lattice Dev •       23:33 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+▌ Lattice Dev •       00:34 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
 ▌ You: Pushing the scr…  2  │
-                            │ Alice Chen  22:12
+                            │ Alice Chen  00:18
   Weekend plans   Yesterday │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Dana Kim: In! I'll brin…  │ 22:16 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Dana Kim: In! I'll brin…  │ 00:18 Release notes are in docs/rendering/index.org 📄 (edited) ✓
                             │  ──────────────────────────────────── New messages ────────────────────────────────────
   Alice Chen •
   From the hik  Verify Alice Chen
@@ -14,22 +14,22 @@
   Matrix HQ     Check that Alice Chen sees the same emoji, in the same order. Compare in person or over
   Eve Novak: y  a call you trust.
 
-  GTK Develope
-  Eve Novak in       🐎          🐟          🌽          👓          💡          🏁          🔔
+  Design sync
+  Eve Novak jo       🐎          🐟          🌽          👓          💡          🏁          🔔
 
-  Bob Martin •     Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
+  GTK Develope     Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
+  Eve Novak in
+
+  Bob Martin •
   Bob Martin:
 
   Release note
-  CI Bot: latt
-
-
-                y they match · n they don't match · # numbers/emoji · Esc cancel
+  CI Bot: latt  y they match · n they don't match · # numbers/emoji · Esc cancel
 
                             │       52.51628° N, 13.37770° E
                             │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
                             │
-                            │ You  23:33
+                            │ You  00:34
                             │       Pushing the screenshots now. Did the CI runner come back? ✓
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
@@ -39,11 +39,11 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter rooms             │       Looks great 🎉 Can someone share the release tarball? ✓
                             │       ❤️ 1
-▌ Lattice Dev •       23:33 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+▌ Lattice Dev •       00:34 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
 ▌ You: Pushing the scr…  2  │
-                            │ Alice Chen  22:12
+                            │ Alice Chen  00:18
   Weekend plans   Yesterday │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Dana Kim: In! I'll brin…  │ 22:16 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Dana Kim: In! I'll brin…  │ 00:18 Release notes are in docs/rendering/index.org 📄 (edited) ✓
                             │  ──────────────────────────────────── New messages ────────────────────────────────────
   Alice Chen •
   From the hik  Verify Alice Chen
@@ -51,22 +51,22 @@
   Matrix HQ     Check that Alice Chen sees the same emoji, in the same order. Compare in person or over
   Eve Novak: y  a call you trust.
 
-  GTK Develope
-  Eve Novak in       🐎          🐟          🌽          👓          💡          🏁          🔔
+  Design sync
+  Eve Novak jo       🐎          🐟          🌽          👓          💡          🏁          🔔
 
-  Bob Martin •     Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
+  GTK Develope     Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
+  Eve Novak in
+
+  Bob Martin •
   Bob Martin:
 
   Release note
-  CI Bot: latt
-
-
-                y they match · n they don't match · # numbers/emoji · Esc cancel
+  CI Bot: latt  y they match · n they don't match · # numbers/emoji · Esc cancel
 
                             │       52.51628° N, 13.37770° E
                             │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
                             │
-                            │ You  23:33
+                            │ You  00:34
                             │       Pushing the screenshots now. Did the CI runner come back? ✓
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left

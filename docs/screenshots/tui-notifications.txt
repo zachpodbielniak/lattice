@@ -14,17 +14,17 @@
   Matrix HQ       This room          Default
   Eve Novak:
               Keywords
-  GTK Develo      lattice
+  Design syn      lattice
   Eve Novak       release
               +   Add a keyword
+  GTK Develo
+  Eve Novak
+
   Bob Martin
   Bob Martin
 
   Release no
   CI Bot: la
-
-
-
 
 
                                                                                                             28/13.37770
@@ -51,17 +51,17 @@
   Matrix HQ       This room          Default
   Eve Novak:
               Keywords
-  GTK Develo      lattice
+  Design syn      lattice
   Eve Novak       release
               +   Add a keyword
+  GTK Develo
+  Eve Novak
+
   Bob Martin
   Bob Martin
 
   Release no
   CI Bot: la
-
-
-
 
 
                                                                                                             28/13.37770
