@@ -24,6 +24,7 @@ GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shel
 LIB_SOURCES = \
 	src/core/lattice-error.c \
 	src/core/lattice-version.c \
+	src/core/lattice-log.c \
 	src/core/lattice-app.c \
 	src/util/lattice-file.c \
 	src/util/lattice-editor.c \
@@ -103,6 +104,7 @@ PUBLIC_HEADERS = \
 	src/core/lattice-types.h \
 	src/core/lattice-version.h \
 	src/core/lattice-error.h \
+	src/core/lattice-log.h \
 	src/core/lattice-app.h \
 	src/util/lattice-file.h \
 	src/util/lattice-editor.h \

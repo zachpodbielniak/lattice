@@ -43,10 +43,10 @@ Each milestone lands library-first: the liblattice API and its headless tests co
 ** DONE Tests
 - Hermetic =make tests= (=env -i=, private =HOME= / XDG / =TMPDIR=, no display, =G_DEBUG=fatal-criticals=): =test-config=, =test-config-schema=, =test-theme=, =test-backend=.
 
-** TODO Loose ends
+** DONE Loose ends
 - DONE Confirmation before loosening a =SECURITY=-flagged option (=lattice_config_needs_confirmation=, GTK alert dialog).
-- Apply =ui.font= / =ui.monospace_font= in the GTK frontend (no CSS rule when empty).
-- Log file and =logging.level= handling.
+- DONE Apply =ui.font= / =ui.monospace_font= in the GTK frontend (=lattice_theme_get_font_css()=, no CSS rule when empty, plain family names only).
+- DONE Log file and =logging.level= handling (=lattice_log_setup()=: one writer for the process, the level as a threshold, =logging.file= appended =0600=, control characters replaced; the terminal keeps its status line and still fills the file).
 
 * DONE M1 — accounts and sync (via matrix-glib)
 

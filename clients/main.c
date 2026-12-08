@@ -215,6 +215,12 @@ main(
 	warnings = lattice_config_get_warnings(config);
 	for (i = 0; i < warnings->len; i++)
 		g_printerr("lattice: config: %s\n", (const gchar *)g_ptr_array_index(warnings, i));
+	/* logging.level and logging.file (the library's writer) */
+	if (!lattice_log_setup(config, &error))
+	{
+		g_printerr("lattice: %s\n", error->message);
+		g_clear_error(&error);
+	}
 
 	app = lattice_app_new(config);
 	register_builtin_backends(app);

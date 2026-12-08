@@ -852,3 +852,97 @@ lattice_theme_get_structure_css(void)
 {
 	return structure_css;
 }
+
+/* ── fonts (ui.font, ui.monospace_font) ──────────────────────────────── */
+
+/*
+ * split_font:
+ *
+ * "Inter 11" -> family "Inter", size 11; "JetBrains Mono" -> no size.
+ * The family may hold letters, digits, spaces and - _ . ' + & only, so
+ * it can be quoted into CSS as it is; anything else is no family.
+ */
+static gboolean
+split_font(
+	const gchar  *font,
+	gchar       **family,
+	gdouble      *size
+){
+	g_autofree gchar *clean = NULL;
+	gchar *space;
+	gchar *end;
+	const gchar *p;
+	gdouble value;
+
+	*family = NULL;
+	*size = 0.0;
+	if (font == NULL || !g_utf8_validate(font, -1, NULL) || strlen(font) > 128)
+		return FALSE;
+	clean = g_strstrip(g_strdup(font));
+	if (*clean == '\0')
+		return FALSE;
+	space = strrchr(clean, ' ');
+	if (space != NULL)
+	{
+		value = g_ascii_strtod(space + 1, &end);
+		if (*end == '\0' && end != space + 1 && value >= 4.0 && value <= 96.0)
+		{
+			*size = value;
+			*space = '\0';
+			g_strchomp(clean);
+		}
+	}
+	for (p = clean; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (!g_unichar_isalnum(c) && strchr(" -_.'+&", (gchar)c) == NULL)
+			return FALSE;
+	}
+	if (*clean == '\0' && *size == 0.0)
+		return FALSE;
+	*family = (*clean != '\0') ? g_steal_pointer(&clean) : NULL;
+	return TRUE;
+}
+
+/**
+ * lattice_theme_get_font_css:
+ * @font: (nullable): ui.font, a Pango-style "Family Size" ("Inter 11")
+ * @monospace_font: (nullable): ui.monospace_font ("JetBrains Mono 10")
+ *
+ * The CSS that applies the two font options to the GTK frontend: the
+ * window's font (inherited by everything in it) and the monospace
+ * family for code and keys.  An empty option emits no rule at all, so
+ * "follow the desktop" stays exactly that; a value that is not a plain
+ * family name (quotes, braces, semicolons...) is ignored rather than
+ * pasted into CSS.
+ *
+ * Returns: (transfer full): the CSS, possibly empty
+ */
+gchar *
+lattice_theme_get_font_css(
+	const gchar *font,
+	const gchar *monospace_font
+){
+	GString *css;
+	g_autofree gchar *family = NULL;
+	g_autofree gchar *mono = NULL;
+	gdouble size;
+	gdouble mono_size;
+	gchar number[G_ASCII_DTOSTR_BUF_SIZE];
+
+	css = g_string_new(NULL);
+	if (split_font(font, &family, &size))
+	{
+		g_string_append(css, "window {");
+		if (family != NULL)
+			g_string_append_printf(css, " font-family: \"%s\";", family);
+		if (size > 0.0)
+			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", size));
+		g_string_append(css, " }\n");
+	}
+	if (split_font(monospace_font, &mono, &mono_size) && mono != NULL)
+		g_string_append_printf(css, ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"%s\"; }\n",
+		                       mono);
+	return g_string_free(css, FALSE);
+}

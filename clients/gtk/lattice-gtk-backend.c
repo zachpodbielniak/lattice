@@ -65,6 +65,34 @@ static const gchar * const gtk_aliases[] = { "gtk", NULL };
 /* ── theming ─────────────────────────────────────────────────────────── */
 
 /*
+ * load_structure_css:
+ *
+ * The structural CSS plus ui.font and ui.monospace_font (no rule for an
+ * empty option), reloaded in place on the one structure provider.
+ */
+static void
+load_structure_css(
+	LatticeGtkBackend *self
+){
+	LatticeConfig *config = lattice_app_get_config(self->app);
+	g_autofree gchar *font = lattice_config_get_string(config, "ui.font");
+	g_autofree gchar *mono = lattice_config_get_string(config, "ui.monospace_font");
+	g_autofree gchar *fonts = lattice_theme_get_font_css(font, mono);
+	g_autofree gchar *css = g_strconcat(lattice_theme_get_structure_css(), "\n", fonts, NULL);
+
+	gtk_css_provider_load_from_string(self->structure_css, css);
+}
+
+static void
+on_font_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	load_structure_css(LATTICE_GTK_BACKEND(user_data));
+}
+
+/*
  * apply_theme:
  *
  * Pushes the app's active theme into the CSS providers and the style
@@ -124,7 +152,7 @@ install_css(
 	self->structure_css = gtk_css_provider_new();
 	self->palette_css = gtk_css_provider_new();
 	self->user_css = gtk_css_provider_new();
-	gtk_css_provider_load_from_string(self->structure_css, lattice_theme_get_structure_css());
+	load_structure_css(self);
 	gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(self->structure_css),
 	                                           GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(self->palette_css),
@@ -531,6 +559,8 @@ on_activate(
 
 	config = lattice_app_get_config(self->app);
 	g_signal_connect_object(config, "changed::ui.compact", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.font", G_CALLBACK(on_font_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.monospace_font", G_CALLBACK(on_font_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.chat_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);

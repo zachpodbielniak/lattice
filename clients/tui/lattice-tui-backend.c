@@ -1249,14 +1249,15 @@ on_log(
 ){
 	LatticeTuiBackend *self;
 
-	(void)domain;
 	self = LATTICE_TUI_BACKEND(user_data);
 	if ((level & (G_LOG_LEVEL_ERROR | G_LOG_FLAG_FATAL)) != 0)
 	{
 		g_log_default_handler(domain, level, message, NULL);
 		return;
 	}
-	if ((level & G_LOG_LEVEL_DEBUG) != 0)
+	/* logging.level decides; logging.file still gets every line */
+	lattice_log_write(domain, level, message);
+	if ((level & G_LOG_LEVEL_DEBUG) != 0 || !lattice_log_level_enabled(level))
 		return;
 	lattice_tui_set_status(self, message);
 }
@@ -1352,6 +1353,7 @@ tui_run(
 	set_escdelay(25);
 	initscr();
 	log_handler = g_log_set_default_handler(on_log, self);
+	lattice_log_set_stderr(FALSE);
 	raw();
 	noecho();
 	nonl();
@@ -1405,6 +1407,7 @@ tui_run(
 	lattice_tui_voice_shutdown(self);
 	endwin();
 	g_log_set_default_handler(log_handler, NULL);
+	lattice_log_set_stderr(TRUE);
 
 	g_signal_handler_disconnect(app, theme_id);
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

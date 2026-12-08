@@ -154,6 +154,34 @@ test_structure_css(void)
 	g_assert_null(strstr(css, "#"));
 }
 
+/* ui.font / ui.monospace_font: rules only for set, plain family names. */
+static void
+test_font_css(void)
+{
+	const struct { const gchar *font; const gchar *mono; const gchar *css; } cases[] = {
+		{ NULL, NULL, "" },
+		{ "", "  ", "" },
+		{ "Inter 11", NULL, "window { font-family: \"Inter\"; font-size: 11pt; }\n" },
+		{ "Noto Sans 10.5", "", "window { font-family: \"Noto Sans\"; font-size: 10.5pt; }\n" },
+		{ "Cantarell", NULL, "window { font-family: \"Cantarell\"; }\n" },
+		{ NULL, "JetBrains Mono 10",
+		  ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"JetBrains Mono\"; }\n" },
+		/* hostile values never reach the CSS */
+		{ "Evil\"; } * { color: red; /*", NULL, "" },
+		{ "x{}", "mono;", "" },
+		{ "Inter 999", NULL, "window { font-family: \"Inter 999\"; }\n" },
+		{ "\xff\xfe", NULL, "" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *css = lattice_theme_get_font_css(cases[i].font, cases[i].mono);
+
+		g_assert_cmpstr(css, ==, cases[i].css);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -164,5 +192,6 @@ main(
 	g_test_add_func("/theme/color-parsing", test_color_parsing);
 	g_test_add_func("/theme/user-themes", test_user_themes);
 	g_test_add_func("/theme/structure-css", test_structure_css);
+	g_test_add_func("/theme/font-css", test_font_css);
 	return g_test_run();
 }
