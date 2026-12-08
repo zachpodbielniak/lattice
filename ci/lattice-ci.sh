@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# lattice-ci.sh - the CI jobs, one function each, shared by Forgejo and GitLab
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: ci/lattice-ci.sh <job>
+#
+# Jobs (run from the repository root, inside the Fedora image built from
+# ci/Containerfile, or a plain registry.fedoraproject.org/fedora:latest
+# where `deps` installs the same packages first):
+#
+#   deps          install the build packages (make list-deps DISTRO=fedora)
+#                 plus the CI extras; a no-op in the prebuilt image
+#   submodules    git submodule update --init --recursive
+#   build-tests   make clean all, make tests            (zero warnings)
+#   sanitizers    make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
+#   no-toolkit    make GTK=0 TUI=0 clean lib            (layering proof)
+#   checks        make layering-check docs-check gir gi-check
+#   screenshots   make screenshots (headless mutter; artifacts)
+#   tui-smoke     make tui-smoke (private tmux server)
+#   gui-smoke     make gui-smoke (headless mutter, mock homeserver)
+#   integration   make test-integration as an unprivileged user (rootless
+#                 podman inside the container; needs a runner that allows
+#                 nested user namespaces; pulls the pinned Synapse image)
+#
+# Every build job fails on any compiler warning (AGENTS.md: zero
+# warnings): the log is scanned for "warning:".
+#
+# Examples:
+#   ci/lattice-ci.sh deps && ci/lattice-ci.sh submodules && ci/lattice-ci.sh build-tests
+#   podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh sanitizers
+
+set -euo pipefail
+
+# The packages CI needs beyond the build: headless GUI runs, the terminal
+# smoke test, gi-check, fonts for screenshots, nested podman.
+readonly -a CI_EXTRA_PACKAGES=(
+	mutter dbus-daemon mesa-dri-drivers mesa-libEGL tmux python3-gobject git findutils procps-ng which
+	shadow-utils util-linux podman fuse-overlayfs slirp4netns passt curl openssl
+	dejavu-sans-fonts dejavu-sans-mono-fonts google-noto-color-emoji-fonts
+)
+
+# The marker the prebuilt image (ci/Containerfile) leaves behind.
+readonly IMAGE_MARKER="/etc/lattice-ci-image"
+
+readonly LOG_DIR="ci-logs"
+
+usage () {
+	echo 'lattice-ci.sh requires 1 positional argument'
+	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|integration>'
+	exit 2
+}
+
+ncpu () {
+	nproc 2>/dev/null || echo 2
+}
+
+# run_logged: runs "$@" with its output in ci-logs/<name>.log and on
+# stdout, then fails if the compiler warned anywhere in it.
+run_logged () {
+	if [[ $# -lt 2 ]]
+	then
+		echo 'run_logged() requires a log name and a command'
+		exit 2
+	fi
+
+	local name="${1}"
+	shift
+	local log="${LOG_DIR}/${name}.log"
+
+	mkdir -p "${LOG_DIR}"
+	"$@" 2>&1 | tee "${log}"
+	if grep -nE '(^|[^-])warning:' "${log}" | grep -v 'g-ir-scanner' > "${LOG_DIR}/${name}.warnings"
+	then
+		echo "lattice-ci: ${name}: compiler warnings (zero-warnings policy):" >&2
+		cat "${LOG_DIR}/${name}.warnings" >&2
+		exit 1
+	fi
+	rm -f "${LOG_DIR}/${name}.warnings"
+}
+
+job_deps () {
+	if [[ -e "${IMAGE_MARKER}" ]]
+	then
+		echo "lattice-ci: prebuilt image, packages already installed"
+		return 0
+	fi
+	local -a build_packages
+
+	dnf -y install make bash
+	read -r -a build_packages <<< "$(make -s list-deps DISTRO=fedora)"
+	dnf -y install "${build_packages[@]}" "${CI_EXTRA_PACKAGES[@]}"
+	dnf clean all
+}
+
+job_submodules () {
+	git config --global --add safe.directory '*'
+	git submodule sync --recursive
+	git submodule update --init --recursive
+}
+
+job_build_tests () {
+	run_logged build make clean all -j"$(ncpu)"
+	run_logged tests make tests -j"$(ncpu)"
+}
+
+job_sanitizers () {
+	run_logged sanitizers make DEBUG=1 ASAN=1 UBSAN=1 clean all tests -j"$(ncpu)"
+}
+
+job_no_toolkit () {
+	run_logged no-toolkit make GTK=0 TUI=0 clean lib -j"$(ncpu)"
+	# a toolkit-free library: nothing from GTK, libadwaita or ncurses linked in
+	if ldd build/release/liblattice-1.0.so.* | grep -E 'libgtk|libadwaita|libncurses'
+	then
+		echo "lattice-ci: liblattice links a toolkit" >&2
+		exit 1
+	fi
+}
+
+job_checks () {
+	run_logged checks-build make all -j"$(ncpu)"
+	make layering-check
+	make docs-check
+	run_logged gir make gir
+	make gi-check
+}
+
+job_screenshots () {
+	run_logged screenshots-build make all -j"$(ncpu)"
+	make screenshots
+}
+
+job_tui_smoke () {
+	run_logged tui-smoke-build make all -j"$(ncpu)"
+	make tui-smoke
+}
+
+job_gui_smoke () {
+	run_logged gui-smoke-build make all -j"$(ncpu)"
+	make gui-smoke
+}
+
+# The integration test refuses root podman (rootless only), so it runs
+# as an unprivileged user with its own subordinate ids.
+job_integration () {
+	local user="lattice-ci"
+
+	run_logged integration-build make all integration-bin -j"$(ncpu)"
+	if [[ "$(id -u)" -ne 0 ]]
+	then
+		make test-integration
+		return 0
+	fi
+	if ! id "${user}" > /dev/null 2>&1
+	then
+		useradd --create-home "${user}"
+	fi
+	if ! grep -q "^${user}:" /etc/subuid
+	then
+		echo "${user}:200000:65536" >> /etc/subuid
+		echo "${user}:200000:65536" >> /etc/subgid
+	fi
+	chown -R "${user}:${user}" .
+	install -d -o "${user}" -g "${user}" -m 0700 "/tmp/${user}-runtime"
+	runuser -u "${user}" -- env HOME="/home/${user}" XDG_RUNTIME_DIR="/tmp/${user}-runtime" make test-integration
+}
+
+main () {
+	if [[ $# -ne 1 ]]
+	then
+		usage
+	fi
+
+	local job="${1}"
+
+	case "${job}" in
+		deps) job_deps ;;
+		submodules) job_submodules ;;
+		build-tests) job_build_tests ;;
+		sanitizers) job_sanitizers ;;
+		no-toolkit) job_no_toolkit ;;
+		checks) job_checks ;;
+		screenshots) job_screenshots ;;
+		tui-smoke) job_tui_smoke ;;
+		gui-smoke) job_gui_smoke ;;
+		integration) job_integration ;;
+		*) usage ;;
+	esac
+}
+
+main "$@"

@@ -1,0 +1,41 @@
+# ci/Containerfile - the Fedora image lattice's CI runs in
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Everything `make list-deps DISTRO=fedora` names (the build packages,
+# kept in one place: tools/lattice-install-deps.sh), plus what the
+# headless jobs need (mutter, dbus-daemon, Mesa for a software EGL,
+# fonts), tmux for the terminal smoke test, python3-gobject for gi-check,
+# and podman for the opt-in integration job.  podman-compatible; build it
+# from the repository root:
+#
+#   podman build -f ci/Containerfile -t lattice-ci .
+#   podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh build-tests
+#
+# The integration job additionally needs nested rootless podman, e.g.
+#   podman run --rm --privileged --device /dev/fuse -v "$PWD:/src:Z" -w /src lattice-ci \
+#       ci/lattice-ci.sh integration
+# (see docs/development/ci.org).
+
+FROM registry.fedoraproject.org/fedora:latest
+
+WORKDIR /opt/lattice-ci
+COPY Makefile ./
+COPY tools/lattice-install-deps.sh tools/
+COPY ci/lattice-ci.sh ci/
+
+# `deps` reads the package list from the Makefile and installs the CI
+# extras; the marker tells later runs the image is complete.
+RUN dnf -y install make bash \
+ && bash ci/lattice-ci.sh deps \
+ && printf 'lattice CI image\n' > /etc/lattice-ci-image \
+ && rm -rf /opt/lattice-ci
+
+# Rootless podman inside the container (the integration job runs as an
+# unprivileged user with its own subordinate ids).
+RUN useradd --create-home lattice-ci \
+ && printf 'lattice-ci:200000:65536\n' > /etc/subuid \
+ && printf 'lattice-ci:200000:65536\n' > /etc/subgid
+
+WORKDIR /src
