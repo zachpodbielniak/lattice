@@ -134,12 +134,19 @@ PIXBUF ?= $(shell pkg-config --exists $(PIXBUF_PKG_DEPS) 2>/dev/null && echo 1 |
 QRENCODE_PKG_DEPS = libqrencode
 QRENCODE ?= $(shell pkg-config --exists $(QRENCODE_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
-OPT_PKG_DEPS = $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
+# ZBAR=0|1  QR code decoding for verification (zbar, binary mode):
+#           scanning the other side's code from an image file or a camera
+#           frame; without it only showing a code and emoji are offered.
+ZBAR_PKG_DEPS = zbar
+ZBAR ?= $(shell pkg-config --exists $(ZBAR_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+
+OPT_PKG_DEPS = $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(ZBAR)),$(ZBAR_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
                $(if $(filter 1,$(ARCHIVE)),$(ARCHIVE_PKG_DEPS))
 OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG_DEPS) 2>/dev/null)) \
                $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
                $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1) \
                $(if $(filter 1,$(QRENCODE)),-DLATTICE_HAVE_QRENCODE=1) \
+               $(if $(filter 1,$(ZBAR)),-DLATTICE_HAVE_ZBAR=1) \
                $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1)
 OPT_LIBS    := $(shell pkg-config --libs $(OPT_PKG_DEPS) 2>/dev/null)
 
@@ -164,9 +171,23 @@ GTK ?= $(shell pkg-config --exists $(GTK_PKG_DEPS) 2>/dev/null && echo 1 || echo
 TUI_PKG_DEPS = ncursesw
 TUI ?= $(shell pkg-config --exists $(TUI_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
-CLIENT_PKG_DEPS = $(if $(filter 1,$(GTK)),$(GTK_PKG_DEPS)) $(if $(filter 1,$(TUI)),$(TUI_PKG_DEPS))
+# GST=0|1  the GTK frontend's "Scan with camera" (GStreamer: a camera
+#          source into an appsink; frames are decoded by liblattice, or by
+#          gst-plugins-bad's `zbar` element in binary mode when it is
+#          installed).  Needs GTK=1; auto-detected.  Without it the
+#          verification dialog offers "Scan from image file" only.
+GST_PKG_DEPS = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+ifeq ($(GTK),1)
+    GST ?= $(shell pkg-config --exists $(GST_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+else
+    GST := 0
+endif
+
+CLIENT_PKG_DEPS = $(if $(filter 1,$(GTK)),$(GTK_PKG_DEPS)) $(if $(filter 1,$(TUI)),$(TUI_PKG_DEPS)) \
+                  $(if $(filter 1,$(GST)),$(GST_PKG_DEPS))
 CLIENT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CLIENT_PKG_DEPS) 2>/dev/null)) \
-                  $(if $(filter 1,$(GTK)),-DLATTICE_HAVE_GTK=1) $(if $(filter 1,$(TUI)),-DLATTICE_HAVE_TUI=1)
+                  $(if $(filter 1,$(GTK)),-DLATTICE_HAVE_GTK=1) $(if $(filter 1,$(TUI)),-DLATTICE_HAVE_TUI=1) \
+                  $(if $(filter 1,$(GST)),-DLATTICE_HAVE_GST=1)
 CLIENT_LIBS    := $(shell pkg-config --libs $(CLIENT_PKG_DEPS) 2>/dev/null)
 
 # ── Library and binary names ───────────────────────────────────────────
