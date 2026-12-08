@@ -119,6 +119,10 @@ A video call in the demo (test-pattern video, no camera or network: =lattice --d
 
 [[file:docs/screenshots/tui-call.png]]
 
+The browser frontend (=lattice --demo --backend web=, served on 127.0.0.1 behind a per-launch token; [[file:docs/frontends/web.org][web.org]]):
+
+[[file:docs/screenshots/web-chat-demo.png]]
+
 The terminal's verification overlay (SAS emoji):
 
 [[file:docs/screenshots/tui-verification.png]]
@@ -178,6 +182,7 @@ make test-integration                  # opt-in: E2EE against a real Synapse in 
 ci/lattice-ci.sh build-tests           # one CI job by hand (Forgejo and GitLab run the same script; docs/development/ci.org)
 ./build/release/lattice                # GTK frontend: sign in (falls back to the TUI with no display)
 ./build/release/lattice --backend tui  # terminal frontend
+./build/release/lattice --backend web  # browser frontend on 127.0.0.1 (prints a one-time link)
 ./build/release/lattice --generate-yaml-config > ~/.config/lattice/config.yaml
 #+end_src
 

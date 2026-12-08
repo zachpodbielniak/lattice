@@ -28,13 +28,14 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =gi-check= | run =tests/gi/gi-smoke.py= against the typelib with python3-gobject, a scratch =HOME= / =XDG_CONFIG_HOME= under =build/= and no display |
 | =config-files= | regenerate =data/default-config.yaml= and =docs/configuration/options.org= from the schema |
 | =emoji-table= | regenerate =src/render/lattice-emoji-table.c= from =data/emoji/= with =tools/lattice-gen-emoji-table.sh= (needs =yq= v4, =gawk=, =iconv=; deterministic, see [[file:../rendering/index.org][rendering]]) |
-| =layering-check= | fail if =clients/= uses matrix-glib or =LATTICE_COMPILATION=, or =src/= includes a toolkit |
+| =layering-check= | fail if =clients/= uses matrix-glib or =LATTICE_COMPILATION=, =src/= includes a toolkit or htmx-glib, or =clients/web/= includes a GTK or curses header |
 | =docs-check= | fail if a public header's file name appears nowhere under =docs/= |
 | =check-submodules= | warn when a submodule is not at the recorded commit |
 | =screenshots= | render =docs/screenshots/*.png= on a private headless display and the TUI capture =docs/screenshots/tui-chat-demo.txt= in a private tmux (see [[file:screenshots.org][screenshots.org]]) |
 | =test-integration= | the E2EE integration test against a real Synapse in a throwaway rootless podman container on 127.0.0.1 (=tools/lattice-integration.sh=; opt-in, pulls the pinned image once; =INTEGRATION_ARGS=--dry-run= prints the commands; see [[file:integration.org][integration.org]]) |
 | =integration-bin= | build =build/<type>/tests/integration/test-synapse= only (no container, no network) |
 | =tui-smoke= | drive =lattice --demo --backend tui= in a private tmux and check what it draws (opt-in; needs tmux) |
+| =web-smoke= | drive =lattice --demo --backend web= on an ephemeral loopback port with =curl= (token, Host, CSRF, a send round-trip) and, with =WEBKIT=1=, render =docs/screenshots/web-chat-demo.png= in a WebKitGTK view on the private headless display (=tools/lattice-web-smoke.sh=; opt-in; see [[file:../frontends/web.org][web.org]]) |
 | =version= | print the version from =config.mk= |
 | =run= | build and run =lattice $(ARGS)= on *your* display; interactive use by a human only |
 | =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured) |
@@ -50,6 +51,8 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 |--------+---------+--------|
 | =GTK=0= or =GTK=1= | 1 if =gtk4= and =libadwaita-1= are found by pkg-config | build the GTK frontend (=-DLATTICE_HAVE_GTK=1=) |
 | =TUI=0= or =TUI=1= | 1 if =ncursesw= is found | build the terminal frontend (=-DLATTICE_HAVE_TUI=1=) |
+| =WEB=0= or =WEB=1= | 1 if =deps/htmx-glib= is checked out and =glib-compile-resources= exists | build the browser frontend (=-DLATTICE_HAVE_WEB=1=): =deps/htmx-glib= as a static archive (release, sanitizers off, lattice's hardening flags) linked into the binary only, =data/web/= compiled in as a GResource; no package beyond liblattice's own |
+| =WEBKIT=0= or =WEBKIT=1= | 1 if =webkitgtk-6.0= and =gtk4= are found | build =tools/lattice-web-shot.c= for =make web-smoke='s screenshot (a build tool, never linked into lattice; Fedora =webkitgtk6.0-devel=) |
 | =GIR=0= or =GIR=1= | 1 if =g-ir-scanner= exists, forced 0 under =ASAN= / =UBSAN= | build the GIR and typelib |
 | =LUA=0= or =LUA=1= | 1 if =luajit= is found by pkg-config | Lua plugins on LuaJIT (=-DLATTICE_HAVE_LUA=1=); without it Lua plugins fail with =LATTICE_ERROR_NOT_SUPPORTED= |
 | =SUET=0= or =SUET=1= | 1 if =libffi=, =gmodule-2.0= and =girepository-2.0= are found | Tallow plugins on suet (=-DLATTICE_HAVE_SUET=1=): builds =deps/tallow='s runtime and VM archives and links them into liblattice |

@@ -1,0 +1,348 @@
+/* lattice.css - the web frontend's layout
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Structure only: every colour is one of the palette's custom properties,
+ * which /theme.css defines from the active lattice theme
+ * (lattice_theme_get_web_css()), so a theme colours GTK, the terminal and
+ * the browser alike.
+ */
+
+* { box-sizing: border-box; }
+
+html, body {
+	height: 100%;
+	margin: 0;
+}
+
+body {
+	background: var(--window-bg-color);
+	color: var(--window-fg-color);
+	font-family: system-ui, sans-serif;
+	font-size: 15px;
+	line-height: 1.45;
+}
+
+a { color: var(--lattice-link); }
+
+button, input, textarea {
+	font: inherit;
+	color: var(--view-fg-color);
+	background: var(--view-bg-color);
+	border: 1px solid var(--lattice-dim-fg);
+	border-radius: 6px;
+	padding: 0.35em 0.7em;
+}
+
+button {
+	cursor: pointer;
+	background: var(--accent-bg-color);
+	color: var(--accent-fg-color);
+	border-color: var(--accent-bg-color);
+}
+
+button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visible {
+	outline: 2px solid var(--accent-color);
+	outline-offset: 1px;
+}
+
+.htmx-indicator { opacity: 0; }
+.htmx-request .htmx-indicator, .htmx-request.htmx-indicator { opacity: 1; }
+
+/* ── the two panes ─────────────────────────────────────────────────── */
+
+.app {
+	display: grid;
+	grid-template-columns: 18rem 1fr;
+	height: 100vh;
+}
+
+.sidebar {
+	display: flex;
+	flex-direction: column;
+	background: var(--sidebar-bg-color);
+	color: var(--sidebar-fg-color);
+	border-right: 1px solid var(--headerbar-bg-color);
+	min-height: 0;
+}
+
+.brand {
+	font-size: 1.1rem;
+	margin: 0;
+	padding: 0.8rem 1rem;
+	background: var(--headerbar-bg-color);
+	color: var(--headerbar-fg-color);
+}
+
+.rooms-holder { flex: 1; min-height: 0; overflow-y: auto; }
+
+.rooms ul { list-style: none; margin: 0; padding: 0.3rem; }
+
+.room a {
+	display: grid;
+	grid-template-columns: 1fr auto auto;
+	grid-template-areas: "name lock badge" "last last badge";
+	gap: 0 0.4rem;
+	padding: 0.45rem 0.6rem;
+	border-radius: 8px;
+	color: inherit;
+	text-decoration: none;
+}
+
+.room a:hover { background: var(--card-bg-color); }
+.room.selected a { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+.room-name { grid-area: name; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-last { grid-area: last; color: var(--lattice-dim-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.88em; }
+.room.selected .room-last { color: inherit; opacity: 0.8; }
+.room-lock { grid-area: lock; font-size: 0.8em; }
+.room.unread .room-name { font-weight: 800; }
+
+/* unread badges are bold, like GTK's .lattice-unread-badge */
+.badge {
+	grid-area: badge;
+	align-self: center;
+	min-width: 1.6em;
+	padding: 0 0.45em;
+	border-radius: 999px;
+	text-align: center;
+	font-weight: 700;
+	font-size: 0.8em;
+	background: var(--lattice-dim-fg);
+	color: var(--window-bg-color);
+}
+
+.badge.highlight { background: var(--destructive-bg-color); color: var(--accent-fg-color); }
+
+.rooms .empty { padding: 1rem; color: var(--lattice-dim-fg); }
+
+.status {
+	display: flex;
+	flex-direction: column;
+	padding: 0.5rem 1rem;
+	font-size: 0.85em;
+	color: var(--lattice-dim-fg);
+	border-top: 1px solid var(--headerbar-bg-color);
+}
+
+.status .notice { color: var(--sidebar-fg-color); overflow-wrap: anywhere; }
+
+.logout { padding: 0.4rem 1rem 0.8rem; }
+
+.linkish {
+	background: none;
+	border: none;
+	padding: 0;
+	color: var(--lattice-link);
+	text-decoration: underline;
+}
+
+/* ── the chat pane ─────────────────────────────────────────────────── */
+
+.chat-holder { min-width: 0; min-height: 0; }
+
+.chat {
+	display: flex;
+	flex-direction: column;
+	height: 100vh;
+	background: var(--view-bg-color);
+	color: var(--view-fg-color);
+}
+
+.chat .placeholder { margin: auto; color: var(--lattice-dim-fg); }
+
+.chat-header {
+	padding: 0.6rem 1.2rem;
+	background: var(--headerbar-bg-color);
+	color: var(--headerbar-fg-color);
+}
+
+.chat-header h2 { display: inline; font-size: 1.05rem; margin: 0 0.6rem 0 0; }
+.chat-header .encrypted { font-size: 0.8em; color: var(--success-color); }
+.chat-header .topic { margin: 0.2rem 0 0; font-size: 0.85em; color: var(--lattice-dim-fg); }
+
+.chat-body { flex: 1; min-height: 0; overflow-y: auto; }
+
+.timeline ol {
+	list-style: none;
+	margin: 0 auto;
+	padding: 0.6rem 1.2rem 1rem;
+	max-width: 60rem;
+}
+
+.timeline li { position: relative; }
+
+.day, .unread-marker {
+	display: flex;
+	align-items: center;
+	gap: 0.8rem;
+	margin: 1rem 0 0.4rem;
+	font-size: 0.8em;
+	font-weight: 700;
+	color: var(--lattice-dim-fg);
+}
+
+.day::before, .day::after, .unread-marker::before, .unread-marker::after {
+	content: "";
+	flex: 1;
+	border-top: 1px solid var(--lattice-dim-fg);
+	opacity: 0.5;
+}
+
+.unread-marker { color: var(--accent-color); }
+
+.state {
+	text-align: center;
+	font-size: 0.85em;
+	color: var(--lattice-dim-fg);
+	margin: 0.3rem 0;
+}
+
+.security-warning {
+	margin: 0.8rem 0;
+	padding: 0.6rem 0.8rem;
+	border-left: 3px solid var(--warning-color);
+	color: var(--warning-color);
+}
+
+.security-warning span { display: block; }
+
+/* run grouping: a header on the first message of a run only */
+.msg { padding: 0.1rem 0 0.1rem 4.2rem; }
+.msg.run-start { margin-top: 0.8rem; }
+.msg-head { margin-left: -4.2rem; padding-left: 4.2rem; }
+.sender { font-weight: 700; margin-right: 0.5rem; }
+.sender.own { color: var(--accent-color); }
+.msg .time { font-size: 0.78em; color: var(--lattice-dim-fg); }
+.msg .gutter { position: absolute; left: 0; top: 0.35rem; width: 3.8rem; text-align: right; opacity: 0; }
+.msg:hover .gutter { opacity: 1; }
+
+.hue-0 { color: color-mix(in srgb, hsl(4 70% 55%) 80%, var(--view-fg-color)); }
+.hue-1 { color: color-mix(in srgb, hsl(30 80% 50%) 80%, var(--view-fg-color)); }
+.hue-2 { color: color-mix(in srgb, hsl(50 75% 45%) 80%, var(--view-fg-color)); }
+.hue-3 { color: color-mix(in srgb, hsl(120 45% 45%) 80%, var(--view-fg-color)); }
+.hue-4 { color: color-mix(in srgb, hsl(175 60% 40%) 80%, var(--view-fg-color)); }
+.hue-5 { color: color-mix(in srgb, hsl(210 70% 55%) 80%, var(--view-fg-color)); }
+.hue-6 { color: color-mix(in srgb, hsl(265 60% 62%) 80%, var(--view-fg-color)); }
+.hue-7 { color: color-mix(in srgb, hsl(320 60% 58%) 80%, var(--view-fg-color)); }
+
+.body { overflow-wrap: anywhere; }
+.body .content p { margin: 0.1rem 0; }
+.body .content pre, .body .content code {
+	background: var(--card-bg-color);
+	border-radius: 4px;
+	padding: 0 0.25em;
+}
+.body .content pre { padding: 0.5rem 0.7rem; overflow-x: auto; }
+.body .content blockquote { margin: 0.2rem 0; padding-left: 0.7rem; border-left: 3px solid var(--lattice-dim-fg); }
+.body .content a[href^="https://matrix.to/"] {
+	background: var(--lattice-mention-bg);
+	border-radius: 999px;
+	padding: 0 0.4em;
+	text-decoration: none;
+}
+.body .content span[data-mx-spoiler] { background: var(--view-fg-color); color: transparent; }
+.body .content span[data-mx-spoiler]:hover { color: var(--view-bg-color); }
+.body .big-emoji { font-size: 2.2em; }
+.body.notice { color: var(--lattice-dim-fg); }
+.body.emote { font-style: italic; }
+.body .media { color: var(--accent-color); }
+.body .dim, .meta .dim { color: var(--lattice-dim-fg); font-style: italic; }
+.error { color: var(--error-color); }
+
+.reply-quote {
+	margin: 0.1rem 0 0.2rem;
+	padding: 0.1rem 0.6rem;
+	border-left: 3px solid var(--accent-color);
+	color: var(--lattice-dim-fg);
+	font-size: 0.9em;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.meta { font-size: 0.78em; display: flex; gap: 0.5em; }
+.meta:empty { display: none; }
+.trust.verified { color: var(--success-color); }
+.trust.warning { color: var(--warning-color); }
+
+.reactions { display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.2rem 0; }
+
+.reaction {
+	background: var(--card-bg-color);
+	color: var(--card-fg-color);
+	border: 1px solid var(--lattice-dim-fg);
+	border-radius: 999px;
+	padding: 0 0.6em;
+	font-size: 0.85em;
+}
+
+.reaction.mine { border-color: var(--accent-color); background: var(--lattice-mention-bg); font-weight: 700; }
+
+.actions {
+	position: absolute;
+	right: 0;
+	top: -0.6rem;
+	display: none;
+	gap: 0.2rem;
+	padding: 0.15rem;
+	background: var(--popover-bg-color);
+	border-radius: 6px;
+}
+
+.msg:hover .actions, .msg:focus-within .actions { display: flex; }
+
+.act {
+	background: transparent;
+	color: var(--popover-fg-color);
+	border: none;
+	padding: 0.1em 0.5em;
+	font-size: 0.85em;
+}
+
+.act:hover { background: var(--card-bg-color); }
+
+.typing { min-height: 1.3em; padding: 0 1.2rem; font-size: 0.8em; color: var(--lattice-dim-fg); }
+
+.chat-foot { padding: 0 1.2rem 1rem; }
+
+.composer {
+	display: grid;
+	grid-template-columns: 1fr auto;
+	gap: 0.3rem 0.6rem;
+	max-width: 60rem;
+	margin: 0 auto;
+}
+
+.composer .mode, .composer .composer-notice {
+	grid-column: 1 / -1;
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	font-size: 0.85em;
+	color: var(--lattice-dim-fg);
+}
+
+.composer textarea { resize: vertical; min-height: 2.6em; }
+
+/* ── gates: the token, the lock, the passphrase, sign-in ───────────── */
+
+.gate {
+	max-width: 28rem;
+	margin: 12vh auto;
+	padding: 1.6rem;
+	background: var(--card-bg-color);
+	color: var(--card-fg-color);
+	border-radius: 12px;
+}
+
+.gate h1 { margin-top: 0; font-size: 1.4rem; }
+.gate form { display: flex; flex-direction: column; gap: 0.8rem; }
+.gate label { display: flex; flex-direction: column; gap: 0.2rem; }
+.gate .dim { color: var(--lattice-dim-fg); font-size: 0.85em; }
+
+@media (max-width: 760px) {
+	.app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+	.sidebar { max-height: 35vh; }
+	.chat { height: 65vh; }
+}

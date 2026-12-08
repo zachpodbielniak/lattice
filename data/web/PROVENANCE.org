@@ -1,0 +1,33 @@
+#+title: Provenance of data/web
+#+description: Where the web frontend's static files come from, and their licences
+#+authors: Zach Podbielniak
+#+created: 2026-12-08
+
+* Files
+
+| File | Origin | Licence |
+|------+--------+---------|
+| =htmx.min.js= | htmx 2.0.4 (https://htmx.org), the unmodified minified release, copied from the copy vendored in libresearch (=data/web/htmx.min.js=) | BSD Zero Clause (0BSD), below |
+| =lattice.js= | written for lattice | AGPL-3.0-or-later |
+| =lattice.css= | written for lattice | AGPL-3.0-or-later |
+| =lattice-web.gresource.xml= | written for lattice | AGPL-3.0-or-later |
+
+=htmx.min.js= SHA-256: =e209dda5c8235479f3166defc7750e1dbcd5a5c1808b7792fc2e6733768fb447=. It is compiled into the =lattice= binary (GResource) and served from =/static/htmx.min.js=; the page never loads anything from a CDN. Replacing it is a deliberate change: check the version string (=version:"2.0.4"=), record the new hash here and run =make web-smoke=.
+
+* htmx licence (0BSD)
+
+#+begin_example
+Zero-Clause BSD
+=============
+
+Permission to use, copy, modify, and/or distribute this software for
+any purpose with or without fee is hereby granted.
+
+THE SOFTWARE IS PROVIDED “AS IS” AND THE AUTHOR DISCLAIMS ALL
+WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY
+DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER
+IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING
+OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+#+end_example

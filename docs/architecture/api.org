@@ -22,6 +22,7 @@
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
+| =lattice-net.h= | =src/util/= | address checks for local listeners (the web frontend): =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()= (the DNS-rebinding guard), =lattice_net_format_origin()= |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=): =lattice_editor_get_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
@@ -222,12 +223,13 @@ Final =GObject=. Properties: =nick=, =label=, =variant=. =LatticeThemeVariant=: 
 | =lattice_theme_get_missing_colors(self)= | transfer full strv: required colours not defined |
 | =lattice_theme_get_required_colors()= | transfer none strv: the complete palette's names |
 | =lattice_theme_get_structure_css()= | transfer none: CSS for lattice's own widgets, named colours only |
+| =lattice_theme_get_web_css(self, font, monospace_font)= | transfer full: the palette for a browser, one CSS custom property per required colour (=--window-bg-color: #242424;=) on =:root= with =color-scheme=; =system= is the light palette plus the dark one under =@media (prefers-color-scheme: dark)=; colours a partial palette lacks come from the built-in palette of its variant; fonts as =lattice_theme_get_font_css()= checks them, on =body= and =code, pre, kbd=. The web frontend serves it as =/theme.css= |
 
 Details: [[file:../themes/index.org][themes]].
 
 * lattice-backend.h — LatticeBackend
 
-Abstract =GObject= (=G_DECLARE_DERIVABLE_TYPE=). Class vfuncs: =get_name= (required), =get_aliases=, =get_description=, =is_available=, =run= (required); =padding[8]= reserved.
+Abstract =GObject= (=G_DECLARE_DERIVABLE_TYPE=). Class vfuncs: =get_name= (required), =get_aliases=, =get_description=, =is_available=, =run= (required), =get_explicit_only=; =padding[7]= reserved.
 
 | Function | Notes |
 |----------+-------|
@@ -237,6 +239,7 @@ Abstract =GObject= (=G_DECLARE_DERIVABLE_TYPE=). Class vfuncs: =get_name= (requi
 | =lattice_backend_matches(self, name)= | case-insensitive match on name or any alias |
 | =lattice_backend_is_available(self, error)= | =TRUE= when the vfunc is unset |
 | =lattice_backend_run(self, app, argc, argv)= | exit status; =1= and a critical when =run= is unset |
+| =lattice_backend_get_explicit_only(self)= | =TRUE= for a backend that runs only when named and is never the fallback for an unavailable default (the web frontend, which opens a port); =FALSE= when the vfunc is unset |
 
 * lattice-backend-registry.h — LatticeBackendRegistry
 
@@ -258,6 +261,17 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 | =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
+
+* lattice-net.h — address checks for local listeners
+
+Pure parsing (=GInetAddress=); nothing resolves a name or opens a socket. Used by the web frontend ([[file:../frontends/web.org][web.org]], [[file:../security/web-frontend.org][web-frontend security]]); tests: =tests/test-net.c=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_net_address_is_loopback(address)= | =localhost=, 127.0.0.0/8 or =::1=; any other name, a wildcard, =NULL= or junk is =FALSE= |
+| =lattice_net_address_is_wildcard(address)= | =0.0.0.0= or =::= |
+| =lattice_net_host_is_allowed(host, listen_address, port)= | whether a request's =Host= names the listener: exactly =host:port= or =[v6]:port= (decimal port, no leading zero, no userinfo, path, spaces or control characters, at most =LATTICE_NET_MAX_HOST= bytes); the host an IP literal or =localhost=, never another name (DNS rebinding); a loopback listener accepts loopback literals and =localhost=, one on a specific address that address only, a wildcard listener any literal |
+| =lattice_net_format_origin(address, port)= | transfer full: =http://127.0.0.1:8765=, =http://[::1]:8765=; a wildcard is shown as its family's loopback address |
 
 * lattice-editor.h — the external editor
 

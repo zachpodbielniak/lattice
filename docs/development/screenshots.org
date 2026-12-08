@@ -93,3 +93,7 @@ It opens a window, so the Makefile only ever starts it through =tools/lattice-he
 | =tui-voice.png= | the direct chat with Alice: voice messages with their waveform and duration |
 
 Build dependency (Fedora): =vte291-gtk4-devel=. It is optional: without it, =make screenshots= writes only the text captures.
+
+* The web frontend
+
+=make web-smoke= renders =web-chat-demo.png=: =lattice --demo --backend web= on an ephemeral loopback port, after a message sent by the smoke test, loaded in a WebKitGTK view (=tools/lattice-web-shot.c=, an ephemeral network session that writes nothing to disk) on the private headless display at 1280x800. The login link reaches the tool through =$LATTICE_WEB_SHOT_URL=, never its command line. Build dependency (Fedora): =webkitgtk6.0-devel=; without it the smoke test runs and the screenshot is skipped. See [[file:../frontends/web.org][web.org]].

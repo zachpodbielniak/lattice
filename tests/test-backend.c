@@ -18,6 +18,7 @@ struct _TestFake
 	gchar          *name;
 	gchar         **aliases;
 	gboolean        available;
+	gboolean        explicit_only;
 	gint            runs;
 };
 
@@ -46,6 +47,13 @@ fake_available(
 		return TRUE;
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND, "fake: no display");
 	return FALSE;
+}
+
+static gboolean
+fake_explicit_only(
+	LatticeBackend *b
+){
+	return TEST_FAKE(b)->explicit_only;
 }
 
 static gint
@@ -82,6 +90,7 @@ test_fake_class_init(
 	bk->get_aliases = fake_aliases;
 	bk->is_available = fake_available;
 	bk->run = fake_run;
+	bk->get_explicit_only = fake_explicit_only;
 }
 
 static void
@@ -320,6 +329,42 @@ test_app_unknown_theme(void)
 	g_assert_cmpstr(lattice_theme_get_nick(lattice_app_get_theme(app)), ==, "system");
 }
 
+/*
+ * An explicit-only backend (the web frontend opens a port) is chosen when
+ * named, and never as the fallback for a default that cannot run.
+ */
+static void
+test_explicit_only(void)
+{
+	g_autoptr(LatticeBackendRegistry) r = lattice_backend_registry_new();
+	g_autoptr(LatticeBackend) gtk = fake_new("gtk4", "gtk", FALSE);
+	g_autoptr(LatticeBackend) web = fake_new("web", "htmx", TRUE);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *notice = NULL;
+	LatticeBackend *chosen;
+
+	TEST_FAKE(web)->explicit_only = TRUE;
+	g_assert_true(lattice_backend_get_explicit_only(web));
+	g_assert_false(lattice_backend_get_explicit_only(gtk));
+	g_assert_true(lattice_backend_registry_register(r, gtk, NULL));
+	g_assert_true(lattice_backend_registry_register(r, web, NULL));
+
+	/* no display: the default cannot run, and the server is no fallback */
+	chosen = lattice_backend_registry_select(r, NULL, NULL, NULL, FALSE, &notice, &error);
+	g_assert_null(chosen);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND);
+	g_assert_null(notice);
+	g_clear_error(&error);
+
+	/* named, by name or alias, it runs */
+	chosen = lattice_backend_registry_select(r, "htmx", NULL, NULL, FALSE, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_true(chosen == web);
+	chosen = lattice_backend_registry_select(r, NULL, "web", NULL, FALSE, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_true(chosen == web);
+}
+
 int
 main(
 	int   argc,
@@ -330,6 +375,7 @@ main(
 	g_test_add_func("/backend/fallback-only-for-default", test_fallback_only_for_default);
 	g_test_add_func("/backend/errors", test_errors);
 	g_test_add_func("/backend/no-shadowing", test_no_shadowing);
+	g_test_add_func("/backend/explicit-only", test_explicit_only);
 	g_test_add_func("/app/selection", test_app_selection);
 	g_test_add_func("/app/theme", test_app_theme);
 	g_test_add_func("/app/unknown-theme", test_app_unknown_theme);

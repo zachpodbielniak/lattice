@@ -24,6 +24,11 @@ LatticeBackend *
 lattice_tui_backend_new(void);
 #endif
 
+#ifdef LATTICE_HAVE_WEB
+LatticeBackend *
+lattice_web_backend_new(void);
+#endif
+
 G_END_DECLS
 
 #endif /* LATTICE_CLIENTS_H */

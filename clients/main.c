@@ -27,7 +27,7 @@ static gboolean  opt_demo = FALSE;
 
 static GOptionEntry entries[] = {
 	{ "backend", 'b', 0, G_OPTION_ARG_STRING, &opt_backend,
-	  "Frontend to run: gtk4 (alias gtk) or tui", "NAME" },
+	  "Frontend to run: gtk4 (alias gtk), tui or web (alias htmx)", "NAME" },
 	{ "config", 'c', 0, G_OPTION_ARG_FILENAME, &opt_config,
 	  "Read configuration from PATH instead of searching", "PATH" },
 	{ "generate-yaml-config", 0, 0, G_OPTION_ARG_NONE, &opt_generate,
@@ -54,6 +54,7 @@ static const gchar description[] =
 	"  LATTICE_BACKEND=tui lattice           Choose the frontend from the environment\n"
 	"  lattice --list-plugins                Show which plugins load and what they may do\n"
 	"  lattice --demo --backend tui          Try the terminal client on the offline demo account\n"
+	"  lattice --backend web                 Serve the browser frontend on 127.0.0.1 (prints a link)\n"
 	"  LATTICE_DEMO=1 lattice                The same demo, chosen from the environment\n"
 	"\n"
 	"Configuration is read from the first of: --config, $LATTICE_CONFIG,\n"
@@ -157,6 +158,15 @@ register_builtin_backends(
 		g_autoptr(LatticeBackend) tui = lattice_tui_backend_new();
 
 		if (!lattice_backend_registry_register(registry, tui, &error))
+			g_warning("%s", error->message);
+		g_clear_error(&error);
+	}
+#endif
+#ifdef LATTICE_HAVE_WEB
+	{
+		g_autoptr(LatticeBackend) web = lattice_web_backend_new();
+
+		if (!lattice_backend_registry_register(registry, web, &error))
 			g_warning("%s", error->message);
 	}
 #endif

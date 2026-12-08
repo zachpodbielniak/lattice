@@ -22,6 +22,8 @@ What they are for:
 | =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | liblattice: event content and directory JSON, the SSO/OIDC loopback listener, composer Markdown | used |
 | =gtk4-devel=, =libadwaita-devel= | the GTK frontend (optional: =GTK=0=) | used |
 | =ncurses-devel= | the terminal frontend, =ncursesw= (optional: =TUI=0=) | used |
+| (none beyond the above) | the browser frontend =--backend web= on =deps/htmx-glib= (libsoup-3.0, json-glib-1.0; =glib-compile-resources= from =glib2-devel=; optional: =WEB=0=) | used |
+| =webkitgtk6.0-devel=, =curl= | =make web-smoke=: the curl checks and the headless WebKitGTK screenshot of the web frontend (build tools only, optional) | used |
 | =openssl-devel=, =sqlcipher-devel=, =cargo=, =rust= | matrix-glib (crypto, vodozemac shim, encrypted store) | used by matrix-glib |
 | =libsecret-devel= | the default secret store (=security.secret_backend: libsecret=), through matrix-glib | used |
 | =gdk-pixbuf2-devel= | image decoding for uploads: dimensions, BlurHash, =media.compress_images= (optional: =PIXBUF=0=; metadata stripping works without it) | used |

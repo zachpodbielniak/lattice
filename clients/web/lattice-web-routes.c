@@ -1,0 +1,858 @@
+/* lattice-web-routes.c - what the web frontend's requests do
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The routes behind the guard in lattice-web-backend.c.  Each one
+ * validates its inputs (ids are bounded, UTF-8, free of control
+ * characters, and must name a room the active account holds), hands the
+ * action to liblattice (LatticeChatController for send, reply, react,
+ * edit and cancel; LatticeAccountManager and LatticeAccount for sign-in;
+ * LatticeAppLock for unlocking) and answers with freshly rendered HTML.
+ *
+ * Plain form posts (sign-in, passphrase, unlock) answer 303 to the page
+ * (post, redirect, get), so a reload never posts a password twice.  A
+ * password or passphrase is copied out of the request once, handed to
+ * the library and wiped (htmx-glib wipes the request's own copies).
+ *
+ * This file also holds what liblattice asks a frontend for: the
+ * LatticeSecretPrompt (the passphrase gate) and the LatticeNotifier (a
+ * status line; the body only when notifications.show_content allows it,
+ * which the library decides before calling).
+ */
+
+#include "lattice-web-private.h"
+
+#include <string.h>
+
+/* The longest reaction key accepted (an emoji or a short text). */
+#define MAX_REACTION_KEY (64)
+
+/*
+ * lattice_web_valid_id:
+ *
+ * @value if it can be a room or event id: present, at most
+ * LATTICE_WEB_MAX_ID bytes, UTF-8, no control characters.  Whether it
+ * names anything is the library's question.
+ */
+const gchar *
+lattice_web_valid_id(
+	const gchar *value
+){
+	const gchar *p;
+
+	if (value == NULL || *value == '\0' || strlen(value) > LATTICE_WEB_MAX_ID || !g_utf8_validate(value, -1, NULL))
+		return NULL;
+	for (p = value; *p != '\0'; p++)
+	{
+		if ((guchar)*p < 0x20 || *p == 0x7f)
+			return NULL;
+	}
+	return value;
+}
+
+/* A request field from the form body, else the query. */
+static const gchar *
+param(
+	HtmxRequest *request,
+	const gchar *name
+){
+	const gchar *value;
+
+	value = htmx_request_get_form_value(request, name);
+	if (value == NULL)
+		value = htmx_request_get_query_param(request, name);
+	return value;
+}
+
+/* The room a request names, if the active account has it. */
+static const gchar *
+request_room(
+	LatticeWebBackend *self,
+	HtmxRequest       *request
+){
+	const gchar *room_id;
+
+	room_id = lattice_web_valid_id(param(request, "room"));
+	if (room_id == NULL || self->rooms == NULL || lattice_room_list_model_lookup(self->rooms, room_id) == NULL)
+		return NULL;
+	return room_id;
+}
+
+static HtmxResponse *
+not_found(void)
+{
+	HtmxResponse *response;
+
+	response = htmx_response_new_with_content("no such room");
+	htmx_response_set_status(response, 404);
+	htmx_response_set_content_type(response, "text/plain; charset=utf-8");
+	return response;
+}
+
+/*
+ * gated:
+ *
+ * Fragments are not served behind the gate (locked, asking for the
+ * passphrase, signed out): the page reloads and shows the gate instead.
+ */
+static HtmxResponse *
+gated(
+	LatticeWebBackend *self
+){
+	HtmxResponse *response;
+
+	if (!lattice_web_needs_gate(self))
+		return NULL;
+	response = htmx_response_new_with_content("");
+	htmx_response_set_status(response, 200);
+	htmx_response_refresh(response);
+	return response;
+}
+
+/* Answers a plain form post with 303 to the page. */
+static HtmxResponse *
+see_page(void)
+{
+	HtmxResponse *response;
+
+	response = htmx_response_new_with_content("");
+	htmx_response_set_status(response, 303);
+	htmx_response_add_header(response, "Location", "/");
+	return response;
+}
+
+/* ── the chat ────────────────────────────────────────────────────────── */
+
+/* GET /rooms: the room list (it refreshes itself on "rooms"). */
+static HtmxResponse *
+handle_rooms(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	return lattice_web_html(lattice_web_render_rooms(self, request_room(self, request), FALSE));
+}
+
+/* GET /chat: one room's pane, and the room list's selection with it. */
+static HtmxResponse *
+handle_chat(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	g_autofree gchar *chat = NULL;
+	g_autofree gchar *rooms = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	if (room_id == NULL)
+		return not_found();
+	/* the read marker and the plugins' room_opened hook */
+	lattice_app_open_room(self->app, room_id);
+	chat = lattice_web_render_chat(self, room_id, NULL, NULL);
+	rooms = lattice_web_render_rooms(self, room_id, TRUE);
+	return lattice_web_html(g_strconcat(chat, rooms, NULL));
+}
+
+/* GET /timeline: one room's rows (they refresh on "timeline"). */
+static HtmxResponse *
+handle_timeline(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	if (room_id == NULL)
+		return not_found();
+	lattice_app_mark_read(self->app, room_id);
+	return lattice_web_html(lattice_web_render_timeline(self, room_id));
+}
+
+/*
+ * composer_and_timeline:
+ *
+ * The answer to a composer action: the composer (with @draft and
+ * @notice), and the timeline swapped out of band so the local echo or
+ * the edit shows at once.
+ */
+static HtmxResponse *
+composer_and_timeline(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *draft,
+	const gchar       *notice
+){
+	g_autofree gchar *composer = NULL;
+	g_autofree gchar *timeline = NULL;
+	g_autofree gchar *oob = NULL;
+
+	composer = lattice_web_render_composer(self, room_id, draft, notice);
+	timeline = lattice_web_render_timeline(self, room_id);
+	/* <div id="timeline" ...> becomes an out-of-band swap */
+	oob = g_strdup_printf("<div hx-swap-oob=\"true\"%s", timeline + strlen("<div"));
+	if (!g_str_has_prefix(timeline, "<div"))
+		return lattice_web_html(g_steal_pointer(&composer));
+	return lattice_web_html(g_strconcat(composer, oob, NULL));
+}
+
+/* POST /send: what Send means, decided by LatticeChatController. */
+static HtmxResponse *
+handle_send(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	const gchar *body;
+	g_autofree gchar *feedback = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	if (controller == NULL)
+		return not_found();
+	body = htmx_request_get_form_value(request, "body");
+	if (!lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error))
+		/* refused: the text stays in the composer, with the reason */
+		return composer_and_timeline(self, room_id, body, error != NULL ? error->message : "not sent");
+	lattice_app_set_typing(self->app, room_id, FALSE);
+	return composer_and_timeline(self, room_id, NULL, feedback);
+}
+
+/* POST /reply: the composer replies to the event. */
+static HtmxResponse *
+handle_reply(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	const gchar *event_id;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	event_id = lattice_web_valid_id(param(request, "event"));
+	if (controller == NULL || event_id == NULL)
+		return not_found();
+	if (!lattice_chat_controller_set_reply_to(controller, event_id))
+		return lattice_web_html(lattice_web_render_composer(self, room_id, param(request, "body"),
+		                                                    "That message cannot be replied to."));
+	return lattice_web_html(lattice_web_render_composer(self, room_id, param(request, "body"), NULL));
+}
+
+/* POST /edit: the composer edits an own message (its text goes in). */
+static HtmxResponse *
+handle_edit(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	const gchar *event_id;
+	g_autofree gchar *text = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	event_id = lattice_web_valid_id(param(request, "event"));
+	if (controller == NULL || event_id == NULL)
+		return not_found();
+	if (!lattice_chat_controller_start_edit(controller, event_id, &text))
+		return lattice_web_html(lattice_web_render_composer(self, room_id, param(request, "body"),
+		                                                    "That message cannot be edited."));
+	return lattice_web_html(lattice_web_render_composer(self, room_id, text, NULL));
+}
+
+/* POST /cancel: back to the normal composer. */
+static HtmxResponse *
+handle_cancel(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	gboolean editing;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	if (controller == NULL)
+		return not_found();
+	editing = lattice_chat_controller_get_editing(controller) != NULL;
+	lattice_chat_controller_cancel(controller);
+	/* the edited text was the message's, not a draft: drop it */
+	return lattice_web_html(lattice_web_render_composer(self, room_id, editing ? NULL : param(request, "body"),
+	                                                    NULL));
+}
+
+/* POST /react: toggles a reaction; answers with the timeline. */
+static HtmxResponse *
+handle_react(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	const gchar *event_id;
+	const gchar *key;
+	g_autoptr(GError) error = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	event_id = lattice_web_valid_id(param(request, "event"));
+	key = lattice_web_valid_id(param(request, "key"));
+	if (controller == NULL || event_id == NULL || key == NULL || strlen(key) > MAX_REACTION_KEY)
+		return not_found();
+	if (!lattice_chat_controller_toggle_reaction(controller, event_id, key, &error))
+		lattice_web_set_status(self, error->message);
+	return lattice_web_html(lattice_web_render_timeline(self, room_id));
+}
+
+/* ── the app lock ────────────────────────────────────────────────────── */
+
+static void
+on_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_WEB_BACKEND(user_data);
+	self->unlock_busy = FALSE;
+	g_clear_pointer(&self->unlock_error, g_free);
+	if (!lattice_app_lock_unlock_finish(LATTICE_APP_LOCK(source), result, &error))
+		self->unlock_error = g_strdup(error->message);
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+	g_object_unref(self);
+}
+
+/* POST /unlock: the PIN or passphrase goes to LatticeAppLock and is wiped. */
+static HtmxResponse *
+handle_unlock(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	LatticeAppLock *lock;
+	gchar *secret;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	lock = lattice_app_get_app_lock(self->app);
+	if (lock == NULL || !lattice_app_lock_get_locked(lock) || self->unlock_busy)
+		return see_page();
+	secret = g_strdup(htmx_request_get_form_value(request, "secret"));
+	if (secret == NULL)
+		return see_page();
+	self->unlock_busy = TRUE;
+	lattice_app_lock_unlock_async(lock, secret, NULL, on_unlocked, g_object_ref(self));
+	lattice_secret_free(secret);
+	return see_page();
+}
+
+/* ── the passphrase prompt (LatticeSecretPrompt) ─────────────────────── */
+
+#define LATTICE_TYPE_WEB_PROMPT (lattice_web_prompt_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeWebPrompt, lattice_web_prompt, LATTICE, WEB_PROMPT, GObject)
+
+struct _LatticeWebPrompt
+{
+	GObject            parent_instance;
+	LatticeWebBackend *backend;   /* weak */
+};
+
+static void lattice_web_prompt_iface_init(LatticeSecretPromptInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeWebPrompt, lattice_web_prompt, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SECRET_PROMPT, lattice_web_prompt_iface_init))
+
+/* The library asks: the page shows the passphrase gate until answered. */
+static void
+prompt_ask_async(
+	LatticeSecretPrompt *prompt,
+	const gchar         *title,
+	const gchar         *description,
+	gboolean             create,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	LatticeWebPrompt *self;
+	LatticeWebBackend *backend;
+	GTask *task;
+
+	(void)description;
+	self = LATTICE_WEB_PROMPT(prompt);
+	backend = self->backend;
+	task = g_task_new(prompt, cancellable, callback, user_data);
+	if (backend == NULL || backend->pass_task != NULL)
+	{
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_BUSY, "already asking");
+		g_object_unref(task);
+		return;
+	}
+	backend->pass_task = task;
+	backend->pass_create = create;
+	g_free(backend->pass_title);
+	backend->pass_title = g_strdup(title != NULL ? title : "Unlock lattice");
+	g_clear_pointer(&backend->pass_error, g_free);
+	backend->rooms_dirty = TRUE;
+	lattice_web_queue_push(backend, NULL);
+}
+
+static gchar *
+prompt_ask_finish(
+	LatticeSecretPrompt  *prompt,
+	GAsyncResult         *result,
+	GError              **error
+){
+	(void)prompt;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+lattice_web_prompt_iface_init(
+	LatticeSecretPromptInterface *iface
+){
+	iface->ask_passphrase_async = prompt_ask_async;
+	iface->ask_passphrase_finish = prompt_ask_finish;
+}
+
+static void
+lattice_web_prompt_class_init(
+	LatticeWebPromptClass *klass
+){
+	(void)klass;
+}
+
+static void
+lattice_web_prompt_init(
+	LatticeWebPrompt *self
+){
+	(void)self;
+}
+
+/* Ends the question: @answer (taken, wiped by whoever frees it) or a cancel. */
+static void
+pass_finish(
+	LatticeWebBackend *self,
+	gchar             *answer
+){
+	GTask *task;
+
+	task = g_steal_pointer(&self->pass_task);
+	if (task == NULL)
+	{
+		lattice_secret_free(answer);
+		return;
+	}
+	if (answer != NULL)
+		g_task_return_pointer(task, answer, (GDestroyNotify)lattice_secret_free);
+	else
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "no passphrase given");
+	g_object_unref(task);
+}
+
+/* POST /passphrase: answers the library's question. */
+static HtmxResponse *
+handle_passphrase(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	const gchar *first;
+	const gchar *second;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (self->pass_task == NULL)
+		return see_page();
+	first = htmx_request_get_form_value(request, "passphrase");
+	second = htmx_request_get_form_value(request, "passphrase2");
+	g_clear_pointer(&self->pass_error, g_free);
+	if (first == NULL || *first == '\0')
+		self->pass_error = g_strdup("Enter the passphrase.");
+	else if (self->pass_create && g_strcmp0(first, second) != 0)
+		self->pass_error = g_strdup("The two passphrases differ.");
+	else
+		pass_finish(self, g_strdup(first));
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+	return see_page();
+}
+
+/* ── the notifier ────────────────────────────────────────────────────── */
+
+#define LATTICE_TYPE_WEB_NOTIFIER (lattice_web_notifier_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeWebNotifier, lattice_web_notifier, LATTICE, WEB_NOTIFIER, GObject)
+
+struct _LatticeWebNotifier
+{
+	GObject            parent_instance;
+	LatticeWebBackend *backend;   /* weak */
+};
+
+static void lattice_web_notifier_iface_init(LatticeNotifierInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeWebNotifier, lattice_web_notifier, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_NOTIFIER, lattice_web_notifier_iface_init))
+
+/* A status line; the body is NULL unless the library allows it. */
+static gboolean
+notifier_show(
+	LatticeNotifier      *notifier,
+	LatticeNotification  *notification,
+	GError              **error
+){
+	LatticeWebNotifier *self;
+	const gchar *body;
+	g_autofree gchar *line = NULL;
+
+	(void)error;
+	self = LATTICE_WEB_NOTIFIER(notifier);
+	if (self->backend == NULL)
+		return FALSE;
+	body = lattice_notification_get_body(notification);
+	line = g_strdup_printf("%s: %s", lattice_notification_get_title(notification), body != NULL ? body : "New message");
+	lattice_web_set_status(self->backend, line);
+	return TRUE;
+}
+
+static void
+lattice_web_notifier_iface_init(
+	LatticeNotifierInterface *iface
+){
+	iface->show = notifier_show;
+}
+
+static void
+lattice_web_notifier_class_init(
+	LatticeWebNotifierClass *klass
+){
+	(void)klass;
+}
+
+static void
+lattice_web_notifier_init(
+	LatticeWebNotifier *self
+){
+	(void)self;
+}
+
+/* ── accounts and sign-in ────────────────────────────────────────────── */
+
+static void
+signin_done(
+	LatticeWebBackend *self,
+	const gchar       *error
+){
+	self->signin_busy = FALSE;
+	g_free(self->signin_error);
+	self->signin_error = g_strdup(error);
+	if (self->signin_password != NULL)
+		lattice_secret_free(g_steal_pointer(&self->signin_password));
+	self->rooms_dirty = TRUE;
+	lattice_web_queue_push(self, NULL);
+}
+
+static void
+on_logged_in(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (!lattice_account_login_finish(LATTICE_ACCOUNT(source), result, &error))
+		signin_done(self, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ? NULL : error->message);
+	else
+	{
+		g_autofree gchar *label = lattice_account_get_label(LATTICE_ACCOUNT(source));
+		g_autofree gchar *line = g_strdup_printf("signed in as %s", label);
+
+		signin_done(self, NULL);
+		lattice_web_set_status(self, line);
+	}
+	g_clear_object(&self->signin_account);
+	g_object_unref(self);
+}
+
+/* The secret store is open: make the account, sign in, wipe the password. */
+static void
+on_unlocked_for_signin(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self;
+	g_autoptr(GError) error = NULL;
+	LatticeHomeserver *hs;
+	LatticeAccount *account;
+
+	self = LATTICE_WEB_BACKEND(user_data);
+	hs = g_object_get_data(G_OBJECT(self), "lattice-web-homeserver");
+	if (!lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error) || hs == NULL)
+	{
+		signin_done(self, error != NULL ? error->message : "the homeserver went away");
+		g_object_set_data(G_OBJECT(self), "lattice-web-homeserver", NULL);
+		g_object_unref(self);
+		return;
+	}
+	account = lattice_account_manager_new_account(LATTICE_ACCOUNT_MANAGER(source),
+	                                              lattice_homeserver_get_base_url(hs), &error);
+	g_object_set_data(G_OBJECT(self), "lattice-web-homeserver", NULL);
+	if (account == NULL)
+	{
+		signin_done(self, error->message);
+		g_object_unref(self);
+		return;
+	}
+	g_clear_object(&self->signin_account);
+	self->signin_account = account;
+	/* our reference passes on to on_logged_in() */
+	lattice_account_login_password_async(account, self->signin_user, self->signin_password,
+	                                     self->signin_cancel, on_logged_in, self);
+	lattice_secret_free(g_steal_pointer(&self->signin_password));
+}
+
+static void
+on_probed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self;
+	g_autoptr(GError) error = NULL;
+	LatticeHomeserver *hs;
+
+	self = LATTICE_WEB_BACKEND(user_data);
+	hs = lattice_account_manager_probe_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error);
+	if (hs == NULL)
+	{
+		signin_done(self, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ? NULL : error->message);
+		g_object_unref(self);
+		return;
+	}
+	if (!lattice_homeserver_supports_password(hs))
+	{
+		g_object_unref(hs);
+		signin_done(self, "This server offers no password sign-in; use the GTK or terminal frontend.");
+		g_object_unref(self);
+		return;
+	}
+	g_object_set_data_full(G_OBJECT(self), "lattice-web-homeserver", hs, g_object_unref);
+	/* our reference passes on */
+	lattice_account_manager_unlock_async(LATTICE_ACCOUNT_MANAGER(source), self->signin_cancel,
+	                                     on_unlocked_for_signin, self);
+}
+
+/* POST /signin: homeserver, user and password; the rest is the library's. */
+static HtmxResponse *
+handle_signin(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	const gchar *server;
+	const gchar *user;
+	const gchar *password;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (lattice_app_get_demo(self->app) || self->signin_busy || !lattice_web_needs_gate(self))
+		return see_page();
+	server = lattice_web_valid_id(htmx_request_get_form_value(request, "server"));
+	user = lattice_web_valid_id(htmx_request_get_form_value(request, "user"));
+	password = htmx_request_get_form_value(request, "password");
+	g_clear_pointer(&self->signin_error, g_free);
+	if (server == NULL || user == NULL || password == NULL || *password == '\0')
+	{
+		self->signin_error = g_strdup("Fill in the homeserver, the user and the password.");
+		return see_page();
+	}
+	g_free(self->signin_server);
+	self->signin_server = g_strdup(server);
+	g_free(self->signin_user);
+	self->signin_user = g_strdup(user);
+	if (self->signin_password != NULL)
+		lattice_secret_free(self->signin_password);
+	self->signin_password = g_strdup(password);
+	self->signin_busy = TRUE;
+	g_clear_object(&self->signin_cancel);
+	self->signin_cancel = g_cancellable_new();
+	lattice_account_manager_probe_async(lattice_app_get_accounts(self->app), server, self->signin_cancel, on_probed,
+	                                    g_object_ref(self));
+	return see_page();
+}
+
+static void
+on_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeWebBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_WEB_BACKEND(user_data);
+	if (!lattice_account_manager_load_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error))
+	{
+		/* a wrong passphrase may be tried again; our reference passes on */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_DENIED) && self->app != NULL)
+		{
+			lattice_web_set_status(self, "wrong passphrase");
+			lattice_account_manager_load_async(LATTICE_ACCOUNT_MANAGER(source), NULL, on_loaded, self);
+			return;
+		}
+		if (self->app != NULL)
+			lattice_web_set_status(self, error->message);
+	}
+	self->loaded = TRUE;
+	if (self->app != NULL)
+	{
+		self->rooms_dirty = TRUE;
+		lattice_web_queue_push(self, NULL);
+	}
+	g_object_unref(self);
+}
+
+/*
+ * lattice_web_accounts_start:
+ *
+ * Outside the demo: the prompt and the notifier go to the library and
+ * the stored accounts load; the sign-in gate shows until one is signed
+ * in.
+ */
+void
+lattice_web_accounts_start(
+	LatticeWebBackend *self
+){
+	LatticeAccountManager *manager;
+	LatticeWebPrompt *prompt;
+	LatticeWebNotifier *notifier;
+
+	if (lattice_app_get_demo(self->app))
+	{
+		self->loaded = TRUE;
+		return;
+	}
+	manager = lattice_app_get_accounts(self->app);
+	prompt = g_object_new(LATTICE_TYPE_WEB_PROMPT, NULL);
+	prompt->backend = self;
+	notifier = g_object_new(LATTICE_TYPE_WEB_NOTIFIER, NULL);
+	notifier->backend = self;
+	self->prompt = G_OBJECT(prompt);
+	self->notifier = G_OBJECT(notifier);
+	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	lattice_app_set_notifier(self->app, LATTICE_NOTIFIER(notifier));
+	lattice_account_manager_load_async(manager, NULL, on_loaded, g_object_ref(self));
+}
+
+/* Undoes lattice_web_accounts_start() before the frontend goes away. */
+void
+lattice_web_accounts_stop(
+	LatticeWebBackend *self
+){
+	if (self->signin_cancel != NULL)
+		g_cancellable_cancel(self->signin_cancel);
+	g_clear_object(&self->signin_cancel);
+	pass_finish(self, NULL);
+	if (self->prompt != NULL)
+	{
+		LATTICE_WEB_PROMPT(self->prompt)->backend = NULL;
+		lattice_account_manager_set_secret_prompt(lattice_app_get_accounts(self->app), NULL);
+	}
+	if (self->notifier != NULL)
+	{
+		LATTICE_WEB_NOTIFIER(self->notifier)->backend = NULL;
+		lattice_app_set_notifier(self->app, NULL);
+	}
+	g_clear_object(&self->prompt);
+	g_clear_object(&self->notifier);
+}
+
+/*
+ * lattice_web_routes_register:
+ *
+ * The chat, sign-in, passphrase and unlock routes.
+ */
+void
+lattice_web_routes_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+){
+	htmx_router_get(router, "/rooms", handle_rooms, self);
+	htmx_router_get(router, "/chat", handle_chat, self);
+	htmx_router_get(router, "/timeline", handle_timeline, self);
+	htmx_router_post(router, "/send", handle_send, self);
+	htmx_router_post(router, "/reply", handle_reply, self);
+	htmx_router_post(router, "/edit", handle_edit, self);
+	htmx_router_post(router, "/cancel", handle_cancel, self);
+	htmx_router_post(router, "/react", handle_react, self);
+	htmx_router_post(router, "/signin", handle_signin, self);
+	htmx_router_post(router, "/passphrase", handle_passphrase, self);
+	htmx_router_post(router, "/unlock", handle_unlock, self);
+}

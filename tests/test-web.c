@@ -1,0 +1,695 @@
+/* test-web.c - the web frontend over HTTP, end to end
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Starts the real binary, `lattice --demo --backend web`, on an ephemeral
+ * port of 127.0.0.1 (web.port: 0 in a private config), reads the address
+ * and the access token it prints, and drives it with libsoup:
+ *
+ *   - nothing but the token pages and static files without a session;
+ *   - a wrong token is refused and sets no cookie;
+ *   - the right token gives an HttpOnly, SameSite=Strict session cookie
+ *     that is not the token, and no page ever contains the token;
+ *   - every POST needs the session's CSRF token and a same-origin Origin;
+ *   - a Host that does not name the listener is refused (DNS rebinding);
+ *   - a sent message comes back in the timeline;
+ *   - hostile message content comes back without a live tag or attribute;
+ *   - an oversized or chunked body is refused before it is read;
+ *   - every answer carries the strict security headers.
+ *
+ * Hermetic: the server binds loopback only, the demo account never
+ * leaves the machine, HOME and XDG are the private ones `make tests`
+ * gives every binary.  Without WEB=1 every case is skipped.
+ */
+
+#include <lattice.h>
+#include <libsoup/soup.h>
+#include <signal.h>
+#include <string.h>
+#include <sys/prctl.h>
+
+#ifndef LATTICE_TEST_BIN
+#define LATTICE_TEST_BIN "lattice"
+#endif
+
+typedef struct
+{
+	GSubprocess  *process;
+	gchar        *origin;   /* http://127.0.0.1:PORT */
+	gchar        *token;
+	gchar        *cookie;   /* "lattice_web=..." once signed in */
+	gchar        *csrf;
+	SoupSession  *session;
+} WebServer;
+
+static WebServer server;
+
+/* ── the client ──────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	guint    status;
+	gchar   *body;
+	SoupMessageHeaders *headers;
+} Reply;
+
+static void
+reply_free(
+	Reply *reply
+){
+	g_free(reply->body);
+	if (reply->headers != NULL)
+		soup_message_headers_unref(reply->headers);
+	g_free(reply);
+}
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(Reply, reply_free)
+
+/*
+ * request:
+ *
+ * One request to the server.  @headers is a NULL-terminated list of
+ * name, value pairs; @form a urlencoded body (POST) or NULL (GET).  The
+ * session cookie goes along when @with_cookie.
+ */
+static Reply *
+request(
+	const gchar         *method,
+	const gchar         *path,
+	const gchar         *form,
+	gboolean             with_cookie,
+	const gchar * const *headers
+){
+	g_autoptr(SoupMessage) msg = NULL;
+	g_autoptr(GBytes) body = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *url = NULL;
+	SoupMessageHeaders *req;
+	Reply *reply;
+	guint i;
+
+	url = g_strconcat(server.origin, path, NULL);
+	msg = soup_message_new(method, url);
+	g_assert_nonnull(msg);
+	soup_message_add_flags(msg, SOUP_MESSAGE_NO_REDIRECT);
+	req = soup_message_get_request_headers(msg);
+	if (with_cookie && server.cookie != NULL)
+		soup_message_headers_replace(req, "Cookie", server.cookie);
+	for (i = 0; headers != NULL && headers[i] != NULL && headers[i + 1] != NULL; i += 2)
+		soup_message_headers_replace(req, headers[i], headers[i + 1]);
+	if (form != NULL)
+	{
+		g_autoptr(GBytes) payload = g_bytes_new(form, strlen(form));
+
+		soup_message_set_request_body_from_bytes(msg, "application/x-www-form-urlencoded", payload);
+	}
+	body = soup_session_send_and_read(server.session, msg, NULL, &error);
+	g_assert_no_error(error);
+	reply = g_new0(Reply, 1);
+	reply->status = soup_message_get_status(msg);
+	reply->body = (g_bytes_get_size(body) > 0) ? g_strndup(g_bytes_get_data(body, NULL), g_bytes_get_size(body))
+	                                           : g_strdup("");
+	reply->headers = soup_message_headers_ref(soup_message_get_response_headers(msg));
+	return reply;
+}
+
+/* A form field, urlencoded. */
+static gchar *
+pair(
+	const gchar *key,
+	const gchar *value
+){
+	g_autofree gchar *escaped = g_uri_escape_string(value, NULL, FALSE);
+
+	return g_strdup_printf("%s=%s", key, escaped);
+}
+
+/* A POST with the CSRF header, as htmx sends it. */
+static Reply *
+post_csrf(
+	const gchar *path,
+	const gchar *form
+){
+	const gchar *headers[] = { "X-CSRF-Token", server.csrf, "HX-Request", "true", NULL };
+
+	return request("POST", path, form, TRUE, headers);
+}
+
+/* ── the server ──────────────────────────────────────────────────────── */
+
+/* The server dies with the test, even when an assertion aborts it. */
+static void
+die_with_parent(
+	gpointer user_data
+){
+	(void)user_data;
+	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+}
+
+/* Reads the printed address and token (bounded: 20 s). */
+static gboolean
+start_server(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *config = NULL;
+	g_autoptr(GDataInputStream) out = NULL;
+	g_autoptr(GSubprocessLauncher) launcher = NULL;
+	gint64 deadline;
+
+	config = g_build_filename(g_get_tmp_dir(), "web-test.yaml", NULL);
+	g_assert_true(g_file_set_contents(config, "web:\n  port: 0\n  max_request_kb: 16\n", -1, NULL));
+	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDIN_PIPE);
+	g_subprocess_launcher_set_child_setup(launcher, die_with_parent, NULL, NULL);
+	server.process = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--demo", "--backend", "web",
+	                                             "-c", config, NULL);
+	g_assert_no_error(error);
+	out = g_data_input_stream_new(g_subprocess_get_stdout_pipe(server.process));
+	deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	while (server.token == NULL && g_get_monotonic_time() < deadline)
+	{
+		g_autofree gchar *line = g_data_input_stream_read_line_utf8(out, NULL, NULL, NULL);
+		const gchar *at;
+
+		if (line == NULL)
+			break;
+		at = strstr(line, "/login?token=");
+		if (g_str_has_prefix(line, "lattice: open http://") && at != NULL)
+		{
+			server.origin = g_strndup(line + strlen("lattice: open "), (gsize)(at - line - strlen("lattice: open ")));
+			server.token = g_strdup(at + strlen("/login?token="));
+		}
+	}
+	if (server.token == NULL)
+		return FALSE;
+	server.session = soup_session_new();
+	soup_session_set_timeout(server.session, 20);
+	/* never through a proxy from the environment */
+	soup_session_set_proxy_resolver(server.session, NULL);
+	return TRUE;
+}
+
+static void
+stop_server(void)
+{
+	if (server.process != NULL)
+	{
+		g_subprocess_send_signal(server.process, SIGTERM);
+		g_subprocess_wait(server.process, NULL, NULL);
+		g_assert_true(g_subprocess_get_if_exited(server.process));
+		g_assert_cmpint(g_subprocess_get_exit_status(server.process), ==, 0);
+	}
+	g_clear_object(&server.process);
+	g_clear_object(&server.session);
+	g_free(server.origin);
+	g_free(server.token);
+	g_free(server.cookie);
+	g_free(server.csrf);
+}
+
+/* Signs in once with the token; keeps the cookie and the CSRF token. */
+static void
+ensure_session(void)
+{
+	g_autoptr(Reply) login = NULL;
+	g_autoptr(Reply) page = NULL;
+	g_autofree gchar *path = NULL;
+	const gchar *set_cookie;
+	const gchar *at;
+	const gchar *end;
+
+	if (server.cookie != NULL)
+		return;
+	path = g_strconcat("/login?token=", server.token, NULL);
+	login = request("GET", path, NULL, FALSE, NULL);
+	g_assert_cmpuint(login->status, ==, 303);
+	g_assert_cmpstr(soup_message_headers_get_one(login->headers, "Location"), ==, "/");
+	set_cookie = soup_message_headers_get_one(login->headers, "Set-Cookie");
+	g_assert_nonnull(set_cookie);
+	end = strchr(set_cookie, ';');
+	g_assert_nonnull(end);
+	server.cookie = g_strndup(set_cookie, (gsize)(end - set_cookie));
+	page = request("GET", "/", NULL, TRUE, NULL);
+	g_assert_cmpuint(page->status, ==, 200);
+	at = strstr(page->body, "X-CSRF-Token&quot;:&quot;");
+	g_assert_nonnull(at);
+	at += strlen("X-CSRF-Token&quot;:&quot;");
+	end = strstr(at, "&quot;");
+	g_assert_nonnull(end);
+	server.csrf = g_strndup(at, (gsize)(end - at));
+	g_assert_cmpuint(strlen(server.csrf), ==, 64);
+}
+
+#define REQUIRE_SERVER() \
+	G_STMT_START { if (server.token == NULL) { g_test_skip("web frontend not built (WEB=0)"); return; } } G_STMT_END
+
+/* ── cases ───────────────────────────────────────────────────────────── */
+
+/* Without a session: the token page (401), never a room. */
+static void
+test_auth_required(void)
+{
+	static const gchar *const paths[] = { "/rooms", "/chat?room=%21weekend%3Alattice.demo",
+	                                      "/timeline?room=%21weekend%3Alattice.demo", "/events", NULL };
+	g_autoptr(Reply) page = NULL;
+	g_autoptr(Reply) css = NULL;
+	guint i;
+
+	REQUIRE_SERVER();
+	page = request("GET", "/", NULL, FALSE, NULL);
+	g_assert_cmpuint(page->status, ==, 401);
+	g_assert_nonnull(strstr(page->body, "access token"));
+	g_assert_null(strstr(page->body, "Lattice Dev"));
+	g_assert_null(strstr(page->body, server.token));
+	for (i = 0; paths[i] != NULL; i++)
+	{
+		g_autoptr(Reply) r = request("GET", paths[i], NULL, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 401);
+		g_assert_null(strstr(r->body, "Weekend"));
+	}
+	/* static files are public and carry nothing private */
+	css = request("GET", "/static/lattice.css", NULL, FALSE, NULL);
+	g_assert_cmpuint(css->status, ==, 200);
+	{
+		g_autoptr(Reply) missing = request("GET", "/static/..%2f..%2fetc%2fpasswd", NULL, FALSE, NULL);
+
+		g_assert_cmpuint(missing->status, !=, 200);
+	}
+}
+
+/* A wrong token: 401, no cookie, by URL and by form. */
+static void
+test_wrong_token(void)
+{
+	g_autofree gchar *almost = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *form = NULL;
+	static const gchar *const bad[] = { "", "0", "not-a-token", NULL };
+	guint i;
+
+	REQUIRE_SERVER();
+	/* the right length, one digit off */
+	almost = g_strdup(server.token);
+	almost[0] = (almost[0] == '0') ? '1' : '0';
+	path = g_strconcat("/login?token=", almost, NULL);
+	{
+		g_autoptr(Reply) r = request("GET", path, NULL, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 401);
+		g_assert_null(soup_message_headers_get_one(r->headers, "Set-Cookie"));
+	}
+	form = pair("token", almost);
+	{
+		g_autoptr(Reply) r = request("POST", "/login", form, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 401);
+		g_assert_null(soup_message_headers_get_one(r->headers, "Set-Cookie"));
+	}
+	for (i = 0; bad[i] != NULL; i++)
+	{
+		g_autofree gchar *p = g_strconcat("/login?token=", bad[i], NULL);
+		g_autoptr(Reply) r = request("GET", p, NULL, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 401);
+		g_assert_null(soup_message_headers_get_one(r->headers, "Set-Cookie"));
+	}
+	/* a forged session cookie is no session */
+	{
+		const gchar *headers[] = { "Cookie", "lattice_web=0000000000000000000000000000000000000000000000000000000000000000",
+		                           NULL };
+		g_autoptr(Reply) r = request("GET", "/rooms", NULL, FALSE, headers);
+
+		g_assert_cmpuint(r->status, ==, 401);
+	}
+}
+
+/* The cookie: HttpOnly, SameSite=Strict, not the token; the token is in no page. */
+static void
+test_session_cookie(void)
+{
+	g_autofree gchar *path = NULL;
+	g_autoptr(Reply) login = NULL;
+	g_autoptr(Reply) page = NULL;
+	const gchar *set_cookie;
+
+	REQUIRE_SERVER();
+	path = g_strconcat("/login?token=", server.token, NULL);
+	login = request("GET", path, NULL, FALSE, NULL);
+	g_assert_cmpuint(login->status, ==, 303);
+	set_cookie = soup_message_headers_get_one(login->headers, "Set-Cookie");
+	g_assert_nonnull(set_cookie);
+	g_assert_nonnull(strstr(set_cookie, "HttpOnly"));
+	g_assert_nonnull(strstr(set_cookie, "SameSite=Strict"));
+	g_assert_nonnull(strstr(set_cookie, "Path=/"));
+	g_assert_null(strstr(set_cookie, server.token));
+	ensure_session();
+	page = request("GET", "/", NULL, TRUE, NULL);
+	g_assert_cmpuint(page->status, ==, 200);
+	g_assert_nonnull(strstr(page->body, "Lattice Dev"));
+	g_assert_nonnull(strstr(page->body, "class=\"badge"));
+	g_assert_null(strstr(page->body, server.token));
+	/* same-origin script only, no CDN, no inline code */
+	g_assert_nonnull(strstr(page->body, "src=\"/static/htmx.min.js\""));
+	g_assert_null(strstr(page->body, "<script defer=\"defer\" src=\"http"));
+	g_assert_null(strstr(page->body, "src=\"//"));
+	g_assert_null(strstr(page->body, "<script>"));
+	g_assert_null(strstr(page->body, " style=\""));
+}
+
+/* Every POST: the session's CSRF token, and an Origin of ours. */
+static void
+test_csrf(void)
+{
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *room = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *our_origin = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	room = pair("room", "!weekend:lattice.demo");
+	text = pair("body", "csrf probe");
+	form = g_strconcat(room, "&", text, NULL);
+	{
+		g_autoptr(Reply) r = request("POST", "/send", form, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+	{
+		const gchar *headers[] = { "X-CSRF-Token", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		                           NULL };
+		g_autoptr(Reply) r = request("POST", "/send", form, TRUE, headers);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+	{
+		g_autofree gchar *with_field = g_strconcat(form, "&_csrf=nope", NULL);
+		g_autoptr(Reply) r = request("POST", "/send", with_field, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+	/* the right token from another site: still refused */
+	{
+		const gchar *headers[] = { "X-CSRF-Token", server.csrf, "Origin", "http://evil.example", NULL };
+		g_autoptr(Reply) r = request("POST", "/send", form, TRUE, headers);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+	{
+		const gchar *headers[] = { "X-CSRF-Token", server.csrf, "Sec-Fetch-Site", "cross-site", NULL };
+		g_autoptr(Reply) r = request("POST", "/send", form, TRUE, headers);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+	/* a POST without a session is refused before anything runs */
+	{
+		const gchar *headers[] = { "X-CSRF-Token", server.csrf, NULL };
+		g_autoptr(Reply) r = request("POST", "/send", form, FALSE, headers);
+
+		g_assert_cmpuint(r->status, ==, 401);
+	}
+	/* other methods are not served */
+	{
+		g_autoptr(Reply) r = request("PUT", "/send", form, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 405);
+	}
+	/* the token, as the page sends it, with our own Origin: accepted */
+	our_origin = g_strdup(server.origin);
+	{
+		const gchar *headers[] = { "X-CSRF-Token", server.csrf, "Origin", our_origin, "HX-Request", "true", NULL };
+		g_autoptr(Reply) r = request("POST", "/send", form, TRUE, headers);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+}
+
+/* The Host must name the listener: names, other ports and junk are refused. */
+static void
+test_host_check(void)
+{
+	static const gchar *const hosts[] = {
+		"evil.example", "evil.example:80", "attacker.example:0", "127.0.0.1", "127.0.0.1:1",
+		"localhost.evil.example", "127.0.0.1.nip.io", "user@127.0.0.1", "0x7f000001", NULL
+	};
+	g_autofree gchar *right = NULL;
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	for (i = 0; hosts[i] != NULL; i++)
+	{
+		const gchar *headers[] = { "Host", hosts[i], NULL };
+		g_autoptr(Reply) r = request("GET", "/rooms", NULL, TRUE, headers);
+
+		/* libsoup itself answers 400 to a Host it cannot parse; ours is 421 */
+		g_assert_true(r->status == 421 || r->status == 400);
+		g_assert_null(strstr(r->body, "Weekend"));
+	}
+	/* localhost with the right port is this listener */
+	right = g_strdup_printf("localhost:%s", strrchr(server.origin, ':') + 1);
+	{
+		const gchar *headers[] = { "Host", right, NULL };
+		g_autoptr(Reply) r = request("GET", "/rooms", NULL, TRUE, headers);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+}
+
+/* Send, then find the message in the room's timeline. */
+static void
+test_send_roundtrip(void)
+{
+	g_autofree gchar *nonce = NULL;
+	g_autofree gchar *room = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(Reply) sent = NULL;
+	g_autoptr(Reply) timeline = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	nonce = g_strdup_printf("round trip %08x", g_random_int());
+	room = pair("room", "!weekend:lattice.demo");
+	text = pair("body", nonce);
+	form = g_strconcat(room, "&", text, NULL);
+	sent = post_csrf("/send", form);
+	g_assert_cmpuint(sent->status, ==, 200);
+	/* the composer comes back empty, the timeline out of band */
+	g_assert_nonnull(strstr(sent->body, "id=\"composer\""));
+	g_assert_nonnull(strstr(sent->body, "hx-swap-oob=\"true\""));
+	timeline = request("GET", "/timeline?room=%21weekend%3Alattice.demo", NULL, TRUE, NULL);
+	g_assert_cmpuint(timeline->status, ==, 200);
+	g_assert_nonnull(strstr(timeline->body, nonce));
+	/* an unknown room is nobody's */
+	{
+		g_autoptr(Reply) r = request("GET", "/timeline?room=%21nowhere%3Aevil.example", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 404);
+	}
+	/* react and reply take ids; a bogus one is refused, not crashed on */
+	{
+		g_autofree gchar *bogus = g_strconcat(room, "&event=%01%02&key=x", NULL);
+		g_autoptr(Reply) r = post_csrf("/react", bogus);
+
+		g_assert_cmpuint(r->status, ==, 404);
+	}
+}
+
+/* No live tag or attribute survives from hostile message content. */
+static void
+test_sanitized_output(void)
+{
+	static const gchar *const corpus[] = {
+		"<script>alert(1)</script>",
+		"<img src=x onerror=alert(2)>",
+		"<a href=\"javascript:alert(3)\">click</a>",
+		"[click](javascript:alert(4))",
+		"<iframe src=\"https://evil.example\"></iframe>",
+		"<svg onload=alert(5)></svg>",
+		"\"><script>alert(6)</script>",
+		"<style>body{display:none}</style>",
+		"<object data=x></object><embed src=x>",
+		"<a href=\"https://ok.example\" onclick=\"alert(7)\">ok</a>",
+		"<form action=https://evil.example><input name=x></form>",
+		"<meta http-equiv=refresh content=\"0;url=https://evil.example\">",
+		"![x](https://evil.example/track.png)",
+		NULL
+	};
+	g_autoptr(Reply) timeline = NULL;
+	g_autoptr(GRegex) tag = NULL;
+	g_autoptr(GMatchInfo) match = NULL;
+	g_autofree gchar *room = NULL;
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	room = pair("room", "!weekend:lattice.demo");
+	for (i = 0; corpus[i] != NULL; i++)
+	{
+		g_autofree gchar *text = pair("body", corpus[i]);
+		g_autofree gchar *form = g_strconcat(room, "&", text, NULL);
+		g_autoptr(Reply) r = post_csrf("/send", form);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+	timeline = request("GET", "/timeline?room=%21weekend%3Alattice.demo", NULL, TRUE, NULL);
+	g_assert_cmpuint(timeline->status, ==, 200);
+
+	/* every real tag in the answer: none dangerous, no handler, no script URL */
+	tag = g_regex_new("<\\s*([a-zA-Z0-9]+)([^>]*)>", 0, 0, NULL);
+	g_regex_match(tag, timeline->body, 0, &match);
+	while (g_match_info_matches(match))
+	{
+		g_autofree gchar *name = g_match_info_fetch(match, 1);
+		g_autofree gchar *attrs = g_match_info_fetch(match, 2);
+		g_autofree gchar *lower = g_ascii_strdown(attrs, -1);
+
+		g_assert_true(g_ascii_strcasecmp(name, "script") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "iframe") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "svg") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "style") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "object") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "embed") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "meta") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "img") != 0);
+		g_assert_true(g_ascii_strcasecmp(name, "input") != 0);
+		g_assert_null(strstr(lower, "javascript:"));
+		g_assert_null(strstr(lower, " onerror"));
+		g_assert_null(strstr(lower, " onload"));
+		g_assert_null(strstr(lower, " onclick"));
+		g_assert_null(strstr(lower, " style="));
+		g_assert_null(strstr(lower, "evil.example"));
+		g_match_info_next(match, NULL);
+	}
+	/* the text is still there, escaped */
+	g_assert_nonnull(strstr(timeline->body, "&lt;script&gt;"));
+}
+
+/* An oversized or chunked body is refused (413), and nothing is sent. */
+static void
+test_size_limit(void)
+{
+	g_autofree gchar *big = NULL;
+	g_autofree gchar *form = NULL;
+	g_autoptr(Reply) r = NULL;
+	g_autoptr(SoupMessage) msg = NULL;
+	g_autoptr(GInputStream) stream = NULL;
+	g_autoptr(GBytes) answer = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *url = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	/* web.max_request_kb is 16 in this test's config */
+	big = g_strnfill(64 * 1024, 'a');
+	form = g_strconcat("room=%21weekend%3Alattice.demo&body=", big, NULL);
+	r = post_csrf("/send", form);
+	g_assert_cmpuint(r->status, ==, 413);
+
+	/* a chunked body (no declared length) is refused too */
+	url = g_strconcat(server.origin, "/send", NULL);
+	msg = soup_message_new("POST", url);
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "Cookie", server.cookie);
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "X-CSRF-Token", server.csrf);
+	stream = g_memory_input_stream_new_from_data(g_strdup(form), (gssize)strlen(form), g_free);
+	soup_message_set_request_body(msg, "application/x-www-form-urlencoded", stream, -1);
+	answer = soup_session_send_and_read(server.session, msg, NULL, &error);
+	if (error == NULL)
+		g_assert_cmpuint(soup_message_get_status(msg), ==, 413);
+	else
+		/* the server closed the connection instead of reading it: also a refusal */
+		g_clear_error(&error);
+
+	/* the oversized text never reached the room */
+	{
+		g_autoptr(Reply) timeline = request("GET", "/timeline?room=%21weekend%3Alattice.demo", NULL, TRUE, NULL);
+
+		g_assert_null(strstr(timeline->body, "aaaaaaaaaaaaaaaa"));
+	}
+}
+
+/* The strict headers on every kind of answer. */
+static void
+test_security_headers(void)
+{
+	static const gchar *const paths[] = { "/", "/static/htmx.min.js", "/theme.css", "/rooms", "/nowhere", NULL };
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	for (i = 0; paths[i] != NULL; i++)
+	{
+		g_autoptr(Reply) r = request("GET", paths[i], NULL, i % 2 == 0, NULL);
+		const gchar *csp = soup_message_headers_get_one(r->headers, "Content-Security-Policy");
+
+		g_assert_nonnull(csp);
+		g_assert_nonnull(strstr(csp, "script-src 'self'"));
+		g_assert_nonnull(strstr(csp, "default-src 'none'"));
+		g_assert_null(strstr(csp, "unsafe-inline"));
+		g_assert_null(strstr(csp, "unsafe-eval"));
+		g_assert_cmpstr(soup_message_headers_get_one(r->headers, "X-Content-Type-Options"), ==, "nosniff");
+		g_assert_cmpstr(soup_message_headers_get_one(r->headers, "Cache-Control"), ==, "no-store");
+		g_assert_cmpstr(soup_message_headers_get_one(r->headers, "X-Frame-Options"), ==, "DENY");
+	}
+	/* the theme comes from the library's palette */
+	{
+		g_autoptr(Reply) css = request("GET", "/theme.css", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(css->body, "--window-bg-color: #"));
+		g_assert_nonnull(strstr(css->body, "--accent-color: #"));
+	}
+	/* htmx is served from here */
+	{
+		g_autoptr(Reply) js = request("GET", "/static/htmx.min.js", NULL, FALSE, NULL);
+
+		g_assert_cmpuint(js->status, ==, 200);
+		g_assert_nonnull(strstr(js->body, "version:\"2.0.4\""));
+	}
+}
+
+/* Logging out ends the session. */
+static void
+test_logout(void)
+{
+	g_autoptr(Reply) out = NULL;
+	g_autoptr(Reply) after = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	out = post_csrf("/logout", "");
+	g_assert_cmpuint(out->status, ==, 200);
+	g_assert_nonnull(strstr(soup_message_headers_get_one(out->headers, "Set-Cookie"), "Max-Age=0"));
+	after = request("GET", "/rooms", NULL, TRUE, NULL);
+	g_assert_cmpuint(after->status, ==, 401);
+	g_clear_pointer(&server.cookie, g_free);
+	g_clear_pointer(&server.csrf, g_free);
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	gint status;
+
+	g_test_init(&argc, &argv, NULL);
+#ifdef LATTICE_TEST_WEB
+	if (!start_server())
+		g_error("the web frontend did not print its address");
+#endif
+	g_test_add_func("/web/auth-required", test_auth_required);
+	g_test_add_func("/web/wrong-token", test_wrong_token);
+	g_test_add_func("/web/session-cookie", test_session_cookie);
+	g_test_add_func("/web/csrf", test_csrf);
+	g_test_add_func("/web/host-check", test_host_check);
+	g_test_add_func("/web/send-roundtrip", test_send_roundtrip);
+	g_test_add_func("/web/sanitized-output", test_sanitized_output);
+	g_test_add_func("/web/size-limit", test_size_limit);
+	g_test_add_func("/web/security-headers", test_security_headers);
+	g_test_add_func("/web/logout", test_logout);
+	status = g_test_run();
+	stop_server();
+	return status;
+}

@@ -1,6 +1,6 @@
 # AGENTS.md - lattice
 
-Guide for agents and contributors working on lattice: a library-first Matrix client for GLib/GObject, written in gnu89 C, licensed AGPL-3.0-or-later. Nearly everything lives in `liblattice-1.0`; the `lattice` binary draws it with GTK4/libadwaita or ncursesw. The protocol engine is the sibling library matrix-glib (`deps/matrix-glib`), which has its own `AGENTS.md` with its own hard rules; read it before touching anything that talks to a homeserver or holds a key. Deeper material lives in `docs/` (org-mode); the entry point is `docs/index.org`.
+Guide for agents and contributors working on lattice: a library-first Matrix client for GLib/GObject, written in gnu89 C, licensed AGPL-3.0-or-later. Nearly everything lives in `liblattice-1.0`; the `lattice` binary draws it with GTK4/libadwaita, ncursesw or (`--backend web`) a server-rendered HTMX page in a browser. The protocol engine is the sibling library matrix-glib (`deps/matrix-glib`), which has its own `AGENTS.md` with its own hard rules; read it before touching anything that talks to a homeserver or holds a key. Deeper material lives in `docs/` (org-mode); the entry point is `docs/index.org`.
 
 ## Security first
 
@@ -41,6 +41,13 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Server ACL entries are validated in the library before anything is sent, and an ACL that would deny the own server is refused (matrix-glib) with nothing sent. Tombstone links (successor and predecessor) are shown only when matrix-glib validated both rooms. Report, knock and deactivation reasons are never logged.
 - Notification decisions use the account's push rules evaluated by matrix-glib on the decrypted plaintext (never twice per event); keywords are validated in the library before a request is built.
 - Uploads (attachments, stickers, avatars, published packs) are checked against the server's `m.upload.size` before anything is sent (`LATTICE_ERROR_TOO_LARGE`).
+
+### The web frontend
+
+- `lattice --backend web` (`clients/web/`, `docs/frontends/web.org`, `docs/security/web-frontend.org`) is an HTTP server in the process that holds decrypted messages; every rule here is pinned by `tests/test-web.c`. `web.listen` defaults to `127.0.0.1` and is `SECURITY`-flagged; an address that is not loopback (`lattice_net_address_is_loopback()`) is asked for on the terminal at every start, and refused without a terminal. Never weaken this.
+- A per-launch access token (`htmx_secret_new_hex()`, kernel randomness, compared with `htmx_secret_equals()`) is printed to the terminal only, never put in a page, header or log; it is traded for a session id in an `HttpOnly`, `SameSite=Strict` cookie. Every route but `/login` and the static files needs the session; every POST needs the session's `HtmxCsrf` token and, when sent, a same-origin `Origin` / `Sec-Fetch-Site`; the `Host` must pass `lattice_net_host_is_allowed()` (IP literals or `localhost` with the exact port, never a name: DNS rebinding); bodies over `web.max_request_kb` or chunked are refused before they are read.
+- Pages carry a strict CSP (`default-src 'none'; script-src 'self'; style-src 'self'; ...`): no inline script, no `style` attribute, nothing from another origin; htmx is served from the binary (`data/web/htmx.min.js`), never a CDN, configured with `allowEval: false` and no history cache. Message HTML is `lattice_rich_text_get_html()` only; every other string goes through htmx-glib's escaping. `Cache-Control: no-store` on every answer.
+- The web backend is explicit-only (`lattice_backend_get_explicit_only()`): never the fallback for a missing display.
 
 ### Microphones, editors and other local hand-offs
 
@@ -100,19 +107,19 @@ Report suspected vulnerabilities privately to the maintainer (Zach Podbielniak).
 ## Library first
 
 - Nearly all functionality lives in `liblattice-1.0.so` (GIR namespace `Lattice-1.0`, pkg-config `lattice-1.0`, umbrella header `<lattice.h>`): configuration, themes, backend selection, and as they land accounts, sync, room and timeline models, commands, plugins and stickers.
-- The `lattice` binary is presentation only. `clients/main.c` parses options and calls liblattice; `clients/gtk/` and `clients/tui/` draw and route input. If a frontend needs a decision (what to show, what an action does, which backend runs, whether a value is valid), the decision is a liblattice function both frontends call.
+- The `lattice` binary is presentation only. `clients/main.c` parses options and calls liblattice; `clients/gtk/`, `clients/tui/` and `clients/web/` draw and route input. If a frontend needs a decision (what to show, what an action does, which backend runs, whether a value is valid), the decision is a liblattice function both frontends call.
 - `clients/` includes only `<lattice.h>` plus its toolkit. It never includes a matrix-glib header, never calls `matrix_*`, never defines `LATTICE_COMPILATION`.
-- `src/` never includes a toolkit header (`gtk`, `adwaita`, `ncurses`, `curses`).
-- `make layering-check` enforces all four rules by grep and is part of the release gate. A `make GTK=0 TUI=0 clean lib` build must produce a toolkit-free liblattice; it is part of the release gate too.
+- `src/` never includes a toolkit header (`gtk`, `adwaita`, `ncurses`, `curses`) nor an htmx-glib header; htmx-glib is the web frontend's toolkit and is linked into the binary only.
+- `make layering-check` enforces these rules by grep and is part of the release gate. A `make GTK=0 TUI=0 clean lib` build must produce a toolkit-free liblattice; it is part of the release gate too.
 - New features land in `src/` first, with headless tests against the library API, and only then get a GTK and a TUI presentation.
-- Frontends are `LatticeBackend` subclasses registered in the app's `LatticeBackendRegistry`. The binary registers `gtk4` (alias `gtk`) and `tui`; downstream tools (or future plugins) may register their own, but may not take a name or alias already registered.
+- Frontends are `LatticeBackend` subclasses registered in the app's `LatticeBackendRegistry`. The binary registers `gtk4` (alias `gtk`), `tui` and `web` (alias `htmx`, explicit-only); downstream tools (or future plugins) may register their own, but may not take a name or alias already registered.
 
 ## Build and test
 
 All builds use GNU make and gcc; there is no meson. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
 
 ```sh
-git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib
+git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib, deps/htmx-glib
 make                                     # deps, liblattice (.a, .so, .pc, GIR/typelib) and the lattice binary
 make lib                                 # liblattice only
 make tests                               # build and run the hermetic suite (`make test` is an alias)
@@ -126,6 +133,7 @@ make docs-check                          # every public header is mentioned unde
 make screenshots                         # render docs/screenshots/*.png on a private headless display (+ TUI text capture)
 make tui-smoke                           # drive `lattice --demo --backend tui` in a private tmux (opt-in)
 make gui-smoke                           # GTK signs in to a mock homeserver on a headless display (opt-in)
+make web-smoke                           # `--demo --backend web` over HTTP with curl, + a headless WebKitGTK screenshot (opt-in)
 make test-integration                    # E2EE against a real Synapse in rootless podman (opt-in; pulls an image)
 make integration-bin                     # build that test binary only (no container, no network)
 make check-submodules                    # warn when a submodule is not at the recorded commit
@@ -140,7 +148,7 @@ make run ARGS="--backend tui"            # interactive use only, on YOUR display
 make help
 ```
 
-- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `SPELL=0|1` (spell checking: enchant-2 in liblattice for the terminal composer, and libspelling-1 on a GtkSourceView in the GTK composer when it is installed; auto), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `ZBAR=0|1` (zbar QR decoding in binary mode for scanning the other side's code; without it no scanning; auto), `GST=0|1` (GStreamer in the binary: camera scanning in GTK and voice messages in both frontends (recording, and `playbin` playback in the terminal); needs `GTK=1` or `TUI=1`; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `CALLS=0|1` (MatrixRTC calls: builds `deps/matrix-glib` with `RTC=1`, links `libmatrix-glib-rtc-1.0` (copied beside our outputs like `libmatrix-glib-1.0`) and GStreamer into liblattice, `-DLATTICE_HAVE_CALLS`; auto from pkg-config `gstreamer-webrtc-1.0` and friends; without it the `LatticeCall` API stays and refuses with `LATTICE_ERROR_NOT_SUPPORTED`; Fedora packages `gstreamer1-plugins-bad-free-devel` to build, `gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free`, `libnice-gstreamer1` to run a call's media), `VTE=0|1` (terminal PNG screenshots: `make tui-screenshots` builds `tools/lattice-tui-shot.c` against vte-2.91-gtk4 and renders the TUI in a VTE widget on the private headless display; build-tool only, never linked into lattice; Fedora `vte291-gtk4-devel`; auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `WEB=0|1` (the browser frontend: builds `deps/htmx-glib` as a static archive linked into the binary only and compiles `data/web/` into a GResource; needs nothing beyond liblattice's libsoup-3.0 and json-glib-1.0 plus `glib-compile-resources`; auto when the submodule is checked out; `WEBKIT=0|1` builds `tools/lattice-web-shot.c` against webkitgtk-6.0 for `make web-smoke`'s screenshot, a build tool only, Fedora `webkitgtk6.0-devel`), `GIR=0|1` (auto-detected; forced off under sanitizers), `SPELL=0|1` (spell checking: enchant-2 in liblattice for the terminal composer, and libspelling-1 on a GtkSourceView in the GTK composer when it is installed; auto), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `ZBAR=0|1` (zbar QR decoding in binary mode for scanning the other side's code; without it no scanning; auto), `GST=0|1` (GStreamer in the binary: camera scanning in GTK and voice messages in both frontends (recording, and `playbin` playback in the terminal); needs `GTK=1` or `TUI=1`; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `CALLS=0|1` (MatrixRTC calls: builds `deps/matrix-glib` with `RTC=1`, links `libmatrix-glib-rtc-1.0` (copied beside our outputs like `libmatrix-glib-1.0`) and GStreamer into liblattice, `-DLATTICE_HAVE_CALLS`; auto from pkg-config `gstreamer-webrtc-1.0` and friends; without it the `LatticeCall` API stays and refuses with `LATTICE_ERROR_NOT_SUPPORTED`; Fedora packages `gstreamer1-plugins-bad-free-devel` to build, `gstreamer1-plugins-good`, `gstreamer1-plugins-bad-free`, `libnice-gstreamer1` to run a call's media), `VTE=0|1` (terminal PNG screenshots: `make tui-screenshots` builds `tools/lattice-tui-shot.c` against vte-2.91-gtk4 and renders the TUI in a VTE widget on the private headless display; build-tool only, never linked into lattice; Fedora `vte291-gtk4-devel`; auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
 - Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
 - Dependencies under `deps/` are always built release with sanitizers off.
 - `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
@@ -155,7 +163,8 @@ src/config/                  lattice-config-schema.c (every option: the single s
 src/theme/                   LatticeTheme: palettes shared by the GTK and terminal frontends
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
 src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion, paths confined to a directory, private
-                             scratch directories; lattice-editor: the external editor (composer.editor)
+                             scratch directories; lattice-editor: the external editor (composer.editor); lattice-net:
+                             loopback and Host checks for local listeners (the web frontend)
 src/plugin/                  LatticePlugin, LatticePluginRuntime (Lua, suet), LatticePluginManager, the host API, lattice-tallow-host.tlw
 src/sticker/                 LatticeSticker, LatticeStickerPack (local, MSC2545; source: local, user or room pack),
                              LatticeStickerStore (import, search)
@@ -192,6 +201,7 @@ clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,export,scan,
                              notifications,threads,poll,spaces,moderation,emote,lock,voice,plugins,pushers,
                              call}.c
+clients/web/                 LatticeWebBackend (htmx-glib): lattice-web-{backend (server, guard, sessions, SSE),render,routes}.c
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
                              account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers,
                              lock,voice,plugins,pushers,moderation,call}.c
@@ -199,6 +209,7 @@ tools/lattice-genconfig.c    renders the schema into data/default-config.yaml an
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
 tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lattice-headless.sh, password sign-in
+tools/lattice-web-smoke.sh   make web-smoke: lattice --demo --backend web driven with curl; lattice-web-shot.c (WebKitGTK) screenshot headless
 tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
@@ -206,6 +217,7 @@ ci/                          Containerfile (the Fedora CI image) and lattice-ci.
 .forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night), installed to $(DATADIR)/lattice/themes
+data/web/                    the web frontend's static files (htmx.min.js 2.0.4, lattice.js, lattice.css; PROVENANCE.org), compiled in
 data/plugins/examples/       example plugins: hello-lua, hello-tallow, shout
 data/stickers/examples/      an example local sticker pack
 data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
@@ -217,7 +229,7 @@ tests/lattice-mock-hs.c      that homeserver as a standalone program on 127.0.0.
 tests/integration/           test-synapse.c: the opt-in real-homeserver E2EE test (not in `make tests`)
 tests/fixtures/              sync fixtures for the bridge, spaces and emote tests
 docs/                        org-mode documentation
-deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
+deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib, htmx-glib
 ```
 
 - **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry`, the active `LatticeTheme`, the `LatticePluginManager` and the `LatticeStickerStore` (both lazy), one `LatticeChatController` per account and room, the `LatticeDraftStore` and the `LatticeAccountManager` (accounts, the active one, the secret store, `accounts.yaml`); `lattice_app_activate_demo()` (`--demo`, `LATTICE_DEMO=1`) installs the offline demo account instead. Frontends send only through `LatticeChatController`; its `::outgoing`, `::discard` and `::room-command` go to the active account's `LatticeMatrixBridge` (`src/bridge/`), which also feeds the models from matrix-glib. A frontend receives one `LatticeApp` in `run()`, never constructs these itself, implements `LatticeNotifier` and `LatticeSecretPrompt`, calls `lattice_account_manager_load_async()` once up, and rebinds its room list on `LatticeApp::rooms-changed`. Plugin effects leave through `LatticeApp::plugin-send-message` (sent from the account that has the room) and `::plugin-notification`. Details: `docs/accounts/index.org`, `docs/bridge/index.org`.
@@ -307,7 +319,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   ```
 
 - Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
-- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.8.0`, `deps/orm-glib` `v0.2.2`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.8.0`, `deps/orm-glib` `v0.2.2`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release; `deps/htmx-glib` is pinned to commit `728baca` (untagged) until htmx-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
 - **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
 - A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
 
@@ -316,7 +328,7 @@ The step-by-step procedure is `docs/development/release.org`.
 ## Workflow
 
 - Feature and bugfix work happens in git worktrees under `./trees/` (ignored by `.gitignore`), not in the main checkout: `git worktree add trees/<topic> -b <type>/<topic>`.
-- Commits follow Conventional Commits: `<type>[optional scope]: <description>`, `!` after the type for breaking changes. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`. Scopes in use: `config`, `theme`, `backend`, `app`, `plugin`, `sticker`, `gtk`, `tui`, `build`, `deps`, `docs`, `tests`.
+- Commits follow Conventional Commits: `<type>[optional scope]: <description>`, `!` after the type for breaking changes. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `chore`, `ci`, `build`. Scopes in use: `config`, `theme`, `backend`, `app`, `plugin`, `sticker`, `gtk`, `tui`, `web`, `build`, `deps`, `docs`, `tests`.
 - Documentation is updated in the same change as the code, never later. New public headers must appear under `docs/` (`make docs-check`); new options regenerate `docs/configuration/options.org` (`make config-files`); new security-flagged options are added to `docs/security/secure-defaults.org`; finished features flip their entry in `roadmap.org`.
 - Documentation is org-mode under `docs/` (this file is the one markdown exception). One paragraph per line; no hard wrapping.
 - Never commit secrets, `build/` or `trees/`.

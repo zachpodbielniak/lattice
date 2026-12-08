@@ -28,6 +28,7 @@ LIB_SOURCES = \
 	src/core/lattice-app.c \
 	src/util/lattice-file.c \
 	src/util/lattice-editor.c \
+	src/util/lattice-net.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
@@ -114,6 +115,7 @@ PUBLIC_HEADERS = \
 	src/core/lattice-app.h \
 	src/util/lattice-file.h \
 	src/util/lattice-editor.h \
+	src/util/lattice-net.h \
 	src/config/lattice-config-schema.h \
 	src/config/lattice-config.h \
 	src/theme/lattice-theme.h \
@@ -185,10 +187,12 @@ GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-defa
 CLIENT_SOURCES = clients/main.c \
 	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c) \
 	$(if $(filter 1,$(GTK)),$(wildcard clients/gtk/*.c)) \
-	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c))
+	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c)) \
+	$(if $(filter 1,$(WEB)),$(wildcard clients/web/*.c))
 
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
-CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
+CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
+                 $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o)
 TEST_SOURCES   = $(wildcard tests/test-*.c)
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
@@ -242,7 +246,7 @@ check-deps:
 	@missing=""; for p in $(LIB_PKG_DEPS); do pkg-config --exists $$p || missing="$$missing $$p"; done; \
 	if [ -n "$$missing" ]; then echo "lattice: missing pkg-config packages:$$missing" >&2; \
 		echo "lattice: 'make list-deps' prints the distribution package names" >&2; exit 1; fi
-	@for d in $(YAML_GLIB_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib; do \
+	@for d in $(YAML_GLIB_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)); do \
 		test -f $$d/Makefile || { echo "lattice: $$d missing; run: git submodule update --init --recursive" >&2; exit 1; }; done
 
 # The dependency sub-makes always run (FORCE): they are incremental, so an
@@ -272,8 +276,27 @@ $(OUTDIR)/libmatrix-glib-1.0.so.0: $(MATRIX_GLIB_SO) | $(OBJ_DIRS_STAMP)
 $(OUTDIR)/libmatrix-glib-rtc-1.0.so.0: $(MATRIX_GLIB_RTC_SO) | $(OBJ_DIRS_STAMP)
 	cp -L $< $@
 
+# ── the web frontend: htmx-glib and the compiled-in static files ───────
+#
+# htmx-glib is a static archive linked into the binary only (WEB=1); its
+# generated headers (htmx-version.h, config.h) live in its build dir, so
+# the web frontend's objects wait for it.  data/web/ becomes a GResource.
+$(HTMX_GLIB_LIB): FORCE
+	$(MAKE) --no-print-directory -C $(HTMX_GLIB_DIR) $(HTMX_GLIB_MAKEFLAGS) static
+
+$(WEB_RESOURCES_C): data/web/lattice-web.gresource.xml data/web/htmx.min.js data/web/lattice.js \
+                    data/web/lattice.css | $(OBJ_DIRS_STAMP)
+	$(GLIB_COMPILE_RESOURCES) --sourcedir=data/web --generate-source --c-name lattice_web \
+		--target=$@ data/web/lattice-web.gresource.xml
+
+$(OBJDIR)/clients/web/lattice-web-resources.o: $(WEB_RESOURCES_C) $(BUILD_FLAGS_STAMP) | $(OBJ_DIRS_STAMP)
+	$(CC) $(CLIENT_ALL_CFLAGS) -c $< -o $@
+
+$(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(HTMX_GLIB_LIB)
+	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
+
 .PHONY: deps  ## Build the vendored dependencies
-deps: $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB))
+deps: $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB))
 
 # ── liblattice ─────────────────────────────────────────────────────────
 $(LIB_STATIC): $(LIB_OBJECTS)
@@ -302,8 +325,8 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # libsqlite3 that libsoup and GTK pull in: with the order reversed,
 # SQLCipher's own allocator is never initialised and opening the
 # encrypted store crashes.
-$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED)
-	$(CC) -o $@ $(CLIENT_OBJECTS) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie -Wl,-rpath,'$$ORIGIN' \
+$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED) $(WEB_LINK)
+	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie -Wl,-rpath,'$$ORIGIN' \
 		-Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(CLIENT_LIBS)
 
 # ── generated config files ─────────────────────────────────────────────
@@ -387,6 +410,11 @@ layering-check:
 		echo "layering-check: src/ (liblattice) must not include a toolkit header" >&2; bad=1; fi; \
 	if grep -rn 'LATTICE_COMPILATION' clients/; then \
 		echo "layering-check: clients/ must not define LATTICE_COMPILATION" >&2; bad=1; fi; \
+	if grep -rnE '#include *[<"]htmx-' src/; then \
+		echo "layering-check: src/ (liblattice) must not use htmx-glib; it belongs to clients/web" >&2; bad=1; fi; \
+	if grep -rnE '#include *<(gtk|adwaita|ncurses|curses)' clients/web/; then \
+		echo "layering-check: clients/web/ must not include a toolkit header" >&2; bad=1; fi; \
+	test -d clients/web || { echo "layering-check: clients/web is missing" >&2; bad=1; }; \
 	exit $$bad
 
 # The scratch HOME is a fixed path inside this build tree (never a shell
@@ -621,6 +649,25 @@ tui-smoke: $(BIN_TARGET)
 .PHONY: gui-smoke  ## Sign the GTK frontend in to a mock homeserver, headless, and check the room list
 gui-smoke: $(BIN_TARGET) $(MOCK_HS)
 	tools/lattice-gui-smoke.sh $(OUTDIR)
+
+# ── the web frontend's smoke test and screenshot ───────────────────────
+#
+# `lattice --demo --backend web` on an ephemeral 127.0.0.1 port in a
+# scratch HOME, driven with curl (token, Host, CSRF, a send round-trip);
+# then, when webkitgtk-6.0 is installed, the page rendered in a WebKitGTK
+# view on the private headless display to docs/screenshots/web-chat-demo.png.
+# lattice-web-shot is a build tool, never linked into lattice.  Opt-in.
+WEBKIT ?= $(shell pkg-config --exists webkitgtk-6.0 gtk4 2>/dev/null && echo 1 || echo 0)
+WEB_SHOT = $(OUTDIR)/lattice-web-shot
+
+$(WEB_SHOT): tools/lattice-web-shot.c | $(OBJ_DIRS_STAMP)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_OPT) $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags gtk4 webkitgtk-6.0)) \
+		-o $@ $< $(HARDEN_LDFLAGS) $(shell pkg-config --libs gtk4 webkitgtk-6.0)
+
+.PHONY: web-smoke  ## Drive `lattice --demo --backend web` over HTTP and screenshot it headless (opt-in; needs curl)
+web-smoke: $(BIN_TARGET) $(if $(filter 1,$(WEBKIT)),$(WEB_SHOT))
+	@test "$(WEB)" = 1 || { echo "web-smoke: built with WEB=0" >&2; exit 1; }
+	tools/lattice-web-smoke.sh $(OUTDIR) $(if $(filter 1,$(WEBKIT)),$(abspath $(WEB_SHOT)))
 
 # The integration test against a real Synapse (tests/integration/
 # test-synapse.c) in a throwaway rootless podman container on 127.0.0.1.

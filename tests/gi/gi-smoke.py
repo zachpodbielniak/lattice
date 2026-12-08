@@ -23,6 +23,14 @@ except Exception as e:
 app = Lattice.App.new(c)
 print("active theme:", app.get_theme().props.nick)
 
+# the web frontend's library helpers: the palette as CSS, address checks
+css = app.get_theme().get_web_css(None, None)
+assert "--window-bg-color" in css, css
+assert Lattice.net_address_is_loopback("127.0.0.1")
+assert not Lattice.net_host_is_allowed("evil.example:8765", "127.0.0.1", 8765)
+assert Lattice.net_format_origin("::1", 8765) == "http://[::1]:8765"
+print("web css bytes:", len(css))
+
 # M4: the plugin manager and sticker store through the typelib (GListModel
 # returns, out strings, enums); no plugin is on the scratch search path.
 plugins = app.get_plugins()

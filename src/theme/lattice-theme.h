@@ -122,6 +122,13 @@ lattice_theme_get_font_css(
 	const gchar *monospace_font
 );
 
+gchar *
+lattice_theme_get_web_css(
+	LatticeTheme *self,
+	const gchar  *font,
+	const gchar  *monospace_font
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_THEME_H */

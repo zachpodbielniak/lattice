@@ -88,6 +88,12 @@ gui-smoke:
   script:
     - ci/lattice-ci.sh gui-smoke
 
+web-smoke:
+  extends: .lattice
+  stage: gui
+  script:
+    - ci/lattice-ci.sh web-smoke
+
 integration:
   extends: .lattice
   stage: integration

@@ -5,7 +5,6 @@
 
 # One mkdir behind one stamp: parallel per-object mkdirs race.
 OBJ_DIRS       := $(sort $(dir $(LIB_OBJECTS) $(CLIENT_OBJECTS))) $(OUTDIR)/tests
-OBJ_DIRS_STAMP := $(OBJDIR)/.dirs-stamp
 
 # Also depends on the flags stamp: GTK=0|1 and TUI=0|1 change the
 # directory list without touching the Makefile.
@@ -20,7 +19,7 @@ FORCE:
 $(BUILD_FLAGS_STAMP): FORCE
 	@mkdir -p $(OUTDIR)
 	@printf '%s\n' "CC=$(CC)" "LIB_CFLAGS=$(LIB_CFLAGS)" "CLIENT=$(CLIENT_ALL_CFLAGS)" \
-		"GTK=$(GTK)" "TUI=$(TUI)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" > $@.tmp
+		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
@@ -38,10 +37,15 @@ $(OBJDIR)/clients/%.o: clients/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $
 # inspect the in-memory secret store.
 TEST_MATRIX_CFLAGS = -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT) -I$(MATRIX_GLIB_DIR)/tests
 $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
-	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) -MMD -MP -Itests \
+	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) $(TEST_EXTRA_CFLAGS) -MMD -MP -Itests \
 		-DLATTICE_TEST_FIXTURES='"$(CURDIR)/tests/fixtures"' -DLATTICE_SRCDIR='"$(CURDIR)"' \
 		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
 		$(LIB_PKG_LIBS) $(TEST_EXTRA_LIBS) -lm $(LDFLAGS_SAN)
+
+# test-web drives the real binary (`lattice --demo --backend web`) over HTTP
+$(OUTDIR)/tests/test-web: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(abspath $(BIN_TARGET))"' \
+                                              $(if $(filter 1,$(WEB)),-DLATTICE_TEST_WEB=1)
+$(OUTDIR)/tests/test-web: $(if $(filter 1,$(WEB)),$(BIN_TARGET))
 
 # test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
 $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
@@ -63,6 +67,7 @@ clean-deps:
 	-$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) clean >/dev/null 2>&1
 	-$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) clean-all >/dev/null 2>&1
 	-$(MAKE) --no-print-directory -C $(TALLOW_DIR) clean >/dev/null 2>&1
+	-$(MAKE) --no-print-directory -C $(HTMX_GLIB_DIR) clean >/dev/null 2>&1
 
 .PHONY: clean-all  ## Remove every build artifact, deps included
 clean-all: clean-deps
@@ -80,6 +85,6 @@ help:
 		for (j = 1; j <= n; j++) { if (t[j] == "" || t[j] ~ /\$$/ || seen[t[j]]++) continue; \
 		printf "  %-17s %s\n", t[j], (desc == "" ? "(undocumented)" : desc); } }' Makefile rules.mk
 	@echo ""
-	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 CALLS=0|1 SPELL=0|1 PREFIX=/path"
+	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 WEB=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 CALLS=0|1 SPELL=0|1 PREFIX=/path"
 
 -include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)

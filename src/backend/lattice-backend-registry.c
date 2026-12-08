@@ -199,7 +199,9 @@ require_explicit(
  * explicit @config_choice decides, and must be available.  With none of
  * them, the default (@config_choice or %LATTICE_DEFAULT_BACKEND) is tried
  * and, if it cannot run (no display), the first available backend is used
- * instead with a @notice explaining the fallback.
+ * instead with a @notice explaining the fallback.  A backend that is
+ * explicit-only (lattice_backend_get_explicit_only(): the web frontend)
+ * is never that fallback.
  *
  * Returns: (transfer none) (nullable): the backend, or %NULL on error
  */
@@ -239,7 +241,8 @@ lattice_backend_registry_select(
 	{
 		LatticeBackend *alt = g_ptr_array_index(self->backends, i);
 
-		if (alt != b && lattice_backend_is_available(alt, NULL))
+		/* an explicit-only backend (the web server) is never a fallback */
+		if (alt != b && !lattice_backend_get_explicit_only(alt) && lattice_backend_is_available(alt, NULL))
 		{
 			if (notice != NULL)
 				*notice = g_strdup_printf("default backend \"%s\" is unavailable (%s); using \"%s\"",

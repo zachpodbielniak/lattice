@@ -37,6 +37,7 @@ Submodules are fetched by the script (=git submodule update --init --recursive=,
 | =screenshots= | =make screenshots= | every documentation screenshot renders on a private headless mutter; the PNGs are an artifact |
 | =tui-smoke= | =make tui-smoke= | the terminal frontend in a private tmux server, including =/export= |
 | =gui-smoke= | =make gui-smoke= | the GTK frontend signs in to the mock homeserver on a headless display |
+| =web-smoke= | =make web-smoke= | the web frontend over =curl= on a loopback port (token, Host, CSRF, a send), then a headless WebKitGTK screenshot |
 | =integration= | =make test-integration= | E2EE against a real Synapse in rootless podman; nightly or manual only |
 
 Zero warnings is enforced, not just hoped for: =run_logged= tees each build into =ci-logs/<step>.log= and fails the job if any line holds a compiler =warning:=. The logs are uploaded as artifacts on every run (=ci-logs/=).
@@ -55,7 +56,7 @@ GUI jobs follow the same rule as a developer's machine: =make screenshots= and =
 
 Fedora's gdk-pixbuf decodes through glycin, which runs every image loader in bubblewrap (=bwrap --unshare-all --dev /dev=, a seccomp filter of its own). On an SELinux host a container runs as =container_t=, which may not mount devpts (=bwrap: Can't mount devpts on /dev/pts: Permission denied=), so every image test fails with "the image could not be read" (=test-e2ee=, =test-export=, =test-qr=). The decoder sandbox stays on: lattice never sets =GLYCIN_DISABLE_SANDBOX= (and Fedora's glycin ignores it anyway). The job container is started with =--security-opt label=disable= instead (seccomp and capabilities stay at the engine defaults), which lets bwrap build its own, stricter sandbox inside:
 
-- Forgejo: every job has =options: --security-opt label=disable= (the runner must allow container options, the default).
+- Forgejo: every job has =options: --security-opt label=disable= (the runner must allow container options, the default). =web-smoke= needs it as well: WebKitGTK runs its web process in bubblewrap too, so the job checks =bwrap= first (=require_bwrap=).
 - GitLab: the runner's executor sets =security_opt = ["label=disable"]= in =[runners.docker]= of =config.toml=; it cannot be set per job. Runners on hosts without SELinux need nothing.
 
 =ci/lattice-ci.sh build-tests= and =sanitizers= check bwrap first (=require_bwrap=) and stop with that explanation rather than three confusing test failures. Found by running the jobs locally in =ci/Containerfile= on a fresh clone (below), together with the missing =libasan= / =libubsan= (now in the image).

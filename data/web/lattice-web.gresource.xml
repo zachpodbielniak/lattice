@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The web frontend's static files, compiled into the lattice binary. -->
+<gresources>
+  <gresource prefix="/org/lattice/web">
+    <file>htmx.min.js</file>
+    <file>lattice.js</file>
+    <file>lattice.css</file>
+  </gresource>
+</gresources>

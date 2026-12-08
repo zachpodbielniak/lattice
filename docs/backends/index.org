@@ -3,7 +3,7 @@
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-A *backend* is a frontend: something that presents a =LatticeApp= to a person. The =lattice= binary ships two, =gtk4= (GTK4/libadwaita, alias =gtk=) and =tui= (ncursesw). Both are subclasses of the abstract =LatticeBackend= (=lattice-backend.h=) registered in the app's =LatticeBackendRegistry= (=lattice-backend-registry.h=). Selection rules live in the library, not the binary: =clients/main.c= only collects the inputs.
+A *backend* is a frontend: something that presents a =LatticeApp= to a person. The =lattice= binary ships three, =gtk4= (GTK4/libadwaita, alias =gtk=), =tui= (ncursesw) and =web= (a browser frontend on htmx-glib, alias =htmx=). All are subclasses of the abstract =LatticeBackend= (=lattice-backend.h=) registered in the app's =LatticeBackendRegistry= (=lattice-backend-registry.h=). Selection rules live in the library, not the binary: =clients/main.c= only collects the inputs.
 
 * The LatticeBackend contract
 
@@ -16,6 +16,7 @@ A *backend* is a frontend: something that presents a =LatticeApp= to a person. T
 | =get_description= | no | empty string | one line for =--list-backends= |
 | =is_available= | no | available | whether it can run *here*, with a =GError= saying why not; must be cheap and side-effect free (no display connection, no terminal initialisation) |
 | =run= | yes | critical and exit status 1 | owns the main loop until the user quits; returns the process exit status |
+| =get_explicit_only= | no | =FALSE= | =TRUE= for a backend that runs only when named (=--backend=, =$LATTICE_BACKEND=, =ui.backend=) and is never the fallback for an unavailable default; the web frontend, which opens a listening port, says =TRUE= |
 
 =run(self, app, argc, argv)= receives the =LatticeApp= (borrowed for the duration of the call) and the arguments =lattice= did not recognise. A backend is presentation only: it reads state from the app and its models, draws it, and turns input into liblattice calls. It never decides policy (what a setting means, what a key does to the data, whether a value is valid) and never calls matrix-glib (=make layering-check=).
 
@@ -27,8 +28,9 @@ The public wrappers (=lattice_backend_get_name()=, =lattice_backend_run()=, ...)
 |------+---------+----------------+-------|
 | =gtk4= | =gtk= | =WAYLAND_DISPLAY= or =DISPLAY= is set and non-empty (checked from the environment, not by opening the display) | =LatticeGtkBackend= in =clients/gtk/= |
 | =tui= | none | stdin and stdout are terminals, and =TERM= is set and not =dumb= | =LatticeTuiBackend= in =clients/tui/= |
+| =web= | =htmx= | always (it needs no display or terminal); explicit-only, so never a fallback | =LatticeWebBackend= in =clients/web/= ([[file:../frontends/web.org][web.org]]) |
 
-They are registered in that order (=gtk4= first), each only when compiled in (=GTK=1= / =TUI=1=). Registration order is fallback order.
+They are registered in that order (=gtk4= first), each only when compiled in (=GTK=1= / =TUI=1= / =WEB=1=). Registration order is fallback order; an explicit-only backend is skipped.
 
 * Registration
 
@@ -51,7 +53,7 @@ The first non-empty explicit choice decides (an empty string counts as unset):
 2. =$LATTICE_BACKEND=
 3. =ui.backend=, if explicit as defined above
 
-Names from =--backend= and =$LATTICE_BACKEND= are matched case-insensitively against names and aliases (so a downstream backend's name works there too). =ui.backend= is an enum in the schema: only =gtk4=, =gtk= and =tui=, exactly as written; any other value (including =GTK4=) is a load warning and the default applies.
+Names from =--backend= and =$LATTICE_BACKEND= are matched case-insensitively against names and aliases (so a downstream backend's name works there too). =ui.backend= is an enum in the schema: only =gtk4=, =gtk=, =tui=, =web= and =htmx=, exactly as written; any other value (including =GTK4=) is a load warning and the default applies.
 
 An explicit choice must name a registered backend that is available. Otherwise selection fails with =LATTICE_ERROR_BACKEND= and a message naming the source, for example =unknown backend "qt" (from --backend); this build has: see --list-backends= or =backend "gtk4" (from $LATTICE_BACKEND) cannot run here: no graphical display=. An explicit choice never silently becomes a different frontend.
 
@@ -60,7 +62,7 @@ An explicit choice must name a registered backend that is available. Otherwise s
 With no explicit choice, lattice wants =ui.backend='s value if one is set, else =LATTICE_DEFAULT_BACKEND= (="gtk4"=):
 
 1. If the wanted backend is registered and available, it runs.
-2. Otherwise the first *other* registered backend that is available runs, and =notice= is set to =default backend "gtk4" is unavailable (<reason>); using "tui"= (the reason is the backend's =is_available= error, or "not built" when it is not registered). The binary prints the notice on stderr.
+2. Otherwise the first *other* registered backend that is available and not explicit-only runs, and =notice= is set to =default backend "gtk4" is unavailable (<reason>); using "tui"= (the reason is the backend's =is_available= error, or "not built" when it is not registered). The binary prints the notice on stderr.
 3. If none is available: =LATTICE_ERROR_BACKEND=, =no usable backend: "gtk4" is unavailable and no other backend can run here= (or =is not built=). An empty registry ends here too.
 
 ** Why "explicit" excludes the default value

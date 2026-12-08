@@ -8,7 +8,7 @@
 lattice is two products built from one tree:
 
 - =liblattice-1.0= — the client. Everything that decides something lives here: configuration (schema, loading, validation, writing back), themes, which frontend runs, and as the milestones land accounts, sync, room and timeline models, commands, the plugin manager and the sticker store. It is a shared and a static library with a pkg-config file (=lattice-1.0=), a single public header (=<lattice.h>=) and a GObject Introspection namespace (=Lattice-1.0=).
-- =lattice= — the binary. =clients/main.c= parses options, loads the config and registers frontends; =clients/gtk/= and =clients/tui/= are presentation only: they read state from liblattice, draw it, and turn input into liblattice calls.
+- =lattice= — the binary. =clients/main.c= parses options, loads the config and registers frontends; =clients/gtk/=, =clients/tui/= and =clients/web/= (the browser frontend on htmx-glib, linked statically into the binary only) are presentation only: they read state from liblattice, draw it, and turn input into liblattice calls.
 
 The test for where code goes: if two frontends would have to agree on it, it is a library function. "What does Enter do in the composer", "is this value valid", "which theme is active", "which frontend runs when there is no display" are all decided in =src/=. "Which widget shows the theme list" and "which colour pair draws the status line" are decided in =clients/=.
 
@@ -44,11 +44,11 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
 | plugin | =src/plugin/= | =LatticePlugin=, =LatticePluginRuntime= (=LatticeLuaRuntime=, =LatticeSuetRuntime=), =LatticePluginManager=, the shared host API | core, config, util, LuaJIT, suet, yaml-glib, json-glib |
 | sticker | =src/sticker/= | =LatticeSticker=, =LatticeStickerPack=, =LatticeStickerStore= | core, config, util, yaml-glib, json-glib, libarchive |
 | (planned) account, sync, models | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
-| util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()= | GLib |
+| util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, the external editor, address checks for local listeners (=lattice_net_*()=) | GLib, GIO |
 | render | =src/render/= | =LatticeRichText=, the HTML sanitizer, Markdown (libcmark), text helpers, BlurHash, the generated emoji table; see [[file:../rendering/index.org][rendering]] | core, GLib, libcmark |
 | model | =src/model/= | =LatticeTimelineModel=, =LatticeRoomListModel=, run grouping, =LatticeFollow=, composer completion, =LatticeDraftStore=; plain-data inputs, no matrix-glib; see [[file:../models/index.org][models]] | render, util, yaml-glib |
 | (planned) account, sync, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
-| frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend= | =<lattice.h>= and one toolkit |
+| frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend=, =LatticeWebBackend= | =<lattice.h>= and one toolkit (GTK4, ncursesw, or htmx-glib for the web frontend) |
 
 Rules, enforced by =make layering-check= (grep over the tree, part of the release gate):
 
@@ -56,6 +56,7 @@ Rules, enforced by =make layering-check= (grep over the tree, part of the releas
 2. =clients/= calls no =matrix_*()= function. If a frontend needs something from the protocol, liblattice grows a function for it.
 3. =src/= includes no toolkit header (=gtk=, =adwaita=, =ncurses=, =curses=).
 4. =clients/= never defines =LATTICE_COMPILATION=, so it can only reach public headers through =<lattice.h>=.
+5. =src/= includes no htmx-glib header; =clients/web/= includes no GTK or curses header (the check also fails if =clients/web/= is missing).
 
 The build enforces the same from the other side: client objects are compiled without the matrix-glib include path and without =-DLATTICE_COMPILATION=, and =make GTK=0 TUI=0 clean lib= proves the library builds with no toolkit installed.
 
@@ -83,7 +84,7 @@ A frontend receives the app in =run()= and never constructs these itself. Theme 
 
 A frontend is a subclass of the abstract =LatticeBackend= with a name, optional aliases and description, an availability check and a =run()= that owns the main loop until the user quits. =LatticeBackendRegistry= holds them in registration order and implements selection: =--backend=, then =$LATTICE_BACKEND=, then an explicit =ui.backend=, then the default with a fallback to the first available frontend. The full contract and rules are in [[file:../backends/index.org][backends]].
 
-The binary registers =gtk4= (alias =gtk=, =LatticeGtkBackend=) and =tui= (=LatticeTuiBackend=), each only if compiled in (=LATTICE_HAVE_GTK= / =LATTICE_HAVE_TUI=). Registration order is the fallback order.
+The binary registers =gtk4= (alias =gtk=, =LatticeGtkBackend=), =tui= (=LatticeTuiBackend=) and =web= (alias =htmx=, =LatticeWebBackend=), each only if compiled in (=LATTICE_HAVE_GTK= / =LATTICE_HAVE_TUI= / =LATTICE_HAVE_WEB=). Registration order is the fallback order; =web= is explicit-only (=lattice_backend_get_explicit_only()=) and never a fallback, because it opens a listening port ([[file:../frontends/web.org][web.org]]).
 
 * Data flow
 
@@ -145,7 +146,8 @@ lattice (binary) ── liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.
         │                               └── glib-2.0, gobject-2.0, gio-2.0, gmodule-2.0, json-glib-1.0,
         │                                   yaml-0.1, libsoup-3.0, libcmark
         ├── gtk4, libadwaita-1 (GTK=1)
-        └── ncursesw (TUI=1)
+        ├── ncursesw (TUI=1)
+        └── libhtmx-glib-1.0.a (WEB=1; static, the binary only: liblattice never links it)
 deps/tallow ── built for the Tallow plugin runtime (suet), SUET=1
 #+end_example
 

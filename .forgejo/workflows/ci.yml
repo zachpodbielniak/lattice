@@ -201,6 +201,31 @@ jobs:
           name: gui-smoke-logs
           path: ci-logs/
 
+  web-smoke:
+    name: Web frontend smoke test (curl, headless WebKitGTK)
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin and WebKitGTK's web process run in bubblewrap, whose devpts
+      # mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh web-smoke
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: web-smoke-logs
+          path: ci-logs/
+
   integration:
     name: Integration (real Synapse, rootless podman; nightly or manual)
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}

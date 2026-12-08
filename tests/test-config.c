@@ -78,6 +78,18 @@ test_secure_defaults(void)
 	g_assert_false(lattice_config_get_boolean(c, "calls.default_camera_on"));
 	g_assert_true(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "true"));
 	g_assert_false(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "false"));
+	/* the web frontend stays on loopback unless the user confirms otherwise */
+	{
+		g_autofree gchar *listen = lattice_config_get_string(c, "web.listen");
+		const LatticeConfigOption *opt = lattice_config_schema_lookup("web.listen");
+
+		g_assert_cmpstr(listen, ==, "127.0.0.1");
+		g_assert_true(lattice_net_address_is_loopback(listen));
+		g_assert_nonnull(opt);
+		g_assert_true((opt->flags & LATTICE_CONFIG_FLAG_SECURITY) != 0);
+		g_assert_true(lattice_config_needs_confirmation(c, "web.listen", "0.0.0.0"));
+		g_assert_false(lattice_config_needs_confirmation(c, "web.listen", "127.0.0.1"));
+	}
 }
 
 /* Invalid values warn and fall back; unknown keys warn but are kept. */
