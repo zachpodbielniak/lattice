@@ -411,7 +411,17 @@ send_now(
 
 		if (!lattice_chat_controller_send_attachment(chat->controller, g_ptr_array_index(chat->attachments, i),
 		                                             &attach_error))
+		{
+			/* unverified sessions: keep what is left and ask first */
+			if (g_error_matches(attach_error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			{
+				g_ptr_array_remove_range(chat->attachments, 0, i);
+				chips_rebuild(chat);
+				lattice_gtk_unverified_confirm(chat, attach_error->message, lattice_gtk_composer_send);
+				return;
+			}
 			lattice_gtk_toast(chat->backend, attach_error->message);
+		}
 	}
 	if (chat->attachments->len > 0)
 	{
@@ -431,13 +441,30 @@ send_now(
 	completion_hide(chat);
 	if (!lattice_chat_controller_send_text(chat->controller, text, &feedback, &error))
 	{
-		lattice_gtk_toast(chat->backend, error->message);
+		/* the text stays in the composer; "Send anyway" sends it again */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			lattice_gtk_unverified_confirm(chat, error->message, lattice_gtk_composer_send);
+		else
+			lattice_gtk_toast(chat->backend, error->message);
 		return;
 	}
 	lattice_gtk_composer_set_text(chat, "");
 	lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
 	if (feedback != NULL)
 		lattice_gtk_toast(chat->backend, feedback);
+}
+
+/*
+ * lattice_gtk_composer_send:
+ *
+ * What the Send button does (also "Send anyway" after the unverified
+ * session dialog).
+ */
+void
+lattice_gtk_composer_send(
+	LatticeGtkChat *chat
+){
+	send_now(chat);
 }
 
 static void
@@ -482,7 +509,12 @@ on_sticker_clicked(
 	if (popover != NULL)
 		gtk_popover_popdown(GTK_POPOVER(popover));
 	if (chat->controller != NULL && !lattice_chat_controller_send_sticker(chat->controller, sticker, &error))
-		lattice_gtk_toast(chat->backend, error->message);
+	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			lattice_gtk_unverified_confirm(chat, error->message, NULL);
+		else
+			lattice_gtk_toast(chat->backend, error->message);
+	}
 }
 
 /*

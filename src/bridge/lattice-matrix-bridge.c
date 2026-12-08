@@ -2877,10 +2877,11 @@ on_room_command(
 	if (g_strcmp0(command, "join") == 0)
 		matrix_client_join_room_async(self->client, target, NULL, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "createroom") == 0)
-		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, FALSE, NULL,
+		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, TRUE, NULL,
 		                                FALSE, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "dm") == 0)
-		matrix_client_create_dm_async(self->client, target, FALSE, NULL, on_client_command_done, c);
+		/* private chats are encrypted by default */
+		matrix_client_create_dm_async(self->client, target, TRUE, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "nick") == 0)
 		matrix_client_set_display_name_async(self->client, argument, NULL, on_nick_done, c);
 	else if (rb == NULL)

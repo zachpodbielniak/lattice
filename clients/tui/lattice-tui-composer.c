@@ -233,7 +233,11 @@ send_line(
 	text = g_strdup(self->line->str);
 	if (!lattice_chat_controller_send_text(self->controller, text, &feedback, &error))
 	{
-		lattice_tui_set_status(self, error->message);
+		/* unverified sessions: ask; the text stays for "send anyway" */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			lattice_tui_send_confirm_open(self, error->message);
+		else
+			lattice_tui_set_status(self, error->message);
 		return;
 	}
 	history_add(self, text);

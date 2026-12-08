@@ -21,8 +21,13 @@
  * the window size; LATTICE_SCREENSHOT_PREFS=1 opens the preferences
  * (LATTICE_SCREENSHOT_PREFS_PAGE=<section> picks the page),
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
- * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings.  Only ever
- * under tools/lattice-headless.sh.
+ * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
+ * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy,
+ * LATTICE_SCREENSHOT_ROOM=<room id> opens that demo room first,
+ * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step and
+ * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
+ * the demo's direct chat with Bob).  Only ever under
+ * tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
  * the conversation, its rows and the composer have files of their own
@@ -146,6 +151,42 @@ on_action_preferences(
 	(void)action;
 	(void)param;
 	lattice_gtk_show_preferences(LATTICE_GTK_BACKEND(user_data));
+}
+
+static void
+on_action_security(
+	GSimpleAction *action,
+	GVariant      *param,
+	gpointer       user_data
+){
+	lattice_gtk_security_show(LATTICE_GTK_BACKEND(user_data));
+}
+
+/* Screenshot only: a demo verification at the emoji step. */
+static void
+screenshot_verification(
+	LatticeGtkBackend *self
+){
+	LatticeSecurityCenter *security;
+	g_autoptr(LatticeVerificationSession) session = NULL;
+
+	security = lattice_app_get_security(self->app);
+	if (security == NULL)
+		return;
+	session = lattice_security_center_verify_device(security, "@alice:lattice.demo", "ALICEPHONE", NULL);
+	if (session != NULL)
+		lattice_gtk_verification_show(self, session);
+}
+
+/* Screenshot only: try to send in the demo's direct chat with Bob. */
+static void
+screenshot_unverified(
+	LatticeGtkBackend *self
+){
+	if (!lattice_gtk_sidebar_select_room(self, "!dm-bob:lattice.demo"))
+		return;
+	lattice_gtk_composer_set_text(self->chat, "Are we still on for Saturday?");
+	lattice_gtk_composer_send(self->chat);
 }
 
 static void
@@ -367,6 +408,7 @@ on_activate(
 		{ "preferences", on_action_preferences, NULL, NULL, NULL, { 0 } },
 		{ "about", on_action_about, NULL, NULL, NULL, { 0 } },
 		{ "shortcuts", on_action_shortcuts, NULL, NULL, NULL, { 0 } },
+		{ "security", on_action_security, NULL, NULL, NULL, { 0 } },
 	};
 	static const gchar *prefs_accels[] = { "<Control>comma", NULL };
 	static const gchar *quit_accels[] = { "<Control>q", NULL };
@@ -432,11 +474,17 @@ on_activate(
 
 	/* accounts: notifier, passphrase prompt, the account list (not in the demo) */
 	lattice_gtk_accounts_start(self);
+	lattice_gtk_security_follow(self);
 	lattice_gtk_sidebar_bind(self);
 	lattice_gtk_accounts_refresh(self);
 	/* with an account, open the first room (the demo's showcase) */
 	if (lattice_app_get_demo(self->app))
-		lattice_gtk_sidebar_select_first(self);
+	{
+		/* screenshots may pick the room (LATTICE_SCREENSHOT_ROOM=<room id>) */
+		if (g_getenv("LATTICE_SCREENSHOT") == NULL || g_getenv("LATTICE_SCREENSHOT_ROOM") == NULL ||
+		    !lattice_gtk_sidebar_select_room(self, g_getenv("LATTICE_SCREENSHOT_ROOM")))
+			lattice_gtk_sidebar_select_first(self);
+	}
 	gtk_window_present(GTK_WINDOW(self->window));
 	if (lattice_app_get_demo(self->app))
 		lattice_gtk_composer_focus(self->chat);
@@ -449,6 +497,12 @@ on_activate(
 			lattice_gtk_login_show(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_ROOM_SETTINGS"), "1") == 0 && self->chat->room_id != NULL)
 			lattice_gtk_room_settings_show(self, self->chat->room_id);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "1") == 0)
+			lattice_gtk_security_show(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VERIFICATION"), "1") == 0)
+			screenshot_verification(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_UNVERIFIED"), "1") == 0)
+			screenshot_unverified(self);
 		g_timeout_add(1500, screenshot_tick, self);
 	}
 }
@@ -519,6 +573,11 @@ gtk_backend_run(
 	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
 	lattice_gtk_accounts_stop(self);
+	if (self->security != NULL)
+		g_signal_handlers_disconnect_by_data(self->security, self);
+	g_clear_object(&self->security);
+	lattice_gtk_media_clear(self);
+	self->banner = NULL;
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

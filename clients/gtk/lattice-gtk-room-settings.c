@@ -6,11 +6,10 @@
  * The room settings dialog draws one LatticeRoom (lattice_app_get_room()):
  *
  *   General   name, topic, avatar; encryption (turning it on is
- *             irreversible, and the alert says so, and that sending
- *             encrypted messages needs end-to-end encryption support this
- *             version does not have yet); who may join, who may read the
+ *             irreversible, and the alert says so); who may join, who may read the
  *             history, guest access; the room's id and address; leave
- *   Members   invite; one row per member with their role, and Kick, Ban
+ *   Members   invite; one row per member with their role, their shield
+ *             and Verify in encrypted rooms, and Kick, Ban
  *             or a role menu (user, moderator, admin) where the user's
  *             power level allows (lattice_room_can())
  *
@@ -141,8 +140,8 @@ on_encrypt_response(
 /*
  * on_encrypt_toggled:
  *
- * Turning encryption on cannot be undone, and this version cannot send
- * encrypted messages yet: the alert says both before anything happens.
+ * Turning encryption on cannot be undone: the alert says so before
+ * anything happens.
  */
 static void
 on_encrypt_toggled(
@@ -159,8 +158,8 @@ on_encrypt_toggled(
 		return;
 	dialog = adw_alert_dialog_new("Turn on end-to-end encryption?",
 	                              "This cannot be undone: once a room is encrypted it stays encrypted. "
-	                              "This version of lattice cannot send encrypted messages yet, so you will not "
-	                              "be able to write here until end-to-end encryption support arrives.");
+	                              "Bridges and bots that cannot read encrypted messages will stop working, and "
+	                              "people who join later cannot read what was said before.");
 	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "encrypt", "Turn on", NULL);
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "encrypt", ADW_RESPONSE_DESTRUCTIVE);
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
@@ -433,6 +432,17 @@ member_button(
 	return button;
 }
 
+static void
+on_member_verify(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Settings *s = user_data;
+
+	lattice_gtk_verify_member(s->self, lattice_room_get_room_id(s->room),
+	                          g_object_get_data(G_OBJECT(button), "lattice-user"));
+}
+
 /*
  * member_row:
  *
@@ -468,9 +478,33 @@ member_row(
 	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), lattice_member_get_display_name(member));
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
-	adw_action_row_add_prefix(ADW_ACTION_ROW(row), adw_avatar_new(32, lattice_member_get_display_name(member), TRUE));
+	{
+		GtkWidget *avatar = adw_avatar_new(32, lattice_member_get_display_name(member), TRUE);
+
+		lattice_gtk_media_load_avatar(s->self, avatar, lattice_member_get_avatar_mxc(member));
+		adw_action_row_add_prefix(ADW_ACTION_ROW(row), avatar);
+	}
 
 	self_row = g_strcmp0(user, lattice_app_get_own_user_id(s->self->app)) == 0;
+	/* encrypted rooms: the member's shield, and verification for others */
+	if (lattice_room_get_encrypted(s->room) && lattice_member_get_trust(member) != LATTICE_TRUST_LEVEL_NONE)
+	{
+		GtkWidget *shield = gtk_image_new();
+
+		lattice_gtk_shield_update(shield, lattice_member_get_trust(member));
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), shield);
+	}
+	if (lattice_room_get_encrypted(s->room) && !self_row && membership == LATTICE_MEMBERSHIP_JOIN &&
+	    lattice_member_get_trust(member) != LATTICE_TRUST_LEVEL_VERIFIED)
+	{
+		GtkWidget *verify = gtk_button_new_with_label("Verify");
+
+		gtk_widget_set_valign(verify, GTK_ALIGN_CENTER);
+		gtk_widget_add_css_class(verify, "flat");
+		g_object_set_data_full(G_OBJECT(verify), "lattice-user", g_strdup(user), g_free);
+		g_signal_connect(verify, "clicked", G_CALLBACK(on_member_verify), s);
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), verify);
+	}
 	if (self_row || lattice_room_get_membership(s->room) != LATTICE_MEMBERSHIP_JOIN)
 		return row;
 

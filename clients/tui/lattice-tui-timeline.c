@@ -257,8 +257,17 @@ body_segs(
 		add_text(segs, "(message deleted)", A_ITALIC, PAIR_DIM);
 		return segs;
 	case LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE:
-		add_text(segs, "(unable to decrypt this message yet)", A_ITALIC, PAIR_WARNING);
+	{
+		const gchar *detail = lattice_timeline_item_get_verification_detail(item);
+
+		add_text(segs, "\xe2\x9c\x97 unable to decrypt this message", A_ITALIC, PAIR_ERROR);
+		if (detail != NULL)
+		{
+			add_text(segs, ": ", A_NORMAL, PAIR_DIM);
+			add_text(segs, detail, A_NORMAL, PAIR_DIM);
+		}
 		return segs;
+	}
 	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
 	{
 		g_autofree gchar *prefix = g_strdup_printf("* %s ", lattice_timeline_item_get_sender_name(item));
@@ -287,10 +296,19 @@ append_meta(
 
 	if (lattice_timeline_item_get_edited(item))
 		add_text(segs, " (edited)", A_NORMAL, PAIR_DIM);
+	/* the badges: \xe2\x9c\x93 verified, \xe2\x9a\xa0 not confirmed (\xe2\x9c\x97 is undecryptable, in the body) */
 	trust = lattice_timeline_item_get_verification(item);
-	if (lattice_timeline_item_get_encrypted(item) &&
-	    (trust == LATTICE_VERIFICATION_UNVERIFIED || trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE))
-		add_text(segs, " \xe2\x9a\xa0 unverified device", A_NORMAL, PAIR_WARNING);
+	if (lattice_timeline_item_get_encrypted(item))
+	{
+		if (trust == LATTICE_VERIFICATION_VERIFIED)
+			add_text(segs, " \xe2\x9c\x93", A_NORMAL, PAIR_SUCCESS);
+		else if (trust == LATTICE_VERIFICATION_UNVERIFIED)
+			add_text(segs, " \xe2\x9a\xa0 unverified session", A_NORMAL, PAIR_WARNING);
+		else if (trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE)
+			add_text(segs, " \xe2\x9a\xa0 unknown session", A_NORMAL, PAIR_WARNING);
+		else if (trust == LATTICE_VERIFICATION_UNTRUSTED_FORWARDED)
+			add_text(segs, " \xe2\x9a\xa0 sender not confirmed", A_NORMAL, PAIR_WARNING);
+	}
 	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
 		add_text(segs, " \xe2\x80\xa6sending", A_NORMAL, PAIR_DIM);
 }
@@ -326,6 +344,23 @@ layout_item(
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER)
 	{
 		g_ptr_array_add(out, divider_line("New messages", width, PAIR_ACCENT, A_BOLD));
+		return;
+	}
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING)
+	{
+		TuiLine *line;
+
+		/* liblattice's identity-reset notice, set off from the chat */
+		g_ptr_array_add(out, lattice_tui_line_new(0));
+		line = lattice_tui_line_new(2);
+		lattice_tui_line_add(line, "\xe2\x9a\xa0 Encryption identity changed", A_BOLD, PAIR_WARNING);
+		g_ptr_array_add(out, line);
+		{
+			g_autoptr(TuiSegArray) body = g_ptr_array_new();
+
+			add_text(body, lattice_timeline_item_get_body(item), A_NORMAL, PAIR_WARNING);
+			lattice_tui_wrap(out, body, width, 2, 2);
+		}
 		return;
 	}
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_CALL)
@@ -397,14 +432,18 @@ layout_item(
 		out->pdata[first_body] = stamped;
 	}
 
-	/* an inline image on graphics terminals: rows reserved under the caption */
-	if (self->gfx != TUI_GFX_NONE && lattice_timeline_item_get_media_blurhash(item) != NULL &&
+	/* an inline image on graphics terminals: rows reserved under the caption;
+	 * the BlurHash first, the real thumbnail once liblattice fetched it */
+	if (self->gfx != TUI_GFX_NONE &&
+	    (lattice_timeline_item_get_media_blurhash(item) != NULL || lattice_timeline_item_get_media_mxc(item) != NULL) &&
 	    (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER))
 	{
 		TuiLine *slot = lattice_tui_line_new(gutter);
 		gint i;
 
-		slot->image_hash = g_strdup(lattice_timeline_item_get_media_blurhash(item));
+		slot->image_hash = g_strdup(lattice_timeline_item_get_media_blurhash(item) != NULL
+		                            ? lattice_timeline_item_get_media_blurhash(item) : "");
+		slot->image_mxc = g_strdup(lattice_timeline_item_get_media_mxc(item));
 		slot->image_w = lattice_timeline_item_get_media_width(item);
 		slot->image_h = lattice_timeline_item_get_media_height(item);
 		slot->image_rows = IMAGE_ROWS;
@@ -520,8 +559,18 @@ lattice_tui_timeline_draw(
 	{
 		const gchar *topic = lattice_room_list_item_get_topic(room);
 		gint used;
-		gboolean encrypted = (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0;
-		gint right = encrypted ? 11 : 0;
+		LatticeTrustLevel trust = lattice_room_flags_get_trust(lattice_room_list_item_get_flags(room));
+		const gchar *shield;
+		gshort shield_pair;
+		gint right;
+
+		/* the room's shield, from liblattice */
+		shield = (trust == LATTICE_TRUST_LEVEL_VERIFIED) ? "\xe2\x9c\x93 encrypted, verified "
+		         : (trust == LATTICE_TRUST_LEVEL_UNVERIFIED) ? "\xe2\x9a\xa0 encrypted, unverified sessions "
+		         : (trust == LATTICE_TRUST_LEVEL_IDENTITY_CHANGED) ? "\xe2\x9c\x97 identity changed " : NULL;
+		shield_pair = (trust == LATTICE_TRUST_LEVEL_VERIFIED) ? PAIR_SUCCESS
+		              : (trust == LATTICE_TRUST_LEVEL_UNVERIFIED) ? PAIR_WARNING : PAIR_ERROR;
+		right = (shield != NULL) ? lattice_tui_text_width(shield) : 0;
 
 		lattice_tui_draw_text(top, x + 1, width - 2 - right, lattice_room_list_item_get_name(room), A_BOLD, PAIR_HEADER);
 		used = 1 + lattice_tui_text_width(lattice_room_list_item_get_name(room));
@@ -532,8 +581,8 @@ lattice_tui_timeline_draw(
 			lattice_tui_draw_text(top, x + used + 1, 2, "\xe2\x80\x94", A_NORMAL, PAIR_HEADER);
 			lattice_tui_draw_text(top, x + used + 3, width - used - 4 - right, cut, A_DIM, PAIR_HEADER);
 		}
-		if (encrypted)
-			lattice_tui_draw_text(top, x + width - right, right, "encrypted ", A_NORMAL, PAIR_SUCCESS);
+		if (shield != NULL)
+			lattice_tui_draw_text(top, x + width - right, right, shield, A_NORMAL, shield_pair);
 	}
 
 	/* lay out from the newest row back until the screen and the scroll are covered */
@@ -594,6 +643,7 @@ lattice_tui_timeline_draw(
 			image->cols = MIN(32, width - 2 - line->indent);
 			image->rows = line->image_rows;
 			image->hash = g_strdup(line->image_hash);
+			image->mxc = g_strdup(line->image_mxc);
 			image->media_w = line->image_w;
 			image->media_h = line->image_h;
 			g_ptr_array_add(self->images, image);

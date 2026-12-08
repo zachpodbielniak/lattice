@@ -355,6 +355,8 @@ on_rooms_changed(
 	(void)app;
 	self = user_data;
 	watch_active(self);
+	lattice_gtk_security_follow(self);
+	lattice_gtk_media_clear(self);
 	lattice_gtk_sidebar_bind(self);
 	lattice_gtk_accounts_refresh(self);
 }
@@ -805,6 +807,7 @@ fill_popover(
 	if (signed_in)
 	{
 		add_item(self, box, "Profile\xe2\x80\xa6", "avatar-default-symbolic", lattice_gtk_profile_dialog);
+		add_item(self, box, "Security & Privacy\xe2\x80\xa6", "channel-secure-symbolic", lattice_gtk_security_show);
 		gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
 		add_item(self, box, "New room\xe2\x80\xa6", "list-add-symbolic", lattice_gtk_create_room_show);
 		add_item(self, box, "Start a direct chat\xe2\x80\xa6", "mail-send-symbolic", lattice_gtk_start_dm_show);

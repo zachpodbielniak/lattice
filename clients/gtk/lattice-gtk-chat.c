@@ -711,10 +711,30 @@ close_room(
 		gtk_list_view_set_model(chat->view, NULL);
 	g_clear_object(&chat->timeline);
 	g_clear_object(&chat->controller);
+	if (chat->room_item != NULL)
+	{
+		g_clear_signal_handler(&chat->room_flags_id, chat->room_item);
+		g_clear_object(&chat->room_item);
+	}
 	g_clear_pointer(&chat->room_id, g_free);
 	g_clear_pointer(&chat->topic_line, g_free);
 	if (!chat->widgets_gone)
 		gtk_widget_set_visible(chat->details_button, FALSE);
+}
+
+/* The header shield follows the room's trust (liblattice decides it). */
+static void
+on_room_flags(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	if (chat->room_item == NULL || chat->widgets_gone)
+		return;
+	lattice_gtk_shield_update(chat->encrypted_icon,
+	                          lattice_room_flags_get_trust(lattice_room_list_item_get_flags(chat->room_item)));
 }
 
 /*
@@ -770,8 +790,9 @@ lattice_gtk_chat_open_room(
 		g_signal_connect(chat->controller, "room-command", G_CALLBACK(on_room_command), chat->backend);
 		g_object_set_data(G_OBJECT(chat->controller), "lattice-gtk-hooked", GINT_TO_POINTER(1));
 	}
-	gtk_widget_set_visible(chat->encrypted_icon,
-	                       (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+	chat->room_item = g_object_ref(room);
+	chat->room_flags_id = g_signal_connect(room, "notify::flags", G_CALLBACK(on_room_flags), chat);
+	on_room_flags(NULL, NULL, chat);
 
 	/* transcript, following from the newest message */
 	g_clear_object(&chat->follow);
@@ -947,6 +968,7 @@ lattice_gtk_chat_new(
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->details_button);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->encrypted_icon);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), header);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), lattice_gtk_security_banner_new(self));
 
 	chat->stack = gtk_stack_new();
 	chat->welcome = build_welcome(chat);

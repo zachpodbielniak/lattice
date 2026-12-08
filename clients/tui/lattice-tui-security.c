@@ -1,0 +1,861 @@
+/* lattice-tui-security.c - the terminal's security overlay, verification and send confirmation
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Presentation of liblattice's LatticeSecurityCenter and
+ * LatticeVerificationSession, as three overlays:
+ *
+ *   security      this session (verified or not, fingerprint), recovery,
+ *                 key backup, the status line and the session list;
+ *                 u recovery key, p passphrase, R restore, b backup on,
+ *                 s set up recovery, X reset, v verify, n rename,
+ *                 d sign out the selected session
+ *   verification  the library's status line, then the seven emoji with
+ *                 their names (or the three numbers with #); a accept,
+ *                 s compare emoji, y they match, n they don't, Esc
+ *                 cancels.  QR codes need a camera: the terminal offers
+ *                 emoji only.
+ *   send confirm  the library's "unverified sessions" message: y send
+ *                 anyway, v room info (to verify), Esc keep the text
+ *
+ * Secrets typed here (recovery key, passphrase) are masked on screen and
+ * wiped from the line editor as soon as they are handed to the library.
+ * The recovery key from "set up" is shown once and wiped when the user
+ * confirms they saved it.  Every string from the network is drawn with
+ * lattice_tui_draw_text(), which drops control characters.
+ */
+
+#include "lattice-tui-private.h"
+
+#include <string.h>
+
+#define EDIT_MAX (512)
+
+static gboolean
+is_enter(
+	wint_t   ch,
+	gboolean function_key
+){
+	return (function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n'));
+}
+
+static void
+set_ov_status(
+	LatticeTuiBackend *self,
+	const gchar       *text
+){
+	g_free(self->ov_status);
+	self->ov_status = g_strdup(text);
+	lattice_tui_queue_redraw(self);
+}
+
+/* ── following the active account ────────────────────────────────────── */
+
+static void
+on_requested(
+	LatticeSecurityCenter      *security,
+	LatticeVerificationSession *session,
+	gpointer                    user_data
+){
+	LatticeTuiBackend *self = user_data;
+
+	g_set_object(&self->verify, session);
+	lattice_tui_set_status(self, lattice_verification_session_get_is_self(session)
+	                             ? "Another of your sessions asks to verify this one: press V"
+	                             : "Someone asks to verify you: press V");
+}
+
+static void
+on_security_notify(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeTuiBackend *self = user_data;
+
+	/* the new-login hint, once: verify or enter the recovery key */
+	if (lattice_security_center_needs_verification(self->security) && self->overlay == TUI_OVERLAY_NONE)
+		lattice_tui_set_status(self, "Verify this session: press E for Security & Privacy");
+	lattice_tui_queue_redraw(self);
+}
+
+/**
+ * lattice_tui_security_follow:
+ * @self: the backend
+ *
+ * Moves the request and status hooks to the active account's security
+ * center.
+ */
+void
+lattice_tui_security_follow(
+	LatticeTuiBackend *self
+){
+	LatticeSecurityCenter *security;
+
+	security = (self->app != NULL) ? lattice_app_get_security(self->app) : NULL;
+	if (security == self->security)
+		return;
+	if (self->security != NULL)
+		g_signal_handlers_disconnect_by_data(self->security, self);
+	g_clear_object(&self->security);
+	if (security == NULL)
+		return;
+	self->security = g_object_ref(security);
+	g_signal_connect(security, "verification-requested", G_CALLBACK(on_requested), self);
+	g_signal_connect(security, "notify", G_CALLBACK(on_security_notify), self);
+	on_security_notify(NULL, NULL, self);
+}
+
+/**
+ * lattice_tui_security_stop:
+ * @self: the backend
+ *
+ * At the end of run(): drops the hooks and wipes a key still shown.
+ */
+void
+lattice_tui_security_stop(
+	LatticeTuiBackend *self
+){
+	if (self->security != NULL)
+		g_signal_handlers_disconnect_by_data(self->security, self);
+	if (self->verify != NULL)
+		g_signal_handlers_disconnect_by_data(self->verify, self);
+	g_clear_object(&self->security);
+	g_clear_object(&self->verify);
+	if (self->recovery_key != NULL)
+		lattice_secret_free(g_steal_pointer(&self->recovery_key));
+	g_clear_pointer(&self->sec_device, g_free);
+	g_clear_pointer(&self->send_confirm, g_free);
+}
+
+/* ── operations ──────────────────────────────────────────────────────── */
+
+static void
+on_op(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_security_center_finish(LATTICE_SECURITY_CENTER(source), result, &error))
+		set_ov_status(self, error->message);
+	else
+		set_ov_status(self, lattice_security_center_get_status_text(LATTICE_SECURITY_CENTER(source)));
+	g_object_unref(self);
+}
+
+static void
+on_setup(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	gchar *key;
+
+	key = lattice_security_center_setup_recovery_finish(LATTICE_SECURITY_CENTER(source), result, &error);
+	if (key == NULL)
+		set_ov_status(self, error->message);
+	else
+	{
+		if (self->recovery_key != NULL)
+			lattice_secret_free(self->recovery_key);
+		self->recovery_key = key;
+		lattice_tui_queue_redraw(self);
+	}
+	g_object_unref(self);
+}
+
+/* The editor's text went to the library: wipe it. */
+static void
+edit_done(
+	LatticeTuiBackend *self
+){
+	lattice_tui_wipe_string(self->ov_edit);
+	self->ov_editing = FALSE;
+	self->sec_edit = TUI_SEC_EDIT_NONE;
+}
+
+static void
+start_edit(
+	LatticeTuiBackend *self,
+	TuiSecEdit         kind,
+	const gchar       *initial
+){
+	lattice_tui_wipe_string(self->ov_edit);
+	if (initial != NULL)
+		g_string_assign(self->ov_edit, initial);
+	self->sec_edit = kind;
+	self->ov_editing = TRUE;
+	g_clear_pointer(&self->ov_status, g_free);
+	lattice_tui_queue_redraw(self);
+}
+
+/* The selected own session, or NULL. */
+static LatticeDevice *
+selected_device(
+	LatticeTuiBackend *self
+){
+	GListModel *devices;
+
+	devices = lattice_security_center_get_devices(self->security, NULL);
+	if (self->ov_sel < 0 || self->ov_sel >= (gint)g_list_model_get_n_items(devices))
+		return NULL;
+	return g_list_model_get_item(devices, (guint)self->ov_sel);
+}
+
+/**
+ * lattice_tui_verify_open:
+ * @self: the backend
+ *
+ * Shows the pending verification (an incoming request), or under the
+ * offline demo a demo verification of Alice's session.
+ */
+void
+lattice_tui_verify_open(
+	LatticeTuiBackend *self
+){
+	lattice_tui_security_follow(self);
+	if (self->verify == NULL && self->security != NULL && lattice_app_get_demo(self->app))
+		self->verify = lattice_security_center_verify_device(self->security, "@alice:lattice.demo", "ALICEPHONE",
+		                                                     NULL);
+	if (self->verify == NULL)
+	{
+		lattice_tui_set_status(self, "No verification is waiting");
+		return;
+	}
+	g_signal_connect_swapped(self->verify, "notify::state", G_CALLBACK(lattice_tui_queue_redraw), self);
+	self->verify_decimals = FALSE;
+	lattice_tui_overlay_open(self, TUI_OVERLAY_VERIFY);
+}
+
+static void
+start_verify(
+	LatticeTuiBackend *self,
+	const gchar       *user_id,
+	const gchar       *device_id
+){
+	g_autoptr(GError) error = NULL;
+	LatticeVerificationSession *session;
+
+	session = lattice_security_center_verify_device(self->security, user_id, device_id, &error);
+	if (session == NULL)
+	{
+		set_ov_status(self, error->message);
+		return;
+	}
+	if (self->verify != NULL)
+		g_signal_handlers_disconnect_by_data(self->verify, self);
+	g_clear_object(&self->verify);
+	self->verify = session;
+	g_signal_connect_swapped(self->verify, "notify::state", G_CALLBACK(lattice_tui_queue_redraw), self);
+	self->verify_decimals = FALSE;
+	lattice_tui_overlay_open(self, TUI_OVERLAY_VERIFY);
+}
+
+/**
+ * lattice_tui_security_open:
+ * @self: the backend
+ *
+ * Shows Security & Privacy (refreshing the session list once).
+ */
+void
+lattice_tui_security_open(
+	LatticeTuiBackend *self
+){
+	lattice_tui_security_follow(self);
+	if (self->security == NULL)
+	{
+		lattice_tui_set_status(self, "Sign in to manage encryption");
+		return;
+	}
+	lattice_tui_overlay_open(self, TUI_OVERLAY_SECURITY);
+	self->sec_edit = TUI_SEC_EDIT_NONE;
+	if (!lattice_app_get_demo(self->app))
+		lattice_security_center_refresh_async(self->security, NULL, on_op, g_object_ref(self));
+}
+
+/**
+ * lattice_tui_send_confirm_open:
+ * @self: the backend
+ * @message: the library's %LATTICE_ERROR_NEEDS_CONFIRMATION message
+ *
+ * Asks before sending into a room with unverified sessions.
+ */
+void
+lattice_tui_send_confirm_open(
+	LatticeTuiBackend *self,
+	const gchar       *message
+){
+	g_free(self->send_confirm);
+	self->send_confirm = g_strdup(message);
+	lattice_tui_overlay_open(self, TUI_OVERLAY_SEND_CONFIRM);
+}
+
+/* ── drawing ─────────────────────────────────────────────────────────── */
+
+static void
+pair_row(
+	gint         y,
+	gint         x,
+	gint         w,
+	const gchar *label,
+	const gchar *value,
+	gshort       value_pair
+){
+	lattice_tui_draw_text(y, x, 16, label, A_BOLD, PAIR_POPUP);
+	lattice_tui_draw_text(y, x + 16, w - 16, value != NULL ? value : "\xe2\x80\x94", A_NORMAL, value_pair);
+}
+
+static const gchar *
+backup_text(
+	LatticeKeyBackupState state
+){
+	switch (state)
+	{
+	case LATTICE_KEY_BACKUP_NONE: return "off";
+	case LATTICE_KEY_BACKUP_UNTRUSTED: return "a backup exists but is not trusted";
+	case LATTICE_KEY_BACKUP_TRUSTED_NO_KEY: return "on; restoring here needs your recovery key";
+	case LATTICE_KEY_BACKUP_ENABLED: return "on: new keys are backed up, encrypted";
+	case LATTICE_KEY_BACKUP_UNKNOWN:
+	default: return "checking\xe2\x80\xa6";
+	}
+}
+
+static void
+draw_security(
+	LatticeTuiBackend *self
+){
+	LatticeSecurityCenter *s = self->security;
+	GListModel *devices;
+	g_autofree gchar *summary = NULL;
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+	gint row;
+	gint i;
+	gint n;
+	gint body;
+
+	w = 100;
+	h = self->rows - 2;
+	lattice_tui_draw_box(self, &y, &x, &h, &w, "Security & Privacy");
+	if (s == NULL)
+		return;
+
+	/* the recovery key, once */
+	if (self->recovery_key != NULL)
+	{
+		lattice_tui_draw_text(y + 3, x + 2, w - 4, "Your recovery key \xe2\x80\x94 shown only this once:", A_BOLD,
+		                      PAIR_POPUP);
+		lattice_tui_draw_text(y + 5, x + 4, w - 8, self->recovery_key, A_BOLD, PAIR_ACCENT);
+		lattice_tui_draw_text(y + 7, x + 2, w - 4, "Write it down or store it in a password manager. Anyone with it "
+		                      "can read your messages; lattice keeps no copy.", A_NORMAL, PAIR_POPUP);
+		lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "y I saved it (the key is wiped from memory)", A_BOLD,
+		                      PAIR_WARNING);
+		return;
+	}
+
+	summary = lattice_security_center_dup_summary(s);
+	lattice_tui_draw_text(y + 2, x + 2, w - 4, summary, A_NORMAL,
+	                      lattice_security_center_needs_verification(s) ? PAIR_WARNING : PAIR_POPUP_DIM);
+	row = y + 4;
+	pair_row(row++, x + 2, w - 4, "This session",
+	         lattice_security_center_get_cross_signing(s) == LATTICE_CROSS_SIGNING_TRUSTED
+	         ? "\xe2\x9c\x93 verified"
+	         : lattice_security_center_get_cross_signing(s) == LATTICE_CROSS_SIGNING_UNTRUSTED
+	           ? "\xe2\x9a\xa0 not verified: u recovery key, or verify from another session"
+	           : lattice_security_center_get_cross_signing(s) == LATTICE_CROSS_SIGNING_NOT_SET_UP
+	             ? "no identity yet: s sets up recovery" : "checking\xe2\x80\xa6",
+	         lattice_security_center_get_cross_signing(s) == LATTICE_CROSS_SIGNING_TRUSTED ? PAIR_SUCCESS
+	                                                                                        : PAIR_WARNING);
+	pair_row(row++, x + 2, w - 4, "Session id", lattice_security_center_get_device_id(s), PAIR_POPUP);
+	pair_row(row++, x + 2, w - 4, "Fingerprint", lattice_security_center_get_fingerprint(s), PAIR_POPUP_DIM);
+	pair_row(row++, x + 2, w - 4, "Recovery", lattice_security_center_get_has_secret_storage(s)
+	         ? "set up (X resets it)" : "not set up (s sets it up)", PAIR_POPUP);
+	pair_row(row++, x + 2, w - 4, "Key backup", backup_text(lattice_security_center_get_key_backup(s)), PAIR_POPUP);
+	row++;
+
+	/* the sessions */
+	devices = lattice_security_center_get_devices(s, NULL);
+	n = (gint)g_list_model_get_n_items(devices);
+	{
+		g_autofree gchar *header = g_strdup_printf("Sessions (%d)", n);
+
+		lattice_tui_draw_text(row++, x + 2, w - 4, header, A_BOLD | A_UNDERLINE, PAIR_POPUP);
+	}
+	body = y + h - 4 - row;
+	self->ov_sel = CLAMP(self->ov_sel, 0, MAX(0, n - 1));
+	if (self->ov_sel < self->ov_top)
+		self->ov_top = self->ov_sel;
+	if (body > 0 && self->ov_sel >= self->ov_top + body)
+		self->ov_top = self->ov_sel - body + 1;
+	for (i = 0; i < body && self->ov_top + i < n; i++)
+	{
+		g_autoptr(LatticeDevice) d = g_list_model_get_item(devices, (guint)(self->ov_top + i));
+		g_autofree gchar *label = lattice_device_dup_label(d);
+		g_autofree gchar *line = NULL;
+		gboolean sel = (self->ov_top + i == self->ov_sel);
+
+		line = g_strdup_printf("%s %s %s  %s%s", sel ? "\xe2\x96\xb6" : " ",
+		                       lattice_device_get_verified(d) ? "\xe2\x9c\x93" : "\xe2\x9a\xa0", label,
+		                       lattice_device_get_device_id(d),
+		                       lattice_device_get_is_current(d) ? " \xc2\xb7 this session"
+		                       : lattice_device_get_verified(d) ? " \xc2\xb7 verified" : " \xc2\xb7 not verified");
+		lattice_tui_fill(row + i, x + 1, 1, w - 2, sel ? PAIR_POPUP_SEL : PAIR_POPUP);
+		lattice_tui_draw_text(row + i, x + 2, w - 4, line, sel ? A_BOLD : A_NORMAL,
+		                      sel ? PAIR_POPUP_SEL : (lattice_device_get_verified(d) ? PAIR_POPUP : PAIR_WARNING));
+	}
+
+	/* the editor, a question, or feedback; then the keys */
+	if (self->ov_editing)
+	{
+		const gchar *label;
+		g_autoptr(GString) shown = g_string_new(NULL);
+		gboolean masked;
+		glong len;
+		glong k;
+
+		masked = (self->sec_edit != TUI_SEC_EDIT_RENAME);
+		label = (self->sec_edit == TUI_SEC_EDIT_RECOVERY_KEY) ? "Recovery key:"
+		        : (self->sec_edit == TUI_SEC_EDIT_PASSPHRASE) ? "Passphrase:"
+		        : (self->sec_edit == TUI_SEC_EDIT_SETUP_PASSPHRASE) ? "Passphrase (optional, Enter):" : "New name:";
+		len = g_utf8_strlen(self->ov_edit->str, -1);
+		if (masked)
+			for (k = 0; k < len; k++)
+				g_string_append(shown, "\xe2\x80\xa2");
+		else
+			g_string_assign(shown, self->ov_edit->str);
+		g_string_append_c(shown, '_');
+		lattice_tui_draw_text(y + h - 3, x + 2, 30, label, A_BOLD, PAIR_POPUP);
+		lattice_tui_fill(y + h - 3, x + 32, 1, w - 34, PAIR_COMPOSER);
+		lattice_tui_draw_text(y + h - 3, x + 33, w - 36, shown->str, A_NORMAL, PAIR_COMPOSER);
+	}
+	else if (self->ov_confirm != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_confirm, A_BOLD, PAIR_WARNING);
+	else if (self->ov_status != NULL || lattice_security_center_get_status_text(s) != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status != NULL ? self->ov_status
+		                      : lattice_security_center_get_status_text(s), A_NORMAL, PAIR_POPUP);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing ? "Enter confirm \xc2\xb7 Esc cancel"
+	                      : "j/k \xc2\xb7 v verify \xc2\xb7 n rename \xc2\xb7 d sign out \xc2\xb7 u/p key/passphrase "
+	                        "\xc2\xb7 R restore \xc2\xb7 b backup \xc2\xb7 s/X recovery \xc2\xb7 Esc", A_NORMAL, PAIR_POPUP_DIM);
+}
+
+static void
+draw_verify(
+	LatticeTuiBackend *self
+){
+	LatticeVerificationSession *v = self->verify;
+	g_autofree gchar *status = NULL;
+	g_autoptr(GPtrArray) wrapped = NULL;
+	g_autoptr(GPtrArray) segs = NULL;
+	const gchar *keys;
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+	gint row;
+	guint i;
+
+	w = 92;
+	h = 18;
+	lattice_tui_draw_box(self, &y, &x, &h, &w, v != NULL ? lattice_verification_session_get_title(v) : "Verify");
+	if (v == NULL)
+		return;
+	status = lattice_verification_session_dup_status_text(v);
+	segs = g_ptr_array_new();
+	{
+		TuiSeg *seg = g_new0(TuiSeg, 1);
+
+		seg->text = g_strdup(status);
+		seg->attr = A_NORMAL;
+		seg->pair = PAIR_POPUP;
+		g_ptr_array_add(segs, seg);
+	}
+	wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+	lattice_tui_wrap(wrapped, segs, w - 4, 0, 0);
+	g_free(((TuiSeg *)segs->pdata[0])->text);
+	g_free(segs->pdata[0]);
+	row = y + 3;
+	for (i = 0; i < wrapped->len && i < 3; i++)
+		lattice_tui_draw_line(g_ptr_array_index(wrapped, i), row++, x + 2, w - 4);
+	row++;
+
+	switch (lattice_verification_session_get_state(v))
+	{
+	case LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED:
+		if (self->verify_decimals)
+		{
+			guint a;
+			guint b;
+			guint c;
+
+			if (lattice_verification_session_get_decimals(v, &a, &b, &c))
+			{
+				g_autofree gchar *numbers = g_strdup_printf("%u    %u    %u", a, b, c);
+
+				lattice_tui_draw_text(row + 1, x + (w - 20) / 2, 22, numbers, A_BOLD, PAIR_ACCENT);
+			}
+		}
+		else
+		{
+			g_auto(GStrv) emoji = lattice_verification_session_get_emoji(v);
+			g_auto(GStrv) names = lattice_verification_session_get_emoji_names(v);
+			gint cell = (w - 4) / 7;
+
+			/* seven columns: the emoji, its name under it */
+			for (i = 0; emoji != NULL && names != NULL && emoji[i] != NULL && names[i] != NULL && i < 7; i++)
+			{
+				gint cx = x + 2 + (gint)i * cell;
+				gint ew = lattice_tui_text_width(emoji[i]);
+				gint nw = MIN(lattice_tui_text_width(names[i]), cell - 1);
+
+				lattice_tui_draw_text(row + 1, cx + (cell - ew) / 2, cell, emoji[i], A_NORMAL, PAIR_POPUP);
+				lattice_tui_draw_text(row + 3, cx + (cell - nw) / 2, cell - 1, names[i], A_BOLD, PAIR_POPUP);
+			}
+		}
+		keys = "y they match \xc2\xb7 n they don't match \xc2\xb7 # numbers/emoji \xc2\xb7 Esc cancel";
+		break;
+	case LATTICE_VERIFICATION_STATE_REQUESTED:
+		keys = lattice_verification_session_get_incoming(v) ? "a accept \xc2\xb7 Esc decline" : "Esc cancel";
+		break;
+	case LATTICE_VERIFICATION_STATE_READY:
+		keys = "s compare emoji \xc2\xb7 Esc cancel   (QR codes need a camera: use emoji here)";
+		break;
+	case LATTICE_VERIFICATION_STATE_RECIPROCATED:
+		keys = "y it scanned \xc2\xb7 n it did not";
+		break;
+	case LATTICE_VERIFICATION_STATE_DONE:
+	case LATTICE_VERIFICATION_STATE_CANCELLED:
+		keys = "Esc close";
+		break;
+	case LATTICE_VERIFICATION_STATE_STARTED:
+	case LATTICE_VERIFICATION_STATE_CONFIRMED:
+	default:
+		keys = "waiting\xe2\x80\xa6 \xc2\xb7 Esc cancel";
+		break;
+	}
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, keys, A_NORMAL, PAIR_POPUP_DIM);
+}
+
+static void
+draw_send_confirm(
+	LatticeTuiBackend *self
+){
+	g_autoptr(GPtrArray) wrapped = NULL;
+	g_autoptr(GPtrArray) segs = NULL;
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+	guint i;
+
+	w = 72;
+	h = 10;
+	lattice_tui_draw_box(self, &y, &x, &h, &w, "\xe2\x9a\xa0 Unverified sessions in this room");
+	segs = g_ptr_array_new();
+	{
+		TuiSeg *seg = g_new0(TuiSeg, 1);
+
+		seg->text = g_strdup(self->send_confirm != NULL ? self->send_confirm : "");
+		seg->attr = A_NORMAL;
+		seg->pair = PAIR_POPUP;
+		g_ptr_array_add(segs, seg);
+	}
+	wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+	lattice_tui_wrap(wrapped, segs, w - 4, 0, 0);
+	g_free(((TuiSeg *)segs->pdata[0])->text);
+	g_free(segs->pdata[0]);
+	for (i = 0; i < wrapped->len && i < 4; i++)
+		lattice_tui_draw_line(g_ptr_array_index(wrapped, i), y + 3 + (gint)i, x + 2, w - 4);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "y send anyway \xc2\xb7 v verify (room info) \xc2\xb7 Esc cancel",
+	                      A_BOLD, PAIR_WARNING);
+}
+
+/**
+ * lattice_tui_security_draw:
+ * @self: the backend
+ *
+ * Draws whichever of the three overlays is up.
+ */
+void
+lattice_tui_security_draw(
+	LatticeTuiBackend *self
+){
+	switch (self->overlay)
+	{
+	case TUI_OVERLAY_SECURITY:
+		draw_security(self);
+		break;
+	case TUI_OVERLAY_VERIFY:
+		draw_verify(self);
+		break;
+	case TUI_OVERLAY_SEND_CONFIRM:
+		draw_send_confirm(self);
+		break;
+	default:
+		break;
+	}
+}
+
+/* ── keys ────────────────────────────────────────────────────────────── */
+
+static void
+security_edit_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	if (!function_key && ch == 27)
+	{
+		edit_done(self);
+		return;
+	}
+	if (!is_enter(ch, function_key))
+	{
+		lattice_tui_field_key(self->ov_edit, ch, function_key, EDIT_MAX);
+		return;
+	}
+	switch (self->sec_edit)
+	{
+	case TUI_SEC_EDIT_RECOVERY_KEY:
+	case TUI_SEC_EDIT_PASSPHRASE:
+		if (self->ov_edit->len > 0)
+		{
+			set_ov_status(self, "Unlocking\xe2\x80\xa6");
+			lattice_security_center_unlock_async(self->security, self->ov_edit->str,
+			                                     self->sec_edit == TUI_SEC_EDIT_PASSPHRASE, NULL, on_op,
+			                                     g_object_ref(self));
+		}
+		break;
+	case TUI_SEC_EDIT_SETUP_PASSPHRASE:
+		set_ov_status(self, "Setting up recovery\xe2\x80\xa6");
+		lattice_security_center_setup_recovery_async(self->security, self->ov_edit->len > 0 ? self->ov_edit->str
+		                                                                                    : NULL,
+		                                             self->sec_reset, NULL, on_setup, g_object_ref(self));
+		break;
+	case TUI_SEC_EDIT_RENAME:
+		if (self->sec_device != NULL)
+			lattice_security_center_rename_device_async(self->security, self->sec_device, self->ov_edit->str, NULL,
+			                                            on_op, g_object_ref(self));
+		break;
+	case TUI_SEC_EDIT_NONE:
+	default:
+		break;
+	}
+	edit_done(self);
+}
+
+static void
+security_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	g_autoptr(LatticeDevice) device = NULL;
+
+	/* the shown recovery key: only "saved" dismisses it */
+	if (self->recovery_key != NULL)
+	{
+		if (!function_key && (ch == 'y' || ch == 'Y'))
+		{
+			lattice_secret_free(g_steal_pointer(&self->recovery_key));
+			set_ov_status(self, "Recovery is set up");
+		}
+		return;
+	}
+	if (self->ov_editing)
+	{
+		security_edit_key(self, ch, function_key);
+		return;
+	}
+	/* a pending y/n */
+	if (self->ov_confirm != NULL)
+	{
+		if (!function_key && (ch == 'y' || ch == 'Y'))
+		{
+			if (g_str_has_prefix(self->ov_confirm, "Reset"))
+			{
+				self->sec_reset = TRUE;
+				start_edit(self, TUI_SEC_EDIT_SETUP_PASSPHRASE, NULL);
+			}
+			else if (self->sec_device != NULL)
+				lattice_security_center_delete_device_async(self->security, self->sec_device, NULL, on_op,
+				                                            g_object_ref(self));
+		}
+		g_clear_pointer(&self->ov_confirm, g_free);
+		return;
+	}
+	if (function_key)
+	{
+		if (ch == KEY_DOWN)
+			self->ov_sel++;
+		else if (ch == KEY_UP)
+			self->ov_sel = MAX(0, self->ov_sel - 1);
+		return;
+	}
+	device = selected_device(self);
+	switch (ch)
+	{
+	case 27:
+	case 'q':
+		lattice_tui_overlay_close(self);
+		break;
+	case 'j':
+		self->ov_sel++;
+		break;
+	case 'k':
+		self->ov_sel = MAX(0, self->ov_sel - 1);
+		break;
+	case 'u':
+		start_edit(self, TUI_SEC_EDIT_RECOVERY_KEY, NULL);
+		break;
+	case 'p':
+		start_edit(self, TUI_SEC_EDIT_PASSPHRASE, NULL);
+		break;
+	case 's':
+		self->sec_reset = FALSE;
+		start_edit(self, TUI_SEC_EDIT_SETUP_PASSPHRASE, NULL);
+		break;
+	case 'X':
+		self->ov_confirm = g_strdup("Reset your identity? Everyone who verified you must verify you again (y/n)");
+		break;
+	case 'R':
+		set_ov_status(self, "Restoring keys from backup\xe2\x80\xa6");
+		lattice_security_center_restore_backup_async(self->security, NULL, NULL, on_op, g_object_ref(self));
+		break;
+	case 'b':
+		lattice_security_center_enable_backup_async(self->security, NULL, on_op, g_object_ref(self));
+		break;
+	case 'v':
+		if (device != NULL && !lattice_device_get_is_current(device))
+			start_verify(self, lattice_device_get_user_id(device), lattice_device_get_device_id(device));
+		break;
+	case 'n':
+		if (device != NULL)
+		{
+			g_autofree gchar *label = lattice_device_dup_label(device);
+
+			g_free(self->sec_device);
+			self->sec_device = g_strdup(lattice_device_get_device_id(device));
+			start_edit(self, TUI_SEC_EDIT_RENAME, label);
+		}
+		break;
+	case 'd':
+		if (device != NULL && !lattice_device_get_is_current(device))
+		{
+			g_free(self->sec_device);
+			self->sec_device = g_strdup(lattice_device_get_device_id(device));
+			self->ov_confirm = g_strdup_printf("Sign out %s? It loses access to your messages (y/n)",
+			                                   lattice_device_get_device_id(device));
+		}
+		break;
+	default:
+		break;
+	}
+	lattice_tui_queue_redraw(self);
+}
+
+static void
+verify_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	LatticeVerificationSession *v = self->verify;
+	g_autoptr(GError) error = NULL;
+	LatticeVerificationState state;
+
+	if (v == NULL || function_key)
+		return;
+	state = lattice_verification_session_get_state(v);
+	if (ch == 27 || ch == 'q')
+	{
+		lattice_verification_session_cancel(v);
+		g_signal_handlers_disconnect_by_data(v, self);
+		g_clear_object(&self->verify);
+		lattice_tui_overlay_close(self);
+		return;
+	}
+	if (state == LATTICE_VERIFICATION_STATE_REQUESTED && ch == 'a')
+		(void)lattice_verification_session_accept(v, &error);
+	else if (state == LATTICE_VERIFICATION_STATE_READY && ch == 's')
+		(void)lattice_verification_session_start_sas(v, &error);
+	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED && ch == 'y')
+		(void)lattice_verification_session_confirm(v, &error);
+	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED && ch == 'n')
+		lattice_verification_session_mismatch(v);
+	else if (state == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED && ch == '#')
+		self->verify_decimals = !self->verify_decimals;
+	else if (state == LATTICE_VERIFICATION_STATE_RECIPROCATED && ch == 'y')
+		(void)lattice_verification_session_confirm_reciprocation(v, &error);
+	else if (state == LATTICE_VERIFICATION_STATE_RECIPROCATED && ch == 'n')
+		lattice_verification_session_cancel(v);
+	if (error != NULL)
+		lattice_tui_set_status(self, error->message);
+	lattice_tui_queue_redraw(self);
+}
+
+static void
+send_confirm_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	if (function_key)
+		return;
+	if (ch == 'y' || ch == 'Y')
+	{
+		lattice_tui_overlay_close(self);
+		if (self->controller != NULL)
+		{
+			lattice_chat_controller_accept_unverified(self->controller);
+			/* the composer still holds the text: send it again */
+			lattice_tui_composer_key(self, '\r', FALSE, FALSE);
+		}
+	}
+	else if (ch == 'v' || ch == 'V')
+		lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO);
+	else if (ch == 27 || ch == 'n' || ch == 'q')
+		lattice_tui_overlay_close(self);
+}
+
+/**
+ * lattice_tui_security_key:
+ * @self: the backend
+ * @ch: the key
+ * @function_key: whether @ch is a KEY_* code
+ *
+ * The keys of the three overlays.
+ *
+ * Returns: %TRUE if one of them is up
+ */
+gboolean
+lattice_tui_security_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	switch (self->overlay)
+	{
+	case TUI_OVERLAY_SECURITY:
+		if (self->security != NULL)
+			security_key(self, ch, function_key);
+		else
+			lattice_tui_overlay_close(self);
+		return TRUE;
+	case TUI_OVERLAY_VERIFY:
+		verify_key(self, ch, function_key);
+		return TRUE;
+	case TUI_OVERLAY_SEND_CONFIRM:
+		send_confirm_key(self, ch, function_key);
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}

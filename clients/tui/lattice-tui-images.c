@@ -15,7 +15,10 @@
  * among the DA1 parameters means sixel.  Inside tmux or screen (which do
  * not pass graphics through by default) auto means none.
  *
- * What is drawn is the message's BlurHash, decoded small by liblattice:
+ * What is drawn is the real image once liblattice fetched and decoded it
+ * (lattice_app_download_media_async(), lattice_media_decode_image(), at
+ * most THUMB_MAX pixels), and until then the message's BlurHash, decoded
+ * small by liblattice:
  * remote media are only ever fetched through the authenticated mxc path
  * (M1), never from here.
  */
@@ -172,6 +175,111 @@ lattice_tui_gfx_detect(
 	return TUI_GFX_NONE;
 }
 
+/* ── real thumbnails ─────────────────────────────────────────────────── */
+
+/* Thumbnails are decoded at most this size (pixels), whatever the cells. */
+#define THUMB_MAX (320)
+
+typedef struct
+{
+	LatticeTuiBackend *self;
+	gchar             *mxc;
+} ThumbLoad;
+
+static void
+thumb_free(
+	gpointer data
+){
+	TuiThumb *thumb = data;
+
+	g_clear_pointer(&thumb->rgba, g_bytes_unref);
+	g_free(thumb);
+}
+
+static void
+on_thumb(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThumbLoad *load = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+	TuiThumb *thumb;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	thumb = (load->self->thumbs != NULL) ? g_hash_table_lookup(load->self->thumbs, load->mxc) : NULL;
+	if (bytes != NULL && thumb != NULL)
+	{
+		/* decoded by liblattice, bounded, at display size */
+		thumb->rgba = lattice_media_decode_image(bytes, THUMB_MAX, THUMB_MAX, &thumb->w, &thumb->h, &error);
+		if (thumb->rgba != NULL)
+			lattice_tui_queue_redraw(load->self);
+	}
+	g_object_unref(load->self);
+	g_free(load->mxc);
+	g_free(load);
+}
+
+/* The decoded thumbnail of @mxc, or NULL (asked for the first time). */
+static TuiThumb *
+thumb_for(
+	LatticeTuiBackend *self,
+	const gchar       *mxc
+){
+	TuiThumb *thumb;
+	ThumbLoad *load;
+
+	if (mxc == NULL || self->app == NULL)
+		return NULL;
+	if (self->thumbs == NULL)
+		self->thumbs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, thumb_free);
+	thumb = g_hash_table_lookup(self->thumbs, mxc);
+	if (thumb != NULL)
+		return thumb->rgba != NULL ? thumb : NULL;
+	/* within media.auto_download_max_mb the library decides; ask once */
+	g_hash_table_insert(self->thumbs, g_strdup(mxc), g_new0(TuiThumb, 1));
+	load = g_new0(ThumbLoad, 1);
+	load->self = g_object_ref(self);
+	load->mxc = g_strdup(mxc);
+	lattice_app_download_media_async(self->app, mxc, THUMB_MAX, THUMB_MAX, NULL, on_thumb, load);
+	return NULL;
+}
+
+/* @thumb resampled (nearest) to @w x @h RGBA. */
+static GBytes *
+resample(
+	TuiThumb *thumb,
+	guint     w,
+	guint     h
+){
+	const guint8 *src;
+	guint8 *out;
+	guint x;
+	guint y;
+
+	src = g_bytes_get_data(thumb->rgba, NULL);
+	out = g_malloc((gsize)w * h * 4);
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+			memcpy(out + ((gsize)y * w + x) * 4,
+			       src + ((gsize)(y * thumb->h / h) * thumb->w + (x * thumb->w / w)) * 4, 4);
+	return g_bytes_new_take(out, (gsize)w * h * 4);
+}
+
+/**
+ * lattice_tui_images_forget:
+ * @self: the backend
+ *
+ * Drops the decoded thumbnails (account switch, shutdown).
+ */
+void
+lattice_tui_images_forget(
+	LatticeTuiBackend *self
+){
+	g_clear_pointer(&self->thumbs, g_hash_table_unref);
+}
+
 /* ── drawing ─────────────────────────────────────────────────────────── */
 
 /* The BlurHash as RGBA, @w x @h pixels (liblattice bounds both). */
@@ -194,17 +302,30 @@ decode(
  */
 static void
 kitty_draw(
-	TuiImage *image
+	LatticeTuiBackend *self,
+	TuiImage          *image
 ){
 	g_autoptr(GBytes) pixels = NULL;
 	g_autofree gchar *b64 = NULL;
-	const guint w = 64;
+	TuiThumb *thumb;
+	guint w = 64;
 	guint h;
 	gsize len;
 	gsize off;
 
-	h = (image->media_w > 0 && image->media_h > 0) ? MAX(1u, w * image->media_h / image->media_w) : 40;
-	pixels = decode(image->hash, w, h);
+	thumb = thumb_for(self, image->mxc);
+	if (thumb != NULL)
+	{
+		/* the real image, as decoded; kitty scales it into the cells */
+		pixels = g_bytes_ref(thumb->rgba);
+		w = thumb->w;
+		h = thumb->h;
+	}
+	else
+	{
+		h = (image->media_w > 0 && image->media_h > 0) ? MAX(1u, w * image->media_h / image->media_w) : 40;
+		pixels = (image->hash != NULL && *image->hash != '\0') ? decode(image->hash, w, h) : NULL;
+	}
 	if (pixels == NULL)
 		return;
 	b64 = g_base64_encode(g_bytes_get_data(pixels, NULL), g_bytes_get_size(pixels));
@@ -233,9 +354,11 @@ kitty_draw(
  */
 static void
 sixel_draw(
-	TuiImage *image
+	LatticeTuiBackend *self,
+	TuiImage          *image
 ){
 	g_autoptr(GBytes) pixels = NULL;
+	TuiThumb *thumb;
 	const guint8 *px;
 	guint w;
 	guint h;
@@ -247,7 +370,11 @@ sixel_draw(
 	h = (guint)image->rows * SIXEL_CELL_H;
 	w = MIN(w, (guint)LATTICE_BLURHASH_MAX_DECODE_SIZE);
 	h = MIN(h, (guint)LATTICE_BLURHASH_MAX_DECODE_SIZE);
-	pixels = decode(image->hash, w, h);
+	thumb = thumb_for(self, image->mxc);
+	if (thumb != NULL)
+		pixels = resample(thumb, w, h);
+	else if (image->hash != NULL && *image->hash != '\0')
+		pixels = decode(image->hash, w, h);
 	if (pixels == NULL)
 		return;
 	px = g_bytes_get_data(pixels, NULL);
@@ -340,9 +467,9 @@ lattice_tui_images_flush(
 		TuiImage *image = g_ptr_array_index(self->images, i);
 
 		if (self->gfx == TUI_GFX_KITTY)
-			kitty_draw(image);
+			kitty_draw(self, image);
 		else
-			sixel_draw(image);
+			sixel_draw(self, image);
 	}
 	fflush(stdout);
 	self->images_shown = TRUE;

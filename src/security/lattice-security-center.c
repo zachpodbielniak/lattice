@@ -234,6 +234,26 @@ lattice_security_policy_from_config(
 
 /* ── small setters ───────────────────────────────────────────────────── */
 
+/* A public key as "abcd efgh ..." for comparing by eye. */
+static gchar *
+group_key(
+	const gchar *key
+){
+	GString *out;
+	gsize i;
+
+	if (key == NULL)
+		return NULL;
+	out = g_string_new(NULL);
+	for (i = 0; key[i] != '\0' && i < 64; i++)
+	{
+		if (i > 0 && i % 4 == 0)
+			g_string_append_c(out, ' ');
+		g_string_append_c(out, g_ascii_isprint(key[i]) ? key[i] : '?');
+	}
+	return g_string_free(out, FALSE);
+}
+
 static void
 set_status(
 	LatticeSecurityCenter *self,
@@ -785,7 +805,7 @@ lattice_security_center_set_crypto_state_internal(
 	if (state == LATTICE_CRYPTO_STATE_READY && self->machine != NULL)
 	{
 		g_free(self->fingerprint);
-		self->fingerprint = g_strdup(matrix_crypto_machine_get_ed25519_key(self->machine));
+		self->fingerprint = group_key(matrix_crypto_machine_get_ed25519_key(self->machine));
 	}
 	if (g_strcmp0(self->crypto_error, error) != 0)
 	{
@@ -2328,7 +2348,8 @@ lattice_security_center_get_device_id(
  * lattice_security_center_get_fingerprint:
  * @self: a #LatticeSecurityCenter
  *
- * Returns: (nullable): this session's public Ed25519 key, or %NULL
+ * Returns: (nullable): this session's public Ed25519 key in groups of
+ *   four (for comparing by eye), or %NULL
  */
 const gchar *
 lattice_security_center_get_fingerprint(
@@ -2530,7 +2551,7 @@ lattice_security_center_new_demo_internal(
 	self->demo = TRUE;
 	self->user_id = g_strdup(own_user_id);
 	self->device_id = g_strdup("LATTICEDEMO");
-	self->fingerprint = g_strdup("Wk3pQ7xNbL0vYc2s8eR4tJmA9hFdG5uK1oPzXiV6nB0");
+	self->fingerprint = group_key("Wk3pQ7xNbL0vYc2s8eR4tJmA9hFdG5uK1oPzXiV6nB0");
 	self->crypto_state = LATTICE_CRYPTO_STATE_READY;
 	self->cross_signing = LATTICE_CROSS_SIGNING_TRUSTED;
 	self->has_keys = TRUE;

@@ -342,15 +342,29 @@ fill_rooms(
 
 	tl = add_room(self, "!dm-alice:lattice.demo", "Alice Chen", NULL, NULL,
 	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_VERIFIED, dm_alice);
+	/* a direct chat shows the other person's avatar */
+	lattice_room_data_set_details(g_hash_table_lookup(self->room_data, "!dm-alice:lattice.demo"), user_alice.avatar,
+	                              NULL);
 	post(tl, message("$a-1", &user_you, yesterday - 30 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Did the theme refactor land?", TRUE));
 	post(tl, message("$a-2", &user_alice, today + span * 60 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Are you around for a quick call about the composer?", TRUE));
 	post(tl, message("$a-3", &user_alice, today + span * 61 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "No rush, whenever you are free.", TRUE));
+	{
+		LatticeEventData *data;
+
+		data = message("$a-4", &user_alice, today + span * 62 / 100, LATTICE_TIMELINE_ITEM_KIND_IMAGE, NULL, TRUE);
+		lattice_event_data_set_body(data, "ridge-at-dusk.png", NULL);
+		lattice_event_data_set_media(data, "mxc://lattice.demo/ridge-at-dusk", "image/png", 412337, 1600, 1000,
+		                             DEMO_BLURHASH_B);
+		post(tl, data);
+	}
+	post(tl, message("$a-5", &user_alice, today + span * 63 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "From the hike last weekend \xe2\x9b\xb0\xef\xb8\x8f", TRUE));
 	lattice_timeline_model_set_fully_read(tl, "$a-1");
-	publish_room(self, "!dm-alice:lattice.demo", today + span * 61 / 100,
-	             "No rush, whenever you are free.", 2, 0);
+	publish_room(self, "!dm-alice:lattice.demo", today + span * 63 / 100,
+	             "From the hike last weekend", 4, 0);
 
 	tl = add_room(self, "!weekend:lattice.demo", "Weekend plans", NULL, "Saturday hike, Sunday brunch",
 	              LATTICE_ROOM_FLAGS_FAVOURITE, weekend);
@@ -372,6 +386,7 @@ fill_rooms(
 	tl = add_room(self, DEMO_UNVERIFIED_ROOM, "Bob Martin", NULL, NULL,
 	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_UNVERIFIED |
 	              LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, dm_bob);
+	lattice_room_data_set_details(g_hash_table_lookup(self->room_data, DEMO_UNVERIFIED_ROOM), user_bob.avatar, NULL);
 	post(tl, message("$b-1", &user_bob, yesterday - 300 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Sent you the keyboard layout file", TRUE));
 	post(tl, message("$b-2", &user_you, yesterday - 290 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
@@ -398,7 +413,7 @@ fill_rooms(
 		post(tl, data);
 
 		data = message("$b-4", &user_bob, yesterday - 110 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-		               "New phone, who dis ð±", TRUE);
+		               "New phone, who dis \xf0\x9f\x93\xb1", TRUE);
 		data->verification = LATTICE_VERIFICATION_UNVERIFIED;
 		post(tl, data);
 	}
@@ -774,9 +789,12 @@ paint_scene(
 			}
 			if (fy > 0.84)
 			{
-				r = 60 + 40 * sin(fx * 40.0 + fy * 30.0) * 0.3;
-				g = 110;
-				b = 160 + 30 * fy;
+				/* the lake mirrors the sky, darker, with the sun's path on it */
+				gdouble glint = (fabs(fx - 0.7) < 0.05 + 0.02 * sin(fy * 90.0)) ? 50.0 : 0.0;
+
+				r = 120 - 50 * (fy - 0.84) / 0.16 + glint;
+				g = 90 - 20 * (fy - 0.84) / 0.16 + glint * 0.8;
+				b = 140 + glint * 0.4;
 			}
 			p[0] = (guint8)CLAMP(r, 0, 255);
 			p[1] = (guint8)CLAMP(g, 0, 255);
@@ -850,7 +868,8 @@ lattice_demo_source_get_media(
 		gint h;
 		guint seed;
 
-		if (g_strcmp0(mxc_uri, "mxc://lattice.demo/timeline-redesign") == 0)
+		if (g_strcmp0(mxc_uri, "mxc://lattice.demo/timeline-redesign") == 0 ||
+		    g_strcmp0(mxc_uri, "mxc://lattice.demo/ridge-at-dusk") == 0)
 		{
 			w = 800;
 			h = 500;

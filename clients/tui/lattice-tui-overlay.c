@@ -832,6 +832,11 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_ACCOUNTS:
 		lattice_tui_account_overlay_draw(self);
 		break;
+	case TUI_OVERLAY_SECURITY:
+	case TUI_OVERLAY_VERIFY:
+	case TUI_OVERLAY_SEND_CONFIRM:
+		lattice_tui_security_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -866,6 +871,10 @@ lattice_tui_overlay_key(
 	case TUI_OVERLAY_PASSPHRASE:
 	case TUI_OVERLAY_ACCOUNTS:
 		return lattice_tui_account_overlay_key(self, ch, function_key, alt);
+	case TUI_OVERLAY_SECURITY:
+	case TUI_OVERLAY_VERIFY:
+	case TUI_OVERLAY_SEND_CONFIRM:
+		return lattice_tui_security_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;

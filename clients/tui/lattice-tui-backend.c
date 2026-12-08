@@ -309,9 +309,11 @@ lattice_tui_rebind_rooms(
 ){
 	LatticeRoomListModel *rooms;
 
+	lattice_tui_security_follow(self);
 	rooms = lattice_app_get_rooms(self->app);
 	if (rooms != self->rooms)
 	{
+		lattice_tui_images_forget(self);
 		if (self->rooms != NULL && self->rooms_changed_id != 0)
 			g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 		g_set_object(&self->rooms, rooms);
@@ -422,6 +424,9 @@ static const gchar *const help_vi[] = {
 	"  I                   room info and members",
 	"  A                   accounts (switch, add, sign out)",
 	"  S                   settings (every option)",
+	"  E                   security & privacy (sessions, recovery, backup)",
+	"  V                   open a verification request",
+	"  message badges: \xe2\x9c\x93 verified  \xe2\x9a\xa0 not confirmed  \xe2\x9c\x97 undecryptable",
 	"  t                   next theme (saved)",
 	"  ?                   this help;  q quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
@@ -444,6 +449,7 @@ static const gchar *const help_emacs[] = {
 	"  Alt+r reply   Alt+R retry failed   Alt+d discard failed",
 	"  Alt+y / Alt+k        accept / decline the open invitation",
 	"  Alt+i room info   Alt+a accounts   Alt+s settings   Alt+t theme",
+	"  Alt+E security & privacy   Alt+V verification request",
 	"  Esc                  cancel reply or edit",
 	"  F1 this help;  ^C quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
@@ -924,6 +930,8 @@ handle_key(
 			case 'i': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); return TRUE;
 			case 'a': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); return TRUE;
 			case 's': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); return TRUE;
+			case 'E': lattice_tui_security_open(self); return TRUE;
+			case 'V': lattice_tui_verify_open(self); return TRUE;
 			default: break;
 			}
 		}
@@ -996,6 +1004,8 @@ handle_key(
 	case 'I': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); break;
 	case 'A': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); break;
 	case 'S': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); break;
+	case 'E': lattice_tui_security_open(self); break;
+	case 'V': lattice_tui_verify_open(self); break;
 	case 27: cancel_mode(self); break;
 	default: break;
 	}
@@ -1162,6 +1172,7 @@ tui_image_free(
 
 	image = data;
 	g_free(image->hash);
+	g_free(image->mxc);
 	g_free(image);
 }
 
@@ -1248,6 +1259,8 @@ tui_run(
 	if (self->room_id != NULL)
 		lattice_app_set_typing(app, self->room_id, FALSE);
 	lattice_tui_accounts_stop(self);
+	lattice_tui_security_stop(self);
+	lattice_tui_images_forget(self);
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
 	endwin();

@@ -22,6 +22,8 @@
  *   lattice-tui-overlay.c   the other overlays: room info, the public
  *                           room directory, the settings (every schema
  *                           option), y/n confirmations
+ *   lattice-tui-security.c  security & privacy, verification (SAS emoji
+ *                           and numbers), the unverified-send question
  *
  * Presentation only: rooms, rows, runs, commands and completion come from
  * liblattice.
@@ -84,8 +86,21 @@ typedef enum
 	TUI_OVERLAY_ACCOUNTS,
 	TUI_OVERLAY_ROOM_INFO,
 	TUI_OVERLAY_DIRECTORY,
-	TUI_OVERLAY_SETTINGS
+	TUI_OVERLAY_SETTINGS,
+	TUI_OVERLAY_SECURITY,
+	TUI_OVERLAY_VERIFY,
+	TUI_OVERLAY_SEND_CONFIRM
 } TuiOverlay;
+
+/* What the security overlay's line editor is for. */
+typedef enum
+{
+	TUI_SEC_EDIT_NONE,
+	TUI_SEC_EDIT_RECOVERY_KEY,
+	TUI_SEC_EDIT_PASSPHRASE,
+	TUI_SEC_EDIT_SETUP_PASSPHRASE,
+	TUI_SEC_EDIT_RENAME
+} TuiSecEdit;
 
 /* Where the login screen is. */
 typedef enum
@@ -121,6 +136,7 @@ typedef struct
 	gboolean   center;
 	/* an inline image placeholder starts on this line */
 	gchar     *image_hash;
+	gchar     *image_mxc;   /* the real image, fetched through liblattice */
 	guint      image_w;
 	guint      image_h;
 	gint       image_rows;
@@ -134,9 +150,18 @@ typedef struct
 	gint   cols;
 	gint   rows;
 	gchar *hash;
+	gchar *mxc;
 	guint  media_w;
 	guint  media_h;
 } TuiImage;
+
+/* A decoded thumbnail (RGBA from lattice_media_decode_image()). */
+typedef struct
+{
+	GBytes *rgba;     /* NULL while loading or when it failed */
+	guint   w;
+	guint   h;
+} TuiThumb;
 
 #define LATTICE_TYPE_TUI_BACKEND (lattice_tui_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeTuiBackend, lattice_tui_backend, LATTICE, TUI_BACKEND, LatticeBackend)
@@ -188,6 +213,7 @@ struct _LatticeTuiBackend
 	TuiGfx                  gfx;
 	GPtrArray              *images;        /* TuiImage for the frame */
 	gboolean                images_shown;  /* graphics on screen to clear */
+	GHashTable             *thumbs;        /* mxc -> TuiThumb */
 	gint                    room_rows_y;   /* first screen row of room entries */
 
 	/* overlays */
@@ -232,6 +258,16 @@ struct _LatticeTuiBackend
 	/* the directory */
 	GListModel             *dir_rooms;     /* LatticePublicRoom */
 	GCancellable           *dir_cancel;
+
+	/* end-to-end encryption */
+	LatticeSecurityCenter  *security;      /* followed, ref */
+	LatticeVerificationSession *verify;    /* the open (or pending) verification */
+	gboolean                verify_decimals;
+	gchar                  *recovery_key;  /* shown once; wiped on "saved" */
+	TuiSecEdit              sec_edit;
+	gboolean                sec_reset;     /* setup: a reset */
+	gchar                  *sec_device;    /* the device a confirmation is about */
+	gchar                  *send_confirm;  /* the library's unverified-session message */
 };
 
 /* lattice-tui-backend.c */
@@ -508,6 +544,45 @@ lattice_tui_composer_update_completion(
 	LatticeTuiBackend *self
 );
 
+/* lattice-tui-security.c */
+void
+lattice_tui_security_follow(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_security_stop(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_security_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_verify_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_send_confirm_open(
+	LatticeTuiBackend *self,
+	const gchar       *message
+);
+
+void
+lattice_tui_security_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_security_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
 /* lattice-tui-images.c */
 TuiGfx
 lattice_tui_gfx_detect(
@@ -521,6 +596,11 @@ lattice_tui_gfx_name(
 
 void
 lattice_tui_images_clear(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_images_forget(
 	LatticeTuiBackend *self
 );
 
