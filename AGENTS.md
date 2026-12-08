@@ -133,6 +133,7 @@ make docs-check                          # every public header is mentioned unde
 make screenshots                         # render docs/screenshots/*.png on a private headless display (+ TUI text capture)
 make tui-smoke                           # drive `lattice --demo --backend tui` in a private tmux (opt-in)
 make gui-smoke                           # GTK signs in to a mock homeserver on a headless display (opt-in)
+make gui-drive                           # GTK demo clicked through over AT-SPI on a headless display (opt-in)
 make web-smoke                           # `--demo --backend web` over HTTP with curl, + a headless WebKitGTK screenshot (opt-in)
 make test-integration                    # E2EE against a real Synapse in rootless podman (opt-in; pulls an image)
 make integration-bin                     # build that test binary only (no container, no network)
@@ -209,6 +210,7 @@ tools/lattice-genconfig.c    renders the schema into data/default-config.yaml an
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
 tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lattice-headless.sh, password sign-in
+tools/lattice-gui-drive.sh   make gui-drive: the GTK demo driven over AT-SPI (tests/gi/gui-drive.py) under lattice-headless.sh
 tools/lattice-web-smoke.sh   make web-smoke: lattice --demo --backend web driven with curl; lattice-web-shot.c (WebKitGTK) screenshot headless
 tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)

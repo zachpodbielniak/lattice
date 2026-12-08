@@ -690,6 +690,13 @@ tui-smoke: $(BIN_TARGET)
 gui-smoke: $(BIN_TARGET) $(MOCK_HS)
 	tools/lattice-gui-smoke.sh $(OUTDIR)
 
+# The GTK frontend clicked through over AT-SPI on the private headless
+# display: send, vote, threads, switch rooms, room settings (each step
+# checks what the window then shows; GTK warnings fail it).
+.PHONY: gui-drive  ## Click through the GTK demo headless via its accessibility tree
+gui-drive: $(BIN_TARGET)
+	tools/lattice-gui-drive.sh $(OUTDIR)
+
 # ── the web frontend's smoke test and screenshot ───────────────────────
 #
 # `lattice --demo --backend web` on an ephemeral 127.0.0.1 port in a
