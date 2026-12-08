@@ -863,6 +863,143 @@ lattice_plugin_manager_disable(
 	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, reason != NULL ? reason : "disabled");
 }
 
+/* ── grants (the consent UI) ─────────────────────────────────────────── */
+
+/**
+ * lattice_plugin_capability_describe:
+ * @capability: a capability name
+ *
+ * What granting @capability lets a plugin do, in a sentence a consent
+ * dialog can show.
+ *
+ * Returns: (transfer none): the description ("" for an unknown name)
+ */
+const gchar *
+lattice_plugin_capability_describe(
+	const gchar *capability
+){
+	if (g_strcmp0(capability, "read_messages") == 0)
+		return "Read the messages you receive and send (decrypted)";
+	if (g_strcmp0(capability, "send_messages") == 0)
+		return "Send messages as you";
+	if (g_strcmp0(capability, "notify") == 0)
+		return "Show notifications";
+	if (g_strcmp0(capability, "storage") == 0)
+		return "Keep its own small data store";
+	if (g_strcmp0(capability, "network") == 0)
+		return "Fetch https:// pages through your proxy";
+	if (g_strcmp0(capability, "commands") == 0)
+		return "Add /commands to the composer";
+	return "";
+}
+
+/**
+ * lattice_plugin_manager_is_granted:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id
+ * @capability: a capability name
+ *
+ * Whether `plugins.grants` lists @id:@capability now (a change takes
+ * effect when the plugins are loaded again; lattice_plugin_get_granted_capabilities()
+ * is what the loaded plugin holds).
+ *
+ * Returns: %TRUE when the grant is in the configuration
+ */
+gboolean
+lattice_plugin_manager_is_granted(
+	LatticePluginManager *self,
+	const gchar          *id,
+	const gchar          *capability
+){
+	g_auto(GStrv) grants = NULL;
+	g_autofree gchar *entry = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	if (id == NULL || capability == NULL)
+		return FALSE;
+	grants = lattice_config_get_string_list(self->config, "plugins.grants");
+	entry = g_strdup_printf("%s:%s", id, capability);
+	return grants != NULL && g_strv_contains((const gchar * const *)grants, entry);
+}
+
+/**
+ * lattice_plugin_manager_set_granted:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id (valid, see lattice_plugin_validate_id())
+ * @capability: a capability lattice knows
+ * @granted: grant it, or take it back
+ * @error: return location for a #GError
+ *
+ * Adds or removes `@id:@capability` in `plugins.grants`; every other
+ * entry (unknown ones included) is kept as it is.  A grant is a loosening:
+ * the frontend asks the user first (both frontends show the
+ * capability's description).  Only capabilities the plugin's manifest
+ * requests are granted when the plugins load again
+ * (lattice_plugin_manager_reload()); nothing changes for a running plugin.
+ * The caller saves the configuration.  %LATTICE_ERROR_INVALID for a bad
+ * id or an unknown capability.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_plugin_manager_set_granted(
+	LatticePluginManager  *self,
+	const gchar           *id,
+	const gchar           *capability,
+	gboolean               granted,
+	GError               **error
+){
+	g_auto(GStrv) grants = NULL;
+	g_autofree gchar *entry = NULL;
+	g_autoptr(GPtrArray) out = NULL;
+	gboolean present = FALSE;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	if (!lattice_plugin_validate_id(id, NULL) || !lattice_plugin_capability_is_known(capability))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "unknown plugin or capability");
+		return FALSE;
+	}
+	entry = g_strdup_printf("%s:%s", id, capability);
+	grants = lattice_config_get_string_list(self->config, "plugins.grants");
+	out = g_ptr_array_new();
+	for (i = 0; grants != NULL && grants[i] != NULL; i++)
+	{
+		if (strcmp(grants[i], entry) == 0)
+		{
+			present = TRUE;
+			if (!granted)
+				continue;
+		}
+		g_ptr_array_add(out, grants[i]);
+	}
+	if (granted && !present)
+		g_ptr_array_add(out, entry);
+	if (granted == present)
+		return TRUE;
+	g_ptr_array_add(out, NULL);
+	return lattice_config_set_string_list(self->config, "plugins.grants", (const gchar * const *)out->pdata, error);
+}
+
+/**
+ * lattice_plugin_manager_reload:
+ * @self: a #LatticePluginManager
+ *
+ * Unloads every plugin and loads them again with the current
+ * configuration (new grants, plugins.disabled).  Refused while a plugin
+ * call runs.
+ */
+void
+lattice_plugin_manager_reload(
+	LatticePluginManager *self
+){
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	g_return_if_fail(self->depth == 0);
+	lattice_plugin_manager_unload_all(self);
+	lattice_plugin_manager_load_all(self);
+}
+
 /* ── hooks ───────────────────────────────────────────────────────────── */
 
 /*

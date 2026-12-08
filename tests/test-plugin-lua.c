@@ -703,6 +703,65 @@ skip_lua(void)
 	g_test_skip("built with LUA=0");
 }
 
+/*
+ * The consent UI's library half: a requested but ungranted capability is
+ * granted through plugins.grants (other entries kept), held after a
+ * reload, and taken back; unknown names are refused.
+ */
+static void
+test_grant_changes(void)
+{
+	g_autofree gchar *root = test_plugin_root("grants");
+	g_autofree gchar *a = write_plugin(root, "asker", "lua", "[\"send_messages\", \"notify\"]", "[]", "\n");
+	const gchar *grants[] = { "other:storage", "asker:notify", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) held = NULL;
+	g_auto(GStrv) list = NULL;
+	LatticePlugin *plugin;
+
+	plugin = expect_state(manager, "asker", LATTICE_PLUGIN_STATE_LOADED);
+	held = lattice_plugin_get_granted_capabilities(plugin);
+	g_assert_true(g_strv_contains((const gchar * const *)held, "notify"));
+	g_assert_false(g_strv_contains((const gchar * const *)held, "send_messages"));
+	g_clear_pointer(&held, g_strfreev);
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "asker", "send_messages"));
+	g_assert_cmpstr(lattice_plugin_capability_describe("send_messages"), !=, "");
+	g_assert_cmpstr(lattice_plugin_capability_describe("bogus"), ==, "");
+
+	/* grant: the entry is added, the others kept; it holds after a reload */
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "asker", "send_messages", TRUE, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_plugin_manager_is_granted(manager, "asker", "send_messages"));
+	list = lattice_config_get_string_list(lattice_plugin_manager_get_config(manager), "plugins.grants");
+	g_assert_cmpuint(g_strv_length(list), ==, 3);
+	g_assert_true(g_strv_contains((const gchar * const *)list, "other:storage"));
+	g_clear_pointer(&list, g_strfreev);
+	held = lattice_plugin_get_granted_capabilities(plugin);
+	g_assert_false(g_strv_contains((const gchar * const *)held, "send_messages"));
+	g_clear_pointer(&held, g_strfreev);
+	lattice_plugin_manager_reload(manager);
+	plugin = expect_state(manager, "asker", LATTICE_PLUGIN_STATE_LOADED);
+	held = lattice_plugin_get_granted_capabilities(plugin);
+	g_assert_true(g_strv_contains((const gchar * const *)held, "send_messages"));
+	g_clear_pointer(&held, g_strfreev);
+
+	/* twice is once; revoking removes only that entry */
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "asker", "send_messages", TRUE, &error));
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "asker", "notify", FALSE, &error));
+	list = lattice_config_get_string_list(lattice_plugin_manager_get_config(manager), "plugins.grants");
+	g_assert_cmpuint(g_strv_length(list), ==, 2);
+	g_assert_false(g_strv_contains((const gchar * const *)list, "asker:notify"));
+
+	/* refusals */
+	g_assert_false(lattice_plugin_manager_set_granted(manager, "asker", "root", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_granted(manager, "../evil", "notify", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+}
+
 int
 main(
 	int   argc,
@@ -727,5 +786,6 @@ main(
 	g_test_add_func("/plugin/lua/hook-gating", test_hook_gating);
 	g_test_add_func("/plugin/lua/examples", test_examples);
 	g_test_add_func("/plugin/lua/runtime-factory", test_runtime_factory);
+	g_test_add_func("/plugin/lua/grant-changes", test_grant_changes);
 	return g_test_run();
 }

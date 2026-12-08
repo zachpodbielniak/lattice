@@ -130,7 +130,8 @@ Library side done; the frontend presentations remain.
 - [X] Tallow runtime on suet: =sandbox= and =restrict-gir= on, no Tallow capability, step and memory limits (=plugins.tallow_max_steps=, =plugins.tallow_max_memory_mb=); the =lattice= host module; =deps/tallow= built (=SUET=1=).
 - [X] Typed hooks: =message_received=, =before_send= (rewrite chain and veto), =command=, =room_opened=, =timer=; =/commands=.
 - [X] Capability grants from =plugins.grants= (=read_messages=, =send_messages=, =notify=, =storage=, =network= reserved, =commands=); =LATTICE_ERROR_DENIED= on refusal; per-plugin storage; failure isolation.
-- [ ] A grant UI in both frontends; plugin timers; the =network= capability's host function. (Done: both composers run =before_send= and =/commands= through =LatticeChatController=.)
+- [X] A grant UI in both frontends: Preferences > Plugins (GTK) and =/plugins= (terminal) list each plugin's requested capabilities; granting asks for consent, the library edits =plugins.grants= (=lattice_plugin_manager_set_granted()=), =lattice_plugin_manager_reload()= applies it.
+- [ ] Plugin timers; the =network= capability's host function.
 - [X] Stickers (library): local packs (=stickers.dirs=, =~/.local/share/lattice/stickers=), MSC2545 =im.ponies.*= packs parsed and built, import from a directory or =.zip= with =stickers.max_size_kb= and magic-byte checks, shortcode search.
 - [X] Stickers and emote packs (frontends and sync): local packs merged with the user's, the room's and globally enabled room packs (MSC2545, =stickers.show_room_packs=) in the GTK picker, =/sticker= and =:shortcode:= completion in both frontends; custom emoji drawn inline in GTK (shortcodes in the terminal); publishing a local pack to the account or a room (power-checked); enabling room packs everywhere. A terminal picker with image previews and deleting room packs are later polish.
 

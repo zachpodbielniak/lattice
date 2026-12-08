@@ -98,7 +98,11 @@ typedef enum
 	TUI_OVERLAY_QR_LOGIN,          /* sign in with QR (lattice-tui-qr-login.c) */
 	TUI_OVERLAY_ACCOUNT_ADMIN,      /* account settings (lattice-tui-qr-login.c) */
 	TUI_OVERLAY_THREADS,            /* the open room's threads (lattice-tui-threads.c) */
-	TUI_OVERLAY_SPACES             /* spaces, the space browser, previews (lattice-tui-spaces.c) */
+	TUI_OVERLAY_SPACES,            /* spaces, the space browser, previews (lattice-tui-spaces.c) */
+	TUI_OVERLAY_PLUGINS,           /* plugins and their grants (lattice-tui-plugins.c) */
+	TUI_OVERLAY_PUSHERS,           /* push gateways (lattice-tui-pushers.c) */
+	TUI_OVERLAY_MODERATION,        /* server ACL, restricted joins, upgrade (lattice-tui-moderation.c) */
+	TUI_OVERLAY_STICKERS           /* the sticker picker (lattice-tui-stickers.c) */
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -456,6 +460,24 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-plugins.c: the plugin consent overlay */
+void
+lattice_tui_plugins_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_plugins_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_plugins_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 /* lattice-tui-voice.c: voice messages */

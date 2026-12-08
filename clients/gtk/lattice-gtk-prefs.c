@@ -657,6 +657,12 @@ lattice_gtk_prefs_new(
 					notifications_page = current_page;
 				else if (g_strcmp0(opt->key, "security") == 0)
 					security_page = current_page;
+				else if (g_strcmp0(opt->key, "plugins") == 0)
+				{
+					/* each plugin's requested capabilities, as consent switches, first */
+					adw_preferences_page_add(current_page,
+					                         ADW_PREFERENCES_GROUP(lattice_gtk_plugins_group_new(self)));
+				}
 			}
 			group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
 			adw_preferences_group_set_title(group, name != NULL ? name : title);

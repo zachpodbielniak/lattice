@@ -354,6 +354,12 @@ lattice_gtk_create_space_show(
 	LatticeGtkBackend *self
 );
 
+/* lattice-gtk-plugins.c: the plugin consent UI */
+GtkWidget *
+lattice_gtk_plugins_group_new(
+	LatticeGtkBackend *self
+);
+
 /* lattice-gtk-voice.c: voice messages */
 GtkWidget *
 lattice_gtk_voice_card(

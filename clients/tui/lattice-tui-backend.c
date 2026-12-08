@@ -348,6 +348,11 @@ on_room_command(
 		return TRUE;
 	if (lattice_tui_voice_command(LATTICE_TUI_BACKEND(user_data), command))
 		return TRUE;
+	if (g_strcmp0(command, "plugins") == 0)
+	{
+		lattice_tui_plugins_open(LATTICE_TUI_BACKEND(user_data));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "export") == 0)
 	{
 		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
