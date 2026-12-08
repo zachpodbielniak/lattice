@@ -448,6 +448,9 @@ lattice_gtk_accounts_start(
 	prompt->backend = self;
 	self->prompt = G_OBJECT(prompt);
 	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	/* make gui-smoke: nothing reaches a keyring; the session lives in memory */
+	if (self->smoke)
+		lattice_account_manager_use_memory_secrets(manager);
 	lattice_account_manager_load_async(manager, NULL, on_loaded, self);
 }
 

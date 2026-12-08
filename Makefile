@@ -136,6 +136,7 @@ CLIENT_SOURCES = clients/main.c \
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES))
 TEST_SOURCES   = $(wildcard tests/test-*.c)
+MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
 
 .DEFAULT_GOAL := all
@@ -232,9 +233,15 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 	    -e 's|@VERSION@|$(VERSION)|' -e 's|@API_VERSION@|$(API_VERSION)|' $< > $@
 
 # ── the binary ─────────────────────────────────────────────────────────
+#
+# libmatrix-glib is a direct dependency right after liblattice so that its
+# SQLCipher is loaded (and binds the sqlite3_* symbols) before the plain
+# libsqlite3 that libsoup and GTK pull in: with the order reversed,
+# SQLCipher's own allocator is never initialised and opening the
+# encrypted store crashes.
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED)
 	$(CC) -o $@ $(CLIENT_OBJECTS) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie -Wl,-rpath,'$$ORIGIN' \
-		-L$(OUTDIR) -l:$(LIB_SONAME) $(LIB_PKG_LIBS) $(CLIENT_LIBS)
+		-L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(CLIENT_LIBS)
 
 # ── generated config files ─────────────────────────────────────────────
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
@@ -361,6 +368,19 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT_PREFS_PAGE=security \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-all.png $(BIN_TARGET)
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_VERIFICATION=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-verification-sas.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_SECURITY=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-security.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_UNVERIFIED=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-unverified-warning.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-media.png $(BIN_TARGET) --demo
+	@rm -f $(SHOT_CONFIG)
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-chat-demo.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-login.txt -- \
@@ -383,12 +403,21 @@ tui-smoke: $(BIN_TARGET)
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \
 		--expect 'Settings (every option' --expect 'Sync timeout' --expect 'Who can read history' \
 		--expect 'Members (6)' --expect 'needs a signed-in account' \
+		--keys 'Escape Escape E' --expect 'Security & Privacy' --expect 'Sessions (3)' \
+		--keys 'Escape V' --expect 'they match' --expect 'Horse' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
+
+# The GTK frontend signs in to a scripted homeserver on 127.0.0.1 (the
+# lattice-mock-hs helper) on a private headless display, never the real
+# one, and must reach the room list.  Opt-in: needs mutter and GTK.
+.PHONY: gui-smoke  ## Sign the GTK frontend in to a mock homeserver, headless, and check the room list
+gui-smoke: $(BIN_TARGET) $(MOCK_HS)
+	tools/lattice-gui-smoke.sh $(OUTDIR)
 
 .PHONY: version  ## Print the version from config.mk
 version:

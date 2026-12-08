@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# lattice-gui-smoke.sh - sign the GTK frontend in to a scripted mock homeserver, headless
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage: lattice-gui-smoke.sh <build dir>
+#
+# Starts <build dir>/tests/lattice-mock-hs (a homeserver on 127.0.0.1
+# only), writes a scratch config that allows plain http to loopback, then
+# runs <build dir>/lattice under tools/lattice-headless.sh (never the real
+# display) with LATTICE_GUI_SMOKE=1: the frontend signs in as the mock's
+# alice with password, keeps the session in memory, waits for the room
+# list, saves <build dir>/gui-smoke.png and exits.  Fails unless it
+# printed "gui-smoke: signed in" and the PNG exists.
+#
+# Examples:
+#   tools/lattice-gui-smoke.sh build/release
+#   make gui-smoke
+
+set -euo pipefail
+
+usage () {
+	echo 'lattice-gui-smoke.sh requires a build directory'
+	echo 'lattice-gui-smoke.sh <build dir>'
+	exit 2
+}
+
+# cleanup:
+# Stops the mock homeserver and removes the scratch HOME.
+cleanup () {
+	if [[ -n "${mock_pid:-}" ]]
+	then
+		kill "${mock_pid}" 2>/dev/null || true
+		wait "${mock_pid}" 2>/dev/null || true
+	fi
+	if [[ -n "${home:-}" && -d "${home}" ]]
+	then
+		rm -rf -- "${home}"
+	fi
+}
+
+main () {
+	if [[ $# -ne 1 ]]
+	then
+		usage
+	fi
+
+	local build="${1}"
+	local out="${build}/gui-smoke.png"
+	local log="${build}/gui-smoke.log"
+	local url=""
+	local i
+
+	home="$(realpath -m "${build}/gui-smoke-home")"
+	trap cleanup EXIT
+	rm -rf -- "${home}" "${out}"
+	mkdir -p "${home}/.config/lattice"
+
+	"${build}/tests/lattice-mock-hs" > "${home}/mock.out" &
+	mock_pid=$!
+	for (( i = 0; i < 100; i++ ))
+	do
+		url="$(sed -n 's/^url //p' "${home}/mock.out")"
+		[[ -n "${url}" ]] && break
+		sleep 0.1
+	done
+	if [[ -z "${url}" ]]
+	then
+		echo 'gui-smoke: the mock homeserver did not start' >&2
+		exit 1
+	fi
+	case "${url}" in
+		http://127.0.0.1:*) ;;
+		*) echo "gui-smoke: refusing a non-loopback homeserver: ${url}" >&2; exit 1 ;;
+	esac
+
+	"${build}/lattice" --generate-yaml-config \
+		| sed 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${home}/.config/lattice/config.yaml"
+
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+		LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+		LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_SCREENSHOT="$(realpath -m "${out}")" \
+		"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+
+	if ! grep -q '^gui-smoke: signed in as @alice:mock.test' "${log}"
+	then
+		tail -20 "${log}" >&2
+		echo 'gui-smoke: the frontend did not reach the room list' >&2
+		exit 1
+	fi
+	if [[ ! -s "${out}" ]]
+	then
+		echo "gui-smoke: no screenshot at ${out}" >&2
+		exit 1
+	fi
+	grep '^gui-smoke:' "${log}"
+	echo "gui-smoke: passed (${out})"
+}
+
+main "$@"

@@ -95,6 +95,12 @@ struct _LatticeGtkBackend
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
+
+	/* make gui-smoke (headless only) */
+	gboolean             smoke;
+	gboolean             smoke_failed;
+	gint64               smoke_deadline;
+	gint64               smoke_seen;       /* when the rooms appeared */
 };
 
 /*
@@ -215,6 +221,11 @@ lattice_gtk_window_shows_room(
 /* lattice-gtk-login.c */
 void
 lattice_gtk_login_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_login_autopilot(
 	LatticeGtkBackend *self
 );
 

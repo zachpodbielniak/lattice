@@ -328,6 +328,14 @@ on_probed(
 	set_busy(login, FALSE);
 	g_clear_object(&login->homeserver);
 	login->homeserver = homeserver;
+	if (login->self->smoke && g_getenv("LATTICE_GUI_SMOKE_USER") != NULL)
+	{
+		/* make gui-smoke: the scripted mock's user, signing in by itself */
+		gtk_editable_set_text(GTK_EDITABLE(login->user_entry), g_getenv("LATTICE_GUI_SMOKE_USER"));
+		gtk_editable_set_text(GTK_EDITABLE(login->password_entry),
+		                      g_getenv("LATTICE_GUI_SMOKE_PASSWORD") != NULL ? g_getenv("LATTICE_GUI_SMOKE_PASSWORD")
+		                                                                     : "");
+	}
 
 	/* the methods page offers exactly what the server does */
 	title = g_strdup_printf("Sign in to %s", lattice_homeserver_get_server_name(homeserver));
@@ -340,6 +348,9 @@ on_probed(
 	gtk_widget_set_visible(login->none_label, !any);
 	show_error(login->methods_error, NULL);
 	adw_navigation_view_push_by_tag(login->nav, "methods");
+	if (login->self->smoke && g_getenv("LATTICE_GUI_SMOKE_USER") != NULL &&
+	    lattice_homeserver_supports_password(homeserver))
+		on_password_sign_in(NULL, login);
 }
 
 static void
@@ -539,6 +550,28 @@ browser_page(
 	gtk_box_append(GTK_BOX(buttons), button);
 	gtk_box_append(GTK_BOX(column), buttons);
 	return column;
+}
+
+/*
+ * lattice_gtk_login_autopilot:
+ *
+ * `make gui-smoke` only (LATTICE_GUI_SMOKE=1 under the headless display):
+ * opens the dialog, types LATTICE_GUI_SMOKE_SERVER and continues; the
+ * probe then signs in with LATTICE_GUI_SMOKE_USER and _PASSWORD, the
+ * scripted mock homeserver's test user.  Never a real account.
+ */
+void
+lattice_gtk_login_autopilot(
+	LatticeGtkBackend *self
+){
+	Login *login;
+
+	lattice_gtk_login_show(self);
+	if (self->login == NULL || g_getenv("LATTICE_GUI_SMOKE_SERVER") == NULL)
+		return;
+	login = g_object_get_data(G_OBJECT(self->login), "lattice-login");
+	gtk_editable_set_text(GTK_EDITABLE(login->server_entry), g_getenv("LATTICE_GUI_SMOKE_SERVER"));
+	on_continue(NULL, login);
 }
 
 /*

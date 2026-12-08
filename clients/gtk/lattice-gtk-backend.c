@@ -23,6 +23,10 @@
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy,
+ * LATTICE_GUI_SMOKE=1 (make gui-smoke) signs in to a scripted mock
+ * homeserver (LATTICE_GUI_SMOKE_SERVER, _USER, _PASSWORD; secrets kept in
+ * memory only), waits for the room list, takes the screenshot and exits
+ * 0, or 1 when no room appeared in time;
  * LATTICE_SCREENSHOT_ROOM=<room id> opens that demo room first,
  * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step and
  * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
@@ -249,6 +253,48 @@ screenshot_tick(
 	g_object_unref(paintable);
 	g_application_quit(G_APPLICATION(self->adw_app));
 	return G_SOURCE_REMOVE;
+}
+
+/*
+ * smoke_tick:
+ *
+ * make gui-smoke: once the signed-in account shows rooms (and a moment
+ * to draw them), the screenshot; a deadline fails the run.
+ */
+static gboolean
+smoke_tick(
+	gpointer user_data
+){
+	LatticeGtkBackend *self;
+	guint rooms;
+
+	self = LATTICE_GTK_BACKEND(user_data);
+	rooms = g_list_model_get_n_items(G_LIST_MODEL(lattice_app_get_rooms(self->app)));
+	if (rooms > 0 && lattice_app_get_active_account(self->app) != NULL &&
+	    lattice_account_get_signed_in(lattice_app_get_active_account(self->app)))
+	{
+		if (self->smoke_seen == 0)
+		{
+			self->smoke_seen = g_get_monotonic_time();
+			lattice_gtk_sidebar_select_first(self);
+		}
+		if (g_get_monotonic_time() - self->smoke_seen > 1500 * 1000)
+		{
+			g_print("gui-smoke: signed in as %s, %u rooms\n",
+			        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
+			screenshot_tick(self);
+			return G_SOURCE_REMOVE;
+		}
+		return G_SOURCE_CONTINUE;
+	}
+	if (g_get_monotonic_time() > self->smoke_deadline)
+	{
+		g_printerr("gui-smoke: no rooms after signing in\n");
+		self->smoke_failed = TRUE;
+		g_application_quit(G_APPLICATION(self->adw_app));
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
 }
 
 /* ── shortcuts ───────────────────────────────────────────────────────── */
@@ -489,7 +535,13 @@ on_activate(
 	if (lattice_app_get_demo(self->app))
 		lattice_gtk_composer_focus(self->chat);
 
-	if (g_getenv("LATTICE_SCREENSHOT") != NULL)
+	if (self->smoke)
+	{
+		lattice_gtk_login_autopilot(self);
+		self->smoke_deadline = g_get_monotonic_time() + 40 * G_USEC_PER_SEC;
+		g_timeout_add(250, smoke_tick, self);
+	}
+	else if (g_getenv("LATTICE_SCREENSHOT") != NULL)
 	{
 		if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_PREFS"), "1") == 0)
 			lattice_gtk_show_preferences(self);
@@ -567,6 +619,8 @@ gtk_backend_run(
 
 	self = LATTICE_GTK_BACKEND(backend);
 	self->app = app;
+	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
+	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
 	self->adw_app = adw_application_new(LATTICE_GTK_APP_ID, G_APPLICATION_NON_UNIQUE);
 	g_signal_connect(self->adw_app, "activate", G_CALLBACK(on_activate), self);
 	/* plugins load once the frontend is up; their commands reach the composer */
@@ -587,7 +641,7 @@ gtk_backend_run(
 	g_clear_object(&self->adw_app);
 	self->window = NULL;
 	self->app = NULL;
-	return status;
+	return self->smoke_failed ? 1 : status;
 }
 
 static void
