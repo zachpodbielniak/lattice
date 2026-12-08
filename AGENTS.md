@@ -9,6 +9,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 ### Protocol and crypto
 
 - All Matrix protocol and all cryptography go through matrix-glib (`deps/matrix-glib`) and its `MatrixCryptoProvider`. lattice never hand-rolls crypto, never speaks the client-server API itself and never parses Olm/Megolm payloads. If lattice needs something matrix-glib cannot do, the change lands in matrix-glib first (see Versioning).
+- The one local primitive outside matrix-glib is the app lock's verifier: `PKCS5_PBKDF2_HMAC()` (SHA-512), `RAND_bytes()` and `CRYPTO_memcmp()` from OpenSSL's libcrypto (a liblattice dependency for this only), never anything on the wire.
 - Only `src/` (liblattice) may use matrix-glib. `clients/` never includes a matrix-glib header and never calls `matrix_*` (see Library first).
 - matrix-glib's own rules apply unchanged inside lattice: TLS verification is never disabled, plain `http://` only for loopback homeservers and only when `matrix.allow_insecure_loopback` is on, secrets wiped with `matrix_secure_*`, constant-time comparison of secret-derived values.
 
@@ -25,7 +26,8 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 
 - The schema (`src/config/lattice-config-schema.c`) ships the strictest reasonable defaults: `security.share_keys_with: verified`, `security.accept_forwarded_keys: own_verified`, `security.url_previews: false`, `matrix.allow_insecure_loopback: false`, `media.strip_metadata: true`, `notifications.show_content: false`, `security.dehydrated_device: false`. `test-config` (`/config/secure-defaults`) pins them.
 - Every option that weakens a protection carries `LATTICE_CONFIG_FLAG_SECURITY`. A frontend that lets the user change such an option must ask for confirmation before loosening it (tightening needs no confirmation). The full list is `docs/security/secure-defaults.org`. Never loosen a default in the schema to make a feature easier.
-- URL previews are never fetched in encrypted rooms, whatever the option says.
+- URL previews are never fetched in encrypted rooms, whatever the option says: the bridge does not ask, and matrix-glib refuses too. Preview text is cleaned to one bounded line (=LatticeUrlPreview=), images are =mxc://= only and drawn through authenticated media.
+- The app lock (=security.app_lock=, =src/security/lattice-app-lock.c=) keeps only salted PBKDF2-HMAC-SHA512 verifiers (OpenSSL, =LATTICE_APP_LOCK_ITERATIONS= = 600000 rounds, =CRYPTO_memcmp=): the app-lock PIN's in the secret store, the start-up passphrase's in memory only. Never store a PIN, never lower the iteration floor, never log an attempt. While locked both frontends hide every room and the bridge strips notifications to "New message".
 
 ### Untrusted content
 
@@ -40,10 +42,16 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - Notification decisions use the account's push rules evaluated by matrix-glib on the decrypted plaintext (never twice per event); keywords are validated in the library before a request is built.
 - Uploads (attachments, stickers, avatars, published packs) are checked against the server's `m.upload.size` before anything is sent (`LATTICE_ERROR_TOO_LARGE`).
 
+### Microphones, editors and other local hand-offs
+
+- The microphone is opened only by an explicit user action (GTK's microphone button, the terminal's =/voice=) and closed when the recording stops; nothing records in the background. Recordings go to =lattice_voice_recording_path_new()= (a private =0700= directory) and are wiped by the library once read for the upload or discarded. Tests never open a real microphone: they run =lattice_voice_pipeline_description()= with =audiotestsrc=.
+- The external editor (=composer.editor=, =src/util/lattice-editor.c=) gets the draft in a =0600= file inside a fresh =0700= directory; every file there is overwritten and removed afterwards, on every path. The command is split with =g_shell_parse_argv()= and never run through a shell.
+- =logging.file= is created =0600= (its directory =0700=), never through a symbolic link; a file that cannot be opened closes the old one rather than keep writing there.
+
 ### Plugins and sticker packs
 
 - Plugins are untrusted code (`src/plugin/`, details in `docs/plugins/index.org` and `docs/security/plugin-sandbox.org`). Lua plugins run on LuaJIT with `io`, `package`, `ffi`, `jit` and `debug` never opened, `os` reduced to `time`/`clock`/`date`, text-only `load` (never bytecode: LuaJIT does not verify it), the JIT off, an instruction budget (`plugins.lua_max_instructions`) and an allocator-enforced memory limit (`plugins.lua_max_memory_mb`). Tallow plugins run on suet (`TallowSuet` from `deps/tallow`) with `sandbox` and `restrict-gir` on and an empty GIR allowlist, a step budget (`plugins.tallow_max_steps`) and a memory limit (`plugins.tallow_max_memory_mb`); no Tallow capability (`fs`, `net`, `exec`, `env`, `ffi`, `gui`) is ever granted. Never open another Lua library or grant a Tallow capability to make a plugin feature easier: add a capability-gated host function instead.
-- The host API is implemented once (`src/plugin/lattice-plugin-host.c`) for both runtimes; every function that reaches outside the sandbox checks the plugin's grants there first. Capabilities are deny-by-default: a plugin holds one only when its manifest requests it and `plugins.grants` lists `plugin-id:capability` (`read_messages`, `send_messages`, `notify`, `storage`, `network`, `commands`). A refused call fails with `LATTICE_ERROR_DENIED` and leaves the plugin loaded; a crashing, over-budget or over-memory plugin fails with `LATTICE_ERROR_PLUGIN`, is unloaded for the session and never takes the client or other plugins down.
+- The host API is implemented once (`src/plugin/lattice-plugin-host.c`) for both runtimes; every function that reaches outside the sandbox checks the plugin's grants there first. Capabilities are deny-by-default: a plugin holds one only when its manifest requests it and `plugins.grants` lists `plugin-id:capability` (`read_messages`, `send_messages`, `notify`, `storage`, `network`, `commands`). Granting is consent: both frontends show what a capability allows (`lattice_plugin_capability_describe()`) and ask before writing the grant. `network` (`lattice.http_get()`) is https only, through `matrix.proxy` (a proxy that cannot be used means no network, never a direct connection), count- and size-capped; timers (`lattice.set_timer()`) are per plugin, bounded and dropped with the plugin. A refused call fails with `LATTICE_ERROR_DENIED` and leaves the plugin loaded; a crashing, over-budget or over-memory plugin fails with `LATTICE_ERROR_PLUGIN`, is unloaded for the session and never takes the client or other plugins down.
 - Plugins never see tokens, keys, the store, other plugins' storage or the config file (`config_get` reads `ui.*` only). Message content reaches them only through hooks gated by `read_messages`. Logs name the plugin and hook, never the failure text (it may quote message content).
 - Manifest and sticker paths go through `lattice_path_resolve_inside()`: relative only, no `..`, symlinks resolved and kept inside the directory. Sticker images are identified by magic bytes (PNG, JPEG, GIF, WebP), size-capped before reading and dimension-bounded before decoding; remote images are `mxc://` only; `.zip` imports accept regular files only, with per-entry, count and total caps, into a private staging directory.
 - C functions called from Lua never hold `g_auto*` resources across a Lua error: `lua_error` unwinds with `longjmp` and skips cleanup attributes. Compute, free, then raise.
@@ -131,7 +139,7 @@ make run ARGS="--backend tui"            # interactive use only, on YOUR display
 make help
 ```
 
-- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `ZBAR=0|1` (zbar QR decoding in binary mode for scanning the other side's code; without it no scanning; auto), `GST=0|1` (GStreamer camera scanning in the GTK frontend, binary only, needs `GTK=1`; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `SPELL=0|1` (spell checking: enchant-2 in liblattice for the terminal composer, and libspelling-1 on a GtkSourceView in the GTK composer when it is installed; auto), `PIXBUF=0|1` (gdk-pixbuf image decoding: uploads (BlurHash, compression) and display (`lattice_media_decode_image()`); auto), `QRENCODE=0|1` (libqrencode QR codes for verification; without it emoji only; auto), `ZBAR=0|1` (zbar QR decoding in binary mode for scanning the other side's code; without it no scanning; auto), `GST=0|1` (GStreamer in the binary: camera scanning in GTK and voice messages in both frontends (recording, and `playbin` playback in the terminal); needs `GTK=1` or `TUI=1`; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
 - Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
 - Dependencies under `deps/` are always built release with sanitizers off.
 - `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
@@ -140,42 +148,49 @@ make help
 
 ```
 src/lattice.h                umbrella header (the only one consumers include)
-src/core/                    LatticeApp (composition root), lattice-error, lattice-version, lattice-types
+src/core/                    LatticeApp (composition root), lattice-error, lattice-version, lattice-types, lattice-log
+                             (logging.level, logging.file)
 src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
 src/theme/                   LatticeTheme: palettes shared by the GTK and terminal frontends
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
-src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion, paths confined to a directory
+src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion, paths confined to a directory, private
+                             scratch directories; lattice-editor: the external editor (composer.editor)
 src/plugin/                  LatticePlugin, LatticePluginRuntime (Lua, suet), LatticePluginManager, the host API, lattice-tallow-host.tlw
 src/sticker/                 LatticeSticker, LatticeStickerPack (local, MSC2545; source: local, user or room pack),
                              LatticeStickerStore (import, search)
 src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
-src/render/                  LatticeRichText, HTML sanitizer, Markdown, text helpers, BlurHash, emoji (table generated),
+src/render/                  LatticeRichText, HTML sanitizer, Markdown (pills, m.mentions), text helpers, BlurHash, emoji
+                             (table generated), LatticeSpellChecker (enchant-2),
                              LatticeLocation (geo: URIs, coordinates, map links; never a fetched map)
 src/model/                   timeline and room list models, runs, LatticeFollow, completion, LatticeDraftStore,
                              LatticeChatController (what Send does; lattice-chat-actions.c: polls and locations),
-                             LatticeMember, LatticeThread, LatticePoll, LatticeDemoSource (offline demo, with
+                             LatticeMember, LatticeThread, LatticePoll, LatticeUrlPreview, LatticeDemoSource (offline demo, with
                              lattice-demo-threads.c and lattice-demo-polls.c)
-src/media/                   lattice-media: type sniffing, EXIF/GPS stripping, upload preparation (gdk-pixbuf optional)
+src/media/                   lattice-media: type sniffing, EXIF/GPS stripping, upload preparation (gdk-pixbuf optional);
+                             lattice-voice: waveforms, the recording pipeline description, recording paths
 src/account/                 LatticeAccount, LatticeAccountManager, LatticeRoom, LatticeHomeserver, LatticeNotifier,
                              LatticeSecretPrompt, the SSO/OIDC loopback listener (lattice-loopback.c, private);
                              account administration (lattice-account-admin), LatticeQrLogin (sign in with QR),
                              LatticeNotificationSettings (push rules), threads (lattice-account-threads), emote
                              packs and the upload limit (lattice-account-emotes), spaces (LatticeSpaceChild),
-                             LatticeRoomPreview, moderation (reports, server ACLs, restricted joins, upgrades, ignore)
+                             LatticeRoomPreview, moderation (reports, server ACLs, restricted joins, upgrades, ignore),
+                             LatticePusher (push gateways)
 src/bridge/                  LatticeMatrixBridge (private): MatrixRoomList/MatrixTimeline -> lattice models, outgoing
                              -> matrix-glib; lattice-event-convert.c: MatrixEvent -> LatticeEventData; shields,
                              identity-reset rows, the unverified-session gate, push-rule notification decisions;
                              lattice-bridge-threads.c (MatrixThread -> LatticeThread and thread timelines),
                              lattice-bridge-polls.c (MatrixPollTally -> LatticePoll, live locations)
 src/security/                LatticeSecurityCenter (per account, over MatrixCryptoMachine), LatticeVerificationSession,
-                             LatticeDevice, lattice-qr (libqrencode to show, zbar to scan)
+                             LatticeDevice, lattice-qr (libqrencode to show, zbar to scan), LatticeAppLock
 src/export/                  lattice_room_export_async(): org, JSON, HTML; the plaintext gate
-clients/main.c               the `lattice` entry point: options (--demo), config load, backend registration
+clients/main.c               the `lattice` entry point: options (--demo), config load, logging, backend registration
+clients/lattice-voice-client.c  GStreamer recording and playback of voice messages, shared by both frontends (GST=1)
 clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
                              accounts,account-admin,login,room-settings,directory,prefs,security,media,export,scan,
-                             notifications,threads,poll,spaces,moderation,emote}.c
+                             notifications,threads,poll,spaces,moderation,emote,lock,voice,plugins,pushers}.c
 clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
-                             account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers}.c
+                             account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers,
+                             lock,voice,plugins,pushers,moderation}.c
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
@@ -186,7 +201,7 @@ tools/lattice-install-deps.sh distro package lists / installer
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
 .forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
-data/themes/                 reserved for shipped theme files
+data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night), installed to $(DATADIR)/lattice/themes
 data/plugins/examples/       example plugins: hello-lua, hello-tallow, shout
 data/stickers/examples/      an example local sticker pack
 data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
@@ -245,7 +260,7 @@ deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm
 - Headers: one umbrella header `lattice.h`. Every other public header starts with `#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)` / `#error "Only <lattice.h> can be included directly."`. A new public header is added to `lattice.h`, to `PUBLIC_HEADERS` in the `Makefile`, and mentioned under `docs/` (`make docs-check`; the API table in `docs/architecture/api.org` is the place).
 - Prefer `g_autoptr()` / `g_autofree` and `g_steal_pointer()` for ownership.
 - **Zero warnings**: `make clean all`, `make tests` and the sanitizer build are warning-free. Fix the code; never silence a warning with `-Wno-*`, a pragma or a cast that hides a real type mismatch. (`-Wno-unused-parameter` in `config.mk` is the one standing exception and is not to be extended.)
-- **Enums are append-only**: `LatticeError` (`LATTICE_ERROR_TOO_LARGE` is the newest), `LatticeConfigType`, `LatticeConfigFlags`, `LatticeThemeVariant`, `LatticePluginState`, `LatticePluginHook`, `LatticeStickerUsage`, `LatticeTimelineItemKind`, `LatticeRoomPermission`, `LatticePollKind`, `LatticeDehydratedState`, `LatticeQrLoginState`, `LatticeNotificationToggle` and `LatticeRoomNotificationLevel` values are never reordered, renumbered or removed.
+- **Enums are append-only**: `LatticeError` (`LATTICE_ERROR_TOO_LARGE` is the newest), `LatticeConfigType`, `LatticeConfigFlags`, `LatticeThemeVariant`, `LatticePluginState`, `LatticePluginHook`, `LatticeStickerUsage`, `LatticeTimelineItemKind`, `LatticeRoomPermission`, `LatticePollKind`, `LatticeDehydratedState`, `LatticeQrLoginState`, `LatticeNotificationToggle`, `LatticeRoomNotificationLevel` and `LatticeAppLockMethod` values are never reordered, renumbered or removed.
 - **Abstract wrappers never report success for a missing vfunc.** `lattice_backend_run()` with no `run` is a `g_critical()` and exit status 1. Optional vfuncs have documented defaults (`is_available` defaults to available, `get_aliases` to none, `get_description` to empty); required ones (`get_name`, `run`) never silently succeed. New `GError`-returning wrappers report a missing vfunc as `LATTICE_ERROR_NOT_SUPPORTED`.
 - `g_return_if_fail()` / `g_return_val_if_fail()` are for programmer errors only, never for untrusted data (under `G_DEBUG=fatal-criticals` they abort the test run).
 - New public functions take `GError **error` as the last argument whenever they can fail on input.
@@ -288,7 +303,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   ```
 
 - Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
-- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.5.0`, `deps/orm-glib` `v0.2.2`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.6.2`, `deps/orm-glib` `v0.2.2`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
 - **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
 - A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
 
