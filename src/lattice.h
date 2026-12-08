@@ -73,6 +73,9 @@
 #include "account/lattice-room-preview.h"
 #include "account/lattice-moderation.h"
 #include "export/lattice-export.h"
+#include "call/lattice-call-device.h"
+#include "call/lattice-call-participant.h"
+#include "call/lattice-call.h"
 
 #undef LATTICE_INSIDE
 

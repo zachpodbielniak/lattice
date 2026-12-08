@@ -1,0 +1,162 @@
+#+title: Calls (MatrixRTC)
+#+description: How lattice makes voice and video calls: LatticeCall on matrix-glib's MatrixRTC library, LiveKit, end-to-end encryption, privacy, the frontends, the demo and the tests
+#+authors: Zach Podbielniak
+#+categories: calls matrixrtc livekit e2ee privacy gstreamer
+#+created: 2026-12-08T00:00:00-05:00
+#+updated: 2026-12-08T00:00:00-05:00
+#+version: 0.1
+
+* Overview
+
+lattice makes group voice and video calls the way Element Call does: MatrixRTC (MSC4143) memberships in the room, a LiveKit SFU found through the homeserver, media keys exchanged over Olm and LiveKit frame encryption on every packet.  Everything below the user interface is matrix-glib's optional MatrixRTC library (=libmatrix-glib-rtc-1.0=, =deps/matrix-glib/docs/rtc/index.org=); liblattice wraps it in one object per room, =LatticeCall= (=src/call/=), which is all the frontends see.  =clients/= never touches GStreamer or matrix-glib for a call.
+
+| Piece | Where | What |
+|-------+-------+------|
+| =LatticeCall= | =src/call/lattice-call.c= | one per room: state, participants, toggles, devices, ringing, the encryption gate, the commands |
+| =LatticeCallParticipant= | =src/call/lattice-call-participant.c= | one device in the call: who, media, speaking, encryption, trust, video frames |
+| =LatticeCallDevice= | =src/call/lattice-call-device.c= | a microphone or camera to choose |
+| MatrixRTC glue | =src/call/lattice-call-rtc.c= | the only file that includes =matrix-glib-rtc.h= (=CALLS=1=) |
+| the demo | =src/call/lattice-call-demo.c= | synthetic participants, test-pattern video |
+| GTK | =clients/gtk/lattice-gtk-call.c= | header buttons, banners, the call grid, the incoming card |
+| terminal | =clients/tui/lattice-tui-call.c= | commands, the call line, the incoming box |
+
+* Building: =CALLS=0|1=
+
+=CALLS= is auto-detected from pkg-config (=gstreamer-1.0=, =gstreamer-base-1.0=, =gstreamer-app-1.0=, =gstreamer-video-1.0=, =gstreamer-rtp-1.0=, =gstreamer-sdp-1.0=, =gstreamer-webrtc-1.0=, =libcrypto=).  With =CALLS=1=:
+
+- =deps/matrix-glib= is built with =RTC=1= (=MATRIX_GLIB_MAKEFLAGS=) and =libmatrix-glib-rtc-1.0.so.0= is copied beside liblattice, like =libmatrix-glib-1.0.so.0=, and found through =$ORIGIN=; =make install= installs it too.
+- liblattice is compiled with =-DLATTICE_HAVE_CALLS= and links the RTC library and =gstreamer-1.0=, =gstreamer-app-1.0=, =gstreamer-video-1.0=.  GStreamer is a media framework, not a toolkit; =make layering-check= still forbids GTK and ncurses in =src/=.
+
+With =CALLS=0= the whole =LatticeCall= API stays (the GIR is the same): =lattice_call_is_supported()= is =FALSE=, every signed-in account's calls are unavailable (=lattice_call_get_available()= is =FALSE=, joining fails with =LATTICE_ERROR_NOT_SUPPORTED=), call rows still show in timelines, and the offline demo still shows its call (avatars instead of video).
+
+Fedora packages: build =gstreamer1-devel=, =gstreamer1-plugins-base-devel=, =gstreamer1-plugins-bad-free-devel= (webrtcbin, =gstreamer-webrtc-1.0=, =gstreamer-sdp-1.0=); run =gstreamer1-plugins-base= (Opus, =audiotestsrc=, =videotestsrc=), =gstreamer1-plugins-good= (VPX, RTP payloaders), =gstreamer1-plugins-bad-free= (webrtcbin, DTLS/SRTP), =libnice-gstreamer1= (ICE for webrtcbin; without it a join with media fails with =LATTICE_ERROR_NOT_SUPPORTED= instead of half-working).  =make list-deps= prints them per distribution.
+
+* The model
+
+** One call per room
+
+=lattice_app_get_call(app, room_id)= (=lattice_account_get_call()= per account) returns the room's =LatticeCall=, made when the account's bridge first sees the room and kept as long as the room is (transfer none; =NULL= for invitations and spaces).  For a joined room with =CALLS=1= and =calls.enabled=, the bridge gives it a watcher: a =MatrixRtcSession= that is never joined.  Its memberships say whether a call is going on (=LatticeCall:ongoing=, the room list's =LATTICE_ROOM_FLAGS_CALL=) and who is in it; its =::notification-received= says whether a call rings for us; its =::declined= whether our ring was declined.
+
+** States
+
+=LatticeCallState=: =IDLE= (not in the call; others may be) → =CONNECTING= (membership, SFU token, LiveKit signalling) → =CONNECTED= ↔ =RECONNECTING= → =ENDED= (left) or =FAILED= (=lattice_call_get_error_message()=; plain text, no secrets).  =LatticeCall:joined= is =CONNECTING=, =CONNECTED= or =RECONNECTING=.  At most one call is joined per process: joining another room's call fails with =LATTICE_ERROR_CONFLICT= until the first is left.  =lattice_app_get_active_call()= is that call.
+
+** Participants
+
+=lattice_call_get_participants()= is a =GListModel= of =LatticeCallParticipant=:
+
+- not joined: one entry per member holding a call membership (other than this session), without media state; the banner's "Alice and Carol are in the call";
+- joined: every device in the call, this session first (=lattice_call_get_local_participant()=), with =has-audio=, =has-video=, =audio-muted=, =video-muted=, =speaking=, =encrypted= (this session holds their media key) and =trust=.
+
+Names and avatars come from the room's members (=lattice_convert_sender_name()=, cleaned to one bounded line without control or bidi characters), never from the SFU's self-declared participant name: an SFU is not trusted to say who someone is.  Avatars are =mxc://= only.  =trust= is =LATTICE_TRUST_LEVEL_VERIFIED= only when matrix-glib reports the device verified, =UNVERIFIED= otherwise, =NONE= in an unencrypted call; frontends draw a shield.
+
+** Video frames
+
+The RTC library hands every remote video track to an RGBA =appsink= (its default sink).  liblattice copies each frame into the participant (=lattice_call_participant_get_frame()=: a =GBytes=, width, height, stride) and emits =::frame= on the main context, at most once per frame the frontend can keep up with (only the newest frame is kept; a slow frontend drops frames rather than queueing them).  Frames over =LATTICE_CALL_MAX_FRAME_SIDE= (4096) per side, in another format, or shorter than =stride * height= are dropped: the sender is a stranger.  The GTK frontend wraps a frame in a =GdkMemoryTexture=; nothing in =clients/= links GStreamer.  This was chosen over a frontend-supplied sink factory (=matrix_rtc_call_set_sink_factory()=) because it keeps GStreamer, its threads and its element lifetimes out of the frontends entirely and works the same for any toolkit.
+
+The local preview: a video join wraps the camera (the chosen device, else =autovideosrc=) in a bin whose =tee= also feeds a small (480 px wide) RGBA appsink; the preview frames reach the local participant only while the camera sends.
+
+** Toggles and devices
+
+=lattice_call_set_microphone_muted()=, =lattice_call_set_camera_enabled()= (a video call only; a voice call has no camera track at all).  =lattice_call_get_microphones()= / =_get_cameras()= list devices through a =GstDeviceMonitor= on first use (listing probes, it opens nothing); =lattice_call_select_device()= uses one from the next join (matrix-glib builds the capture pipeline when it connects) and frontends store the choice in =calls.audio_device= / =calls.video_device= (the device's name).
+
+** Joining, ringing, declining
+
+| Function | What |
+|----------+------|
+| =lattice_call_check_join(error)= | whether a join may start; =NOT_SUPPORTED=, =CONFLICT=, =DENIED=, =NEEDS_CONFIRMATION= (see Encryption) |
+| =lattice_call_join_async(intent)= / =_finish()= | joins or starts the call; a video join turns the camera on (the user asked for video) |
+| =lattice_call_accept_async()= / =_finish()= | answers the ringing call with its intent; the camera only with =calls.default_camera_on= |
+| =lattice_call_leave_async()= / =_finish()=, =lattice_call_hang_up()= | leaves: signalling closed, capture stopped, media keys wiped, membership withdrawn |
+| =lattice_call_decline(error)= | MSC4310 decline of the ring, the ringing stops |
+
+Starting a call: when nobody else is in it after the join, a direct chat rings the other members (MSC4075 =ring=, mentioning them) and a group room gets a =notification= (Element Call's behaviour).  A decline of our ring with nobody else in the call ends it ("Alice declined the call").
+
+Incoming: a live =ring= that names our user id, from someone else, in a room whose call we are not in, sets =LatticeCall:ringing= (=caller-id=, =caller-name=, =ring-intent=) and makes the account emit =::incoming-call=; =LatticeApp::incoming-call= relays it for the active account.  It rings for at most =calls.ring_timeout= seconds and never past the ring's own lifetime (at most 120 s, matrix-glib), then counts as missed; it also stops when the caller leaves, when we join, or on a decline.  Group =notification=s only show the banner.
+
+** Commands
+
+=lattice_call_run_command(call, command, argument, feedback, error)= is what =/call=, =/videocall=, =/hangup=, =/mute [on|off]=, =/camera [on|off]=, =/answer= and =/decline= do, for both frontends (=lattice_call_is_command()=).  They are =LatticeChatController= builtins of the room kind, which the frontends handle (the sync bridge leaves them alone); =/call= and =/videocall= check first, so a =NEEDS_CONFIRMATION= error tells the frontend to ask, call =lattice_call_confirm_unencrypted()= and run the command again.
+
+** Text for the frontends
+
+=lattice_call_dup_summary()= ("Alice Chen is calling (video)", "Alice Chen, Eve Novak and Carol Diaz are in the call", "In the call with Alice", "In the call, waiting for others"), =lattice_call_dup_status_line()= (the terminal's line: "In call (video, encrypted): You [muted] · Alice Chen [speaking · camera on] · Carol Diaz"), =lattice_call_get_encryption_label()=, =lattice_call_participant_dup_status()=, =lattice_call_get_unavailable_reason()=.
+
+** Timeline rows
+
+=LATTICE_TIMELINE_ITEM_KIND_CALL= rows: a call membership ("Alice joined the call", "Alice left the call"), an MSC4075 notification ("Alice started a video call"), an MSC4310 decline ("Bob declined the call"); the room list preview uses the same lines.  The event types are spelled in liblattice (=LATTICE_CALL_NOTIFICATION_TYPE=, =LATTICE_CALL_DECLINE_TYPE=), so a =CALLS=0= build draws them too.
+
+* Encryption
+
+A call in an end-to-end encrypted room is end-to-end encrypted: matrix-glib's key exchange sends our media key to every member device over Olm (never in clear), accepts keys only from Olm-authenticated devices with an active membership, rotates on joins and leaves, and LiveKit frame encryption (AES-GCM) protects every audio and video frame; the SFU forwards ciphertext.  Its rules and tests: =deps/matrix-glib/docs/rtc/index.org= ("Media key exchange").  Device trust for media keys is matrix-glib's default, cross-signed or verified (MSC4153's "exclude insecure devices").
+
+This session can encrypt a call only when its end-to-end encryption is fully up (=LATTICE_CRYPTO_STATE_READY=: the crypto machine started and our device keys are on the server, so others can send us their media keys).  The gate, in =lattice_call_check_join()=:
+
+| Room | This session can encrypt | =calls.allow_unencrypted= | Outcome |
+|------+--------------------------+---------------------------+---------|
+| not encrypted | any | any | joins; the call is not encrypted ("Not encrypted: the room is not encrypted") |
+| encrypted | yes | any | joins; end-to-end encrypted |
+| encrypted | no | =false= (default) | refused: =LATTICE_ERROR_DENIED=, nothing is published |
+| encrypted | no | =true= | =LATTICE_ERROR_NEEDS_CONFIRMATION= until the user confirms this call (=lattice_call_confirm_unencrypted()=, forgotten when the call ends); then an unencrypted call that says so |
+
+=calls.allow_unencrypted= carries =LATTICE_CONFIG_FLAG_SECURITY=: a frontend asks before turning it on (=docs/security/secure-defaults.org=).  The call view always shows the encryption line, and every remote tile of an encrypted call a shield (verified, or a warning for an unverified session).
+
+* Privacy
+
+- The camera never starts by itself.  A voice call has no camera track at all; a video call turns the camera on because the user pressed "video" (or typed =/videocall=); answering a ring starts it only with =calls.default_camera_on= (off by default).  Turning the camera on shows a notice ("everyone in the call can see you").  Limitation: in a video call the camera device stays open while the camera is "off" (matrix-glib mutes the track with a valve, without renegotiating); join a voice call to keep it closed.
+- UPnP is off: matrix-glib switches off libnice's UPnP IGD port mapping on every webrtcbin before candidates are gathered (=matrix_rtc_media_harden_webrtcbin()=), so joining a call never asks the router to open ports.
+- Device lists are probed only when a frontend asks for them; nothing captures until a join with media.
+- Tokens (the OpenID token, the SFU JWT) and media keys are matrix-glib's: never logged, wiped after use.
+- Remote participants' names come from the room, never from the SFU.
+
+* Frontends
+
+GTK (=docs/frontends/gtk.org=, "Calls"): voice and video buttons in the room header, a banner over the transcript for a call in progress (Join, Join with video) or a call in another room (Return to call), the in-call view (a grid of rounded tiles with video or the avatar, a name pill with a muted mark, a ring while speaking, a shield; the encryption and state line; microphone, camera, devices and hang-up controls), an incoming-call card over the window (accept, decline), a phone icon in the room list.
+
+Terminal (=docs/frontends/tui.org=, "Calls"): the commands, a call line at the top of the conversation (every participant with =[speaking]=, =[muted]=, =[camera on]=), an incoming-call box (=a= answer, =d= decline, =Esc= later).  A terminal plays audio only; a video call still sends the camera, and the others' video shows as their names.
+
+* The demo
+
+=lattice --demo= has a room with a call in progress, "Design sync" (=LATTICE_DEMO_CALL_ROOM_ID=): Alice (speaking, camera on), Eve (muted, camera on) and Carol (camera off).  Joining takes 300 ms; with GStreamer built in each camera is a =videotestsrc= pattern into an RGBA appsink (a silent =audiotestsrc= beside it), the local preview is a test pattern too, and no microphone or camera is ever opened.  Every other demo room can start a call that waits for others.  =lattice_app_demo_ring(app, room_id)= makes a demo room's call ring (screenshots: =LATTICE_SCREENSHOT_CALL=incoming=; the terminal: =LATTICE_TUI_CALL_RING=1=).
+
+Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]], [[file:../screenshots/gtk-call-incoming.png][gtk-call-incoming.png]], [[file:../screenshots/gtk-call-join-banner.png][gtk-call-join-banner.png]], [[file:../screenshots/tui-call.txt][tui-call.txt]].
+
+* Options
+
+| Option | Default | Meaning |
+|--------+---------+---------|
+| =calls.enabled= | =true= | offer calls, show incoming ones; off: no buttons, no ringing, no call sessions (restart) |
+| =calls.default_camera_on= | =false= | turn the camera on when answering a ring |
+| =calls.ring_timeout= | =60= | seconds an incoming call rings before it counts as missed (10–120) |
+| =calls.allow_unencrypted= | =false= | (security) allow an unencrypted call in an encrypted room this session cannot encrypt for, asked per call |
+| =calls.audio_device= | (commented) | the microphone, by name; empty: the system default |
+| =calls.video_device= | (commented) | the camera, by name; empty: the system default |
+
+* Tests
+
+=tests/test-calls.c= (hermetic: no device, no display, nothing beyond 127.0.0.1):
+
+| Test | What |
+|------+------|
+| =/calls/config= | the options' defaults, the SECURITY flag, ranges, the command list |
+| =/calls/demo/call= | the demo call before and after a video join: participants, the local tile, test-pattern frames (=CALLS=1=), mute through =/mute=, the status line, the camera off clearing the preview, one call at a time, hanging up, a voice call waiting alone |
+| =/calls/demo/ring= | =LatticeApp::incoming-call=, the summary, declining, answering without the camera, =calls.default_camera_on= |
+| =/calls/demo/ring-timeout= | a ring stops after =calls.ring_timeout= |
+| =/calls/rtc/join-participants-leave= | a real =MatrixClient= joins with media off: transport discovery, OpenID and the JWT service, the SFU's JoinResponse (hand-encoded protobuf from a libsoup WebSocket mock), the membership published, a group notification, participant mapping (identity's user, never the SFU's name), SpeakersChanged, mute, leaving (={}= published) |
+| =/calls/rtc/incoming-ring-decline= | a member's legacy membership → =ongoing=, the room list flag, the member's cleaned name and avatar; the ring → =LatticeApp::incoming-call=, timeline rows; decline → MSC4310 event; the member leaves → the flag goes |
+| =/calls/rtc/outgoing-ring= | =/videocall= in a direct chat rings the other member (=ring=, mention, video intent) |
+| =/calls/rtc/unencrypted-refusal= | an encrypted room whose session never published its keys: refused with nothing published, then =NEEDS_CONFIRMATION= with the option on, then an unencrypted call after confirming, forgotten after it |
+| =/calls/rtc/disabled= | =calls.enabled= off: unavailable, refused |
+
+The mock SFU sends only what a media-off join needs; matrix-glib's own suites cover signalling, the key exchange and frame encryption in depth.  A media-on loopback test is not possible from lattice: =MatrixRtcCall= has no loopback or test mode, and its webrtcbin loopback (=/rtc/pipeline/webrtcbin-loopback= in =deps/matrix-glib/tests/test-rtc-frame.c=) runs below the call object.
+
+=make gui-smoke= also renders the demo's call view headless and checks four tiles, three of them drawing test-pattern video (=CALLS=1=); =make tui-smoke= answers a demo ring, mutes and hangs up.
+
+* Limitations
+
+- Interoperability with a real LiveKit SFU and Element Call is matrix-glib's (see its "Interoperability" section: the protobuf codec and frame cryptor were written from published definitions and not exchanged with a real SFU).
+- One SFU per call (no multi-SFU subscriptions); one joined call per process.
+- A device chosen during a call applies from the next join.
+- The camera stays open while muted in a video call (see Privacy).
+- No screen sharing, no picture-in-picture, no call history beyond the timeline rows.
+- Only the active account's incoming calls raise the prompt.

@@ -11,8 +11,9 @@
 #include <lattice.h>
 #include <string.h>
 
-/* 2026-12-07 15:00 local-ish: any fixed time works, it only places days */
-#define NOW_MS ((gint64)1796655600000)
+/* The clock: the day dividers are labelled against the real date ("Today",
+ * "Yesterday"), so a fixed time would make this test fail the next day. */
+#define NOW_MS (g_get_real_time() / 1000)
 
 static LatticeTimelineItem *
 find_kind(

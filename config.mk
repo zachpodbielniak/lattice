@@ -11,7 +11,7 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 7
+VERSION_MINOR = 8
 VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
@@ -162,6 +162,24 @@ ifeq ($(SUET),1)
     TALLOW_LINK = $(TALLOW_SUET_LIB) -Wl,--whole-archive $(TALLOW_RT_LIB) -Wl,--no-whole-archive
 endif
 
+# CALLS=0|1  MatrixRTC voice and video calls (LatticeCall) through
+#            deps/matrix-glib's optional libmatrix-glib-rtc-1.0, built
+#            with RTC=1 (GStreamer, webrtcbin, OpenSSL).  GStreamer is a
+#            media framework, not a toolkit: liblattice may link it, only
+#            behind this switch.  Without it the LatticeCall API stays and
+#            joining fails with LATTICE_ERROR_NOT_SUPPORTED.  Auto-detected.
+CALLS_PKG_DEPS = gstreamer-1.0 gstreamer-base-1.0 gstreamer-app-1.0 gstreamer-video-1.0 gstreamer-rtp-1.0 \
+                 gstreamer-sdp-1.0 gstreamer-webrtc-1.0 libcrypto
+CALLS ?= $(shell pkg-config --exists $(CALLS_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+MATRIX_GLIB_RTC_SO = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.so.0
+MATRIX_GLIB_MAKEFLAGS += RTC=$(CALLS)
+ifeq ($(CALLS),1)
+    CALLS_LIB_PKGS = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
+    OPT_CFLAGS += -DLATTICE_HAVE_CALLS=1 -isystem $(MATRIX_GLIB_DIR)/src/rtc \
+                  $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CALLS_LIB_PKGS) 2>/dev/null))
+    CALLS_LIBS  = -l:libmatrix-glib-rtc-1.0.so.0 $(shell pkg-config --libs $(CALLS_LIB_PKGS) 2>/dev/null)
+endif
+
 # ── Frontends (binary only) ────────────────────────────────────────────
 #
 # Auto-detected; GTK=0 / TUI=0 turn one off.  A build with both off still
@@ -233,4 +251,4 @@ CLIENT_ALL_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS)
                     -Isrc -I$(OUTDIR)
 
 LIB_LDFLAGS = $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(TALLOW_LINK) $(LIB_PKG_LIBS) $(OPT_LIBS) \
-              -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 -lm
+              -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 $(CALLS_LIBS) -lm

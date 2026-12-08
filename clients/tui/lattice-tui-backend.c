@@ -29,6 +29,7 @@
 
 #include "lattice-tui-private.h"
 
+#include <fcntl.h>
 #include <glib-unix.h>
 #include <locale.h>
 #include <signal.h>
@@ -339,7 +340,9 @@ on_room_command(
 	const gchar           *argument,
 	gpointer               user_data
 ){
-	(void)controller;
+	if (lattice_tui_call_command(LATTICE_TUI_BACKEND(user_data), lattice_chat_controller_get_room_id(controller),
+	                             command, argument))
+		return TRUE;
 	if (lattice_tui_thread_command(LATTICE_TUI_BACKEND(user_data), command, argument))
 		return TRUE;
 	if (lattice_tui_spaces_command(LATTICE_TUI_BACKEND(user_data), command, argument))
@@ -505,6 +508,7 @@ static const gchar *const help_vi[] = {
 	"  /thread (reply in a thread on the newest message) /threads",
 	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
+	"  /call /videocall /hangup /mute [on|off] /camera [on|off] /answer /decline  (calls: audio here)",
 	"Insert mode (Esc returns to normal)",
 	"  Enter send, Alt+Enter new line, Tab complete",
 	"  Left Right Home End Backspace Del ^W ^U ^K",
@@ -534,6 +538,7 @@ static const gchar *const help_emacs[] = {
 	"  /thread (reply in a thread on the newest message) /threads",
 	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
+	"  /call /videocall /hangup /mute [on|off] /camera [on|off] /answer /decline  (calls: audio here)",
 	NULL
 };
 
@@ -603,9 +608,33 @@ draw(
 	for (row = 0; row < self->rows - 1; row++)
 		mvadd_wch(row, side_w, &bar);
 
-	/* the conversation and the composer */
+	/* the call line (lattice-tui-call.c), the conversation and the composer */
 	composer_h = lattice_tui_composer_height(self);
-	lattice_tui_timeline_draw(self, 0, main_x, main_w, self->rows - 1 - composer_h - 1);
+	{
+		gboolean joined = FALSE;
+		g_autofree gchar *call = lattice_tui_call_line(self, &joined);
+		gint top = 0;
+
+		if (call != NULL)
+		{
+			g_autoptr(GPtrArray) segs = g_ptr_array_new();
+			g_autoptr(GPtrArray) wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+			TuiSeg seg;
+			guint i;
+
+			/* at most two rows: the state, then everyone in the call */
+			seg.text = call;
+			seg.attr = A_BOLD;
+			seg.pair = joined ? PAIR_SIDEBAR_SEL : PAIR_SUCCESS;
+			g_ptr_array_add(segs, &seg);
+			lattice_tui_wrap(wrapped, segs, main_w - 3, 0, 2);
+			top = (gint)MIN(wrapped->len, 2u);
+			lattice_tui_fill(0, main_x, top, main_w, joined ? PAIR_SIDEBAR_SEL : PAIR_SIDEBAR);
+			for (i = 0; i < (guint)top; i++)
+				lattice_tui_draw_line(g_ptr_array_index(wrapped, i), (gint)i, main_x + 1, main_w - 2);
+		}
+		lattice_tui_timeline_draw(self, top, main_x, main_w, self->rows - 1 - composer_h - 1 - top);
+	}
 	lattice_tui_fill(self->rows - 1 - composer_h - 1, main_x, 1, main_w, PAIR_VIEW);
 	room = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
 	if (room != NULL && (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE) != 0)
@@ -1294,9 +1323,11 @@ tui_run(
 	guint term_id;
 	gulong theme_id;
 	GLogFunc log_handler;
+	gint saved_stderr;
 
 	(void)argc;
 	(void)argv;
+	saved_stderr = -1;
 	self = LATTICE_TUI_BACKEND(backend);
 	self->app = app;
 	config = lattice_app_get_config(app);
@@ -1315,6 +1346,23 @@ tui_run(
 
 	setlocale(LC_ALL, "");
 	set_escdelay(25);
+	/*
+	 * While curses owns the terminal, a library writing to stderr on its
+	 * own (libva and GStreamer's plugin scanner print as the media stack
+	 * starts for a call) would scribble over the screen.  GLib logs go to
+	 * the status line (on_log); a stderr that IS the terminal goes to
+	 * /dev/null until endwin(), a redirected one is left alone.
+	 */
+	if (isatty(STDERR_FILENO) && isatty(STDOUT_FILENO))
+	{
+		gint null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+
+		saved_stderr = (null_fd >= 0) ? fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3) : -1;
+		if (saved_stderr >= 0)
+			(void)dup2(null_fd, STDERR_FILENO);
+		if (null_fd >= 0)
+			close(null_fd);
+	}
 	initscr();
 	log_handler = g_log_set_default_handler(on_log, self);
 	raw();
@@ -1344,6 +1392,8 @@ tui_run(
 
 	/* outside the demo: prompt, notifier, stored accounts, the login screen */
 	lattice_tui_accounts_start(self);
+	lattice_tui_call_start(self);
+	lattice_tui_call_screenshot(self);
 
 	self->loop = g_main_loop_new(NULL, FALSE);
 	stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
@@ -1363,10 +1413,16 @@ tui_run(
 	lattice_tui_accounts_stop(self);
 	lattice_tui_security_stop(self);
 	lattice_tui_export_stop(self);
+	lattice_tui_call_stop(self);
 	lattice_tui_images_forget(self);
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
 	endwin();
+	if (saved_stderr >= 0)
+	{
+		(void)dup2(saved_stderr, STDERR_FILENO);
+		close(saved_stderr);
+	}
 	g_log_set_default_handler(log_handler, NULL);
 
 	g_signal_handler_disconnect(app, theme_id);

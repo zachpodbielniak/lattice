@@ -178,6 +178,20 @@ Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child r
 | =/notifications/settings-reflect= | switches, keywords and room levels read back from a pushed =m.push_rules= (=::changed=); duplicate keywords refused; removing a keyword, leaving a mute and returning to the default level send the right =DELETE= |
 | =/notifications/encrypted-after-decryption= | two accounts on the E2EE mock: a keyword message whose key is held back does not notify while encrypted, notifies (=HIGHLIGHT=, text, sound) once the key arrives, exactly once; a message in the mentions-only room stays quiet; the room list's counts are computed locally (one highlight, the quiet message not counted) |
 
+** test-calls — calls (MatrixRTC)
+
+| Test path | Checks |
+|-----------+--------|
+| =/calls/config= | the =calls.*= defaults, =calls.allow_unencrypted= flagged =SECURITY=, the device options commented, an out-of-range ring timeout refused, the command names |
+| =/calls/demo/call= | the demo call: three people before joining, the summary, =/camera= refused outside a video call, a video join (connecting, connected, the local tile first, Alice speaking, encrypted and verified, Carol's camera off), test-pattern RGBA frames for Alice and the local preview (=CALLS=1=), =/mute= and the status line, the camera off clearing the preview, one joined call per process (=CONFLICT=), hanging up, a voice call waiting alone without a camera |
+| =/calls/demo/ring= | =LatticeApp::incoming-call=, caller and summary, declining (and nothing left to decline), answering a video ring with the camera off, =calls.default_camera_on= turning it on |
+| =/calls/demo/ring-timeout= | an unanswered ring stops after =calls.ring_timeout= (10 s) |
+| =/calls/rtc/join-participants-leave= | a signed-in account joins a group room's call with media off against the mock homeserver, a mock LiveKit JWT service and a mock SFU (libsoup WebSocket, hand-encoded protobuf): the SFU token, the membership, the group notification, ourselves and Bob as participants (named by the identity's user, never the SFU's name), SpeakersChanged, mute, leaving publishes ={}= |
+| =/calls/rtc/incoming-ring-decline= | Bob's membership makes the direct chat's call ongoing (the room list flag, his cleaned name and avatar); his ring raises =LatticeApp::incoming-call= and two timeline rows; declining sends MSC4310 referencing the ring; his leave clears the flag and adds "left the call" |
+| =/calls/rtc/outgoing-ring= | =/videocall= in the direct chat sends an MSC4075 ring mentioning Bob with the video intent |
+| =/calls/rtc/unencrypted-refusal= | an encrypted room while this session's keys never reached the server: =DENIED= and nothing published, then =NEEDS_CONFIRMATION= with =calls.allow_unencrypted=, then an unencrypted call after confirming ("Not encrypted: this session cannot encrypt calls"), the confirmation forgotten after it |
+| =/calls/rtc/disabled= | =calls.enabled= off: the call is unavailable and joining is refused |
+
 ** test-polls — polls (MSC3381)
 
 | Test path | Checks |

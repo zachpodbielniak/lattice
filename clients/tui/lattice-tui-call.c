@@ -1,0 +1,513 @@
+/* lattice-tui-call.c - calls in the terminal frontend
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A terminal cannot show video, so calls here are audio first: /call
+ * and /videocall join (a video call sends the camera; the others' video
+ * shows as names), /hangup leaves, /mute and /camera toggle, /answer and
+ * /decline answer a ring.  What each command does is liblattice's
+ * (lattice_call_run_command()).
+ *
+ * Drawn here:
+ *
+ *   the call line   the first row of the conversation pane while this
+ *                   session is in a call (lattice_call_dup_status_line():
+ *                   state, encryption and every participant with its
+ *                   speaking / muted / camera marks) or while the open
+ *                   room has a call in progress (who is in it, how to
+ *                   join)
+ *   the call box    an overlay for an incoming ring (a answer, d
+ *                   decline, Esc later) and for the question liblattice
+ *                   asks before an unencrypted call in an encrypted room
+ *                   (y join unencrypted, Esc cancel)
+ */
+
+#include "lattice-tui-private.h"
+
+/* What the call box asks. */
+typedef enum
+{
+	CALL_BOX_RING,
+	CALL_BOX_UNENCRYPTED
+} CallBox;
+
+/* The call box's state: one call at a time, kept on the backend object. */
+typedef struct
+{
+	LatticeCall       *call;      /* ref: ringing, or waiting for y */
+	CallBox            box;
+	LatticeCallIntent  intent;    /* what the confirmed join asks for */
+	gchar             *question;  /* liblattice's message */
+} CallState;
+
+static CallState *
+state_of(
+	LatticeTuiBackend *self
+){
+	CallState *s;
+
+	s = g_object_get_data(G_OBJECT(self), "lattice-tui-call");
+	if (s == NULL)
+	{
+		s = g_new0(CallState, 1);
+		g_object_set_data(G_OBJECT(self), "lattice-tui-call", s);
+	}
+	return s;
+}
+
+static void
+state_clear(
+	LatticeTuiBackend *self
+){
+	CallState *s;
+
+	s = state_of(self);
+	if (s->call != NULL)
+		g_signal_handlers_disconnect_by_data(s->call, self);
+	g_clear_object(&s->call);
+	g_clear_pointer(&s->question, g_free);
+}
+
+/* A status line set after the composer's own (which clears it): the
+ * commands' feedback outlives the line that sent them. */
+typedef struct
+{
+	LatticeTuiBackend *self;   /* ref */
+	gchar             *text;
+} LaterStatus;
+
+static gboolean
+on_status_later(
+	gpointer user_data
+){
+	LaterStatus *l;
+
+	l = user_data;
+	lattice_tui_set_status(l->self, l->text);
+	g_object_unref(l->self);
+	g_free(l->text);
+	g_free(l);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+status_later(
+	LatticeTuiBackend *self,
+	const gchar       *text
+){
+	LaterStatus *l;
+
+	l = g_new0(LaterStatus, 1);
+	l->self = g_object_ref(self);
+	l->text = g_strdup(text);
+	g_idle_add(on_status_later, l);
+}
+
+/* ── joining ─────────────────────────────────────────────────────────── */
+
+static void
+on_call_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeTuiBackend *self;
+	LatticeCall *call;
+
+	(void)pspec;
+	self = user_data;
+	call = LATTICE_CALL(object);
+	if (lattice_call_get_state(call) == LATTICE_CALL_STATE_FAILED && lattice_call_get_error_message(call) != NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("Call failed: %s", lattice_call_get_error_message(call));
+
+		lattice_tui_set_status(self, text);
+	}
+	lattice_tui_queue_redraw(self);
+}
+
+/* Redraws on every change of a call we show (state, participants, speaking). */
+static void
+follow(
+	LatticeTuiBackend *self,
+	LatticeCall       *call
+){
+	if (call == NULL || g_object_get_data(G_OBJECT(call), "lattice-tui-followed") != NULL)
+		return;
+	g_object_set_data(G_OBJECT(call), "lattice-tui-followed", GINT_TO_POINTER(1));
+	g_signal_connect_object(call, "notify", G_CALLBACK(on_call_changed), self, 0);
+	g_signal_connect_object(lattice_call_get_participants(call), "items-changed",
+	                        G_CALLBACK(lattice_tui_queue_redraw), self, G_CONNECT_SWAPPED);
+}
+
+static void
+on_joined(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	self = user_data;
+	if (!lattice_call_join_finish(LATTICE_CALL(source), result, &error) &&
+	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		lattice_tui_set_status(self, error->message);
+	lattice_tui_queue_redraw(self);
+	g_object_unref(self);
+}
+
+/* Joins (or answers), asking first when liblattice says it must. */
+static void
+join(
+	LatticeTuiBackend *self,
+	LatticeCall       *call,
+	LatticeCallIntent  intent,
+	gboolean           accept
+){
+	g_autoptr(GError) error = NULL;
+	CallState *s;
+
+	follow(self, call);
+	if (!lattice_call_check_join(call, &error))
+	{
+		if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			status_later(self, error->message);
+			return;
+		}
+		state_clear(self);
+		s = state_of(self);
+		s->call = g_object_ref(call);
+		s->box = CALL_BOX_UNENCRYPTED;
+		s->intent = accept ? lattice_call_get_ring_intent(call) : intent;
+		s->question = g_strdup(error->message);
+		lattice_tui_overlay_open(self, TUI_OVERLAY_CALL);
+		return;
+	}
+	if (accept)
+		lattice_call_accept_async(call, NULL, on_joined, g_object_ref(self));
+	else
+		lattice_call_join_async(call, intent, NULL, on_joined, g_object_ref(self));
+	if (intent == LATTICE_CALL_INTENT_VIDEO && lattice_call_get_camera_enabled(call))
+		status_later(self, "Video call: your camera is on (the others see you; video shows as names here)");
+	else
+		status_later(self, "Joining the call\xe2\x80\xa6");
+}
+
+/*
+ * lattice_tui_call_command:
+ *
+ * The call commands from the composer; FALSE for any other command.
+ */
+gboolean
+lattice_tui_call_command(
+	LatticeTuiBackend *self,
+	const gchar       *room_id,
+	const gchar       *command,
+	const gchar       *argument
+){
+	LatticeCall *call;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+
+	if (!lattice_call_is_command(command))
+		return FALSE;
+	call = lattice_app_get_call(self->app, room_id);
+	if (call == NULL)
+	{
+		status_later(self, "There is no call in this room");
+		return TRUE;
+	}
+	follow(self, call);
+	if ((g_strcmp0(command, "call") == 0 || g_strcmp0(command, "videocall") == 0) && !lattice_call_get_joined(call))
+	{
+		join(self, call, g_strcmp0(command, "videocall") == 0 ? LATTICE_CALL_INTENT_VIDEO
+		                                                      : LATTICE_CALL_INTENT_AUDIO, FALSE);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "answer") == 0 && lattice_call_get_ringing(call))
+	{
+		join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE);
+		return TRUE;
+	}
+	if (!lattice_call_run_command(call, command, argument, &feedback, &error))
+		status_later(self, error->message);
+	else if (feedback != NULL)
+		status_later(self, feedback);
+	return TRUE;
+}
+
+/* ── ringing ─────────────────────────────────────────────────────────── */
+
+static void
+on_ringing(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeTuiBackend *self;
+	CallState *s;
+
+	(void)pspec;
+	self = user_data;
+	s = state_of(self);
+	if (lattice_call_get_ringing(LATTICE_CALL(object)) || s->call != LATTICE_CALL(object) || s->box != CALL_BOX_RING)
+		return;
+	/* answered elsewhere, declined, missed or hung up */
+	state_clear(self);
+	if (self->overlay == TUI_OVERLAY_CALL)
+		lattice_tui_overlay_close(self);
+	lattice_tui_queue_redraw(self);
+}
+
+/* LatticeApp::incoming-call: the box, unless another box is open. */
+static void
+on_incoming_call(
+	LatticeApp  *app,
+	LatticeCall *call,
+	gpointer     user_data
+){
+	LatticeTuiBackend *self;
+	CallState *s;
+	g_autofree gchar *text = NULL;
+
+	(void)app;
+	self = user_data;
+	follow(self, call);
+	text = lattice_call_dup_summary(call);
+	if (self->overlay != TUI_OVERLAY_NONE && self->overlay != TUI_OVERLAY_CALL)
+	{
+		/* something else is open: say it on the status line (/answer works) */
+		lattice_tui_set_status(self, text);
+		return;
+	}
+	state_clear(self);
+	s = state_of(self);
+	s->call = g_object_ref(call);
+	s->box = CALL_BOX_RING;
+	g_signal_connect(call, "notify::ringing", G_CALLBACK(on_ringing), self);
+	lattice_tui_overlay_open(self, TUI_OVERLAY_CALL);
+	beep();
+	lattice_tui_queue_redraw(self);
+}
+
+/*
+ * lattice_tui_call_start:
+ *
+ * Listens for incoming calls (once the app is set).
+ */
+void
+lattice_tui_call_start(
+	LatticeTuiBackend *self
+){
+	g_signal_connect(self->app, "incoming-call", G_CALLBACK(on_incoming_call), self);
+}
+
+/*
+ * lattice_tui_call_stop:
+ *
+ * At the end of run(): hang up and let go.
+ */
+void
+lattice_tui_call_stop(
+	LatticeTuiBackend *self
+){
+	LatticeCall *active;
+
+	if (self->app != NULL)
+	{
+		g_signal_handlers_disconnect_by_func(self->app, on_incoming_call, self);
+		active = lattice_app_get_active_call(self->app);
+		if (active != NULL)
+			lattice_call_hang_up(active);
+	}
+	state_clear(self);
+	g_free(g_object_steal_data(G_OBJECT(self), "lattice-tui-call"));
+}
+
+/* ── drawing ─────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_tui_call_line:
+ *
+ * The conversation pane's call line, or NULL for none: the joined call
+ * (wherever it is), else the open room's call in progress.  @joined says
+ * whether this session is in a call (drawn in the accent colour).
+ */
+gchar *
+lattice_tui_call_line(
+	LatticeTuiBackend *self,
+	gboolean          *joined
+){
+	LatticeCall *active;
+	LatticeCall *here;
+	g_autofree gchar *line = NULL;
+
+	*joined = FALSE;
+	active = lattice_app_get_active_call(self->app);
+	if (active != NULL)
+	{
+		LatticeRoomListItem *room;
+
+		follow(self, active);
+		*joined = TRUE;
+		line = lattice_call_dup_status_line(active);
+		room = lattice_room_list_model_lookup(self->rooms, lattice_call_get_room_id(active));
+		if (room != NULL && g_strcmp0(self->room_id, lattice_call_get_room_id(active)) != 0)
+			return g_strdup_printf("\xe2\x98\x8e %s \xe2\x80\x94 %s \xc2\xb7 /hangup /mute", line,
+			                       lattice_room_list_item_get_name(room));
+		return g_strdup_printf("\xe2\x98\x8e %s \xc2\xb7 /hangup /mute%s", line,
+		                       lattice_call_get_intent(active) == LATTICE_CALL_INTENT_VIDEO ? " /camera" : "");
+	}
+	here = (self->room_id != NULL) ? lattice_app_get_call(self->app, self->room_id) : NULL;
+	if (here == NULL || !lattice_call_get_available(here))
+		return NULL;
+	follow(self, here);
+	if (lattice_call_get_ringing(here))
+	{
+		line = lattice_call_dup_summary(here);
+		return g_strdup_printf("\xe2\x98\x8e %s \xc2\xb7 /answer /decline", line);
+	}
+	if (!lattice_call_get_ongoing(here))
+		return NULL;
+	line = lattice_call_dup_summary(here);
+	return g_strdup_printf("\xe2\x98\x8e %s \xc2\xb7 /call or /videocall to join", line);
+}
+
+/*
+ * lattice_tui_call_draw:
+ *
+ * The call box: an incoming ring, or the unencrypted-call question.
+ */
+void
+lattice_tui_call_draw(
+	LatticeTuiBackend *self
+){
+	CallState *s;
+	g_autofree gchar *summary = NULL;
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+
+	s = state_of(self);
+	if (s->call == NULL)
+		return;
+	w = 64;
+	h = 9;
+	if (s->box == CALL_BOX_RING)
+	{
+		LatticeRoomListItem *room = lattice_room_list_model_lookup(self->rooms, lattice_call_get_room_id(s->call));
+
+		lattice_tui_draw_box(self, &y, &x, &h, &w, "\xe2\x98\x8e Incoming call");
+		summary = lattice_call_dup_summary(s->call);
+		lattice_tui_draw_text(y + 2, x + 3, w - 6, summary, A_BOLD, PAIR_POPUP);
+		lattice_tui_draw_text(y + 3, x + 3, w - 6, room != NULL ? lattice_room_list_item_get_name(room) : "",
+		                      A_NORMAL, PAIR_POPUP_DIM);
+		lattice_tui_draw_text(y + 4, x + 3, w - 6, lattice_call_get_encryption_label(s->call), A_NORMAL,
+		                      PAIR_POPUP_DIM);
+		lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "a answer \xc2\xb7 d decline \xc2\xb7 Esc later (/answer)",
+		                      A_BOLD, PAIR_SUCCESS);
+		return;
+	}
+	lattice_tui_draw_box(self, &y, &x, &h, &w, "\xe2\x9a\xa0 Join without encryption?");
+	{
+		g_autoptr(GPtrArray) wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+		g_autoptr(GPtrArray) segs = g_ptr_array_new();
+		TuiSeg seg;
+		guint i;
+
+		seg.text = s->question != NULL ? s->question : "";
+		seg.attr = A_NORMAL;
+		seg.pair = PAIR_POPUP;
+		g_ptr_array_add(segs, &seg);
+		lattice_tui_wrap(wrapped, segs, w - 6, 0, 0);
+		for (i = 0; i < wrapped->len && i < 4; i++)
+			lattice_tui_draw_line(g_ptr_array_index(wrapped, i), y + 2 + (gint)i, x + 3, w - 6);
+	}
+	lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "y join unencrypted \xc2\xb7 Esc cancel", A_BOLD, PAIR_WARNING);
+}
+
+/*
+ * lattice_tui_call_key:
+ *
+ * The call box's keys.  Returns TRUE (the box takes every key).
+ */
+gboolean
+lattice_tui_call_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	CallState *s;
+	g_autoptr(LatticeCall) call = NULL;
+	g_autoptr(GError) error = NULL;
+
+	s = state_of(self);
+	if (function_key || s->call == NULL)
+	{
+		if (s->call == NULL)
+			lattice_tui_overlay_close(self);
+		return TRUE;
+	}
+	call = g_object_ref(s->call);
+	if (s->box == CALL_BOX_RING)
+	{
+		if (ch == 'a' || ch == 'A')
+		{
+			state_clear(self);
+			lattice_tui_overlay_close(self);
+			lattice_tui_open_room(self, lattice_call_get_room_id(call));
+			join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE);
+		}
+		else if (ch == 'd' || ch == 'D')
+		{
+			state_clear(self);
+			lattice_tui_overlay_close(self);
+			if (!lattice_call_decline(call, &error))
+				lattice_tui_set_status(self, error->message);
+			else
+				lattice_tui_set_status(self, "Call declined");
+		}
+		else if (ch == 27 || ch == 'q')
+		{
+			/* keep ringing in the background: /answer still works */
+			state_clear(self);
+			lattice_tui_overlay_close(self);
+		}
+		return TRUE;
+	}
+	if (ch == 'y' || ch == 'Y')
+	{
+		LatticeCallIntent intent = s->intent;
+		gboolean accept = lattice_call_get_ringing(call);
+
+		state_clear(self);
+		lattice_tui_overlay_close(self);
+		lattice_call_confirm_unencrypted(call);
+		join(self, call, intent, accept);
+	}
+	else if (ch == 27 || ch == 'n' || ch == 'N' || ch == 'q')
+	{
+		state_clear(self);
+		lattice_tui_overlay_close(self);
+		lattice_tui_set_status(self, "Call cancelled");
+	}
+	return TRUE;
+}
+
+/*
+ * lattice_tui_call_screenshot:
+ *
+ * LATTICE_TUI_CALL_RING=1 (captures of the demo only): the demo's direct
+ * chat with Alice rings once the frontend is up.
+ */
+void
+lattice_tui_call_screenshot(
+	LatticeTuiBackend *self
+){
+	if (g_strcmp0(g_getenv("LATTICE_TUI_CALL_RING"), "1") == 0)
+		lattice_app_demo_ring(self->app, "!dm-alice:lattice.demo");
+}

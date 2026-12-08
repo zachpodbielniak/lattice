@@ -271,6 +271,8 @@ on_room_command(
 	LatticeGtkBackend *self;
 
 	self = user_data;
+	if (lattice_gtk_call_command(self, lattice_chat_controller_get_room_id(controller), command, argument))
+		return TRUE;
 	if (g_strcmp0(command, "sticker") == 0 && self->chat != NULL)
 	{
 		lattice_gtk_emote_sticker_command(self->chat, argument);
@@ -757,6 +759,8 @@ close_room(
 	g_clear_pointer(&chat->room_id, g_free);
 	g_clear_pointer(&chat->thread_root, g_free);
 	g_clear_pointer(&chat->topic_line, g_free);
+	if (chat->call_banner != NULL)
+		lattice_gtk_call_bind(chat, NULL);
 	if (!chat->widgets_gone)
 	{
 		lattice_gtk_live_bar_bind(chat, NULL);
@@ -857,6 +861,8 @@ lattice_gtk_chat_open_room(
 	lattice_gtk_invite_bar_update(chat);
 	lattice_gtk_tombstone_update(chat);
 	lattice_gtk_live_bar_bind(chat, room_id);
+	if (chat->call_banner != NULL)
+		lattice_gtk_call_bind(chat, room_id);
 	lattice_gtk_chat_scroll_to_bottom(chat);
 	/* the room_opened hook and the read marker */
 	lattice_app_open_room(app, room_id);
@@ -1158,6 +1164,7 @@ chat_build(
 	}
 	else
 	{
+		lattice_gtk_call_header_buttons(chat, header);
 		chat->threads_button = gtk_button_new_from_icon_name("mail-reply-all-symbolic");
 		gtk_widget_set_tooltip_text(chat->threads_button, "Threads");
 		gtk_widget_set_visible(chat->threads_button, FALSE);
@@ -1231,6 +1238,8 @@ chat_build(
 	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->pill);
 
 	room = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	if (!thread)
+		gtk_box_append(GTK_BOX(room), lattice_gtk_call_banner_new(chat));
 	chat->live_bar = lattice_gtk_live_bar_new(chat);
 	gtk_box_append(GTK_BOX(room), chat->live_bar);
 	gtk_box_append(GTK_BOX(room), chat->overlay);
@@ -1238,6 +1247,8 @@ chat_build(
 	gtk_box_append(GTK_BOX(room), chat->invite_bar);
 	gtk_box_append(GTK_BOX(room), lattice_gtk_composer_new(chat));
 	gtk_stack_add_named(GTK_STACK(chat->stack), room, "room");
+	if (!thread)
+		gtk_stack_add_named(GTK_STACK(chat->stack), lattice_gtk_call_view_new(chat), "call");
 	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(chat->root), chat->stack);
 

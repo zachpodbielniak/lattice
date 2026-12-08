@@ -29,6 +29,8 @@
  * memory only), waits for the room list, takes the screenshot and exits
  * 0, or 1 when no room appeared in time;
  * LATTICE_SCREENSHOT_ROOM=<room id> opens that demo room first,
+ * LATTICE_SCREENSHOT_CALL=video|incoming joins the open room's demo call
+ * with video, or makes the demo's direct chat ring (lattice-gtk-call.c),
  * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step,
  * LATTICE_SCREENSHOT_QR_LOGIN=1 "Link a new device" with the demo's stand-in code,
  * LATTICE_SCREENSHOT_UNVERIFIED=1 the unverified-session send dialog (in
@@ -243,6 +245,7 @@ screenshot_tick(
 
 	self = LATTICE_GTK_BACKEND(user_data);
 	path = g_getenv("LATTICE_SCREENSHOT");
+	lattice_gtk_call_report(self);
 	w = gtk_widget_get_width(self->window);
 	h = gtk_widget_get_height(self->window);
 	paintable = gtk_widget_paintable_new(self->window);
@@ -497,7 +500,15 @@ on_activate(
 	g_signal_connect(self->split, "notify::collapsed", G_CALLBACK(on_collapsed), self);
 
 	self->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());
-	adw_toast_overlay_set_child(self->toasts, GTK_WIDGET(self->split));
+	{
+		GtkWidget *overlay;
+
+		/* the incoming-call card floats over everything (lattice-gtk-call.c) */
+		overlay = gtk_overlay_new();
+		gtk_overlay_set_child(GTK_OVERLAY(overlay), GTK_WIDGET(self->split));
+		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), lattice_gtk_call_incoming_new(self));
+		adw_toast_overlay_set_child(self->toasts, overlay);
+	}
 	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), GTK_WIDGET(self->toasts));
 
 	/* narrow windows: the room list slides over the conversation */
@@ -568,7 +579,10 @@ on_activate(
 			lattice_gtk_link_device_show(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_THREADS"), "1") == 0 && self->chat->room_id != NULL)
 			lattice_gtk_threads_screenshot(self);
-		g_timeout_add(1500, screenshot_tick, self);
+		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
+			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
+		/* a call needs a moment more: connecting, then the first frames */
+		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL ? 2500 : 1500, screenshot_tick, self);
 	}
 }
 
@@ -639,6 +653,7 @@ gtk_backend_run(
 	/* plugins load once the frontend is up; their commands reach the composer */
 	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
+	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);

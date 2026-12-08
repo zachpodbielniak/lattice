@@ -14,6 +14,11 @@
 # list, saves <build dir>/gui-smoke.png and exits.  Fails unless it
 # printed "gui-smoke: signed in" and the PNG exists.
 #
+# Then the call view: the offline demo (no network, no devices) joins its
+# call with video (LATTICE_SCREENSHOT_CALL=video) and saves
+# <build dir>/gui-smoke-call.png; it must report four tiles, at least two
+# of them drawing test-pattern video when GStreamer is built in.
+#
 # Examples:
 #   tools/lattice-gui-smoke.sh build/release
 #   make gui-smoke
@@ -98,7 +103,31 @@ main () {
 		exit 1
 	fi
 	grep '^gui-smoke:' "${log}"
-	echo "gui-smoke: passed (${out})"
+
+	# the demo's call view, headless (test patterns only, no capture device)
+	local call_out="${build}/gui-smoke-call.png"
+	local call_log="${build}/gui-smoke-call.log"
+	rm -f -- "${call_out}"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+		LATTICE_SCREENSHOT_ROOM='!design:lattice.demo' LATTICE_SCREENSHOT_CALL=video LATTICE_GUI_SMOKE_CALL=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${call_out}")" \
+		"${build}/lattice" --demo --backend gtk > "${call_log}" 2>&1 || { tail -20 "${call_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: call view with 4 tiles' "${call_log}" || [[ ! -s "${call_out}" ]]
+	then
+		tail -20 "${call_log}" >&2
+		echo 'gui-smoke: the demo call view did not draw its four tiles' >&2
+		exit 1
+	fi
+	# with GStreamer built in, Alice's, Eve's and the local preview play
+	if grep -q '(calls built in)' "${call_log}" && grep -q '^gui-smoke: call view with 4 tiles, [01] showing' "${call_log}"
+	then
+		echo 'gui-smoke: the demo call shows no video' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: call view' "${call_log}"
+	echo "gui-smoke: passed (${out}, ${call_out})"
 }
 
 main "$@"

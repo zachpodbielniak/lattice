@@ -144,6 +144,13 @@ static const struct
 	{ "location", BUILTIN_LOCATION, "Share a location: /location lat,lon [description] | live MINUTES | update lat,lon | stop" },
 	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
 	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
+	{ "call", BUILTIN_ROOM, "Start or join this room's voice call" },
+	{ "videocall", BUILTIN_ROOM, "Start or join this room's video call (the camera turns on)" },
+	{ "hangup", BUILTIN_ROOM, "Leave the call" },
+	{ "mute", BUILTIN_ROOM, "Mute or unmute the microphone in a call: /mute [on|off]" },
+	{ "camera", BUILTIN_ROOM, "Turn the camera on or off in a video call: /camera [on|off]" },
+	{ "answer", BUILTIN_ROOM, "Answer the call ringing in this room" },
+	{ "decline", BUILTIN_ROOM, "Decline the call ringing in this room" },
 };
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
@@ -1145,10 +1152,11 @@ lattice_chat_controller_send_text(
 				            "/%s needs a signed-in account", name);
 				return FALSE;
 			}
-			/* the frontend draws the directory, the sticker picker and runs
-			 * exports itself; the rest wait on the server */
+			/* the frontend draws the directory, the sticker picker, runs
+			 * exports and the call commands (lattice_call_run_command())
+			 * itself; the rest wait on the server */
 			if (feedback != NULL && g_strcmp0(name, "directory") != 0 && g_strcmp0(name, "export") != 0 &&
-			    g_strcmp0(name, "sticker") != 0)
+			    g_strcmp0(name, "sticker") != 0 && !lattice_call_is_command(name))
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}

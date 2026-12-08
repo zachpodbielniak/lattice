@@ -2,34 +2,34 @@
  lattice · Lattice Pr demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter rooms             │       Looks great 🎉 Can someone share the release tarball? ✓
                             │       ❤️ 1
-▌ Lattice Dev •       23:33 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+▌ Lattice Dev •       00:48 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
 ▌ You: Pushing the scr…  2  │
-                            │ Alice Chen  22:12
-  Matrix HQ           22:03 │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Eve Novak: you were…  @1  │ 22:16 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+                            │ Alice Chen  00:25
+  Matrix HQ           00:22 │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+  Eve Novak: you were…  @1  │ 00:26 Release notes are in docs/rendering/index.org 📄 (edited) ✓
                             │  ──────────────────────────────────── New messages ────────────────────────────────────
-  GTK Developers      20:51 │ CI Bot  22:48
+  GTK Developers      00:02 │ CI Bot  00:35
   Eve Novak invit…  invite  │       ✅ Build #482 passed on main (3m 05s)
                             │       seen by Carol Diaz
   Release notes   Yesterday │
-  CI Bot: lattice 0.2.0 r…  │ Bob Martin  23:06
+  CI Bot: lattice 0.2.0 r…  │ Bob Martin  00:40
                             │       🚀 ✓
                             │       seen by Alice Chen, Bob Martin
                             │
-                            │ Carol Diaz  23:15
+                            │ Carol Diaz  00:43
                             │       Two green builds in a row :lattice: :party: ✓
-                            │ 23:17 📊 Which code name for the 0.7 release? ✓
+                            │ 00:43 📊 Which code name for the 0.7 release? ✓
                             │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
                             │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
                             │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
                             │       6 votes · you voted  · /vote N
                             │
-                            │ Bob Martin  23:21
+                            │ Bob Martin  00:44
                             │       📍 Meetup: Brandenburg Gate ✓
                             │       52.51628° N, 13.37770° E
                             │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
                             │
-                            │ You  23:33
+                            │ You  00:48
                             │       Pushing the screenshots now. Did the CI runner come back? ✓
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left

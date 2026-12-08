@@ -28,6 +28,7 @@ Design goals, in order:
 - Sync: simplified sliding sync (MSC4186) or =/sync= v2, chosen by =matrix.sync_mode= (=auto= follows what the server advertises).
 - Threads: a thread list per room, thread views with their own composer, summaries under root messages, per-thread unread counts, threaded read receipts; replies stay out of the main timeline unless =ui.thread_replies_in_timeline=. GTK threads pane; terminal =T=, =/thread=, =/threads=.
 - Polls (MSC3381): start (disclosed or undisclosed, single or multiple choice), vote, change the vote and end, with live tallies, in both frontends and as =/poll=, =/vote=, =/endpoll=. Location (MSC3488): coordinates with an "Open map" link (no map is ever loaded automatically). Live location (MSC3489): running shares with their last position, started, updated and stopped from GTK or =/location=.
+- Calls (MatrixRTC, Element Call compatible, =CALLS=1=): voice and video calls through matrix-glib's optional RTC library (LiveKit SFU, media keys over Olm, frame encryption): header buttons, a "call in progress" banner and room list icon, an in-call grid of rounded video tiles with name pills, speaking rings, mute marks and encryption shields, microphone/camera/devices/hang-up controls, ringing in direct chats with an incoming-call card (accept, decline), call rows in the timeline. Unencrypted calls in encrypted rooms are refused unless =calls.allow_unencrypted= and confirmed per call; the camera never starts by itself; UPnP is off. The terminal joins with audio (=/call=, =/videocall=, =/hangup=, =/mute=, =/answer=, =/decline=) and shows a call line with speaking marks. See [[file:docs/calls/index.org][docs/calls]].
 - Spaces: a spaces rail (GTK) and switcher (terminal) that filter the room list (sub-spaces included), a space browser over =/hierarchy= with joins through the space's servers, adding and removing a space's rooms.
 - Before joining, a room preview (invitations, typed addresses, =/preview=) with Join or Ask to join (knock, with a reason). Moderation: report messages, rooms and users; a server ACL editor that cannot lock out your own server; restricted joins from spaces; room upgrades with tombstone links both ways; ignore and unignore users (=/knock=, =/report=, =/ignore=, =/unignore=, =/space=).
 - Custom emoji and sticker packs from the server (MSC2545: your pack, the room's, rooms enabled everywhere), drawn inline in GTK; publish local packs to your account or a room; =/sticker= in both frontends; uploads checked against the server's limit before anything is sent; asynchronous uploads (MSC2246).
@@ -40,7 +41,7 @@ Design goals, in order:
 - Stickers (M4): local and MSC2545 packs, import, search, merged with the server's emote packs; local sticker images are uploaded once per session. See [[file:docs/stickers/index.org][docs/stickers]].
 - The base: configuration from one schema with a comment-preserving writer, seven themes shared by both frontends, the backend registry, headless screenshots and a hermetic test suite that runs a real matrix-glib client against an in-process mock homeserver.
 
-Not yet: MatrixRTC calls (the library is being built separately), creating spaces (needs matrix-glib), voice messages, URL previews and the app lock. The phases are in [[file:roadmap.org][roadmap.org]].
+Not yet: screen sharing in calls, creating spaces (needs matrix-glib), voice messages, URL previews and the app lock. The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Signing in
 
@@ -92,6 +93,14 @@ A poll with live tallies, a location pin with its "Open map" link and a live loc
 
 [[file:docs/screenshots/gtk-poll.png]]
 
+A video call in the demo (test-pattern video, no camera or network: =lattice --demo=), the incoming-call card, and the banner for a call in progress; the terminal's call line: [[file:docs/screenshots/tui-call.txt][tui-call.txt]].
+
+[[file:docs/screenshots/gtk-call-video.png]]
+
+[[file:docs/screenshots/gtk-call-incoming.png]]
+
+[[file:docs/screenshots/gtk-call-join-banner.png]]
+
 The spaces rail filtering the room list to a space (sub-spaces included), and the space browser:
 
 [[file:docs/screenshots/gtk-spaces.png]]
@@ -112,7 +121,7 @@ The target is feature parity with FluffyChat and Element, in both frontends:
 - Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]); voice messages remain.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugin grant dialogs in both frontends (the library parts are done).
-- MatrixRTC calls as a separate optional library.
+- MatrixRTC calls (done: matrix-glib's optional RTC library, both frontends); screen sharing next.
 
 * Build dependencies
 
@@ -120,11 +129,11 @@ Run =make list-deps= to print the packages for the detected distribution (or =ma
 
 | Distribution | Packages |
 |--------------+----------|
-| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel zbar-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
-| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libzbar-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
-| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode zbar gstreamer gst-plugins-base= |
+| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel zbar-devel gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-bad-free-devel gstreamer1-plugins-good gstreamer1-plugins-bad-free libnice-gstreamer1= |
+| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libzbar-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-nice= |
+| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode zbar gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad libnice= |
 
-For =make screenshots= and other headless GUI runs, also install =mutter= and =dbus-daemon= (Fedora names). =gtk4= / =libadwaita= and =ncursesw= are optional: without them the matching frontend is simply not built (=GTK=0= / =TUI=0=).
+For =make screenshots= and other headless GUI runs, also install =mutter= and =dbus-daemon= (Fedora names). =gtk4= / =libadwaita= and =ncursesw= are optional: without them the matching frontend is simply not built (=GTK=0= / =TUI=0=). The GStreamer WebRTC packages are optional too: without them lattice builds with =CALLS=0= (no calls); =libnice-gstreamer1=, =gstreamer1-plugins-good= and =gstreamer1-plugins-bad-free= are needed at run time for a call's media.
 
 ** Immutable hosts (Immutablue, Silverblue, Hyacinth Macaw)
 

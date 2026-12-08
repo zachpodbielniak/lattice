@@ -32,6 +32,10 @@ This rebuilds =lattice= if needed and writes:
 | =docs/screenshots/tui-notifications.txt= | the terminal's notification rules overlay on the demo (=N=) |
 | =docs/screenshots/gtk-threads.png= | the threads pane beside the demo's showcase room: the review thread open with its own composer, the room scrolled to today's thread summary with its unread badge (=LATTICE_SCREENSHOT_THREADS=1=, =catppuccin-mocha=) |
 | =docs/screenshots/gtk-poll.png= | the demo's showcase room at its newest messages: Carol's poll (our vote, bars, the summary), Bob's location pin with "Open map", Alice's live location in the bar above the transcript (=catppuccin-mocha=) |
+| =docs/screenshots/gtk-call-video.png= | the demo's call in "Design sync" joined with video: four rounded tiles (the local test-pattern preview, Alice speaking with the accent ring, Eve muted, Carol's avatar with the camera off), the encryption line and the controls (=LATTICE_SCREENSHOT_ROOM='!design:lattice.demo'=, =LATTICE_SCREENSHOT_CALL=video=, =catppuccin-mocha=) |
+| =docs/screenshots/gtk-call-incoming.png= | the incoming-call card over the showcase room: the demo's direct chat with Alice rings (=LATTICE_SCREENSHOT_CALL=incoming=) |
+| =docs/screenshots/gtk-call-join-banner.png= | "Design sync" before joining: the call-in-progress banner (Join, Join with video), the call rows in the timeline, the phone icon in the room list |
+| =docs/screenshots/tui-call.txt= | the terminal in "Design sync" after =/videocall=: the call line with every participant's marks |
 | =docs/screenshots/tui-poll.txt= | the terminal at the same place (120x40): numbered answers with bars, the location's coordinates and link, the live share above the composer |
 | =docs/screenshots/tui-threads.txt= | the terminal's threads overlay (=T=) and the first thread opened in the main pane |
 | =docs/screenshots/gtk-spaces.png= | the spaces rail beside the room list, filtered to the demo's "Lattice Project" space (its rooms and the Upstream sub-space's) (=LATTICE_SCREENSHOT_SPACE='!space-lattice:lattice.demo'=, =catppuccin-mocha=) |

@@ -25,6 +25,7 @@ The rule itself lives in liblattice: =lattice_config_needs_confirmation(config, 
 | =security.url_previews= | =false= | =true= | every link you receive is reported to your homeserver, which fetches it (revealing the link to the server and its IP to the linked site). Never fetched in encrypted rooms regardless of this option |
 | =media.strip_metadata= | =true= | =false= | EXIF data in uploaded images, including GPS location, camera serial numbers and timestamps |
 | =security.dehydrated_device= | =false= | =true= | an extra Olm device (MSC3814) kept on the homeserver, encrypted with the dehydration key from secret storage and rotated weekly: room keys for messages sent while no session is online are stored there, so anyone who later holds the recovery key (or the secret storage) can also read those messages. The homeserver sees that the device exists, never its keys |
+| =calls.allow_unencrypted= | =false= | =true= | joining a call in an end-to-end encrypted room when this session cannot encrypt calls (its encryption is not up): voice and video would reach the call server (SFU) unencrypted, and the others could not tell the media came from this session. Even with the option on, every such call asks first (=LATTICE_ERROR_NEEDS_CONFIRMATION=, [[file:../calls/index.org][calls]]) |
 
 * Related options that are not flagged
 

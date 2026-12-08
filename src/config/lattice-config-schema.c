@@ -189,6 +189,22 @@ static const LatticeConfigOption schema[] = {
 	{ "stickers.max_size_kb", I, NF, "512", NULL, 16, 8192, NULL,
 	  "Largest sticker image accepted on import, in KiB." },
 
+	/* ── calls ──────────────────────────────────────────────────────── */
+	{ "calls", S, NF, NULL, NULL, 0, 0, NULL,
+	  "MatrixRTC voice and video calls (Element Call compatible; needs a build with CALLS=1)." },
+	{ "calls.enabled", B, RS, "true", NULL, 0, 0, NULL,
+	  "Offer calls and show incoming ones. Off: no call buttons, no ringing, no call sessions." },
+	{ "calls.default_camera_on", B, NF, "false", NULL, 0, 0, NULL,
+	  "Turn the camera on when accepting or joining a call. The camera never starts by itself otherwise." },
+	{ "calls.ring_timeout", I, NF, "60", NULL, 10, 120, NULL,
+	  "How long an incoming call rings before it counts as missed, in seconds." },
+	{ "calls.allow_unencrypted", B, SC, "false", NULL, 0, 0, NULL,
+	  "Allow joining a call in an encrypted room when this session cannot encrypt it (asked per call)." },
+	{ "calls.audio_device", T, CM, "", NULL, 0, 0, "Built-in Audio Analog Stereo",
+	  "Microphone to use, by name as the device list shows it. Empty: the system default." },
+	{ "calls.video_device", T, CM, "", NULL, 0, 0, "Integrated Camera",
+	  "Camera to use, by name as the device list shows it. Empty: the system default." },
+
 	/* ── logging ────────────────────────────────────────────────────── */
 	{ "logging", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Diagnostics. Logs never contain tokens, keys or message content." },

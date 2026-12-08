@@ -140,6 +140,12 @@ lattice_account_emit_typing_changed_internal(
 );
 
 G_GNUC_INTERNAL void
+lattice_account_emit_incoming_call_internal(
+	LatticeAccount *self,
+	LatticeCall    *call
+);
+
+G_GNUC_INTERNAL void
 lattice_account_emit_room_joined_internal(
 	LatticeAccount *self,
 	const gchar    *room_id

@@ -169,6 +169,12 @@ lattice_matrix_bridge_get_live_locations(
 	const gchar         *room_id
 );
 
+G_GNUC_INTERNAL LatticeCall *
+lattice_matrix_bridge_get_call(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_matrix_bridge_describe_send_error(
 	const GError *error

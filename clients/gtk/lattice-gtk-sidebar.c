@@ -27,6 +27,7 @@ typedef struct
 	GtkWidget *name;
 	GtkWidget *lock;
 	GtkWidget *dm;
+	GtkWidget *call;
 	GtkWidget *time;
 	GtkWidget *preview;
 	GtkWidget *badge;
@@ -69,6 +70,10 @@ on_setup(
 	gtk_widget_add_css_class(r->lock, "lattice-room-icon");
 	gtk_widget_set_tooltip_text(r->lock, "End-to-end encrypted");
 	gtk_box_append(GTK_BOX(top), r->lock);
+	r->call = gtk_image_new_from_icon_name("call-start-symbolic");
+	gtk_widget_add_css_class(r->call, "lattice-room-call");
+	gtk_widget_set_tooltip_text(r->call, "Call in progress");
+	gtk_box_append(GTK_BOX(top), r->call);
 	r->time = gtk_label_new(NULL);
 	gtk_widget_add_css_class(r->time, "lattice-room-time");
 	gtk_box_append(GTK_BOX(top), r->time);
@@ -129,6 +134,7 @@ on_bind(
 	gtk_label_set_text(GTK_LABEL(r->name), lattice_room_list_item_get_name(room));
 	gtk_widget_set_visible(r->lock, (flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
 	gtk_widget_set_visible(r->dm, (flags & LATTICE_ROOM_FLAGS_DM) != 0);
+	gtk_widget_set_visible(r->call, (flags & LATTICE_ROOM_FLAGS_CALL) != 0);
 
 	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
 	when = lattice_text_activity_label(lattice_room_list_item_get_last_activity(room), 0,

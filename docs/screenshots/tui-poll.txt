@@ -1,38 +1,38 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter rooms             │       Writing from my new phone; I have not verified this session yet, sorry! ⚠
                             │       unverified session
-▌ Lattice Dev •       23:33 │
-▌ You: Pushing the scr…  2  │ You  21:54
+▌ Lattice Dev •       00:48 │
+▌ You: Pushing the scr…  2  │ You  00:20
                             │       Looks great 🎉 Can someone share the release tarball? ✓
   Weekend plans   Yesterday │       ❤️ 1
   Dana Kim: In! I'll brin…  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
                             │
-  Alice Chen •        22:36 │ Alice Chen  22:12
+  Alice Chen •        00:32 │ Alice Chen  00:25
   From the hike last w…  4  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-                            │ 22:16 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-  Matrix HQ           22:03 │  ──────────────────────────────────── New messages ────────────────────────────────────
-  Eve Novak: you were…  @1  │ CI Bot  22:48
+                            │ 00:26 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Matrix HQ           00:22 │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Eve Novak: you were…  @1  │ CI Bot  00:35
                             │       ✅ Build #482 passed on main (3m 05s)
-  GTK Developers      20:51 │       seen by Carol Diaz
-  Eve Novak invit…  invite  │
-                            │ Bob Martin  23:06
-  Bob Martin •    Yesterday │       🚀 ✓
-  Bob Martin: New phone, …  │       seen by Alice Chen, Bob Martin
+  Design sync •       00:15 │       seen by Carol Diaz
+  Eve Novak joined the ca…  │
+                            │ Bob Martin  00:40
+  GTK Developers      00:02 │       🚀 ✓
+  Eve Novak invit…  invite  │       seen by Alice Chen, Bob Martin
                             │
-  Release notes   Yesterday │ Carol Diaz  23:15
-  CI Bot: lattice 0.2.0 r…  │       Two green builds in a row :lattice: :party: ✓
-                            │ 23:17 📊 Which code name for the 0.7 release? ✓
-                            │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
-                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Bob Martin •    Yesterday │ Carol Diaz  00:43
+  Bob Martin: New phone, …  │       Two green builds in a row :lattice: :party: ✓
+                            │ 00:43 📊 Which code name for the 0.7 release? ✓
+  Release notes   Yesterday │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+  CI Bot: lattice 0.2.0 r…  │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
                             │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
                             │       6 votes · you voted  · /vote N
                             │
-                            │ Bob Martin  23:21
+                            │ Bob Martin  00:44
                             │       📍 Meetup: Brandenburg Gate ✓
                             │       52.51628° N, 13.37770° E
                             │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
                             │
-                            │ You  23:33
+                            │ You  00:48
                             │       Pushing the screenshots now. Did the CI runner come back? ✓
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left

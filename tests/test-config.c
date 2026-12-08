@@ -74,6 +74,10 @@ test_secure_defaults(void)
 	g_assert_false(lattice_config_get_boolean(c, "security.url_previews"));
 	g_assert_false(lattice_config_get_boolean(c, "matrix.allow_insecure_loopback"));
 	g_assert_true(lattice_config_get_boolean(c, "media.strip_metadata"));
+	g_assert_false(lattice_config_get_boolean(c, "calls.allow_unencrypted"));
+	g_assert_false(lattice_config_get_boolean(c, "calls.default_camera_on"));
+	g_assert_true(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "false"));
 }
 
 /* Invalid values warn and fall back; unknown keys warn but are kept. */
