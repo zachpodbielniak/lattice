@@ -116,6 +116,7 @@ lattice_account_manager_finalize(
 	GObject *object
 ){
 	g_free(LATTICE_ACCOUNT_MANAGER(object)->data_dir);
+	g_clear_pointer(&LATTICE_ACCOUNT_MANAGER(object)->oidc_clients, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_account_manager_parent_class)->finalize(object);
 }
 
