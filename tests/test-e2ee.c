@@ -1504,6 +1504,8 @@ test_qr_scan(void)
 	bob = party_login(server, config, "bob", "battery staple", NULL);
 	party_wait_ready(alice, E2_ROOM);
 	party_wait_ready(bob, E2_ROOM);
+	/* a real account cannot simulate a request */
+	g_assert_null(lattice_security_center_demo_request(alice->security, TH_BOB, "BOB2"));
 	/* a QR code carries both sides' cross-signing keys: set them up */
 	{
 		Party *who[2];
@@ -1699,6 +1701,25 @@ test_demo_security(void)
 	g_assert_cmpuint(g_strv_length(emoji), ==, 7);
 	g_assert_true(lattice_verification_session_confirm(session, &error));
 	g_assert_cmpint(lattice_verification_session_get_state(session), ==, LATTICE_VERIFICATION_STATE_DONE);
+
+	/* a simulated incoming request: the signal fires with a session that
+	 * waits for this side, and accepting moves it on */
+	{
+		LatticeVerificationSession *incoming = NULL;
+		LatticeVerificationSession *returned;
+
+		g_signal_connect(security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+		returned = lattice_security_center_demo_request(security, "@alice:lattice.demo", "ALICEPHONE");
+		g_signal_handlers_disconnect_by_data(security, &incoming);
+		g_assert_nonnull(returned);
+		g_assert_true(incoming == returned);
+		g_assert_false(lattice_verification_session_get_is_self(incoming));
+		g_assert_cmpint(lattice_verification_session_get_state(incoming), ==, LATTICE_VERIFICATION_STATE_REQUESTED);
+		g_assert_true(lattice_verification_session_accept(incoming, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(lattice_verification_session_get_state(incoming), ==, LATTICE_VERIFICATION_STATE_READY);
+		g_object_unref(incoming);
+	}
 	RUN_OP(security, lattice_security_center_refresh_async(security, NULL, op_done, &r_), ok, &error);
 	g_assert_false(ok);
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);

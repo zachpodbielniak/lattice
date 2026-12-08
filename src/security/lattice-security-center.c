@@ -3456,6 +3456,43 @@ lattice_security_center_acknowledge_identity(
 
 /* ── the offline demo ────────────────────────────────────────────────── */
 
+/**
+ * lattice_security_center_demo_request:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: who asks
+ * @device_id: the asking session
+ *
+ * The offline demo only: @user_id's session @device_id asks to verify
+ * this one, as a real incoming request would, and
+ * #LatticeSecurityCenter::verification-requested is emitted.  For
+ * screenshots, smoke tests and trying the prompt; does nothing for a
+ * real account.
+ *
+ * Returns: (transfer none) (nullable): the incoming session, %NULL when
+ *     this is not the demo account
+ */
+LatticeVerificationSession *
+lattice_security_center_demo_request(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id
+){
+	g_autoptr(LatticeVerificationSession) session = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	g_return_val_if_fail(user_id != NULL && device_id != NULL, NULL);
+	if (!self->demo)
+		return NULL;
+	/* an incoming request, waiting for this side to accept */
+	session = lattice_verification_session_new_demo_internal(self->user_id, user_id, device_id,
+	                                                          g_strcmp0(user_id, self->user_id) == 0
+	                                                          ? NULL : "Alice Chen", TRUE,
+	                                                          LATTICE_VERIFICATION_STATE_REQUESTED);
+	g_list_store_append(self->sessions, session);
+	g_signal_emit(self, signals[SIGNAL_VERIFICATION_REQUESTED], 0, session);
+	return session;
+}
+
 /*
  * lattice_security_center_new_demo_internal:
  *

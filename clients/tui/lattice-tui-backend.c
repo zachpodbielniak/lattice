@@ -1226,6 +1226,9 @@ on_stdin(
 			return G_SOURCE_REMOVE;
 		}
 	}
+	/* a verification request that waited for the user to finish */
+	lattice_tui_verify_demo_hook(self);
+	lattice_tui_verify_poll(self);
 	draw(self);
 	return G_SOURCE_CONTINUE;
 }
@@ -1437,6 +1440,7 @@ tui_run(
 	lattice_tui_lock_attach(self);
 	lattice_tui_call_start(self);
 	lattice_tui_call_screenshot(self);
+	lattice_tui_verify_demo_hook(self);
 
 	self->loop = g_main_loop_new(NULL, FALSE);
 	stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);

@@ -282,6 +282,9 @@ struct _LatticeTuiBackend
 	LatticeSecurityCenter  *security;      /* followed, ref */
 	LatticeVerificationSession *verify;    /* the open (or pending) verification */
 	gboolean                verify_decimals;
+	gboolean                verify_pending; /* a request arrived while busy: open when idle */
+	gint64                  verify_shown_at; /* monotonic µs the prompt opened by itself, else 0 */
+	gboolean                verify_demo_armed; /* LATTICE_TUI_VERIFY_REQUEST=typing fired once */
 	gchar                  *recovery_key;  /* shown once; wiped on "saved" */
 	TuiSecEdit              sec_edit;
 	gboolean                sec_reset;     /* setup: a reset */
@@ -902,6 +905,16 @@ lattice_tui_security_open(
 
 void
 lattice_tui_verify_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_verify_poll(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_verify_demo_hook(
 	LatticeTuiBackend *self
 );
 

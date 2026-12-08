@@ -652,6 +652,24 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		LATTICE_TUI_CALL_RING=1 $(abspath $(BIN_TARGET)) --demo --backend tui
+	# an incoming verification request opens its prompt at once (keys are
+	# ignored for half a second, so F12 then a lands on the second key)
+	tools/lattice-tui-capture.sh --size 120x36 --expect 'wants to verify you' \
+		--keys 'F12' --keys 'a' --expect 'Both sides are ready' \
+		$(SMOKE_TMP)/verify.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		LATTICE_TUI_VERIFY_REQUEST=1 $(abspath $(BIN_TARGET)) --demo --backend tui
+	# ... but not while the user is typing: the status line asks, and the
+	# prompt opens once they leave insert mode
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text 'draft for later' --keys 'End' \
+		--expect 'asks to verify you: press V' --keys 'Escape' --expect 'wants to verify you' \
+		$(SMOKE_TMP)/verify-busy.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		LATTICE_TUI_VERIFY_REQUEST=typing $(abspath $(BIN_TARGET)) --demo --backend tui
+	@awk '/^----- after: End$$/{s=1;next} /^----- /{s=0} s' $(SMOKE_TMP)/verify-busy.txt | grep -q 'wants to verify you' \
+		&& { echo "tui-smoke: the verification prompt interrupted typing" >&2; exit 1; } || true
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
 

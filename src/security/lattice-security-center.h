@@ -286,6 +286,13 @@ lattice_security_center_block_device(
 );
 
 LatticeVerificationSession *
+lattice_security_center_demo_request(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id
+);
+
+LatticeVerificationSession *
 lattice_security_center_verify_user(
 	LatticeSecurityCenter  *self,
 	const gchar            *room_id,

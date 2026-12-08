@@ -40,6 +40,10 @@
 
 #define EDIT_MAX (512)
 
+/* keys are ignored this long after a request opens the prompt by itself,
+ * so a keystroke meant for something else neither accepts nor declines */
+#define VERIFY_GRACE_USEC (500 * G_TIME_SPAN_MILLISECOND)
+
 static gboolean
 is_enter(
 	wint_t   ch,
@@ -60,6 +64,59 @@ set_ov_status(
 
 /* ── following the active account ────────────────────────────────────── */
 
+/*
+ * verify_can_interrupt:
+ *
+ * Whether an incoming verification may take over the screen now: nothing
+ * else is open (or only the security overlay, not mid-entry) and the user
+ * is not typing (the filter, or a composer that holds text).  Otherwise
+ * the request waits for lattice_tui_verify_poll().
+ */
+static gboolean
+verify_can_interrupt(
+	LatticeTuiBackend *self
+){
+	if (self->overlay == TUI_OVERLAY_SECURITY)
+		return !self->ov_editing;
+	if (self->overlay != TUI_OVERLAY_NONE)
+		return FALSE;
+	if (self->mode == TUI_MODE_FILTER)
+		return FALSE;
+	if (self->mode == TUI_MODE_INSERT && self->line != NULL && self->line->len > 0)
+		return FALSE;
+	return TRUE;
+}
+
+/* Whether @session has ended (verified or cancelled). */
+static gboolean
+verify_is_final(
+	LatticeVerificationSession *session
+){
+	LatticeVerificationState state;
+
+	state = lattice_verification_session_get_state(session);
+	return state == LATTICE_VERIFICATION_STATE_DONE || state == LATTICE_VERIFICATION_STATE_CANCELLED;
+}
+
+/* Opens the prompt for the waiting request by itself, with a grace period. */
+static void
+verify_show_now(
+	LatticeTuiBackend *self
+){
+	self->verify_pending = FALSE;
+	lattice_tui_verify_open(self);
+	if (self->overlay == TUI_OVERLAY_VERIFY)
+		self->verify_shown_at = g_get_monotonic_time();
+}
+
+/*
+ * on_requested:
+ *
+ * Someone asks to verify us.  Like Element and the GTK frontend, the
+ * prompt opens at once, unless the user is in the middle of something:
+ * then the status line says so and the prompt opens as soon as they are
+ * done (lattice_tui_verify_poll()).
+ */
 static void
 on_requested(
 	LatticeSecurityCenter      *security,
@@ -68,10 +125,90 @@ on_requested(
 ){
 	LatticeTuiBackend *self = user_data;
 
+	if (self->verify != NULL && self->verify != session)
+		g_signal_handlers_disconnect_by_data(self->verify, self);
 	g_set_object(&self->verify, session);
+	if (verify_can_interrupt(self))
+	{
+		verify_show_now(self);
+		return;
+	}
+	self->verify_pending = TRUE;
 	lattice_tui_set_status(self, lattice_verification_session_get_is_self(session)
 	                             ? "Another of your sessions asks to verify this one: press V"
 	                             : "Someone asks to verify you: press V");
+}
+
+/**
+ * lattice_tui_verify_poll:
+ * @self: the backend
+ *
+ * After every batch of keys: opens a request that arrived while the user
+ * was busy, once they no longer are (left insert mode, closed an
+ * overlay).  A request that ended meanwhile is dropped.
+ */
+void
+lattice_tui_verify_poll(
+	LatticeTuiBackend *self
+){
+	if (!self->verify_pending)
+		return;
+	if (self->verify == NULL || verify_is_final(self->verify))
+	{
+		self->verify_pending = FALSE;
+		return;
+	}
+	if (verify_can_interrupt(self))
+		verify_show_now(self);
+}
+
+/* LATTICE_TUI_VERIFY_REQUEST: Alice asks (the demo security center only). */
+static gboolean
+demo_request_fire(
+	gpointer user_data
+){
+	LatticeTuiBackend *self = user_data;
+
+	if (self->security != NULL)
+		lattice_security_center_demo_request(self->security, "@alice:lattice.demo", "ALICEPHONE");
+	lattice_tui_queue_redraw(self);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * lattice_tui_verify_demo_hook:
+ * @self: the backend
+ *
+ * Captures of the demo only.  LATTICE_TUI_VERIFY_REQUEST=1: Alice asks
+ * to verify this session as soon as the frontend is up.
+ * LATTICE_TUI_VERIFY_REQUEST=typing: she asks one second after the
+ * composer first holds text, to show the "busy" path.  Called at start
+ * and after every batch of keys; real accounts ignore it.
+ */
+void
+lattice_tui_verify_demo_hook(
+	LatticeTuiBackend *self
+){
+	const gchar *mode;
+
+	if (self->verify_demo_armed)
+		return;
+	mode = g_getenv("LATTICE_TUI_VERIFY_REQUEST");
+	if (mode == NULL || self->app == NULL || !lattice_app_get_demo(self->app))
+		return;
+	lattice_tui_security_follow(self);
+	if (self->security == NULL)
+		return;
+	if (g_strcmp0(mode, "1") == 0)
+	{
+		self->verify_demo_armed = TRUE;
+		demo_request_fire(self);
+	}
+	else if (g_strcmp0(mode, "typing") == 0 && self->line != NULL && self->line->len > 0)
+	{
+		self->verify_demo_armed = TRUE;
+		g_timeout_add_full(G_PRIORITY_DEFAULT, 1000, demo_request_fire, g_object_ref(self), g_object_unref);
+	}
 }
 
 static void
@@ -1005,6 +1142,13 @@ verify_key(
 			lattice_tui_field_key(self->ov_edit, ch, function_key, EDIT_MAX);
 		lattice_tui_queue_redraw(self);
 		return;
+	}
+	/* a prompt that opened by itself ignores keys for a moment */
+	if (self->verify_shown_at != 0)
+	{
+		if (g_get_monotonic_time() - self->verify_shown_at < VERIFY_GRACE_USEC)
+			return;
+		self->verify_shown_at = 0;
 	}
 	if (function_key)
 		return;
