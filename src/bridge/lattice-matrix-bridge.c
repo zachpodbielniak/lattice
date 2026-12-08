@@ -2643,6 +2643,96 @@ reply_content(
 }
 
 /*
+ * edit_content:
+ *
+ * The m.room.message content of an edit (m.replace) of @event_id, as
+ * matrix_room_send_edit() builds it: a "* "-prefixed fallback, the new
+ * text in m.new_content, the original's msgtype kept.
+ */
+static JsonObject *
+edit_content(
+	const gchar *msgtype,
+	const gchar *event_id,
+	const gchar *body,
+	const gchar *formatted
+){
+	g_autofree gchar *fallback = NULL;
+	g_autofree gchar *fallback_html = NULL;
+	JsonObject *content;
+	JsonObject *new_content;
+	JsonObject *relates;
+
+	fallback = g_strconcat("* ", body, NULL);
+	fallback_html = (formatted != NULL) ? g_strconcat("* ", formatted, NULL) : NULL;
+	content = json_object_new();
+	json_object_set_string_member(content, "msgtype", msgtype);
+	json_object_set_string_member(content, "body", fallback);
+	new_content = json_object_new();
+	json_object_set_string_member(new_content, "msgtype", msgtype);
+	json_object_set_string_member(new_content, "body", body);
+	if (formatted != NULL)
+	{
+		json_object_set_string_member(content, "format", LATTICE_MARKDOWN_FORMAT);
+		json_object_set_string_member(content, "formatted_body", fallback_html);
+		json_object_set_string_member(new_content, "format", LATTICE_MARKDOWN_FORMAT);
+		json_object_set_string_member(new_content, "formatted_body", formatted);
+	}
+	json_object_set_object_member(new_content, "m.mentions", json_object_new());
+	json_object_set_object_member(content, "m.new_content", new_content);
+	json_object_set_object_member(content, "m.mentions", json_object_new());
+	relates = json_object_new();
+	json_object_set_string_member(relates, "rel_type", "m.replace");
+	json_object_set_string_member(relates, "event_id", event_id);
+	json_object_set_object_member(content, "m.relates_to", relates);
+	return content;
+}
+
+/*
+ * send_edit:
+ *
+ * An edit of an own message.  matrix_room_send_edit() (v0.5.0) checks the
+ * original as stored in the timeline, and an encrypted original whose
+ * remote copy replaced the local echo is an m.room.encrypted event there,
+ * not a message: it refuses ("Only your own messages can be edited").
+ * For such an original the check is made here on the decrypted event
+ * (own sender, a message, its msgtype kept) and the same content is sent
+ * through matrix_room_send_event(); everything else goes to
+ * matrix_room_send_edit() unchanged.
+ */
+static MatrixEvent *
+send_edit(
+	LatticeMatrixBridge  *self,
+	RoomBridge           *rb,
+	const LatticeEventData *data,
+	GError              **error
+){
+	MatrixEvent *original;
+	MatrixEvent *effective;
+	const gchar *body;
+
+	body = (data->body != NULL) ? data->body : "";
+	original = (data->relates_to != NULL) ? matrix_timeline_lookup_event(rb->mtimeline, data->relates_to) : NULL;
+	effective = (original != NULL) ? lattice_convert_effective_event(original) : NULL;
+	if (original != NULL && effective != original && MATRIX_IS_MESSAGE_EVENT(effective))
+	{
+		g_autoptr(JsonObject) content = NULL;
+		const gchar *msgtype;
+
+		if (g_strcmp0(matrix_event_get_sender(original), own_user_id(self)) != 0)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "Only your own messages can be edited");
+			return NULL;
+		}
+		msgtype = matrix_message_event_get_msgtype_string(MATRIX_MESSAGE_EVENT(effective));
+		if (g_strcmp0(msgtype, "m.notice") != 0 && g_strcmp0(msgtype, "m.emote") != 0)
+			msgtype = "m.text";
+		content = edit_content(msgtype, data->relates_to, body, data->formatted_body);
+		return matrix_room_send_event(rb->room, "m.room.message", content, error);
+	}
+	return matrix_room_send_edit(rb->room, data->relates_to, body, data->formatted_body, error);
+}
+
+/*
  * thread_content:
  *
  * An emote or notice in a thread (matrix-glib sends text thread replies
@@ -3176,8 +3266,7 @@ on_outgoing(
 	{
 		g_autoptr(MatrixEvent) echo = NULL;
 
-		echo = matrix_room_send_edit(rb->room, data->relates_to, data->body != NULL ? data->body : "",
-		                             data->formatted_body, &error);
+		echo = send_edit(self, rb, data, &error);
 		if (echo == NULL)
 			report(self, "Could not edit", error);
 		return;

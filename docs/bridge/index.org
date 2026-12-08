@@ -89,7 +89,7 @@ The server's copy (matched by =unsigned.transaction_id=) replaces matrix-glib's 
 | text (Markdown renders =formatted_body=) | =matrix_room_send_text()=; with a reply target =matrix_room_send_reply()= |
 | =/me= | =matrix_room_send_emote()= (a reply: =m.emote= with =m.in_reply_to=) |
 | notice | =matrix_room_send_notice()= |
-| edit (=REPLACE=) | =matrix_room_send_edit()= (=m.new_content=, =* = fallback) |
+| edit (=REPLACE=) | =matrix_room_send_edit()= (=m.new_content=, =* = fallback); for an encrypted original whose remote copy replaced the local echo, matrix-glib v0.5.0 sees an =m.room.encrypted= event and refuses, so the bridge checks the decrypted event (own sender, a message, its msgtype) and sends the same content through =matrix_room_send_event()= (found by the Synapse integration run under sliding sync) |
 | reaction (=ANNOTATION=) | =matrix_room_send_reaction()= |
 | taking a reaction back, deleting (=REDACTION=) | =matrix_room_redact_async()= (with the reason) |
 | retry of a =FAILED= message | =matrix_send_queue_retry()= (same transaction id) |
