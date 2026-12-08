@@ -1,0 +1,37 @@
+/* lattice-theme: label="Solarized Dark" variant=dark */
+/* solarized-dark.css - a theme shipped with lattice (installed to $(DATADIR)/lattice/themes)
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Copy it to ~/.config/lattice/themes/ to change it: a user theme with the
+ * same file name replaces the shipped one.
+ */
+@define-color window_bg_color #002b36;
+@define-color window_fg_color #93a1a1;
+@define-color view_bg_color #073642;
+@define-color view_fg_color #93a1a1;
+@define-color headerbar_bg_color #00212b;
+@define-color headerbar_fg_color #93a1a1;
+@define-color sidebar_bg_color #00212b;
+@define-color sidebar_fg_color #93a1a1;
+@define-color card_bg_color #073642;
+@define-color card_fg_color #93a1a1;
+@define-color popover_bg_color #073642;
+@define-color popover_fg_color #93a1a1;
+@define-color dialog_bg_color #073642;
+@define-color dialog_fg_color #93a1a1;
+@define-color accent_bg_color #268bd2;
+@define-color accent_fg_color #fdf6e3;
+@define-color accent_color #268bd2;
+@define-color destructive_bg_color #dc322f;
+@define-color destructive_color #dc322f;
+@define-color success_color #859900;
+@define-color warning_color #b58900;
+@define-color error_color #dc322f;
+@define-color lattice_bubble_own_bg #2aa198;
+@define-color lattice_bubble_own_fg #002b36;
+@define-color lattice_bubble_other_bg #073642;
+@define-color lattice_link #2aa198;
+@define-color lattice_mention_bg #3a3a12;
+@define-color lattice_dim_fg #657b83;

@@ -249,6 +249,7 @@ LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
              -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \
              -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" -DLATTICE_DATADIR=\"$(DATADIR)/lattice\" \
+             -DLATTICE_DEV_THEMES_DIR=\"$(abspath data/themes)\" \
              -Isrc -I$(OUTDIR)
 
 # Clients see only <lattice.h> plus their toolkit; no LATTICE_COMPILATION,

@@ -27,9 +27,10 @@ test_builtins_complete(void)
 	                            "catppuccin-latte", "gruvbox-dark", "nord", NULL };
 	guint i;
 
-	g_assert_cmpuint(g_list_model_get_n_items(all), ==, g_strv_length((gchar **)expected));
+	/* the built-ins first; the shipped themes (data/themes) follow */
+	g_assert_cmpuint(g_list_model_get_n_items(all), >=, g_strv_length((gchar **)expected));
 	g_assert_true(g_list_model_get_item_type(all) == LATTICE_TYPE_THEME);
-	for (i = 0; i < g_list_model_get_n_items(all); i++)
+	for (i = 0; i < g_strv_length((gchar **)expected); i++)
 	{
 		g_autoptr(LatticeTheme) t = g_list_model_get_item(all, i);
 		g_auto(GStrv) missing = lattice_theme_get_missing_colors(t);
@@ -106,7 +107,13 @@ test_user_themes(void)
 	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme*");
 	all = lattice_theme_list(dir);
 	g_test_assert_expected_messages();
-	g_assert_cmpuint(g_list_model_get_n_items(all), ==, 8); /* 7 built-in (nord replaced) + sunset */
+	/* 7 built-in (nord replaced) + the shipped ones + sunset */
+	{
+		g_autofree gchar *none = g_build_filename(g_get_tmp_dir(), "no-themes-here", NULL);
+		g_autoptr(GListModel) base = lattice_theme_list(none);
+
+		g_assert_cmpuint(g_list_model_get_n_items(all), ==, g_list_model_get_n_items(base) + 1);
+	}
 	for (i = 0; i < g_list_model_get_n_items(all); i++)
 	{
 		g_autoptr(LatticeTheme) t = g_list_model_get_item(all, i);
@@ -182,6 +189,47 @@ test_font_css(void)
 	}
 }
 
+/* Every shipped theme parses and defines the whole palette; they are listed. */
+static void
+test_shipped(void)
+{
+	g_autofree gchar *dir = g_build_filename(LATTICE_SRCDIR, "data", "themes", NULL);
+	g_autoptr(GDir) handle = g_dir_open(dir, 0, NULL);
+	g_auto(GStrv) dirs = lattice_theme_get_shipped_dirs();
+	g_autoptr(GListModel) all = lattice_theme_list(NULL);
+	const gchar *name;
+	guint shipped = 0;
+	guint i;
+
+	g_assert_nonnull(handle);
+	g_assert_true(g_strv_length(dirs) >= 1);
+	while ((name = g_dir_read_name(handle)) != NULL)
+	{
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeTheme) theme = NULL;
+		const gchar * const *required = lattice_theme_get_required_colors();
+		gboolean listed = FALSE;
+
+		if (!g_str_has_suffix(name, ".css"))
+			continue;
+		theme = lattice_theme_new_from_file(path, &error);
+		g_assert_no_error(error);
+		g_assert_cmpint(lattice_theme_get_variant(theme), !=, LATTICE_THEME_VARIANT_SYSTEM);
+		for (i = 0; required[i] != NULL; i++)
+			g_assert_nonnull(lattice_theme_get_color(theme, required[i]));
+		for (i = 0; i < g_list_model_get_n_items(all); i++)
+		{
+			g_autoptr(LatticeTheme) t = g_list_model_get_item(all, i);
+
+			listed = listed || g_strcmp0(lattice_theme_get_nick(t), lattice_theme_get_nick(theme)) == 0;
+		}
+		g_assert_true(listed);
+		shipped++;
+	}
+	g_assert_cmpuint(shipped, >=, 4);
+}
+
 int
 main(
 	int   argc,
@@ -193,5 +241,6 @@ main(
 	g_test_add_func("/theme/user-themes", test_user_themes);
 	g_test_add_func("/theme/structure-css", test_structure_css);
 	g_test_add_func("/theme/font-css", test_font_css);
+	g_test_add_func("/theme/shipped", test_shipped);
 	return g_test_run();
 }

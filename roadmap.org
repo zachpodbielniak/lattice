@@ -154,4 +154,4 @@ Library side done; the frontend presentations remain.
 
 - [ ] More backends: a web frontend (htmx) as a =LatticeBackend= subclass.
 - [X] Sliding sync (simplified sliding sync, MSC4186) through matrix-glib's provider selection.
-- [ ] Ship themes under =data/themes/=.
+- [X] Ship themes under =data/themes/=: Dracula, Solarized Dark and Light, Tokyo Night (complete palettes), installed to =$(DATADIR)/lattice/themes= and found there, in =$XDG_DATA_DIRS/lattice/themes= and in an uninstalled tree (=lattice_theme_get_shipped_dirs()=); a user theme of the same name replaces one.

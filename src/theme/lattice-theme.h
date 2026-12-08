@@ -113,6 +113,9 @@ lattice_theme_get_structure_css(void);
 const gchar * const *
 lattice_theme_get_required_colors(void);
 
+gchar **
+lattice_theme_get_shipped_dirs(void);
+
 gchar *
 lattice_theme_get_font_css(
 	const gchar *font,

@@ -580,33 +580,27 @@ lattice_theme_get_user_dir(void)
 }
 
 /*
- * collect_themes:
+ * add_dir:
  *
- * Built-in themes followed by valid user themes sorted by nick; a user
- * theme whose nick matches a built-in replaces it.  Internal: returns a
- * GPtrArray that owns its elements.
+ * The valid `.css` themes of @dir_path, sorted by file name; one whose
+ * nick is already in @out replaces it when @replace (user themes), and
+ * is skipped otherwise (a shipped theme never shadows another).
  */
-static GPtrArray *
-collect_themes(
-	const gchar *user_dir
+static void
+add_dir(
+	GPtrArray   *out,
+	const gchar *dir_path,
+	gboolean     replace
 ){
-	g_autofree gchar *dir_path = NULL;
 	g_autoptr(GDir) dir = NULL;
 	g_autoptr(GPtrArray) names = NULL;
-	GPtrArray *out;
 	const gchar *name;
 	guint i;
 	guint j;
 
-	out = g_ptr_array_new_with_free_func(g_object_unref);
-	for (i = 0; i < G_N_ELEMENTS(builtin); i++)
-		g_ptr_array_add(out, theme_from_palette(&builtin[i]));
-
-	dir_path = (user_dir != NULL) ? g_strdup(user_dir) : lattice_theme_get_user_dir();
-	dir = g_dir_open(dir_path, 0, NULL);
+	dir = (dir_path != NULL) ? g_dir_open(dir_path, 0, NULL) : NULL;
 	if (dir == NULL)
-		return out;
-
+		return;
 	names = g_ptr_array_new_with_free_func(g_free);
 	while ((name = g_dir_read_name(dir)) != NULL)
 	{
@@ -620,7 +614,7 @@ collect_themes(
 		g_autofree gchar *path = g_build_filename(dir_path, g_ptr_array_index(names, i), NULL);
 		g_autoptr(GError) error = NULL;
 		LatticeTheme *theme;
-		gboolean replaced;
+		gboolean placed;
 
 		theme = lattice_theme_new_from_file(path, &error);
 		if (theme == NULL)
@@ -628,20 +622,80 @@ collect_themes(
 			g_warning("Skipping theme: %s", error->message);
 			continue;
 		}
-		replaced = FALSE;
+		placed = FALSE;
 		for (j = 0; j < out->len; j++)
 		{
 			if (g_strcmp0(lattice_theme_get_nick(g_ptr_array_index(out, j)), theme->nick) == 0)
 			{
-				g_object_unref(g_ptr_array_index(out, j));
-				out->pdata[j] = theme;
-				replaced = TRUE;
+				if (replace)
+				{
+					g_object_unref(g_ptr_array_index(out, j));
+					out->pdata[j] = theme;
+				}
+				else
+					g_object_unref(theme);
+				placed = TRUE;
 				break;
 			}
 		}
-		if (!replaced)
+		if (!placed)
 			g_ptr_array_add(out, theme);
 	}
+}
+
+/**
+ * lattice_theme_get_shipped_dirs:
+ *
+ * Where the themes shipped with lattice are looked for, in order:
+ * `$(DATADIR)/lattice/themes` (the install), each
+ * `$XDG_DATA_DIRS/lattice/themes`, and in an uninstalled build the
+ * source tree's `data/themes`.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the directories
+ */
+gchar **
+lattice_theme_get_shipped_dirs(void)
+{
+	GPtrArray *dirs = g_ptr_array_new();
+	const gchar * const *system = g_get_system_data_dirs();
+	guint i;
+
+#ifdef LATTICE_DATADIR
+	g_ptr_array_add(dirs, g_build_filename(LATTICE_DATADIR, "themes", NULL));
+#endif
+	for (i = 0; system != NULL && system[i] != NULL; i++)
+		g_ptr_array_add(dirs, g_build_filename(system[i], "lattice", "themes", NULL));
+#ifdef LATTICE_DEV_THEMES_DIR
+	g_ptr_array_add(dirs, g_strdup(LATTICE_DEV_THEMES_DIR));
+#endif
+	g_ptr_array_add(dirs, NULL);
+	return (gchar **)g_ptr_array_free(dirs, FALSE);
+}
+
+/*
+ * collect_themes:
+ *
+ * Built-in themes, then the shipped ones (data/themes, installed), then
+ * valid user themes sorted by nick; a user theme whose nick matches
+ * replaces it.  Internal: returns a GPtrArray that owns its elements.
+ */
+static GPtrArray *
+collect_themes(
+	const gchar *user_dir
+){
+	g_autofree gchar *dir_path = NULL;
+	g_auto(GStrv) shipped = NULL;
+	GPtrArray *out;
+	guint i;
+
+	out = g_ptr_array_new_with_free_func(g_object_unref);
+	for (i = 0; i < G_N_ELEMENTS(builtin); i++)
+		g_ptr_array_add(out, theme_from_palette(&builtin[i]));
+	shipped = lattice_theme_get_shipped_dirs();
+	for (i = 0; shipped[i] != NULL; i++)
+		add_dir(out, shipped[i], FALSE);
+	dir_path = (user_dir != NULL) ? g_strdup(user_dir) : lattice_theme_get_user_dir();
+	add_dir(out, dir_path, TRUE);
 	return out;
 }
 

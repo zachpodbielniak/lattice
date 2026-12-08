@@ -532,6 +532,8 @@ install: all
 		install -D -m 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
 	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
 	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
+	install -d $(DESTDIR)$(DATADIR)/lattice/themes
+	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
 ifeq ($(SUET),1)
 	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
 endif
