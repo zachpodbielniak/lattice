@@ -452,6 +452,15 @@ th_server_new(
 	                             "{\"room_id\":\"not a room id\"}],\"next_batch\":\"p2\"}", NULL, NULL);
 	mock_homeserver_add_handler(th->mock, "GET", "/_matrix/client/v3/account/whoami", th_whoami_handler, th);
 	mock_homeserver_add_handler(th->mock, "POST", "/_matrix/media/v3/upload", th_upload_handler, th);
+	/* every account starts its crypto machine: a minimal key service */
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/keys/upload", 200,
+	                             "{\"one_time_key_counts\":{\"signed_curve25519\":50}}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/keys/query", 200,
+	                             "{\"device_keys\":{},\"failures\":{}}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/keys/claim", 200,
+	                             "{\"one_time_keys\":{},\"failures\":{}}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/room_keys/version", 404,
+	                             "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"No backup\"}", NULL, NULL);
 	if (oidc)
 	{
 		g_autofree gchar *metadata = g_strdup_printf(

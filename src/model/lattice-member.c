@@ -30,6 +30,7 @@ struct _LatticeMember
 	gchar   *avatar_mxc;
 	LatticeMembership membership;
 	gint64   power_level;
+	LatticeTrustLevel trust;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMember, lattice_member, G_TYPE_OBJECT)
@@ -42,6 +43,7 @@ enum
 	PROP_AVATAR_MXC,
 	PROP_MEMBERSHIP,
 	PROP_POWER_LEVEL,
+	PROP_TRUST,
 	N_PROPS
 };
 
@@ -110,6 +112,9 @@ lattice_member_get_property(
 	case PROP_POWER_LEVEL:
 		g_value_set_int64(value, self->power_level);
 		break;
+	case PROP_TRUST:
+		g_value_set_enum(value, self->trust);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -160,6 +165,14 @@ lattice_member_class_init(
 	 */
 	props[PROP_POWER_LEVEL] = g_param_spec_int64("power-level", NULL, NULL, G_MININT64, G_MAXINT64, 0,
 	                                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeMember:trust:
+	 *
+	 * The member's shield in an encrypted room: whether all their sessions
+	 * are verified, some are not, or their identity changed.
+	 */
+	props[PROP_TRUST] = g_param_spec_enum("trust", NULL, NULL, LATTICE_TYPE_TRUST_LEVEL, LATTICE_TRUST_LEVEL_NONE,
+	                                      G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -309,4 +322,38 @@ lattice_member_set_room_state(
 		self->power_level = power_level;
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_POWER_LEVEL]);
 	}
+}
+
+/**
+ * lattice_member_get_trust:
+ * @self: a #LatticeMember
+ *
+ * Returns: the member's shield (%LATTICE_TRUST_LEVEL_NONE outside
+ *   encrypted rooms)
+ */
+LatticeTrustLevel
+lattice_member_get_trust(
+	LatticeMember *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEMBER(self), LATTICE_TRUST_LEVEL_NONE);
+	return self->trust;
+}
+
+/**
+ * lattice_member_set_trust:
+ * @self: a #LatticeMember
+ * @trust: the member's shield
+ *
+ * Sets the shield (the sync bridge does this from the member's devices).
+ */
+void
+lattice_member_set_trust(
+	LatticeMember     *self,
+	LatticeTrustLevel  trust
+){
+	g_return_if_fail(LATTICE_IS_MEMBER(self));
+	if (self->trust == trust)
+		return;
+	self->trust = trust;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_TRUST]);
 }

@@ -12,6 +12,7 @@
 #endif
 
 #include <glib-object.h>
+#include "model/lattice-event-data.h"
 
 G_BEGIN_DECLS
 
@@ -81,6 +82,17 @@ lattice_member_set_room_state(
 	LatticeMember     *self,
 	LatticeMembership  membership,
 	gint64             power_level
+);
+
+LatticeTrustLevel
+lattice_member_get_trust(
+	LatticeMember *self
+);
+
+void
+lattice_member_set_trust(
+	LatticeMember     *self,
+	LatticeTrustLevel  trust
 );
 
 G_END_DECLS

@@ -1,0 +1,2566 @@
+/* lattice-security-center.c - one account's end-to-end encryption: status, recovery, backup, sessions
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Every E2EE decision a frontend needs lives here, over matrix-glib's
+ * MatrixCryptoMachine (docs/e2ee-ux/index.org):
+ *
+ *   status       crypto state, cross-signing (is this session verified?),
+ *                secret storage, key backup; one summary line
+ *   recovery     set up (cross-signing bootstrap with user-interactive
+ *                auth, secret storage with a recovery key or a
+ *                passphrase, key backup), reset (a new identity), unlock
+ *                on a new session (recovery key or passphrase: the
+ *                cross-signing secrets and the backup key come back, then
+ *                the backup is restored)
+ *   key backup   status, enable, restore
+ *   sessions     a GListModel of LatticeDevice per user (own sessions
+ *                merged with the homeserver's device list for names and
+ *                last activity), rename and sign out (user-interactive
+ *                auth), per-user trust for shields
+ *   verification LatticeVerificationSession for every incoming and
+ *                outgoing request (to-device and in-room); after a
+ *                successful self-verification the cross-signing secrets
+ *                and the backup key are requested from the other session
+ *
+ * User-interactive auth.  matrix-glib asks for each stage synchronously,
+ * so the password cannot be prompted for in the middle.  An operation
+ * runs once without a password; when the server wants m.login.password,
+ * the account's LatticeSecretPrompt asks ("Confirm it is you") and the
+ * operation runs again with it.  The password is wiped as soon as the
+ * operation ends.
+ *
+ * Secrets.  Recovery keys and passphrases cross this file only as
+ * arguments and results; they are never logged, never put in an error
+ * message, never stored, and wiped (matrix_secure_free_string()) when
+ * the operation ends.  The recovery key returned by setup is the caller's
+ * to show once and free with lattice_secret_free().
+ *
+ * The device list, rename and sign-out go through matrix-glib's MatrixHttp
+ * and MatrixUia (GET /devices, PUT /devices/{id}, POST /delete_devices):
+ * matrix-glib v0.3.x has no device-management API yet.  They move to it
+ * once it does (roadmap.org, M2 remaining).
+ */
+
+#include "lattice.h"
+#include "account/lattice-account-private.h"
+#include "security/lattice-security-private.h"
+#include "render/lattice-rich-text-private.h"
+
+#include <string.h>
+
+/**
+ * LatticeSecurityCenter:
+ *
+ * The end-to-end encryption state and actions of one account.
+ */
+struct _LatticeSecurityCenter
+{
+	GObject                   parent_instance;
+
+	LatticeAccount           *account;        /* weak: the account owns us */
+	MatrixClient             *client;         /* ref while bound */
+	MatrixCryptoMachine      *machine;        /* ref while bound */
+	gchar                    *user_id;
+	gchar                    *device_id;
+	gchar                    *fingerprint;
+	LatticeCryptoState        crypto_state;
+	gchar                    *crypto_error;
+	LatticeCrossSigningState  cross_signing;
+	gboolean                  has_keys;
+	gboolean                  secret_storage;
+	LatticeKeyBackupState     backup;
+	gchar                    *backup_version;
+	gboolean                  busy;
+	gchar                    *status;
+	guint                     restored;
+	gboolean                  own_queried;
+	GHashTable               *devices;        /* user id -> GListStore of LatticeDevice */
+	JsonArray                *server_devices; /* own: GET /devices, or NULL */
+	GListStore               *sessions;       /* LatticeVerificationSession */
+	gboolean                  demo;
+	GCancellable             *cancellable;
+	gulong                    ready_id;
+	gulong                    backup_id;
+	gulong                    devices_id;
+	gulong                    identity_id;
+	gulong                    request_id;
+	gulong                    account_data_id;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeSecurityCenter, lattice_security_center, G_TYPE_OBJECT)
+
+enum
+{
+	PROP_0,
+	PROP_CRYPTO_STATE,
+	PROP_CRYPTO_ERROR,
+	PROP_CROSS_SIGNING,
+	PROP_HAS_CROSS_SIGNING_KEYS,
+	PROP_HAS_SECRET_STORAGE,
+	PROP_KEY_BACKUP,
+	PROP_BUSY,
+	PROP_STATUS_TEXT,
+	PROP_RESTORED_KEYS,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+enum
+{
+	SIGNAL_VERIFICATION_REQUESTED,
+	SIGNAL_DEVICES_CHANGED,
+	SIGNAL_IDENTITY_CHANGED,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
+
+static void refresh_state(LatticeSecurityCenter *self);
+static void rebuild_devices(LatticeSecurityCenter *self, const gchar *user_id);
+
+/* ── enums ───────────────────────────────────────────────────────────── */
+
+static const GEnumValue crypto_state_values[] = {
+	{ LATTICE_CRYPTO_STATE_UNAVAILABLE, "LATTICE_CRYPTO_STATE_UNAVAILABLE", "unavailable" },
+	{ LATTICE_CRYPTO_STATE_STARTING, "LATTICE_CRYPTO_STATE_STARTING", "starting" },
+	{ LATTICE_CRYPTO_STATE_READY, "LATTICE_CRYPTO_STATE_READY", "ready" },
+	{ LATTICE_CRYPTO_STATE_FAILED, "LATTICE_CRYPTO_STATE_FAILED", "failed" },
+	{ 0, NULL, NULL }
+};
+
+static const GEnumValue cross_signing_values[] = {
+	{ LATTICE_CROSS_SIGNING_UNKNOWN, "LATTICE_CROSS_SIGNING_UNKNOWN", "unknown" },
+	{ LATTICE_CROSS_SIGNING_NOT_SET_UP, "LATTICE_CROSS_SIGNING_NOT_SET_UP", "not-set-up" },
+	{ LATTICE_CROSS_SIGNING_UNTRUSTED, "LATTICE_CROSS_SIGNING_UNTRUSTED", "untrusted" },
+	{ LATTICE_CROSS_SIGNING_TRUSTED, "LATTICE_CROSS_SIGNING_TRUSTED", "trusted" },
+	{ 0, NULL, NULL }
+};
+
+static const GEnumValue backup_values[] = {
+	{ LATTICE_KEY_BACKUP_UNKNOWN, "LATTICE_KEY_BACKUP_UNKNOWN", "unknown" },
+	{ LATTICE_KEY_BACKUP_NONE, "LATTICE_KEY_BACKUP_NONE", "none" },
+	{ LATTICE_KEY_BACKUP_UNTRUSTED, "LATTICE_KEY_BACKUP_UNTRUSTED", "untrusted" },
+	{ LATTICE_KEY_BACKUP_TRUSTED_NO_KEY, "LATTICE_KEY_BACKUP_TRUSTED_NO_KEY", "trusted-no-key" },
+	{ LATTICE_KEY_BACKUP_ENABLED, "LATTICE_KEY_BACKUP_ENABLED", "enabled" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_crypto_state_get_type:
+ *
+ * Returns: the #GType of #LatticeCryptoState
+ */
+GType
+lattice_crypto_state_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeCryptoState"),
+		                                              crypto_state_values));
+	return (GType)id;
+}
+
+/**
+ * lattice_cross_signing_state_get_type:
+ *
+ * Returns: the #GType of #LatticeCrossSigningState
+ */
+GType
+lattice_cross_signing_state_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeCrossSigningState"),
+		                                              cross_signing_values));
+	return (GType)id;
+}
+
+/**
+ * lattice_key_backup_state_get_type:
+ *
+ * Returns: the #GType of #LatticeKeyBackupState
+ */
+GType
+lattice_key_backup_state_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeKeyBackupState"),
+		                                              backup_values));
+	return (GType)id;
+}
+
+/* ── policy ──────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_security_policy_from_config:
+ *
+ * security.share_keys_with  verified | cross_signed | all
+ * security.accept_forwarded_keys  own_verified | none
+ *
+ * Anything unexpected maps to the strict value.
+ */
+MatrixCryptoPolicy *
+lattice_security_policy_from_config(
+	LatticeConfig *config
+){
+	MatrixCryptoPolicy *policy;
+	g_autofree gchar *share = NULL;
+	g_autofree gchar *forwarded = NULL;
+
+	policy = matrix_crypto_policy_new();
+	if (config == NULL)
+		return policy;
+	share = lattice_config_get_string(config, "security.share_keys_with");
+	forwarded = lattice_config_get_string(config, "security.accept_forwarded_keys");
+	if (g_strcmp0(share, "all") == 0)
+		matrix_crypto_policy_set_share_keys_with(policy, MATRIX_KEY_SHARE_ALL);
+	else if (g_strcmp0(share, "cross_signed") == 0)
+		matrix_crypto_policy_set_share_keys_with(policy, MATRIX_KEY_SHARE_CROSS_SIGNED);
+	else
+		matrix_crypto_policy_set_share_keys_with(policy, MATRIX_KEY_SHARE_VERIFIED);
+	if (g_strcmp0(forwarded, "none") == 0)
+		matrix_crypto_policy_set_accept_forwarded(policy, MATRIX_FORWARDED_KEYS_NONE);
+	else
+		matrix_crypto_policy_set_accept_forwarded(policy, MATRIX_FORWARDED_KEYS_OWN_VERIFIED);
+	return policy;
+}
+
+/* ── small setters ───────────────────────────────────────────────────── */
+
+static void
+set_status(
+	LatticeSecurityCenter *self,
+	const gchar           *text
+){
+	if (g_strcmp0(self->status, text) == 0)
+		return;
+	g_free(self->status);
+	self->status = g_strdup(text);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATUS_TEXT]);
+}
+
+static void
+set_busy(
+	LatticeSecurityCenter *self,
+	gboolean               busy
+){
+	if (self->busy == busy)
+		return;
+	self->busy = busy;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BUSY]);
+}
+
+/* A failure as one line the user reads: no secrets, bounded. */
+static gchar *
+describe_error(
+	const GError *error
+){
+	if (error == NULL)
+		return g_strdup("It failed");
+	if (g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_SIGNATURE))
+		return g_strdup("That recovery key or passphrase is not right");
+	if (g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_DECODE))
+		return g_strdup("That is not a valid recovery key: check it for typos");
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return g_strdup("Cancelled");
+	{
+		g_autofree gchar *valid = g_utf8_make_valid(error->message, -1);
+		gchar *clean = lattice_rich_strip_controls(valid, -1);
+
+		if (g_utf8_strlen(clean, -1) > 160)
+		{
+			gchar *cut = g_utf8_substring(clean, 0, 160);
+
+			g_free(clean);
+			clean = cut;
+		}
+		return clean;
+	}
+}
+
+static LatticeConfig *
+center_config(
+	LatticeSecurityCenter *self
+){
+	LatticeAccountManager *manager;
+
+	manager = (self->account != NULL) ? lattice_account_get_manager_internal(self->account) : NULL;
+	return (manager != NULL) ? lattice_account_manager_get_config(manager) : NULL;
+}
+
+/* ── GObject ─────────────────────────────────────────────────────────── */
+
+static void
+lattice_security_center_dispose(
+	GObject *object
+){
+	LatticeSecurityCenter *self;
+
+	self = LATTICE_SECURITY_CENTER(object);
+	lattice_security_center_unbind_internal(self);
+	if (self->account != NULL)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(self->account), (gpointer *)&self->account);
+		self->account = NULL;
+	}
+	g_clear_object(&self->sessions);
+	G_OBJECT_CLASS(lattice_security_center_parent_class)->dispose(object);
+}
+
+static void
+lattice_security_center_finalize(
+	GObject *object
+){
+	LatticeSecurityCenter *self;
+
+	self = LATTICE_SECURITY_CENTER(object);
+	g_free(self->user_id);
+	g_free(self->device_id);
+	g_free(self->fingerprint);
+	g_free(self->crypto_error);
+	g_free(self->backup_version);
+	g_free(self->status);
+	g_hash_table_unref(self->devices);
+	g_clear_pointer(&self->server_devices, json_array_unref);
+	G_OBJECT_CLASS(lattice_security_center_parent_class)->finalize(object);
+}
+
+static void
+lattice_security_center_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeSecurityCenter *self;
+
+	self = LATTICE_SECURITY_CENTER(object);
+	switch (prop_id)
+	{
+	case PROP_CRYPTO_STATE:
+		g_value_set_enum(value, self->crypto_state);
+		break;
+	case PROP_CRYPTO_ERROR:
+		g_value_set_string(value, self->crypto_error);
+		break;
+	case PROP_CROSS_SIGNING:
+		g_value_set_enum(value, self->cross_signing);
+		break;
+	case PROP_HAS_CROSS_SIGNING_KEYS:
+		g_value_set_boolean(value, self->has_keys);
+		break;
+	case PROP_HAS_SECRET_STORAGE:
+		g_value_set_boolean(value, self->secret_storage);
+		break;
+	case PROP_KEY_BACKUP:
+		g_value_set_enum(value, self->backup);
+		break;
+	case PROP_BUSY:
+		g_value_set_boolean(value, self->busy);
+		break;
+	case PROP_STATUS_TEXT:
+		g_value_set_string(value, self->status);
+		break;
+	case PROP_RESTORED_KEYS:
+		g_value_set_uint(value, self->restored);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_security_center_class_init(
+	LatticeSecurityCenterClass *klass
+){
+	GObjectClass *object_class;
+	const GParamFlags ro = G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->dispose = lattice_security_center_dispose;
+	object_class->finalize = lattice_security_center_finalize;
+	object_class->get_property = lattice_security_center_get_property;
+
+	/**
+	 * LatticeSecurityCenter:crypto-state:
+	 *
+	 * Whether end-to-end encryption runs.
+	 */
+	props[PROP_CRYPTO_STATE] = g_param_spec_enum("crypto-state", NULL, NULL, LATTICE_TYPE_CRYPTO_STATE,
+	                                             LATTICE_CRYPTO_STATE_UNAVAILABLE, ro);
+	/**
+	 * LatticeSecurityCenter:crypto-error:
+	 *
+	 * Why encryption could not start (one line, no secrets), or %NULL.
+	 */
+	props[PROP_CRYPTO_ERROR] = g_param_spec_string("crypto-error", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeSecurityCenter:cross-signing:
+	 *
+	 * Whether this session is verified within the account's identity.
+	 */
+	props[PROP_CROSS_SIGNING] = g_param_spec_enum("cross-signing", NULL, NULL, LATTICE_TYPE_CROSS_SIGNING_STATE,
+	                                              LATTICE_CROSS_SIGNING_UNKNOWN, ro);
+	/**
+	 * LatticeSecurityCenter:has-cross-signing-keys:
+	 *
+	 * Whether this session holds the private cross-signing keys (it can
+	 * verify other users and set up recovery).
+	 */
+	props[PROP_HAS_CROSS_SIGNING_KEYS] = g_param_spec_boolean("has-cross-signing-keys", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeSecurityCenter:has-secret-storage:
+	 *
+	 * Whether the account has secret storage (a recovery key).
+	 */
+	props[PROP_HAS_SECRET_STORAGE] = g_param_spec_boolean("has-secret-storage", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeSecurityCenter:key-backup:
+	 *
+	 * The key backup state.
+	 */
+	props[PROP_KEY_BACKUP] = g_param_spec_enum("key-backup", NULL, NULL, LATTICE_TYPE_KEY_BACKUP_STATE,
+	                                           LATTICE_KEY_BACKUP_UNKNOWN, ro);
+	/**
+	 * LatticeSecurityCenter:busy:
+	 *
+	 * Whether an operation runs (frontends show a spinner and disable
+	 * the buttons).
+	 */
+	props[PROP_BUSY] = g_param_spec_boolean("busy", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeSecurityCenter:status-text:
+	 *
+	 * What the last or current operation says ("Restoring keys from
+	 * backup", "Restored 12 keys"), plain text, or %NULL.
+	 */
+	props[PROP_STATUS_TEXT] = g_param_spec_string("status-text", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeSecurityCenter:restored-keys:
+	 *
+	 * How many room keys the last backup restore brought back.
+	 */
+	props[PROP_RESTORED_KEYS] = g_param_spec_uint("restored-keys", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	g_object_class_install_properties(object_class, N_PROPS, props);
+
+	/**
+	 * LatticeSecurityCenter::verification-requested:
+	 * @self: the security center
+	 * @session: the incoming request
+	 *
+	 * Another session (one's own, or another user's) asks to verify:
+	 * frontends show a banner or toast that opens the verification dialog.
+	 */
+	signals[SIGNAL_VERIFICATION_REQUESTED] = g_signal_new("verification-requested", G_TYPE_FROM_CLASS(klass),
+	                                                      G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+	                                                      LATTICE_TYPE_VERIFICATION_SESSION);
+	/**
+	 * LatticeSecurityCenter::devices-changed:
+	 * @self: the security center
+	 * @user_id: whose sessions or trust changed
+	 *
+	 * The devices of @user_id (and their trust) changed; shields of rooms
+	 * they are in may have changed too.
+	 */
+	signals[SIGNAL_DEVICES_CHANGED] = g_signal_new("devices-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                               0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+	/**
+	 * LatticeSecurityCenter::identity-changed:
+	 * @self: the security center
+	 * @user_id: whose identity was reset
+	 * @was_verified: whether the user had been verified
+	 *
+	 * A user's encryption identity changed (identity reset): messages
+	 * from them can no longer be tied to the person verified before.
+	 */
+	signals[SIGNAL_IDENTITY_CHANGED] = g_signal_new("identity-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                                0, NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING,
+	                                                G_TYPE_BOOLEAN);
+}
+
+static void
+lattice_security_center_init(
+	LatticeSecurityCenter *self
+){
+	self->devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->sessions = g_list_store_new(LATTICE_TYPE_VERIFICATION_SESSION);
+	self->crypto_state = LATTICE_CRYPTO_STATE_UNAVAILABLE;
+}
+
+/*
+ * lattice_security_center_new_internal:
+ *
+ * An unbound center for @account (crypto state UNAVAILABLE).
+ */
+LatticeSecurityCenter *
+lattice_security_center_new_internal(
+	LatticeAccount *account
+){
+	LatticeSecurityCenter *self;
+
+	self = g_object_new(LATTICE_TYPE_SECURITY_CENTER, NULL);
+	self->account = account;
+	if (account != NULL)
+		g_object_add_weak_pointer(G_OBJECT(account), (gpointer *)&self->account);
+	return self;
+}
+
+/* ── state from the machine ──────────────────────────────────────────── */
+
+static LatticeKeyBackupState
+map_backup(
+	MatrixKeyBackupState state
+){
+	switch (state)
+	{
+	case MATRIX_KEY_BACKUP_STATE_NONE:
+		return LATTICE_KEY_BACKUP_NONE;
+	case MATRIX_KEY_BACKUP_STATE_UNTRUSTED:
+		return LATTICE_KEY_BACKUP_UNTRUSTED;
+	case MATRIX_KEY_BACKUP_STATE_TRUSTED_NO_KEY:
+		return LATTICE_KEY_BACKUP_TRUSTED_NO_KEY;
+	case MATRIX_KEY_BACKUP_STATE_ENABLED:
+		return LATTICE_KEY_BACKUP_ENABLED;
+	case MATRIX_KEY_BACKUP_STATE_UNKNOWN:
+	default:
+		return LATTICE_KEY_BACKUP_UNKNOWN;
+	}
+}
+
+/*
+ * refresh_state:
+ *
+ * Recomputes the status properties from the machine and the client and
+ * notifies the ones that changed.
+ */
+static void
+refresh_state(
+	LatticeSecurityCenter *self
+){
+	LatticeCrossSigningState cs;
+	LatticeKeyBackupState backup;
+	gboolean keys;
+	gboolean storage;
+	const gchar *version;
+
+	if (self->demo || self->machine == NULL)
+		return;
+	cs = LATTICE_CROSS_SIGNING_UNKNOWN;
+	keys = FALSE;
+	if (matrix_crypto_machine_is_ready(self->machine))
+	{
+		MatrixUserIdentity *identity;
+
+		identity = matrix_crypto_machine_get_user_identity(self->machine, self->user_id);
+		if (identity != NULL && matrix_user_identity_get_master_key(identity) != NULL)
+			cs = matrix_user_identity_is_verified(identity) ? LATTICE_CROSS_SIGNING_TRUSTED
+			                                                : LATTICE_CROSS_SIGNING_UNTRUSTED;
+		else if (self->own_queried)
+			cs = LATTICE_CROSS_SIGNING_NOT_SET_UP;
+		keys = matrix_crypto_machine_has_cross_signing_keys(self->machine);
+	}
+	storage = self->secret_storage;
+	if (self->client != NULL)
+	{
+		JsonObject *data = matrix_client_get_account_data(self->client, "m.secret_storage.default_key");
+
+		if (data != NULL && json_object_has_member(data, "key"))
+			storage = TRUE;
+	}
+	backup = map_backup(matrix_crypto_machine_get_key_backup_state(self->machine));
+	version = matrix_crypto_machine_get_key_backup_version(self->machine);
+
+	if (cs != self->cross_signing)
+	{
+		self->cross_signing = cs;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CROSS_SIGNING]);
+	}
+	if (keys != self->has_keys)
+	{
+		self->has_keys = keys;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_HAS_CROSS_SIGNING_KEYS]);
+	}
+	if (storage != self->secret_storage)
+	{
+		self->secret_storage = storage;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_HAS_SECRET_STORAGE]);
+	}
+	if (g_strcmp0(version, self->backup_version) != 0)
+	{
+		g_free(self->backup_version);
+		self->backup_version = g_strdup(version);
+	}
+	if (backup != self->backup)
+	{
+		self->backup = backup;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_KEY_BACKUP]);
+	}
+}
+
+static void
+on_machine_notify(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	refresh_state(LATTICE_SECURITY_CENTER(user_data));
+}
+
+static void
+on_devices_changed(
+	MatrixCryptoMachine *machine,
+	const gchar         *user_id,
+	gpointer             user_data
+){
+	LatticeSecurityCenter *self;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	if (g_strcmp0(user_id, self->user_id) == 0)
+		self->own_queried = TRUE;
+	rebuild_devices(self, user_id);
+	refresh_state(self);
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+}
+
+static void
+on_identity_changed(
+	MatrixCryptoMachine *machine,
+	const gchar         *user_id,
+	gboolean             was_verified,
+	gpointer             user_data
+){
+	LatticeSecurityCenter *self;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	refresh_state(self);
+	g_signal_emit(self, signals[SIGNAL_IDENTITY_CHANGED], 0, user_id, was_verified);
+}
+
+static void
+on_account_data(
+	MatrixClient *client,
+	const gchar  *event_type,
+	gpointer      user_data
+){
+	if (event_type != NULL && g_str_has_prefix(event_type, "m.secret_storage"))
+		refresh_state(LATTICE_SECURITY_CENTER(user_data));
+}
+
+/* ── verification sessions ───────────────────────────────────────────── */
+
+/* The other user's display name from any shared room, or NULL. */
+static gchar *
+name_of(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id
+){
+	GListModel *rooms;
+	guint i;
+
+	if (self->client == NULL)
+		return NULL;
+	rooms = matrix_client_get_rooms(self->client);
+	for (i = 0; rooms != NULL && i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(MatrixRoom) room = g_list_model_get_item(rooms, i);
+		MatrixRoomMember *member = matrix_room_get_member(room, user_id);
+
+		if (member != NULL && matrix_room_member_get_display_name(member) != NULL)
+			return g_strdup(matrix_room_member_get_display_name(member));
+	}
+	return NULL;
+}
+
+static void
+on_session_state(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeSecurityCenter *self;
+	LatticeVerificationSession *session;
+	guint position;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	session = LATTICE_VERIFICATION_SESSION(object);
+	if (lattice_verification_session_get_state(session) == LATTICE_VERIFICATION_STATE_DONE)
+	{
+		/* a verified own session can send us the secrets we lack */
+		if (lattice_verification_session_get_is_self(session) && self->machine != NULL && !self->has_keys)
+		{
+			g_autoptr(GError) error = NULL;
+
+			if (!matrix_crypto_machine_request_secrets(self->machine, &error))
+				g_debug("secret request after verification: %s", error->message);
+		}
+		refresh_state(self);
+		rebuild_devices(self, lattice_verification_session_get_other_user_id(session));
+		g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, lattice_verification_session_get_other_user_id(session));
+	}
+	if (lattice_verification_session_is_finished(session) &&
+	    g_list_store_find(self->sessions, session, &position))
+	{
+		g_signal_handlers_disconnect_by_func(session, on_session_state, self);
+		g_list_store_remove(self->sessions, position);
+	}
+}
+
+static LatticeVerificationSession *
+track_session(
+	LatticeSecurityCenter     *self,
+	MatrixVerificationRequest *request
+){
+	LatticeVerificationSession *session;
+	g_autofree gchar *name = NULL;
+
+	name = name_of(self, matrix_verification_request_get_other_user_id(request));
+	session = lattice_verification_session_new_internal(request, self->user_id, name);
+	g_list_store_append(self->sessions, session);
+	g_signal_connect_object(session, "notify::state", G_CALLBACK(on_session_state), self, 0);
+	return session;
+}
+
+static void
+on_verification_request(
+	MatrixCryptoMachine       *machine,
+	MatrixVerificationRequest *request,
+	gpointer                   user_data
+){
+	LatticeSecurityCenter *self;
+	g_autoptr(LatticeVerificationSession) session = NULL;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	session = g_object_ref(track_session(self, request));
+	g_signal_emit(self, signals[SIGNAL_VERIFICATION_REQUESTED], 0, session);
+}
+
+/* ── bind / unbind ───────────────────────────────────────────────────── */
+
+/*
+ * lattice_security_center_bind_internal:
+ *
+ * The account signed in: follow @machine (possibly not started yet).
+ */
+void
+lattice_security_center_bind_internal(
+	LatticeSecurityCenter *self,
+	MatrixClient          *client,
+	MatrixCryptoMachine   *machine
+){
+	lattice_security_center_unbind_internal(self);
+	self->client = g_object_ref(client);
+	self->machine = g_object_ref(machine);
+	self->cancellable = g_cancellable_new();
+	g_free(self->user_id);
+	self->user_id = g_strdup(matrix_client_get_user_id(client));
+	g_free(self->device_id);
+	self->device_id = g_strdup(matrix_client_get_device_id(client));
+	self->ready_id = g_signal_connect(machine, "notify::ready", G_CALLBACK(on_machine_notify), self);
+	self->backup_id = g_signal_connect(machine, "notify::key-backup-state", G_CALLBACK(on_machine_notify), self);
+	self->devices_id = g_signal_connect(machine, "devices-changed", G_CALLBACK(on_devices_changed), self);
+	self->identity_id = g_signal_connect(machine, "identity-changed", G_CALLBACK(on_identity_changed), self);
+	self->request_id = g_signal_connect(machine, "verification-request", G_CALLBACK(on_verification_request), self);
+	self->account_data_id = g_signal_connect(client, "account-data-changed", G_CALLBACK(on_account_data), self);
+	lattice_security_center_set_crypto_state_internal(self, LATTICE_CRYPTO_STATE_STARTING, NULL);
+}
+
+/*
+ * lattice_security_center_set_crypto_state_internal:
+ *
+ * The account reports how starting the machine went.
+ */
+void
+lattice_security_center_set_crypto_state_internal(
+	LatticeSecurityCenter *self,
+	LatticeCryptoState     state,
+	const gchar           *error
+){
+	if (state == LATTICE_CRYPTO_STATE_READY && self->machine != NULL)
+	{
+		g_free(self->fingerprint);
+		self->fingerprint = g_strdup(matrix_crypto_machine_get_ed25519_key(self->machine));
+	}
+	if (g_strcmp0(self->crypto_error, error) != 0)
+	{
+		g_free(self->crypto_error);
+		self->crypto_error = g_strdup(error);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CRYPTO_ERROR]);
+	}
+	if (self->crypto_state != state)
+	{
+		self->crypto_state = state;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CRYPTO_STATE]);
+	}
+	refresh_state(self);
+	if (state == LATTICE_CRYPTO_STATE_READY)
+		rebuild_devices(self, self->user_id);
+}
+
+/*
+ * lattice_security_center_unbind_internal:
+ *
+ * Signed out: drop the machine; sessions are cancelled and forgotten.
+ */
+void
+lattice_security_center_unbind_internal(
+	LatticeSecurityCenter *self
+){
+	guint i;
+
+	if (self->cancellable != NULL)
+	{
+		g_cancellable_cancel(self->cancellable);
+		g_clear_object(&self->cancellable);
+	}
+	for (i = 0; self->sessions != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->sessions)); i++)
+	{
+		g_autoptr(LatticeVerificationSession) session = g_list_model_get_item(G_LIST_MODEL(self->sessions), i);
+
+		g_signal_handlers_disconnect_by_func(session, on_session_state, self);
+	}
+	if (self->sessions != NULL)
+		g_list_store_remove_all(self->sessions);
+	if (self->machine != NULL)
+	{
+		g_clear_signal_handler(&self->ready_id, self->machine);
+		g_clear_signal_handler(&self->backup_id, self->machine);
+		g_clear_signal_handler(&self->devices_id, self->machine);
+		g_clear_signal_handler(&self->identity_id, self->machine);
+		g_clear_signal_handler(&self->request_id, self->machine);
+		g_clear_object(&self->machine);
+	}
+	if (self->client != NULL)
+	{
+		g_clear_signal_handler(&self->account_data_id, self->client);
+		g_clear_object(&self->client);
+	}
+	g_clear_pointer(&self->server_devices, json_array_unref);
+	if (self->devices != NULL)
+		g_hash_table_remove_all(self->devices);
+	self->own_queried = FALSE;
+	if (!self->demo && self->crypto_state != LATTICE_CRYPTO_STATE_UNAVAILABLE)
+	{
+		self->crypto_state = LATTICE_CRYPTO_STATE_UNAVAILABLE;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CRYPTO_STATE]);
+		self->cross_signing = LATTICE_CROSS_SIGNING_UNKNOWN;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_CROSS_SIGNING]);
+		self->backup = LATTICE_KEY_BACKUP_UNKNOWN;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_KEY_BACKUP]);
+	}
+}
+
+/*
+ * lattice_security_center_get_machine_internal:
+ *
+ * The bound machine, or NULL.
+ */
+MatrixCryptoMachine *
+lattice_security_center_get_machine_internal(
+	LatticeSecurityCenter *self
+){
+	if (self == NULL || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+		return NULL;
+	return self->machine;
+}
+
+/* ── devices ─────────────────────────────────────────────────────────── */
+
+/* The server's record of own device @device_id (GET /devices), or NULL. */
+static JsonObject *
+server_device(
+	LatticeSecurityCenter *self,
+	const gchar           *device_id
+){
+	guint i;
+
+	for (i = 0; self->server_devices != NULL && i < json_array_get_length(self->server_devices); i++)
+	{
+		JsonNode *node = json_array_get_element(self->server_devices, i);
+		JsonObject *object;
+
+		if (!JSON_NODE_HOLDS_OBJECT(node))
+			continue;
+		object = json_node_get_object(node);
+		if (g_strcmp0(json_object_get_string_member_with_default(object, "device_id", ""), device_id) == 0)
+			return object;
+	}
+	return NULL;
+}
+
+static gint64
+json_int(
+	JsonObject  *object,
+	const gchar *member
+){
+	JsonNode *node;
+
+	if (object == NULL || !json_object_has_member(object, member))
+		return 0;
+	node = json_object_get_member(object, member);
+	if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64)
+		return 0;
+	return json_node_get_int(node);
+}
+
+/* Current session first, then by last activity, then by id. */
+static gint
+compare_devices(
+	gconstpointer a,
+	gconstpointer b,
+	gpointer      user_data
+){
+	LatticeDevice *da = LATTICE_DEVICE((gpointer)a);
+	LatticeDevice *db = LATTICE_DEVICE((gpointer)b);
+
+	if (lattice_device_get_is_current(da) != lattice_device_get_is_current(db))
+		return lattice_device_get_is_current(da) ? -1 : 1;
+	if (lattice_device_get_last_seen(da) != lattice_device_get_last_seen(db))
+		return lattice_device_get_last_seen(da) > lattice_device_get_last_seen(db) ? -1 : 1;
+	return g_strcmp0(lattice_device_get_device_id(da), lattice_device_get_device_id(db));
+}
+
+static GListStore *
+devices_store(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id
+){
+	GListStore *store;
+
+	store = g_hash_table_lookup(self->devices, user_id);
+	if (store == NULL)
+	{
+		store = g_list_store_new(LATTICE_TYPE_DEVICE);
+		g_hash_table_insert(self->devices, g_strdup(user_id), store);
+	}
+	return store;
+}
+
+/*
+ * rebuild_devices:
+ *
+ * The list for @user_id from the machine's snapshot; for the own user the
+ * homeserver's device list adds names, last activity and sessions without
+ * keys.  The store is spliced in one go (one items-changed).
+ */
+static void
+rebuild_devices(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id
+){
+	GListStore *store;
+	g_autoptr(GPtrArray) fresh = NULL;
+	g_autoptr(GListModel) known = NULL;
+	g_autoptr(GHashTable) seen = NULL;
+	gboolean own;
+	guint i;
+
+	if (self->demo || user_id == NULL || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+		return;
+	own = g_strcmp0(user_id, self->user_id) == 0;
+	store = devices_store(self, user_id);
+	fresh = g_ptr_array_new_with_free_func(g_object_unref);
+	seen = g_hash_table_new(g_str_hash, g_str_equal);
+	known = matrix_crypto_machine_get_devices(self->machine, user_id);
+	for (i = 0; known != NULL && i < g_list_model_get_n_items(known); i++)
+	{
+		g_autoptr(MatrixDevice) device = g_list_model_get_item(known, i);
+		JsonObject *record;
+		const gchar *name;
+
+		record = own ? server_device(self, matrix_device_get_device_id(device)) : NULL;
+		name = (record != NULL && json_object_has_member(record, "display_name") &&
+		        JSON_NODE_HOLDS_VALUE(json_object_get_member(record, "display_name")))
+		       ? json_object_get_string_member(record, "display_name") : matrix_device_get_display_name(device);
+		g_ptr_array_add(fresh, lattice_device_new_internal(
+			user_id, matrix_device_get_device_id(device), name, matrix_device_get_ed25519_key(device),
+			json_int(record, "last_seen_ts"), matrix_device_is_verified(device),
+			matrix_device_get_local_trust(device) == MATRIX_DEVICE_LOCAL_TRUST_VERIFIED,
+			matrix_device_is_blocked(device),
+			own && g_strcmp0(matrix_device_get_device_id(device), self->device_id) == 0));
+		g_hash_table_add(seen, (gpointer)matrix_device_get_device_id(device));
+	}
+	/* own sessions the server lists that published no keys */
+	for (i = 0; own && self->server_devices != NULL && i < json_array_get_length(self->server_devices); i++)
+	{
+		JsonNode *node = json_array_get_element(self->server_devices, i);
+		JsonObject *record;
+		const gchar *id;
+
+		if (!JSON_NODE_HOLDS_OBJECT(node))
+			continue;
+		record = json_node_get_object(node);
+		id = json_object_get_string_member_with_default(record, "device_id", NULL);
+		if (id == NULL || g_hash_table_contains(seen, id))
+			continue;
+		g_ptr_array_add(fresh, lattice_device_new_internal(
+			user_id, id, json_object_get_string_member_with_default(record, "display_name", NULL), NULL,
+			json_int(record, "last_seen_ts"), FALSE, FALSE, FALSE, g_strcmp0(id, self->device_id) == 0));
+	}
+	g_ptr_array_sort_values_with_data(fresh, compare_devices, NULL);
+	g_list_store_splice(store, 0, g_list_model_get_n_items(G_LIST_MODEL(store)), fresh->pdata, fresh->len);
+}
+
+/* ── user-interactive auth and operations ────────────────────────────── */
+
+typedef void (*OpStep)(GTask *task);
+
+/*
+ * OpData:
+ *
+ * One operation: its secrets (wiped on free), its user-interactive auth
+ * state and what to run again once the password is known.
+ */
+typedef struct
+{
+	gchar    *secret;          /* recovery key or passphrase (wiped) */
+	gboolean  is_passphrase;
+	gboolean  reset;
+	gchar    *recovery_key;    /* setup's result (wiped unless handed out) */
+	gchar    *device_id;
+	gchar    *name;
+	gchar    *uia_password;    /* wiped */
+	gboolean  uia_wanted;
+	gboolean  uia_asked;
+	OpStep    uia_step;        /* the step that needs the auth */
+	guint     count;
+} OpData;
+
+static void
+op_data_free(
+	gpointer data
+){
+	OpData *op;
+
+	op = data;
+	if (op->secret != NULL)
+		matrix_secure_free_string(op->secret);
+	if (op->recovery_key != NULL)
+		matrix_secure_free_string(op->recovery_key);
+	if (op->uia_password != NULL)
+		matrix_secure_free_string(op->uia_password);
+	g_free(op->device_id);
+	g_free(op->name);
+	g_free(op);
+}
+
+/* The stage function: dummy always, password when known. */
+static JsonNode *
+uia_stage(
+	MatrixUia   *uia,
+	const gchar *stage,
+	gpointer     user_data
+){
+	GTask *task;
+	OpData *op;
+	LatticeSecurityCenter *self;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	self = g_task_get_source_object(task);
+	if (g_strcmp0(stage, "m.login.dummy") == 0)
+		return matrix_uia_build_dummy_auth(uia);
+	if (g_strcmp0(stage, "m.login.password") == 0)
+	{
+		if (op->uia_password != NULL)
+			return matrix_uia_build_password_auth(uia, self->user_id, op->uia_password);
+		op->uia_wanted = TRUE;
+	}
+	return NULL;
+}
+
+static void
+op_fail(
+	GTask  *task,
+	GError *error
+){
+	LatticeSecurityCenter *self;
+	g_autofree gchar *line = NULL;
+
+	self = g_task_get_source_object(task);
+	line = describe_error(error);
+	set_status(self, line);
+	set_busy(self, FALSE);
+	refresh_state(self);
+	g_task_return_error(task, error);
+	g_object_unref(task);
+}
+
+static void
+op_done(
+	GTask       *task,
+	const gchar *status
+){
+	LatticeSecurityCenter *self;
+
+	self = g_task_get_source_object(task);
+	set_status(self, status);
+	set_busy(self, FALSE);
+	refresh_state(self);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void
+on_uia_password(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	OpData *op;
+	GError *error;
+	gchar *password;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	error = NULL;
+	password = lattice_secret_prompt_ask_passphrase_finish(LATTICE_SECRET_PROMPT(source), result, &error);
+	if (password == NULL)
+	{
+		op_fail(task, error != NULL ? error : g_error_new_literal(G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled"));
+		return;
+	}
+	op->uia_password = g_strdup(password);
+	lattice_secret_free(password);
+	op->uia_wanted = FALSE;
+	op->uia_step(task);
+}
+
+/*
+ * uia_retry:
+ *
+ * A UIA-protected step failed.  If the server wanted the password and it
+ * was not asked yet, ask through the account's secret prompt and run the
+ * step again; otherwise fail with @error.  Returns TRUE when it retries
+ * (and took @error).
+ */
+static gboolean
+uia_retry(
+	GTask  *task,
+	GError *error
+){
+	LatticeSecurityCenter *self;
+	OpData *op;
+	LatticeAccountManager *manager;
+	LatticeSecretPrompt *prompt;
+
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	if (!op->uia_wanted || op->uia_asked)
+		return FALSE;
+	manager = (self->account != NULL) ? lattice_account_get_manager_internal(self->account) : NULL;
+	prompt = (manager != NULL) ? lattice_account_manager_get_secret_prompt_internal(manager) : NULL;
+	if (prompt == NULL)
+		return FALSE;
+	g_error_free(error);
+	op->uia_asked = TRUE;
+	set_status(self, "Confirm your password to continue");
+	lattice_secret_prompt_ask_passphrase_async(prompt, "Confirm it is you",
+	                                           "Enter your account password to change your encryption settings.",
+	                                           FALSE, g_task_get_cancellable(task), on_uia_password, task);
+	return TRUE;
+}
+
+/* Common start: refuse when not ready or busy; NULL when refused. */
+static GTask *
+op_begin(
+	LatticeSecurityCenter *self,
+	gpointer               tag,
+	const gchar           *status,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, tag);
+	g_task_set_task_data(task, g_new0(OpData, 1), op_data_free);
+	if (self->demo)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "the demo account is offline");
+		g_object_unref(task);
+		return NULL;
+	}
+	if (self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "end-to-end encryption is not running for this account");
+		g_object_unref(task);
+		return NULL;
+	}
+	if (self->busy)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "another security operation runs");
+		g_object_unref(task);
+		return NULL;
+	}
+	set_busy(self, TRUE);
+	set_status(self, status);
+	return task;
+}
+
+/**
+ * lattice_security_center_finish:
+ * @self: a #LatticeSecurityCenter
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Completes lattice_security_center_refresh_async(),
+ * lattice_security_center_unlock_async(),
+ * lattice_security_center_enable_backup_async(),
+ * lattice_security_center_restore_backup_async(),
+ * lattice_security_center_rename_device_async() and
+ * lattice_security_center_delete_device_async().  A user who cancels the
+ * password prompt gets %G_IO_ERROR_CANCELLED.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_security_center_finish(
+	LatticeSecurityCenter  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── refresh: own keys, the device list, the backup ──────────────────── */
+
+static void
+on_refresh_backup(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	g_autoptr(GError) error = NULL;
+
+	task = G_TASK(user_data);
+	(void)matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (error != NULL)
+		g_debug("key backup check: %s", error->message);
+	op_done(task, NULL);
+}
+
+static void
+on_refresh_devices(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GError) error = NULL;
+	guint status;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (node != NULL && JSON_NODE_HOLDS_OBJECT(node))
+	{
+		JsonObject *body = json_node_get_object(node);
+
+		if (json_object_has_member(body, "devices") &&
+		    JSON_NODE_HOLDS_ARRAY(json_object_get_member(body, "devices")))
+		{
+			g_clear_pointer(&self->server_devices, json_array_unref);
+			self->server_devices = json_array_ref(json_object_get_array_member(body, "devices"));
+		}
+	}
+	else if (error != NULL)
+		g_debug("device list: %s", error->message);
+	rebuild_devices(self, self->user_id);
+	if (self->machine == NULL)
+	{
+		op_done(task, NULL);
+		return;
+	}
+	matrix_crypto_machine_check_key_backup_async(self->machine, g_task_get_cancellable(task), on_refresh_backup,
+	                                             task);
+}
+
+static void
+on_refresh_keys(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	g_autoptr(GError) error = NULL;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	if (matrix_crypto_machine_query_keys_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+		self->own_queried = TRUE;
+	else
+		g_debug("own key query: %s", error->message);
+	if (self->client == NULL)
+	{
+		op_done(task, NULL);
+		return;
+	}
+	matrix_http_request_async(matrix_client_get_http(self->client), "GET", "/_matrix/client/v3/devices", NULL,
+	                          NULL, MATRIX_HTTP_FLAG_NONE, g_task_get_cancellable(task), on_refresh_devices, task);
+}
+
+/**
+ * lattice_security_center_refresh_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Reloads the own identity and sessions (with names and last activity)
+ * and the key backup state.  Frontends call it when the security page
+ * opens.
+ */
+void
+lattice_security_center_refresh_async(
+	LatticeSecurityCenter *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	const gchar *users[2];
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	task = op_begin(self, lattice_security_center_refresh_async, NULL, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	users[0] = self->user_id;
+	users[1] = NULL;
+	matrix_crypto_machine_query_keys_async(self->machine, users, cancellable, on_refresh_keys, task);
+}
+
+/* ── rename and sign out other sessions ──────────────────────────────── */
+
+static void
+on_renamed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	OpData *op;
+	g_autoptr(JsonNode) node = NULL;
+	GError *error;
+	guint status;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	error = NULL;
+	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (node == NULL)
+	{
+		op_fail(task, error);
+		return;
+	}
+	/* the local record follows at once; the next refresh confirms it */
+	{
+		JsonObject *record = server_device(self, op->device_id);
+
+		if (record != NULL)
+			json_object_set_string_member(record, "display_name", op->name);
+	}
+	rebuild_devices(self, self->user_id);
+	op_done(task, "Session renamed");
+}
+
+/**
+ * lattice_security_center_rename_device_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @device_id: one of the user's own sessions
+ * @name: the new name (plain text; others in encrypted rooms can see it)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Renames an own session.
+ */
+void
+lattice_security_center_rename_device_async(
+	LatticeSecurityCenter *self,
+	const gchar           *device_id,
+	const gchar           *name,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	OpData *op;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *path = NULL;
+	g_autoptr(JsonNode) body = NULL;
+	JsonObject *object;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	g_return_if_fail(device_id != NULL && name != NULL);
+	task = op_begin(self, lattice_security_center_rename_device_async, "Renaming the session", cancellable,
+	                callback, user_data);
+	if (task == NULL)
+		return;
+	op = g_task_get_task_data(task);
+	if (!g_utf8_validate(name, -1, NULL) || g_utf8_strlen(name, -1) > 100 || *device_id == '\0')
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_INVALID, "that name is not valid"));
+		return;
+	}
+	op->device_id = g_strdup(device_id);
+	op->name = lattice_rich_strip_controls(name, -1);
+	escaped = matrix_http_escape_path_segment(device_id);
+	path = g_strconcat("/_matrix/client/v3/devices/", escaped, NULL);
+	object = json_object_new();
+	json_object_set_string_member(object, "display_name", op->name);
+	body = json_node_new(JSON_NODE_OBJECT);
+	json_node_take_object(body, object);
+	matrix_http_request_async(matrix_client_get_http(self->client), "PUT", path, NULL, body,
+	                          MATRIX_HTTP_FLAG_NONE, cancellable, on_renamed, task);
+}
+
+static void delete_step(GTask *task);
+
+static void
+on_deleted(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	OpData *op;
+	g_autoptr(JsonNode) node = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	error = NULL;
+	node = matrix_uia_request_finish(result, &error);
+	if (node == NULL)
+	{
+		if (!uia_retry(task, error))
+			op_fail(task, error);
+		return;
+	}
+	if (self->server_devices != NULL)
+	{
+		guint i;
+
+		for (i = json_array_get_length(self->server_devices); i > 0; i--)
+		{
+			JsonNode *entry = json_array_get_element(self->server_devices, i - 1);
+
+			if (JSON_NODE_HOLDS_OBJECT(entry) &&
+			    g_strcmp0(json_object_get_string_member_with_default(json_node_get_object(entry), "device_id", ""),
+			              op->device_id) == 0)
+				json_array_remove_element(self->server_devices, i - 1);
+		}
+	}
+	rebuild_devices(self, self->user_id);
+	op_done(task, "Signed the session out");
+}
+
+static void
+delete_step(
+	GTask *task
+){
+	LatticeSecurityCenter *self;
+	OpData *op;
+	g_autoptr(JsonNode) body = NULL;
+	JsonObject *object;
+	JsonArray *ids;
+
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	if (self->client == NULL)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out"));
+		return;
+	}
+	object = json_object_new();
+	ids = json_array_new();
+	json_array_add_string_element(ids, op->device_id);
+	json_object_set_array_member(object, "devices", ids);
+	body = json_node_new(JSON_NODE_OBJECT);
+	json_node_take_object(body, object);
+	matrix_uia_request_async(matrix_client_get_http(self->client), "POST", "/_matrix/client/v3/delete_devices", body,
+	                         uia_stage, task, NULL, g_task_get_cancellable(task), on_deleted, task);
+}
+
+/**
+ * lattice_security_center_delete_device_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @device_id: another of the user's own sessions (never the current one)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Signs another own session out (deletes the device).  The homeserver
+ * usually asks for the password; the account's #LatticeSecretPrompt asks
+ * for it.  Signing out the current session is lattice_account_logout_async().
+ */
+void
+lattice_security_center_delete_device_async(
+	LatticeSecurityCenter *self,
+	const gchar           *device_id,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	OpData *op;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	g_return_if_fail(device_id != NULL);
+	task = op_begin(self, lattice_security_center_delete_device_async, "Signing the session out", cancellable,
+	                callback, user_data);
+	if (task == NULL)
+		return;
+	if (g_strcmp0(device_id, self->device_id) == 0 || *device_id == '\0')
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                                  "sign out of this session from the account menu instead"));
+		return;
+	}
+	op = g_task_get_task_data(task);
+	op->device_id = g_strdup(device_id);
+	op->uia_step = delete_step;
+	delete_step(task);
+}
+
+/* ── setting up and resetting recovery ───────────────────────────────── */
+
+static void setup_storage(GTask *task);
+static void setup_bootstrap(GTask *task);
+
+static void
+setup_return(
+	GTask *task
+){
+	LatticeSecurityCenter *self;
+	OpData *op;
+
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	set_status(self, "Recovery is set up. Keep your recovery key somewhere safe.");
+	set_busy(self, FALSE);
+	self->secret_storage = TRUE;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_HAS_SECRET_STORAGE]);
+	refresh_state(self);
+	g_task_return_pointer(task, g_steal_pointer(&op->recovery_key), (GDestroyNotify)matrix_secure_free_string);
+	g_object_unref(task);
+}
+
+static void
+on_setup_backup_created(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	g_autofree gchar *version = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	version = matrix_crypto_machine_create_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (version == NULL)
+	{
+		op_fail(task, error);
+		return;
+	}
+	setup_return(task);
+}
+
+static void
+on_setup_backup_checked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	OpData *op;
+	MatrixKeyBackupState state;
+	g_autoptr(GError) error = NULL;
+	LatticeConfig *config;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	state = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	config = center_config(self);
+	/* a fresh backup when there is none we can restore from (or a reset) */
+	if ((config == NULL || lattice_config_get_boolean(config, "security.key_backup")) &&
+	    (op->reset || state != MATRIX_KEY_BACKUP_STATE_ENABLED))
+	{
+		set_status(self, "Turning on key backup");
+		matrix_crypto_machine_create_key_backup_async(self->machine, g_task_get_cancellable(task),
+		                                              on_setup_backup_created, task);
+		return;
+	}
+	setup_return(task);
+}
+
+static void
+on_storage_created(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	OpData *op;
+	GError *error;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	error = NULL;
+	op->recovery_key = matrix_crypto_machine_create_secret_storage_finish(MATRIX_CRYPTO_MACHINE(source), result,
+	                                                                     &error);
+	if (op->secret != NULL)
+	{
+		matrix_secure_free_string(op->secret);
+		op->secret = NULL;
+	}
+	if (op->recovery_key == NULL)
+	{
+		op_fail(task, error);
+		return;
+	}
+	matrix_crypto_machine_check_key_backup_async(MATRIX_CRYPTO_MACHINE(source), g_task_get_cancellable(task),
+	                                             on_setup_backup_checked, task);
+}
+
+static void
+setup_storage(
+	GTask *task
+){
+	LatticeSecurityCenter *self;
+	OpData *op;
+
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	set_status(self, "Creating your recovery key");
+	matrix_crypto_machine_create_secret_storage_async(self->machine, op->secret, g_task_get_cancellable(task),
+	                                                  on_storage_created, task);
+}
+
+static void
+on_bootstrapped(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	if (!matrix_crypto_machine_bootstrap_cross_signing_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		if (!uia_retry(task, error))
+			op_fail(task, error);
+		return;
+	}
+	setup_storage(task);
+}
+
+static void
+setup_bootstrap(
+	GTask *task
+){
+	LatticeSecurityCenter *self;
+
+	self = g_task_get_source_object(task);
+	set_status(self, "Creating your cross-signing identity");
+	matrix_crypto_machine_bootstrap_cross_signing_async(self->machine, uia_stage, task, NULL,
+	                                                    g_task_get_cancellable(task), on_bootstrapped, task);
+}
+
+/**
+ * lattice_security_center_setup_recovery_async:
+ * @self: a #LatticeSecurityCenter
+ * @passphrase: (nullable): a passphrase to derive the storage key from, or
+ *   %NULL for a random recovery key only; it is wiped once used
+ * @reset_identity: make a new cross-signing identity even if one exists
+ *   (everyone who verified the user sees an identity reset; frontends
+ *   must say so and ask first)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_setup_recovery_finish()
+ * @user_data: data for @callback
+ *
+ * Sets up (or resets) recovery: a cross-signing identity when there is
+ * none (or @reset_identity; user-interactive auth asks for the password
+ * through the #LatticeSecretPrompt), secret storage holding the
+ * cross-signing keys, and key backup (`security.key_backup`) when there
+ * is none this session can restore.  A session that is not verified and
+ * holds no cross-signing keys cannot set up recovery without a reset
+ * (%LATTICE_ERROR_DENIED): verify it or enter the recovery key first.
+ */
+void
+lattice_security_center_setup_recovery_async(
+	LatticeSecurityCenter *self,
+	const gchar           *passphrase,
+	gboolean               reset_identity,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	OpData *op;
+	MatrixUserIdentity *identity;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	task = op_begin(self, lattice_security_center_setup_recovery_async, "Setting up recovery", cancellable,
+	                callback, user_data);
+	if (task == NULL)
+		return;
+	op = g_task_get_task_data(task);
+	op->secret = (passphrase != NULL && *passphrase != '\0') ? g_strdup(passphrase) : NULL;
+	op->reset = reset_identity;
+	op->uia_step = setup_bootstrap;
+	identity = matrix_crypto_machine_get_user_identity(self->machine, self->user_id);
+	if (reset_identity || identity == NULL || matrix_user_identity_get_master_key(identity) == NULL)
+	{
+		setup_bootstrap(task);
+		return;
+	}
+	if (!matrix_crypto_machine_has_cross_signing_keys(self->machine))
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                                  "verify this session or enter your recovery key first "
+		                                  "(or reset your identity)"));
+		return;
+	}
+	setup_storage(task);
+}
+
+/**
+ * lattice_security_center_setup_recovery_finish:
+ * @self: a #LatticeSecurityCenter
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * The recovery key, to show the user exactly once (with a copy button
+ * and an "I saved it" confirmation) and then free with
+ * lattice_secret_free().  It is never stored or logged by lattice.
+ *
+ * Returns: (transfer full): the recovery key, or %NULL
+ */
+gchar *
+lattice_security_center_setup_recovery_finish(
+	LatticeSecurityCenter  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── unlocking on a new session, key backup ──────────────────────────── */
+
+static void
+on_restored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	g_autofree gchar *line = NULL;
+	GError *error;
+	guint count;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	count = matrix_crypto_machine_restore_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (error != NULL)
+	{
+		op_fail(task, error);
+		return;
+	}
+	self->restored = count;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORED_KEYS]);
+	line = g_strdup_printf(count == 1 ? "Restored %u key from backup" : "Restored %u keys from backup", count);
+	op_done(task, line);
+}
+
+static void
+restore_step(
+	GTask *task
+){
+	LatticeSecurityCenter *self;
+	OpData *op;
+
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+	set_status(self, "Restoring keys from backup\xe2\x80\xa6");
+	matrix_crypto_machine_restore_key_backup_async(self->machine, op->is_passphrase ? NULL : op->secret,
+	                                               g_task_get_cancellable(task), on_restored, task);
+}
+
+static void
+on_unlock_backup_checked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	MatrixKeyBackupState state;
+	g_autoptr(GError) error = NULL;
+	OpData *op;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	state = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (state == MATRIX_KEY_BACKUP_STATE_ENABLED)
+	{
+		/* the backup key came out of secret storage: restore with it */
+		if (op->secret != NULL)
+		{
+			matrix_secure_free_string(op->secret);
+			op->secret = NULL;
+		}
+		op->is_passphrase = TRUE;
+		restore_step(task);
+		return;
+	}
+	op_done(task, "Unlocked: this session now trusts your other sessions");
+}
+
+static void
+on_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	OpData *op;
+	GError *error;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	error = NULL;
+	if (!matrix_crypto_machine_unlock_secret_storage_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		op_fail(task, error);
+		return;
+	}
+	if (op->secret != NULL)
+	{
+		matrix_secure_free_string(op->secret);
+		op->secret = NULL;
+	}
+	matrix_crypto_machine_check_key_backup_async(MATRIX_CRYPTO_MACHINE(source), g_task_get_cancellable(task),
+	                                             on_unlock_backup_checked, task);
+}
+
+static void
+on_unlock_prechecked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	OpData *op;
+	g_autoptr(GError) error = NULL;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	(void)matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	matrix_crypto_machine_unlock_secret_storage_async(MATRIX_CRYPTO_MACHINE(source),
+	                                                  op->is_passphrase ? NULL : op->secret,
+	                                                  op->is_passphrase ? op->secret : NULL,
+	                                                  g_task_get_cancellable(task), on_unlocked, task);
+}
+
+/**
+ * lattice_security_center_unlock_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @secret: the recovery key, or the passphrase (wiped once used)
+ * @is_passphrase: whether @secret is the passphrase
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Unlocks secret storage on this session: the cross-signing keys come
+ * back (this session becomes verified), then the backup key, and the key
+ * backup is restored (#LatticeSecurityCenter:restored-keys).  A wrong key
+ * fails with a plain message ("That recovery key or passphrase is not
+ * right"), a typo in a recovery key with "not a valid recovery key".
+ */
+void
+lattice_security_center_unlock_async(
+	LatticeSecurityCenter *self,
+	const gchar           *secret,
+	gboolean               is_passphrase,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	OpData *op;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	g_return_if_fail(secret != NULL);
+	task = op_begin(self, lattice_security_center_unlock_async, "Unlocking", cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	op = g_task_get_task_data(task);
+	op->secret = g_strdup(secret);
+	op->is_passphrase = is_passphrase;
+	/* the current backup first, so its key is accepted from storage */
+	matrix_crypto_machine_check_key_backup_async(self->machine, cancellable, on_unlock_prechecked, task);
+}
+
+static void
+on_backup_created(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	g_autofree gchar *version = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	version = matrix_crypto_machine_create_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (version == NULL)
+	{
+		op_fail(task, error);
+		return;
+	}
+	op_done(task, "Key backup is on");
+}
+
+/**
+ * lattice_security_center_enable_backup_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Creates a new key backup (its key goes into secret storage when that
+ * was set up or unlocked in this session).
+ */
+void
+lattice_security_center_enable_backup_async(
+	LatticeSecurityCenter *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	task = op_begin(self, lattice_security_center_enable_backup_async, "Turning on key backup", cancellable,
+	                callback, user_data);
+	if (task == NULL)
+		return;
+	matrix_crypto_machine_create_key_backup_async(self->machine, cancellable, on_backup_created, task);
+}
+
+static void
+on_restore_checked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	MatrixKeyBackupState state;
+	g_autoptr(GError) error = NULL;
+	OpData *op;
+
+	task = G_TASK(user_data);
+	op = g_task_get_task_data(task);
+	state = matrix_crypto_machine_check_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if (state == MATRIX_KEY_BACKUP_STATE_NONE)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "there is no key backup"));
+		return;
+	}
+	if (op->secret == NULL && state != MATRIX_KEY_BACKUP_STATE_ENABLED)
+	{
+		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                                  "enter your recovery key to restore the backup"));
+		return;
+	}
+	op->is_passphrase = FALSE;
+	restore_step(task);
+}
+
+/**
+ * lattice_security_center_restore_backup_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @recovery_key: (nullable): the backup's recovery key, or %NULL to use
+ *   the key this session holds; wiped once used
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Restores room keys from the key backup.  Messages decrypted with
+ * restored keys are marked %LATTICE_VERIFICATION_UNTRUSTED_FORWARDED.
+ * #LatticeSecurityCenter:status-text follows the progress.
+ */
+void
+lattice_security_center_restore_backup_async(
+	LatticeSecurityCenter *self,
+	const gchar           *recovery_key,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	OpData *op;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	task = op_begin(self, lattice_security_center_restore_backup_async, "Checking the key backup", cancellable,
+	                callback, user_data);
+	if (task == NULL)
+		return;
+	op = g_task_get_task_data(task);
+	op->secret = (recovery_key != NULL && *recovery_key != '\0') ? g_strdup(recovery_key) : NULL;
+	matrix_crypto_machine_check_key_backup_async(self->machine, cancellable, on_restore_checked, task);
+}
+
+/* ── verification entry points ───────────────────────────────────────── */
+
+/**
+ * lattice_security_center_get_sessions:
+ * @self: a #LatticeSecurityCenter
+ *
+ * The verifications in progress (finished ones leave the list).
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeVerificationSession
+ */
+GListModel *
+lattice_security_center_get_sessions(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return G_LIST_MODEL(self->sessions);
+}
+
+/**
+ * lattice_security_center_verify_device:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: the session's owner (the own user id for another own session)
+ * @device_id: the session to verify
+ * @error: return location for a #GError
+ *
+ * Asks @device_id to verify (to-device).  The other side accepts, then
+ * either side starts emoji comparison or shows a QR code.
+ *
+ * Returns: (transfer full): the new session, or %NULL
+ */
+LatticeVerificationSession *
+lattice_security_center_verify_device(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	GError                **error
+){
+	g_autoptr(MatrixVerificationRequest) request = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	g_return_val_if_fail(user_id != NULL && device_id != NULL, NULL);
+	if (self->demo)
+	{
+		LatticeVerificationSession *session;
+
+		/* the demo partner accepts and the emoji show at once */
+		session = lattice_verification_session_new_demo_internal(self->user_id, user_id, device_id,
+		                                                          g_strcmp0(user_id, self->user_id) == 0
+		                                                          ? NULL : "Alice Chen", FALSE,
+		                                                          LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED);
+		g_list_store_append(self->sessions, session);
+		return session;
+	}
+	if (self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "end-to-end encryption is not running for this account");
+		return NULL;
+	}
+	if (g_strcmp0(user_id, self->user_id) == 0 && g_strcmp0(device_id, self->device_id) == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "this is the current session");
+		return NULL;
+	}
+	request = matrix_crypto_machine_request_device_verification(self->machine, user_id, device_id, error);
+	if (request == NULL)
+		return NULL;
+	return g_object_ref(track_session(self, request));
+}
+
+/**
+ * lattice_security_center_verify_user:
+ * @self: a #LatticeSecurityCenter
+ * @room_id: a room shared with @user_id (the request is a message there)
+ * @user_id: the user to verify
+ * @error: return location for a #GError
+ *
+ * Asks another user to verify, in a room (any of their sessions may
+ * answer).  Verifying their master key marks all their cross-signed
+ * sessions trusted.
+ *
+ * Returns: (transfer full): the new session, or %NULL
+ */
+LatticeVerificationSession *
+lattice_security_center_verify_user(
+	LatticeSecurityCenter  *self,
+	const gchar            *room_id,
+	const gchar            *user_id,
+	GError                **error
+){
+	g_autoptr(MatrixVerificationRequest) request = NULL;
+	MatrixRoom *room;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	g_return_val_if_fail(room_id != NULL && user_id != NULL, NULL);
+	if (self->demo)
+		return lattice_security_center_verify_device(self, user_id, "DEMOPHONE", error);
+	if (self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine) || self->client == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "end-to-end encryption is not running for this account");
+		return NULL;
+	}
+	room = matrix_client_get_room(self->client, room_id);
+	if (room == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no such room");
+		return NULL;
+	}
+	request = matrix_crypto_machine_request_user_verification(self->machine, room, user_id, error);
+	if (request == NULL)
+		return NULL;
+	return g_object_ref(track_session(self, request));
+}
+
+/* ── getters ─────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_security_center_get_crypto_state:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether encryption runs
+ */
+LatticeCryptoState
+lattice_security_center_get_crypto_state(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_CRYPTO_STATE_UNAVAILABLE);
+	return self->crypto_state;
+}
+
+/**
+ * lattice_security_center_get_crypto_error:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: (nullable): why encryption could not start, or %NULL
+ */
+const gchar *
+lattice_security_center_get_crypto_error(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->crypto_error;
+}
+
+/**
+ * lattice_security_center_get_cross_signing:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether this session is verified
+ */
+LatticeCrossSigningState
+lattice_security_center_get_cross_signing(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_CROSS_SIGNING_UNKNOWN);
+	return self->cross_signing;
+}
+
+/**
+ * lattice_security_center_get_has_cross_signing_keys:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether this session holds the private cross-signing keys
+ */
+gboolean
+lattice_security_center_get_has_cross_signing_keys(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return self->has_keys;
+}
+
+/**
+ * lattice_security_center_get_has_secret_storage:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether the account has secret storage (a recovery key)
+ */
+gboolean
+lattice_security_center_get_has_secret_storage(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return self->secret_storage;
+}
+
+/**
+ * lattice_security_center_get_key_backup:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: the key backup state
+ */
+LatticeKeyBackupState
+lattice_security_center_get_key_backup(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_KEY_BACKUP_UNKNOWN);
+	return self->backup;
+}
+
+/**
+ * lattice_security_center_get_key_backup_version:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: (nullable): the backup version, or %NULL
+ */
+const gchar *
+lattice_security_center_get_key_backup_version(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->backup_version;
+}
+
+/**
+ * lattice_security_center_get_busy:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether an operation runs
+ */
+gboolean
+lattice_security_center_get_busy(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return self->busy;
+}
+
+/**
+ * lattice_security_center_get_status_text:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: (nullable): what the last or current operation says
+ */
+const gchar *
+lattice_security_center_get_status_text(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->status;
+}
+
+/**
+ * lattice_security_center_get_restored_keys:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: how many room keys the last restore brought back
+ */
+guint
+lattice_security_center_get_restored_keys(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), 0);
+	return self->restored;
+}
+
+/**
+ * lattice_security_center_get_user_id:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: (nullable): the account's user id while signed in
+ */
+const gchar *
+lattice_security_center_get_user_id(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->user_id;
+}
+
+/**
+ * lattice_security_center_get_device_id:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: (nullable): this session's device id
+ */
+const gchar *
+lattice_security_center_get_device_id(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->device_id;
+}
+
+/**
+ * lattice_security_center_get_fingerprint:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: (nullable): this session's public Ed25519 key, or %NULL
+ */
+const gchar *
+lattice_security_center_get_fingerprint(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	return self->fingerprint;
+}
+
+/**
+ * lattice_security_center_needs_verification:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Whether to show the "verify this session" banner: the account has a
+ * cross-signing identity this new session does not trust yet.
+ *
+ * Returns: %TRUE when the banner should show
+ */
+gboolean
+lattice_security_center_needs_verification(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return self->crypto_state == LATTICE_CRYPTO_STATE_READY &&
+	       self->cross_signing == LATTICE_CROSS_SIGNING_UNTRUSTED;
+}
+
+/**
+ * lattice_security_center_dup_summary:
+ * @self: a #LatticeSecurityCenter
+ *
+ * One line describing the account's encryption, for a status row.
+ *
+ * Returns: (transfer full): the summary
+ */
+gchar *
+lattice_security_center_dup_summary(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	switch (self->crypto_state)
+	{
+	case LATTICE_CRYPTO_STATE_UNAVAILABLE:
+		return g_strdup("Sign in to use end-to-end encryption");
+	case LATTICE_CRYPTO_STATE_STARTING:
+		return g_strdup("Starting end-to-end encryption\xe2\x80\xa6");
+	case LATTICE_CRYPTO_STATE_FAILED:
+		return g_strdup_printf("End-to-end encryption is not available: %s",
+		                       self->crypto_error != NULL ? self->crypto_error : "it could not start");
+	case LATTICE_CRYPTO_STATE_READY:
+	default:
+		break;
+	}
+	switch (self->cross_signing)
+	{
+	case LATTICE_CROSS_SIGNING_TRUSTED:
+		return g_strdup(self->backup == LATTICE_KEY_BACKUP_ENABLED ||
+		                self->backup == LATTICE_KEY_BACKUP_TRUSTED_NO_KEY
+		                ? "This session is verified and your keys are backed up"
+		                : "This session is verified; key backup is off");
+	case LATTICE_CROSS_SIGNING_UNTRUSTED:
+		return g_strdup("Verify this session to read your encrypted history and be trusted by others");
+	case LATTICE_CROSS_SIGNING_NOT_SET_UP:
+		return g_strdup("Set up recovery so you never lose access to encrypted messages");
+	case LATTICE_CROSS_SIGNING_UNKNOWN:
+	default:
+		return g_strdup("Checking your encryption identity\xe2\x80\xa6");
+	}
+}
+
+/**
+ * lattice_security_center_get_devices:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: (nullable): whose sessions; %NULL for the account's own
+ *
+ * The sessions of @user_id, kept current (the current session first,
+ * then by last activity).  Another user's sessions are known once lattice
+ * tracked them (they share an encrypted room); call
+ * lattice_security_center_refresh_async() for the own list's names and
+ * last activity.
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeDevice
+ */
+GListModel *
+lattice_security_center_get_devices(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id
+){
+	const gchar *who;
+	gboolean fresh;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	who = (user_id != NULL) ? user_id : (self->user_id != NULL ? self->user_id : "");
+	fresh = !g_hash_table_contains(self->devices, who);
+	if (fresh)
+		rebuild_devices(self, who);
+	return G_LIST_MODEL(devices_store(self, who));
+}
+
+/**
+ * lattice_security_center_get_user_trust:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: a user
+ *
+ * The shield for @user_id: their identity changed, some session is not
+ * verified, or all are.  For the own user the current session does not
+ * count.
+ *
+ * Returns: the trust level; %LATTICE_TRUST_LEVEL_NONE when nothing is
+ *   known
+ */
+LatticeTrustLevel
+lattice_security_center_get_user_trust(
+	LatticeSecurityCenter *self,
+	const gchar           *user_id
+){
+	MatrixUserIdentity *identity;
+	g_autoptr(GListModel) devices = NULL;
+	gboolean own;
+	guint counted;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_TRUST_LEVEL_NONE);
+	if (user_id == NULL || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+		return LATTICE_TRUST_LEVEL_NONE;
+	identity = matrix_crypto_machine_get_user_identity(self->machine, user_id);
+	if (identity != NULL && matrix_user_identity_has_changed(identity))
+		return LATTICE_TRUST_LEVEL_IDENTITY_CHANGED;
+	own = g_strcmp0(user_id, self->user_id) == 0;
+	devices = matrix_crypto_machine_get_devices(self->machine, user_id);
+	counted = 0;
+	for (i = 0; devices != NULL && i < g_list_model_get_n_items(devices); i++)
+	{
+		g_autoptr(MatrixDevice) device = g_list_model_get_item(devices, i);
+
+		if (own && g_strcmp0(matrix_device_get_device_id(device), self->device_id) == 0)
+			continue;
+		if (matrix_device_is_blocked(device))
+			continue;
+		counted++;
+		if (!matrix_device_is_verified(device))
+			return LATTICE_TRUST_LEVEL_UNVERIFIED;
+	}
+	if (counted == 0)
+		return own ? LATTICE_TRUST_LEVEL_VERIFIED : LATTICE_TRUST_LEVEL_NONE;
+	return LATTICE_TRUST_LEVEL_VERIFIED;
+}
+
+/**
+ * lattice_security_center_acknowledge_identity:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: a user whose identity changed
+ * @error: return location for a #GError
+ *
+ * The user saw the identity-reset warning for @user_id: the warning
+ * badge goes away.  Verification does not come back; verify them again.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_security_center_acknowledge_identity(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	g_return_val_if_fail(user_id != NULL, FALSE);
+	if (self->machine == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "end-to-end encryption is not running for this account");
+		return FALSE;
+	}
+	if (!matrix_crypto_machine_acknowledge_identity_change(self->machine, user_id, error))
+		return FALSE;
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+	return TRUE;
+}
+
+/* ── the offline demo ────────────────────────────────────────────────── */
+
+/*
+ * lattice_security_center_new_demo_internal:
+ *
+ * A center for the demo account: encryption "ready", this session
+ * verified, backup on, three own sessions (one unverified), Alice's two
+ * sessions; verification starts a demo session.  Nothing is real.
+ */
+LatticeSecurityCenter *
+lattice_security_center_new_demo_internal(
+	const gchar *own_user_id
+){
+	LatticeSecurityCenter *self;
+	GListStore *store;
+	gint64 now;
+	LatticeDevice *device;
+
+	self = g_object_new(LATTICE_TYPE_SECURITY_CENTER, NULL);
+	self->demo = TRUE;
+	self->user_id = g_strdup(own_user_id);
+	self->device_id = g_strdup("LATTICEDEMO");
+	self->fingerprint = g_strdup("Wk3pQ7xNbL0vYc2s8eR4tJmA9hFdG5uK1oPzXiV6nB0");
+	self->crypto_state = LATTICE_CRYPTO_STATE_READY;
+	self->cross_signing = LATTICE_CROSS_SIGNING_TRUSTED;
+	self->has_keys = TRUE;
+	self->secret_storage = TRUE;
+	self->backup = LATTICE_KEY_BACKUP_ENABLED;
+	self->backup_version = g_strdup("3");
+	now = g_get_real_time() / 1000;
+
+	store = devices_store(self, own_user_id);
+	device = lattice_device_new_internal(own_user_id, "LATTICEDEMO", "lattice on this computer",
+	                                     self->fingerprint, now, TRUE, TRUE, FALSE, TRUE);
+	g_list_store_append(store, device);
+	g_object_unref(device);
+	device = lattice_device_new_internal(own_user_id, "PHONE7QX2", "Phone", "Hs9dT2vLq0Pz8YbN4mXc7eR1",
+	                                     now - 2 * 3600 * 1000, TRUE, FALSE, FALSE, FALSE);
+	g_list_store_append(store, device);
+	g_object_unref(device);
+	device = lattice_device_new_internal(own_user_id, "LAPTOPOLD", "Old laptop", "Ab3cD4eF5gH6iJ7kL8mN9oP0",
+	                                     now - 30LL * 24 * 3600 * 1000, FALSE, FALSE, FALSE, FALSE);
+	g_list_store_append(store, device);
+	g_object_unref(device);
+
+	store = devices_store(self, "@alice:lattice.demo");
+	device = lattice_device_new_internal("@alice:lattice.demo", "ALICEDESK", "Element Desktop",
+	                                     "Qw1eR2tY3uI4oP5aS6dF7gH8", 0, TRUE, TRUE, FALSE, FALSE);
+	g_list_store_append(store, device);
+	g_object_unref(device);
+	device = lattice_device_new_internal("@alice:lattice.demo", "ALICEPHONE", "Alice's new phone",
+	                                     "Zx9cV8bN7mL6kJ5hG4fD3sA2", 0, FALSE, FALSE, FALSE, FALSE);
+	g_list_store_append(store, device);
+	g_object_unref(device);
+	return self;
+}

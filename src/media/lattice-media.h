@@ -70,6 +70,29 @@ lattice_media_has_metadata(
 gboolean
 lattice_media_can_decode(void);
 
+/**
+ * LATTICE_MEDIA_MAX_DECODE_BYTES:
+ * The largest encoded image lattice_media_decode_image() takes (32 MiB).
+ */
+#define LATTICE_MEDIA_MAX_DECODE_BYTES (G_GINT64_CONSTANT(32) * 1024 * 1024)
+
+/**
+ * LATTICE_MEDIA_MAX_DECODE_PIXELS:
+ * The largest source image (width x height) lattice_media_decode_image()
+ * decodes at all (64 megapixels); a bigger one is refused before decoding.
+ */
+#define LATTICE_MEDIA_MAX_DECODE_PIXELS (G_GINT64_CONSTANT(64) * 1000 * 1000)
+
+GBytes *
+lattice_media_decode_image(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	guint   *width,
+	guint   *height,
+	GError **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_MEDIA_H */

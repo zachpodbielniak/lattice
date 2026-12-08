@@ -194,6 +194,11 @@ lattice_timeline_item_get_verification(
 	LatticeTimelineItem *self
 );
 
+const gchar *
+lattice_timeline_item_get_verification_detail(
+	LatticeTimelineItem *self
+);
+
 gboolean
 lattice_timeline_item_is_virtual(
 	LatticeTimelineItem *self

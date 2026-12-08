@@ -15,7 +15,14 @@
  *   - the bounds: empty and whitespace-only text, invalid UTF-8 and text
  *     over LATTICE_CHAT_MAX_MESSAGE_BYTES are refused;
  *   - the local echo, appended to the timeline in state SENDING;
- *   - the composer's mode: replying to an event, or editing one.
+ *   - the composer's mode: replying to an event, or editing one;
+ *   - the unverified-session gate (`security.warn_unverified_devices`):
+ *     before a message goes out the controller emits ::check-trust; the
+ *     sync bridge answers with lattice_chat_controller_set_unverified()
+ *     and, while the room holds sessions the user has not accepted, a
+ *     send is refused with %LATTICE_ERROR_NEEDS_CONFIRMATION until
+ *     lattice_chat_controller_accept_unverified() (the frontend's "send
+ *     anyway").  Reactions and redactions are not gated.
  *
  * Nothing here talks to a homeserver.  Every intent leaves through
  * LatticeChatController::outgoing as plain LatticeEventData; the sync
@@ -45,6 +52,9 @@ struct _LatticeChatController
 	gchar                *editing;
 	gchar                *own_name;
 	guint                 txn_counter;
+	gchar                *unverified_key;      /* the room's unaccepted session set, or NULL */
+	gchar                *unverified_text;     /* what it says to the user */
+	gchar                *accepted_key;        /* the set the user said "send anyway" to */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
@@ -57,6 +67,7 @@ enum
 	PROP_ENCRYPTED,
 	PROP_REPLY_TO,
 	PROP_EDITING,
+	PROP_UNVERIFIED,
 	N_PROPS
 };
 
@@ -67,6 +78,7 @@ enum
 	SIGNAL_OUTGOING,
 	SIGNAL_DISCARD,
 	SIGNAL_ROOM_COMMAND,
+	SIGNAL_CHECK_TRUST,
 	N_SIGNALS
 };
 
@@ -134,6 +146,9 @@ lattice_chat_controller_finalize(
 	g_free(self->reply_to);
 	g_free(self->editing);
 	g_free(self->own_name);
+	g_free(self->unverified_key);
+	g_free(self->unverified_text);
+	g_free(self->accepted_key);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->finalize(object);
 }
 
@@ -163,6 +178,9 @@ lattice_chat_controller_get_property(
 		break;
 	case PROP_EDITING:
 		g_value_set_string(value, self->editing);
+		break;
+	case PROP_UNVERIFIED:
+		g_value_set_string(value, lattice_chat_controller_get_unverified(self));
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -244,6 +262,17 @@ lattice_chat_controller_class_init(
 	props[PROP_EDITING] = g_param_spec_string("editing", NULL, NULL, NULL,
 	                                          G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
 	                                          G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:unverified:
+	 *
+	 * While the room holds sessions the user has not verified (and not
+	 * accepted with lattice_chat_controller_accept_unverified()), one line
+	 * of plain text naming them; %NULL otherwise.  A send then fails with
+	 * %LATTICE_ERROR_NEEDS_CONFIRMATION.
+	 */
+	props[PROP_UNVERIFIED] = g_param_spec_string("unverified", NULL, NULL, NULL,
+	                                             G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                             G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -297,6 +326,17 @@ lattice_chat_controller_class_init(
 	signals[SIGNAL_ROOM_COMMAND] = g_signal_new("room-command", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                            g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 2,
 	                                            G_TYPE_STRING, G_TYPE_STRING);
+
+	/**
+	 * LatticeChatController::check-trust:
+	 * @self: the controller
+	 *
+	 * A message is about to be sent: the sync bridge refreshes what it
+	 * knows about the room's sessions now, by calling
+	 * lattice_chat_controller_set_unverified().
+	 */
+	signals[SIGNAL_CHECK_TRUST] = g_signal_new("check-trust", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                           NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -500,6 +540,26 @@ is_message_kind(
 }
 
 /*
+ * trust_gate:
+ *
+ * The unverified-session gate: asks the bridge for the room's state, then
+ * refuses while the room holds sessions the user has not accepted.
+ */
+static gboolean
+trust_gate(
+	LatticeChatController  *self,
+	GError                **error
+){
+	g_signal_emit(self, signals[SIGNAL_CHECK_TRUST], 0);
+	if (self->unverified_key == NULL || g_strcmp0(self->unverified_key, self->accepted_key) == 0)
+		return TRUE;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+	                    self->unverified_text != NULL ? self->unverified_text
+	                                                  : "This room has sessions you have not verified");
+	return FALSE;
+}
+
+/*
  * queue_message:
  *
  * The end of every send: the local echo goes into the timeline in state
@@ -513,6 +573,8 @@ queue_message(
 	const gchar            *local_path,
 	GError                **error
 ){
+	if (!trust_gate(self, error))
+		return FALSE;
 	if (self->reply_to != NULL && data->reply_to == NULL)
 		lattice_event_data_set_reply(data, self->reply_to, NULL);
 	if (!lattice_timeline_model_add_local_echo(self->timeline, data))
@@ -1073,6 +1135,8 @@ lattice_chat_controller_edit(
 	}
 	if (!check_body(text, error))
 		return FALSE;
+	if (!trust_gate(self, error))
+		return FALSE;
 	line = trimmed(text);
 	render(line, self->markdown, &body, &formatted);
 
@@ -1536,4 +1600,71 @@ lattice_chat_controller_update_completion(
 	g_ptr_array_add(descriptions, NULL);
 	lattice_composer_completion_set_commands(completion, (const gchar * const *)names->pdata,
 	                                         (const gchar * const *)descriptions->pdata);
+}
+
+/* ── the unverified-session gate ─────────────────────────────────────── */
+
+/**
+ * lattice_chat_controller_set_unverified:
+ * @self: a #LatticeChatController
+ * @key: (nullable): an opaque string naming the room's unverified sessions
+ *   (it changes when the set changes), or %NULL when there are none or the
+ *   user turned the warning off
+ * @description: (nullable): one line of plain text naming them
+ *
+ * What the sync bridge (or the demo account) knows about the room's
+ * sessions.  While @key is set and differs from the set the user accepted,
+ * sends fail with %LATTICE_ERROR_NEEDS_CONFIRMATION.
+ */
+void
+lattice_chat_controller_set_unverified(
+	LatticeChatController *self,
+	const gchar           *key,
+	const gchar           *description
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	if (g_strcmp0(self->unverified_key, key) == 0 && g_strcmp0(self->unverified_text, description) == 0)
+		return;
+	g_free(self->unverified_key);
+	self->unverified_key = g_strdup(key);
+	g_free(self->unverified_text);
+	self->unverified_text = g_strdup(description);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_UNVERIFIED]);
+}
+
+/**
+ * lattice_chat_controller_get_unverified:
+ * @self: a #LatticeChatController
+ *
+ * Returns: (nullable): while sending needs confirmation, one line naming
+ *   the unverified sessions; %NULL otherwise
+ */
+const gchar *
+lattice_chat_controller_get_unverified(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), NULL);
+	if (self->unverified_key == NULL || g_strcmp0(self->unverified_key, self->accepted_key) == 0)
+		return NULL;
+	return self->unverified_text != NULL ? self->unverified_text : "This room has sessions you have not verified";
+}
+
+/**
+ * lattice_chat_controller_accept_unverified:
+ * @self: a #LatticeChatController
+ *
+ * The user chose "send anyway": the room's current unverified sessions
+ * are accepted for this controller's lifetime.  A session that appears
+ * later asks again.  Send the message again afterwards.
+ */
+void
+lattice_chat_controller_accept_unverified(
+	LatticeChatController *self
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	if (self->unverified_key == NULL || g_strcmp0(self->unverified_key, self->accepted_key) == 0)
+		return;
+	g_free(self->accepted_key);
+	self->accepted_key = g_strdup(self->unverified_key);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_UNVERIFIED]);
 }

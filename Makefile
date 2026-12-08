@@ -61,6 +61,10 @@ LIB_SOURCES = \
 	src/model/lattice-chat-controller.c \
 	src/model/lattice-demo-source.c \
 	src/media/lattice-media.c \
+	src/security/lattice-qr.c \
+	src/security/lattice-device.c \
+	src/security/lattice-verification-session.c \
+	src/security/lattice-security-center.c \
 	src/account/lattice-secret-prompt.c \
 	src/account/lattice-notifier.c \
 	src/account/lattice-homeserver.c \
@@ -110,6 +114,10 @@ PUBLIC_HEADERS = \
 	src/model/lattice-chat-controller.h \
 	src/model/lattice-demo-source.h \
 	src/media/lattice-media.h \
+	src/security/lattice-qr.h \
+	src/security/lattice-device.h \
+	src/security/lattice-verification-session.h \
+	src/security/lattice-security-center.h \
 	src/account/lattice-secret-prompt.h \
 	src/account/lattice-notifier.h \
 	src/account/lattice-homeserver.h \

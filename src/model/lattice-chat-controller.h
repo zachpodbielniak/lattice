@@ -218,6 +218,23 @@ lattice_chat_controller_update_completion(
 	LatticeComposerCompletion *completion
 );
 
+void
+lattice_chat_controller_set_unverified(
+	LatticeChatController *self,
+	const gchar           *key,
+	const gchar           *description
+);
+
+const gchar *
+lattice_chat_controller_get_unverified(
+	LatticeChatController *self
+);
+
+void
+lattice_chat_controller_accept_unverified(
+	LatticeChatController *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_CHAT_CONTROLLER_H */

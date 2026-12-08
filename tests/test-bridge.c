@@ -626,23 +626,25 @@ test_failed_send(void)
 	fixture_clear(&f);
 }
 
-/* Plaintext never goes to an encrypted room: FAILED with a reason. */
+/* Plaintext never goes to an encrypted room: it leaves as m.room.encrypted. */
 static void
 test_encrypted_refused(void)
 {
 	Fixture f = { 0 };
 	LatticeChatController *controller;
-	LatticeTimelineItem *item;
+	const MockRequest *put;
 	g_autoptr(GError) error = NULL;
 
 	fixture_init(&f);
 	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
 	g_assert_true(lattice_chat_controller_get_encrypted(controller));
 	g_assert_true(lattice_chat_controller_send_text(controller, "top secret", NULL, &error));
-	TH_WAIT_UNTIL((item = lattice_chat_controller_get_last_failed(controller)) != NULL);
-	g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(item), "encrypted"));
-	th_spin(50);
-	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/"), ==, 0);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.encrypted/") == 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/");
+	g_assert_null(strstr(put->body, "top secret"));
+	g_assert_nonnull(strstr(put->body, "m.megolm.v1.aes-sha2"));
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.message/"), ==, 0);
 	fixture_clear(&f);
 }
 
@@ -708,13 +710,17 @@ test_attachment_stripped(void)
 	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/up1");
 	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(body, "info"), "w"), ==, 2);
 
-	/* an encrypted room uploads nothing until encryption is available */
+	/* an encrypted room uploads ciphertext and sends m.room.encrypted */
 	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
 	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
-	TH_WAIT_UNTIL(lattice_chat_controller_get_last_failed(controller) != NULL);
-	g_assert_cmpuint(f.th->uploads, ==, 1);
-	g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(lattice_chat_controller_get_last_failed(controller)),
-	                        "encrypted"));
+	TH_WAIT_UNTIL(f.th->uploads == 2);
+	data = g_bytes_get_data(f.th->last_upload, &len);
+	g_assert_null(memmem(data, len, "PIXELS", 6));
+	g_assert_null(memmem(data, len, "IHDR", 4));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.encrypted/") == 1);
+	g_assert_null(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/")->body,
+	                     "holiday"));
+	g_assert_null(lattice_chat_controller_get_last_failed(controller));
 	g_unlink(path);
 	fixture_clear(&f);
 }

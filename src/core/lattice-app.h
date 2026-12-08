@@ -228,6 +228,30 @@ lattice_app_load_older(
 	const gchar *room_id
 );
 
+LatticeSecurityCenter *
+lattice_app_get_security(
+	LatticeApp *self
+);
+
+void
+lattice_app_download_media_async(
+	LatticeApp          *self,
+	const gchar         *mxc_uri,
+	guint                thumbnail_width,
+	guint                thumbnail_height,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GBytes *
+lattice_app_download_media_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	gchar        **mimetype,
+	GError       **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_APP_H */

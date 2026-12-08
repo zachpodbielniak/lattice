@@ -212,6 +212,7 @@ struct _LatticeTimelineItem
 	gchar                   *media_blurhash;
 	gboolean                 encrypted;
 	LatticeVerification      verification;
+	gchar                   *verification_detail;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeTimelineItem, lattice_timeline_item, G_TYPE_OBJECT)
@@ -249,6 +250,7 @@ enum
 	PROP_ENCRYPTED,
 	PROP_VERIFICATION,
 	PROP_SEND_ERROR,
+	PROP_VERIFICATION_DETAIL,
 	N_PROPS
 };
 
@@ -278,6 +280,7 @@ lattice_timeline_item_finalize(
 	g_free(self->media_mimetype);
 	g_free(self->media_blurhash);
 	g_free(self->send_error);
+	g_free(self->verification_detail);
 	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
 }
 
@@ -382,6 +385,9 @@ lattice_timeline_item_get_property(
 		break;
 	case PROP_VERIFICATION:
 		g_value_set_enum(value, self->verification);
+		break;
+	case PROP_VERIFICATION_DETAIL:
+		g_value_set_string(value, self->verification_detail);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -587,6 +593,13 @@ lattice_timeline_item_class_init(
 	 */
 	props[PROP_VERIFICATION] = g_param_spec_enum("verification", NULL, NULL, LATTICE_TYPE_VERIFICATION,
 	                                             LATTICE_VERIFICATION_NONE, RO);
+	/**
+	 * LatticeTimelineItem:verification-detail:
+	 *
+	 * One line of plain text explaining #LatticeTimelineItem:verification
+	 * (why decryption failed), or %NULL.
+	 */
+	props[PROP_VERIFICATION_DETAIL] = g_param_spec_string("verification-detail", NULL, NULL, NULL, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -701,6 +714,7 @@ lattice_timeline_item_load(
 	set_string(&self->media_blurhash, lattice_blurhash_is_valid(data->media_blurhash) ? data->media_blurhash : NULL);
 	self->encrypted = data->encrypted;
 	self->verification = data->verification;
+	set_string(&self->verification_detail, data->verification_detail);
 	self->edited = FALSE;
 	self->edit_ts = 0;
 	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
@@ -1449,6 +1463,21 @@ lattice_timeline_item_get_verification(
 ){
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), LATTICE_VERIFICATION_NONE);
 	return self->verification;
+}
+
+/**
+ * lattice_timeline_item_get_verification_detail:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (nullable): why the verification is what it is (for example why
+ *   a message could not be decrypted), one line of plain text, or %NULL
+ */
+const gchar *
+lattice_timeline_item_get_verification_detail(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->verification_detail;
 }
 
 /**

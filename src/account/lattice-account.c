@@ -31,6 +31,17 @@
  *                                no setter yet; documented)
  *   security.url_previews        MatrixMediaManager:allow-url-previews
  *   media.cache_max_mb           the encrypted media cache size
+ *   security.share_keys_with     MatrixCryptoPolicy (who gets room keys)
+ *   security.accept_forwarded_keys  MatrixCryptoPolicy (forwarded keys)
+ *
+ * End-to-end encryption.  Every signed-in account runs a
+ * MatrixCryptoMachine (matrix-glib) on its client: it is made and started
+ * when the client is adopted (sign-in or restore), before the first sync,
+ * so room keys and the timeline decryption hook are in place from the
+ * first batch.  Its pickle key and secrets live in the same secret store
+ * as the session.  A machine that cannot start (a corrupted local crypto
+ * store) leaves the account usable without encryption and says why in
+ * the account's LatticeSecurityCenter.
  */
 
 #include "lattice.h"
@@ -38,6 +49,7 @@
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
+#include "security/lattice-security-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -68,6 +80,8 @@ struct _LatticeAccount
 	MatrixHttp            *http;
 	MatrixStore           *store;
 	MatrixClient          *client;
+	MatrixCryptoMachine   *machine;
+	LatticeSecurityCenter *security;
 	LatticeMatrixBridge   *bridge;
 	LatticeRoomListModel  *empty_rooms;
 	gulong                 sync_state_id;
@@ -186,13 +200,17 @@ release_client(
 		g_clear_object(&self->bridge);
 		g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
 	}
+	if (self->security != NULL)
+		lattice_security_center_unbind_internal(self->security);
 	if (self->client != NULL)
 	{
 		matrix_client_stop_sync(self->client);
 		g_clear_signal_handler(&self->sync_state_id, self->client);
 		g_clear_signal_handler(&self->invalidated_id, self->client);
+		g_clear_object(&self->machine);
 		g_clear_object(&self->client);
 	}
+	g_clear_object(&self->machine);
 	g_clear_object(&self->store);
 }
 
@@ -204,6 +222,7 @@ lattice_account_dispose(
 
 	self = LATTICE_ACCOUNT(object);
 	release_client(self);
+	g_clear_object(&self->security);
 	g_clear_object(&self->http);
 	if (self->manager != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(self->manager), (gpointer *)&self->manager);
@@ -412,6 +431,7 @@ lattice_account_new_internal(
 	g_object_add_weak_pointer(G_OBJECT(manager), (gpointer *)&self->manager);
 	self->homeserver = g_strdup(homeserver);
 	self->user_id = g_strdup(user_id);
+	self->security = lattice_security_center_new_internal(self);
 	return self;
 }
 
@@ -420,6 +440,16 @@ lattice_account_get_client_internal(
 	LatticeAccount *self
 ){
 	return self->client;
+}
+
+/* The account's crypto machine once it started, else NULL. */
+MatrixCryptoMachine *
+lattice_account_get_crypto_internal(
+	LatticeAccount *self
+){
+	if (self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+		return NULL;
+	return self->machine;
 }
 
 LatticeAccountManager *
@@ -517,6 +547,17 @@ lattice_account_apply_config_internal(
 		                              (guint)CLAMP(cfg_int(self, "matrix.sync_timeout"), 1000, 120000));
 	matrix_media_manager_set_allow_url_previews(matrix_client_get_media_manager(self->client),
 	                                            cfg_bool(self, "security.url_previews"));
+	if (self->machine != NULL)
+	{
+		g_autoptr(MatrixCryptoPolicy) wanted = lattice_security_policy_from_config(account_config(self));
+		g_autoptr(MatrixCryptoPolicy) current = matrix_crypto_machine_get_policy(self->machine);
+
+		/* a new policy rotates every outbound session: only on a change */
+		if (current == NULL ||
+		    matrix_crypto_policy_get_share_keys_with(current) != matrix_crypto_policy_get_share_keys_with(wanted) ||
+		    matrix_crypto_policy_get_accept_forwarded(current) != matrix_crypto_policy_get_accept_forwarded(wanted))
+			matrix_crypto_machine_set_policy(self->machine, wanted);
+	}
 }
 
 /* ── sync state ──────────────────────────────────────────────────────── */
@@ -605,6 +646,58 @@ on_profile(
 	g_object_unref(self);
 }
 
+static void
+on_crypto_started(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccount *self;
+	g_autoptr(GError) error = NULL;
+	gboolean ok;
+
+	self = LATTICE_ACCOUNT(user_data);
+	ok = matrix_crypto_machine_start_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if ((gpointer)source != (gpointer)self->machine)
+	{
+		/* signed out (or in again) meanwhile */
+		g_object_unref(self);
+		return;
+	}
+	if (ok)
+		lattice_security_center_set_crypto_state_internal(self->security, LATTICE_CRYPTO_STATE_READY, NULL);
+	else
+	{
+		g_autofree gchar *line = lattice_convert_clean_line(error->message, 160);
+
+		g_message("end-to-end encryption could not start for an account: %s", line);
+		lattice_security_center_set_crypto_state_internal(self->security, LATTICE_CRYPTO_STATE_FAILED, line);
+	}
+	/* sync runs either way; without a machine encrypted rooms stay unreadable */
+	lattice_account_start_sync(self);
+	g_object_unref(self);
+}
+
+/*
+ * start_crypto:
+ *
+ * Makes the account's MatrixCryptoMachine with the configured policy and
+ * starts it; sync starts once it is up (or failed).
+ */
+static void
+start_crypto(
+	LatticeAccount *self
+){
+	g_autoptr(MatrixCryptoPolicy) policy = NULL;
+
+	g_clear_object(&self->machine);
+	self->machine = matrix_crypto_machine_new(self->client, NULL);
+	policy = lattice_security_policy_from_config(account_config(self));
+	matrix_crypto_machine_set_policy(self->machine, policy);
+	lattice_security_center_bind_internal(self->security, self->client, self->machine);
+	matrix_crypto_machine_start_async(self->machine, NULL, on_crypto_started, g_object_ref(self));
+}
+
 /*
  * adopt_client:
  *
@@ -640,7 +733,7 @@ adopt_client(
 	g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
 	set_sync_state(self, LATTICE_SYNC_STATE_CONNECTING);
 	matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile, g_object_ref(self));
-	lattice_account_start_sync(self);
+	start_crypto(self);
 }
 
 /*
@@ -1632,6 +1725,7 @@ clear_secrets(
 	LogoutData *logout;
 	MatrixSecretStore *secrets;
 	static const gchar * const local_names[] = { LATTICE_SECRET_STORE_KEY, MATRIX_CLIENT_MEDIA_CACHE_SECRET };
+	static const gchar * const e2ee_names[] = LATTICE_E2EE_SECRET_NAMES;
 	guint i;
 
 	self = g_task_get_source_object(task);
@@ -1647,6 +1741,12 @@ clear_secrets(
 		{
 			logout->pending++;
 			matrix_secret_store_clear_async(secrets, self->user_id, local_names[i], NULL, on_secret_cleared, task);
+		}
+		/* the device's crypto identity goes with its store */
+		for (i = 0; logout->delete_local && i < G_N_ELEMENTS(e2ee_names); i++)
+		{
+			logout->pending++;
+			matrix_secret_store_clear_async(secrets, self->user_id, e2ee_names[i], NULL, on_secret_cleared, task);
 		}
 	}
 	release_client(self);
@@ -1769,6 +1869,24 @@ lattice_account_stop_sync(
 }
 
 /* ── identity getters ────────────────────────────────────────────────── */
+
+/**
+ * lattice_account_get_security:
+ * @self: a #LatticeAccount
+ *
+ * The account's end-to-end encryption: status, recovery, key backup,
+ * sessions and verification.  It exists for the account's lifetime and
+ * reports %LATTICE_CRYPTO_STATE_UNAVAILABLE while signed out.
+ *
+ * Returns: (transfer none): the security center
+ */
+LatticeSecurityCenter *
+lattice_account_get_security(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->security;
+}
 
 /**
  * lattice_account_get_user_id:

@@ -614,6 +614,175 @@ lattice_media_can_decode(void)
 #endif
 }
 
+/* ── decoding for display ────────────────────────────────────────────── */
+
+#ifdef LATTICE_HAVE_PIXBUF
+typedef struct
+{
+	guint    max_w;
+	guint    max_h;
+	gboolean too_big;
+} DecodeSize;
+
+/* The loader announces the source size: refuse giants, scale to fit. */
+static void
+on_decode_size(
+	GdkPixbufLoader *loader,
+	gint             width,
+	gint             height,
+	gpointer         user_data
+){
+	DecodeSize *size;
+	gdouble scale;
+
+	size = user_data;
+	if (width <= 0 || height <= 0 || width > LATTICE_MEDIA_MAX_DIMENSION || height > LATTICE_MEDIA_MAX_DIMENSION ||
+	    (gint64)width * (gint64)height > LATTICE_MEDIA_MAX_DECODE_PIXELS)
+	{
+		size->too_big = TRUE;
+		gdk_pixbuf_loader_set_size(loader, 1, 1);
+		return;
+	}
+	scale = MIN((gdouble)size->max_w / width, (gdouble)size->max_h / height);
+	if (scale < 1.0)
+		gdk_pixbuf_loader_set_size(loader, MAX(1, (gint)(width * scale)), MAX(1, (gint)(height * scale)));
+}
+#endif
+
+/**
+ * lattice_media_decode_image:
+ * @data: an encoded image from a stranger (PNG, JPEG, GIF, WebP)
+ * @max_width: the widest it is drawn, in pixels (1-4096)
+ * @max_height: the tallest it is drawn, in pixels (1-4096)
+ * @width: (out): the decoded width
+ * @height: (out): the decoded height
+ * @error: return location for a #GError
+ *
+ * Decodes media for display, bounded before it is decoded: at most
+ * %LATTICE_MEDIA_MAX_DECODE_BYTES of input and
+ * %LATTICE_MEDIA_MAX_DECODE_PIXELS of source image, and decoded at (at
+ * most) the size it is drawn, keeping the aspect ratio.  Both frontends
+ * use it (GTK for thumbnails and avatars, the terminal for kitty/sixel).
+ * The type is sniffed from magic bytes; anything else is
+ * %LATTICE_ERROR_INVALID.  Without gdk-pixbuf (PIXBUF=0) it fails with
+ * %LATTICE_ERROR_NOT_SUPPORTED.
+ *
+ * Returns: (transfer full): @width x @height RGBA pixels (8 bits per
+ *   channel, not premultiplied, rows of @width x 4 bytes), or %NULL
+ */
+GBytes *
+lattice_media_decode_image(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	guint   *width,
+	guint   *height,
+	GError **error
+){
+	g_autofree gchar *mimetype = NULL;
+
+	g_return_val_if_fail(data != NULL, NULL);
+	g_return_val_if_fail(width != NULL && height != NULL, NULL);
+	*width = 0;
+	*height = 0;
+	if (g_bytes_get_size(data) == 0 || (gint64)g_bytes_get_size(data) > LATTICE_MEDIA_MAX_DECODE_BYTES)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image is empty or too large");
+		return NULL;
+	}
+	mimetype = lattice_media_sniff_mimetype(data, NULL);
+	if (mimetype == NULL || (g_strcmp0(mimetype, "image/png") != 0 && g_strcmp0(mimetype, "image/jpeg") != 0 &&
+	                         g_strcmp0(mimetype, "image/gif") != 0 && g_strcmp0(mimetype, "image/webp") != 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an image lattice draws");
+		return NULL;
+	}
+#ifdef LATTICE_HAVE_PIXBUF
+	{
+		g_autoptr(GdkPixbufLoader) loader = NULL;
+		g_autoptr(GdkPixbuf) rgba = NULL;
+		GdkPixbuf *pixbuf;
+		DecodeSize size;
+		guint8 *out;
+		const guint8 *pixels;
+		gint w;
+		gint h;
+		gint stride;
+		gint y;
+
+		size.max_w = CLAMP(max_width, 1, 4096);
+		size.max_h = CLAMP(max_height, 1, 4096);
+		size.too_big = FALSE;
+		loader = gdk_pixbuf_loader_new_with_mime_type(mimetype, NULL);
+		if (loader == NULL)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "no decoder for this image type");
+			return NULL;
+		}
+		g_signal_connect(loader, "size-prepared", G_CALLBACK(on_decode_size), &size);
+		if (!gdk_pixbuf_loader_write_bytes(loader, data, NULL) || size.too_big)
+		{
+			(void)gdk_pixbuf_loader_close(loader, NULL);
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			                    size.too_big ? "the image is too large to show" : "the image could not be read");
+			return NULL;
+		}
+		if (!gdk_pixbuf_loader_close(loader, NULL) || size.too_big)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+		pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+		if (pixbuf == NULL)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+		/* never trust the loader with the cap: scale once more if needed */
+		w = gdk_pixbuf_get_width(pixbuf);
+		h = gdk_pixbuf_get_height(pixbuf);
+		if ((guint)w > size.max_w || (guint)h > size.max_h)
+		{
+			gdouble scale = MIN((gdouble)size.max_w / w, (gdouble)size.max_h / h);
+
+			w = MAX(1, (gint)(w * scale));
+			h = MAX(1, (gint)(h * scale));
+			rgba = gdk_pixbuf_scale_simple(pixbuf, w, h, GDK_INTERP_BILINEAR);
+		}
+		else
+			rgba = g_object_ref(pixbuf);
+		if (!gdk_pixbuf_get_has_alpha(rgba))
+		{
+			GdkPixbuf *with_alpha = gdk_pixbuf_add_alpha(rgba, FALSE, 0, 0, 0);
+
+			g_object_unref(rgba);
+			rgba = with_alpha;
+		}
+		if (rgba == NULL || gdk_pixbuf_get_bits_per_sample(rgba) != 8 || gdk_pixbuf_get_n_channels(rgba) != 4)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+		w = gdk_pixbuf_get_width(rgba);
+		h = gdk_pixbuf_get_height(rgba);
+		stride = gdk_pixbuf_get_rowstride(rgba);
+		pixels = gdk_pixbuf_read_pixels(rgba);
+		out = g_malloc((gsize)w * (gsize)h * 4);
+		for (y = 0; y < h; y++)
+			memcpy(out + (gsize)y * (gsize)w * 4, pixels + (gsize)y * (gsize)stride, (gsize)w * 4);
+		*width = (guint)w;
+		*height = (guint)h;
+		return g_bytes_new_take(out, (gsize)w * (gsize)h * 4);
+	}
+#else
+	(void)max_width;
+	(void)max_height;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+	                    "this build cannot decode images (built without gdk-pixbuf)");
+	return NULL;
+#endif
+}
+
 /* ── preparing an upload ─────────────────────────────────────────────── */
 
 void

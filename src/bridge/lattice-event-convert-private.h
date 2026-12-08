@@ -68,6 +68,12 @@ lattice_convert_clean_line(
 	guint        max_chars
 );
 
+G_GNUC_INTERNAL void
+lattice_convert_verification(
+	MatrixEvent      *event,
+	LatticeEventData *data
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_EVENT_CONVERT_PRIVATE_H */

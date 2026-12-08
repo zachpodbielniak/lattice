@@ -325,6 +325,18 @@ lattice_account_manager_get_notifier(
 	return self->notifier;
 }
 
+/*
+ * lattice_account_manager_get_secret_prompt_internal:
+ *
+ * The frontend's prompt (for user-interactive auth), or NULL.
+ */
+LatticeSecretPrompt *
+lattice_account_manager_get_secret_prompt_internal(
+	LatticeAccountManager *self
+){
+	return self->prompt;
+}
+
 /**
  * lattice_account_manager_set_secret_prompt:
  * @self: a #LatticeAccountManager
@@ -977,6 +989,7 @@ typedef struct
 	gchar       *base_url;
 	MatrixHttp  *http;
 	gchar      **flows;
+	GListModel  *idps;
 	MatrixLoginOidc *oidc;
 } ProbeData;
 
@@ -991,6 +1004,7 @@ probe_data_free(
 	g_free(probe->base_url);
 	g_clear_object(&probe->http);
 	g_strfreev(probe->flows);
+	g_clear_object(&probe->idps);
 	g_clear_object(&probe->oidc);
 	g_free(probe);
 }
@@ -1007,7 +1021,7 @@ probe_complete(
 	                      lattice_homeserver_new_internal(probe->base_url, probe->server_name,
 	                                                      (const gchar * const *)probe->flows, oidc,
 	                                                      oidc ? matrix_login_oidc_get_account_management_uri(probe->oidc)
-	                                                           : NULL),
+	                                                           : NULL, probe->idps),
 	                      g_object_unref);
 	g_object_unref(task);
 }
@@ -1023,6 +1037,41 @@ on_probe_oidc(
 	/* no metadata (or none usable with PKCE S256): no OIDC button */
 	probe_complete(G_TASK(user_data),
 	               matrix_login_oidc_discover_finish(MATRIX_LOGIN_OIDC(source), result, &error));
+}
+
+static void
+probe_oidc(
+	GTask *task
+){
+	ProbeData *probe;
+
+	probe = g_task_get_task_data(task);
+	probe->oidc = matrix_login_oidc_new("http://127.0.0.1/", "lattice", "https://gitlab.com/zachpodbielniak/lattice");
+	matrix_login_oidc_discover_async(probe->oidc, probe->http, g_task_get_cancellable(task), on_probe_oidc, task);
+}
+
+static void
+on_probe_idps(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	ProbeData *probe;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GError) error = NULL;
+	guint status;
+
+	task = G_TASK(user_data);
+	probe = g_task_get_task_data(task);
+	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (node != NULL)
+	{
+		g_autofree gchar *text = json_to_string(node, FALSE);
+
+		probe->idps = lattice_identity_providers_parse(text);
+	}
+	probe_oidc(task);
 }
 
 static void
@@ -1046,8 +1095,14 @@ on_probe_flows(
 		g_object_unref(task);
 		return;
 	}
-	probe->oidc = matrix_login_oidc_new("http://127.0.0.1/", "lattice", "https://gitlab.com/zachpodbielniak/lattice");
-	matrix_login_oidc_discover_async(probe->oidc, probe->http, g_task_get_cancellable(task), on_probe_oidc, task);
+	if (g_strv_contains((const gchar * const *)probe->flows, "m.login.sso"))
+	{
+		/* matrix-glib reports flow types only; the providers are in the body */
+		matrix_http_request_async(probe->http, "GET", "/_matrix/client/v3/login", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
+		                          g_task_get_cancellable(task), on_probe_idps, task);
+		return;
+	}
+	probe_oidc(task);
 }
 
 /* The base URL is known: check it speaks Matrix, then read its flows. */

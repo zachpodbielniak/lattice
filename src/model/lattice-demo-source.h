@@ -82,6 +82,13 @@ lattice_demo_source_attach(
 	LatticeChatController *controller
 );
 
+GBytes *
+lattice_demo_source_get_media(
+	LatticeDemoSource  *self,
+	const gchar        *mxc_uri,
+	GError            **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_DEMO_SOURCE_H */

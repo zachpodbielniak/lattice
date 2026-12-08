@@ -27,6 +27,7 @@ typedef struct _LatticeAccount          LatticeAccount;
 typedef struct _LatticeAccountManager   LatticeAccountManager;
 typedef struct _LatticeNotifier         LatticeNotifier;
 typedef struct _LatticeRoom             LatticeRoom;
+typedef struct _LatticeSecurityCenter   LatticeSecurityCenter;
 
 G_END_DECLS
 

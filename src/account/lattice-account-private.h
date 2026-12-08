@@ -31,13 +31,19 @@ lattice_homeserver_new_internal(
 	const gchar         *server_name,
 	const gchar * const *flows,
 	gboolean             oidc,
-	const gchar         *account_management_uri
+	const gchar         *account_management_uri,
+	GListModel          *idps
 );
 
 /* ── LatticeAccountManager ───────────────────────────────────────────── */
 
 G_GNUC_INTERNAL MatrixSecretStore *
 lattice_account_manager_get_secret_store_internal(
+	LatticeAccountManager *self
+);
+
+G_GNUC_INTERNAL LatticeSecretPrompt *
+lattice_account_manager_get_secret_prompt_internal(
 	LatticeAccountManager *self
 );
 
@@ -80,6 +86,11 @@ lattice_account_new_internal(
 
 G_GNUC_INTERNAL MatrixClient *
 lattice_account_get_client_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL MatrixCryptoMachine *
+lattice_account_get_crypto_internal(
 	LatticeAccount *self
 );
 

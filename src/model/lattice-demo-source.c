@@ -15,6 +15,11 @@
  * user's), an image with a BlurHash, a file, an emote, notices, a code
  * block, a big-emoji message, a message from an unverified device, the
  * unread marker, read receipts and a local echo that failed to send.
+ * The direct chat with Bob shows the end-to-end encryption rows: a
+ * message that could not be decrypted, an identity-reset warning, and a
+ * composer that asks before sending to his unverified session.  Room and
+ * member shields, avatars and image thumbnails (generated here, PNG) come
+ * from the same place real rooms take them.
  *
  * It also plays the server for LatticeChatController::outgoing:
  * a message is confirmed after LATTICE_DEMO_ACK_DELAY_MS (its local echo
@@ -25,21 +30,34 @@
 #include "lattice.h"
 #include "account/lattice-account-private.h"
 
+#include <math.h>
 #include <string.h>
+
+#ifdef LATTICE_HAVE_PIXBUF
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#endif
 
 typedef struct
 {
-	const gchar *id;
-	const gchar *name;
+	const gchar       *id;
+	const gchar       *name;
+	const gchar       *avatar;
+	LatticeTrustLevel  trust;
 } DemoUser;
 
-static const DemoUser user_you = { LATTICE_DEMO_OWN_USER_ID, "You" };
-static const DemoUser user_alice = { "@alice:lattice.demo", "Alice Chen" };
-static const DemoUser user_bob = { "@bob:matrix.org", "Bob Martin" };
-static const DemoUser user_carol = { "@carol:lattice.demo", "Carol Diaz" };
-static const DemoUser user_dana = { "@dana:lattice.demo", "Dana Kim" };
-static const DemoUser user_ci = { "@ci-bot:lattice.demo", "CI Bot" };
-static const DemoUser user_eve = { "@eve:matrix.org", "Eve Novak" };
+static const DemoUser user_you = { LATTICE_DEMO_OWN_USER_ID, "You", NULL, LATTICE_TRUST_LEVEL_VERIFIED };
+static const DemoUser user_alice = { "@alice:lattice.demo", "Alice Chen", "mxc://lattice.demo/avatar-alice",
+                                     LATTICE_TRUST_LEVEL_VERIFIED };
+static const DemoUser user_bob = { "@bob:matrix.org", "Bob Martin", "mxc://lattice.demo/avatar-bob",
+                                   LATTICE_TRUST_LEVEL_IDENTITY_CHANGED };
+static const DemoUser user_carol = { "@carol:lattice.demo", "Carol Diaz", "mxc://lattice.demo/avatar-carol",
+                                     LATTICE_TRUST_LEVEL_VERIFIED };
+static const DemoUser user_dana = { "@dana:lattice.demo", "Dana Kim", NULL, LATTICE_TRUST_LEVEL_UNVERIFIED };
+static const DemoUser user_ci = { "@ci-bot:lattice.demo", "CI Bot", NULL, LATTICE_TRUST_LEVEL_NONE };
+static const DemoUser user_eve = { "@eve:matrix.org", "Eve Novak", NULL, LATTICE_TRUST_LEVEL_NONE };
+
+/* The demo DM whose composer asks before sending (Bob's new session). */
+#define DEMO_UNVERIFIED_ROOM "!dm-bob:lattice.demo"
 
 /* The woltapp/blurhash reference hashes: valid, and pleasant to look at. */
 #define DEMO_BLURHASH_A "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
@@ -86,7 +104,7 @@ message(
 	LatticeEventData *data;
 
 	data = lattice_event_data_new(event_id, who->id, ts, kind);
-	lattice_event_data_set_sender_profile(data, who->name, NULL);
+	lattice_event_data_set_sender_profile(data, who->name, who->avatar);
 	if (markdown != NULL)
 	{
 		g_autofree gchar *body = NULL;
@@ -155,8 +173,10 @@ add_room(
 	store = g_list_store_new(LATTICE_TYPE_MEMBER);
 	for (i = 0; members[i] != NULL; i++)
 	{
-		g_autoptr(LatticeMember) m = lattice_member_new(members[i]->id, members[i]->name, NULL);
+		g_autoptr(LatticeMember) m = lattice_member_new(members[i]->id, members[i]->name, members[i]->avatar);
 
+		if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
+			lattice_member_set_trust(m, members[i]->trust);
 		g_list_store_append(store, m);
 	}
 	g_hash_table_insert(self->members, g_strdup(room_id), store);
@@ -214,7 +234,8 @@ fill_showcase(
 
 	tl = add_room(self, LATTICE_DEMO_ROOM_ID, "Lattice Dev", "#lattice-dev:lattice.demo",
 	              "Building a library-first Matrix client \xc2\xb7 gnu89, GTK4, ncurses",
-	              LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_FAVOURITE, members);
+	              LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_FAVOURITE | LATTICE_ROOM_FLAGS_UNVERIFIED,
+	              members);
 
 	/* yesterday evening */
 	post(tl, message("$dev-01", &user_alice, yesterday, LATTICE_TIMELINE_ITEM_KIND_TEXT,
@@ -320,7 +341,7 @@ fill_rooms(
 	const gint64 min = 60 * 1000;
 
 	tl = add_room(self, "!dm-alice:lattice.demo", "Alice Chen", NULL, NULL,
-	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED, dm_alice);
+	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_VERIFIED, dm_alice);
 	post(tl, message("$a-1", &user_you, yesterday - 30 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Did the theme refactor land?", TRUE));
 	post(tl, message("$a-2", &user_alice, today + span * 60 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
@@ -348,13 +369,40 @@ fill_rooms(
 	publish_room(self, "!hq:matrix.org", today + span * 45 / 100,
 	             "Eve Novak: you were asking about MSC4186, this thread is for you", 12, 1);
 
-	tl = add_room(self, "!dm-bob:lattice.demo", "Bob Martin", NULL, NULL,
-	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED, dm_bob);
+	tl = add_room(self, DEMO_UNVERIFIED_ROOM, "Bob Martin", NULL, NULL,
+	              LATTICE_ROOM_FLAGS_DM | LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_UNVERIFIED |
+	              LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, dm_bob);
 	post(tl, message("$b-1", &user_bob, yesterday - 300 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Sent you the keyboard layout file", TRUE));
 	post(tl, message("$b-2", &user_you, yesterday - 290 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Got it, thanks!", TRUE));
-	publish_room(self, "!dm-bob:lattice.demo", yesterday - 290 * min, "You: Got it, thanks!", 0, 0);
+	{
+		LatticeEventData *data;
+
+		/* a message whose key never arrived */
+		data = message("$b-3", &user_bob, yesterday - 200 * min, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE,
+		               NULL, TRUE);
+		lattice_event_data_set_body(data, "Unable to decrypt this message", NULL);
+		lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_UNDECRYPTABLE);
+		lattice_event_data_set_verification_detail(data, "The sender did not share the key with this session "
+		                                                 "(it may not be verified)");
+		post(tl, data);
+
+		/* then Bob reset his identity on a new phone */
+		data = lattice_event_data_new("$lattice.identity.demo", user_bob.id, yesterday - 120 * min,
+		                              LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING);
+		lattice_event_data_set_sender_profile(data, user_bob.name, user_bob.avatar);
+		lattice_event_data_set_body(data, "Bob Martin's encryption identity changed. You had verified them: "
+		                                  "verify them again before trusting new messages.", NULL);
+		lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_NONE);
+		post(tl, data);
+
+		data = message("$b-4", &user_bob, yesterday - 110 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+		               "New phone, who dis ð±", TRUE);
+		data->verification = LATTICE_VERIFICATION_UNVERIFIED;
+		post(tl, data);
+	}
+	publish_room(self, DEMO_UNVERIFIED_ROOM, yesterday - 110 * min, "Bob Martin: New phone, who dis", 0, 0);
 
 	tl = add_room(self, "!gtk:lattice.demo", "GTK Developers", "#gtk:lattice.demo", "GTK4 and libadwaita",
 	              LATTICE_ROOM_FLAGS_INVITE, gtk);
@@ -674,5 +722,161 @@ lattice_demo_source_attach(
 	if (room != NULL)
 		lattice_chat_controller_set_encrypted(controller, (room->flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
 	lattice_chat_controller_set_own_name(controller, user_you.name);
+	if (g_strcmp0(lattice_chat_controller_get_room_id(controller), DEMO_UNVERIFIED_ROOM) == 0)
+		lattice_chat_controller_set_unverified(controller, "@bob:matrix.org|BOBPHONE2",
+		                                       "1 session in this room is not verified: Bob Martin (1). "
+		                                       "Send anyway, or verify first?");
 	g_signal_connect_object(controller, "outgoing", G_CALLBACK(on_outgoing), self, 0);
+}
+
+#ifdef LATTICE_HAVE_PIXBUF
+/* A small scene: sky, sun, two ridges, a lake (the demo "screenshot"). */
+static void
+paint_scene(
+	guint8 *px,
+	gint    w,
+	gint    h,
+	gint    stride
+){
+	gint x;
+	gint y;
+
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+		{
+			gdouble fx = (gdouble)x / w;
+			gdouble fy = (gdouble)y / h;
+			gdouble r = 255 * (0.98 - 0.45 * fy);
+			gdouble g = 255 * (0.62 - 0.25 * fy + 0.2 * fx * fy);
+			gdouble b = 255 * (0.45 + 0.35 * fy);
+			gdouble sun = hypot(fx - 0.7, fy - 0.33);
+			gdouble ridge1 = 0.55 + 0.08 * sin(fx * 9.0) + 0.04 * sin(fx * 23.0);
+			gdouble ridge2 = 0.68 + 0.05 * sin(fx * 5.0 + 1.0) + 0.03 * sin(fx * 17.0);
+			guint8 *p = px + y * stride + x * 4;
+
+			if (sun < 0.09)
+			{
+				r = 255;
+				g = 236;
+				b = 170;
+			}
+			if (fy > ridge1)
+			{
+				r = 72 + 30 * fx;
+				g = 62;
+				b = 110;
+			}
+			if (fy > ridge2)
+			{
+				r = 40;
+				g = 44 + 20 * fx;
+				b = 78;
+			}
+			if (fy > 0.84)
+			{
+				r = 60 + 40 * sin(fx * 40.0 + fy * 30.0) * 0.3;
+				g = 110;
+				b = 160 + 30 * fy;
+			}
+			p[0] = (guint8)CLAMP(r, 0, 255);
+			p[1] = (guint8)CLAMP(g, 0, 255);
+			p[2] = (guint8)CLAMP(b, 0, 255);
+			p[3] = 255;
+		}
+}
+
+/* An avatar: a soft two-colour gradient with a ring, seeded by @seed. */
+static void
+paint_avatar(
+	guint8 *px,
+	gint    w,
+	gint    h,
+	gint    stride,
+	guint   seed
+){
+	static const guint8 palette[][6] = {
+		{ 245, 169, 127, 203, 100, 160 },
+		{ 116, 199, 236, 30, 102, 245 },
+		{ 166, 227, 161, 64, 160, 43 },
+	};
+	const guint8 *c;
+	gint x;
+	gint y;
+
+	c = palette[seed % G_N_ELEMENTS(palette)];
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w; x++)
+		{
+			gdouble t = ((gdouble)x + y) / (w + h);
+			gdouble d = hypot((gdouble)x / w - 0.5, (gdouble)y / h - 0.38);
+			guint8 *p = px + y * stride + x * 4;
+			gdouble k = (d < 0.18) ? 1.25 : ((y > h * 0.62 && fabs((gdouble)x / w - 0.5) < 0.32) ? 1.2 : 1.0);
+
+			p[0] = (guint8)CLAMP((c[0] * (1 - t) + c[3] * t) * k, 0, 255);
+			p[1] = (guint8)CLAMP((c[1] * (1 - t) + c[4] * t) * k, 0, 255);
+			p[2] = (guint8)CLAMP((c[2] * (1 - t) + c[5] * t) * k, 0, 255);
+			p[3] = 255;
+		}
+}
+#endif
+
+/**
+ * lattice_demo_source_get_media:
+ * @self: a #LatticeDemoSource
+ * @mxc_uri: an `mxc://lattice.demo/...` address from the demo
+ * @error: return location for a #GError
+ *
+ * The demo's media, generated on the spot as PNG: the image in the
+ * showcase room and the avatars.  Unknown addresses fail with
+ * %LATTICE_ERROR_NOT_FOUND; without gdk-pixbuf every address does
+ * (%LATTICE_ERROR_NOT_SUPPORTED).
+ *
+ * Returns: (transfer full): PNG bytes, or %NULL
+ */
+GBytes *
+lattice_demo_source_get_media(
+	LatticeDemoSource  *self,
+	const gchar        *mxc_uri,
+	GError            **error
+){
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	g_return_val_if_fail(mxc_uri != NULL, NULL);
+#ifdef LATTICE_HAVE_PIXBUF
+	{
+		g_autoptr(GdkPixbuf) pixbuf = NULL;
+		gchar *buffer;
+		gsize size;
+		gint w;
+		gint h;
+		guint seed;
+
+		if (g_strcmp0(mxc_uri, "mxc://lattice.demo/timeline-redesign") == 0)
+		{
+			w = 800;
+			h = 500;
+			seed = 0;
+		}
+		else if (g_str_has_prefix(mxc_uri, "mxc://lattice.demo/avatar-"))
+		{
+			w = h = 96;
+			seed = (guint)g_str_hash(mxc_uri);
+		}
+		else
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the demo has no such media");
+			return NULL;
+		}
+		pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, w, h);
+		if (w == 800)
+			paint_scene(gdk_pixbuf_get_pixels(pixbuf), w, h, gdk_pixbuf_get_rowstride(pixbuf));
+		else
+			paint_avatar(gdk_pixbuf_get_pixels(pixbuf), w, h, gdk_pixbuf_get_rowstride(pixbuf), seed);
+		if (!gdk_pixbuf_save_to_buffer(pixbuf, &buffer, &size, "png", error, NULL))
+			return NULL;
+		return g_bytes_new_take(buffer, size);
+	}
+#else
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "this build cannot make images");
+	return NULL;
+#endif
 }
