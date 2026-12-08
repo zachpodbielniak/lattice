@@ -437,10 +437,11 @@ draw_security(
 		glong len;
 		glong k;
 
-		masked = (self->sec_edit != TUI_SEC_EDIT_RENAME);
+		masked = (self->sec_edit != TUI_SEC_EDIT_RENAME && self->sec_edit != TUI_SEC_EDIT_FINGERPRINT);
 		label = (self->sec_edit == TUI_SEC_EDIT_RECOVERY_KEY) ? "Recovery key:"
 		        : (self->sec_edit == TUI_SEC_EDIT_PASSPHRASE) ? "Passphrase:"
-		        : (self->sec_edit == TUI_SEC_EDIT_SETUP_PASSPHRASE) ? "Passphrase (optional, Enter):" : "New name:";
+		        : (self->sec_edit == TUI_SEC_EDIT_SETUP_PASSPHRASE) ? "Passphrase (optional, Enter):"
+		        : (self->sec_edit == TUI_SEC_EDIT_FINGERPRINT) ? "Its fingerprint:" : "New name:";
 		len = g_utf8_strlen(self->ov_edit->str, -1);
 		if (masked)
 			for (k = 0; k < len; k++)
@@ -458,7 +459,7 @@ draw_security(
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status != NULL ? self->ov_status
 		                      : lattice_security_center_get_status_text(s), A_NORMAL, PAIR_POPUP);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing ? "Enter confirm \xc2\xb7 Esc cancel"
-	                      : "j/k \xc2\xb7 v verify \xc2\xb7 n rename \xc2\xb7 d sign out \xc2\xb7 u/p key/passphrase "
+	                      : "j/k \xc2\xb7 v verify \xc2\xb7 f fingerprint \xc2\xb7 B block \xc2\xb7 n rename \xc2\xb7 d sign out \xc2\xb7 u/p key/passphrase "
 	                        "\xc2\xb7 R restore \xc2\xb7 b backup \xc2\xb7 s/X recovery \xc2\xb7 o offline \xc2\xb7 L link device "
 	                        "\xc2\xb7 M account \xc2\xb7 Esc", A_NORMAL, PAIR_POPUP_DIM);
 }
@@ -676,6 +677,20 @@ security_edit_key(
 			lattice_security_center_rename_device_async(self->security, self->sec_device, self->ov_edit->str, NULL,
 			                                            on_op, g_object_ref(self));
 		break;
+	case TUI_SEC_EDIT_FINGERPRINT:
+	{
+		g_autoptr(GError) error = NULL;
+
+		/* only an exact match verifies, on this device only */
+		if (self->sec_device == NULL ||
+		    !lattice_security_center_verify_device_manually(self->security,
+		                                                    lattice_security_center_get_user_id(self->security),
+		                                                    self->sec_device, self->ov_edit->str, &error))
+			set_ov_status(self, error != NULL ? error->message : "no session selected");
+		else
+			set_ov_status(self, "Verified on this device");
+		break;
+	}
 	case TUI_SEC_EDIT_NONE:
 	default:
 		break;
@@ -826,6 +841,28 @@ security_key(
 			g_free(self->sec_device);
 			self->sec_device = g_strdup(lattice_device_get_device_id(device));
 			start_edit(self, TUI_SEC_EDIT_RENAME, label);
+		}
+		break;
+	case 'f':
+		/* verify by fingerprint: type what the other session shows */
+		if (device != NULL && !lattice_device_get_is_current(device))
+		{
+			g_free(self->sec_device);
+			self->sec_device = g_strdup(lattice_device_get_device_id(device));
+			start_edit(self, TUI_SEC_EDIT_FINGERPRINT, NULL);
+		}
+		break;
+	case 'B':
+		if (device != NULL && !lattice_device_get_is_current(device))
+		{
+			g_autoptr(GError) error = NULL;
+
+			if (!lattice_security_center_block_device(self->security, lattice_device_get_user_id(device),
+			                                          lattice_device_get_device_id(device),
+			                                          !lattice_device_get_blocked(device), &error))
+				set_ov_status(self, error->message);
+			else
+				set_ov_status(self, lattice_device_get_blocked(device) ? "Unblocked" : "Blocked: it gets no keys");
 		}
 		break;
 	case 'd':

@@ -1464,6 +1464,95 @@ test_demo_security(void)
 	g_object_unref(result);
 }
 
+/*
+ * Manual local trust: alice marks bob's session verified by typing its
+ * fingerprint (grouped, with spaces), a wrong one changes nothing, and
+ * she can block it and take that back; her own session is refused.
+ */
+static void
+test_manual_trust(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *wrong = NULL;
+	g_autofree gchar *right = NULL;
+	g_autofree gchar *bob_device = NULL;
+	Party *alice;
+	Party *bob;
+	GListModel *devices;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	devices = lattice_security_center_get_devices(alice->security, TH_BOB);
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
+
+		bob_device = g_strdup(lattice_device_get_device_id(device));
+		right = g_strdup(lattice_device_get_fingerprint(device));
+		g_assert_nonnull(right);
+		g_assert_false(lattice_device_get_locally_verified(device));
+	}
+	wrong = g_strdup(right);
+	wrong[0] = (wrong[0] == 'A') ? 'B' : 'A';
+
+	/* a wrong fingerprint: refused, nothing changes */
+	g_assert_false(lattice_security_center_verify_device_manually(alice->security, TH_BOB, bob_device, wrong, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_false(lattice_security_center_verify_device_manually(alice->security, TH_BOB, bob_device, "", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
+
+		g_assert_false(lattice_device_get_locally_verified(device));
+	}
+
+	/* the right one, as shown (groups of four with spaces) */
+	g_assert_true(lattice_security_center_verify_device_manually(alice->security, TH_BOB, bob_device, right, &error));
+	g_assert_no_error(error);
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
+
+		g_assert_true(lattice_device_get_locally_verified(device));
+	}
+
+	/* blocked, then unblocked */
+	g_assert_true(lattice_security_center_block_device(alice->security, TH_BOB, bob_device, TRUE, &error));
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
+
+		g_assert_true(lattice_device_get_blocked(device));
+		g_assert_false(lattice_device_get_locally_verified(device));
+	}
+	g_assert_true(lattice_security_center_block_device(alice->security, TH_BOB, bob_device, FALSE, &error));
+	{
+		g_autoptr(LatticeDevice) device = g_list_model_get_item(devices, 0);
+
+		g_assert_false(lattice_device_get_blocked(device));
+	}
+
+	/* not for the own session, nor an unknown one */
+	g_assert_false(lattice_security_center_block_device(alice->security, TH_ALICE,
+	                                                    lattice_security_center_get_device_id(alice->security), TRUE,
+	                                                    &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_security_center_block_device(alice->security, TH_BOB, "NOSUCH", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 int
 main(
 	int    argc,
@@ -1472,6 +1561,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/e2ee/lifecycle", test_lifecycle);
 	g_test_add_func("/e2ee/send-receive-policy", test_send_receive_policy);
+	g_test_add_func("/e2ee/manual-trust", test_manual_trust);
 	g_test_add_func("/e2ee/late-key-rerender", test_late_key_rerender);
 	g_test_add_func("/e2ee/sas", test_sas);
 	g_test_add_func("/e2ee/sas-mismatch", test_sas_mismatch);

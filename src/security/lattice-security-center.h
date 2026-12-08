@@ -267,6 +267,24 @@ lattice_security_center_verify_device(
 	GError                **error
 );
 
+gboolean
+lattice_security_center_verify_device_manually(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	const gchar            *fingerprint,
+	GError                **error
+);
+
+gboolean
+lattice_security_center_block_device(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	gboolean                blocked,
+	GError                **error
+);
+
 LatticeVerificationSession *
 lattice_security_center_verify_user(
 	LatticeSecurityCenter  *self,

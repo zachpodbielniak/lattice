@@ -292,4 +292,3 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 
 - A finer restore progress than "running / done" (matrix-glib reports the count at the end).
 - Sign in with QR tested against the in-process mock only (not yet Element X or a live MAS with MSC4388).
-- Manual local trust (verify or block a session by comparing fingerprints, without SAS).

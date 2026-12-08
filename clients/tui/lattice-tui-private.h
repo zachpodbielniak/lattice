@@ -113,7 +113,8 @@ typedef enum
 	TUI_SEC_EDIT_PASSPHRASE,
 	TUI_SEC_EDIT_SETUP_PASSPHRASE,
 	TUI_SEC_EDIT_RENAME,
-	TUI_SEC_EDIT_QR_PATH     /* the verification overlay: an image of the other side's code */
+	TUI_SEC_EDIT_QR_PATH,    /* the verification overlay: an image of the other side's code */
+	TUI_SEC_EDIT_FINGERPRINT /* manual trust: the fingerprint the other session shows */
 } TuiSecEdit;
 
 /* Where the login screen is. */

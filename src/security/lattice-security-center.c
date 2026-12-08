@@ -2513,6 +2513,139 @@ lattice_security_center_verify_device(
 	return g_object_ref(track_session(self, request));
 }
 
+/* ── manual local trust (no SAS: comparing fingerprints) ─────────────── */
+
+/* A key as typed or pasted: spaces, tabs and line breaks dropped. */
+static gchar *
+squeeze_key(
+	const gchar *typed
+){
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = typed; p != NULL && *p != '\0' && out->len < 128; p++)
+		if (!g_ascii_isspace(*p))
+			g_string_append_c(out, *p);
+	return g_string_free(out, FALSE);
+}
+
+/* The other session, ready for a local decision; NULL with an error. */
+static MatrixDevice *
+trust_target(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	GError                **error
+){
+	MatrixDevice *device;
+
+	if (self->demo || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "end-to-end encryption is not running for this account");
+		return NULL;
+	}
+	if (user_id == NULL || device_id == NULL ||
+	    (g_strcmp0(user_id, self->user_id) == 0 && g_strcmp0(device_id, self->device_id) == 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not another session");
+		return NULL;
+	}
+	device = matrix_crypto_machine_get_device(self->machine, user_id, device_id);
+	if (device == NULL || matrix_device_get_ed25519_key(device) == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that session has published no keys");
+		return NULL;
+	}
+	return device;
+}
+
+/**
+ * lattice_security_center_verify_device_manually:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: the session's owner
+ * @device_id: the session
+ * @fingerprint: the fingerprint the user read on that session (its
+ *   Ed25519 key; spaces and line breaks are ignored)
+ * @error: return location for a #GError
+ *
+ * Marks a session verified on this device only, without emoji or QR:
+ * the user compared the fingerprint the other session shows with what
+ * they typed or pasted here.  The comparison is constant-time and the
+ * key must match exactly (%LATTICE_ERROR_DENIED otherwise; nothing
+ * changes).  The decision is local (matrix-glib keeps it, never uploads
+ * it) and does not cross-sign anything.
+ *
+ * Returns: %TRUE when the session is now locally verified
+ */
+gboolean
+lattice_security_center_verify_device_manually(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	const gchar            *fingerprint,
+	GError                **error
+){
+	MatrixDevice *device;
+	g_autofree gchar *typed = NULL;
+	const gchar *key;
+	gsize len;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	device = trust_target(self, user_id, device_id, error);
+	if (device == NULL)
+		return FALSE;
+	key = matrix_device_get_ed25519_key(device);
+	typed = squeeze_key(fingerprint);
+	len = strlen(key);
+	if (strlen(typed) != len || !matrix_secure_equal(typed, key, len))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "the fingerprint does not match that session's: it was not verified");
+		return FALSE;
+	}
+	if (!matrix_crypto_machine_set_device_local_trust(self->machine, user_id, device_id,
+	                                                  MATRIX_DEVICE_LOCAL_TRUST_VERIFIED, error))
+		return FALSE;
+	rebuild_devices(self, user_id);
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+	return TRUE;
+}
+
+/**
+ * lattice_security_center_block_device:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: the session's owner
+ * @device_id: the session
+ * @blocked: block it, or take the local decision back
+ * @error: return location for a #GError
+ *
+ * Blocks a session on this device: it never receives room keys from
+ * here and its messages are never shown as verified.  %FALSE for
+ * @blocked clears the local decision (blocked or manually verified).
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_security_center_block_device(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	gboolean                blocked,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	if (trust_target(self, user_id, device_id, error) == NULL)
+		return FALSE;
+	if (!matrix_crypto_machine_set_device_local_trust(self->machine, user_id, device_id,
+	                                                  blocked ? MATRIX_DEVICE_LOCAL_TRUST_BLOCKED
+	                                                          : MATRIX_DEVICE_LOCAL_TRUST_UNSET, error))
+		return FALSE;
+	rebuild_devices(self, user_id);
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+	return TRUE;
+}
+
 /**
  * lattice_security_center_verify_user:
  * @self: a #LatticeSecurityCenter

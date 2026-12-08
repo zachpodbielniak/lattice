@@ -1085,6 +1085,73 @@ on_device_verify(
 	              g_object_get_data(G_OBJECT(button), "lattice-device"));
 }
 
+/* ── manual trust: compare fingerprints, or block ───────────────────── */
+
+static void
+on_fingerprint_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	SecurityView *view = user_data;
+	GtkWidget *entry = g_object_get_data(G_OBJECT(dialog), "lattice-entry");
+	g_autoptr(GError) error = NULL;
+
+	if (g_strcmp0(response, "verify") != 0)
+		return;
+	if (!lattice_security_center_verify_device_manually(view->security,
+	                                                    lattice_security_center_get_user_id(view->security),
+	                                                    g_object_get_data(G_OBJECT(dialog), "lattice-device"),
+	                                                    gtk_editable_get_text(GTK_EDITABLE(entry)), &error))
+		lattice_gtk_toast(view->backend, error->message);
+	else
+		lattice_gtk_toast(view->backend, "Verified on this device");
+	queue_rebuild(view);
+}
+
+/* "Verify by fingerprint…": the user types what the other session shows. */
+static void
+on_device_fingerprint(
+	GtkButton *button,
+	gpointer   user_data
+){
+	SecurityView *view = user_data;
+	AdwDialog *dialog;
+	GtkWidget *entry;
+
+	dialog = adw_alert_dialog_new("Verify by fingerprint",
+	                              "On the other session, open its security settings and read its fingerprint "
+	                              "(its key). Type or paste it here: only an exact match verifies it, on this "
+	                              "device only.");
+	entry = gtk_entry_new();
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "abcd efgh ijkl â¦");
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), entry);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "verify", "Verify", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "verify", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_object_set_data(G_OBJECT(dialog), "lattice-entry", entry);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-device",
+	                       g_strdup(g_object_get_data(G_OBJECT(button), "lattice-device")), g_free);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_fingerprint_response), view);
+	adw_dialog_present(dialog, view->backend->window);
+}
+
+static void
+on_device_block(
+	GtkButton *button,
+	gpointer   user_data
+){
+	SecurityView *view = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean blocked = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "lattice-blocked"));
+
+	if (!lattice_security_center_block_device(view->security, lattice_security_center_get_user_id(view->security),
+	                                          g_object_get_data(G_OBJECT(button), "lattice-device"), !blocked,
+	                                          &error))
+		lattice_gtk_toast(view->backend, error->message);
+	queue_rebuild(view);
+}
+
 static void
 on_rename_response(
 	AdwAlertDialog *dialog,
@@ -1507,6 +1574,20 @@ security_rebuild(
 			button = row_button(row, "Verify", "suggested-action", G_CALLBACK(on_device_verify), view);
 			g_object_set_data_full(G_OBJECT(button), "lattice-device", g_strdup(lattice_device_get_device_id(device)),
 			                       g_free);
+			button = icon_button(row, "fingerprint-symbolic", "Verify by fingerprint\xe2\x80\xa6",
+			                     G_CALLBACK(on_device_fingerprint), view);
+			g_object_set_data_full(G_OBJECT(button), "lattice-device", g_strdup(lattice_device_get_device_id(device)),
+			                       g_free);
+		}
+		if (!lattice_device_get_is_current(device) && lattice_device_get_has_keys(device))
+		{
+			button = icon_button(row, lattice_device_get_blocked(device) ? "action-unavailable-symbolic"
+			                                                             : "dialog-error-symbolic",
+			                     lattice_device_get_blocked(device) ? "Unblock" : "Block (never share keys with it)",
+			                     G_CALLBACK(on_device_block), view);
+			g_object_set_data_full(G_OBJECT(button), "lattice-device", g_strdup(lattice_device_get_device_id(device)),
+			                       g_free);
+			g_object_set_data(G_OBJECT(button), "lattice-blocked", GINT_TO_POINTER(lattice_device_get_blocked(device)));
 		}
 		button = icon_button(row, "document-edit-symbolic", "Rename", G_CALLBACK(on_device_rename), view);
 		g_object_set_data_full(G_OBJECT(button), "lattice-device", g_strdup(lattice_device_get_device_id(device)),

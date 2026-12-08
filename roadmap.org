@@ -88,7 +88,7 @@ Remaining:
 - [X] Sign in with QR (MSC4108): "Link a new device" and "Sign in with QR" with the check code, the consent page through =open-uri=, offered only when the server supports device authorization; the terminal draws the code in half blocks.
 - [X] Account administration: email addresses (3PIDs), password change, deactivation behind the typed user id; identity providers from =matrix_login_flows_fetch_async()=.
 - [ ] Restore progress finer than running/done (needs matrix-glib to report it).
-- [ ] Manual local trust (verify or block by fingerprint).
+- [X] Manual local trust: =lattice_security_center_verify_device_manually()= (the fingerprint the other session shows, typed or pasted, compared in constant time; an exact match only) and =_block_device()=; GTK "Verify by fingerprint…" and Block in Security & Privacy, =f= and =B= in the terminal.
 - [ ] The SQLCipher/libsqlite3 symbol clash fixed in matrix-glib's packaging (the binary links matrix-glib first as a workaround).
 
 * DONE Chat export and CI
