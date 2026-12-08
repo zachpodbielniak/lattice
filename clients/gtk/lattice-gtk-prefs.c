@@ -617,6 +617,7 @@ lattice_gtk_prefs_new(
 ){
 	AdwPreferencesDialog *dialog;
 	AdwPreferencesPage *current_page;
+	AdwPreferencesPage *notifications_page;
 	AdwPreferencesGroup *group;
 	Prefs *prefs;
 	guint i;
@@ -627,6 +628,7 @@ lattice_gtk_prefs_new(
 	prefs->self = self;
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-prefs", prefs, g_free);
 	current_page = NULL;
+	notifications_page = NULL;
 	group = NULL;
 	n = lattice_config_schema_get_n_options();
 	for (i = 0; i < n; i++)
@@ -649,6 +651,8 @@ lattice_gtk_prefs_new(
 				adw_preferences_page_set_icon_name(current_page, icon);
 				adw_preferences_page_set_name(current_page, opt->key);
 				adw_preferences_dialog_add(dialog, current_page);
+				if (g_strcmp0(opt->key, "notifications") == 0)
+					notifications_page = current_page;
 			}
 			group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
 			adw_preferences_group_set_title(group, name != NULL ? name : title);
@@ -671,6 +675,9 @@ lattice_gtk_prefs_new(
 				adw_preferences_group_add(group, row);
 		}
 	}
+	/* the account's push rules, below the notifications.* options */
+	if (notifications_page != NULL)
+		lattice_gtk_notifications_add_groups(self, notifications_page);
 	if (page != NULL)
 		adw_preferences_dialog_set_visible_page_name(dialog, page);
 	return ADW_DIALOG(dialog);

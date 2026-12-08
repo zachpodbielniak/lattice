@@ -93,7 +93,10 @@ typedef enum
 	TUI_OVERLAY_SECURITY,
 	TUI_OVERLAY_VERIFY,
 	TUI_OVERLAY_SEND_CONFIRM,
-	TUI_OVERLAY_EXPORT_CONFIRM
+	TUI_OVERLAY_EXPORT_CONFIRM,
+	TUI_OVERLAY_NOTIFICATIONS,
+	TUI_OVERLAY_QR_LOGIN,          /* sign in with QR (lattice-tui-qr-login.c) */
+	TUI_OVERLAY_ACCOUNT_ADMIN       /* account settings (lattice-tui-qr-login.c) */
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -356,6 +359,53 @@ lattice_tui_draw_box(
 	gint              *h,
 	gint              *w,
 	const gchar       *title
+);
+
+/* lattice-tui-notifications.c */
+void
+lattice_tui_notifications_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_notifications_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_notifications_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+/* lattice-tui-qr-login.c */
+void
+lattice_tui_link_device_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_qr_sign_in_open(
+	LatticeTuiBackend *self,
+	const gchar       *base_url
+);
+
+void
+lattice_tui_account_admin_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_qr_login_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_qr_login_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 /* lattice-tui-overlay.c */

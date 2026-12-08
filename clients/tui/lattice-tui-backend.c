@@ -431,11 +431,12 @@ static const gchar *const help_vi[] = {
 	"  S                   settings (every option)",
 	"  E                   security & privacy (sessions, recovery, backup)",
 	"  V                   open a verification request",
+	"  N                   notification rules (switches, keywords, this room)",
 	"  message badges: \xe2\x9c\x93 verified  \xe2\x9a\xa0 not confirmed  \xe2\x9c\x97 undecryptable",
 	"  t                   next theme (saved)",
 	"  ?                   this help;  q quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
-	"  /createroom /dm /directory [search]  (and /me /shrug /plain)",
+	"  /createroom /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
 	"Insert mode (Esc returns to normal)",
 	"  Enter send, Alt+Enter new line, Tab complete",
 	"  Left Right Home End Backspace Del ^W ^U ^K",
@@ -455,10 +456,11 @@ static const gchar *const help_emacs[] = {
 	"  Alt+y / Alt+k        accept / decline the open invitation",
 	"  Alt+i room info   Alt+a accounts   Alt+s settings   Alt+t theme",
 	"  Alt+E security & privacy   Alt+V verification request",
+	"  Alt+N notification rules (switches, keywords, this room)",
 	"  Esc                  cancel reply or edit",
 	"  F1 this help;  ^C quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
-	"  /createroom /dm /directory [search]  (and /me /shrug /plain)",
+	"  /createroom /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
 	NULL
 };
 
@@ -937,6 +939,7 @@ handle_key(
 			case 's': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); return TRUE;
 			case 'E': lattice_tui_security_open(self); return TRUE;
 			case 'V': lattice_tui_verify_open(self); return TRUE;
+			case 'N': lattice_tui_notifications_open(self); return TRUE;
 			default: break;
 			}
 		}
@@ -1011,6 +1014,7 @@ handle_key(
 	case 'S': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); break;
 	case 'E': lattice_tui_security_open(self); break;
 	case 'V': lattice_tui_verify_open(self); break;
+	case 'N': lattice_tui_notifications_open(self); break;
 	case 27: cancel_mode(self); break;
 	default: break;
 	}

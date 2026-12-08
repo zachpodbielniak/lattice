@@ -327,6 +327,11 @@ general_page(
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 
+	/* notifications: the room's push-rule level */
+	group = lattice_gtk_notifications_room_group_new(s->self, lattice_room_get_room_id(room));
+	if (group != NULL)
+		adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
+
 	/* access and privacy */
 	group = adw_preferences_group_new();
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Privacy");

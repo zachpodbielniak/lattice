@@ -612,6 +612,8 @@ login_methods(
 		out[n++] = "sso";
 	if (lattice_homeserver_supports_oidc(self->login_hs))
 		out[n++] = "oidc";
+	if (lattice_homeserver_supports_qr_login(self->login_hs))
+		out[n++] = "qr";
 	return n;
 }
 
@@ -623,6 +625,8 @@ method_label(
 		return "Password";
 	if (g_strcmp0(method, "sso") == 0)
 		return "Single sign-on (in a browser)";
+	if (g_strcmp0(method, "qr") == 0)
+		return "A QR code from a device that is already signed in";
 	return "OAuth 2.0 / OIDC (in a browser)";
 }
 
@@ -670,7 +674,7 @@ on_probed(
 	LatticeTuiBackend *self;
 	g_autoptr(GError) error = NULL;
 	LatticeHomeserver *hs;
-	const gchar *methods[3];
+	const gchar *methods[4];
 	guint n;
 
 	self = LATTICE_TUI_BACKEND(user_data);
@@ -738,7 +742,7 @@ static TuiLoginStep
 login_back_step(
 	LatticeTuiBackend *self
 ){
-	const gchar *methods[3];
+	const gchar *methods[4];
 
 	return (login_methods(self, methods) > 1) ? TUI_LOGIN_METHOD : TUI_LOGIN_PASSWORD;
 }
@@ -894,7 +898,7 @@ draw_login(
 		break;
 	case TUI_LOGIN_METHOD:
 	{
-		const gchar *methods[3];
+		const gchar *methods[4];
 		guint n;
 		guint i;
 
@@ -1003,7 +1007,7 @@ login_key(
 		break;
 	case TUI_LOGIN_METHOD:
 	{
-		const gchar *methods[3];
+		const gchar *methods[4];
 		guint n = login_methods(self, methods);
 
 		if ((function_key && ch == KEY_DOWN) || (!function_key && (ch == 'j' || ch == '\t')))
@@ -1019,6 +1023,8 @@ login_key(
 				self->login_step = TUI_LOGIN_PASSWORD;
 				self->login_focus = 0;
 			}
+			else if (g_strcmp0(method, "qr") == 0)
+				lattice_tui_qr_sign_in_open(self, lattice_homeserver_get_base_url(self->login_hs));
 			else
 				login_start(self, method);
 		}

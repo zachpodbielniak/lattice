@@ -79,6 +79,13 @@ lattice_security_center_set_crypto_state_internal(
 	const gchar           *error
 );
 
+/* The next start of the machine follows a fresh sign-in (not a restore):
+ * a dehydrated device's keys are imported (rehydration). */
+G_GNUC_INTERNAL void
+lattice_security_center_set_new_login_internal(
+	LatticeSecurityCenter *self
+);
+
 G_GNUC_INTERNAL void
 lattice_security_center_unbind_internal(
 	LatticeSecurityCenter *self

@@ -191,6 +191,19 @@ lattice_gtk_prefs_new(
 	const gchar       *page
 );
 
+/* lattice-gtk-notifications.c */
+void
+lattice_gtk_notifications_add_groups(
+	LatticeGtkBackend  *self,
+	AdwPreferencesPage *page
+);
+
+GtkWidget *
+lattice_gtk_notifications_room_group_new(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
 /* lattice-gtk-accounts.c */
 void
 lattice_gtk_accounts_start(
@@ -261,8 +274,8 @@ lattice_gtk_export_show(
 /* lattice-gtk-scan.c */
 void
 lattice_gtk_scan_file(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session
+	LatticeGtkBackend *self,
+	GObject           *target
 );
 
 gboolean
@@ -270,8 +283,39 @@ lattice_gtk_scan_camera_available(void);
 
 void
 lattice_gtk_scan_camera(
-	LatticeGtkBackend          *self,
-	LatticeVerificationSession *session
+	LatticeGtkBackend *self,
+	GObject           *target
+);
+
+/* lattice-gtk-security.c: a QR code as a paintable */
+GdkPaintable *
+lattice_gtk_qr_paintable_new(
+	GBytes *modules,
+	guint   width
+);
+
+/* lattice-gtk-account-admin.c */
+void
+lattice_gtk_qr_login_show(
+	LatticeGtkBackend *self,
+	LatticeQrLogin    *login
+);
+
+void
+lattice_gtk_qr_login_scanned(
+	LatticeGtkBackend *self,
+	LatticeQrLogin    *login,
+	GBytes            *payload
+);
+
+void
+lattice_gtk_link_device_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_account_admin_show(
+	LatticeGtkBackend *self
 );
 
 /* lattice-gtk-directory.c */

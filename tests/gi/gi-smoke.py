@@ -195,3 +195,20 @@ assert outcome.get("code") == Lattice.Error.NEEDS_CONFIRMATION, outcome
 idps = Lattice.identity_providers_parse('{"flows":[{"type":"m.login.sso","identity_providers":[{"id":"gl","name":"GitLab"}]}]}')
 print("idps:", [(i.get_id(), i.get_name()) for i in idps])
 assert idps.get_n_items() == 1
+# notification settings: the demo's in-memory push rules, keywords as a string array
+notif = app.get_notification_settings()
+assert notif is not None and not notif.get_server_default()
+kw = notif.get_keywords()
+assert "lattice" in kw, kw
+ok, level = Lattice.room_notification_level_from_string("mute")
+assert ok and level == Lattice.RoomNotificationLevel.MUTE
+print("notifications:", Lattice.notification_toggle_get_label(Lattice.NotificationToggle.DIRECT), sorted(kw))
+# sign in with QR: the demo's stand-in, the half-block rendering (a string array)
+qr = Lattice.QrLogin.new_demo(True)
+assert qr.get_is_new_device() and qr.get_check_code() == 42
+assert qr.get_state() == Lattice.QrLoginState.SHOWING
+lines = Lattice.QrLogin.render_text(GLib.Bytes.new(bytes([1, 0, 0, 1])), 2)
+assert len(lines) == 3 and len(lines[0]) == 6, lines
+# dehydrated devices: the demo keeps one
+assert app.get_security().get_dehydrated_state() == Lattice.DehydratedState.ACTIVE
+print("qr-login:", qr.get_status_text(), len(lines))

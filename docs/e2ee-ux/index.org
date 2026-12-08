@@ -169,13 +169,59 @@ The policy is applied at start and again whenever the config changes (only when 
 - Sign out another session: =lattice_security_center_delete_device_async()=, behind user-interactive auth (the password prompt as above). The current session is signed out with =lattice_account_logout_async()= instead.
 - Verify: =lattice_security_center_verify_device()=.
 
-matrix-glib v0.3.x has no device-management API: the list, rename and sign-out go through matrix-glib's =MatrixHttp= / =MatrixUia= (=GET /devices=, =PUT /devices/{id}=, =POST /delete_devices=) in =lattice-security-center.c=, to move into matrix-glib when it grows one ([[file:../../roadmap.org][roadmap.org]]).
+The list, rename and sign-out go through matrix-glib's account management API (=matrix_client_get_devices_async()=, =matrix_client_rename_device_async()=, =matrix_client_delete_devices_async()= with user-interactive auth, matrix-glib v0.5.0); server-supplied names are cleaned before they are kept. A dehydrated device (below) is never listed.
+
+* Dehydrated devices (MSC3814)
+
+"Keep receiving keys while offline": with =security.dehydrated_device= on (off by default; a security option, so both frontends ask before turning it on), the account keeps an extra Olm device on the homeserver, encrypted with the dehydration key from secret storage. Other people's clients share room keys with it like with any cross-signed device, so a message sent while none of the user's sessions is online can be read by the next sign-in.
+
+| =LatticeDehydratedState= | Meaning | Shown as |
+|--------------------------+---------+----------|
+| =UNAVAILABLE= | encryption does not run | not available |
+| =OFF= | the option is off and there is no device | Off |
+| =NEEDS_SETUP= | the option is on; cross-signing and secret storage are missing on this session | Waiting: set up recovery |
+| =NEEDS_KEY= | a fresh sign-in found the key missing: unlock with the recovery key | Enter recovery key |
+| =ACTIVE= | this session created the device and rotates it weekly | On |
+| =REHYDRATED= | its keys were imported and it was removed (no replacement: no self-signing key here) | Imported N keys |
+| =FAILED= | creating it failed; the status line says why | Could not keep a device |
+
+The flow (=lattice-security-center.c=, in the background, one step at a time):
+
+1. After a *fresh sign-in* (not a restored session) and once the machine runs, =matrix_crypto_machine_rehydrate_async()= imports the room keys the dehydrated device received; without the dehydration key the state is =NEEDS_KEY= and the import runs again right after =lattice_security_center_unlock_async()= (the recovery key brings the key with the other secrets). =_get_rehydrated_keys()= and the status line say how many arrived; matrix-glib replaces the consumed device when the session holds the self-signing key.
+2. With the option on, cross-signing keys and secret storage present (also right after recovery is set up), =matrix_crypto_machine_create_dehydrated_device_async()= creates one; matrix-glib rotates it weekly while the machine runs.
+
+The dehydration key and the pickle never cross lattice's code. =lattice_security_center_dup_dehydrated_summary()= is the line both frontends show.
+
+* Sign in with QR (MSC4108)
+
+=LatticeQrLogin= (=lattice-qr-login.h=) lets a signed-in session approve a new device by QR code, and a new device sign in that way; the new device gets the cross-signing and key backup secrets and is verified at once. Either side may show the code.
+
+| Side | Made with | Offered when |
+|------+-----------+--------------|
+| existing ("Link a new device") | =lattice_qr_login_new_link(account)= | encryption runs and this session holds the cross-signing keys; =lattice_account_check_qr_login_async()= says whether the server offers the device grant |
+| new ("Sign in with a QR code") | =lattice_qr_login_new_sign_in(manager, base_url)= | the probed homeserver =supports_qr_login()= (OAuth 2.0 with the device authorization grant) |
+
+=lattice_qr_login_start_async(scanned)= runs the whole attempt; =LatticeQrLogin:state= drives the frontends:
+
+| State | The frontend shows |
+|-------+--------------------|
+| =IDLE= | "Show a QR code" / "Scan their code" |
+| =STARTING=, =SHOWING= | the code (=_get_qr_modules()=: GTK a paintable, the terminal half blocks from =lattice_qr_login_render_text()=) |
+| =CONNECTING= | a status line |
+| =CONFIRM_CODE= | (this side showed the code) an entry for the two digits the other device shows → =_confirm_check_code()= |
+| =SHOW_CODE= | (this side scanned) the two digits, to type on the other device |
+| =WAITING= | existing: the consent page opened through =LatticeAccount::open-uri= (=_get_verification_uri()=); new: the user code the page should show |
+| =SIGNING_IN= | the new device signs in (=lattice_account_login_session_internal()=, the same path as any sign-in) and imports the secrets |
+| =DONE=, =FAILED= | the status line |
+
+Rules: the side that showed the code does nothing before the check code matches and a wrong code ends the attempt for good; the code and its modules are one-time secrets (wiped, never saved; screenshots use =lattice_qr_login_new_demo()=); a new device that scans connects through =matrix.proxy= to the homeserver the code names. See [[file:../security/accounts.org][security/accounts.org]].
 
 * Frontends
 
 ** GTK
 
-- *Security & Privacy* (main menu, account menu, the banner): this session (verified or not, fingerprint, Enter recovery key), Recovery (Set up… / Reset…), Key backup (Turn on / Restore, the status line and spinner), Sessions (Verify, rename, sign out). Screenshot: [[file:../screenshots/gtk-security.png][gtk-security.png]].
+- *Security & Privacy* (main menu, account menu, the banner): this session (verified or not, fingerprint, Enter recovery key), Recovery (Set up… / Reset…), Key backup (Turn on / Restore, the status line and spinner), Offline messages ("Keep receiving keys while offline": a switch that asks before turning =security.dehydrated_device= on, the library's summary line, Enter recovery key when the key is missing), Sessions ("Link a new device", Verify, rename, sign out). Screenshot: [[file:../screenshots/gtk-security.png][gtk-security.png]].
+- *Sign in with QR* (=clients/gtk/lattice-gtk-account-admin.c=): one dialog for both sides: "Show a QR code", "Scan their code from an image…", "Scan their code with the camera" (=lattice-gtk-scan.c=), then the check code (an entry, or the two digits large), the user code, the status line. "Link a new device" opens it from Security & Privacy, "Sign in with a QR code from another device" from the sign-in dialog when the server supports it. Screenshot: [[file:../screenshots/gtk-qr-login.png][gtk-qr-login.png]] (the demo's stand-in code).
 - *Verification dialog*: every state above; the emoji as seven tiles with names, "Compare numbers instead", the QR code; "Scan with camera" / "Scan from image file…" when the other side shows one. Screenshot: [[file:../screenshots/gtk-verification-sas.png][gtk-verification-sas.png]].
 - *Recovery key dialog*: once, selectable, Copy, "I saved my recovery key" before Done.
 - *Banner*: "Verify this session…" on an untrusted new login.
@@ -185,7 +231,7 @@ matrix-glib v0.3.x has no device-management API: the list, rename and sign-out g
 
 ** Terminal
 
-=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore, =b= backup on, =s= set up recovery, =X= reset (asks). =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =f= scan the other side's QR code from an image file, =y= / =n= they match / don't (or it scanned / did not), =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway, =v= room info, =Esc= keep the text. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
+=E= (=Alt+E=) Security & Privacy: =j/k= sessions, =v= verify, =n= rename, =d= sign out, =u= recovery key, =p= passphrase, =R= restore, =b= backup on, =s= set up recovery, =X= reset (asks), =o= keep receiving keys while offline (asks before turning it on; the "Offline keys" line shows the state), =L= link a new device (=s= shows the code as Unicode half blocks, =f= scans the other device's code from an image file, then the check code is typed or shown), =M= account settings. The sign-in screen lists "A QR code from a device that is already signed in" when the server supports it. =V= (=Alt+V=) opens a pending verification: =a= accept, =s= compare emoji, =f= scan the other side's QR code from an image file, =y= / =n= they match / don't (or it scanned / did not), =#= numbers. Secrets are masked while typed and wiped from the line editor when handed over. The send confirmation: =y= send anyway, =v= room info, =Esc= keep the text. Capture: [[file:../screenshots/tui-verification.txt][tui-verification.txt]].
 
 * Media
 
@@ -193,7 +239,7 @@ Media for display comes from =lattice_app_download_media_async()= (the active ac
 
 * SSO identity providers
 
-The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=lattice_homeserver_get_identity_providers()=, parsed and validated by =lattice_identity_providers_parse()=: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=). The GTK sign-in dialog shows one "Continue with …" button per provider (=lattice_account_login_sso_async()= with its id), or the generic SSO button when the server lists none.
+The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=lattice_homeserver_get_identity_providers()=, read by matrix-glib's =matrix_login_flows_fetch_async()= and validated again by lattice's rules, the same as =lattice_identity_providers_parse()=: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=). The GTK sign-in dialog shows one "Continue with …" button per provider (=lattice_account_login_sso_async()= with its id), or the generic SSO button when the server lists none.
 
 * Tests
 
@@ -217,13 +263,32 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 | =/e2ee/identity-providers= | malformed and hostile =/login= bodies, the cap, a probe of the mock |
 | =/e2ee/demo-security= | the demo's security center, demo verification, the demo's send gate, generated media |
 
+=tests/test-dehydrated.c= (the same homeserver, with the MSC3814 endpoints ported from matrix-glib's =tests/mock-e2ee.c=):
+
+| Test | Checks |
+|------+--------|
+| =/dehydrated/toggle= | the option needs confirmation to turn on; =OFF=, then =NEEDS_SETUP= until recovery exists, then =ACTIVE= with the device on the server (one =PUT=); the dehydrated device is not listed among the sessions; neither the recovery key nor the pickle in any file lattice wrote |
+| =/dehydrated/rehydrate-offline-message= | alice goes offline with a dehydrated device, bob sends; a fresh sign-in reports =NEEDS_KEY=, the recovery key unlocks, the room key is imported from the dehydrated device's inbox, the message decrypts, a new dehydrated device replaces the old one (=ACTIVE=) |
+| =/dehydrated/states= | the demo shows =ACTIVE=; the enum is registered |
+
+=tests/test-qr-login.c= (the same homeserver plus an MSC4388 rendezvous and an OAuth 2.0 device-grant server, ported from matrix-glib's =tests/test-qr-login.c=):
+
+| Test | Checks |
+|------+--------|
+| =/qr-login/existing-device-shows= | alice links a new lattice account: her code is drawn and decoded (zbar), the new device scans, both derive the same check code, alice confirms it, consent through =open-uri=, the new account signs in on the approved device id, imports the cross-signing keys and the backup key; the spent code is gone; no rendezvous id, token or device code in a file |
+| =/qr-login/new-device-shows= | the same with the new device showing the code |
+| =/qr-login/wrong-check-code= | a wrong code fails both sides for good, no consent asked, no account made |
+| =/qr-login/refusals= | linking without cross-signing keys; garbage refused before any request; one attempt per object |
+| =/qr-login/probe= | a server with a device authorization endpoint =supports_qr_login()= |
+| =/qr-login/render-and-demo= | half-block rendering with the quiet zone, bad sizes refused; the demo's stand-in |
+
 =tests/test-qr.c= covers the decoder alone: codes from =lattice_qr_encode()= drawn as raw grayscale (with and without a row stride), PGM and PNG, read back byte for byte, including a payload of all 256 byte values; blank and noise images (=NOT_FOUND=), malformed PGM headers, short buffers, impossible geometry, oversized files and payloads (=INVALID=); the scanner-message helper.
 
 =make gui-smoke= signs the GTK frontend in to =tests/lattice-mock-hs.c= (the same homeserver as a standalone program on 127.0.0.1) under =tools/lattice-headless.sh= and checks it reaches the room list ([[file:../development/testing.org][testing.org]]).
 
 * Not yet
 
-- Dehydrated devices (MSC3814; deferred in matrix-glib).
 - A finer restore progress than "running / done" (matrix-glib reports the count at the end).
-- Device management through matrix-glib (today through its HTTP and UIA helpers).
+- Deleting a dehydrated device when the option is turned off (matrix-glib has no call for it).
+- Sign in with QR tested against the in-process mock only (not yet Element X or a live MAS with MSC4388).
 - Manual local trust (verify or block a session by comparing fingerprints, without SAS).

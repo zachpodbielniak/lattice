@@ -67,11 +67,14 @@ LIB_SOURCES = \
 	src/security/lattice-security-center.c \
 	src/account/lattice-secret-prompt.c \
 	src/account/lattice-notifier.c \
+	src/account/lattice-notification-settings.c \
 	src/account/lattice-homeserver.c \
 	src/account/lattice-room.c \
 	src/account/lattice-loopback.c \
 	src/account/lattice-account.c \
 	src/account/lattice-account-manager.c \
+	src/account/lattice-account-admin.c \
+	src/account/lattice-qr-login.c \
 	src/export/lattice-export.c \
 	src/bridge/lattice-event-convert.c \
 	src/bridge/lattice-matrix-bridge.c
@@ -121,10 +124,13 @@ PUBLIC_HEADERS = \
 	src/security/lattice-security-center.h \
 	src/account/lattice-secret-prompt.h \
 	src/account/lattice-notifier.h \
+	src/account/lattice-notification-settings.h \
 	src/account/lattice-homeserver.h \
 	src/account/lattice-room.h \
 	src/account/lattice-account.h \
 	src/account/lattice-account-manager.h \
+	src/account/lattice-account-admin.h \
+	src/account/lattice-qr-login.h \
 	src/export/lattice-export.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
@@ -358,6 +364,9 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-mocha.png $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-demo.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
+		LATTICE_SCREENSHOT_PREFS_PAGE=notifications LATTICE_SCREENSHOT_NOTIFICATIONS=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-notifications-settings.png $(BIN_TARGET) --demo
 	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-latte"/' > $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-demo-latte.png $(BIN_TARGET) --demo
@@ -377,6 +386,8 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-verification-sas.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_SECURITY=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-security.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_QR_LOGIN=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-qr-login.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_UNVERIFIED=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-unverified-warning.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
@@ -386,6 +397,8 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-export.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape N' docs/screenshots/tui-notifications.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 docs/screenshots/tui-chat-demo.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui

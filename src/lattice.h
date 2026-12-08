@@ -57,10 +57,13 @@
 #include "security/lattice-security-center.h"
 #include "account/lattice-secret-prompt.h"
 #include "account/lattice-notifier.h"
+#include "account/lattice-notification-settings.h"
 #include "account/lattice-homeserver.h"
 #include "account/lattice-room.h"
 #include "account/lattice-account.h"
 #include "account/lattice-account-manager.h"
+#include "account/lattice-account-admin.h"
+#include "account/lattice-qr-login.h"
 #include "export/lattice-export.h"
 
 #undef LATTICE_INSIDE

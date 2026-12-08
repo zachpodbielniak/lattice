@@ -56,13 +56,16 @@
 | =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT=; decoding: =lattice_qr_can_decode()=, =lattice_qr_decode_image()=, =lattice_qr_decode_gray()=, =lattice_qr_payload_from_scanner()=, =LATTICE_QR_DECODE_MAX_BYTES=, =LATTICE_QR_DECODE_MAX_SIDE= |
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
-| =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState= |
+| =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState=, =LatticeDehydratedState= |
 | =lattice-secret-prompt.h= | =src/account/= | =LatticeSecretPrompt= (interface the frontends implement), =lattice_secret_free()= |
 | =lattice-notifier.h= | =src/account/= | =LatticeNotifier= (interface the frontends implement), =LatticeNotification=, =LatticeNotificationReason= |
-| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows), =LatticeIdentityProvider=, =lattice_identity_providers_parse()= |
+| =lattice-notification-settings.h= | =src/account/= | =LatticeNotificationSettings= (an account's push rules as switches, keywords and room levels), =LatticeNotificationToggle=, =LatticeRoomNotificationLevel= |
+| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows, =supports_qr_login()=), =LatticeIdentityProvider=, =lattice_identity_providers_parse()= |
 | =lattice-room.h= | =src/account/= | =LatticeRoom=, =LatticePublicRoom=, =LatticeJoinRule=, =LatticeHistoryVisibility=, =LatticeRoomPermission= |
 | =lattice-account.h= | =src/account/= | =LatticeAccount=, =LATTICE_ACCOUNT_LOGIN_TIMEOUT_S= |
 | =lattice-account-manager.h= | =src/account/= | =LatticeAccountManager=, =LATTICE_ACCOUNTS_FILE=, =LATTICE_ACCOUNTS_MAX= |
+| =lattice-account-admin.h= | =src/account/= | =LatticeThirdPartyId=; account administration on =LatticeAccount=: email addresses, password, deactivation |
+| =lattice-qr-login.h= | =src/account/= | =LatticeQrLogin=, =LatticeQrLoginState=: sign in with QR (MSC4108), link a new device; =lattice_account_check_qr_login_async()= |
 | =lattice-export.h= | =src/export/= | =LatticeExportFormat=, =LatticeExportOptions=, =lattice_room_export_async()= / =_finish()=, =lattice_room_export_needs_confirmation()=, =lattice_room_export_suggest_filename()=, =lattice_room_export_media_dir()=, =lattice_export_parse_arguments()=, =LATTICE_EXPORT_MAX_MEDIA_BYTES= |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
@@ -542,7 +545,7 @@ The whole surface, with the states, the texts, the flows and the tests, is descr
 | =lattice_qr_payload_from_scanner(type, symbol_bytes, error)= | checks a GStreamer =zbar= element's report (=QR-Code= and raw bytes only) |
 | =LatticeDevice= | read-only snapshot: =_get_user_id()=, =_get_device_id()=, =_get_display_name()= (cleaned), =_dup_label()=, =_get_last_seen()= (ms, 0 unknown), =_get_verified()=, =_get_locally_verified()=, =_get_blocked()=, =_get_is_current()=, =_get_has_keys()=, =_get_fingerprint()= (Ed25519 in groups of four) |
 | =LatticeVerificationSession= | =state= (=LatticeVerificationState=, append-only: =REQUESTED=, =READY=, =STARTED=, =KEYS_EXCHANGED=, =CONFIRMED=, =DONE=, =CANCELLED=, =RECIPROCATED=), =_get_title()=, =_dup_status_text()=, =_get_cancel_reason()=, =_get_incoming()=, =_get_is_self()=, =_accept()=, =_start_sas()=, =_get_emoji()= / =_get_emoji_names()= (transfer full, zero-terminated), =_get_decimals()=, =_confirm()=, =_mismatch()=, =_cancel()=, =_can_show_qr()=, =_can_scan_qr()=, =_get_qr_modules()=, =_scan_qr(payload)=, =_confirm_reciprocation()= |
-| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=), =_needs_verification()=, =_dup_summary()= |
+| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=; the session list, rename and sign-out go through matrix-glib's account API), =_needs_verification()=, =_dup_summary()=; dehydrated devices: property =dehydrated-state= (=LatticeDehydratedState=, append-only: =UNAVAILABLE=, =OFF=, =NEEDS_SETUP=, =NEEDS_KEY=, =ACTIVE=, =REHYDRATED=, =FAILED=), =_get_dehydrated_state()=, =_get_rehydrated_keys()=, =_dup_dehydrated_summary()= |
 
 Also: =lattice_account_get_security()=, =lattice_app_get_security()=, =lattice_app_download_media_async()= / =_finish()=, =lattice_chat_controller_set_unverified()= / =_get_unverified()= / =_accept_unverified()= and =::check-trust=, =lattice_member_get_trust()= / =_set_trust()=, =lattice_room_flags_get_trust()=, =lattice_timeline_item_get_verification_detail()=, =lattice_event_data_set_verification_detail()=, =lattice_demo_source_get_media()=, =LATTICE_ERROR_NEEDS_CONFIRMATION=, =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING=, =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=.
 
@@ -554,9 +557,28 @@ Interface (=LATTICE_TYPE_SECRET_PROMPT=) a frontend implements for =security.sec
 
 =LatticeNotifier= is an interface (=show(notification, error)= required, =withdraw(account_id, room_id)= optional); =lattice_notifier_show()= fails with =LATTICE_ERROR_NOT_SUPPORTED= without =show=. =LatticeNotification= is final and read-only: =account-id=, =room-id=, =event-id=, =title= (plain text), =body= (plain text, =NULL= when the content must not be shown), =reason= (=LatticeNotificationReason=: =MESSAGE=, =DIRECT=, =MENTION=, =HIGHLIGHT=; append-only), =sound=. =lattice_notification_new()= (transfer full) and =_set_sound()= exist for the library and tests. The rules are in [[file:../accounts/index.org][accounts]].
 
+* lattice-notification-settings.h — LatticeNotificationSettings
+
+Final; an account's notification settings, kept as push rules on its homeserver: =lattice_account_get_notification_settings()= (transfer none, =NULL= while signed out) or =lattice_app_get_notification_settings()= (the active account, or the demo's in-memory copy). =lattice_notification_settings_new_local()= (transfer full) makes settings kept in memory only. Signal =changed=: the rules moved (an edit came back through sync, another client edited them, the first =m.push_rules= arrived); read everything again.
+
+| Function | Notes |
+|----------+-------|
+| =_get_enabled(toggle)= | =LatticeNotificationToggle= (append-only): =MENTIONS= (=.m.rule.is_user_mention=, =contains_display_name=, =contains_user_name=, =is_room_mention=, =roomnotif=), =DIRECT= (=.m.rule.room_one_to_one=, =encrypted_room_one_to_one=), =GROUP= (=.m.rule.message=, =encrypted=), =INVITES= (=.m.rule.invite_for_me=), =CALLS= (=.m.rule.call=), =KEYWORDS= (every keyword rule); on when the first such rule is enabled and notifies |
+| =_set_enabled_async(toggle, enabled)= | sets each rule's actions to =notify= with its usual tweaks, or to none (the rule then matches silently, so the next rule cannot notify instead); re-enables a disabled rule when turning on; the keyword switch enables or disables the keyword rules |
+| =_get_keywords()= | transfer full, zero-terminated |
+| =lattice_notification_settings_check_keyword(keyword, normalized, error)= | trimmed, 1-512 bytes, valid UTF-8, no control or bidi characters, no leading =.=, no =*= / =?=; =LATTICE_ERROR_INVALID= otherwise |
+| =_add_keyword_async()=, =_remove_keyword_async()= | a content rule that notifies, highlights and plays the default sound / its deletion; invalid, duplicate or more than =LATTICE_NOTIFICATION_MAX_KEYWORDS= (100) is =INVALID=, removing an unknown keyword =NOT_FOUND=; nothing is sent then |
+| =_get_room_level(room_id)= | =LatticeRoomNotificationLevel= (append-only): =MUTE= (an enabled silent override named after the room), =ALL= / =MENTIONS= (an enabled room rule that does / does not notify), =DEFAULT= |
+| =_set_room_level_async(room_id, level)= | unmutes first when leaving =MUTE=; =ALL=: a room rule with =notify= and the default sound; =MENTIONS=: a room rule without actions; =MUTE=: =matrix_client_set_room_muted_async()=; =DEFAULT=: deletes the room rule; an invalid room id is =INVALID= |
+| =lattice_notification_settings_finish()= | completes every edit (GI: =finish-func=) |
+| =_get_server_default()= | =TRUE= while the server's rules have not arrived |
+| =lattice_notification_toggle_get_label()= / =_get_description()=, =lattice_room_notification_level_get_label()= / =_to_string()= / =_from_string()= | the frontends' texts; =_from_string()= parses =/notify= (=all=, =mentions= or =keywords=, =mute= or =off=, =default=) |
+
+Edits never change the local state: it follows the server's =m.push_rules=, so a frontend draws what the server holds. The local settings change at once and emit =changed=.
+
 * lattice-homeserver.h — LatticeHomeserver
 
-Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_get_account_management_uri()= (nullable), =_get_identity_providers()= (transfer none: =GListModel= of =LatticeIdentityProvider= — =_get_id()=, =_get_name()=, =_get_brand()=, =_get_icon_mxc()=). =lattice_identity_providers_parse(json)= (transfer full) validates a =/login= body: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=.
+Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_supports_qr_login()= (that metadata also offers the device authorization grant, which sign in with QR needs), =_get_account_management_uri()= (nullable), =_get_identity_providers()= (transfer none: =GListModel= of =LatticeIdentityProvider= — =_get_id()=, =_get_name()=, =_get_brand()=, =_get_icon_mxc()=). The probe reads =GET /login= once through matrix-glib's =matrix_login_flows_fetch_async()= (flow types and identity providers together) and applies the same rules as =lattice_identity_providers_parse(json)= (transfer full, kept for offline parsing and bindings), which validates a =/login= body: ids of printable ASCII, cleaned names, =mxc://= icons only, at most =LATTICE_HOMESERVER_MAX_IDPS=.
 
 * lattice-room.h — LatticeRoom, LatticePublicRoom
 
@@ -626,6 +648,38 @@ Final =GObject= owned by =LatticeApp=. Properties: =config= (construct-only), =a
 | =_get_accounts()= | transfer none: =GListModel= of =LatticeAccount= |
 | =_lookup(user_id)=, =_get_active()=, =_set_active(user_id, error)=, =_find_room_account(room_id)= | |
 | =_save(error)= / =_stop_all()= | the account list (atomic, =0600=); stop every sync loop |
+
+* lattice-account-admin.h — account administration
+
+Everything goes through matrix-glib's account management API (=matrix-account.h=). User-interactive auth asks the account manager's =LatticeSecretPrompt= for the current password when the server wants it ("Confirm it is you"), then runs the request again; a cancelled prompt is =G_IO_ERROR_CANCELLED=. Every call completes with =lattice_account_admin_finish()= except the list.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_account_list_3pids_async()= / =_finish()= | transfer full: =GListModel= of =LatticeThirdPartyId= (=medium=, =address= cleaned, =added_at=, =validated_at=) |
+| =lattice_account_request_email_async(email)= | step 1 of adding an address: the server mails a link; a fresh client secret per address (memory only, wiped), asking again resends (next =send_attempt=); malformed addresses are =LATTICE_ERROR_INVALID= before any request |
+| =lattice_account_get_email_pending()= / =_cancel_email()= | an address waits for its link to be clicked; forgetting it wipes the secret |
+| =lattice_account_confirm_email_async()= | step 2: =POST /account/3pid/add= (UIA); nothing pending is =LATTICE_ERROR_NOT_FOUND= |
+| =lattice_account_remove_3pid_async(medium, address)= | =POST /account/3pid/delete= |
+| =lattice_account_change_password_async(new, sign_out_others)= | =POST /account/password= (UIA); the new password is copied and wiped when done; at most =LATTICE_ACCOUNT_PASSWORD_MAX= bytes |
+| =lattice_account_deactivation_confirmed(typed)= | the confirmation rule: the full user id, exactly (blanks around ignored); frontends enable their button with it |
+| =lattice_account_deactivate_async(confirmation, erase)= | without the typed user id nothing is sent (=LATTICE_ERROR_NEEDS_CONFIRMATION=); then =POST /account/deactivate= (UIA) and the account is signed out here with its local data deleted |
+
+* lattice-qr-login.h — LatticeQrLogin
+
+Sign in with QR ([[file:../e2ee-ux/index.org][e2ee-ux]], MSC4108 over the MSC4388 rendezvous, through matrix-glib's =MatrixQrLogin=). Final =GObject=; properties =state=, =status-text=, =check-code=, =user-code=, =verification-uri= (all read-only, notify).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_qr_login_new_link(account, error)= | "Link a new device": the account must run encryption and hold the cross-signing keys (else =LATTICE_ERROR_NOT_SUPPORTED=) |
+| =lattice_qr_login_new_sign_in(manager, base_url, error)= | "Sign in with QR" for this device; =base_url= (the probed homeserver) is needed to show a code, =NULL= when only scanning |
+| =lattice_qr_login_new_demo(new_device)= | the offline stand-in (screenshots): a code with no secret in it, check code 42 |
+| =_start_async(scanned)= / =_finish()= | the whole attempt; =scanned= =NULL= shows a code (=_get_qr_modules()=), else the bytes =lattice_qr_decode_image()= read; one attempt per object (=LATTICE_ERROR_CONFLICT= after) |
+| =_confirm_check_code(code, error)= | the side that showed the code types the two digits the other side shows; a mismatch ends the attempt for good |
+| =_get_check_code()=, =_get_user_code()=, =_get_verification_uri()= | what to show; the consent URI also goes out as =LatticeAccount::open-uri= |
+| =_get_account()= | the new account once a new device signed in (or the linking one) |
+| =_cancel()= | tells the other device and stops |
+| =lattice_qr_login_render_text(modules, width)= / =lattice_qr_login_free_text()= | the code as Unicode half blocks for terminals (light modules drawn); the lines are wiped when freed |
+| =lattice_account_check_qr_login_async()= / =_finish()= | whether the account's server offers the device authorization grant ("Link a new device" can work) |
 
 * Using it through GI
 

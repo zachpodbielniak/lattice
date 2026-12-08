@@ -34,6 +34,7 @@ struct _LatticeApp
 	LatticeStickerStore     *stickers;  /* lazy */
 	LatticeDemoSource       *demo;      /* the offline demo account, or NULL */
 	LatticeSecurityCenter   *demo_security; /* the demo's, or NULL */
+	LatticeNotificationSettings *demo_notifications; /* the demo's (in memory), or NULL */
 	LatticeRoomListModel    *rooms;     /* the demo's, or an empty list */
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
@@ -128,6 +129,7 @@ lattice_app_dispose(
 	g_clear_object(&self->drafts);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->demo_security);
+	g_clear_object(&self->demo_notifications);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->stickers);
@@ -870,6 +872,41 @@ lattice_app_get_chat_controller(
 		lattice_account_attach_controller(account, controller);
 	g_hash_table_replace(self->controllers, g_steal_pointer(&key), controller);
 	return controller;
+}
+
+/**
+ * lattice_app_get_notification_settings:
+ * @self: a #LatticeApp
+ *
+ * The notification settings of the active account (push rules on its
+ * homeserver), or of the offline demo (kept in memory).
+ *
+ * Returns: (transfer none) (nullable): the settings, or %NULL when signed
+ *   out
+ */
+LatticeNotificationSettings *
+lattice_app_get_notification_settings(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->demo != NULL)
+	{
+		if (self->demo_notifications == NULL)
+		{
+			self->demo_notifications = lattice_notification_settings_new_local();
+			/* the demo's showcase: a keyword and a muted room */
+			lattice_notification_settings_add_keyword_async(self->demo_notifications, "lattice", NULL, NULL, NULL);
+			lattice_notification_settings_add_keyword_async(self->demo_notifications, "release", NULL, NULL, NULL);
+			lattice_notification_settings_set_enabled_async(self->demo_notifications,
+			                                                LATTICE_NOTIFICATION_TOGGLE_CALLS, FALSE, NULL, NULL,
+			                                                NULL);
+		}
+		return self->demo_notifications;
+	}
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_notification_settings(account) : NULL;
 }
 
 /**

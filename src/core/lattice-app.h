@@ -164,6 +164,11 @@ lattice_app_get_chat_controller(
 	const gchar *room_id
 );
 
+LatticeNotificationSettings *
+lattice_app_get_notification_settings(
+	LatticeApp *self
+);
+
 LatticeDraftStore *
 lattice_app_get_drafts(
 	LatticeApp *self

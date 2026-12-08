@@ -37,10 +37,17 @@
  * the operation ends.  The recovery key returned by setup is the caller's
  * to show once and free with lattice_secret_free().
  *
- * The device list, rename and sign-out go through matrix-glib's MatrixHttp
- * and MatrixUia (GET /devices, PUT /devices/{id}, POST /delete_devices):
- * matrix-glib v0.3.x has no device-management API yet.  They move to it
- * once it does (roadmap.org, M2 remaining).
+ * The device list, rename and sign-out go through matrix-glib's account
+ * management API (matrix_client_get_devices_async(),
+ * matrix_client_rename_device_async(), matrix_client_delete_devices_async()
+ * with user-interactive auth); lattice speaks no client-server API itself.
+ *
+ * Dehydrated devices (MSC3814, security.dehydrated_device): with the
+ * option on, once cross-signing and secret storage are set up, the
+ * machine creates a dehydrated device (and rotates it); after a new
+ * sign-in or an unlock that brought the dehydration key, the keys sent to
+ * it while no session was online are imported (rehydration).  The key is
+ * matrix-glib's: it never crosses this file.
  */
 
 #include "lattice.h"
@@ -77,7 +84,7 @@ struct _LatticeSecurityCenter
 	guint                     restored;
 	gboolean                  own_queried;
 	GHashTable               *devices;        /* user id -> GListStore of LatticeDevice */
-	JsonArray                *server_devices; /* own: GET /devices, or NULL */
+	GHashTable               *server_devices; /* own: device id -> ServerDevice (GET /devices) */
 	GListStore               *sessions;       /* LatticeVerificationSession */
 	gboolean                  demo;
 	GCancellable             *cancellable;
@@ -87,6 +94,16 @@ struct _LatticeSecurityCenter
 	gulong                    identity_id;
 	gulong                    request_id;
 	gulong                    account_data_id;
+	/* dehydrated devices (MSC3814) */
+	LatticeDehydratedState    dehydrated;
+	guint                     rehydrated;
+	gboolean                  new_login;       /* rehydrate once this machine is up */
+	gboolean                  rehydrate_done;
+	gboolean                  rehydrate_wait;  /* the key is missing: wait for an unlock */
+	gboolean                  dehydrating;     /* a create or rehydrate runs */
+	gboolean                  dehydrate_failed;
+	LatticeConfig            *config;          /* ref while bound */
+	gulong                    config_id;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeSecurityCenter, lattice_security_center, G_TYPE_OBJECT)
@@ -103,6 +120,7 @@ enum
 	PROP_BUSY,
 	PROP_STATUS_TEXT,
 	PROP_RESTORED_KEYS,
+	PROP_DEHYDRATED_STATE,
 	N_PROPS
 };
 
@@ -119,6 +137,7 @@ enum
 static guint signals[N_SIGNALS];
 
 static void refresh_state(LatticeSecurityCenter *self);
+static void dehydration_run(LatticeSecurityCenter *self);
 static void rebuild_devices(LatticeSecurityCenter *self, const gchar *user_id);
 
 /* ── enums ───────────────────────────────────────────────────────────── */
@@ -147,6 +166,33 @@ static const GEnumValue backup_values[] = {
 	{ LATTICE_KEY_BACKUP_ENABLED, "LATTICE_KEY_BACKUP_ENABLED", "enabled" },
 	{ 0, NULL, NULL }
 };
+
+static const GEnumValue dehydrated_values[] = {
+	{ LATTICE_DEHYDRATED_UNAVAILABLE, "LATTICE_DEHYDRATED_UNAVAILABLE", "unavailable" },
+	{ LATTICE_DEHYDRATED_OFF, "LATTICE_DEHYDRATED_OFF", "off" },
+	{ LATTICE_DEHYDRATED_NEEDS_SETUP, "LATTICE_DEHYDRATED_NEEDS_SETUP", "needs-setup" },
+	{ LATTICE_DEHYDRATED_NEEDS_KEY, "LATTICE_DEHYDRATED_NEEDS_KEY", "needs-key" },
+	{ LATTICE_DEHYDRATED_ACTIVE, "LATTICE_DEHYDRATED_ACTIVE", "active" },
+	{ LATTICE_DEHYDRATED_REHYDRATED, "LATTICE_DEHYDRATED_REHYDRATED", "rehydrated" },
+	{ LATTICE_DEHYDRATED_FAILED, "LATTICE_DEHYDRATED_FAILED", "failed" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_dehydrated_state_get_type:
+ *
+ * Returns: the #GType of #LatticeDehydratedState
+ */
+GType
+lattice_dehydrated_state_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeDehydratedState"),
+		                                              dehydrated_values));
+	return (GType)id;
+}
 
 /**
  * lattice_crypto_state_get_type:
@@ -348,7 +394,7 @@ lattice_security_center_finalize(
 	g_free(self->backup_version);
 	g_free(self->status);
 	g_hash_table_unref(self->devices);
-	g_clear_pointer(&self->server_devices, json_array_unref);
+	g_clear_pointer(&self->server_devices, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_security_center_parent_class)->finalize(object);
 }
 
@@ -390,6 +436,9 @@ lattice_security_center_get_property(
 		break;
 	case PROP_RESTORED_KEYS:
 		g_value_set_uint(value, self->restored);
+		break;
+	case PROP_DEHYDRATED_STATE:
+		g_value_set_enum(value, self->dehydrated);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -468,6 +517,14 @@ lattice_security_center_class_init(
 	 * How many room keys the last backup restore brought back.
 	 */
 	props[PROP_RESTORED_KEYS] = g_param_spec_uint("restored-keys", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	/**
+	 * LatticeSecurityCenter:dehydrated-state:
+	 *
+	 * Whether room keys keep arriving while no session is online
+	 * (security.dehydrated_device).
+	 */
+	props[PROP_DEHYDRATED_STATE] = g_param_spec_enum("dehydrated-state", NULL, NULL, LATTICE_TYPE_DEHYDRATED_STATE,
+	                                                 LATTICE_DEHYDRATED_UNAVAILABLE, ro);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -554,6 +611,203 @@ map_backup(
 	}
 }
 
+/* ── dehydrated devices ──────────────────────────────────────────────── */
+
+static gboolean
+dehydration_wanted(
+	LatticeSecurityCenter *self
+){
+	return self->config != NULL && lattice_config_get_boolean(self->config, "security.dehydrated_device");
+}
+
+/*
+ * compute_dehydrated:
+ *
+ * The state a frontend shows, from matrix-glib's view of the dehydrated
+ * device and the option.  A device that exists is reported whatever the
+ * option says (it is rotated while this session runs).
+ */
+static LatticeDehydratedState
+compute_dehydrated(
+	LatticeSecurityCenter *self
+){
+	MatrixDehydratedDeviceState state;
+
+	if (self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+		return LATTICE_DEHYDRATED_UNAVAILABLE;
+	state = matrix_crypto_machine_get_dehydrated_device_state(self->machine);
+	if (state == MATRIX_DEHYDRATED_DEVICE_STATE_ACTIVE)
+		return LATTICE_DEHYDRATED_ACTIVE;
+	/* without secret storage there is no key anywhere: nothing can wait */
+	if (state == MATRIX_DEHYDRATED_DEVICE_STATE_NO_KEY && self->secret_storage)
+		return LATTICE_DEHYDRATED_NEEDS_KEY;
+	if (!dehydration_wanted(self))
+		return state == MATRIX_DEHYDRATED_DEVICE_STATE_REHYDRATED ? LATTICE_DEHYDRATED_REHYDRATED
+		                                                          : LATTICE_DEHYDRATED_OFF;
+	if (!matrix_crypto_machine_has_cross_signing_keys(self->machine) || !self->secret_storage)
+		return LATTICE_DEHYDRATED_NEEDS_SETUP;
+	if (self->dehydrate_failed)
+		return LATTICE_DEHYDRATED_FAILED;
+	return state == MATRIX_DEHYDRATED_DEVICE_STATE_REHYDRATED ? LATTICE_DEHYDRATED_REHYDRATED
+	                                                          : LATTICE_DEHYDRATED_OFF;
+}
+
+static void
+update_dehydrated(
+	LatticeSecurityCenter *self
+){
+	LatticeDehydratedState state;
+
+	if (self->demo)
+		return;
+	state = compute_dehydrated(self);
+	if (state != self->dehydrated)
+	{
+		self->dehydrated = state;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_DEHYDRATED_STATE]);
+	}
+}
+
+static void
+on_dehydrated_created(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeSecurityCenter *self;
+	g_autofree gchar *device_id = NULL;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	device_id = matrix_crypto_machine_create_dehydrated_device_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if ((gpointer)source == (gpointer)self->machine)
+	{
+		self->dehydrating = FALSE;
+		if (device_id == NULL)
+		{
+			g_autofree gchar *line = describe_error(error);
+
+			/* only the error text: the key and the pickle never reach it */
+			g_message("dehydrated device: %s", line);
+			self->dehydrate_failed = TRUE;
+			set_status(self, "Could not keep a device for offline messages on the server");
+		}
+		else
+			self->dehydrate_failed = FALSE;
+		refresh_state(self);
+	}
+	g_object_unref(self);
+}
+
+static void
+on_rehydrated(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeSecurityCenter *self;
+	g_autoptr(GError) error = NULL;
+	guint count;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	count = matrix_crypto_machine_rehydrate_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
+	if ((gpointer)source != (gpointer)self->machine)
+	{
+		g_object_unref(self);
+		return;
+	}
+	self->dehydrating = FALSE;
+	if (matrix_crypto_machine_get_dehydrated_device_state(self->machine) == MATRIX_DEHYDRATED_DEVICE_STATE_NO_KEY)
+	{
+		/* try again once an unlock (or a new recovery setup) brought the key */
+		self->rehydrate_wait = TRUE;
+	}
+	else if (error != NULL)
+	{
+		g_autofree gchar *line = describe_error(error);
+
+		g_message("rehydration: %s", line);
+		self->rehydrate_done = TRUE;
+	}
+	else
+	{
+		self->rehydrate_done = TRUE;
+		self->rehydrated = count;
+		if (count > 0)
+		{
+			g_autofree gchar *line = g_strdup_printf(count == 1
+			                                         ? "Received %u key sent while you were offline"
+			                                         : "Received %u keys sent while you were offline", count);
+
+			set_status(self, line);
+		}
+	}
+	refresh_state(self);
+	dehydration_run(self);
+	g_object_unref(self);
+}
+
+/*
+ * dehydration_run:
+ *
+ * The background part of MSC3814, never more than one step at a time:
+ * after a fresh sign-in (and again after an unlock if the key was
+ * missing), import what the dehydrated device received; with
+ * security.dehydrated_device on and cross-signing and secret storage in
+ * place, make sure one exists.  The key stays inside matrix-glib.
+ */
+static void
+dehydration_run(
+	LatticeSecurityCenter *self
+){
+	if (self->demo || self->dehydrating || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+		return;
+	if (self->new_login && !self->rehydrate_done && !self->rehydrate_wait)
+	{
+		self->dehydrating = TRUE;
+		matrix_crypto_machine_rehydrate_async(self->machine, self->cancellable, on_rehydrated, g_object_ref(self));
+		return;
+	}
+	if (dehydration_wanted(self) && !self->dehydrate_failed &&
+	    matrix_crypto_machine_has_cross_signing_keys(self->machine) && self->secret_storage &&
+	    matrix_crypto_machine_get_dehydrated_device_state(self->machine) != MATRIX_DEHYDRATED_DEVICE_STATE_ACTIVE)
+	{
+		self->dehydrating = TRUE;
+		matrix_crypto_machine_create_dehydrated_device_async(self->machine, self->cancellable, on_dehydrated_created,
+		                                                     g_object_ref(self));
+		return;
+	}
+	update_dehydrated(self);
+}
+
+static void
+on_dehydration_option(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeSecurityCenter *self;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	self->dehydrate_failed = FALSE;
+	dehydration_run(self);
+	update_dehydrated(self);
+}
+
+/*
+ * lattice_security_center_set_new_login_internal:
+ *
+ * The account signed in afresh (not a restored session): once the
+ * machine runs, the dehydrated device's keys are imported.
+ */
+void
+lattice_security_center_set_new_login_internal(
+	LatticeSecurityCenter *self
+){
+	self->new_login = TRUE;
+	self->rehydrate_done = FALSE;
+}
+
 /*
  * refresh_state:
  *
@@ -622,6 +876,7 @@ refresh_state(
 		self->backup = backup;
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_KEY_BACKUP]);
 	}
+	update_dehydrated(self);
 }
 
 static void
@@ -774,7 +1029,12 @@ lattice_security_center_bind_internal(
 	MatrixClient          *client,
 	MatrixCryptoMachine   *machine
 ){
+	gboolean new_login;
+
+	/* unbinding forgets the fresh-sign-in mark; it belongs to this binding */
+	new_login = self->new_login;
 	lattice_security_center_unbind_internal(self);
+	self->new_login = new_login;
 	self->client = g_object_ref(client);
 	self->machine = g_object_ref(machine);
 	self->cancellable = g_cancellable_new();
@@ -788,6 +1048,13 @@ lattice_security_center_bind_internal(
 	self->identity_id = g_signal_connect(machine, "identity-changed", G_CALLBACK(on_identity_changed), self);
 	self->request_id = g_signal_connect(machine, "verification-request", G_CALLBACK(on_verification_request), self);
 	self->account_data_id = g_signal_connect(client, "account-data-changed", G_CALLBACK(on_account_data), self);
+	if (center_config(self) != NULL)
+	{
+		self->config = g_object_ref(center_config(self));
+		self->config_id = g_signal_connect(self->config, "changed::security.dehydrated_device",
+		                                   G_CALLBACK(on_dehydration_option), self);
+	}
+	self->dehydrate_failed = FALSE;
 	lattice_security_center_set_crypto_state_internal(self, LATTICE_CRYPTO_STATE_STARTING, NULL);
 }
 
@@ -820,7 +1087,10 @@ lattice_security_center_set_crypto_state_internal(
 	}
 	refresh_state(self);
 	if (state == LATTICE_CRYPTO_STATE_READY)
+	{
 		rebuild_devices(self, self->user_id);
+		dehydration_run(self);
+	}
 }
 
 /*
@@ -861,10 +1131,21 @@ lattice_security_center_unbind_internal(
 		g_clear_signal_handler(&self->account_data_id, self->client);
 		g_clear_object(&self->client);
 	}
-	g_clear_pointer(&self->server_devices, json_array_unref);
+	g_clear_pointer(&self->server_devices, g_hash_table_unref);
 	if (self->devices != NULL)
 		g_hash_table_remove_all(self->devices);
 	self->own_queried = FALSE;
+	if (self->config != NULL)
+	{
+		g_clear_signal_handler(&self->config_id, self->config);
+		g_clear_object(&self->config);
+	}
+	self->new_login = FALSE;
+	self->rehydrate_done = FALSE;
+	self->rehydrate_wait = FALSE;
+	self->dehydrating = FALSE;
+	self->rehydrated = 0;
+	update_dehydrated(self);
 	if (!self->demo && self->crypto_state != LATTICE_CRYPTO_STATE_UNAVAILABLE)
 	{
 		self->crypto_state = LATTICE_CRYPTO_STATE_UNAVAILABLE;
@@ -892,41 +1173,38 @@ lattice_security_center_get_machine_internal(
 
 /* ── devices ─────────────────────────────────────────────────────────── */
 
-/* The server's record of own device @device_id (GET /devices), or NULL. */
-static JsonObject *
+/*
+ * ServerDevice:
+ *
+ * The homeserver's record of one own device (GET /devices through
+ * matrix-glib): its name and last activity.
+ */
+typedef struct
+{
+	gchar  *name;
+	gint64  last_seen;
+} ServerDevice;
+
+static void
+server_device_free(
+	gpointer data
+){
+	ServerDevice *record;
+
+	record = data;
+	g_free(record->name);
+	g_free(record);
+}
+
+/* The server's record of own device @device_id, or NULL. */
+static ServerDevice *
 server_device(
 	LatticeSecurityCenter *self,
 	const gchar           *device_id
 ){
-	guint i;
-
-	for (i = 0; self->server_devices != NULL && i < json_array_get_length(self->server_devices); i++)
-	{
-		JsonNode *node = json_array_get_element(self->server_devices, i);
-		JsonObject *object;
-
-		if (!JSON_NODE_HOLDS_OBJECT(node))
-			continue;
-		object = json_node_get_object(node);
-		if (g_strcmp0(json_object_get_string_member_with_default(object, "device_id", ""), device_id) == 0)
-			return object;
-	}
-	return NULL;
-}
-
-static gint64
-json_int(
-	JsonObject  *object,
-	const gchar *member
-){
-	JsonNode *node;
-
-	if (object == NULL || !json_object_has_member(object, member))
-		return 0;
-	node = json_object_get_member(object, member);
-	if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64)
-		return 0;
-	return json_node_get_int(node);
+	if (self->server_devices == NULL || device_id == NULL)
+		return NULL;
+	return g_hash_table_lookup(self->server_devices, device_id);
 }
 
 /* Current session first, then by last activity, then by id. */
@@ -991,37 +1269,40 @@ rebuild_devices(
 	for (i = 0; known != NULL && i < g_list_model_get_n_items(known); i++)
 	{
 		g_autoptr(MatrixDevice) device = g_list_model_get_item(known, i);
-		JsonObject *record;
+		ServerDevice *record;
 		const gchar *name;
 
+		/* the dehydrated device is not a session anyone uses: not listed */
+		if (matrix_device_is_dehydrated(device))
+			continue;
 		record = own ? server_device(self, matrix_device_get_device_id(device)) : NULL;
-		name = (record != NULL && json_object_has_member(record, "display_name") &&
-		        JSON_NODE_HOLDS_VALUE(json_object_get_member(record, "display_name")))
-		       ? json_object_get_string_member(record, "display_name") : matrix_device_get_display_name(device);
+		name = (record != NULL && record->name != NULL) ? record->name : matrix_device_get_display_name(device);
 		g_ptr_array_add(fresh, lattice_device_new_internal(
 			user_id, matrix_device_get_device_id(device), name, matrix_device_get_ed25519_key(device),
-			json_int(record, "last_seen_ts"), matrix_device_is_verified(device),
+			record != NULL ? record->last_seen : 0, matrix_device_is_verified(device),
 			matrix_device_get_local_trust(device) == MATRIX_DEVICE_LOCAL_TRUST_VERIFIED,
 			matrix_device_is_blocked(device),
 			own && g_strcmp0(matrix_device_get_device_id(device), self->device_id) == 0));
 		g_hash_table_add(seen, (gpointer)matrix_device_get_device_id(device));
 	}
 	/* own sessions the server lists that published no keys */
-	for (i = 0; own && self->server_devices != NULL && i < json_array_get_length(self->server_devices); i++)
+	if (own && self->server_devices != NULL)
 	{
-		JsonNode *node = json_array_get_element(self->server_devices, i);
-		JsonObject *record;
-		const gchar *id;
+		GHashTableIter iter;
+		gpointer key;
+		gpointer value;
 
-		if (!JSON_NODE_HOLDS_OBJECT(node))
-			continue;
-		record = json_node_get_object(node);
-		id = json_object_get_string_member_with_default(record, "device_id", NULL);
-		if (id == NULL || g_hash_table_contains(seen, id))
-			continue;
-		g_ptr_array_add(fresh, lattice_device_new_internal(
-			user_id, id, json_object_get_string_member_with_default(record, "display_name", NULL), NULL,
-			json_int(record, "last_seen_ts"), FALSE, FALSE, FALSE, g_strcmp0(id, self->device_id) == 0));
+		g_hash_table_iter_init(&iter, self->server_devices);
+		while (g_hash_table_iter_next(&iter, &key, &value))
+		{
+			ServerDevice *record = value;
+
+			if (g_hash_table_contains(seen, key) || g_strcmp0(key, matrix_crypto_machine_get_dehydrated_device_id(self->machine)) == 0)
+				continue;
+			g_ptr_array_add(fresh, lattice_device_new_internal(
+				user_id, key, record->name, NULL, record->last_seen, FALSE, FALSE, FALSE,
+				g_strcmp0(key, self->device_id) == 0));
+		}
 	}
 	g_ptr_array_sort_values_with_data(fresh, compare_devices, NULL);
 	g_list_store_splice(store, 0, g_list_model_get_n_items(G_LIST_MODEL(store)), fresh->pdata, fresh->len);
@@ -1279,22 +1560,27 @@ on_refresh_devices(
 ){
 	GTask *task;
 	LatticeSecurityCenter *self;
-	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GListModel) list = NULL;
 	g_autoptr(GError) error = NULL;
-	guint status;
+	guint i;
 
 	task = G_TASK(user_data);
 	self = g_task_get_source_object(task);
-	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
-	if (node != NULL && JSON_NODE_HOLDS_OBJECT(node))
+	list = matrix_client_get_devices_finish(MATRIX_CLIENT(source), result, &error);
+	if (list != NULL)
 	{
-		JsonObject *body = json_node_get_object(node);
-
-		if (json_object_has_member(body, "devices") &&
-		    JSON_NODE_HOLDS_ARRAY(json_object_get_member(body, "devices")))
+		g_clear_pointer(&self->server_devices, g_hash_table_unref);
+		self->server_devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, server_device_free);
+		for (i = 0; i < g_list_model_get_n_items(list); i++)
 		{
-			g_clear_pointer(&self->server_devices, json_array_unref);
-			self->server_devices = json_array_ref(json_object_get_array_member(body, "devices"));
+			g_autoptr(MatrixDeviceInfo) info = g_list_model_get_item(list, i);
+			ServerDevice *record = g_new0(ServerDevice, 1);
+
+			/* names are other people's text too: cleaned before they reach a label */
+			record->name = (matrix_device_info_get_display_name(info) != NULL)
+			               ? lattice_rich_strip_controls(matrix_device_info_get_display_name(info), -1) : NULL;
+			record->last_seen = matrix_device_info_get_last_seen_ts(info);
+			g_hash_table_replace(self->server_devices, g_strdup(matrix_device_info_get_device_id(info)), record);
 		}
 	}
 	else if (error != NULL)
@@ -1330,8 +1616,7 @@ on_refresh_keys(
 		op_done(task, NULL);
 		return;
 	}
-	matrix_http_request_async(matrix_client_get_http(self->client), "GET", "/_matrix/client/v3/devices", NULL,
-	                          NULL, MATRIX_HTTP_FLAG_NONE, g_task_get_cancellable(task), on_refresh_devices, task);
+	matrix_client_get_devices_async(self->client, g_task_get_cancellable(task), on_refresh_devices, task);
 }
 
 /**
@@ -1375,26 +1660,26 @@ on_renamed(
 	GTask *task;
 	LatticeSecurityCenter *self;
 	OpData *op;
-	g_autoptr(JsonNode) node = NULL;
 	GError *error;
-	guint status;
 
 	task = G_TASK(user_data);
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
 	error = NULL;
-	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
-	if (node == NULL)
+	if (!matrix_client_rename_device_finish(MATRIX_CLIENT(source), result, &error))
 	{
 		op_fail(task, error);
 		return;
 	}
 	/* the local record follows at once; the next refresh confirms it */
 	{
-		JsonObject *record = server_device(self, op->device_id);
+		ServerDevice *record = server_device(self, op->device_id);
 
 		if (record != NULL)
-			json_object_set_string_member(record, "display_name", op->name);
+		{
+			g_free(record->name);
+			record->name = g_strdup(op->name);
+		}
 	}
 	rebuild_devices(self, self->user_id);
 	op_done(task, "Session renamed");
@@ -1422,10 +1707,6 @@ lattice_security_center_rename_device_async(
 ){
 	GTask *task;
 	OpData *op;
-	g_autofree gchar *escaped = NULL;
-	g_autofree gchar *path = NULL;
-	g_autoptr(JsonNode) body = NULL;
-	JsonObject *object;
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
 	g_return_if_fail(device_id != NULL && name != NULL);
@@ -1441,14 +1722,7 @@ lattice_security_center_rename_device_async(
 	}
 	op->device_id = g_strdup(device_id);
 	op->name = lattice_rich_strip_controls(name, -1);
-	escaped = matrix_http_escape_path_segment(device_id);
-	path = g_strconcat("/_matrix/client/v3/devices/", escaped, NULL);
-	object = json_object_new();
-	json_object_set_string_member(object, "display_name", op->name);
-	body = json_node_new(JSON_NODE_OBJECT);
-	json_node_take_object(body, object);
-	matrix_http_request_async(matrix_client_get_http(self->client), "PUT", path, NULL, body,
-	                          MATRIX_HTTP_FLAG_NONE, cancellable, on_renamed, task);
+	matrix_client_rename_device_async(self->client, device_id, op->name, cancellable, on_renamed, task);
 }
 
 static void delete_step(GTask *task);
@@ -1462,34 +1736,20 @@ on_deleted(
 	GTask *task;
 	LatticeSecurityCenter *self;
 	OpData *op;
-	g_autoptr(JsonNode) node = NULL;
 	GError *error;
 
 	task = G_TASK(user_data);
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
 	error = NULL;
-	node = matrix_uia_request_finish(result, &error);
-	if (node == NULL)
+	if (!matrix_client_delete_devices_finish(MATRIX_CLIENT(source), result, &error))
 	{
 		if (!uia_retry(task, error))
 			op_fail(task, error);
 		return;
 	}
 	if (self->server_devices != NULL)
-	{
-		guint i;
-
-		for (i = json_array_get_length(self->server_devices); i > 0; i--)
-		{
-			JsonNode *entry = json_array_get_element(self->server_devices, i - 1);
-
-			if (JSON_NODE_HOLDS_OBJECT(entry) &&
-			    g_strcmp0(json_object_get_string_member_with_default(json_node_get_object(entry), "device_id", ""),
-			              op->device_id) == 0)
-				json_array_remove_element(self->server_devices, i - 1);
-		}
-	}
+		g_hash_table_remove(self->server_devices, op->device_id);
 	rebuild_devices(self, self->user_id);
 	op_done(task, "Signed the session out");
 }
@@ -1500,9 +1760,7 @@ delete_step(
 ){
 	LatticeSecurityCenter *self;
 	OpData *op;
-	g_autoptr(JsonNode) body = NULL;
-	JsonObject *object;
-	JsonArray *ids;
+	const gchar *ids[2];
 
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
@@ -1511,14 +1769,10 @@ delete_step(
 		op_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "signed out"));
 		return;
 	}
-	object = json_object_new();
-	ids = json_array_new();
-	json_array_add_string_element(ids, op->device_id);
-	json_object_set_array_member(object, "devices", ids);
-	body = json_node_new(JSON_NODE_OBJECT);
-	json_node_take_object(body, object);
-	matrix_uia_request_async(matrix_client_get_http(self->client), "POST", "/_matrix/client/v3/delete_devices", body,
-	                         uia_stage, task, NULL, g_task_get_cancellable(task), on_deleted, task);
+	ids[0] = op->device_id;
+	ids[1] = NULL;
+	matrix_client_delete_devices_async(self->client, ids, uia_stage, task, NULL, g_task_get_cancellable(task),
+	                                   on_deleted, task);
 }
 
 /**
@@ -1581,6 +1835,10 @@ setup_return(
 	self->secret_storage = TRUE;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_HAS_SECRET_STORAGE]);
 	refresh_state(self);
+	/* cross-signing and secret storage now exist: a dehydrated device can */
+	self->dehydrate_failed = FALSE;
+	self->rehydrate_wait = FALSE;
+	dehydration_run(self);
 	g_task_return_pointer(task, g_steal_pointer(&op->recovery_key), (GDestroyNotify)matrix_secure_free_string);
 	g_object_unref(task);
 }
@@ -1886,6 +2144,10 @@ on_unlocked(
 		matrix_secure_free_string(op->secret);
 		op->secret = NULL;
 	}
+	/* the dehydration key may have come with the other secrets */
+	((LatticeSecurityCenter *)g_task_get_source_object(task))->rehydrate_wait = FALSE;
+	refresh_state(g_task_get_source_object(task));
+	dehydration_run(g_task_get_source_object(task));
 	matrix_crypto_machine_check_key_backup_async(MATRIX_CRYPTO_MACHINE(source), g_task_get_cancellable(task),
 	                                             on_unlock_backup_checked, task);
 }
@@ -2558,6 +2820,7 @@ lattice_security_center_new_demo_internal(
 	self->secret_storage = TRUE;
 	self->backup = LATTICE_KEY_BACKUP_ENABLED;
 	self->backup_version = g_strdup("3");
+	self->dehydrated = LATTICE_DEHYDRATED_ACTIVE;
 	now = g_get_real_time() / 1000;
 
 	store = devices_store(self, own_user_id);
@@ -2584,4 +2847,75 @@ lattice_security_center_new_demo_internal(
 	g_list_store_append(store, device);
 	g_object_unref(device);
 	return self;
+}
+
+/* ── dehydrated devices: status ──────────────────────────────────────── */
+
+/**
+ * lattice_security_center_get_dehydrated_state:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Whether room keys keep arriving while no session is online.  Turning
+ * it on is the security.dehydrated_device option (a security option:
+ * frontends confirm before enabling it).
+ *
+ * Returns: the state
+ */
+LatticeDehydratedState
+lattice_security_center_get_dehydrated_state(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), LATTICE_DEHYDRATED_UNAVAILABLE);
+	return self->dehydrated;
+}
+
+/**
+ * lattice_security_center_get_rehydrated_keys:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: how many room keys the dehydrated device delivered after this
+ *   sign-in
+ */
+guint
+lattice_security_center_get_rehydrated_keys(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), 0);
+	return self->rehydrated;
+}
+
+/**
+ * lattice_security_center_dup_dehydrated_summary:
+ * @self: a #LatticeSecurityCenter
+ *
+ * One line for the security view: what the dehydrated device does now
+ * and, when something is missing, what to do.
+ *
+ * Returns: (transfer full): plain text
+ */
+gchar *
+lattice_security_center_dup_dehydrated_summary(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), NULL);
+	switch (self->dehydrated)
+	{
+	case LATTICE_DEHYDRATED_OFF:
+		return g_strdup("Off: messages sent while all your sessions are offline need key backup or another session");
+	case LATTICE_DEHYDRATED_NEEDS_SETUP:
+		return g_strdup("Waiting: set up recovery on this session first");
+	case LATTICE_DEHYDRATED_NEEDS_KEY:
+		return g_strdup("Keys are waiting on the server: unlock with your recovery key to read them");
+	case LATTICE_DEHYDRATED_ACTIVE:
+		if (self->rehydrated > 0)
+			return g_strdup_printf("On: rotated weekly; %u keys received while you were offline", self->rehydrated);
+		return g_strdup("On: room keys keep arriving while no session is online (rotated weekly)");
+	case LATTICE_DEHYDRATED_REHYDRATED:
+		return g_strdup_printf("Imported %u keys sent while you were offline", self->rehydrated);
+	case LATTICE_DEHYDRATED_FAILED:
+		return g_strdup("Could not keep a device for offline messages on the server");
+	case LATTICE_DEHYDRATED_UNAVAILABLE:
+	default:
+		return g_strdup("Not available: encryption is not running");
+	}
 }

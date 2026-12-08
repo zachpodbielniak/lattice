@@ -84,6 +84,11 @@ lattice_homeserver_supports_oidc(
 	LatticeHomeserver *self
 );
 
+gboolean
+lattice_homeserver_supports_qr_login(
+	LatticeHomeserver *self
+);
+
 GListModel *
 lattice_homeserver_get_identity_providers(
 	LatticeHomeserver *self

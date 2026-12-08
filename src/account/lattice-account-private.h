@@ -35,6 +35,17 @@ lattice_homeserver_new_internal(
 	GListModel          *idps
 );
 
+G_GNUC_INTERNAL void
+lattice_homeserver_set_qr_login_internal(
+	LatticeHomeserver *self,
+	gboolean           supported
+);
+
+G_GNUC_INTERNAL GListModel *
+lattice_identity_providers_from_matrix_internal(
+	GListModel *idps
+);
+
 /* ── LatticeAccountManager ───────────────────────────────────────────── */
 
 G_GNUC_INTERNAL MatrixSecretStore *
@@ -132,6 +143,15 @@ G_GNUC_INTERNAL void
 lattice_account_emit_room_joined_internal(
 	LatticeAccount *self,
 	const gchar    *room_id
+);
+
+G_GNUC_INTERNAL void
+lattice_account_login_session_internal(
+	LatticeAccount      *self,
+	const MatrixSession *session,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
 );
 
 G_GNUC_INTERNAL MatrixSyncMode

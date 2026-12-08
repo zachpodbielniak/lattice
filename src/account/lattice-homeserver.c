@@ -9,7 +9,9 @@
  * or one per identity provider, an OIDC button).
  *
  * Identity providers come from the `identity_providers` of the
- * `m.login.sso` flow (GET /login), which is untrusted input: ids must be
+ * `m.login.sso` flow (GET /login, read by matrix-glib's
+ * matrix_login_flows_fetch_async(), which validates them first; lattice
+ * applies its own rules on top), which is untrusted input: ids must be
  * short printable ASCII (they end up in a URL path, escaped by
  * matrix-glib), names and brands are cleaned plain text, icons are kept
  * only as `mxc://` (never fetched from http(s)), and at most
@@ -211,6 +213,55 @@ lattice_identity_providers_parse(
 	return G_LIST_MODEL(store);
 }
 
+/*
+ * lattice_identity_providers_from_matrix_internal:
+ * @idps: a #GListModel of #MatrixIdentityProvider (matrix_login_flows_fetch_finish())
+ *
+ * The same rules as lattice_identity_providers_parse(), applied to what
+ * matrix-glib already parsed: valid ids only, no duplicates, cleaned
+ * names (falling back to the id), `mxc://` icons only, at most
+ * LATTICE_HOMESERVER_MAX_IDPS.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeIdentityProvider
+ */
+GListModel *
+lattice_identity_providers_from_matrix_internal(
+	GListModel *idps
+){
+	GListStore *store;
+	g_autoptr(GHashTable) seen = NULL;
+	guint i;
+
+	store = g_list_store_new(LATTICE_TYPE_IDENTITY_PROVIDER);
+	seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	for (i = 0; idps != NULL && i < g_list_model_get_n_items(idps); i++)
+	{
+		g_autoptr(MatrixIdentityProvider) idp = g_list_model_get_item(idps, i);
+		LatticeIdentityProvider *provider;
+		const gchar *id;
+		const gchar *icon;
+
+		if (g_list_model_get_n_items(G_LIST_MODEL(store)) >= LATTICE_HOMESERVER_MAX_IDPS)
+			break;
+		id = matrix_identity_provider_get_id(idp);
+		if (!valid_idp_id(id) || g_hash_table_contains(seen, id))
+			continue;
+		g_hash_table_add(seen, g_strdup(id));
+		provider = g_object_new(LATTICE_TYPE_IDENTITY_PROVIDER, NULL);
+		provider->id = g_strdup(id);
+		provider->name = clean_text(matrix_identity_provider_get_name(idp), 64);
+		if (provider->name == NULL)
+			provider->name = g_strdup(id);
+		provider->brand = clean_text(matrix_identity_provider_get_brand(idp), 64);
+		icon = matrix_identity_provider_get_icon(idp);
+		provider->icon_mxc = (icon != NULL && g_str_has_prefix(icon, "mxc://") && strlen(icon) < 512 &&
+		                      g_utf8_validate(icon, -1, NULL)) ? g_strdup(icon) : NULL;
+		g_list_store_append(store, provider);
+		g_object_unref(provider);
+	}
+	return G_LIST_MODEL(store);
+}
+
 /**
  * lattice_identity_provider_get_id:
  * @self: a #LatticeIdentityProvider
@@ -282,6 +333,7 @@ struct _LatticeHomeserver
 	gchar    *server_name;
 	gchar   **flows;
 	gboolean  oidc;
+	gboolean  qr_login;
 	gchar    *account_management_uri;
 	GListModel *idps;
 };
@@ -441,6 +493,34 @@ lattice_homeserver_supports_oidc(
 ){
 	g_return_val_if_fail(LATTICE_IS_HOMESERVER(self), FALSE);
 	return self->oidc;
+}
+
+/**
+ * lattice_homeserver_supports_qr_login:
+ * @self: a #LatticeHomeserver
+ *
+ * Whether "Sign in with QR" can work here: the OAuth 2.0 server offers
+ * the device authorization grant (RFC 8628), which MSC4108 needs.  The
+ * rendezvous itself (MSC4388) is only known to work once a session is
+ * made, so a server may still refuse it.
+ *
+ * Returns: %TRUE to offer sign-in with a QR code
+ */
+gboolean
+lattice_homeserver_supports_qr_login(
+	LatticeHomeserver *self
+){
+	g_return_val_if_fail(LATTICE_IS_HOMESERVER(self), FALSE);
+	return self->qr_login;
+}
+
+/* Set by the probe when the OAuth 2.0 metadata has a device endpoint. */
+void
+lattice_homeserver_set_qr_login_internal(
+	LatticeHomeserver *self,
+	gboolean           supported
+){
+	self->qr_login = supported;
 }
 
 /**

@@ -1,0 +1,462 @@
+/* test-account-admin.c - account administration through matrix-glib's account API
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Alice signs in to the scripted mock homeserver (lattice-test-homeserver.h)
+ * and the tests check the request each administration call makes (method,
+ * path, body), that user-interactive auth asks the account's secret
+ * prompt once and resends with m.login.password, that a cancelled prompt
+ * cancels, that deactivation sends nothing without the typed user id and
+ * signs the account out afterwards, that invalid input is refused before
+ * any request, and that no password ever lands in a file lattice wrote.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+#define NEW_PASSWORD "a brand new passphrase 42"
+
+/* ── a secret prompt that answers with a fixed password ──────────────── */
+
+#define TEST_TYPE_PROMPT (test_prompt_get_type())
+G_DECLARE_FINAL_TYPE(TestPrompt, test_prompt, TEST, PROMPT, GObject)
+
+struct _TestPrompt
+{
+	GObject  parent_instance;
+	gchar   *answer;   /* NULL: the user cancels */
+	guint    asked;
+};
+
+static void test_prompt_iface_init(LatticeSecretPromptInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestPrompt, test_prompt, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SECRET_PROMPT, test_prompt_iface_init))
+
+static void
+test_prompt_finalize(
+	GObject *object
+){
+	g_free(TEST_PROMPT(object)->answer);
+	G_OBJECT_CLASS(test_prompt_parent_class)->finalize(object);
+}
+
+static void
+test_prompt_class_init(
+	TestPromptClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = test_prompt_finalize;
+}
+
+static void
+test_prompt_init(
+	TestPrompt *self
+){
+}
+
+static void
+test_prompt_ask_async(
+	LatticeSecretPrompt *prompt,
+	const gchar         *title,
+	const gchar         *description,
+	gboolean             create,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	TestPrompt *self = TEST_PROMPT(prompt);
+	GTask *task;
+
+	self->asked++;
+	task = g_task_new(self, cancellable, callback, user_data);
+	if (self->answer != NULL)
+		g_task_return_pointer(task, g_strdup(self->answer), g_free);
+	else
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "cancelled");
+	g_object_unref(task);
+}
+
+static gchar *
+test_prompt_ask_finish(
+	LatticeSecretPrompt  *prompt,
+	GAsyncResult         *result,
+	GError              **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+test_prompt_iface_init(
+	LatticeSecretPromptInterface *iface
+){
+	iface->ask_passphrase_async = test_prompt_ask_async;
+	iface->ask_passphrase_finish = test_prompt_ask_finish;
+}
+
+/* ── the account routes ──────────────────────────────────────────────── */
+
+/*
+ * uia_ok:
+ *
+ * The UIA rule of these routes: without auth (or with a wrong password)
+ * answer 401 with a password flow; with alice's password let it through.
+ */
+static gboolean
+uia_ok(
+	SoupServerMessage *msg,
+	const MockRequest *request
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonObject *body;
+	JsonObject *auth;
+
+	if (request->body != NULL && *request->body != '\0' &&
+	    json_parser_load_from_data(parser, request->body, -1, NULL) &&
+	    JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)))
+	{
+		body = json_node_get_object(json_parser_get_root(parser));
+		auth = json_object_has_member(body, "auth") ? json_object_get_object_member(body, "auth") : NULL;
+		if (auth != NULL && g_strcmp0(json_object_get_string_member_with_default(auth, "type", ""),
+		                              "m.login.password") == 0 &&
+		    g_strcmp0(json_object_get_string_member_with_default(auth, "password", ""), "correct horse") == 0 &&
+		    g_strcmp0(json_object_get_string_member_with_default(auth, "session", ""), "uia-1") == 0)
+			return TRUE;
+	}
+	th_respond(msg, 401, "{\"session\":\"uia-1\",\"flows\":[{\"stages\":[\"m.login.password\"]}],\"params\":{}}");
+	return FALSE;
+}
+
+static void
+h_password(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	if (uia_ok(msg, request))
+		th_respond(msg, 200, "{}");
+}
+
+static void
+h_3pid_add(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	if (uia_ok(msg, request))
+		th_respond(msg, 200, "{}");
+}
+
+static void
+h_deactivate(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	if (uia_ok(msg, request))
+		th_respond(msg, 200, "{\"id_server_unbind_result\":\"success\"}");
+}
+
+typedef struct
+{
+	ThServer              *th;
+	LatticeConfig         *config;
+	LatticeAccountManager *manager;
+	LatticeAccount        *account;
+	TestPrompt            *prompt;
+	gchar                 *dir;
+} Fixture;
+
+static void
+fixture_init(
+	Fixture *f
+){
+	f->th = th_server_new(FALSE);
+	mock_homeserver_add_response(f->th->mock, "GET", "/_matrix/client/v3/account/3pid", 200,
+	                             "{\"threepids\":[{\"medium\":\"email\",\"address\":\"alice@mock.test\","
+	                             "\"added_at\":1700000000000,\"validated_at\":1700000001000},"
+	                             "{\"medium\":\"email\",\"address\":\"ev\\u0007il@mock.test\",\"added_at\":1,"
+	                             "\"validated_at\":2},{\"medium\":42}]}", NULL, NULL);
+	mock_homeserver_add_response(f->th->mock, "POST", "/_matrix/client/v3/account/3pid/email/requestToken", 200,
+	                             "{\"sid\":\"session-abc\"}", NULL, NULL);
+	mock_homeserver_add_handler(f->th->mock, "POST", "/_matrix/client/v3/account/3pid/add", h_3pid_add, NULL);
+	mock_homeserver_add_response(f->th->mock, "POST", "/_matrix/client/v3/account/3pid/delete", 200,
+	                             "{\"id_server_unbind_result\":\"no-support\"}", NULL, NULL);
+	mock_homeserver_add_handler(f->th->mock, "POST", "/_matrix/client/v3/account/password", h_password, NULL);
+	mock_homeserver_add_handler(f->th->mock, "POST", "/_matrix/client/v3/account/deactivate", h_deactivate, NULL);
+	f->config = th_config_new();
+	f->manager = lattice_account_manager_new(f->config);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(f->manager, f->dir);
+	lattice_account_manager_use_memory_secrets(f->manager);
+	f->prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
+	f->prompt->answer = g_strdup("correct horse");
+	lattice_account_manager_set_secret_prompt(f->manager, LATTICE_SECRET_PROMPT(f->prompt));
+	f->account = th_login(f->th, f->manager, "alice", "correct horse", TH_ALICE_TOKEN);
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	lattice_account_manager_stop_all(f->manager);
+	g_clear_object(&f->account);
+	g_clear_object(&f->manager);
+	g_clear_object(&f->prompt);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+	th_server_free(f->th);
+}
+
+/* Parses the body of @request. */
+static JsonObject *
+body_of(
+	const MockRequest *request
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+
+	g_assert_nonnull(request);
+	g_assert_true(json_parser_load_from_data(parser, request->body, -1, NULL));
+	g_assert_true(JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)));
+	return json_object_ref(json_node_get_object(json_parser_get_root(parser)));
+}
+
+static gboolean
+admin_await(
+	Fixture       *f,
+	GAsyncResult **result,
+	GError       **error
+){
+	gboolean ok;
+
+	mock_await(result);
+	ok = lattice_account_admin_finish(f->account, *result, error);
+	g_clear_object(result);
+	return ok;
+}
+
+/* ── tests ───────────────────────────────────────────────────────────── */
+
+/* GET /account/3pid: entries cleaned, malformed ones skipped. */
+static void
+test_list_3pids(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GListModel) list = NULL;
+	g_autoptr(LatticeThirdPartyId) first = NULL;
+	g_autoptr(LatticeThirdPartyId) second = NULL;
+	g_autoptr(GError) error = NULL;
+
+	fixture_init(&f);
+	lattice_account_list_3pids_async(f.account, NULL, mock_store_result, &result);
+	mock_await(&result);
+	list = lattice_account_list_3pids_finish(f.account, result, &error);
+	g_object_unref(result);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 2);
+	first = g_list_model_get_item(list, 0);
+	g_assert_cmpstr(lattice_third_party_id_get_medium(first), ==, "email");
+	g_assert_cmpstr(lattice_third_party_id_get_address(first), ==, "alice@mock.test");
+	g_assert_cmpint(lattice_third_party_id_get_added_at(first), ==, 1700000000000);
+	g_assert_cmpint(lattice_third_party_id_get_validated_at(first), ==, 1700000001000);
+	second = g_list_model_get_item(list, 1);
+	g_assert_null(strchr(lattice_third_party_id_get_address(second), '\a'));
+	fixture_clear(&f);
+}
+
+/* requestToken (client secret, attempt), then add with UIA, then delete. */
+static void
+test_email_flow(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) req1 = NULL;
+	g_autoptr(JsonObject) req2 = NULL;
+	g_autoptr(JsonObject) add = NULL;
+	g_autoptr(JsonObject) del = NULL;
+	g_autofree gchar *secret = NULL;
+
+	fixture_init(&f);
+	g_assert_false(lattice_account_get_email_pending(f.account));
+
+	/* invalid addresses never reach the server */
+	lattice_account_request_email_async(f.account, "not an address", NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/account/3pid/email"), ==, 0);
+
+	lattice_account_request_email_async(f.account, "new@mock.test", NULL, mock_store_result, &result);
+	g_assert_true(admin_await(&f, &result, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_account_get_email_pending(f.account));
+	req1 = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/account/3pid/email/requestToken"));
+	g_assert_cmpstr(json_object_get_string_member(req1, "email"), ==, "new@mock.test");
+	g_assert_cmpint(json_object_get_int_member(req1, "send_attempt"), ==, 1);
+	secret = g_strdup(json_object_get_string_member(req1, "client_secret"));
+	g_assert_cmpuint(strlen(secret), >=, 32);
+
+	/* asking again resends: same secret, next attempt */
+	lattice_account_request_email_async(f.account, "new@mock.test", NULL, mock_store_result, &result);
+	g_assert_true(admin_await(&f, &result, &error));
+	req2 = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/account/3pid/email/requestToken"));
+	g_assert_cmpstr(json_object_get_string_member(req2, "client_secret"), ==, secret);
+	g_assert_cmpint(json_object_get_int_member(req2, "send_attempt"), ==, 2);
+
+	/* confirming: 401, the prompt once, then again (401, then the auth) */
+	lattice_account_confirm_email_async(f.account, NULL, mock_store_result, &result);
+	g_assert_true(admin_await(&f, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(f.prompt->asked, ==, 1);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/account/3pid/add"), ==, 3);
+	add = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/account/3pid/add"));
+	g_assert_cmpstr(json_object_get_string_member(add, "client_secret"), ==, secret);
+	g_assert_cmpstr(json_object_get_string_member(add, "sid"), ==, "session-abc");
+	g_assert_false(lattice_account_get_email_pending(f.account));
+
+	/* nothing pending: confirming fails without a request */
+	lattice_account_confirm_email_async(f.account, NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	lattice_account_remove_3pid_async(f.account, "email", "new@mock.test", NULL, mock_store_result, &result);
+	g_assert_true(admin_await(&f, &result, &error));
+	del = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/account/3pid/delete"));
+	g_assert_cmpstr(json_object_get_string_member(del, "medium"), ==, "email");
+	g_assert_cmpstr(json_object_get_string_member(del, "address"), ==, "new@mock.test");
+
+	lattice_account_remove_3pid_async(f.account, "carrier-pigeon", "x", NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	fixture_clear(&f);
+}
+
+/* POST /account/password with UIA; the passwords never reach a file. */
+static void
+test_change_password(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autoptr(GString) files = g_string_new(NULL);
+
+	fixture_init(&f);
+	lattice_account_change_password_async(f.account, "", TRUE, NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/account/password"), ==, 0);
+
+	lattice_account_change_password_async(f.account, NEW_PASSWORD, TRUE, NULL, mock_store_result, &result);
+	g_assert_true(admin_await(&f, &result, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(f.prompt->asked, ==, 1);
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/account/password"));
+	g_assert_cmpstr(json_object_get_string_member(body, "new_password"), ==, NEW_PASSWORD);
+	g_assert_true(json_object_get_boolean_member(body, "logout_devices"));
+	g_assert_true(lattice_account_get_signed_in(f.account));
+
+	/* a cancelled prompt cancels */
+	g_clear_pointer(&f.prompt->answer, g_free);
+	lattice_account_change_password_async(f.account, NEW_PASSWORD, FALSE, NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+
+	th_collect_files(g_get_user_data_dir(), files);
+	th_collect_files(g_get_user_config_dir(), files);
+	th_collect_files(g_get_user_cache_dir(), files);
+	g_assert_null(strstr(files->str, NEW_PASSWORD));
+	g_assert_null(strstr(files->str, "correct horse"));
+	fixture_clear(&f);
+}
+
+/* Nothing is sent without the typed user id; afterwards signed out. */
+static void
+test_deactivate(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+
+	fixture_init(&f);
+	g_assert_false(lattice_account_deactivation_confirmed(f.account, NULL));
+	g_assert_false(lattice_account_deactivation_confirmed(f.account, "alice"));
+	g_assert_false(lattice_account_deactivation_confirmed(f.account, "@ALICE:mock.test"));
+	g_assert_true(lattice_account_deactivation_confirmed(f.account, "  " TH_ALICE "\n"));
+
+	lattice_account_deactivate_async(f.account, "alice", TRUE, NULL, mock_store_result, &result);
+	g_assert_false(admin_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/account/deactivate"), ==, 0);
+	g_assert_true(lattice_account_get_signed_in(f.account));
+
+	lattice_account_deactivate_async(f.account, TH_ALICE, TRUE, NULL, mock_store_result, &result);
+	g_assert_true(admin_await(&f, &result, &error));
+	g_assert_no_error(error);
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/account/deactivate"));
+	g_assert_true(json_object_get_boolean_member(body, "erase"));
+	g_assert_false(lattice_account_get_signed_in(f.account));
+	g_assert_null(lattice_account_manager_lookup(f.manager, TH_ALICE));
+	fixture_clear(&f);
+}
+
+/* Sessions come from matrix-glib's GET /devices, rename and delete. */
+static void
+test_devices_via_matrix_glib(void)
+{
+	Fixture f;
+	LatticeSecurityCenter *security;
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) rename = NULL;
+	g_autoptr(JsonObject) del = NULL;
+
+	fixture_init(&f);
+	mock_homeserver_add_response(f.th->mock, "PUT", "/_matrix/client/v3/devices/*", 200, "{}", NULL, NULL);
+	mock_homeserver_add_handler(f.th->mock, "POST", "/_matrix/client/v3/delete_devices", h_password, NULL);
+	security = lattice_account_get_security(f.account);
+	TH_WAIT_UNTIL(lattice_security_center_get_crypto_state(security) == LATTICE_CRYPTO_STATE_READY);
+
+	lattice_security_center_rename_device_async(security, "OTHER", "Phone\x01 name", NULL, mock_store_result,
+	                                            &result);
+	mock_await(&result);
+	g_assert_true(lattice_security_center_finish(security, result, &error));
+	g_clear_object(&result);
+	g_assert_no_error(error);
+	g_assert_nonnull(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/devices/OTHER"));
+	rename = body_of(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/devices/OTHER"));
+	g_assert_cmpstr(json_object_get_string_member(rename, "display_name"), ==, "Phone name");
+
+	lattice_security_center_delete_device_async(security, "OTHER", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_security_center_finish(security, result, &error));
+	g_clear_object(&result);
+	g_assert_no_error(error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/delete_devices"), ==, 3);
+	del = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/delete_devices"));
+	g_assert_cmpstr(json_array_get_string_element(json_object_get_array_member(del, "devices"), 0), ==, "OTHER");
+	fixture_clear(&f);
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/account-admin/list-3pids", test_list_3pids);
+	g_test_add_func("/account-admin/email-flow", test_email_flow);
+	g_test_add_func("/account-admin/change-password", test_change_password);
+	g_test_add_func("/account-admin/deactivate", test_deactivate);
+	g_test_add_func("/account-admin/devices", test_devices_via_matrix_glib);
+	return g_test_run();
+}

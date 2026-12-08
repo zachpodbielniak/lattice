@@ -85,6 +85,11 @@ lattice_account_get_sync_api(
 	LatticeAccount *self
 );
 
+LatticeNotificationSettings *
+lattice_account_get_notification_settings(
+	LatticeAccount *self
+);
+
 LatticeSecurityCenter *
 lattice_account_get_security(
 	LatticeAccount *self

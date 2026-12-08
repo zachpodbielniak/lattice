@@ -21,7 +21,11 @@
  *   - media: uploads are kept by content URI and served back (both the
  *     authenticated v1 and the legacy v3 download paths);
  *   - the device list (GET /devices, PUT /devices/{id},
- *     POST /delete_devices behind the same auth).
+ *     POST /delete_devices behind the same auth);
+ *   - dehydrated devices (MSC3814): PUT/GET/DELETE dehydrated_device
+ *     (the PUT publishes its keys like /keys/upload) and the paged
+ *     to-device inbox of the dehydrated device (ported from matrix-glib's
+ *     tests/mock-e2ee.c).
  *
  * A /sync answers at once when something is pending for that device,
  * else it is held for at most E2_POLL_MS and answered empty; any change
@@ -64,6 +68,7 @@ struct _E2Server
 	JsonObject *ad_pending;    /* "user|device" -> {type -> true} */
 	JsonObject *backup;        /* current version info, or NULL */
 	JsonObject *backup_keys;
+	JsonObject *dehydrated;    /* user -> {device_id, device_data} (MSC3814) */
 	GHashTable *media;         /* media id -> GBytes */
 	GPtrArray  *polls;         /* E2Poll */
 	guint       next_event;
@@ -372,6 +377,161 @@ h_delete_devices(
 }
 
 /* ── keys ────────────────────────────────────────────────────────────── */
+
+/* ── dehydrated devices (MSC3814) ────────────────────────────────────── */
+
+#define E2_DEHYDRATED_PATH "/_matrix/client/unstable/org.matrix.msc3814.v1/dehydrated_device"
+
+/* Forgets @user's dehydrated device: record, keys, OTKs and inbox. */
+static void
+e2_drop_dehydrated(
+	E2Server    *server,
+	const gchar *user
+){
+	g_autofree gchar *pair = NULL;
+	JsonObject *record;
+	const gchar *device_id;
+
+	if (!json_object_has_member(server->dehydrated, user))
+		return;
+	record = json_object_get_object_member(server->dehydrated, user);
+	device_id = json_object_get_string_member(record, "device_id");
+	pair = e2_pair(user, device_id);
+	if (json_object_has_member(server->device_keys, user))
+		json_object_remove_member(json_object_get_object_member(server->device_keys, user), device_id);
+	if (json_object_has_member(server->otks, pair))
+		json_object_remove_member(server->otks, pair);
+	if (json_object_has_member(server->fallbacks, pair))
+		json_object_remove_member(server->fallbacks, pair);
+	if (json_object_has_member(server->inbox, pair))
+		json_object_remove_member(server->inbox, pair);
+	json_object_remove_member(server->dehydrated, user);
+	e2_mark_changed(server, user);
+}
+
+static void
+h_dehydrated(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	E2Server *server;
+	g_autofree gchar *user = NULL;
+	g_autofree gchar *reply = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *pair = NULL;
+	JsonObject *record;
+	JsonObject *mine;
+	JsonObject *otks;
+	const gchar *device_id;
+	GList *members;
+	GList *l;
+
+	server = user_data;
+	user = e2_caller_user(server, request);
+	if (strcmp(request->method, "GET") == 0 || strcmp(request->method, "DELETE") == 0)
+	{
+		if (!json_object_has_member(server->dehydrated, user))
+		{
+			th_respond(msg, 404, "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"No dehydrated device\"}");
+			return;
+		}
+		record = json_object_get_object_member(server->dehydrated, user);
+		if (strcmp(request->method, "GET") == 0)
+		{
+			e2_reply(msg, 200, record);
+			return;
+		}
+		reply = g_strdup_printf("{\"device_id\":\"%s\"}", json_object_get_string_member(record, "device_id"));
+		e2_drop_dehydrated(server, user);
+		th_respond(msg, 200, reply);
+		e2_kick(server);
+		return;
+	}
+
+	/* PUT: replaces any previous one, publishes keys like /keys/upload */
+	body = e2_parse(request->body);
+	if (!json_object_has_member(body, "device_keys") || !json_object_has_member(body, "device_data"))
+	{
+		th_respond(msg, 400, "{\"errcode\":\"M_BAD_JSON\",\"error\":\"missing fields\"}");
+		return;
+	}
+	e2_drop_dehydrated(server, user);
+	device_id = json_object_get_string_member(body, "device_id");
+	record = json_object_new();
+	json_object_set_string_member(record, "device_id", device_id);
+	json_object_set_object_member(record, "device_data", e2_copy(json_object_get_object_member(body, "device_data")));
+	json_object_set_object_member(server->dehydrated, user, record);
+	json_object_set_object_member(e2_child(server->device_keys, user), device_id,
+	                              e2_copy(json_object_get_object_member(body, "device_keys")));
+	pair = e2_pair(user, device_id);
+	mine = e2_child(server->otks, pair);
+	otks = json_object_has_member(body, "one_time_keys") ? json_object_get_object_member(body, "one_time_keys")
+	                                                       : NULL;
+	members = otks != NULL ? json_object_get_members(otks) : NULL;
+	for (l = members; l != NULL; l = l->next)
+		json_object_set_object_member(mine, l->data, e2_copy(json_object_get_object_member(otks, l->data)));
+	g_list_free(members);
+	if (json_object_has_member(body, "fallback_keys"))
+		json_object_set_object_member(server->fallbacks, pair,
+		                              e2_copy(json_object_get_object_member(body, "fallback_keys")));
+	e2_mark_changed(server, user);
+	reply = g_strdup_printf("{\"device_id\":\"%s\"}", device_id);
+	th_respond(msg, 200, reply);
+	e2_kick(server);
+}
+
+/* GET .../dehydrated_device/{id}/events?from=dN: pages of the inbox. */
+static void
+h_dehydrated_events(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	E2Server *server;
+	g_autofree gchar *user = NULL;
+	g_autofree gchar *raw_id = NULL;
+	g_autofree gchar *device_id = NULL;
+	g_autofree gchar *pair = NULL;
+	g_autoptr(JsonObject) reply = NULL;
+	JsonArray *inbox;
+	JsonArray *page;
+	const gchar *rest;
+	guint from;
+	guint i;
+
+	server = user_data;
+	user = e2_caller_user(server, request);
+	rest = request->path + strlen(E2_DEHYDRATED_PATH "/");
+	g_assert_true(g_str_has_suffix(rest, "/events"));
+	raw_id = g_strndup(rest, strlen(rest) - strlen("/events"));
+	device_id = g_uri_unescape_string(raw_id, NULL);
+	if (!json_object_has_member(server->dehydrated, user) ||
+	    g_strcmp0(json_object_get_string_member(json_object_get_object_member(server->dehydrated, user),
+	                                            "device_id"), device_id) != 0)
+	{
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"not your dehydrated device\"}");
+		return;
+	}
+	pair = e2_pair(user, device_id);
+	inbox = json_object_has_member(server->inbox, pair) ? json_object_get_array_member(server->inbox, pair) : NULL;
+	from = (request->query != NULL && g_str_has_prefix(request->query, "from=d"))
+	       ? (guint)g_ascii_strtoull(request->query + 6, NULL, 10) : 0;
+	reply = json_object_new();
+	page = json_array_new();
+	for (i = from; inbox != NULL && i < json_array_get_length(inbox) && i < from + 100; i++)
+		json_array_add_object_element(page, e2_copy(json_array_get_object_element(inbox, i)));
+	json_object_set_array_member(reply, "events", page);
+	if (inbox != NULL && from + 100 < json_array_get_length(inbox))
+	{
+		g_autofree gchar *next = g_strdup_printf("d%u", from + 100);
+
+		json_object_set_string_member(reply, "next_batch", next);
+	}
+	e2_reply(msg, 200, reply);
+}
 
 static void
 h_keys_upload(
@@ -976,6 +1136,7 @@ e2_build(
 	GList *rooms;
 	GList *l;
 	gboolean any;
+	gboolean initial;
 
 	pair = g_hash_table_lookup(server->tokens, token);
 	if (pair == NULL)
@@ -983,7 +1144,8 @@ e2_build(
 	user = g_strndup(pair, strchr(pair, '|') - pair);
 	response = json_object_new();
 	json_object_set_string_member(response, "next_batch", "s1");
-	any = !g_hash_table_contains(server->first, token);
+	initial = !g_hash_table_contains(server->first, token);
+	any = initial;
 	g_hash_table_add(server->first, g_strdup(token));
 
 	/* to-device */
@@ -1019,7 +1181,8 @@ e2_build(
 
 	/* account data */
 	ad_events = json_array_new();
-	if (json_object_has_member(server->ad_pending, pair) || !g_hash_table_contains(server->first, token))
+	/* the first sync of a device carries all global account data */
+	if (json_object_has_member(server->ad_pending, pair) || initial)
 	{
 		JsonObject *mine = e2_child(server->account_data, user);
 		GList *types = json_object_get_members(mine);
@@ -1244,6 +1407,7 @@ e2_server_new(void)
 	server->cursors = json_object_new();
 	server->account_data = json_object_new();
 	server->ad_pending = json_object_new();
+	server->dehydrated = json_object_new();
 	server->media = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_bytes_unref);
 	server->polls = g_ptr_array_new_with_free_func(e2_poll_free);
 
@@ -1273,6 +1437,10 @@ e2_server_new(void)
 	mock_homeserver_add_handler(mock, "POST", "/_matrix/media/v3/upload", h_upload, server);
 	mock_homeserver_add_handler(mock, "GET", "/_matrix/client/v1/media/download/*", h_download, server);
 	mock_homeserver_add_handler(mock, "GET", "/_matrix/media/v3/download/*", h_download, server);
+	mock_homeserver_add_handler(mock, "PUT", E2_DEHYDRATED_PATH, h_dehydrated, server);
+	mock_homeserver_add_handler(mock, "GET", E2_DEHYDRATED_PATH, h_dehydrated, server);
+	mock_homeserver_add_handler(mock, "DELETE", E2_DEHYDRATED_PATH, h_dehydrated, server);
+	mock_homeserver_add_handler(mock, "GET", E2_DEHYDRATED_PATH "/*", h_dehydrated_events, server);
 	return server;
 }
 
@@ -1298,6 +1466,7 @@ e2_server_free(
 	json_object_unref(server->cursors);
 	json_object_unref(server->account_data);
 	json_object_unref(server->ad_pending);
+	json_object_unref(server->dehydrated);
 	g_clear_pointer(&server->backup, json_object_unref);
 	g_clear_pointer(&server->backup_keys, json_object_unref);
 	g_free(server);

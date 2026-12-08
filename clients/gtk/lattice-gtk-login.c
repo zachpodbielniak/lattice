@@ -42,6 +42,7 @@ typedef struct
 	GtkWidget         *sso_button;
 	GtkWidget         *idp_box;      /* one button per identity provider */
 	GtkWidget         *oidc_button;
+	GtkWidget         *qr_button;    /* sign in with QR (MSC4108) */
 	GtkWidget         *none_label;
 	GtkWidget         *methods_error;
 	GtkWidget         *uri_label;
@@ -100,6 +101,7 @@ set_busy(
 	gtk_widget_set_sensitive(login->sso_button, !busy);
 	gtk_widget_set_sensitive(login->idp_box, !busy);
 	gtk_widget_set_sensitive(login->oidc_button, !busy);
+	gtk_widget_set_sensitive(login->qr_button, !busy);
 }
 
 /* A fresh cancellable for the next step. */
@@ -268,6 +270,28 @@ on_browser_reopen(
 
 static GtkWidget *wide_button(const gchar *label, gboolean suggested);
 
+/* "Sign in with a QR code": another, signed-in device approves this one. */
+static void
+on_qr_sign_in(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Login *login = user_data;
+	g_autoptr(LatticeQrLogin) qr = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (login->homeserver == NULL)
+		return;
+	qr = lattice_qr_login_new_sign_in(lattice_app_get_accounts(login->self->app),
+	                                  lattice_homeserver_get_base_url(login->homeserver), &error);
+	if (qr == NULL)
+	{
+		show_error(login->methods_error, error->message);
+		return;
+	}
+	lattice_gtk_qr_login_show(login->self, qr);
+}
+
 /*
  * fill_idps:
  *
@@ -343,6 +367,7 @@ on_probed(
 	gtk_widget_set_visible(login->password_group, lattice_homeserver_supports_password(homeserver));
 	fill_idps(login, homeserver);
 	gtk_widget_set_visible(login->oidc_button, lattice_homeserver_supports_oidc(homeserver));
+	gtk_widget_set_visible(login->qr_button, lattice_homeserver_supports_qr_login(homeserver));
 	any = lattice_homeserver_supports_password(homeserver) || lattice_homeserver_supports_sso(homeserver) ||
 	      lattice_homeserver_supports_oidc(homeserver);
 	gtk_widget_set_visible(login->none_label, !any);
@@ -504,6 +529,10 @@ methods_page(
 	login->oidc_button = wide_button("Continue with your account provider (OIDC)", FALSE);
 	g_signal_connect(login->oidc_button, "clicked", G_CALLBACK(on_browser_sign_in), login);
 	gtk_box_append(GTK_BOX(column), login->oidc_button);
+	login->qr_button = wide_button("Sign in with a QR code from another device", FALSE);
+	gtk_widget_set_visible(login->qr_button, FALSE);
+	g_signal_connect(login->qr_button, "clicked", G_CALLBACK(on_qr_sign_in), login);
+	gtk_box_append(GTK_BOX(column), login->qr_button);
 
 	login->none_label = gtk_label_new("This homeserver offers no sign-in method lattice supports.");
 	gtk_label_set_wrap(GTK_LABEL(login->none_label), TRUE);

@@ -56,6 +56,7 @@
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
 #include "security/lattice-security-private.h"
+#include "account/lattice-notification-settings-private.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -90,6 +91,7 @@ struct _LatticeAccount
 	MatrixCryptoMachine   *machine;
 	LatticeSecurityCenter *security;
 	LatticeMatrixBridge   *bridge;
+	LatticeNotificationSettings *notification_settings; /* NULL until signed in */
 	LatticeRoomListModel  *empty_rooms;
 	gulong                 sync_state_id;
 	gulong                 invalidated_id;
@@ -211,6 +213,11 @@ release_client(
 	}
 	if (self->security != NULL)
 		lattice_security_center_unbind_internal(self->security);
+	if (self->notification_settings != NULL)
+	{
+		lattice_notification_settings_unbind_internal(self->notification_settings);
+		g_clear_object(&self->notification_settings);
+	}
 	if (self->client != NULL)
 	{
 		matrix_client_stop_sync(self->client);
@@ -597,33 +604,30 @@ on_sync_provider_changed(
 }
 
 /*
- * on_versions:
+ * on_server_info:
  *
- * GET /_matrix/client/versions answered: the server info goes to the
- * client, so auto mode picks sliding sync when it is advertised.  A
- * failure keeps /sync v2 (auto mode's choice without server info).
+ * matrix-glib's discovery answered (/versions for the account's base
+ * URL): the server info goes to the client, so auto mode picks sliding
+ * sync when it is advertised.  A failure keeps /sync v2 (auto mode's
+ * choice without server info).
  */
 static void
-on_versions(
+on_server_info(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
 	LatticeAccount *self;
-	g_autoptr(JsonNode) node = NULL;
 	g_autoptr(MatrixServerInfo) info = NULL;
 	g_autoptr(GError) error = NULL;
-	guint status;
 
+	(void)source;
 	self = LATTICE_ACCOUNT(user_data);
-	status = 0;
-	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
-	if (node != NULL && self->client != NULL && self->http == MATRIX_HTTP(source))
-		info = matrix_server_info_new_from_versions(self->homeserver, node, &error);
-	if (info != NULL)
+	info = matrix_discovery_resolve_finish(result, &error);
+	if (info != NULL && self->client != NULL && self->signed_in)
 		matrix_client_set_server_info(self->client, info);
 	else if (error != NULL)
-		g_debug("versions: %s", error->message);
+		g_debug("server info: %s", error->message);
 	g_object_unref(self);
 }
 
@@ -856,8 +860,8 @@ adopt_client(
 	                                     G_CALLBACK(on_sync_provider_changed), self);
 	lattice_account_apply_config_internal(self);
 	/* what the server supports decides auto mode (sliding sync or v2) */
-	matrix_http_request_async(self->http, "GET", "/_matrix/client/versions", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
-	                          NULL, on_versions, g_object_ref(self));
+	matrix_discovery_resolve_with_http_async(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"),
+	                                         self->http, NULL, on_server_info, g_object_ref(self));
 
 	hash = lattice_account_hash_user_id(self->user_id);
 	cache_dir = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
@@ -865,6 +869,8 @@ adopt_client(
 	if (config != NULL)
 		matrix_client_enable_media_cache_async(self->client, cache_dir, cache_bytes, NULL, NULL, NULL);
 
+	g_clear_object(&self->notification_settings);
+	self->notification_settings = lattice_notification_settings_new_internal(self->client);
 	self->bridge = lattice_matrix_bridge_new(self, self->client);
 	self->signed_in = TRUE;
 	set_error(self, NULL);
@@ -978,6 +984,8 @@ on_session_stored(
 	set_pending_uri(self, NULL);
 	if (self->manager != NULL)
 		lattice_account_manager_account_signed_in_internal(self->manager, self);
+	/* a fresh sign-in: import what a dehydrated device received meanwhile */
+	lattice_security_center_set_new_login_internal(self->security);
 	adopt_client(self);
 	g_task_return_boolean(task, TRUE);
 	g_object_unref(task);
@@ -1086,6 +1094,8 @@ on_store_key_looked_up(
 	                                g_task_get_cancellable(task), on_store_key_stored, task);
 }
 
+static void logged_in(GTask *task);
+
 static void
 on_duplicate_logged_out(
 	GObject      *source,
@@ -1112,14 +1122,10 @@ on_logged_in(
 	gpointer      user_data
 ){
 	GTask *task;
-	LatticeAccount *self;
-	LatticeAccount *existing;
 	LoginData *login;
-	MatrixSecretStore *secrets;
 	GError *error;
 
 	task = G_TASK(user_data);
-	self = g_task_get_source_object(task);
 	login = g_task_get_task_data(task);
 	error = NULL;
 	login->session = matrix_auth_flow_login_finish(MATRIX_AUTH_FLOW(source), result, &error);
@@ -1129,6 +1135,25 @@ on_logged_in(
 		login_fail(task, error);
 		return;
 	}
+	logged_in(task);
+}
+
+/*
+ * logged_in:
+ *
+ * A sign-in produced login->session (a flow, or sign-in with QR).
+ */
+static void
+logged_in(
+	GTask *task
+){
+	LatticeAccount *self;
+	LatticeAccount *existing;
+	LoginData *login;
+	MatrixSecretStore *secrets;
+
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
 	if (self->manager == NULL)
 	{
 		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "the account manager is gone"));
@@ -1216,6 +1241,33 @@ login_begin(
 	}
 	self->busy = TRUE;
 	return task;
+}
+
+/*
+ * lattice_account_login_session_internal:
+ *
+ * Signs in with a session another flow already obtained (sign in with QR,
+ * lattice-qr-login.c): the same path as a password sign-in from there on
+ * (duplicate check, store, secret store, sync).  Completed with
+ * lattice_account_login_finish().
+ */
+void
+lattice_account_login_session_internal(
+	LatticeAccount      *self,
+	const MatrixSession *session,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LoginData *login;
+
+	task = login_begin(self, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	login = g_task_get_task_data(task);
+	login->session = matrix_session_copy(session);
+	logged_in(task);
 }
 
 /**
@@ -2205,6 +2257,24 @@ lattice_account_get_sync_api(
 	if (MATRIX_IS_SYNC_V2(provider))
 		return "v2";
 	return NULL;
+}
+
+/**
+ * lattice_account_get_notification_settings:
+ * @self: a #LatticeAccount
+ *
+ * The account's notification settings: switches, keywords and room
+ * levels, kept as push rules on the homeserver.
+ *
+ * Returns: (transfer none) (nullable): the settings, or %NULL while
+ *   signed out
+ */
+LatticeNotificationSettings *
+lattice_account_get_notification_settings(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->notification_settings;
 }
 
 /* ── rooms ───────────────────────────────────────────────────────────── */

@@ -10,7 +10,10 @@
  *                 key backup, the status line and the session list;
  *                 u recovery key, p passphrase, R restore, b backup on,
  *                 s set up recovery, X reset, v verify, n rename,
- *                 d sign out the selected session
+ *                 d sign out the selected session; o keeps receiving
+ *                 keys while offline (security.dehydrated_device, asks
+ *                 first), L links a new device (sign in with QR), M
+ *                 opens account settings (lattice-tui-qr-login.c)
  *   verification  the library's status line, then the seven emoji with
  *                 their names (or the three numbers with #); a accept,
  *                 s compare emoji, y they match, n they don't, Esc
@@ -383,6 +386,15 @@ draw_security(
 	pair_row(row++, x + 2, w - 4, "Recovery", lattice_security_center_get_has_secret_storage(s)
 	         ? "set up (X resets it)" : "not set up (s sets it up)", PAIR_POPUP);
 	pair_row(row++, x + 2, w - 4, "Key backup", backup_text(lattice_security_center_get_key_backup(s)), PAIR_POPUP);
+	{
+		g_autofree gchar *offline = lattice_security_center_dup_dehydrated_summary(s);
+		LatticeDehydratedState state = lattice_security_center_get_dehydrated_state(s);
+
+		pair_row(row++, x + 2, w - 4, "Offline keys", offline,
+		         state == LATTICE_DEHYDRATED_ACTIVE ? PAIR_SUCCESS
+		         : (state == LATTICE_DEHYDRATED_NEEDS_KEY || state == LATTICE_DEHYDRATED_FAILED) ? PAIR_WARNING
+		         : PAIR_POPUP);
+	}
 	row++;
 
 	/* the sessions */
@@ -447,7 +459,8 @@ draw_security(
 		                      : lattice_security_center_get_status_text(s), A_NORMAL, PAIR_POPUP);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing ? "Enter confirm \xc2\xb7 Esc cancel"
 	                      : "j/k \xc2\xb7 v verify \xc2\xb7 n rename \xc2\xb7 d sign out \xc2\xb7 u/p key/passphrase "
-	                        "\xc2\xb7 R restore \xc2\xb7 b backup \xc2\xb7 s/X recovery \xc2\xb7 Esc", A_NORMAL, PAIR_POPUP_DIM);
+	                        "\xc2\xb7 R restore \xc2\xb7 b backup \xc2\xb7 s/X recovery \xc2\xb7 o offline \xc2\xb7 L link device "
+	                        "\xc2\xb7 M account \xc2\xb7 Esc", A_NORMAL, PAIR_POPUP_DIM);
 }
 
 static void
@@ -703,6 +716,14 @@ security_key(
 				self->sec_reset = TRUE;
 				start_edit(self, TUI_SEC_EDIT_SETUP_PASSPHRASE, NULL);
 			}
+			else if (g_str_has_prefix(self->ov_confirm, "Keep receiving"))
+			{
+				g_autoptr(GError) error = NULL;
+
+				if (!lattice_config_set_boolean(lattice_app_get_config(self->app), "security.dehydrated_device",
+				                                TRUE, &error))
+					set_ov_status(self, error->message);
+			}
 			else if (self->sec_device != NULL)
 				lattice_security_center_delete_device_async(self->security, self->sec_device, NULL, on_op,
 				                                            g_object_ref(self));
@@ -751,6 +772,28 @@ security_key(
 	case 'b':
 		lattice_security_center_enable_backup_async(self->security, NULL, on_op, g_object_ref(self));
 		break;
+	case 'o':
+	{
+		LatticeConfig *config = lattice_app_get_config(self->app);
+		gboolean on = lattice_config_get_boolean(config, "security.dehydrated_device");
+		g_autoptr(GError) error = NULL;
+
+		/* turning it on is a security change: ask first (y/n) */
+		if (lattice_app_get_demo(self->app))
+			set_ov_status(self, "The demo account is offline");
+		else if (!on && lattice_config_needs_confirmation(config, "security.dehydrated_device", "true"))
+			self->ov_confirm = g_strdup("Keep receiving keys while offline? An encrypted device is kept on your "
+			                            "homeserver (y/n)");
+		else if (!lattice_config_set_boolean(config, "security.dehydrated_device", !on, &error))
+			set_ov_status(self, error->message);
+		break;
+	}
+	case 'L':
+		lattice_tui_link_device_open(self);
+		return;
+	case 'M':
+		lattice_tui_account_admin_open(self);
+		return;
 	case 'v':
 		if (device != NULL && !lattice_device_get_is_current(device))
 			start_verify(self, lattice_device_get_user_id(device), lattice_device_get_device_id(device));

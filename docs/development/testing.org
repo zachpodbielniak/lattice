@@ -131,9 +131,32 @@ Runs real =LatticeAccount= / =LatticeAccountManager= objects (and so a real =Mat
 
 A =LatticeApp= signed in to the mock, fed =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=; see [[file:../bridge/index.org][bridge]] (Tests) for the list: room list items, every timeline row kind and hidden events, later edits/reactions/redactions/receipts/members, the HTTP request of every outgoing intent, failed sends with retry and discard, the encrypted-room refusal, a stripped upload, read receipts and typing, notifications and =notifications.show_content=, plugin hooks and plugin messages, back-pagination, room actions and slash commands.
 
+** test-notifications — push-rule notifications and their settings
+
+| Test path | Checks |
+|-----------+--------|
+| =/notifications/levels-parse= | =/notify= levels (case, spaces, aliases, invalid and =NULL= input), labels for every level and switch |
+| =/notifications/local= | the in-memory settings: switches, keywords, room levels, =::changed= per edit |
+| =/notifications/decisions= | a pushed =m.push_rules= replaces the defaults: a mentions-only room stays quiet but a keyword highlights (with sound), a muted DM never notifies, a display-name mention is =MENTION=, =notifications.sound= off silences any rule, an undecryptable message waits for its key and then notifies as =.m.rule.encrypted= without text, =notifications.mentions_only= drops it but keeps keywords |
+| =/notifications/settings-requests= | each edit's method, path and body: direct chats off (both underrides, empty actions), calls on (the ring sound), mentions on (five highlighting rules), a trimmed keyword, room levels (room rule with and without actions, the mute override); reserved, glob, empty, control, invalid UTF-8 keywords, an unknown keyword and a bad room id send nothing; =/notify mute= sends, =/notify loudly= does not |
+| =/notifications/settings-reflect= | switches, keywords and room levels read back from a pushed =m.push_rules= (=::changed=); duplicate keywords refused; removing a keyword, leaving a mute and returning to the default level send the right =DELETE= |
+| =/notifications/encrypted-after-decryption= | two accounts on the E2EE mock: a keyword message whose key is held back does not notify while encrypted, notifies (=HIGHLIGHT=, text, sound) once the key arrives, exactly once; a message in the mentions-only room stays quiet; the room list's counts are computed locally (one highlight, the quiet message not counted) |
+
 ** test-e2ee — end-to-end encryption between lattice accounts
 
 Real =LatticeAccount= s against =tests/lattice-test-e2ee.h=: a multi-device homeserver ported from matrix-glib's =tests/mock-e2ee.c= onto =ThServer= that serves real =/sync= long polls (built from its state: to-device inboxes, device-list changes, account data, key counts, room timelines) on 127.0.0.1, with key upload/query/claim, cross-signing behind user-interactive auth, signatures, key backup, media and the device list. Every login is a new device. The cases (lifecycle, policy, the send gate, late keys, SAS, identity resets, recovery, devices, encrypted media, image decoding, QR bitmaps, QR verification end to end (shown, decoded, scanned), the export of a live encrypted room, identity providers, the demo) are tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]] (Tests).
+
+** test-account-admin — account administration
+
+Alice against the scripted mock (=tests/lattice-test-homeserver.h=, with =/account/3pid*=, =/account/password= and =/account/deactivate= behind a scripted user-interactive auth): the request each call makes, one password prompt per operation, a cancelled prompt cancels, malformed input refused before any request, deactivation only with the typed user id (then signed out and removed), sessions renamed and signed out through matrix-glib's device API, no password in any file.
+
+** test-dehydrated — dehydrated devices (MSC3814)
+
+=tests/lattice-test-e2ee.h= with the MSC3814 endpoints (ported from matrix-glib): the option, the states, creation once recovery exists, a message sent while every session was offline decrypted after a fresh sign-in and the recovery key (rehydration), the device replaced; no secret in a file. Tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]].
+
+** test-qr-login — sign in with QR (MSC4108)
+
+=tests/lattice-test-e2ee.h= plus an in-process MSC4388 rendezvous and an OAuth 2.0 device-grant server (ported from matrix-glib's =tests/test-qr-login.c=): two lattice accounts, either side showing the code (drawn and decoded with zbar), check code, consent through =open-uri=, the new account signed in and verified; a wrong code, refusals, the probe, terminal rendering. Tabulated in [[file:../e2ee-ux/index.org][e2ee-ux]]. It takes about ten seconds (the rendezvous and the token endpoint are polled every second, as in production).
 
 ** test-qr — reading QR codes
 

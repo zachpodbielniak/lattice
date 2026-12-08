@@ -32,6 +32,8 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 | =lattice-tui-images.c= | kitty / sixel detection and inline BlurHash placeholders |
 | =lattice-tui-account.c= | the secret prompt and notifier liblattice asks through, the login screen, the account switcher, the active account's signals |
 | =lattice-tui-overlay.c= | room info, the public room directory, the settings overlay (every schema option), y/n confirmations |
+| =lattice-tui-qr-login.c= | sign in with QR (both sides; the code as Unicode half blocks) and the account settings overlay |
+| =lattice-tui-notifications.c= | the notification rules overlay (=N=, Alt+N in the emacs keymap): switches, the open room's level, keywords |
 
 * Accounts and signing in
 
@@ -40,7 +42,7 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 Outside the demo the frontend installs two objects liblattice calls back into, then loads the stored accounts (=lattice_account_manager_load_async()=):
 
 - =LatticeTuiPrompt= (a =LatticeSecretPrompt=): with =security.secret_backend: passphrase= liblattice asks for the passphrase through it. A masked line, asked twice when the store is new ("the passphrases differ" otherwise); a wrong passphrase is reported and asked again; Esc cancels and leaves the accounts locked. The typed text lives in a buffer that is overwritten as soon as it is handed to the library.
-- =LatticeTuiNotifier= (a =LatticeNotifier=): a terminal bell (with =notifications.sound=) and a status-line message "Title: body". The library leaves the body empty unless =notifications.show_content= is on (and never for content that is still encrypted); the line then reads "Title: New message".
+- =LatticeTuiNotifier= (a =LatticeNotifier=): a terminal bell (=LatticeNotification:sound=: =notifications.sound= and a push rule that asked for a sound) and a status-line message "Title: body". The library leaves the body empty unless =notifications.show_content= is on (and never for content that is still encrypted); the line then reads "Title: New message".
 
 The room pane follows =LatticeApp::rooms-changed= (another account became active, one signed in or out): it rebinds to =lattice_app_get_rooms()=, closes a room that is not in the new list and opens the first. While curses owns the terminal, log messages go to the status line instead of stderr.
 
@@ -49,7 +51,7 @@ The room pane follows =LatticeApp::rooms-changed= (another account became active
 Shown when nothing is signed in (or the active account's session is gone), and from the account switcher (=a=). Steps:
 
 1. *Homeserver* (=matrix.org= to start with): a server name, a user id or an =https://= address. Enter probes it (=lattice_account_manager_probe_async()=: =.well-known= discovery, login flows, OAuth 2.0 metadata); a refused or unreachable server is reported under the field.
-2. *Method*, when the server offers more than a password: Password, Single sign-on, or OAuth 2.0 / OIDC, in that order, only those it offers.
+2. *Method*, when the server offers more than a password: Password, Single sign-on, OAuth 2.0 / OIDC, or "A QR code from a device that is already signed in" (when =lattice_homeserver_supports_qr_login()=), in that order, only those it offers.
 3. *Password*: User (a full user id or a localpart) and Password (masked); Tab switches fields, Enter signs in (=lattice_account_login_password_async()=). The password buffer is overwritten once the library has it.
 4. *Browser sign-in* (SSO, OIDC): the library listens on 127.0.0.1 and emits =LatticeAccount::open-uri=; the terminal cannot open a browser, so the screen shows "Open this address in a browser:" and the address, wrapped, with "Waiting for the browser… (Esc cancels)". The sign-in completes when the browser comes back to lattice's loopback listener.
 
@@ -152,7 +154,9 @@ Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline
 
 See [[file:../e2ee-ux/index.org][e2ee-ux]] for the library side.
 
-- =E= (vi) or Alt+E (emacs): *Security & Privacy* — the summary, this session (verified or not), session id and fingerprint, recovery, key backup, the library's status line, the sessions (=j= / =k=). =v= verify the selected session, =n= rename it, =d= sign it out (asks y/n; the homeserver may ask for the password through the passphrase prompt), =u= enter the recovery key, =p= enter the passphrase, =R= restore from backup, =b= turn backup on, =s= set up recovery (optional passphrase), =X= reset (asks y/n). Secrets are masked as they are typed and wiped from the line editor as soon as the library has them; the recovery key from set-up is shown once, until =y= ("I saved it").
+- *Sign in with QR* (=L= in Security & Privacy, or the login screen's QR method): =s= shows the code as Unicode half blocks (=lattice_qr_login_render_text()=, light modules drawn so it scans on dark terminals; the lines are wiped after drawing), =f= reads an image of the other device's code (bounded, decoded by liblattice), then the two-digit check code is typed (this side showed the code) or shown (it scanned); the existing device shows the consent address to open. Esc cancels.
+- *Account settings* (=M= in Security & Privacy): email addresses (=a= add, =c= confirm after clicking the mailed link, =x= forget, =d= remove), =P= new password (masked, typed twice; =o= toggles signing out the other sessions), =D= deactivate after typing the user id (=e= toggles erasure).
+- =E= (vi) or Alt+E (emacs): *Security & Privacy* — the summary, this session (verified or not), session id and fingerprint, recovery, key backup, the library's status line, the sessions (=j= / =k=). =v= verify the selected session, =n= rename it, =d= sign it out (asks y/n; the homeserver may ask for the password through the passphrase prompt), =u= enter the recovery key, =p= enter the passphrase, =R= restore from backup, =b= turn backup on, =s= set up recovery (optional passphrase), =X= reset (asks y/n), =o= keep receiving keys while offline (=security.dehydrated_device=, asks y/n before turning it on; the "Offline keys" line shows the library's summary), =L= link a new device, =M= account settings. Secrets are masked as they are typed and wiped from the line editor as soon as the library has them; the recovery key from set-up is shown once, until =y= ("I saved it").
 - =V= / Alt+V: the *verification* overlay for a pending request (an incoming request puts "press V" in the status line; under =--demo= it starts a demo verification): the library's status line, the seven emoji in columns with their names under them, or the three numbers (=#=); =a= accept, =s= compare emoji, =y= they match, =n= they don't, Esc cancels. When the other side shows a QR code, =f= asks for the path of a photo or screenshot of it (=~/= expanded, size-capped before reading); liblattice decodes it (zbar, binary mode) and hands it to the session. A terminal has no camera.
 - Sending into a room with unverified sessions asks: =y= send anyway, =v= room info (to verify), Esc keeps the text in the composer.
 - Badges after a message: =✓= verified, =⚠ unverified session=, =⚠ unknown session=, =⚠ sender not confirmed= (a backed-up or forwarded key); undecryptable messages read "✗ unable to decrypt this message: reason". Identity resets are a warning block in the timeline. The timeline header shows the room's shield ("✓ encrypted, verified", "⚠ encrypted, unverified sessions", "✗ identity changed").
@@ -164,3 +168,7 @@ See [[file:../e2ee-ux/index.org][e2ee-ux]] for the library side.
 * Not yet
 
 One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply, edit, retry and discard act on the newest messages); no external editor; media are drawn only on kitty and sixel terminals (no viewer, no download command); room settings are changed by command, not edited in the room info overlay; signing in again to a listed account whose session is gone needs signing it out first (=d= in the switcher).
+
+* Notification rules
+
+=N= (Alt+N in the emacs keymap) opens the notification rules overlay over =lattice_app_get_notification_settings()=: one =[x]= / =[ ]= line per =LatticeNotificationToggle= (label and description from the library), the open room's level (Enter cycles default, all messages, mentions and keywords, mute), the keywords (=d= removes the selected one) and "Add a keyword" (Enter types one; the library checks it before anything is sent). Enter or Space toggles a switch. The status line says when an edit was refused; the overlay redraws on =LatticeNotificationSettings::changed=, so it shows the server's rules. =/notify all|mentions|mute|default= in the composer sets the open room's level as well. Capture: [[file:../screenshots/tui-notifications.txt][tui-notifications.txt]].
