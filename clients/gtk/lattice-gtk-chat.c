@@ -287,6 +287,11 @@ on_room_command(
 		lattice_gtk_spaces_command(self, argument);
 		return TRUE;
 	}
+	if (g_strcmp0(command, "acl") == 0 || g_strcmp0(command, "restricted") == 0 || g_strcmp0(command, "upgrade") == 0)
+	{
+		lattice_gtk_room_settings_show(self, lattice_chat_controller_get_room_id(controller));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "pushers") == 0)
 	{
 		lattice_gtk_account_admin_show(self);

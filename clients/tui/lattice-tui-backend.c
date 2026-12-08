@@ -353,6 +353,11 @@ on_room_command(
 		lattice_tui_plugins_open(LATTICE_TUI_BACKEND(user_data));
 		return TRUE;
 	}
+	if (g_strcmp0(command, "acl") == 0 || g_strcmp0(command, "restricted") == 0 || g_strcmp0(command, "upgrade") == 0)
+	{
+		lattice_tui_moderation_open(LATTICE_TUI_BACKEND(user_data));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "pushers") == 0)
 	{
 		lattice_tui_pushers_open(LATTICE_TUI_BACKEND(user_data));
@@ -1445,6 +1450,10 @@ lattice_tui_backend_finalize(
 	g_free(self->lock_error);
 	g_clear_object(&self->spell);
 	g_clear_object(&self->pushers);
+	g_strfreev(self->mod_allow);
+	g_strfreev(self->mod_deny);
+	g_strfreev(self->mod_rooms);
+	g_free(self->mod_version);
 	g_free(self->pusher_url);
 	g_strfreev(self->spell_suggest);
 	g_string_free(self->login_pass, TRUE);

@@ -303,6 +303,15 @@ struct _LatticeTuiBackend
 	GListModel             *pushers;       /* LatticePusher, as last listed */
 	gchar                  *pusher_url;    /* adding: the URL typed first */
 
+	/* moderation editors (lattice-tui-moderation.c) */
+	gchar                 **mod_allow;
+	gchar                 **mod_deny;
+	gboolean                mod_ip;
+	gchar                 **mod_rooms;
+	gboolean                mod_knock;
+	gint                    mod_edit;      /* the field being typed, or 0 */
+	gchar                  *mod_version;
+
 	/* voice messages (lattice-tui-voice.c) */
 	struct _LatticeVoiceRecorder *voice_recorder;  /* recording or previewing, or NULL */
 	gboolean                voice_preview;
@@ -464,6 +473,24 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-moderation.c: server ACL, restricted joins, upgrade */
+void
+lattice_tui_moderation_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_moderation_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_moderation_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 /* lattice-tui-pushers.c: push gateways */

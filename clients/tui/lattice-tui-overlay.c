@@ -859,6 +859,9 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_PUSHERS:
 		lattice_tui_pushers_draw(self);
 		break;
+	case TUI_OVERLAY_MODERATION:
+		lattice_tui_moderation_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -912,6 +915,8 @@ lattice_tui_overlay_key(
 		return lattice_tui_plugins_key(self, ch, function_key);
 	case TUI_OVERLAY_PUSHERS:
 		return lattice_tui_pushers_key(self, ch, function_key);
+	case TUI_OVERLAY_MODERATION:
+		return lattice_tui_moderation_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;
