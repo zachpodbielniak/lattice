@@ -96,6 +96,35 @@ media_url(
 	return g_strdup_printf("/media?room=%s&event=%s%s", room, event, thumb ? "&thumb=1" : "");
 }
 
+/* "/thread?room=...&root=...": a thread in the chat pane. */
+static gchar *
+thread_url(
+	const gchar *room_id,
+	const gchar *root_id
+){
+	g_autofree gchar *room = g_uri_escape_string(room_id, NULL, FALSE);
+	g_autofree gchar *root = g_uri_escape_string(root_id, NULL, FALSE);
+
+	return g_strdup_printf("/thread?room=%s&root=%s", room, root);
+}
+
+/* A link that swaps the chat pane for @url (a real link to @href without script). */
+static HtmxA *
+pane_link(
+	const gchar *href,
+	const gchar *url,
+	const gchar *cls,
+	const gchar *text
+){
+	HtmxA *link = htmx_a_new_with_href(href);
+
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-get", url);
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-target", "#chat");
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-swap", "outerHTML");
+	dress(link, cls, text);
+	return link;
+}
+
 /* hx-vals as JSON, built by json-glib so every value is escaped. */
 static gchar *
 vals_json(
@@ -146,8 +175,9 @@ action_button(
 	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-vals", vals);
 	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-target", target);
 	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-swap", "outerHTML");
-	/* the composer's text rides along, so a reply or cancel keeps the draft */
-	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-include", "#composer-text");
+	/* the composer's text rides along, so a reply or cancel keeps the
+	 * draft; in a thread pane its root rides along too (#thread-id) */
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-include", "#composer-text, #thread-id");
 	if (title != NULL)
 		htmx_element_set_attribute(HTMX_ELEMENT(button), "title", title);
 	return button;
@@ -386,6 +416,81 @@ inline_images(
 	return g_string_free(out, FALSE);
 }
 
+/*
+ * poll_card:
+ *
+ * Under a POLL row's question: one button per answer (the own vote
+ * marked, the library's label with counts only while results are
+ * visible, a <progress> bar then; the policy allows no inline style),
+ * the library's summary, and "End poll" for whoever may end it.  A click
+ * posts /vote, which does what a click means (single choice replaces,
+ * multiple toggles); buttons are disabled when the poll takes no vote.
+ */
+static HtmxDiv *
+poll_card(
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	HtmxDiv *card;
+	LatticePoll *poll;
+	GListModel *answers;
+	const gchar *event_id;
+	g_autofree gchar *summary = NULL;
+	gboolean multi;
+	gboolean can_vote;
+	guint i;
+
+	card = htmx_div_new();
+	dress(card, "poll", NULL);
+	poll = lattice_timeline_item_get_poll(item);
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (poll == NULL || event_id == NULL || event_id[0] != '$')
+	{
+		adopt(card, span("dim", "loading the poll\xe2\x80\xa6"));
+		return card;
+	}
+	multi = lattice_poll_get_max_selections(poll) > 1;
+	can_vote = lattice_poll_can_vote(poll);
+	answers = lattice_poll_get_answers(poll);
+	for (i = 0; i < g_list_model_get_n_items(answers); i++)
+	{
+		g_autoptr(LatticePollAnswer) answer = g_list_model_get_item(answers, i);
+		g_autofree gchar *label = lattice_poll_dup_answer_label(poll, answer);
+		g_autofree gchar *vals = vals_json(room_id, event_id, lattice_poll_answer_get_id(answer));
+		gboolean selected = lattice_poll_answer_get_selected(answer);
+		g_autofree gchar *text = g_strdup_printf("%s %s",
+		                                         selected ? (multi ? "\xe2\x98\x91" : "\xe2\x97\x89")
+		                                                  : (multi ? "\xe2\x98\x90" : "\xe2\x97\x8b"),
+		                                         label);
+		HtmxButton *button = action_button(text, selected ? "poll-answer selected" : "poll-answer", "/vote", vals,
+		                                   "#timeline", NULL);
+
+		htmx_element_set_attribute(HTMX_ELEMENT(button), "aria-pressed", selected ? "true" : "false");
+		if (lattice_poll_answer_get_winning(answer))
+			htmx_element_add_class(HTMX_ELEMENT(button), "winning");
+		if (!can_vote)
+			htmx_element_set_attribute(HTMX_ELEMENT(button), "disabled", "disabled");
+		adopt(card, button);
+		if (lattice_poll_get_results_visible(poll))
+		{
+			HtmxProgress *bar = htmx_progress_new_with_value(lattice_poll_answer_get_percent(answer), 100);
+
+			dress(bar, "poll-bar", NULL);
+			htmx_element_set_attribute(HTMX_ELEMENT(bar), "aria-label", label);
+			adopt(card, bar);
+		}
+	}
+	summary = lattice_poll_dup_summary(poll);
+	adopt(card, span("poll-summary dim", summary));
+	if (lattice_poll_get_can_end(poll))
+	{
+		g_autofree gchar *vals = vals_json(room_id, event_id, NULL);
+
+		adopt(card, action_button("End poll", "poll-end", "/endpoll", vals, "#timeline", NULL));
+	}
+	return card;
+}
+
 /* The body of a message row: sanitized HTML from the library, or text. */
 static HtmxDiv *
 message_body(
@@ -507,6 +612,8 @@ message_body(
 	}
 	else
 		adopt(body, dress(htmx_div_new(), "content", text != NULL ? text : ""));
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_POLL && room_id != NULL)
+		adopt(body, poll_card(room_id, item));
 	return body;
 }
 
@@ -665,6 +772,20 @@ timeline_row(
 	}
 	adopt(row, message_body(room_id, item));
 	adopt(row, message_meta(item));
+	/* a thread started here: its summary, which opens it */
+	{
+		LatticeThread *thread = lattice_timeline_item_get_thread(item);
+		const gchar *event_id = lattice_timeline_item_get_event_id(item);
+
+		if (thread != NULL && room_id != NULL && event_id != NULL && lattice_thread_get_reply_count(thread) > 0)
+		{
+			g_autofree gchar *url = thread_url(room_id, event_id);
+			g_autofree gchar *href = url_with("/", "room", room_id);
+			g_autofree gchar *text = lattice_thread_describe(thread);
+
+			adopt(row, pane_link(href, url, "thread-summary", text));
+		}
+	}
 	message_actions(row, item, controller, room_id);
 	return row;
 }
@@ -678,7 +799,8 @@ timeline_row(
 gchar *
 lattice_web_render_timeline(
 	LatticeWebBackend *self,
-	const gchar       *room_id
+	const gchar       *room_id,
+	const gchar       *thread
 ){
 	HtmxDiv *pane;
 	HtmxOl *list;
@@ -696,17 +818,32 @@ lattice_web_render_timeline(
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "role", "log");
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "aria-live", "polite");
 	refresh = url_with("/timeline", "room", room_id);
+	if (thread != NULL)
+	{
+		g_autofree gchar *root = g_uri_escape_string(thread, NULL, FALSE);
+		gchar *with_thread = g_strdup_printf("%s&thread=%s", refresh, root);
+
+		g_free(refresh);
+		refresh = with_thread;
+	}
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-get", refresh);
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-trigger", "lattice-refresh");
 	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-swap", "outerHTML");
 
-	timeline = (room_id != NULL) ? lattice_app_get_timeline(self->app, room_id) : NULL;
+	/* a thread's own timeline and controller, or the room's */
+	timeline = (room_id == NULL) ? NULL
+	           : (thread != NULL) ? lattice_app_get_thread_timeline(self->app, room_id, thread)
+	                              : lattice_app_get_timeline(self->app, room_id);
 	if (timeline == NULL)
 		return finish(pane);
-	controller = lattice_app_get_chat_controller(self->app, room_id);
+	controller = (thread != NULL) ? lattice_app_get_thread_controller(self->app, room_id, thread)
+	                              : lattice_app_get_chat_controller(self->app, room_id);
 	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
 	time_format = lattice_time_format_from_string(format);
-	lattice_web_watch_room(self, room_id);
+	if (thread != NULL)
+		lattice_web_watch_thread(self, room_id, thread);
+	else
+		lattice_web_watch_room(self, room_id);
 
 	list = htmx_ol_new();
 	n = g_list_model_get_n_items(G_LIST_MODEL(timeline));
@@ -733,6 +870,7 @@ gchar *
 lattice_web_render_composer(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
+	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
 ){
@@ -750,8 +888,17 @@ lattice_web_render_composer(
 	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-swap", "outerHTML");
 	if (room_id == NULL)
 		return finish(form);
-	controller = lattice_app_get_chat_controller(self->app, room_id);
+	controller = (thread != NULL) ? lattice_app_get_thread_controller(self->app, room_id, thread)
+	                              : lattice_app_get_chat_controller(self->app, room_id);
 	adopt(form, htmx_input_new_hidden("room", room_id));
+	/* in a thread pane: every action of the pane names the thread */
+	if (thread != NULL)
+	{
+		HtmxInput *root = htmx_input_new_hidden("thread", thread);
+
+		htmx_element_set_id(HTMX_ELEMENT(root), "thread-id");
+		adopt(form, root);
+	}
 
 	/* "Replying to Alice: …" or "Editing your message", from the library */
 	mode = (controller != NULL) ? lattice_chat_controller_describe_mode(controller) : NULL;
@@ -771,7 +918,8 @@ lattice_web_render_composer(
 	text = htmx_textarea_new_with_name("body");
 	htmx_element_set_id(HTMX_ELEMENT(text), "composer-text");
 	htmx_textarea_set_rows(text, 2);
-	htmx_textarea_set_placeholder(text, "Message (Enter sends, Shift+Enter for a new line)");
+	htmx_textarea_set_placeholder(text, thread != NULL ? "Reply in thread (Enter sends, Shift+Enter for a new line)"
+	                                                   : "Message (Enter sends, Shift+Enter for a new line)");
 	htmx_element_set_attribute(HTMX_ELEMENT(text), "aria-label", "Message");
 	htmx_element_set_attribute(HTMX_ELEMENT(text), "maxlength", "32768");
 	htmx_element_set_attribute(HTMX_ELEMENT(text), "autofocus", "autofocus");
@@ -794,6 +942,7 @@ gchar *
 lattice_web_render_chat(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
+	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
 ){
@@ -810,25 +959,42 @@ lattice_web_render_chat(
 		return finish(chat);
 	}
 	htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-room", room_id);
+	if (thread != NULL)
+		htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-thread", thread);
 
-	/* the header: name, topic, encryption */
+	/* the header: name, topic, encryption; Threads, or the way back */
 	{
 		HtmxHeader *header = htmx_header_new();
 		const gchar *topic = lattice_room_list_item_get_topic(room);
+		g_autofree gchar *href = url_with("/", "room", room_id);
 
 		dress(header, "chat-header", NULL);
-		adopt(header, dress(htmx_h2_new(), NULL, lattice_room_list_item_get_name(room)));
-		if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
-			adopt(header, span("encrypted", "\xf0\x9f\x94\x92 end-to-end encrypted"));
-		if (topic != NULL && *topic != '\0')
-			adopt(header, dress(htmx_p_new(), "topic", topic));
+		if (thread != NULL)
+		{
+			g_autofree gchar *back = url_with("/chat", "room", room_id);
+			g_autofree gchar *title = g_strdup_printf("Thread in %s", lattice_room_list_item_get_name(room));
+
+			adopt(header, dress(htmx_h2_new(), NULL, title));
+			adopt(header, pane_link(href, back, "header-link", "\xe2\x86\x90 Back to the room"));
+		}
+		else
+		{
+			g_autofree gchar *threads = url_with("/threads", "room", room_id);
+
+			adopt(header, dress(htmx_h2_new(), NULL, lattice_room_list_item_get_name(room)));
+			if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
+				adopt(header, span("encrypted", "\xf0\x9f\x94\x92 end-to-end encrypted"));
+			adopt(header, pane_link(href, threads, "header-link", "Threads"));
+			if (topic != NULL && *topic != '\0')
+				adopt(header, dress(htmx_p_new(), "topic", topic));
+		}
 		adopt(chat, header);
 	}
 
 	/* the timeline, the typing line, the composer */
 	{
-		g_autofree gchar *timeline = lattice_web_render_timeline(self, room_id);
-		g_autofree gchar *composer = lattice_web_render_composer(self, room_id, draft, notice);
+		g_autofree gchar *timeline = lattice_web_render_timeline(self, room_id, thread);
+		g_autofree gchar *composer = lattice_web_render_composer(self, room_id, thread, draft, notice);
 		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, room_id);
 		HtmxDiv *holder = htmx_div_new();
 
@@ -842,6 +1008,80 @@ lattice_web_render_chat(
 		htmx_node_set_html_content(HTMX_NODE(holder), composer);
 		adopt(chat, holder);
 	}
+	return finish(chat);
+}
+
+/* ── threads ─────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_web_render_threads:
+ * @self: the backend
+ * @room_id: a room the account holds
+ *
+ * The room's threads in the chat pane's place, most recent activity
+ * first (lattice_app_get_threads(), kept current by the library): the
+ * root's sender and preview, the library's description (replies, the
+ * latest), unread marks; each opens the thread.  The root preview
+ * already starts with its sender.
+ *
+ * Returns: (transfer full): the HTML
+ */
+gchar *
+lattice_web_render_threads(
+	LatticeWebBackend *self,
+	const gchar       *room_id
+){
+	HtmxMain *chat;
+	HtmxHeader *header;
+	HtmxDiv *body;
+	HtmxUl *list;
+	GListModel *threads;
+	LatticeRoomListItem *room;
+	g_autofree gchar *href = url_with("/", "room", room_id);
+	g_autofree gchar *back = url_with("/chat", "room", room_id);
+	g_autofree gchar *title = NULL;
+	guint n;
+	guint i;
+
+	room = (self->rooms != NULL) ? lattice_room_list_model_lookup(self->rooms, room_id) : NULL;
+	chat = htmx_main_new();
+	htmx_element_set_id(HTMX_ELEMENT(chat), "chat");
+	dress(chat, "chat threads-page", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-room", room_id);
+	header = htmx_header_new();
+	dress(header, "chat-header", NULL);
+	title = g_strdup_printf("Threads in %s", room != NULL ? lattice_room_list_item_get_name(room) : room_id);
+	adopt(header, dress(htmx_h2_new(), NULL, title));
+	adopt(header, pane_link(href, back, "header-link", "\xe2\x86\x90 Back to the room"));
+	adopt(chat, header);
+
+	body = htmx_div_new();
+	dress(body, "chat-body", NULL);
+	list = htmx_ul_new();
+	dress(list, "thread-list", NULL);
+	lattice_app_refresh_threads(self->app, room_id);
+	threads = lattice_app_get_threads(self->app, room_id);
+	n = (threads != NULL) ? g_list_model_get_n_items(threads) : 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeThread) thread = g_list_model_get_item(threads, i);
+		g_autofree gchar *url = thread_url(room_id, lattice_thread_get_root_id(thread));
+		g_autofree gchar *describe = lattice_thread_describe(thread);
+		HtmxLi *li = htmx_li_new();
+		HtmxA *link = pane_link(href, url, "thread-open", NULL);
+		const gchar *preview = lattice_thread_get_root_preview(thread);
+
+		dress(li, lattice_thread_get_unread_count(thread) > 0 ? "thread unread" : "thread", NULL);
+		/* the library's preview already names the root's sender */
+		adopt(link, span("thread-preview", preview != NULL ? preview : lattice_thread_get_root_sender(thread)));
+		adopt(link, span("thread-describe dim", describe));
+		adopt(li, link);
+		adopt(list, li);
+	}
+	if (n == 0)
+		adopt(list, dress(htmx_li_new(), "empty", "No threads in this room yet."));
+	adopt(body, list);
+	adopt(chat, body);
 	return finish(chat);
 }
 
@@ -1394,7 +1634,7 @@ lattice_web_render_page(
 	}
 	adopt(app, side);
 	{
-		g_autofree gchar *chat = lattice_web_render_chat(self, room_id, NULL, NULL);
+		g_autofree gchar *chat = lattice_web_render_chat(self, room_id, NULL, NULL, NULL);
 		HtmxDiv *holder = htmx_div_new();
 
 		htmx_node_set_html_content(HTMX_NODE(holder), chat);

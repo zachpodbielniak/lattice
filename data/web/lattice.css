@@ -372,3 +372,20 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .status .verify-request { font-weight: 600; }
 .security .verify-actions button:not(.suggested):not(.destructive) { background: var(--view-bg-color); color: var(--view-fg-color); border-color: var(--lattice-dim-fg); }
 .security .verify-actions button.destructive { background: var(--error-color); border-color: var(--error-color); }
+
+/* polls */
+.body .poll { display: flex; flex-direction: column; gap: 0.25rem; margin-top: 0.4rem; max-width: 28rem; }
+.body .poll .poll-answer { text-align: left; background: var(--view-bg-color); color: var(--view-fg-color); border-color: var(--lattice-dim-fg); }
+.body .poll .poll-answer.selected { border-color: var(--accent-color); font-weight: 600; }
+.body .poll .poll-answer.winning { border-color: var(--success-color); }
+.body .poll .poll-answer:disabled { cursor: default; }
+.body .poll .poll-bar { width: 100%; height: 0.4rem; accent-color: var(--accent-color); }
+.body .poll .poll-end { align-self: flex-start; }
+
+/* threads */
+.chat-header .header-link { margin-left: 0.8rem; font-size: 0.9em; }
+.thread-summary { display: inline-block; margin-top: 0.2rem; font-size: 0.9em; }
+.thread-list { list-style: none; margin: 0; padding: 0.5rem 1rem; }
+.thread-list .thread a { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.5rem 0.6rem; border-radius: 8px; text-decoration: none; color: inherit; }
+.thread-list .thread a:hover { background: var(--window-bg-color); }
+.thread-list .thread.unread .thread-preview { font-weight: 600; }

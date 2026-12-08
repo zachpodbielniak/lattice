@@ -227,8 +227,14 @@ on_timeline_changed(
 	g_hash_table_iter_init(&iter, self->watched);
 	while (g_hash_table_iter_next(&iter, &key, &value))
 	{
+		/* a thread's key is "ROOM\x1fROOT": the page refreshes by room */
 		if (value == (gpointer)model)
-			lattice_web_queue_push(self, key);
+		{
+			const gchar *sep = strchr(key, '\x1f');
+			g_autofree gchar *room = (sep != NULL) ? g_strndup(key, (gsize)(sep - (const gchar *)key)) : NULL;
+
+			lattice_web_queue_push(self, room != NULL ? room : key);
+		}
 	}
 }
 
@@ -264,6 +270,34 @@ lattice_web_watch_room(
 		return;
 	g_signal_connect_after(timeline, "items-changed", G_CALLBACK(on_timeline_changed), self);
 	g_hash_table_insert(self->watched, g_strdup(room_id), g_object_ref(timeline));
+}
+
+/*
+ * lattice_web_watch_thread:
+ *
+ * Like lattice_web_watch_room() for a thread a page has shown: its
+ * timeline's changes push a "timeline" event for @room_id, which the
+ * open thread pane (same data-room) refreshes on.
+ */
+void
+lattice_web_watch_thread(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+){
+	LatticeTimelineModel *timeline;
+	g_autofree gchar *key = NULL;
+
+	if (room_id == NULL || root_id == NULL)
+		return;
+	key = g_strdup_printf("%s\x1f%s", room_id, root_id);
+	if (g_hash_table_contains(self->watched, key))
+		return;
+	timeline = lattice_app_get_thread_timeline(self->app, room_id, root_id);
+	if (timeline == NULL)
+		return;
+	g_signal_connect_after(timeline, "items-changed", G_CALLBACK(on_timeline_changed), self);
+	g_hash_table_insert(self->watched, g_steal_pointer(&key), g_object_ref(timeline));
 }
 
 static void

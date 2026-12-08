@@ -859,6 +859,121 @@ test_security(void)
 	}
 }
 
+/*
+ * Polls: the answers are buttons that post /vote with the poll and the
+ * answer, the results are <progress> bars (no inline style), a vote moves
+ * the selection, an unknown answer changes nothing, and someone else's
+ * poll offers no "End poll".
+ */
+static void
+test_polls(void)
+{
+	static const gchar room[] = "room=%21lattice-dev%3Alattice.demo";
+
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) timeline = request("GET", "/timeline?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(timeline->body, "Which code name for the 0.7 release?"));
+		g_assert_nonnull(strstr(timeline->body, "hx-post=\"/vote\""));
+		g_assert_nonnull(strstr(timeline->body, "&quot;event&quot;:&quot;$dev-poll&quot;"));
+		g_assert_nonnull(strstr(timeline->body, "<progress"));
+		g_assert_null(strstr(timeline->body, "style="));
+		g_assert_null(strstr(timeline->body, "End poll"));
+	}
+	{
+		g_autofree gchar *vote = g_strdup_printf("%s&event=%%24dev-poll&key=a2", room);
+		g_autofree gchar *bogus = g_strdup_printf("%s&event=%%24dev-poll&key=nope", room);
+		g_autofree gchar *not_a_poll = g_strdup_printf("%s&event=%%24dev-09&key=a1", room);
+		g_autoptr(Reply) r = post_csrf("/vote", vote);
+		g_autoptr(Reply) r2 = NULL;
+		g_autoptr(Reply) r3 = NULL;
+		g_autoptr(Reply) end = NULL;
+		const gchar *kestrel;
+
+		g_assert_cmpuint(r->status, ==, 200);
+		kestrel = strstr(r->body, "Kestrel");
+		g_assert_nonnull(kestrel);
+		/* the pressed answer is Kestrel's: aria-pressed comes before its label */
+		g_assert_nonnull(g_strrstr_len(r->body, kestrel - r->body, "aria-pressed=\"true\""));
+		r2 = post_csrf("/vote", bogus);
+		g_assert_cmpuint(r2->status, ==, 200);
+		g_assert_nonnull(strstr(r2->body, "Kestrel"));
+		r3 = post_csrf("/vote", not_a_poll);
+		g_assert_cmpuint(r3->status, ==, 200);
+		end = post_csrf("/endpoll", vote);
+		g_assert_cmpuint(end->status, ==, 200);
+		g_assert_null(strstr(end->body, "ended"));
+	}
+	/* no CSRF token, no vote */
+	{
+		g_autofree gchar *vote = g_strdup_printf("%s&event=%%24dev-poll&key=a1", room);
+		g_autoptr(Reply) r = request("POST", "/vote", vote, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 403);
+	}
+}
+
+/*
+ * Threads: the room header links the list; the list opens a thread; the
+ * thread pane's composer names its root (#thread-id) and a reply sent
+ * from it lands in the thread; a root summary links the thread; bad
+ * roots are refused.
+ */
+static void
+test_threads(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) chat = request("GET", "/chat?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+		g_autoptr(Reply) list = request("GET", "/threads?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(chat->body, "hx-get=\"/threads?room=%21lattice-dev%3Alattice.demo\""));
+		g_assert_nonnull(strstr(chat->body, "/thread?room=%21lattice-dev%3Alattice.demo&amp;root=%24dev-11"));
+		g_assert_cmpuint(list->status, ==, 200);
+		g_assert_nonnull(strstr(list->body, "Threads in Lattice Dev"));
+		g_assert_nonnull(strstr(list->body, "/thread?room=%21lattice-dev%3Alattice.demo&amp;root=%24dev-11"));
+	}
+	{
+		g_autoptr(Reply) pane = request("GET", "/thread?room=%21lattice-dev%3Alattice.demo&root=%24dev-11", NULL, TRUE,
+		                                NULL);
+		g_autoptr(Reply) sent = NULL;
+		g_autoptr(Reply) thread_rows = NULL;
+
+		g_assert_cmpuint(pane->status, ==, 200);
+		g_assert_nonnull(strstr(pane->body, "Thread in Lattice Dev"));
+		g_assert_nonnull(strstr(pane->body, "id=\"thread-id\""));
+		g_assert_nonnull(strstr(pane->body, "Reply in thread"));
+		g_assert_nonnull(strstr(pane->body, "Back to the room"));
+		sent = post_csrf("/send", "room=%21lattice-dev%3Alattice.demo&thread=%24dev-11&body=from+the+thread+test");
+		g_assert_cmpuint(sent->status, ==, 200);
+		thread_rows = request("GET", "/timeline?room=%21lattice-dev%3Alattice.demo&thread=%24dev-11", NULL, TRUE,
+		                      NULL);
+		g_assert_nonnull(strstr(thread_rows->body, "from the thread test"));
+		g_assert_nonnull(strstr(thread_rows->body, "&amp;thread=%24dev-11"));
+	}
+	/* refused: no root, not an event id, a room the account does not hold */
+	{
+		static const gchar *const refused[] = {
+			"/thread?room=%21lattice-dev%3Alattice.demo",
+			"/thread?room=%21lattice-dev%3Alattice.demo&root=nope",
+			"/thread?room=%21nowhere%3Aevil.example&root=%24dev-11",
+			"/threads?room=%21nowhere%3Aevil.example",
+			NULL
+		};
+		guint i;
+
+		for (i = 0; refused[i] != NULL; i++)
+		{
+			g_autoptr(Reply) r = request("GET", refused[i], NULL, TRUE, NULL);
+
+			g_assert_cmpuint(r->status, ==, 404);
+		}
+	}
+}
+
 /* Logging out ends the session. */
 static void
 test_logout(void)
@@ -900,6 +1015,8 @@ main(
 	g_test_add_func("/web/security-headers", test_security_headers);
 	g_test_add_func("/web/media", test_media);
 	g_test_add_func("/web/security", test_security);
+	g_test_add_func("/web/polls", test_polls);
+	g_test_add_func("/web/threads", test_threads);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();

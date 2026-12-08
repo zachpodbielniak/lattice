@@ -162,7 +162,8 @@ Library side done; the frontend presentations remain.
 - [X] =tests/test-web.c= (the real binary over libsoup), =tests/test-net.c=, =make web-smoke= with a headless WebKitGTK screenshot.
 - [X] Media in the web frontend: image previews and downloads, served same-origin from the event, never from a browser-chosen address (=GET /media=).
 - [X] The web frontend's Security & Privacy page: status, sessions, emoji verification of requests and of our own sessions.
-- [ ] The web frontend's composer completion, threads, polls, room settings; SSO/OIDC and QR sign-in.
+- [X] The web frontend's polls (vote, end, results) and threads (list, thread pane, replies, summaries).
+- [ ] The web frontend's composer completion, room settings; SSO/OIDC and QR sign-in.
 - [ ] Pin =deps/htmx-glib= to a tag once htmx-glib tags a release (pinned to commit 728baca for now).
 
 * TODO Later

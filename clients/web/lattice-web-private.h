@@ -133,6 +133,13 @@ lattice_web_watch_room(
 	const gchar       *room_id
 );
 
+void
+lattice_web_watch_thread(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *root_id
+);
+
 const gchar *
 lattice_web_request_csrf(
 	LatticeWebBackend *self,
@@ -163,6 +170,7 @@ gchar *
 lattice_web_render_chat(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
+	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
 );
@@ -170,15 +178,23 @@ lattice_web_render_chat(
 gchar *
 lattice_web_render_timeline(
 	LatticeWebBackend *self,
-	const gchar       *room_id
+	const gchar       *room_id,
+	const gchar       *thread
 );
 
 gchar *
 lattice_web_render_composer(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
+	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
+);
+
+gchar *
+lattice_web_render_threads(
+	LatticeWebBackend *self,
+	const gchar       *room_id
 );
 
 gchar *

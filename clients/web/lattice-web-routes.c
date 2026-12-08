@@ -79,6 +79,40 @@ request_room(
 	return room_id;
 }
 
+/*
+ * request_thread:
+ *
+ * The thread a request names (the "thread" field, sent by a thread
+ * pane's composer and its buttons), if the library has that thread in
+ * @room_id; else %NULL, and the action goes to the room.
+ */
+static const gchar *
+request_thread(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id
+){
+	const gchar *root;
+
+	root = lattice_web_valid_id(param(request, "thread"));
+	if (root == NULL || room_id == NULL || lattice_app_get_thread_timeline(self->app, room_id, root) == NULL)
+		return NULL;
+	return root;
+}
+
+/* The controller for @room_id, or for its thread @root. */
+static LatticeChatController *
+controller_for(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *root
+){
+	if (room_id == NULL)
+		return NULL;
+	return (root != NULL) ? lattice_app_get_thread_controller(self->app, room_id, root)
+	                      : lattice_app_get_chat_controller(self->app, room_id);
+}
+
 static HtmxResponse *
 not_found(void)
 {
@@ -163,7 +197,7 @@ handle_chat(
 		return not_found();
 	/* the read marker and the plugins' room_opened hook */
 	lattice_app_open_room(self->app, room_id);
-	chat = lattice_web_render_chat(self, room_id, NULL, NULL);
+	chat = lattice_web_render_chat(self, room_id, NULL, NULL, NULL);
 	rooms = lattice_web_render_rooms(self, room_id, TRUE);
 	return lattice_web_html(g_strconcat(chat, rooms, NULL));
 }
@@ -171,6 +205,63 @@ handle_chat(
 /* GET /timeline: one room's rows (they refresh on "timeline"). */
 static HtmxResponse *
 handle_timeline(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *thread;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	if (room_id == NULL)
+		return not_found();
+	thread = request_thread(self, request, room_id);
+	if (thread != NULL)
+		lattice_app_mark_thread_read(self->app, room_id, thread);
+	else
+		lattice_app_mark_read(self->app, room_id);
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+}
+
+/*
+ * handle_thread:
+ *
+ * GET /thread?room=ID&root=ID: the thread in the chat pane's place (its
+ * root and replies, a composer that replies in it).  The root must be a
+ * thread the library knows in that room.
+ */
+static HtmxResponse *
+handle_thread(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *root;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	root = lattice_web_valid_id(htmx_request_get_query_param(request, "root"));
+	if (room_id == NULL || root == NULL || lattice_app_get_thread_timeline(self->app, room_id, root) == NULL)
+		return not_found();
+	lattice_app_mark_thread_read(self->app, room_id, root);
+	return lattice_web_html(lattice_web_render_chat(self, room_id, root, NULL, NULL));
+}
+
+/* GET /threads?room=ID: the room's threads in the chat pane's place. */
+static HtmxResponse *
+handle_threads(
 	HtmxRequest *request,
 	GHashTable  *params,
 	gpointer     user_data
@@ -186,8 +277,7 @@ handle_timeline(
 	room_id = request_room(self, request);
 	if (room_id == NULL)
 		return not_found();
-	lattice_app_mark_read(self->app, room_id);
-	return lattice_web_html(lattice_web_render_timeline(self, room_id));
+	return lattice_web_html(lattice_web_render_threads(self, room_id));
 }
 
 /* ── Security & Privacy ──────────────────────────────────────────────── */
@@ -445,6 +535,21 @@ handle_media(
 		return not_found();
 	timeline = lattice_app_get_timeline(self->app, room_id);
 	item = (timeline != NULL) ? lattice_timeline_model_lookup(timeline, event_id, NULL) : NULL;
+	/* a reply in a thread lives in the thread's timeline */
+	if (item == NULL)
+	{
+		GListModel *threads = lattice_app_get_threads(self->app, room_id);
+		guint i;
+
+		for (i = 0; item == NULL && threads != NULL && i < g_list_model_get_n_items(threads); i++)
+		{
+			g_autoptr(LatticeThread) t = g_list_model_get_item(threads, i);
+			LatticeTimelineModel *tl = lattice_app_get_thread_timeline(self->app, room_id,
+			                                                           lattice_thread_get_root_id(t));
+
+			item = (tl != NULL) ? lattice_timeline_model_lookup(tl, event_id, NULL) : NULL;
+		}
+	}
 	if (item == NULL)
 		return not_found();
 	mxc = lattice_timeline_item_get_media_mxc(item);
@@ -495,6 +600,7 @@ static HtmxResponse *
 composer_and_timeline(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
+	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
 ){
@@ -502,8 +608,8 @@ composer_and_timeline(
 	g_autofree gchar *timeline = NULL;
 	g_autofree gchar *oob = NULL;
 
-	composer = lattice_web_render_composer(self, room_id, draft, notice);
-	timeline = lattice_web_render_timeline(self, room_id);
+	composer = lattice_web_render_composer(self, room_id, thread, draft, notice);
+	timeline = lattice_web_render_timeline(self, room_id, thread);
 	/* <div id="timeline" ...> becomes an out-of-band swap */
 	oob = g_strdup_printf("<div hx-swap-oob=\"true\"%s", timeline + strlen("<div"));
 	if (!g_str_has_prefix(timeline, "<div"))
@@ -522,6 +628,7 @@ handle_send(
 	HtmxResponse *gate;
 	LatticeChatController *controller;
 	const gchar *room_id;
+	const gchar *thread;
 	const gchar *body;
 	g_autofree gchar *feedback = NULL;
 	g_autoptr(GError) error = NULL;
@@ -531,15 +638,16 @@ handle_send(
 	if ((gate = gated(self)) != NULL)
 		return gate;
 	room_id = request_room(self, request);
-	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
 	if (controller == NULL)
 		return not_found();
 	body = htmx_request_get_form_value(request, "body");
 	if (!lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error))
 		/* refused: the text stays in the composer, with the reason */
-		return composer_and_timeline(self, room_id, body, error != NULL ? error->message : "not sent");
+		return composer_and_timeline(self, room_id, thread, body, error != NULL ? error->message : "not sent");
 	lattice_app_set_typing(self->app, room_id, FALSE);
-	return composer_and_timeline(self, room_id, NULL, feedback);
+	return composer_and_timeline(self, room_id, thread, NULL, feedback);
 }
 
 /* POST /reply: the composer replies to the event. */
@@ -553,6 +661,7 @@ handle_reply(
 	HtmxResponse *gate;
 	LatticeChatController *controller;
 	const gchar *room_id;
+	const gchar *thread;
 	const gchar *event_id;
 
 	(void)params;
@@ -560,14 +669,15 @@ handle_reply(
 	if ((gate = gated(self)) != NULL)
 		return gate;
 	room_id = request_room(self, request);
-	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
 	event_id = lattice_web_valid_id(param(request, "event"));
 	if (controller == NULL || event_id == NULL)
 		return not_found();
 	if (!lattice_chat_controller_set_reply_to(controller, event_id))
-		return lattice_web_html(lattice_web_render_composer(self, room_id, param(request, "body"),
+		return lattice_web_html(lattice_web_render_composer(self, room_id, thread, param(request, "body"),
 		                                                    "That message cannot be replied to."));
-	return lattice_web_html(lattice_web_render_composer(self, room_id, param(request, "body"), NULL));
+	return lattice_web_html(lattice_web_render_composer(self, room_id, thread, param(request, "body"), NULL));
 }
 
 /* POST /edit: the composer edits an own message (its text goes in). */
@@ -581,6 +691,7 @@ handle_edit(
 	HtmxResponse *gate;
 	LatticeChatController *controller;
 	const gchar *room_id;
+	const gchar *thread;
 	const gchar *event_id;
 	g_autofree gchar *text = NULL;
 
@@ -589,14 +700,15 @@ handle_edit(
 	if ((gate = gated(self)) != NULL)
 		return gate;
 	room_id = request_room(self, request);
-	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
 	event_id = lattice_web_valid_id(param(request, "event"));
 	if (controller == NULL || event_id == NULL)
 		return not_found();
 	if (!lattice_chat_controller_start_edit(controller, event_id, &text))
-		return lattice_web_html(lattice_web_render_composer(self, room_id, param(request, "body"),
+		return lattice_web_html(lattice_web_render_composer(self, room_id, thread, param(request, "body"),
 		                                                    "That message cannot be edited."));
-	return lattice_web_html(lattice_web_render_composer(self, room_id, text, NULL));
+	return lattice_web_html(lattice_web_render_composer(self, room_id, thread, text, NULL));
 }
 
 /* POST /cancel: back to the normal composer. */
@@ -610,6 +722,7 @@ handle_cancel(
 	HtmxResponse *gate;
 	LatticeChatController *controller;
 	const gchar *room_id;
+	const gchar *thread;
 	gboolean editing;
 
 	(void)params;
@@ -617,13 +730,14 @@ handle_cancel(
 	if ((gate = gated(self)) != NULL)
 		return gate;
 	room_id = request_room(self, request);
-	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
 	if (controller == NULL)
 		return not_found();
 	editing = lattice_chat_controller_get_editing(controller) != NULL;
 	lattice_chat_controller_cancel(controller);
 	/* the edited text was the message's, not a draft: drop it */
-	return lattice_web_html(lattice_web_render_composer(self, room_id, editing ? NULL : param(request, "body"),
+	return lattice_web_html(lattice_web_render_composer(self, room_id, thread, editing ? NULL : param(request, "body"),
 	                                                    NULL));
 }
 
@@ -638,6 +752,7 @@ handle_react(
 	HtmxResponse *gate;
 	LatticeChatController *controller;
 	const gchar *room_id;
+	const gchar *thread;
 	const gchar *event_id;
 	const gchar *key;
 	g_autoptr(GError) error = NULL;
@@ -647,14 +762,83 @@ handle_react(
 	if ((gate = gated(self)) != NULL)
 		return gate;
 	room_id = request_room(self, request);
-	controller = (room_id != NULL) ? lattice_app_get_chat_controller(self->app, room_id) : NULL;
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
 	event_id = lattice_web_valid_id(param(request, "event"));
 	key = lattice_web_valid_id(param(request, "key"));
 	if (controller == NULL || event_id == NULL || key == NULL || strlen(key) > MAX_REACTION_KEY)
 		return not_found();
 	if (!lattice_chat_controller_toggle_reaction(controller, event_id, key, &error))
 		lattice_web_set_status(self, error->message);
-	return lattice_web_html(lattice_web_render_timeline(self, room_id));
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+}
+
+/*
+ * handle_vote:
+ *
+ * POST /vote (room, event, key = the answer id): what a click on that
+ * answer means (lattice_chat_controller_vote_poll()); the library refuses
+ * an ended poll, an unknown answer or a poll it does not know.
+ */
+static HtmxResponse *
+handle_vote(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	const gchar *thread;
+	const gchar *event_id;
+	const gchar *answer_id;
+	g_autoptr(GError) error = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
+	event_id = lattice_web_valid_id(param(request, "event"));
+	answer_id = lattice_web_valid_id(param(request, "key"));
+	if (controller == NULL || event_id == NULL || answer_id == NULL)
+		return not_found();
+	if (!lattice_chat_controller_vote_poll(controller, event_id, answer_id, &error))
+		lattice_web_set_status(self, error->message);
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
+}
+
+/* POST /endpoll (room, event): ends the poll, if the library allows it. */
+static HtmxResponse *
+handle_endpoll(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	LatticeChatController *controller;
+	const gchar *room_id;
+	const gchar *thread;
+	const gchar *event_id;
+	g_autoptr(GError) error = NULL;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	thread = request_thread(self, request, room_id);
+	controller = controller_for(self, room_id, thread);
+	event_id = lattice_web_valid_id(param(request, "event"));
+	if (controller == NULL || event_id == NULL)
+		return not_found();
+	if (!lattice_chat_controller_end_poll(controller, event_id, &error))
+		lattice_web_set_status(self, error->message);
+	return lattice_web_html(lattice_web_render_timeline(self, room_id, thread));
 }
 
 /* ── the app lock ────────────────────────────────────────────────────── */
@@ -1142,6 +1326,8 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/chat", handle_chat, self);
 	htmx_router_get(router, "/timeline", handle_timeline, self);
 	htmx_router_get(router, "/media", handle_media, self);
+	htmx_router_get(router, "/thread", handle_thread, self);
+	htmx_router_get(router, "/threads", handle_threads, self);
 	htmx_router_get(router, "/security", handle_security, self);
 	htmx_router_post(router, "/verify", handle_verify, self);
 	htmx_router_post(router, "/verification", handle_verification, self);
@@ -1150,6 +1336,8 @@ lattice_web_routes_register(
 	htmx_router_post(router, "/edit", handle_edit, self);
 	htmx_router_post(router, "/cancel", handle_cancel, self);
 	htmx_router_post(router, "/react", handle_react, self);
+	htmx_router_post(router, "/vote", handle_vote, self);
+	htmx_router_post(router, "/endpoll", handle_endpoll, self);
 	htmx_router_post(router, "/signin", handle_signin, self);
 	htmx_router_post(router, "/passphrase", handle_passphrase, self);
 	htmx_router_post(router, "/unlock", handle_unlock, self);
