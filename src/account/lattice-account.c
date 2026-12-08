@@ -205,6 +205,7 @@ static void
 release_client(
 	LatticeAccount *self
 ){
+	lattice_account_emotes_release_internal(self);
 	if (self->bridge != NULL)
 	{
 		lattice_matrix_bridge_shutdown(self->bridge);
@@ -604,30 +605,36 @@ on_sync_provider_changed(
 }
 
 /*
- * on_server_info:
+ * on_versions:
  *
- * matrix-glib's discovery answered (/versions for the account's base
- * URL): the server info goes to the client, so auto mode picks sliding
- * sync when it is advertised.  A failure keeps /sync v2 (auto mode's
- * choice without server info).
+ * GET /_matrix/client/versions answered (through matrix-glib's transport,
+ * parsed by matrix_server_info_new_from_versions(), which bounds and
+ * validates it): the server info goes to the client, so auto mode picks
+ * sliding sync when it is advertised.  A failure keeps /sync v2 (auto
+ * mode's choice without server info).  Only the account's own base URL
+ * is asked; discovery already happened at sign-in.
  */
 static void
-on_server_info(
+on_versions(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
 	LatticeAccount *self;
+	g_autoptr(JsonNode) node = NULL;
 	g_autoptr(MatrixServerInfo) info = NULL;
 	g_autoptr(GError) error = NULL;
+	guint status;
 
-	(void)source;
 	self = LATTICE_ACCOUNT(user_data);
-	info = matrix_discovery_resolve_finish(result, &error);
-	if (info != NULL && self->client != NULL && self->signed_in)
+	status = 0;
+	node = matrix_http_request_finish(MATRIX_HTTP(source), result, &status, &error);
+	if (node != NULL && self->client != NULL && self->http == MATRIX_HTTP(source))
+		info = matrix_server_info_new_from_versions(self->homeserver, node, &error);
+	if (info != NULL)
 		matrix_client_set_server_info(self->client, info);
 	else if (error != NULL)
-		g_debug("server info: %s", error->message);
+		g_debug("server versions: %s", error->message);
 	g_object_unref(self);
 }
 
@@ -860,8 +867,8 @@ adopt_client(
 	                                     G_CALLBACK(on_sync_provider_changed), self);
 	lattice_account_apply_config_internal(self);
 	/* what the server supports decides auto mode (sliding sync or v2) */
-	matrix_discovery_resolve_with_http_async(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"),
-	                                         self->http, NULL, on_server_info, g_object_ref(self));
+	matrix_http_request_async(self->http, "GET", "/_matrix/client/versions", NULL, NULL, MATRIX_HTTP_FLAG_NO_AUTH,
+	                          NULL, on_versions, g_object_ref(self));
 
 	hash = lattice_account_hash_user_id(self->user_id);
 	cache_dir = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
@@ -872,6 +879,7 @@ adopt_client(
 	g_clear_object(&self->notification_settings);
 	self->notification_settings = lattice_notification_settings_new_internal(self->client);
 	self->bridge = lattice_matrix_bridge_new(self, self->client);
+	lattice_account_emotes_adopt_internal(self);
 	self->signed_in = TRUE;
 	set_error(self, NULL);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
@@ -2296,6 +2304,14 @@ lattice_account_get_rooms(
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_rooms(self->bridge) : self->empty_rooms;
 }
 
+/* The account's sync bridge, or NULL while signed out (thread API). */
+LatticeMatrixBridge *
+lattice_account_get_bridge_internal(
+	LatticeAccount *self
+){
+	return self->bridge;
+}
+
 /**
  * lattice_account_get_timeline:
  * @self: a #LatticeAccount
@@ -2326,6 +2342,27 @@ lattice_account_get_members(
 ){
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
 	return (self->bridge != NULL) ? lattice_matrix_bridge_get_members(self->bridge, room_id) : NULL;
+}
+
+/**
+ * lattice_account_get_live_locations:
+ * @self: a #LatticeAccount
+ * @room_id: a room id
+ *
+ * The room's running live-location shares (MSC3489), kept up to date:
+ * who, until when, the last position.  Stop the own one with
+ * lattice_chat_controller_stop_live_location().
+ *
+ * Returns: (transfer none) (nullable): a #GListModel of
+ *   #LatticeLiveLocation
+ */
+GListModel *
+lattice_account_get_live_locations(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_live_locations(self->bridge, room_id) : NULL;
 }
 
 /**
@@ -2376,6 +2413,7 @@ lattice_account_attach_controller(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	if (self->bridge != NULL)
 		lattice_matrix_bridge_attach_controller(self->bridge, controller);
+	lattice_account_emotes_attach_internal(self, controller);
 }
 
 /**
@@ -2685,6 +2723,14 @@ on_upload_prepared(
 	if (!upload->is_image)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a PNG, JPEG, GIF or WebP image");
+		g_object_unref(task);
+		return;
+	}
+	/* the server's upload limit, before anything is sent */
+	if (!lattice_media_check_upload_size(g_bytes_get_size(upload->data), lattice_account_get_upload_limit(self),
+	                                     &error))
+	{
+		g_task_return_error(task, error);
 		g_object_unref(task);
 		return;
 	}
