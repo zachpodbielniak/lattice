@@ -1,0 +1,74 @@
+----- after: Escape j j
+ lattice              demo  │ Alice Chen                                                          ✓ encrypted, verified
+ / filter rooms             │          1
+                            │
+  Lattice Dev •       01:27 │
+  You: Pushing the scr…  2  │
+                            │
+  Weekend plans   Yesterday │
+  Dana Kim: In! I'll brin…  │
+                            │
+▌ Alice Chen •        00:59 │
+▌ You: Voice message     5  │
+                            │
+  Matrix HQ           00:41 │
+  Eve Novak: you were…  @1  │
+                            │
+  GTK Developers      00:04 │
+  Eve Novak invit…  invite  │
+                            │
+  Bob Martin •    Yesterday │  ────────────────────────────────────── Yesterday ──────────────────────────────────────
+  Bob Martin: New phone, …  │ You  17:30
+                            │       Did the theme refactor land? ✓
+  Release notes   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Alice Chen  00:55
+                            │       Are you around for a quick call about the composer? ✓
+                            │ 00:56 No rush, whenever you are free. ✓
+                            │ 00:57 [image: ridge-at-dusk.png 412.3 kB] ✓
+                            │ 00:58 From the hike last weekend ⛰️ ✓
+                            │ 00:59 [voice 0:12] ▆▃▃▇▆▂▂▁▂▂▆█▄▂▇▇ ✓
+                            │
+                            │ You  00:59
+                            │       [voice 0:05] ▇▅▂▅▂▁▂▆▆▃▃▆▆▂▃▁ ✓
+                            │
+                            │    i to write, ? for help
+ Demo account (@you:lattice.demo) │ Offline │ Alice Chen │ System                                       NORMAL · ? help
+----- final
+ lattice              demo  │ Alice Chen                                                          ✓ encrypted, verified
+ / filter rooms             │          1
+                            │
+  Lattice Dev •       01:27 │
+  You: Pushing the scr…  2  │
+                            │
+  Weekend plans   Yesterday │
+  Dana Kim: In! I'll brin…  │
+                            │
+▌ Alice Chen •        00:59 │
+▌ You: Voice message     5  │
+                            │
+  Matrix HQ           00:41 │
+  Eve Novak: you were…  @1  │
+                            │
+  GTK Developers      00:04 │
+  Eve Novak invit…  invite  │
+                            │
+  Bob Martin •    Yesterday │  ────────────────────────────────────── Yesterday ──────────────────────────────────────
+  Bob Martin: New phone, …  │ You  17:30
+                            │       Did the theme refactor land? ✓
+  Release notes   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Alice Chen  00:55
+                            │       Are you around for a quick call about the composer? ✓
+                            │ 00:56 No rush, whenever you are free. ✓
+                            │ 00:57 [image: ridge-at-dusk.png 412.3 kB] ✓
+                            │ 00:58 From the hike last weekend ⛰️ ✓
+                            │ 00:59 [voice 0:12] ▆▃▃▇▆▂▂▁▂▂▆█▄▂▇▇ ✓
+                            │
+                            │ You  00:59
+                            │       [voice 0:05] ▇▅▂▅▂▁▂▆▆▃▃▆▆▂▃▁ ✓
+                            │
+                            │    i to write, ? for help
+ Demo account (@you:lattice.demo) │ Offline │ Alice Chen │ System                                       NORMAL · ? help

@@ -426,7 +426,7 @@ fill_showcase(
 
 	/* a message of ours that the server refused */
 	data = message(NULL, &user_you, today + span * 95 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	               "Pushing the screenshots now. Did the CI runner come back?", TRUE);
+	               "Pushing the screenshots now. @carol:lattice.demo, did the CI runner come back?", TRUE);
 	lattice_event_data_set_txn_id(data, "lattice.demo.failed");
 	lattice_timeline_model_add_local_echo(tl, data);
 	lattice_event_data_free(data);
@@ -438,7 +438,7 @@ fill_showcase(
 	lattice_timeline_model_set_receipt(tl, user_carol.id, "$dev-14");
 
 	publish_room(self, LATTICE_DEMO_ROOM_ID, today + span * 95 / 100,
-	             "You: Pushing the screenshots now. Did the CI runner come back?", 2, 0);
+	             "You: Pushing the screenshots now. Carol Diaz, did the CI runner come back?", 2, 0);
 }
 
 /*

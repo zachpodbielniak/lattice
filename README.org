@@ -40,7 +40,9 @@ Design goals, in order:
 - Stickers (M4): local and MSC2545 packs, import, search, merged with the server's emote packs; local sticker images are uploaded once per session. See [[file:docs/stickers/index.org][docs/stickers]].
 - The base: configuration from one schema with a comment-preserving writer, seven themes shared by both frontends, the backend registry, headless screenshots and a hermetic test suite that runs a real matrix-glib client against an in-process mock homeserver.
 
-Not yet: MatrixRTC calls (the library is being built separately), creating spaces (needs matrix-glib), voice messages, URL previews and the app lock. The phases are in [[file:roadmap.org][roadmap.org]].
+- This round (matrix-glib v0.6.2): voice messages (recorded with GStreamer on your action, sent with their waveform, played in both frontends), link previews (=security.url_previews=, off by default, never in encrypted rooms), mention pills with =m.mentions=, creating spaces, an app lock (idle timeout, a PIN or the start-up passphrase kept only as a salted PBKDF2 verifier), the external editor (Ctrl+G) and spell checking in the composers, a consent UI for plugin capabilities, plugin timers and the network capability, push gateways, manual trust by fingerprint, deleting the dehydrated device when offline keys are turned off, the terminal's ACL / restricted-join / upgrade editors and sticker picker, =logging.level= and =logging.file=, =ui.font=, and four shipped themes.
+
+Not yet: MatrixRTC calls (the library is being built separately). The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Signing in
 
@@ -59,6 +61,18 @@ All are rendered by =make screenshots= on a private headless display (the termin
 The chat on the offline demo account (=lattice --demo=), =catppuccin-mocha=:
 
 [[file:docs/screenshots/gtk-chat-demo.png]]
+
+Voice messages, a link preview, mention pills, the app lock and the plugin consent page:
+
+[[file:docs/screenshots/gtk-voice-message.png]]
+
+[[file:docs/screenshots/gtk-url-preview.png]]
+
+[[file:docs/screenshots/gtk-mention-pills.png]]
+
+[[file:docs/screenshots/gtk-app-lock.png]]
+
+[[file:docs/screenshots/gtk-plugins-grants.png]]
 
 The same with =catppuccin-latte=, and in the compact layout (=ui.compact=):
 
@@ -109,7 +123,7 @@ Notification settings (rules and keywords; per-room levels are in the room setti
 The target is feature parity with FluffyChat and Element, in both frontends:
 
 - End-to-end encryption UX (done; see Status, dehydrated devices and sign in with QR included).
-- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]); voice messages remain.
+- Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]), voice messages included.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.
 - Plugin grant dialogs in both frontends (the library parts are done).
 - MatrixRTC calls as a separate optional library.
@@ -120,9 +134,9 @@ Run =make list-deps= to print the packages for the detected distribution (or =ma
 
 | Distribution | Packages |
 |--------------+----------|
-| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel zbar-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
-| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libzbar-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
-| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode zbar gstreamer gst-plugins-base= |
+| Fedora | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel zbar-devel gstreamer1-devel gstreamer1-plugins-base-devel gstreamer1-plugins-good enchant2-devel libspelling-devel gtksourceview5-devel hunspell-en-US= |
+| Debian/Ubuntu | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libzbar-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-good libenchant-2-dev libspelling-1-dev libgtksourceview-5-dev hunspell-en-us= |
+| Arch | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode zbar gstreamer gst-plugins-base gst-plugins-good enchant libspelling gtksourceview5 hunspell-en_us= |
 
 For =make screenshots= and other headless GUI runs, also install =mutter= and =dbus-daemon= (Fedora names). =gtk4= / =libadwaita= and =ncursesw= are optional: without them the matching frontend is simply not built (=GTK=0= / =TUI=0=).
 
@@ -178,7 +192,7 @@ A missing =--config= or =$LATTICE_CONFIG= file is an error, never a silent fallb
 
 * Themes
 
-One theme colours both frontends. Built in: =system= (follow the desktop), =light=, =dark=, =catppuccin-mocha=, =catppuccin-latte=, =gruvbox-dark=, =nord=. Select one with =ui.theme=, the GTK preferences dialog, or =t= in the TUI.
+One theme colours both frontends. Built in: =system= (follow the desktop), =light=, =dark=, =catppuccin-mocha=, =catppuccin-latte=, =gruvbox-dark=, =nord=; shipped in =data/themes/= (installed to =$(DATADIR)/lattice/themes=): =dracula=, =solarized-dark=, =solarized-light=, =tokyo-night=. Select one with =ui.theme=, the GTK preferences dialog, or =t= in the TUI.
 
 A user theme is a =.css= file in =~/.config/lattice/themes/=; the file name without =.css= is its nick (a file named like a built-in replaces it). An optional first-line header sets the label and variant, and =@define-color= lines set the palette:
 

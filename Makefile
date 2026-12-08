@@ -442,6 +442,25 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-poll.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-voice-message.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_APP_LOCK=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-app-lock.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-mention-pills.png $(BIN_TARGET) --demo
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  url_previews: false/  url_previews: true/' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!releases:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-url-preview.png $(BIN_TARGET) --demo
+	@mkdir -p $(SHOT_TMP)/.local/share/lattice/plugins && cp -r data/plugins/examples/. $(SHOT_TMP)/.local/share/lattice/plugins/
+	@printf 'plugins:\n  grants:\n    - "hello-lua:commands"\n' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
+		LATTICE_SCREENSHOT_PREFS_PAGE=plugins \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-plugins-grants.png $(BIN_TARGET) --demo
+	@rm -rf $(SHOT_CONFIG) $(SHOT_TMP)/.local/share/lattice/plugins
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape j j' docs/screenshots/tui-voice.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape N' docs/screenshots/tui-notifications.txt -- \

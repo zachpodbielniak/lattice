@@ -1,36 +1,36 @@
 ----- after: Escape P j j Enter
  lattice · Lattice Pr demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
- / filter rooms             │       Looks great 🎉 Can someone share the release tarball? ✓
-                            │       ❤️ 1
-▌ Lattice Dev •       23:33 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
-▌ You: Pushing the scr…  2  │
-                            │ Alice Chen  22:12
-  Matrix HQ           22:03 │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Eve Novak: you were…  @1  │ 22:16 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-                            │  ──────────────────────────────────── New messages ────────────────────────────────────
-  GTK Developers      20:51 │ CI Bot  22:48
-  Eve Novak invit…  invite  │       ✅ Build #482 passed on main (3m 05s)
-                            │       seen by Carol Diaz
-  Release notes   Yesterday │
-  CI Bot: lattice 0.2.0 r…  │ Bob Martin  23:06
-                            │       🚀 ✓
+ / filter rooms             │       ❤️ 1
+                            │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+▌ Lattice Dev •       01:27 │
+▌ You: Pushing the scr…  2  │ Alice Chen  00:46
+                            │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+  Matrix HQ           00:41 │ 00:48 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Eve Novak: you were…  @1  │  ──────────────────────────────────── New messages ────────────────────────────────────
+                            │ CI Bot  01:04
+  GTK Developers      00:04 │       ✅ Build #482 passed on main (3m 05s)
+  Eve Novak invit…  invite  │       seen by Carol Diaz
+                            │
+  Release notes   Yesterday │ Bob Martin  01:13
+  CI Bot: Release notes: …  │       🚀 ✓
                             │       seen by Alice Chen, Bob Martin
                             │
-                            │ Carol Diaz  23:15
+                            │ Carol Diaz  01:18
                             │       Two green builds in a row :lattice: :party: ✓
-                            │ 23:17 📊 Which code name for the 0.7 release? ✓
+                            │ 01:19 📊 Which code name for the 0.7 release? ✓
                             │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
                             │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
                             │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
                             │       6 votes · you voted  · /vote N
                             │
-                            │ Bob Martin  23:21
+                            │ Bob Martin  01:21
                             │       📍 Meetup: Brandenburg Gate ✓
                             │       52.51628° N, 13.37770° E
                             │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
                             │
-                            │ You  23:33
-                            │       Pushing the screenshots now. Did the CI runner come back? ✓
+                            │ You  01:27
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did the CI runner
+                            │       come back? ✓
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
                             │    i to write, ? for help
@@ -38,13 +38,13 @@
 ----- after: P j j b
  lattice · Lattice Pr demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter
-            Explore space
-▌ Lattice   Upstream                                                                                           `sha256s
+            Explore space                                                                                      `sha256s
+▌ Lattice   Upstream
 ▌ You: Pus
             #  GTK Developers                 Room · 4 members · invite only
   Matrix H  #  Matrix HQ                      Room · 4 members · invite only · joined
-  Eve Nova
-                                                                                                              ───────
+  Eve Nova                                                                                                    ───────
+
   GTK Deve
   Eve Nova
 
@@ -63,10 +63,10 @@
 
 
 
-
                                                                                                               /13.37770
 
 
+                                                                                                              runner
 
 
             Enter open or join   b browse a sub-space   m more   Esc back
@@ -75,13 +75,13 @@
 ----- final
  lattice · Lattice Pr demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter
-            Explore space
-▌ Lattice   Upstream                                                                                           `sha256s
+            Explore space                                                                                      `sha256s
+▌ Lattice   Upstream
 ▌ You: Pus
             #  GTK Developers                 Room · 4 members · invite only
   Matrix H  #  Matrix HQ                      Room · 4 members · invite only · joined
-  Eve Nova
-                                                                                                              ───────
+  Eve Nova                                                                                                    ───────
+
   GTK Deve
   Eve Nova
 
@@ -100,10 +100,10 @@
 
 
 
-
                                                                                                               /13.37770
 
 
+                                                                                                              runner
 
 
             Enter open or join   b browse a sub-space   m more   Esc back
