@@ -97,6 +97,21 @@ on_setup(
 	gtk_list_item_set_child(GTK_LIST_ITEM(object), r->row);
 }
 
+static void
+on_unbind(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	GtkWidget *row;
+
+	(void)factory;
+	(void)user_data;
+	row = gtk_list_item_get_child(GTK_LIST_ITEM(object));
+	if (row != NULL)
+		lattice_gtk_row_unfollow(row);
+}
+
 /*
  * on_bind:
  *
@@ -123,6 +138,9 @@ on_bind(
 	self = user_data;
 	room = gtk_list_item_get_item(GTK_LIST_ITEM(object));
 	r = g_object_get_data(G_OBJECT(gtk_list_item_get_child(GTK_LIST_ITEM(object))), "lattice-room-row");
+	/* unread counts and the preview change in place: follow the room */
+	lattice_gtk_row_follow(GTK_LIST_ITEM(object), gtk_list_item_get_child(GTK_LIST_ITEM(object)), room, on_bind,
+	                       user_data);
 	flags = lattice_room_list_item_get_flags(room);
 	unread = lattice_room_list_item_get_unread_count(room);
 	highlight = lattice_room_list_item_get_highlight_count(room);
@@ -474,6 +492,7 @@ lattice_gtk_sidebar_new(
 	factory = gtk_signal_list_item_factory_new();
 	g_signal_connect(factory, "setup", G_CALLBACK(on_setup), self);
 	g_signal_connect(factory, "bind", G_CALLBACK(on_bind), self);
+	g_signal_connect(factory, "unbind", G_CALLBACK(on_unbind), self);
 	self->room_selection = gtk_single_selection_new(NULL);
 	gtk_single_selection_set_autoselect(self->room_selection, FALSE);
 	gtk_single_selection_set_can_unselect(self->room_selection, TRUE);

@@ -705,6 +705,23 @@ lattice_gtk_timeline_factory_new(
 	LatticeGtkChat *chat
 );
 
+/* a factory's bind handler, run again when the bound item changes */
+typedef void (*LatticeGtkRowRebind)(GtkSignalListItemFactory *factory, GObject *object, gpointer user_data);
+
+void
+lattice_gtk_row_follow(
+	GtkListItem         *list_item,
+	GtkWidget           *row,
+	gpointer             item,
+	LatticeGtkRowRebind  rebind,
+	gpointer             data
+);
+
+void
+lattice_gtk_row_unfollow(
+	GtkWidget *row
+);
+
 GtkWidget *
 lattice_gtk_markup_label(
 	const gchar *markup,

@@ -1378,6 +1378,120 @@ clear_box(
 		gtk_box_remove(GTK_BOX(box), child);
 }
 
+/* ── following an item that changes in place ─────────────────────────── */
+
+/*
+ * GtkListView keeps a row's widgets when items-changed puts the same
+ * object back at the same position, so a model's "this row changed"
+ * (an (i, 1, 1) over an object whose content changed in place) never
+ * reaches bind.  Items change in place all the time: a local echo becomes
+ * SENT when its remote echo arrives, an edit replaces the body, reactions
+ * and receipts come and go, a room's unread count and preview change.
+ * lattice_gtk_row_follow() makes a bound row watch its item's notify and
+ * run the factory's bind again, once per main-loop pass.  The timeline and
+ * the room list both use it.
+ */
+typedef struct
+{
+	LatticeGtkRowRebind  rebind;
+	gpointer             data;
+	GtkListItem         *list_item;   /* weak: the row is its child */
+	GObject             *item;        /* ref */
+	gulong               notify_id;
+	guint                idle_id;
+} RowWatch;
+
+static void
+row_watch_free(
+	gpointer data
+){
+	RowWatch *watch;
+
+	watch = data;
+	if (watch->idle_id != 0)
+		g_source_remove(watch->idle_id);
+	if (watch->notify_id != 0)
+		g_signal_handler_disconnect(watch->item, watch->notify_id);
+	g_clear_object(&watch->item);
+	g_free(watch);
+}
+
+/* The coalesced rebuild: the row again from its item's current state. */
+static gboolean
+row_watch_rebuild(
+	gpointer data
+){
+	RowWatch *watch;
+
+	watch = data;
+	watch->idle_id = 0;
+	if (gtk_list_item_get_item(watch->list_item) == (gpointer)watch->item)
+		watch->rebind(NULL, G_OBJECT(watch->list_item), watch->data);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_item_notify(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	RowWatch *watch;
+
+	(void)object;
+	(void)pspec;
+	watch = user_data;
+	if (watch->idle_id == 0)
+		watch->idle_id = g_idle_add(row_watch_rebuild, watch);
+}
+
+/**
+ * lattice_gtk_row_follow:
+ * @list_item: the list item being bound
+ * @row: its child widget (holds the watch)
+ * @item: the bound item
+ * @rebind: the factory's bind handler, run again when @item changes
+ * @data: @rebind's user data
+ *
+ * Called from a bind handler: from now on a change of @item rebuilds the
+ * row.  Binding the same item again keeps the existing watch;
+ * lattice_gtk_row_unfollow() (from unbind) drops it.
+ */
+void
+lattice_gtk_row_follow(
+	GtkListItem         *list_item,
+	GtkWidget           *row,
+	gpointer             item,
+	LatticeGtkRowRebind  rebind,
+	gpointer             data
+){
+	RowWatch *watch;
+
+	watch = g_object_get_data(G_OBJECT(row), "lattice-watch");
+	if (watch != NULL && watch->item == (GObject *)item)
+		return;
+	watch = g_new0(RowWatch, 1);
+	watch->rebind = rebind;
+	watch->data = data;
+	watch->list_item = list_item;
+	watch->item = g_object_ref(G_OBJECT(item));
+	watch->notify_id = g_signal_connect(item, "notify", G_CALLBACK(on_item_notify), watch);
+	g_object_set_data_full(G_OBJECT(row), "lattice-watch", watch, row_watch_free);
+}
+
+/**
+ * lattice_gtk_row_unfollow:
+ * @row: a row lattice_gtk_row_follow() set up
+ *
+ * Stops following (from the factory's unbind).
+ */
+void
+lattice_gtk_row_unfollow(
+	GtkWidget *row
+){
+	g_object_set_data(G_OBJECT(row), "lattice-watch", NULL);
+}
+
 static void
 on_bind(
 	GtkSignalListItemFactory *factory,
@@ -1397,6 +1511,7 @@ on_bind(
 	row = gtk_list_item_get_child(list_item);
 	clear_box(row);
 	g_object_set_data_full(G_OBJECT(row), "lattice-item", g_object_ref(item), g_object_unref);
+	lattice_gtk_row_follow(list_item, row, item, on_bind, chat);
 
 	/* margins reset: a recycled row may have been any kind */
 	gtk_widget_set_margin_start(row, LATTICE_GTK_ROW_MARGIN);
@@ -1457,6 +1572,7 @@ on_unbind(
 	if (row != NULL)
 	{
 		clear_box(row);
+		lattice_gtk_row_unfollow(row);
 		g_object_set_data(G_OBJECT(row), "lattice-item", NULL);
 	}
 }

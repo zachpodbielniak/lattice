@@ -127,7 +127,26 @@ main () {
 		exit 1
 	fi
 	grep '^gui-smoke: call view' "${call_log}"
-	echo "gui-smoke: passed (${out}, ${call_out})"
+
+	# a sent message's row follows its item: once the demo confirms it, the
+	# "Sending…" caption must be gone (GtkListView keeps a row's widgets
+	# when the same item comes back, so a row that does not watch its item
+	# stays "Sending…" forever)
+	local send_out="${build}/gui-smoke-send.png"
+	local send_log="${build}/gui-smoke-send.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_SEND=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${send_out}")" \
+		"${build}/lattice" --demo --backend gtk > "${send_log}" 2>&1 || { tail -20 "${send_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: after the echo, 0 row(s) still read Sending' "${send_log}"
+	then
+		grep '^gui-smoke:' "${send_log}" >&2
+		echo 'gui-smoke: a confirmed message still reads "Sending…"' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: after the echo' "${send_log}"
+	echo "gui-smoke: passed (${out}, ${call_out}, ${send_out})"
 }
 
 main "$@"

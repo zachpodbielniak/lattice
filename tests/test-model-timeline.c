@@ -149,9 +149,13 @@ test_prepend_and_dividers(void)
 	{
 		g_autoptr(LatticeEventData) d = message("$1", ALICE, utc_ms(7, 10, 0), "first");
 
+		spy.calls = 0;
 		lattice_timeline_model_prepend_event(m, d);
 	}
-	spy_expect(&spy, 1, 1, 2);
+	/* the new row is inserted; the old first row, whose run flag changed
+	 * in place, is reported on its own afterwards */
+	spy_expect(&spy, 2, 1, 1);
+	g_assert_cmpuint(spy.calls, ==, 2);
 	g_assert_true(item_at(m, 0) == divider);
 	g_assert_true(item_at(m, 2) == old_first);
 	g_assert_false(lattice_timeline_item_get_run_start(old_first));

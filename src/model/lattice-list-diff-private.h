@@ -4,11 +4,13 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * The view-models rebuild their visible array from their state after
- * every change and then report the difference as one items-changed: the
- * longest common prefix and suffix (by object identity, minus objects
- * marked dirty because their content changed in place) are left out,
- * the middle is reported as removed and added.  For a single operation
- * that is exact: an append is (n, 0, 1), an edit is (i, 1, 1).
+ * every change and then report the difference.  Structure first, by
+ * object identity: nothing, one object moved (reported as a removal and
+ * an insertion, the model showing the list in between), or else the span
+ * between the common prefix and suffix.  Then each object marked dirty
+ * (content changed in place) outside that span, as its own (i, 1, 1).
+ * An append is (n, 0, 1); an edit is (i, 1, 1); a room going to the top
+ * is (from, 1, 0) then (0, 0, 1), never one span over the rows on screen.
  */
 
 #ifndef LATTICE_LIST_DIFF_PRIVATE_H

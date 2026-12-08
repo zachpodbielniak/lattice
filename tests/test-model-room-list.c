@@ -73,10 +73,23 @@ test_ordering(void)
 	assert_order(m, "!c !b !e !a !d");
 	spy_check(&spy);
 
-	/* new activity moves a room up: the span it crossed is replaced */
+	/* new activity moves a room up: removed where it was, inserted where
+	 * it goes (two signals, the model consistent after each; one span over
+	 * the rows in between would make a list view lose its scroll place) */
+	spy.calls = 0;
 	put(m, "!a", "Alpha", 1000, LATTICE_ROOM_FLAGS_NONE, 2);
 	assert_order(m, "!c !a !b !e !d");
-	spy_expect(&spy, 1, 3, 3);
+	spy_expect(&spy, 1, 0, 1);
+	g_assert_cmpuint(spy.calls, ==, 2);
+
+	/* and down again: the same, the other way */
+	spy.calls = 0;
+	put(m, "!a", "Alpha", 250, LATTICE_ROOM_FLAGS_NONE, 2);
+	assert_order(m, "!c !b !e !a !d");
+	spy_expect(&spy, 3, 0, 1);
+	g_assert_cmpuint(spy.calls, ==, 2);
+	put(m, "!a", "Alpha", 1000, LATTICE_ROOM_FLAGS_NONE, 2);
+	assert_order(m, "!c !a !b !e !d");
 
 	/* a count change in place is one row */
 	put(m, "!a", "Alpha", 1000, LATTICE_ROOM_FLAGS_NONE, 3);
@@ -91,6 +104,41 @@ test_ordering(void)
 	spy_expect(&spy, 2, 1, 0);
 	g_assert_false(lattice_room_list_model_remove_room(m, "!b"));
 	g_assert_cmpuint(lattice_room_list_model_get_n_rooms(m), ==, 4);
+	spy_clear(&spy);
+}
+
+/*
+ * Content changes far apart are separate rows, never one span over the
+ * rows between them; a move with a content change elsewhere is the move
+ * plus that one row.
+ */
+static void
+test_precise_changes(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	Spy spy;
+
+	put(m, "!a", "A", 600, LATTICE_ROOM_FLAGS_NONE, 0);
+	put(m, "!b", "B", 500, LATTICE_ROOM_FLAGS_NONE, 0);
+	put(m, "!c", "C", 400, LATTICE_ROOM_FLAGS_NONE, 0);
+	put(m, "!d", "D", 300, LATTICE_ROOM_FLAGS_NONE, 0);
+	put(m, "!e", "E", 200, LATTICE_ROOM_FLAGS_NONE, 0);
+	assert_order(m, "!a !b !c !d !e");
+	spy_init(&spy, G_LIST_MODEL(m));
+
+	/* the first and the last row change in place */
+	put(m, "!a", "A", 600, LATTICE_ROOM_FLAGS_NONE, 1);
+	spy_expect(&spy, 0, 1, 1);
+	put(m, "!e", "E", 200, LATTICE_ROOM_FLAGS_NONE, 1);
+	spy_expect(&spy, 4, 1, 1);
+
+	/* a room from the bottom to the top: two signals, nothing else */
+	spy.calls = 0;
+	put(m, "!e", "E", 900, LATTICE_ROOM_FLAGS_NONE, 2);
+	assert_order(m, "!e !a !b !c !d");
+	g_assert_cmpuint(spy.calls, ==, 2);
+	spy_expect(&spy, 0, 0, 1);
+	spy_check(&spy);
 	spy_clear(&spy);
 }
 
@@ -216,6 +264,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/room-list/ordering", test_ordering);
+	g_test_add_func("/room-list/precise-changes", test_precise_changes);
 	g_test_add_func("/room-list/filters", test_filters);
 	g_test_add_func("/room-list/items", test_items);
 	return g_test_run();

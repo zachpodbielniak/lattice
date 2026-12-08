@@ -11,20 +11,23 @@ The models do not touch matrix-glib. Their input is plain boxed data — =Lattic
 
 * items-changed is exact
 
-Both list models keep their state (events or rooms), rebuild the visible array from it after every change, and report the difference as *one* =items-changed=: the longest common prefix and suffix, compared by object identity, are left out, and rows whose content changed in place are counted as changed. For one operation that is exact:
+Both list models keep their state (events or rooms), rebuild the visible array from it after every change, and report the difference (=lattice_list_diff_apply()=) in two parts. First the structure, by object identity: nothing, one object moved (a removal and then an insertion, the model showing the list in between), or else the span between the common prefix and suffix. Then every row whose content changed in place and lies outside that span, as its own =(i, 1, 1)=:
 
-| Operation | Signal |
-|-----------+--------|
+| Operation | Signals |
+|-----------+---------|
 | append an event on the same day | =(n, 0, 1)= |
 | append the first event of a new day | =(n, 0, 2)= (divider and row) |
 | an edit, reaction, redaction, receipt or send-state change | =(i, 1, 1)= on that row |
-| prepend an event that joins the old first row's run | =(1, 1, 2)= (the old first row's =run-start= changed) |
+| prepend an event that joins the old first row's run | =(1, 0, 1)=, then =(2, 1, 1)= (the old first row's =run-start= changed) |
 | remove the only event of a day | =(i, 2, 0)= |
 | a room's count changes in place | =(i, 1, 1)= |
-| a room moves up | the span it crossed is replaced |
+| two rooms far apart change in place | one =(i, 1, 1)= each, never a span over the rows between |
+| a room moves up (new activity) or down | =(from, 1, 0)= then =(to, 0, 1)=, plus =(i, 1, 1)= for any other changed room |
 | nothing visible changed | no signal |
 
-Items are mutated in place (their identity is stable, so a selection survives) and the change is still reported, so list widgets that rebind only on =items-changed= stay correct; properties also emit =notify=. The model always shows the new state before the signal is emitted. =tests/lattice-test-spy.h= applies every signal to a shadow list the way a list widget would and fails on any range that does not fit or any final mismatch; the timeline test also runs 600 random operations under it.
+Why not one span: before v0.10.2 a room moving to the top was one span from the top down to where it was, replacing every row in between, and changes far apart were one span covering everything between them. A list view handed such a span replaces the rows the user is looking at.
+
+Items are mutated in place (their identity is stable, so a selection survives) and properties emit =notify=. *GtkListView keeps a row's widgets when items-changed puts the same object back at the same position*, so an =(i, 1, 1)= over an item that changed in place never reaches the factory's =bind=: the GTK frontend's rows therefore follow their item (=lattice_gtk_row_follow()= in =clients/gtk/lattice-gtk-timeline.c=, used by the transcript and the room list) and rebuild themselves on its =notify=, once per main-loop pass. Without that a sent message kept reading "Sending…" after its remote echo (v0.10.1 and earlier); =make gui-smoke= now checks it (=LATTICE_GUI_SMOKE_SEND=1=). The model always shows the new state before the signal is emitted, also between the two signals of a move. =tests/lattice-test-spy.h= applies every signal to a shadow list the way a list widget would and fails on any range that does not fit, any length mismatch after a signal, or any final mismatch; the timeline test also runs 600 random operations under it, and =/room-list/precise-changes= covers moves and far-apart changes.
 
 * Run grouping (lattice-chat-run.h)
 

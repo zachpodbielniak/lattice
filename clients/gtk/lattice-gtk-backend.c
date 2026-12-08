@@ -256,6 +256,142 @@ on_action_about(
 	adw_dialog_present(about, self->window);
 }
 
+/* Counts the labels under @widget whose text is @text. */
+static guint
+count_labels(
+	GtkWidget   *widget,
+	const gchar *text
+){
+	GtkWidget *child;
+	guint n;
+
+	n = (GTK_IS_LABEL(widget) && g_strcmp0(gtk_label_get_text(GTK_LABEL(widget)), text) == 0) ? 1 : 0;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_labels(child, text);
+	return n;
+}
+
+/*
+ * smoke_send:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1, --demo, headless): sends a
+ * message from the open room's composer path.  The demo plays the server
+ * and confirms it after LATTICE_DEMO_ACK_DELAY_MS, which turns the local
+ * echo SENT in place; send_report() then says whether the row still
+ * reads "Sending…" (GtkListView keeps a row's widgets when the same item
+ * comes back, so a row that did not follow its item stayed stale).
+ */
+static void
+smoke_send(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+
+	if (self->chat == NULL || self->chat->controller == NULL)
+		return;
+	lattice_chat_controller_accept_unverified(self->chat->controller);
+	if (!lattice_chat_controller_send_text(self->chat->controller, "gui-smoke: a sent message", &feedback, &error))
+		g_print("gui-smoke: send failed: %s\n", error->message);
+}
+
+/* The room list's vertical adjustment, or NULL. */
+static GtkAdjustment *
+rooms_adjustment(
+	LatticeGtkBackend *self
+){
+	GtkWidget *scroller;
+
+	if (self->room_view == NULL)
+		return NULL;
+	scroller = gtk_widget_get_ancestor(GTK_WIDGET(self->room_view), GTK_TYPE_SCROLLED_WINDOW);
+	return (scroller != NULL) ? gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller)) : NULL;
+}
+
+/*
+ * rooms_scroll_then_move:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_ROOMS=1, a short window): scrolls the
+ * room list to its end, then gives the bottom room the newest activity,
+ * the way a sync with a new message in it does, so it moves to the top.
+ * rooms_report() then says whether the list kept its place.  (Reported as
+ * one span over the rows on screen, such a move made GtkListView lose its
+ * anchor and jump back on every busy sync.)
+ */
+static gboolean
+rooms_scroll_then_move(
+	gpointer user_data
+){
+	LatticeGtkBackend *self;
+	GtkAdjustment *adj;
+	GListModel *rooms;
+	guint n;
+
+	self = LATTICE_GTK_BACKEND(user_data);
+	adj = rooms_adjustment(self);
+	rooms = G_LIST_MODEL(self->rooms);
+	n = (rooms != NULL) ? g_list_model_get_n_items(rooms) : 0;
+	if (adj == NULL || n < 2)
+		return G_SOURCE_REMOVE;
+	gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
+	g_object_set_data(G_OBJECT(self->window), "lattice-smoke-rooms-before",
+	                  GINT_TO_POINTER((gint)gtk_adjustment_get_value(adj)));
+	{
+		g_autoptr(LatticeRoomListItem) last = g_list_model_get_item(rooms, n - 1);
+		g_autoptr(LatticeRoomData) data = lattice_room_data_new(lattice_room_list_item_get_room_id(last),
+		                                                        lattice_room_list_item_get_name(last));
+
+		lattice_room_data_set_activity(data, g_get_real_time() / 1000, "gui-smoke: new activity");
+		lattice_room_data_set_flags(data, lattice_room_list_item_get_flags(last) & ~LATTICE_ROOM_FLAGS_LOW_PRIORITY);
+		lattice_room_data_set_counts(data, 1, 0);
+		lattice_room_list_model_update_room(self->rooms, data);
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void
+rooms_report(
+	LatticeGtkBackend *self
+){
+	GtkAdjustment *adj;
+
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") != 0)
+		return;
+	adj = rooms_adjustment(self);
+	if (adj == NULL)
+	{
+		g_print("gui-smoke: room list has no scroller\n");
+		return;
+	}
+	{
+		GString *order = g_string_new(NULL);
+		guint i;
+
+		for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)); i++)
+		{
+			g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->room_selection), i);
+
+			g_string_append_printf(order, "%s%s", i > 0 ? " " : "", lattice_room_list_item_get_room_id(room));
+		}
+		g_print("gui-smoke: room list range %.0f, page %.0f; scrolled to %d, after the move %.0f; order %s\n",
+		        gtk_adjustment_get_upper(adj), gtk_adjustment_get_page_size(adj),
+		        GPOINTER_TO_INT(g_object_get_data(G_OBJECT(self->window), "lattice-smoke-rooms-before")),
+		        gtk_adjustment_get_value(adj), order->str);
+		g_string_free(order, TRUE);
+	}
+}
+
+static void
+send_report(
+	LatticeGtkBackend *self
+){
+	rooms_report(self);
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") != 0 || self->chat == NULL)
+		return;
+	g_print("gui-smoke: after the echo, %u row(s) still read Sending\xe2\x80\xa6\n",
+	        count_labels(GTK_WIDGET(self->chat->view), "Sending\xe2\x80\xa6"));
+}
+
 /*
  * screenshot_tick:
  *
@@ -280,6 +416,7 @@ screenshot_tick(
 	self = LATTICE_GTK_BACKEND(user_data);
 	path = g_getenv("LATTICE_SCREENSHOT");
 	lattice_gtk_call_report(self);
+	send_report(self);
 	w = gtk_widget_get_width(self->window);
 	h = gtk_widget_get_height(self->window);
 	paintable = gtk_widget_paintable_new(self->window);
@@ -634,6 +771,10 @@ on_activate(
 			lattice_gtk_threads_screenshot(self);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") == 0)
+			smoke_send(self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") == 0)
+			g_timeout_add(400, rooms_scroll_then_move, self);
 		/* a call needs a moment more: connecting, then the first frames */
 		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL ? 2500 : 1500, screenshot_tick, self);
 	}
