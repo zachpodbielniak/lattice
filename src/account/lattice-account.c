@@ -98,6 +98,7 @@ enum
 	SIGNAL_ACTION_FAILED,
 	SIGNAL_TYPING_CHANGED,
 	SIGNAL_ROOMS_CHANGED,
+	SIGNAL_ROOM_JOINED,
 	N_SIGNALS
 };
 
@@ -372,6 +373,16 @@ lattice_account_class_init(
 	 */
 	signals[SIGNAL_ROOMS_CHANGED] = g_signal_new("rooms-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticeAccount::room-joined:
+	 * @self: the account
+	 * @room_id: the room
+	 *
+	 * A room the user asked for by command (/join, /createroom, /dm) is
+	 * ready; a frontend may open it once it appears in the room list.
+	 */
+	signals[SIGNAL_ROOM_JOINED] = g_signal_new("room-joined", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                           NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -424,6 +435,14 @@ lattice_account_emit_typing_changed_internal(
 	const gchar    *room_id
 ){
 	g_signal_emit(self, signals[SIGNAL_TYPING_CHANGED], 0, room_id);
+}
+
+void
+lattice_account_emit_room_joined_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_signal_emit(self, signals[SIGNAL_ROOM_JOINED], 0, room_id);
 }
 
 void

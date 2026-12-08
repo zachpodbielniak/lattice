@@ -95,6 +95,12 @@ lattice_account_emit_typing_changed_internal(
 );
 
 G_GNUC_INTERNAL void
+lattice_account_emit_room_joined_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+G_GNUC_INTERNAL void
 lattice_account_report_internal(
 	LatticeAccount *self,
 	const gchar    *message
@@ -128,6 +134,16 @@ lattice_room_new_internal(
 	LatticeAccount *account,
 	MatrixRoom     *room,
 	GListModel     *members
+);
+
+G_GNUC_INTERNAL LatticeRoom *
+lattice_room_new_offline_internal(
+	const gchar      *room_id,
+	const gchar      *name,
+	const gchar      *alias,
+	const gchar      *topic,
+	LatticeRoomFlags  flags,
+	GListModel       *members
 );
 
 G_GNUC_INTERNAL MatrixRoom *

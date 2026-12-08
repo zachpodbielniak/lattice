@@ -242,6 +242,112 @@ lattice_config_schema_lookup(
 	return NULL;
 }
 
+/**
+ * lattice_config_option_get_title:
+ * @option: a schema entry
+ *
+ * A short title for a settings row, from the last part of the key:
+ * `ui.show_avatars` is "Show avatars", `matrix.sync_timeout` is "Sync
+ * timeout".  Frontends that build their settings from the schema use it
+ * for every option alike.
+ *
+ * Returns: (transfer full): the title
+ */
+gchar *
+lattice_config_option_get_title(
+	const LatticeConfigOption *option
+){
+	const gchar *last;
+	gchar *title;
+	gchar *p;
+
+	g_return_val_if_fail(option != NULL, NULL);
+	last = strrchr(option->key, '.');
+	last = (last != NULL) ? last + 1 : option->key;
+	title = g_strdup(last);
+	for (p = title; *p != '\0'; p++)
+		if (*p == '_')
+			*p = ' ';
+	if (title[0] != '\0')
+		title[0] = g_ascii_toupper(title[0]);
+	return title;
+}
+
+/**
+ * lattice_config_option_get_summary:
+ * @option: a schema entry
+ *
+ * Returns: (transfer full): the first line of the option's documentation
+ */
+gchar *
+lattice_config_option_get_summary(
+	const LatticeConfigOption *option
+){
+	const gchar *nl;
+
+	g_return_val_if_fail(option != NULL, NULL);
+	if (option->doc == NULL)
+		return g_strdup("");
+	nl = strchr(option->doc, '\n');
+	return (nl != NULL) ? g_strndup(option->doc, (gsize)(nl - option->doc)) : g_strdup(option->doc);
+}
+
+/**
+ * lattice_config_option_get_choices:
+ * @option: a schema entry
+ *
+ * Returns: (transfer full) (array zero-terminated=1): an enum option's
+ *   values in schema order (empty for other types)
+ */
+gchar **
+lattice_config_option_get_choices(
+	const LatticeConfigOption *option
+){
+	g_return_val_if_fail(option != NULL, NULL);
+	if (option->type != LATTICE_CONFIG_TYPE_ENUM || option->choices == NULL)
+		return g_new0(gchar *, 1);
+	return g_strsplit(option->choices, "|", -1);
+}
+
+/**
+ * lattice_config_option_get_section:
+ * @option: a schema entry
+ *
+ * The section row an option belongs to: the entry whose key is the
+ * longest dotted prefix of @option's (`ui.tui.keymap` belongs to
+ * `ui.tui`).  A section returns its own key.
+ *
+ * Returns: (transfer none): the section key
+ */
+const gchar *
+lattice_config_option_get_section(
+	const LatticeConfigOption *option
+){
+	const gchar *best;
+	gsize best_len;
+	guint i;
+
+	g_return_val_if_fail(option != NULL, NULL);
+	if (option->type == LATTICE_CONFIG_TYPE_SECTION)
+		return option->key;
+	best = option->key;
+	best_len = 0;
+	for (i = 0; i < G_N_ELEMENTS(schema); i++)
+	{
+		gsize len;
+
+		if (schema[i].type != LATTICE_CONFIG_TYPE_SECTION)
+			continue;
+		len = strlen(schema[i].key);
+		if (len > best_len && strncmp(option->key, schema[i].key, len) == 0 && option->key[len] == '.')
+		{
+			best = schema[i].key;
+			best_len = len;
+		}
+	}
+	return best;
+}
+
 /*
  * The option boxed type copies by identity: every instance is a static
  * schema row, so there is nothing to duplicate or free.

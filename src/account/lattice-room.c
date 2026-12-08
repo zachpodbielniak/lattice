@@ -131,11 +131,18 @@ struct _LatticeRoom
 	GObject         parent_instance;
 
 	LatticeAccount *account;   /* weak: the account outlives its rooms */
-	MatrixRoom     *room;      /* ref */
+	MatrixRoom     *room;      /* ref; NULL for an offline (demo) room */
 	GListModel     *members;   /* ref */
 	gulong          notify_id;
 	gulong          state_id;
 	gchar          *display_name;
+
+	/* an offline room (the demo account): fixed details, no actions */
+	gchar          *off_id;
+	gchar          *off_name;
+	gchar          *off_alias;
+	gchar          *off_topic;
+	LatticeRoomFlags off_flags;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeRoom, lattice_room, G_TYPE_OBJECT)
@@ -193,7 +200,13 @@ static void
 lattice_room_finalize(
 	GObject *object
 ){
-	g_free(LATTICE_ROOM(object)->display_name);
+	LatticeRoom *self = LATTICE_ROOM(object);
+
+	g_free(self->off_id);
+	g_free(self->off_name);
+	g_free(self->off_alias);
+	g_free(self->off_topic);
+	g_free(self->display_name);
 	G_OBJECT_CLASS(lattice_room_parent_class)->finalize(object);
 }
 
@@ -442,6 +455,34 @@ lattice_room_get_matrix_room_internal(
 	return self->room;
 }
 
+/*
+ * lattice_room_new_offline_internal:
+ *
+ * A room with fixed details and no server behind it (the offline demo
+ * account): getters answer from what was given, the user may do
+ * everything, and every action fails with LATTICE_ERROR_NOT_SUPPORTED.
+ */
+LatticeRoom *
+lattice_room_new_offline_internal(
+	const gchar      *room_id,
+	const gchar      *name,
+	const gchar      *alias,
+	const gchar      *topic,
+	LatticeRoomFlags  flags,
+	GListModel       *members
+){
+	LatticeRoom *self;
+
+	self = g_object_new(LATTICE_TYPE_ROOM, NULL);
+	self->off_id = g_strdup(room_id);
+	self->off_name = g_strdup(name);
+	self->off_alias = g_strdup(alias);
+	self->off_topic = g_strdup(topic);
+	self->off_flags = flags;
+	self->members = (members != NULL) ? g_object_ref(members) : G_LIST_MODEL(g_list_store_new(LATTICE_TYPE_MEMBER));
+	return self;
+}
+
 /**
  * lattice_room_get_room_id:
  * @self: a #LatticeRoom
@@ -453,6 +494,8 @@ lattice_room_get_room_id(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (self->room == NULL)
+		return self->off_id;
 	return matrix_room_get_room_id(self->room);
 }
 
@@ -468,7 +511,8 @@ lattice_room_get_display_name(
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
 	g_free(self->display_name);
-	self->display_name = lattice_convert_clean_line(matrix_room_get_display_name(self->room), 256);
+	self->display_name = lattice_convert_clean_line(self->room != NULL ? matrix_room_get_display_name(self->room)
+	                                                                    : self->off_name, 256);
 	return self->display_name;
 }
 
@@ -485,7 +529,7 @@ lattice_room_get_name(
 	const gchar *name;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
-	name = matrix_room_get_name(self->room);
+	name = (self->room != NULL) ? matrix_room_get_name(self->room) : self->off_name;
 	return (name != NULL && *name != '\0') ? name : NULL;
 }
 
@@ -500,7 +544,7 @@ lattice_room_get_topic(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
-	return matrix_room_get_topic(self->room);
+	return (self->room != NULL) ? matrix_room_get_topic(self->room) : self->off_topic;
 }
 
 /**
@@ -514,7 +558,7 @@ lattice_room_get_avatar_mxc(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
-	return matrix_room_get_avatar_url(self->room);
+	return (self->room != NULL) ? matrix_room_get_avatar_url(self->room) : NULL;
 }
 
 /**
@@ -528,7 +572,7 @@ lattice_room_get_canonical_alias(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
-	return matrix_room_get_canonical_alias(self->room);
+	return (self->room != NULL) ? matrix_room_get_canonical_alias(self->room) : self->off_alias;
 }
 
 /**
@@ -542,6 +586,8 @@ lattice_room_get_encrypted(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (self->room == NULL)
+		return (self->off_flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0;
 	return matrix_room_is_encrypted(self->room);
 }
 
@@ -556,6 +602,8 @@ lattice_room_get_join_rule(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), LATTICE_JOIN_RULE_UNKNOWN);
+	if (self->room == NULL)
+		return (self->off_flags & LATTICE_ROOM_FLAGS_DM) ? LATTICE_JOIN_RULE_INVITE : LATTICE_JOIN_RULE_PUBLIC;
 	switch (matrix_room_get_join_rule(self->room))
 	{
 	case MATRIX_JOIN_RULE_PUBLIC:
@@ -587,6 +635,8 @@ lattice_room_get_history_visibility(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), LATTICE_HISTORY_VISIBILITY_SHARED);
+	if (self->room == NULL)
+		return LATTICE_HISTORY_VISIBILITY_SHARED;
 	switch (matrix_room_get_history_visibility(self->room))
 	{
 	case MATRIX_HISTORY_VISIBILITY_INVITED:
@@ -612,6 +662,8 @@ lattice_room_get_guest_access(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (self->room == NULL)
+		return FALSE;
 	return matrix_room_get_guest_access(self->room) == MATRIX_GUEST_ACCESS_CAN_JOIN;
 }
 
@@ -626,6 +678,8 @@ lattice_room_get_membership(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), LATTICE_MEMBERSHIP_NONE);
+	if (self->room == NULL)
+		return (self->off_flags & LATTICE_ROOM_FLAGS_INVITE) ? LATTICE_MEMBERSHIP_INVITE : LATTICE_MEMBERSHIP_JOIN;
 	return lattice_membership_from_matrix(matrix_room_get_membership(self->room));
 }
 
@@ -640,6 +694,8 @@ lattice_room_get_is_direct(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (self->room == NULL)
+		return (self->off_flags & LATTICE_ROOM_FLAGS_DM) != 0;
 	return matrix_room_is_direct(self->room);
 }
 
@@ -654,6 +710,8 @@ lattice_room_get_is_space(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (self->room == NULL)
+		return (self->off_flags & LATTICE_ROOM_FLAGS_SPACE) != 0;
 	return matrix_room_is_space(self->room);
 }
 
@@ -668,6 +726,8 @@ lattice_room_get_joined_member_count(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), 0);
+	if (self->room == NULL)
+		return g_list_model_get_n_items(self->members);
 	return matrix_room_get_joined_member_count(self->room);
 }
 
@@ -689,6 +749,8 @@ lattice_room_get_own_power_level(
 	LatticeRoom *self
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), 0);
+	if (self->room == NULL)
+		return 100;
 	if (own_id(self) == NULL)
 		return 0;
 	return matrix_room_get_user_power_level(self->room, own_id(self));
@@ -714,6 +776,8 @@ lattice_room_can(
 	const gchar *state_type;
 
 	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (self->room == NULL)
+		return !(permission == LATTICE_ROOM_PERMISSION_ENABLE_ENCRYPTION && lattice_room_get_encrypted(self));
 	user = own_id(self);
 	if (user == NULL)
 		return FALSE;
@@ -803,6 +867,13 @@ action_task(
 	data = g_new0(ActionData, 1);
 	data->finish = finish;
 	g_task_set_task_data(task, data, g_free);
+	if (self->room == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the offline demo cannot change rooms");
+		g_object_unref(task);
+		return NULL;
+	}
 	return task;
 }
 
@@ -883,6 +954,8 @@ lattice_room_set_name_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_name_finish);
+	if (task == NULL)
+		return;
 	if (!check_text(task, name, 255 * 4))
 		return;
 	matrix_room_set_name_async(self->room, name, cancellable, on_action_done, task);
@@ -910,6 +983,8 @@ lattice_room_set_topic_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_topic_finish);
+	if (task == NULL)
+		return;
 	if (!check_text(task, topic, 16 * 1024))
 		return;
 	matrix_room_set_topic_async(self->room, topic, cancellable, on_action_done, task);
@@ -962,6 +1037,8 @@ lattice_room_set_avatar_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_avatar_finish);
+	if (task == NULL)
+		return;
 	if (path == NULL)
 	{
 		matrix_room_set_avatar_async(self->room, NULL, cancellable, on_action_done, task);
@@ -997,6 +1074,8 @@ lattice_room_enable_encryption_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_enable_encryption_finish);
+	if (task == NULL)
+		return;
 	matrix_room_enable_encryption_async(self->room, cancellable, on_action_done, task);
 }
 
@@ -1024,6 +1103,8 @@ lattice_room_set_join_rule_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_join_rule_finish);
+	if (task == NULL)
+		return;
 	switch (join_rule)
 	{
 	case LATTICE_JOIN_RULE_PUBLIC:
@@ -1067,6 +1148,8 @@ lattice_room_set_history_visibility_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_history_visibility_finish);
+	if (task == NULL)
+		return;
 	switch (visibility)
 	{
 	case LATTICE_HISTORY_VISIBILITY_INVITED:
@@ -1108,6 +1191,8 @@ lattice_room_set_guest_access_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_guest_access_finish);
+	if (task == NULL)
+		return;
 	matrix_room_set_guest_access_async(self->room, allowed ? MATRIX_GUEST_ACCESS_CAN_JOIN
 	                                   : MATRIX_GUEST_ACCESS_FORBIDDEN, cancellable, on_action_done, task);
 }
@@ -1136,6 +1221,8 @@ lattice_room_set_power_level_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_set_user_power_level_finish);
+	if (task == NULL)
+		return;
 	matrix_room_set_user_power_level_async(self->room, user_id, level, cancellable, on_action_done, task);
 }
 
@@ -1161,6 +1248,8 @@ lattice_room_invite_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_invite_finish);
+	if (task == NULL)
+		return;
 	matrix_room_invite_async(self->room, user_id, NULL, cancellable, on_action_done, task);
 }
 
@@ -1188,6 +1277,8 @@ lattice_room_kick_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_kick_finish);
+	if (task == NULL)
+		return;
 	matrix_room_kick_async(self->room, user_id, reason, cancellable, on_action_done, task);
 }
 
@@ -1215,6 +1306,8 @@ lattice_room_ban_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_ban_finish);
+	if (task == NULL)
+		return;
 	matrix_room_ban_async(self->room, user_id, reason, cancellable, on_action_done, task);
 }
 
@@ -1240,6 +1333,8 @@ lattice_room_unban_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_unban_finish);
+	if (task == NULL)
+		return;
 	matrix_room_unban_async(self->room, user_id, NULL, cancellable, on_action_done, task);
 }
 
@@ -1263,6 +1358,8 @@ lattice_room_leave_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_leave_finish);
+	if (task == NULL)
+		return;
 	matrix_room_leave_async(self->room, NULL, cancellable, on_action_done, task);
 }
 
@@ -1286,6 +1383,8 @@ lattice_room_forget_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_forget_finish);
+	if (task == NULL)
+		return;
 	matrix_room_forget_async(self->room, cancellable, on_action_done, task);
 }
 
@@ -1329,6 +1428,8 @@ lattice_room_accept_invite_async(
 
 	g_return_if_fail(LATTICE_IS_ROOM(self));
 	task = action_task(self, cancellable, callback, user_data, matrix_room_leave_finish);
+	if (task == NULL)
+		return;
 	client = (self->account != NULL) ? lattice_account_get_client_internal(self->account) : NULL;
 	if (client == NULL)
 	{

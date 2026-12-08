@@ -66,6 +66,7 @@ enum
 {
 	SIGNAL_OUTGOING,
 	SIGNAL_DISCARD,
+	SIGNAL_ROOM_COMMAND,
 	N_SIGNALS
 };
 
@@ -79,7 +80,9 @@ typedef enum
 	BUILTIN_SHRUG,
 	BUILTIN_PLAIN,
 	BUILTIN_MD_OFF,
-	BUILTIN_MD_ON
+	BUILTIN_MD_ON,
+	BUILTIN_ROOM,      /* a room or account command, run by the sync bridge */
+	BUILTIN_ROOM_ARG   /* the same, with a required argument */
 } Builtin;
 
 static const struct
@@ -93,6 +96,17 @@ static const struct
 	{ "plain", BUILTIN_PLAIN, "Send the text as typed, without Markdown" },
 	{ "md-off", BUILTIN_MD_OFF, "Turn Markdown off in this room" },
 	{ "md-on", BUILTIN_MD_ON, "Turn Markdown back on in this room" },
+	{ "join", BUILTIN_ROOM_ARG, "Join a room: /join #room:server" },
+	{ "leave", BUILTIN_ROOM, "Leave this room" },
+	{ "invite", BUILTIN_ROOM_ARG, "Invite someone: /invite @user:server" },
+	{ "kick", BUILTIN_ROOM_ARG, "Remove someone: /kick @user:server [reason]" },
+	{ "ban", BUILTIN_ROOM_ARG, "Ban someone: /ban @user:server [reason]" },
+	{ "unban", BUILTIN_ROOM_ARG, "Lift a ban: /unban @user:server" },
+	{ "topic", BUILTIN_ROOM_ARG, "Set the room topic: /topic text" },
+	{ "nick", BUILTIN_ROOM_ARG, "Set your display name: /nick name" },
+	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
+	{ "dm", BUILTIN_ROOM_ARG, "Start a direct chat: /dm @user:server" },
+	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
 };
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
@@ -262,6 +276,27 @@ lattice_chat_controller_class_init(
 	 */
 	signals[SIGNAL_DISCARD] = g_signal_new("discard", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                       NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeChatController::room-command:
+	 * @self: the controller
+	 * @command: the command without its slash (`join`, `leave`, `invite`,
+	 *   `kick`, `ban`, `unban`, `topic`, `nick`, `createroom`, `dm`,
+	 *   `directory`)
+	 * @argument: what followed it, trimmed (possibly empty)
+	 *
+	 * A room or account command was typed.  The sync bridge runs the ones
+	 * that talk to the server (errors arrive as
+	 * #LatticeAccount::action-failed); a frontend handles `directory`
+	 * (opening its room directory with @argument as the search).  A
+	 * handler returns %TRUE when it took the command; with none, the
+	 * command fails with %LATTICE_ERROR_NOT_SUPPORTED.
+	 *
+	 * Returns: %TRUE if a handler took the command
+	 */
+	signals[SIGNAL_ROOM_COMMAND] = g_signal_new("room-command", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                            g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 2,
+	                                            G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -915,6 +950,33 @@ lattice_chat_controller_send_text(
 				*feedback = g_strdup(self->markdown ? "Markdown is on in this room"
 				                                    : "Markdown is off in this room");
 			return TRUE;
+		case BUILTIN_ROOM_ARG:
+		case BUILTIN_ROOM:
+		{
+			gboolean handled;
+
+			if (lookup_builtin(name) == BUILTIN_ROOM_ARG && *args == '\0')
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/%s needs an argument", name);
+				return FALSE;
+			}
+			if (!g_utf8_validate(args, -1, NULL) || strlen(args) > 4096)
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid argument");
+				return FALSE;
+			}
+			handled = FALSE;
+			g_signal_emit(self, signals[SIGNAL_ROOM_COMMAND], 0, name, args, &handled);
+			if (!handled)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+				            "/%s needs a signed-in account", name);
+				return FALSE;
+			}
+			if (feedback != NULL)
+				*feedback = g_strdup_printf("/%s: working on it", name);
+			return TRUE;
+		}
 		case BUILTIN_NONE:
 		default:
 			if (self->plugins != NULL && lattice_plugin_manager_is_command(self->plugins, line))

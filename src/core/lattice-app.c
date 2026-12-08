@@ -1001,7 +1001,7 @@ lattice_app_set_notifier(
  * @room_id: a room id
  *
  * Returns: (transfer none) (nullable): the active account's room, for
- *   settings and moderation (%NULL in the demo)
+ *   settings and moderation (an offline room in the demo)
  */
 LatticeRoom *
 lattice_app_get_room(
@@ -1011,6 +1011,8 @@ lattice_app_get_room(
 	LatticeAccount *account;
 
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->demo != NULL)
+		return lattice_demo_source_get_room(self->demo, room_id);
 	account = lattice_app_get_active_account(self);
 	return (account != NULL) ? lattice_account_get_room(account, room_id) : NULL;
 }

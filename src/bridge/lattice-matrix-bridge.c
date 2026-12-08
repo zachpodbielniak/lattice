@@ -103,6 +103,8 @@ static void room_bridge_update_list(RoomBridge *rb);
 static void on_outgoing(LatticeChatController *controller, LatticeEventData *data, const gchar *local_path,
                         gpointer user_data);
 static void on_discard(LatticeChatController *controller, const gchar *txn_id, gpointer user_data);
+static gboolean on_room_command(LatticeChatController *controller, const gchar *command, const gchar *argument,
+                                gpointer user_data);
 
 /* ── helpers ─────────────────────────────────────────────────────────── */
 
@@ -1506,6 +1508,7 @@ lattice_matrix_bridge_attach_controller(
 	g_object_weak_ref(G_OBJECT(controller), on_controller_gone, self);
 	g_signal_connect(controller, "outgoing", G_CALLBACK(on_outgoing), self);
 	g_signal_connect(controller, "discard", G_CALLBACK(on_discard), self);
+	g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), self);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
 	if (rb != NULL)
 	{
@@ -2266,6 +2269,187 @@ on_discard(
 	echo = (txn_id != NULL) ? g_hash_table_lookup(self->echoes, txn_id) : NULL;
 	if (echo != NULL && self->client != NULL)
 		matrix_send_queue_cancel(matrix_client_get_send_queue(self->client), echo, NULL);
+}
+
+/* ── room commands ───────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeMatrixBridge *self;
+	gchar               *what;   /* "/join", for error lines */
+} CommandData;
+
+static CommandData *
+command_data_new(
+	LatticeMatrixBridge *self,
+	const gchar         *command
+){
+	CommandData *c;
+
+	c = g_new0(CommandData, 1);
+	c->self = g_object_ref(self);
+	c->what = g_strdup_printf("/%s", command);
+	return c;
+}
+
+static void
+command_data_free(
+	CommandData *c
+){
+	g_object_unref(c->self);
+	g_free(c->what);
+	g_free(c);
+}
+
+/* A room action finished: report a failure, free the command. */
+static void
+room_command_done(
+	CommandData *c,
+	gboolean     ok,
+	GError      *error
+){
+	if (!ok)
+		report(c->self, c->what, error);
+	g_clear_error(&error);
+	command_data_free(c);
+}
+
+/* One completion per matrix-glib action, each with its own finish. */
+#define ROOM_COMMAND_DONE(action) \
+	static void \
+	on_room_command_done_##action( \
+		GObject      *source, \
+		GAsyncResult *result, \
+		gpointer      user_data \
+	){ \
+		GError *error = NULL; \
+		gboolean ok = matrix_room_##action##_finish(MATRIX_ROOM(source), result, &error); \
+		room_command_done(user_data, ok, error); \
+	}
+
+ROOM_COMMAND_DONE(leave)
+ROOM_COMMAND_DONE(invite)
+ROOM_COMMAND_DONE(kick)
+ROOM_COMMAND_DONE(ban)
+ROOM_COMMAND_DONE(unban)
+
+static void
+on_room_command_done_topic(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+	gboolean ok = matrix_room_set_topic_finish(MATRIX_ROOM(source), result, &error);
+
+	room_command_done(user_data, ok, error);
+}
+
+/* join / createroom / dm finished: the frontend may switch to the room. */
+static void
+on_client_command_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CommandData *c;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *room_id = NULL;
+
+	c = user_data;
+	if (g_strcmp0(c->what, "/join") == 0)
+		room_id = matrix_client_join_room_finish(MATRIX_CLIENT(source), result, &error);
+	else if (g_strcmp0(c->what, "/dm") == 0)
+		room_id = matrix_client_create_dm_finish(MATRIX_CLIENT(source), result, &error);
+	else
+		room_id = matrix_client_create_room_finish(MATRIX_CLIENT(source), result, &error);
+	if (room_id == NULL)
+		report(c->self, c->what, error);
+	else if (!c->self->shut_down)
+		lattice_account_emit_room_joined_internal(c->self->account, room_id);
+	command_data_free(c);
+}
+
+static void
+on_nick_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CommandData *c;
+	g_autoptr(GError) error = NULL;
+
+	c = user_data;
+	if (!matrix_client_set_display_name_finish(MATRIX_CLIENT(source), result, &error))
+		report(c->self, c->what, error);
+	command_data_free(c);
+}
+
+/*
+ * on_room_command:
+ *
+ * LatticeChatController::room-command: everything but `directory`, which
+ * the frontend draws.  Identifiers are validated by matrix-glib before
+ * any request; failures come back as LatticeAccount::action-failed.
+ */
+static gboolean
+on_room_command(
+	LatticeChatController *controller,
+	const gchar           *command,
+	const gchar           *argument,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self;
+	RoomBridge *rb;
+	g_auto(GStrv) words = NULL;
+	const gchar *target;
+	const gchar *reason;
+	CommandData *c;
+
+	self = LATTICE_MATRIX_BRIDGE(user_data);
+	if (g_strcmp0(command, "directory") == 0 || self->client == NULL)
+		return FALSE;
+	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
+	words = g_strsplit(argument != NULL ? argument : "", " ", 2);
+	target = words[0];
+	reason = (words[0] != NULL && words[1] != NULL && *words[1] != '\0') ? words[1] : NULL;
+	c = command_data_new(self, command);
+
+	if (g_strcmp0(command, "join") == 0)
+		matrix_client_join_room_async(self->client, target, NULL, NULL, on_client_command_done, c);
+	else if (g_strcmp0(command, "createroom") == 0)
+		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, FALSE, NULL,
+		                                FALSE, NULL, on_client_command_done, c);
+	else if (g_strcmp0(command, "dm") == 0)
+		matrix_client_create_dm_async(self->client, target, FALSE, NULL, on_client_command_done, c);
+	else if (g_strcmp0(command, "nick") == 0)
+		matrix_client_set_display_name_async(self->client, argument, NULL, on_nick_done, c);
+	else if (rb == NULL)
+	{
+		command_data_free(c);
+		return FALSE;
+	}
+	else
+	{
+		if (g_strcmp0(command, "leave") == 0)
+			matrix_room_leave_async(rb->room, NULL, NULL, on_room_command_done_leave, c);
+		else if (g_strcmp0(command, "invite") == 0)
+			matrix_room_invite_async(rb->room, target, NULL, NULL, on_room_command_done_invite, c);
+		else if (g_strcmp0(command, "kick") == 0)
+			matrix_room_kick_async(rb->room, target, reason, NULL, on_room_command_done_kick, c);
+		else if (g_strcmp0(command, "ban") == 0)
+			matrix_room_ban_async(rb->room, target, reason, NULL, on_room_command_done_ban, c);
+		else if (g_strcmp0(command, "unban") == 0)
+			matrix_room_unban_async(rb->room, target, NULL, NULL, on_room_command_done_unban, c);
+		else if (g_strcmp0(command, "topic") == 0)
+			matrix_room_set_topic_async(rb->room, argument, NULL, on_room_command_done_topic, c);
+		else
+		{
+			command_data_free(c);
+			return FALSE;
+		}
+	}
+	return TRUE;
 }
 
 /* ── media download ──────────────────────────────────────────────────── */
