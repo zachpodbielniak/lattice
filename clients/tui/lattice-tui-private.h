@@ -16,6 +16,12 @@
  *                           completion, reply/edit banner, drafts
  *   lattice-tui-images.c    kitty / sixel detection (with a timeout) and
  *                           BlurHash placeholders drawn inline
+ *   lattice-tui-account.c   accounts: the secret prompt and notifier
+ *                           liblattice asks through, the login screen,
+ *                           the account switcher, account signals
+ *   lattice-tui-overlay.c   the other overlays: room info, the public
+ *                           room directory, the settings (every schema
+ *                           option), y/n confirmations
  *
  * Presentation only: rooms, rows, runs, commands and completion come from
  * liblattice.
@@ -68,6 +74,29 @@ typedef enum
 	TUI_MODE_INSERT,  /* typing into the composer (always, in emacs) */
 	TUI_MODE_FILTER   /* typing into the room filter */
 } TuiMode;
+
+/* What covers the panes, if anything (one at a time). */
+typedef enum
+{
+	TUI_OVERLAY_NONE,
+	TUI_OVERLAY_LOGIN,
+	TUI_OVERLAY_PASSPHRASE,
+	TUI_OVERLAY_ACCOUNTS,
+	TUI_OVERLAY_ROOM_INFO,
+	TUI_OVERLAY_DIRECTORY,
+	TUI_OVERLAY_SETTINGS
+} TuiOverlay;
+
+/* Where the login screen is. */
+typedef enum
+{
+	TUI_LOGIN_SERVER,    /* typing the homeserver */
+	TUI_LOGIN_PROBING,   /* asking it how to sign in */
+	TUI_LOGIN_METHOD,    /* choosing password / SSO / OIDC */
+	TUI_LOGIN_PASSWORD,  /* user and password */
+	TUI_LOGIN_BUSY,      /* signing in */
+	TUI_LOGIN_BROWSER    /* waiting for the browser (SSO, OIDC) */
+} TuiLoginStep;
 
 typedef enum
 {
@@ -160,6 +189,49 @@ struct _LatticeTuiBackend
 	GPtrArray              *images;        /* TuiImage for the frame */
 	gboolean                images_shown;  /* graphics on screen to clear */
 	gint                    room_rows_y;   /* first screen row of room entries */
+
+	/* overlays */
+	TuiOverlay              overlay;
+	gint                    ov_sel;        /* selected row */
+	gint                    ov_top;        /* first row shown */
+	GString                *ov_edit;       /* inline editor / search text */
+	gboolean                ov_editing;    /* the editor has the keys */
+	gchar                  *ov_status;     /* a line of feedback in the overlay */
+	gchar                  *ov_confirm;    /* a pending y/n question, or NULL */
+	gchar                  *ov_pending_key;    /* settings: what y applies */
+	gchar                  *ov_pending_value;
+	LatticeAccount         *ov_pending_account; /* accounts: what y signs out */
+
+	/* the login screen */
+	TuiLoginStep            login_step;
+	GString                *login_server;
+	GString                *login_user;
+	GString                *login_pass;
+	gint                    login_focus;   /* field (password step) or method */
+	gchar                  *login_error;
+	gchar                  *login_uri;
+	LatticeHomeserver      *login_hs;
+	LatticeAccount         *login_account;
+	GCancellable           *login_cancel;
+
+	/* the secret-store passphrase prompt */
+	GTask                  *pass_task;
+	GString                *pass1;
+	GString                *pass2;
+	gboolean                pass_create;
+	gint                    pass_focus;
+	gchar                  *pass_title;
+	gchar                  *pass_error;
+
+	/* accounts */
+	GObject                *prompt;        /* LatticeSecretPrompt */
+	GObject                *notifier;      /* LatticeNotifier */
+	LatticeAccount         *account;       /* the active account we listen to */
+	gchar                  *pending_room;  /* open when it appears (room-joined) */
+
+	/* the directory */
+	GListModel             *dir_rooms;     /* LatticePublicRoom */
+	GCancellable           *dir_cancel;
 };
 
 /* lattice-tui-backend.c */
@@ -178,6 +250,94 @@ void
 lattice_tui_open_room(
 	LatticeTuiBackend *self,
 	const gchar       *room_id
+);
+
+void
+lattice_tui_rebind_rooms(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-account.c */
+void
+lattice_tui_accounts_start(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_accounts_stop(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_login_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_account_overlay_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_account_overlay_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key,
+	gboolean           alt
+);
+
+gboolean
+lattice_tui_field_key(
+	GString  *field,
+	wint_t    ch,
+	gboolean  function_key,
+	gsize     max_bytes
+);
+
+void
+lattice_tui_wipe_string(
+	GString *text
+);
+
+void
+lattice_tui_draw_box(
+	LatticeTuiBackend *self,
+	gint              *y,
+	gint              *x,
+	gint              *h,
+	gint              *w,
+	const gchar       *title
+);
+
+/* lattice-tui-overlay.c */
+void
+lattice_tui_overlay_open(
+	LatticeTuiBackend *self,
+	TuiOverlay         overlay
+);
+
+void
+lattice_tui_overlay_close(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_directory_open(
+	LatticeTuiBackend *self,
+	const gchar       *search
+);
+
+void
+lattice_tui_overlay_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_overlay_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key,
+	gboolean           alt
 );
 
 /* lattice-tui-text.c */

@@ -5,7 +5,7 @@
 
 * About
 
-lattice is a library-first Matrix client for GLib/GObject (gnu89 C, AGPL-3.0-or-later): =liblattice-1.0= holds the client, and the =lattice= binary draws it with a GTK4/libadwaita or an ncursesw frontend. This tree documents what exists in the code today (configuration, themes, backends, plugins and stickers, message rendering, the chat view-models, and the GTK and terminal chat frontends on an offline demo account) and the rules every later layer must follow. Planned features are marked as planned and tracked in [[file:../roadmap.org][roadmap.org]].
+lattice is a library-first Matrix client for GLib/GObject (gnu89 C, AGPL-3.0-or-later): =liblattice-1.0= holds the client, and the =lattice= binary draws it with a GTK4/libadwaita or an ncursesw frontend. This tree documents what exists in the code today (configuration, themes, backends, accounts and sign-in, the sync bridge to matrix-glib, plugins and stickers, message rendering, the chat view-models, and the GTK and terminal frontends) and the rules every later layer must follow. Planned features are marked as planned and tracked in [[file:../roadmap.org][roadmap.org]].
 
 Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds the hard rules (security, layering, style, versioning, workflow). The project overview is [[file:../README.org][README.org]].
 
@@ -19,6 +19,8 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:architecture/api.org][api.org]] — every public header and function of liblattice.
 - [[file:configuration/index.org][Configuration]] — how the config is found, loaded, validated and written back; the schema workflow.
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).
+- [[file:accounts/index.org][Accounts]] — sign-in (password, SSO, OIDC), secret backends, storage layout, several accounts, configuration mapping, notifications, room management, media.
+- [[file:bridge/index.org][The sync bridge]] — how matrix-glib's rooms and timelines become the lattice models (mapping tables) and how sends go out.
 - [[file:rendering/index.org][Rendering]] — Markdown out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
 - [[file:models/index.org][View-models]] — the timeline and room list models, run grouping, follow, composer completion, drafts; exact =items-changed=.
 - [[file:themes/index.org][Themes]] — built-in palettes, colour names, user themes, =style.css=, the terminal colour mapping.
@@ -32,6 +34,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:security/threat-model.org][threat-model.org]] — assets, adversaries, trust boundaries, mitigations.
   - [[file:security/secure-defaults.org][secure-defaults.org]] — every security-flagged option and why its default is what it is.
   - [[file:security/plugin-sandbox.org][plugin-sandbox.org]] — how plugins are confined and sticker packs validated, with the test for each rule.
+  - [[file:security/accounts.org][accounts.org]] — token handling, the loopback redirect, proxy fail-closed, upload metadata, notification content.
   - [[file:security/headless-testing.org][headless-testing.org]] — how GUI runs are kept off the developer's display.
 - [[file:development/index.org][Development]]
   - [[file:development/building.org][building.org]] — make targets, options, outputs, dependencies, GIR, install layout.

@@ -50,6 +50,13 @@
 #include "model/lattice-member.h"
 #include "model/lattice-chat-controller.h"
 #include "model/lattice-demo-source.h"
+#include "media/lattice-media.h"
+#include "account/lattice-secret-prompt.h"
+#include "account/lattice-notifier.h"
+#include "account/lattice-homeserver.h"
+#include "account/lattice-room.h"
+#include "account/lattice-account.h"
+#include "account/lattice-account-manager.h"
 
 #undef LATTICE_INSIDE
 

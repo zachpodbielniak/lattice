@@ -18,7 +18,11 @@ This rebuilds =lattice= if needed and writes:
 | =docs/screenshots/gtk-chat-demo.png= | the offline demo (=--demo=), the showcase room open, =catppuccin-mocha=, 1280x800 |
 | =docs/screenshots/gtk-chat-demo-latte.png= | the same with =catppuccin-latte= |
 | =docs/screenshots/gtk-chat-compact.png= | the same with =ui.compact: true= (theme =system=) |
+| =docs/screenshots/gtk-login.png= | the sign-in dialog on its first page (homeserver), no account (=LATTICE_SCREENSHOT_LOGIN=1=; nothing is contacted) |
+| =docs/screenshots/gtk-room-settings.png= | the room settings of the demo's showcase room (=--demo=, =LATTICE_SCREENSHOT_ROOM_SETTINGS=1=) |
+| =docs/screenshots/gtk-preferences-all.png= | the schema-built preferences on the Privacy page (=LATTICE_SCREENSHOT_PREFS=1=, =LATTICE_SCREENSHOT_PREFS_PAGE=security=) |
 | =docs/screenshots/tui-chat-demo.txt= | the terminal frontend on the demo, 120x36, as plain text |
+| =docs/screenshots/tui-login.txt= | the terminal frontend with no account: its sign-in screen, 120x36, as plain text |
 
 Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=) for the PNGs, =tmux= for the text capture. Without mutter =tools/lattice-headless.sh= exits 77 and the target fails.
 
@@ -27,10 +31,14 @@ Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=) 
 1. A scratch home is created at =build/<type>/screenshot-home/= and every run gets =HOME=, =XDG_CONFIG_HOME=, =XDG_STATE_HOME=, =XDG_DATA_HOME= and =XDG_CACHE_HOME= inside it, so the run never reads or writes the developer's config, drafts or plugins, and paths shown in the UI render as =~/...=.
 2. The welcome shot runs =lattice= under =tools/lattice-headless.sh= with no config file (built-in defaults) and =LATTICE_SCREENSHOT=<repo>/docs/screenshots/gtk-welcome.png=.
 3. For the other GTK shots, =lattice --generate-yaml-config= is piped through =sed= (=theme: "catppuccin-mocha"=, =theme: "catppuccin-latte"=, =compact: true=) into the scratch =lattice/config.yaml=; the preferences shot adds =LATTICE_SCREENSHOT_PREFS=1=, the chat shots add =--demo= and =LATTICE_SCREENSHOT_SIZE=1280x800=.
-4. The terminal capture runs =lattice --demo --backend tui= through =tools/lattice-tui-capture.sh=: a private tmux server (=tmux -L lattice-capture-<pid> -f /dev/null=), the pane captured as text, the server killed.
-5. The scratch home is removed.
+4. The sign-in, room-settings and all-preferences shots run after the themed ones with the default config; the sign-in shot runs without =--demo= (no account) and contacts nothing: it only opens the dialog's first page.
+5. The terminal captures run =lattice --demo --backend tui= through =tools/lattice-tui-capture.sh=: a private tmux server (=tmux -L lattice-capture-<pid> -f /dev/null=), the pane captured as text, the server killed.
+   The sign-in capture runs =lattice --backend tui= without an account.
+6. The scratch home is removed.
 
 Inside the GTK frontend, =LATTICE_SCREENSHOT= makes =on_activate= schedule a render 1.5 seconds after the window is presented (so the first frames have been laid out and drawn and the transcript has scrolled to its newest row): the window is snapshotted through a =GtkWidgetPaintable=, rendered to a texture with the window's own renderer, saved with =gdk_texture_save_to_png()=, and the application quits. With the demo account the first room (the showcase) is opened before the window is presented. The virtual monitor is 1280x800; the window's default size is 1100x720 unless =LATTICE_SCREENSHOT_SIZE= says otherwise.
+
+Further knobs open a view before the render: =LATTICE_SCREENSHOT_PREFS=1= the preferences (=LATTICE_SCREENSHOT_PREFS_PAGE=<section>= picks the page, e.g. =security=), =LATTICE_SCREENSHOT_LOGIN=1= the sign-in dialog, =LATTICE_SCREENSHOT_ROOM_SETTINGS=1= the open room's settings.
 
 The demo's messages are placed relative to the current time, so the times in the images change from run to run; nothing else does.
 

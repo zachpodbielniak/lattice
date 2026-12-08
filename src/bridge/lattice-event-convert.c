@@ -1,0 +1,610 @@
+/* lattice-event-convert.c - MatrixEvent to LatticeEventData
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The one place that knows what a Matrix event looks like as a timeline
+ * row (docs/bridge/index.org has the table):
+ *
+ *   m.room.message text/notice/emote  TEXT / NOTICE / EMOTE, body and the
+ *                                     org.matrix.custom.html formatted
+ *                                     body (the timeline model sanitizes)
+ *   m.room.message image/file/...     IMAGE / FILE / AUDIO / VIDEO with
+ *                                     the media info and BlurHash
+ *   m.room.message m.location         LOCATION
+ *   m.sticker                         STICKER
+ *   m.room.encrypted                  the decrypted event (encrypted =
+ *                                     TRUE) once matrix-glib attached it,
+ *                                     else ENCRYPTED_UNDECRYPTABLE
+ *   m.poll.start (and unstable)       POLL, the question as body
+ *   m.call.member                     CALL, "joined / left the call"
+ *   redacted events                   REDACTED
+ *   state events                      STATE with a human summary: always
+ *                                     for membership, name, topic, avatar,
+ *                                     encryption, creation and upgrades;
+ *                                     the rest only with
+ *                                     ui.show_hidden_events
+ *   anything else                     STATE "[type]" with
+ *                                     ui.show_hidden_events, else nothing
+ *
+ * Edits, reactions and redactions are not rows: matrix-glib aggregates
+ * them onto their targets and the bridge turns that into relations.
+ *
+ * Every string that came from the network (names, topics, bodies) is
+ * untrusted: summaries are plain text, cut to a line and stripped of
+ * control and bidi characters before they reach the model.
+ */
+
+#include "lattice.h"
+#include "bridge/lattice-event-convert-private.h"
+#include "render/lattice-rich-text-private.h"
+
+#include <string.h>
+
+#define NAME_MAX_CHARS  (64)
+#define TOPIC_MAX_CHARS (160)
+
+/*
+ * lattice_convert_clean_line:
+ *
+ * The first line of untrusted @text as valid UTF-8 without control or
+ * bidi override characters, cut to @max_chars (with an ellipsis).
+ */
+gchar *
+lattice_convert_clean_line(
+	const gchar *text,
+	guint        max_chars
+){
+	g_autofree gchar *valid = NULL;
+	g_autofree gchar *stripped = NULL;
+	gchar *nl;
+	glong n;
+
+	if (text == NULL)
+		return g_strdup("");
+	valid = g_utf8_make_valid(text, -1);
+	nl = strchr(valid, '\n');
+	if (nl != NULL)
+		*nl = '\0';
+	stripped = lattice_rich_strip_controls(valid, -1);
+	g_strstrip(stripped);
+	n = g_utf8_strlen(stripped, -1);
+	if (n > (glong)max_chars)
+	{
+		g_autofree gchar *cut = g_utf8_substring(stripped, 0, max_chars);
+
+		return g_strconcat(cut, "\xe2\x80\xa6", NULL);
+	}
+	return g_steal_pointer(&stripped);
+}
+
+/*
+ * lattice_convert_sender_name:
+ *
+ * The member's (disambiguated, already sanitised by matrix-glib) display
+ * name, else the user id, as one clean line.
+ */
+gchar *
+lattice_convert_sender_name(
+	MatrixRoom  *room,
+	const gchar *user_id
+){
+	MatrixRoomMember *member;
+	const gchar *name;
+
+	if (user_id == NULL)
+		return g_strdup("Someone");
+	member = (room != NULL) ? matrix_room_get_member(room, user_id) : NULL;
+	name = (member != NULL) ? matrix_room_member_get_display_name(member) : NULL;
+	return lattice_convert_clean_line((name != NULL && *name != '\0') ? name : user_id, NAME_MAX_CHARS);
+}
+
+/* The decrypted event when matrix-glib attached one, else @event itself. */
+MatrixEvent *
+lattice_convert_effective_event(
+	MatrixEvent *event
+){
+	MatrixEvent *decrypted;
+
+	if (MATRIX_IS_ENCRYPTED_EVENT(event))
+	{
+		decrypted = matrix_encrypted_event_get_decrypted(MATRIX_ENCRYPTED_EVENT(event));
+		if (decrypted != NULL)
+			return decrypted;
+	}
+	return event;
+}
+
+/* Whether @event is a message the user would call one (not state). */
+gboolean
+lattice_convert_is_message(
+	MatrixEvent *event
+){
+	MatrixEvent *effective;
+
+	if (matrix_event_is_state(event))
+		return FALSE;
+	effective = lattice_convert_effective_event(event);
+	return MATRIX_IS_MESSAGE_EVENT(effective) || MATRIX_IS_ENCRYPTED_EVENT(effective) ||
+	       MATRIX_IS_POLL_START_EVENT(effective);
+}
+
+static const gchar *
+json_string(
+	JsonObject  *object,
+	const gchar *member
+){
+	JsonNode *node;
+
+	if (object == NULL || !json_object_has_member(object, member))
+		return NULL;
+	node = json_object_get_member(object, member);
+	if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING)
+		return NULL;
+	return json_node_get_string(node);
+}
+
+/* ── state summaries ─────────────────────────────────────────────────── */
+
+/* "Alice joined", "Alice invited Bob", ... for an m.room.member event. */
+static gchar *
+member_summary(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	gboolean     show_hidden
+){
+	JsonObject *content;
+	JsonObject *prev;
+	const gchar *membership;
+	const gchar *prev_membership;
+	const gchar *target_id;
+	const gchar *sender_id;
+	const gchar *display;
+	const gchar *prev_display;
+	const gchar *reason;
+	g_autofree gchar *sender = NULL;
+	g_autofree gchar *target = NULL;
+	g_autofree gchar *base = NULL;
+
+	content = matrix_event_get_content(event);
+	prev = MATRIX_IS_STATE_EVENT(event) ? matrix_state_event_get_prev_content(MATRIX_STATE_EVENT(event)) : NULL;
+	membership = json_string(content, "membership");
+	prev_membership = json_string(prev, "membership");
+	target_id = matrix_event_get_state_key(event);
+	sender_id = matrix_event_get_sender(event);
+	display = json_string(content, "displayname");
+	prev_display = json_string(prev, "displayname");
+	reason = json_string(content, "reason");
+
+	sender = lattice_convert_sender_name(room, sender_id);
+	target = lattice_convert_clean_line((display != NULL && *display != '\0') ? display : target_id,
+	                                    NAME_MAX_CHARS);
+	if (membership == NULL)
+		return NULL;
+
+	if (g_strcmp0(membership, "join") == 0)
+	{
+		if (g_strcmp0(prev_membership, "join") == 0)
+		{
+			g_autofree gchar *old_name = NULL;
+
+			/* a profile change of someone already in the room */
+			if (g_strcmp0(display, prev_display) != 0)
+			{
+				old_name = lattice_convert_clean_line((prev_display != NULL && *prev_display != '\0')
+				                                      ? prev_display : target_id, NAME_MAX_CHARS);
+				if (display == NULL || *display == '\0')
+					return g_strdup_printf("%s removed their display name", old_name);
+				return g_strdup_printf("%s changed their display name to %s", old_name, target);
+			}
+			if (!show_hidden)
+				return NULL;
+			return g_strdup_printf("%s changed their avatar", target);
+		}
+		return g_strdup_printf("%s joined", target);
+	}
+	if (g_strcmp0(membership, "invite") == 0)
+		base = g_strdup_printf("%s invited %s", sender, target);
+	else if (g_strcmp0(membership, "ban") == 0)
+		base = g_strdup_printf("%s banned %s", sender, target);
+	else if (g_strcmp0(membership, "knock") == 0)
+		base = g_strdup_printf("%s asked to join", target);
+	else if (g_strcmp0(membership, "leave") == 0)
+	{
+		if (g_strcmp0(sender_id, target_id) == 0)
+		{
+			if (g_strcmp0(prev_membership, "invite") == 0)
+				base = g_strdup_printf("%s declined the invitation", target);
+			else if (g_strcmp0(prev_membership, "knock") == 0)
+				base = g_strdup_printf("%s withdrew their request to join", target);
+			else
+				base = g_strdup_printf("%s left", target);
+		}
+		else if (g_strcmp0(prev_membership, "ban") == 0)
+			base = g_strdup_printf("%s unbanned %s", sender, target);
+		else if (g_strcmp0(prev_membership, "invite") == 0)
+			base = g_strdup_printf("%s withdrew the invitation for %s", sender, target);
+		else
+			base = g_strdup_printf("%s removed %s", sender, target);
+	}
+	else
+		return NULL;
+
+	if (reason != NULL && *reason != '\0')
+	{
+		g_autofree gchar *why = lattice_convert_clean_line(reason, TOPIC_MAX_CHARS);
+
+		return g_strdup_printf("%s: %s", base, why);
+	}
+	return g_steal_pointer(&base);
+}
+
+/*
+ * lattice_convert_state_summary:
+ *
+ * One line of plain text for a state event, or NULL when the event is
+ * hidden (not important and @show_hidden off).
+ */
+gchar *
+lattice_convert_state_summary(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	gboolean     show_hidden
+){
+	const gchar *type;
+	JsonObject *content;
+	g_autofree gchar *sender = NULL;
+
+	type = matrix_event_get_event_type(event);
+	content = matrix_event_get_content(event);
+	if (g_strcmp0(type, "m.room.member") == 0)
+		return member_summary(room, event, show_hidden);
+
+	sender = lattice_convert_sender_name(room, matrix_event_get_sender(event));
+	if (MATRIX_IS_CALL_MEMBER_EVENT(event))
+	{
+		if (matrix_call_member_event_is_active(MATRIX_CALL_MEMBER_EVENT(event)))
+			return g_strdup_printf("%s joined the call", sender);
+		return show_hidden ? g_strdup_printf("%s left the call", sender) : NULL;
+	}
+	if (g_strcmp0(type, "m.room.name") == 0)
+	{
+		const gchar *name = json_string(content, "name");
+		g_autofree gchar *clean = NULL;
+
+		if (name == NULL || *name == '\0')
+			return g_strdup_printf("%s removed the room name", sender);
+		clean = lattice_convert_clean_line(name, NAME_MAX_CHARS);
+		return g_strdup_printf("%s changed the room name to %s", sender, clean);
+	}
+	if (g_strcmp0(type, "m.room.topic") == 0)
+	{
+		const gchar *topic = json_string(content, "topic");
+		g_autofree gchar *clean = NULL;
+
+		if (topic == NULL || *topic == '\0')
+			return g_strdup_printf("%s removed the topic", sender);
+		clean = lattice_convert_clean_line(topic, TOPIC_MAX_CHARS);
+		return g_strdup_printf("%s changed the topic to %s", sender, clean);
+	}
+	if (g_strcmp0(type, "m.room.avatar") == 0)
+		return g_strdup_printf("%s changed the room avatar", sender);
+	if (g_strcmp0(type, "m.room.encryption") == 0)
+		return g_strdup_printf("%s turned on end-to-end encryption", sender);
+	if (g_strcmp0(type, "m.room.create") == 0)
+		return g_strdup_printf("%s created the room", sender);
+	if (g_strcmp0(type, "m.room.tombstone") == 0)
+		return g_strdup_printf("%s upgraded this room", sender);
+
+	if (!show_hidden)
+		return NULL;
+	if (g_strcmp0(type, "m.room.canonical_alias") == 0)
+	{
+		const gchar *alias = json_string(content, "alias");
+		g_autofree gchar *clean = NULL;
+
+		if (alias == NULL || *alias == '\0')
+			return g_strdup_printf("%s removed the main address", sender);
+		clean = lattice_convert_clean_line(alias, NAME_MAX_CHARS * 4);
+		return g_strdup_printf("%s set the main address to %s", sender, clean);
+	}
+	if (g_strcmp0(type, "m.room.join_rules") == 0)
+		return g_strdup_printf("%s changed who can join", sender);
+	if (g_strcmp0(type, "m.room.history_visibility") == 0)
+		return g_strdup_printf("%s changed who can read the history", sender);
+	if (g_strcmp0(type, "m.room.guest_access") == 0)
+		return g_strdup_printf("%s changed guest access", sender);
+	if (g_strcmp0(type, "m.room.power_levels") == 0)
+		return g_strdup_printf("%s changed the power levels", sender);
+	if (g_strcmp0(type, "m.room.pinned_events") == 0)
+		return g_strdup_printf("%s changed the pinned messages", sender);
+	{
+		g_autofree gchar *clean = lattice_convert_clean_line(type, NAME_MAX_CHARS * 2);
+
+		return g_strdup_printf("%s sent [%s]", sender, clean);
+	}
+}
+
+/* ── messages ────────────────────────────────────────────────────────── */
+
+static LatticeTimelineItemKind
+kind_for_msgtype(
+	MatrixMessageEvent *message
+){
+	if (matrix_message_event_is_sticker(message))
+		return LATTICE_TIMELINE_ITEM_KIND_STICKER;
+	switch (matrix_message_event_get_msg_type(message))
+	{
+	case MATRIX_MSG_TYPE_NOTICE:
+		return LATTICE_TIMELINE_ITEM_KIND_NOTICE;
+	case MATRIX_MSG_TYPE_EMOTE:
+		return LATTICE_TIMELINE_ITEM_KIND_EMOTE;
+	case MATRIX_MSG_TYPE_IMAGE:
+		return LATTICE_TIMELINE_ITEM_KIND_IMAGE;
+	case MATRIX_MSG_TYPE_FILE:
+		return LATTICE_TIMELINE_ITEM_KIND_FILE;
+	case MATRIX_MSG_TYPE_AUDIO:
+		return LATTICE_TIMELINE_ITEM_KIND_AUDIO;
+	case MATRIX_MSG_TYPE_VIDEO:
+		return LATTICE_TIMELINE_ITEM_KIND_VIDEO;
+	case MATRIX_MSG_TYPE_LOCATION:
+		return LATTICE_TIMELINE_ITEM_KIND_LOCATION;
+	case MATRIX_MSG_TYPE_STICKER:
+		return LATTICE_TIMELINE_ITEM_KIND_STICKER;
+	case MATRIX_MSG_TYPE_TEXT:
+	case MATRIX_MSG_TYPE_UNKNOWN:
+	default:
+		return LATTICE_TIMELINE_ITEM_KIND_TEXT;
+	}
+}
+
+/* Fills body, formatted body, reply and media from an m.room.message. */
+static void
+fill_message(
+	LatticeEventData   *data,
+	MatrixMessageEvent *message
+){
+	const gchar *formatted;
+	g_autoptr(MatrixMediaInfo) info = NULL;
+
+	formatted = NULL;
+	if (g_strcmp0(matrix_message_event_get_format(message), LATTICE_MARKDOWN_FORMAT) == 0)
+		formatted = matrix_message_event_get_formatted_body(message);
+	lattice_event_data_set_body(data, matrix_message_event_get_body(message), formatted);
+	lattice_event_data_set_reply(data, matrix_message_event_get_in_reply_to(message),
+	                             matrix_message_event_get_thread_root(message));
+	info = matrix_message_event_get_media_info(message);
+	if (info != NULL)
+	{
+		gint64 size;
+
+		size = matrix_media_info_get_size(info);
+		lattice_event_data_set_media(data, matrix_media_info_get_url(info), matrix_media_info_get_mimetype(info),
+		                             size > 0 ? (guint64)size : 0,
+		                             (guint)MAX(matrix_media_info_get_width(info), 0),
+		                             (guint)MAX(matrix_media_info_get_height(info), 0),
+		                             matrix_media_info_get_blurhash(info));
+	}
+}
+
+/* The common part of every row: ids, sender and its profile, time. */
+static LatticeEventData *
+new_data(
+	MatrixRoom              *room,
+	MatrixEvent             *event,
+	LatticeTimelineItemKind  kind
+){
+	LatticeEventData *data;
+	MatrixRoomMember *member;
+	const gchar *sender;
+	g_autofree gchar *name = NULL;
+
+	sender = matrix_event_get_sender(event);
+	data = lattice_event_data_new(matrix_event_get_event_id(event), sender,
+	                              matrix_event_get_origin_server_ts(event), kind);
+	member = (sender != NULL) ? matrix_room_get_member(room, sender) : NULL;
+	name = lattice_convert_sender_name(room, sender);
+	lattice_event_data_set_sender_profile(data, name,
+	                                      member != NULL ? matrix_room_member_get_avatar_url(member) : NULL);
+	return data;
+}
+
+/*
+ * lattice_convert_event:
+ *
+ * The row for @event, or NULL when it is not shown (a hidden state
+ * event, an unknown type without ui.show_hidden_events, a poll response).
+ * The transaction id is left unset: the bridge maps local echoes itself.
+ */
+LatticeEventData *
+lattice_convert_event(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	gboolean     show_hidden
+){
+	LatticeEventData *data;
+	MatrixEvent *effective;
+	gboolean encrypted;
+	g_autofree gchar *summary = NULL;
+
+	g_return_val_if_fail(MATRIX_IS_EVENT(event), NULL);
+
+	encrypted = MATRIX_IS_ENCRYPTED_EVENT(event);
+	effective = lattice_convert_effective_event(event);
+
+	/* deleted: a tombstone row whatever it was */
+	if (matrix_event_is_redacted(event) && !matrix_event_is_state(event))
+	{
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_REDACTED);
+		lattice_event_data_set_encryption(data, encrypted, LATTICE_VERIFICATION_NONE);
+		return data;
+	}
+
+	if (matrix_event_is_state(event))
+	{
+		summary = lattice_convert_state_summary(room, event, show_hidden);
+		if (summary == NULL)
+			return NULL;
+		data = new_data(room, event, MATRIX_IS_CALL_MEMBER_EVENT(event)
+		                ? LATTICE_TIMELINE_ITEM_KIND_CALL : LATTICE_TIMELINE_ITEM_KIND_STATE);
+		lattice_event_data_set_body(data, summary, NULL);
+		return data;
+	}
+
+	if (MATRIX_IS_MESSAGE_EVENT(effective))
+	{
+		data = new_data(room, event, kind_for_msgtype(MATRIX_MESSAGE_EVENT(effective)));
+		fill_message(data, MATRIX_MESSAGE_EVENT(effective));
+		/* sender verification is M2's: until then, no badge */
+		lattice_event_data_set_encryption(data, encrypted, LATTICE_VERIFICATION_NONE);
+		return data;
+	}
+
+	if (MATRIX_IS_ENCRYPTED_EVENT(effective))
+	{
+		/* not decrypted (yet): end-to-end encryption arrives with M2 */
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE);
+		lattice_event_data_set_body(data, "Unable to decrypt this message", NULL);
+		lattice_event_data_set_encryption(data, TRUE, LATTICE_VERIFICATION_NONE);
+		return data;
+	}
+
+	if (MATRIX_IS_POLL_START_EVENT(effective))
+	{
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_POLL);
+		lattice_event_data_set_body(data, matrix_poll_start_event_get_question(MATRIX_POLL_START_EVENT(effective)),
+		                            NULL);
+		lattice_event_data_set_encryption(data, encrypted, LATTICE_VERIFICATION_NONE);
+		return data;
+	}
+
+	if (MATRIX_IS_POLL_RESPONSE_EVENT(effective) || MATRIX_IS_POLL_END_EVENT(effective))
+	{
+		if (!show_hidden)
+			return NULL;
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_STATE);
+		lattice_event_data_set_body(data, MATRIX_IS_POLL_END_EVENT(effective) ? "Poll ended" : "Voted in a poll",
+		                            NULL);
+		return data;
+	}
+
+	/* an event type lattice does not draw */
+	if (!show_hidden)
+		return NULL;
+	{
+		g_autofree gchar *type = lattice_convert_clean_line(matrix_event_get_event_type(effective), 128);
+
+		summary = g_strdup_printf("[%s]", type);
+	}
+	data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_STATE);
+	lattice_event_data_set_body(data, summary, NULL);
+	return data;
+}
+
+/*
+ * lattice_convert_edit:
+ *
+ * When @event was edited, the edit as a REPLACE relation (the newest
+ * valid replacement matrix-glib chose, its body already effective in
+ * @event), so the row is marked "(edited)".  NULL otherwise.
+ */
+LatticeEventData *
+lattice_convert_edit(
+	MatrixRoom  *room,
+	MatrixEvent *event
+){
+	MatrixEvent *effective;
+	MatrixEvent *replacement;
+	LatticeEventData *data;
+	const gchar *formatted;
+	MatrixMessageEvent *message;
+
+	effective = lattice_convert_effective_event(event);
+	if (matrix_event_is_redacted(event) || !MATRIX_IS_MESSAGE_EVENT(effective) ||
+	    !matrix_event_is_edited(effective))
+		return NULL;
+	replacement = matrix_event_get_replacement(effective);
+	if (replacement == NULL || matrix_event_get_event_id(event) == NULL)
+		return NULL;
+	message = MATRIX_MESSAGE_EVENT(effective);
+	data = lattice_event_data_new(matrix_event_get_event_id(replacement), matrix_event_get_sender(event),
+	                              matrix_event_get_origin_server_ts(replacement), kind_for_msgtype(message));
+	formatted = NULL;
+	if (g_strcmp0(matrix_message_event_get_format(message), LATTICE_MARKDOWN_FORMAT) == 0)
+		formatted = matrix_message_event_get_formatted_body(message);
+	lattice_event_data_set_body(data, matrix_message_event_get_body(message), formatted);
+	lattice_event_data_set_relation(data, LATTICE_EVENT_RELATION_REPLACE, matrix_event_get_event_id(event), NULL);
+	(void)room;
+	return data;
+}
+
+/*
+ * lattice_convert_preview:
+ *
+ * The room list's last-message line: "You: ...", "Alice: ...",
+ * "* Alice waves", "Alice sent an image", "Encrypted message", or a
+ * state summary.  NULL for events that make no preview.
+ */
+gchar *
+lattice_convert_preview(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	const gchar *own_user_id
+){
+	MatrixEvent *effective;
+	const gchar *sender_id;
+	g_autofree gchar *who = NULL;
+	g_autofree gchar *line = NULL;
+	const gchar *what;
+
+	sender_id = matrix_event_get_sender(event);
+	who = (own_user_id != NULL && g_strcmp0(sender_id, own_user_id) == 0)
+	      ? g_strdup("You") : lattice_convert_sender_name(room, sender_id);
+	if (matrix_event_is_state(event))
+		return lattice_convert_state_summary(room, event, FALSE);
+	if (matrix_event_is_redacted(event))
+		return g_strdup_printf("%s deleted a message", who);
+	effective = lattice_convert_effective_event(event);
+	if (MATRIX_IS_ENCRYPTED_EVENT(effective))
+		return g_strdup_printf("%s: Encrypted message", who);
+	if (MATRIX_IS_POLL_START_EVENT(effective))
+	{
+		line = lattice_convert_clean_line(matrix_poll_start_event_get_question(MATRIX_POLL_START_EVENT(effective)),
+		                                  LATTICE_CONVERT_PREVIEW_MAX);
+		return g_strdup_printf("%s: Poll: %s", who, line);
+	}
+	if (!MATRIX_IS_MESSAGE_EVENT(effective))
+		return NULL;
+
+	what = NULL;
+	switch (kind_for_msgtype(MATRIX_MESSAGE_EVENT(effective)))
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+		what = "sent an image";
+		break;
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+		what = "sent a file";
+		break;
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		what = "sent an audio file";
+		break;
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+		what = "sent a video";
+		break;
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+		what = "sent a sticker";
+		break;
+	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
+		what = "shared a location";
+		break;
+	default:
+		break;
+	}
+	if (what != NULL)
+		return g_strdup_printf("%s %s", who, what);
+	line = lattice_convert_clean_line(matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)),
+	                                  LATTICE_CONVERT_PREVIEW_MAX);
+	if (matrix_message_event_get_msg_type(MATRIX_MESSAGE_EVENT(effective)) == MATRIX_MSG_TYPE_EMOTE)
+		return g_strdup_printf("* %s %s", who, line);
+	return g_strdup_printf("%s: %s", who, line);
+}

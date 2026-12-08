@@ -1,0 +1,1420 @@
+/* lattice-account-manager.c - every signed-in account, and the active one
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The manager LatticeApp owns:
+ *
+ *   - the accounts, as a GListModel of LatticeAccount, and which one is
+ *     active (the frontends draw the active account's rooms);
+ *   - the account list, `$XDG_DATA_HOME/lattice/accounts.yaml` (0600 in
+ *     a 0700 directory, written atomically): user ids, homeservers and
+ *     the active account, never a token;
+ *   - the secret store every account shares, by `security.secret_backend`:
+ *     the desktop keyring (libsecret), or matrix-glib's passphrase files
+ *     under `$XDG_DATA_HOME/lattice/secrets/` with the passphrase asked
+ *     through the frontend's LatticeSecretPrompt; tests and ephemeral
+ *     sessions use the in-memory store (lattice_account_manager_use_memory_secrets());
+ *   - homeserver probing for the login screen (discovery, login flows,
+ *     OAuth 2.0 metadata).
+ *
+ * Account directories are named by a hash of the user id
+ * (`accounts/<sha256 prefix>/`), so the data directory listing does not
+ * name the accounts.
+ */
+
+#include "lattice.h"
+#include "account/lattice-account-private.h"
+
+#include <string.h>
+#include <yaml-glib.h>
+
+#define ACCOUNTS_MAX_FILE (64 * 1024)
+
+/**
+ * LatticeAccountManager:
+ *
+ * The accounts.
+ */
+struct _LatticeAccountManager
+{
+	GObject               parent_instance;
+
+	LatticeConfig        *config;
+	gchar                *data_dir;
+	GListStore           *accounts;
+	LatticeAccount       *active;
+	MatrixSecretStore    *secrets;
+	gboolean              memory_secrets;
+	LatticeSecretPrompt  *prompt;
+	LatticeNotifier      *notifier;
+	LatticePluginManager *plugins;
+	gulong                config_id;
+	gboolean              loading;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeAccountManager, lattice_account_manager, G_TYPE_OBJECT)
+
+enum
+{
+	PROP_0,
+	PROP_CONFIG,
+	PROP_ACTIVE,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+/* ── GObject ─────────────────────────────────────────────────────────── */
+
+static void
+on_config_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeAccountManager *self;
+	guint i;
+
+	(void)config;
+	self = LATTICE_ACCOUNT_MANAGER(user_data);
+	if (key == NULL || (!g_str_has_prefix(key, "matrix.") && !g_str_has_prefix(key, "security.") &&
+	                    !g_str_has_prefix(key, "media.")))
+		return;
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->accounts)); i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		lattice_account_apply_config_internal(account);
+	}
+}
+
+static void
+lattice_account_manager_dispose(
+	GObject *object
+){
+	LatticeAccountManager *self;
+
+	self = LATTICE_ACCOUNT_MANAGER(object);
+	if (self->config != NULL)
+		g_clear_signal_handler(&self->config_id, self->config);
+	if (self->accounts != NULL)
+		lattice_account_manager_stop_all(self);
+	g_clear_object(&self->active);
+	g_clear_object(&self->accounts);
+	g_clear_object(&self->secrets);
+	g_clear_object(&self->prompt);
+	g_clear_object(&self->notifier);
+	g_clear_object(&self->plugins);
+	g_clear_object(&self->config);
+	G_OBJECT_CLASS(lattice_account_manager_parent_class)->dispose(object);
+}
+
+static void
+lattice_account_manager_finalize(
+	GObject *object
+){
+	g_free(LATTICE_ACCOUNT_MANAGER(object)->data_dir);
+	G_OBJECT_CLASS(lattice_account_manager_parent_class)->finalize(object);
+}
+
+static void
+lattice_account_manager_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeAccountManager *self;
+
+	self = LATTICE_ACCOUNT_MANAGER(object);
+	switch (prop_id)
+	{
+	case PROP_CONFIG:
+		g_value_set_object(value, self->config);
+		break;
+	case PROP_ACTIVE:
+		g_value_set_object(value, self->active);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_account_manager_set_property(
+	GObject      *object,
+	guint         prop_id,
+	const GValue *value,
+	GParamSpec   *pspec
+){
+	LatticeAccountManager *self;
+
+	self = LATTICE_ACCOUNT_MANAGER(object);
+	switch (prop_id)
+	{
+	case PROP_CONFIG:
+		self->config = g_value_dup_object(value);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_account_manager_constructed(
+	GObject *object
+){
+	LatticeAccountManager *self;
+
+	G_OBJECT_CLASS(lattice_account_manager_parent_class)->constructed(object);
+	self = LATTICE_ACCOUNT_MANAGER(object);
+	if (self->config == NULL)
+		self->config = lattice_config_new();
+	self->config_id = g_signal_connect(self->config, "changed", G_CALLBACK(on_config_changed), self);
+}
+
+static void
+lattice_account_manager_class_init(
+	LatticeAccountManagerClass *klass
+){
+	GObjectClass *object_class;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->dispose = lattice_account_manager_dispose;
+	object_class->finalize = lattice_account_manager_finalize;
+	object_class->get_property = lattice_account_manager_get_property;
+	object_class->set_property = lattice_account_manager_set_property;
+	object_class->constructed = lattice_account_manager_constructed;
+
+	/**
+	 * LatticeAccountManager:config:
+	 *
+	 * The configuration accounts read their matrix.*, security.*, media.*
+	 * and notifications.* options from.
+	 */
+	props[PROP_CONFIG] = g_param_spec_object("config", NULL, NULL, LATTICE_TYPE_CONFIG,
+	                                         G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeAccountManager:active:
+	 *
+	 * The account the frontends show, or %NULL.
+	 */
+	props[PROP_ACTIVE] = g_param_spec_object("active", NULL, NULL, LATTICE_TYPE_ACCOUNT,
+	                                         G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+	g_object_class_install_properties(object_class, N_PROPS, props);
+}
+
+static void
+lattice_account_manager_init(
+	LatticeAccountManager *self
+){
+	self->accounts = g_list_store_new(LATTICE_TYPE_ACCOUNT);
+	self->data_dir = g_build_filename(g_get_user_data_dir(), "lattice", NULL);
+}
+
+/**
+ * lattice_account_manager_new:
+ * @config: (nullable): the configuration, or %NULL for the defaults
+ *
+ * Returns: (transfer full): a manager with no accounts loaded yet
+ */
+LatticeAccountManager *
+lattice_account_manager_new(
+	LatticeConfig *config
+){
+	return g_object_new(LATTICE_TYPE_ACCOUNT_MANAGER, "config", config, NULL);
+}
+
+/**
+ * lattice_account_manager_get_config:
+ * @self: a #LatticeAccountManager
+ *
+ * Returns: (transfer none): the configuration
+ */
+LatticeConfig *
+lattice_account_manager_get_config(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	return self->config;
+}
+
+/**
+ * lattice_account_manager_set_data_dir:
+ * @self: a #LatticeAccountManager
+ * @dir: (nullable): where accounts.yaml, account stores and passphrase
+ *   secrets live; %NULL for `$XDG_DATA_HOME/lattice`
+ *
+ * Changes the data directory (before anything is loaded).
+ */
+void
+lattice_account_manager_set_data_dir(
+	LatticeAccountManager *self,
+	const gchar           *dir
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	g_free(self->data_dir);
+	self->data_dir = (dir != NULL) ? g_strdup(dir) : g_build_filename(g_get_user_data_dir(), "lattice", NULL);
+}
+
+/**
+ * lattice_account_manager_get_data_dir:
+ * @self: a #LatticeAccountManager
+ *
+ * Returns: (transfer none): the data directory
+ */
+const gchar *
+lattice_account_manager_get_data_dir(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	return self->data_dir;
+}
+
+/**
+ * lattice_account_manager_set_plugins:
+ * @self: a #LatticeAccountManager
+ * @plugins: (nullable): the plugin manager hooks are dispatched to
+ *
+ * Accounts dispatch `message_received` and `room_opened` to @plugins.
+ */
+void
+lattice_account_manager_set_plugins(
+	LatticeAccountManager *self,
+	LatticePluginManager  *plugins
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	g_set_object(&self->plugins, plugins);
+}
+
+LatticePluginManager *
+lattice_account_manager_get_plugins_internal(
+	LatticeAccountManager *self
+){
+	return self->plugins;
+}
+
+/**
+ * lattice_account_manager_set_notifier:
+ * @self: a #LatticeAccountManager
+ * @notifier: (nullable): what shows notifications (the frontend)
+ *
+ * Without a notifier nothing is shown.
+ */
+void
+lattice_account_manager_set_notifier(
+	LatticeAccountManager *self,
+	LatticeNotifier       *notifier
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	g_set_object(&self->notifier, notifier);
+}
+
+/**
+ * lattice_account_manager_get_notifier:
+ * @self: a #LatticeAccountManager
+ *
+ * Returns: (transfer none) (nullable): the notifier
+ */
+LatticeNotifier *
+lattice_account_manager_get_notifier(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	return self->notifier;
+}
+
+/**
+ * lattice_account_manager_set_secret_prompt:
+ * @self: a #LatticeAccountManager
+ * @prompt: (nullable): asks for the passphrase
+ *   (`security.secret_backend: passphrase`)
+ *
+ * Set by the frontend before lattice_account_manager_unlock_async().
+ */
+void
+lattice_account_manager_set_secret_prompt(
+	LatticeAccountManager *self,
+	LatticeSecretPrompt   *prompt
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	g_set_object(&self->prompt, prompt);
+}
+
+/**
+ * lattice_account_manager_use_memory_secrets:
+ * @self: a #LatticeAccountManager
+ *
+ * Keeps tokens and keys in memory only (matrix-glib's in-memory secret
+ * store): nothing survives the process.  For tests and ephemeral
+ * sessions; call before anything is unlocked.
+ */
+void
+lattice_account_manager_use_memory_secrets(
+	LatticeAccountManager *self
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	self->memory_secrets = TRUE;
+	g_clear_object(&self->secrets);
+	self->secrets = MATRIX_SECRET_STORE(matrix_secret_store_memory_new());
+}
+
+/**
+ * lattice_account_manager_get_secret_store:
+ * @self: a #LatticeAccountManager
+ *
+ * The secret store accounts use, once unlocked.  It is a
+ * `MatrixSecretStore` from matrix-glib; only code that uses matrix-glib
+ * itself (tests) has a reason to look at it.
+ *
+ * Returns: (transfer none) (nullable): the secret store
+ */
+GObject *
+lattice_account_manager_get_secret_store(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	return (GObject *)self->secrets;
+}
+
+/**
+ * lattice_account_manager_set_secret_store:
+ * @self: a #LatticeAccountManager
+ * @store: a `MatrixSecretStore` from matrix-glib (for an embedder that
+ *   keeps its own, or tests sharing one between managers)
+ * @error: return location for a #GError
+ *
+ * Uses @store instead of the one `security.secret_backend` names.  Call
+ * before anything is unlocked or loaded.
+ *
+ * Returns: %FALSE (%LATTICE_ERROR_INVALID) when @store is not a secret
+ *   store
+ */
+gboolean
+lattice_account_manager_set_secret_store(
+	LatticeAccountManager  *self,
+	GObject                *store,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	if (store == NULL || !MATRIX_IS_SECRET_STORE(store))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a MatrixSecretStore");
+		return FALSE;
+	}
+	g_set_object(&self->secrets, MATRIX_SECRET_STORE(store));
+	return TRUE;
+}
+
+MatrixSecretStore *
+lattice_account_manager_get_secret_store_internal(
+	LatticeAccountManager *self
+){
+	return self->secrets;
+}
+
+/* `<data dir>/accounts/<first 32 hex digits of sha256(user id)>`. */
+gchar *
+lattice_account_hash_user_id(
+	const gchar *user_id
+){
+	g_autofree gchar *full = NULL;
+
+	full = g_compute_checksum_for_string(G_CHECKSUM_SHA256, user_id != NULL ? user_id : "", -1);
+	return g_strndup(full, 32);
+}
+
+gchar *
+lattice_account_manager_account_dir_internal(
+	LatticeAccountManager *self,
+	const gchar           *user_id
+){
+	g_autofree gchar *hash = lattice_account_hash_user_id(user_id);
+
+	return g_build_filename(self->data_dir, "accounts", hash, NULL);
+}
+
+/* ── unlocking the secret store ──────────────────────────────────────── */
+
+static gchar *
+secrets_dir(
+	LatticeAccountManager *self
+){
+	return g_build_filename(self->data_dir, "secrets", NULL);
+}
+
+/* Whether the passphrase store holds anything yet. */
+static gboolean
+passphrase_store_exists(
+	LatticeAccountManager *self
+){
+	g_autofree gchar *dir = secrets_dir(self);
+	g_autoptr(GDir) handle = NULL;
+	const gchar *name;
+
+	handle = g_dir_open(dir, 0, NULL);
+	if (handle == NULL)
+		return FALSE;
+	while ((name = g_dir_read_name(handle)) != NULL)
+		if (g_str_has_suffix(name, ".secret"))
+			return TRUE;
+	return FALSE;
+}
+
+static void
+on_passphrase_checked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	LatticeAccountManager *self;
+	g_autoptr(GBytes) value = NULL;
+	g_autoptr(GError) error = NULL;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	value = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	if (error != NULL)
+	{
+		/* a wrong passphrase: forget the store, the user may try again */
+		g_clear_object(&self->secrets);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "wrong passphrase");
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_passphrase(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccountManager *self;
+	gchar *passphrase;
+	g_autofree gchar *dir = NULL;
+	MatrixSecretStorePassphrase *store;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	passphrase = lattice_secret_prompt_ask_passphrase_finish(LATTICE_SECRET_PROMPT(source), result, &error);
+	if (passphrase == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	dir = secrets_dir(self);
+	store = matrix_secret_store_passphrase_new(dir, passphrase, &error);
+	lattice_secret_free(passphrase);
+	if (store == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	g_clear_object(&self->secrets);
+	self->secrets = MATRIX_SECRET_STORE(store);
+
+	/* a wrong passphrase shows on the first read of an existing secret */
+	{
+		g_autoptr(LatticeAccount) first = NULL;
+
+		if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) > 0)
+			first = g_list_model_get_item(G_LIST_MODEL(self->accounts), 0);
+		if (first != NULL && lattice_account_get_user_id(first) != NULL)
+		{
+			matrix_secret_store_lookup_async(self->secrets, lattice_account_get_user_id(first),
+			                                 LATTICE_SECRET_STORE_KEY, g_task_get_cancellable(task),
+			                                 on_passphrase_checked, task);
+			return;
+		}
+	}
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+/**
+ * lattice_account_manager_unlock_async:
+ * @self: a #LatticeAccountManager
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_manager_unlock_finish()
+ * @user_data: data for @callback
+ *
+ * Opens the secret store `security.secret_backend` names: the keyring
+ * (nothing is asked; a locked keyring prompts on first use), or the
+ * passphrase store (the LatticeSecretPrompt asks; a wrong passphrase
+ * fails with %LATTICE_ERROR_DENIED and may be retried).  Does nothing
+ * when already unlocked.
+ */
+void
+lattice_account_manager_unlock_async(
+	LatticeAccountManager *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	g_autofree gchar *backend = NULL;
+	gboolean create;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_manager_unlock_async);
+	if (self->secrets != NULL)
+	{
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	backend = lattice_config_get_string(self->config, "security.secret_backend");
+	if (g_strcmp0(backend, "passphrase") != 0)
+	{
+		self->secrets = MATRIX_SECRET_STORE(matrix_secret_store_libsecret_new());
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	if (self->prompt == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the passphrase secret store needs a frontend that can ask for it");
+		g_object_unref(task);
+		return;
+	}
+	create = !passphrase_store_exists(self);
+	lattice_secret_prompt_ask_passphrase_async(self->prompt, create ? "Choose a passphrase" : "Unlock lattice",
+	                                           create ? "lattice encrypts your sign-in tokens and keys with it. "
+	                                                    "It cannot be recovered."
+	                                                  : "Your sign-in tokens and keys are encrypted with it.",
+	                                           create, cancellable, on_passphrase, task);
+}
+
+/**
+ * lattice_account_manager_unlock_finish:
+ * @self: a #LatticeAccountManager
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the secret store is open
+ */
+gboolean
+lattice_account_manager_unlock_finish(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── the account list file ───────────────────────────────────────────── */
+
+static gchar *
+accounts_path(
+	LatticeAccountManager *self
+){
+	return g_build_filename(self->data_dir, LATTICE_ACCOUNTS_FILE, NULL);
+}
+
+/* A double-quoted YAML scalar (the values are ids and URLs; escape anyway). */
+static void
+yaml_quote(
+	GString     *out,
+	const gchar *text
+){
+	const gchar *p;
+
+	g_string_append_c(out, '"');
+	for (p = text; *p != '\0'; p++)
+	{
+		guchar c = (guchar)*p;
+
+		if (c == '\\' || c == '"')
+			g_string_append_printf(out, "\\%c", c);
+		else if (c < 0x20 || c == 0x7f)
+			g_string_append_printf(out, "\\x%02x", c);
+		else
+			g_string_append_c(out, (gchar)c);
+	}
+	g_string_append_c(out, '"');
+}
+
+/**
+ * lattice_account_manager_save:
+ * @self: a #LatticeAccountManager
+ * @error: return location for a #GError
+ *
+ * Writes accounts.yaml: each signed-in account's user id and homeserver,
+ * and the active one.  Atomic, mode 0600, directory 0700.  It holds no
+ * secret.
+ *
+ * Returns: %TRUE when written
+ */
+gboolean
+lattice_account_manager_save(
+	LatticeAccountManager  *self,
+	GError                **error
+){
+	g_autoptr(GString) out = NULL;
+	g_autofree gchar *path = NULL;
+	guint i;
+	guint n;
+	guint written;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	out = g_string_new("# lattice accounts: user ids and homeservers only.\n"
+	                   "# Tokens and keys live in the secret store (security.secret_backend), never here.\n");
+	if (self->active != NULL && lattice_account_get_user_id(self->active) != NULL)
+	{
+		g_string_append(out, "active: ");
+		yaml_quote(out, lattice_account_get_user_id(self->active));
+		g_string_append_c(out, '\n');
+	}
+	g_string_append(out, "accounts:\n");
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	written = 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		if (lattice_account_get_user_id(account) == NULL)
+			continue;
+		g_string_append(out, "  - user_id: ");
+		yaml_quote(out, lattice_account_get_user_id(account));
+		g_string_append(out, "\n    homeserver: ");
+		yaml_quote(out, lattice_account_get_homeserver(account));
+		g_string_append_c(out, '\n');
+		written++;
+	}
+	if (written == 0)
+		g_string_append(out, "  []\n");
+	path = accounts_path(self);
+	if (g_mkdir_with_parents(self->data_dir, 0700) != 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "could not create %s", self->data_dir);
+		return FALSE;
+	}
+	return lattice_file_write_atomic(path, out->str, (gssize)out->len, 0600, error);
+}
+
+/* Saves, logging (not failing) on error: the list is a convenience. */
+static void
+save_quietly(
+	LatticeAccountManager *self
+){
+	g_autoptr(GError) error = NULL;
+
+	if (self->loading)
+		return;
+	if (!lattice_account_manager_save(self, &error))
+		g_warning("accounts: %s", error->message);
+}
+
+static const gchar *
+mapping_scalar(
+	YamlMapping *mapping,
+	const gchar *key
+){
+	YamlNode *node;
+
+	node = yaml_mapping_get_member(mapping, key);
+	if (node == NULL || yaml_node_get_node_type(node) != YAML_NODE_SCALAR)
+		return NULL;
+	return yaml_node_get_scalar(node);
+}
+
+/*
+ * read_list:
+ *
+ * Parses accounts.yaml into new (signed-out) accounts.  Entries with an
+ * invalid user id or a homeserver URL the transport policy refuses are
+ * skipped with a warning; a damaged file is an error and is left alone.
+ */
+static gboolean
+read_list(
+	LatticeAccountManager  *self,
+	gchar                 **active,
+	GError                **error
+){
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autoptr(YamlParser) parser = NULL;
+	YamlNode *root;
+	YamlNode *node;
+	YamlSequence *list;
+	gsize len;
+	guint i;
+	guint n;
+
+	path = accounts_path(self);
+	if (!g_file_test(path, G_FILE_TEST_EXISTS))
+		return TRUE;
+	if (!g_file_get_contents(path, &text, &len, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "cannot read %s: %s", path, local->message);
+		return FALSE;
+	}
+	if (len > ACCOUNTS_MAX_FILE || memchr(text, '\0', len) != NULL || !g_utf8_validate(text, len, NULL))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is too large or not UTF-8 text", path);
+		return FALSE;
+	}
+	parser = yaml_parser_new();
+	if (!yaml_parser_load_from_data(parser, text, (gssize)len, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is not valid YAML", path);
+		return FALSE;
+	}
+	root = yaml_parser_get_root(parser);
+	if (root == NULL || yaml_node_get_node_type(root) != YAML_NODE_MAPPING)
+		return TRUE;
+	if (active != NULL)
+		*active = g_strdup(mapping_scalar(yaml_node_get_mapping(root), "active"));
+	node = yaml_mapping_get_member(yaml_node_get_mapping(root), "accounts");
+	if (node == NULL || yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+		return TRUE;
+	list = yaml_node_get_sequence(node);
+	n = MIN(yaml_sequence_get_length(list), LATTICE_ACCOUNTS_MAX);
+	for (i = 0; i < n; i++)
+	{
+		YamlNode *entry;
+		const gchar *user_id;
+		const gchar *homeserver;
+		g_autoptr(LatticeAccount) account = NULL;
+
+		entry = yaml_sequence_get_element(list, i);
+		if (entry == NULL || yaml_node_get_node_type(entry) != YAML_NODE_MAPPING)
+			continue;
+		user_id = mapping_scalar(yaml_node_get_mapping(entry), "user_id");
+		homeserver = mapping_scalar(yaml_node_get_mapping(entry), "homeserver");
+		if (user_id == NULL || !matrix_id_is_valid_user_id(user_id) || homeserver == NULL ||
+		    !matrix_http_check_url(homeserver, TRUE, NULL))
+		{
+			g_warning("accounts: skipping an invalid entry in %s", path);
+			continue;
+		}
+		if (lattice_account_manager_lookup(self, user_id) != NULL)
+			continue;
+		account = lattice_account_new_internal(self, homeserver, user_id);
+		g_list_store_append(self->accounts, account);
+	}
+	return TRUE;
+}
+
+/* ── loading ─────────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	guint  pending;
+	gchar *active;
+} LoadData;
+
+static void
+load_data_free(
+	gpointer data
+){
+	LoadData *load;
+
+	load = data;
+	g_free(load->active);
+	g_free(load);
+}
+
+static void
+load_step_done(
+	GTask *task
+){
+	LatticeAccountManager *self;
+	LoadData *load;
+
+	self = g_task_get_source_object(task);
+	load = g_task_get_task_data(task);
+	if (--load->pending > 0)
+		return;
+	self->loading = FALSE;
+	if (load->active == NULL || !lattice_account_manager_set_active(self, load->active, NULL))
+	{
+		if (self->active == NULL && g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) > 0)
+		{
+			g_autoptr(LatticeAccount) first = g_list_model_get_item(G_LIST_MODEL(self->accounts), 0);
+
+			lattice_account_manager_set_active(self, lattice_account_get_user_id(first), NULL);
+		}
+	}
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void
+on_account_restored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_account_restore_finish(LATTICE_ACCOUNT(source), result, &error))
+		g_message("account not restored: %s", error->message);
+	load_step_done(G_TASK(user_data));
+}
+
+static void
+on_load_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccountManager *self;
+	LoadData *load;
+	GError *error;
+	guint i;
+	guint n;
+
+	task = G_TASK(user_data);
+	self = LATTICE_ACCOUNT_MANAGER(source);
+	load = g_task_get_task_data(task);
+	error = NULL;
+	if (!lattice_account_manager_unlock_finish(self, result, &error))
+	{
+		self->loading = FALSE;
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	load->pending = 1;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		if (lattice_account_get_signed_in(account))
+			continue;
+		load->pending++;
+		lattice_account_restore_async(account, g_task_get_cancellable(task), on_account_restored, task);
+	}
+	load_step_done(task);
+}
+
+/**
+ * lattice_account_manager_load_async:
+ * @self: a #LatticeAccountManager
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_manager_load_finish()
+ * @user_data: data for @callback
+ *
+ * Reads accounts.yaml, unlocks the secret store and restores every
+ * account (each starts syncing; one that cannot be restored stays listed,
+ * signed out, with its error).  Fails only when the list is unreadable or
+ * the secret store stays locked.
+ */
+void
+lattice_account_manager_load_async(
+	LatticeAccountManager *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	LoadData *load;
+	GError *error;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_manager_load_async);
+	load = g_new0(LoadData, 1);
+	g_task_set_task_data(task, load, load_data_free);
+	error = NULL;
+	self->loading = TRUE;
+	if (!read_list(self, &load->active, &error))
+	{
+		self->loading = FALSE;
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) == 0)
+	{
+		/* nothing to restore: no need to touch the keyring yet */
+		self->loading = FALSE;
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	lattice_account_manager_unlock_async(self, cancellable, on_load_unlocked, task);
+}
+
+/**
+ * lattice_account_manager_load_finish:
+ * @self: a #LatticeAccountManager
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the list was read and the store unlocked
+ */
+gboolean
+lattice_account_manager_load_finish(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── probing a homeserver ────────────────────────────────────────────── */
+
+typedef struct
+{
+	gchar       *server_name;
+	gchar       *base_url;
+	MatrixHttp  *http;
+	gchar      **flows;
+	MatrixLoginOidc *oidc;
+} ProbeData;
+
+static void
+probe_data_free(
+	gpointer data
+){
+	ProbeData *probe;
+
+	probe = data;
+	g_free(probe->server_name);
+	g_free(probe->base_url);
+	g_clear_object(&probe->http);
+	g_strfreev(probe->flows);
+	g_clear_object(&probe->oidc);
+	g_free(probe);
+}
+
+static void
+probe_complete(
+	GTask    *task,
+	gboolean  oidc
+){
+	ProbeData *probe;
+
+	probe = g_task_get_task_data(task);
+	g_task_return_pointer(task,
+	                      lattice_homeserver_new_internal(probe->base_url, probe->server_name,
+	                                                      (const gchar * const *)probe->flows, oidc,
+	                                                      oidc ? matrix_login_oidc_get_account_management_uri(probe->oidc)
+	                                                           : NULL),
+	                      g_object_unref);
+	g_object_unref(task);
+}
+
+static void
+on_probe_oidc(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	/* no metadata (or none usable with PKCE S256): no OIDC button */
+	probe_complete(G_TASK(user_data),
+	               matrix_login_oidc_discover_finish(MATRIX_LOGIN_OIDC(source), result, &error));
+}
+
+static void
+on_probe_flows(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	ProbeData *probe;
+	GError *error;
+
+	(void)source;
+	task = G_TASK(user_data);
+	probe = g_task_get_task_data(task);
+	error = NULL;
+	probe->flows = matrix_auth_get_login_flows_finish(result, &error);
+	if (probe->flows == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	probe->oidc = matrix_login_oidc_new("http://127.0.0.1/", "lattice", "https://gitlab.com/zachpodbielniak/lattice");
+	matrix_login_oidc_discover_async(probe->oidc, probe->http, g_task_get_cancellable(task), on_probe_oidc, task);
+}
+
+/* The base URL is known: check it speaks Matrix, then read its flows. */
+static void
+probe_base_url(
+	GTask *task
+){
+	LatticeAccountManager *self;
+	ProbeData *probe;
+	GError *error;
+
+	self = g_task_get_source_object(task);
+	probe = g_task_get_task_data(task);
+	error = NULL;
+	probe->http = matrix_http_new(probe->base_url,
+	                              lattice_config_get_boolean(self->config, "matrix.allow_insecure_loopback"), &error);
+	if (probe->http == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	matrix_auth_get_login_flows_async(probe->http, g_task_get_cancellable(task), on_probe_flows, task);
+}
+
+static void
+on_discovered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	ProbeData *probe;
+	g_autoptr(MatrixServerInfo) info = NULL;
+	GError *error;
+
+	(void)source;
+	task = G_TASK(user_data);
+	probe = g_task_get_task_data(task);
+	error = NULL;
+	info = matrix_discovery_resolve_finish(result, &error);
+	if (info == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	probe->base_url = g_strdup(matrix_server_info_get_base_url(info));
+	probe_base_url(task);
+}
+
+/**
+ * lattice_account_manager_probe_async:
+ * @self: a #LatticeAccountManager
+ * @server: a server name (`example.org`), a user id
+ *   (`@alice:example.org`) or a base URL (`https://matrix.example.org`)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_manager_probe_finish()
+ * @user_data: data for @callback
+ *
+ * What the login screen needs to know: the homeserver behind @server
+ * (`.well-known` discovery for names, validated against the transport
+ * policy) and the ways it offers to sign in.  Plain `http://` is accepted
+ * only for loopback hosts with `matrix.allow_insecure_loopback`.
+ */
+void
+lattice_account_manager_probe_async(
+	LatticeAccountManager *self,
+	const gchar           *server,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	ProbeData *probe;
+	g_autofree gchar *trimmed = NULL;
+	g_autofree gchar *proxy = NULL;
+	gboolean insecure;
+	GError *error;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_manager_probe_async);
+	probe = g_new0(ProbeData, 1);
+	g_task_set_task_data(task, probe, probe_data_free);
+	error = NULL;
+
+	proxy = lattice_config_get_string(self->config, "matrix.proxy");
+	if (proxy != NULL && *proxy != '\0')
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "matrix.proxy is set, but this version cannot send Matrix traffic through a proxy; "
+		                        "lattice will not connect around it");
+		g_object_unref(task);
+		return;
+	}
+	trimmed = g_strstrip(g_strdup(server != NULL ? server : ""));
+	if (*trimmed == '\0' || strlen(trimmed) > 1024 || !g_utf8_validate(trimmed, -1, NULL))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "enter a homeserver");
+		g_object_unref(task);
+		return;
+	}
+	insecure = lattice_config_get_boolean(self->config, "matrix.allow_insecure_loopback");
+	probe->server_name = g_strdup(trimmed);
+	if (g_str_has_prefix(trimmed, "https://") || g_str_has_prefix(trimmed, "http://"))
+	{
+		gsize len;
+
+		if (!matrix_http_check_url(trimmed, insecure, &error))
+		{
+			g_task_return_error(task, error);
+			g_object_unref(task);
+			return;
+		}
+		probe->base_url = g_strdup(trimmed);
+		len = strlen(probe->base_url);
+		while (len > 0 && probe->base_url[len - 1] == '/')
+			probe->base_url[--len] = '\0';
+		probe_base_url(task);
+		return;
+	}
+	matrix_discovery_resolve_async(trimmed, insecure, cancellable, on_discovered, task);
+}
+
+/**
+ * lattice_account_manager_probe_finish:
+ * @self: a #LatticeAccountManager
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the homeserver and its login flows
+ */
+LatticeHomeserver *
+lattice_account_manager_probe_finish(
+	LatticeAccountManager  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── the list ────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_account_manager_new_account:
+ * @self: a #LatticeAccountManager
+ * @homeserver: the base URL (from lattice_homeserver_get_base_url())
+ * @error: return location for a #GError
+ *
+ * An account to sign in with (lattice_account_login_password_async() and
+ * friends).  It joins the list only once signed in.
+ *
+ * Returns: (transfer full) (nullable): the new account
+ */
+LatticeAccount *
+lattice_account_manager_new_account(
+	LatticeAccountManager  *self,
+	const gchar            *homeserver,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	if (homeserver == NULL ||
+	    !matrix_http_check_url(homeserver, lattice_config_get_boolean(self->config, "matrix.allow_insecure_loopback"),
+	                           error))
+	{
+		if (error != NULL && *error == NULL)
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "no homeserver");
+		return NULL;
+	}
+	if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) >= LATTICE_ACCOUNTS_MAX)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "too many accounts");
+		return NULL;
+	}
+	return lattice_account_new_internal(self, homeserver, NULL);
+}
+
+/* A sign-in finished: list the account, make it active, save. */
+void
+lattice_account_manager_account_signed_in_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account
+){
+	LatticeAccount *previous;
+	guint position;
+
+	/* a signed-out entry for the same user (an expired session) gives
+	 * way to the account that just signed in, in the same place */
+	previous = lattice_account_manager_lookup(self, lattice_account_get_user_id(account));
+	if (previous != NULL && previous != account && g_list_store_find(self->accounts, previous, &position))
+	{
+		g_list_store_splice(self->accounts, position, 1, (gpointer *)&account, 1);
+	}
+	else if (!g_list_store_find(self->accounts, account, &position))
+		g_list_store_append(self->accounts, account);
+	g_set_object(&self->active, account);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);
+	save_quietly(self);
+}
+
+/* A sign-out finished: unlist the account, pick another active, save. */
+void
+lattice_account_manager_account_signed_out_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account
+){
+	guint position;
+	g_autoptr(LatticeAccount) keep = g_object_ref(account);
+
+	if (g_list_store_find(self->accounts, account, &position))
+		g_list_store_remove(self->accounts, position);
+	if (self->active == account)
+	{
+		g_clear_object(&self->active);
+		if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) > 0)
+			self->active = g_list_model_get_item(G_LIST_MODEL(self->accounts), 0);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);
+	}
+	save_quietly(self);
+}
+
+/**
+ * lattice_account_manager_get_accounts:
+ * @self: a #LatticeAccountManager
+ *
+ * Returns: (transfer none): a #GListModel of #LatticeAccount
+ */
+GListModel *
+lattice_account_manager_get_accounts(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	return G_LIST_MODEL(self->accounts);
+}
+
+/**
+ * lattice_account_manager_lookup:
+ * @self: a #LatticeAccountManager
+ * @user_id: a user id
+ *
+ * Returns: (transfer none) (nullable): the listed account with @user_id
+ */
+LatticeAccount *
+lattice_account_manager_lookup(
+	LatticeAccountManager *self,
+	const gchar           *user_id
+){
+	guint i;
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	if (user_id == NULL)
+		return NULL;
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		if (g_strcmp0(lattice_account_get_user_id(account), user_id) == 0)
+			return account;   /* the store keeps a reference */
+	}
+	return NULL;
+}
+
+/**
+ * lattice_account_manager_get_active:
+ * @self: a #LatticeAccountManager
+ *
+ * Returns: (transfer none) (nullable): the active account
+ */
+LatticeAccount *
+lattice_account_manager_get_active(
+	LatticeAccountManager *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	return self->active;
+}
+
+/**
+ * lattice_account_manager_set_active:
+ * @self: a #LatticeAccountManager
+ * @user_id: a listed account
+ * @error: return location for a #GError
+ *
+ * Switches the account the frontends show, and remembers it.
+ *
+ * Returns: %TRUE if @user_id is listed
+ */
+gboolean
+lattice_account_manager_set_active(
+	LatticeAccountManager  *self,
+	const gchar            *user_id,
+	GError                **error
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	account = lattice_account_manager_lookup(self, user_id);
+	if (account == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no such account");
+		return FALSE;
+	}
+	if (self->active != account)
+	{
+		g_set_object(&self->active, account);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);
+		save_quietly(self);
+	}
+	return TRUE;
+}
+
+/**
+ * lattice_account_manager_find_room_account:
+ * @self: a #LatticeAccountManager
+ * @room_id: a room id
+ *
+ * The account that has @room_id: the active one first, then the others
+ * in list order.
+ *
+ * Returns: (transfer none) (nullable): the account
+ */
+LatticeAccount *
+lattice_account_manager_find_room_account(
+	LatticeAccountManager *self,
+	const gchar           *room_id
+){
+	guint i;
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	if (self->active != NULL && lattice_account_get_room(self->active, room_id) != NULL)
+		return self->active;
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		if (lattice_account_get_room(account, room_id) != NULL)
+			return account;
+	}
+	return NULL;
+}
+
+/**
+ * lattice_account_manager_stop_all:
+ * @self: a #LatticeAccountManager
+ *
+ * Stops every account's sync loop (at exit).
+ */
+void
+lattice_account_manager_stop_all(
+	LatticeAccountManager *self
+){
+	guint i;
+	guint n;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->accounts));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(G_LIST_MODEL(self->accounts), i);
+
+		lattice_account_stop_sync(account);
+	}
+}

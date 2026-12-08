@@ -1,0 +1,628 @@
+/* lattice-test-homeserver.h - a scripted Matrix homeserver for account and bridge tests
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Builds on matrix-glib's in-process mock (tests/mock-homeserver.c in
+ * deps/matrix-glib, a SoupServer on 127.0.0.1): the routes a lattice
+ * account touches are pre-scripted, /sync is a long poll the test feeds
+ * batch by batch, and every request is recorded for assertions.  Nothing
+ * leaves the loopback interface.
+ *
+ * Users: alice (password "correct horse") and bob (password "battery
+ * staple"), on server name "mock.test".  Their access tokens are distinct
+ * marker strings, so a test can search every file lattice wrote for them.
+ */
+
+#ifndef LATTICE_TEST_HOMESERVER_H
+#define LATTICE_TEST_HOMESERVER_H
+
+#include <lattice.h>
+#include "mock-homeserver.c"
+
+#include <string.h>
+
+#define TH_ALICE         "@alice:mock.test"
+#define TH_BOB           "@bob:mock.test"
+#define TH_ALICE_TOKEN   "syt_alice_SECRETTOKEN_7f3a9c"
+#define TH_BOB_TOKEN     "syt_bob_SECRETTOKEN_42d1e8"
+#define TH_SSO_TOKEN     "sso_login_token_GOOD"
+#define TH_SYNC_PATH     "/_matrix/client/v3/sync"
+#define TH_WAIT_US       (20 * G_USEC_PER_SEC)
+
+typedef struct
+{
+	GQueue             bodies;     /* gchar*: batches not served yet */
+	SoupServerMessage *pending;    /* a long poll waiting for a batch */
+	guint              requests;
+	guint              served;
+	gchar             *last_query;
+} ThSyncQueue;
+
+typedef struct
+{
+	MockHomeserver *mock;
+	GHashTable     *sync;          /* access token -> ThSyncQueue */
+	guint           next_event;
+	gchar          *oidc_device;   /* the device id the OIDC request asked for */
+	gboolean        oidc;          /* publish OAuth 2.0 metadata */
+	gchar          *messages_body; /* /messages answer (back-pagination) */
+	guint           fail_sends;    /* answer this many sends with 403 */
+	GBytes         *last_upload;   /* the raw body of the last upload */
+	guint           uploads;
+} ThServer;
+
+/* Spins the default context until @cond holds, failing after TH_WAIT_US. */
+#define TH_WAIT_UNTIL(cond) \
+	G_STMT_START { \
+		gint64 th_deadline_ = g_get_monotonic_time() + TH_WAIT_US; \
+		while (!(cond)) \
+		{ \
+			if (!g_main_context_iteration(NULL, FALSE)) \
+				g_usleep(500); \
+			g_assert_cmpint(g_get_monotonic_time(), <, th_deadline_); \
+		} \
+	} G_STMT_END
+
+/* Spins for @ms milliseconds (to show that something does NOT happen). */
+G_GNUC_UNUSED static void
+th_spin(
+	guint ms
+){
+	gint64 until;
+
+	until = g_get_monotonic_time() + (gint64)ms * 1000;
+	while (g_get_monotonic_time() < until)
+	{
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(500);
+	}
+}
+
+static void
+th_sync_queue_free(
+	gpointer data
+){
+	ThSyncQueue *q;
+
+	q = data;
+	g_queue_clear_full(&q->bodies, g_free);
+	if (q->pending != NULL)
+		g_object_unref(q->pending);
+	g_free(q->last_query);
+	g_free(q);
+}
+
+static void
+th_respond(
+	SoupServerMessage *msg,
+	guint              status,
+	const gchar       *body
+){
+	soup_server_message_set_status(msg, status, NULL);
+	if (body != NULL)
+		soup_server_message_set_response(msg, "application/json", SOUP_MEMORY_COPY, body, strlen(body));
+}
+
+static const gchar *
+th_token_of(
+	const MockRequest *request
+){
+	if (request->authorization == NULL || !g_str_has_prefix(request->authorization, "Bearer "))
+		return NULL;
+	return request->authorization + strlen("Bearer ");
+}
+
+static ThSyncQueue *
+th_queue(
+	ThServer    *th,
+	const gchar *token
+){
+	ThSyncQueue *q;
+
+	q = g_hash_table_lookup(th->sync, token);
+	if (q == NULL)
+	{
+		q = g_new0(ThSyncQueue, 1);
+		g_queue_init(&q->bodies);
+		g_hash_table_insert(th->sync, g_strdup(token), q);
+	}
+	return q;
+}
+
+static void
+th_on_pending_finished(
+	SoupServerMessage *msg,
+	gpointer           user_data
+){
+	ThSyncQueue *q;
+
+	q = user_data;
+	if (q->pending == msg)
+	{
+		g_object_unref(q->pending);
+		q->pending = NULL;
+	}
+}
+
+/* /sync: the next scripted batch, an empty first batch, or a held poll. */
+static void
+th_sync_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th;
+	ThSyncQueue *q;
+	const gchar *token;
+	gchar *body;
+
+	(void)mock;
+	th = user_data;
+	token = th_token_of(request);
+	if (token == NULL)
+	{
+		th_respond(msg, 401, "{\"errcode\":\"M_MISSING_TOKEN\",\"error\":\"no token\"}");
+		return;
+	}
+	q = th_queue(th, token);
+	q->requests++;
+	g_free(q->last_query);
+	q->last_query = g_strdup(request->query);
+	body = g_queue_pop_head(&q->bodies);
+	if (body == NULL && q->served == 0)
+		body = g_strdup("{\"next_batch\":\"s0\"}");
+	if (body != NULL)
+	{
+		q->served++;
+		th_respond(msg, 200, body);
+		g_free(body);
+		return;
+	}
+	/* hold the long poll until the test pushes a batch */
+	soup_server_message_pause(msg);
+	q->pending = g_object_ref(msg);
+	g_signal_connect(msg, "finished", G_CALLBACK(th_on_pending_finished), q);
+}
+
+/*
+ * th_push_sync:
+ *
+ * Queues a batch for @token's account; a held long poll is answered at
+ * once.
+ */
+G_GNUC_UNUSED static void
+th_push_sync(
+	ThServer    *th,
+	const gchar *token,
+	const gchar *body
+){
+	ThSyncQueue *q;
+
+	q = th_queue(th, token);
+	if (q->pending != NULL)
+	{
+		SoupServerMessage *msg;
+
+		msg = q->pending;
+		q->pending = NULL;
+		g_signal_handlers_disconnect_by_func(msg, th_on_pending_finished, q);
+		q->served++;
+		th_respond(msg, 200, body);
+		soup_server_message_unpause(msg);
+		g_object_unref(msg);
+		return;
+	}
+	g_queue_push_tail(&q->bodies, g_strdup(body));
+}
+
+/* Whether @token's account has consumed every batch and polls again. */
+G_GNUC_UNUSED static gboolean
+th_sync_idle(
+	ThServer    *th,
+	const gchar *token
+){
+	ThSyncQueue *q;
+
+	q = g_hash_table_lookup(th->sync, token);
+	return q != NULL && q->pending != NULL && g_queue_is_empty(&q->bodies);
+}
+
+/* POST /login: password and token logins for the two users. */
+static void
+th_login_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	g_autoptr(JsonParser) parser = json_parser_new();
+	JsonObject *body;
+	const gchar *type;
+	const gchar *user;
+	const gchar *password;
+	JsonObject *identifier;
+
+	(void)mock;
+	(void)user_data;
+	if (!json_parser_load_from_data(parser, request->body, -1, NULL) ||
+	    !JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)))
+	{
+		th_respond(msg, 400, "{\"errcode\":\"M_BAD_JSON\",\"error\":\"bad json\"}");
+		return;
+	}
+	body = json_node_get_object(json_parser_get_root(parser));
+	type = json_object_get_string_member_with_default(body, "type", "");
+	if (g_strcmp0(type, "m.login.token") == 0)
+	{
+		if (g_strcmp0(json_object_get_string_member_with_default(body, "token", ""), TH_SSO_TOKEN) == 0)
+			th_respond(msg, 200, "{\"user_id\":\"" TH_ALICE "\",\"access_token\":\"" TH_ALICE_TOKEN
+			                     "\",\"device_id\":\"ALICESSO\"}");
+		else
+			th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"Invalid login token\"}");
+		return;
+	}
+	identifier = json_object_has_member(body, "identifier") ? json_object_get_object_member(body, "identifier") : NULL;
+	user = (identifier != NULL) ? json_object_get_string_member_with_default(identifier, "user", "") : "";
+	password = json_object_get_string_member_with_default(body, "password", "");
+	if ((g_strcmp0(user, "alice") == 0 || g_strcmp0(user, TH_ALICE) == 0) && g_strcmp0(password, "correct horse") == 0)
+		th_respond(msg, 200, "{\"user_id\":\"" TH_ALICE "\",\"access_token\":\"" TH_ALICE_TOKEN
+		                     "\",\"device_id\":\"ALICEDEV\"}");
+	else if ((g_strcmp0(user, "bob") == 0 || g_strcmp0(user, TH_BOB) == 0) &&
+	         g_strcmp0(password, "battery staple") == 0)
+		th_respond(msg, 200, "{\"user_id\":\"" TH_BOB "\",\"access_token\":\"" TH_BOB_TOKEN
+		                     "\",\"device_id\":\"BOBDEV\"}");
+	else
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"Invalid username or password\"}");
+}
+
+/* PUT /rooms/.../send/... and /redact/...: a fresh event id. */
+static void
+th_rooms_put_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th;
+	g_autofree gchar *body = NULL;
+
+	(void)mock;
+	th = user_data;
+	if (strstr(request->path, "/typing/") != NULL || strstr(request->path, "/state/") != NULL)
+	{
+		if (strstr(request->path, "/state/") != NULL)
+		{
+			body = g_strdup_printf("{\"event_id\":\"$state%u\"}", ++th->next_event);
+			th_respond(msg, 200, body);
+		}
+		else
+			th_respond(msg, 200, "{}");
+		return;
+	}
+	if (th->fail_sends > 0 && strstr(request->path, "/send/") != NULL)
+	{
+		th->fail_sends--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"You may not post here\"}");
+		return;
+	}
+	body = g_strdup_printf("{\"event_id\":\"$sent%u\"}", ++th->next_event);
+	th_respond(msg, 200, body);
+}
+
+/* POST /rooms/...: read markers, leave, invite, kick, ban, receipts. */
+static void
+th_rooms_post_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	(void)mock;
+	(void)user_data;
+	(void)request;
+	th_respond(msg, 200, "{}");
+}
+
+/* GET /rooms/.../messages: the scripted page, else the start of history. */
+static void
+th_rooms_get_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th;
+
+	(void)mock;
+	th = user_data;
+	if (g_str_has_suffix(request->path, "/messages") && th->messages_body != NULL)
+		th_respond(msg, 200, th->messages_body);
+	else
+		th_respond(msg, 200, "{\"chunk\":[],\"start\":\"t0\"}");
+}
+
+/* POST /upload: keeps the raw body (MockRequest's copy stops at a NUL). */
+static void
+th_upload_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th;
+
+	(void)mock;
+	(void)request;
+	th = user_data;
+	g_clear_pointer(&th->last_upload, g_bytes_unref);
+	th->last_upload = soup_message_body_flatten(soup_server_message_get_request_body(msg));
+	th->uploads++;
+	th_respond(msg, 200, "{\"content_uri\":\"mxc://mock.test/up1\"}");
+}
+
+static void
+th_whoami_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th;
+	g_autofree gchar *body = NULL;
+
+	(void)mock;
+	th = user_data;
+	if (g_strcmp0(request->authorization, "Bearer oidc_access_TOKEN") != 0)
+	{
+		th_respond(msg, 401, "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"no\"}");
+		return;
+	}
+	body = g_strdup_printf("{\"user_id\":\"" TH_ALICE "\",\"device_id\":\"%s\"}",
+	                       th->oidc_device != NULL ? th->oidc_device : "NONE");
+	th_respond(msg, 200, body);
+}
+
+static void
+th_oidc_token_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	g_autoptr(GHashTable) form = NULL;
+
+	(void)mock;
+	(void)user_data;
+	form = g_uri_parse_params(request->body, -1, "&", G_URI_PARAMS_WWW_FORM, NULL);
+	if (form == NULL || g_strcmp0(g_hash_table_lookup(form, "code"), "the-code") != 0)
+	{
+		th_respond(msg, 400, "{\"error\":\"invalid_grant\"}");
+		return;
+	}
+	th_respond(msg, 200, "{\"access_token\":\"oidc_access_TOKEN\",\"token_type\":\"Bearer\","
+	                     "\"refresh_token\":\"oidc_refresh_TOKEN\",\"expires_in\":300}");
+}
+
+/*
+ * th_server_new:
+ *
+ * The mock with every route an account uses.  @oidc publishes OAuth 2.0
+ * metadata (registration, token, whoami) besides password and SSO login.
+ */
+G_GNUC_UNUSED static ThServer *
+th_server_new(
+	gboolean oidc
+){
+	ThServer *th;
+	const gchar *base;
+
+	th = g_new0(ThServer, 1);
+	th->mock = mock_homeserver_new();
+	th->sync = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, th_sync_queue_free);
+	th->oidc = oidc;
+	base = mock_homeserver_get_url(th->mock);
+
+	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/versions", 200,
+	                             "{\"versions\":[\"v1.11\",\"v1.12\"]}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/login", 200,
+	                             "{\"flows\":[{\"type\":\"m.login.password\"},{\"type\":\"m.login.sso\"},"
+	                             "{\"type\":\"m.login.token\"}]}", NULL, NULL);
+	mock_homeserver_add_handler(th->mock, "POST", "/_matrix/client/v3/login", th_login_handler, th);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/logout", 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/user/*", 200, "{\"filter_id\":\"f1\"}",
+	                             NULL, NULL);
+	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/profile/*", 200,
+	                             "{\"displayname\":\"Alice Liddell\"}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/profile/*", 200, "{}", NULL, NULL);
+	mock_homeserver_add_handler(th->mock, "GET", TH_SYNC_PATH, th_sync_handler, th);
+	mock_homeserver_add_handler(th->mock, "PUT", "/_matrix/client/v3/rooms/*", th_rooms_put_handler, th);
+	mock_homeserver_add_handler(th->mock, "POST", "/_matrix/client/v3/rooms/*", th_rooms_post_handler, th);
+	mock_homeserver_add_handler(th->mock, "GET", "/_matrix/client/v3/rooms/*", th_rooms_get_handler, th);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/join/*", 200,
+	                             "{\"room_id\":\"!joined:mock.test\"}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/createRoom", 200,
+	                             "{\"room_id\":\"!created:mock.test\"}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/publicRooms", 200,
+	                             "{\"chunk\":[{\"room_id\":\"!pub:mock.test\",\"name\":\"Public\\u0007 Square\","
+	                             "\"num_joined_members\":42,\"canonical_alias\":\"#square:mock.test\","
+	                             "\"world_readable\":true,\"avatar_url\":\"https://evil.example/x.png\"},"
+	                             "{\"room_id\":\"not a room id\"}],\"next_batch\":\"p2\"}", NULL, NULL);
+	mock_homeserver_add_handler(th->mock, "GET", "/_matrix/client/v3/account/whoami", th_whoami_handler, th);
+	mock_homeserver_add_handler(th->mock, "POST", "/_matrix/media/v3/upload", th_upload_handler, th);
+	if (oidc)
+	{
+		g_autofree gchar *metadata = g_strdup_printf(
+			"{\"issuer\":\"%s/\",\"authorization_endpoint\":\"%s/authorize\","
+			"\"token_endpoint\":\"%s/token\",\"registration_endpoint\":\"%s/register\","
+			"\"response_types_supported\":[\"code\"],\"grant_types_supported\":[\"authorization_code\","
+			"\"refresh_token\"],\"code_challenge_methods_supported\":[\"S256\"]}",
+			base, base, base, base);
+
+		mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v1/auth_metadata", 200, metadata, NULL, NULL);
+		mock_homeserver_add_response(th->mock, "POST", "/register", 201, "{\"client_id\":\"lattice-client\"}",
+		                             NULL, NULL);
+		mock_homeserver_add_handler(th->mock, "POST", "/token", th_oidc_token_handler, th);
+	}
+	return th;
+}
+
+G_GNUC_UNUSED static void
+th_server_free(
+	ThServer *th
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	/* answer held polls so their connections can close */
+	g_hash_table_iter_init(&iter, th->sync);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		ThSyncQueue *q = value;
+
+		if (q->pending != NULL)
+		{
+			g_signal_handlers_disconnect_by_func(q->pending, th_on_pending_finished, q);
+			th_respond(q->pending, 200, "{\"next_batch\":\"end\"}");
+			soup_server_message_unpause(q->pending);
+			g_clear_object(&q->pending);
+		}
+	}
+	th_spin(20);
+	mock_homeserver_free(th->mock);
+	g_hash_table_unref(th->sync);
+	g_free(th->oidc_device);
+	g_free(th->messages_body);
+	g_clear_pointer(&th->last_upload, g_bytes_unref);
+	g_free(th);
+}
+
+G_GNUC_UNUSED static const gchar *
+th_url(
+	ThServer *th
+){
+	return mock_homeserver_get_url(th->mock);
+}
+
+/* A config that lets the account talk plain http to the loopback mock. */
+G_GNUC_UNUSED static LatticeConfig *
+th_config_new(void)
+{
+	LatticeConfig *config;
+	g_autoptr(GError) error = NULL;
+
+	config = lattice_config_new();
+	g_assert_true(lattice_config_set_boolean(config, "matrix.allow_insecure_loopback", TRUE, &error));
+	g_assert_no_error(error);
+	return config;
+}
+
+/* A fresh data directory under XDG_DATA_HOME for one test's manager. */
+G_GNUC_UNUSED static gchar *
+th_fresh_dir(void)
+{
+	gchar *dir;
+
+	g_assert_cmpint(g_mkdir_with_parents(g_get_user_data_dir(), 0700), ==, 0);
+	dir = g_build_filename(g_get_user_data_dir(), "case-XXXXXX", NULL);
+	g_assert_nonnull(g_mkdtemp_full(dir, 0700));
+	return dir;
+}
+
+/* Signs @user in with a password and waits for the first sync. */
+G_GNUC_UNUSED static LatticeAccount *
+th_login(
+	ThServer              *th,
+	LatticeAccountManager *manager,
+	const gchar           *user,
+	const gchar           *password,
+	const gchar           *token
+){
+	LatticeAccount *account;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+
+	account = lattice_account_manager_new_account(manager, th_url(th), &error);
+	g_assert_no_error(error);
+	result = NULL;
+	lattice_account_login_password_async(account, user, password, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	TH_WAIT_UNTIL(th_sync_idle(th, token));
+	return account;
+}
+
+/* Every file under @dir, concatenated (to search for leaked secrets). */
+G_GNUC_UNUSED static void
+th_collect_files(
+	const gchar *dir,
+	GString     *out
+){
+	g_autoptr(GDir) handle = NULL;
+	const gchar *name;
+
+	handle = g_dir_open(dir, 0, NULL);
+	if (handle == NULL)
+		return;
+	while ((name = g_dir_read_name(handle)) != NULL)
+	{
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+		if (g_file_test(path, G_FILE_TEST_IS_DIR))
+			th_collect_files(path, out);
+		else
+		{
+			g_autofree gchar *contents = NULL;
+			gsize len;
+
+			if (g_file_get_contents(path, &contents, &len, NULL))
+				g_string_append_len(out, contents, (gssize)len);
+		}
+	}
+}
+
+/* The last request to a path starting with @prefix, or NULL. */
+G_GNUC_UNUSED static const MockRequest *
+th_last_prefix(
+	ThServer    *th,
+	const gchar *method,
+	const gchar *prefix
+){
+	guint i;
+
+	for (i = th->mock->requests->len; i > 0; i--)
+	{
+		const MockRequest *request = g_ptr_array_index(th->mock->requests, i - 1);
+
+		if ((method == NULL || g_strcmp0(request->method, method) == 0) && g_str_has_prefix(request->path, prefix))
+			return request;
+	}
+	return NULL;
+}
+
+/* How many requests went to paths starting with @prefix. */
+G_GNUC_UNUSED static guint
+th_count_prefix(
+	ThServer    *th,
+	const gchar *method,
+	const gchar *prefix
+){
+	guint i;
+	guint n;
+
+	n = 0;
+	for (i = 0; i < th->mock->requests->len; i++)
+	{
+		const MockRequest *request = g_ptr_array_index(th->mock->requests, i);
+
+		if ((method == NULL || g_strcmp0(request->method, method) == 0) && g_str_has_prefix(request->path, prefix))
+			n++;
+	}
+	return n;
+}
+
+#endif /* LATTICE_TEST_HOMESERVER_H */

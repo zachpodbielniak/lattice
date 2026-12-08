@@ -280,9 +280,62 @@ test_completion_commands(void)
 		if (g_strcmp0(lattice_completion_item_get_label(item), "/join") == 0)
 			saw_join = TRUE;
 	}
-	/* only commands the controller runs are offered */
+	/* the room commands are offered too (the sync bridge runs them) */
 	g_assert_true(saw_me);
-	g_assert_false(saw_join);
+	g_assert_true(saw_join);
+	fixture_clear(&f);
+}
+
+static gboolean
+on_room_command(
+	LatticeChatController *controller,
+	const gchar           *command,
+	const gchar           *argument,
+	gpointer               user_data
+){
+	GPtrArray *seen;
+
+	(void)controller;
+	seen = user_data;
+	g_ptr_array_add(seen, g_strdup_printf("%s|%s", command, argument));
+	return g_strcmp0(command, "directory") != 0;
+}
+
+static void
+test_room_commands(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) seen = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *feedback = NULL;
+
+	fixture_init(&f, NULL);
+
+	/* without a handler (no account): refused, nothing sent */
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/join #a:example.org", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+
+	g_signal_connect(f.controller, "room-command", G_CALLBACK(on_room_command), seen);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/kick @eve:example.org  spam  ", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(feedback);
+	g_assert_cmpuint(seen->len, ==, 1);
+	g_assert_cmpstr(seen->pdata[0], ==, "kick|@eve:example.org  spam");
+
+	/* a required argument is checked first */
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/invite", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(seen->len, ==, 1);
+
+	/* /leave takes none; a handler that declines leaves it unsupported */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/leave", NULL, &error));
+	g_assert_false(lattice_chat_controller_send_text(f.controller, "/directory", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	g_assert_cmpuint(seen->len, ==, 3);
+	g_assert_cmpuint(f.sent->len, ==, 0);
 	fixture_clear(&f);
 }
 
@@ -587,6 +640,7 @@ main(
 	g_test_add_func("/chat-controller/config-markdown-off", test_config_markdown_off);
 	g_test_add_func("/chat-controller/builtin-commands", test_builtin_commands);
 	g_test_add_func("/chat-controller/completion-commands", test_completion_commands);
+	g_test_add_func("/chat-controller/room-commands", test_room_commands);
 	g_test_add_func("/chat-controller/refusals", test_refusals);
 	g_test_add_func("/chat-controller/plugin-chain", test_plugin_chain);
 	g_test_add_func("/chat-controller/reply-and-edit", test_reply_and_edit);

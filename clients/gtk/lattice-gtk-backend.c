@@ -18,7 +18,11 @@
  * LATTICE_SCREENSHOT=/path.png renders the main window to a PNG once it
  * is drawn and quits: for docs and visual regression checks.  With the
  * demo account the first room is open; LATTICE_SCREENSHOT_SIZE=WxH sets
- * the window size.  Only ever under tools/lattice-headless.sh.
+ * the window size; LATTICE_SCREENSHOT_PREFS=1 opens the preferences
+ * (LATTICE_SCREENSHOT_PREFS_PAGE=<section> picks the page),
+ * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
+ * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings.  Only ever
+ * under tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
  * the conversation, its rows and the composer have files of their own
@@ -131,287 +135,6 @@ lattice_gtk_toast(
 	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(escaped));
 }
 
-/* ── preferences ─────────────────────────────────────────────────────── */
-
-/*
- * Each preference row writes through liblattice (validate, store with the
- * user's comments preserved, save atomically); the UI only reports errors.
- */
-
-static void
-save_or_toast(
-	LatticeGtkBackend *self
-){
-	g_autoptr(GError) error = NULL;
-
-	if (!lattice_config_save(lattice_app_get_config(self->app), &error))
-		lattice_gtk_toast(self, error->message);
-}
-
-static void
-on_theme_selected(
-	AdwComboRow *row,
-	GParamSpec  *pspec,
-	gpointer     user_data
-){
-	LatticeGtkBackend *self;
-	LatticeTheme *theme;
-	g_autoptr(GError) error = NULL;
-
-	(void)pspec;
-	self = LATTICE_GTK_BACKEND(user_data);
-	theme = adw_combo_row_get_selected_item(row);
-	if (theme == NULL)
-		return;
-	if (!lattice_app_set_theme(self->app, lattice_theme_get_nick(theme), &error))
-		lattice_gtk_toast(self, error->message);
-}
-
-/*
- * write_bool:
- *
- * Stores and saves a boolean option (after any confirmation).
- */
-static void
-write_bool(
-	LatticeGtkBackend *self,
-	const gchar       *key,
-	gboolean           value
-){
-	g_autoptr(GError) error = NULL;
-
-	if (!lattice_config_set_boolean(lattice_app_get_config(self->app), key, value, &error))
-	{
-		lattice_gtk_toast(self, error->message);
-		return;
-	}
-	save_or_toast(self);
-}
-
-static void on_bool_pref(AdwSwitchRow *row, GParamSpec *pspec, gpointer user_data);
-
-/*
- * on_confirm_response:
- *
- * The user answered the "loosen a security setting" question.  On
- * "cancel" the switch flips back without writing anything; the handler is
- * blocked while it does so, so the revert does not ask again.
- */
-static void
-on_confirm_response(
-	AdwAlertDialog *dialog,
-	const gchar    *response,
-	gpointer        user_data
-){
-	AdwSwitchRow *row;
-	LatticeGtkBackend *self;
-	const gchar *key;
-
-	row = ADW_SWITCH_ROW(user_data);
-	self = g_object_get_data(G_OBJECT(dialog), "lattice-backend");
-	key = g_object_get_data(G_OBJECT(row), "lattice-key");
-	if (g_strcmp0(response, "confirm") == 0)
-	{
-		write_bool(self, key, adw_switch_row_get_active(row));
-		return;
-	}
-	g_signal_handlers_block_by_func(row, on_bool_pref, self);
-	adw_switch_row_set_active(row, !adw_switch_row_get_active(row));
-	g_signal_handlers_unblock_by_func(row, on_bool_pref, self);
-}
-
-static void
-on_bool_pref(
-	AdwSwitchRow *row,
-	GParamSpec   *pspec,
-	gpointer      user_data
-){
-	LatticeGtkBackend *self;
-	const gchar *key;
-	gboolean value;
-	AdwDialog *dialog;
-	const LatticeConfigOption *opt;
-
-	(void)pspec;
-	self = LATTICE_GTK_BACKEND(user_data);
-	key = g_object_get_data(G_OBJECT(row), "lattice-key");
-	value = adw_switch_row_get_active(row);
-	if (!lattice_config_needs_confirmation(lattice_app_get_config(self->app), key, value ? "true" : "false"))
-	{
-		write_bool(self, key, value);
-		return;
-	}
-
-	/* Loosening a security default: the library says ask first. */
-	opt = lattice_config_schema_lookup(key);
-	dialog = adw_alert_dialog_new("Lower a privacy protection?", opt->doc);
-	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Keep protected",
-	                               "confirm", "Change it", NULL);
-	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "confirm",
-	                                         ADW_RESPONSE_DESTRUCTIVE);
-	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
-	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
-	g_object_set_data(G_OBJECT(dialog), "lattice-backend", self);
-	g_signal_connect_object(dialog, "response", G_CALLBACK(on_confirm_response), row, 0);
-	adw_dialog_present(dialog, GTK_WIDGET(row));
-}
-
-static void
-on_int_pref(
-	AdwSpinRow *row,
-	GParamSpec *pspec,
-	gpointer    user_data
-){
-	LatticeGtkBackend *self;
-	const gchar *key;
-	g_autoptr(GError) error = NULL;
-
-	(void)pspec;
-	self = LATTICE_GTK_BACKEND(user_data);
-	key = g_object_get_data(G_OBJECT(row), "lattice-key");
-	if (!lattice_config_set_int(lattice_app_get_config(self->app), key,
-	                            (gint64)adw_spin_row_get_value(row), &error))
-	{
-		lattice_gtk_toast(self, error->message);
-		return;
-	}
-	save_or_toast(self);
-}
-
-/*
- * bool_row / int_row:
- *
- * Build a preference row for a schema option: title from the caller,
- * subtitle from the schema's first doc line, bounds from the schema.
- */
-static GtkWidget *
-bool_row(
-	LatticeGtkBackend *self,
-	const gchar       *key,
-	const gchar       *title
-){
-	const LatticeConfigOption *opt;
-	GtkWidget *row;
-	g_auto(GStrv) doc = NULL;
-
-	opt = lattice_config_schema_lookup(key);
-	doc = g_strsplit(opt->doc, "\n", 2);
-	row = adw_switch_row_new();
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
-	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), doc[0]);
-	adw_switch_row_set_active(ADW_SWITCH_ROW(row),
-	                          lattice_config_get_boolean(lattice_app_get_config(self->app), key));
-	g_object_set_data_full(G_OBJECT(row), "lattice-key", g_strdup(key), g_free);
-	g_signal_connect(row, "notify::active", G_CALLBACK(on_bool_pref), self);
-	return row;
-}
-
-static GtkWidget *
-int_row(
-	LatticeGtkBackend *self,
-	const gchar       *key,
-	const gchar       *title
-){
-	const LatticeConfigOption *opt;
-	GtkWidget *row;
-	g_auto(GStrv) doc = NULL;
-
-	opt = lattice_config_schema_lookup(key);
-	doc = g_strsplit(opt->doc, "\n", 2);
-	row = adw_spin_row_new_with_range((gdouble)opt->min, (gdouble)opt->max, 1.0);
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
-	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), doc[0]);
-	adw_spin_row_set_value(ADW_SPIN_ROW(row),
-	                       (gdouble)lattice_config_get_int(lattice_app_get_config(self->app), key));
-	g_object_set_data_full(G_OBJECT(row), "lattice-key", g_strdup(key), g_free);
-	g_signal_connect(row, "notify::value", G_CALLBACK(on_int_pref), self);
-	return row;
-}
-
-static void
-show_preferences(
-	LatticeGtkBackend *self
-){
-	AdwPreferencesDialog *dialog;
-	AdwPreferencesPage *page;
-	AdwPreferencesGroup *group;
-	AdwComboRow *themes_row;
-	g_autoptr(GListModel) themes = NULL;
-	LatticeTheme *active;
-	guint i;
-	g_autofree gchar *subtitle = NULL;
-
-	dialog = ADW_PREFERENCES_DIALOG(adw_preferences_dialog_new());
-
-	/* Appearance */
-	page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
-	adw_preferences_page_set_title(page, "Appearance");
-	adw_preferences_page_set_icon_name(page, "applications-graphics-symbolic");
-	group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-	adw_preferences_group_set_title(group, "Theme");
-	{
-		const gchar *save = lattice_config_get_save_path(lattice_app_get_config(self->app));
-		const gchar *home = g_get_home_dir();
-		gsize home_len = strlen(home);
-
-		/* Show paths under $HOME as ~/... : shorter, and screenshots of
-		 * this dialog never carry the user's home directory. */
-		if (home_len > 1 && g_str_has_prefix(save, home) && save[home_len] == G_DIR_SEPARATOR)
-			subtitle = g_strdup_printf("Saved to ~%s", save + home_len);
-		else
-			subtitle = g_strdup_printf("Saved to %s", save);
-	}
-	adw_preferences_group_set_description(group, subtitle);
-
-	/* The library's theme model binds straight to the row, labelled by
-	 * LatticeTheme:label. */
-	themes = lattice_app_list_themes(self->app);
-	active = lattice_app_get_theme(self->app);
-	themes_row = ADW_COMBO_ROW(adw_combo_row_new());
-	adw_combo_row_set_expression(themes_row,
-	                             gtk_property_expression_new(LATTICE_TYPE_THEME, NULL, "label"));
-	adw_combo_row_set_model(themes_row, themes);
-	for (i = 0; i < g_list_model_get_n_items(themes); i++)
-	{
-		g_autoptr(LatticeTheme) t = g_list_model_get_item(themes, i);
-
-		if (g_strcmp0(lattice_theme_get_nick(t), lattice_theme_get_nick(active)) == 0)
-			adw_combo_row_set_selected(themes_row, i);
-	}
-	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(themes_row), "Colour theme");
-	adw_action_row_set_subtitle(ADW_ACTION_ROW(themes_row), "Also colours the terminal frontend");
-	g_signal_connect(themes_row, "notify::selected", G_CALLBACK(on_theme_selected), self);
-	adw_preferences_group_add(group, GTK_WIDGET(themes_row));
-	adw_preferences_page_add(page, group);
-
-	group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-	adw_preferences_group_set_title(group, "Timeline");
-	adw_preferences_group_add(group, int_row(self, "ui.chat_width", "Message column width"));
-	adw_preferences_group_add(group, bool_row(self, "ui.compact", "Compact layout"));
-	adw_preferences_group_add(group, bool_row(self, "ui.show_avatars", "Show avatars"));
-	adw_preferences_group_add(group, bool_row(self, "ui.show_read_receipts", "Show read receipts"));
-	adw_preferences_page_add(page, group);
-	adw_preferences_dialog_add(dialog, page);
-
-	/* Privacy & security */
-	page = ADW_PREFERENCES_PAGE(adw_preferences_page_new());
-	adw_preferences_page_set_title(page, "Privacy");
-	adw_preferences_page_set_icon_name(page, "security-high-symbolic");
-	group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-	adw_preferences_group_set_title(group, "What others see");
-	adw_preferences_group_add(group, bool_row(self, "security.send_read_receipts", "Send read receipts"));
-	adw_preferences_group_add(group, bool_row(self, "security.send_typing", "Send typing notifications"));
-	adw_preferences_page_add(page, group);
-	group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
-	adw_preferences_group_set_title(group, "Notifications");
-	adw_preferences_group_add(group, bool_row(self, "notifications.enabled", "Notifications"));
-	adw_preferences_group_add(group, bool_row(self, "notifications.show_content", "Show message text"));
-	adw_preferences_page_add(page, group);
-	adw_preferences_dialog_add(dialog, page);
-
-	adw_dialog_present(ADW_DIALOG(dialog), self->window);
-}
-
 /* ── window ──────────────────────────────────────────────────────────── */
 
 static void
@@ -422,7 +145,7 @@ on_action_preferences(
 ){
 	(void)action;
 	(void)param;
-	show_preferences(LATTICE_GTK_BACKEND(user_data));
+	lattice_gtk_show_preferences(LATTICE_GTK_BACKEND(user_data));
 }
 
 static void
@@ -579,17 +302,6 @@ on_appearance_changed(
 		lattice_gtk_chat_reload(self->chat);
 }
 
-static void
-on_demo_changed(
-	GObject    *object,
-	GParamSpec *pspec,
-	gpointer    user_data
-){
-	(void)object;
-	(void)pspec;
-	lattice_gtk_sidebar_bind(LATTICE_GTK_BACKEND(user_data));
-}
-
 /* The split view's collapsed state shows the "rooms" button in the header. */
 static void
 on_collapsed(
@@ -716,9 +428,12 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
-	g_signal_connect_object(self->app, "notify::demo", G_CALLBACK(on_demo_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.show_typing", G_CALLBACK(on_appearance_changed), self, 0);
 
+	/* accounts: notifier, passphrase prompt, the account list (not in the demo) */
+	lattice_gtk_accounts_start(self);
 	lattice_gtk_sidebar_bind(self);
+	lattice_gtk_accounts_refresh(self);
 	/* with an account, open the first room (the demo's showcase) */
 	if (lattice_app_get_demo(self->app))
 		lattice_gtk_sidebar_select_first(self);
@@ -729,7 +444,11 @@ on_activate(
 	if (g_getenv("LATTICE_SCREENSHOT") != NULL)
 	{
 		if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_PREFS"), "1") == 0)
-			show_preferences(self);
+			lattice_gtk_show_preferences(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_LOGIN"), "1") == 0)
+			lattice_gtk_login_show(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_ROOM_SETTINGS"), "1") == 0 && self->chat->room_id != NULL)
+			lattice_gtk_room_settings_show(self, self->chat->room_id);
 		g_timeout_add(1500, screenshot_tick, self);
 	}
 }
@@ -799,6 +518,7 @@ gtk_backend_run(
 	/* plugins load once the frontend is up; their commands reach the composer */
 	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
+	lattice_gtk_accounts_stop(self);
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

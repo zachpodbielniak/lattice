@@ -1,0 +1,182 @@
+#+title: Accounts
+#+description: Signing in (password, SSO, OIDC), secret backends, storage layout, multi-account, configuration mapping, notifications and room management
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Overview
+
+Accounts live in liblattice (=src/account/=). A =LatticeAccount= wraps one matrix-glib =MatrixClient=; a =LatticeAccountManager=, owned by =LatticeApp=, holds every account, knows which one is active, keeps the account list and opens the secret store. The frontends only draw: a login form, an account switcher, a status line. They never call matrix-glib (=make layering-check=).
+
+| Type | Header | Role |
+|------+--------+------|
+| =LatticeAccountManager= | =lattice-account-manager.h= | the account list, the active account, the secret store, homeserver probing |
+| =LatticeAccount= | =lattice-account.h= | sign-in, restore, sign-out, sync, the account's rooms, media, room creation, directory, profile |
+| =LatticeHomeserver= | =lattice-homeserver.h= | what a server offers before signing in |
+| =LatticeRoom=, =LatticePublicRoom= | =lattice-room.h= | room details and management; directory entries |
+| =LatticeSecretPrompt= | =lattice-secret-prompt.h= | implemented by frontends: asks for the passphrase |
+| =LatticeNotifier=, =LatticeNotification= | =lattice-notifier.h= | implemented by frontends: shows notifications liblattice decided on |
+
+The API reference is [[file:../architecture/api.org][api.org]]; how Matrix data becomes rows is [[file:../bridge/index.org][the bridge]]; the security reasoning is [[file:../security/accounts.org][security/accounts.org]].
+
+* Start-up
+
+A frontend, once it is up and not in the demo:
+
+1. sets its notifier (=lattice_app_set_notifier()=) and its secret prompt (=lattice_account_manager_set_secret_prompt()=);
+2. calls =lattice_account_manager_load_async()=: the account list is read, the secret store unlocked (only if an account is listed, so a first start never touches the keyring), and every account restored and started;
+3. binds the room list to =lattice_app_get_rooms()= and rebinds it on =LatticeApp::rooms-changed= (sign-in, sign-out, another active account);
+4. shows its login screen when no account is signed in.
+
+* Signing in
+
+** Probing the homeserver
+
+=lattice_account_manager_probe_async(server)= takes what the user typed:
+
+| Input | Resolution |
+|-------+-----------|
+| a server name (=example.org=) or a user id (=@alice:example.org=) | matrix-glib's discovery: =.well-known/matrix/client= over https, then =/_matrix/client/versions= |
+| a URL (=https://matrix.example.org=) | checked against the transport policy, then =/versions= |
+
+The result, a =LatticeHomeserver=, carries the base URL and the login types of =GET /login= (=supports_password()=, =supports_sso()=), and whether the server publishes OAuth 2.0 metadata usable with PKCE S256 (=supports_oidc()=). A login screen offers exactly these. Plain =http://= is refused except for loopback hosts with =matrix.allow_insecure_loopback=.
+
+** Password
+
+=lattice_account_manager_new_account(base_url)= gives an account that is not listed yet; =lattice_account_login_password_async(user, password)= signs in with =m.login.password= (=user= is a localpart or a full user id). The password goes straight into matrix-glib, which wipes it after use; it never appears in an error (a wrong password is the server's =M_FORBIDDEN=).
+
+** SSO
+
+=lattice_account_login_sso_async(idp_id)=:
+
+1. starts a loopback listener on =127.0.0.1= (a kernel-chosen port, a path with 128 random bits) and draws a random 128-bit =state=;
+2. builds the homeserver's SSO address with =redirectUrl= pointing at the listener and carrying the state, and emits =LatticeAccount::open-uri= (also =LatticeAccount:pending-uri=): GTK opens it in the browser, the terminal shows it;
+3. waits (at most =LATTICE_ACCOUNT_LOGIN_TIMEOUT_S=, five minutes, or until cancelled) for the browser to come back with a =loginToken= and the same state (compared in constant time). A request with a wrong or missing state or token is answered 400 and the wait goes on; after eight such requests the sign-in fails;
+4. exchanges the token with =m.login.token=; the token is wiped.
+
+** OIDC (OAuth 2.0, MSC2965 / MSC3861)
+
+=lattice_account_login_oidc_async()= runs matrix-glib's =MatrixLoginOidc=: discovery of the provider, dynamic registration as a public native client with the loopback redirect URI, an authorization URL with PKCE S256, a random state and nonce and a fresh device id, then =open-uri=. The listener pre-checks the returned state in constant time (a forged redirect is turned away without spending the attempt); matrix-glib checks it again with the redirect URI before exchanging the code and verifying the token with =/whoami=. The client is registered on every sign-in (the loopback port changes); the issuer and client id are kept in the session for refreshing.
+
+** After any sign-in
+
+1. If the user is already signed in here, the new device is logged out again and the sign-in fails with =LATTICE_ERROR_CONFLICT=. A listed account whose session expired is replaced by the new one in place.
+2. The store key is read from the secret store, or (first sign-in) made with =matrix_secure_random()= (32 bytes) and stored.
+3. The account's SQLCipher store is opened, the =MatrixClient= made and the session (tokens included) saved in the secret store under the user id.
+4. The account joins the list, becomes active and =accounts.yaml= is written; the profile is fetched, the encrypted media cache enabled, the sync bridge built and sync started.
+
+* Restoring and signing out
+
+=lattice_account_restore_async()= opens the store with the stored key and restores the session from the secret store (matrix-glib validates it); rooms come back from the store before the first network answer. An account whose session is gone stays listed, signed out, with =LatticeAccount:error= set, so the user can sign in again.
+
+=lattice_account_logout_async(delete_local_data)= stops sync, logs the device out on the server (=POST /logout=), clears the session from the secret store and removes the account from the list. With =delete_local_data= the store key, the media cache key, the account directory and the media cache are deleted too; otherwise a later sign-in of the same user reuses the store. If the server cannot be reached, the local sign-out still happens.
+
+A session the server invalidates (=M_UNKNOWN_TOKEN= that a refresh cannot fix) moves the account to =SIGNED_OUT= with an error asking to sign in again.
+
+* Secret backends
+
+=security.secret_backend= (restart) chooses where tokens and keys live:
+
+| Value | Store | Notes |
+|-------+-------+-------|
+| =libsecret= (default) | the desktop keyring (Secret Service), schema =org.lattice.Matrix= | nothing is asked; a locked keyring prompts on first use |
+| =passphrase= | matrix-glib's passphrase files in =$XDG_DATA_HOME/lattice/secrets/= (0700, one 0600 file per secret, scrypt + AES-256-GCM, file names hashed) | the frontend's =LatticeSecretPrompt= asks at start-up (twice when the store is new); a wrong passphrase fails with =LATTICE_ERROR_DENIED= and may be retried |
+
+Tests and ephemeral sessions use =lattice_account_manager_use_memory_secrets()= (nothing survives the process); an embedder may pass its own store with =lattice_account_manager_set_secret_store()=.
+
+Secrets per account (all keyed by the user id):
+
+| Name | Content | Written by |
+|------+---------+-----------|
+| =session= | the serialised =MatrixSession= (access and refresh tokens, device id, OIDC issuer and client id) | lattice at sign-in, matrix-glib on refresh |
+| =lattice.store-key= | the 32-byte SQLCipher key of the account's store | lattice at the first sign-in |
+| =media-cache-key= | the 32-byte key of the encrypted media cache | matrix-glib |
+
+* Storage layout
+
+| Path | Mode | Content |
+|------+------+---------|
+| =$XDG_DATA_HOME/lattice/accounts.yaml= | 0600 (directory 0700), written atomically | the active user id, and per account the user id and homeserver base URL; never a token |
+| =$XDG_DATA_HOME/lattice/accounts/<hash>/store.db= | 0600 in a 0700 directory | matrix-glib's SQLCipher store: sync token, rooms, state, timelines, (later) crypto pickles |
+| =$XDG_CACHE_HOME/lattice/media/<hash>/= | 0700 / 0600 | matrix-glib's encrypted media cache (AES-GCM entries, HMAC-named) |
+| =$XDG_DATA_HOME/lattice/secrets/= | 0700 / 0600 | the passphrase secret store (only with =passphrase=) |
+
+=<hash>= is the first 32 hex digits of SHA-256 of the user id, so directory listings do not name the accounts.
+
+=accounts.yaml= looks like this:
+
+#+begin_src yaml
+# lattice accounts: user ids and homeservers only.
+# Tokens and keys live in the secret store (security.secret_backend), never here.
+active: "@alice:example.org"
+accounts:
+  - user_id: "@alice:example.org"
+    homeserver: "https://matrix.example.org"
+  - user_id: "@alice:work.example"
+    homeserver: "https://matrix.work.example"
+#+end_src
+
+A damaged file is reported (=LATTICE_ERROR_INVALID=) and left alone; entries with an invalid user id or a homeserver the transport policy refuses are skipped with a warning; at most =LATTICE_ACCOUNTS_MAX= (32) are read.
+
+* Several accounts
+
+Every signed-in account syncs. One is active: =lattice_app_get_rooms()=, timelines, members, chat controllers and the status line follow it, and =LatticeApp::rooms-changed= tells the frontends to rebind when it changes (=lattice_account_manager_set_active()=, also remembered in =accounts.yaml=). Notifications come from every account (=LatticeNotification:account-id= says which). Plugin messages are sent from the account that has the room.
+
+* Configuration mapping
+
+Applied at sign-in and again whenever the option changes:
+
+| Option | Effect |
+|--------+--------|
+| =matrix.sync_timeout= | =MatrixSyncV2:timeout-ms= (the long-poll timeout of =/sync=) |
+| =matrix.max_retries= | =MatrixHttp= retries and =MatrixSendQueue:max-retries= |
+| =matrix.allow_insecure_loopback= | plain =http://= for =127.0.0.1=, =::1= and =localhost= only (probe, discovery, the account's transport) |
+| =matrix.proxy= | *fail closed*: matrix-glib v0.2.0 cannot route through a proxy, so with a proxy set lattice refuses to probe, sign in or restore (=LATTICE_ERROR_NOT_SUPPORTED=) rather than connect around it |
+| =matrix.request_timeout= | not applied yet: matrix-glib exposes no request timeout; libsoup's own (60 s) applies |
+| =matrix.sync_mode= | =auto= and =v2= use =/sync= v2; =sliding= falls back to v2 until matrix-glib has sliding sync |
+| =matrix.lazy_load_members= | matrix-glib always lazy-loads members |
+| =security.send_read_receipts= | =m.read=, or =m.read.private= when off |
+| =security.send_typing= | typing notifications sent or not |
+| =security.url_previews= | =MatrixMediaManager:allow-url-previews= (never for encrypted rooms) |
+| =media.cache_max_mb= | the encrypted media cache's bound |
+| =media.strip_metadata= | EXIF/GPS, XMP, IPTC, comments and PNG text chunks removed before upload (default on) |
+| =media.compress_images= | images over 2560 pixels downscaled and re-encoded (needs gdk-pixbuf) |
+| =media.auto_download_max_mb= | read by the frontends before calling =lattice_account_download_media_async()= |
+| =ui.show_hidden_events= | which state events become rows (the timeline is rebuilt) |
+| =notifications.*= | see below |
+
+* Notifications
+
+The sync bridge decides; the frontend's =LatticeNotifier= shows. Rules, evaluated when a sync batch has been processed:
+
+1. Only *live* events notify: those that arrive after the first completed sync. The initial sync, the store and back-pagination never notify.
+2. Nothing with =notifications.enabled= off; never the user's own messages; only messages (text, notices, emotes, media, stickers, polls, encrypted messages), not state.
+3. Every message in a direct chat (=DIRECT=).
+4. A message that mentions the user: =m.mentions= names them, or (without =m.mentions=) the body contains the user id or the display name as a whole word, case-insensitively (=MENTION=).
+5. The newest message of the batch when the server raised the room's highlight count (=HIGHLIGHT=).
+6. Unless =notifications.mentions_only=, the newest message of the batch when the server raised the notification count (=MESSAGE=).
+7. At most ten notifications per room per batch.
+
+The title is the sender's name, plus "in <room>" outside direct chats (plain text, one line, control characters stripped). The body is the message text only with =notifications.show_content= on, and never for content that is still encrypted; a decrypted message (once end-to-end encryption lands) may show its text when the option allows it. =sound= follows =notifications.sound=. =lattice_account_mark_read()= withdraws a room's notifications.
+
+* Reading, typing and history
+
+- =lattice_app_open_room()= runs the =room_opened= plugin hook (room id and name) and marks the room read.
+- =lattice_app_mark_read()= moves the fully-read marker and the read receipt to the newest event from the server (one request per new event, nothing when already there).
+- =lattice_app_set_typing(room, TRUE)= on every composer edit sends "typing" once (30 s) and again only every 20 s; "stopped" goes out after five idle seconds, or at once with =FALSE=.
+- =lattice_app_load_older()= pages back (store first, then =/messages=); rows appear at the start of the timeline.
+
+* Room management
+
+=LatticeRoom= (=lattice_app_get_room()=) exposes the details a settings page shows and every action: name, topic, avatar (uploaded with metadata stripped), encryption (irreversible: the frontend warns first, and sending encrypted messages needs the E2EE milestone), join rule, history visibility, guest access, power levels, invite, kick, ban, unban, leave, forget, accept and decline invitations. =lattice_room_can()= answers from the power levels. The account creates rooms and direct chats, joins by id or alias and browses the public directory; the profile is set with =lattice_account_set_display_name_async()= and =_set_avatar_async()=.
+
+The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory.
+
+* Media
+
+=lattice_account_download_media_async(mxc, width, height)= fetches through matrix-glib's authenticated media API and encrypted cache: encrypted attachments the account has seen are decrypted (hash checked first), a server thumbnail is asked for when a size is given. The result is the encoded file and its sniffed type; frontends decode it at display size. Nothing is ever fetched from an =http(s)://= URL found in content.
+
+Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-sniffed from magic bytes, stripped of metadata and maybe compressed on a worker thread (=lattice-media.h=); images get their dimensions and a BlurHash. A local sticker image is uploaded once per session. An encrypted room refuses attachments before anything is uploaded until an encryptor exists.
+
+* Tests
+
+=tests/test-account.c= (probe, proxy fail-closed, password sign-in with the token searched for in every written file, wrong password, restore in a second manager, logout with local data deletion, two accounts and the active one, damaged lists, SSO with forged redirects, cancellation, OIDC with a forged state, directory and profile) and =tests/test-media.c= (metadata stripping, malformed files). They run against the in-process mock homeserver in =tests/lattice-test-homeserver.h=, built on matrix-glib's =mock-homeserver.c=.

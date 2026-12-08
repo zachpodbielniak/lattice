@@ -203,6 +203,7 @@ struct _LatticeTimelineItem
 	GHashTable              *reaction_senders; /* key -> set of senders */
 	GStrv                    read_by;
 	LatticeSendState         send_state;
+	gchar                   *send_error;
 	gchar                   *media_mxc;
 	gchar                   *media_mimetype;
 	guint64                  media_size;
@@ -247,6 +248,7 @@ enum
 	PROP_MEDIA_BLURHASH,
 	PROP_ENCRYPTED,
 	PROP_VERIFICATION,
+	PROP_SEND_ERROR,
 	N_PROPS
 };
 
@@ -275,6 +277,7 @@ lattice_timeline_item_finalize(
 	g_free(self->media_mxc);
 	g_free(self->media_mimetype);
 	g_free(self->media_blurhash);
+	g_free(self->send_error);
 	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
 }
 
@@ -352,6 +355,9 @@ lattice_timeline_item_get_property(
 		break;
 	case PROP_SEND_STATE:
 		g_value_set_enum(value, self->send_state);
+		break;
+	case PROP_SEND_ERROR:
+		g_value_set_string(value, self->send_error);
 		break;
 	case PROP_MEDIA_MXC:
 		g_value_set_string(value, self->media_mxc);
@@ -525,6 +531,13 @@ lattice_timeline_item_class_init(
 	 */
 	props[PROP_SEND_STATE] = g_param_spec_enum("send-state", NULL, NULL, LATTICE_TYPE_SEND_STATE,
 	                                           LATTICE_SEND_STATE_SENT, RO);
+	/**
+	 * LatticeTimelineItem:send-error:
+	 *
+	 * Why a message in state %LATTICE_SEND_STATE_FAILED was not sent
+	 * (plain text, no secrets), or %NULL.
+	 */
+	props[PROP_SEND_ERROR] = g_param_spec_string("send-error", NULL, NULL, NULL, RO);
 	/**
 	 * LatticeTimelineItem:media-mxc:
 	 *
@@ -956,7 +969,25 @@ lattice_timeline_item_set_send_state(
 	if (self->send_state == state)
 		return FALSE;
 	self->send_state = state;
+	if (state != LATTICE_SEND_STATE_FAILED && self->send_error != NULL)
+	{
+		g_clear_pointer(&self->send_error, g_free);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SEND_ERROR]);
+	}
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SEND_STATE]);
+	return TRUE;
+}
+
+gboolean
+lattice_timeline_item_set_send_error(
+	LatticeTimelineItem *self,
+	const gchar         *reason
+){
+	if (g_strcmp0(self->send_error, reason) == 0)
+		return FALSE;
+	g_free(self->send_error);
+	self->send_error = g_strdup(reason);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SEND_ERROR]);
 	return TRUE;
 }
 
@@ -1278,6 +1309,20 @@ lattice_timeline_item_get_read_by(
 ){
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
 	return (const gchar * const *)self->read_by;
+}
+
+/**
+ * lattice_timeline_item_get_send_error:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: (transfer none) (nullable): why the message failed to send
+ */
+const gchar *
+lattice_timeline_item_get_send_error(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->send_error;
 }
 
 /**

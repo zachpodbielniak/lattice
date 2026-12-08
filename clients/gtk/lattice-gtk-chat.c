@@ -81,6 +81,10 @@ on_value_changed(
 	if (at_bottom || g_get_monotonic_time() < chat->user_scroll_until)
 		lattice_follow_user_scrolled(chat->follow, gtk_adjustment_get_value(adj),
 		                             gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj));
+	/* the reader reached the top: older history (back-pagination) */
+	if (chat->room_id != NULL && gtk_adjustment_get_value(adj) < gtk_adjustment_get_page_size(adj) / 4 &&
+	    g_get_monotonic_time() < chat->user_scroll_until)
+		lattice_app_load_older(chat->backend->app, chat->room_id);
 }
 
 static void
@@ -219,6 +223,52 @@ on_items_changed(
 	}
 	if (lattice_follow_items_added(chat->follow, added - removed, own))
 		lattice_gtk_chat_scroll_to_bottom(chat);
+	/* read while the user looks at the bottom of this room */
+	if (lattice_gtk_window_shows_room(chat->backend, chat->room_id) && !lattice_follow_get_pill_visible(chat->follow))
+		lattice_app_mark_read(chat->backend->app, chat->room_id);
+}
+
+/*
+ * lattice_gtk_chat_update_subtitle:
+ *
+ * The header's second line: who is typing (from the library) while
+ * anyone is, otherwise the topic or address.  Plain text.
+ */
+void
+lattice_gtk_chat_update_subtitle(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *typing = NULL;
+	LatticeConfig *config;
+
+	config = lattice_app_get_config(chat->backend->app);
+	if (chat->room_id != NULL && lattice_config_get_boolean(config, "ui.show_typing"))
+		typing = lattice_app_get_typing_label(chat->backend->app, chat->room_id);
+	adw_window_title_set_subtitle(chat->title, typing != NULL ? typing
+	                              : (chat->topic_line != NULL ? chat->topic_line : ""));
+}
+
+/*
+ * on_room_command:
+ *
+ * /directory is the frontend's: open the directory with the search.
+ * The rest are the library's (the sync bridge).
+ */
+static gboolean
+on_room_command(
+	LatticeChatController *controller,
+	const gchar           *command,
+	const gchar           *argument,
+	gpointer               user_data
+){
+	LatticeGtkBackend *self;
+
+	(void)controller;
+	self = user_data;
+	if (g_strcmp0(command, "directory") != 0 || lattice_app_get_active_account(self->app) == NULL)
+		return FALSE;
+	lattice_gtk_directory_show(self, argument);
+	return TRUE;
 }
 
 /* ── members ─────────────────────────────────────────────────────────── */
@@ -662,6 +712,9 @@ close_room(
 	g_clear_object(&chat->timeline);
 	g_clear_object(&chat->controller);
 	g_clear_pointer(&chat->room_id, g_free);
+	g_clear_pointer(&chat->topic_line, g_free);
+	if (!chat->widgets_gone)
+		gtk_widget_set_visible(chat->details_button, FALSE);
 }
 
 /*
@@ -689,6 +742,8 @@ lattice_gtk_chat_open_room(
 	room = lattice_room_list_model_lookup(lattice_app_get_rooms(app), room_id);
 	if (timeline == NULL || room == NULL)
 	{
+		if (chat->widgets_gone)
+			return;
 		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
 		adw_window_title_set_title(chat->title, "lattice");
 		adw_window_title_set_subtitle(chat->title, "");
@@ -706,7 +761,15 @@ lattice_gtk_chat_open_room(
 	topic = lattice_room_list_item_get_topic(room);
 	if (topic == NULL)
 		topic = lattice_room_list_item_get_canonical_alias(room);
-	adw_window_title_set_subtitle(chat->title, topic != NULL ? topic : "");
+	chat->topic_line = g_strdup(topic != NULL ? topic : "");
+	lattice_gtk_chat_update_subtitle(chat);
+	gtk_widget_set_visible(chat->details_button, lattice_app_get_room(app, room_id) != NULL);
+	if (g_object_get_data(G_OBJECT(chat->controller), "lattice-gtk-hooked") == NULL)
+	{
+		/* once per controller: the app keeps them across room switches */
+		g_signal_connect(chat->controller, "room-command", G_CALLBACK(on_room_command), chat->backend);
+		g_object_set_data(G_OBJECT(chat->controller), "lattice-gtk-hooked", GINT_TO_POINTER(1));
+	}
 	gtk_widget_set_visible(chat->encrypted_icon,
 	                       (lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
 
@@ -722,7 +785,10 @@ lattice_gtk_chat_open_room(
 
 	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "room");
 	lattice_gtk_composer_bind(chat);
+	lattice_gtk_invite_bar_update(chat);
 	lattice_gtk_chat_scroll_to_bottom(chat);
+	/* the room_opened hook and the read marker */
+	lattice_app_open_room(app, room_id);
 }
 
 /* ── building the view ───────────────────────────────────────────────── */
@@ -749,7 +815,20 @@ on_sign_in(
 
 	(void)button;
 	chat = user_data;
-	lattice_gtk_toast(chat->backend, "Sign-in arrives with the matrix-glib auth milestone");
+	lattice_gtk_login_show(chat->backend);
+}
+
+static void
+on_details_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	if (chat->room_id != NULL)
+		lattice_gtk_room_settings_show(chat->backend, chat->room_id);
 }
 
 /* "Try the offline demo": the library signs in to the demo account. */
@@ -861,6 +940,11 @@ lattice_gtk_chat_new(
 	gtk_widget_add_css_class(chat->encrypted_icon, "lattice-encrypted-badge");
 	gtk_widget_set_tooltip_text(chat->encrypted_icon, "End-to-end encrypted");
 	gtk_widget_set_visible(chat->encrypted_icon, FALSE);
+	chat->details_button = gtk_button_new_from_icon_name("emblem-system-symbolic");
+	gtk_widget_set_tooltip_text(chat->details_button, "Room settings");
+	gtk_widget_set_visible(chat->details_button, FALSE);
+	g_signal_connect(chat->details_button, "clicked", G_CALLBACK(on_details_clicked), chat);
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->details_button);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->encrypted_icon);
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(chat->root), header);
 
@@ -918,6 +1002,8 @@ lattice_gtk_chat_new(
 
 	room = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_box_append(GTK_BOX(room), chat->overlay);
+	chat->invite_bar = lattice_gtk_invite_bar_new(chat);
+	gtk_box_append(GTK_BOX(room), chat->invite_bar);
 	gtk_box_append(GTK_BOX(room), lattice_gtk_composer_new(chat));
 	gtk_stack_add_named(GTK_STACK(chat->stack), room, "room");
 	gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");

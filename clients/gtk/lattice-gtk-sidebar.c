@@ -208,8 +208,20 @@ on_rooms_changed(
 	(void)removed;
 	(void)added;
 	self = user_data;
+	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
+	                                 g_list_model_get_n_items(model) > 0 ? "rooms" : "empty");
+	/* a room joined or created on request opens once it is listed */
+	if (self->pending_room != NULL && lattice_gtk_sidebar_select_room(self, self->pending_room))
+		g_clear_pointer(&self->pending_room, g_free);
 	if (self->chat->room_id == NULL)
 		return;
+	/* the open room was left or forgotten: close it */
+	if (lattice_room_list_model_lookup(self->rooms, self->chat->room_id) == NULL)
+	{
+		lattice_gtk_chat_open_room(self->chat, NULL);
+		return;
+	}
+	lattice_gtk_invite_bar_update(self->chat);
 	for (i = 0; i < g_list_model_get_n_items(model); i++)
 	{
 		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(model, i);
@@ -251,6 +263,68 @@ lattice_gtk_sidebar_move(
 		next = CLAMP((gint)current + delta, 0, (gint)n - 1);
 	gtk_single_selection_set_selected(self->room_selection, (guint)next);
 	gtk_list_view_scroll_to(self->room_view, (guint)next, GTK_LIST_SCROLL_NONE, NULL);
+}
+
+/*
+ * lattice_gtk_sidebar_select_room:
+ *
+ * Selects (and so opens) @room_id if the list shows it.
+ *
+ * Returns: whether the room was found
+ */
+gboolean
+lattice_gtk_sidebar_select_room(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+){
+	GListModel *model;
+	guint i;
+
+	if (room_id == NULL || self->room_selection == NULL)
+		return FALSE;
+	model = G_LIST_MODEL(self->room_selection);
+	for (i = 0; i < g_list_model_get_n_items(model); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(model, i);
+
+		if (g_strcmp0(lattice_room_list_item_get_room_id(room), room_id) == 0)
+		{
+			gtk_single_selection_set_selected(self->room_selection, i);
+			gtk_list_view_scroll_to(self->room_view, i, GTK_LIST_SCROLL_NONE, NULL);
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+/*
+ * lattice_gtk_sidebar_update_status:
+ *
+ * The sidebar title's subtitle: the active account's connection state
+ * (its error after it when there is one), or nothing when signed out.
+ */
+void
+lattice_gtk_sidebar_update_status(
+	LatticeGtkBackend *self
+){
+	g_autofree gchar *account = NULL;
+	g_autofree gchar *line = NULL;
+	LatticeAccount *active;
+	const gchar *state;
+
+	if (self->sidebar_title == NULL)
+		return;
+	account = lattice_app_get_account_label(self->app);
+	active = lattice_app_get_active_account(self->app);
+	state = lattice_sync_state_get_label(lattice_app_get_sync_state(self->app));
+	if (account == NULL)
+		line = g_strdup("");
+	else if (active != NULL && lattice_account_get_error(active) != NULL)
+		line = g_strdup_printf("%s Â· %s", state, lattice_account_get_error(active));
+	else
+		line = g_strdup(state);
+	adw_window_title_set_subtitle(ADW_WINDOW_TITLE(self->sidebar_title), line);
+	gtk_widget_set_tooltip_text(self->sidebar_title, account != NULL ? account : "Not signed in");
 }
 
 void
@@ -319,13 +393,17 @@ lattice_gtk_sidebar_bind(
 	self->rooms_changed_id = g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
 	                                 lattice_room_list_model_get_n_rooms(rooms) > 0 ? "rooms" : "empty");
+	(void)account;
+	lattice_gtk_sidebar_update_status(self);
 
-	account = lattice_app_get_account_label(self->app);
-	adw_window_title_set_subtitle(ADW_WINDOW_TITLE(self->sidebar_title),
-	                              account != NULL ? lattice_sync_state_get_label(lattice_app_get_sync_state(self->app))
-	                                              : "");
-	if (account != NULL)
-		gtk_widget_set_tooltip_text(self->sidebar_title, account);
+	/* the open room belongs to the previous list: close it if it is gone */
+	if (self->chat != NULL && self->chat->room_id != NULL)
+	{
+		if (lattice_room_list_model_lookup(rooms, self->chat->room_id) == NULL)
+			lattice_gtk_chat_open_room(self->chat, NULL);
+		else
+			on_rooms_changed(G_LIST_MODEL(rooms), 0, 0, 0, self);
+	}
 }
 
 /*
@@ -360,6 +438,7 @@ lattice_gtk_sidebar_new(
 	gtk_menu_button_set_menu_model(GTK_MENU_BUTTON(menu_button), G_MENU_MODEL(menu));
 	gtk_widget_set_tooltip_text(menu_button, "Main menu");
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), menu_button);
+	adw_header_bar_pack_start(ADW_HEADER_BAR(header), lattice_gtk_account_button_new(self));
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
 
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);

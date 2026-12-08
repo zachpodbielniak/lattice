@@ -1,0 +1,75 @@
+/* lattice-media.h - preparing attachments: type sniffing, metadata stripping
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_MEDIA_H
+#define LATTICE_MEDIA_H
+
+#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)
+#error "Only <lattice.h> can be included directly."
+#endif
+
+#include <glib-object.h>
+
+G_BEGIN_DECLS
+
+/**
+ * LATTICE_MEDIA_MAX_UPLOAD_BYTES:
+ *
+ * The largest file lattice reads for an upload (100 MiB, matrix-glib's
+ * default upload cap).  Larger files are refused before they are read.
+ */
+#define LATTICE_MEDIA_MAX_UPLOAD_BYTES (G_GINT64_CONSTANT(100) * 1024 * 1024)
+
+/**
+ * LATTICE_MEDIA_COMPRESS_MAX_DIMENSION:
+ *
+ * With `media.compress_images`, images wider or taller than this many
+ * pixels are downscaled to fit before upload.
+ */
+#define LATTICE_MEDIA_COMPRESS_MAX_DIMENSION (2560)
+
+/**
+ * LATTICE_MEDIA_MAX_DIMENSION:
+ *
+ * The largest width or height lattice_media_probe_image() accepts.
+ */
+#define LATTICE_MEDIA_MAX_DIMENSION (65535)
+
+gchar *
+lattice_media_sniff_mimetype(
+	GBytes      *data,
+	const gchar *filename
+);
+
+gboolean
+lattice_media_probe_image(
+	GBytes  *data,
+	gchar  **mimetype,
+	guint   *width,
+	guint   *height,
+	GError **error
+);
+
+GBytes *
+lattice_media_strip_metadata(
+	GBytes       *data,
+	const gchar  *mimetype,
+	gboolean     *changed,
+	GError      **error
+);
+
+gboolean
+lattice_media_has_metadata(
+	GBytes      *data,
+	const gchar *mimetype
+);
+
+gboolean
+lattice_media_can_decode(void);
+
+G_END_DECLS
+
+#endif /* LATTICE_MEDIA_H */

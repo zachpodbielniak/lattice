@@ -1,0 +1,58 @@
+#+title: Accounts, tokens and sign-in
+#+description: How lattice keeps tokens and keys out of files, logs and errors, hardens the SSO/OIDC loopback redirect, fails closed on an unsupported proxy and strips metadata from uploads
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+The account layer ([[file:../accounts/index.org][accounts]]) holds the most valuable secrets lattice has before end-to-end encryption lands: the access and refresh tokens (anyone holding one is the user, on every device and room) and the key of the encrypted local store. Each rule below has a test.
+
+* Token handling
+
+| Rule | How | Test |
+|------+-----+------|
+| Tokens live only in the secret store | the =MatrixSession= JSON is written with =matrix_secret_store_store_async()= under (user id, =session=); =accounts.yaml= holds user ids and homeservers only | =/account/password-login=, =/account/oidc=, =/account/sso= search every byte under =$XDG_DATA_HOME=, =$XDG_CONFIG_HOME= and =$XDG_CACHE_HOME= for the access, refresh and login tokens and the password |
+| The store is encrypted with a random key from the secret store | 32 bytes from =matrix_secure_random()= at the first sign-in, kept under =lattice.store-key=; the store is matrix-glib's SQLCipher =MatrixStoreSql= (no unencrypted mode) | =/account/password-login= (key present, 32 bytes, directory 0700) |
+| Files are private | =accounts.yaml= 0600 via =lattice_file_write_atomic()= in a 0700 directory; account directories 0700, named by a hash of the user id | =/account/password-login= |
+| No secret in an error or a log line | errors come from matrix-glib (which never puts a secret in a =GError=) or name what failed; the bridge cuts server messages to one clean line; a wrong password is the server's =M_FORBIDDEN= | =/account/wrong-password= checks the password is not in the message |
+| Passwords, login tokens and redirect URLs are wiped | matrix-glib wipes the password and token it holds; lattice frees loopback URLs, tokens and states with =matrix_secure_free_string()=, passphrases with =lattice_secret_free()= | code review |
+| Sign-out removes the tokens | =POST /logout=, then the =session= secret cleared (and with "delete local data" the store key, the media cache key, the store and the cache) | =/account/logout= |
+| A second sign-in of the same user leaves no stray device | the new session is logged out again and the sign-in refused | =/account/multi-account= |
+| Plugins never see tokens or the store | hooks carry room id, event id, sender, name and body only | =/bridge/plugin-hooks= |
+
+* The loopback redirect (SSO and OIDC)
+
+A browser sign-in ends with the browser being sent to a URL the client chose. lattice listens on the loopback interface (RFC 8252, section 7.3):
+
+- bound to =127.0.0.1= only, on a kernel-chosen port, never a wildcard or IPv6-any address;
+- the path carries 128 random bits (=/sso/<hex>=, =/oidc/<hex>=), so another local program cannot guess where to post;
+- only =GET= with a =Host= header of exactly =127.0.0.1:<port>= is answered (a page served under another name, DNS rebinding included, cannot reach it); anything else is 404 or 405;
+- every redirect is checked before it is used: SSO compares a random 128-bit =state= lattice put into the =redirectUrl= in constant time (=matrix_secure_equal()=) and requires a =loginToken=; OIDC compares the authorization request's =state= in constant time, and matrix-glib checks it again together with the exact redirect URI before the code is exchanged (PKCE S256, and the token's device is verified with =/whoami=);
+- a forged or incomplete redirect gets 400 and the sign-in keeps waiting for the real one; after eight bad requests it fails;
+- one accepted redirect, a timeout (five minutes), a cancellation or freeing the listener ends it; afterwards nothing is answered and the socket is closed;
+- the page it serves is static, =Cache-Control: no-store=, =Referrer-Policy: no-referrer= (the URL holds the token or code), =Content-Security-Policy: default-src 'none'=, and echoes nothing from the request;
+- the URL the browser came back with is handed to matrix-glib and wiped; it is never logged.
+
+Tests: =/account/sso= (wrong state with a valid token refused, missing token refused, a guessed path 404, the right state with a forged token accepted by the listener and refused by the server, the listener closed afterwards, then a good sign-in), =/account/sso-cancel=, =/account/oidc= (forged state refused without a token request, then the real redirect).
+
+* Transport
+
+- TLS verification is matrix-glib's and is never disabled. Plain =http://= is refused for anything but loopback hosts, and for those only with =matrix.allow_insecure_loopback= (=/account/probe=).
+- *Proxy: fail closed.* matrix-glib v0.2.0 has no way to route through a proxy. A user who sets =matrix.proxy= (for example to reach the server only through Tor) must not have lattice connect around it, so with a proxy set every probe, sign-in and restore fails with =LATTICE_ERROR_NOT_SUPPORTED= before a single request (=/account/proxy-fail-closed=). The option takes effect once matrix-glib supports it.
+- Media is fetched only as =mxc://= through matrix-glib's authenticated media API; encrypted attachments are hash-checked before decryption.
+
+* Uploads
+
+With =media.strip_metadata= (default on, security-flagged) every image is stripped before upload: JPEG EXIF (camera, serial, time, GPS), XMP, IPTC and comments; PNG =eXIf=, =tEXt=, =zTXt=, =iTXt=, =tIME= and anything after =IEND=; WebP =EXIF= and =XMP=. Pixels and the colour profile are kept. A JPEG, PNG or WebP that cannot be parsed is *refused*, never uploaded as it was. The type comes from magic bytes; a renamed file is never sent as an image. Tests: =/media/*= (every truncation of a crafted JPEG and PNG), =/bridge/attachment-stripped= (the bytes the mock server received contain neither the GPS text nor the EXIF serial).
+
+* Notifications
+
+Notification text reaches the notification daemon, the lock screen and its logs. The body is set only with =notifications.show_content= (default off) and never for content that is still encrypted; titles are names (one clean line). =/bridge/notifications= pins both.
+
+* Encrypted rooms
+
+Plaintext never goes to an encrypted room: without an encryptor matrix-glib refuses the send and queues nothing, attachments fail before upload, and the row says why (=/bridge/encrypted-refused=, =/bridge/attachment-stripped=). Turning encryption on is irreversible (matrix-glib ignores any attempt to turn it off); frontends warn before calling =lattice_room_enable_encryption_async()=.
+
+* Known limitations
+
+- matrix-glib's =MatrixReactionSummary= keeps the placeholder id of an own reaction after it was sent; the bridge works around it (see [[file:../bridge/index.org][bridge]]).
+- The OIDC client is registered again on every sign-in (its loopback port changes); providers that rate-limit registration may refuse repeated sign-ins.
+- Token refresh for OIDC sessions follows matrix-glib's legacy refresh path when the server reports a soft logout.

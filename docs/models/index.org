@@ -43,6 +43,8 @@ A =GListModel= of =LatticeTimelineItem= for one room.
 | =prepend_event(data)= | back-paginated event at the start |
 | =add_local_echo(data)= | a message being sent: needs a transaction id, has no event id, state =SENDING=; =FALSE= for a missing or reused transaction id |
 | =set_send_state(txn_id, state)= | =FAILED= when sending failed (the frontend offers a retry), or back to =SENDING= |
+| =set_send_failed(txn_id, reason)= | =FAILED= with =send-error= (plain text: why the server or the client refused it) |
+| =remove_local_echo(txn_id)= | the echo of a send that was cancelled or discarded leaves the list (never a confirmed row) |
 | =replace_event(data)= | reload a loaded event in place (an undecryptable event decrypted at last); reactions, receipts and position are kept |
 | =remove_event(event_id)= | the row disappears (not a redaction) |
 | =set_fully_read(event_id)= | the unread marker goes after this event if it is loaded and not the last; =NULL= removes it |
@@ -67,7 +69,7 @@ A =GListModel= of =LatticeTimelineItem= for one room.
 
 ** LatticeTimelineItem
 
-Final, read-only =GObject=. Properties (each with a getter): =event-id= (=NULL= for a pending echo and virtual rows), =txn-id=, =sender-id=, =sender-name= (display name or the user id, control-stripped, plain text — escape it), =avatar-mxc=, =timestamp= (ms), =kind= (=LatticeTimelineItemKind=: =TEXT=, =NOTICE=, =EMOTE=, =IMAGE=, =FILE=, =AUDIO=, =VIDEO=, =STICKER=, =STATE=, =REDACTED=, =ENCRYPTED_UNDECRYPTABLE=, =CALL=, =POLL=, =LOCATION=, =DAY_DIVIDER=, =UNREAD_MARKER=), =body=, =formatted-body= (the *sanitized* HTML when the event had a =formatted_body=, else =NULL=), =markup= (balanced Pango markup, always), =rich-text= (=LatticeRichText=: text and spans for the terminal), =is-own=, =run-start=, =edited=, =big-emoji= (a =TEXT= of 1..5 emoji only), =reply-to=, =reply-preview=, =thread-root=, =reactions= (=GListModel= of =LatticeReaction=), =read-by= (strv), =send-state= (=LatticeSendState=: =SENDING=, =SENT=, =FAILED=), =media-mxc=, =media-mimetype=, =media-size=, =media-width=, =media-height=, =media-blurhash= (only a valid hash), =encrypted=, =verification= (=LatticeVerification=: =NONE=, =VERIFIED=, =UNVERIFIED=, =UNKNOWN_DEVICE=).
+Final, read-only =GObject=. Properties (each with a getter): =event-id= (=NULL= for a pending echo and virtual rows), =txn-id=, =sender-id=, =sender-name= (display name or the user id, control-stripped, plain text — escape it), =avatar-mxc=, =timestamp= (ms), =kind= (=LatticeTimelineItemKind=: =TEXT=, =NOTICE=, =EMOTE=, =IMAGE=, =FILE=, =AUDIO=, =VIDEO=, =STICKER=, =STATE=, =REDACTED=, =ENCRYPTED_UNDECRYPTABLE=, =CALL=, =POLL=, =LOCATION=, =DAY_DIVIDER=, =UNREAD_MARKER=), =body=, =formatted-body= (the *sanitized* HTML when the event had a =formatted_body=, else =NULL=), =markup= (balanced Pango markup, always), =rich-text= (=LatticeRichText=: text and spans for the terminal), =is-own=, =run-start=, =edited=, =big-emoji= (a =TEXT= of 1..5 emoji only), =reply-to=, =reply-preview=, =thread-root=, =reactions= (=GListModel= of =LatticeReaction=), =read-by= (strv), =send-state= (=LatticeSendState=: =SENDING=, =SENT=, =FAILED=), =send-error= (why a =FAILED= message was not sent, or =NULL=), =media-mxc=, =media-mimetype=, =media-size=, =media-width=, =media-height=, =media-blurhash= (only a valid hash), =encrypted=, =verification= (=LatticeVerification=: =NONE=, =VERIFIED=, =UNVERIFIED=, =UNKNOWN_DEVICE=).
 
 The raw, untrusted =formatted_body= never leaves the model: it is sanitized when the item is created or edited (see [[file:../rendering/index.org][rendering]]). An emote is drawn by the frontend as "* name body".
 
@@ -149,6 +151,8 @@ What the composer's actions do in one room; both frontends hand it their text an
 | =_redact(event_id, reason)= | a =REDACTION= of an own message (=can_redact=) |
 | =_retry(txn_id)= | the failed echo back to =SENDING= and out again with the same transaction id, so the server cannot store it twice |
 | =_send_attachment(path)= | a regular file's =IMAGE= / =VIDEO= / =AUDIO= / =FILE= echo (name, MIME type, size) and =outgoing= with the path |
+| =_discard(txn_id)= | an unsent message leaves the timeline; =discard= tells the sync bridge to drop it from its queue |
+| =/join= =/leave= =/invite= =/kick= =/ban= =/unban= =/topic= =/nick= =/createroom= =/dm= =/directory= | =room-command(command, argument)=: the sync bridge runs them (failures as =LatticeAccount::action-failed=), the frontend draws =/directory=; without an account they fail with =NOT_SUPPORTED= |
 | =_send_sticker(sticker)= | a =STICKER= echo with the pack's =mxc://= URL, or the local image as the upload |
 
 Relations are intents only: the timeline changes when the server's echo arrives. Modes: =_set_reply_to(event_id)= (refused for rows that cannot be replied to), =_start_edit(event_id, &text)= and =_start_edit_last(&text)= (Up in an empty composer), =_cancel()= (Escape), =_describe_mode()= for the banner. =_update_completion(completion)= gives =LatticeComposerCompletion= exactly the commands the controller runs.

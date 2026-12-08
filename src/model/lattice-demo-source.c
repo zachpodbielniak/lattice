@@ -23,6 +23,7 @@
  */
 
 #include "lattice.h"
+#include "account/lattice-account-private.h"
 
 #include <string.h>
 
@@ -59,6 +60,7 @@ struct _LatticeDemoSource
 	GHashTable           *room_data;  /* room id -> LatticeRoomData */
 	GHashTable           *timelines;  /* room id -> LatticeTimelineModel */
 	GHashTable           *members;    /* room id -> GListStore of LatticeMember */
+	GHashTable           *details;    /* room id -> offline LatticeRoom, made on demand */
 	guint                 next_event;
 };
 
@@ -379,6 +381,7 @@ lattice_demo_source_dispose(
 	g_clear_pointer(&self->timelines, g_hash_table_unref);
 	g_clear_pointer(&self->members, g_hash_table_unref);
 	g_clear_pointer(&self->room_data, g_hash_table_unref);
+	g_clear_pointer(&self->details, g_hash_table_unref);
 	G_OBJECT_CLASS(lattice_demo_source_parent_class)->dispose(object);
 }
 
@@ -398,6 +401,7 @@ lattice_demo_source_init(
 	                                        (GDestroyNotify)lattice_room_data_free);
 	self->timelines = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->members = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->details = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 }
 
 /**
@@ -502,6 +506,39 @@ lattice_demo_source_get_members(
 	if (room_id == NULL)
 		return NULL;
 	return g_hash_table_lookup(self->members, room_id);
+}
+
+/**
+ * lattice_demo_source_get_room:
+ * @self: a #LatticeDemoSource
+ * @room_id: a demo room id
+ *
+ * The room's details for a settings page: an offline #LatticeRoom whose
+ * actions all fail with %LATTICE_ERROR_NOT_SUPPORTED.
+ *
+ * Returns: (transfer none) (nullable): the room
+ */
+LatticeRoom *
+lattice_demo_source_get_room(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+){
+	LatticeRoom *room;
+	LatticeRoomData *data;
+
+	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
+	if (room_id == NULL)
+		return NULL;
+	room = g_hash_table_lookup(self->details, room_id);
+	if (room != NULL)
+		return room;
+	data = g_hash_table_lookup(self->room_data, room_id);
+	if (data == NULL)
+		return NULL;
+	room = lattice_room_new_offline_internal(data->room_id, data->name, data->canonical_alias, data->topic,
+	                                         data->flags, g_hash_table_lookup(self->members, room_id));
+	g_hash_table_insert(self->details, g_strdup(room_id), room);
+	return room;
 }
 
 /* ── the pretend server ──────────────────────────────────────────────── */

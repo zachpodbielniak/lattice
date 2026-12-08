@@ -1,0 +1,36 @@
+ lattice                    │
+ / filter rooms             │
+                            │
+ No rooms yet               │
+ Try: lattice --demo        │
+                            │
+                            │
+                            │
+                            │
+
+                        lattice — sign in to Matrix
+
+                        Your homeserver: a server name, a user id or an https:// address.
+
+                        Homeserver   matrix.org_
+
+
+
+
+
+
+
+
+
+
+                        Enter continue · Esc back · ^C quit
+
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │  Open a room to write
+ not signed in │ Not signed in │ no room │ System                                                       NORMAL · ? help

@@ -150,6 +150,11 @@ lattice_timeline_item_get_send_state(
 );
 
 const gchar *
+lattice_timeline_item_get_send_error(
+	LatticeTimelineItem *self
+);
+
+const gchar *
 lattice_timeline_item_get_media_mxc(
 	LatticeTimelineItem *self
 );

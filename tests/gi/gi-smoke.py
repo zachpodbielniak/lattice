@@ -105,3 +105,35 @@ app2 = Lattice.App.new(None)
 app2.activate_demo()
 print("app demo:", app2.get_demo(), app2.get_sync_state().value_nick, app2.get_account_label(),
       app2.get_chat_controller(Lattice.DEMO_ROOM_ID).get_room_id())
+# M1: accounts as a binding sees them (no network: an empty manager with
+# in-memory secrets), the offline room of the demo, room commands, the
+# schema helpers settings pages use, and metadata stripping on bytes.
+from gi.repository import GLib
+mgr = app2.get_accounts()
+mgr.use_memory_secrets()
+print("accounts:", mgr.get_accounts().get_n_items(), mgr.get_active(), mgr.get_data_dir() is not None)
+assert mgr.get_secret_store() is not None
+try:
+    mgr.new_account("http://example.org")
+    raise AssertionError("plain http to a remote host must be refused")
+except GLib.Error as e:
+    print("refused:", e.domain)
+acct = mgr.new_account("https://matrix.example.org")
+print("new account:", acct.get_homeserver(), acct.get_signed_in(), acct.get_sync_state().value_nick,
+      acct.get_rooms().get_n_items())
+droom = app2.get_room(Lattice.DEMO_ROOM_ID)
+print("demo room:", droom.get_display_name(), droom.get_join_rule().value_nick, droom.get_encrypted(),
+      droom.can(Lattice.RoomPermission.KICK), droom.get_members().get_n_items())
+seen = []
+ctl.connect("room-command", lambda c, cmd, arg: seen.append((cmd, arg)) or True)
+ok, feedback = ctl.send_text("/topic hello there")
+print("room command:", ok, seen)
+assert seen == [("topic", "hello there")]
+opt = Lattice.Config.schema_lookup("security.send_read_receipts")
+print("schema:", opt.get_title(), opt.get_section(), Lattice.Config.schema_lookup("ui.time_format").get_choices())
+assert opt.get_title() == "Send read receipts" and opt.get_section() == "security"
+png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00" + b"\x00" * 4
+       + b"\x00\x00\x00\x07tEXtGPS 52N" + b"\x00" * 4 + b"\x00\x00\x00\x00IEND\xaeB`\x82")
+clean, changed = Lattice.media_strip_metadata(GLib.Bytes.new(png), None)
+print("strip:", changed, b"GPS" in clean.get_data(), Lattice.media_sniff_mimetype(clean, "x.txt"))
+assert changed and b"GPS" not in clean.get_data()

@@ -16,7 +16,9 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 
 - Secrets (access and refresh tokens, passwords, device and room keys, the store key, recovery keys and passphrases) never appear in config files, logs, `GError` messages, notifications, window titles, toasts or screenshots. The schema enforces the config side by design: there is no option that can hold a secret, and none may be added.
 - Notification text is a leak path for decrypted content: `notifications.show_content` defaults to `false`, so plaintext never reaches the notification daemon, the lock screen or its logs unless the user opts in.
-- Secret storage is libsecret by default (`security.secret_backend: libsecret`), or a start-up passphrase (`passphrase`) on keyring-less systems. The encrypted local store (SQLCipher via orm-glib) is matrix-glib's; lattice never opens a second, unencrypted store of message content.
+- Secret storage is libsecret by default (`security.secret_backend: libsecret`), or a start-up passphrase (`passphrase`, asked through the frontend's `LatticeSecretPrompt`) on keyring-less systems. Access and refresh tokens and the store key live only there; `accounts.yaml` holds user ids and homeservers. The encrypted local store (SQLCipher via orm-glib) is matrix-glib's, keyed with 32 random bytes from the secret store; lattice never opens a second, unencrypted store of message content. Tests search every file lattice wrote for the tokens; keep them passing.
+- The SSO/OIDC loopback redirect listener (`src/account/lattice-loopback.c`) binds 127.0.0.1 only, uses a random path, accepts only `GET` with the exact `Host`, checks the state in constant time and closes after one accepted redirect. Never loosen any of these. A configured `matrix.proxy` that cannot be honoured blocks connecting (fail closed); never "fall back" to a direct connection.
+- Uploads go through `src/media/` (`media.strip_metadata`): an image that cannot be parsed is refused, never uploaded with its metadata.
 - Logs never contain tokens, keys or message content, at any `logging.level`, including `debug` and `-DLATTICE_DEBUG` builds.
 
 ### Secure defaults
@@ -54,6 +56,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 
 ### Tests are hermetic
 
+- Account and bridge tests run a real `MatrixClient` against matrix-glib's in-process mock homeserver on 127.0.0.1 (`tests/lattice-test-homeserver.h`, which includes `deps/matrix-glib/tests/mock-homeserver.c`); tests may include matrix-glib headers (`clients/` may not). Never point a test at a real homeserver.
 - `make tests` runs every test binary under `env -i` with a private `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_CONFIG_DIRS`, `XDG_RUNTIME_DIR` and `TMPDIR` per binary, no `DISPLAY`, no `WAYLAND_DISPLAY`, no session bus, and `G_DEBUG=fatal-criticals`. A test must never touch the developer's real config, keyring, display or network. Backends in tests are fakes.
 - Changes to config parsing, theme parsing, the sanitizer, plugin sandboxing or anything else that reads untrusted input need negative tests (malformed, oversized, binary, wrong-type, out-of-range input), not only happy paths.
 
@@ -105,7 +108,7 @@ make run ARGS="--backend tui"            # interactive use only, on YOUR display
 make help
 ```
 
-- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
+- Options: `GTK=0|1`, `TUI=0|1` (auto-detected from pkg-config), `GIR=0|1` (auto-detected; forced off under sanitizers), `PIXBUF=0|1` (gdk-pixbuf image decoding for uploads: BlurHash, compression; auto), `LUA=0|1` (LuaJIT plugins, auto), `SUET=0|1` (Tallow plugins on suet: builds `deps/tallow`, needs libffi, gmodule-2.0, girepository-2.0; auto), `ARCHIVE=0|1` (`.zip` sticker import through libarchive, auto), `DEBUG=1`, `ASAN=1`, `UBSAN=1`, `PREFIX=/path`. A build without a runtime keeps the API and refuses such plugins with `LATTICE_ERROR_NOT_SUPPORTED`; tests skip what is compiled out.
 - Output goes to `build/release/` or `build/debug/`. Objects rebuild when flags change (`.build-flags` stamp), so switching `ASAN`, `GTK` or `TUI` is safe.
 - Dependencies under `deps/` are always built release with sanitizers off.
 - `install-deps` and `list-deps` are dispatched before `config.mk` runs `pkg-config`, so they work on a machine with nothing installed. On an immutable host (Silverblue, Immutablue, Hyacinth Macaw) use `make list-deps` and add the packages to the image build; a transient `bootc usr-overlay` is only ever run with the user's explicit consent.
@@ -125,9 +128,16 @@ src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
 src/render/                  LatticeRichText, HTML sanitizer, Markdown, text helpers, BlurHash, emoji (table generated)
 src/model/                   timeline and room list models, runs, LatticeFollow, completion, LatticeDraftStore,
                              LatticeChatController (what Send does), LatticeMember, LatticeDemoSource (offline demo)
+src/media/                   lattice-media: type sniffing, EXIF/GPS stripping, upload preparation (gdk-pixbuf optional)
+src/account/                 LatticeAccount, LatticeAccountManager, LatticeRoom, LatticeHomeserver, LatticeNotifier,
+                             LatticeSecretPrompt, the SSO/OIDC loopback listener (lattice-loopback.c, private)
+src/bridge/                  LatticeMatrixBridge (private): MatrixRoomList/MatrixTimeline -> lattice models, outgoing
+                             -> matrix-glib; lattice-event-convert.c: MatrixEvent -> LatticeEventData
 clients/main.c               the `lattice` entry point: options (--demo), config load, backend registration
-clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer}.c
-clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images}.c
+clients/gtk/                 LatticeGtkBackend (GTK4 + libadwaita): lattice-gtk-{backend,sidebar,chat,timeline,composer,
+                             accounts,login,room-settings,directory,prefs}.c
+clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,text,rooms,timeline,composer,images,
+                             account,overlay}.c
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
 tools/lattice-headless.sh    runs a command on a private headless Wayland display
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
@@ -139,11 +149,13 @@ data/plugins/examples/       example plugins: hello-lua, hello-tallow, shout
 data/stickers/examples/      an example local sticker pack
 data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
 tests/test-*.c               GTest suites (picked up automatically)
+tests/lattice-test-homeserver.h  the scripted mock homeserver (on matrix-glib's tests/mock-homeserver.c)
+tests/fixtures/              sync fixtures for the bridge tests
 docs/                        org-mode documentation
 deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm-glib
 ```
 
-- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry`, the active `LatticeTheme`, the `LatticePluginManager` and the `LatticeStickerStore` (both lazy), the room list, one `LatticeChatController` per room and the `LatticeDraftStore`, and will own accounts as they land; until then `lattice_app_activate_demo()` (`--demo`, `LATTICE_DEMO=1`) installs the offline demo account. Frontends send only through `LatticeChatController`; its `::outgoing` signal is what the sync bridge will implement. A frontend receives one `LatticeApp` in `run()` and never constructs these itself. Plugin effects leave through `LatticeApp::plugin-send-message` and `::plugin-notification`; the sync layer connects to the former.
+- **LatticeApp** owns the `LatticeConfig`, the `LatticeBackendRegistry`, the active `LatticeTheme`, the `LatticePluginManager` and the `LatticeStickerStore` (both lazy), one `LatticeChatController` per account and room, the `LatticeDraftStore` and the `LatticeAccountManager` (accounts, the active one, the secret store, `accounts.yaml`); `lattice_app_activate_demo()` (`--demo`, `LATTICE_DEMO=1`) installs the offline demo account instead. Frontends send only through `LatticeChatController`; its `::outgoing`, `::discard` and `::room-command` go to the active account's `LatticeMatrixBridge` (`src/bridge/`), which also feeds the models from matrix-glib. A frontend receives one `LatticeApp` in `run()`, never constructs these itself, implements `LatticeNotifier` and `LatticeSecretPrompt`, calls `lattice_account_manager_load_async()` once up, and rebinds its room list on `LatticeApp::rooms-changed`. Plugin effects leave through `LatticeApp::plugin-send-message` (sent from the account that has the room) and `::plugin-notification`. Details: `docs/accounts/index.org`, `docs/bridge/index.org`.
 - **matrix-glib** is built from `deps/matrix-glib` with `ORM_GLIB_DIR` pointing at `deps/orm-glib`, so the process has exactly one orm-glib. It stays a shared library (`libmatrix-glib-1.0.so.0`, copied beside our outputs and found through `$ORIGIN`) so the Matrix GTypes are registered once per process even when a consumer of liblattice also uses matrix-glib.
 - **yaml-glib** is linked statically and privately (`-Wl,--exclude-libs,libyaml-glib-1.0.a`): it is an implementation detail of config parsing and never clashes with a consumer's own copy.
 - **tallow** (`SUET=1`) is built as two static archives: the suet VM, and the Tallow runtime linked `--whole-archive` and exported (never `--exclude-libs`), because suet resolves runtime functions through `g_module_open(NULL)` and a process must hold exactly one runtime. Its standard library is read at run time from `$(DATADIR)/lattice/tallow-std` (installed) or `deps/tallow/std`.
@@ -229,7 +241,7 @@ One bump per landing, the highest kind it contains: a run of commits that lands 
   ```
 
 - Tag only a commit whose `config.mk` matches the tag, after its build and tests pass. **Never move or delete a pushed tag**; a broken release is fixed by the next micro.
-- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.0.1`, `deps/orm-glib` `v0.2.1`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
+- **Submodules are pinned to tags** and bumped deliberately, one dependency per commit, as `build(deps): matrix-glib vX.Y.Z -- why`, with the full release gate run against the new pin before it lands. Current pins: `deps/matrix-glib` `v0.2.0`, `deps/orm-glib` `v0.2.1`, `deps/tallow` `v0.37.0`; `deps/yaml-glib` is pinned to an untagged master commit until yaml-glib tags a release. `make check-submodules` warns when a checkout drifts from the recorded commit.
 - **Upstream first.** A change lattice needs in matrix-glib (or tallow, yaml-glib, orm-glib) lands there first, following that project's rules, is tagged there, and is then pinned here. Never patch a submodule in place.
 - A version bump is always pushed together with its tag. Anything else still waits for the user to ask.
 

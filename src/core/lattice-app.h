@@ -169,6 +169,65 @@ lattice_app_get_drafts(
 	LatticeApp *self
 );
 
+LatticeAccountManager *
+lattice_app_get_accounts(
+	LatticeApp *self
+);
+
+LatticeAccount *
+lattice_app_get_active_account(
+	LatticeApp *self
+);
+
+void
+lattice_app_set_notifier(
+	LatticeApp      *self,
+	LatticeNotifier *notifier
+);
+
+LatticeRoom *
+lattice_app_get_room(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+void
+lattice_app_open_room(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+void
+lattice_app_mark_read(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+void
+lattice_app_set_typing(
+	LatticeApp  *self,
+	const gchar *room_id,
+	gboolean     typing
+);
+
+gchar *
+lattice_app_get_typing_label(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+gboolean
+lattice_app_can_load_older(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
+void
+lattice_app_load_older(
+	LatticeApp  *self,
+	const gchar *room_id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_APP_H */

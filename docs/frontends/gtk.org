@@ -16,7 +16,12 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-sidebar.c= | the room list |
 | =lattice-gtk-chat.c= | the conversation: header, transcript, following the bottom, the message menu, view source |
 | =lattice-gtk-timeline.c= | the transcript's row factory: one row per =LatticeTimelineItem= |
-| =lattice-gtk-composer.c= | the composer: banner, completion, attachments, emoji, stickers, sending, drafts |
+| =lattice-gtk-composer.c= | the composer: banner, completion, attachments, emoji, stickers, sending, drafts, typing notifications |
+| =lattice-gtk-accounts.c= | accounts: start-up loading, the =LatticeNotifier= (=GNotification=) and =LatticeSecretPrompt= (passphrase alert) implementations, the account switcher, profile, sign-out, following the active account |
+| =lattice-gtk-login.c= | the sign-in dialog: homeserver, password, SSO, OIDC |
+| =lattice-gtk-room-settings.c= | room details, settings and members; the invitation bar |
+| =lattice-gtk-directory.c= | the public room directory, new room, direct chat and join dialogs |
+| =lattice-gtk-prefs.c= | the preferences dialog, built from the configuration schema |
 
 * Layout
 
@@ -28,11 +33,60 @@ An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the room list as the
 - Each row: an =AdwAvatar= (initials and colour from the name), the name (bold while unread), a person icon for DMs, a lock for encrypted rooms, the activity time (=lattice_text_activity_label()=: a time today, else "Yesterday", a weekday, a date), the last-message preview, and a pill: the mention count in red (=.lattice-unread-badge.highlight=), else the unread count, or an "Invite" tag. Every string is set as plain text.
 - The search entry calls =lattice_room_list_model_set_filter_text()=; Enter opens the first match.
 - Choosing a row opens the room (=::notify::selected=, which arrow keys drive too). After the list reorders (a room moved up with new activity), the selection is put back on the open room without reopening it.
-- The sidebar title shows the sync state (=lattice_sync_state_get_label()=), with the account (=lattice_app_get_account_label()=) as its tooltip.
+- The sidebar title shows the active account's sync state (=lattice_sync_state_get_label()=) and, after it, the account's error (=LatticeAccount:error=, plain text), with the account (=lattice_app_get_account_label()=) as its tooltip.
+- The list is rebound on =LatticeApp::rooms-changed= (the demo activating, a sign-in or sign-out, another account becoming active) and on =notify::active-account=; the open room closes when it leaves the list (left, forgotten, other account). The "No rooms yet" page shows while the list is empty.
+
+** Accounts
+
+- *Start-up.* Outside the demo, =on_activate= gives the library a =LatticeNotifier= (=lattice_app_set_notifier()=) and a =LatticeSecretPrompt= (=lattice_account_manager_set_secret_prompt()=), then calls =lattice_account_manager_load_async()=: stored accounts are restored and start syncing; a failure (an unreadable list, a locked store, a refused passphrase) is a toast.
+- *Passphrase prompt.* With =security.secret_backend: passphrase= the library asks through an =AdwAlertDialog= with a password entry (two, which must match, when the store is new). The passphrase goes straight back to the library, which wipes it; the entries are cleared.
+- *Notifications.* =GNotification= through =g_application_send_notification()=, one id per account and room (withdrawn when the library marks the room read). Title and body are the library's plain text; a =NULL= body (=notifications.show_content= off, or content that may not be shown) becomes "New message". Mentions and highlights are high priority. Nothing is shown when the user is looking at that room in the focused window. Activating a notification opens the room (=app.open-room=).
+- *Account switcher.* A menu button at the start of the sidebar header. Its popover (plain buttons, rebuilt each time it opens) lists every account with avatar, display name and user id (or its error), the active one checked; clicking one calls =lattice_account_manager_set_active()=. Then: Add account (the sign-in dialog), Profile, New room, Start a direct chat, Join a room, Explore public rooms, Sign out.
+- *Sign out.* An alert names the account; a check box also deletes the account's local store, media cache and keys. =lattice_account_logout_async()=.
+- *Profile.* Display name (applied with the entry's apply button) and avatar (=GtkFileDialog=; the library strips metadata before upload).
+- *Account signals.* =LatticeAccount::typing-changed= updates the header subtitle, =::action-failed= is a toast, =::room-joined= (after =/join=, =/createroom=, =/dm=) opens the room once the list shows it.
+
+** Signing in
+
+The welcome page's "Sign in" button and the switcher's "Add account" open an =AdwDialog= around an =AdwNavigationView=:
+
+1. *Homeserver.* An entry (default =matrix.org=) for a server name, a Matrix ID or an address; Continue calls =lattice_account_manager_probe_async()= (discovery, login flows, OAuth 2.0 metadata) with a spinner; the library's error is shown under the form.
+2. *Method.* Exactly what the =LatticeHomeserver= offers: a password form (user, password; =lattice_account_manager_new_account()= then =lattice_account_login_password_async()=; the password entry is cleared at once), "Continue with single sign-on" (=lattice_account_login_sso_async()=), "Continue with your account provider (OIDC)" (=lattice_account_login_oidc_async()=), or a note that nothing usable is offered.
+3. *Browser.* For SSO and OIDC, =LatticeAccount::open-uri= opens the address with =GtkUriLauncher=; the page shows it as selectable text with "Open again" and Cancel (one =GCancellable= per dialog; closing the dialog cancels too). The library's loopback listener completes the sign-in when the browser comes back.
+
+On success the dialog closes with a toast; on failure the method page shows the library's message.
+
+[[file:../screenshots/gtk-login.png]]
+
+** Room settings
+
+The gear button in the conversation header opens an =AdwPreferencesDialog= for =lattice_app_get_room()= (the demo's rooms are offline =LatticeRoom= objects: everything is shown, every change fails with a toast):
+
+- *General.* Name and topic (entry rows, applied with their apply buttons), avatar (=GtkFileDialog=); *Privacy*: end-to-end encryption (turning it on asks first: it cannot be undone, and this version cannot send encrypted messages yet), who can join (anyone, invited people, anyone can ask), who can read the history, guests; the address and room id (selectable); Leave room (confirmed).
+- *Members.* Invite by user id; a row per member (=lattice_room_get_members()=, at most 200 drawn) with avatar, name, user id and role (admin, moderator, invited, banned), and a menu of what the user may do to them: make admin, moderator or regular member, remove, ban, unban. Rows rebuild when the member list changes.
+
+Every row the user may not change is insensitive (=lattice_room_can()=); every change is the matching =lattice_room_*_async()= and a failure is a toast. Names, topics and ids are plain text.
+
+[[file:../screenshots/gtk-room-settings.png]]
+
+** Invitations
+
+A room with =LATTICE_ROOM_FLAGS_INVITE= shows a bar instead of the composer: Accept (=lattice_room_accept_invite_async()=) or Decline (=lattice_room_decline_invite_async()=).
+
+** Directory, new rooms, direct chats
+
+- *Explore public rooms* (switcher, or =/directory [search]=, which the frontend handles through =LatticeChatController::room-command=): a search over =lattice_account_query_directory_async()=, a row per =LatticePublicRoom= (name, address, members, topic; plain text) with Join, and More while the server has another page.
+- *New room*: name, topic, public, end-to-end encryption (with the same note), people to invite; =lattice_account_create_room_async()=.
+- *Start a direct chat*: a user id; =lattice_account_create_dm_async()=.
+- *Join a room*: an address or id; =lattice_account_join_room_async()=.
+
+A room created or joined is opened once it reaches the room list.
 
 ** Header
 
-=AdwWindowTitle= with the room's name and topic (or alias), and a green lock (=.lattice-encrypted-badge=) for encrypted rooms.
+=AdwWindowTitle= with the room's name and topic (or alias), replaced by "Alice is typing…" (=lattice_app_get_typing_label()=, with =ui.show_typing=) while someone types; a green lock (=.lattice-encrypted-badge=) for encrypted rooms; and a gear button for the room settings.
+
+Opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook and the read marker); new messages arriving while the room is visible at the bottom of the focused window call =lattice_app_mark_read()=. Scrolling to the top by hand calls =lattice_app_load_older()= (back-pagination; older rows appear at the start).
 
 ** Transcript (=LatticeTimelineModel=)
 
@@ -69,6 +123,8 @@ The conversation reports the three events =LatticeFollow= asks for and scrolls w
 - Attachments: =GtkFileDialog= (several files); each shows as a chip with its name and size and a remove button; Send queues each with =lattice_chat_controller_send_attachment()=.
 - Stickers: the picker lists every pack of =lattice_app_get_stickers()= with thumbnails decoded at 64 px; a click sends with =lattice_chat_controller_send_sticker()=.
 - Send hands the text to =lattice_chat_controller_send_text()=: on =TRUE= the composer clears and any feedback (a command's output, "Markdown is off in this room") is a toast; on =FALSE= the text stays and the error is a toast (unknown command, a plugin veto, too long, nothing to send).
+- Typing: every edit calls =lattice_app_set_typing()= (=TRUE= while there is text, =FALSE= when emptied or sent); the library debounces and honours =security.send_typing=.
+- A message that failed to send shows the library's reason (=LatticeTimelineItem:send-error=) with Retry (=lattice_chat_controller_retry()=) and Discard (=lattice_chat_controller_discard()=).
 - Drafts: the text is kept per room in =lattice_app_get_drafts()= and saved when another room opens and when the window closes (an edit in progress is not a draft).
 
 * Keys
@@ -88,6 +144,18 @@ The conversation reports the three events =LatticeFollow= asks for and scrolls w
 
 The main menu's "Keyboard Shortcuts" lists them.
 
+* Preferences
+
+=Ctrl+,= opens an =AdwPreferencesDialog= built from the schema (=lattice_config_schema_get_n_options()=, =lattice_config_schema_get_option()=), so every option the config file has is editable:
+
+- one page per top-level section (Interface, Composer, Notifications, Network, Privacy, Media, Plugins, Stickers, Logging), one group per section and sub-section (=ui.tui=), described by the section's documentation; the interface group says where the config is saved (as =~/...=);
+- a row per option, titled by =lattice_config_option_get_title()= and subtitled by =lattice_config_option_get_summary()= (plus "(applies after restart)" for =RESTART= options): booleans are =AdwSwitchRow=, ints =AdwSpinRow= with the schema's range, enums =AdwComboRow= of =lattice_config_option_get_choices()=, strings =AdwEntryRow= applied with their apply button (the documentation is the tooltip), string lists an =AdwExpanderRow= with a row per entry (remove button) and an entry row that adds one;
+- =ui.theme= stays a combo of the known themes (=lattice_app_set_theme()=).
+
+Every change goes through =lattice_config_set_*()= and is saved at once (=lattice_config_save()=). When =lattice_config_needs_confirmation()= says a change loosens a security default, an alert ("Lower a privacy protection?", with the option's documentation) asks first; "Keep protected" puts the row back to the stored value. A value the library refuses is a toast and the row is put back.
+
+[[file:../screenshots/gtk-preferences-all.png]]
+
 * Theming
 
 The structural CSS is =lattice_theme_get_structure_css()=, written in named colours only, so every palette applies. It also defines fallbacks for lattice's own colour names (=lattice_bubble_own_bg= from =accent_bg_color=, and so on) so the =system= theme, which emits no palette, still styles bubbles and links. Sender name colours =.lattice-sender.hue-0= to =hue-7= are derived from the palette (accent, success, warning, error, link and mixes), matching the terminal frontend's colour slots. Classes used by the chat: =.lattice-transcript=, =.lattice-bubble= (=.own=, =.cont=, =.sending=, =.failed=), =.lattice-sender=, =.lattice-time=, =.lattice-day-divider=, =.lattice-unread-marker=, =.lattice-state-event=, =.lattice-body=, =.lattice-emote=, =.lattice-notice=, =.lattice-big-emoji=, =.lattice-deleted=, =.lattice-undecryptable=, =.lattice-reply-quote=, =.lattice-media=, =.lattice-media-badge=, =.lattice-file-card=, =.lattice-meta=, =.lattice-failed=, =.lattice-reaction= (=.mine=), =.lattice-unverified-badge=, =.lattice-encrypted-badge=, =.lattice-jump-pill=, =.lattice-room-row= (=.unread=, =.invite=), =.lattice-unread-badge= (=.highlight=), =.lattice-invite-badge=, =.lattice-composer=, =.lattice-composer-banner=, =.lattice-completion=, =.lattice-completion-active=, =.lattice-attachment-chip=. Override any of them in =~/.config/lattice/style.css=.
@@ -96,7 +164,7 @@ Changing =ui.compact=, =ui.chat_width=, =ui.show_avatars=, =ui.show_read_receipt
 
 * Screenshots
 
-Rendered by =make screenshots= on a private headless display, never on a live session ([[file:../development/screenshots.org][screenshots.org]]): the demo with =catppuccin-mocha=, with =catppuccin-latte= and in compact mode.
+Rendered by =make screenshots= on a private headless display, never on a live session ([[file:../development/screenshots.org][screenshots.org]]): the demo with =catppuccin-mocha=, with =catppuccin-latte= and in compact mode, the sign-in dialog, the demo's room settings and the schema-built preferences. Environment knobs (only under =tools/lattice-headless.sh=): =LATTICE_SCREENSHOT=/path.png=, =LATTICE_SCREENSHOT_SIZE=WxH=, =LATTICE_SCREENSHOT_PREFS=1= (with =LATTICE_SCREENSHOT_PREFS_PAGE=<section>= to pick the page), =LATTICE_SCREENSHOT_LOGIN=1= (the sign-in dialog on its first page; no network) and =LATTICE_SCREENSHOT_ROOM_SETTINGS=1= (the open room's settings; with =--demo=).
 
 [[file:../screenshots/gtk-chat-demo-latte.png]]
 
@@ -104,4 +172,4 @@ Rendered by =make screenshots= on a private headless display, never on a live se
 
 * Not yet
 
-Media are placeholders until the authenticated =mxc= download path (M1); there is no external editor (=composer.editor=), spellcheck, typing notifications or threads view yet; the sticker picker lists local packs only (room packs arrive with sync).
+Media are BlurHash placeholders: the library's authenticated download (=lattice_account_download_media_async()=) is not drawn yet; there is no external editor (=composer.editor=), spellcheck or threads view yet; the sticker picker lists local packs only (room packs arrive with sync). Identity-provider choice for SSO (one button for the server's default), restricted join rules and a full power-level editor are not offered. Device verification, key backup and the rest of the end-to-end encryption UX wait for matrix-glib M2.

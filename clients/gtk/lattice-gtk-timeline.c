@@ -545,6 +545,20 @@ on_retry_clicked(
 		lattice_gtk_toast(chat->backend, error->message);
 }
 
+static void
+on_discard_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+	g_autoptr(GError) error = NULL;
+
+	chat = user_data;
+	if (chat->controller != NULL &&
+	    !lattice_chat_controller_discard(chat->controller, g_object_get_data(G_OBJECT(button), "lattice-txn"), &error))
+		lattice_gtk_toast(chat->backend, error->message);
+}
+
 /*
  * meta_line:
  *
@@ -599,15 +613,29 @@ meta_line(
 	case LATTICE_SEND_STATE_FAILED:
 	{
 		GtkWidget *retry = gtk_button_new_with_label("Retry");
+		GtkWidget *discard = gtk_button_new_with_label("Discard");
+		GtkWidget *why;
+		const gchar *reason = lattice_timeline_item_get_send_error(item);
 
+		/* the library's reason (plain text, no secrets); long ones ellipsize */
 		gtk_box_append(GTK_BOX(line), gtk_image_new_from_icon_name("dialog-error-symbolic"));
-		gtk_box_append(GTK_BOX(line), caption("Not sent", "lattice-failed"));
+		why = caption(reason != NULL ? reason : "Not sent", "lattice-failed");
+		gtk_label_set_ellipsize(GTK_LABEL(why), PANGO_ELLIPSIZE_END);
+		gtk_label_set_max_width_chars(GTK_LABEL(why), 60);
+		gtk_widget_set_tooltip_text(why, reason != NULL ? reason : "Not sent");
+		gtk_box_append(GTK_BOX(line), why);
 		gtk_widget_add_css_class(retry, "flat");
 		gtk_widget_add_css_class(retry, "small");
 		g_object_set_data_full(G_OBJECT(retry), "lattice-txn", g_strdup(lattice_timeline_item_get_txn_id(item)),
 		                       g_free);
 		g_signal_connect(retry, "clicked", G_CALLBACK(on_retry_clicked), chat);
 		gtk_box_append(GTK_BOX(line), retry);
+		gtk_widget_add_css_class(discard, "flat");
+		gtk_widget_add_css_class(discard, "small");
+		g_object_set_data_full(G_OBJECT(discard), "lattice-txn", g_strdup(lattice_timeline_item_get_txn_id(item)),
+		                       g_free);
+		g_signal_connect(discard, "clicked", G_CALLBACK(on_discard_clicked), chat);
+		gtk_box_append(GTK_BOX(line), discard);
 		gtk_widget_add_css_class(line, "lattice-failed");
 		any = TRUE;
 		break;

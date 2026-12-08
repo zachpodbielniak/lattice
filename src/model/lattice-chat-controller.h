@@ -164,6 +164,13 @@ lattice_chat_controller_retry(
 );
 
 gboolean
+lattice_chat_controller_discard(
+	LatticeChatController  *self,
+	const gchar            *txn_id,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_send_attachment(
 	LatticeChatController  *self,
 	const gchar            *path,

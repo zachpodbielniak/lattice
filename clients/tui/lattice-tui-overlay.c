@@ -1,0 +1,873 @@
+/* lattice-tui-overlay.c - room info, the room directory and the settings
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The overlays that are not about accounts (lattice-tui-account.c has
+ * those), one at a time over the panes:
+ *
+ *   room info   LatticeRoom's details (works on the demo's offline
+ *               rooms) and its members with power levels; changes go
+ *               through the slash commands (/topic, /invite, /kick ...)
+ *   directory   the public room directory: a search line and the
+ *               results; Enter joins (lattice_account_join_room_async)
+ *   settings    every non-section schema option, grouped by section,
+ *               edited through LatticeConfig: booleans toggle, enums
+ *               cycle, the rest open a line editor.  Loosening a
+ *               SECURITY option asks "y/n" first
+ *               (lattice_config_needs_confirmation()).
+ *
+ * Every string from the network goes through lattice_tui_draw_text(),
+ * which drops control characters.
+ */
+
+#include "lattice-tui-private.h"
+
+#include <string.h>
+
+#define EDIT_MAX (4096)
+
+static gboolean
+is_enter(
+	wint_t   ch,
+	gboolean function_key
+){
+	return (function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n'));
+}
+
+static gboolean
+is_down(
+	wint_t   ch,
+	gboolean function_key
+){
+	return (function_key && ch == KEY_DOWN) || (!function_key && ch == 'j');
+}
+
+static gboolean
+is_up(
+	wint_t   ch,
+	gboolean function_key
+){
+	return (function_key && ch == KEY_UP) || (!function_key && ch == 'k');
+}
+
+static void
+set_ov_status(
+	LatticeTuiBackend *self,
+	const gchar       *text
+){
+	g_free(self->ov_status);
+	self->ov_status = g_strdup(text);
+	lattice_tui_queue_redraw(self);
+}
+
+/*
+ * lattice_tui_overlay_open:
+ *
+ * Shows @overlay from its first row, with no edit or question pending.
+ */
+void
+lattice_tui_overlay_open(
+	LatticeTuiBackend *self,
+	TuiOverlay         overlay
+){
+	self->overlay = overlay;
+	self->ov_sel = 0;
+	self->ov_top = 0;
+	self->ov_editing = FALSE;
+	g_string_truncate(self->ov_edit, 0);
+	g_clear_pointer(&self->ov_status, g_free);
+	g_clear_pointer(&self->ov_confirm, g_free);
+	lattice_tui_queue_redraw(self);
+}
+
+void
+lattice_tui_overlay_close(
+	LatticeTuiBackend *self
+){
+	self->overlay = TUI_OVERLAY_NONE;
+	self->ov_editing = FALSE;
+	g_clear_pointer(&self->ov_confirm, g_free);
+	g_clear_pointer(&self->ov_pending_key, g_free);
+	g_clear_pointer(&self->ov_pending_value, g_free);
+	lattice_tui_queue_redraw(self);
+}
+
+/* ── room info ───────────────────────────────────────────────────────── */
+
+static const gchar *
+join_rule_label(
+	LatticeJoinRule rule
+){
+	switch (rule)
+	{
+	case LATTICE_JOIN_RULE_PUBLIC: return "anyone";
+	case LATTICE_JOIN_RULE_INVITE: return "invited people";
+	case LATTICE_JOIN_RULE_KNOCK: return "invited people; others may ask";
+	case LATTICE_JOIN_RULE_RESTRICTED: return "members of certain spaces";
+	case LATTICE_JOIN_RULE_KNOCK_RESTRICTED: return "members of certain spaces; others may ask";
+	case LATTICE_JOIN_RULE_PRIVATE: return "private";
+	case LATTICE_JOIN_RULE_UNKNOWN:
+	default: return "unknown";
+	}
+}
+
+static const gchar *
+history_label(
+	LatticeHistoryVisibility visibility
+){
+	switch (visibility)
+	{
+	case LATTICE_HISTORY_VISIBILITY_INVITED: return "members, since they were invited";
+	case LATTICE_HISTORY_VISIBILITY_JOINED: return "members, since they joined";
+	case LATTICE_HISTORY_VISIBILITY_WORLD_READABLE: return "anyone";
+	case LATTICE_HISTORY_VISIBILITY_SHARED:
+	default: return "members (all of it)";
+	}
+}
+
+static const gchar *
+membership_label(
+	LatticeMembership membership
+){
+	switch (membership)
+	{
+	case LATTICE_MEMBERSHIP_JOIN: return "joined";
+	case LATTICE_MEMBERSHIP_INVITE: return "invited";
+	case LATTICE_MEMBERSHIP_LEAVE: return "left";
+	case LATTICE_MEMBERSHIP_BAN: return "banned";
+	case LATTICE_MEMBERSHIP_KNOCK: return "asked to join";
+	case LATTICE_MEMBERSHIP_NONE:
+	default: return "not a member";
+	}
+}
+
+static gchar *
+power_label(
+	gint64 level
+){
+	if (level >= 100)
+		return g_strdup_printf("admin (%" G_GINT64_FORMAT ")", level);
+	if (level >= 50)
+		return g_strdup_printf("moderator (%" G_GINT64_FORMAT ")", level);
+	return g_strdup_printf("%" G_GINT64_FORMAT, level);
+}
+
+/* "Label   value" into @lines. */
+static void
+add_pair(
+	GPtrArray   *lines,
+	const gchar *label,
+	const gchar *value
+){
+	TuiLine *line;
+	g_autofree gchar *pad = NULL;
+
+	line = lattice_tui_line_new(0);
+	pad = g_strdup_printf("%-22s", label);
+	lattice_tui_line_add(line, pad, A_BOLD, PAIR_POPUP);
+	lattice_tui_line_add(line, value != NULL && *value != '\0' ? value : "\xe2\x80\x94", A_NORMAL, PAIR_POPUP);
+	g_ptr_array_add(lines, line);
+}
+
+/* The info overlay's content, one TuiLine per row. */
+static GPtrArray *
+room_info_lines(
+	LatticeTuiBackend *self,
+	LatticeRoom       *room
+){
+	GPtrArray *lines;
+	GListModel *members;
+	g_autofree gchar *power = NULL;
+	g_autofree gchar *count = NULL;
+	g_autofree gchar *header = NULL;
+	g_autofree gchar *topic = NULL;
+	TuiLine *line;
+	guint n;
+	guint i;
+
+	lines = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+	topic = (lattice_room_get_topic(room) != NULL) ? g_utf8_make_valid(lattice_room_get_topic(room), -1) : NULL;
+	if (topic != NULL)
+	{
+		gchar *nl;
+
+		/* one line: the first */
+		nl = strchr(topic, '\n');
+		if (nl != NULL)
+			*nl = '\0';
+	}
+	add_pair(lines, "Name", lattice_room_get_display_name(room));
+	add_pair(lines, "Address", lattice_room_get_canonical_alias(room));
+	add_pair(lines, "Room id", lattice_room_get_room_id(room));
+	add_pair(lines, "Topic", topic);
+	add_pair(lines, "Encryption", lattice_room_get_encrypted(room) ? "end-to-end encrypted" : "not encrypted");
+	add_pair(lines, "Who can join", join_rule_label(lattice_room_get_join_rule(room)));
+	add_pair(lines, "Who can read history", history_label(lattice_room_get_history_visibility(room)));
+	add_pair(lines, "Guests", lattice_room_get_guest_access(room) ? "may join" : "may not join");
+	add_pair(lines, "Kind", lattice_room_get_is_space(room) ? "space"
+	                        : lattice_room_get_is_direct(room) ? "direct chat" : "room");
+	add_pair(lines, "Your membership", membership_label(lattice_room_get_membership(room)));
+	power = power_label(lattice_room_get_own_power_level(room));
+	add_pair(lines, "Your power level", power);
+	count = g_strdup_printf("%u", lattice_room_get_joined_member_count(room));
+	add_pair(lines, "Joined members", count);
+
+	g_ptr_array_add(lines, lattice_tui_line_new(0));
+	members = lattice_room_get_members(room);
+	n = (members != NULL) ? g_list_model_get_n_items(members) : 0;
+	header = g_strdup_printf("Members (%u)", n);
+	line = lattice_tui_line_new(0);
+	lattice_tui_line_add(line, header, A_BOLD | A_UNDERLINE, PAIR_POPUP);
+	g_ptr_array_add(lines, line);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+		g_autofree gchar *level = power_label(lattice_member_get_power_level(m));
+		g_autofree gchar *extra = NULL;
+
+		line = lattice_tui_line_new(2);
+		lattice_tui_line_add(line, lattice_member_get_display_name(m), A_BOLD, PAIR_POPUP);
+		lattice_tui_line_add(line, "  ", A_NORMAL, PAIR_POPUP);
+		lattice_tui_line_add(line, lattice_member_get_user_id(m), A_NORMAL, PAIR_POPUP_DIM);
+		extra = g_strdup_printf("  \xc2\xb7 %s%s%s", level,
+		                        lattice_member_get_membership(m) != LATTICE_MEMBERSHIP_JOIN ? " \xc2\xb7 " : "",
+		                        lattice_member_get_membership(m) != LATTICE_MEMBERSHIP_JOIN
+		                        ? membership_label(lattice_member_get_membership(m)) : "");
+		lattice_tui_line_add(line, extra, A_NORMAL, PAIR_POPUP_DIM);
+		g_ptr_array_add(lines, line);
+	}
+	(void)self;
+	return lines;
+}
+
+static void
+draw_room_info(
+	LatticeTuiBackend *self
+){
+	LatticeRoom *room;
+	g_autoptr(GPtrArray) lines = NULL;
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+	gint body;
+	gint i;
+
+	w = 90;
+	h = self->rows - 2;
+	room = (self->room_id != NULL) ? lattice_app_get_room(self->app, self->room_id) : NULL;
+	lattice_tui_draw_box(self, &y, &x, &h, &w, "Room info");
+	if (room == NULL)
+	{
+		lattice_tui_draw_text(y + 3, x + 2, w - 4, "Open a room first.", A_NORMAL, PAIR_POPUP_DIM);
+		lattice_tui_draw_text(y + h - 2, x + 2, w - 4, "Esc close", A_NORMAL, PAIR_POPUP_DIM);
+		return;
+	}
+	lines = room_info_lines(self, room);
+	body = h - 5;
+	self->ov_top = CLAMP(self->ov_top, 0, MAX(0, (gint)lines->len - body));
+	for (i = 0; i < body && self->ov_top + i < (gint)lines->len; i++)
+		lattice_tui_draw_line(g_ptr_array_index(lines, self->ov_top + i), y + 3 + i, x + 2, w - 4);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
+	                      "j/k scroll \xc2\xb7 Esc close \xc2\xb7 change with /topic /invite /kick /ban /leave",
+	                      A_NORMAL, PAIR_POPUP_DIM);
+}
+
+static void
+room_info_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	if (!function_key && (ch == 27 || ch == 'q'))
+		lattice_tui_overlay_close(self);
+	else if (is_down(ch, function_key))
+		self->ov_top++;
+	else if (is_up(ch, function_key))
+		self->ov_top = MAX(0, self->ov_top - 1);
+	else if (function_key && ch == KEY_NPAGE)
+		self->ov_top += 10;
+	else if (function_key && ch == KEY_PPAGE)
+		self->ov_top = MAX(0, self->ov_top - 10);
+}
+
+/* ── the room directory ──────────────────────────────────────────────── */
+
+static void
+on_directory(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self;
+	g_autoptr(GError) error = NULL;
+	GListModel *rooms;
+
+	self = LATTICE_TUI_BACKEND(user_data);
+	rooms = lattice_account_query_directory_finish(LATTICE_ACCOUNT(source), result, NULL, &error);
+	if (rooms == NULL)
+	{
+		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			set_ov_status(self, error->message);
+		g_object_unref(self);
+		return;
+	}
+	g_clear_object(&self->dir_rooms);
+	self->dir_rooms = rooms;
+	self->ov_sel = 0;
+	self->ov_top = 0;
+	set_ov_status(self, g_list_model_get_n_items(rooms) == 0 ? "no rooms found" : NULL);
+	g_object_unref(self);
+}
+
+/* Runs the search typed in the directory's line. */
+static void
+directory_search(
+	LatticeTuiBackend *self
+){
+	LatticeAccount *account;
+
+	account = lattice_app_get_active_account(self->app);
+	if (account == NULL)
+	{
+		set_ov_status(self, "The room directory needs a signed-in account (the offline demo has none).");
+		return;
+	}
+	if (self->dir_cancel != NULL)
+		g_cancellable_cancel(self->dir_cancel);
+	g_clear_object(&self->dir_cancel);
+	self->dir_cancel = g_cancellable_new();
+	set_ov_status(self, "searching\xe2\x80\xa6");
+	lattice_account_query_directory_async(account, NULL, self->ov_edit->len > 0 ? self->ov_edit->str : NULL, 30,
+	                                      NULL, self->dir_cancel, on_directory, g_object_ref(self));
+}
+
+/*
+ * lattice_tui_directory_open:
+ *
+ * The directory overlay (/directory [search]): searches at once.
+ */
+void
+lattice_tui_directory_open(
+	LatticeTuiBackend *self,
+	const gchar       *search
+){
+	lattice_tui_overlay_open(self, TUI_OVERLAY_DIRECTORY);
+	g_string_assign(self->ov_edit, search != NULL ? search : "");
+	g_clear_object(&self->dir_rooms);
+	self->ov_editing = FALSE;
+	directory_search(self);
+}
+
+static void
+on_joined(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *room_id = NULL;
+
+	self = LATTICE_TUI_BACKEND(user_data);
+	room_id = lattice_account_room_finish(LATTICE_ACCOUNT(source), result, &error);
+	if (room_id == NULL)
+		lattice_tui_set_status(self, error->message);
+	else if (self->rooms != NULL && lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
+		lattice_tui_open_room(self, room_id);
+	else
+	{
+		/* open it when sync brings it */
+		g_free(self->pending_room);
+		self->pending_room = g_strdup(room_id);
+		lattice_tui_set_status(self, "joined");
+	}
+	g_object_unref(self);
+}
+
+static void
+draw_directory(
+	LatticeTuiBackend *self
+){
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+	gint row;
+	guint n;
+	guint i;
+	g_autofree gchar *search = NULL;
+
+	w = 96;
+	h = self->rows - 2;
+	lattice_tui_draw_box(self, &y, &x, &h, &w, "Public rooms");
+	search = g_strdup_printf("%s%s", self->ov_edit->str, self->ov_editing ? "_" : "");
+	lattice_tui_draw_text(y + 3, x + 2, 8, "Search", A_BOLD, PAIR_POPUP);
+	lattice_tui_fill(y + 3, x + 10, 1, w - 12, self->ov_editing ? PAIR_POPUP_SEL : PAIR_COMPOSER);
+	lattice_tui_draw_text(y + 3, x + 11, w - 14, search, A_NORMAL, self->ov_editing ? PAIR_POPUP_SEL : PAIR_COMPOSER);
+	if (self->ov_status != NULL)
+		lattice_tui_draw_text(y + 5, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_WARNING);
+
+	n = (self->dir_rooms != NULL) ? g_list_model_get_n_items(self->dir_rooms) : 0;
+	self->ov_sel = CLAMP(self->ov_sel, 0, MAX(0, (gint)n - 1));
+	if (self->ov_sel < self->ov_top)
+		self->ov_top = self->ov_sel;
+	while ((self->ov_sel - self->ov_top + 1) * 2 > h - 9)
+		self->ov_top++;
+	row = y + 7;
+	for (i = (guint)self->ov_top; i < n && row + 1 < y + h - 2; i++, row += 2)
+	{
+		g_autoptr(LatticePublicRoom) room = g_list_model_get_item(self->dir_rooms, i);
+		gboolean sel = ((gint)i == self->ov_sel && !self->ov_editing);
+		gshort pair = sel ? PAIR_POPUP_SEL : PAIR_POPUP;
+		const gchar *name = lattice_public_room_get_name(room);
+		const gchar *alias = lattice_public_room_get_canonical_alias(room);
+		g_autofree gchar *line = NULL;
+
+		line = g_strdup_printf("%s  %s  \xc2\xb7 %u members", name != NULL ? name : lattice_public_room_get_room_id(room),
+		                       alias != NULL ? alias : "", lattice_public_room_get_member_count(room));
+		lattice_tui_fill(row, x + 1, 2, w - 2, pair);
+		lattice_tui_draw_text(row, x + 2, w - 4, line, sel ? A_BOLD : A_NORMAL, pair);
+		lattice_tui_draw_text(row + 1, x + 4, w - 6,
+		                      lattice_public_room_get_topic(room) != NULL ? lattice_public_room_get_topic(room) : "",
+		                      A_NORMAL, sel ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
+	}
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing
+	                      ? "Enter search \xc2\xb7 Tab results \xc2\xb7 Esc close"
+	                      : "Enter join \xc2\xb7 j/k move \xc2\xb7 / or Tab search \xc2\xb7 Esc close",
+	                      A_NORMAL, PAIR_POPUP_DIM);
+}
+
+static void
+directory_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	guint n;
+
+	n = (self->dir_rooms != NULL) ? g_list_model_get_n_items(self->dir_rooms) : 0;
+	if (!function_key && ch == 27)
+	{
+		if (self->dir_cancel != NULL)
+			g_cancellable_cancel(self->dir_cancel);
+		lattice_tui_overlay_close(self);
+		return;
+	}
+	if (!function_key && ch == '\t')
+	{
+		self->ov_editing = !self->ov_editing;
+		return;
+	}
+	if (self->ov_editing)
+	{
+		if (is_enter(ch, function_key))
+		{
+			self->ov_editing = FALSE;
+			directory_search(self);
+		}
+		else
+			lattice_tui_field_key(self->ov_edit, ch, function_key, 256);
+		return;
+	}
+	if (!function_key && ch == '/')
+		self->ov_editing = TRUE;
+	else if (is_down(ch, function_key))
+		self->ov_sel = MIN(self->ov_sel + 1, MAX(0, (gint)n - 1));
+	else if (is_up(ch, function_key))
+		self->ov_sel = MAX(0, self->ov_sel - 1);
+	else if (is_enter(ch, function_key) && n > 0 && lattice_app_get_active_account(self->app) != NULL)
+	{
+		g_autoptr(LatticePublicRoom) room = g_list_model_get_item(self->dir_rooms, (guint)self->ov_sel);
+		const gchar *target = lattice_public_room_get_canonical_alias(room) != NULL
+		                      ? lattice_public_room_get_canonical_alias(room) : lattice_public_room_get_room_id(room);
+
+		lattice_account_join_room_async(lattice_app_get_active_account(self->app), target, NULL, on_joined,
+		                                g_object_ref(self));
+		lattice_tui_overlay_close(self);
+		lattice_tui_set_status(self, "joining\xe2\x80\xa6");
+	}
+}
+
+/* ── settings ────────────────────────────────────────────────────────── */
+
+/* The selectable (non-section) row indexes, in order. */
+static GArray *
+settings_options(void)
+{
+	GArray *out;
+	guint n;
+	guint i;
+
+	out = g_array_new(FALSE, FALSE, sizeof(guint));
+	n = lattice_config_schema_get_n_options();
+	for (i = 0; i < n; i++)
+		if (lattice_config_schema_get_option(i)->type != LATTICE_CONFIG_TYPE_SECTION)
+			g_array_append_val(out, i);
+	return out;
+}
+
+/* The current value as shown (and as the line editor starts). */
+static gchar *
+setting_value(
+	LatticeTuiBackend         *self,
+	const LatticeConfigOption *opt
+){
+	LatticeConfig *config;
+
+	config = lattice_app_get_config(self->app);
+	switch (opt->type)
+	{
+	case LATTICE_CONFIG_TYPE_BOOLEAN:
+		return g_strdup(lattice_config_get_boolean(config, opt->key) ? "true" : "false");
+	case LATTICE_CONFIG_TYPE_INT:
+		return g_strdup_printf("%" G_GINT64_FORMAT, lattice_config_get_int(config, opt->key));
+	case LATTICE_CONFIG_TYPE_STRING_LIST:
+	{
+		g_auto(GStrv) list = lattice_config_get_string_list(config, opt->key);
+
+		return (list != NULL) ? g_strjoinv(", ", list) : g_strdup("");
+	}
+	case LATTICE_CONFIG_TYPE_STRING:
+	case LATTICE_CONFIG_TYPE_ENUM:
+	case LATTICE_CONFIG_TYPE_SECTION:
+	default:
+	{
+		gchar *value = lattice_config_get_string(config, opt->key);
+
+		return (value != NULL) ? value : g_strdup("");
+	}
+	}
+}
+
+/*
+ * apply_setting:
+ *
+ * Writes @value (YAML scalar text; comma-separated for lists) through
+ * LatticeConfig, which validates it, and saves.
+ */
+static void
+apply_setting(
+	LatticeTuiBackend *self,
+	const gchar       *key,
+	const gchar       *value
+){
+	const LatticeConfigOption *opt;
+	LatticeConfig *config;
+	g_autoptr(GError) error = NULL;
+	gboolean ok;
+	g_autofree gchar *done = NULL;
+
+	opt = lattice_config_schema_lookup(key);
+	config = lattice_app_get_config(self->app);
+	if (opt == NULL)
+		return;
+	switch (opt->type)
+	{
+	case LATTICE_CONFIG_TYPE_BOOLEAN:
+		ok = lattice_config_set_boolean(config, key, g_strcmp0(value, "true") == 0, &error);
+		break;
+	case LATTICE_CONFIG_TYPE_INT:
+	{
+		gchar *end = NULL;
+		gint64 n = g_ascii_strtoll(value, &end, 10);
+
+		if (*value == '\0' || end == NULL || *end != '\0')
+		{
+			set_ov_status(self, "not a whole number");
+			return;
+		}
+		ok = lattice_config_set_int(config, key, n, &error);
+		break;
+	}
+	case LATTICE_CONFIG_TYPE_STRING_LIST:
+	{
+		g_auto(GStrv) parts = g_strsplit(value, ",", -1);
+		g_autoptr(GPtrArray) items = g_ptr_array_new();
+		guint i;
+
+		for (i = 0; parts[i] != NULL; i++)
+		{
+			g_strstrip(parts[i]);
+			if (*parts[i] != '\0')
+				g_ptr_array_add(items, parts[i]);
+		}
+		g_ptr_array_add(items, NULL);
+		ok = lattice_config_set_string_list(config, key, (const gchar * const *)items->pdata, &error);
+		break;
+	}
+	case LATTICE_CONFIG_TYPE_STRING:
+	case LATTICE_CONFIG_TYPE_ENUM:
+	default:
+		ok = lattice_config_set_string(config, key, value, &error);
+		break;
+	}
+	if (ok)
+		ok = lattice_config_save(config, &error);
+	if (!ok)
+	{
+		set_ov_status(self, error->message);
+		return;
+	}
+	done = g_strdup_printf("%s saved%s", key, (opt->flags & LATTICE_CONFIG_FLAG_RESTART) ? " (restart to apply)" : "");
+	set_ov_status(self, done);
+}
+
+/* Applies at once, or first asks when it loosens a protection. */
+static void
+request_setting(
+	LatticeTuiBackend *self,
+	const gchar       *key,
+	const gchar       *value
+){
+	if (lattice_config_needs_confirmation(lattice_app_get_config(self->app), key, value))
+	{
+		g_free(self->ov_pending_key);
+		g_free(self->ov_pending_value);
+		self->ov_pending_key = g_strdup(key);
+		self->ov_pending_value = g_strdup(value);
+		g_free(self->ov_confirm);
+		self->ov_confirm = g_strdup_printf("Lower a privacy protection (%s = %s)? y/n", key, value);
+		lattice_tui_queue_redraw(self);
+		return;
+	}
+	apply_setting(self, key, value);
+}
+
+static void
+draw_settings(
+	LatticeTuiBackend *self
+){
+	g_autoptr(GArray) options = NULL;
+	guint n_rows;
+	guint selected_row;
+	gint y;
+	gint x;
+	gint h;
+	gint w;
+	gint body;
+	gint i;
+	gint title_w;
+	gint value_w;
+
+	w = MIN(self->cols - 2, 120);
+	h = self->rows - 2;
+	lattice_tui_draw_box(self, &y, &x, &h, &w, "Settings (every option of config.yaml)");
+	/* every schema entry is a row: sections are the headers */
+	n_rows = lattice_config_schema_get_n_options();
+	options = settings_options();
+	self->ov_sel = CLAMP(self->ov_sel, 0, (gint)options->len - 1);
+	selected_row = g_array_index(options, guint, self->ov_sel);
+
+	/* keep the selection (and its section header) in view */
+	body = h - 7;
+	if ((gint)selected_row - 1 < self->ov_top)
+		self->ov_top = MAX(0, (gint)selected_row - 1);
+	if ((gint)selected_row >= self->ov_top + body)
+		self->ov_top = (gint)selected_row - body + 1;
+
+	title_w = 26;
+	value_w = MIN(28, w / 4);
+	for (i = 0; i < body && self->ov_top + i < (gint)n_rows; i++)
+	{
+		guint index = (guint)(self->ov_top + i);
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(index);
+		gint row = y + 3 + i;
+
+		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
+		{
+			lattice_tui_draw_text(row, x + 2, w - 4, opt->key, A_BOLD | A_UNDERLINE, PAIR_POPUP);
+			continue;
+		}
+		{
+			gboolean sel = (index == selected_row);
+			gshort pair = sel ? PAIR_POPUP_SEL : PAIR_POPUP;
+			g_autofree gchar *title = lattice_config_option_get_title(opt);
+			g_autofree gchar *value = setting_value(self, opt);
+			g_autofree gchar *summary = lattice_config_option_get_summary(opt);
+			g_autofree gchar *shown = NULL;
+			g_autofree gchar *marks = NULL;
+
+			marks = g_strdup_printf("%s%s", (opt->flags & LATTICE_CONFIG_FLAG_SECURITY) ? "\xe2\x9a\xa0" : " ",
+			                        (opt->flags & LATTICE_CONFIG_FLAG_RESTART) ? "\xe2\x86\xbb" : " ");
+			shown = (*value == '\0') ? g_strdup("(empty)") : g_steal_pointer(&value);
+			lattice_tui_fill(row, x + 1, 1, w - 2, pair);
+			lattice_tui_draw_text(row, x + 2, 2, marks, A_NORMAL, sel ? PAIR_POPUP_SEL : PAIR_WARNING);
+			lattice_tui_draw_text(row, x + 5, title_w, title, sel ? A_BOLD : A_NORMAL, pair);
+			lattice_tui_draw_text(row, x + 5 + title_w, value_w, shown, A_BOLD, sel ? PAIR_POPUP_SEL : PAIR_ACCENT);
+			lattice_tui_draw_text(row, x + 6 + title_w + value_w, w - 8 - title_w - value_w, summary, A_NORMAL,
+			                      sel ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
+		}
+	}
+
+	/* the editor, a question, or feedback; then the keys */
+	if (self->ov_editing)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_get_option(selected_row);
+		g_autofree gchar *label = g_strdup_printf("%s%s:", opt->key,
+		                                          opt->type == LATTICE_CONFIG_TYPE_STRING_LIST ? " (comma-separated)"
+		                                                                                       : "");
+		g_autofree gchar *text = g_strdup_printf("%s_", self->ov_edit->str);
+		gint lw = MIN(lattice_tui_text_width(label) + 1, w / 2);
+
+		lattice_tui_draw_text(y + h - 3, x + 2, lw, label, A_BOLD, PAIR_POPUP);
+		lattice_tui_fill(y + h - 3, x + 2 + lw, 1, w - 4 - lw, PAIR_COMPOSER);
+		lattice_tui_draw_text(y + h - 3, x + 3 + lw, w - 6 - lw, text, A_NORMAL, PAIR_COMPOSER);
+	}
+	else if (self->ov_confirm != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_confirm, A_BOLD, PAIR_WARNING);
+	else if (self->ov_status != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_POPUP);
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
+	                      self->ov_editing ? "Enter save \xc2\xb7 Esc cancel"
+	                      : "j/k move \xc2\xb7 Enter toggle/cycle/edit \xc2\xb7 \xe2\x9a\xa0 privacy \xc2\xb7 "
+	                        "\xe2\x86\xbb needs restart \xc2\xb7 Esc close",
+	                      A_NORMAL, PAIR_POPUP_DIM);
+}
+
+static void
+settings_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+){
+	g_autoptr(GArray) options = NULL;
+	const LatticeConfigOption *opt;
+
+	options = settings_options();
+	self->ov_sel = CLAMP(self->ov_sel, 0, (gint)options->len - 1);
+	opt = lattice_config_schema_get_option(g_array_index(options, guint, self->ov_sel));
+
+	/* a pending question: y applies, anything else drops it */
+	if (self->ov_confirm != NULL)
+	{
+		if (!function_key && (ch == 'y' || ch == 'Y') && self->ov_pending_key != NULL)
+			apply_setting(self, self->ov_pending_key, self->ov_pending_value);
+		else
+			set_ov_status(self, "kept as it was");
+		g_clear_pointer(&self->ov_confirm, g_free);
+		g_clear_pointer(&self->ov_pending_key, g_free);
+		g_clear_pointer(&self->ov_pending_value, g_free);
+		return;
+	}
+	if (self->ov_editing)
+	{
+		if (!function_key && ch == 27)
+			self->ov_editing = FALSE;
+		else if (is_enter(ch, function_key))
+		{
+			self->ov_editing = FALSE;
+			request_setting(self, opt->key, self->ov_edit->str);
+		}
+		else
+			lattice_tui_field_key(self->ov_edit, ch, function_key, EDIT_MAX);
+		return;
+	}
+	if (!function_key && (ch == 27 || ch == 'q'))
+	{
+		lattice_tui_overlay_close(self);
+		return;
+	}
+	if (is_down(ch, function_key))
+		self->ov_sel = MIN(self->ov_sel + 1, (gint)options->len - 1);
+	else if (is_up(ch, function_key))
+		self->ov_sel = MAX(0, self->ov_sel - 1);
+	else if (function_key && ch == KEY_NPAGE)
+		self->ov_sel = MIN(self->ov_sel + 10, (gint)options->len - 1);
+	else if (function_key && ch == KEY_PPAGE)
+		self->ov_sel = MAX(0, self->ov_sel - 10);
+	else if ((function_key && ch == KEY_HOME) || (!function_key && ch == 'g'))
+		self->ov_sel = 0;
+	else if ((function_key && ch == KEY_END) || (!function_key && ch == 'G'))
+		self->ov_sel = (gint)options->len - 1;
+	else if (is_enter(ch, function_key) || (!function_key && ch == ' '))
+	{
+		g_autofree gchar *current = setting_value(self, opt);
+
+		g_clear_pointer(&self->ov_status, g_free);
+		if (opt->type == LATTICE_CONFIG_TYPE_BOOLEAN)
+			request_setting(self, opt->key, g_strcmp0(current, "true") == 0 ? "false" : "true");
+		else if (opt->type == LATTICE_CONFIG_TYPE_ENUM)
+		{
+			g_auto(GStrv) choices = lattice_config_option_get_choices(opt);
+			guint n = g_strv_length(choices);
+			guint i;
+			guint next = 0;
+
+			for (i = 0; i < n; i++)
+				if (g_strcmp0(choices[i], current) == 0)
+					next = (i + 1) % n;
+			if (n > 0)
+				request_setting(self, opt->key, choices[next]);
+		}
+		else
+		{
+			g_string_assign(self->ov_edit, current);
+			self->ov_editing = TRUE;
+		}
+	}
+}
+
+/* ── dispatch ────────────────────────────────────────────────────────── */
+
+/* Draws whichever overlay is up (after the panes). */
+void
+lattice_tui_overlay_draw(
+	LatticeTuiBackend *self
+){
+	switch (self->overlay)
+	{
+	case TUI_OVERLAY_ROOM_INFO:
+		draw_room_info(self);
+		break;
+	case TUI_OVERLAY_DIRECTORY:
+		draw_directory(self);
+		break;
+	case TUI_OVERLAY_SETTINGS:
+		draw_settings(self);
+		break;
+	case TUI_OVERLAY_LOGIN:
+	case TUI_OVERLAY_PASSPHRASE:
+	case TUI_OVERLAY_ACCOUNTS:
+		lattice_tui_account_overlay_draw(self);
+		break;
+	case TUI_OVERLAY_NONE:
+	default:
+		break;
+	}
+}
+
+/*
+ * lattice_tui_overlay_key:
+ *
+ * The keys while an overlay is up: it has them all (Ctrl+C still quits,
+ * in the caller).  Returns FALSE when no overlay is up.
+ */
+gboolean
+lattice_tui_overlay_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key,
+	gboolean           alt
+){
+	switch (self->overlay)
+	{
+	case TUI_OVERLAY_ROOM_INFO:
+		room_info_key(self, ch, function_key);
+		return TRUE;
+	case TUI_OVERLAY_DIRECTORY:
+		directory_key(self, ch, function_key);
+		return TRUE;
+	case TUI_OVERLAY_SETTINGS:
+		settings_key(self, ch, function_key);
+		return TRUE;
+	case TUI_OVERLAY_LOGIN:
+	case TUI_OVERLAY_PASSPHRASE:
+	case TUI_OVERLAY_ACCOUNTS:
+		return lattice_tui_account_overlay_key(self, ch, function_key, alt);
+	case TUI_OVERLAY_NONE:
+	default:
+		return FALSE;
+	}
+}

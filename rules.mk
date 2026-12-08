@@ -31,12 +31,17 @@ $(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIR
 $(OBJDIR)/clients/%.o: clients/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
 
-# Tests link the shared library like any consumer, plus the static
-# archive's private helpers through the public API only.
+# Tests link the shared library like any consumer, through the public
+# API only.  They may also use matrix-glib directly (never clients/): the
+# account and bridge suites run a real MatrixClient against matrix-glib's
+# in-process mock homeserver (tests/mock-homeserver.c includes it) and
+# inspect the in-memory secret store.
+TEST_MATRIX_CFLAGS = -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT) -I$(MATRIX_GLIB_DIR)/tests
 $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
-	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -Itests \
+	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) -MMD -MP -Itests \
 		-DLATTICE_TEST_FIXTURES='"$(CURDIR)/tests/fixtures"' -DLATTICE_SRCDIR='"$(CURDIR)"' \
-		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -L$(OUTDIR) -l:$(LIB_SONAME) $(LIB_PKG_LIBS) $(LDFLAGS_SAN)
+		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
+		$(LIB_PKG_LIBS) $(LDFLAGS_SAN)
 
 .PHONY: clean  ## Remove this build type's output (deps kept)
 clean:
@@ -64,6 +69,6 @@ help:
 		for (j = 1; j <= n; j++) { if (t[j] == "" || t[j] ~ /\$$/ || seen[t[j]]++) continue; \
 		printf "  %-17s %s\n", t[j], (desc == "" ? "(undocumented)" : desc); } }' Makefile rules.mk
 	@echo ""
-	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PREFIX=/path"
+	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 PREFIX=/path"
 
 -include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)

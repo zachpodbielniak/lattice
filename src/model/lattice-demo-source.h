@@ -70,6 +70,12 @@ lattice_demo_source_get_members(
 	const gchar       *room_id
 );
 
+LatticeRoom *
+lattice_demo_source_get_room(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+);
+
 void
 lattice_demo_source_attach(
 	LatticeDemoSource     *self,

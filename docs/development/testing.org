@@ -37,7 +37,7 @@ env -i PATH="$PATH"
 
 Rules for tests:
 
-- No network, no real display, no real terminal, no real keyring. Frontends are tested through fake =LatticeBackend= subclasses.
+- No network, no real display, no real terminal, no real keyring. Frontends are tested through fake =LatticeBackend= subclasses. Homeservers are matrix-glib's in-process mock on 127.0.0.1 (=tests/lattice-test-homeserver.h=); secret stores are =lattice_account_manager_use_memory_secrets()= or a =MatrixSecretStoreMemory= shared between managers.
 - Paths come from GLib (=g_get_user_config_dir()=, =g_get_tmp_dir()=), which the sandbox redirects; never hard-code =~=.
 - Repository files are reached through =LATTICE_SRCDIR= (compiled in) or =LATTICE_TEST_SRCDIR= (environment); fixtures through =LATTICE_TEST_FIXTURES= (=tests/fixtures/=).
 - Input parsers (config, themes, later the sanitizer, manifests and plugin I/O) need negative tests: malformed, binary, oversized, wrong-type and out-of-range input.
@@ -107,6 +107,33 @@ Every escape refused (=io=, =os.execute= / =getenv= / =remove= / =exit=, =requir
 ** test-sticker — sticker packs
 
 Shortcode and =mxc://= validation; magic-byte probing of PNG, JPEG, GIF and WebP with dimension bounds and truncated input; the example pack; invalid images (wrong magic, oversize, too wide, =..=, absolute, symlink escape, missing, bad shortcode) skipped with reasons; packs without =pack.yaml=; MSC2545 parsing (non-mxc URLs rejected), malformed JSON and the emit/parse round trip; the store's search path, first id wins, Matrix packs kept across reloads; directory import (re-validated copies, =0600=, conflicts, nothing left behind) and =.zip= import (a hand-written stored zip; traversal, absolute paths and oversized entries refused; skipped with =ARCHIVE=0=); search ordering, limits and usage filters.
+
+** test-account — sign-in, restore, sign-out, several accounts
+
+Runs real =LatticeAccount= / =LatticeAccountManager= objects (and so a real =MatrixClient=, SQLCipher store and sync loop) against =tests/lattice-test-homeserver.h=: matrix-glib's =mock-homeserver.c= with every route an account uses, a =/sync= long poll the test feeds batch by batch, password and token login for two users, OAuth 2.0 metadata, registration, token and =/whoami= endpoints. Each case gets its own data directory under the sandbox.
+
+| Path | Checks |
+|------+--------|
+| =/account/probe= | base URL, password/SSO/OIDC flags; non-loopback =http://= and empty input refused; without =matrix.allow_insecure_loopback= the mock is unreachable |
+| =/account/proxy-fail-closed= | with =matrix.proxy= set nothing is requested (=LATTICE_ERROR_NOT_SUPPORTED=) |
+| =/account/password-login= | listed, active, profile, =ONLINE=; =matrix.sync_timeout= in the long poll; the token in the secret store and in *no* file under the XDG data, config and cache directories (nor the password); =accounts.yaml= 0600 without tokens; the store directory hashed and 0700 |
+| =/account/wrong-password= | =M_FORBIDDEN= without the password in the message; nothing listed or written; empty credentials never sent |
+| =/account/restore= | a second manager on the same data directory and secret store restores and syncs; without the session the account stays listed, signed out, with an error; signing in again replaces it |
+| =/account/logout= | =POST /logout= with the token; session and store key cleared; account directory deleted; the list emptied |
+| =/account/multi-account= | two accounts, the newest active, a duplicate sign-in refused, the active one persisted and restored with both |
+| =/account/damaged-list= | a damaged =accounts.yaml= is an error and left untouched; invalid entries skipped with warnings |
+| =/account/sso= | the SSO address and loopback =redirectUrl= (random state); wrong state, missing token and a guessed path refused while the sign-in waits; the right state with a forged token fails at the server; the listener closes; a good token signs in; no token in any file |
+| =/account/sso-cancel= | cancelling while waiting for the browser |
+| =/account/oidc= | authorization URL with PKCE S256 and a loopback redirect; a forged state refused without a token request; the real redirect signs in; tokens only in the secret store |
+| =/account/directory-and-profile= | directory entries validated and cleaned (a malformed one dropped, a non-mxc avatar removed), the next-batch token, joining by alias, setting the display name |
+
+** test-bridge — matrix-glib's rooms and timelines as lattice models
+
+A =LatticeApp= signed in to the mock, fed =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=; see [[file:../bridge/index.org][bridge]] (Tests) for the list: room list items, every timeline row kind and hidden events, later edits/reactions/redactions/receipts/members, the HTTP request of every outgoing intent, failed sends with retry and discard, the encrypted-room refusal, a stripped upload, read receipts and typing, notifications and =notifications.show_content=, plugin hooks and plugin messages, back-pagination, room actions and slash commands.
+
+** test-media — attachment preparation
+
+JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes and a restart marker, a comment after the scan), PNG (=tEXt=, =eXIf=, =iTXt=, =tIME=, =zTXt=, trailing bytes) and WebP (=EXIF=, =XMP=, =VP8X= flags) built in the test: metadata gone, image data and colour profile kept, idempotent; every truncation of the JPEG and PNG either fails or keeps no metadata (truncated PNGs always fail); lying lengths fail; magic bytes beat file names when sniffing; a name never makes a file an image.
 
 ** gi-check — the typelib from a binding
 

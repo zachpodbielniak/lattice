@@ -14,6 +14,16 @@
  *   lattice-gtk-timeline.c  one transcript row per LatticeTimelineItem
  *   lattice-gtk-composer.c  the composer: completion, attachments,
  *                           emoji and stickers, reply/edit banner, drafts
+ *   lattice-gtk-accounts.c  accounts: start-up loading, the notifier and
+ *                           passphrase prompt, the account switcher,
+ *                           profile and sign-out, account signals
+ *   lattice-gtk-login.c     the sign-in dialog (homeserver, password,
+ *                           SSO, OIDC)
+ *   lattice-gtk-room-settings.c  room details, settings and members;
+ *                           invitations
+ *   lattice-gtk-directory.c the public room directory, create room,
+ *                           direct chat and join dialogs
+ *   lattice-gtk-prefs.c     the preferences dialog, built from the schema
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -55,6 +65,15 @@ struct _LatticeGtkBackend
 	GtkCssProvider      *palette_css;
 	GtkCssProvider      *user_css;
 
+	/* accounts */
+	GtkWidget           *account_button;
+	GtkWidget           *account_popover;  /* weak */
+	GObject             *notifier;         /* LatticeNotifier */
+	GObject             *prompt;           /* LatticeSecretPrompt */
+	LatticeAccount      *watched;          /* the active account we follow */
+	gchar               *pending_room;     /* select when it appears (room-joined) */
+	AdwDialog           *login;            /* weak: the open sign-in dialog */
+
 	/* sidebar */
 	GtkWidget           *sidebar_title;
 	GtkWidget           *room_stack;
@@ -80,6 +99,9 @@ struct _LatticeGtkChat
 	GtkWidget                 *welcome;
 	AdwWindowTitle            *title;
 	GtkWidget                 *encrypted_icon;
+	GtkWidget                 *details_button;
+	GtkWidget                 *invite_bar;      /* Accept / Decline */
+	gchar                     *topic_line;      /* the header subtitle without typing */
 	GtkWidget                 *sidebar_button;
 	GtkWidget                 *overlay;         /* the scroller, the pill and popovers */
 	GtkWidget                 *scroller;
@@ -134,6 +156,95 @@ lattice_gtk_toast(
 	const gchar       *text
 );
 
+void
+lattice_gtk_show_preferences(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-prefs.c */
+AdwDialog *
+lattice_gtk_prefs_new(
+	LatticeGtkBackend *self,
+	const gchar       *page
+);
+
+/* lattice-gtk-accounts.c */
+void
+lattice_gtk_accounts_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_accounts_stop(
+	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_account_button_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_accounts_refresh(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_profile_dialog(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_window_shows_room(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+/* lattice-gtk-login.c */
+void
+lattice_gtk_login_show(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-room-settings.c */
+void
+lattice_gtk_room_settings_show(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+GtkWidget *
+lattice_gtk_invite_bar_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_invite_bar_update(
+	LatticeGtkChat *chat
+);
+
+/* lattice-gtk-directory.c */
+void
+lattice_gtk_directory_show(
+	LatticeGtkBackend *self,
+	const gchar       *search
+);
+
+void
+lattice_gtk_create_room_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_start_dm_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_join_room_show(
+	LatticeGtkBackend *self
+);
+
 /* lattice-gtk-sidebar.c */
 GtkWidget *
 lattice_gtk_sidebar_new(
@@ -161,6 +272,17 @@ lattice_gtk_sidebar_select_first(
 	LatticeGtkBackend *self
 );
 
+gboolean
+lattice_gtk_sidebar_select_room(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_gtk_sidebar_update_status(
+	LatticeGtkBackend *self
+);
+
 /* lattice-gtk-chat.c */
 LatticeGtkChat *
 lattice_gtk_chat_new(
@@ -180,6 +302,11 @@ lattice_gtk_chat_open_room(
 
 void
 lattice_gtk_chat_reload(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_update_subtitle(
 	LatticeGtkChat *chat
 );
 

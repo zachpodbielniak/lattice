@@ -28,6 +28,8 @@ struct _LatticeMember
 	gchar   *user_id;
 	gchar   *display_name;
 	gchar   *avatar_mxc;
+	LatticeMembership membership;
+	gint64   power_level;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMember, lattice_member, G_TYPE_OBJECT)
@@ -38,6 +40,8 @@ enum
 	PROP_USER_ID,
 	PROP_DISPLAY_NAME,
 	PROP_AVATAR_MXC,
+	PROP_MEMBERSHIP,
+	PROP_POWER_LEVEL,
 	N_PROPS
 };
 
@@ -100,6 +104,12 @@ lattice_member_get_property(
 	case PROP_AVATAR_MXC:
 		g_value_set_string(value, self->avatar_mxc);
 		break;
+	case PROP_MEMBERSHIP:
+		g_value_set_enum(value, self->membership);
+		break;
+	case PROP_POWER_LEVEL:
+		g_value_set_int64(value, self->power_level);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -136,6 +146,20 @@ lattice_member_class_init(
 	 */
 	props[PROP_AVATAR_MXC] = g_param_spec_string("avatar-mxc", NULL, NULL, NULL,
 	                                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeMember:membership:
+	 *
+	 * Joined, invited, banned...; %LATTICE_MEMBERSHIP_JOIN unless set.
+	 */
+	props[PROP_MEMBERSHIP] = g_param_spec_enum("membership", NULL, NULL, LATTICE_TYPE_MEMBERSHIP,
+	                                           LATTICE_MEMBERSHIP_JOIN, G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeMember:power-level:
+	 *
+	 * The member's power level in the room (0 unless set).
+	 */
+	props[PROP_POWER_LEVEL] = g_param_spec_int64("power-level", NULL, NULL, G_MININT64, G_MAXINT64, 0,
+	                                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -143,7 +167,26 @@ static void
 lattice_member_init(
 	LatticeMember *self
 ){
-	(void)self;
+	self->membership = LATTICE_MEMBERSHIP_JOIN;
+}
+
+GType
+lattice_membership_get_type(void)
+{
+	static gsize type_id = 0;
+	static const GEnumValue values[] = {
+		{ LATTICE_MEMBERSHIP_NONE, "LATTICE_MEMBERSHIP_NONE", "none" },
+		{ LATTICE_MEMBERSHIP_JOIN, "LATTICE_MEMBERSHIP_JOIN", "join" },
+		{ LATTICE_MEMBERSHIP_INVITE, "LATTICE_MEMBERSHIP_INVITE", "invite" },
+		{ LATTICE_MEMBERSHIP_LEAVE, "LATTICE_MEMBERSHIP_LEAVE", "leave" },
+		{ LATTICE_MEMBERSHIP_BAN, "LATTICE_MEMBERSHIP_BAN", "ban" },
+		{ LATTICE_MEMBERSHIP_KNOCK, "LATTICE_MEMBERSHIP_KNOCK", "knock" },
+		{ 0, NULL, NULL }
+	};
+
+	if (g_once_init_enter(&type_id))
+		g_once_init_leave(&type_id, g_enum_register_static(g_intern_static_string("LatticeMembership"), values));
+	return type_id;
 }
 
 /**
@@ -210,4 +253,60 @@ lattice_member_get_avatar_mxc(
 ){
 	g_return_val_if_fail(LATTICE_IS_MEMBER(self), NULL);
 	return self->avatar_mxc;
+}
+
+/**
+ * lattice_member_get_membership:
+ * @self: a #LatticeMember
+ *
+ * Returns: the membership
+ */
+LatticeMembership
+lattice_member_get_membership(
+	LatticeMember *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEMBER(self), LATTICE_MEMBERSHIP_NONE);
+	return self->membership;
+}
+
+/**
+ * lattice_member_get_power_level:
+ * @self: a #LatticeMember
+ *
+ * Returns: the power level
+ */
+gint64
+lattice_member_get_power_level(
+	LatticeMember *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEMBER(self), 0);
+	return self->power_level;
+}
+
+/**
+ * lattice_member_set_room_state:
+ * @self: a #LatticeMember
+ * @membership: the membership
+ * @power_level: the power level
+ *
+ * Sets what the room says about the member (the sync bridge does this
+ * when it builds the member list).
+ */
+void
+lattice_member_set_room_state(
+	LatticeMember     *self,
+	LatticeMembership  membership,
+	gint64             power_level
+){
+	g_return_if_fail(LATTICE_IS_MEMBER(self));
+	if (self->membership != membership)
+	{
+		self->membership = membership;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_MEMBERSHIP]);
+	}
+	if (self->power_level != power_level)
+	{
+		self->power_level = power_level;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_POWER_LEVEL]);
+	}
 }

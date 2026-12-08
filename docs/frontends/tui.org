@@ -1,5 +1,5 @@
 #+title: The terminal frontend
-#+description: The ncursesw chat client: panes, keymaps, wide characters, styled text, inline images and the smoke test
+#+description: The ncursesw chat client: sign-in, accounts, panes, overlays (room info, directory, settings), keymaps, wide characters, styled text, inline images and the smoke test
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
@@ -13,6 +13,12 @@ lattice --demo --backend tui
 
 The capture above is [[file:../screenshots/tui-chat-demo.txt][tui-chat-demo.txt]], written by =make screenshots=.
 
+Without =--demo= the frontend signs in to real accounts through liblattice (=LatticeAccountManager=); with nothing signed in it opens on the login screen:
+
+#+include: "../screenshots/tui-login.txt" example
+
+The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =lattice --backend tui= with an empty home directory.
+
 * Files
 
 | File | Draws |
@@ -24,6 +30,38 @@ The capture above is [[file:../screenshots/tui-chat-demo.txt][tui-chat-demo.txt]
 | =lattice-tui-timeline.c= | the timeline pane |
 | =lattice-tui-composer.c= | the composer line, history, completion, banner, drafts |
 | =lattice-tui-images.c= | kitty / sixel detection and inline BlurHash placeholders |
+| =lattice-tui-account.c= | the secret prompt and notifier liblattice asks through, the login screen, the account switcher, the active account's signals |
+| =lattice-tui-overlay.c= | room info, the public room directory, the settings overlay (every schema option), y/n confirmations |
+
+* Accounts and signing in
+
+** Start-up
+
+Outside the demo the frontend installs two objects liblattice calls back into, then loads the stored accounts (=lattice_account_manager_load_async()=):
+
+- =LatticeTuiPrompt= (a =LatticeSecretPrompt=): with =security.secret_backend: passphrase= liblattice asks for the passphrase through it. A masked line, asked twice when the store is new ("the passphrases differ" otherwise); a wrong passphrase is reported and asked again; Esc cancels and leaves the accounts locked. The typed text lives in a buffer that is overwritten as soon as it is handed to the library.
+- =LatticeTuiNotifier= (a =LatticeNotifier=): a terminal bell (with =notifications.sound=) and a status-line message "Title: body". The library leaves the body empty unless =notifications.show_content= is on (and never for content that is still encrypted); the line then reads "Title: New message".
+
+The room pane follows =LatticeApp::rooms-changed= (another account became active, one signed in or out): it rebinds to =lattice_app_get_rooms()=, closes a room that is not in the new list and opens the first. While curses owns the terminal, log messages go to the status line instead of stderr.
+
+** The login screen
+
+Shown when nothing is signed in (or the active account's session is gone), and from the account switcher (=a=). Steps:
+
+1. *Homeserver* (=matrix.org= to start with): a server name, a user id or an =https://= address. Enter probes it (=lattice_account_manager_probe_async()=: =.well-known= discovery, login flows, OAuth 2.0 metadata); a refused or unreachable server is reported under the field.
+2. *Method*, when the server offers more than a password: Password, Single sign-on, or OAuth 2.0 / OIDC, in that order, only those it offers.
+3. *Password*: User (a full user id or a localpart) and Password (masked); Tab switches fields, Enter signs in (=lattice_account_login_password_async()=). The password buffer is overwritten once the library has it.
+4. *Browser sign-in* (SSO, OIDC): the library listens on 127.0.0.1 and emits =LatticeAccount::open-uri=; the terminal cannot open a browser, so the screen shows "Open this address in a browser:" and the address, wrapped, with "Waiting for the browser… (Esc cancels)". The sign-in completes when the browser comes back to lattice's loopback listener.
+
+Before a sign-in the secret store is unlocked (=lattice_account_manager_unlock_async()=), so a first passphrase is asked for there. Errors (a wrong password, a server error, a cancelled browser sign-in) are shown on the screen and the step is kept. Esc goes one step back; on the first step it closes the screen when an account is active, else Ctrl+C quits.
+
+** The account switcher
+
+=A= (vi) or Alt+a (emacs): every account with its sync state and last problem, the active one marked "●". Enter makes the selected account active (=lattice_account_manager_set_active()=), =a= adds one (the login screen), =d= signs out after "Sign out of …? y/n" (=lattice_account_logout_async()=; local data is kept).
+
+** Status line
+
+The account label, the sync state (=lattice_sync_state_get_label()=) with the account's last problem when there is one, the room, the theme and the mode. Failures of things the user asked for (=LatticeAccount::action-failed=: an edit, a reaction, a command) appear on the right.
 
 * Layout
 
@@ -35,13 +73,34 @@ The capture above is [[file:../screenshots/tui-chat-demo.txt][tui-chat-demo.txt]
   - the body is the item's =LatticeRichText=: its plain text cut at the span boundaries, each span drawn with its style (bold and headings bold, italic, underline, code in the code colour, links underlined in the link colour (a link whose text is not its target already shows the target, from the library), mentions bold on the mention colour, quotes and lattice's own additions dim, spoilers as a blank reversed bar);
   - emotes are "* Name text" in italic, notices dim, deleted messages "(message deleted)", undecryptable ones "(unable to decrypt this message yet)";
   - media are placeholders: "[image: name 245.8 kB]", "[file: …]", "[video: …]", "[sticker: …]";
-  - " (edited)", " ⚠ unverified device", " …sending" follow the body; a failed message gets "✗ not sent  R to retry";
+  - " (edited)", " ⚠ unverified device", " …sending" follow the body; a failed message gets "✗" and the library's reason (=LatticeTimelineItem:send-error=, for example the refusal to send into an encrypted room before end-to-end encryption exists) with "R retry · X discard";
   - reactions on one line, the own ones bracketed and highlighted: "[🎉 3]  😍 1";
   - "seen by …" under rows others have read (=ui.show_read_receipts=).
   Only the rows needed to fill the screen (plus the scroll offset) are laid out, walking back from the newest; a short history sits at the bottom like a chat.
-- *Composer*: the reply/edit banner (=lattice_chat_controller_describe_mode()=) and the line ("❯ " while typing), with the completion popup above it.
+- *Composer*: the reply/edit banner (=lattice_chat_controller_describe_mode()=) and the line ("❯ " while typing), with the completion popup above it. The row above it shows who is typing (=lattice_app_get_typing_label()=, refreshed on =LatticeAccount::typing-changed=), or, in a room the user is invited to, "Invitation — y accept / n decline".
+- *Reading and typing*: opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook and the read marker); new messages arriving while the newest are in view call =lattice_app_mark_read()=; every edit of the composer line calls =lattice_app_set_typing()= (the library debounces and honours =security.send_typing=), and sending or emptying it says "stopped"; scrolling past the top of what is loaded calls =lattice_app_load_older()= (back-pagination).
 - *Status line*: the account (=lattice_app_get_account_label()=), the sync state, the room, the theme, the mode (NORMAL / INSERT / FILTER, or EMACS) and whether inline images are on; transient messages (a command's output, an error) replace the right side until the next key.
 - *Help* (=?= or F1): an overlay listing the keys of the active keymap.
+
+* Overlays
+
+One at a time over the panes; while one is up it has the keys (Ctrl+C still quits).
+
+** Room info
+
+=I= (vi) or Alt+i (emacs), from =lattice_app_get_room()= (the demo's rooms are offline =LatticeRoom= objects): name, address, room id, topic, encryption, who can join, who can read the history, guest access, kind (room, direct chat, space), the user's membership and power level, the joined member count, then every member with user id, power level ("admin (100)", "moderator (50)") and membership when it is not "joined". =j= / =k= and PgUp / PgDn scroll, Esc closes. Changes are made with the commands below.
+
+** Room commands
+
+The library runs them (=LatticeChatController::room-command=; the sync bridge talks to the server): =/join #room:server=, =/leave=, =/invite @user:server=, =/kick @user:server [reason]=, =/ban @user:server [reason]=, =/unban @user:server=, =/topic text=, =/nick name=, =/createroom name=, =/dm @user:server=. Without a signed-in account (the demo) they answer "needs a signed-in account". A room made or joined by command opens once sync lists it (=LatticeAccount::room-joined=). =/directory [search]= is the frontend's: it opens the directory overlay.
+
+** The public room directory
+
+A search line and the results (=lattice_account_query_directory_async()=): name, address, member count and topic per room. Tab or =/= moves to the search line, Enter there searches; =j= / =k= choose, Enter joins (=lattice_account_join_room_async()=) and opens the room when it arrives; Esc closes. Without an account it says the directory needs one.
+
+** Settings
+
+=S= (vi) or Alt+s (emacs): every option of the configuration schema, built from it (=lattice_config_schema_get_option()=), under its section header (=lattice_config_option_get_section()=), with a title (=lattice_config_option_get_title()=), the current value and the first line of its documentation (=lattice_config_option_get_summary()=). "⚠" marks options that weaken a protection when changed, "↻" those that need a restart. =j= / =k=, PgUp / PgDn, =g= / =G= move; Enter (or Space) toggles a boolean, cycles an enum through =lattice_config_option_get_choices()=, and opens a line editor for numbers, strings and string lists (comma-separated). Before a write, =lattice_config_needs_confirmation()= decides: loosening a security default asks "Lower a privacy protection (key = value)? y/n" and only =y= writes. Writes go through =lattice_config_set_*()= and =lattice_config_save()= (validated, atomic, comments kept); errors and "saved (restart to apply)" show in the overlay.
 
 * Keys (=ui.tui.keymap=)
 
@@ -56,6 +115,11 @@ The capture above is [[file:../screenshots/tui-chat-demo.txt][tui-chat-demo.txt]
 | normal | =e= | edit your last message |
 | normal | =r= | reply to the newest message from someone else |
 | normal | =R= | retry the newest failed message |
+| normal | =X= | discard the newest failed message (=lattice_chat_controller_discard()=) |
+| normal | =y= / =n= | accept / decline the open invitation |
+| normal | =I= | room info and members |
+| normal | =A= | accounts: switch, add, sign out |
+| normal | =S= | settings (every option) |
 | normal | Esc | leave reply or edit mode |
 | normal | =t= | next theme (saved to the config, comments kept) |
 | normal | =?= | help; =q= quits |
@@ -67,7 +131,7 @@ The capture above is [[file:../screenshots/tui-chat-demo.txt][tui-chat-demo.txt]
 
 ** emacs
 
-Always typing. Ctrl+A/E/B/F/D/K/U/W and the arrows edit; Up/Down and Ctrl+P/N walk the history; Alt+n / Alt+p next / previous room; Alt+/ filter; Alt+> newest; Alt+r reply; Alt+R retry; Alt+e edit last; Alt+t theme; Esc cancels reply or edit; F1 help; Ctrl+C quits.
+Always typing. Ctrl+A/E/B/F/D/K/U/W and the arrows edit; Up/Down and Ctrl+P/N walk the history; Alt+n / Alt+p next / previous room; Alt+/ filter; Alt+> newest; Alt+r reply; Alt+R retry; Alt+d discard a failed message; Alt+e edit last; Alt+y / Alt+k accept / decline the open invitation; Alt+i room info; Alt+a accounts; Alt+s settings; Alt+t theme; Esc cancels reply or edit; F1 help; Ctrl+C quits.
 
 Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline and a click opens a room (=ui.tui.mouse=).
 
@@ -86,8 +150,8 @@ Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline
 
 * Smoke test
 
-=make tui-smoke= runs =lattice --demo --backend tui= in a private tmux server (=tools/lattice-tui-capture.sh=: =tmux -L lattice-capture-<pid>=, no user configuration, killed afterwards; nothing else is touched), types a message, captures the pane as text and checks that the rooms, rows, the unread marker, the failed message, the typed message and the status line are there. It is opt-in (it needs tmux) and not part of =make tests=.
+=make tui-smoke= runs =lattice --demo --backend tui= in a private tmux server (=tools/lattice-tui-capture.sh=: =tmux -L lattice-capture-<pid>=, no user configuration, killed afterwards; nothing else is touched), types a message, then opens the settings overlay (and pages to the =matrix= section), the room info overlay and =/directory=, capturing the pane after each step (=--keys= and =--text= steps). It checks that the rooms, rows, the unread marker, the failed message, the typed message, the status line, the settings ("Sync timeout"), the room details and members, and the directory's "needs a signed-in account" are there. It is opt-in (it needs tmux) and not part of =make tests=.
 
 * Not yet
 
-One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply and edit act on the newest messages); no external editor; media are placeholders until the authenticated =mxc= path (M1).
+One composer line (Alt+Enter breaks lines; there is no multi-line editing view); no message selection mode (reply, edit, retry and discard act on the newest messages); no external editor; media stay BlurHash placeholders (the library's =lattice_account_download_media_async()= is not used by the terminal yet); room settings are changed by command, not edited in the room info overlay; signing in again to a listed account whose session is gone needs signing it out first (=d= in the switcher).

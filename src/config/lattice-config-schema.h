@@ -123,6 +123,26 @@ lattice_config_option_validate(
 );
 
 gchar *
+lattice_config_option_get_title(
+	const LatticeConfigOption *option
+);
+
+gchar *
+lattice_config_option_get_summary(
+	const LatticeConfigOption *option
+);
+
+gchar **
+lattice_config_option_get_choices(
+	const LatticeConfigOption *option
+);
+
+const gchar *
+lattice_config_option_get_section(
+	const LatticeConfigOption *option
+);
+
+gchar *
 lattice_config_schema_render_yaml(void);
 
 gchar *

@@ -1,0 +1,915 @@
+/* lattice-media.c - preparing attachments: type sniffing, metadata stripping
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Everything an attachment goes through before matrix-glib uploads it:
+ *
+ *   - the type is sniffed from magic bytes first (PNG, JPEG, GIF, WebP),
+ *     and only then guessed from the name and content by GIO, so a
+ *     renamed file cannot pass as an image;
+ *   - `media.strip_metadata` (default on) removes the metadata a photo
+ *     leaks: EXIF (camera, time, GPS position), XMP, IPTC and comments
+ *     from JPEG; eXIf, tEXt, zTXt, iTXt and tIME chunks from PNG; EXIF and
+ *     XMP chunks from WebP.  The pixels and the colour profile are kept
+ *     byte for byte.  A file that cannot be parsed is refused rather than
+ *     sent with its metadata (fail closed);
+ *   - with gdk-pixbuf (PIXBUF=1): `media.compress_images` downscales
+ *     images larger than LATTICE_MEDIA_COMPRESS_MAX_DIMENSION and
+ *     re-encodes them (which writes no metadata at all), and a BlurHash
+ *     placeholder is computed from a small decode.
+ *
+ * Parsing walks the container structure with every length checked
+ * against the buffer before it is used; nothing here trusts a size field.
+ * The input is the user's own file, but it may well have come from
+ * someone else.
+ */
+
+#include "lattice.h"
+#include "media/lattice-media-private.h"
+
+#include <string.h>
+
+#ifdef LATTICE_HAVE_PIXBUF
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#endif
+
+/* ── small readers ───────────────────────────────────────────────────── */
+
+static guint32
+rd_be32(
+	const guint8 *p
+){
+	return ((guint32)p[0] << 24) | ((guint32)p[1] << 16) | ((guint32)p[2] << 8) | (guint32)p[3];
+}
+
+static guint32
+rd_le32(
+	const guint8 *p
+){
+	return ((guint32)p[3] << 24) | ((guint32)p[2] << 16) | ((guint32)p[1] << 8) | (guint32)p[0];
+}
+
+static guint16
+rd_le16(
+	const guint8 *p
+){
+	return (guint16)(p[0] | (p[1] << 8));
+}
+
+static guint32
+rd_le24(
+	const guint8 *p
+){
+	return (guint32)p[0] | ((guint32)p[1] << 8) | ((guint32)p[2] << 16);
+}
+
+static void
+wr_le32(
+	guint8  *p,
+	guint32  v
+){
+	p[0] = (guint8)(v & 0xFF);
+	p[1] = (guint8)((v >> 8) & 0xFF);
+	p[2] = (guint8)((v >> 16) & 0xFF);
+	p[3] = (guint8)((v >> 24) & 0xFF);
+}
+
+static const guint8 png_magic[8] = { 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
+
+/* ── type sniffing and probing ───────────────────────────────────────── */
+
+/* The image type from magic bytes alone, or NULL. */
+static const gchar *
+magic_image_type(
+	const guint8 *d,
+	gsize         len
+){
+	if (len >= 8 && memcmp(d, png_magic, 8) == 0)
+		return "image/png";
+	if (len >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF)
+		return "image/jpeg";
+	if (len >= 6 && (memcmp(d, "GIF87a", 6) == 0 || memcmp(d, "GIF89a", 6) == 0))
+		return "image/gif";
+	if (len >= 12 && memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WEBP", 4) == 0)
+		return "image/webp";
+	return NULL;
+}
+
+/* A MIME type is only ever "type/subtype" of tame ASCII. */
+static gboolean
+mimetype_is_tame(
+	const gchar *mime
+){
+	const gchar *p;
+	guint slashes;
+
+	if (mime == NULL || *mime == '\0' || strlen(mime) > 127)
+		return FALSE;
+	slashes = 0;
+	for (p = mime; *p != '\0'; p++)
+	{
+		if (*p == '/')
+			slashes++;
+		else if (!g_ascii_isalnum(*p) && strchr("+-.", *p) == NULL)
+			return FALSE;
+	}
+	return slashes == 1 && mime[0] != '/' && mime[strlen(mime) - 1] != '/';
+}
+
+/**
+ * lattice_media_sniff_mimetype:
+ * @data: the file's contents
+ * @filename: (nullable): its name, a hint only
+ *
+ * The MIME type of an attachment: magic bytes for the image types lattice
+ * shows inline (PNG, JPEG, GIF, WebP), otherwise GIO's guess from the
+ * name and content, otherwise `application/octet-stream`.  The result is
+ * always a plain `type/subtype` string safe to put in a request header.
+ *
+ * Returns: (transfer full): the MIME type
+ */
+gchar *
+lattice_media_sniff_mimetype(
+	GBytes      *data,
+	const gchar *filename
+){
+	const guint8 *d;
+	gsize len;
+	const gchar *image;
+	g_autofree gchar *content_type = NULL;
+	g_autofree gchar *mime = NULL;
+	gboolean uncertain;
+
+	d = (data != NULL) ? g_bytes_get_data(data, &len) : NULL;
+	if (d == NULL)
+		len = 0;
+	image = (d != NULL) ? magic_image_type(d, len) : NULL;
+	if (image != NULL)
+		return g_strdup(image);
+
+	content_type = g_content_type_guess(filename, d, MIN(len, 4096), &uncertain);
+	if (content_type != NULL)
+		mime = g_content_type_get_mime_type(content_type);
+	/* never claim an image type the magic bytes did not confirm */
+	if (mime != NULL && mimetype_is_tame(mime) && !g_str_has_prefix(mime, "image/"))
+		return g_steal_pointer(&mime);
+	return g_strdup("application/octet-stream");
+}
+
+/* The frame size from a JPEG's SOFn segment. */
+static gboolean
+jpeg_dimensions(
+	const guint8 *d,
+	gsize         len,
+	guint        *w,
+	guint        *h
+){
+	gsize pos;
+
+	pos = 2;
+	while (pos + 4 <= len)
+	{
+		guint8 marker;
+		guint32 seglen;
+
+		if (d[pos] != 0xFF)
+			return FALSE;
+		while (pos < len && d[pos] == 0xFF)
+			pos++;
+		if (pos >= len)
+			return FALSE;
+		marker = d[pos++];
+		if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+			continue;
+		if (marker == 0xD9 || marker == 0xDA || pos + 2 > len)
+			return FALSE;
+		seglen = ((guint32)d[pos] << 8) | d[pos + 1];
+		if (seglen < 2 || pos + seglen > len)
+			return FALSE;
+		/* SOF0..SOF15 except DHT (C4), JPG (C8) and DAC (CC) */
+		if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+		{
+			if (seglen < 7)
+				return FALSE;
+			*h = ((guint)d[pos + 3] << 8) | d[pos + 4];
+			*w = ((guint)d[pos + 5] << 8) | d[pos + 6];
+			return TRUE;
+		}
+		pos += seglen;
+	}
+	return FALSE;
+}
+
+/**
+ * lattice_media_probe_image:
+ * @data: an image file's contents
+ * @mimetype: (out) (optional) (transfer full): its type
+ * @width: (out) (optional): its width in pixels
+ * @height: (out) (optional): its height in pixels
+ * @error: return location for a #GError
+ *
+ * Reads the type and dimensions of a PNG, JPEG, GIF or WebP image from its
+ * headers, without decoding it.  Dimensions of zero or over
+ * %LATTICE_MEDIA_MAX_DIMENSION are refused.
+ *
+ * Returns: %TRUE for a recognised image (%LATTICE_ERROR_INVALID otherwise)
+ */
+gboolean
+lattice_media_probe_image(
+	GBytes  *data,
+	gchar  **mimetype,
+	guint   *width,
+	guint   *height,
+	GError **error
+){
+	const guint8 *d;
+	gsize len;
+	const gchar *type;
+	guint w;
+	guint h;
+	gboolean ok;
+
+	g_return_val_if_fail(data != NULL, FALSE);
+	d = g_bytes_get_data(data, &len);
+	type = (d != NULL) ? magic_image_type(d, len) : NULL;
+	w = 0;
+	h = 0;
+	ok = FALSE;
+	if (g_strcmp0(type, "image/png") == 0)
+	{
+		ok = (len >= 24 && memcmp(d + 12, "IHDR", 4) == 0);
+		if (ok)
+		{
+			w = rd_be32(d + 16);
+			h = rd_be32(d + 20);
+		}
+	}
+	else if (g_strcmp0(type, "image/jpeg") == 0)
+		ok = jpeg_dimensions(d, len, &w, &h);
+	else if (g_strcmp0(type, "image/gif") == 0)
+	{
+		ok = (len >= 10);
+		if (ok)
+		{
+			w = rd_le16(d + 6);
+			h = rd_le16(d + 8);
+		}
+	}
+	else if (g_strcmp0(type, "image/webp") == 0 && len >= 30)
+	{
+		if (memcmp(d + 12, "VP8 ", 4) == 0)
+		{
+			w = rd_le16(d + 26) & 0x3FFF;
+			h = rd_le16(d + 28) & 0x3FFF;
+			ok = TRUE;
+		}
+		else if (memcmp(d + 12, "VP8L", 4) == 0 && d[20] == 0x2F)
+		{
+			w = 1 + (d[21] | ((guint)(d[22] & 0x3F) << 8));
+			h = 1 + ((guint)(d[22] >> 6) | ((guint)d[23] << 2) | ((guint)(d[24] & 0x0F) << 10));
+			ok = TRUE;
+		}
+		else if (memcmp(d + 12, "VP8X", 4) == 0)
+		{
+			w = 1 + rd_le24(d + 24);
+			h = 1 + rd_le24(d + 27);
+			ok = TRUE;
+		}
+	}
+	if (!ok || w == 0 || h == 0 || w > LATTICE_MEDIA_MAX_DIMENSION || h > LATTICE_MEDIA_MAX_DIMENSION)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "not a PNG, JPEG, GIF or WebP image of a sensible size");
+		return FALSE;
+	}
+	if (mimetype != NULL)
+		*mimetype = g_strdup(type);
+	if (width != NULL)
+		*width = w;
+	if (height != NULL)
+		*height = h;
+	return TRUE;
+}
+
+/* ── JPEG ────────────────────────────────────────────────────────────── */
+
+/*
+ * jpeg_drops_segment:
+ *
+ * Which marker segments carry metadata: APP1 (EXIF with GPS, XMP), APP13
+ * (IPTC / Photoshop), COM, and every other APPn except APP0 (JFIF), the
+ * ICC profile in APP2 and APP14 (Adobe colour transform), which decoding
+ * needs.
+ */
+static gboolean
+jpeg_drops_segment(
+	guint8        marker,
+	const guint8 *payload,
+	gsize         plen
+){
+	if (marker == 0xFE)
+		return TRUE;
+	if (marker < 0xE0 || marker > 0xEF)
+		return FALSE;
+	if (marker == 0xE0 || marker == 0xEE)
+		return FALSE;
+	if (marker == 0xE2)
+		return !(plen >= 12 && memcmp(payload, "ICC_PROFILE\0", 12) == 0);
+	return TRUE;
+}
+
+static GBytes *
+strip_jpeg(
+	const guint8  *d,
+	gsize          len,
+	gboolean      *changed,
+	GError       **error
+){
+	g_autoptr(GByteArray) out = NULL;
+	gsize pos;
+
+	if (len < 4 || d[0] != 0xFF || d[1] != 0xD8)
+		goto malformed;
+	out = g_byte_array_sized_new((guint)MIN(len, G_MAXUINT));
+	g_byte_array_append(out, d, 2);
+	pos = 2;
+	while (pos < len)
+	{
+		guint8 marker;
+		guint8 hdr[2];
+		guint32 seglen;
+
+		/* a marker, after any fill bytes */
+		if (d[pos] != 0xFF)
+			goto malformed;
+		while (pos < len && d[pos] == 0xFF)
+			pos++;
+		if (pos >= len)
+			goto malformed;
+		marker = d[pos++];
+		hdr[0] = 0xFF;
+		hdr[1] = marker;
+		if (marker == 0xD9)
+		{
+			g_byte_array_append(out, hdr, 2);
+			return g_byte_array_free_to_bytes(g_steal_pointer(&out));
+		}
+		if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7))
+		{
+			g_byte_array_append(out, hdr, 2);
+			continue;
+		}
+		if (pos + 2 > len)
+			goto malformed;
+		seglen = ((guint32)d[pos] << 8) | d[pos + 1];
+		if (seglen < 2 || pos + seglen > len)
+			goto malformed;
+
+		if (jpeg_drops_segment(marker, d + pos + 2, seglen - 2))
+		{
+			*changed = TRUE;
+			pos += seglen;
+			continue;
+		}
+		g_byte_array_append(out, hdr, 2);
+		g_byte_array_append(out, d + pos, seglen);
+		pos += seglen;
+
+		/* after a scan header comes entropy-coded data up to the next
+		 * real marker (FF00 is a stuffed byte, FFD0..FFD7 restarts) */
+		if (marker == 0xDA)
+		{
+			gsize start;
+
+			start = pos;
+			while (pos < len)
+			{
+				if (d[pos] == 0xFF && pos + 1 < len)
+				{
+					guint8 next;
+
+					next = d[pos + 1];
+					if (next != 0x00 && next != 0xFF && !(next >= 0xD0 && next <= 0xD7))
+						break;
+				}
+				pos++;
+			}
+			g_byte_array_append(out, d + start, (guint)(pos - start));
+		}
+	}
+	/* no EOI: a truncated file; keep what was there */
+	return g_byte_array_free_to_bytes(g_steal_pointer(&out));
+
+malformed:
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+	                    "the JPEG image is malformed; its metadata cannot be removed");
+	return NULL;
+}
+
+/* ── PNG ─────────────────────────────────────────────────────────────── */
+
+static gboolean
+png_drops_chunk(
+	const guint8 *type
+){
+	return memcmp(type, "eXIf", 4) == 0 || memcmp(type, "tEXt", 4) == 0 || memcmp(type, "zTXt", 4) == 0 ||
+	       memcmp(type, "iTXt", 4) == 0 || memcmp(type, "tIME", 4) == 0;
+}
+
+static GBytes *
+strip_png(
+	const guint8  *d,
+	gsize          len,
+	gboolean      *changed,
+	GError       **error
+){
+	g_autoptr(GByteArray) out = NULL;
+	gsize pos;
+
+	if (len < 8 || memcmp(d, png_magic, 8) != 0)
+		goto malformed;
+	out = g_byte_array_sized_new((guint)MIN(len, G_MAXUINT));
+	g_byte_array_append(out, d, 8);
+	pos = 8;
+	while (pos + 12 <= len)
+	{
+		guint32 clen;
+		const guint8 *type;
+
+		clen = rd_be32(d + pos);
+		if (clen > 0x7FFFFFFFu || (gsize)clen > len - pos - 12)
+			goto malformed;
+		type = d + pos + 4;
+		if (png_drops_chunk(type))
+			*changed = TRUE;
+		else
+			g_byte_array_append(out, d + pos, 12 + clen);
+		pos += 12 + (gsize)clen;
+		if (memcmp(type, "IEND", 4) == 0)
+		{
+			/* anything after IEND is not part of the image */
+			if (pos != len)
+				*changed = TRUE;
+			return g_byte_array_free_to_bytes(g_steal_pointer(&out));
+		}
+	}
+
+malformed:
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+	                    "the PNG image is malformed; its metadata cannot be removed");
+	return NULL;
+}
+
+/* ── WebP ────────────────────────────────────────────────────────────── */
+
+static GBytes *
+strip_webp(
+	const guint8  *d,
+	gsize          len,
+	gboolean      *changed,
+	GError       **error
+){
+	g_autoptr(GByteArray) out = NULL;
+	gsize pos;
+	gsize end;
+	gsize vp8x_at;
+
+	if (len < 12 || memcmp(d, "RIFF", 4) != 0 || memcmp(d + 8, "WEBP", 4) != 0)
+		goto malformed;
+	end = (gsize)rd_le32(d + 4) + 8;
+	if (end > len || end < 12)
+		goto malformed;
+	if (end != len)
+		*changed = TRUE;
+	out = g_byte_array_sized_new((guint)MIN(len, G_MAXUINT));
+	g_byte_array_append(out, d, 12);
+	vp8x_at = 0;
+	pos = 12;
+	while (pos < end)
+	{
+		guint32 clen;
+		gsize padded;
+
+		if (end - pos < 8)
+			goto malformed;
+		clen = rd_le32(d + pos + 4);
+		padded = (gsize)clen + (clen & 1);
+		if (padded > end - pos - 8)
+			goto malformed;
+		if (memcmp(d + pos, "EXIF", 4) == 0 || memcmp(d + pos, "XMP ", 4) == 0)
+			*changed = TRUE;
+		else
+		{
+			if (memcmp(d + pos, "VP8X", 4) == 0 && clen >= 1)
+				vp8x_at = out->len + 8;
+			g_byte_array_append(out, d + pos, (guint)(8 + padded));
+		}
+		pos += 8 + padded;
+	}
+	/* the extended header no longer announces EXIF (0x08) or XMP (0x04) */
+	if (vp8x_at != 0)
+		out->data[vp8x_at] &= (guint8)~0x0C;
+	wr_le32(out->data + 4, out->len - 8);
+	return g_byte_array_free_to_bytes(g_steal_pointer(&out));
+
+malformed:
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+	                    "the WebP image is malformed; its metadata cannot be removed");
+	return NULL;
+}
+
+/**
+ * lattice_media_strip_metadata:
+ * @data: an image file's contents
+ * @mimetype: (nullable): its type; %NULL sniffs it
+ * @changed: (out) (optional): whether anything was removed
+ * @error: return location for a #GError
+ *
+ * Removes metadata from a JPEG (EXIF including GPS, XMP, IPTC, comments),
+ * PNG (eXIf, tEXt, zTXt, iTXt, tIME) or WebP (EXIF, XMP) image without
+ * touching its pixels.  Other types are returned unchanged.  A JPEG, PNG
+ * or WebP that cannot be parsed fails with %LATTICE_ERROR_INVALID: the
+ * caller must not upload the original instead.
+ *
+ * Returns: (transfer full) (nullable): the cleaned bytes (a new reference
+ *   to @data when nothing applied)
+ */
+GBytes *
+lattice_media_strip_metadata(
+	GBytes       *data,
+	const gchar  *mimetype,
+	gboolean     *changed,
+	GError      **error
+){
+	const guint8 *d;
+	gsize len;
+	gboolean did;
+	g_autofree gchar *sniffed = NULL;
+	GBytes *result;
+
+	g_return_val_if_fail(data != NULL, NULL);
+	if (changed != NULL)
+		*changed = FALSE;
+	d = g_bytes_get_data(data, &len);
+	if (mimetype == NULL)
+	{
+		sniffed = lattice_media_sniff_mimetype(data, NULL);
+		mimetype = sniffed;
+	}
+	did = FALSE;
+	if (d == NULL || len == 0)
+		return g_bytes_ref(data);
+	if (g_strcmp0(mimetype, "image/jpeg") == 0)
+		result = strip_jpeg(d, len, &did, error);
+	else if (g_strcmp0(mimetype, "image/png") == 0)
+		result = strip_png(d, len, &did, error);
+	else if (g_strcmp0(mimetype, "image/webp") == 0)
+		result = strip_webp(d, len, &did, error);
+	else
+		return g_bytes_ref(data);
+	if (result != NULL && changed != NULL)
+		*changed = did;
+	return result;
+}
+
+/**
+ * lattice_media_has_metadata:
+ * @data: an image file's contents
+ * @mimetype: (nullable): its type; %NULL sniffs it
+ *
+ * Whether lattice_media_strip_metadata() would remove anything.
+ *
+ * Returns: %TRUE if @data carries metadata lattice strips
+ */
+gboolean
+lattice_media_has_metadata(
+	GBytes      *data,
+	const gchar *mimetype
+){
+	g_autoptr(GBytes) stripped = NULL;
+	gboolean changed;
+
+	g_return_val_if_fail(data != NULL, FALSE);
+	changed = FALSE;
+	stripped = lattice_media_strip_metadata(data, mimetype, &changed, NULL);
+	return stripped != NULL && changed;
+}
+
+/**
+ * lattice_media_can_decode:
+ *
+ * Whether this build decodes images (gdk-pixbuf, `PIXBUF=1`): BlurHash
+ * placeholders and `media.compress_images` need it.
+ *
+ * Returns: %TRUE when images can be decoded
+ */
+gboolean
+lattice_media_can_decode(void)
+{
+#ifdef LATTICE_HAVE_PIXBUF
+	return TRUE;
+#else
+	return FALSE;
+#endif
+}
+
+/* ── preparing an upload ─────────────────────────────────────────────── */
+
+void
+lattice_media_upload_free(
+	LatticeMediaUpload *upload
+){
+	if (upload == NULL)
+		return;
+	g_clear_pointer(&upload->data, g_bytes_unref);
+	g_free(upload->mimetype);
+	g_free(upload->filename);
+	g_free(upload->blurhash);
+	g_free(upload);
+}
+
+#ifdef LATTICE_HAVE_PIXBUF
+typedef struct
+{
+	guint max;      /* fit within max x max */
+	guint orig_w;
+	guint orig_h;
+} SizeHint;
+
+static void
+on_size_prepared(
+	GdkPixbufLoader *loader,
+	gint             width,
+	gint             height,
+	gpointer         user_data
+){
+	SizeHint *hint;
+	gdouble scale;
+
+	hint = user_data;
+	hint->orig_w = (guint)MAX(width, 0);
+	hint->orig_h = (guint)MAX(height, 0);
+	if (width <= 0 || height <= 0)
+		return;
+	if ((guint)width <= hint->max && (guint)height <= hint->max)
+		return;
+	scale = MIN((gdouble)hint->max / width, (gdouble)hint->max / height);
+	gdk_pixbuf_loader_set_size(loader, MAX(1, (gint)(width * scale)), MAX(1, (gint)(height * scale)));
+}
+
+/* Decodes @data scaled to fit @max, honouring the EXIF orientation. */
+static GdkPixbuf *
+decode_fit(
+	GBytes  *data,
+	guint    max,
+	GError **error
+){
+	g_autoptr(GdkPixbufLoader) loader = NULL;
+	GdkPixbuf *pixbuf;
+	SizeHint hint;
+	const guint8 *d;
+	gsize len;
+
+	hint.max = max;
+	hint.orig_w = 0;
+	hint.orig_h = 0;
+	loader = gdk_pixbuf_loader_new();
+	g_signal_connect(loader, "size-prepared", G_CALLBACK(on_size_prepared), &hint);
+	d = g_bytes_get_data(data, &len);
+	if (!gdk_pixbuf_loader_write(loader, d, len, error))
+	{
+		gdk_pixbuf_loader_close(loader, NULL);
+		return NULL;
+	}
+	if (!gdk_pixbuf_loader_close(loader, error))
+		return NULL;
+	pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+	if (pixbuf == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be decoded");
+		return NULL;
+	}
+	return gdk_pixbuf_apply_embedded_orientation(pixbuf);
+}
+
+/* A 4x3 BlurHash of @data, from a decode at most 64 pixels wide. */
+static gchar *
+compute_blurhash(
+	GBytes *data
+){
+	g_autoptr(GdkPixbuf) pixbuf = NULL;
+	const guint8 *pixels;
+	gsize length;
+
+	pixbuf = decode_fit(data, 64, NULL);
+	if (pixbuf == NULL || gdk_pixbuf_get_bits_per_sample(pixbuf) != 8)
+		return NULL;
+	pixels = gdk_pixbuf_read_pixels(pixbuf);
+	length = gdk_pixbuf_get_byte_length(pixbuf);
+	return lattice_blurhash_encode(pixels, length, (guint)gdk_pixbuf_get_width(pixbuf),
+	                               (guint)gdk_pixbuf_get_height(pixbuf), (guint)gdk_pixbuf_get_rowstride(pixbuf),
+	                               (guint)gdk_pixbuf_get_n_channels(pixbuf), 4, 3, NULL);
+}
+
+/*
+ * compress_image:
+ *
+ * Downscales to fit LATTICE_MEDIA_COMPRESS_MAX_DIMENSION and re-encodes:
+ * JPEG (quality 85) without alpha, PNG with it.  gdk-pixbuf writes no
+ * metadata unless asked to, so the result is clean as well.
+ */
+static gboolean
+compress_image(
+	LatticeMediaUpload  *upload,
+	GError             **error
+){
+	g_autoptr(GdkPixbuf) pixbuf = NULL;
+	gchar *buffer;
+	gsize size;
+	gboolean alpha;
+
+	pixbuf = decode_fit(upload->data, LATTICE_MEDIA_COMPRESS_MAX_DIMENSION, error);
+	if (pixbuf == NULL)
+		return FALSE;
+	alpha = gdk_pixbuf_get_has_alpha(pixbuf);
+	buffer = NULL;
+	if (!gdk_pixbuf_save_to_buffer(pixbuf, &buffer, &size, alpha ? "png" : "jpeg", error,
+	                               alpha ? NULL : "quality", alpha ? NULL : "85", NULL))
+		return FALSE;
+	g_bytes_unref(upload->data);
+	upload->data = g_bytes_new_take(buffer, size);
+	g_free(upload->mimetype);
+	upload->mimetype = g_strdup(alpha ? "image/png" : "image/jpeg");
+	upload->width = (guint)gdk_pixbuf_get_width(pixbuf);
+	upload->height = (guint)gdk_pixbuf_get_height(pixbuf);
+	upload->compressed = TRUE;
+	upload->stripped = TRUE;
+	return TRUE;
+}
+#endif
+
+/*
+ * lattice_media_prepare_sync:
+ *
+ * Reads @path (a regular file of at most LATTICE_MEDIA_MAX_UPLOAD_BYTES),
+ * sniffs its type and, for images, probes the size, strips metadata,
+ * optionally compresses, and computes a BlurHash.  Runs on a worker
+ * thread through lattice_media_prepare_async().
+ */
+LatticeMediaUpload *
+lattice_media_prepare_sync(
+	const gchar   *path,
+	gboolean       strip_metadata,
+	gboolean       compress_images,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autoptr(GFile) file = NULL;
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(LatticeMediaUpload) upload = NULL;
+	gchar *contents;
+	gsize length;
+	gboolean is_inline_type;
+
+	g_return_val_if_fail(path != NULL, NULL);
+
+	/* a regular file, size-capped before it is read */
+	file = g_file_new_for_path(path);
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+	                         G_FILE_QUERY_INFO_NONE, cancellable, error);
+	if (info == NULL)
+		return NULL;
+	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
+		return NULL;
+	}
+	if (g_file_info_get_size(info) > LATTICE_MEDIA_MAX_UPLOAD_BYTES)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the file is larger than 100 MiB");
+		return NULL;
+	}
+	contents = NULL;
+	if (!g_file_load_contents(file, cancellable, &contents, &length, NULL, error))
+		return NULL;
+	if ((gint64)length > LATTICE_MEDIA_MAX_UPLOAD_BYTES)
+	{
+		g_free(contents);
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the file is larger than 100 MiB");
+		return NULL;
+	}
+
+	upload = g_new0(LatticeMediaUpload, 1);
+	upload->data = g_bytes_new_take(contents, length);
+	upload->filename = g_filename_display_basename(path);
+	upload->mimetype = lattice_media_sniff_mimetype(upload->data, upload->filename);
+	upload->is_image = lattice_media_probe_image(upload->data, NULL, &upload->width, &upload->height, NULL);
+	is_inline_type = upload->is_image && g_strcmp0(upload->mimetype, "image/gif") != 0;
+
+	/* metadata first: a parse failure refuses the upload */
+	if (strip_metadata && is_inline_type)
+	{
+		GBytes *clean;
+		gboolean changed;
+
+		clean = lattice_media_strip_metadata(upload->data, upload->mimetype, &changed, error);
+		if (clean == NULL)
+			return NULL;
+		g_bytes_unref(upload->data);
+		upload->data = clean;
+		upload->stripped = changed;
+	}
+
+#ifdef LATTICE_HAVE_PIXBUF
+	if (compress_images && is_inline_type &&
+	    (upload->width > LATTICE_MEDIA_COMPRESS_MAX_DIMENSION || upload->height > LATTICE_MEDIA_COMPRESS_MAX_DIMENSION))
+	{
+		g_autoptr(GError) local = NULL;
+
+		/* a decode failure keeps the (stripped) original */
+		if (!compress_image(upload, &local))
+			g_debug("media: not compressed: %s", local->message);
+	}
+	if (upload->is_image)
+		upload->blurhash = compute_blurhash(upload->data);
+#else
+	(void)compress_images;
+#endif
+	return g_steal_pointer(&upload);
+}
+
+typedef struct
+{
+	gchar    *path;
+	gboolean  strip;
+	gboolean  compress;
+} PrepareData;
+
+static void
+prepare_data_free(
+	gpointer data
+){
+	PrepareData *p;
+
+	p = data;
+	g_free(p->path);
+	g_free(p);
+}
+
+static void
+prepare_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	PrepareData *p;
+	LatticeMediaUpload *upload;
+	GError *error;
+
+	(void)source;
+	p = task_data;
+	error = NULL;
+	upload = lattice_media_prepare_sync(p->path, p->strip, p->compress, cancellable, &error);
+	if (upload == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, upload, (GDestroyNotify)lattice_media_upload_free);
+}
+
+/*
+ * lattice_media_prepare_async:
+ *
+ * lattice_media_prepare_sync() on a worker thread.
+ */
+void
+lattice_media_prepare_async(
+	const gchar         *path,
+	gboolean             strip_metadata,
+	gboolean             compress_images,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	PrepareData *p;
+
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_media_prepare_async);
+	p = g_new0(PrepareData, 1);
+	p->path = g_strdup(path);
+	p->strip = strip_metadata;
+	p->compress = compress_images;
+	g_task_set_task_data(task, p, prepare_data_free);
+	g_task_run_in_thread(task, prepare_thread);
+}
+
+LatticeMediaUpload *
+lattice_media_prepare_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}

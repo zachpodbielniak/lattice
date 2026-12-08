@@ -1,0 +1,215 @@
+/* lattice-account-private.h - the account layer's internal entry points
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Only liblattice includes this: it names matrix-glib types, which never
+ * appear in a public header (clients/ cannot see matrix-glib).
+ */
+
+#ifndef LATTICE_ACCOUNT_PRIVATE_H
+#define LATTICE_ACCOUNT_PRIVATE_H
+
+#ifndef LATTICE_COMPILATION
+#error "lattice-account-private.h is internal to liblattice."
+#endif
+
+#include "lattice.h"
+#include "matrix-glib.h"
+
+G_BEGIN_DECLS
+
+/* The secret names lattice adds next to matrix-glib's own ("session",
+ * "media-cache-key"), all keyed by the account's user id. */
+#define LATTICE_SECRET_STORE_KEY "lattice.store-key"
+
+/* ── LatticeHomeserver ───────────────────────────────────────────────── */
+
+G_GNUC_INTERNAL LatticeHomeserver *
+lattice_homeserver_new_internal(
+	const gchar         *base_url,
+	const gchar         *server_name,
+	const gchar * const *flows,
+	gboolean             oidc,
+	const gchar         *account_management_uri
+);
+
+/* ── LatticeAccountManager ───────────────────────────────────────────── */
+
+G_GNUC_INTERNAL MatrixSecretStore *
+lattice_account_manager_get_secret_store_internal(
+	LatticeAccountManager *self
+);
+
+G_GNUC_INTERNAL LatticePluginManager *
+lattice_account_manager_get_plugins_internal(
+	LatticeAccountManager *self
+);
+
+G_GNUC_INTERNAL void
+lattice_account_manager_account_signed_in_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account
+);
+
+G_GNUC_INTERNAL void
+lattice_account_manager_account_signed_out_internal(
+	LatticeAccountManager *self,
+	LatticeAccount        *account
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_account_manager_account_dir_internal(
+	LatticeAccountManager *self,
+	const gchar           *user_id
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_account_hash_user_id(
+	const gchar *user_id
+);
+
+/* ── LatticeAccount ──────────────────────────────────────────────────── */
+
+G_GNUC_INTERNAL LatticeAccount *
+lattice_account_new_internal(
+	LatticeAccountManager *manager,
+	const gchar           *homeserver,
+	const gchar           *user_id
+);
+
+G_GNUC_INTERNAL MatrixClient *
+lattice_account_get_client_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL LatticeAccountManager *
+lattice_account_get_manager_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL void
+lattice_account_emit_typing_changed_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+G_GNUC_INTERNAL void
+lattice_account_emit_room_joined_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
+G_GNUC_INTERNAL void
+lattice_account_report_internal(
+	LatticeAccount *self,
+	const gchar    *message
+);
+
+G_GNUC_INTERNAL void
+lattice_account_apply_config_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL void
+lattice_account_upload_file_async(
+	LatticeAccount      *self,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_account_upload_file_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+);
+
+/* ── LatticeRoom / LatticePublicRoom ─────────────────────────────────── */
+
+G_GNUC_INTERNAL LatticeRoom *
+lattice_room_new_internal(
+	LatticeAccount *account,
+	MatrixRoom     *room,
+	GListModel     *members
+);
+
+G_GNUC_INTERNAL LatticeRoom *
+lattice_room_new_offline_internal(
+	const gchar      *room_id,
+	const gchar      *name,
+	const gchar      *alias,
+	const gchar      *topic,
+	LatticeRoomFlags  flags,
+	GListModel       *members
+);
+
+G_GNUC_INTERNAL MatrixRoom *
+lattice_room_get_matrix_room_internal(
+	LatticeRoom *self
+);
+
+G_GNUC_INTERNAL LatticePublicRoom *
+lattice_public_room_new_from_json_internal(
+	JsonObject *chunk
+);
+
+G_GNUC_INTERNAL LatticeMembership
+lattice_membership_from_matrix(
+	MatrixMembership membership
+);
+
+/* ── the loopback redirect listener (SSO and OIDC) ───────────────────── */
+
+typedef struct _LatticeLoopback LatticeLoopback;
+
+/*
+ * LatticeLoopbackCheck:
+ *
+ * Validates one redirect (the full URL it arrived on).  Returns TRUE to
+ * accept it (the listener completes and closes), FALSE to answer 400 and
+ * keep waiting.
+ */
+typedef gboolean (*LatticeLoopbackCheck)(const gchar *url, gpointer user_data);
+
+G_GNUC_INTERNAL LatticeLoopback *
+lattice_loopback_new(
+	const gchar  *path,
+	GError      **error
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_loopback_get_redirect_uri(
+	LatticeLoopback *self
+);
+
+G_GNUC_INTERNAL void
+lattice_loopback_wait_async(
+	LatticeLoopback      *self,
+	guint                 timeout_s,
+	LatticeLoopbackCheck  check,
+	gpointer              check_data,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_loopback_wait_finish(
+	LatticeLoopback  *self,
+	GAsyncResult     *result,
+	GError          **error
+);
+
+G_GNUC_INTERNAL void
+lattice_loopback_free(
+	LatticeLoopback *self
+);
+
+G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeLoopback, lattice_loopback_free)
+
+G_END_DECLS
+
+#endif /* LATTICE_ACCOUNT_PRIVATE_H */

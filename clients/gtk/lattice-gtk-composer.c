@@ -435,6 +435,7 @@ send_now(
 		return;
 	}
 	lattice_gtk_composer_set_text(chat, "");
+	lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
 	if (feedback != NULL)
 		lattice_gtk_toast(chat->backend, feedback);
 }
@@ -659,6 +660,9 @@ on_buffer_changed(
 		return;
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(buffer) == 0);
 	completion_update(chat);
+	/* typing notifications: debounced and gated by the library */
+	if (chat->composer_bound && chat->room_id != NULL)
+		lattice_app_set_typing(chat->backend->app, chat->room_id, gtk_text_buffer_get_char_count(buffer) > 0);
 }
 
 /* ── binding to a room ───────────────────────────────────────────────── */

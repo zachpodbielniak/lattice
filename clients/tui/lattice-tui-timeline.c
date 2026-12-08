@@ -417,9 +417,13 @@ layout_item(
 	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
 	{
 		TuiLine *failed = lattice_tui_line_new(gutter);
+		const gchar *reason = lattice_timeline_item_get_send_error(item);
 
-		lattice_tui_line_add(failed, "\xe2\x9c\x97 not sent", A_BOLD, PAIR_ERROR);
-		lattice_tui_line_add(failed, "  R to retry", A_NORMAL, PAIR_DIM);
+		/* the library's reason (plain text, no secrets), else a generic line */
+		lattice_tui_line_add(failed, "\xe2\x9c\x97 ", A_BOLD, PAIR_ERROR);
+		lattice_tui_line_add(failed, reason != NULL ? reason : "not sent", A_BOLD, PAIR_ERROR);
+		lattice_tui_line_add(failed, self->vi ? "  R retry \xc2\xb7 X discard" : "  Alt+R retry \xc2\xb7 Alt+d discard",
+		                     A_NORMAL, PAIR_DIM);
 		g_ptr_array_add(out, failed);
 	}
 
@@ -624,8 +628,16 @@ lattice_tui_timeline_scroll(
 
 	if (self->timeline == NULL)
 		return;
+	/* scrolled to the very top: ask for older history (back-pagination) */
 	if (lines > 0 && self->at_top)
+	{
 		lines = 0;
+		if (self->room_id != NULL && lattice_app_can_load_older(self->app, self->room_id))
+		{
+			lattice_app_load_older(self->app, self->room_id);
+			lattice_tui_set_status(self, "loading older messages\xe2\x80\xa6");
+		}
+	}
 	self->scroll = MAX(0, self->scroll + lines);
 	/* the follower in rows: value is the top line, upper the whole length */
 	page = (gdouble)MAX(1, self->rows - 4);
