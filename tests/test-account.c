@@ -995,7 +995,33 @@ typedef struct
 	GPtrArray  *statuses;     /* every LatticeApp:sync-status, "-" for NULL */
 	gboolean    online_while_loading;
 	gboolean    fraction_out_of_range;
+	gboolean    offline_seen;  /* the account said OFFLINE after signing in */
 } ProgressWatch;
+
+static void
+on_account_sync_state(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)pspec;
+	if (lattice_account_get_sync_state(LATTICE_ACCOUNT(object)) == LATTICE_SYNC_STATE_OFFLINE)
+		((ProgressWatch *)user_data)->offline_seen = TRUE;
+}
+
+static void
+on_active_account(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeAccount *account;
+
+	(void)pspec;
+	account = lattice_app_get_active_account(LATTICE_APP(object));
+	if (account != NULL)
+		g_signal_connect(account, "notify::sync-state", G_CALLBACK(on_account_sync_state), user_data);
+}
 
 static void
 on_app_sync_status(
@@ -1079,6 +1105,7 @@ test_sync_progress(void)
 	w.app = app;
 	w.statuses = g_ptr_array_new_with_free_func(g_free);
 	g_signal_connect(app, "notify::sync-status", G_CALLBACK(on_app_sync_status), &w);
+	g_signal_connect(app, "notify::active-account", G_CALLBACK(on_active_account), &w);
 	account = th_login(f.th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
 	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
 
@@ -1090,6 +1117,7 @@ test_sync_progress(void)
 	g_assert_cmpstr(g_ptr_array_index(w.statuses, w.statuses->len - 1), ==, "-");
 	g_assert_false(w.online_while_loading);
 	g_assert_false(w.fraction_out_of_range);
+	g_assert_false(w.offline_seen);   /* connecting, syncing, online: never a flicker of offline */
 
 	/* done: the counts stay, the line and the bar go */
 	g_assert_false(lattice_account_get_sync_loading(account));
@@ -1102,6 +1130,7 @@ test_sync_progress(void)
 	g_assert_cmpuint(lattice_room_list_model_get_n_rooms(lattice_account_get_rooms(account)), ==, 30);
 
 	g_signal_handlers_disconnect_by_data(app, &w);
+	g_signal_handlers_disconnect_by_data(account, &w);
 	g_ptr_array_unref(w.statuses);
 	lattice_account_manager_stop_all(manager);
 	g_clear_object(&account);

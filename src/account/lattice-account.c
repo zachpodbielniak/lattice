@@ -240,6 +240,7 @@ release_client(
 		g_clear_object(&self->machine);
 		g_clear_object(&self->client);
 	}
+	self->matrix_sync_state = MATRIX_SYNC_STATE_STOPPED;
 	/* no client, no load: the progress reads empty */
 	if (self->sync_loading || self->sync_status != NULL)
 	{
@@ -920,7 +921,8 @@ on_sync_progress(
 		self->sync_status = g_steal_pointer(&status);
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATUS]);
 	}
-	if (self->signed_in)
+	/* only "online" depends on the load; every other state is the provider's */
+	if (self->signed_in && self->matrix_sync_state == MATRIX_SYNC_STATE_SYNCING)
 		set_sync_state(self, effective_sync_state(self));
 	g_object_thaw_notify(G_OBJECT(self));
 }
