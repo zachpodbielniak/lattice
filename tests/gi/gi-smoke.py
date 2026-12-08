@@ -137,3 +137,23 @@ png = (b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00\x00\x00\x01\x00\x
 clean, changed = Lattice.media_strip_metadata(GLib.Bytes.new(png), None)
 print("strip:", changed, b"GPS" in clean.get_data(), Lattice.media_sniff_mimetype(clean, "x.txt"))
 assert changed and b"GPS" not in clean.get_data()
+# end-to-end encryption: the demo's security center and a verification
+app.activate_demo()
+sec = app.get_security()
+assert sec is not None and sec.get_crypto_state() == Lattice.CryptoState.READY
+devs = sec.get_devices(None)
+print("security:", sec.dup_summary(), [d.get_device_id() for d in devs])
+session = sec.verify_device("@alice:lattice.demo", "ALICEPHONE")
+emoji = session.get_emoji()
+names = session.get_emoji_names()
+ok, a, b, c = session.get_decimals()
+print("verification:", session.get_title(), len(emoji), names[0], ok, a)
+assert len(emoji) == 7 and len(names) == 7 and ok
+assert session.confirm() and session.get_state() == Lattice.VerificationState.DONE
+if Lattice.qr_is_supported():
+    modules, width = Lattice.qr_encode(GLib.Bytes.new(b"MATRIX qr from gi"))
+    print("qr:", width, modules.get_size())
+    assert modules.get_size() == width * width
+idps = Lattice.identity_providers_parse('{"flows":[{"type":"m.login.sso","identity_providers":[{"id":"gl","name":"GitLab"}]}]}')
+print("idps:", [(i.get_id(), i.get_name()) for i in idps])
+assert idps.get_n_items() == 1
