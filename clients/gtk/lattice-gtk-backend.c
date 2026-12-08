@@ -24,6 +24,7 @@
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy,
+ * LATTICE_SCREENSHOT_APP_LOCK=1 the app lock's page (the demo is not locked),
  * LATTICE_GUI_SMOKE=1 (make gui-smoke) signs in to a scripted mock
  * homeserver (LATTICE_GUI_SMOKE_SERVER, _USER, _PASSWORD; secrets kept in
  * memory only), waits for the room list, takes the screenshot and exits
@@ -48,6 +49,10 @@
 
 #include "lattice-gtk-private.h"
 
+#ifdef LATTICE_HAVE_LIBSPELLING
+#include <libspelling.h>
+#endif
+
 #include <stdio.h>
 #include <string.h>
 
@@ -60,6 +65,34 @@ G_DEFINE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE_TYPE_BACKEND
 static const gchar * const gtk_aliases[] = { "gtk", NULL };
 
 /* ── theming ─────────────────────────────────────────────────────────── */
+
+/*
+ * load_structure_css:
+ *
+ * The structural CSS plus ui.font and ui.monospace_font (no rule for an
+ * empty option), reloaded in place on the one structure provider.
+ */
+static void
+load_structure_css(
+	LatticeGtkBackend *self
+){
+	LatticeConfig *config = lattice_app_get_config(self->app);
+	g_autofree gchar *font = lattice_config_get_string(config, "ui.font");
+	g_autofree gchar *mono = lattice_config_get_string(config, "ui.monospace_font");
+	g_autofree gchar *fonts = lattice_theme_get_font_css(font, mono);
+	g_autofree gchar *css = g_strconcat(lattice_theme_get_structure_css(), "\n", fonts, NULL);
+
+	gtk_css_provider_load_from_string(self->structure_css, css);
+}
+
+static void
+on_font_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	load_structure_css(LATTICE_GTK_BACKEND(user_data));
+}
 
 /*
  * apply_theme:
@@ -121,7 +154,7 @@ install_css(
 	self->structure_css = gtk_css_provider_new();
 	self->palette_css = gtk_css_provider_new();
 	self->user_css = gtk_css_provider_new();
-	gtk_css_provider_load_from_string(self->structure_css, lattice_theme_get_structure_css());
+	load_structure_css(self);
 	gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(self->structure_css),
 	                                           GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
 	gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(self->palette_css),
@@ -475,6 +508,11 @@ on_activate(
 		gtk_window_present(GTK_WINDOW(self->window));
 		return;
 	}
+#ifdef LATTICE_HAVE_LIBSPELLING
+	/* the composer is a GtkSourceView with libspelling's adapter */
+	gtk_source_init();
+	spelling_init();
+#endif
 	install_css(self);
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "app.preferences", prefs_accels);
@@ -509,7 +547,9 @@ on_activate(
 		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), lattice_gtk_call_incoming_new(self));
 		adw_toast_overlay_set_child(self->toasts, overlay);
 	}
-	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), GTK_WIDGET(self->toasts));
+	/* the app lock's page sits beside everything else */
+	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window),
+	                                   lattice_gtk_lock_wrap(self, GTK_WIDGET(self->toasts)));
 
 	/* narrow windows: the room list slides over the conversation */
 	breakpoint = adw_breakpoint_new(adw_breakpoint_condition_parse("max-width: 720sp"));
@@ -530,6 +570,8 @@ on_activate(
 
 	config = lattice_app_get_config(self->app);
 	g_signal_connect_object(config, "changed::ui.compact", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.font", G_CALLBACK(on_font_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.monospace_font", G_CALLBACK(on_font_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.chat_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
@@ -569,6 +611,8 @@ on_activate(
 			lattice_gtk_room_settings_show(self, self->chat->room_id);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "1") == 0)
 			lattice_gtk_security_show(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_APP_LOCK"), "1") == 0)
+			lattice_gtk_lock_show_page(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VERIFICATION"), "1") == 0)
 			screenshot_verification(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_UNVERIFIED"), "1") == 0)
@@ -668,6 +712,8 @@ gtk_backend_run(
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->room_selection);
 	g_clear_object(&self->adw_app);
+	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(app), self);
+	self->lock_stack = self->lock_page = self->lock_entry = self->lock_error = self->lock_unlock = NULL;
 	self->window = NULL;
 	self->app = NULL;
 	return self->smoke_failed ? 1 : status;

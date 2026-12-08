@@ -447,6 +447,109 @@ test_devices_via_matrix_glib(void)
 	fixture_clear(&f);
 }
 
+/*
+ * Pushers: the list cleaned (bad entries skipped), adding sends what
+ * matrix-glib builds (append), removing sends kind null; gateways
+ * matrix-glib refuses are refused before anything is sent.
+ */
+static gboolean
+pusher_await(
+	Fixture       *f,
+	GAsyncResult **result,
+	GError       **error
+){
+	gboolean ok;
+
+	mock_await(result);
+	ok = lattice_account_pusher_finish(f->account, *result, error);
+	g_clear_object(result);
+	return ok;
+}
+
+static void
+test_pushers(void)
+{
+	Fixture f;
+	GAsyncResult *result = NULL;
+	g_autoptr(GListModel) list = NULL;
+	g_autoptr(LatticePusher) first = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) body = NULL;
+	g_autofree gchar *line = NULL;
+	guint before;
+
+	fixture_init(&f);
+	mock_homeserver_add_response(f.th->mock, "GET", "/_matrix/client/v3/pushers", 200,
+	                             "{\"pushers\":[{\"pushkey\":\"https://ntfy.example/upABCDEFGHIJKLMNOPQRSTUVWXYZ\","
+	                             "\"kind\":\"http\",\"app_id\":\"org.lattice.client\",\"app_display_name\":\"lattice\","
+	                             "\"device_display_name\":\"Lap\\u0007top\",\"lang\":\"en\","
+	                             "\"data\":{\"url\":\"https://ntfy.example/_matrix/push/v1/notify\"}},"
+	                             "{\"kind\":42}]}", NULL, NULL);
+	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/pushers/set", 200, "{}", NULL, NULL);
+
+	lattice_account_get_pushers_async(f.account, NULL, mock_store_result, &result);
+	mock_await(&result);
+	list = lattice_account_get_pushers_finish(f.account, result, &error);
+	g_clear_object(&result);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 1);
+	first = g_list_model_get_item(list, 0);
+	g_assert_cmpstr(lattice_pusher_get_app_id(first), ==, "org.lattice.client");
+	g_assert_cmpstr(lattice_pusher_get_kind(first), ==, "http");
+	g_assert_cmpstr(lattice_pusher_get_url(first), ==, "https://ntfy.example/_matrix/push/v1/notify");
+	g_assert_null(strchr(lattice_pusher_get_device_display_name(first), '\a'));
+	line = lattice_pusher_describe(first);
+	g_assert_nonnull(strstr(line, "ntfy.example"));
+	g_assert_nonnull(strstr(line, "\xe2\x80\xa6"));
+
+	/* add: what matrix-glib builds, appended */
+	lattice_account_add_pusher_async(f.account, "https://ntfy.example/_matrix/push/v1/notify",
+	                                 "https://ntfy.example/upXYZ", NULL, "Desk", NULL, mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	g_assert_no_error(error);
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
+	g_assert_cmpstr(json_object_get_string_member(body, "kind"), ==, "http");
+	g_assert_cmpstr(json_object_get_string_member(body, "app_id"), ==, LATTICE_PUSHER_DEFAULT_APP_ID);
+	g_assert_cmpstr(json_object_get_string_member(body, "pushkey"), ==, "https://ntfy.example/upXYZ");
+	g_assert_cmpstr(json_object_get_string_member(body, "device_display_name"), ==, "Desk");
+	g_assert_true(json_object_get_boolean_member(body, "append"));
+	g_clear_pointer(&body, json_object_unref);
+
+	/* remove */
+	lattice_account_remove_pusher_async(f.account, "org.lattice.client", "https://ntfy.example/upXYZ", NULL,
+	                                    mock_store_result, &result);
+	g_assert_true(pusher_await(&f, &result, &error));
+	body = body_of(th_last_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"));
+	g_assert_true(json_object_has_member(body, "kind"));
+	g_assert_true(json_node_is_null(json_object_get_member(body, "kind")));
+
+	/* refusals: nothing sent */
+	before = th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set");
+	g_assert_false(lattice_pusher_check("http://gateway.example/_matrix/push/v1/notify", "k", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_pusher_check("https://gateway.example/other/path", "k", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_true(lattice_pusher_check("https://gateway.example/_matrix/push/v1/notify", "k", NULL, &error));
+	lattice_account_add_pusher_async(f.account, "https://user:pw@gateway.example/_matrix/push/v1/notify", "k",
+	                                 NULL, NULL, NULL, mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	lattice_account_add_pusher_async(f.account, "https://gateway.example/_matrix/push/v1/notify", "", NULL, NULL,
+	                                 NULL, mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	lattice_account_remove_pusher_async(f.account, "", "k", NULL, mock_store_result, &result);
+	g_assert_false(pusher_await(&f, &result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/pushers/set"), ==, before);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int    argc,
@@ -458,5 +561,6 @@ main(
 	g_test_add_func("/account-admin/change-password", test_change_password);
 	g_test_add_func("/account-admin/deactivate", test_deactivate);
 	g_test_add_func("/account-admin/devices", test_devices_via_matrix_glib);
+	g_test_add_func("/account-admin/pushers", test_pushers);
 	return g_test_run();
 }

@@ -178,6 +178,16 @@ lattice_chat_controller_send_attachment(
 );
 
 gboolean
+lattice_chat_controller_send_voice(
+	LatticeChatController  *self,
+	const gchar            *path,
+	gint64                  duration_ms,
+	const guint16          *waveform,
+	guint                   n_waveform,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_send_sticker(
 	LatticeChatController  *self,
 	LatticeSticker         *sticker,
@@ -222,6 +232,12 @@ void
 lattice_chat_controller_set_custom_emoji(
 	LatticeChatController *self,
 	GListModel            *packs
+);
+
+void
+lattice_chat_controller_set_members(
+	LatticeChatController *self,
+	GListModel            *members
 );
 
 GListModel *

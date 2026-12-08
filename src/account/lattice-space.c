@@ -22,9 +22,9 @@
  * are server names only and cut at LATTICE_SPACE_MAX_VIA, and a page is
  * read for at most LATTICE_SPACE_HIERARCHY_MAX_ROOMS rooms.
  *
- * Creating a space needs a room type in the createRoom request, which
- * matrix-glib v0.5.0 does not offer; lattice does not speak the
- * client-server API itself, so that waits for matrix-glib.
+ *   - creating a space (matrix-glib v0.6.2's MatrixCreateRoomOptions with
+ *     the m.space room type), optionally with rooms the account already
+ *     holds as its first children.
  */
 
 #include "lattice.h"
@@ -871,6 +871,140 @@ lattice_account_join_room_via_async(
 		return;
 	}
 	matrix_client_join_room_async(client, room_id_or_alias, via, cancellable, on_joined_via, task);
+}
+
+/* ── creating a space ────────────────────────────────────────────────── */
+
+static void
+on_space_created(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	gchar *room_id;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	room_id = matrix_client_create_room_with_options_finish(MATRIX_CLIENT(source), result, &error);
+	if (room_id == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, room_id, g_free);
+}
+
+/*
+ * space_child_via:
+ *
+ * The server a new space names for one of its children: the room id's
+ * own server, or (for room ids without one, room version 12) the
+ * account's.  NULL when neither is a valid server name.
+ */
+static gchar *
+space_child_via(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_autofree gchar *server = matrix_id_get_server_name(room_id);
+
+	if (server != NULL && matrix_id_is_valid_server_name(server))
+		return g_steal_pointer(&server);
+	g_clear_pointer(&server, g_free);
+	server = matrix_id_get_server_name(lattice_account_get_user_id(self));
+	if (server != NULL && matrix_id_is_valid_server_name(server))
+		return g_steal_pointer(&server);
+	return NULL;
+}
+
+/**
+ * lattice_account_create_space_async: (finish-func room_finish)
+ * @self: a #LatticeAccount
+ * @name: the space's name
+ * @topic: (nullable): the topic
+ * @public_space: anyone may join (and find it once published) instead
+ *   of invite only
+ * @children: (nullable) (array zero-terminated=1): rooms the account
+ *   already holds, added as the space's first children
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_room_finish()
+ * @user_data: data for @callback
+ *
+ * Creates a space (a room of type m.space, through matrix-glib's
+ * MatrixCreateRoomOptions).  Every child must be a valid room id of a
+ * room this account holds (a space can only gather what the user can
+ * see), at most %MATRIX_CREATE_ROOM_MAX_CHILDREN of them; each names its
+ * own server (or the account's) as `via`.  Anything else is refused with
+ * %LATTICE_ERROR_INVALID before a request is made.  The new room id is
+ * returned by lattice_account_room_finish().
+ */
+void
+lattice_account_create_space_async(
+	LatticeAccount      *self,
+	const gchar         *name,
+	const gchar         *topic,
+	gboolean             public_space,
+	const gchar * const *children,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	MatrixClient *client;
+	g_autoptr(MatrixCreateRoomOptions) options = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *clean_name = NULL;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_create_space_async);
+	client = lattice_account_get_client_internal(self);
+	if (client == NULL || !lattice_account_get_signed_in(self))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_object_unref(task);
+		return;
+	}
+	clean_name = (name != NULL) ? g_strstrip(g_strdup(name)) : NULL;
+	if (clean_name == NULL || *clean_name == '\0' || !g_utf8_validate(clean_name, -1, NULL))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a space needs a name");
+		g_object_unref(task);
+		return;
+	}
+	options = matrix_create_room_options_new_space();
+	matrix_create_room_options_set_name(options, clean_name);
+	if (topic != NULL && *topic != '\0')
+		matrix_create_room_options_set_topic(options, topic);
+	matrix_create_room_options_set_preset(options, public_space ? MATRIX_ROOM_PRESET_PUBLIC_CHAT
+	                                                            : MATRIX_ROOM_PRESET_PRIVATE_CHAT);
+
+	/* children: rooms this account holds, each with one via server */
+	for (i = 0; children != NULL && children[i] != NULL; i++)
+	{
+		g_autofree gchar *server = NULL;
+		const gchar *via[2] = { NULL, NULL };
+
+		if (i >= MATRIX_CREATE_ROOM_MAX_CHILDREN || !matrix_id_is_valid_room_id(children[i]) ||
+		    lattice_account_get_room(self, children[i]) == NULL ||
+		    (server = space_child_via(self, children[i])) == NULL)
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			                        i >= MATRIX_CREATE_ROOM_MAX_CHILDREN ? "too many rooms for a new space"
+			                                                              : "a space can only hold your own rooms");
+			g_object_unref(task);
+			return;
+		}
+		via[0] = server;
+		if (!matrix_create_room_options_add_space_child(options, children[i], via, FALSE, &error))
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s", error->message);
+			g_object_unref(task);
+			return;
+		}
+	}
+	matrix_client_create_room_with_options_async(client, options, cancellable, on_space_created, task);
 }
 
 /* ── the app: the active account, or the offline demo ────────────────── */

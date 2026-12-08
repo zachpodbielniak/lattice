@@ -18,6 +18,13 @@
 
 G_BEGIN_DECLS
 
+/* the app's lock (lattice-app-lock.c), owned by LatticeApp */
+G_GNUC_INTERNAL LatticeAppLock *
+lattice_app_lock_new_internal(
+	LatticeConfig         *config,
+	LatticeAccountManager *accounts
+);
+
 G_GNUC_INTERNAL LatticeDevice *
 lattice_device_new_internal(
 	const gchar *user_id,

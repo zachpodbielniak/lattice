@@ -42,6 +42,7 @@ struct _LatticeApp
 	LatticeAccountManager   *accounts;
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
+	LatticeAppLock          *app_lock;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeApp, lattice_app, G_TYPE_OBJECT)
@@ -126,6 +127,9 @@ lattice_app_dispose(
 		lattice_account_manager_stop_all(self->accounts);
 	}
 	g_clear_pointer(&self->controllers, g_hash_table_unref);
+	if (self->app_lock != NULL)
+		g_object_run_dispose(G_OBJECT(self->app_lock));
+	g_clear_object(&self->app_lock);
 	g_clear_object(&self->accounts);
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
@@ -217,6 +221,7 @@ lattice_app_constructed(
 	reload_theme(self);
 	self->accounts = lattice_account_manager_new(self->config);
 	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);
+	self->app_lock = lattice_app_lock_new_internal(self->config, self->accounts);
 }
 
 static void
@@ -490,8 +495,17 @@ on_plugin_notification(
 	const gchar          *body,
 	gpointer              user_data
 ){
+	LatticeApp *self;
+
 	(void)manager;
-	g_signal_emit(user_data, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
+	self = LATTICE_APP(user_data);
+	/* the app lock is closed: a plugin's text waits behind it too */
+	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
+	{
+		g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, "lattice", NULL);
+		return;
+	}
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
 }
 
 /**
@@ -659,6 +673,18 @@ lattice_app_wants_demo(
 	return cli_demo || g_strcmp0(g_getenv("LATTICE_DEMO"), "1") == 0;
 }
 
+static void
+on_demo_previews_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeApp *self = LATTICE_APP(user_data);
+
+	if (self->demo != NULL)
+		lattice_demo_source_set_url_previews(self->demo, lattice_config_get_boolean(config, key));
+}
+
 /**
  * lattice_app_activate_demo:
  * @self: a #LatticeApp
@@ -679,6 +705,9 @@ lattice_app_activate_demo(
 		return;
 	self->demo = lattice_demo_source_new(0);
 	self->demo_security = lattice_security_center_new_demo_internal(lattice_demo_source_get_own_user_id(self->demo));
+	/* link previews follow security.url_previews, as an account's would */
+	lattice_demo_source_set_url_previews(self->demo, lattice_config_get_boolean(self->config, "security.url_previews"));
+	g_signal_connect(self->config, "changed::security.url_previews", G_CALLBACK(on_demo_previews_changed), self);
 
 	/*
 	 * The demo's own list is the one it updates, so it becomes the app's
@@ -981,6 +1010,7 @@ lattice_app_get_chat_controller(
 	if (timeline == NULL)
 		return NULL;
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
+	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
 	else if (account != NULL)
@@ -1151,6 +1181,7 @@ lattice_app_get_thread_controller(
 		return controller;
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
 	lattice_chat_controller_set_thread_root(controller, root_id);
+	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
 	else if (account != NULL)
@@ -1332,6 +1363,23 @@ lattice_app_get_accounts(
 ){
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	return self->accounts;
+}
+
+/**
+ * lattice_app_get_app_lock:
+ * @self: a #LatticeApp
+ *
+ * The app lock (security.app_lock): frontends report input to it, hide
+ * all content while #LatticeAppLock:locked is set and unlock through it.
+ *
+ * Returns: (transfer none): the app lock
+ */
+LatticeAppLock *
+lattice_app_get_app_lock(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	return self->app_lock;
 }
 
 /**

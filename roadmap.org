@@ -43,10 +43,10 @@ Each milestone lands library-first: the liblattice API and its headless tests co
 ** DONE Tests
 - Hermetic =make tests= (=env -i=, private =HOME= / XDG / =TMPDIR=, no display, =G_DEBUG=fatal-criticals=): =test-config=, =test-config-schema=, =test-theme=, =test-backend=.
 
-** TODO Loose ends
+** DONE Loose ends
 - DONE Confirmation before loosening a =SECURITY=-flagged option (=lattice_config_needs_confirmation=, GTK alert dialog).
-- Apply =ui.font= / =ui.monospace_font= in the GTK frontend (no CSS rule when empty).
-- Log file and =logging.level= handling.
+- DONE Apply =ui.font= / =ui.monospace_font= in the GTK frontend (=lattice_theme_get_font_css()=, no CSS rule when empty, plain family names only).
+- DONE Log file and =logging.level= handling (=lattice_log_setup()=: one writer for the process, the level as a threshold, =logging.file= appended =0600=, control characters replaced; the terminal keeps its status line and still fills the file).
 
 * DONE M1 — accounts and sync (via matrix-glib)
 
@@ -83,21 +83,21 @@ Remaining:
 - [X] =make test-integration= on matrix-glib v0.5.0 (2026-12-07): all 12 cases green against Synapse v1.166.0, now over simplified sliding sync (auto mode), including a thread reply and a poll vote between alice and bob; it found matrix-glib refusing edits of encrypted own messages whose remote copy replaced the echo (worked around in the bridge).
 - [X] Run =make test-integration= in CI where podman is available: the =integration= job of =.forgejo/workflows/ci.yml= and =.gitlab-ci.yml= (nightly or manual, on a runner that allows nested rootless podman; [[file:docs/development/ci.org][ci]]).
 - [X] Scanning QR codes: zbar in binary mode (=ZBAR=1=; =lattice_qr_decode_image()=, =_decode_gray()=, =_payload_from_scanner()=); GTK scans with the camera (GStreamer, =GST=1=) or from an image file, the terminal from an image file; =/e2ee/qr-scan= verifies end to end.
-- [X] Dehydrated devices (MSC3814, matrix-glib v0.5.0): =security.dehydrated_device= (off by default, asks before turning on) keeps a dehydrated device after cross-signing and secret storage are set up, rotates it, and rehydrates on a new sign-in when the key is available; status in both security views. Turning it off cannot delete the server's dehydrated device yet (no matrix-glib call).
+- [X] Dehydrated devices (MSC3814, matrix-glib v0.5.0): =security.dehydrated_device= (off by default, asks before turning on) keeps a dehydrated device after cross-signing and secret storage are set up, rotates it, and rehydrates on a new sign-in when the key is available; status in both security views. Turning it off deletes the server's dehydrated device (matrix-glib v0.6.2), optionally forgetting the key.
 - [X] Device management (list, rename, delete) through matrix-glib's device API (=matrix_client_get_devices_async()= and friends).
 - [X] Sign in with QR (MSC4108): "Link a new device" and "Sign in with QR" with the check code, the consent page through =open-uri=, offered only when the server supports device authorization; the terminal draws the code in half blocks.
 - [X] Account administration: email addresses (3PIDs), password change, deactivation behind the typed user id; identity providers from =matrix_login_flows_fetch_async()=.
-- [ ] Restore progress finer than running/done (needs matrix-glib to report it).
-- [ ] Manual local trust (verify or block by fingerprint).
-- [ ] The SQLCipher/libsqlite3 symbol clash fixed in matrix-glib's packaging (the binary links matrix-glib first as a workaround).
+- Restore progress finer than running/done — *blocked upstream, not doable in lattice*: matrix-glib v0.6.2's =matrix_crypto_machine_restore_key_backup_async()= reports only the final count (no signal or callback while it downloads and imports), and lattice never speaks the key-backup API itself (AGENTS.md, Protocol and crypto). It needs a progress signal in matrix-glib first, then a =LatticeSecurityCenter:restore-progress= property.
+- [X] Manual local trust: =lattice_security_center_verify_device_manually()= (the fingerprint the other session shows, typed or pasted, compared in constant time; an exact match only) and =_block_device()=; GTK "Verify by fingerprint…" and Block in Security & Privacy, =f= and =B= in the terminal.
+- The SQLCipher/libsqlite3 symbol clash fixed in matrix-glib's packaging — *blocked upstream*: SQLCipher and libsqlite3 export the same =sqlite3_*= symbols, and only matrix-glib (or orm-glib) can avoid pulling both into one process (link SQLCipher statically with hidden symbols, or rename its symbols); a submodule is never patched in place (Upstream first). lattice keeps its working link order (Makefile, the =sqlite3_*= comment).
 
 * DONE Chat export and CI
 
 - [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them) and self-contained HTML (sanitized, no remote resources); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
 - [X] CI on Forgejo (=.forgejo/workflows/ci.yml=) and GitLab (=.gitlab-ci.yml=) in a Fedora image (=ci/Containerfile=), one script for both (=ci/lattice-ci.sh=): build and tests, sanitizers, the toolkit-free library, layering/docs/GIR/gi-check, screenshots, tui-smoke, gui-smoke, and the integration run ([[file:docs/development/ci.org][ci]]).
-- [ ] A first green run on each forge (the definitions are validated locally only).
+- A first green run on each forge — *not doable from a worktree*: it needs the branch pushed to the Forgejo and GitLab remotes and their runners (nested rootless podman for the integration job); pushing waits for the maintainer. Every job runs locally through =ci/lattice-ci.sh <job>= (the same script both forges call).
 
-* TODO M3 — chat buffers
+* DONE M3 — chat buffers
 
 GTK transcript in the clawtilla style; TUI equivalents for every item.
 
@@ -109,18 +109,18 @@ The toolkit-free library half is done ([[file:docs/rendering/index.org][renderin
 - [X] Frontend chat buffers, GTK and TUI ([[file:docs/frontends/index.org][frontends]]): =LatticeChatController= (commands, =before_send=, Markdown, local echo, reply/edit, reactions, redactions, retry, attachments, stickers) and the offline demo account (=LatticeDemoSource=, =lattice --demo=) in the library; =make tui-smoke=; chat screenshots.
 - [X] Run grouping (consecutive messages from one sender), bubbles and the compact layout (=ui.compact=), day dividers, timestamps (=ui.time_format=), read receipts (=ui.show_read_receipts=). Typing notifications (=ui.show_typing=) wait for sync.
 - [X] Jump to latest, unread marker, following the bottom (=LatticeFollow= in both frontends).
-- [ ] Composer: Markdown out, Enter behaviour (=composer.send_on_enter=), completion and drafts done in both frontends; external editor (=composer.editor=) and spellcheck remain.
+- [X] Composer: Markdown out, Enter behaviour (=composer.send_on_enter=), completion and drafts in both frontends; the external editor (=composer.editor=, Ctrl+G: a private =0600= draft, wiped afterwards) and spellcheck (=composer.spellcheck=: libspelling in GTK, the library's enchant checker with underlines and =Alt+$= suggestions in the terminal).
 - [X] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=. (Frontends draw the item markup or spans.)
-- [ ] Replies, edits, reactions, redactions and mentions drawn and sent (=LatticeChatController::outgoing= through the sync bridge); pills remain.
+- [X] Replies, edits, reactions, redactions and mentions drawn and sent (=LatticeChatController::outgoing= through the sync bridge); pills: completed or typed =@user:server= goes out as a matrix.to link with the display name and in =m.mentions=, composers draw pills while typing (GTK text tag, terminal mention colours), incoming user and room mentions are drawn as pills.
 - [X] Threads (=m.thread=): a thread list per room, thread views with their own composer, summaries under root messages, per-thread unread counts (local in encrypted rooms), threaded receipts; replies stay out of the main timeline unless =ui.thread_replies_in_timeline=.
 - [X] Media: BlurHash placeholders replaced by real thumbnails in both frontends (kitty/sixel in the TUI), avatars, the image viewer, downloads, size limits (=media.auto_download_max_mb=), the encrypted media cache (=media.cache_max_mb=), uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=); audio and video play in GTK (=GtkMediaFile=).
-- [ ] File attachments: chosen, uploaded with metadata stripped (=media.strip_metadata=) and optionally compressed (=media.compress_images=), checked against the server's upload limit before uploading, sent through asynchronous uploads (MSC2246) with a fallback; voice messages (GStreamer) remain.
+- [X] File attachments: chosen, uploaded with metadata stripped (=media.strip_metadata=) and optionally compressed (=media.compress_images=), checked against the server's upload limit before uploading, sent through asynchronous uploads (MSC2246) with a fallback; voice messages (MSC3245): recorded with GStreamer only on the user's action (Opus in Ogg, a waveform from the =level= element), previewed, sent with =matrix_room_send_voice_message()= (encrypted in encrypted rooms), played with their waveform in GTK and as =[voice 0:12]= with =playbin= in the terminal.
 - [X] Emoji picker (GTK) and =:shortcode:= completion in both frontends (=composer.emoji_completion=).
 - [X] TUI: the same buffers with inline BlurHash images over kitty or sixel (=ui.tui.images=, detected with a timeout), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=), UTF-8 line editing, history, completion, help.
 - [X] Notifications honouring push rules (matrix-glib's evaluator on the decrypted event), =notifications.*= (content hidden by default); local unread counts for encrypted rooms.
-- [ ] URL previews, off by default and never in encrypted rooms (=security.url_previews=).
+- [X] URL previews, off by default and never in encrypted rooms (=security.url_previews=): the first link of a message in an unencrypted room is previewed through the homeserver (matrix-glib v0.6.2 =MatrixUrlPreview=), once per link per session, cleaned (=LatticeUrlPreview=) and drawn as a card (GTK, with the =mxc://= image through authenticated media) or three lines (terminal).
 
-* TODO M4 — plugins and stickers
+* DONE M4 — plugins and stickers
 
 Library side done; the frontend presentations remain.
 
@@ -130,19 +130,20 @@ Library side done; the frontend presentations remain.
 - [X] Tallow runtime on suet: =sandbox= and =restrict-gir= on, no Tallow capability, step and memory limits (=plugins.tallow_max_steps=, =plugins.tallow_max_memory_mb=); the =lattice= host module; =deps/tallow= built (=SUET=1=).
 - [X] Typed hooks: =message_received=, =before_send= (rewrite chain and veto), =command=, =room_opened=, =timer=; =/commands=.
 - [X] Capability grants from =plugins.grants= (=read_messages=, =send_messages=, =notify=, =storage=, =network= reserved, =commands=); =LATTICE_ERROR_DENIED= on refusal; per-plugin storage; failure isolation.
-- [ ] A grant UI in both frontends; plugin timers; the =network= capability's host function. (Done: both composers run =before_send= and =/commands= through =LatticeChatController=.)
+- [X] A grant UI in both frontends: Preferences > Plugins (GTK) and =/plugins= (terminal) list each plugin's requested capabilities; granting asks for consent, the library edits =plugins.grants= (=lattice_plugin_manager_set_granted()=), =lattice_plugin_manager_reload()= applies it.
+- [X] Plugin timers (=lattice.set_timer()= / =cancel_timer()=, the =timer= hook) and the =network= capability's host function (=lattice.http_get()=: https only, through =matrix.proxy=, failing closed, size- and count-capped, answered in the new =http_response= hook), in both runtimes.
 - [X] Stickers (library): local packs (=stickers.dirs=, =~/.local/share/lattice/stickers=), MSC2545 =im.ponies.*= packs parsed and built, import from a directory or =.zip= with =stickers.max_size_kb= and magic-byte checks, shortcode search.
-- [X] Stickers and emote packs (frontends and sync): local packs merged with the user's, the room's and globally enabled room packs (MSC2545, =stickers.show_room_packs=) in the GTK picker, =/sticker= and =:shortcode:= completion in both frontends; custom emoji drawn inline in GTK (shortcodes in the terminal); publishing a local pack to the account or a room (power-checked); enabling room packs everywhere. A terminal picker with image previews and deleting room packs are later polish.
+- [X] Stickers and emote packs (frontends and sync): local packs merged with the user's, the room's and globally enabled room packs (MSC2545, =stickers.show_room_packs=) in the GTK picker, =/sticker= and =:shortcode:= completion in both frontends; custom emoji drawn inline in GTK (shortcodes in the terminal); publishing a local pack to the account or a room (power-checked); enabling room packs everywhere. The terminal picker (=/sticker= alone) lists every sticker with a text preview (shortcode, description, pack) and filters as you type; deleting a room pack (=lattice_account_delete_room_pack_async()=, GTK "Delete" in the picker, =/delpack= in both composers) is power-checked. Sticker images are not drawn inside the terminal picker: kitty and sixel placements are made per frame for timeline rows (lattice-tui-images.c) and the picker redraws on every keystroke, so it shows text only by design.
 
-* TODO M5 — the rest of the client
+* DONE M5 — the rest of the client
 
-- [X] Spaces: a spaces rail (GTK) and switcher (TUI) filtering the room list (sub-spaces included), the =/hierarchy= browser with joins through via servers, adding and removing a space's rooms (power-checked). Creating a space waits for matrix-glib (its =createRoom= takes no room type).
+- [X] Spaces: a spaces rail (GTK) and switcher (TUI) filtering the room list (sub-spaces included), the =/hierarchy= browser with joins through via servers, adding and removing a space's rooms (power-checked). Creating a space (matrix-glib v0.6.2 =MatrixCreateRoomOptions=): GTK "New space…" with rooms to add, =/createspace= in both composers.
 - [X] Polls (MSC3381: live tallies, disclosed and undisclosed, vote, change, end; =/poll=, =/vote=, =/endpoll=), location sharing (MSC3488: coordinates and map links, no map ever fetched automatically) and live location (MSC3489: manual positions, stop).
-- [X] Push rules editor: mentions, keywords, direct and group messages, invitations, calls, per-room levels (all, mentions and keywords, mute), =/notify=. Pushers are not exposed (a desktop client has no push gateway). matrix-glib v0.5.0 matches room-scoped rules against the event's =room_id=, which =/sync= events lack, so the bridge applies mute and room rules itself until matrix-glib falls back to the room's id.
+- [X] Push rules editor: mentions, keywords, direct and group messages, invitations, calls, per-room levels (all, mentions and keywords, mute), =/notify=. Pushers (matrix-glib v0.6.2): list, add (an HTTP push gateway or a UnifiedPush distributor, validated by matrix-glib) and remove in Account settings (GTK) and =/pushers= (terminal). Room-scoped rules are matrix-glib's since v0.6.2.
 - [X] Room directory, create room / DM, invites, join, leave; room previews before joining, knock with a reason, upgrades with tombstone links both ways.
 - [X] Moderation: kick, ban, unban, basic power levels; server ACLs (own-server lockout refused), restricted joins from spaces, reporting messages, rooms and users, ignoring users. The ACL, restricted-join and upgrade editors are GTK only; the terminal has =/report=, =/knock=, =/ignore=.
 - [X] Settings parity: every schema option editable in both frontends (generated from the schema), with confirmation for =SECURITY= options.
-- [ ] App lock (=security.app_lock=, =security.app_lock_timeout=).
+- [X] App lock (=security.app_lock=, =security.app_lock_timeout=): the idle clock in the library, unlock with the start-up passphrase or an app-lock PIN kept as a salted PBKDF2-HMAC-SHA512 verifier (OpenSSL, 600000 rounds, constant-time compare), content and notification text hidden while locked, in both frontends ([[file:docs/security/app-lock.org][app-lock]]).
 - [X] Private read receipts (=security.send_read_receipts=), typing opt-out (=security.send_typing=).
 
 * DONE M6 — calls
@@ -154,6 +155,6 @@ Library side done; the frontend presentations remain.
 
 * TODO Later
 
-- [ ] More backends: a web frontend (htmx) as a =LatticeBackend= subclass.
+- More backends: a web frontend (htmx) as a =LatticeBackend= subclass — *not doable in this change*: it needs htmx-glib as a new dependency, which is neither installed here (no =htmx-glib= pkg-config module) nor vendored; dependencies are added as submodules pinned to a tagged release, one per commit, with the release gate run against the pin (AGENTS.md, Versioning), which is a maintainer decision. Nothing in liblattice blocks it: a web backend registers like =gtk4= and =tui=.
 - [X] Sliding sync (simplified sliding sync, MSC4186) through matrix-glib's provider selection.
-- [ ] Ship themes under =data/themes/=.
+- [X] Ship themes under =data/themes/=: Dracula, Solarized Dark and Light, Tokyo Night (complete palettes), installed to =$(DATADIR)/lattice/themes= and found there, in =$XDG_DATA_DIRS/lattice/themes= and in an uninstalled tree (=lattice_theme_get_shipped_dirs()=); a user theme of the same name replaces one.

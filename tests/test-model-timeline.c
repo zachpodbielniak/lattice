@@ -744,6 +744,41 @@ test_random_operations(void)
 	spy_clear(&spy);
 }
 
+/* Link previews: hostile strings cleaned, mxc:// images only, which link is asked. */
+static void
+test_url_preview_values(void)
+{
+	g_autoptr(LatticeUrlPreview) p = NULL;
+	g_autofree gchar *link = NULL;
+	g_autofree gchar *long_title = g_strnfill(500, 'x');
+
+	p = lattice_url_preview_new("https://example.org/", "Title\n\twith\x1b[31m escapes\xe2\x80\xae", NULL, NULL,
+	                            "https://tracker.example/pixel.png", 10, 10);
+	g_assert_nonnull(p);
+	g_assert_cmpstr(lattice_url_preview_get_title(p), ==, "Title with [31m escapes");
+	g_assert_null(lattice_url_preview_get_image_mxc(p));
+	g_assert_cmpint(lattice_url_preview_get_image_width(p), ==, 0);
+	g_clear_object(&p);
+
+	p = lattice_url_preview_new("https://example.org/", long_title, NULL, NULL, "mxc://example.org/a b", 1, 1);
+	g_assert_cmpuint(g_utf8_strlen(lattice_url_preview_get_title(p), -1), ==, LATTICE_URL_PREVIEW_MAX_TITLE + 1);
+	g_assert_null(lattice_url_preview_get_image_mxc(p));
+	g_clear_object(&p);
+
+	/* nothing to show, or not an http(s) link: no preview */
+	g_assert_null(lattice_url_preview_new("https://example.org/", "  \n ", NULL, "", NULL, 0, 0));
+	g_assert_null(lattice_url_preview_new("javascript:alert(1)", "x", NULL, NULL, NULL, 0, 0));
+	g_assert_null(lattice_url_preview_new(NULL, "x", NULL, NULL, NULL, 0, 0));
+
+	/* the first real link, not a permalink nor inside code */
+	link = lattice_url_preview_find_link("see https://matrix.to/#/@a:b and `https://code.example` then "
+	                                     "https://example.org/x.");
+	g_assert_cmpstr(link, ==, "https://example.org/x");
+	g_clear_pointer(&link, g_free);
+	g_assert_null(lattice_url_preview_find_link("no links, mxc://example.org/x"));
+	g_assert_null(lattice_url_preview_find_link(NULL));
+}
+
 int
 main(
 	int    argc,
@@ -763,5 +798,6 @@ main(
 	g_test_add_func("/timeline/rendered", test_rendered_content);
 	g_test_add_func("/timeline/replace", test_replace_event);
 	g_test_add_func("/timeline/random", test_random_operations);
+	g_test_add_func("/timeline/url-preview-values", test_url_preview_values);
 	return g_test_run();
 }

@@ -1,33 +1,33 @@
 ----- after: Escape j j j j
  lattice              demo  │ ☎ Alice Chen, Eve Novak and Carol Diaz are in the call · /call or /videocall to join
  / filter rooms             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-                            │          1
-  Lattice Dev •       00:48 │
+                            │
+  Lattice Dev •       01:45 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        00:32 │
-  From the hike last w…  4  │
+  Alice Chen •        01:11 │
+  You: Voice message     5  │
                             │
-  Matrix HQ           00:22 │
+  Matrix HQ           00:49 │
   Eve Novak: you were…  @1  │
                             │
-▌ Design sync •       00:15 │
+▌ Design sync •       00:30 │
 ▌ Eve Novak joined the ca…  │
                             │
-  GTK Developers      00:02 │
+  GTK Developers      00:05 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
                             │
   Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ Carol Diaz  00:11
+  CI Bot: Release notes: …  │ Carol Diaz  00:24
                             │       Mockups for the call grid are in the shared folder. ✓
                             │
-                            │ Eve Novak  00:12
+                            │ Eve Novak  00:26                    ✓
                             │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
                             │                              Alice Chen started a video call
                             │                                Carol Diaz joined the call
@@ -38,33 +38,33 @@
 ----- after: i
  lattice              demo  │ ☎ Alice Chen, Eve Novak and Carol Diaz are in the call · /call or /videocall to join
  / filter rooms             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-                            │          1
-  Lattice Dev •       00:48 │
+                            │
+  Lattice Dev •       01:45 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        00:32 │
-  From the hike last w…  4  │
+  Alice Chen •        01:11 │
+  You: Voice message     5  │
                             │
-  Matrix HQ           00:22 │
+  Matrix HQ           00:49 │
   Eve Novak: you were…  @1  │
                             │
-▌ Design sync •       00:15 │
+▌ Design sync •       00:30 │
 ▌ Eve Novak joined the ca…  │
                             │
-  GTK Developers      00:02 │
+  GTK Developers      00:05 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
                             │
   Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ Carol Diaz  00:11
+  CI Bot: Release notes: …  │ Carol Diaz  00:24
                             │       Mockups for the call grid are in the shared folder. ✓
                             │
-                            │ Eve Novak  00:12
+                            │ Eve Novak  00:26                    ✓
                             │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
                             │                              Alice Chen started a video call
                             │                                Carol Diaz joined the call
@@ -75,33 +75,33 @@
 ----- after: /videocall
  lattice              demo  │ ☎ Alice Chen, Eve Novak and Carol Diaz are in the call · /call or /videocall to join
  / filter rooms             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-                            │          1
-  Lattice Dev •       00:48 │
+                            │
+  Lattice Dev •       01:45 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        00:32 │
-  From the hike last w…  4  │
+  Alice Chen •        01:11 │
+  You: Voice message     5  │
                             │
-  Matrix HQ           00:22 │
+  Matrix HQ           00:49 │
   Eve Novak: you were…  @1  │
                             │
-▌ Design sync •       00:15 │
+▌ Design sync •       00:30 │
 ▌ Eve Novak joined the ca…  │
                             │
-  GTK Developers      00:02 │
+  GTK Developers      00:05 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
                             │
   Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ Carol Diaz  00:11
+  CI Bot: Release notes: …  │ Carol Diaz  00:24
                             │       Mockups for the call grid are in the shared folder. ✓
                             │
-                            │ Eve Novak  00:12
+                            │ Eve Novak  00:26                    ✓
                             │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
                             │                              Alice Chen started a video call
                             │                                Carol Diaz joined the call
@@ -113,32 +113,32 @@
  lattice              demo  │ ☎ In call (video, encrypted): You [camera on] · Alice Chen [speaking · camera on] · Eve
  / filter rooms             │   Novak [muted · camera on] · Carol Diaz · /hangup /mute /camera
                             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-  Lattice Dev •       00:48 │
+  Lattice Dev •       01:45 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        00:32 │
-  From the hike last w…  4  │
+  Alice Chen •        01:11 │
+  You: Voice message     5  │
                             │
-  Matrix HQ           00:22 │
+  Matrix HQ           00:49 │
   Eve Novak: you were…  @1  │
                             │
-▌ Design sync •       00:15 │
+▌ Design sync •       00:30 │
 ▌ Eve Novak joined the ca…  │
                             │
-  GTK Developers      00:02 │
+  GTK Developers      00:05 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
                             │
   Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ Carol Diaz  00:11
+  CI Bot: Release notes: …  │ Carol Diaz  00:24
                             │       Mockups for the call grid are in the shared folder. ✓
                             │
-                            │ Eve Novak  00:12
+                            │ Eve Novak  00:26                    ✓
                             │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
                             │                              Alice Chen started a video call
                             │                                Carol Diaz joined the call
@@ -150,32 +150,32 @@
  lattice              demo  │ ☎ In call (video, encrypted): You [camera on] · Alice Chen [speaking · camera on] · Eve
  / filter rooms             │   Novak [muted · camera on] · Carol Diaz · /hangup /mute /camera
                             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-  Lattice Dev •       00:48 │
+  Lattice Dev •       01:45 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        00:32 │
-  From the hike last w…  4  │
+  Alice Chen •        01:11 │
+  You: Voice message     5  │
                             │
-  Matrix HQ           00:22 │
+  Matrix HQ           00:49 │
   Eve Novak: you were…  @1  │
                             │
-▌ Design sync •       00:15 │
+▌ Design sync •       00:30 │
 ▌ Eve Novak joined the ca…  │
                             │
-  GTK Developers      00:02 │
+  GTK Developers      00:05 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
                             │
   Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ Carol Diaz  00:11
+  CI Bot: Release notes: …  │ Carol Diaz  00:24
                             │       Mockups for the call grid are in the shared folder. ✓
                             │
-                            │ Eve Novak  00:12
+                            │ Eve Novak  00:26                    ✓
                             │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
                             │                              Alice Chen started a video call
                             │                                Carol Diaz joined the call
@@ -187,32 +187,32 @@
  lattice              demo  │ ☎ In call (video, encrypted): You [camera on] · Alice Chen [speaking · camera on] · Eve
  / filter rooms             │   Novak [muted · camera on] · Carol Diaz · /hangup /mute /camera
                             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-  Lattice Dev •       00:48 │
+  Lattice Dev •       01:45 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
                             │
-  Alice Chen •        00:32 │
-  From the hike last w…  4  │
+  Alice Chen •        01:11 │
+  You: Voice message     5  │
                             │
-  Matrix HQ           00:22 │
+  Matrix HQ           00:49 │
   Eve Novak: you were…  @1  │
                             │
-▌ Design sync •       00:15 │
+▌ Design sync •       00:30 │
 ▌ Eve Novak joined the ca…  │
                             │
-  GTK Developers      00:02 │
+  GTK Developers      00:05 │
   Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
                             │
   Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ Carol Diaz  00:11
+  CI Bot: Release notes: …  │ Carol Diaz  00:24
                             │       Mockups for the call grid are in the shared folder. ✓
                             │
-                            │ Eve Novak  00:12
+                            │ Eve Novak  00:26                    ✓
                             │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
                             │                              Alice Chen started a video call
                             │                                Carol Diaz joined the call

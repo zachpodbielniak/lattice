@@ -419,6 +419,16 @@ fill_message(
 		                             (guint)MAX(matrix_media_info_get_height(info), 0),
 		                             matrix_media_info_get_blurhash(info));
 	}
+	/* voice messages (MSC3245): matrix-glib validated and bounded the waveform */
+	if (matrix_message_event_is_voice(message))
+	{
+		g_autofree guint16 *waveform = NULL;
+		gsize n = 0;
+
+		waveform = matrix_message_event_get_audio_waveform(message, &n);
+		lattice_event_data_set_voice(data, matrix_message_event_get_audio_duration(message), waveform,
+		                             (guint)MIN(n, (gsize)LATTICE_VOICE_WAVEFORM_MAX));
+	}
 }
 
 /* The common part of every row: ids, sender and its profile, time. */
@@ -716,7 +726,8 @@ lattice_convert_preview(
 		what = "sent a file";
 		break;
 	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
-		what = "sent an audio file";
+		what = matrix_message_event_is_voice(MATRIX_MESSAGE_EVENT(effective)) ? "sent a voice message"
+		                                                                    : "sent an audio file";
 		break;
 	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
 		what = "sent a video";

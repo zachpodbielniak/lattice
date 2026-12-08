@@ -24,8 +24,10 @@ GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)$(shel
 LIB_SOURCES = \
 	src/core/lattice-error.c \
 	src/core/lattice-version.c \
+	src/core/lattice-log.c \
 	src/core/lattice-app.c \
 	src/util/lattice-file.c \
+	src/util/lattice-editor.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
@@ -47,11 +49,13 @@ LIB_SOURCES = \
 	src/render/lattice-blurhash.c \
 	src/render/lattice-emoji.c \
 	src/render/lattice-location.c \
+	src/render/lattice-spell.c \
 	src/render/lattice-emoji-table.c \
 	src/model/lattice-list-diff.c \
 	src/model/lattice-chat-run.c \
 	src/model/lattice-follow.c \
 	src/model/lattice-event-data.c \
+	src/model/lattice-url-preview.c \
 	src/model/lattice-timeline-item.c \
 	src/model/lattice-timeline-model.c \
 	src/model/lattice-composer-completion.c \
@@ -67,10 +71,12 @@ LIB_SOURCES = \
 	src/model/lattice-demo-source.c \
 	src/model/lattice-demo-polls.c \
 	src/media/lattice-media.c \
+	src/media/lattice-voice.c \
 	src/security/lattice-qr.c \
 	src/security/lattice-device.c \
 	src/security/lattice-verification-session.c \
 	src/security/lattice-security-center.c \
+	src/security/lattice-app-lock.c \
 	src/account/lattice-secret-prompt.c \
 	src/account/lattice-notifier.c \
 	src/account/lattice-notification-settings.c \
@@ -80,6 +86,7 @@ LIB_SOURCES = \
 	src/account/lattice-account.c \
 	src/account/lattice-account-manager.c \
 	src/account/lattice-account-admin.c \
+	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
 	src/account/lattice-account-emotes.c \
 	src/account/lattice-space.c \
@@ -102,8 +109,10 @@ PUBLIC_HEADERS = \
 	src/core/lattice-types.h \
 	src/core/lattice-version.h \
 	src/core/lattice-error.h \
+	src/core/lattice-log.h \
 	src/core/lattice-app.h \
 	src/util/lattice-file.h \
+	src/util/lattice-editor.h \
 	src/config/lattice-config-schema.h \
 	src/config/lattice-config.h \
 	src/theme/lattice-theme.h \
@@ -124,11 +133,13 @@ PUBLIC_HEADERS = \
 	src/render/lattice-blurhash.h \
 	src/render/lattice-emoji.h \
 	src/render/lattice-location.h \
+	src/render/lattice-spell.h \
 	src/model/lattice-chat-run.h \
 	src/model/lattice-follow.h \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
 	src/model/lattice-thread.h \
+	src/model/lattice-url-preview.h \
 	src/model/lattice-timeline-item.h \
 	src/model/lattice-timeline-model.h \
 	src/model/lattice-composer-completion.h \
@@ -139,10 +150,12 @@ PUBLIC_HEADERS = \
 	src/model/lattice-chat-controller.h \
 	src/model/lattice-demo-source.h \
 	src/media/lattice-media.h \
+	src/media/lattice-voice.h \
 	src/security/lattice-qr.h \
 	src/security/lattice-device.h \
 	src/security/lattice-verification-session.h \
 	src/security/lattice-security-center.h \
+	src/security/lattice-app-lock.h \
 	src/account/lattice-secret-prompt.h \
 	src/account/lattice-notifier.h \
 	src/account/lattice-notification-settings.h \
@@ -151,6 +164,7 @@ PUBLIC_HEADERS = \
 	src/account/lattice-account.h \
 	src/account/lattice-account-manager.h \
 	src/account/lattice-account-admin.h \
+	src/account/lattice-pushers.h \
 	src/account/lattice-account-threads.h \
 	src/account/lattice-qr-login.h \
 	src/account/lattice-account-emotes.h \
@@ -167,6 +181,7 @@ GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-defa
 
 # ── the binary: presentation only ──────────────────────────────────────
 CLIENT_SOURCES = clients/main.c \
+	$(if $(filter 1,$(GST)),clients/lattice-voice-client.c) \
 	$(if $(filter 1,$(GTK)),$(wildcard clients/gtk/*.c)) \
 	$(if $(filter 1,$(TUI)),$(wildcard clients/tui/*.c))
 
@@ -450,6 +465,25 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT_ROOM='!design:lattice.demo' \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-call-join-banner.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-voice-message.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_APP_LOCK=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-app-lock.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-mention-pills.png $(BIN_TARGET) --demo
+	$(BIN_TARGET) --generate-yaml-config | sed 's/^  url_previews: false/  url_previews: true/' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT_ROOM='!releases:lattice.demo' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-url-preview.png $(BIN_TARGET) --demo
+	@mkdir -p $(SHOT_TMP)/.local/share/lattice/plugins && cp -r data/plugins/examples/. $(SHOT_TMP)/.local/share/lattice/plugins/
+	@printf 'plugins:\n  grants:\n    - "hello-lua:commands"\n' > $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
+		LATTICE_SCREENSHOT_PREFS_PAGE=plugins \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-plugins-grants.png $(BIN_TARGET) --demo
+	@rm -rf $(SHOT_CONFIG) $(SHOT_TMP)/.local/share/lattice/plugins
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape j j' docs/screenshots/tui-voice.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape N' docs/screenshots/tui-notifications.txt -- \
@@ -502,6 +536,8 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-login.png \
 		-- $(abspath $(BIN_TARGET)) --backend tui
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-threads.png -s 'keys:\e;wait:300;keys:T;wait:600;keys:\r' \
+		-- $(abspath $(BIN_TARGET)) --demo --backend tui
+	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-voice.png -s 'keys:\e;wait:300;keys:jj;wait:600' \
 		-- $(abspath $(BIN_TARGET)) --demo --backend tui
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-verification.png -s 'keys:\e;wait:300;keys:V' \
 		-- $(abspath $(BIN_TARGET)) --demo --backend tui
@@ -600,6 +636,8 @@ endif
 		install -D -m 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
 	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
 	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
+	install -d $(DESTDIR)$(DATADIR)/lattice/themes
+	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
 ifeq ($(SUET),1)
 	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
 endif

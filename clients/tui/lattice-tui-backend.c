@@ -347,6 +347,25 @@ on_room_command(
 		return TRUE;
 	if (lattice_tui_spaces_command(LATTICE_TUI_BACKEND(user_data), command, argument))
 		return TRUE;
+	if (lattice_tui_lock_command(LATTICE_TUI_BACKEND(user_data), command))
+		return TRUE;
+	if (lattice_tui_voice_command(LATTICE_TUI_BACKEND(user_data), command))
+		return TRUE;
+	if (g_strcmp0(command, "plugins") == 0)
+	{
+		lattice_tui_plugins_open(LATTICE_TUI_BACKEND(user_data));
+		return TRUE;
+	}
+	if (g_strcmp0(command, "acl") == 0 || g_strcmp0(command, "restricted") == 0 || g_strcmp0(command, "upgrade") == 0)
+	{
+		lattice_tui_moderation_open(LATTICE_TUI_BACKEND(user_data));
+		return TRUE;
+	}
+	if (g_strcmp0(command, "pushers") == 0)
+	{
+		lattice_tui_pushers_open(LATTICE_TUI_BACKEND(user_data));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "export") == 0)
 	{
 		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
@@ -504,7 +523,7 @@ static const gchar *const help_vi[] = {
 	"  t                   next theme (saved)",
 	"  ?                   this help;  q quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
-	"  /createroom /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
+	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute /lock /lockpin",
 	"  /thread (reply in a thread on the newest message) /threads",
 	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
@@ -534,7 +553,7 @@ static const gchar *const help_emacs[] = {
 	"  Esc                  cancel reply or edit",
 	"  F1 this help;  ^C quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
-	"  /createroom /dm /directory [search] /notify all|mentions|mute  (and /me /shrug /plain)",
+	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute /lock /lockpin",
 	"  /thread (reply in a thread on the newest message) /threads",
 	"  /preview /knock #room [reason] /report [@user|$event] [reason] /ignore /unignore /space name|all",
 	"  /poll Q? | A | B  /vote N  /endpoll  /location LAT,LON [text] | live MIN | update LAT,LON | stop",
@@ -599,6 +618,13 @@ draw(
 	main_x = side_w + 1;
 	main_w = self->cols - main_x;
 
+	/* the app lock hides everything (lattice-tui-lock.c) */
+	if (lattice_tui_lock_draw(self))
+	{
+		refresh();
+		lattice_tui_images_flush(self);
+		return;
+	}
 	erase();
 	lattice_tui_fill(0, 0, self->rows, self->cols, PAIR_VIEW);
 
@@ -667,9 +693,11 @@ draw(
 	                       room != NULL ? lattice_room_list_item_get_name(room) : "no room",
 	                       self->thread_root != NULL ? " \xe2\x96\xb8 thread" : "",
 	                       lattice_theme_get_label(theme));
-	if (self->status != NULL)
+	/* a voice recording's state wins over the transient status */
+	right = lattice_tui_voice_status(self);
+	if (right == NULL && self->status != NULL)
 		right = g_strdup_printf("%s ", self->status);
-	else
+	else if (right == NULL)
 		right = g_strdup_printf("%s%s \xc2\xb7 %s ", self->vi ? (self->mode == TUI_MODE_NORMAL ? "NORMAL" :
 		                                                         self->mode == TUI_MODE_FILTER ? "FILTER"
 		                                                                                       : "INSERT")
@@ -684,7 +712,8 @@ draw(
 
 		if (lw + rw + 1 < self->cols)
 			lattice_tui_draw_text(self->rows - 1, self->cols - rw, rw, right,
-			                      self->status != NULL ? A_BOLD : A_NORMAL, PAIR_STATUS);
+			                      (self->status != NULL || self->voice_recorder != NULL) ? A_BOLD : A_NORMAL,
+			                      PAIR_STATUS);
 	}
 
 	if (self->overlay != TUI_OVERLAY_NONE)
@@ -975,6 +1004,12 @@ handle_key(
 		return FALSE;
 	if (function_key && ch == KEY_RESIZE)
 		return TRUE;
+	/* the app lock: every key restarts its clock; locked, it takes them all */
+	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_lock_key(self, ch, function_key))
+		return TRUE;
+	/* a voice message being recorded or previewed has the keys */
+	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_voice_key(self, ch, function_key))
+		return TRUE;
 	if (self->overlay != TUI_OVERLAY_NONE)
 	{
 		if (!(function_key && ch == KEY_MOUSE))
@@ -1243,14 +1278,15 @@ on_log(
 ){
 	LatticeTuiBackend *self;
 
-	(void)domain;
 	self = LATTICE_TUI_BACKEND(user_data);
 	if ((level & (G_LOG_LEVEL_ERROR | G_LOG_FLAG_FATAL)) != 0)
 	{
 		g_log_default_handler(domain, level, message, NULL);
 		return;
 	}
-	if ((level & G_LOG_LEVEL_DEBUG) != 0)
+	/* logging.level decides; logging.file still gets every line */
+	lattice_log_write(domain, level, message);
+	if ((level & G_LOG_LEVEL_DEBUG) != 0 || !lattice_log_level_enabled(level))
 		return;
 	lattice_tui_set_status(self, message);
 }
@@ -1365,6 +1401,7 @@ tui_run(
 	}
 	initscr();
 	log_handler = g_log_set_default_handler(on_log, self);
+	lattice_log_set_stderr(FALSE);
 	raw();
 	noecho();
 	nonl();
@@ -1392,6 +1429,7 @@ tui_run(
 
 	/* outside the demo: prompt, notifier, stored accounts, the login screen */
 	lattice_tui_accounts_start(self);
+	lattice_tui_lock_attach(self);
 	lattice_tui_call_start(self);
 	lattice_tui_call_screenshot(self);
 
@@ -1417,6 +1455,7 @@ tui_run(
 	lattice_tui_images_forget(self);
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
+	lattice_tui_voice_shutdown(self);
 	endwin();
 	if (saved_stderr >= 0)
 	{
@@ -1424,6 +1463,7 @@ tui_run(
 		close(saved_stderr);
 	}
 	g_log_set_default_handler(log_handler, NULL);
+	lattice_log_set_stderr(TRUE);
 
 	g_signal_handler_disconnect(app, theme_id);
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
@@ -1462,6 +1502,19 @@ lattice_tui_backend_finalize(
 	lattice_tui_wipe_string(self->login_pass);
 	lattice_tui_wipe_string(self->pass1);
 	lattice_tui_wipe_string(self->pass2);
+	lattice_tui_wipe_string(self->lock_buf);
+	lattice_tui_wipe_string(self->lock_buf2);
+	g_string_free(self->lock_buf, TRUE);
+	g_string_free(self->lock_buf2, TRUE);
+	g_free(self->lock_error);
+	g_clear_object(&self->spell);
+	g_clear_object(&self->pushers);
+	g_strfreev(self->mod_allow);
+	g_strfreev(self->mod_deny);
+	g_strfreev(self->mod_rooms);
+	g_free(self->mod_version);
+	g_free(self->pusher_url);
+	g_strfreev(self->spell_suggest);
 	g_string_free(self->login_pass, TRUE);
 	g_string_free(self->pass1, TRUE);
 	g_string_free(self->pass2, TRUE);
@@ -1511,6 +1564,8 @@ lattice_tui_backend_init(
 	self->login_pass = g_string_new(NULL);
 	self->pass1 = g_string_new(NULL);
 	self->pass2 = g_string_new(NULL);
+	self->lock_buf = g_string_new(NULL);
+	self->lock_buf2 = g_string_new(NULL);
 	self->history = g_ptr_array_new_with_free_func(g_free);
 	self->history_pos = -1;
 	self->images = g_ptr_array_new_with_free_func(tui_image_free);

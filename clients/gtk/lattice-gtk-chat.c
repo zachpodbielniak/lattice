@@ -289,6 +289,31 @@ on_room_command(
 		lattice_gtk_spaces_command(self, argument);
 		return TRUE;
 	}
+	if (g_strcmp0(command, "acl") == 0 || g_strcmp0(command, "restricted") == 0 || g_strcmp0(command, "upgrade") == 0)
+	{
+		lattice_gtk_room_settings_show(self, lattice_chat_controller_get_room_id(controller));
+		return TRUE;
+	}
+	if (g_strcmp0(command, "pushers") == 0)
+	{
+		lattice_gtk_account_admin_show(self);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "plugins") == 0)
+	{
+		adw_dialog_present(lattice_gtk_prefs_new(self, "plugins"), self->window);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "lock") == 0)
+	{
+		lattice_gtk_lock_now(self);
+		return TRUE;
+	}
+	if (g_strcmp0(command, "lockpin") == 0)
+	{
+		lattice_gtk_lock_settings_show(self);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "preview") == 0)
 	{
 		g_autofree gchar *target = g_strstrip(g_strdup(argument != NULL ? argument : ""));
@@ -1302,6 +1327,10 @@ lattice_gtk_chat_free(
 	g_clear_object(&chat->follow);
 	g_clear_object(&chat->completion);
 	g_clear_object(&chat->completion_items);
+	if (chat->spelling_id != 0 && chat->backend->app != NULL)
+		g_signal_handler_disconnect(lattice_app_get_config(chat->backend->app), chat->spelling_id);
+	chat->spelling_id = 0;
+	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
 	g_ptr_array_unref(chat->attachments);
 	g_free(chat);

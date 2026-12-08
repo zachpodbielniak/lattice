@@ -34,6 +34,8 @@ typedef struct
 	GString  *plain;      /* the text as plain text, for the "no formatting" test */
 	gboolean  formatted;  /* anything beyond text and line breaks was written */
 	guint     in_link;
+	GHashTable *names;    /* user id -> display name for pills, or NULL */
+	GPtrArray  *mentions; /* user ids linked, in order, no repeats, or NULL */
 } Md;
 
 static void
@@ -140,6 +142,14 @@ mention_can_start(
 	       before == '"' || before == '\'' || before == '<' || before == ',';
 }
 
+/*
+ * emit_mention:
+ *
+ * A matrix.to link for a user id or room alias.  A user the caller named
+ * (lattice_markdown_render_mentions()) is linked with the display name
+ * as its text (a pill, as other clients draw it) and recorded for
+ * m.mentions.
+ */
 static void
 emit_mention(
 	Md          *md,
@@ -148,13 +158,26 @@ emit_mention(
 ){
 	g_autofree gchar *raw = g_strndup(id, len);
 	g_autofree gchar *escaped = g_uri_escape_string(raw, "@:#!", FALSE);
+	const gchar *name;
+	guint i;
 
+	name = (md->names != NULL && raw[0] == '@') ? g_hash_table_lookup(md->names, raw) : NULL;
 	g_string_append(md->html, "<a href=\"https://matrix.to/#/");
 	escape_html(md->html, escaped, -1);
 	g_string_append(md->html, "\">");
-	escape_html(md->html, id, (gssize)len);
+	if (name != NULL && *name != '\0')
+		escape_html(md->html, name, -1);
+	else
+		escape_html(md->html, id, (gssize)len);
 	g_string_append(md->html, "</a>");
 	md->formatted = TRUE;
+	if (md->mentions != NULL && raw[0] == '@')
+	{
+		for (i = 0; i < md->mentions->len; i++)
+			if (strcmp(md->mentions->pdata[i], raw) == 0)
+				return;
+		g_ptr_array_add(md->mentions, g_steal_pointer(&raw));
+	}
 }
 
 /*
@@ -519,6 +542,15 @@ exit_node(
 	}
 }
 
+static gboolean
+render_full(
+	const gchar  *markdown,
+	GHashTable   *names,
+	GPtrArray    *mentions,
+	gchar       **body,
+	gchar       **formatted_body
+);
+
 /**
  * lattice_markdown_render:
  * @markdown: what the user typed in the composer
@@ -540,6 +572,102 @@ exit_node(
 gboolean
 lattice_markdown_render(
 	const gchar  *markdown,
+	gchar       **body,
+	gchar       **formatted_body
+){
+	return render_full(markdown, NULL, NULL, body, formatted_body);
+}
+
+/**
+ * lattice_markdown_render_mentions:
+ * @markdown: what the user typed in the composer
+ * @names: (nullable) (element-type utf8 utf8): user id -> display name of
+ *   the room's members
+ * @body: (out) (transfer full) (optional): the plain `body`
+ * @formatted_body: (out) (transfer full) (optional) (nullable): the
+ *   `formatted_body`, or %NULL when the text has no formatting
+ * @mentions: (out) (transfer full) (optional) (array zero-terminated=1):
+ *   the user ids mentioned (for `m.mentions.user_ids`), in order, each
+ *   once
+ *
+ * lattice_markdown_render() with pills: a `@user:server` the room knows
+ * is linked with its display name as the text, and every user id that
+ * became a link is listed in @mentions.  Ids inside code are not
+ * mentions.
+ *
+ * Returns: %TRUE if there is a @formatted_body
+ */
+gboolean
+lattice_markdown_render_mentions(
+	const gchar  *markdown,
+	GHashTable   *names,
+	gchar       **body,
+	gchar       **formatted_body,
+	gchar      ***mentions
+){
+	GPtrArray *found;
+	gboolean result;
+
+	found = g_ptr_array_new_with_free_func(g_free);
+	result = render_full(markdown, names, found, body, formatted_body);
+	if (mentions != NULL)
+	{
+		g_ptr_array_add(found, NULL);
+		*mentions = (gchar **)g_ptr_array_steal(found, NULL);
+	}
+	g_ptr_array_unref(found);
+	return result;
+}
+
+/**
+ * lattice_markdown_next_mention:
+ * @text: composer text (UTF-8)
+ * @from: byte offset to start at
+ * @start: (out): byte offset of the id
+ * @end: (out): byte offset just past it
+ *
+ * The next `@user:server` or `#alias:server` in @text at or after @from,
+ * exactly as the renderer links them (so a composer can draw the pills
+ * that will be sent).
+ *
+ * Returns: %TRUE when one was found
+ */
+gboolean
+lattice_markdown_next_mention(
+	const gchar *text,
+	gsize        from,
+	gsize       *start,
+	gsize       *end
+){
+	const gchar *p;
+	const gchar *stop;
+	gsize len;
+
+	if (text == NULL)
+		return FALSE;
+	len = strlen(text);
+	if (from >= len)
+		return FALSE;
+	stop = text + len;
+	for (p = text + from; p < stop; p++)
+	{
+		gsize n;
+
+		if ((*p == '@' || *p == '#') && mention_can_start(text, p) && (n = mention_length(p, stop)) > 0)
+		{
+			*start = (gsize)(p - text);
+			*end = *start + n;
+			return TRUE;
+		}
+	}
+	return FALSE;
+}
+
+static gboolean
+render_full(
+	const gchar  *markdown,
+	GHashTable   *names,
+	GPtrArray    *mentions,
 	gchar       **body,
 	gchar       **formatted_body
 ){
@@ -570,6 +698,8 @@ lattice_markdown_render(
 	                    cmark_node_get_type(first) == CMARK_NODE_PARAGRAPH);
 
 	memset(&md, 0, sizeof md);
+	md.names = names;
+	md.mentions = mentions;
 	md.html = g_string_new(NULL);
 	md.plain = g_string_new(NULL);
 	iter = cmark_iter_new(doc);

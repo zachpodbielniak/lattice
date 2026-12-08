@@ -616,33 +616,27 @@ lattice_theme_get_user_dir(void)
 }
 
 /*
- * collect_themes:
+ * add_dir:
  *
- * Built-in themes followed by valid user themes sorted by nick; a user
- * theme whose nick matches a built-in replaces it.  Internal: returns a
- * GPtrArray that owns its elements.
+ * The valid `.css` themes of @dir_path, sorted by file name; one whose
+ * nick is already in @out replaces it when @replace (user themes), and
+ * is skipped otherwise (a shipped theme never shadows another).
  */
-static GPtrArray *
-collect_themes(
-	const gchar *user_dir
+static void
+add_dir(
+	GPtrArray   *out,
+	const gchar *dir_path,
+	gboolean     replace
 ){
-	g_autofree gchar *dir_path = NULL;
 	g_autoptr(GDir) dir = NULL;
 	g_autoptr(GPtrArray) names = NULL;
-	GPtrArray *out;
 	const gchar *name;
 	guint i;
 	guint j;
 
-	out = g_ptr_array_new_with_free_func(g_object_unref);
-	for (i = 0; i < G_N_ELEMENTS(builtin); i++)
-		g_ptr_array_add(out, theme_from_palette(&builtin[i]));
-
-	dir_path = (user_dir != NULL) ? g_strdup(user_dir) : lattice_theme_get_user_dir();
-	dir = g_dir_open(dir_path, 0, NULL);
+	dir = (dir_path != NULL) ? g_dir_open(dir_path, 0, NULL) : NULL;
 	if (dir == NULL)
-		return out;
-
+		return;
 	names = g_ptr_array_new_with_free_func(g_free);
 	while ((name = g_dir_read_name(dir)) != NULL)
 	{
@@ -656,7 +650,7 @@ collect_themes(
 		g_autofree gchar *path = g_build_filename(dir_path, g_ptr_array_index(names, i), NULL);
 		g_autoptr(GError) error = NULL;
 		LatticeTheme *theme;
-		gboolean replaced;
+		gboolean placed;
 
 		theme = lattice_theme_new_from_file(path, &error);
 		if (theme == NULL)
@@ -664,20 +658,80 @@ collect_themes(
 			g_warning("Skipping theme: %s", error->message);
 			continue;
 		}
-		replaced = FALSE;
+		placed = FALSE;
 		for (j = 0; j < out->len; j++)
 		{
 			if (g_strcmp0(lattice_theme_get_nick(g_ptr_array_index(out, j)), theme->nick) == 0)
 			{
-				g_object_unref(g_ptr_array_index(out, j));
-				out->pdata[j] = theme;
-				replaced = TRUE;
+				if (replace)
+				{
+					g_object_unref(g_ptr_array_index(out, j));
+					out->pdata[j] = theme;
+				}
+				else
+					g_object_unref(theme);
+				placed = TRUE;
 				break;
 			}
 		}
-		if (!replaced)
+		if (!placed)
 			g_ptr_array_add(out, theme);
 	}
+}
+
+/**
+ * lattice_theme_get_shipped_dirs:
+ *
+ * Where the themes shipped with lattice are looked for, in order:
+ * `$(DATADIR)/lattice/themes` (the install), each
+ * `$XDG_DATA_DIRS/lattice/themes`, and in an uninstalled build the
+ * source tree's `data/themes`.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the directories
+ */
+gchar **
+lattice_theme_get_shipped_dirs(void)
+{
+	GPtrArray *dirs = g_ptr_array_new();
+	const gchar * const *system = g_get_system_data_dirs();
+	guint i;
+
+#ifdef LATTICE_DATADIR
+	g_ptr_array_add(dirs, g_build_filename(LATTICE_DATADIR, "themes", NULL));
+#endif
+	for (i = 0; system != NULL && system[i] != NULL; i++)
+		g_ptr_array_add(dirs, g_build_filename(system[i], "lattice", "themes", NULL));
+#ifdef LATTICE_DEV_THEMES_DIR
+	g_ptr_array_add(dirs, g_strdup(LATTICE_DEV_THEMES_DIR));
+#endif
+	g_ptr_array_add(dirs, NULL);
+	return (gchar **)g_ptr_array_free(dirs, FALSE);
+}
+
+/*
+ * collect_themes:
+ *
+ * Built-in themes, then the shipped ones (data/themes, installed), then
+ * valid user themes sorted by nick; a user theme whose nick matches
+ * replaces it.  Internal: returns a GPtrArray that owns its elements.
+ */
+static GPtrArray *
+collect_themes(
+	const gchar *user_dir
+){
+	g_autofree gchar *dir_path = NULL;
+	g_auto(GStrv) shipped = NULL;
+	GPtrArray *out;
+	guint i;
+
+	out = g_ptr_array_new_with_free_func(g_object_unref);
+	for (i = 0; i < G_N_ELEMENTS(builtin); i++)
+		g_ptr_array_add(out, theme_from_palette(&builtin[i]));
+	shipped = lattice_theme_get_shipped_dirs();
+	for (i = 0; shipped[i] != NULL; i++)
+		add_dir(out, shipped[i], FALSE);
+	dir_path = (user_dir != NULL) ? g_strdup(user_dir) : lattice_theme_get_user_dir();
+	add_dir(out, dir_path, TRUE);
 	return out;
 }
 
@@ -887,4 +941,98 @@ const gchar *
 lattice_theme_get_structure_css(void)
 {
 	return structure_css;
+}
+
+/* ── fonts (ui.font, ui.monospace_font) ──────────────────────────────── */
+
+/*
+ * split_font:
+ *
+ * "Inter 11" -> family "Inter", size 11; "JetBrains Mono" -> no size.
+ * The family may hold letters, digits, spaces and - _ . ' + & only, so
+ * it can be quoted into CSS as it is; anything else is no family.
+ */
+static gboolean
+split_font(
+	const gchar  *font,
+	gchar       **family,
+	gdouble      *size
+){
+	g_autofree gchar *clean = NULL;
+	gchar *space;
+	gchar *end;
+	const gchar *p;
+	gdouble value;
+
+	*family = NULL;
+	*size = 0.0;
+	if (font == NULL || !g_utf8_validate(font, -1, NULL) || strlen(font) > 128)
+		return FALSE;
+	clean = g_strstrip(g_strdup(font));
+	if (*clean == '\0')
+		return FALSE;
+	space = strrchr(clean, ' ');
+	if (space != NULL)
+	{
+		value = g_ascii_strtod(space + 1, &end);
+		if (*end == '\0' && end != space + 1 && value >= 4.0 && value <= 96.0)
+		{
+			*size = value;
+			*space = '\0';
+			g_strchomp(clean);
+		}
+	}
+	for (p = clean; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (!g_unichar_isalnum(c) && strchr(" -_.'+&", (gchar)c) == NULL)
+			return FALSE;
+	}
+	if (*clean == '\0' && *size == 0.0)
+		return FALSE;
+	*family = (*clean != '\0') ? g_steal_pointer(&clean) : NULL;
+	return TRUE;
+}
+
+/**
+ * lattice_theme_get_font_css:
+ * @font: (nullable): ui.font, a Pango-style "Family Size" ("Inter 11")
+ * @monospace_font: (nullable): ui.monospace_font ("JetBrains Mono 10")
+ *
+ * The CSS that applies the two font options to the GTK frontend: the
+ * window's font (inherited by everything in it) and the monospace
+ * family for code and keys.  An empty option emits no rule at all, so
+ * "follow the desktop" stays exactly that; a value that is not a plain
+ * family name (quotes, braces, semicolons...) is ignored rather than
+ * pasted into CSS.
+ *
+ * Returns: (transfer full): the CSS, possibly empty
+ */
+gchar *
+lattice_theme_get_font_css(
+	const gchar *font,
+	const gchar *monospace_font
+){
+	GString *css;
+	g_autofree gchar *family = NULL;
+	g_autofree gchar *mono = NULL;
+	gdouble size;
+	gdouble mono_size;
+	gchar number[G_ASCII_DTOSTR_BUF_SIZE];
+
+	css = g_string_new(NULL);
+	if (split_font(font, &family, &size))
+	{
+		g_string_append(css, "window {");
+		if (family != NULL)
+			g_string_append_printf(css, " font-family: \"%s\";", family);
+		if (size > 0.0)
+			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", size));
+		g_string_append(css, " }\n");
+	}
+	if (split_font(monospace_font, &mono, &mono_size) && mono != NULL)
+		g_string_append_printf(css, ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"%s\"; }\n",
+		                       mono);
+	return g_string_free(css, FALSE);
 }

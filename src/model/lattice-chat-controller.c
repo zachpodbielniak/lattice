@@ -60,6 +60,7 @@ struct _LatticeChatController
 	GListModel           *custom_emoji;        /* LatticeStickerPack: emoticons sent inline, or NULL */
 	guint64               upload_limit;        /* the server's m.upload.size, 0 unknown */
 	gboolean              compress_images;     /* media.compress_images: images may shrink */
+	GListModel           *members;             /* LatticeMember: names for pills, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
@@ -129,6 +130,7 @@ static const struct
 	{ "topic", BUILTIN_ROOM_ARG, "Set the room topic: /topic text" },
 	{ "nick", BUILTIN_ROOM_ARG, "Set your display name: /nick name" },
 	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
+	{ "createspace", BUILTIN_ROOM_ARG, "Create a space: /createspace name (/createspace + name adds this room)" },
 	{ "dm", BUILTIN_ROOM_ARG, "Start a direct chat: /dm @user:server" },
 	{ "notify", BUILTIN_ROOM_ARG, "Room notifications: /notify all|mentions|mute|default" },
 	{ "knock", BUILTIN_ROOM_ARG, "Ask to join a room: /knock #room:server [reason]" },
@@ -138,6 +140,16 @@ static const struct
 	{ "preview", BUILTIN_ROOM_ARG, "What a room is before joining: /preview #room:server" },
 	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
 	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
+	{ "delpack", BUILTIN_ROOM, "Delete this room's image pack: /delpack [state key] (needs the power to change it)" },
+	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
+	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
+	{ "acl", BUILTIN_ROOM, "Edit the room's server ACL (terminal; GTK: Room settings)" },
+	{ "restricted", BUILTIN_ROOM, "Let members of spaces join this room (terminal; GTK: Room settings)" },
+	{ "upgrade", BUILTIN_ROOM, "Upgrade this room to a new version (terminal; GTK: Room settings)" },
+	{ "pushers", BUILTIN_ROOM, "Push gateways: list, add (UnifiedPush or your own), remove" },
+	{ "plugins", BUILTIN_ROOM, "Plugins and what they may do: grant or take back capabilities" },
+	{ "lock", BUILTIN_ROOM, "Lock lattice now (security.app_lock; needs a PIN or the start-up passphrase)" },
+	{ "lockpin", BUILTIN_ROOM, "Set the app-lock PIN or passphrase" },
 	{ "poll", BUILTIN_POLL, "Start a poll: /poll [--undisclosed] [--multi N] Question? | Answer | Answer" },
 	{ "vote", BUILTIN_VOTE, "Vote in the newest poll: /vote N (the answer's number)" },
 	{ "endpoll", BUILTIN_END_POLL, "End the newest poll you started (or moderate)" },
@@ -165,6 +177,7 @@ lattice_chat_controller_dispose(
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->custom_emoji);
+	g_clear_object(&self->members);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->dispose(object);
 }
 
@@ -356,7 +369,7 @@ lattice_chat_controller_class_init(
 	 * LatticeChatController::room-command:
 	 * @self: the controller
 	 * @command: the command without its slash (`join`, `leave`, `invite`,
-	 *   `kick`, `ban`, `unban`, `topic`, `nick`, `createroom`, `dm`,
+	 *   `kick`, `ban`, `unban`, `topic`, `nick`, `createroom`, `createspace`, `dm`,
 	 *   `directory`, `export`)
 	 * @argument: what followed it, trimmed (possibly empty)
 	 *
@@ -548,6 +561,68 @@ render(
 		g_clear_pointer(formatted, g_free);
 		if (*body == NULL)
 			*body = g_strdup(text);
+	}
+}
+
+/*
+ * render_mentions:
+ *
+ * render() with pills: the room's members' ids become links with their
+ * display names as text, and every mentioned user id is returned for
+ * m.mentions.  Without Markdown the body goes out as typed; the ids it
+ * names are still mentions.
+ */
+static void
+render_mentions(
+	LatticeChatController  *self,
+	const gchar            *text,
+	gboolean                markdown,
+	gchar                 **body,
+	gchar                 **formatted,
+	gchar                ***mentions
+){
+	g_autoptr(GHashTable) names = NULL;
+	guint i;
+
+	*formatted = NULL;
+	*mentions = NULL;
+	names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	for (i = 0; self->members != NULL && i < g_list_model_get_n_items(self->members); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(self->members, i);
+		const gchar *name = lattice_member_get_display_name(member);
+
+		if (name != NULL && *name != '\0' && lattice_member_get_user_id(member) != NULL)
+			g_hash_table_replace(names, g_strdup(lattice_member_get_user_id(member)), g_strdup(name));
+	}
+	if (markdown && lattice_markdown_render_mentions(text, names, body, formatted, mentions))
+		return;
+	g_clear_pointer(formatted, g_free);
+	if (*body == NULL)
+		*body = g_strdup(text);
+	if (*mentions == NULL)
+	{
+		/* plain text: the ids typed are the mentions */
+		GPtrArray *ids = g_ptr_array_new();
+		gsize from = 0;
+		gsize start;
+		gsize end;
+
+		while (lattice_markdown_next_mention(text, from, &start, &end))
+		{
+			gchar *id = g_strndup(text + start, end - start);
+			gboolean seen = FALSE;
+
+			from = end;
+			for (i = 0; i < ids->len; i++)
+				seen = seen || strcmp(ids->pdata[i], id) == 0;
+			if (id[0] == '@' && !seen)
+				g_ptr_array_add(ids, id);
+			else
+				g_free(id);
+		}
+		g_ptr_array_add(ids, NULL);
+		*mentions = (gchar **)g_ptr_array_free(ids, FALSE);
 	}
 }
 
@@ -1062,6 +1137,7 @@ lattice_chat_controller_send_text(
 	g_autofree gchar *reason = NULL;
 	g_autofree gchar *body = NULL;
 	g_autofree gchar *formatted = NULL;
+	g_auto(GStrv) mentions = NULL;
 	g_autoptr(LatticeEventData) data = NULL;
 	LatticeTimelineItemKind kind;
 	gboolean markdown;
@@ -1200,10 +1276,10 @@ lattice_chat_controller_send_text(
 	if (!shrug && !check_body(chosen, error))
 		return FALSE;
 
-	/* Markdown, then the shrug in front of both renderings */
+	/* Markdown with pills, then the shrug in front of both renderings */
 	if (*chosen != '\0')
 	{
-		render(chosen, markdown, &body, &formatted);
+		render_mentions(self, chosen, markdown, &body, &formatted, &mentions);
 		apply_custom_emoji(self, body, &formatted);
 	}
 	else
@@ -1227,6 +1303,7 @@ lattice_chat_controller_send_text(
 
 	data = own_event(self, kind);
 	lattice_event_data_set_body(data, body, formatted);
+	lattice_event_data_set_mentions(data, (const gchar * const *)mentions);
 	return queue_message(self, data, NULL, error);
 }
 
@@ -1539,6 +1616,97 @@ lattice_chat_controller_send_attachment(
 }
 
 /**
+ * lattice_chat_controller_send_voice:
+ * @self: a #LatticeChatController
+ * @path: the recording: Ogg (Opus), as the frontends record it
+ * @duration_ms: its duration, 1..%LATTICE_VOICE_MAX_DURATION_MS
+ * @waveform: (array length=n_waveform) (nullable): its waveform
+ *   (lattice_waveform_builder_finish()), samples 0..1024
+ * @n_waveform: the number of samples (at most 1024)
+ * @error: return location for a #GError
+ *
+ * Queues a voice message (MSC3245): the bridge uploads @path (encrypted
+ * in an encrypted room) and sends it with matrix_room_send_voice_message().
+ * The local echo is a voice row at once.  Refused before anything is
+ * queued: not a regular Ogg file (%LATTICE_ERROR_INVALID), a duration or
+ * waveform out of range (%LATTICE_ERROR_INVALID), larger than the
+ * server's upload limit (%LATTICE_ERROR_TOO_LARGE), or a thread
+ * (%LATTICE_ERROR_NOT_SUPPORTED).  A recording made at
+ * lattice_voice_recording_path_new() is wiped by the library once it has
+ * been read for the upload; other files are left alone.
+ *
+ * Returns: %TRUE if the voice message was queued
+ */
+gboolean
+lattice_chat_controller_send_voice(
+	LatticeChatController  *self,
+	const gchar            *path,
+	gint64                  duration_ms,
+	const guint16          *waveform,
+	guint                   n_waveform,
+	GError                **error
+){
+	g_autoptr(GFile) file = NULL;
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(GFileInputStream) stream = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	guint8 magic[4];
+	gsize got = 0;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+	if (self->thread_root != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Voice messages cannot be sent into a thread yet");
+		return FALSE;
+	}
+	if (duration_ms <= 0 || duration_ms > LATTICE_VOICE_MAX_DURATION_MS || n_waveform > LATTICE_VOICE_WAVEFORM_MAX ||
+	    (waveform == NULL && n_waveform > 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid voice message duration or waveform");
+		return FALSE;
+	}
+	for (i = 0; i < n_waveform; i++)
+		if (waveform[i] > LATTICE_VOICE_WAVEFORM_MAX)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "waveform samples are 0..1024");
+			return FALSE;
+		}
+	file = g_file_new_for_path(path);
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+	                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, error);
+	if (info == NULL)
+		return FALSE;
+	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
+		return FALSE;
+	}
+	/* an Ogg stream, nothing else, goes out as a voice message */
+	stream = g_file_read(file, NULL, error);
+	if (stream == NULL)
+		return FALSE;
+	if (!g_input_stream_read_all(G_INPUT_STREAM(stream), magic, sizeof magic, &got, NULL, error))
+		return FALSE;
+	if (got != sizeof magic || memcmp(magic, "OggS", 4) != 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a voice message must be an Ogg recording");
+		return FALSE;
+	}
+	if (self->upload_limit > 0 &&
+	    !lattice_media_check_upload_size((guint64)g_file_info_get_size(info), self->upload_limit, error))
+		return FALSE;
+
+	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	lattice_event_data_set_body(data, "Voice message", NULL);
+	lattice_event_data_set_media(data, NULL, "audio/ogg", (guint64)g_file_info_get_size(info), 0, 0, NULL);
+	lattice_event_data_set_voice(data, duration_ms, waveform, n_waveform);
+	return queue_message(self, data, path, error);
+}
+
+/**
  * lattice_chat_controller_send_sticker:
  * @self: a #LatticeChatController
  * @sticker: a sticker from a pack
@@ -1779,6 +1947,26 @@ lattice_chat_controller_set_custom_emoji(
 	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
 	g_return_if_fail(packs == NULL || G_IS_LIST_MODEL(packs));
 	g_set_object(&self->custom_emoji, packs);
+}
+
+/**
+ * lattice_chat_controller_set_members:
+ * @self: a #LatticeChatController
+ * @members: (nullable): a #GListModel of #LatticeMember: the room's
+ *   members, kept up to date by its owner
+ *
+ * The names pills use: a `@user:server` typed (or completed) in the
+ * composer goes out as a matrix.to link with the member's display name
+ * and in `m.mentions`.  The app sets this when it makes the controller.
+ */
+void
+lattice_chat_controller_set_members(
+	LatticeChatController *self,
+	GListModel            *members
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(members == NULL || G_IS_LIST_MODEL(members));
+	g_set_object(&self->members, members);
 }
 
 /**

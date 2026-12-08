@@ -31,6 +31,8 @@
  *   /integration/verified-message     after SAS both directions decrypt as VERIFIED
  *   /integration/encrypted-image      an encrypted image, downloaded and decrypted by bob, bytes match
  *   /integration/edit-react-redact    edit, reaction and redaction seen by bob
+ *   /integration/voice-message        a voice message (MSC3245) with duration and waveform, bytes match
+ *   /integration/create-space         alice creates a space with the DM as its child
  *   /integration/recovery             alice sets up recovery (recovery key) and key backup
  *   /integration/second-device        alice signs in again, unlocks with the key, history decrypts
  *   /integration/logout               every session signs out
@@ -724,6 +726,114 @@ test_encrypted_image(void)
 	g_unlink(path);
 }
 
+/* The newest voice row with its media, or NULL (the model keeps a reference). */
+static LatticeTimelineItem *
+newest_voice(
+	GListModel *timeline
+){
+	guint i;
+
+	for (i = g_list_model_get_n_items(timeline); i > 0; i--)
+	{
+		g_autoptr(LatticeTimelineItem) row = g_list_model_get_item(timeline, i - 1);
+
+		if (lattice_timeline_item_get_is_voice(row) && lattice_timeline_item_get_media_mxc(row) != NULL)
+			return row;
+	}
+	return NULL;
+}
+
+/* Whether the space @space_id lists @child (its m.space.child state). */
+static gboolean
+space_has_child(
+	LatticeAccount *account,
+	const gchar    *space_id,
+	const gchar    *child
+){
+	LatticeRoom *space = lattice_account_get_room(account, space_id);
+	g_auto(GStrv) children = (space != NULL) ? lattice_room_get_space_children(space) : NULL;
+
+	return children != NULL && g_strv_contains((const gchar * const *)children, child);
+}
+
+/*
+ * A voice message (MSC3245): alice sends an Ogg recording with its duration
+ * and waveform into the encrypted DM; bob sees a voice row with both and
+ * downloads the same bytes (an encrypted attachment).
+ */
+static void
+test_voice_message(void)
+{
+	static const guint8 ogg[] = { 'O', 'g', 'g', 'S', 0, 2, 'i', 'n', 't', 'e', 'g', 'r', 'a', 't', 'i', 'o', 'n' };
+	const guint16 waveform[] = { 0, 120, 480, 1024, 700, 300, 60 };
+	g_autoptr(GBytes) sent = g_bytes_new_static(ogg, sizeof ogg);
+	g_autoptr(GBytes) downloaded = NULL;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *mimetype = NULL;
+	LatticeTimelineItem *item = NULL;
+	const guint16 *wave;
+	GAsyncResult *slot;
+	GListModel *timeline;
+	guint n = 0;
+
+	g_assert_nonnull(it.alice_chat);
+	path = g_build_filename(g_get_tmp_dir(), "integration-voice.ogg", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)ogg, sizeof ogg, NULL));
+	if (!lattice_chat_controller_send_voice(it.alice_chat, path, 4200, waveform, G_N_ELEMENTS(waveform), &error))
+		g_error("integration: sending the voice message failed: %s", error->message);
+
+	/* bob: a voice row with the duration and the waveform */
+	timeline = G_LIST_MODEL(lattice_account_get_timeline(it.bob->account, it.room_id));
+	IT_WAIT_UNTIL((item = newest_voice(timeline)) != NULL, "bob to receive the voice message");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	g_assert_true(lattice_timeline_item_get_encrypted(item));
+	g_assert_cmpint(lattice_timeline_item_get_audio_duration(item), ==, 4200);
+	wave = lattice_timeline_item_get_waveform(item, &n);
+	g_assert_cmpuint(n, ==, G_N_ELEMENTS(waveform));
+	g_assert_cmpuint(wave[3], ==, 1024);
+
+	slot = NULL;
+	lattice_account_download_media_async(it.bob->account, lattice_timeline_item_get_media_mxc(item), 0, 0, NULL,
+	                                     it_store_result, &slot);
+	result = it_await(&slot, "bob's download of the voice message");
+	downloaded = lattice_account_download_media_finish(it.bob->account, result, &mimetype, &error);
+	if (downloaded == NULL)
+		g_error("integration: downloading the voice message failed: %s", error->message);
+	/* the event says audio/ogg; the decrypted bytes are sniffed (application/ogg is fine) */
+	g_assert_cmpstr(lattice_timeline_item_get_media_mimetype(item), ==, "audio/ogg");
+	g_assert_true(g_bytes_equal(downloaded, sent));
+	g_unlink(path);
+}
+
+/* alice creates a space holding the DM; it is listed as a space with that child. */
+static void
+test_create_space(void)
+{
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *space_id = NULL;
+	const gchar *rooms[2];
+	LatticeRoomListItem *listed;
+	GAsyncResult *slot;
+
+	g_assert_nonnull(it.room_id);
+	rooms[0] = it.room_id;
+	rooms[1] = NULL;
+	slot = NULL;
+	lattice_account_create_space_async(it.alice->account, "Integration space", "made by test-synapse", FALSE, rooms,
+	                                   NULL, it_store_result, &slot);
+	result = it_await(&slot, "the space to be created");
+	space_id = lattice_account_room_finish(it.alice->account, result, &error);
+	if (space_id == NULL)
+		g_error("integration: creating the space failed: %s", error->message);
+	IT_WAIT_UNTIL((listed = lattice_room_list_model_lookup(lattice_account_get_rooms(it.alice->account), space_id))
+	              != NULL && (lattice_room_list_item_get_flags(listed) & LATTICE_ROOM_FLAGS_SPACE) != 0,
+	              "the space to be listed as a space");
+	IT_WAIT_UNTIL(space_has_child(it.alice->account, space_id, it.room_id), "the space to list the DM as its child");
+}
+
 /* Edit, react and redact one message; bob sees each change in place. */
 static void
 test_edit_react_redact(void)
@@ -1159,6 +1269,8 @@ main(
 	g_test_add_func("/integration/edit-react-redact", test_edit_react_redact);
 	g_test_add_func("/integration/thread-reply", test_thread_reply);
 	g_test_add_func("/integration/poll-vote", test_poll_vote);
+	g_test_add_func("/integration/voice-message", test_voice_message);
+	g_test_add_func("/integration/create-space", test_create_space);
 	g_test_add_func("/integration/recovery", test_recovery);
 	g_test_add_func("/integration/second-device", test_second_device);
 	g_test_add_func("/integration/logout", test_logout);

@@ -106,6 +106,22 @@ G_DEFINE_FINAL_TYPE(LatticeDemoSource, lattice_demo_source, G_TYPE_OBJECT)
  * An event from @who.  @markdown, when given, is rendered the way the
  * sender's client would have (body plus formatted_body).
  */
+/* The demo users' display names, for pills. */
+static GHashTable *
+demo_names(void)
+{
+	static const DemoUser *const everyone[] = {
+		&user_you, &user_alice, &user_bob, &user_carol, &user_dana, &user_ci, &user_eve, NULL
+	};
+	GHashTable *names;
+	guint i;
+
+	names = g_hash_table_new(g_str_hash, g_str_equal);
+	for (i = 0; everyone[i] != NULL; i++)
+		g_hash_table_insert(names, (gpointer)everyone[i]->id, (gpointer)everyone[i]->name);
+	return names;
+}
+
 static LatticeEventData *
 message(
 	const gchar             *event_id,
@@ -123,8 +139,11 @@ message(
 	{
 		g_autofree gchar *body = NULL;
 		g_autofree gchar *formatted = NULL;
+		g_auto(GStrv) mentions = NULL;
+		g_autoptr(GHashTable) names = demo_names();
 
-		if (!lattice_markdown_render(markdown, &body, &formatted))
+		/* the demo's people are pills with their names, as a real sender's client sends them */
+		if (!lattice_markdown_render_mentions(markdown, names, &body, &formatted, &mentions))
 			g_clear_pointer(&formatted, g_free);
 		lattice_event_data_set_body(data, body != NULL ? body : markdown, formatted);
 	}
@@ -371,7 +390,8 @@ fill_showcase(
 	post(tl, data);
 
 	post(tl, message("$dev-11", &user_you, today + span * 40 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	                 "Looks great \xf0\x9f\x8e\x89 Can someone share the release tarball?", TRUE));
+	                 "Looks great \xf0\x9f\x8e\x89 @alice:lattice.demo can you share the release tarball "
+	                 "in #releases:lattice.demo?", TRUE));
 	react(tl, "$r-10", "$dev-11", &user_alice, "\xe2\x9d\xa4\xef\xb8\x8f", today + span * 41 / 100);
 
 	data = message("$dev-12", &user_alice, today + span * 50 / 100, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, TRUE);
@@ -408,7 +428,7 @@ fill_showcase(
 
 	/* a message of ours that the server refused */
 	data = message(NULL, &user_you, today + span * 95 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	               "Pushing the screenshots now. Did the CI runner come back?", TRUE);
+	               "Pushing the screenshots now. @carol:lattice.demo, did the CI runner come back?", TRUE);
 	lattice_event_data_set_txn_id(data, "lattice.demo.failed");
 	lattice_timeline_model_add_local_echo(tl, data);
 	lattice_event_data_free(data);
@@ -420,7 +440,7 @@ fill_showcase(
 	lattice_timeline_model_set_receipt(tl, user_carol.id, "$dev-14");
 
 	publish_room(self, LATTICE_DEMO_ROOM_ID, today + span * 95 / 100,
-	             "You: Pushing the screenshots now. Did the CI runner come back?", 2, 0);
+	             "You: Pushing the screenshots now. Carol Diaz, did the CI runner come back?", 2, 0);
 }
 
 /*
@@ -472,6 +492,40 @@ fill_threads(
 	lattice_event_data_free(data);
 }
 
+/*
+ * demo_voice:
+ *
+ * A voice message with a waveform made up from @seed (speech-like bursts
+ * and pauses); its mxc:// URI is the demo's and plays nothing.
+ */
+static LatticeEventData *
+demo_voice(
+	const gchar    *event_id,
+	const DemoUser *who,
+	gint64          ts,
+	gint64          duration_ms,
+	guint           seed
+){
+	LatticeEventData *data;
+	guint16 wave[LATTICE_VOICE_WAVEFORM_POINTS];
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(wave); i++)
+	{
+		gdouble burst = 0.5 + 0.5 * sin((gdouble)(i + seed) * 0.21);
+		gdouble ripple = 0.5 + 0.5 * sin((gdouble)(i * seed) * 0.9);
+		gdouble pause = ((i / 17 + seed) % 5 == 0) ? 0.08 : 1.0;
+
+		wave[i] = (guint16)CLAMP((0.15 + 0.85 * burst * (0.6 + 0.4 * ripple)) * pause * LATTICE_VOICE_WAVEFORM_MAX,
+		                         0, LATTICE_VOICE_WAVEFORM_MAX);
+	}
+	data = message(event_id, who, ts, LATTICE_TIMELINE_ITEM_KIND_AUDIO, NULL, TRUE);
+	lattice_event_data_set_body(data, "Voice message", NULL);
+	lattice_event_data_set_media(data, "mxc://lattice.demo/voice-note", "audio/ogg", 48000, 0, 0, NULL);
+	lattice_event_data_set_voice(data, duration_ms, wave, G_N_ELEMENTS(wave));
+	return data;
+}
+
 /* The other rooms: a few lines each, so switching rooms shows something. */
 static void
 fill_rooms(
@@ -512,9 +566,12 @@ fill_rooms(
 	}
 	post(tl, message("$a-5", &user_alice, today + span * 63 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "From the hike last weekend \xe2\x9b\xb0\xef\xb8\x8f", TRUE));
+	/* voice messages (MSC3245) with made-up waveforms: one each way */
+	post(tl, demo_voice("$a-6", &user_alice, today + span * 64 / 100, 12000, 7));
+	post(tl, demo_voice("$a-7", &user_you, today + span * 65 / 100, 5000, 3));
 	lattice_timeline_model_set_fully_read(tl, "$a-1");
-	publish_room(self, "!dm-alice:lattice.demo", today + span * 63 / 100,
-	             "From the hike last weekend", 4, 0);
+	publish_room(self, "!dm-alice:lattice.demo", today + span * 65 / 100,
+	             "You: Voice message", 5, 0);
 
 	tl = add_room(self, "!weekend:lattice.demo", "Weekend plans", NULL, "Saturday hike, Sunday brunch",
 	              LATTICE_ROOM_FLAGS_FAVOURITE, weekend);
@@ -577,8 +634,11 @@ fill_rooms(
 	              LATTICE_ROOM_FLAGS_LOW_PRIORITY, releases);
 	post(tl, message("$rel-1", &user_ci, yesterday - 600 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
 	                 "**lattice 0.2.0** released: rendering and chat view-models", FALSE));
-	publish_room(self, "!releases:lattice.demo", yesterday - 600 * min,
-	             "CI Bot: lattice 0.2.0 released: rendering and chat view-models", 0, 0);
+	/* a link with a preview (shown when security.url_previews is on) */
+	post(tl, message("$rel-2", &user_ci, yesterday - 590 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
+	                 "Release notes: https://lattice.demo/releases/0.2.0", FALSE));
+	publish_room(self, "!releases:lattice.demo", yesterday - 590 * min,
+	             "CI Bot: Release notes: https://lattice.demo/releases/0.2.0", 0, 0);
 
 	/* a call in progress (lattice-call-demo.c plays its participants) */
 	tl = add_room(self, LATTICE_DEMO_CALL_ROOM_ID, "Design sync", NULL, "Weekly design review",
@@ -897,7 +957,9 @@ on_outgoing(
 ){
 	DemoAck *ack;
 
-	(void)local_path; /* nothing is uploaded: the echo keeps its file name */
+	/* nothing is uploaded: the echo keeps its file name; a voice recording is wiped */
+	if (data->voice)
+		lattice_voice_recording_discard(local_path);
 	ack = g_new0(DemoAck, 1);
 	ack->self = g_object_ref(LATTICE_DEMO_SOURCE(user_data));
 	ack->room_id = g_strdup(lattice_chat_controller_get_room_id(controller));
@@ -1098,6 +1160,36 @@ lattice_demo_source_get_media(
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "this build cannot make images");
 	return NULL;
 #endif
+}
+
+/**
+ * lattice_demo_source_set_url_previews:
+ * @self: a #LatticeDemoSource
+ * @enabled: security.url_previews
+ *
+ * The demo's link previews follow the option like a real account's
+ * would: on, the release room's link shows its (made-up, offline)
+ * preview; off, none.  The demo never fetches anything.
+ */
+void
+lattice_demo_source_set_url_previews(
+	LatticeDemoSource *self,
+	gboolean           enabled
+){
+	LatticeTimelineModel *tl;
+	g_autoptr(LatticeUrlPreview) preview = NULL;
+
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	tl = g_hash_table_lookup(self->timelines, "!releases:lattice.demo");
+	if (tl == NULL)
+		return;
+	if (enabled)
+		preview = lattice_url_preview_new("https://lattice.demo/releases/0.2.0", "lattice 0.2.0: rendering and chat "
+		                                  "view-models",
+		                                  "The allowlist sanitizer, Markdown out, BlurHash, run grouping and the "
+		                                  "timeline model land in the library, with headless tests.",
+		                                  "lattice.demo", "mxc://lattice.demo/ridge-at-dusk", 800, 500);
+	lattice_timeline_model_set_url_preview(tl, "$rel-2", preview);
 }
 
 /**

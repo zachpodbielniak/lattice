@@ -51,3 +51,13 @@ extern fn config_get(key: str) -> own ?str = "lattice_tlw_config_get";
 
 /* stop the message being sent; only inside on_before_send */
 extern fn veto(reason: str) = "lattice_tlw_veto";
+
+/* on_timer(ev) with ev.name after `seconds` (1..86400), once or repeated;
+ * needs the timer hook in the manifest, at most 16 per plugin */
+extern fn set_timer(name: str, seconds: i64, repeat: bool) = "lattice_tlw_set_timer";
+extern fn cancel_timer(name: str) = "lattice_tlw_cancel_timer";
+
+/* an https:// GET through the user's proxy; capability `network` and the
+ * http_response hook: on_http_response(ev) gets ev.name = the returned id,
+ * ev.args = the HTTP status ("0" when it failed), ev.body = the text */
+extern fn http_get(url: str) -> own str = "lattice_tlw_http_get";

@@ -101,7 +101,11 @@ typedef enum
 	TUI_OVERLAY_ACCOUNT_ADMIN,      /* account settings (lattice-tui-qr-login.c) */
 	TUI_OVERLAY_THREADS,            /* the open room's threads (lattice-tui-threads.c) */
 	TUI_OVERLAY_SPACES,            /* spaces, the space browser, previews (lattice-tui-spaces.c) */
-	TUI_OVERLAY_CALL               /* an incoming ring, the unencrypted-call question (lattice-tui-call.c) */
+	TUI_OVERLAY_CALL,              /* an incoming ring, the unencrypted-call question (lattice-tui-call.c) */
+	TUI_OVERLAY_PLUGINS,           /* plugins and their grants (lattice-tui-plugins.c) */
+	TUI_OVERLAY_PUSHERS,           /* push gateways (lattice-tui-pushers.c) */
+	TUI_OVERLAY_MODERATION,        /* server ACL, restricted joins, upgrade (lattice-tui-moderation.c) */
+	TUI_OVERLAY_STICKERS           /* the sticker picker (lattice-tui-stickers.c) */
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -112,7 +116,8 @@ typedef enum
 	TUI_SEC_EDIT_PASSPHRASE,
 	TUI_SEC_EDIT_SETUP_PASSPHRASE,
 	TUI_SEC_EDIT_RENAME,
-	TUI_SEC_EDIT_QR_PATH     /* the verification overlay: an image of the other side's code */
+	TUI_SEC_EDIT_QR_PATH,    /* the verification overlay: an image of the other side's code */
+	TUI_SEC_EDIT_FINGERPRINT /* manual trust: the fingerprint the other session shows */
 } TuiSecEdit;
 
 /* Where the login screen is. */
@@ -290,6 +295,39 @@ struct _LatticeTuiBackend
 	GObject                *export_options;  /* LatticeExportOptions */
 	gchar                  *export_confirm;  /* the library's plaintext question */
 	gboolean                export_busy;
+
+	/* spell checking (composer.spellcheck; lattice-tui-composer.c) */
+	LatticeSpellChecker    *spell;         /* lazy; NULL when off or unavailable */
+	gboolean                spell_tried;
+	gchar                 **spell_suggest; /* Alt+$: the offered words, or NULL */
+	gsize                   spell_start;   /* the word they would replace (bytes) */
+	gsize                   spell_end;
+
+	/* push gateways (lattice-tui-pushers.c) */
+	GListModel             *pushers;       /* LatticePusher, as last listed */
+	gchar                  *pusher_url;    /* adding: the URL typed first */
+
+	/* moderation editors (lattice-tui-moderation.c) */
+	gchar                 **mod_allow;
+	gchar                 **mod_deny;
+	gboolean                mod_ip;
+	gchar                 **mod_rooms;
+	gboolean                mod_knock;
+	gint                    mod_edit;      /* the field being typed, or 0 */
+	gchar                  *mod_version;
+
+	/* voice messages (lattice-tui-voice.c) */
+	struct _LatticeVoiceRecorder *voice_recorder;  /* recording or previewing, or NULL */
+	gboolean                voice_preview;
+	guint                   voice_tick;
+
+	/* the app lock (lattice-tui-lock.c) */
+	GString                *lock_buf;      /* masked, wiped */
+	GString                *lock_buf2;     /* /lockpin: the repeat */
+	gboolean                lock_setting;  /* the /lockpin page is up */
+	gint                    lock_focus;
+	gboolean                lock_busy;
+	gchar                  *lock_error;
 };
 
 /* lattice-tui-backend.c */
@@ -439,6 +477,131 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-stickers.c: the sticker picker */
+void
+lattice_tui_stickers_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_stickers_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+/* lattice-tui-moderation.c: server ACL, restricted joins, upgrade */
+void
+lattice_tui_moderation_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_moderation_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_moderation_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+/* lattice-tui-pushers.c: push gateways */
+void
+lattice_tui_pushers_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_pushers_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_pushers_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+/* lattice-tui-plugins.c: the plugin consent overlay */
+void
+lattice_tui_plugins_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_plugins_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_plugins_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+/* lattice-tui-voice.c: voice messages */
+gchar *
+lattice_tui_voice_line(
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_tui_voice_play_newest(
+	LatticeTuiBackend *self
+);
+
+gchar *
+lattice_tui_voice_status(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_voice_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+gboolean
+lattice_tui_voice_command(
+	LatticeTuiBackend *self,
+	const gchar       *command
+);
+
+void
+lattice_tui_voice_shutdown(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-lock.c: the app lock */
+void
+lattice_tui_lock_attach(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_lock_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_lock_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+gboolean
+lattice_tui_lock_command(
+	LatticeTuiBackend *self,
+	const gchar       *command
 );
 
 void

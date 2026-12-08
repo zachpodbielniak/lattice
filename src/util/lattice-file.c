@@ -7,8 +7,11 @@
 #include "lattice.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <glib/gstdio.h>
 
 /**
@@ -201,4 +204,113 @@ lattice_path_resolve_inside(
 	result = g_strdup(real_target);
 	free(real_target);
 	return result;
+}
+
+/* ── private scratch directories ─────────────────────────────────────── */
+
+/**
+ * lattice_file_make_private_dir:
+ * @prefix: a name prefix (letters, digits and `-` only)
+ * @error: return location for a #GError
+ *
+ * A fresh directory only the user can enter (mode 0700, made with
+ * mkdtemp()) under `$XDG_RUNTIME_DIR` (memory-backed on most systems),
+ * else the temporary directory: for drafts handed to an editor and voice
+ * recordings, which must never be readable by others or outlive their
+ * use.  Remove it with lattice_file_wipe_dir().
+ *
+ * Returns: (transfer full) (nullable): the directory's path
+ */
+gchar *
+lattice_file_make_private_dir(
+	const gchar  *prefix,
+	GError      **error
+){
+	g_autofree gchar *name = NULL;
+	gchar *template;
+	const gchar *base;
+	const gchar *p;
+
+	for (p = prefix; p != NULL && *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-')
+			break;
+	if (prefix == NULL || *prefix == '\0' || *p != '\0')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid directory prefix");
+		return NULL;
+	}
+	base = g_get_user_runtime_dir();
+	if (base == NULL || !g_file_test(base, G_FILE_TEST_IS_DIR))
+		base = g_get_tmp_dir();
+	name = g_strconcat(prefix, "-XXXXXX", NULL);
+	template = g_build_filename(base, name, NULL);
+	if (mkdtemp(template) == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "cannot make a private directory: %s",
+		            g_strerror(errno));
+		g_free(template);
+		return NULL;
+	}
+	(void)chmod(template, 0700);
+	return template;
+}
+
+/* Overwrites a regular file with zeros, syncs it and removes it. */
+static void
+wipe_file(
+	const gchar *path
+){
+	gint fd;
+	struct stat st;
+	gchar zeros[4096];
+	off_t done;
+
+	fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd >= 0)
+	{
+		if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
+		{
+			memset(zeros, 0, sizeof zeros);
+			for (done = 0; done < st.st_size;)
+			{
+				ssize_t n = write(fd, zeros, (size_t)MIN((off_t)sizeof zeros, st.st_size - done));
+
+				if (n <= 0)
+					break;
+				done += n;
+			}
+			(void)fsync(fd);
+		}
+		close(fd);
+	}
+	(void)unlink(path);
+}
+
+/**
+ * lattice_file_wipe_dir:
+ * @dir: (nullable): a directory from lattice_file_make_private_dir()
+ *
+ * Overwrites every regular file directly in @dir with zeros, syncs and
+ * removes it (links and subdirectories are only unlinked or left), then
+ * removes @dir.  Errors are ignored: this is cleanup on every path.
+ */
+void
+lattice_file_wipe_dir(
+	const gchar *dir
+){
+	g_autoptr(GDir) handle = NULL;
+	const gchar *name;
+
+	if (dir == NULL)
+		return;
+	if ((handle = g_dir_open(dir, 0, NULL)) != NULL)
+	{
+		while ((name = g_dir_read_name(handle)) != NULL)
+		{
+			g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+			wipe_file(path);
+		}
+	}
+	(void)rmdir(dir);
 }

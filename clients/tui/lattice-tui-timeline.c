@@ -237,10 +237,19 @@ body_segs(
 
 	switch (kind)
 	{
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		/* a voice message: "[voice 0:12]" and its waveform; Enter plays it */
+		if (lattice_timeline_item_get_is_voice(item))
+		{
+			g_autofree gchar *text = lattice_tui_voice_line(item);
+
+			add_seg(segs, text, strlen(text), A_NORMAL, PAIR_ACCENT);
+			return segs;
+		}
+		/* fall through */
 	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
 	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
 	case LATTICE_TIMELINE_ITEM_KIND_FILE:
-	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
 	{
 		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker" };
@@ -323,6 +332,47 @@ append_meta(
 	}
 	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
 		add_text(segs, " \xe2\x80\xa6sending", A_NORMAL, PAIR_DIM);
+}
+
+/*
+ * url_preview_lines:
+ *
+ * Under a message with a link preview: "▎ site", "▎ title" in bold and
+ * "▎ description", each one cut line of plain text (the library cleaned
+ * them; the drawing strips controls again).
+ */
+static void
+url_preview_lines(
+	LatticeTimelineItem *item,
+	gint                 width,
+	gint                 gutter,
+	GPtrArray           *out
+){
+	LatticeUrlPreview *preview = lattice_timeline_item_get_url_preview(item);
+	const gchar *texts[3];
+	const gint attrs[3] = { A_NORMAL, A_BOLD, A_NORMAL };
+	const gint pairs[3] = { PAIR_DIM, PAIR_VIEW, PAIR_VIEW };
+	guint i;
+
+	if (preview == NULL)
+		return;
+	texts[0] = lattice_url_preview_get_site_name(preview) != NULL ? lattice_url_preview_get_site_name(preview)
+	                                                              : lattice_url_preview_get_url(preview);
+	texts[1] = lattice_url_preview_get_title(preview);
+	texts[2] = lattice_url_preview_get_description(preview);
+	for (i = 0; i < G_N_ELEMENTS(texts); i++)
+	{
+		TuiLine *line;
+		g_autofree gchar *cut = NULL;
+
+		if (texts[i] == NULL)
+			continue;
+		line = lattice_tui_line_new(gutter);
+		cut = lattice_tui_ellipsize(texts[i], MAX(8, width - gutter - 2));
+		lattice_tui_line_add(line, "\xe2\x96\x8e ", A_BOLD, PAIR_ACCENT);
+		lattice_tui_line_add(line, cut, attrs[i], pairs[i]);
+		g_ptr_array_add(out, line);
+	}
 }
 
 /*
@@ -423,6 +473,8 @@ layout_item(
 	lattice_tui_wrap(out, segs, width, gutter, gutter);
 	/* a poll's answers, a location's coordinates and link */
 	lattice_tui_poll_lines(self, item, width, gutter, out);
+	/* a link preview (security.url_previews; never in encrypted rooms) */
+	url_preview_lines(item, width, gutter, out);
 
 	/* a continuation puts its time in the gutter of its first line */
 	if (!lattice_timeline_item_get_run_start(item) && first_body < out->len)

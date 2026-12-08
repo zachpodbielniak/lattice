@@ -162,6 +162,13 @@ lattice_timeline_model_set_poll(
 	LatticePoll          *poll
 );
 
+gboolean
+lattice_timeline_model_set_url_preview(
+	LatticeTimelineModel *self,
+	const gchar          *event_id,
+	LatticeUrlPreview    *preview
+);
+
 LatticePoll *
 lattice_timeline_model_lookup_poll(
 	LatticeTimelineModel *self,

@@ -32,6 +32,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <libsoup/soup.h>
 
 /* a registered /command */
 typedef struct
@@ -88,6 +89,10 @@ struct _LatticePluginManager
 	GPtrArray      *pending;      /* PendingEffect, while a call runs */
 	gboolean        loaded;
 	guint           depth;        /* plugin calls in progress */
+	GHashTable     *timers;       /* "plugin\ntimer" -> PluginTimer */
+	GHashTable     *requests;     /* request id -> PluginRequest (network) */
+	SoupSession    *http;         /* plugins' network capability, lazy */
+	guint           next_request;
 };
 
 G_DEFINE_FINAL_TYPE(LatticePluginManager, lattice_plugin_manager, G_TYPE_OBJECT)
@@ -102,6 +107,72 @@ enum
 
 static guint signals[N_SIGNALS];
 
+/* ── timers and network requests (data) ──────────────────────────────── */
+
+typedef struct
+{
+	LatticePluginManager *manager;   /* weak: removes its timers before it goes */
+	gchar                *plugin;
+	gchar                *name;
+	guint                 source;
+	gboolean              repeat;
+} PluginTimer;
+
+static void
+plugin_timer_free(
+	gpointer data
+){
+	PluginTimer *t = data;
+
+	if (t->source != 0)
+		g_source_remove(t->source);
+	g_free(t->plugin);
+	g_free(t->name);
+	g_free(t);
+}
+
+typedef struct
+{
+	LatticePluginManager *manager;   /* weak */
+	gchar                *plugin;
+	gchar                *id;
+	gchar                *url;
+	GCancellable         *cancellable;
+} PluginRequest;
+
+static void
+plugin_request_free(
+	gpointer data
+){
+	PluginRequest *r = data;
+
+	g_cancellable_cancel(r->cancellable);
+	g_object_unref(r->cancellable);
+	g_free(r->plugin);
+	g_free(r->id);
+	g_free(r->url);
+	g_free(r);
+}
+
+/* Timers and requests of @plugin (NULL: every plugin's) are dropped. */
+static void
+forget_plugin_work(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin
+){
+	GHashTableIter iter;
+	gpointer value;
+
+	g_hash_table_iter_init(&iter, self->timers);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (plugin == NULL || g_strcmp0(((PluginTimer *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
+			g_hash_table_iter_remove(&iter);
+	g_hash_table_iter_init(&iter, self->requests);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (plugin == NULL || g_strcmp0(((PluginRequest *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
+			g_hash_table_iter_remove(&iter);
+}
+
 static void
 lattice_plugin_manager_dispose(
 	GObject *object
@@ -110,6 +181,9 @@ lattice_plugin_manager_dispose(
 
 	self = LATTICE_PLUGIN_MANAGER(object);
 	lattice_plugin_manager_unload_all(self);
+	if (self->http != NULL)
+		soup_session_abort(self->http);
+	g_clear_object(&self->http);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->config);
 	G_OBJECT_CLASS(lattice_plugin_manager_parent_class)->dispose(object);
@@ -123,6 +197,8 @@ lattice_plugin_manager_finalize(
 
 	self = LATTICE_PLUGIN_MANAGER(object);
 	g_hash_table_unref(self->commands);
+	g_hash_table_unref(self->timers);
+	g_hash_table_unref(self->requests);
 	g_ptr_array_unref(self->warnings);
 	g_ptr_array_unref(self->pending);
 	g_strfreev(self->search_path);
@@ -186,6 +262,8 @@ lattice_plugin_manager_init(
 	self->commands = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, command_entry_free);
 	self->warnings = g_ptr_array_new_with_free_func(g_free);
 	self->pending = g_ptr_array_new_with_free_func(pending_effect_free);
+	self->timers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_timer_free);
+	self->requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_request_free);
 }
 
 /**
@@ -429,6 +507,7 @@ fail_plugin(
 		lattice_plugin_runtime_unload(runtime);
 	lattice_plugin_set_runtime_object(plugin, NULL);
 	remove_commands_of(self, plugin);
+	forget_plugin_work(self, plugin);
 	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, reason);
 	g_message("plugin %s failed in %s and was disabled for this session", lattice_plugin_get_id(plugin), what);
 	g_signal_emit(self, signals[SIGNAL_PLUGIN_FAILED], 0, plugin);
@@ -748,6 +827,7 @@ lattice_plugin_manager_unload_all(
 		lattice_plugin_set_runtime_object(plugin, NULL);
 		lattice_plugin_set_manager(plugin, NULL);
 	}
+	forget_plugin_work(self, NULL);
 	g_hash_table_remove_all(self->commands);
 	g_list_store_remove_all(self->plugins);
 	g_ptr_array_set_size(self->warnings, 0);
@@ -860,7 +940,145 @@ lattice_plugin_manager_disable(
 		return;
 	lattice_plugin_set_runtime_object(plugin, NULL);
 	remove_commands_of(self, plugin);
+	forget_plugin_work(self, plugin);
 	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, reason != NULL ? reason : "disabled");
+}
+
+/* ── grants (the consent UI) ─────────────────────────────────────────── */
+
+/**
+ * lattice_plugin_capability_describe:
+ * @capability: a capability name
+ *
+ * What granting @capability lets a plugin do, in a sentence a consent
+ * dialog can show.
+ *
+ * Returns: (transfer none): the description ("" for an unknown name)
+ */
+const gchar *
+lattice_plugin_capability_describe(
+	const gchar *capability
+){
+	if (g_strcmp0(capability, "read_messages") == 0)
+		return "Read the messages you receive and send (decrypted)";
+	if (g_strcmp0(capability, "send_messages") == 0)
+		return "Send messages as you";
+	if (g_strcmp0(capability, "notify") == 0)
+		return "Show notifications";
+	if (g_strcmp0(capability, "storage") == 0)
+		return "Keep its own small data store";
+	if (g_strcmp0(capability, "network") == 0)
+		return "Fetch https:// pages through your proxy";
+	if (g_strcmp0(capability, "commands") == 0)
+		return "Add /commands to the composer";
+	return "";
+}
+
+/**
+ * lattice_plugin_manager_is_granted:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id
+ * @capability: a capability name
+ *
+ * Whether `plugins.grants` lists @id:@capability now (a change takes
+ * effect when the plugins are loaded again; lattice_plugin_get_granted_capabilities()
+ * is what the loaded plugin holds).
+ *
+ * Returns: %TRUE when the grant is in the configuration
+ */
+gboolean
+lattice_plugin_manager_is_granted(
+	LatticePluginManager *self,
+	const gchar          *id,
+	const gchar          *capability
+){
+	g_auto(GStrv) grants = NULL;
+	g_autofree gchar *entry = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	if (id == NULL || capability == NULL)
+		return FALSE;
+	grants = lattice_config_get_string_list(self->config, "plugins.grants");
+	entry = g_strdup_printf("%s:%s", id, capability);
+	return grants != NULL && g_strv_contains((const gchar * const *)grants, entry);
+}
+
+/**
+ * lattice_plugin_manager_set_granted:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id (valid, see lattice_plugin_validate_id())
+ * @capability: a capability lattice knows
+ * @granted: grant it, or take it back
+ * @error: return location for a #GError
+ *
+ * Adds or removes `@id:@capability` in `plugins.grants`; every other
+ * entry (unknown ones included) is kept as it is.  A grant is a loosening:
+ * the frontend asks the user first (both frontends show the
+ * capability's description).  Only capabilities the plugin's manifest
+ * requests are granted when the plugins load again
+ * (lattice_plugin_manager_reload()); nothing changes for a running plugin.
+ * The caller saves the configuration.  %LATTICE_ERROR_INVALID for a bad
+ * id or an unknown capability.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_plugin_manager_set_granted(
+	LatticePluginManager  *self,
+	const gchar           *id,
+	const gchar           *capability,
+	gboolean               granted,
+	GError               **error
+){
+	g_auto(GStrv) grants = NULL;
+	g_autofree gchar *entry = NULL;
+	g_autoptr(GPtrArray) out = NULL;
+	gboolean present = FALSE;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	if (!lattice_plugin_validate_id(id, NULL) || !lattice_plugin_capability_is_known(capability))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "unknown plugin or capability");
+		return FALSE;
+	}
+	entry = g_strdup_printf("%s:%s", id, capability);
+	grants = lattice_config_get_string_list(self->config, "plugins.grants");
+	out = g_ptr_array_new();
+	for (i = 0; grants != NULL && grants[i] != NULL; i++)
+	{
+		if (strcmp(grants[i], entry) == 0)
+		{
+			present = TRUE;
+			if (!granted)
+				continue;
+		}
+		g_ptr_array_add(out, grants[i]);
+	}
+	if (granted && !present)
+		g_ptr_array_add(out, entry);
+	if (granted == present)
+		return TRUE;
+	g_ptr_array_add(out, NULL);
+	return lattice_config_set_string_list(self->config, "plugins.grants", (const gchar * const *)out->pdata, error);
+}
+
+/**
+ * lattice_plugin_manager_reload:
+ * @self: a #LatticePluginManager
+ *
+ * Unloads every plugin and loads them again with the current
+ * configuration (new grants, plugins.disabled).  Refused while a plugin
+ * call runs.
+ */
+void
+lattice_plugin_manager_reload(
+	LatticePluginManager *self
+){
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	g_return_if_fail(self->depth == 0);
+	lattice_plugin_manager_unload_all(self);
+	lattice_plugin_manager_load_all(self);
 }
 
 /* ── hooks ───────────────────────────────────────────────────────────── */
@@ -885,6 +1103,8 @@ hook_allowed(
 		return lattice_plugin_has_capability(plugin, "read_messages");
 	case LATTICE_PLUGIN_HOOK_COMMAND:
 		return lattice_plugin_has_capability(plugin, "commands");
+	case LATTICE_PLUGIN_HOOK_HTTP_RESPONSE:
+		return lattice_plugin_has_capability(plugin, "network");
 	case LATTICE_PLUGIN_HOOK_ROOM_OPENED:
 	case LATTICE_PLUGIN_HOOK_TIMER:
 	default:
@@ -1230,4 +1450,322 @@ lattice_plugin_manager_get_command_description(
 	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
 	entry = name != NULL ? g_hash_table_lookup(self->commands, name) : NULL;
 	return entry != NULL ? entry->description : NULL;
+}
+
+/* ── plugin timers (lattice.set_timer) ───────────────────────────────── */
+
+/* Calls one hook in one plugin, if it may receive it and nothing runs. */
+static gboolean
+deliver(
+	LatticePluginManager *self,
+	const gchar          *plugin_id,
+	LatticePluginHook     hook,
+	GVariant             *payload
+){
+	g_autoptr(GVariant) full = NULL;
+	LatticePlugin *plugin;
+
+	g_variant_ref_sink(payload);
+	plugin = lattice_plugin_manager_lookup(self, plugin_id);
+	if (plugin == NULL || !hook_allowed(plugin, hook))
+	{
+		g_variant_unref(payload);
+		return FALSE;
+	}
+	full = payload_with_hook(payload, hook);
+	g_variant_unref(payload);
+	return call_plugin(self, plugin, hook, full, NULL, NULL, NULL, NULL);
+}
+
+static gboolean
+on_timer_fired(
+	gpointer data
+){
+	PluginTimer *t = data;
+	LatticePluginManager *self = t->manager;
+	g_autofree gchar *key = g_strdup_printf("%s\n%s", t->plugin, t->name);
+	g_autofree gchar *plugin = g_strdup(t->plugin);
+	GVariantDict dict;
+
+	/* a plugin call runs (re-entrancy): try again in a second */
+	if (self->depth > 0)
+		return G_SOURCE_CONTINUE;
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert(&dict, "name", "s", t->name);
+	if (!t->repeat)
+	{
+		/* one-shot: gone before the call, which may set it again */
+		t->source = 0;
+		g_hash_table_remove(self->timers, key);
+	}
+	(void)deliver(self, plugin, LATTICE_PLUGIN_HOOK_TIMER, g_variant_dict_end(&dict));
+	return (g_hash_table_lookup(self->timers, key) == t && t->repeat) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+/*
+ * lattice_plugin_manager_set_timer_internal:
+ *
+ * lattice.set_timer(name, seconds, repeat): on_timer(ev) runs in the
+ * plugin with ev.name after @seconds (1 .. 86400), once or every
+ * @seconds.  The same name replaces the timer; at most
+ * LATTICE_PLUGIN_MAX_TIMERS per plugin; the plugin must declare the
+ * timer hook.  Timers go when the plugin is unloaded, disabled or fails.
+ */
+gboolean
+lattice_plugin_manager_set_timer_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *name,
+	gint64                 seconds,
+	gboolean               repeat,
+	GError               **error
+){
+	g_autofree gchar *key = NULL;
+	PluginTimer *t;
+	GHashTableIter iter;
+	gpointer value;
+	guint count = 0;
+
+	if (!lattice_plugin_has_hook(plugin, LATTICE_PLUGIN_HOOK_TIMER))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "plugin %s: lattice.set_timer needs the timer hook in the manifest", lattice_plugin_get_id(plugin));
+		return FALSE;
+	}
+	if (seconds < 1 || seconds > 86400)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.set_timer: 1 to 86400 seconds");
+		return FALSE;
+	}
+	key = g_strdup_printf("%s\n%s", lattice_plugin_get_id(plugin), name);
+	g_hash_table_iter_init(&iter, self->timers);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (g_strcmp0(((PluginTimer *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
+			count++;
+	if (!g_hash_table_contains(self->timers, key) && count >= LATTICE_PLUGIN_MAX_TIMERS)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.set_timer: at most %d timers per plugin",
+		            LATTICE_PLUGIN_MAX_TIMERS);
+		return FALSE;
+	}
+	t = g_new0(PluginTimer, 1);
+	t->manager = self;
+	t->plugin = g_strdup(lattice_plugin_get_id(plugin));
+	t->name = g_strdup(name);
+	t->repeat = repeat;
+	t->source = g_timeout_add_seconds((guint)seconds, on_timer_fired, t);
+	g_hash_table_replace(self->timers, g_steal_pointer(&key), t);
+	return TRUE;
+}
+
+/* lattice.cancel_timer(name): nothing when there is no such timer. */
+void
+lattice_plugin_manager_cancel_timer_internal(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *name
+){
+	g_autofree gchar *key = g_strdup_printf("%s\n%s", lattice_plugin_get_id(plugin), name);
+
+	g_hash_table_remove(self->timers, key);
+}
+
+/* ── the network capability (lattice.http_get) ───────────────────────── */
+
+typedef struct
+{
+	LatticePluginManager *self;    /* ref */
+	gchar                *id;
+	SoupMessage          *message;
+	GInputStream         *stream;
+	guint8               *buffer;
+	gsize                 got;
+	gchar                *error;
+} Fetch;
+
+static void
+fetch_free(
+	Fetch *f
+){
+	g_object_unref(f->self);
+	g_free(f->id);
+	g_clear_object(&f->message);
+	g_clear_object(&f->stream);
+	g_free(f->buffer);
+	g_free(f->error);
+	g_free(f);
+}
+
+/* Hands the answer to the plugin: ev.name = the id, ev.args = the status, ev.body = the text. */
+static void
+fetch_deliver(
+	Fetch *f
+){
+	PluginRequest *r = g_hash_table_lookup(f->self->requests, f->id);
+	g_autofree gchar *plugin = NULL;
+	g_autofree gchar *status = NULL;
+	g_autofree gchar *text = NULL;
+	GVariantDict dict;
+
+	if (r == NULL)
+	{
+		fetch_free(f);
+		return;
+	}
+	plugin = g_strdup(r->plugin);
+	g_hash_table_remove(f->self->requests, f->id);
+	status = g_strdup_printf("%u", (f->error == NULL && f->message != NULL) ? soup_message_get_status(f->message) : 0u);
+	text = (f->error != NULL) ? g_strdup(f->error)
+	                          : g_utf8_make_valid((const gchar *)(f->buffer != NULL ? f->buffer : (guint8 *)""),
+	                                              (gssize)f->got);
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert(&dict, "name", "s", f->id);
+	g_variant_dict_insert(&dict, "args", "s", status);
+	g_variant_dict_insert(&dict, "body", "s", text);
+	/* re-entrancy: a running plugin call means the answer is dropped, never queued without bound */
+	if (f->self->depth == 0)
+		(void)deliver(f->self, plugin, LATTICE_PLUGIN_HOOK_HTTP_RESPONSE, g_variant_dict_end(&dict));
+	else
+		g_variant_dict_clear(&dict);
+	fetch_free(f);
+}
+
+static void
+on_fetch_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Fetch *f = user_data;
+	g_autoptr(GError) error = NULL;
+	gsize n = 0;
+
+	if (!g_input_stream_read_all_finish(G_INPUT_STREAM(source), result, &n, &error))
+		f->error = g_strdup(error->message);
+	f->got = n;
+	fetch_deliver(f);
+}
+
+static void
+on_fetch_sent(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Fetch *f = user_data;
+	g_autoptr(GError) error = NULL;
+	PluginRequest *r;
+
+	f->stream = soup_session_send_finish(SOUP_SESSION(source), result, &error);
+	r = g_hash_table_lookup(f->self->requests, f->id);
+	if (f->stream == NULL || r == NULL)
+	{
+		f->error = g_strdup(error != NULL ? error->message : "cancelled");
+		fetch_deliver(f);
+		return;
+	}
+	/* at most LATTICE_PLUGIN_HTTP_MAX_BYTES of the body; the rest is not read */
+	f->buffer = g_malloc(LATTICE_PLUGIN_HTTP_MAX_BYTES);
+	g_input_stream_read_all_async(f->stream, f->buffer, LATTICE_PLUGIN_HTTP_MAX_BYTES, G_PRIORITY_DEFAULT,
+	                              r->cancellable, on_fetch_read, f);
+}
+
+/* The plugins' session: matrix.proxy (fail closed), no redirects, a timeout. */
+static SoupSession *
+plugin_session(
+	LatticePluginManager  *self,
+	GError               **error
+){
+	g_autofree gchar *proxy = NULL;
+
+	if (self->http != NULL)
+		return self->http;
+	proxy = (self->config != NULL) ? lattice_config_get_string(self->config, "matrix.proxy") : NULL;
+	if (proxy != NULL && *proxy != '\0' && !g_str_has_prefix(proxy, "http://") &&
+	    !g_str_has_prefix(proxy, "https://") && !g_str_has_prefix(proxy, "socks5://"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+		                    "matrix.proxy cannot be used: plugins get no network");
+		return NULL;
+	}
+	self->http = soup_session_new_with_options("timeout", 20, "idle-timeout", 30, "max-conns", 8,
+	                                           "user-agent", "lattice-plugin", NULL);
+	if (proxy != NULL && *proxy != '\0')
+	{
+		g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(proxy, NULL);
+
+		soup_session_set_proxy_resolver(self->http, resolver);
+	}
+	return self->http;
+}
+
+/*
+ * lattice_plugin_manager_http_get_internal:
+ *
+ * lattice.http_get(url): a GET of an https:// URL (no credentials in it)
+ * through matrix.proxy, at most LATTICE_PLUGIN_HTTP_MAX_INFLIGHT per
+ * plugin, redirects not followed, the body cut to
+ * LATTICE_PLUGIN_HTTP_MAX_BYTES; the answer arrives as on_http_response(ev)
+ * (ev.name the returned id, ev.args the HTTP status or "0" for a failure,
+ * ev.body the text).  The capability is checked by the host function.
+ */
+gchar *
+lattice_plugin_manager_http_get_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *url,
+	GError               **error
+){
+	g_autoptr(GUri) uri = NULL;
+	SoupSession *session;
+	PluginRequest *r;
+	Fetch *f;
+	GHashTableIter iter;
+	gpointer value;
+	guint inflight = 0;
+
+	if (!lattice_plugin_has_hook(plugin, LATTICE_PLUGIN_HOOK_HTTP_RESPONSE))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "plugin %s: lattice.http_get needs the http_response hook in the manifest",
+		            lattice_plugin_get_id(plugin));
+		return NULL;
+	}
+	uri = (url != NULL && strlen(url) <= 2048) ? g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL) : NULL;
+	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_host(uri) == NULL ||
+	    *g_uri_get_host(uri) == '\0' || g_uri_get_userinfo(uri) != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "lattice.http_get: an https:// URL without credentials");
+		return NULL;
+	}
+	g_hash_table_iter_init(&iter, self->requests);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (g_strcmp0(((PluginRequest *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
+			inflight++;
+	if (inflight >= LATTICE_PLUGIN_HTTP_MAX_INFLIGHT)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.http_get: at most %d requests at a time",
+		            LATTICE_PLUGIN_HTTP_MAX_INFLIGHT);
+		return NULL;
+	}
+	session = plugin_session(self, error);
+	if (session == NULL)
+		return NULL;
+
+	r = g_new0(PluginRequest, 1);
+	r->manager = self;
+	r->plugin = g_strdup(lattice_plugin_get_id(plugin));
+	r->id = g_strdup_printf("req-%u", ++self->next_request);
+	r->url = g_strdup(url);
+	r->cancellable = g_cancellable_new();
+	g_hash_table_replace(self->requests, g_strdup(r->id), r);
+
+	f = g_new0(Fetch, 1);
+	f->self = g_object_ref(self);
+	f->id = g_strdup(r->id);
+	f->message = soup_message_new_from_uri("GET", uri);
+	soup_message_add_flags(f->message, SOUP_MESSAGE_NO_REDIRECT);
+	soup_session_send_async(session, f->message, G_PRIORITY_DEFAULT, r->cancellable, on_fetch_sent, f);
+	return g_strdup(r->id);
 }

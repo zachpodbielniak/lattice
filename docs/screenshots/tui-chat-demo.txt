@@ -1,35 +1,35 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
- / filter rooms             │       Looks great 🎉 Can someone share the release tarball? ✓
-                            │       ❤️ 1
-▌ Lattice Dev •       00:48 │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
-▌ You: Pushing the scr…  2  │
-                            │ Alice Chen  00:25
-  Weekend plans   Yesterday │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Dana Kim: In! I'll brin…  │ 00:26 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-                            │  ──────────────────────────────────── New messages ────────────────────────────────────
-  Alice Chen •        00:32 │ CI Bot  00:35
-  From the hike last w…  4  │       ✅ Build #482 passed on main (3m 05s)
-                            │       seen by Carol Diaz
-  Matrix HQ           00:22 │
-  Eve Novak: you were…  @1  │ Bob Martin  00:40
-                            │       🚀 ✓
-  Design sync •       00:15 │       seen by Alice Chen, Bob Martin
-  Eve Novak joined the ca…  │
-                            │ Carol Diaz  00:43
-  GTK Developers      00:02 │       Two green builds in a row :lattice: :party: ✓
-  Eve Novak invit…  invite  │ 00:43 📊 Which code name for the 0.7 release? ✓
-                            │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
-  Bob Martin •    Yesterday │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
-  Bob Martin: New phone, …  │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
-                            │       6 votes · you voted  · /vote N
-  Release notes   Yesterday │
-  CI Bot: lattice 0.2.0 r…  │ Bob Martin  00:44
-                            │       📍 Meetup: Brandenburg Gate ✓
+ / filter rooms             │       ❤️ 1
+                            │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+▌ Lattice Dev •       01:45 │
+▌ You: Pushing the scr…  2  │ Alice Chen  00:55
+                            │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+  Weekend plans   Yesterday │ 00:57 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Dana Kim: In! I'll brin…  │  ──────────────────────────────────── New messages ────────────────────────────────────
+                            │ CI Bot  01:17
+  Alice Chen •        01:11 │       ✅ Build #482 passed on main (3m 05s)
+  You: Voice message     5  │       seen by Carol Diaz
+                            │
+  Matrix HQ           00:49 │ Bob Martin  01:28
+  Eve Novak: you were…  @1  │       🚀 ✓
+                            │       seen by Alice Chen, Bob Martin
+  Design sync •       00:30 │
+  Eve Novak joined the ca…  │ Carol Diaz  01:34
+                            │       Two green builds in a row :lattice: :party: ✓
+  GTK Developers      00:05 │ 01:35 📊 Which code name for the 0.7 release? ✓
+  Eve Novak invit…  invite  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Bob Martin •    Yesterday │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Bob Martin: New phone, …  │       6 votes · you voted  · /vote N
+                            │
+  Release notes   Yesterday │ Bob Martin  01:37
+  CI Bot: Release notes: …  │       📍 Meetup: Brandenburg Gate ✓
                             │       52.51628° N, 13.37770° E
                             │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
                             │
-                            │ You  00:48
-                            │       Pushing the screenshots now. Did the CI runner come back? ✓
+                            │ You  01:45
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did the CI runner
+                            │       come back? ✓
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
                             │    i to write, ? for help

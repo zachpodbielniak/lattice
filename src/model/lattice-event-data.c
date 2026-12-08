@@ -264,6 +264,10 @@ lattice_event_data_copy(
 	copy->media_blurhash = g_strdup(data->media_blurhash);
 	copy->verification_detail = g_strdup(data->verification_detail);
 	copy->geo_uri = g_strdup(data->geo_uri);
+	copy->mentions = g_strdupv(data->mentions);
+	copy->waveform = (data->waveform != NULL && data->n_waveform > 0)
+	                 ? g_memdup2(data->waveform, sizeof(guint16) * data->n_waveform) : NULL;
+	copy->n_waveform = (copy->waveform != NULL) ? data->n_waveform : 0;
 	return copy;
 }
 
@@ -295,6 +299,8 @@ lattice_event_data_free(
 	g_free(data->media_blurhash);
 	g_free(data->verification_detail);
 	g_free(data->geo_uri);
+	g_strfreev(data->mentions);
+	g_free(data->waveform);
 	g_free(data);
 }
 
@@ -472,6 +478,58 @@ lattice_event_data_set_verification_detail(
 ){
 	g_return_if_fail(data != NULL);
 	replace_string(&data->verification_detail, detail);
+}
+
+/**
+ * lattice_event_data_set_mentions:
+ * @data: event data
+ * @user_ids: (nullable) (array zero-terminated=1): the users an outgoing
+ *   message mentions (`m.mentions.user_ids`)
+ *
+ * Sets the mentions; an empty list is the same as none.
+ */
+void
+lattice_event_data_set_mentions(
+	LatticeEventData    *data,
+	const gchar * const *user_ids
+){
+	g_return_if_fail(data != NULL);
+	g_clear_pointer(&data->mentions, g_strfreev);
+	if (user_ids != NULL && user_ids[0] != NULL)
+		data->mentions = g_strdupv((gchar **)user_ids);
+}
+
+/**
+ * lattice_event_data_set_voice:
+ * @data: event data
+ * @duration_ms: the duration in milliseconds (negative is 0)
+ * @waveform: (nullable) (array length=n_waveform): samples 0..1024
+ * @n_waveform: the number of samples (at most 1024 are kept, values
+ *   above 1024 are clamped)
+ *
+ * Marks an AUDIO row as a voice message (MSC3245) with its duration and
+ * waveform.
+ */
+void
+lattice_event_data_set_voice(
+	LatticeEventData *data,
+	gint64            duration_ms,
+	const guint16    *waveform,
+	guint             n_waveform
+){
+	guint i;
+
+	g_return_if_fail(data != NULL);
+	data->voice = TRUE;
+	data->audio_duration_ms = MAX(duration_ms, 0);
+	g_clear_pointer(&data->waveform, g_free);
+	data->n_waveform = 0;
+	if (waveform == NULL || n_waveform == 0)
+		return;
+	data->n_waveform = MIN(n_waveform, 1024u);
+	data->waveform = g_new(guint16, data->n_waveform);
+	for (i = 0; i < data->n_waveform; i++)
+		data->waveform[i] = MIN(waveform[i], (guint16)1024);
 }
 
 /**

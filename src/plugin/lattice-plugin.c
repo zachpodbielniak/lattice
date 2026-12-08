@@ -52,6 +52,7 @@ static const GEnumValue hook_values[] = {
 	{ LATTICE_PLUGIN_HOOK_COMMAND, "LATTICE_PLUGIN_HOOK_COMMAND", "command" },
 	{ LATTICE_PLUGIN_HOOK_ROOM_OPENED, "LATTICE_PLUGIN_HOOK_ROOM_OPENED", "room-opened" },
 	{ LATTICE_PLUGIN_HOOK_TIMER, "LATTICE_PLUGIN_HOOK_TIMER", "timer" },
+	{ LATTICE_PLUGIN_HOOK_HTTP_RESPONSE, "LATTICE_PLUGIN_HOOK_HTTP_RESPONSE", "http-response" },
 	{ 0, NULL, NULL }
 };
 
@@ -82,6 +83,7 @@ static const struct
 	{ "command", "on_command" },
 	{ "room_opened", "on_room_opened" },
 	{ "timer", "on_timer" },
+	{ "http_response", "on_http_response" },
 };
 
 /**

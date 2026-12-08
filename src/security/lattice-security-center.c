@@ -102,6 +102,8 @@ struct _LatticeSecurityCenter
 	gboolean                  rehydrate_wait;  /* the key is missing: wait for an unlock */
 	gboolean                  dehydrating;     /* a create or rehydrate runs */
 	gboolean                  dehydrate_failed;
+	gboolean                  dehydrate_delete;  /* the option went off: delete the server's device */
+	gboolean                  dehydrate_forget;  /* ... and forget the key (explicit request) */
 	LatticeConfig            *config;          /* ref while bound */
 	gulong                    config_id;
 };
@@ -748,6 +750,42 @@ on_rehydrated(
 }
 
 /*
+ * on_dehydrated_deleted:
+ *
+ * The background delete after security.dehydrated_device went off.  A
+ * failure is a status line; the key is kept (the user did not ask to
+ * forget it), so turning the option on again reuses it.
+ */
+static void
+on_dehydrated_deleted(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeSecurityCenter *self;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	if (!matrix_crypto_machine_delete_dehydrated_device_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		g_autofree gchar *line = describe_error(error);
+
+		g_message("deleting the dehydrated device: %s", line);
+		if ((gpointer)source == (gpointer)self->machine)
+			set_status(self, "Could not delete the device for offline messages from the server");
+	}
+	else if ((gpointer)source == (gpointer)self->machine)
+		set_status(self, "The device for offline messages was deleted from the server");
+	if ((gpointer)source == (gpointer)self->machine)
+	{
+		self->dehydrating = FALSE;
+		refresh_state(self);
+		dehydration_run(self);
+	}
+	g_object_unref(self);
+}
+
+/*
  * dehydration_run:
  *
  * The background part of MSC3814, never more than one step at a time:
@@ -766,6 +804,14 @@ dehydration_run(
 	{
 		self->dehydrating = TRUE;
 		matrix_crypto_machine_rehydrate_async(self->machine, self->cancellable, on_rehydrated, g_object_ref(self));
+		return;
+	}
+	if (self->dehydrate_delete && !dehydration_wanted(self))
+	{
+		self->dehydrate_delete = FALSE;
+		self->dehydrating = TRUE;
+		matrix_crypto_machine_delete_dehydrated_device_async(self->machine, FALSE, self->cancellable,
+		                                                     on_dehydrated_deleted, g_object_ref(self));
 		return;
 	}
 	if (dehydration_wanted(self) && !self->dehydrate_failed &&
@@ -790,6 +836,8 @@ on_dehydration_option(
 
 	self = LATTICE_SECURITY_CENTER(user_data);
 	self->dehydrate_failed = FALSE;
+	/* turned off: the server's dehydrated device goes (the key stays) */
+	self->dehydrate_delete = !dehydration_wanted(self);
 	dehydration_run(self);
 	update_dehydrated(self);
 }
@@ -1518,8 +1566,9 @@ op_begin(
  * lattice_security_center_unlock_async(),
  * lattice_security_center_enable_backup_async(),
  * lattice_security_center_restore_backup_async(),
- * lattice_security_center_rename_device_async() and
- * lattice_security_center_delete_device_async().  A user who cancels the
+ * lattice_security_center_rename_device_async(),
+ * lattice_security_center_delete_device_async() and
+ * lattice_security_center_delete_dehydrated_async().  A user who cancels the
  * password prompt gets %G_IO_ERROR_CANCELLED.
  *
  * Returns: %TRUE on success
@@ -2259,6 +2308,79 @@ lattice_security_center_enable_backup_async(
 }
 
 static void
+on_dehydrated_forgotten(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	self->dehydrating = FALSE;
+	if (!matrix_crypto_machine_delete_dehydrated_device_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		op_fail(task, error);
+		return;
+	}
+	op_done(task, "The device for offline messages and its key are gone");
+}
+
+/**
+ * lattice_security_center_delete_dehydrated_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @forget_key: also forget the dehydration key (in secret storage and
+ *   on this session), so no later session can read what a dehydrated
+ *   device received
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Turns security.dehydrated_device off (a tightening: no confirmation)
+ * and deletes the account's dehydrated device (MSC3814) from the server.
+ * Turning the option off by itself already deletes the device in the
+ * background and keeps the key; this call is for "turn it off and forget
+ * the key", or for a device another session left behind.  Refused with
+ * %LATTICE_ERROR_CONFLICT while a dehydrated device is being created or
+ * deleted.
+ */
+void
+lattice_security_center_delete_dehydrated_async(
+	LatticeSecurityCenter *self,
+	gboolean               forget_key,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	g_autoptr(GError) error = NULL;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (self->dehydrating)
+	{
+		g_task_report_new_error(self, callback, user_data, lattice_security_center_delete_dehydrated_async,
+		                        LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+		                        "the device for offline messages is being updated; try again");
+		return;
+	}
+	task = op_begin(self, lattice_security_center_delete_dehydrated_async,
+	                "Deleting the device for offline messages", cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	/* claim the machine before the option change can start its own delete */
+	self->dehydrating = TRUE;
+	if (dehydration_wanted(self) &&
+	    !lattice_config_set_boolean(self->config, "security.dehydrated_device", FALSE, &error))
+		g_message("turning security.dehydrated_device off: %s", error->message);
+	self->dehydrate_delete = FALSE;
+	matrix_crypto_machine_delete_dehydrated_device_async(self->machine, forget_key, cancellable,
+	                                                     on_dehydrated_forgotten, task);
+}
+
+static void
 on_restore_checked(
 	GObject      *source,
 	GAsyncResult *result,
@@ -2389,6 +2511,139 @@ lattice_security_center_verify_device(
 	if (request == NULL)
 		return NULL;
 	return g_object_ref(track_session(self, request));
+}
+
+/* ── manual local trust (no SAS: comparing fingerprints) ─────────────── */
+
+/* A key as typed or pasted: spaces, tabs and line breaks dropped. */
+static gchar *
+squeeze_key(
+	const gchar *typed
+){
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = typed; p != NULL && *p != '\0' && out->len < 128; p++)
+		if (!g_ascii_isspace(*p))
+			g_string_append_c(out, *p);
+	return g_string_free(out, FALSE);
+}
+
+/* The other session, ready for a local decision; NULL with an error. */
+static MatrixDevice *
+trust_target(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	GError                **error
+){
+	MatrixDevice *device;
+
+	if (self->demo || self->machine == NULL || !matrix_crypto_machine_is_ready(self->machine))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "end-to-end encryption is not running for this account");
+		return NULL;
+	}
+	if (user_id == NULL || device_id == NULL ||
+	    (g_strcmp0(user_id, self->user_id) == 0 && g_strcmp0(device_id, self->device_id) == 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not another session");
+		return NULL;
+	}
+	device = matrix_crypto_machine_get_device(self->machine, user_id, device_id);
+	if (device == NULL || matrix_device_get_ed25519_key(device) == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that session has published no keys");
+		return NULL;
+	}
+	return device;
+}
+
+/**
+ * lattice_security_center_verify_device_manually:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: the session's owner
+ * @device_id: the session
+ * @fingerprint: the fingerprint the user read on that session (its
+ *   Ed25519 key; spaces and line breaks are ignored)
+ * @error: return location for a #GError
+ *
+ * Marks a session verified on this device only, without emoji or QR:
+ * the user compared the fingerprint the other session shows with what
+ * they typed or pasted here.  The comparison is constant-time and the
+ * key must match exactly (%LATTICE_ERROR_DENIED otherwise; nothing
+ * changes).  The decision is local (matrix-glib keeps it, never uploads
+ * it) and does not cross-sign anything.
+ *
+ * Returns: %TRUE when the session is now locally verified
+ */
+gboolean
+lattice_security_center_verify_device_manually(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	const gchar            *fingerprint,
+	GError                **error
+){
+	MatrixDevice *device;
+	g_autofree gchar *typed = NULL;
+	const gchar *key;
+	gsize len;
+
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	device = trust_target(self, user_id, device_id, error);
+	if (device == NULL)
+		return FALSE;
+	key = matrix_device_get_ed25519_key(device);
+	typed = squeeze_key(fingerprint);
+	len = strlen(key);
+	if (strlen(typed) != len || !matrix_secure_equal(typed, key, len))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "the fingerprint does not match that session's: it was not verified");
+		return FALSE;
+	}
+	if (!matrix_crypto_machine_set_device_local_trust(self->machine, user_id, device_id,
+	                                                  MATRIX_DEVICE_LOCAL_TRUST_VERIFIED, error))
+		return FALSE;
+	rebuild_devices(self, user_id);
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+	return TRUE;
+}
+
+/**
+ * lattice_security_center_block_device:
+ * @self: a #LatticeSecurityCenter
+ * @user_id: the session's owner
+ * @device_id: the session
+ * @blocked: block it, or take the local decision back
+ * @error: return location for a #GError
+ *
+ * Blocks a session on this device: it never receives room keys from
+ * here and its messages are never shown as verified.  %FALSE for
+ * @blocked clears the local decision (blocked or manually verified).
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_security_center_block_device(
+	LatticeSecurityCenter  *self,
+	const gchar            *user_id,
+	const gchar            *device_id,
+	gboolean                blocked,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	if (trust_target(self, user_id, device_id, error) == NULL)
+		return FALSE;
+	if (!matrix_crypto_machine_set_device_local_trust(self->machine, user_id, device_id,
+	                                                  blocked ? MATRIX_DEVICE_LOCAL_TRUST_BLOCKED
+	                                                          : MATRIX_DEVICE_LOCAL_TRUST_UNSET, error))
+		return FALSE;
+	rebuild_devices(self, user_id);
+	g_signal_emit(self, signals[SIGNAL_DEVICES_CHANGED], 0, user_id);
+	return TRUE;
 }
 
 /**

@@ -148,6 +148,15 @@ lattice_rich_text_get_markup(
 );
 
 /**
+ * LATTICE_RICH_TEXT_PILL_COLOR:
+ *
+ * The tint behind a mention (user or room pill) in Pango markup, drawn
+ * at 22% alpha so it reads on light and dark palettes alike; the
+ * terminal uses its mention colour pair.
+ */
+#define LATTICE_RICH_TEXT_PILL_COLOR "#3584e4"
+
+/**
  * LATTICE_RICH_TEXT_OBJECT:
  *
  * U+FFFC OBJECT REPLACEMENT CHARACTER (UTF-8), which stands for a custom

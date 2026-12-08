@@ -442,6 +442,102 @@ lattice_gtk_create_room_show(
 }
 
 static void
+on_create_space_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	LatticeGtkBackend *self;
+	LatticeAccount *account;
+	GPtrArray *rows;
+	g_autoptr(GPtrArray) ids = g_ptr_array_new();
+	const gchar *topic;
+	guint i;
+
+	self = user_data;
+	if (g_strcmp0(response, "ok") != 0 || (account = active_or_toast(self)) == NULL)
+		return;
+	/* the rooms ticked in the list become the space's first children */
+	rows = g_object_get_data(G_OBJECT(dialog), "rooms");
+	for (i = 0; rows != NULL && i < rows->len; i++)
+		if (adw_switch_row_get_active(ADW_SWITCH_ROW(rows->pdata[i])))
+			g_ptr_array_add(ids, g_object_get_data(G_OBJECT(rows->pdata[i]), "lattice-room"));
+	g_ptr_array_add(ids, NULL);
+	topic = field(ADW_DIALOG(dialog), "topic");
+	/* the library validates the name and the rooms before any request */
+	lattice_account_create_space_async(account, field(ADW_DIALOG(dialog), "name"), *topic != '\0' ? topic : NULL,
+	                                   toggle(ADW_DIALOG(dialog), "public"), (const gchar * const *)ids->pdata,
+	                                   NULL, on_room_ready, self);
+}
+
+/* A new space: name, topic, public or private, and rooms to put in it. */
+void
+lattice_gtk_create_space_show(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog;
+	LatticeAccount *account;
+	GListModel *rooms;
+	GtkWidget *list;
+	GtkWidget *room_list;
+	GtkWidget *scroller;
+	GtkWidget *box;
+	GPtrArray *rows;
+	guint i;
+
+	if ((account = active_or_toast(self)) == NULL)
+		return;
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	list = form_list();
+	gtk_box_append(GTK_BOX(box), list);
+	dialog = form_dialog("New space", "A space gathers rooms; you can add more later.", box, "Create");
+	g_object_set_data(G_OBJECT(dialog), "name", form_entry(list, "Name"));
+	g_object_set_data(G_OBJECT(dialog), "topic", form_entry(list, "Topic"));
+	g_object_set_data(G_OBJECT(dialog), "public", form_switch(list, "Public", "Anyone can find and join it"));
+
+	/* one switch per joined room (invitations and spaces left out) */
+	rows = g_ptr_array_new();
+	room_list = form_list();
+	rooms = G_LIST_MODEL(lattice_account_get_rooms(account));
+	for (i = 0; rooms != NULL && i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(rooms, i);
+		LatticeRoomFlags flags = lattice_room_list_item_get_flags(item);
+		GtkWidget *row;
+
+		if (flags & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SPACE))
+			continue;
+		row = form_switch(room_list, lattice_room_list_item_get_name(item), NULL);
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		g_object_set_data_full(G_OBJECT(row), "lattice-room", g_strdup(lattice_room_list_item_get_room_id(item)),
+		                       g_free);
+		g_ptr_array_add(rows, row);
+	}
+	if (rows->len > 0)
+	{
+		GtkWidget *label = gtk_label_new("Add rooms");
+
+		gtk_widget_add_css_class(label, "heading");
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+		scroller = gtk_scrolled_window_new();
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+		gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 240);
+		gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+		gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), room_list);
+		gtk_box_append(GTK_BOX(box), label);
+		gtk_box_append(GTK_BOX(box), scroller);
+	}
+	else
+	{
+		g_object_ref_sink(room_list);
+		g_object_unref(room_list);
+	}
+	g_object_set_data_full(G_OBJECT(dialog), "rooms", rows, (GDestroyNotify)g_ptr_array_unref);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_create_space_response), self);
+	adw_dialog_present(dialog, self->window);
+}
+
+static void
 on_dm_response(
 	AdwAlertDialog *dialog,
 	const gchar    *response,

@@ -120,3 +120,7 @@ Never hand-edit =data/default-config.yaml= or =options.org=. Renaming or removin
 | =logging= | level and optional log file |
 
 Most options are read by layers that are still planned (sync, timeline, plugins); in v0.0.1 the frontends use =ui.backend=, =ui.theme=, =ui.tui.room_list_width= and the options in the GTK preferences dialog. Every option is nevertheless validated, documented and preserved today.
+
+* Logging
+
+=logging.level= (=error=, =warning=, =info=, =debug=) is applied by the library's log writer (=lattice_log_setup()=, installed by the binary once the config is loaded): messages below it are dropped, whatever =G_MESSAGES_DEBUG= says. =logging.file= also appends every line to a file, created =0600= in a =0700= directory and never through a symbolic link; changes apply at once. Lines are "time domain LEVEL: message" in UTC with control characters replaced. The terminal frontend shows messages on its status line instead of stderr and still fills the file. Logs never carry tokens, keys or message content (AGENTS.md).

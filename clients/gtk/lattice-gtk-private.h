@@ -114,6 +114,12 @@ struct _LatticeGtkBackend
 	GtkWidget           *incoming_accept;
 	LatticeCall         *incoming_call;    /* ref, while the card shows */
 	LatticeCall         *active_call;      /* ref: the call we joined, followed */
+	/* the app lock (lattice-gtk-lock.c) */
+	GtkWidget           *lock_stack;       /* "app" | "locked" */
+	GtkWidget           *lock_page;
+	GtkWidget           *lock_entry;
+	GtkWidget           *lock_error;
+	GtkWidget           *lock_unlock;
 
 	/* make gui-smoke (headless only) */
 	gboolean             smoke;
@@ -178,6 +184,8 @@ struct _LatticeGtkChat
 	GPtrArray                 *attachments;     /* local paths */
 	GtkTextView               *text;
 	GtkTextBuffer             *buffer;          /* ref: outlives the window for the last draft */
+	GObject                   *spelling;        /* SpellingTextBufferAdapter (LIBSPELLING), or NULL */
+	gulong                     spelling_id;     /* changed::composer.spellcheck */
 	gboolean                   composer_bound;
 	gboolean                   widgets_gone;    /* the window was destroyed */
 	GtkWidget                 *placeholder;
@@ -361,6 +369,61 @@ lattice_gtk_directory_show(
 
 void
 lattice_gtk_create_room_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_create_space_show(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-pushers.c: push gateways */
+void
+lattice_gtk_pushers_add_groups(
+	LatticeGtkBackend *self,
+	LatticeAccount    *account,
+	GtkWidget         *page
+);
+
+/* lattice-gtk-plugins.c: the plugin consent UI */
+GtkWidget *
+lattice_gtk_plugins_group_new(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-voice.c: voice messages */
+GtkWidget *
+lattice_gtk_voice_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_voice_composer_button(
+	LatticeGtkChat *chat,
+	GtkWidget      *outer,
+	GtkWidget      *row
+);
+
+/* lattice-gtk-lock.c: the app lock */
+GtkWidget *
+lattice_gtk_lock_wrap(
+	LatticeGtkBackend *self,
+	GtkWidget         *app
+);
+
+void
+lattice_gtk_lock_show_page(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_lock_settings_show(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_lock_now(
 	LatticeGtkBackend *self
 );
 

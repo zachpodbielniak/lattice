@@ -947,6 +947,9 @@ append_markup_attrs(
 			g_string_append_printf(out, " foreground=\"%s\"", run->fg);
 		if (run->bg != NULL)
 			g_string_append_printf(out, " background=\"%s\"", run->bg);
+		/* a mention is a pill: a tinted background readable on any palette */
+		else if (run->style & LATTICE_TEXT_STYLE_MENTION)
+			g_string_append(out, " background=\"" LATTICE_RICH_TEXT_PILL_COLOR "\" bgalpha=\"22%\"");
 	}
 	if (run->style & LATTICE_TEXT_STYLE_DIM)
 		g_string_append(out, " alpha=\"60%\"");
@@ -1013,7 +1016,12 @@ build_markup(
 		has_attrs = append_markup_attrs(attrs, run, mono);
 		if (has_attrs)
 			g_string_append_printf(out, "<span%s>", attrs->str);
+		/* pills get a thin space of padding on each side, inside the tint */
+		if (run->style & LATTICE_TEXT_STYLE_MENTION)
+			g_string_append(out, "\xe2\x80\x89");
 		append_escaped(out, text + run->start, run->end - run->start);
+		if (run->style & LATTICE_TEXT_STYLE_MENTION)
+			g_string_append(out, "\xe2\x80\x89");
 		if (has_attrs)
 			g_string_append(out, "</span>");
 		if (run->link != NULL && (run->style & LATTICE_TEXT_STYLE_EMOTE) == 0)

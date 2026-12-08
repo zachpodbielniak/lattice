@@ -1,0 +1,85 @@
+/* lattice-voice-client.h - recording and playing voice messages (GStreamer)
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Shared by the GTK and terminal frontends; built with GST=1 only.  The
+ * decisions (pipeline, waveform, paths, sending) are liblattice's.
+ */
+
+#ifndef LATTICE_VOICE_CLIENT_H
+#define LATTICE_VOICE_CLIENT_H
+
+#include <lattice.h>
+
+G_BEGIN_DECLS
+
+typedef struct _LatticeVoiceRecorder LatticeVoiceRecorder;
+
+/* Called on every level report (for a live meter) and once when the
+ * recording stopped by itself (the maximum duration). */
+typedef void (*LatticeVoiceRecorderFunc)(LatticeVoiceRecorder *recorder, gboolean finished, gpointer user_data);
+
+LatticeVoiceRecorder *
+lattice_voice_recorder_start(
+	const gchar              *source,
+	LatticeVoiceRecorderFunc  func,
+	gpointer                  user_data,
+	GError                  **error
+);
+
+gboolean
+lattice_voice_recorder_stop(
+	LatticeVoiceRecorder  *self,
+	GError               **error
+);
+
+const gchar *
+lattice_voice_recorder_get_path(
+	LatticeVoiceRecorder *self
+);
+
+gint64
+lattice_voice_recorder_get_duration(
+	LatticeVoiceRecorder *self
+);
+
+gdouble
+lattice_voice_recorder_get_level(
+	LatticeVoiceRecorder *self
+);
+
+guint16 *
+lattice_voice_recorder_get_waveform(
+	LatticeVoiceRecorder *self,
+	guint                *n_points
+);
+
+gboolean
+lattice_voice_recorder_send(
+	LatticeVoiceRecorder   *self,
+	LatticeChatController  *controller,
+	GError                **error
+);
+
+void
+lattice_voice_recorder_free(
+	LatticeVoiceRecorder *self
+);
+
+/* playback of a local file (the terminal; GTK uses GtkMediaFile) */
+gboolean
+lattice_voice_play_file(
+	const gchar  *path,
+	GError      **error
+);
+
+void
+lattice_voice_play_stop(void);
+
+gboolean
+lattice_voice_is_playing(void);
+
+G_END_DECLS
+
+#endif /* LATTICE_VOICE_CLIENT_H */

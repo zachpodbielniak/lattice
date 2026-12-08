@@ -113,6 +113,12 @@ lattice_timeline_item_set_thread(
 );
 
 gboolean
+lattice_timeline_item_set_url_preview(
+	LatticeTimelineItem *self,
+	LatticeUrlPreview   *preview
+);
+
+gboolean
 lattice_timeline_item_set_poll(
 	LatticeTimelineItem *self,
 	LatticePoll         *poll

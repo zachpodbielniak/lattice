@@ -190,6 +190,8 @@ The flow (=lattice-security-center.c=, in the background, one step at a time):
 1. After a *fresh sign-in* (not a restored session) and once the machine runs, =matrix_crypto_machine_rehydrate_async()= imports the room keys the dehydrated device received; without the dehydration key the state is =NEEDS_KEY= and the import runs again right after =lattice_security_center_unlock_async()= (the recovery key brings the key with the other secrets). =_get_rehydrated_keys()= and the status line say how many arrived; matrix-glib replaces the consumed device when the session holds the self-signing key.
 2. With the option on, cross-signing keys and secret storage present (also right after recovery is set up), =matrix_crypto_machine_create_dehydrated_device_async()= creates one; matrix-glib rotates it weekly while the machine runs.
 
+3. Turning the option *off* deletes the server's dehydrated device in the background (=matrix_crypto_machine_delete_dehydrated_device_async()=, matrix-glib v0.6.2) and keeps the key, so turning it on again reuses it. =lattice_security_center_delete_dehydrated_async(forget_key)= turns the option off and deletes the device in one step; with =forget_key= the dehydration key is also cleared from secret storage and this session, so no later sign-in can read what the device received. Both frontends ask when the switch goes off: "Turn off" (keep the key) or "Turn off and forget the key".
+
 The dehydration key and the pickle never cross lattice's code. =lattice_security_center_dup_dehydrated_summary()= is the line both frontends show.
 
 * Sign in with QR (MSC4108)
@@ -267,7 +269,7 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 
 | Test | Checks |
 |------+--------|
-| =/dehydrated/toggle= | the option needs confirmation to turn on; =OFF=, then =NEEDS_SETUP= until recovery exists, then =ACTIVE= with the device on the server (one =PUT=); the dehydrated device is not listed among the sessions; neither the recovery key nor the pickle in any file lattice wrote |
+| =/dehydrated/toggle= | the option needs confirmation to turn on; =OFF=, then =NEEDS_SETUP= until recovery exists, then =ACTIVE= with the device on the server (one =PUT=); the dehydrated device is not listed among the sessions; neither the recovery key nor the pickle in any file lattice wrote; the option off deletes the device (one =DELETE=) and keeps the key, on again reuses it; =_delete_dehydrated_async(forget_key)= turns the option off, deletes the device and clears the key from secret storage |
 | =/dehydrated/rehydrate-offline-message= | alice goes offline with a dehydrated device, bob sends; a fresh sign-in reports =NEEDS_KEY=, the recovery key unlocks, the room key is imported from the dehydrated device's inbox, the message decrypts, a new dehydrated device replaces the old one (=ACTIVE=) |
 | =/dehydrated/states= | the demo shows =ACTIVE=; the enum is registered |
 
@@ -289,6 +291,4 @@ The homeserver probe reads the =identity_providers= of the =m.login.sso= flow (=
 * Not yet
 
 - A finer restore progress than "running / done" (matrix-glib reports the count at the end).
-- Deleting a dehydrated device when the option is turned off (matrix-glib has no call for it).
 - Sign in with QR tested against the in-process mock only (not yet Element X or a live MAS with MSC4388).
-- Manual local trust (verify or block a session by comparing fingerprints, without SAS).

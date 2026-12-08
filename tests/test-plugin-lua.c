@@ -703,6 +703,197 @@ skip_lua(void)
 	g_test_skip("built with LUA=0");
 }
 
+/*
+ * The consent UI's library half: a requested but ungranted capability is
+ * granted through plugins.grants (other entries kept), held after a
+ * reload, and taken back; unknown names are refused.
+ */
+static void
+test_grant_changes(void)
+{
+	g_autofree gchar *root = test_plugin_root("grants");
+	g_autofree gchar *a = write_plugin(root, "asker", "lua", "[\"send_messages\", \"notify\"]", "[]", "\n");
+	const gchar *grants[] = { "other:storage", "asker:notify", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) held = NULL;
+	g_auto(GStrv) list = NULL;
+	LatticePlugin *plugin;
+
+	plugin = expect_state(manager, "asker", LATTICE_PLUGIN_STATE_LOADED);
+	held = lattice_plugin_get_granted_capabilities(plugin);
+	g_assert_true(g_strv_contains((const gchar * const *)held, "notify"));
+	g_assert_false(g_strv_contains((const gchar * const *)held, "send_messages"));
+	g_clear_pointer(&held, g_strfreev);
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "asker", "send_messages"));
+	g_assert_cmpstr(lattice_plugin_capability_describe("send_messages"), !=, "");
+	g_assert_cmpstr(lattice_plugin_capability_describe("bogus"), ==, "");
+
+	/* grant: the entry is added, the others kept; it holds after a reload */
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "asker", "send_messages", TRUE, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_plugin_manager_is_granted(manager, "asker", "send_messages"));
+	list = lattice_config_get_string_list(lattice_plugin_manager_get_config(manager), "plugins.grants");
+	g_assert_cmpuint(g_strv_length(list), ==, 3);
+	g_assert_true(g_strv_contains((const gchar * const *)list, "other:storage"));
+	g_clear_pointer(&list, g_strfreev);
+	held = lattice_plugin_get_granted_capabilities(plugin);
+	g_assert_false(g_strv_contains((const gchar * const *)held, "send_messages"));
+	g_clear_pointer(&held, g_strfreev);
+	lattice_plugin_manager_reload(manager);
+	plugin = expect_state(manager, "asker", LATTICE_PLUGIN_STATE_LOADED);
+	held = lattice_plugin_get_granted_capabilities(plugin);
+	g_assert_true(g_strv_contains((const gchar * const *)held, "send_messages"));
+	g_clear_pointer(&held, g_strfreev);
+
+	/* twice is once; revoking removes only that entry */
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "asker", "send_messages", TRUE, &error));
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "asker", "notify", FALSE, &error));
+	list = lattice_config_get_string_list(lattice_plugin_manager_get_config(manager), "plugins.grants");
+	g_assert_cmpuint(g_strv_length(list), ==, 2);
+	g_assert_false(g_strv_contains((const gchar * const *)list, "asker:notify"));
+
+	/* refusals */
+	g_assert_false(lattice_plugin_manager_set_granted(manager, "asker", "root", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_granted(manager, "../evil", "notify", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+}
+
+/* manager-level notify: plugin|title|body */
+static void
+on_manager_notify(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *title,
+	const gchar          *body,
+	gpointer              user_data
+){
+	g_ptr_array_add(user_data, g_strdup_printf("%s|%s|%s", plugin_id, title, body));
+}
+
+static gboolean
+wait_for(
+	GPtrArray   *lines,
+	const gchar *wanted,
+	guint        seconds
+){
+	gint64 until = g_get_monotonic_time() + (gint64)seconds * G_USEC_PER_SEC;
+	guint i;
+
+	while (g_get_monotonic_time() < until)
+	{
+		for (i = 0; i < lines->len; i++)
+			if (g_str_has_prefix(lines->pdata[i], wanted))
+				return TRUE;
+		g_main_context_iteration(NULL, FALSE);
+		g_usleep(2000);
+	}
+	return FALSE;
+}
+
+/*
+ * Plugin timers and the network capability: a one-shot timer calls
+ * on_timer with its name, a repeating one keeps firing until cancelled;
+ * timers need the hook; http_get needs `network` and the hook, takes
+ * https:// only and goes through matrix.proxy (here a closed port on
+ * 127.0.0.1, so nothing leaves the machine and the answer is status 0).
+ */
+static void
+test_timers_and_network(void)
+{
+	g_autofree gchar *root = test_plugin_root("timers");
+	g_autofree gchar *a = write_plugin(root, "ticker", "lua", "[\"commands\", \"notify\"]",
+	                                   "[\"command\", \"timer\"]",
+	                                   "lattice.register_command('tick', 'x')\n"
+	                                   "lattice.register_command('stop', 'x')\n"
+	                                   "lattice.register_command('bad', 'x')\n"
+	                                   "local fired = 0\n"
+	                                   "function on_command(ev)\n"
+	                                   "  if ev.command == 'tick' then lattice.set_timer('once', 1) "
+	                                   "lattice.set_timer('again', 1, true) return 'set' end\n"
+	                                   "  if ev.command == 'stop' then lattice.cancel_timer('again') return 'stopped' end\n"
+	                                   "  if ev.command == 'bad' then lattice.set_timer('x', 0) end\n"
+	                                   "end\n"
+	                                   "function on_timer(ev)\n"
+	                                   "  if ev.name == 'again' then fired = fired + 1 end\n"
+	                                   "  lattice.notify('timer', ev.name .. ':' .. fired)\n"
+	                                   "end\n");
+	g_autofree gchar *b = write_plugin(root, "fetcher", "lua", "[\"commands\", \"notify\", \"network\"]",
+	                                   "[\"command\", \"http_response\"]",
+	                                   "lattice.register_command('fetch', 'x')\n"
+	                                   "lattice.register_command('plain', 'x')\n"
+	                                   "function on_command(ev)\n"
+	                                   "  if ev.command == 'fetch' then return lattice.http_get('https://example.org/x') end\n"
+	                                   "  if ev.command == 'plain' then return lattice.http_get('http://example.org/') end\n"
+	                                   "end\n"
+	                                   "function on_http_response(ev)\n"
+	                                   "  lattice.notify('http', ev.name .. ' ' .. ev.args)\n"
+	                                   "end\n");
+	g_autofree gchar *c = write_plugin(root, "nohook", "lua", "[\"commands\"]", "[\"command\"]",
+	                                   "lattice.register_command('sneak', 'x')\n"
+	                                   "function on_command(ev) lattice.set_timer('x', 1) end\n");
+	const gchar *grants[] = { "ticker:commands", "ticker:notify", "fetcher:commands", "fetcher:notify",
+	                          "nohook:commands", NULL };
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(GPtrArray) notes = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	const gchar *path[] = { root, NULL };
+
+	g_assert_true(lattice_config_set_string_list(config, "plugins.grants", grants, NULL));
+	g_assert_true(lattice_config_set_string(config, "matrix.proxy", "http://127.0.0.1:1", NULL));
+	manager = lattice_plugin_manager_new(config);
+	lattice_plugin_manager_set_search_path(manager, path);
+	lattice_plugin_manager_load_all(manager);
+	g_signal_connect(manager, "notification", G_CALLBACK(on_manager_notify), notes);
+
+	/* timers: the one-shot fires once, the repeating one until cancelled */
+	out = run_command(manager, "/tick", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "set");
+	g_clear_pointer(&out, g_free);
+	g_assert_true(wait_for(notes, "ticker|timer|once", 5));
+	g_assert_true(wait_for(notes, "ticker|timer|again:2", 5));
+	out = run_command(manager, "/stop", &error);
+	g_clear_pointer(&out, g_free);
+	g_ptr_array_set_size(notes, 0);
+	g_assert_false(wait_for(notes, "ticker|timer|again", 2));
+	out = run_command(manager, "/bad", &error);
+	g_assert_null(out);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	out = run_command(manager, "/sneak", &error);
+	g_assert_null(out);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+
+	/* network without the capability: denied */
+	out = run_command(manager, "/fetch", &error);
+	g_assert_null(out);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+
+	/* granted: https only, through the proxy (closed: status 0) */
+	g_assert_true(lattice_plugin_manager_set_granted(manager, "fetcher", "network", TRUE, &error));
+	lattice_plugin_manager_reload(manager);
+	out = run_command(manager, "/plain", &error);
+	g_assert_null(out);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	out = run_command(manager, "/fetch", &error);
+	g_assert_no_error(error);
+	g_assert_true(g_str_has_prefix(out, "req-"));
+	{
+		g_autofree gchar *wanted = g_strdup_printf("fetcher|http|%s 0", out);
+
+		g_assert_true(wait_for(notes, wanted, 30));
+	}
+}
+
 int
 main(
 	int   argc,
@@ -727,5 +918,7 @@ main(
 	g_test_add_func("/plugin/lua/hook-gating", test_hook_gating);
 	g_test_add_func("/plugin/lua/examples", test_examples);
 	g_test_add_func("/plugin/lua/runtime-factory", test_runtime_factory);
+	g_test_add_func("/plugin/lua/grant-changes", test_grant_changes);
+	g_test_add_func("/plugin/lua/timers-and-network", test_timers_and_network);
 	return g_test_run();
 }

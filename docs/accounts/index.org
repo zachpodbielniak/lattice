@@ -200,7 +200,7 @@ The room list's =unread_count= and =highlight_count= are the server's numbers fo
 
 =LatticeRoom= (=lattice_app_get_room()=) exposes the details a settings page shows and every action: name, topic, avatar (uploaded with metadata stripped), encryption (irreversible: the frontend warns first), join rule, history visibility, guest access, power levels, invite, kick, ban, unban, leave, forget, accept and decline invitations. =lattice_room_can()= answers from the power levels. The account creates rooms and direct chats, joins by id or alias and browses the public directory; the profile is set with =lattice_account_set_display_name_async()= and =_set_avatar_async()=.
 
-The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory.
+The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/createspace=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory.
 
 * Spaces
 
@@ -211,7 +211,7 @@ A space is a room of type =m.space= whose =m.space.child= events name its rooms.
 - *Hierarchy.* =lattice_account_get_space_hierarchy_async(space, from, limit)= (matrix-glib's =matrix_client_get_space_hierarchy_async()=, =GET /hierarchy=) returns =LatticeSpaceChild= objects: room id, the parent that lists it, name and topic (one clean line each), alias (validated), avatar (=mxc://= only), members, join rule, sub-space, suggested, world-readable, already joined, and the =via= servers from the parent's =m.space.child= (server names only, at most =LATTICE_SPACE_MAX_VIA=; a child without a parent on the page routes through its own server). A page is read for at most =LATTICE_SPACE_HIERARCHY_MAX_ROOMS= rooms; the paging token is dropped when it holds control characters. =lattice_space_hierarchy_parse()= is the same parser for a body in hand (tests, bindings). =lattice_app_get_space_hierarchy_async()= serves the demo from its room list.
 - *Joining.* =lattice_account_join_room_via_async(room, via)= passes the servers on (a room id alone cannot be joined over federation).
 - *Children.* =lattice_room_add_space_child_async(space, child, via, suggested)= and =_remove_space_child_async()= send =m.space.child= state (an empty content removes). Refused before anything is sent: an offline room (=NOT_SUPPORTED=), a room that is not a space or a malformed id or server list (=INVALID=), and without the power to send =m.space.child= (=DENIED=, =LATTICE_ROOM_PERMISSION_MANAGE_SPACE=). =m.space.parent= on the child is not written.
-- *Creating a space* needs a room type in =createRoom=, which matrix-glib v0.5.0 does not offer; it waits for matrix-glib (lattice never speaks the client-server API itself).
+- *Creating a space.* =lattice_account_create_space_async(name, topic, public, children)= builds matrix-glib's =MatrixCreateRoomOptions= (=_new_space()=: room type =m.space=, private or public preset) and creates it with =matrix_client_create_room_with_options_async()= (matrix-glib v0.6.2); the new room id comes from =lattice_account_room_finish()=. =children= are rooms the account already holds (at most =MATRIX_CREATE_ROOM_MAX_CHILDREN=), each sent as an initial =m.space.child= with its own server (or the account's, for room ids without one) as =via=; a blank name, a malformed id or a room the account does not hold is refused with =INVALID= before any request. GTK: "New space…" in the account menu (name, topic, public, a switch per joined room); both composers: =/createspace name= (=/createspace + name= adds the current room).
 
 * Previews, knocking and moderation
 
@@ -236,6 +236,10 @@ A space is a room of type =m.space= whose =m.space.child= events name its rooms.
 *Ignoring.* Once the server echoes the new =m.ignored_user_list= through sync, matrix-glib drops the user's events from every loaded timeline and from new syncs; the bridge removes their rows from lattice's models. =lattice_account_get_ignored_users()= and =_is_user_ignored()= read the list.
 
 Slash commands (the library's): =/knock #room [reason]=, =/report [reason]= (this room), =/report @user [reason]=, =/report $event [reason]=, =/ignore @user=, =/unignore @user=; failures arrive as =LatticeAccount::action-failed=. =/preview #room= and =/space name|all= are run by the frontends.
+
+* Push gateways
+
+A pusher asks the homeserver to forward notifications to a push gateway (=lattice-pushers.h=, over matrix-glib's =MatrixPusher=, v0.6.2). A desktop session has no platform push service, so lattice registers none by itself; a user with a UnifiedPush distributor (ntfy, NextPush) or an own gateway adds one: =lattice_account_add_pusher_async(url, pushkey, app_id, device)= with the gateway URL (https, ending in =/_matrix/push/v1/notify=; http only to loopback; matrix-glib's rule) and the push key (for UnifiedPush the distributor's endpoint), appended to the account's pushers. =lattice_pusher_check()= says what is wrong before anything is sent. =_get_pushers_async()= lists every session's pushers (cleaned), =_remove_pusher_async()= removes one. GTK: Account settings > Push gateways; terminal: =/pushers=.
 
 * Media
 

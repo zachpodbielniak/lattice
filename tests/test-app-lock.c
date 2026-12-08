@@ -1,0 +1,434 @@
+/* test-app-lock.c - LatticeAppLock: verifiers, the idle clock, unlocking
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ *   - /app-lock/verifier: PBKDF2-HMAC-SHA512 verifiers round-trip, are
+ *     salted, and every malformed or weakened record (another scheme,
+ *     too few or too many iterations, wrong salt or hash sizes, garbage)
+ *     never matches; secrets too short, too long or not UTF-8 are
+ *     refused
+ *   - /app-lock/idle: without anything to unlock with the lock never
+ *     engages; with a PIN in the (memory) secret store it engages after
+ *     security.app_lock_timeout idle minutes, not before; activity moves
+ *     the deadline; while locked activity changes nothing; turning the
+ *     option off opens it
+ *   - /app-lock/unlock: a wrong PIN is DENIED, the right one opens it;
+ *     after three wrong tries the next attempt must wait; the PIN
+ *     itself is in no file lattice wrote
+ *   - /app-lock/passphrase: with security.secret_backend: passphrase
+ *     the start-up passphrase unlocks (its verifier is memory-only)
+ */
+
+#include <lattice.h>
+#include <string.h>
+
+/* ── a prompt that answers the start-up passphrase ───────────────────── */
+
+#define TEST_TYPE_PROMPT (test_prompt_get_type())
+G_DECLARE_FINAL_TYPE(TestPrompt, test_prompt, TEST, PROMPT, GObject)
+
+struct _TestPrompt
+{
+	GObject parent_instance;
+};
+
+static void test_prompt_iface_init(LatticeSecretPromptInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestPrompt, test_prompt, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SECRET_PROMPT, test_prompt_iface_init))
+
+static void
+test_prompt_class_init(
+	TestPromptClass *klass
+){
+}
+
+static void
+test_prompt_init(
+	TestPrompt *self
+){
+}
+
+static void
+test_prompt_ask_async(
+	LatticeSecretPrompt *prompt,
+	const gchar         *title,
+	const gchar         *description,
+	gboolean             create,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	task = g_task_new(prompt, cancellable, callback, user_data);
+	g_task_return_pointer(task, g_strdup("start-up passphrase"), g_free);
+	g_object_unref(task);
+}
+
+static gchar *
+test_prompt_ask_finish(
+	LatticeSecretPrompt  *prompt,
+	GAsyncResult         *result,
+	GError              **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+test_prompt_iface_init(
+	LatticeSecretPromptInterface *iface
+){
+	iface->ask_passphrase_async = test_prompt_ask_async;
+	iface->ask_passphrase_finish = test_prompt_ask_finish;
+}
+
+typedef struct
+{
+	LatticeConfig *config;
+	LatticeApp    *app;
+	gchar         *dir;
+} Fixture;
+
+static void
+store_result(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+static void
+await(
+	GAsyncResult **slot
+){
+	while (*slot == NULL)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+static void
+fixture_init(
+	Fixture *f
+){
+	LatticeAccountManager *manager;
+
+	f->config = lattice_config_new();
+	f->app = lattice_app_new(f->config);
+	manager = lattice_app_get_accounts(f->app);
+	f->dir = g_build_filename(g_get_user_data_dir(), "app-lock-test", NULL);
+	lattice_account_manager_set_data_dir(manager, f->dir);
+	lattice_account_manager_use_memory_secrets(manager);
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	g_clear_object(&f->app);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+}
+
+static gboolean
+set_secret(
+	LatticeAppLock  *lock,
+	const gchar     *secret,
+	GError         **error
+){
+	GAsyncResult *result = NULL;
+	gboolean ok;
+
+	lattice_app_lock_set_secret_async(lock, secret, NULL, store_result, &result);
+	await(&result);
+	ok = lattice_app_lock_set_secret_finish(lock, result, error);
+	g_object_unref(result);
+	return ok;
+}
+
+static gboolean
+unlock(
+	LatticeAppLock  *lock,
+	const gchar     *secret,
+	GError         **error
+){
+	GAsyncResult *result = NULL;
+	gboolean ok;
+
+	lattice_app_lock_unlock_async(lock, secret, NULL, store_result, &result);
+	await(&result);
+	ok = lattice_app_lock_unlock_finish(lock, result, error);
+	g_object_unref(result);
+	return ok;
+}
+
+/* ── verifiers ───────────────────────────────────────────────────────── */
+
+static void
+test_verifier(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *one = NULL;
+	g_autofree gchar *two = NULL;
+	g_auto(GStrv) parts = NULL;
+	g_autofree gchar *weak = NULL;
+	g_autofree gchar *huge = NULL;
+	g_autofree gchar *short_salt = NULL;
+	g_autofree gchar *short_hash = NULL;
+	g_autofree gchar *long_secret = NULL;
+	const gchar *garbage[] = {
+		"", "$", "pbkdf2-sha512", "pbkdf2-sha512$$$", "pbkdf2-sha256$600000$AAAA$AAAA",
+		"pbkdf2-sha512$-600000$AAAA$AAAA", "pbkdf2-sha512$600000x$AAAA$AAAA", "plain text 2468",
+		NULL
+	};
+	guint i;
+
+	one = lattice_app_lock_hash_secret("2468", &error);
+	g_assert_no_error(error);
+	g_assert_true(g_str_has_prefix(one, "pbkdf2-sha512$600000$"));
+	g_assert_null(strstr(one, "2468"));
+	g_assert_true(lattice_app_lock_verify_secret(one, "2468"));
+	g_assert_false(lattice_app_lock_verify_secret(one, "2469"));
+	g_assert_false(lattice_app_lock_verify_secret(one, "24680"));
+	g_assert_false(lattice_app_lock_verify_secret(one, ""));
+	g_assert_false(lattice_app_lock_verify_secret(one, NULL));
+	g_assert_false(lattice_app_lock_verify_secret(NULL, "2468"));
+
+	/* salted: the same secret, another verifier */
+	two = lattice_app_lock_hash_secret("2468", &error);
+	g_assert_cmpstr(one, !=, two);
+	g_assert_true(lattice_app_lock_verify_secret(two, "2468"));
+
+	/* weakened or forged records never match */
+	parts = g_strsplit(one, "$", -1);
+	weak = g_strdup_printf("pbkdf2-sha512$1000$%s$%s", parts[2], parts[3]);
+	g_assert_false(lattice_app_lock_verify_secret(weak, "2468"));
+	huge = g_strdup_printf("pbkdf2-sha512$99999999999$%s$%s", parts[2], parts[3]);
+	g_assert_false(lattice_app_lock_verify_secret(huge, "2468"));
+	short_salt = g_strdup_printf("pbkdf2-sha512$600000$AAAA$%s", parts[3]);
+	g_assert_false(lattice_app_lock_verify_secret(short_salt, "2468"));
+	short_hash = g_strdup_printf("pbkdf2-sha512$600000$%s$AAAA", parts[2]);
+	g_assert_false(lattice_app_lock_verify_secret(short_hash, "2468"));
+	for (i = 0; garbage[i] != NULL; i++)
+		g_assert_false(lattice_app_lock_verify_secret(garbage[i], "2468"));
+
+	/* refused secrets */
+	g_assert_null(lattice_app_lock_hash_secret("123", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(lattice_app_lock_hash_secret("\xff\xfe\xfd\xfc\xfb", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	long_secret = g_strnfill(LATTICE_APP_LOCK_MAX_SECRET + 1, 'x');
+	g_assert_null(lattice_app_lock_hash_secret(long_secret, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(lattice_app_lock_hash_secret(NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+}
+
+/* ── the idle clock ──────────────────────────────────────────────────── */
+
+static void
+on_locked_notify(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(*(guint *)user_data)++;
+}
+
+static void
+test_idle(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeAppLock *lock;
+	gint64 timeout_us;
+	guint notifies = 0;
+
+	fixture_init(&f);
+	lock = lattice_app_get_app_lock(f.app);
+	g_assert_nonnull(lock);
+	g_assert_false(lattice_app_lock_get_enabled(lock));
+	g_assert_cmpuint(lattice_app_lock_get_timeout(lock), ==, 15);
+	g_signal_connect(lock, "notify::locked", G_CALLBACK(on_locked_notify), &notifies);
+
+	/* on, but nothing to unlock with: it never engages */
+	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", TRUE, &error));
+	g_assert_true(lattice_config_set_int(f.config, "security.app_lock_timeout", 2, &error));
+	g_assert_no_error(error);
+	timeout_us = (gint64)2 * 60 * G_USEC_PER_SEC;
+	g_assert_true(lattice_app_lock_get_enabled(lock));
+	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_NONE);
+	g_assert_false(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + 100 * timeout_us));
+	g_assert_false(lattice_app_lock_lock(lock, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+
+	/* a PIN: the timeout counts */
+	g_assert_true(set_secret(lock, "2468", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_SECRET);
+	lattice_app_lock_report_activity(lock);
+	g_assert_false(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + timeout_us - G_USEC_PER_SEC));
+	g_assert_false(lattice_app_lock_get_locked(lock));
+	g_assert_cmpuint(notifies, ==, 0);
+	g_assert_true(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + timeout_us + 1));
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_cmpuint(notifies, ==, 1);
+
+	/* activity does not open it; unlocking does */
+	lattice_app_lock_report_activity(lock);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_true(unlock(lock, "2468", &error));
+	g_assert_no_error(error);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+	g_assert_cmpuint(notifies, ==, 2);
+
+	/* the option off: never locks, and turning it off opens a closed lock */
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", FALSE, &error));
+	g_assert_false(lattice_app_lock_get_locked(lock));
+	g_assert_false(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + 100 * timeout_us));
+
+	/* a new PIN replaces the old one; none while locked */
+	g_assert_true(set_secret(lock, "a longer passphrase", &error));
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_assert_false(set_secret(lock, "9999", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_false(unlock(lock, "2468", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_true(unlock(lock, "a longer passphrase", &error));
+	g_assert_no_error(error);
+	fixture_clear(&f);
+}
+
+/* ── unlocking ───────────────────────────────────────────────────────── */
+
+static void
+collect_files(
+	const gchar *dir,
+	GString     *out
+){
+	g_autoptr(GDir) handle = g_dir_open(dir, 0, NULL);
+	const gchar *name;
+
+	if (handle == NULL)
+		return;
+	while ((name = g_dir_read_name(handle)) != NULL)
+	{
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+		g_autofree gchar *text = NULL;
+		gsize len;
+
+		if (g_file_test(path, G_FILE_TEST_IS_DIR))
+			collect_files(path, out);
+		else if (g_file_get_contents(path, &text, &len, NULL))
+			g_string_append_len(out, text, (gssize)len);
+	}
+}
+
+static void
+test_unlock(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GString) files = g_string_new(NULL);
+	LatticeAppLock *lock;
+	guint i;
+
+	fixture_init(&f);
+	lock = lattice_app_get_app_lock(f.app);
+	g_assert_true(set_secret(lock, "7391", &error));
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_assert_true(lattice_app_lock_get_locked(lock));
+
+	/* nothing to try with, or a wrong PIN */
+	g_assert_false(unlock(lock, "", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	for (i = 0; i < 3; i++)
+	{
+		g_assert_false(unlock(lock, "0000", &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+		g_clear_error(&error);
+	}
+	/* the third wrong try started a wait: even the right PIN is refused */
+	g_assert_false(unlock(lock, "7391", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_assert_nonnull(strstr(error->message, "wait"));
+	g_clear_error(&error);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_usleep(1100 * 1000);
+	g_assert_true(unlock(lock, "7391", &error));
+	g_assert_no_error(error);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+
+	/* the PIN is nowhere on disk */
+	collect_files(g_get_user_data_dir(), files);
+	collect_files(g_get_user_config_dir(), files);
+	g_assert_null(strstr(files->str, "7391"));
+	fixture_clear(&f);
+}
+
+/* ── the start-up passphrase unlocks ─────────────────────────────────── */
+
+static void
+test_passphrase(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(TestPrompt) prompt = g_object_new(TEST_TYPE_PROMPT, NULL);
+	g_autofree gchar *dir = g_build_filename(g_get_user_data_dir(), "app-lock-passphrase", NULL);
+	LatticeAccountManager *manager;
+	LatticeAppLock *lock;
+	GAsyncResult *result = NULL;
+	gint64 deadline;
+
+	g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", &error));
+	g_assert_true(lattice_config_set_boolean(config, "security.app_lock", TRUE, &error));
+	g_assert_no_error(error);
+	app = lattice_app_new(config);
+	manager = lattice_app_get_accounts(app);
+	lattice_account_manager_set_data_dir(manager, dir);
+	lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+	lock = lattice_app_get_app_lock(app);
+	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_NONE);
+	lattice_account_manager_unlock_async(manager, NULL, store_result, &result);
+	await(&result);
+	g_assert_true(lattice_account_manager_unlock_finish(manager, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+
+	/* the verifier is derived in the background */
+	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	while (lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_PASSPHRASE &&
+	       g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_PASSPHRASE);
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_assert_false(unlock(lock, "not it", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_true(unlock(lock, "start-up passphrase", &error));
+	g_assert_no_error(error);
+	g_assert_false(lattice_app_lock_get_locked(lock));
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/app-lock/verifier", test_verifier);
+	g_test_add_func("/app-lock/idle", test_idle);
+	g_test_add_func("/app-lock/unlock", test_unlock);
+	g_test_add_func("/app-lock/passphrase", test_passphrase);
+	return g_test_run();
+}

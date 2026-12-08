@@ -332,6 +332,47 @@ on_publish_clicked(
 }
 
 static void
+on_delete_pack_response(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	LatticeGtkChat *chat = user_data;
+	LatticeAccount *account = lattice_app_get_active_account(chat->backend->app);
+	LatticeStickerPack *pack = g_object_get_data(G_OBJECT(dialog), "lattice-pack");
+
+	if (g_strcmp0(response, "delete") != 0 || account == NULL || pack == NULL)
+		return;
+	lattice_account_delete_room_pack_async(account, lattice_sticker_pack_get_room_id(pack),
+	                                       lattice_sticker_pack_get_state_key(pack), NULL, on_emotes_done,
+	                                       action_new(chat, "Pack deleted from the room", TRUE));
+}
+
+/* Deleting a room's pack removes it for everyone there: ask first. */
+static void
+on_delete_pack_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	LatticeStickerPack *pack = g_object_get_data(G_OBJECT(button), "lattice-pack");
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	AdwDialog *dialog;
+
+	if (pack == NULL)
+		return;
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	dialog = adw_alert_dialog_new("Delete this pack?", "Its stickers and emoji disappear for everyone in the room.");
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "delete", "Delete", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "delete", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-pack", g_object_ref(pack), g_object_unref);
+	g_signal_connect(dialog, "response", G_CALLBACK(on_delete_pack_response), chat);
+	adw_dialog_present(dialog, chat->backend->window);
+}
+
+static void
 on_everywhere_toggled(
 	GtkToggleButton *button,
 	gpointer         user_data
@@ -413,6 +454,14 @@ lattice_gtk_emote_pack_header(
 		}
 		break;
 	case LATTICE_STICKER_PACK_SOURCE_ROOM:
+		if (lattice_account_can_publish_room_pack(account, lattice_sticker_pack_get_room_id(pack)))
+		{
+			button = small_button("Delete", "Delete this pack from its room, for everyone there");
+			gtk_widget_add_css_class(button, "error");
+			g_object_set_data_full(G_OBJECT(button), "lattice-pack", g_object_ref(pack), g_object_unref);
+			g_signal_connect(button, "clicked", G_CALLBACK(on_delete_pack_clicked), chat);
+			gtk_box_append(GTK_BOX(box), button);
+		}
 		button = gtk_toggle_button_new_with_label("Everywhere");
 		gtk_widget_add_css_class(button, "flat");
 		gtk_widget_add_css_class(button, "caption");

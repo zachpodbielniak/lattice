@@ -701,6 +701,27 @@ test_tag_soup(void)
 	g_rand_free(rand);
 }
 
+/* Mentions (users and rooms) are drawn as pills; other links are not. */
+static void
+test_pills(void)
+{
+	g_autoptr(LatticeRichText) rt = NULL;
+	const gchar *html = "<a href=\"https://matrix.to/#/@bob:example.org\">Bob</a> in "
+	                    "<a href=\"https://matrix.to/#/%23room:example.org\">#room</a>, see "
+	                    "<a href=\"https://example.org/\">https://example.org/</a>";
+	const gchar *markup;
+
+	rt = lattice_html_sanitize(html, -1, NULL);
+	markup = lattice_rich_text_get_markup(rt);
+	check_markup(markup);
+	g_assert_nonnull(strstr(markup, "background=\"" LATTICE_RICH_TEXT_PILL_COLOR "\""));
+	g_assert_nonnull(strstr(markup, "\xe2\x80\x89" "Bob" "\xe2\x80\x89"));
+	g_assert_nonnull(strstr(markup, "\xe2\x80\x89" "#room" "\xe2\x80\x89"));
+	g_assert_null(strstr(markup, "\xe2\x80\x89" "https://example.org/"));
+	/* the plain text carries no padding */
+	g_assert_null(strstr(lattice_rich_text_get_text(rt), "\xe2\x80\x89"));
+}
+
 int
 main(
 	int    argc,
@@ -708,6 +729,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/sanitizer/basic", test_basic_formatting);
+	g_test_add_func("/sanitizer/pills", test_pills);
 	g_test_add_func("/sanitizer/lists", test_tag_lists);
 	g_test_add_func("/sanitizer/script", test_script_dropped);
 	g_test_add_func("/sanitizer/dangerous-links", test_dangerous_links);

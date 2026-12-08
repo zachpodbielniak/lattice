@@ -70,6 +70,8 @@ lattice_plugin_state_get_type(void) G_GNUC_CONST;
  *   registered (needs `commands`); may return text to show
  * @LATTICE_PLUGIN_HOOK_ROOM_OPENED: a frontend opened a room
  * @LATTICE_PLUGIN_HOOK_TIMER: a timer fired
+ * @LATTICE_PLUGIN_HOOK_HTTP_RESPONSE: a lattice.http_get() answered
+ *   (needs the `network` capability)
  *
  * The typed hooks a plugin can declare in its manifest.  Each is a
  * function `on_<name>(event)` in the plugin.  New values are only ever
@@ -81,7 +83,8 @@ typedef enum
 	LATTICE_PLUGIN_HOOK_BEFORE_SEND,
 	LATTICE_PLUGIN_HOOK_COMMAND,
 	LATTICE_PLUGIN_HOOK_ROOM_OPENED,
-	LATTICE_PLUGIN_HOOK_TIMER
+	LATTICE_PLUGIN_HOOK_TIMER,
+	LATTICE_PLUGIN_HOOK_HTTP_RESPONSE
 } LatticePluginHook;
 
 GType

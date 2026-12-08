@@ -9,6 +9,7 @@ lattice renders untrusted content from strangers on every sync and holds end-to-
 - [[file:secure-defaults.org][secure-defaults.org]] — every configuration option flagged =LATTICE_CONFIG_FLAG_SECURITY=, its default, what loosening it exposes, and the confirmation rule.
 - [[file:plugin-sandbox.org][plugin-sandbox.org]] — how Lua and Tallow plugins are confined (sandboxes, budgets, deny-by-default capabilities) and how sticker packs and archives are validated, with the test that pins each rule.
 - [[file:accounts.org][accounts.org]] — tokens only in the secret store, the hardened SSO/OIDC loopback redirect, proxy fail-closed, metadata stripping of uploads, notification content.
+- [[file:app-lock.org][app-lock.org]] — =security.app_lock=: the idle clock, the PBKDF2 verifier of the PIN or start-up passphrase, what is hidden while locked.
 - [[file:headless-testing.org][headless-testing.org]] — how =tools/lattice-headless.sh= keeps GUI test, screenshot and smoke runs off the developer's live display and session bus.
 
 Protocol and cryptography are matrix-glib's responsibility; its own security documentation (=deps/matrix-glib/docs/security/=) covers secret handling, the vodozemac shim and the E2EE invariants that are stricter than the spec. lattice relies on those and adds the client-side rules: what is displayed, stored, logged, notified and executed.

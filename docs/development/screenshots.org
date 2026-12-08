@@ -87,5 +87,6 @@ It opens a window, so the Makefile only ever starts it through =tools/lattice-he
 | =tui-notifications.png= | the notification rules overlay (=N=) |
 | =tui-spaces.png= | filtered to the project space, browsing a sub-space |
 | =tui-call.png= | Design sync after =/videocall=: the call line with participants' speaking/mute/camera marks |
+| =tui-voice.png= | the direct chat with Alice: voice messages with their waveform and duration |
 
 Build dependency (Fedora): =vte291-gtk4-devel=. It is optional: without it, =make screenshots= writes only the text captures.

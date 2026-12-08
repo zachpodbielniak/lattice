@@ -813,6 +813,9 @@ lattice_gtk_account_admin_show(
 	suffix_button(row, "Change", "suggested-action", G_CALLBACK(on_password_change), view);
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 
+	/* push gateways (lattice-gtk-pushers.c) */
+	lattice_gtk_pushers_add_groups(self, account, view->page);
+
 	/* deactivation */
 	group = adw_preferences_group_new();
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Deactivate account");

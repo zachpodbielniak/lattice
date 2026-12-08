@@ -21,6 +21,8 @@
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
+| =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
+| =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=): =lattice_editor_get_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
 | =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
@@ -36,10 +38,14 @@
 | =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
 | =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT= |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
-| =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
+| =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_render_mentions()= (pills), =lattice_markdown_next_mention()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
 | =lattice-blurhash.h= | =src/render/= | BlurHash validate, decode, average colour, encode |
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
+| =lattice-voice.h= | =src/media/= | =LatticeWaveformBuilder=, =lattice_voice_waveform_resample()=, =lattice_voice_format_duration()=, =lattice_voice_describe()=, =lattice_voice_pipeline_description()=, recording paths |
+| =lattice-url-preview.h= | =src/model/= | =LatticeUrlPreview= (security.url_previews), =lattice_url_preview_find_link()= |
+| =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
+| =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
 | =lattice-follow.h= | =src/model/= | =LatticeFollow= |
@@ -60,6 +66,7 @@
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |
 | =lattice-security-center.h= | =src/security/= | =LatticeSecurityCenter=, =LatticeCryptoState=, =LatticeCrossSigningState=, =LatticeKeyBackupState=, =LatticeDehydratedState= |
+| =lattice-app-lock.h= | =src/security/= | =LatticeAppLock=, =LatticeAppLockMethod= (the app lock: idle clock, PBKDF2 verifiers; [[file:../security/app-lock.org][app-lock]]) |
 | =lattice-secret-prompt.h= | =src/account/= | =LatticeSecretPrompt= (interface the frontends implement), =lattice_secret_free()= |
 | =lattice-notifier.h= | =src/account/= | =LatticeNotifier= (interface the frontends implement), =LatticeNotification=, =LatticeNotificationReason= |
 | =lattice-notification-settings.h= | =src/account/= | =LatticeNotificationSettings= (an account's push rules as switches, keywords and room levels), =LatticeNotificationToggle=, =LatticeRoomNotificationLevel= |
@@ -251,6 +258,45 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 | =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
 
+* lattice-editor.h — the external editor
+
+=composer.editor= (Ctrl+G in both composers). The draft is written to =draft.md= in a fresh private directory (=mkdtemp()= under =$XDG_RUNTIME_DIR=, else the temporary directory, mode =0700=), created exclusively with mode =0600= and =O_NOFOLLOW=; afterwards the text is read back and every file in that directory (the draft, swap and backup files the editor left) is overwritten with zeros, synced and removed, then the directory, on every path.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_editor_get_argv(config, error)= | transfer full: =composer.editor=, else =$VISUAL=, else =$EDITOR=, split with =g_shell_parse_argv()= (shell quoting, never a shell); =NOT_FOUND= when none is set, =CONFIG= when it cannot be parsed |
+| =lattice_editor_edit_sync(config, text, error)= | runs the editor in the foreground on the caller's terminal (the TUI calls =endwin()= first); the edited text, final newlines trimmed; =FAILED= when the editor cannot start or exits non-zero, =TOO_LARGE= past =LATTICE_EDITOR_MAX_TEXT= (1 MiB), =INVALID= for a non-UTF-8 or non-regular file, =NOT_FOUND= when the editor removed it |
+| =lattice_editor_edit_async(config, text, ...)= / =_finish(result, error)= | the same without blocking (=GSubprocess=; the GTK frontend) |
+
+* lattice-log.h — logging
+
+=lattice_log_setup(config, error)= installs one log writer for the process (=g_log_set_writer_func()=, once; later calls re-read the config) and follows =logging.*=: =logging.level= is a threshold (=error= also covers criticals, =info= covers =g_message()= and =g_info()=), =logging.file= is appended (created =0600=, its directory =0700=, never through a symbolic link; a new file that cannot be opened closes the old one), lines go to stderr unless a frontend owning the terminal turned that off (=lattice_log_set_stderr()=). =lattice_log_format_line()= is the line: UTC time with milliseconds, domain, level, the message with control characters replaced, cut to =LATTICE_LOG_MAX_LINE=. A frontend with its own log handler (the terminal's status line) calls =lattice_log_write()= so the file still gets everything.
+
+* lattice-voice.h — voice messages
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeWaveformBuilder= | =_add_pcm_s16(samples, n, rate)= (an RMS level per 10 ms), =_add_level(linear)=, =_add_level_db(db)=, =_add_level_value(rms)= (a GStreamer =level= message's =rms= field), =_get_last_level()= (a live meter), =_finish(points, &n)= (transfer full: at most 1024 points of 0..1024, peak-normalised), =_reset()=; past =LATTICE_VOICE_MAX_LEVELS= levels are folded in pairs, so memory is bounded |
+| =lattice_voice_waveform_resample(wave, n, points, &n_out)= | a received waveform fitted to a drawing width, values clamped to 0..1024 |
+| =lattice_voice_format_duration(ms)= / =lattice_voice_describe(ms)= | ="0:12"=, ="1:02:03"=; ="[voice 0:12]"= (the terminal's row) |
+| =lattice_voice_pipeline_description(source, path, error)= | the recording pipeline both frontends =gst_parse_launch()=: =source ! audioconvert ! audioresample ! 48 kHz mono ! level name=level (50 ms) ! opusenc ! oggmux ! filesink=; the source and path are validated so they cannot change the pipeline |
+| =lattice_voice_recording_path_new(error)= / =lattice_voice_recording_discard(path)= | =voice.ogg= in a fresh =0700= directory; discarding wipes it (only =lattice-voice-= directories) |
+
+Sending: =lattice_chat_controller_send_voice(path, duration_ms, waveform, n)= (an Ogg file, =LATTICE_VOICE_MAX_DURATION_MS=); the bridge uploads it (encrypted in encrypted rooms), sends it with =matrix_room_send_voice_message()= and wipes a recording made at =lattice_voice_recording_path_new()=. Received: =lattice_timeline_item_get_is_voice()=, =_get_audio_duration()=, =_get_waveform()=.
+
+* lattice-url-preview.h — link previews
+
+=LatticeUrlPreview= (final, immutable): =_get_url()=, =_get_title()=, =_get_description()=, =_get_site_name()= (each one clean line, bounded: =LATTICE_URL_PREVIEW_MAX_TITLE=, =_MAX_DESCRIPTION=), =_get_image_mxc()= (=mxc://= only), =_get_image_width()= / =_height()=. =lattice_url_preview_new()= refuses a non-http(s) URL or a preview without text. =lattice_url_preview_find_link(text)= is the link a preview is asked for (the first http(s) URL, not a matrix.to permalink, not inside inline code). With =security.url_previews= on, the bridge fetches previews in unencrypted rooms only and sets them with =lattice_timeline_model_set_url_preview()=; frontends read =lattice_timeline_item_get_url_preview()=.
+
+* lattice-pushers.h — push gateways
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticePusher= | =_get_app_id()=, =_get_pushkey()=, =_get_kind()=, =_get_app_display_name()=, =_get_device_display_name()=, =_get_url()= (all cleaned); =lattice_pusher_describe()= one line with the gateway host and a shortened key |
+| =lattice_pusher_check(url, pushkey, app_id, error)= | matrix-glib's rules (=matrix_pusher_new_http()=): https ending in =/_matrix/push/v1/notify= (http only to loopback), no credentials, a key |
+| =lattice_account_get_pushers_async()= / =_finish()= | a =GListModel= of =LatticePusher= |
+| =lattice_account_add_pusher_async(url, pushkey, app_id, device)= / =_remove_pusher_async(app_id, pushkey)= | complete with =lattice_account_pusher_finish()=; =INVALID= before anything is sent |
+
 * lattice-plugin.h — LatticePlugin
 
 Final =GObject=, made by the manager (or =lattice_plugin_new_from_dir()= alone, unloaded). Properties (read-only): =id=, =name=, =version=, =description=, =runtime=, =dir=, =state=, =state-reason=. =LatticePluginState=: =UNLOADED=, =LOADED=, =DISABLED=, =FAILED=. =LatticePluginHook=: =MESSAGE_RECEIVED=, =BEFORE_SEND=, =COMMAND=, =ROOM_OPENED=, =TIMER= (both append-only). Constants: =LATTICE_PLUGIN_MANIFEST= (="plugin.yaml"=), =LATTICE_PLUGIN_MANIFEST_MAX_BYTES= (64 KiB), =LATTICE_PLUGIN_ENTRY_MAX_BYTES= (1 MiB).
@@ -371,6 +417,8 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | Symbol | Notes |
 |--------+-------|
 | =lattice_markdown_render(markdown, body, formatted_body)= | =TRUE= when there is a =formatted_body=; both out parameters transfer full and optional; =formatted_body= nullable |
+| =lattice_markdown_render_mentions(markdown, names, body, formatted_body, mentions)= | the same with pills: users in =names= (id -> display name) are linked with their name as text; =mentions= (transfer full, zero-terminated) lists every linked user id once, in order |
+| =lattice_markdown_next_mention(text, from, &start, &end)= | the next =@user:server= / =#alias:server= exactly as it will be linked (byte offsets), for drawing pills in a composer |
 | =lattice_markdown_to_html(markdown)= | transfer full, nullable: =NULL= for plain text |
 | =LATTICE_MARKDOWN_FORMAT= / =LATTICE_MARKDOWN_MAX_INPUT= | ="org.matrix.custom.html"= / 256 KiB |
 
@@ -569,9 +617,22 @@ Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one 
 
 On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =demo_ring(room_id)= (the offline demo only) and the signal =::incoming-call(LatticeCall *call)=; =LatticeAccount::incoming-call= is the per-account signal. =LATTICE_ROOM_FLAGS_CALL= marks a room with a call in progress; =LATTICE_DEMO_CALL_ROOM_ID= is the demo's call room.
 
+* lattice-spell.h — LatticeSpellChecker
+
+=composer.spellcheck= for composers that draw their own text (the terminal; the GTK composer is a =GtkSourceView= with libspelling's =SpellingTextBufferAdapter=). A thin layer over enchant-2 (=SPELL=1=, auto-detected); without it the checker cannot be made (=NOT_SUPPORTED=) and the API stays.
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_spell_is_supported()=, =lattice_spell_list_languages()= | enchant compiled in; installed dictionaries (sorted tags) |
+| =lattice_spell_checker_new(language, error)= | =NULL= follows the locale, then =en_US=; tags are letters, digits, =_= and =-= only (=INVALID=); =NOT_FOUND= without that dictionary |
+| =lattice_spell_checker_check_word(word)= | empty, overlong (> =LATTICE_SPELL_MAX_WORD= bytes) or non-UTF-8 words count as right |
+| =lattice_spell_checker_next_misspelled(text, from, &start, &end)= | byte ranges for underlining; never checked: links, =@mentions=, =#rooms=, =!room= ids, =:shortcodes:=, a leading =/command=, =`inline code`=, e-mail addresses, words touching digits |
+| =lattice_spell_checker_suggest(word)= | at most =LATTICE_SPELL_MAX_SUGGESTIONS= (8) |
+| =lattice_spell_checker_ignore_word(word)= | for this checker's life only: nothing is written to the personal word list |
+
 * lattice-location.h — LatticeLocation and LatticeLiveLocation
 
-=LatticeLocation= (final, immutable): =lattice_location_new(lat, lon, uncertainty, description, error)=, =_new_from_geo_uri(uri, description, error)= (matrix-glib's strict parser), =_parse_coordinates(text, description, error)= ("lat,lon", "lat lon" or a =geo:= URI; range-checked; =LATTICE_ERROR_INVALID=); getters =latitude=, =longitude=, =uncertainty= (-1 when unknown), =description= (cleaned); =dup_geo_uri()=, =dup_map_url()= (OpenStreetMap, https; never fetched by lattice), =format_coordinates()=, =describe()=. =lattice_timeline_item_get_location()= is a LOCATION row's (only for a valid URI); =lattice_event_data_set_geo_uri()= / =LatticeEventData:geo_uri= carry it.
+=LatticeLocation= (final, immutable): =lattice_location_new(lat, lon, uncertainty, description, error)=, =_new_from_geo_uri(uri, description, error)= (matrix-glib's strict parser), =_parse_coordinates(text, description, error)= ("lat,lon", "lat lon" or a =geo:= URI; range-checked; =LATTICE_ERROR_INVALID=); getters =latitude=, =longitude=, =uncertainty= (-1 when unknown), =description= (cleaned); =dup_geo_uri()=, =dup_map_url()= (OpenStreetMap, https; never fetched by lattice), =format_coordinates()=, =describe()=. =lattice_timeline_item_get_location()= is a LOCATION row's (only for a valid URI); =lattice_event_data_set_geo_uri()= / =LatticeEventData:geo_uri= carry it. =lattice_event_data_set_mentions()= (=mentions=: outgoing =m.mentions.user_ids=) and =lattice_event_data_set_voice()= (=voice=, =audio_duration_ms=, =waveform= / =n_waveform=) are the newest fields.
 
 =LatticeLiveLocation= (final, live): =lattice_live_location_new(share_id, user_id, display_name, description, started_ms, duration_ms, own)=, getters =share_id=, =user_id=, =display_name=, =description=, =started=, =expires=, =own=, =location= (property, notified), =updated=; =_set_position(location, updated_ms)= (older positions ignored), =_is_live_at(now)=, =_describe(now)=. =lattice_app_get_live_locations(room_id)= (and =lattice_account_get_live_locations()=, =lattice_demo_source_get_live_locations()=) is a room's running shares. =LatticeLocationAction= (=SHARE=, =START_LIVE=, =UPDATE_LIVE=, =STOP_LIVE=) is the first argument of =LatticeChatController::location=; =LATTICE_LIVE_LOCATION_MAX_MS= (24 h), =LATTICE_LOCATION_MAX_INPUT=, =LATTICE_LOCATION_MAP_ZOOM= are the limits.
 
@@ -591,6 +652,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =_can_reply(item)= / =_can_edit(item)= / =_can_redact(item)= | menu decisions |
 | =_get_last_editable()= / =_get_last_failed()= | transfer none, nullable |
 | =_update_completion(completion)= | offers exactly the commands this controller runs, and its custom emoji |
+| =_set_members(members)= | the room's =LatticeMember= list (set by the app): names for pills; sends carry =LatticeEventData.mentions= for =m.mentions= |
 | =_set_custom_emoji(packs)= / =_get_custom_emoji()= | the room's image packs (set by the account or the demo on attach): =:shortcode:= naming one of their emoji is sent as =<img data-mx-emoticon>= in the formatted body, the body keeps the shortcode |
 | =_set_upload_limit(bytes)= / =_get_upload_limit()= | the server's =m.upload.size= (set by the account): =send_attachment()= and =send_sticker()= of a local image refuse larger files with =LATTICE_ERROR_TOO_LARGE= before queueing (an image =media.compress_images= may shrink is checked again after preparing) |
 | =_get_room_id()=, =_get_timeline()=, =_get_markdown()= / =_set_markdown()=, =_get_encrypted()= / =_set_encrypted()=, =_get_reply_to()=, =_get_editing()=, =_set_own_name(name)= | |
@@ -625,9 +687,21 @@ The whole surface, with the states, the texts, the flows and the tests, is descr
 | =lattice_qr_payload_from_scanner(type, symbol_bytes, error)= | checks a GStreamer =zbar= element's report (=QR-Code= and raw bytes only) |
 | =LatticeDevice= | read-only snapshot: =_get_user_id()=, =_get_device_id()=, =_get_display_name()= (cleaned), =_dup_label()=, =_get_last_seen()= (ms, 0 unknown), =_get_verified()=, =_get_locally_verified()=, =_get_blocked()=, =_get_is_current()=, =_get_has_keys()=, =_get_fingerprint()= (Ed25519 in groups of four) |
 | =LatticeVerificationSession= | =state= (=LatticeVerificationState=, append-only: =REQUESTED=, =READY=, =STARTED=, =KEYS_EXCHANGED=, =CONFIRMED=, =DONE=, =CANCELLED=, =RECIPROCATED=), =_get_title()=, =_dup_status_text()=, =_get_cancel_reason()=, =_get_incoming()=, =_get_is_self()=, =_accept()=, =_start_sas()=, =_get_emoji()= / =_get_emoji_names()= (transfer full, zero-terminated), =_get_decimals()=, =_confirm()=, =_mismatch()=, =_cancel()=, =_can_show_qr()=, =_can_scan_qr()=, =_get_qr_modules()=, =_scan_qr(payload)=, =_confirm_reciprocation()= |
-| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=; the session list, rename and sign-out go through matrix-glib's account API), =_needs_verification()=, =_dup_summary()=; dehydrated devices: property =dehydrated-state= (=LatticeDehydratedState=, append-only: =UNAVAILABLE=, =OFF=, =NEEDS_SETUP=, =NEEDS_KEY=, =ACTIVE=, =REHYDRATED=, =FAILED=), =_get_dehydrated_state()=, =_get_rehydrated_keys()=, =_dup_dehydrated_summary()= |
+| =LatticeSecurityCenter= | properties =crypto-state=, =crypto-error=, =cross-signing=, =has-cross-signing-keys=, =has-secret-storage=, =key-backup=, =busy=, =status-text=, =restored-keys=; signals =verification-requested(session)=, =devices-changed(user_id)=, =identity-changed(user_id, was_verified)=; =_get_devices(user)= (transfer none, kept current), =_get_user_trust(user)=, =_acknowledge_identity(user)=, =_get_sessions()=, =_verify_device(user, device)=, =_verify_user(room, user)= (transfer full), =_setup_recovery_async(passphrase, reset)= / =_setup_recovery_finish()= (the recovery key, transfer full, free with =lattice_secret_free()=), =_unlock_async(secret, is_passphrase)=, =_enable_backup_async()=, =_restore_backup_async(key)=, =_refresh_async()=, =_rename_device_async()=, =_delete_device_async()= (all complete with =lattice_security_center_finish()=; the session list, rename and sign-out go through matrix-glib's account API), =_needs_verification()=, =_dup_summary()=; dehydrated devices: property =dehydrated-state= (=LatticeDehydratedState=, append-only: =UNAVAILABLE=, =OFF=, =NEEDS_SETUP=, =NEEDS_KEY=, =ACTIVE=, =REHYDRATED=, =FAILED=), =_get_dehydrated_state()=, =_get_rehydrated_keys()=, =_dup_dehydrated_summary()=, =_delete_dehydrated_async(forget_key)= (turns the option off, deletes the server's device, optionally clears the key; finish with =_finish()=) |
 
 Also: =lattice_account_get_security()=, =lattice_app_get_security()=, =lattice_app_download_media_async()= / =_finish()=, =lattice_chat_controller_set_unverified()= / =_get_unverified()= / =_accept_unverified()= and =::check-trust=, =lattice_member_get_trust()= / =_set_trust()=, =lattice_room_flags_get_trust()=, =lattice_timeline_item_get_verification_detail()=, =lattice_event_data_set_verification_detail()=, =lattice_demo_source_get_media()=, =LATTICE_ERROR_NEEDS_CONFIRMATION=, =LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING=, =LATTICE_ROOM_FLAGS_VERIFIED= / =_UNVERIFIED= / =_IDENTITY_CHANGED=.
+
+* lattice-app-lock.h — the app lock
+
+| Symbol | Notes |
+|--------+-------|
+| =LatticeAppLock= | =lattice_app_get_app_lock()= (transfer none); properties =enabled=, =locked=, =method= (=LatticeAppLockMethod=, append-only: =NONE=, =PASSPHRASE=, =SECRET=); =_report_activity()=, =_check_idle(now_us)=, =_lock(error)=, =_get_timeout()= (minutes) |
+| =lattice_app_lock_unlock_async(secret)= / =_finish()= | checks in a worker thread; =DENIED= for a wrong secret and during the wait after three wrong tries |
+| =lattice_app_lock_set_secret_async(secret)= / =_finish()= | stores a salted PBKDF2 verifier in the secret store; =INVALID= under 4 characters, =DENIED= while locked |
+| =lattice_app_lock_refresh_async()= / =_finish()= | looks up whether a PIN is stored (the =method= property follows) |
+| =lattice_app_lock_hash_secret(secret, error)=, =lattice_app_lock_verify_secret(encoded, secret)= | the verifier format: =pbkdf2-sha512$iterations$salt$hash=, =LATTICE_APP_LOCK_ITERATIONS= (600000) to =LATTICE_APP_LOCK_MAX_ITERATIONS=, constant-time compare |
+
+Details: [[file:../security/app-lock.org][app-lock]].
 
 * lattice-secret-prompt.h — LatticeSecretPrompt
 
@@ -682,6 +756,7 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 | =lattice_account_get_space_hierarchy_async(space, from, limit)= / =_finish(next_batch)= | one page; children the account joined are marked |
 | =lattice_app_get_space_hierarchy_async()= / =_finish()= | the active account, or the demo's spaces |
 | =lattice_account_join_room_via_async(room, via)= | completes with =lattice_account_room_finish()= |
+| =lattice_account_create_space_async(name, topic, public, children)= | a new space (=m.space=) with held rooms as children; completes with =lattice_account_room_finish()= |
 | =lattice_room_get_space_children(space)= | transfer full, zero-terminated |
 | =lattice_room_add_space_child_async(space, child, via, suggested)=, =_remove_space_child_async(space, child)= | complete with =lattice_room_action_finish()=; =DENIED= without =MANAGE_SPACE= |
 | =LATTICE_SPACE_MAX_VIA=, =LATTICE_SPACE_HIERARCHY_MAX_ROOMS= | 20, 500 |

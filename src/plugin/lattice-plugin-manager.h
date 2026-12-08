@@ -137,6 +137,32 @@ lattice_plugin_manager_get_command_description(
 	const gchar          *name
 );
 
+const gchar *
+lattice_plugin_capability_describe(
+	const gchar *capability
+);
+
+gboolean
+lattice_plugin_manager_is_granted(
+	LatticePluginManager *self,
+	const gchar          *id,
+	const gchar          *capability
+);
+
+gboolean
+lattice_plugin_manager_set_granted(
+	LatticePluginManager  *self,
+	const gchar           *id,
+	const gchar           *capability,
+	gboolean               granted,
+	GError               **error
+);
+
+void
+lattice_plugin_manager_reload(
+	LatticePluginManager *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_PLUGIN_MANAGER_H */

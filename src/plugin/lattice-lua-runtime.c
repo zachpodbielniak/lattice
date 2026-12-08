@@ -332,6 +332,54 @@ api_notify(
 }
 
 static int
+api_set_timer(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const char *name;
+	lua_Number seconds;
+	gboolean repeat;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	name = luaL_checkstring(L, 1);
+	seconds = luaL_checknumber(L, 2);
+	repeat = lua_toboolean(L, 3);
+	if (!lattice_plugin_host_set_timer(self->plugin, name, (gint64)seconds, repeat, &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
+static int
+api_cancel_timer(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+
+	self = runtime_from_state(L);
+	lattice_plugin_host_cancel_timer(self->plugin, luaL_checkstring(L, 1));
+	return 0;
+}
+
+static int
+api_http_get(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	gchar *id;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = lattice_plugin_host_http_get(self->plugin, luaL_checkstring(L, 1), &error);
+	if (id == NULL)
+		return raise_host_error(L, self, error);
+	/* copy into Lua first, then free: pushstring may raise on memory */
+	lua_pushlstring(L, id, strlen(id));
+	g_free(id);
+	return 1;
+}
+
+static int
 api_storage_get(
 	lua_State *L
 ){
@@ -591,6 +639,9 @@ open_api(
 		{ "storage_delete", api_storage_delete },
 		{ "config_get", api_config_get },
 		{ "veto", api_veto },
+		{ "set_timer", api_set_timer },
+		{ "cancel_timer", api_cancel_timer },
+		{ "http_get", api_http_get },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -867,7 +918,7 @@ lua_runtime_load(
 	}
 
 	/* every declared hook needs its function, checked now, not at the first event */
-	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_TIMER; hook++)
+	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_HTTP_RESPONSE; hook++)
 	{
 		const gchar *function = lattice_plugin_hook_get_function((LatticePluginHook)hook);
 

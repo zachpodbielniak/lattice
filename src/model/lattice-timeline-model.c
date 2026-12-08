@@ -1276,6 +1276,37 @@ lattice_timeline_model_set_poll(
 }
 
 /**
+ * lattice_timeline_model_set_url_preview:
+ * @self: a #LatticeTimelineModel
+ * @event_id: the message the preview belongs to
+ * @preview: (nullable): its first link's preview
+ *
+ * Hangs @preview on the row of @event_id
+ * (lattice_timeline_item_get_url_preview()) and redraws that row.
+ *
+ * Returns: %TRUE when the row exists
+ */
+gboolean
+lattice_timeline_model_set_url_preview(
+	LatticeTimelineModel *self,
+	const gchar          *event_id,
+	LatticeUrlPreview    *preview
+){
+	LatticeTimelineItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), FALSE);
+	item = (event_id != NULL) ? g_hash_table_lookup(self->by_id, event_id) : NULL;
+	if (item == NULL)
+		return FALSE;
+	if (lattice_timeline_item_set_url_preview(item, preview))
+	{
+		mark_dirty(self, item);
+		rebuild(self);
+	}
+	return TRUE;
+}
+
+/**
  * lattice_timeline_model_lookup_poll:
  * @self: a #LatticeTimelineModel
  * @event_id: a poll start event id

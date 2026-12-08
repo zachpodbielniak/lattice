@@ -148,6 +148,12 @@ lattice_demo_source_mark_thread_read(
 	const gchar       *root_id
 );
 
+void
+lattice_demo_source_set_url_previews(
+	LatticeDemoSource *self,
+	gboolean           enabled
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_DEMO_SOURCE_H */

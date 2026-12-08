@@ -1,0 +1,36 @@
+#+title: App lock
+#+description: security.app_lock: the idle clock, what unlocks it, how the secret is kept and what is hidden while locked
+#+authors: Zach Podbielniak
+#+created: 2026-12-08
+
+The app lock hides lattice after it has been idle, like a screen lock for one program. It is off by default (=security.app_lock=); =security.app_lock_timeout= is the idle time in minutes (1 to 1440, 15 by default). Everything is decided in liblattice (=LatticeAppLock=, =src/security/lattice-app-lock.h=, =lattice_app_get_app_lock()=); the frontends only draw it.
+
+* The idle clock
+
+Frontends call =lattice_app_lock_report_activity()= on every input event (GTK: a capture-phase =GtkEventControllerLegacy= on the window for keys, clicks, scrolls and touches; the terminal: every key). The library re-arms one GLib timer to the deadline (at least every 30 seconds) and locks when the idle time ran out. =lattice_app_lock_check_idle(now)= is the same decision for a given monotonic time (tests use it with times in the future). =lattice_app_lock_lock()= locks at once (GTK "App lock…" → "Lock now", =/lock= in both composers). Activity never opens a closed lock; turning the option off does.
+
+* What unlocks it
+
+=LatticeAppLock:method= (=LatticeAppLockMethod=):
+
+| method | when | the verifier |
+|--------+------+--------------|
+| =PASSPHRASE= | =security.secret_backend: passphrase= and the passphrase was entered in this run | derived from the start-up passphrase once it opened the secret store; kept in memory only, never written |
+| =SECRET= | otherwise, once an app-lock PIN or passphrase was set (=lattice_app_lock_set_secret_async()=; GTK "App lock…", terminal =/lockpin=) | stored in the secret store (keyring) under =lattice= / =lattice.app-lock= |
+| =NONE= | neither | the lock never engages and "Lock now" is refused (=LATTICE_ERROR_NOT_SUPPORTED=): a lock nobody can open would only lock the user out. GTK asks for a PIN when the option is turned on without one |
+
+A verifier is =pbkdf2-sha512$<iterations>$<salt>$<hash>= (base64): PBKDF2-HMAC-SHA512 through OpenSSL (Argon2id is not available in the dependency set), =LATTICE_APP_LOCK_ITERATIONS= (600000) rounds, a 16-byte salt from =RAND_bytes()=, a 64-byte hash, compared with =CRYPTO_memcmp()=. A stored record with fewer rounds, more than =LATTICE_APP_LOCK_MAX_ITERATIONS=, another scheme or the wrong salt or hash size never matches, so a forged record can neither weaken the check nor make it spin. The derivation runs in a worker thread; every copy of the typed secret is wiped (=OPENSSL_cleanse()=, =lattice_secret_free()=) once hashed, and the frontends clear their entries before the check starts. A PIN has 4 to 1024 characters.
+
+Wrong attempts fail with =LATTICE_ERROR_DENIED=. After three wrong tries each further attempt must wait (1 s, 2 s, 4 s ... up to 5 minutes); attempts are never logged.
+
+* What is hidden while locked
+
+- GTK: the window content is swapped for a lock page (a status page, one password row, Unlock); every open dialog is force-closed first so nothing of a room stays on screen.
+- Terminal: the whole screen is the lock page with one masked field; no room, message, draft or image is drawn and every key goes to the field.
+- Notifications: the bridge sends "New message" with no sender, room or body, whatever =notifications.show_content= says; plugin notifications lose their text too.
+
+Syncing continues underneath, so nothing is missed.
+
+* Tests
+
+=tests/test-app-lock.c=: =/app-lock/verifier= (round trip, salting, weakened and malformed records, refused secrets), =/app-lock/idle= (never engages without a method, the timeout boundary, activity, the option off), =/app-lock/unlock= (wrong PIN, the wait after three tries, the PIN on no file), =/app-lock/passphrase= (the start-up passphrase unlocks). =tests/test-notifications.c= checks that a locked client's notification carries nothing.

@@ -272,6 +272,67 @@ host_veto(
 	return lattice_plugin_host_veto(self->plugin, arg_string(args, n_args, 0), error);
 }
 
+static gboolean
+host_set_timer(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gint64 seconds = (n_args > 1 && G_VALUE_HOLDS_INT64(&args[1])) ? g_value_get_int64(&args[1]) : 0;
+	gboolean repeat = (n_args > 2 && G_VALUE_HOLDS_BOOLEAN(&args[2])) ? g_value_get_boolean(&args[2]) : FALSE;
+
+	(void)vm;
+	(void)result;
+	return lattice_plugin_host_set_timer(self->plugin, arg_string(args, n_args, 0), seconds, repeat, error);
+}
+
+static gboolean
+host_cancel_timer(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	(void)result;
+	lattice_plugin_host_cancel_timer(self->plugin, arg_string(args, n_args, 0));
+	return TRUE;
+}
+
+static gboolean
+host_http_get(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gchar *id;
+
+	(void)vm;
+	id = lattice_plugin_host_http_get(self->plugin, arg_string(args, n_args, 0), error);
+	if (id == NULL)
+		return FALSE;
+	if (result != NULL)
+	{
+		g_value_init(result, G_TYPE_STRING);
+		g_value_take_string(result, id);
+	}
+	else
+		g_free(id);
+	return TRUE;
+}
+
 static const struct
 {
 	const gchar        *symbol;
@@ -286,6 +347,9 @@ static const struct
 	{ "lattice_tlw_storage_delete", host_storage_delete },
 	{ "lattice_tlw_config_get", host_config_get },
 	{ "lattice_tlw_veto", host_veto },
+	{ "lattice_tlw_set_timer", host_set_timer },
+	{ "lattice_tlw_cancel_timer", host_cancel_timer },
+	{ "lattice_tlw_http_get", host_http_get },
 };
 
 /* print()/printerr() from a plugin go to lattice's log, never to stdout */
@@ -482,7 +546,7 @@ suet_runtime_load(
 	}
 
 	/* every declared hook's function and signature, checked before any event */
-	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_TIMER; hook++)
+	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_HTTP_RESPONSE; hook++)
 	{
 		if (lattice_plugin_has_hook(plugin, (LatticePluginHook)hook) &&
 		    !check_hook_signature(self, (LatticePluginHook)hook, error))

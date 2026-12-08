@@ -171,7 +171,7 @@ Encryption and privacy. Defaults are the strictest reasonable choice; loosening 
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
 
-- =security.app_lock= :: Require the passphrase to reopen lattice after it has been idle.
+- =security.app_lock= :: Lock lattice after it has been idle. Unlocking needs the start-up passphrase (security.secret_backend: passphrase) or an app-lock PIN (App lock in the GTK account menu, /lockpin); while locked nothing of your rooms is shown and notifications carry no sender or text.
   - Type: boolean; default =false=
 
 - =security.app_lock_timeout= :: Idle minutes before the app lock engages.

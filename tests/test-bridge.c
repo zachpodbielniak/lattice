@@ -512,11 +512,33 @@ test_outgoing(void)
 	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.emote");
 	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "waves back");
 
+	/* a pill: the member's name as the link text, the id in m.mentions */
+	g_assert_true(lattice_chat_controller_send_text(controller, "ping @bob:mock.test and @nobody:mock.test",
+	                                                NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 3);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "ping @bob:mock.test and @nobody:mock.test");
+	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"),
+	                        "<a href=\"https://matrix.to/#/@bob:mock.test\">Bob</a>"));
+	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"),
+	                        "<a href=\"https://matrix.to/#/@nobody:mock.test\">@nobody:mock.test</a>"));
+	{
+		JsonArray *users = json_object_get_array_member(json_object_get_object_member(body, "m.mentions"),
+		                                                "user_ids");
+
+		g_assert_cmpuint(json_array_get_length(users), ==, 2);
+		g_assert_cmpstr(json_array_get_string_element(users, 0), ==, "@bob:mock.test");
+		g_assert_cmpstr(json_array_get_string_element(users, 1), ==, "@nobody:mock.test");
+	}
+
 	/* a reply */
 	g_assert_true(lattice_chat_controller_set_reply_to(controller, "$t1"));
 	g_assert_true(lattice_chat_controller_send_text(controller, "agreed", NULL, &error));
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
-	              puts + 3);
+	              puts + 4);
 	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
 	                   parser);
 	relates = json_object_get_object_member(body, "m.relates_to");
@@ -527,7 +549,7 @@ test_outgoing(void)
 	g_assert_true(lattice_chat_controller_edit(controller, sent_id, "hello *again*", &error));
 	g_assert_no_error(error);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
-	              puts + 4);
+	              puts + 5);
 	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
 	                   parser);
 	relates = json_object_get_object_member(body, "m.relates_to");
@@ -727,6 +749,176 @@ test_attachment_stripped(void)
 	                     "holiday"));
 	g_assert_null(lattice_chat_controller_get_last_failed(controller));
 	g_unlink(path);
+	fixture_clear(&f);
+}
+
+/*
+ * A voice message: an Ogg recording uploaded as audio/ogg and sent with the
+ * MSC3245 marker, the MSC1767 audio block (duration, waveform) and
+ * info.duration; the local echo is a voice row; encrypted rooms send it
+ * encrypted; non-Ogg files and bad lengths or waveforms are refused before
+ * anything is queued.
+ */
+static void
+test_voice_message(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *not_ogg = NULL;
+	const guint16 waveform[] = { 0, 256, 1024, 512, 128 };
+	const guint16 too_loud[] = { 0, 2000 };
+	const MockRequest *upload;
+	JsonObject *body;
+	JsonArray *wave;
+	const guint16 *shown;
+	guint n = 0;
+	guint before;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = g_build_filename(g_get_tmp_dir(), "voice.ogg", NULL);
+	g_assert_true(g_file_set_contents(path, "OggS\0\2fake opus pages", 22, NULL));
+	not_ogg = g_build_filename(g_get_tmp_dir(), "voice.wav", NULL);
+	g_assert_true(g_file_set_contents(not_ogg, "RIFF....WAVE", -1, NULL));
+
+	/* refusals first: nothing queued, nothing uploaded */
+	before = g_list_model_get_n_items(G_LIST_MODEL(lattice_chat_controller_get_timeline(controller)));
+	g_assert_false(lattice_chat_controller_send_voice(controller, not_ogg, 3000, NULL, 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_voice(controller, path, 0, NULL, 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_voice(controller, path, LATTICE_VOICE_MAX_DURATION_MS + 1, NULL, 0,
+	                                                  &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_voice(controller, path, 3000, too_loud, 2, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(lattice_chat_controller_get_timeline(controller))), ==,
+	                 before);
+	g_assert_cmpuint(f.th->uploads, ==, 0);
+
+	/* the voice message */
+	g_assert_true(lattice_chat_controller_send_voice(controller, path, 12345, waveform, G_N_ELEMENTS(waveform),
+	                                                 &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(f.th->uploads == 1);
+	upload = mock_homeserver_last(f.th->mock, "/_matrix/media/v3/upload");
+	g_assert_cmpstr(upload->content_type, ==, "audio/ogg");
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.audio");
+	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/up1");
+	g_assert_true(json_object_has_member(body, "org.matrix.msc3245.voice"));
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(body, "info"), "duration"), ==, 12345);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "info"), "mimetype"), ==,
+	                "audio/ogg");
+	wave = json_object_get_array_member(json_object_get_object_member(body, "org.matrix.msc1767.audio"),
+	                                    "waveform");
+	g_assert_cmpuint(json_array_get_length(wave), ==, 5);
+	g_assert_cmpint(json_array_get_int_element(wave, 2), ==, 1024);
+
+	/* the row is a voice message with its waveform */
+	{
+		GListModel *items = G_LIST_MODEL(lattice_chat_controller_get_timeline(controller));
+		g_autoptr(LatticeTimelineItem) last = g_list_model_get_item(items, g_list_model_get_n_items(items) - 1);
+
+		g_assert_cmpint(lattice_timeline_item_get_kind(last), ==, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+		g_assert_true(lattice_timeline_item_get_is_voice(last));
+		g_assert_cmpint(lattice_timeline_item_get_audio_duration(last), ==, 12345);
+		shown = lattice_timeline_item_get_waveform(last, &n);
+		g_assert_cmpuint(n, ==, 5);
+		g_assert_cmpuint(shown[3], ==, 512);
+	}
+
+	/* an encrypted room: the upload is ciphertext, the event m.room.encrypted */
+	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
+	g_assert_true(lattice_chat_controller_send_voice(controller, path, 2000, waveform, G_N_ELEMENTS(waveform),
+	                                                 &error));
+	TH_WAIT_UNTIL(f.th->uploads == 2);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.encrypted/") == 1);
+	g_assert_null(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/")->body,
+	                     "msc3245"));
+	g_assert_null(lattice_chat_controller_get_last_failed(controller));
+	g_unlink(path);
+	g_unlink(not_ogg);
+	fixture_clear(&f);
+}
+
+/*
+ * URL previews (security.url_previews): off by default, nothing is asked;
+ * on, the first link of a message in an unencrypted room is previewed
+ * once (a second message with the same link reuses it), its strings
+ * cleaned and the image kept as mxc:// only; never in an encrypted room,
+ * never for a matrix.to permalink.
+ */
+#define PREVIEW_PATH "/_matrix/client/v1/media/preview_url"
+#define LINK_MSG(room, id, ts, body) \
+	"\"" room "\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\"," \
+	"\"event_id\":\"" id "\",\"origin_server_ts\":" ts ",\"content\":{\"msgtype\":\"m.text\",\"body\":\"" body "\"}}]}}"
+
+static void
+test_url_preview(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	LatticeUrlPreview *preview;
+
+	fixture_init(&f);
+	mock_homeserver_add_response(f.th->mock, "GET", PREVIEW_PATH, 200,
+	                             "{\"og:title\":\"Lattice\\n\\u0007 release notes\",\"og:description\":\"What is new\","
+	                             "\"og:site_name\":\"example.org\",\"og:image\":\"mxc://example.org/thumb\","
+	                             "\"og:image:width\":640,\"og:image:height\":320}", NULL, NULL);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+
+	/* off (the default): nothing is asked */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p1\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link1", "9000", "see https://example.org/notes") "}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN) && lattice_timeline_model_lookup(timeline, "$link1", NULL) != NULL);
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 0);
+	g_assert_null(lattice_timeline_item_get_url_preview(lattice_timeline_model_lookup(timeline, "$link1", NULL)));
+
+	/* on: one request, the row gets the cleaned preview */
+	g_assert_true(lattice_config_needs_confirmation(f.config, "security.url_previews", "true"));
+	g_assert_true(lattice_config_set_boolean(f.config, "security.url_previews", TRUE, &error));
+	g_assert_no_error(error);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p2\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link2", "9100", "again https://example.org/notes and https://other.example") "}}}");
+	TH_WAIT_UNTIL((item = lattice_timeline_model_lookup(timeline, "$link2", NULL)) != NULL &&
+	              lattice_timeline_item_get_url_preview(item) != NULL);
+	preview = lattice_timeline_item_get_url_preview(item);
+	g_assert_cmpstr(lattice_url_preview_get_url(preview), ==, "https://example.org/notes");
+	g_assert_cmpstr(lattice_url_preview_get_title(preview), ==, "Lattice release notes");
+	g_assert_cmpstr(lattice_url_preview_get_description(preview), ==, "What is new");
+	g_assert_cmpstr(lattice_url_preview_get_site_name(preview), ==, "example.org");
+	g_assert_cmpstr(lattice_url_preview_get_image_mxc(preview), ==, "mxc://example.org/thumb");
+	g_assert_cmpint(lattice_url_preview_get_image_width(preview), ==, 640);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 1);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "GET", PREVIEW_PATH)->query, "example.org%2Fnotes"));
+
+	/* the same link again: no second request */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p3\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link3", "9200", "https://example.org/notes") "}}}");
+	TH_WAIT_UNTIL((item = lattice_timeline_model_lookup(timeline, "$link3", NULL)) != NULL &&
+	              lattice_timeline_item_get_url_preview(item) != NULL);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 1);
+
+	/* never in an encrypted room, never for a permalink */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p4\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link4", "9300", "https://matrix.to/#/@bob:mock.test") ","
+	             LINK_MSG(ENC_ROOM, "$link5", "9301", "https://secret.example/page") "}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN) && lattice_timeline_model_lookup(timeline, "$link4", NULL) != NULL);
+	th_spin(100);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 1);
 	fixture_clear(&f);
 }
 
@@ -1120,6 +1312,8 @@ main(
 	g_test_add_func("/bridge/failed-send", test_failed_send);
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
+	g_test_add_func("/bridge/voice-message", test_voice_message);
+	g_test_add_func("/bridge/url-preview", test_url_preview);
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
 	g_test_add_func("/bridge/notifications", test_notifications);
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
