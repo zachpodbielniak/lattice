@@ -202,6 +202,13 @@ typedef struct _LatticeEventData LatticeEventData;
  * @verification_detail: (nullable): one line of plain text explaining
  *   @verification (why decryption failed, which device sent it)
  * @geo_uri: (nullable): for LOCATION rows, the `geo:` URI (validated)
+ * @mentions: (nullable) (array zero-terminated=1): outgoing messages:
+ *   the user ids for `m.mentions` (pills); %NULL for none
+ * @voice: an AUDIO row that is a voice message (MSC3245)
+ * @audio_duration_ms: audio duration in milliseconds, 0 unknown
+ * @waveform: (nullable) (array length=n_waveform): voice messages: the
+ *   waveform, samples 0..1024
+ * @n_waveform: samples in @waveform (at most 1024)
  *
  * One event as the timeline model takes it: plain data with no
  * matrix-glib type in it, so the model is testable on its own.  The
@@ -233,6 +240,11 @@ struct _LatticeEventData
 	LatticeVerification       verification;
 	gchar                    *verification_detail;
 	gchar                    *geo_uri;
+	gchar                   **mentions;
+	gboolean                  voice;
+	gint64                    audio_duration_ms;
+	guint16                  *waveform;
+	guint                     n_waveform;
 };
 
 GType
@@ -314,6 +326,20 @@ void
 lattice_event_data_set_verification_detail(
 	LatticeEventData *data,
 	const gchar      *detail
+);
+
+void
+lattice_event_data_set_mentions(
+	LatticeEventData    *data,
+	const gchar * const *user_ids
+);
+
+void
+lattice_event_data_set_voice(
+	LatticeEventData *data,
+	gint64            duration_ms,
+	const guint16    *waveform,
+	guint             n_waveform
 );
 
 void

@@ -430,6 +430,32 @@ spell_underline(
 	}
 }
 
+/* Mentions on the composer line drawn as pills, as they will be sent. */
+static void
+draw_pills(
+	LatticeTuiBackend *self,
+	gint               y,
+	gint               x,
+	gint               avail,
+	gint               skip
+){
+	const gchar *text = self->line->str;
+	gsize from = 0;
+	gsize start;
+	gsize end;
+
+	while (lattice_markdown_next_mention(text, from, &start, &end))
+	{
+		gint col = line_cols(text, text + start) - skip;
+		g_autofree gchar *id = g_strndup(text + start, end - start);
+
+		from = end;
+		if (col < 0 || col >= avail)
+			continue;
+		lattice_tui_draw_text(y, x + col, avail - col, id, A_BOLD, PAIR_MENTION);
+	}
+}
+
 gboolean
 lattice_tui_composer_key(
 	LatticeTuiBackend *self,
@@ -694,6 +720,7 @@ lattice_tui_composer_draw(
 		shown = g_string_free(g_steal_pointer(&visible), FALSE);
 	}
 	lattice_tui_draw_text(y, x + 1 + prompt_w, avail, shown, A_NORMAL, PAIR_COMPOSER);
+	draw_pills(self, y, x + 1 + prompt_w, avail, skip);
 	spell_underline(self, y, x + 1 + prompt_w, avail, skip);
 	return x + 1 + prompt_w + cursor_col - skip;
 }

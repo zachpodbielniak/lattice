@@ -812,6 +812,41 @@ on_key_pressed(
 	}
 }
 
+/*
+ * retag_pills:
+ *
+ * Every `@user:server` and `#alias:server` the library will send as a
+ * pill (lattice_markdown_next_mention()) is drawn as one while typing:
+ * a tinted, bold "lattice-pill" tag over the id.
+ */
+static void
+retag_pills(
+	LatticeGtkChat *chat
+){
+	GtkTextTag *tag;
+	GtkTextIter start;
+	GtkTextIter end;
+	g_autofree gchar *text = NULL;
+	gsize from = 0;
+	gsize s;
+	gsize e;
+
+	tag = gtk_text_tag_table_lookup(gtk_text_buffer_get_tag_table(chat->buffer), "lattice-pill");
+	if (tag == NULL)
+		tag = gtk_text_buffer_create_tag(chat->buffer, "lattice-pill", "background", "rgba(53,132,228,0.22)",
+		                                 "weight", PANGO_WEIGHT_BOLD, NULL);
+	gtk_text_buffer_get_bounds(chat->buffer, &start, &end);
+	gtk_text_buffer_remove_tag(chat->buffer, tag, &start, &end);
+	text = gtk_text_buffer_get_text(chat->buffer, &start, &end, FALSE);
+	while (lattice_markdown_next_mention(text, from, &s, &e))
+	{
+		gtk_text_buffer_get_iter_at_offset(chat->buffer, &start, (gint)g_utf8_pointer_to_offset(text, text + s));
+		gtk_text_buffer_get_iter_at_offset(chat->buffer, &end, (gint)g_utf8_pointer_to_offset(text, text + e));
+		gtk_text_buffer_apply_tag(chat->buffer, tag, &start, &end);
+		from = e;
+	}
+}
+
 static void
 on_buffer_changed(
 	GtkTextBuffer *buffer,
@@ -822,6 +857,7 @@ on_buffer_changed(
 	chat = user_data;
 	if (chat->widgets_gone)
 		return;
+	retag_pills(chat);
 	gtk_widget_set_visible(chat->placeholder, gtk_text_buffer_get_char_count(buffer) == 0);
 	completion_update(chat);
 	/* typing notifications: debounced and gated by the library */

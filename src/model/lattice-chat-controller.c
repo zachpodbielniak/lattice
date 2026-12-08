@@ -60,6 +60,7 @@ struct _LatticeChatController
 	GListModel           *custom_emoji;        /* LatticeStickerPack: emoticons sent inline, or NULL */
 	guint64               upload_limit;        /* the server's m.upload.size, 0 unknown */
 	gboolean              compress_images;     /* media.compress_images: images may shrink */
+	GListModel           *members;             /* LatticeMember: names for pills, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
@@ -161,6 +162,7 @@ lattice_chat_controller_dispose(
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->custom_emoji);
+	g_clear_object(&self->members);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->dispose(object);
 }
 
@@ -544,6 +546,68 @@ render(
 		g_clear_pointer(formatted, g_free);
 		if (*body == NULL)
 			*body = g_strdup(text);
+	}
+}
+
+/*
+ * render_mentions:
+ *
+ * render() with pills: the room's members' ids become links with their
+ * display names as text, and every mentioned user id is returned for
+ * m.mentions.  Without Markdown the body goes out as typed; the ids it
+ * names are still mentions.
+ */
+static void
+render_mentions(
+	LatticeChatController  *self,
+	const gchar            *text,
+	gboolean                markdown,
+	gchar                 **body,
+	gchar                 **formatted,
+	gchar                ***mentions
+){
+	g_autoptr(GHashTable) names = NULL;
+	guint i;
+
+	*formatted = NULL;
+	*mentions = NULL;
+	names = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	for (i = 0; self->members != NULL && i < g_list_model_get_n_items(self->members); i++)
+	{
+		g_autoptr(LatticeMember) member = g_list_model_get_item(self->members, i);
+		const gchar *name = lattice_member_get_display_name(member);
+
+		if (name != NULL && *name != '\0' && lattice_member_get_user_id(member) != NULL)
+			g_hash_table_replace(names, g_strdup(lattice_member_get_user_id(member)), g_strdup(name));
+	}
+	if (markdown && lattice_markdown_render_mentions(text, names, body, formatted, mentions))
+		return;
+	g_clear_pointer(formatted, g_free);
+	if (*body == NULL)
+		*body = g_strdup(text);
+	if (*mentions == NULL)
+	{
+		/* plain text: the ids typed are the mentions */
+		GPtrArray *ids = g_ptr_array_new();
+		gsize from = 0;
+		gsize start;
+		gsize end;
+
+		while (lattice_markdown_next_mention(text, from, &start, &end))
+		{
+			gchar *id = g_strndup(text + start, end - start);
+			gboolean seen = FALSE;
+
+			from = end;
+			for (i = 0; i < ids->len; i++)
+				seen = seen || strcmp(ids->pdata[i], id) == 0;
+			if (id[0] == '@' && !seen)
+				g_ptr_array_add(ids, id);
+			else
+				g_free(id);
+		}
+		g_ptr_array_add(ids, NULL);
+		*mentions = (gchar **)g_ptr_array_free(ids, FALSE);
 	}
 }
 
@@ -1058,6 +1122,7 @@ lattice_chat_controller_send_text(
 	g_autofree gchar *reason = NULL;
 	g_autofree gchar *body = NULL;
 	g_autofree gchar *formatted = NULL;
+	g_auto(GStrv) mentions = NULL;
 	g_autoptr(LatticeEventData) data = NULL;
 	LatticeTimelineItemKind kind;
 	gboolean markdown;
@@ -1195,10 +1260,10 @@ lattice_chat_controller_send_text(
 	if (!shrug && !check_body(chosen, error))
 		return FALSE;
 
-	/* Markdown, then the shrug in front of both renderings */
+	/* Markdown with pills, then the shrug in front of both renderings */
 	if (*chosen != '\0')
 	{
-		render(chosen, markdown, &body, &formatted);
+		render_mentions(self, chosen, markdown, &body, &formatted, &mentions);
 		apply_custom_emoji(self, body, &formatted);
 	}
 	else
@@ -1222,6 +1287,7 @@ lattice_chat_controller_send_text(
 
 	data = own_event(self, kind);
 	lattice_event_data_set_body(data, body, formatted);
+	lattice_event_data_set_mentions(data, (const gchar * const *)mentions);
 	return queue_message(self, data, NULL, error);
 }
 
@@ -1774,6 +1840,26 @@ lattice_chat_controller_set_custom_emoji(
 	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
 	g_return_if_fail(packs == NULL || G_IS_LIST_MODEL(packs));
 	g_set_object(&self->custom_emoji, packs);
+}
+
+/**
+ * lattice_chat_controller_set_members:
+ * @self: a #LatticeChatController
+ * @members: (nullable): a #GListModel of #LatticeMember: the room's
+ *   members, kept up to date by its owner
+ *
+ * The names pills use: a `@user:server` typed (or completed) in the
+ * composer goes out as a matrix.to link with the member's display name
+ * and in `m.mentions`.  The app sets this when it makes the controller.
+ */
+void
+lattice_chat_controller_set_members(
+	LatticeChatController *self,
+	GListModel            *members
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(members == NULL || G_IS_LIST_MODEL(members));
+	g_set_object(&self->members, members);
 }
 
 /**

@@ -37,7 +37,7 @@
 | =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
 | =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT= |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
-| =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
+| =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_render_mentions()= (pills), =lattice_markdown_next_mention()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
 | =lattice-blurhash.h= | =src/render/= | BlurHash validate, decode, average colour, encode |
 | =lattice-emoji.h= | =src/render/= | the generated emoji table: lookup, shortcode expansion, search |
@@ -381,6 +381,8 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | Symbol | Notes |
 |--------+-------|
 | =lattice_markdown_render(markdown, body, formatted_body)= | =TRUE= when there is a =formatted_body=; both out parameters transfer full and optional; =formatted_body= nullable |
+| =lattice_markdown_render_mentions(markdown, names, body, formatted_body, mentions)= | the same with pills: users in =names= (id -> display name) are linked with their name as text; =mentions= (transfer full, zero-terminated) lists every linked user id once, in order |
+| =lattice_markdown_next_mention(text, from, &start, &end)= | the next =@user:server= / =#alias:server= exactly as it will be linked (byte offsets), for drawing pills in a composer |
 | =lattice_markdown_to_html(markdown)= | transfer full, nullable: =NULL= for plain text |
 | =LATTICE_MARKDOWN_FORMAT= / =LATTICE_MARKDOWN_MAX_INPUT= | ="org.matrix.custom.html"= / 256 KiB |
 
@@ -566,7 +568,7 @@ Final, live =GObject= per poll (MSC3381), made by its source (the sync bridge fr
 
 * lattice-location.h — LatticeLocation and LatticeLiveLocation
 
-=LatticeLocation= (final, immutable): =lattice_location_new(lat, lon, uncertainty, description, error)=, =_new_from_geo_uri(uri, description, error)= (matrix-glib's strict parser), =_parse_coordinates(text, description, error)= ("lat,lon", "lat lon" or a =geo:= URI; range-checked; =LATTICE_ERROR_INVALID=); getters =latitude=, =longitude=, =uncertainty= (-1 when unknown), =description= (cleaned); =dup_geo_uri()=, =dup_map_url()= (OpenStreetMap, https; never fetched by lattice), =format_coordinates()=, =describe()=. =lattice_timeline_item_get_location()= is a LOCATION row's (only for a valid URI); =lattice_event_data_set_geo_uri()= / =LatticeEventData:geo_uri= carry it.
+=LatticeLocation= (final, immutable): =lattice_location_new(lat, lon, uncertainty, description, error)=, =_new_from_geo_uri(uri, description, error)= (matrix-glib's strict parser), =_parse_coordinates(text, description, error)= ("lat,lon", "lat lon" or a =geo:= URI; range-checked; =LATTICE_ERROR_INVALID=); getters =latitude=, =longitude=, =uncertainty= (-1 when unknown), =description= (cleaned); =dup_geo_uri()=, =dup_map_url()= (OpenStreetMap, https; never fetched by lattice), =format_coordinates()=, =describe()=. =lattice_timeline_item_get_location()= is a LOCATION row's (only for a valid URI); =lattice_event_data_set_geo_uri()= / =LatticeEventData:geo_uri= carry it. =lattice_event_data_set_mentions()= (=mentions=: outgoing =m.mentions.user_ids=) and =lattice_event_data_set_voice()= (=voice=, =audio_duration_ms=, =waveform= / =n_waveform=) are the newest fields.
 
 =LatticeLiveLocation= (final, live): =lattice_live_location_new(share_id, user_id, display_name, description, started_ms, duration_ms, own)=, getters =share_id=, =user_id=, =display_name=, =description=, =started=, =expires=, =own=, =location= (property, notified), =updated=; =_set_position(location, updated_ms)= (older positions ignored), =_is_live_at(now)=, =_describe(now)=. =lattice_app_get_live_locations(room_id)= (and =lattice_account_get_live_locations()=, =lattice_demo_source_get_live_locations()=) is a room's running shares. =LatticeLocationAction= (=SHARE=, =START_LIVE=, =UPDATE_LIVE=, =STOP_LIVE=) is the first argument of =LatticeChatController::location=; =LATTICE_LIVE_LOCATION_MAX_MS= (24 h), =LATTICE_LOCATION_MAX_INPUT=, =LATTICE_LOCATION_MAP_ZOOM= are the limits.
 
@@ -586,6 +588,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =_can_reply(item)= / =_can_edit(item)= / =_can_redact(item)= | menu decisions |
 | =_get_last_editable()= / =_get_last_failed()= | transfer none, nullable |
 | =_update_completion(completion)= | offers exactly the commands this controller runs, and its custom emoji |
+| =_set_members(members)= | the room's =LatticeMember= list (set by the app): names for pills; sends carry =LatticeEventData.mentions= for =m.mentions= |
 | =_set_custom_emoji(packs)= / =_get_custom_emoji()= | the room's image packs (set by the account or the demo on attach): =:shortcode:= naming one of their emoji is sent as =<img data-mx-emoticon>= in the formatted body, the body keeps the shortcode |
 | =_set_upload_limit(bytes)= / =_get_upload_limit()= | the server's =m.upload.size= (set by the account): =send_attachment()= and =send_sticker()= of a local image refuse larger files with =LATTICE_ERROR_TOO_LARGE= before queueing (an image =media.compress_images= may shrink is checked again after preparing) |
 | =_get_room_id()=, =_get_timeline()=, =_get_markdown()= / =_set_markdown()=, =_get_encrypted()= / =_set_encrypted()=, =_get_reply_to()=, =_get_editing()=, =_set_own_name(name)= | |

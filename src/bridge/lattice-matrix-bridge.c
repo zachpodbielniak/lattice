@@ -2695,7 +2695,79 @@ thread_content(
 	return content;
 }
 
-/* Sends a message: the matrix echo is mapped to @txn while the call runs. */
+/*
+ * mention_content:
+ *
+ * The content of a text, emote or notice that mentions users (pills):
+ * the same body, formatting, reply or thread relation matrix-glib would
+ * build, plus `m.mentions.user_ids` (the replied-to sender included, as
+ * the specification asks for replies).
+ */
+static JsonObject *
+mention_content(
+	RoomBridge             *rb,
+	const LatticeEventData *data,
+	const gchar            *body
+){
+	const gchar *msgtype;
+	JsonObject *content;
+	JsonObject *mentions;
+	JsonArray *users;
+	g_autoptr(GPtrArray) ids = g_ptr_array_new();
+	guint i;
+	guint j;
+
+	msgtype = data->kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE ? "m.emote"
+	        : data->kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE ? "m.notice" : "m.text";
+	if (data->thread_root != NULL)
+		content = thread_content(msgtype, body, data->formatted_body, data->thread_root, data->reply_to);
+	else if (data->reply_to != NULL)
+		content = reply_content(msgtype, body, data->formatted_body, data->reply_to);
+	else
+	{
+		content = json_object_new();
+		json_object_set_string_member(content, "msgtype", msgtype);
+		json_object_set_string_member(content, "body", body);
+		if (data->formatted_body != NULL)
+		{
+			json_object_set_string_member(content, "format", LATTICE_MARKDOWN_FORMAT);
+			json_object_set_string_member(content, "formatted_body", data->formatted_body);
+		}
+	}
+
+	/* the users named, valid ids only, each once; the replied-to sender too */
+	for (i = 0; data->mentions != NULL && data->mentions[i] != NULL; i++)
+		if (matrix_id_is_valid_user_id(data->mentions[i]))
+			g_ptr_array_add(ids, data->mentions[i]);
+	if (data->reply_to != NULL)
+	{
+		MatrixEvent *original = matrix_timeline_lookup_event(rb->mtimeline, data->reply_to);
+		const gchar *sender = (original != NULL) ? matrix_event_get_sender(original) : NULL;
+
+		if (sender != NULL && g_strcmp0(sender, own_user_id(rb->bridge)) != 0)
+			g_ptr_array_add(ids, (gpointer)sender);
+	}
+	users = json_array_new();
+	for (i = 0; i < ids->len; i++)
+	{
+		gboolean seen = FALSE;
+
+		for (j = 0; j < i; j++)
+			seen = seen || strcmp(ids->pdata[j], ids->pdata[i]) == 0;
+		if (!seen)
+			json_array_add_string_element(users, ids->pdata[i]);
+	}
+	mentions = json_object_new();
+	json_object_set_array_member(mentions, "user_ids", users);
+	json_object_set_object_member(content, "m.mentions", mentions);
+	return content;
+}
+
+/*
+ * send_message:
+ *
+ * Sends a message: the matrix echo is mapped to @txn while the call runs.
+ */
 static void
 send_message(
 	RoomBridge       *rb,
@@ -2710,8 +2782,17 @@ send_message(
 	body = (data->body != NULL) ? data->body : "";
 	g_free(self->sending_txn);
 	self->sending_txn = g_strdup(data->txn_id);
+	/* pills: matrix-glib's builders send an empty m.mentions */
+	if (data->mentions != NULL && data->mentions[0] != NULL &&
+	    (data->kind == LATTICE_TIMELINE_ITEM_KIND_TEXT || data->kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE ||
+	     data->kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE))
+	{
+		g_autoptr(JsonObject) content = mention_content(rb, data, body);
+
+		echo = matrix_room_send_event(rb->room, "m.room.message", content, &error);
+	}
 	/* a reply in a thread (from a thread controller) */
-	if (data->thread_root != NULL &&
+	else if (data->thread_root != NULL &&
 	    (data->kind == LATTICE_TIMELINE_ITEM_KIND_TEXT || data->kind == LATTICE_TIMELINE_ITEM_KIND_EMOTE ||
 	     data->kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE))
 	{
@@ -2731,15 +2812,21 @@ send_message(
 	{
 	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
 		if (data->reply_to != NULL)
-			echo = matrix_room_send_event(rb->room, "m.room.message",
-			                              reply_content("m.emote", body, data->formatted_body, data->reply_to), &error);
+		{
+			g_autoptr(JsonObject) content = reply_content("m.emote", body, data->formatted_body, data->reply_to);
+
+			echo = matrix_room_send_event(rb->room, "m.room.message", content, &error);
+		}
 		else
 			echo = matrix_room_send_emote(rb->room, body, data->formatted_body, &error);
 		break;
 	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
 		if (data->reply_to != NULL)
-			echo = matrix_room_send_event(rb->room, "m.room.message",
-			                              reply_content("m.notice", body, data->formatted_body, data->reply_to), &error);
+		{
+			g_autoptr(JsonObject) content = reply_content("m.notice", body, data->formatted_body, data->reply_to);
+
+			echo = matrix_room_send_event(rb->room, "m.room.message", content, &error);
+		}
 		else
 			echo = matrix_room_send_notice(rb->room, body, data->formatted_body, &error);
 		break;

@@ -37,6 +37,23 @@ lattice_markdown_render(
 	gchar       **formatted_body
 );
 
+gboolean
+lattice_markdown_render_mentions(
+	const gchar  *markdown,
+	GHashTable   *names,
+	gchar       **body,
+	gchar       **formatted_body,
+	gchar      ***mentions
+);
+
+gboolean
+lattice_markdown_next_mention(
+	const gchar *text,
+	gsize        from,
+	gsize       *start,
+	gsize       *end
+);
+
 gchar *
 lattice_markdown_to_html(
 	const gchar *markdown

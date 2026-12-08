@@ -907,6 +907,7 @@ lattice_app_get_chat_controller(
 	if (timeline == NULL)
 		return NULL;
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
+	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
 	else if (account != NULL)
@@ -1077,6 +1078,7 @@ lattice_app_get_thread_controller(
 		return controller;
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
 	lattice_chat_controller_set_thread_root(controller, root_id);
+	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
 	else if (account != NULL)

@@ -104,6 +104,22 @@ G_DEFINE_FINAL_TYPE(LatticeDemoSource, lattice_demo_source, G_TYPE_OBJECT)
  * An event from @who.  @markdown, when given, is rendered the way the
  * sender's client would have (body plus formatted_body).
  */
+/* The demo users' display names, for pills. */
+static GHashTable *
+demo_names(void)
+{
+	static const DemoUser *const everyone[] = {
+		&user_you, &user_alice, &user_bob, &user_carol, &user_dana, &user_ci, &user_eve, NULL
+	};
+	GHashTable *names;
+	guint i;
+
+	names = g_hash_table_new(g_str_hash, g_str_equal);
+	for (i = 0; everyone[i] != NULL; i++)
+		g_hash_table_insert(names, (gpointer)everyone[i]->id, (gpointer)everyone[i]->name);
+	return names;
+}
+
 static LatticeEventData *
 message(
 	const gchar             *event_id,
@@ -121,8 +137,11 @@ message(
 	{
 		g_autofree gchar *body = NULL;
 		g_autofree gchar *formatted = NULL;
+		g_auto(GStrv) mentions = NULL;
+		g_autoptr(GHashTable) names = demo_names();
 
-		if (!lattice_markdown_render(markdown, &body, &formatted))
+		/* the demo's people are pills with their names, as a real sender's client sends them */
+		if (!lattice_markdown_render_mentions(markdown, names, &body, &formatted, &mentions))
 			g_clear_pointer(&formatted, g_free);
 		lattice_event_data_set_body(data, body != NULL ? body : markdown, formatted);
 	}
@@ -369,7 +388,8 @@ fill_showcase(
 	post(tl, data);
 
 	post(tl, message("$dev-11", &user_you, today + span * 40 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	                 "Looks great \xf0\x9f\x8e\x89 Can someone share the release tarball?", TRUE));
+	                 "Looks great \xf0\x9f\x8e\x89 @alice:lattice.demo can you share the release tarball "
+	                 "in #releases:lattice.demo?", TRUE));
 	react(tl, "$r-10", "$dev-11", &user_alice, "\xe2\x9d\xa4\xef\xb8\x8f", today + span * 41 / 100);
 
 	data = message("$dev-12", &user_alice, today + span * 50 / 100, LATTICE_TIMELINE_ITEM_KIND_FILE, NULL, TRUE);

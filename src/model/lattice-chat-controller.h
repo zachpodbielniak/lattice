@@ -224,6 +224,12 @@ lattice_chat_controller_set_custom_emoji(
 	GListModel            *packs
 );
 
+void
+lattice_chat_controller_set_members(
+	LatticeChatController *self,
+	GListModel            *members
+);
+
 GListModel *
 lattice_chat_controller_get_custom_emoji(
 	LatticeChatController *self

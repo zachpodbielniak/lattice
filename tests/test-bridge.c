@@ -512,11 +512,33 @@ test_outgoing(void)
 	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.emote");
 	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "waves back");
 
+	/* a pill: the member's name as the link text, the id in m.mentions */
+	g_assert_true(lattice_chat_controller_send_text(controller, "ping @bob:mock.test and @nobody:mock.test",
+	                                                NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 3);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "ping @bob:mock.test and @nobody:mock.test");
+	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"),
+	                        "<a href=\"https://matrix.to/#/@bob:mock.test\">Bob</a>"));
+	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"),
+	                        "<a href=\"https://matrix.to/#/@nobody:mock.test\">@nobody:mock.test</a>"));
+	{
+		JsonArray *users = json_object_get_array_member(json_object_get_object_member(body, "m.mentions"),
+		                                                "user_ids");
+
+		g_assert_cmpuint(json_array_get_length(users), ==, 2);
+		g_assert_cmpstr(json_array_get_string_element(users, 0), ==, "@bob:mock.test");
+		g_assert_cmpstr(json_array_get_string_element(users, 1), ==, "@nobody:mock.test");
+	}
+
 	/* a reply */
 	g_assert_true(lattice_chat_controller_set_reply_to(controller, "$t1"));
 	g_assert_true(lattice_chat_controller_send_text(controller, "agreed", NULL, &error));
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
-	              puts + 3);
+	              puts + 4);
 	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
 	                   parser);
 	relates = json_object_get_object_member(body, "m.relates_to");
@@ -527,7 +549,7 @@ test_outgoing(void)
 	g_assert_true(lattice_chat_controller_edit(controller, sent_id, "hello *again*", &error));
 	g_assert_no_error(error);
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
-	              puts + 4);
+	              puts + 5);
 	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
 	                   parser);
 	relates = json_object_get_object_member(body, "m.relates_to");

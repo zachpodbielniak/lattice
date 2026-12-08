@@ -116,6 +116,47 @@ test_mentions(void)
 	g_assert_false(lattice_markdown_render("@alice: hi and @ :x", &body, &html));
 }
 
+/* Pills: display names as link text, m.mentions, the ranges a composer draws. */
+static void
+test_pills(void)
+{
+	g_autoptr(GHashTable) names = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *html = NULL;
+	g_auto(GStrv) mentions = NULL;
+	gsize start;
+	gsize end;
+
+	g_hash_table_insert(names, "@alice:example.org", "Alice <Liddell>");
+	g_assert_true(lattice_markdown_render_mentions("hi @alice:example.org, @alice:example.org and @bob:example.org "
+	                                               "in #room:example.org `@carol:example.org`",
+	                                               names, &body, &html, &mentions));
+	g_assert_nonnull(strstr(html, "<a href=\"https://matrix.to/#/@alice:example.org\">Alice &lt;Liddell&gt;</a>"));
+	g_assert_nonnull(strstr(html, "<a href=\"https://matrix.to/#/@bob:example.org\">@bob:example.org</a>"));
+	g_assert_nonnull(strstr(html, "<a href=\"https://matrix.to/#/#room:example.org\">#room:example.org</a>"));
+	g_assert_nonnull(strstr(html, "<code>@carol:example.org</code>"));
+	g_assert_cmpuint(g_strv_length(mentions), ==, 2);
+	g_assert_cmpstr(mentions[0], ==, "@alice:example.org");
+	g_assert_cmpstr(mentions[1], ==, "@bob:example.org");
+	g_assert_cmpstr(body, ==, "hi @alice:example.org, @alice:example.org and @bob:example.org in "
+	                          "#room:example.org `@carol:example.org`");
+	g_clear_pointer(&mentions, g_strfreev);
+
+	/* nothing to mention: an empty list */
+	g_assert_false(lattice_markdown_render_mentions("plain words", NULL, NULL, NULL, &mentions));
+	g_assert_cmpuint(g_strv_length(mentions), ==, 0);
+
+	/* the ranges a composer draws as pills */
+	g_assert_true(lattice_markdown_next_mention("see @alice:example.org.", 0, &start, &end));
+	g_assert_cmpuint(start, ==, 4);
+	g_assert_cmpuint(end, ==, 22);
+	g_assert_false(lattice_markdown_next_mention("see @alice:example.org.", end, &start, &end));
+	g_assert_false(lattice_markdown_next_mention("mail@example.org", 0, &start, &end));
+	g_assert_false(lattice_markdown_next_mention("@:", 0, &start, &end));
+	g_assert_false(lattice_markdown_next_mention(NULL, 0, &start, &end));
+	g_assert_false(lattice_markdown_next_mention("x", 9, &start, &end));
+}
+
 static void
 test_links_and_images(void)
 {
@@ -187,6 +228,7 @@ main(
 	g_test_add_func("/markdown/emphasis-code", test_emphasis_and_code);
 	g_test_add_func("/markdown/raw-html", test_raw_html_escaped);
 	g_test_add_func("/markdown/mentions", test_mentions);
+	g_test_add_func("/markdown/pills", test_pills);
 	g_test_add_func("/markdown/links-images", test_links_and_images);
 	g_test_add_func("/markdown/hostile", test_hostile_input);
 	return g_test_run();
