@@ -370,14 +370,50 @@ wrap_with_preview(
  * The camera (the chosen device, else autovideosrc) with a preview for
  * the local tile.  NULL when an element is missing.
  */
+/*
+ * test_sources:
+ *
+ * LATTICE_CALL_TEST_SOURCES=1 (interop and manual tests on a developer's
+ * machine only): a real call that never opens the microphone or camera
+ * and plays nothing on the speakers: a silent test tone, a moving test
+ * pattern, and remote audio to a fakesink.  Remote video still reaches
+ * the tiles.
+ */
+static gboolean
+test_sources(void)
+{
+	return g_strcmp0(g_getenv("LATTICE_CALL_TEST_SOURCES"), "1") == 0;
+}
+
+/* The sink factory under test_sources(): audio to nowhere, the rest default. */
+static GstElement *
+test_sink_factory(
+	MatrixRtcParticipant *participant,
+	MatrixRtcMediaKind    kind,
+	gpointer              user_data
+){
+	(void)participant;
+	(void)user_data;
+	if (kind != MATRIX_RTC_MEDIA_KIND_AUDIO)
+		return NULL;
+	return gst_element_factory_make("fakesink", NULL);
+}
+
 static GstElement *
 make_camera(
 	LatticeCallRtc *self
 ){
 	GstElement *source;
 
-	source = (self->video_device != NULL) ? gst_device_create_element(self->video_device, NULL)
-	                                      : gst_element_factory_make("autovideosrc", NULL);
+	if (test_sources())
+	{
+		source = gst_element_factory_make("videotestsrc", NULL);
+		if (source != NULL)
+			g_object_set(source, "is-live", TRUE, "pattern", 18 /* ball */, NULL);
+	}
+	else
+		source = (self->video_device != NULL) ? gst_device_create_element(self->video_device, NULL)
+		                                      : gst_element_factory_make("autovideosrc", NULL);
 	return wrap_with_preview(self, source, "lattice-camera", PREVIEW_WIDTH, on_preview_sample);
 }
 
@@ -1119,7 +1155,19 @@ lattice_call_rtc_join(
 	{
 		g_autoptr(GError) error = NULL;
 
-		if (self->audio_device != NULL && !matrix_rtc_call_set_audio_device(self->rtc, self->audio_device, &error))
+		if (test_sources())
+		{
+			GstElement *tone = gst_element_factory_make("audiotestsrc", NULL);
+
+			if (tone != NULL)
+			{
+				g_object_set(tone, "is-live", TRUE, "volume", 0.0, NULL);
+				matrix_rtc_call_set_audio_source(self->rtc, tone);
+			}
+			matrix_rtc_call_set_sink_factory(self->rtc, test_sink_factory, NULL, NULL);
+		}
+		else if (self->audio_device != NULL &&
+		         !matrix_rtc_call_set_audio_device(self->rtc, self->audio_device, &error))
 			g_message("call: microphone: %s", error->message);
 		if (intent == LATTICE_CALL_INTENT_VIDEO)
 		{

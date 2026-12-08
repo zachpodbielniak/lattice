@@ -62,7 +62,7 @@ A shared screen has its own frame slot on the participant, filled and checked th
 
 ** Toggles and devices
 
-=lattice_call_set_microphone_muted()=, =lattice_call_set_camera_enabled()= (a video call only; a voice call has no camera track at all).  =lattice_call_get_microphones()= / =_get_cameras()= list devices through a =GstDeviceMonitor= on first use (listing probes, it opens nothing); =lattice_call_select_device()= uses one from the next join (matrix-glib builds the capture pipeline when it connects) and frontends store the choice in =calls.audio_device= / =calls.video_device= (the device's name).
+=lattice_call_set_microphone_muted()=, =lattice_call_set_camera_enabled()= (a video call only; a voice call has no camera track at all).  =lattice_call_get_microphones()= / =_get_cameras()= list devices through a =GstDeviceMonitor= on first use (listing probes, it opens nothing); =lattice_call_select_device()= switches a joined call's track at once (matrix-glib swaps the source in the running pipeline) and is used from the join otherwise and frontends store the choice in =calls.audio_device= / =calls.video_device= (the device's name).
 
 ** Screen sharing
 
@@ -113,7 +113,9 @@ Incoming: a live =ring= that names our user id, from someone else, in a room who
 
 * Encryption
 
-A call in an end-to-end encrypted room is end-to-end encrypted: matrix-glib's key exchange sends our media key to every member device over Olm (never in clear), accepts keys only from Olm-authenticated devices with an active membership, rotates on joins and leaves, and LiveKit frame encryption (AES-GCM) protects every audio and video frame; the SFU forwards ciphertext.  Its rules and tests: =deps/matrix-glib/docs/rtc/index.org= ("Media key exchange").  Device trust for media keys is matrix-glib's default, cross-signed or verified (MSC4153's "exclude insecure devices").
+A call in an end-to-end encrypted room is end-to-end encrypted: matrix-glib's key exchange sends our media key to every member device over Olm (never in clear), accepts keys only from Olm-authenticated devices with an active membership, rotates on joins and leaves, and LiveKit frame encryption (AES-GCM) protects every audio and video frame; the SFU forwards ciphertext.  Its rules and tests: =deps/matrix-glib/docs/rtc/index.org= ("Media key exchange").  Device trust for media keys follows =security.share_keys_with=, the same devices that get the room's message keys (matrix-glib takes it from the crypto machine's policy when the call is made): =verified= (the default) exchanges media keys only with verified devices, =cross_signed= also with devices their owner cross-signed, =all= with every device that is not blocked.  A call is never looser, nor stricter, than the messages in its room.  A device left out neither gets our key nor has its key accepted, so neither side sees the other's media.
+
+Element Call, run standalone (its own sign-in, not inside Element Web), signs in as a device that is never cross-signed and cannot verify; with the default policy lattice exchanges no media keys with it, and each side sees the other in the call but no picture or sound.  Inside Element Web, Element Call uses the Element Web device, which verification covers.  To talk to a standalone Element Call device, =security.share_keys_with: all= (a security option: the frontends ask first).
 
 This session can encrypt a call only when its end-to-end encryption is fully up (=LATTICE_CRYPTO_STATE_READY=: the crypto machine started and our device keys are on the server, so others can send us their media keys).  The gate, in =lattice_call_check_join()=:
 
@@ -182,12 +184,32 @@ The mock SFU sends only what a media-off join needs; matrix-glib's own suites co
 
 =make gui-smoke= also renders the demo's call view headless and checks four tiles, three of them drawing test-pattern video (=CALLS=1=), and the screen share stage drawing Carol's shared screen; =make tui-smoke= answers a demo ring, mutes, shares the screen (the demo pattern) and hangs up.
 
+* Interoperability
+
+On 2026-12-08 lattice v0.20.2 (matrix-glib v0.10.2) called Element Call over real servers, all on 127.0.0.1: Synapse 1.166 (=interop.test=, MSC4140 delayed events, MSC4143 =rtc_foci= in its client =.well-known=), LiveKit server v1.13.11, Element's =lk-jwt-service= (image of 2026-11-11) and Element Call v0.30.1 standalone.  Erin used the terminal frontend with =LATTICE_CALL_TEST_SOURCES=1= (below); Bob used Element Call in a browser with no camera or microphone.  The room, "Erin and Bob", is end-to-end encrypted.
+
+| Checked | Result |
+|---------+--------|
+| transport discovery | =rtc_foci= from the client =.well-known=, the JWT service's legacy =/sfu/get= with an OpenID token: a LiveKit token for the room |
+| joining | erin's membership and delayed leave published; LiveKit "participant active"; Opus audio and VP8 640x480 camera tracks published |
+| the other side | Element Call lists erin and bob; lattice shows "bob joined the call" |
+| media keys | with =share_keys_with: verified= none exchanged with Bob's standalone Element Call device (logged as excluded by the trust policy); with =all= exchanged both ways |
+| media | Element Call decodes erin's frame-encrypted VP8 (480x240 after LiveKit's simulcast layer choice; the =videotestsrc= ball on screen) and plays her audio track |
+| token refresh mid-call | one delayed-leave restart failed on an expired access token; the client refreshed it and the next restart (4 s later, well inside the 18 s delay) succeeded |
+
+Not run: Element Call publishing media to lattice; a second SFU; screen sharing to Element Call.
+
+The environment needs one addition for =lk-jwt-service=: it checks the OpenID token over the federation API, =https://<server_name>:8448/_matrix/federation/v1/openid/userinfo=, not through =LIVEKIT_CS_API_URL_OVERRIDES=.  For a loopback test server the container maps =interop.test= to 127.0.0.1 (=--add-host=), a TLS hop on 127.0.0.1:8448 forwards to Synapse, and the hop's leaf certificate is signed by a throwaway CA that is the only CA mounted into the container.  A self-signed leaf alone is refused (rustls: =CaUsedAsEndEntity=).
+
+** =LATTICE_CALL_TEST_SOURCES=
+
+=LATTICE_CALL_TEST_SOURCES=1= in the environment replaces the microphone with a silent =audiotestsrc=, the camera with =videotestsrc= (a moving ball) and every remote audio sink with a =fakesink=: a real call that opens no device and plays nothing, for interoperability runs and manual tests on a developer's machine.  Any other value, or none, uses the configured devices.
+
 * Limitations
 
-- Interoperability with a real LiveKit SFU and Element Call is matrix-glib's (see its "Interoperability" section: the protobuf codec and frame cryptor were written from published definitions and not exchanged with a real SFU).
+- Interoperability was run once against real servers (see "Interoperability"), lattice publishing and Element Call receiving; Element Call publishing to lattice was not run (no capture device in that browser).
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
-- A device chosen during a call applies from the next join.
 - The camera stays open while muted in a video call (see Privacy).
-- No picture-in-picture, no call history beyond the timeline rows.
+- No call history beyond the timeline rows.
 - Screen sharing: one screen or window, video only (no shared-screen audio is sent; a remote one plays); the stage shows one presenter (another's share before ours); a terminal cannot show a shared screen. A share from a real desktop was not run here (the portal and =pipewiresrc= path is tested against a fake portal; the publishing path in matrix-glib with =videotestsrc=).
 - Only the active account's incoming calls raise the prompt.

@@ -142,7 +142,7 @@ Measured against a real Synapse on loopback, a fresh sign-in, the store on btrfs
 | 150 unencrypted rooms × 25 messages | 2.5 s / 109 s / 108 s | 0.56 s / 1.4 s / 0.15 s |
 | 300 encrypted rooms × 25 messages | 3.1 s / 221 s / 219 s | 0.54 s / 2.6 s / 0.15 s |
 
-The remaining 150 ms stall is creating the new account's store (orm-glib's migrator commits each schema migration on its own), once per sign-in.
+The remaining stall was creating the new account's store, once per sign-in: orm-glib's migrator committed each schema migration on its own (150 ms).  From matrix-glib v0.10.1 (orm-glib v0.3.0) the pending migrations apply in one transaction, 44 ms on the same disk; a failure still rolls them all back.
 
 ** A message from the composer
 
