@@ -368,6 +368,24 @@ lattice_security_center_get_restored_keys(
 	LatticeSecurityCenter *self
 );
 
+gboolean
+lattice_security_center_cancel_restore(
+	LatticeSecurityCenter *self
+);
+
+gboolean
+lattice_security_center_is_restoring(
+	LatticeSecurityCenter *self
+);
+
+gdouble
+lattice_security_center_get_restore_progress(
+	LatticeSecurityCenter *self,
+	guint                 *total,
+	guint                 *imported,
+	guint                 *failed
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_SECURITY_CENTER_H */

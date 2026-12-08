@@ -1,0 +1,111 @@
+----- after: Escape E
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter
+            Security & Privacy                                                                                 `sha256s
+▌ Lattice   This session is verified and your keys are backed up
+▌ You: Pus
+            This session    ✓ verified
+  Weekend   Session id      LATTICEDEMO
+  Dana Kim  Fingerprint     Wk3p Q7xN bL0v Yc2s 8eR4 tJmA 9hFd G5uK 1oPz XiV6 nB0                             ───────
+            Recovery        set up (X resets it)
+  Alice Ch  Key backup      on: new keys are backed up, encrypted
+  You: Voi  Offline keys    On: room keys keep arriving while no session is online (rotated weekly)
+
+  Matrix H  Sessions (3)
+  Eve Nova  ▶ ✓ lattice on this computer  LATTICEDEMO · this session
+              ✓ Phone  PHONE7QX2 · verified
+  Design s    ⚠ Old laptop  LAPTOPOLD · not verified
+  Eve Nova
+
+  GTK Deve
+  Eve Nova
+
+  Bob Mart
+  Bob Mart
+
+  Release
+  CI Bot:
+
+                                                                                                              /13.37770
+
+
+                                                                                                              runner
+
+
+            j/k · v verify · f fingerprint · B block · n rename · d sign out · u/p key/passphrase · R restor
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
+----- after: R
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter
+            Security & Privacy                                                                                 `sha256s
+▌ Lattice   This session is verified and your keys are backed up
+▌ You: Pus
+            This session    ✓ verified
+  Weekend   Session id      LATTICEDEMO
+  Dana Kim  Fingerprint     Wk3p Q7xN bL0v Yc2s 8eR4 tJmA 9hFd G5uK 1oPz XiV6 nB0                             ───────
+            Recovery        set up (X resets it)
+  Alice Ch  Key backup      on: new keys are backed up, encrypted
+  You: Voi  Restoring       [███·················]  13%  240 of 1840  (C cancels)
+            Offline keys    On: room keys keep arriving while no session is online (rotated weekly)
+  Matrix H
+  Eve Nova  Sessions (3)
+            ▶ ✓ lattice on this computer  LATTICEDEMO · this session
+  Design s    ✓ Phone  PHONE7QX2 · verified
+  Eve Nova    ⚠ Old laptop  LAPTOPOLD · not verified
+
+  GTK Deve
+  Eve Nova
+
+  Bob Mart
+  Bob Mart
+
+  Release
+  CI Bot:
+
+                                                                                                              /13.37770
+
+
+                                                                                                              runner
+
+            Restoring keys from backup: 240 of 1840
+            j/k · v verify · f fingerprint · B block · n rename · d sign out · u/p key/passphrase · R restor
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
+----- final
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter
+            Security & Privacy                                                                                 `sha256s
+▌ Lattice   This session is verified and your keys are backed up
+▌ You: Pus
+            This session    ✓ verified
+  Weekend   Session id      LATTICEDEMO
+  Dana Kim  Fingerprint     Wk3p Q7xN bL0v Yc2s 8eR4 tJmA 9hFd G5uK 1oPz XiV6 nB0                             ───────
+            Recovery        set up (X resets it)
+  Alice Ch  Key backup      on: new keys are backed up, encrypted
+  You: Voi  Restoring       [███·················]  13%  240 of 1840  (C cancels)
+            Offline keys    On: room keys keep arriving while no session is online (rotated weekly)
+  Matrix H
+  Eve Nova  Sessions (3)
+            ▶ ✓ lattice on this computer  LATTICEDEMO · this session
+  Design s    ✓ Phone  PHONE7QX2 · verified
+  Eve Nova    ⚠ Old laptop  LAPTOPOLD · not verified
+
+  GTK Deve
+  Eve Nova
+
+  Bob Mart
+  Bob Mart
+
+  Release
+  CI Bot:
+
+                                                                                                              /13.37770
+
+
+                                                                                                              runner
+
+            Restoring keys from backup: 240 of 1840
+            j/k · v verify · f fingerprint · B block · n rename · d sign out · u/p key/passphrase · R restor
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help

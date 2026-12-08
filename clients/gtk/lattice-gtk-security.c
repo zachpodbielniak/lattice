@@ -807,6 +807,11 @@ typedef struct
 	GListModel            *devices;
 	gulong                 items_id;
 	guint                  rebuild_id;
+	/* the key backup restore row, updated in place while a restore runs
+	 * (rebuilding the page per batch would reset focus and scrolling) */
+	GtkWidget             *restore_row;
+	GtkWidget             *restore_bar;
+	GtkWidget             *restore_spinner;
 } SecurityView;
 
 static void security_rebuild(SecurityView *view);
@@ -847,13 +852,66 @@ queue_rebuild(
 		view->rebuild_id = g_idle_add(rebuild_idle, view);
 }
 
+/*
+ * restore_update:
+ *
+ * Draws the library's restore progress into the existing row: the
+ * status line as subtitle, a spinner while the total is unknown,
+ * otherwise the bar with "imported + failed of total".
+ */
+static void
+restore_update(
+	SecurityView *view
+){
+	gdouble fraction;
+	guint total;
+	guint imported;
+	guint failed;
+	g_autofree gchar *text = NULL;
+
+	fraction = lattice_security_center_get_restore_progress(view->security, &total, &imported, &failed);
+	if (lattice_security_center_get_status_text(view->security) != NULL)
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(view->restore_row),
+		                            lattice_security_center_get_status_text(view->security));
+	gtk_widget_set_visible(view->restore_spinner, fraction < 0.0);
+	gtk_widget_set_visible(view->restore_bar, fraction >= 0.0);
+	if (fraction >= 0.0)
+	{
+		gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(view->restore_bar), fraction);
+		text = g_strdup_printf("%u / %u", imported + failed, total);
+		gtk_progress_bar_set_text(GTK_PROGRESS_BAR(view->restore_bar), text);
+	}
+}
+
 static void
 on_security_notify(
 	GObject    *object,
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
-	queue_rebuild(user_data);
+	SecurityView *view = user_data;
+	const gchar *name = g_param_spec_get_name(pspec);
+
+	/* progress ticks update the restore row in place; anything else
+	 * (including restoring turning on or off) rebuilds the page */
+	if (view->restore_row != NULL && lattice_security_center_is_restoring(view->security) &&
+	    (g_str_has_prefix(name, "restore-") || g_strcmp0(name, "status-text") == 0))
+	{
+		restore_update(view);
+		return;
+	}
+	queue_rebuild(view);
+}
+
+static void
+on_restore_cancel(
+	GtkButton *button,
+	gpointer   user_data
+){
+	SecurityView *view = user_data;
+
+	gtk_widget_set_sensitive(GTK_WIDGET(button), FALSE);
+	(void)lattice_security_center_cancel_restore(view->security);
 }
 
 static void
@@ -1438,6 +1496,9 @@ security_rebuild(
 	guint i;
 
 	s = view->security;
+	view->restore_row = NULL;
+	view->restore_bar = NULL;
+	view->restore_spinner = NULL;
 	for (i = 0; i < view->groups->len; i++)
 		adw_preferences_page_remove(ADW_PREFERENCES_PAGE(view->page), view->groups->pdata[i]);
 	g_ptr_array_set_size(view->groups, 0);
@@ -1519,7 +1580,25 @@ security_rebuild(
 	default:
 		break;
 	}
-	if (lattice_security_center_get_busy(s) || lattice_security_center_get_status_text(s) != NULL)
+	if (lattice_security_center_is_restoring(s))
+	{
+		GtkWidget *cancel;
+
+		/* a restore runs: progress, and a way to stop it */
+		row = add_row(group, "Restoring keys from backup", NULL, "folder-download-symbolic");
+		view->restore_row = row;
+		view->restore_spinner = adw_spinner_new();
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), view->restore_spinner);
+		view->restore_bar = gtk_progress_bar_new();
+		gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(view->restore_bar), TRUE);
+		gtk_widget_set_valign(view->restore_bar, GTK_ALIGN_CENTER);
+		gtk_widget_set_size_request(view->restore_bar, 160, -1);
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), view->restore_bar);
+		cancel = row_button(row, "Cancel", NULL, G_CALLBACK(on_restore_cancel), view);
+		gtk_widget_set_tooltip_text(cancel, "Stop restoring; keys restored so far are kept");
+		restore_update(view);
+	}
+	else if (lattice_security_center_get_busy(s) || lattice_security_center_get_status_text(s) != NULL)
 	{
 		row = add_row(group, lattice_security_center_get_status_text(s) != NULL
 		                     ? lattice_security_center_get_status_text(s) : "Working\xe2\x80\xa6", NULL, NULL);

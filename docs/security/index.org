@@ -18,6 +18,8 @@ Protocol and cryptography are matrix-glib's responsibility; its own security doc
 
 The encryption UX and its rules (secrets wiped, recovery key shown once, policies strict by default, the unverified-session send gate, badges that never claim more than matrix-glib verified) are in [[file:../e2ee-ux/index.org][e2ee-ux]].
 
+A key backup restore is the homeserver's data arriving in bulk: matrix-glib bounds it (invariant 66: a malformed =rooms= or more than =MATRIX_BACKUP_RESTORE_MAX_SESSIONS= entries is refused before anything is imported, the download is capped, every broken entry is skipped and counted) and imports in idle batches so neither frontend freezes. lattice shows the counts it reports, including how many keys could not be restored, and lets the user cancel (=lattice_security_center_cancel_restore()=); keys already imported stay, still marked =UNTRUSTED_FORWARDED=. Details: [[file:../e2ee-ux/index.org::*Restore progress and cancel][Restore progress and cancel]].
+
 * Summary of the rules
 
 - Protocol and crypto only through matrix-glib and its =MatrixCryptoProvider=; =clients/= never touches matrix-glib.

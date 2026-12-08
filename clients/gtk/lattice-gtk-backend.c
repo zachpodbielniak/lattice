@@ -23,7 +23,8 @@
  * LATTICE_SCREENSHOT_NOTIFICATIONS=1 scrolls to the push-rule groups),
  * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
- * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy,
+ * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy (=restore: with the
+ * demo's key backup restore in progress),
  * LATTICE_SCREENSHOT_APP_LOCK=1 the app lock's page (the demo is not locked),
  * LATTICE_GUI_SMOKE=1 (make gui-smoke) signs in to a scripted mock
  * homeserver (LATTICE_GUI_SMOKE_SERVER, _USER, _PASSWORD; secrets kept in
@@ -611,6 +612,14 @@ on_activate(
 			lattice_gtk_room_settings_show(self, self->chat->room_id);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "1") == 0)
 			lattice_gtk_security_show(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "restore") == 0)
+		{
+			/* the demo's pretend restore, caught midway by the screenshot */
+			lattice_gtk_security_show(self);
+			if (lattice_app_get_security(self->app) != NULL)
+				lattice_security_center_restore_backup_async(lattice_app_get_security(self->app), NULL, NULL,
+				                                             NULL, NULL);
+		}
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_APP_LOCK"), "1") == 0)
 			lattice_gtk_lock_show_page(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VERIFICATION"), "1") == 0)

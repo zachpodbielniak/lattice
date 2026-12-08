@@ -8,7 +8,8 @@
  *
  *   security      this session (verified or not, fingerprint), recovery,
  *                 key backup, the status line and the session list;
- *                 u recovery key, p passphrase, R restore, b backup on,
+ *                 u recovery key, p passphrase, R restore (a text
+ *                 progress bar while it runs; C cancels it), b backup on,
  *                 s set up recovery, X reset, v verify, n rename,
  *                 d sign out the selected session; o keeps receiving
  *                 keys while offline (security.dehydrated_device, asks
@@ -147,7 +148,10 @@ on_op(
 	LatticeTuiBackend *self = user_data;
 	g_autoptr(GError) error = NULL;
 
-	if (!lattice_security_center_finish(LATTICE_SECURITY_CENTER(source), result, &error))
+	/* a cancelled restore: the library's line says what was kept */
+	if (!lattice_security_center_finish(LATTICE_SECURITY_CENTER(source), result, &error) &&
+	    !(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+	      lattice_security_center_get_status_text(LATTICE_SECURITY_CENTER(source)) != NULL))
 		set_ov_status(self, error->message);
 	else
 		set_ov_status(self, lattice_security_center_get_status_text(LATTICE_SECURITY_CENTER(source)));
@@ -333,6 +337,39 @@ backup_text(
 	}
 }
 
+/*
+ * restore_line:
+ *
+ * The running restore as one line of text: a 20-cell bar and the counts
+ * once the total is known, "downloading" before.  Drawing only: every
+ * number comes from LatticeSecurityCenter.
+ */
+static gchar *
+restore_line(
+	LatticeSecurityCenter *s
+){
+	GString *out;
+	gdouble fraction;
+	guint total;
+	guint imported;
+	guint failed;
+	guint filled;
+	guint i;
+
+	fraction = lattice_security_center_get_restore_progress(s, &total, &imported, &failed);
+	if (fraction < 0.0)
+		return g_strdup("downloading the backup\xe2\x80\xa6  (C cancels)");
+	out = g_string_new("[");
+	filled = (guint)(fraction * 20.0 + 0.5);
+	for (i = 0; i < 20; i++)
+		g_string_append(out, i < filled ? "\xe2\x96\x88" : "\xc2\xb7");
+	g_string_append_printf(out, "] %3u%%  %u of %u", (guint)(fraction * 100.0 + 0.5), imported + failed, total);
+	if (failed > 0)
+		g_string_append_printf(out, ", %u failed", failed);
+	g_string_append(out, "  (C cancels)");
+	return g_string_free(out, FALSE);
+}
+
 static void
 draw_security(
 	LatticeTuiBackend *self
@@ -386,6 +423,12 @@ draw_security(
 	pair_row(row++, x + 2, w - 4, "Recovery", lattice_security_center_get_has_secret_storage(s)
 	         ? "set up (X resets it)" : "not set up (s sets it up)", PAIR_POPUP);
 	pair_row(row++, x + 2, w - 4, "Key backup", backup_text(lattice_security_center_get_key_backup(s)), PAIR_POPUP);
+	if (lattice_security_center_is_restoring(s))
+	{
+		g_autofree gchar *line = restore_line(s);
+
+		pair_row(row++, x + 2, w - 4, "Restoring", line, PAIR_ACCENT);
+	}
 	{
 		g_autofree gchar *offline = lattice_security_center_dup_dehydrated_summary(s);
 		LatticeDehydratedState state = lattice_security_center_get_dehydrated_state(s);
@@ -455,6 +498,9 @@ draw_security(
 	}
 	else if (self->ov_confirm != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_confirm, A_BOLD, PAIR_WARNING);
+	else if (lattice_security_center_is_restoring(s) && lattice_security_center_get_status_text(s) != NULL)
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, lattice_security_center_get_status_text(s), A_NORMAL,
+		                      PAIR_POPUP);
 	else if (self->ov_status != NULL || lattice_security_center_get_status_text(s) != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status != NULL ? self->ov_status
 		                      : lattice_security_center_get_status_text(s), A_NORMAL, PAIR_POPUP);
@@ -800,6 +846,10 @@ security_key(
 	case 'R':
 		set_ov_status(self, "Restoring keys from backup\xe2\x80\xa6");
 		lattice_security_center_restore_backup_async(self->security, NULL, NULL, on_op, g_object_ref(self));
+		break;
+	case 'C':
+		if (!lattice_security_center_cancel_restore(self->security))
+			set_ov_status(self, "No restore is running");
 		break;
 	case 'b':
 		lattice_security_center_enable_backup_async(self->security, NULL, on_op, g_object_ref(self));

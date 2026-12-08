@@ -82,6 +82,15 @@ struct _LatticeSecurityCenter
 	gboolean                  busy;
 	gchar                    *status;
 	guint                     restored;
+	/* key backup restore progress (matrix-glib's MatrixBackupRestoreProgress) */
+	gboolean                  restoring;
+	guint                     restore_total;
+	guint                     restore_imported;
+	guint                     restore_failed;
+	gdouble                   restore_fraction;  /* -1.0 until the total is known */
+	GCancellable             *restore_cancellable;
+	GCancellable             *restore_parent;     /* the caller's, chained to ours */
+	gulong                    restore_parent_id;
 	gboolean                  own_queried;
 	GHashTable               *devices;        /* user id -> GListStore of LatticeDevice */
 	GHashTable               *server_devices; /* own: device id -> ServerDevice (GET /devices) */
@@ -123,6 +132,11 @@ enum
 	PROP_STATUS_TEXT,
 	PROP_RESTORED_KEYS,
 	PROP_DEHYDRATED_STATE,
+	PROP_RESTORING,
+	PROP_RESTORE_PROGRESS,
+	PROP_RESTORE_TOTAL,
+	PROP_RESTORE_IMPORTED,
+	PROP_RESTORE_FAILED,
 	N_PROPS
 };
 
@@ -442,6 +456,21 @@ lattice_security_center_get_property(
 	case PROP_DEHYDRATED_STATE:
 		g_value_set_enum(value, self->dehydrated);
 		break;
+	case PROP_RESTORING:
+		g_value_set_boolean(value, self->restoring);
+		break;
+	case PROP_RESTORE_PROGRESS:
+		g_value_set_double(value, self->restore_fraction);
+		break;
+	case PROP_RESTORE_TOTAL:
+		g_value_set_uint(value, self->restore_total);
+		break;
+	case PROP_RESTORE_IMPORTED:
+		g_value_set_uint(value, self->restore_imported);
+		break;
+	case PROP_RESTORE_FAILED:
+		g_value_set_uint(value, self->restore_failed);
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -527,6 +556,44 @@ lattice_security_center_class_init(
 	 */
 	props[PROP_DEHYDRATED_STATE] = g_param_spec_enum("dehydrated-state", NULL, NULL, LATTICE_TYPE_DEHYDRATED_STATE,
 	                                                 LATTICE_DEHYDRATED_UNAVAILABLE, ro);
+	/**
+	 * LatticeSecurityCenter:restoring:
+	 *
+	 * Whether a key backup restore runs (from
+	 * lattice_security_center_restore_backup_async() or the restore that
+	 * follows lattice_security_center_unlock_async()).  Frontends show
+	 * #LatticeSecurityCenter:restore-progress and a cancel action
+	 * (lattice_security_center_cancel_restore()) while it is %TRUE.
+	 */
+	props[PROP_RESTORING] = g_param_spec_boolean("restoring", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeSecurityCenter:restore-progress:
+	 *
+	 * The share of the backup handled so far, 0.0 to 1.0, or -1.0 while
+	 * the total is not known yet (checking the backup, downloading):
+	 * frontends then show an indeterminate spinner or pulse.  Only
+	 * meaningful while #LatticeSecurityCenter:restoring is %TRUE.
+	 */
+	props[PROP_RESTORE_PROGRESS] = g_param_spec_double("restore-progress", NULL, NULL, -1.0, 1.0, -1.0, ro);
+	/**
+	 * LatticeSecurityCenter:restore-total:
+	 *
+	 * How many keys the backup being restored lists (0 until known).
+	 */
+	props[PROP_RESTORE_TOTAL] = g_param_spec_uint("restore-total", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	/**
+	 * LatticeSecurityCenter:restore-imported:
+	 *
+	 * How many keys the running (or last) restore imported so far.
+	 */
+	props[PROP_RESTORE_IMPORTED] = g_param_spec_uint("restore-imported", NULL, NULL, 0, G_MAXUINT, 0, ro);
+	/**
+	 * LatticeSecurityCenter:restore-failed:
+	 *
+	 * How many listed keys the running (or last) restore could not
+	 * import (malformed or undecryptable entries; they are skipped).
+	 */
+	props[PROP_RESTORE_FAILED] = g_param_spec_uint("restore-failed", NULL, NULL, 0, G_MAXUINT, 0, ro);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -571,6 +638,7 @@ lattice_security_center_init(
 	self->devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->sessions = g_list_store_new(LATTICE_TYPE_VERIFICATION_SESSION);
 	self->crypto_state = LATTICE_CRYPTO_STATE_UNAVAILABLE;
+	self->restore_fraction = -1.0;
 }
 
 /*
@@ -1157,6 +1225,9 @@ lattice_security_center_unbind_internal(
 		g_cancellable_cancel(self->cancellable);
 		g_clear_object(&self->cancellable);
 	}
+	/* a restore in flight stops at its next step (its task holds us) */
+	if (self->restore_cancellable != NULL)
+		g_cancellable_cancel(self->restore_cancellable);
 	for (i = 0; self->sessions != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->sessions)); i++)
 	{
 		g_autoptr(LatticeVerificationSession) session = g_list_model_get_item(G_LIST_MODEL(self->sessions), i);
@@ -2100,6 +2171,120 @@ lattice_security_center_setup_recovery_finish(
 
 /* ── unlocking on a new session, key backup ──────────────────────────── */
 
+/* Publishes the restore counters in one notification batch. */
+static void
+restore_publish(
+	LatticeSecurityCenter *self,
+	gboolean               restoring,
+	guint                  total,
+	guint                  imported,
+	guint                  failed,
+	gdouble                fraction
+){
+	g_object_freeze_notify(G_OBJECT(self));
+	if (self->restoring != restoring)
+	{
+		self->restoring = restoring;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORING]);
+	}
+	if (self->restore_total != total)
+	{
+		self->restore_total = total;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORE_TOTAL]);
+	}
+	if (self->restore_imported != imported)
+	{
+		self->restore_imported = imported;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORE_IMPORTED]);
+	}
+	if (self->restore_failed != failed)
+	{
+		self->restore_failed = failed;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORE_FAILED]);
+	}
+	if (self->restore_fraction != fraction)
+	{
+		self->restore_fraction = fraction;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORE_PROGRESS]);
+	}
+	g_object_thaw_notify(G_OBJECT(self));
+}
+
+/* " (3 could not be restored)" or "", for the status lines. */
+static const gchar *
+restore_failed_suffix(
+	guint  failed,
+	gchar *buf,
+	gsize  len
+){
+	if (failed == 0)
+		return "";
+	g_snprintf(buf, len, " (%u could not be restored)", failed);
+	return buf;
+}
+
+/* matrix-glib's progress function: counters and the status line.  The
+ * line is the library's, so both frontends say the same thing. */
+static void
+on_restore_progress(
+	MatrixBackupRestoreProgress *progress,
+	gpointer                     user_data
+){
+	LatticeSecurityCenter *self;
+	g_autofree gchar *line = NULL;
+	gchar suffix[64];
+	guint total;
+	guint imported;
+	guint failed;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	total = matrix_backup_restore_progress_get_total(progress);
+	imported = matrix_backup_restore_progress_get_imported(progress);
+	failed = matrix_backup_restore_progress_get_failed(progress);
+	switch (matrix_backup_restore_progress_get_stage(progress))
+	{
+	case MATRIX_BACKUP_RESTORE_STAGE_CHECKING:
+	case MATRIX_BACKUP_RESTORE_STAGE_DOWNLOADING:
+		restore_publish(self, TRUE, 0, 0, 0, -1.0);
+		set_status(self, "Downloading the key backup\xe2\x80\xa6");
+		return;
+	case MATRIX_BACKUP_RESTORE_STAGE_IMPORTING:
+	case MATRIX_BACKUP_RESTORE_STAGE_DONE:
+	default:
+		break;
+	}
+	restore_publish(self, TRUE, total, imported, failed, matrix_backup_restore_progress_get_fraction(progress));
+	line = g_strdup_printf("Restoring keys from backup: %u of %u%s", imported + failed, total,
+	                       restore_failed_suffix(failed, suffix, sizeof(suffix)));
+	set_status(self, line);
+}
+
+/* The caller's cancellable fired: stop the restore too. */
+static void
+on_restore_parent_cancelled(
+	GCancellable *parent,
+	gpointer      user_data
+){
+	g_cancellable_cancel(G_CANCELLABLE(user_data));
+}
+
+/* The restore is over (any outcome): drop the cancellables; the counters
+ * keep the last values, restoring goes FALSE. */
+static void
+restore_end(
+	LatticeSecurityCenter *self
+){
+	if (self->restore_parent != NULL)
+	{
+		g_cancellable_disconnect(self->restore_parent, self->restore_parent_id);
+		self->restore_parent_id = 0;
+		g_clear_object(&self->restore_parent);
+	}
+	g_clear_object(&self->restore_cancellable);
+	restore_publish(self, FALSE, self->restore_total, self->restore_imported, self->restore_failed,
+	                self->restore_fraction);
+}
+
 static void
 on_restored(
 	GObject      *source,
@@ -2108,23 +2293,68 @@ on_restored(
 ){
 	GTask *task;
 	LatticeSecurityCenter *self;
+	g_autoptr(MatrixBackupRestoreProgress) final = NULL;
 	g_autofree gchar *line = NULL;
+	gchar suffix[64];
 	GError *error;
 	guint count;
 
 	task = G_TASK(user_data);
 	self = g_task_get_source_object(task);
 	error = NULL;
-	count = matrix_crypto_machine_restore_key_backup_finish(MATRIX_CRYPTO_MACHINE(source), result, &error);
-	if (error != NULL)
+	final = matrix_crypto_machine_restore_key_backup_with_progress_finish(MATRIX_CRYPTO_MACHINE(source), result,
+	                                                                       &error);
+	restore_end(self);
+	if (final == NULL)
 	{
+		/* cancelled midway: what was imported stays imported, and says so */
+		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		{
+			self->restored = self->restore_imported;
+			g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORED_KEYS]);
+			line = g_strdup_printf(self->restored == 1 ? "Restore cancelled: %u key restored"
+			                                           : "Restore cancelled: %u keys restored", self->restored);
+			set_status(self, line);
+			set_busy(self, FALSE);
+			refresh_state(self);
+			g_task_return_error(task, error);
+			g_object_unref(task);
+			return;
+		}
 		op_fail(task, error);
 		return;
 	}
+	count = matrix_backup_restore_progress_get_imported(final);
+	restore_publish(self, FALSE, matrix_backup_restore_progress_get_total(final), count,
+	                matrix_backup_restore_progress_get_failed(final), 1.0);
 	self->restored = count;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORED_KEYS]);
-	line = g_strdup_printf(count == 1 ? "Restored %u key from backup" : "Restored %u keys from backup", count);
+	line = g_strdup_printf(count == 1 ? "Restored %u key from backup%s" : "Restored %u keys from backup%s", count,
+	                       restore_failed_suffix(matrix_backup_restore_progress_get_failed(final), suffix,
+	                                             sizeof(suffix)));
 	op_done(task, line);
+}
+
+/* A restore starts: our own cancellable, so
+ * lattice_security_center_cancel_restore() can stop it while the
+ * caller's (@parent) still stops it too; counters reset, indeterminate
+ * until the total is known. */
+static void
+restore_begin(
+	LatticeSecurityCenter *self,
+	GCancellable          *parent
+){
+	g_clear_object(&self->restore_cancellable);
+	self->restore_cancellable = g_cancellable_new();
+	if (parent != NULL)
+	{
+		self->restore_parent = g_object_ref(parent);
+		self->restore_parent_id = g_cancellable_connect(parent, G_CALLBACK(on_restore_parent_cancelled),
+		                                                g_object_ref(self->restore_cancellable),
+		                                                g_object_unref);
+	}
+	restore_publish(self, TRUE, 0, 0, 0, -1.0);
+	set_status(self, "Restoring keys from backup\xe2\x80\xa6");
 }
 
 static void
@@ -2136,9 +2366,12 @@ restore_step(
 
 	self = g_task_get_source_object(task);
 	op = g_task_get_task_data(task);
-	set_status(self, "Restoring keys from backup\xe2\x80\xa6");
-	matrix_crypto_machine_restore_key_backup_async(self->machine, op->is_passphrase ? NULL : op->secret,
-	                                               g_task_get_cancellable(task), on_restored, task);
+
+	restore_begin(self, g_task_get_cancellable(task));
+	matrix_crypto_machine_restore_key_backup_with_progress_async(self->machine,
+	                                                             op->is_passphrase ? NULL : op->secret,
+	                                                             on_restore_progress, self, NULL,
+	                                                             self->restore_cancellable, on_restored, task);
 }
 
 static void
@@ -2409,6 +2642,92 @@ on_restore_checked(
 	restore_step(task);
 }
 
+/* ── the demo's restore: progress only, nothing is imported ───────────── */
+
+/* The demo backup's size and pace: about three seconds, long enough for
+ * a screenshot of the progress (LATTICE_SCREENSHOT_SECURITY=restore). */
+#define DEMO_RESTORE_KEYS     (1840)
+#define DEMO_RESTORE_STEP     (80)
+#define DEMO_RESTORE_TICK_MS  (130)
+
+static gboolean
+demo_restore_tick(
+	gpointer user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	OpData *op;
+	g_autofree gchar *line = NULL;
+	guint imported;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	op = g_task_get_task_data(task);
+
+	/* cancelled: keep what "came in", as the real restore does */
+	if (self->restore_cancellable == NULL || g_cancellable_is_cancelled(self->restore_cancellable))
+	{
+		restore_end(self);
+		self->restored = self->restore_imported;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORED_KEYS]);
+		line = g_strdup_printf("Restore cancelled: %u keys restored", self->restored);
+		set_status(self, line);
+		set_busy(self, FALSE);
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "the restore was cancelled");
+		g_object_unref(task);
+		return G_SOURCE_REMOVE;
+	}
+
+	/* the first two ticks "download", then the counts grow */
+	op->count++;
+	if (op->count <= 2)
+	{
+		set_status(self, "Downloading the key backup\xe2\x80\xa6");
+		return G_SOURCE_CONTINUE;
+	}
+	imported = MIN(DEMO_RESTORE_KEYS, (op->count - 2) * DEMO_RESTORE_STEP);
+	restore_publish(self, TRUE, DEMO_RESTORE_KEYS, imported, 0, (gdouble)imported / (gdouble)DEMO_RESTORE_KEYS);
+	line = g_strdup_printf("Restoring keys from backup: %u of %u", imported, (guint)DEMO_RESTORE_KEYS);
+	set_status(self, line);
+	if (imported < DEMO_RESTORE_KEYS)
+		return G_SOURCE_CONTINUE;
+	restore_end(self);
+	self->restored = imported;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORED_KEYS]);
+	g_clear_pointer(&line, g_free);
+	line = g_strdup_printf("Restored %u keys from backup", imported);
+	set_status(self, line);
+	set_busy(self, FALSE);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+	return G_SOURCE_REMOVE;
+}
+
+/* The demo account restores a pretend backup on a timer: frontends and
+ * screenshots show real progress drawing, the store is never touched. */
+static void
+demo_restore_begin(
+	LatticeSecurityCenter *self,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_security_center_restore_backup_async);
+	g_task_set_task_data(task, g_new0(OpData, 1), op_data_free);
+	if (self->busy)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "another security operation runs");
+		g_object_unref(task);
+		return;
+	}
+	set_busy(self, TRUE);
+	restore_begin(self, cancellable);
+	g_timeout_add(DEMO_RESTORE_TICK_MS, demo_restore_tick, task);
+}
+
 /**
  * lattice_security_center_restore_backup_async: (finish-func finish)
  * @self: a #LatticeSecurityCenter
@@ -2420,7 +2739,12 @@ on_restore_checked(
  *
  * Restores room keys from the key backup.  Messages decrypted with
  * restored keys are marked %LATTICE_VERIFICATION_UNTRUSTED_FORWARDED.
- * #LatticeSecurityCenter:status-text follows the progress.
+ * #LatticeSecurityCenter:status-text follows the progress ("Restoring
+ * keys from backup: 120 of 400"), as do #LatticeSecurityCenter:restoring,
+ * :restore-progress, :restore-total, :restore-imported and
+ * :restore-failed; lattice_security_center_cancel_restore() stops it,
+ * keeping the keys imported so far.  The demo account restores a
+ * pretend backup on a timer (progress only, nothing is imported).
  */
 void
 lattice_security_center_restore_backup_async(
@@ -2434,6 +2758,11 @@ lattice_security_center_restore_backup_async(
 	OpData *op;
 
 	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (self->demo)
+	{
+		demo_restore_begin(self, cancellable, callback, user_data);
+		return;
+	}
 	task = op_begin(self, lattice_security_center_restore_backup_async, "Checking the key backup", cancellable,
 	                callback, user_data);
 	if (task == NULL)
@@ -2441,6 +2770,74 @@ lattice_security_center_restore_backup_async(
 	op = g_task_get_task_data(task);
 	op->secret = (recovery_key != NULL && *recovery_key != '\0') ? g_strdup(recovery_key) : NULL;
 	matrix_crypto_machine_check_key_backup_async(self->machine, cancellable, on_restore_checked, task);
+}
+
+/**
+ * lattice_security_center_cancel_restore:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Stops a running key backup restore at its next step.  Keys imported
+ * until then stay imported (#LatticeSecurityCenter:restored-keys says how
+ * many); the operation completes with %G_IO_ERROR_CANCELLED and the
+ * status line "Restore cancelled: N keys restored".
+ *
+ * Returns: %TRUE if a restore was running and is now being cancelled
+ */
+gboolean
+lattice_security_center_cancel_restore(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	if (self->restore_cancellable == NULL || g_cancellable_is_cancelled(self->restore_cancellable))
+		return FALSE;
+	set_status(self, "Cancelling the restore\xe2\x80\xa6");
+	g_cancellable_cancel(self->restore_cancellable);
+	return TRUE;
+}
+
+/**
+ * lattice_security_center_is_restoring:
+ * @self: a #LatticeSecurityCenter
+ *
+ * Returns: whether a key backup restore runs (#LatticeSecurityCenter:restoring)
+ */
+gboolean
+lattice_security_center_is_restoring(
+	LatticeSecurityCenter *self
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), FALSE);
+	return self->restoring;
+}
+
+/**
+ * lattice_security_center_get_restore_progress:
+ * @self: a #LatticeSecurityCenter
+ * @total: (out) (optional): the keys the backup lists (0 until known)
+ * @imported: (out) (optional): the keys imported so far
+ * @failed: (out) (optional): the keys that could not be imported
+ *
+ * The running (or last) restore's counters, as the
+ * #LatticeSecurityCenter:restore-total, :restore-imported and
+ * :restore-failed properties hold them.
+ *
+ * Returns: the share handled, 0.0 to 1.0, or -1.0 while the total is not
+ *   known (#LatticeSecurityCenter:restore-progress)
+ */
+gdouble
+lattice_security_center_get_restore_progress(
+	LatticeSecurityCenter *self,
+	guint                 *total,
+	guint                 *imported,
+	guint                 *failed
+){
+	g_return_val_if_fail(LATTICE_IS_SECURITY_CENTER(self), -1.0);
+	if (total != NULL)
+		*total = self->restore_total;
+	if (imported != NULL)
+		*imported = self->restore_imported;
+	if (failed != NULL)
+		*failed = self->restore_failed;
+	return self->restore_fraction;
 }
 
 /* ── verification entry points ───────────────────────────────────────── */
