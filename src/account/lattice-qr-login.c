@@ -413,7 +413,7 @@ lattice_qr_login_new_sign_in(
 	LatticeQrLogin *self;
 
 	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(manager), NULL);
-	if (lattice_account_manager_get_secret_store_internal(manager) == NULL)
+	if (lattice_account_manager_open_secret_store_internal(manager) == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "the secret store is locked; unlock it first");
 		return NULL;

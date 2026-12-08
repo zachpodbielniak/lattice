@@ -583,15 +583,43 @@ th_login(
 	return account;
 }
 
-/* Every file under @dir, concatenated (to search for leaked secrets). */
+/*
+ * The most th_collect_files() reads in all.  A test's private XDG
+ * directories hold a few kilobytes; anything near this means the test is
+ * running against a real home directory (run directly instead of through
+ * `make tests`), where reading "every file" once meant a user's whole
+ * ~/.local/share and drove the machine into the OOM killer.
+ */
+#define TH_COLLECT_MAX_BYTES (64 * 1024 * 1024)
+
+/*
+ * th_collect_files:
+ *
+ * Every regular file under @dir, concatenated into @out (to search for
+ * leaked secrets).  Only inside the test's own HOME (the private one
+ * `make tests` gives each binary): a directory outside it fails the
+ * test, as does more than TH_COLLECT_MAX_BYTES.  Symbolic links are not
+ * followed.
+ */
 G_GNUC_UNUSED static void
 th_collect_files(
 	const gchar *dir,
 	GString     *out
 ){
 	g_autoptr(GDir) handle = NULL;
+	g_autofree gchar *home_parent = NULL;
+	g_autofree gchar *tmp_parent = NULL;
 	const gchar *name;
 
+	/*
+	 * Never walk a real home: `make tests` gives each binary a fresh
+	 * sandbox with HOME=$sandbox/home and TMPDIR=$sandbox/tmp, so the two
+	 * share a parent; a real session's HOME and TMPDIR do not.
+	 */
+	home_parent = g_path_get_dirname(g_get_home_dir());
+	tmp_parent = g_path_get_dirname(g_get_tmp_dir());
+	if (g_strcmp0(home_parent, tmp_parent) != 0 || !g_str_has_prefix(dir, g_get_home_dir()))
+		g_error("th_collect_files: %s is not in a `make tests` sandbox; run the suite with `make tests`", dir);
 	handle = g_dir_open(dir, 0, NULL);
 	if (handle == NULL)
 		return;
@@ -599,15 +627,22 @@ th_collect_files(
 	{
 		g_autofree gchar *path = g_build_filename(dir, name, NULL);
 
+		if (g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+			continue;
 		if (g_file_test(path, G_FILE_TEST_IS_DIR))
 			th_collect_files(path, out);
-		else
+		else if (g_file_test(path, G_FILE_TEST_IS_REGULAR))
 		{
 			g_autofree gchar *contents = NULL;
 			gsize len;
 
 			if (g_file_get_contents(path, &contents, &len, NULL))
+			{
+				if (out->len + len > TH_COLLECT_MAX_BYTES)
+					g_error("th_collect_files: more than %d bytes under the test's XDG directories; "
+					        "is this a real home? run the suite with `make tests`", TH_COLLECT_MAX_BYTES);
 				g_string_append_len(out, contents, (gssize)len);
+			}
 		}
 	}
 }
