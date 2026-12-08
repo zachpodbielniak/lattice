@@ -89,6 +89,10 @@ struct _LatticeAccount
 	gboolean               signed_in;
 	gboolean               busy;          /* a sign-in or restore runs */
 	gboolean               proxy_broken;  /* matrix.proxy unusable: not connecting */
+	gboolean               sync_stopped;  /* the sync loop was stopped on purpose */
+	guint                  resync_id;     /* a restart of a sync loop that ended by itself */
+	guint                  resync_failures;
+	gulong                 network_id;    /* GNetworkMonitor::network-changed */
 
 	MatrixHttp            *http;
 	MatrixStore           *store;
@@ -216,6 +220,11 @@ static void
 release_client(
 	LatticeAccount *self
 ){
+	/* the loop stops below on purpose: nothing may restart it later */
+	self->sync_stopped = TRUE;
+	g_clear_handle_id(&self->resync_id, g_source_remove);
+	if (self->network_id != 0)
+		g_clear_signal_handler(&self->network_id, g_network_monitor_get_default());
 	lattice_account_emotes_release_internal(self);
 	if (self->bridge != NULL)
 	{
@@ -237,6 +246,7 @@ release_client(
 		g_clear_signal_handler(&self->invalidated_id, self->client);
 		g_clear_signal_handler(&self->provider_id, self->client);
 		g_clear_signal_handler(&self->progress_id, matrix_client_get_sync_progress(self->client));
+		g_clear_handle_id(&self->resync_id, g_source_remove);
 		g_clear_object(&self->machine);
 		g_clear_object(&self->client);
 	}
@@ -927,6 +937,77 @@ on_sync_progress(
 	g_object_thaw_notify(G_OBJECT(self));
 }
 
+/* The most a stopped sync loop waits before it is started again. */
+#define RESYNC_MAX_S (60)
+
+static gboolean
+on_resync(
+	gpointer user_data
+){
+	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
+	MatrixSyncState state;
+
+	self->resync_id = 0;
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+		return G_SOURCE_REMOVE;
+	state = matrix_client_get_sync_state(self->client);
+	if (state != MATRIX_SYNC_STATE_STOPPED && state != MATRIX_SYNC_STATE_ERROR)
+		return G_SOURCE_REMOVE;
+	self->resync_failures++;
+	g_debug("lattice: restarting a sync loop that stopped by itself (attempt %u)", self->resync_failures);
+	matrix_client_start_sync(self->client);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * schedule_resync:
+ *
+ * A signed-in account's sync loop that stopped without anyone asking
+ * (lattice_account_stop_sync(), a broken proxy, signing out) is started
+ * again after 5 s, doubling to RESYNC_MAX_S: the user sees "Offline"
+ * only while it is really out of reach, and messages keep arriving after
+ * a dropped connection or an expired token the client refreshed.  An
+ * invalid session is not retried: session-invalidated signs it out.
+ */
+static void
+schedule_resync(
+	LatticeAccount *self
+){
+	guint delay;
+
+	if (self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken ||
+	    self->resync_id != 0)
+		return;
+	delay = MIN((guint)RESYNC_MAX_S, 5u << MIN(self->resync_failures, 4u));
+	self->resync_id = g_timeout_add_seconds(delay, on_resync, self);
+}
+
+/*
+ * on_network_changed:
+ *
+ * The network came back (resume from suspend, another Wi-Fi): a loop
+ * that is offline or waiting out a backoff starts at once instead of
+ * after its delay.
+ */
+static void
+on_network_changed(
+	GNetworkMonitor *monitor,
+	gboolean         available,
+	gpointer         user_data
+){
+	LatticeAccount *self = LATTICE_ACCOUNT(user_data);
+
+	if (!available || self->client == NULL || !self->signed_in || self->sync_stopped || self->proxy_broken)
+		return;
+	if (self->sync_state == LATTICE_SYNC_STATE_OFFLINE || self->sync_state == LATTICE_SYNC_STATE_CONNECTING)
+	{
+		g_clear_handle_id(&self->resync_id, g_source_remove);
+		self->resync_failures = 0;
+		matrix_client_stop_sync(self->client);
+		matrix_client_start_sync(self->client);
+	}
+}
+
 static void
 on_sync_state_changed(
 	MatrixClient    *client,
@@ -942,16 +1023,29 @@ on_sync_state_changed(
 	self->matrix_sync_state = state;
 	set_sync_state(self, effective_sync_state(self));
 	provider = matrix_client_get_sync_provider(client);
-	if ((state == MATRIX_SYNC_STATE_BACKOFF || state == MATRIX_SYNC_STATE_ERROR) && MATRIX_IS_SYNC_V2(provider) &&
-	    matrix_sync_v2_get_last_error(MATRIX_SYNC_V2(provider)) != NULL)
+	/* why it is not online, from either sync API */
+	if (state == MATRIX_SYNC_STATE_BACKOFF || state == MATRIX_SYNC_STATE_ERROR)
 	{
-		g_autofree gchar *line = lattice_convert_clean_line(
-			matrix_sync_v2_get_last_error(MATRIX_SYNC_V2(provider))->message, 160);
+		const GError *last = MATRIX_IS_SYNC_V2(provider) ? matrix_sync_v2_get_last_error(MATRIX_SYNC_V2(provider))
+		                     : MATRIX_IS_SLIDING_SYNC(provider)
+		                       ? matrix_sliding_sync_get_last_error(MATRIX_SLIDING_SYNC(provider)) : NULL;
 
-		set_error(self, line);
+		if (last != NULL)
+		{
+			g_autofree gchar *line = lattice_convert_clean_line(last->message, 160);
+
+			set_error(self, line);
+		}
 	}
 	else if (state == MATRIX_SYNC_STATE_SYNCING)
+	{
 		set_error(self, NULL);
+		self->resync_failures = 0;
+		g_clear_handle_id(&self->resync_id, g_source_remove);
+	}
+	/* a loop that ended by itself comes back (lattice_account_resync_internal) */
+	if (state == MATRIX_SYNC_STATE_STOPPED || state == MATRIX_SYNC_STATE_ERROR)
+		schedule_resync(self);
 }
 
 static void
@@ -965,6 +1059,7 @@ on_session_invalidated(
 	(void)client;
 	self = LATTICE_ACCOUNT(user_data);
 	self->signed_in = FALSE;
+	g_clear_handle_id(&self->resync_id, g_source_remove);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
 	set_sync_state(self, LATTICE_SYNC_STATE_SIGNED_OUT);
 	set_error(self, soft_logout ? "Your session expired; sign in again"
@@ -2271,6 +2366,10 @@ lattice_account_start_sync(
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
 	if (self->client == NULL || !self->signed_in || self->proxy_broken)
 		return;
+	self->sync_stopped = FALSE;
+	if (self->network_id == 0)
+		self->network_id = g_signal_connect(g_network_monitor_get_default(), "network-changed",
+		                                    G_CALLBACK(on_network_changed), self);
 	matrix_client_start_sync(self->client);
 }
 
@@ -2285,6 +2384,9 @@ lattice_account_stop_sync(
 	LatticeAccount *self
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	/* on purpose: no automatic restart */
+	self->sync_stopped = TRUE;
+	g_clear_handle_id(&self->resync_id, g_source_remove);
 	if (self->client == NULL)
 		return;
 	matrix_client_stop_sync(self->client);

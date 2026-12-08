@@ -286,6 +286,36 @@ test_proxy_fail_closed(void)
 
 /* ── password sign-in ────────────────────────────────────────────────── */
 
+/*
+ * A deliberate stop (lattice_account_stop_sync()) stays stopped: the
+ * restart of loops that end by themselves leaves it alone; starting it
+ * again works.  (A loop that ends by itself comes back: /account/oidc.)
+ */
+static void
+test_sync_stop_stays(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeAccount) account = NULL;
+	gint64 until;
+
+	fixture_init(&f, FALSE);
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+
+	/* stopped on purpose: it stays offline */
+	lattice_account_stop_sync(account);
+	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_OFFLINE);
+	until = g_get_monotonic_time() + 7 * G_USEC_PER_SEC;
+	while (g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_OFFLINE);
+
+	/* and starting it again works */
+	lattice_account_start_sync(account);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	fixture_clear(&f);
+}
+
 static void
 test_password_login(void)
 {
@@ -903,6 +933,22 @@ test_oidc(void)
 		g_assert_null(strstr(text, "TOKEN"));
 	}
 
+	/* the access token expires mid-sync (soft logout): the session is
+	 * refreshed at the issuer's token endpoint, never /refresh, and the
+	 * account is online again with the new token without anyone asking */
+	f.th->expired_token = g_strdup("oidc_access_TOKEN");
+	th_push_sync(f.th, "oidc_access_TOKEN", "{\"next_batch\":\"s1\"}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, "oidc_access_TOKEN2"));
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	g_assert_true(lattice_account_get_signed_in(account));
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/refresh"), ==, 0);
+	{
+		g_autoptr(GBytes) refreshed = lookup_secret(f.manager, TH_ALICE, "session");
+
+		g_assert_nonnull(memmem(g_bytes_get_data(refreshed, NULL), g_bytes_get_size(refreshed), "oidc_access_TOKEN2",
+		                        strlen("oidc_access_TOKEN2")));
+	}
+
 	/* a fresh process signing in again reuses it: no second /register */
 	{
 		g_autoptr(LatticeAccountManager) again = lattice_account_manager_new(f.config);
@@ -1148,6 +1194,7 @@ main(
 	g_test_add_func("/account/proxy-fail-closed", test_proxy_fail_closed);
 	g_test_add_func("/account/password-login", test_password_login);
 	g_test_add_func("/account/sync-progress", test_sync_progress);
+	g_test_add_func("/account/sync-stop-stays", test_sync_stop_stays);
 	g_test_add_func("/account/wrong-password", test_wrong_password);
 	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);

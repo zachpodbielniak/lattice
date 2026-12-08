@@ -51,6 +51,7 @@ typedef struct
 	GBytes         *last_upload;   /* the raw body of the last upload */
 	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
+	gchar          *expired_token; /* sync with this token answers a soft logout */
 } ThServer;
 
 /* Spins the default context until @cond holds, failing after TH_WAIT_US. */
@@ -165,6 +166,12 @@ th_sync_handler(
 	if (token == NULL)
 	{
 		th_respond(msg, 401, "{\"errcode\":\"M_MISSING_TOKEN\",\"error\":\"no token\"}");
+		return;
+	}
+	/* an expired access token: soft logout, the client should refresh */
+	if (th->expired_token != NULL && g_strcmp0(token, th->expired_token) == 0)
+	{
+		th_respond(msg, 401, "{\"errcode\":\"M_UNKNOWN_TOKEN\",\"error\":\"expired\",\"soft_logout\":true}");
 		return;
 	}
 	q = th_queue(th, token);
@@ -414,6 +421,18 @@ th_oidc_token_handler(
 	(void)mock;
 	(void)user_data;
 	form = g_uri_parse_params(request->body, -1, "&", G_URI_PARAMS_WWW_FORM, NULL);
+	/* the refresh_token grant: a new access token (and a rotated refresh token) */
+	if (form != NULL && g_strcmp0(g_hash_table_lookup(form, "grant_type"), "refresh_token") == 0)
+	{
+		if (g_strcmp0(g_hash_table_lookup(form, "refresh_token"), "oidc_refresh_TOKEN") != 0)
+		{
+			th_respond(msg, 400, "{\"error\":\"invalid_grant\"}");
+			return;
+		}
+		th_respond(msg, 200, "{\"access_token\":\"oidc_access_TOKEN2\",\"token_type\":\"Bearer\","
+		                     "\"refresh_token\":\"oidc_refresh_TOKEN2\",\"expires_in\":300}");
+		return;
+	}
 	if (form == NULL || g_strcmp0(g_hash_table_lookup(form, "code"), "the-code") != 0)
 	{
 		th_respond(msg, 400, "{\"error\":\"invalid_grant\"}");
@@ -520,6 +539,7 @@ th_server_free(
 	mock_homeserver_free(th->mock);
 	g_hash_table_unref(th->sync);
 	g_free(th->oidc_device);
+	g_free(th->expired_token);
 	g_free(th->messages_body);
 	g_free(th->versions_body);
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
