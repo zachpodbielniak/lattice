@@ -154,7 +154,8 @@ Library side done; the frontend presentations remain.
 - [X] Screen sharing ([[file:docs/calls/index.org][calls]], "Screen sharing"): matrix-glib publishes a caller-supplied source as LiveKit's encrypted screen share track and tells remote shares from cameras; lattice asks the desktop's XDG ScreenCast portal every time (=LatticeScreenCast=, =pipewiresrc=), GTK shows the presenter's screen large with a share button, the terminal says who shares and has =/screenshare=; the demo presents test patterns.
 - [X] Picture-in-picture (GTK: a live picture of =lattice_call_get_focus()= in the banner while away from the call).
 - [X] Switching a running call's microphone and camera (matrix-glib 0.10.0 swaps the source in the live track: same track and key, nothing renegotiated).
-- [X] A call against a real LiveKit SFU and Element Call: lattice ↔ Element Call v0.30.1 over LiveKit v1.13.11, frame-encrypted audio and video in both directions (=docs/calls/index.org=, "Interoperability"); media keys follow =security.share_keys_with= (matrix-glib v0.10.2); remote tracks no longer stop the subscriber transport (matrix-glib v0.10.3).
+- [X] A call against a real LiveKit SFU and Element Call: lattice ↔ Element Call v0.30.1 over LiveKit v1.13.11, frame-encrypted audio and video in both directions (=docs/calls/index.org=, "Interoperability"); media keys follow =security.share_keys_with= (matrix-glib v0.10.2); remote tracks no longer stop the subscriber transport (matrix-glib v0.10.3); screen sharing both ways, the publisher offer's SSRCs, NACK and keyframe requests (matrix-glib v0.10.4).
+- [ ] Receiver bandwidth estimation for LiveKit: answer =goog-remb= and send REMB (GStreamer has no receiver-side estimator), so the SFU forwards more than its default allowance; today a sender's camera and screen share together stall (=docs/calls/index.org=, "Limitations").
 
 * DONE The web frontend
 

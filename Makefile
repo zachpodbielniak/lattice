@@ -257,11 +257,13 @@ check-deps:
 $(YAML_GLIB_LIB): FORCE
 	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) lib
 
-$(MATRIX_GLIB_SO): FORCE
+# One sub-make builds both libraries (the MatrixRTC one with CALLS=1, as
+# RTC=1); as a grouped target make looks at both files again afterwards.
+# With the RTC library only a prerequisite-only target, make kept the time
+# it saw before the sub-make, and a change to matrix-glib's RTC code alone
+# was neither copied here nor linked (an old call library ran).
+$(MATRIX_GLIB_SO) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_SO)) &: FORCE
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
-
-# CALLS=1: the MatrixRTC library comes out of the same sub-make (RTC=1).
-$(MATRIX_GLIB_RTC_SO): $(MATRIX_GLIB_SO)
 
 # The Tallow runtime and the suet VM archives (SUET=1 only), always built
 # release and without the runtime's optional features (GMP, libdex, Lua,

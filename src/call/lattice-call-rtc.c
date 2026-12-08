@@ -376,8 +376,9 @@ wrap_with_preview(
  * LATTICE_CALL_TEST_SOURCES=1 (interop and manual tests on a developer's
  * machine only): a real call that never opens the microphone or camera
  * and plays nothing on the speakers: a silent test tone, a moving test
- * pattern, and remote audio to a fakesink.  Remote video still reaches
- * the tiles.
+ * pattern, and remote audio to a fakesink; sharing the screen publishes
+ * colour bars without asking the desktop's portal.  Remote video still
+ * reaches the tiles.
  */
 static gboolean
 test_sources(void)
@@ -1331,6 +1332,33 @@ lattice_call_rtc_start_screen_share(
 	if (self->cast != NULL)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "Already asking which screen to share");
+		g_object_unref(task);
+		return;
+	}
+	/* LATTICE_CALL_TEST_SOURCES=1: a test pattern for a screen, no portal
+	 * (no picker on the developer's desktop), the same publishing path */
+	if (test_sources())
+	{
+		GstElement *pattern;
+		GstElement *screen;
+
+		/* a 1280x720 "screen": a real one has its own size, a bare
+		 * videotestsrc would take whatever the branches allow */
+		pattern = gst_parse_bin_from_description("videotestsrc is-live=true pattern=0 ! "
+		                                         "capsfilter caps=video/x-raw,width=1280,height=720", TRUE, NULL);
+		screen = (pattern != NULL)
+			? wrap_with_preview(self, pattern, "lattice-screen", SCREEN_PREVIEW_WIDTH, on_screen_preview_sample)
+			: NULL;
+		if (screen == NULL || !matrix_rtc_call_start_screen_share(self->rtc, screen, &error))
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "Could not share the test screen: %s",
+			                        error != NULL ? error->message : "no videotestsrc");
+			g_clear_error(&error);
+			g_object_unref(task);
+			return;
+		}
+		lattice_call_set_screen_sharing_internal(self->call, TRUE);
+		g_task_return_boolean(task, TRUE);
 		g_object_unref(task);
 		return;
 	}

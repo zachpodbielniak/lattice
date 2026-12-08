@@ -196,19 +196,24 @@ On 2026-12-08 lattice v0.20.2 to v0.20.7 (matrix-glib v0.10.2, then v0.10.3) cal
 | media keys | with =share_keys_with: verified= none exchanged with Bob's standalone Element Call device (logged as excluded by the trust policy); with =all= exchanged both ways |
 | media, lattice → Element Call | Element Call decodes erin's frame-encrypted VP8 (480x240 after LiveKit's simulcast layer choice; the =videotestsrc= ball on screen) and plays her audio track |
 | media, Element Call → lattice | before matrix-glib v0.10.3: nothing; the subscriber transport stopped (=NOT_LINKED=) half a second into every join, because the first packets reached a remote track before its decoding branch was linked.  From v0.10.3 (the new pad is held until linked): Bob's Opus and VP8 decrypted and decoded at erin's sinks, about 2,090 audio and 830 video sink renders in 15 s, the same in three joins in a row; the call line shows =bob [speaking · camera on]= |
+| screen sharing, lattice → Element Call | before matrix-glib v0.10.4 LiveKit dropped the share ("Incoming unhandled RTP ssrc": the offer was made before the encoder's caps, so its =a=ssrc= was not the one on the wire), and then a 1280x720 share decoded nothing (no NACK: lost keyframe packets were never resent).  From v0.10.4: =SCREEN_SHARE= published, Element Call shows it as the presenter at 1280x720, 15 fps |
+| screen sharing, Element Call → lattice | announced and shown as a share (=bob [… sharing screen]=); media: see the bandwidth limitation below |
 | token refresh mid-call | one delayed-leave restart failed on an expired access token; the client refreshed it and the next restart (4 s later, well inside the 18 s delay) succeeded |
 
-Not run: a second SFU; screen sharing to or from Element Call.
+Not run: a second SFU.
+
+Found along the way and fixed in matrix-glib v0.10.4: a session that restarted often piled up one-time keys on the server until Synapse refused more (=M_TOO_LARGE=, end-to-end encryption could not start; erin's test account reached 499 after a day of restarts); the keyframe request after a remote track's branch is linked went the wrong way and never left; a video decryptor that waited for a media key now asks for a keyframe once it has one.
 
 The environment needs one addition for =lk-jwt-service=: it checks the OpenID token over the federation API, =https://<server_name>:8448/_matrix/federation/v1/openid/userinfo=, not through =LIVEKIT_CS_API_URL_OVERRIDES=.  For a loopback test server the container maps =interop.test= to 127.0.0.1 (=--add-host=), a TLS hop on 127.0.0.1:8448 forwards to Synapse, and the hop's leaf certificate is signed by a throwaway CA that is the only CA mounted into the container.  A self-signed leaf alone is refused (rustls: =CaUsedAsEndEntity=).
 
 ** =LATTICE_CALL_TEST_SOURCES=
 
-=LATTICE_CALL_TEST_SOURCES=1= in the environment replaces the microphone with a silent =audiotestsrc=, the camera with =videotestsrc= (a moving ball) and every remote audio sink with a =fakesink=: a real call that opens no device and plays nothing, for interoperability runs and manual tests on a developer's machine.  Any other value, or none, uses the configured devices.
+=LATTICE_CALL_TEST_SOURCES=1= in the environment replaces the microphone with a silent =audiotestsrc=, the camera with =videotestsrc= (a moving ball), the shared screen with 1280x720 =videotestsrc= colour bars (=/screenshare= publishes them without asking the desktop's portal, so no picker appears) and every remote audio sink with a =fakesink=: a real call that opens no device and plays nothing, for interoperability runs and manual tests on a developer's machine.  Any other value, or none, uses the configured devices.
 
 * Limitations
 
-- Interoperability was run against real servers in both directions (see "Interoperability"), with one LiveKit SFU and without screen sharing.
+- Interoperability was run against real servers in both directions (see "Interoperability"), with one LiveKit SFU.
+- Bandwidth estimation: LiveKit offers subscribers =goog-remb= and forwards video by the estimate the receiver reports; lattice (GStreamer) sends no REMB, so the SFU forwards only what fits its default allowance.  One camera plays; a sender's camera and screen share together stopped after the first frames (Element Call, 1280x720 share).  Not fixed yet.
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
 - The camera stays open while muted in a video call (see Privacy).
 - No call history beyond the timeline rows.
