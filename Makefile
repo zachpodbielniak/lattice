@@ -341,17 +341,30 @@ gir: $(TYPELIB_FILE)
 #
 # Builds AND runs every tests/test-*.c in a private HOME/XDG/TMPDIR (no
 # display, no keyring, no network), then checks every binary ran.
+#
+# Each binary also runs under an address-space cap (TEST_MEMORY_LIMIT, in
+# KiB; 0 = none): a test that runs away fails on its own instead of
+# driving the machine into the kernel's OOM killer, which kills whatever
+# else shares the session's cgroup with it.  ASan reserves terabytes of
+# address space by design, so sanitizer builds run uncapped.
+ifeq ($(ASAN),1)
+TEST_MEMORY_LIMIT ?= 0
+else
+TEST_MEMORY_LIMIT ?= 4194304
+endif
+
 .PHONY: tests test  ## Build and run the hermetic test suite (test is an alias)
 tests test: $(TEST_BINS)
 	@ran=0; failed=0; \
 	for t in $(TEST_BINS); do \
 		sandbox=$$(mktemp -d "$${TMPDIR:-/tmp}/lattice-test.XXXXXX"); \
 		mkdir -p "$$sandbox/home" "$$sandbox/tmp"; \
-		if env -i PATH="$$PATH" HOME="$$sandbox/home" TMPDIR="$$sandbox/tmp" \
+		if ( if [ "$(TEST_MEMORY_LIMIT)" != 0 ]; then ulimit -v $(TEST_MEMORY_LIMIT); fi; \
+		     exec env -i PATH="$$PATH" HOME="$$sandbox/home" TMPDIR="$$sandbox/tmp" \
 			XDG_CONFIG_HOME="$$sandbox/home/.config" XDG_DATA_HOME="$$sandbox/home/.local/share" \
 			XDG_CACHE_HOME="$$sandbox/home/.cache" XDG_CONFIG_DIRS="$$sandbox/etc-xdg" \
 			XDG_RUNTIME_DIR="$$sandbox/tmp" G_DEBUG=fatal-criticals \
-			LATTICE_TEST_SRCDIR="$(CURDIR)" $$t; then :; else failed=$$((failed + 1)); echo "FAIL: $$t"; fi; \
+			LATTICE_TEST_SRCDIR="$(CURDIR)" $$t ); then :; else failed=$$((failed + 1)); echo "FAIL: $$t"; fi; \
 		ran=$$((ran + 1)); rm -rf "$$sandbox"; \
 	done; \
 	expected=$(words $(TEST_BINS)); \

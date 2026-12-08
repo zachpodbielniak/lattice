@@ -378,6 +378,36 @@ on_probed(
 		on_password_sign_in(NULL, login);
 }
 
+/*
+ * on_unlocked:
+ *
+ * The secret store is open (the keyring needs nothing; the passphrase
+ * store asked through the accounts prompt), so every sign-in method on
+ * the next page can keep what it gets: now probe the server.
+ */
+static void
+on_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Login *login;
+	g_autoptr(GError) error = NULL;
+
+	login = user_data;
+	if (!lattice_account_manager_unlock_finish(LATTICE_ACCOUNT_MANAGER(source), result, &error))
+	{
+		if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || login->dialog == NULL)
+			return;
+		set_busy(login, FALSE);
+		show_error(login->server_error, error->message);
+		return;
+	}
+	lattice_account_manager_probe_async(lattice_app_get_accounts(login->self->app),
+	                                    gtk_editable_get_text(GTK_EDITABLE(login->server_entry)),
+	                                    next_cancellable(login), on_probed, login);
+}
+
 static void
 on_continue(
 	GtkWidget *widget,
@@ -389,9 +419,9 @@ on_continue(
 	login = user_data;
 	show_error(login->server_error, NULL);
 	set_busy(login, TRUE);
-	lattice_account_manager_probe_async(lattice_app_get_accounts(login->self->app),
-	                                    gtk_editable_get_text(GTK_EDITABLE(login->server_entry)),
-	                                    next_cancellable(login), on_probed, login);
+	/* unlock first, as the terminal does: tokens and keys need the store */
+	lattice_account_manager_unlock_async(lattice_app_get_accounts(login->self->app), next_cancellable(login),
+	                                     on_unlocked, login);
 }
 
 /* ── building ────────────────────────────────────────────────────────── */

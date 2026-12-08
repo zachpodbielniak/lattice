@@ -34,6 +34,10 @@ env -i PATH="$PATH"
 
 =env -i= starts from an empty environment, so there is no =DISPLAY=, no =WAYLAND_DISPLAY=, no =DBUS_SESSION_BUS_ADDRESS=, no =LATTICE_CONFIG= or =LATTICE_BACKEND= from the developer's shell, and no keyring. The config search path, the user theme directory and every save land inside the sandbox, so tests create and delete real files there without touching the developer's configuration. =G_DEBUG=fatal-criticals= turns any =g_critical()= (a programmer error) into a failure.
 
+Each binary also runs under an address-space cap, =ulimit -v $(TEST_MEMORY_LIMIT)= (KiB; 4 GiB by default, =0= for none, off under =ASAN=1= because ASan reserves terabytes of address space by design). A test that runs away fails on its own with =failed to allocate= instead of driving the machine into the kernel's OOM killer, which kills whatever else shares the session's cgroup (the editor, the terminal, an agent).
+
+*Never run a test binary directly* (=build/release/tests/test-account=): outside the sandbox it sees the real home, D-Bus session, dconf and GNOME proxy settings. This happened once: =test-account= checks that no token reaches disk by reading every file under the XDG directories, and run directly that meant a developer's whole =~/.local/share= (a flatpak repository included), about 31 GB, until the OOM killer stepped in. =th_collect_files()= (=tests/lattice-test-homeserver.h=) now refuses a home that is not a =make tests= sandbox (HOME and TMPDIR siblings in one temporary directory), skips symbolic links and stops at 64 MiB. To run one binary, give =make tests= that binary: =make tests TEST_BINS=build/release/tests/test-account=.
+
 Rules for tests:
 
 - No network, no real display, no real terminal, no real keyring. Frontends are tested through fake =LatticeBackend= subclasses. Homeservers are matrix-glib's in-process mock on 127.0.0.1 (=tests/lattice-test-homeserver.h=); secret stores are =lattice_account_manager_use_memory_secrets()= or a =MatrixSecretStoreMemory= shared between managers.

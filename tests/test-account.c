@@ -388,6 +388,68 @@ test_wrong_password(void)
 	fixture_clear(&f);
 }
 
+/*
+ * A first sign-in with nothing unlocked: the GTK sign-in dialog used to
+ * start one without opening the secret store, and every attempt failed
+ * with "the secret store is locked" before reaching the server.  The
+ * keyring backend (the default) needs nothing from the user, so the
+ * sign-in opens it itself: the request reaches the server (a wrong
+ * password, so no keyring is ever written).  The passphrase backend
+ * still refuses until the frontend asked for the passphrase, before any
+ * request.
+ */
+static void
+test_first_login_unlocks(void)
+{
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeAccountManager) manager = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	ThServer *th;
+	GAsyncResult *result;
+
+	/* the keyring backend: no unlock call, the server answers */
+	th = th_server_new(FALSE);
+	config = th_config_new();
+	manager = lattice_account_manager_new(config);
+	dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(manager, dir);
+	g_assert_null(lattice_account_manager_get_secret_store(manager));
+	account = lattice_account_manager_new_account(manager, th_url(th), &error);
+	g_assert_no_error(error);
+	result = NULL;
+	lattice_account_login_password_async(account, "alice", "not-the-password", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, MATRIX_SERVER_ERROR, MATRIX_SERVER_ERROR_FORBIDDEN);
+	g_object_unref(result);
+	g_clear_error(&error);
+	g_assert_cmpuint(mock_homeserver_count(th->mock, "/_matrix/client/v3/login"), ==, 1);
+	g_assert_nonnull(lattice_account_manager_get_secret_store(manager));
+	g_clear_object(&account);
+	g_clear_object(&manager);
+	g_clear_object(&config);
+
+	/* the passphrase backend: refused before any request */
+	config = th_config_new();
+	g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", &error));
+	g_assert_no_error(error);
+	manager = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(manager, dir);
+	account = lattice_account_manager_new_account(manager, th_url(th), &error);
+	g_assert_no_error(error);
+	result = NULL;
+	lattice_account_login_password_async(account, "alice", "not-the-password", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_object_unref(result);
+	g_assert_cmpuint(mock_homeserver_count(th->mock, "/_matrix/client/v3/login"), ==, 1);
+	g_assert_null(lattice_account_manager_get_secret_store(manager));
+	th_server_free(th);
+}
+
 /* ── restoring and signing out ───────────────────────────────────────── */
 
 static void
@@ -935,6 +997,7 @@ main(
 	g_test_add_func("/account/proxy-fail-closed", test_proxy_fail_closed);
 	g_test_add_func("/account/password-login", test_password_login);
 	g_test_add_func("/account/wrong-password", test_wrong_password);
+	g_test_add_func("/account/first-login-unlocks", test_first_login_unlocks);
 	g_test_add_func("/account/restore", test_restore);
 	g_test_add_func("/account/logout", test_logout);
 	g_test_add_func("/account/multi-account", test_multi_account);
