@@ -11,8 +11,21 @@
 #include <lattice.h>
 #include <string.h>
 
-/* 2026-12-07 15:00 local-ish: any fixed time works, it only places days */
-#define NOW_MS ((gint64)1796655600000)
+/*
+ * The day dividers are labelled against the real clock ("Today",
+ * "Yesterday"), so the demo is placed at today's local 15:00: a fixed
+ * date would read "Yesterday" from the next day on.
+ */
+static gint64
+demo_now_ms(void)
+{
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	g_autoptr(GDateTime) afternoon = g_date_time_new_local(g_date_time_get_year(now), g_date_time_get_month(now),
+	                                                        g_date_time_get_day_of_month(now), 15, 0, 0.0);
+
+	return g_date_time_to_unix(afternoon) * 1000;
+}
+#define NOW_MS (demo_now_ms())
 
 static LatticeTimelineItem *
 find_kind(

@@ -422,6 +422,22 @@ test_send_receive_policy(void)
 	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "hello bob")) != NULL &&
 	              lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENT);
 
+	/* editing the own encrypted message once its remote copy replaced the
+	 * echo (matrix_room_send_edit() checks the decrypted original since
+	 * matrix-glib v0.6.2; lattice used to work around it) */
+	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "hello bob")) != NULL &&
+	              lattice_timeline_item_get_event_id(item) != NULL &&
+	              g_str_has_prefix(lattice_timeline_item_get_event_id(item), "$"));
+	{
+		g_autofree gchar *target = g_strdup(lattice_timeline_item_get_event_id(item));
+
+		g_assert_true(lattice_chat_controller_edit(controller, target, "hello bob, edited", &error));
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL((item = find_body(bob, E2_ROOM, "hello bob, edited")) != NULL);
+		g_assert_true(lattice_timeline_item_get_edited(item));
+		g_assert_true(lattice_timeline_item_get_encrypted(item));
+	}
+
 	/* the warning off: no gate */
 	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", FALSE, &error));
 	{

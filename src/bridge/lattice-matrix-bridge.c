@@ -804,13 +804,9 @@ event_mentions_me(
  * HIGHLIGHT (keywords, @room); any other notifying rule is MESSAGE, which
  * notifications.mentions_only drops.
  *
- * Room-specific rules are applied here as well: events from /sync carry
- * no room_id (only decrypted plaintext does), so matrix-glib v0.5.0's
- * evaluator cannot match the mute override (event_match room_id) or a
- * room rule on them.  The order is the specification's: a muting
- * override silences everything; content and other override rules come
- * before the room rule; the room rule decides before sender and
- * underride rules.
+ * Room-specific rules (the mute override, room rules) are matrix-glib's:
+ * since v0.6.2 its evaluator falls back to the room's id for events
+ * from /sync, which carry none.
  */
 static gint
 decide(
@@ -820,8 +816,6 @@ decide(
 ){
 	LatticeMatrixBridge *self;
 	MatrixPushRules *rules;
-	MatrixPushRule *mute;
-	MatrixPushRule *room_rule;
 	g_autoptr(MatrixPushResult) result = NULL;
 	gboolean notify;
 	gboolean highlight;
@@ -831,25 +825,12 @@ decide(
 	if (self->client == NULL)
 		return -1;
 	rules = matrix_client_get_push_rules(self->client);
-	mute = matrix_push_rules_lookup(rules, MATRIX_PUSH_RULE_KIND_OVERRIDE, rb->room_id);
-	if (mute != NULL && matrix_push_rule_is_enabled(mute) && !matrix_push_rule_get_notify(mute))
-		return -1;
 	result = matrix_push_rules_evaluate(rules, event, rb->room, own_user_id(self));
 	if (result == NULL)
 		return -1;
 	notify = matrix_push_result_get_notify(result);
 	highlight = matrix_push_result_get_highlight(result);
 	*sound = (matrix_push_result_get_sound(result) != NULL);
-	room_rule = matrix_push_rules_lookup(rules, MATRIX_PUSH_RULE_KIND_ROOM, rb->room_id);
-	if (room_rule != NULL && matrix_push_rule_is_enabled(room_rule) &&
-	    (matrix_push_result_get_rule_id(result) == NULL ||
-	     matrix_push_result_get_kind(result) == MATRIX_PUSH_RULE_KIND_SENDER ||
-	     matrix_push_result_get_kind(result) == MATRIX_PUSH_RULE_KIND_UNDERRIDE))
-	{
-		notify = matrix_push_rule_get_notify(room_rule);
-		highlight = notify && matrix_push_rule_get_highlight(room_rule);
-		*sound = notify && matrix_push_rule_get_sound(room_rule) != NULL;
-	}
 	if (!notify)
 	{
 		*sound = FALSE;
@@ -2643,92 +2624,23 @@ reply_content(
 }
 
 /*
- * edit_content:
- *
- * The m.room.message content of an edit (m.replace) of @event_id, as
- * matrix_room_send_edit() builds it: a "* "-prefixed fallback, the new
- * text in m.new_content, the original's msgtype kept.
- */
-static JsonObject *
-edit_content(
-	const gchar *msgtype,
-	const gchar *event_id,
-	const gchar *body,
-	const gchar *formatted
-){
-	g_autofree gchar *fallback = NULL;
-	g_autofree gchar *fallback_html = NULL;
-	JsonObject *content;
-	JsonObject *new_content;
-	JsonObject *relates;
-
-	fallback = g_strconcat("* ", body, NULL);
-	fallback_html = (formatted != NULL) ? g_strconcat("* ", formatted, NULL) : NULL;
-	content = json_object_new();
-	json_object_set_string_member(content, "msgtype", msgtype);
-	json_object_set_string_member(content, "body", fallback);
-	new_content = json_object_new();
-	json_object_set_string_member(new_content, "msgtype", msgtype);
-	json_object_set_string_member(new_content, "body", body);
-	if (formatted != NULL)
-	{
-		json_object_set_string_member(content, "format", LATTICE_MARKDOWN_FORMAT);
-		json_object_set_string_member(content, "formatted_body", fallback_html);
-		json_object_set_string_member(new_content, "format", LATTICE_MARKDOWN_FORMAT);
-		json_object_set_string_member(new_content, "formatted_body", formatted);
-	}
-	json_object_set_object_member(new_content, "m.mentions", json_object_new());
-	json_object_set_object_member(content, "m.new_content", new_content);
-	json_object_set_object_member(content, "m.mentions", json_object_new());
-	relates = json_object_new();
-	json_object_set_string_member(relates, "rel_type", "m.replace");
-	json_object_set_string_member(relates, "event_id", event_id);
-	json_object_set_object_member(content, "m.relates_to", relates);
-	return content;
-}
-
-/*
  * send_edit:
  *
- * An edit of an own message.  matrix_room_send_edit() (v0.5.0) checks the
- * original as stored in the timeline, and an encrypted original whose
- * remote copy replaced the local echo is an m.room.encrypted event there,
- * not a message: it refuses ("Only your own messages can be edited").
- * For such an original the check is made here on the decrypted event
- * (own sender, a message, its msgtype kept) and the same content is sent
- * through matrix_room_send_event(); everything else goes to
- * matrix_room_send_edit() unchanged.
+ * An edit of an own message, through matrix_room_send_edit(): since
+ * matrix-glib v0.6.2 it checks an encrypted original on its decrypted
+ * event (own sender, a message, its msgtype kept), so an original whose
+ * remote copy replaced the local echo is edited like any other.
  */
 static MatrixEvent *
 send_edit(
-	LatticeMatrixBridge  *self,
-	RoomBridge           *rb,
+	LatticeMatrixBridge    *self,
+	RoomBridge             *rb,
 	const LatticeEventData *data,
-	GError              **error
+	GError                **error
 ){
-	MatrixEvent *original;
-	MatrixEvent *effective;
 	const gchar *body;
 
 	body = (data->body != NULL) ? data->body : "";
-	original = (data->relates_to != NULL) ? matrix_timeline_lookup_event(rb->mtimeline, data->relates_to) : NULL;
-	effective = (original != NULL) ? lattice_convert_effective_event(original) : NULL;
-	if (original != NULL && effective != original && MATRIX_IS_MESSAGE_EVENT(effective))
-	{
-		g_autoptr(JsonObject) content = NULL;
-		const gchar *msgtype;
-
-		if (g_strcmp0(matrix_event_get_sender(original), own_user_id(self)) != 0)
-		{
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "Only your own messages can be edited");
-			return NULL;
-		}
-		msgtype = matrix_message_event_get_msgtype_string(MATRIX_MESSAGE_EVENT(effective));
-		if (g_strcmp0(msgtype, "m.notice") != 0 && g_strcmp0(msgtype, "m.emote") != 0)
-			msgtype = "m.text";
-		content = edit_content(msgtype, data->relates_to, body, data->formatted_body);
-		return matrix_room_send_event(rb->room, "m.room.message", content, error);
-	}
 	return matrix_room_send_edit(rb->room, data->relates_to, body, data->formatted_body, error);
 }
 
