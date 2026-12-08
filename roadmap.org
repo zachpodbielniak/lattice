@@ -160,7 +160,8 @@ Library side done; the frontend presentations remain.
 - [X] =lattice --backend web= (alias =htmx=, =clients/web/=): a server-rendered HTMX interface on htmx-glib (=deps/htmx-glib=, linked statically into the binary only; =WEB=0|1=, auto). Sign-in (password), the passphrase prompt, the app lock, the room list with unread and highlight badges, the timeline with run grouping and the sanitizer's HTML only, the composer (send, reply, react, edit, cancel), live updates over server-sent events, the theme as CSS custom properties from the same palette (=lattice_theme_get_web_css()=), =--demo=. [[file:docs/frontends/web.org][web.org]].
 - [X] Its security: loopback by default (=web.listen=, security-flagged, a terminal confirmation for anything else), a per-launch access token from the kernel printed to the terminal only, HttpOnly SameSite=Strict sessions, CSRF and same-origin Origin on every POST, a strict CSP (no inline script or style, htmx served locally), the Host check against DNS rebinding (=lattice_net_host_is_allowed()=), bounded request bodies, no caching; explicit-only, never a fallback. [[file:docs/security/web-frontend.org][web-frontend security]].
 - [X] =tests/test-web.c= (the real binary over libsoup), =tests/test-net.c=, =make web-smoke= with a headless WebKitGTK screenshot.
-- [ ] Media in the web frontend (thumbnails through =lattice_app_download_media_async()=, served same-origin), composer completion, threads, polls, room settings, security and verification pages; SSO/OIDC and QR sign-in.
+- [X] Media in the web frontend: image previews and downloads, served same-origin from the event, never from a browser-chosen address (=GET /media=).
+- [ ] The web frontend's composer completion, threads, polls, room settings, security and verification pages; SSO/OIDC and QR sign-in.
 - [ ] Pin =deps/htmx-glib= to a tag once htmx-glib tags a release (pinned to commit 728baca for now).
 
 * TODO Later

@@ -23,6 +23,10 @@ The web frontend ([[file:../frontends/web.org][frontends/web.org]]) is an HTTP s
 | a huge or slow request (memory) | a body larger than =web.max_request_kb= (64 KiB by default), or a chunked one, is answered 413 from the =got-headers= signal, before libsoup reads it; the guard checks the size again; htmx-glib bounds parsing (=HTMX_REQUEST_MAX_FIELDS=, a SipHash-keyed table for request names) | =/web/size-limit= |
 | a password lingering in memory | sign-in and passphrase forms are copied once, handed to the library and wiped (=lattice_secret_free()=); htmx-glib wipes its own copies and libsoup's request body | review |
 | an unexpected listener | the web frontend is explicit-only: it never starts as the fallback for a missing display | =/backend/explicit-only= |
+| a sender's file served as a page of this origin (stored XSS through an HTML or SVG "image") | =/media= sniffs the bytes: only magic-checked PNG, JPEG, GIF and WebP are =inline=; everything else is =application/octet-stream= with =attachment=, plus =nosniff= | =/web/media= |
+| header injection through a file name | the plain =filename= keeps =[A-Za-z0-9._-]= only; =filename*= is percent-encoded | =/web/media= |
+| the frontend as a proxy for any media (fetching an =mxc= the page never showed) | =/media= takes a room and an event of that room's timeline; the one address it accepts (=inline=, a custom emoji) must appear verbatim in that event's sanitized HTML | =/web/media= |
+| decrypted media left in the browser's disk cache | =Cache-Control: no-store= on every answer, media included | =/web/media=, =/web/security-headers= |
 
 * What it does not protect
 
@@ -36,4 +40,5 @@ The web frontend ([[file:../frontends/web.org][frontends/web.org]]) is an HTTP s
 - Never put the access token, a Matrix token, a key, a recovery secret or a password into a page, a header other than the one-time =Set-Cookie= of a session id, or a log.
 - Never insert untrusted text raw; message HTML comes from the sanitizer only. Never add ='unsafe-inline'=, ='unsafe-eval'= or another origin to the policy, or an inline =style= attribute or =<script>= block to a page.
 - Every new POST route sits behind the guard (session, CSRF, Origin) and validates its ids; every new GET route that shows account data needs a session.
+- Never serve stored content inline unless its bytes prove a type the browser cannot run (the image magic check); never take a media address from a request.
 - Extend =tests/test-web.c= with every hostile case a change could reach.

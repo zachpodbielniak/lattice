@@ -16,7 +16,9 @@
  *   - a sent message comes back in the timeline;
  *   - hostile message content comes back without a live tag or attribute;
  *   - an oversized or chunked body is refused before it is read;
- *   - every answer carries the strict security headers.
+ *   - every answer carries the strict security headers;
+ *   - media comes only from the events of rooms the account holds, and
+ *     only magic-checked images are shown inline.
  *
  * Hermetic: the server binds loopback only, the demo account never
  * leaves the machine, HOME and XDG are the private ones `make tests`
@@ -28,6 +30,9 @@
 #include <signal.h>
 #include <string.h>
 #include <sys/prctl.h>
+
+/* a custom emoji the demo's $dev-16 shows inline (lattice-demo-source.c) */
+#define DEMO_EMOTE_LATTICE "mxc://lattice.demo/emote-lattice"
 
 #ifndef LATTICE_TEST_BIN
 #define LATTICE_TEST_BIN "lattice"
@@ -649,6 +654,126 @@ test_security_headers(void)
 	}
 }
 
+/*
+ * Media: an image event gives an inline preview and its original (magic
+ * bytes, not the event's claim, decide what is an image); a file is a
+ * download with a header-safe name; the route takes no mxc address,
+ * only an event of a room the account holds; and no session, no media.
+ */
+static void
+test_media(void)
+{
+	static const gchar dev[] = "room=%21lattice-dev%3Alattice.demo";
+	g_autoptr(Reply) timeline = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+
+	/* the timeline links the preview and the download */
+	timeline = request("GET", "/timeline?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+	g_assert_cmpuint(timeline->status, ==, 200);
+	g_assert_nonnull(strstr(timeline->body, "/media?room=%21lattice-dev%3Alattice.demo&amp;event=%24dev-09&amp;thumb=1"));
+	g_assert_nonnull(strstr(timeline->body, "media-image"));
+	g_assert_nonnull(strstr(timeline->body, "/media?room=%21lattice-dev%3Alattice.demo&amp;event=%24dev-12"));
+	g_assert_nonnull(strstr(timeline->body, "rel=\"noopener noreferrer\""));
+
+	/* the image, as a thumbnail and as the original */
+	if (lattice_media_can_decode())
+	{
+		static const gchar *const suffixes[] = { "&thumb=1", "", NULL };
+		guint i;
+
+		for (i = 0; suffixes[i] != NULL; i++)
+		{
+			g_autofree gchar *path = g_strdup_printf("/media?%s&event=%%24dev-09%s", dev, suffixes[i]);
+			g_autoptr(Reply) r = request("GET", path, NULL, TRUE, NULL);
+
+			g_assert_cmpuint(r->status, ==, 200);
+			g_assert_cmpstr(soup_message_headers_get_content_type(r->headers, NULL), ==, "image/png");
+			g_assert_true(g_str_has_prefix(r->body, "\x89PNG"));
+			g_assert_cmpstr(soup_message_headers_get_one(r->headers, "Content-Disposition"), ==, "inline");
+			g_assert_cmpstr(soup_message_headers_get_one(r->headers, "X-Content-Type-Options"), ==, "nosniff");
+			g_assert_cmpstr(soup_message_headers_get_one(r->headers, "Cache-Control"), ==, "no-store");
+		}
+	}
+
+	/* a file: never inline, a name with nothing that could break a header */
+	{
+		g_autofree gchar *path = g_strdup_printf("/media?%s&event=%%24dev-12", dev);
+		g_autoptr(Reply) r = request("GET", path, NULL, TRUE, NULL);
+		const gchar *disposition;
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_cmpstr(soup_message_headers_get_content_type(r->headers, NULL), ==, "application/octet-stream");
+		disposition = soup_message_headers_get_one(r->headers, "Content-Disposition");
+		g_assert_nonnull(disposition);
+		g_assert_true(g_str_has_prefix(disposition, "attachment; filename=\"lattice-0.2.0.tar.xz\""));
+		g_assert_true(g_str_has_prefix(r->body, "\xfd" "7zXZ"));
+	}
+
+	/* a custom emoji inside a message: the mxc source becomes a same-origin
+	 * URL, served only for a source that is in that event's HTML */
+	{
+		g_autofree gchar *lattice_emote = g_uri_escape_string(DEMO_EMOTE_LATTICE, NULL, FALSE);
+		g_autofree gchar *link = g_strdup_printf("/media?room=%%21lattice-dev%%3Alattice.demo&amp;event=%%24dev-16"
+		                                         "&amp;inline=%s", lattice_emote);
+		g_autofree gchar *path = g_strdup_printf("/media?%s&event=%%24dev-16&inline=%s", dev, lattice_emote);
+		g_autofree gchar *elsewhere = g_strdup_printf("/media?%s&event=%%24dev-09&inline=%s", dev, lattice_emote);
+		g_autofree gchar *avatar = g_strdup_printf("/media?%s&event=%%24dev-16&inline=%s", dev,
+		                                           "mxc%3A%2F%2Flattice.demo%2Favatar-alice");
+
+		g_assert_nonnull(strstr(timeline->body, link));
+		g_assert_null(strstr(timeline->body, "src=\"mxc://"));
+		if (lattice_media_can_decode())
+		{
+			g_autoptr(Reply) r = request("GET", path, NULL, TRUE, NULL);
+
+			g_assert_cmpuint(r->status, ==, 200);
+			g_assert_cmpstr(soup_message_headers_get_content_type(r->headers, NULL), ==, "image/png");
+		}
+		{
+			g_autoptr(Reply) r1 = request("GET", elsewhere, NULL, TRUE, NULL);
+			g_autoptr(Reply) r2 = request("GET", avatar, NULL, TRUE, NULL);
+
+			/* the emoji is not in $dev-09; the avatar is in no message */
+			g_assert_cmpuint(r1->status, ==, 404);
+			g_assert_cmpuint(r2->status, ==, 404);
+		}
+	}
+
+	/* refused: a thumbnail of a file, an event the room does not have, an
+	 * event of another room, a room the account does not hold, a control
+	 * character, and no event at all */
+	{
+		static const gchar *const refused[] = {
+			"/media?room=%21lattice-dev%3Alattice.demo&event=%24dev-12&thumb=1",
+			"/media?room=%21lattice-dev%3Alattice.demo&event=%24nowhere",
+			"/media?room=%21weekend%3Alattice.demo&event=%24dev-09",
+			"/media?room=%21nowhere%3Aevil.example&event=%24dev-09",
+			"/media?room=%21lattice-dev%3Alattice.demo&event=%24dev-09%0A",
+			"/media?room=%21lattice-dev%3Alattice.demo&mxc=mxc%3A%2F%2Flattice.demo%2Ftimeline-redesign",
+			NULL
+		};
+		guint i;
+
+		for (i = 0; refused[i] != NULL; i++)
+		{
+			g_autoptr(Reply) r = request("GET", refused[i], NULL, TRUE, NULL);
+
+			g_assert_cmpuint(r->status, ==, 404);
+		}
+	}
+
+	/* no session, no media */
+	{
+		g_autofree gchar *path = g_strdup_printf("/media?%s&event=%%24dev-09&thumb=1", dev);
+		g_autoptr(Reply) r = request("GET", path, NULL, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, !=, 200);
+		g_assert_false(g_str_has_prefix(r->body, "\x89PNG"));
+	}
+}
+
 /* Logging out ends the session. */
 static void
 test_logout(void)
@@ -688,6 +813,7 @@ main(
 	g_test_add_func("/web/sanitized-output", test_sanitized_output);
 	g_test_add_func("/web/size-limit", test_size_limit);
 	g_test_add_func("/web/security-headers", test_security_headers);
+	g_test_add_func("/web/media", test_media);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();

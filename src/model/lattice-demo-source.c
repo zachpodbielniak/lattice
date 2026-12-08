@@ -1102,11 +1102,12 @@ paint_avatar(
  * @error: return location for a #GError
  *
  * The demo's media, generated on the spot as PNG: the image in the
- * showcase room and the avatars.  Unknown addresses fail with
+ * showcase room and the avatars; the release file is a short stand-in
+ * (an xz header and a note).  Unknown addresses fail with
  * %LATTICE_ERROR_NOT_FOUND; without gdk-pixbuf every address does
  * (%LATTICE_ERROR_NOT_SUPPORTED).
  *
- * Returns: (transfer full): PNG bytes, or %NULL
+ * Returns: (transfer full): the bytes (PNG for images), or %NULL
  */
 GBytes *
 lattice_demo_source_get_media(
@@ -1116,6 +1117,13 @@ lattice_demo_source_get_media(
 ){
 	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
 	g_return_val_if_fail(mxc_uri != NULL, NULL);
+	/* the release "tarball": an xz header and a note, not a real archive */
+	if (g_strcmp0(mxc_uri, "mxc://lattice.demo/lattice-0.2.0") == 0)
+	{
+		static const gchar demo_tarball[] = "\xfd" "7zXZ" "\n(the lattice demo has no real release here)\n";
+
+		return g_bytes_new_static(demo_tarball, sizeof demo_tarball - 1);
+	}
 #ifdef LATTICE_HAVE_PIXBUF
 	{
 		g_autoptr(GdkPixbuf) pixbuf = NULL;

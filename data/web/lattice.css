@@ -247,6 +247,12 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .body.notice { color: var(--lattice-dim-fg); }
 .body.emote { font-style: italic; }
 .body .media { color: var(--accent-color); }
+.body a.media.download { text-decoration: underline; }
+.body .content img[data-mx-emoticon] { height: 1.6em; width: auto; vertical-align: middle; }
+.body.big-emoji img[data-mx-emoticon], .body .big-emoji img[data-mx-emoticon] { height: 2.4em; }
+.body .content img:not([data-mx-emoticon]) { max-width: min(360px, 100%); height: auto; }
+.body .media-preview { display: inline-block; margin-top: 0.25rem; line-height: 0; }
+.body .media-image { max-width: min(360px, 100%); max-height: 270px; height: auto; border-radius: 8px; background: var(--window-bg-color); }
 .body .dim, .meta .dim { color: var(--lattice-dim-fg); font-style: italic; }
 .error { color: var(--error-color); }
 

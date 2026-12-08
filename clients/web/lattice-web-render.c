@@ -77,6 +77,25 @@ url_with(
 	return g_strdup_printf("%s?%s=%s", path, key, escaped);
 }
 
+/*
+ * media_url:
+ *
+ * "/media?room=...&event=...", with "&thumb=1" for the inline preview.
+ * The route resolves the media from the event, never from a URL the
+ * browser could choose.
+ */
+static gchar *
+media_url(
+	const gchar *room_id,
+	const gchar *event_id,
+	gboolean     thumb
+){
+	g_autofree gchar *room = g_uri_escape_string(room_id, NULL, FALSE);
+	g_autofree gchar *event = g_uri_escape_string(event_id, NULL, FALSE);
+
+	return g_strdup_printf("/media?room=%s&event=%s%s", room, event, thumb ? "&thumb=1" : "");
+}
+
 /* hx-vals as JSON, built by json-glib so every value is escaped. */
 static gchar *
 vals_json(
@@ -296,9 +315,61 @@ lattice_web_render_rooms(
 
 /* ── the timeline ────────────────────────────────────────────────────── */
 
+/*
+ * inline_images:
+ *
+ * The sanitizer keeps an <img> (a custom emoji, MSC2545, or an inline
+ * image) only with an mxc:// source, which a browser cannot load (and
+ * the policy would refuse).  Each `src="mxc://..."` becomes the
+ * same-origin "/media?room=R&event=E&inline=MXC", which serves it only
+ * if that exact source is in this event's sanitized HTML.  The
+ * sanitizer's mxc addresses hold no character HTML needs escaped; the
+ * query is percent-encoded and its "&" written as "&amp;".  Without an
+ * event id (a local echo) the HTML is kept as it is.
+ */
+static gchar *
+inline_images(
+	const gchar *html,
+	const gchar *room_id,
+	const gchar *event_id
+){
+	static const gchar needle[] = " src=\"mxc://";
+	g_autofree gchar *room = NULL;
+	g_autofree gchar *event = NULL;
+	GString *out;
+	const gchar *p;
+	const gchar *hit;
+
+	if (room_id == NULL || event_id == NULL || event_id[0] != '$' || strstr(html, needle) == NULL)
+		return g_strdup(html);
+	room = g_uri_escape_string(room_id, NULL, FALSE);
+	event = g_uri_escape_string(event_id, NULL, FALSE);
+	out = g_string_new(NULL);
+	p = html;
+	while ((hit = strstr(p, needle)) != NULL)
+	{
+		const gchar *start = hit + strlen(" src=\"");
+		const gchar *end = strchr(start, '"');
+		g_autofree gchar *mxc = NULL;
+		g_autofree gchar *escaped = NULL;
+
+		if (end == NULL)
+			break;
+		mxc = g_strndup(start, (gsize)(end - start));
+		escaped = g_uri_escape_string(mxc, NULL, FALSE);
+		g_string_append_len(out, p, (gssize)(hit - p));
+		g_string_append_printf(out, " src=\"/media?room=%s&amp;event=%s&amp;inline=%s\" loading=\"lazy\"", room,
+		                       event, escaped);
+		p = end + 1;
+	}
+	g_string_append(out, p);
+	return g_string_free(out, FALSE);
+}
+
 /* The body of a message row: sanitized HTML from the library, or text. */
 static HtmxDiv *
 message_body(
+	const gchar         *room_id,
 	LatticeTimelineItem *item
 ){
 	HtmxDiv *body;
@@ -320,8 +391,11 @@ message_body(
 	{
 		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker", "voice message" };
 		const gchar *what;
+		const gchar *event_id;
 		g_autofree gchar *size = NULL;
 		g_autofree gchar *label = NULL;
+		g_autofree gchar *full = NULL;
+		HtmxA *link;
 
 		what = (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE) ? names[0] :
 		       (kind == LATTICE_TIMELINE_ITEM_KIND_VIDEO) ? names[1] :
@@ -332,7 +406,44 @@ message_body(
 		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : NULL;
 		label = g_strdup_printf("[%s: %s%s%s]", what, text != NULL ? text : "", size != NULL ? " " : "",
 		                        size != NULL ? size : "");
-		adopt(body, span("media", label));
+		event_id = lattice_timeline_item_get_event_id(item);
+		/* a local echo has no event yet: the label only */
+		if (room_id == NULL || event_id == NULL || event_id[0] != '$' ||
+		    lattice_timeline_item_get_media_mxc(item) == NULL)
+		{
+			adopt(body, span("media", label));
+			return body;
+		}
+		full = media_url(room_id, event_id, FALSE);
+		link = htmx_a_new_with_href(full);
+		htmx_a_set_target(link, "_blank");
+		htmx_a_set_rel(link, "noopener noreferrer");
+		/* images and stickers: an inline preview that opens the original;
+		 * everything else downloads (the route never renders it inline) */
+		if (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
+		{
+			g_autofree gchar *thumb = media_url(room_id, event_id, TRUE);
+			HtmxImg *img = htmx_img_new_with_src(thumb, text != NULL ? text : what);
+			guint w = lattice_timeline_item_get_media_width(item);
+			guint h = lattice_timeline_item_get_media_height(item);
+
+			htmx_img_set_loading(img, "lazy");
+			/* the box the preview fills, so the timeline does not jump */
+			if (w > 0 && h > 0)
+			{
+				gdouble scale = MIN(1.0, MIN((gdouble)LATTICE_WEB_THUMB_WIDTH / w,
+				                             (gdouble)LATTICE_WEB_THUMB_HEIGHT / h));
+
+				htmx_img_set_width(img, MAX(1, (guint)(w * scale)));
+				htmx_img_set_height(img, MAX(1, (guint)(h * scale)));
+			}
+			dress(img, "media-image", NULL);
+			dress(link, "media-preview", NULL);
+			adopt(link, img);
+		}
+		else
+			dress(link, "media download", label);
+		adopt(body, link);
 		return body;
 	}
 	case LATTICE_TIMELINE_ITEM_KIND_REDACTED:
@@ -367,9 +478,11 @@ message_body(
 	if (rich != NULL && lattice_rich_text_get_html(rich) != NULL)
 	{
 		HtmxDiv *content = htmx_div_new();
+		g_autofree gchar *html = inline_images(lattice_rich_text_get_html(rich), room_id,
+		                                       lattice_timeline_item_get_event_id(item));
 
 		dress(content, lattice_timeline_item_get_big_emoji(item) ? "content big-emoji" : "content", NULL);
-		htmx_node_set_html_content(HTMX_NODE(content), lattice_rich_text_get_html(rich));
+		htmx_node_set_html_content(HTMX_NODE(content), html);
 		adopt(body, content);
 	}
 	else
@@ -530,7 +643,7 @@ timeline_row(
 
 		adopt(row, dress(htmx_blockquote_new(), "reply-quote", preview != NULL ? preview : "an earlier message"));
 	}
-	adopt(row, message_body(item));
+	adopt(row, message_body(room_id, item));
 	adopt(row, message_meta(item));
 	message_actions(row, item, controller, room_id);
 	return row;

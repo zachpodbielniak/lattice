@@ -190,6 +190,185 @@ handle_timeline(
 	return lattice_web_html(lattice_web_render_timeline(self, room_id));
 }
 
+/* ── media ───────────────────────────────────────────────────────────── */
+
+/* One /media request waiting for the library's download. */
+typedef struct
+{
+	HtmxResponse *deferred;   /* the placeholder the server holds (owned) */
+	gchar        *filename;   /* the event's body: a name hint, untrusted */
+} MediaJob;
+
+static void
+media_job_free(
+	MediaJob *job
+){
+	g_clear_object(&job->deferred);
+	g_free(job->filename);
+	g_free(job);
+}
+
+/*
+ * attachment_disposition:
+ *
+ * "attachment; filename=...; filename*=UTF-8''..." for @name: the plain
+ * form keeps only [A-Za-z0-9._-] (anything else becomes "_"), the
+ * RFC 5987 form is percent-encoded, so no quote, CR or LF from a
+ * sender's file name ever reaches a header.
+ */
+static gchar *
+attachment_disposition(
+	const gchar *name
+){
+	g_autofree gchar *plain = NULL;
+	g_autofree gchar *encoded = NULL;
+	gchar *p;
+
+	if (name == NULL || *name == '\0' || !g_utf8_validate(name, -1, NULL))
+		name = "download";
+	plain = g_strndup(name, 200);
+	for (p = plain; *p != '\0'; p++)
+	{
+		if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-' && *p != '_')
+			*p = '_';
+	}
+	encoded = g_uri_escape_string(name, NULL, FALSE);
+	return g_strdup_printf("attachment; filename=\"%s\"; filename*=UTF-8''%s", plain, encoded);
+}
+
+/*
+ * on_media_done:
+ *
+ * The bytes arrived (decrypted and hash-checked by the library for an
+ * encrypted attachment).  The type is sniffed, not taken from the event:
+ * only PNG, JPEG, GIF and WebP confirmed by their magic bytes are shown
+ * inline; everything else is a download, so a sender can never make the
+ * browser render HTML or SVG from this origin.
+ */
+static void
+on_media_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	MediaJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(HtmxResponse) response = NULL;
+	g_autofree gchar *declared = NULL;
+	g_autofree gchar *mime = NULL;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, &declared, &error);
+	if (bytes == NULL)
+	{
+		g_debug("web: media unavailable: %s", error != NULL ? error->message : "no data");
+		response = htmx_response_new_with_content("media unavailable");
+		htmx_response_set_status(response, 502);
+		htmx_response_set_content_type(response, "text/plain; charset=utf-8");
+	}
+	else
+	{
+		mime = lattice_media_sniff_mimetype(bytes, NULL);
+		response = htmx_response_new();
+		htmx_response_set_bytes(response, bytes);
+		htmx_response_set_status(response, 200);
+		if (g_str_has_prefix(mime, "image/"))
+		{
+			htmx_response_set_content_type(response, mime);
+			htmx_response_add_header(response, "Content-Disposition", "inline");
+		}
+		else
+		{
+			g_autofree gchar *disposition = attachment_disposition(job->filename);
+
+			htmx_response_set_content_type(response, "application/octet-stream");
+			htmx_response_add_header(response, "Content-Disposition", disposition);
+		}
+	}
+	htmx_response_complete(job->deferred, response);
+	media_job_free(job);
+}
+
+/*
+ * handle_media:
+ *
+ * GET /media?room=ROOM&event=EVENT[&thumb=1]: the media of one timeline
+ * event of a room the active account holds.  The mxc address comes from
+ * the library's timeline item, never from the request, so the frontend
+ * is not a proxy for arbitrary media.  thumb=1 (images and stickers
+ * only) asks for a server-side thumbnail of the preview size.
+ * inline=MXC is an image inside the message's HTML (a custom emoji),
+ * served as a small thumbnail only when that exact source is in the
+ * event's sanitized HTML.
+ */
+static HtmxResponse *
+handle_media(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *event_id;
+	const gchar *mxc;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	LatticeTimelineItemKind kind;
+	const gchar *inline_src;
+	gboolean thumb;
+	guint size = 0;
+	MediaJob *job;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	event_id = lattice_web_valid_id(htmx_request_get_query_param(request, "event"));
+	if (room_id == NULL || event_id == NULL)
+		return not_found();
+	timeline = lattice_app_get_timeline(self->app, room_id);
+	item = (timeline != NULL) ? lattice_timeline_model_lookup(timeline, event_id, NULL) : NULL;
+	if (item == NULL)
+		return not_found();
+	mxc = lattice_timeline_item_get_media_mxc(item);
+	if (mxc == NULL && htmx_request_get_query_param(request, "inline") == NULL)
+		return not_found();
+	kind = lattice_timeline_item_get_kind(item);
+	thumb = g_strcmp0(htmx_request_get_query_param(request, "thumb"), "1") == 0;
+	if (thumb && kind != LATTICE_TIMELINE_ITEM_KIND_IMAGE && kind != LATTICE_TIMELINE_ITEM_KIND_STICKER)
+		return not_found();
+	/* an image inside the message's HTML (a custom emoji): served only if
+	 * that exact source is in the event's sanitized HTML */
+	inline_src = htmx_request_get_query_param(request, "inline");
+	if (inline_src != NULL)
+	{
+		LatticeRichText *rich = lattice_timeline_item_get_rich_text(item);
+		g_autofree gchar *wanted = NULL;
+
+		if (lattice_web_valid_id(inline_src) == NULL || !g_str_has_prefix(inline_src, "mxc://") ||
+		    strchr(inline_src, '"') != NULL || rich == NULL || lattice_rich_text_get_html(rich) == NULL)
+			return not_found();
+		wanted = g_strdup_printf(" src=\"%s\"", inline_src);
+		if (strstr(lattice_rich_text_get_html(rich), wanted) == NULL)
+			return not_found();
+		mxc = inline_src;
+		thumb = TRUE;
+		size = LATTICE_WEB_INLINE_SIZE;
+	}
+
+	job = g_new0(MediaJob, 1);
+	job->deferred = htmx_response_new_deferred();
+	job->filename = g_strdup(lattice_timeline_item_get_body(item));
+	if (mxc == NULL)
+		return not_found();
+	lattice_app_download_media_async(self->app, mxc, thumb ? (size != 0 ? size : LATTICE_WEB_THUMB_WIDTH) : 0,
+	                                 thumb ? (size != 0 ? size : LATTICE_WEB_THUMB_HEIGHT) : 0,
+	                                 htmx_response_get_cancellable(job->deferred), on_media_done, job);
+	return g_object_ref(job->deferred);
+}
+
 /*
  * composer_and_timeline:
  *
@@ -847,6 +1026,7 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/rooms", handle_rooms, self);
 	htmx_router_get(router, "/chat", handle_chat, self);
 	htmx_router_get(router, "/timeline", handle_timeline, self);
+	htmx_router_get(router, "/media", handle_media, self);
 	htmx_router_post(router, "/send", handle_send, self);
 	htmx_router_post(router, "/reply", handle_reply, self);
 	htmx_router_post(router, "/edit", handle_edit, self);

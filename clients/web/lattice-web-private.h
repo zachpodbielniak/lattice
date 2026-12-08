@@ -48,6 +48,13 @@ G_BEGIN_DECLS
 /* Longest room id or event id accepted from a request. */
 #define LATTICE_WEB_MAX_ID (512)
 
+/* the inline preview of an image: at most this box, aspect kept */
+#define LATTICE_WEB_THUMB_WIDTH (360)
+#define LATTICE_WEB_THUMB_HEIGHT (270)
+
+/* an image inside a message (a custom emoji): this square thumbnail */
+#define LATTICE_WEB_INLINE_SIZE (96)
+
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
 
