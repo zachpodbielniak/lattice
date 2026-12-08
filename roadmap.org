@@ -48,19 +48,22 @@ Each milestone lands library-first: the liblattice API and its headless tests co
 - Apply =ui.font= / =ui.monospace_font= in the GTK frontend (no CSS rule when empty).
 - Log file and =logging.level= handling.
 
-* TODO M1 — accounts and sync (via matrix-glib)
+* DONE M1 — accounts and sync (via matrix-glib)
 
-Depends on matrix-glib's transport, auth, sync and store layers.
+On matrix-glib v0.2.0 (transport, auth, sync v2, rooms, timeline, send queue, media). Details: [[file:docs/accounts/index.org][docs/accounts]], [[file:docs/bridge/index.org][docs/bridge]].
 
-- [ ] =LatticeAccount= and an account manager on =LatticeApp=; multiple accounts.
-- [ ] Login: password, SSO, OIDC (MSC2965 / MSC3861 with PKCE); homeserver discovery (=.well-known=); soft logout; logout.
-- [ ] Secrets through =security.secret_backend= (libsecret, or a start-up passphrase); the SQLCipher store from matrix-glib.
-- [ ] Sync loop honouring =matrix.sync_mode=, =matrix.sync_timeout=, =matrix.lazy_load_members=, =matrix.request_timeout=, =matrix.proxy=; offline / reconnecting state.
-- [ ] Room list model (=GListModel=): names, avatars, unread and highlight counts, DMs, invites, ordering, search.
-- [ ] Timeline model (=GListModel=): back-pagination, local echo and send queue with =matrix.max_retries=, failed-send state.
-- [ ] GTK and TUI room list and a plain timeline; sign-in dialogs in both frontends.
+- [X] =LatticeAccount= and =LatticeAccountManager= on =LatticeApp=; multiple accounts, one active, the account list in =accounts.yaml= (no secrets).
+- [X] Login: password, SSO (loopback redirect with a constant-time state check), OIDC (MSC2965 / MSC3861 with PKCE S256); homeserver discovery (=.well-known=); soft logout surfaces as "sign in again"; logout with optional local data deletion.
+- [X] Secrets through =security.secret_backend= (libsecret, or a start-up passphrase via =LatticeSecretPrompt=); the SQLCipher store from matrix-glib with a random key from the secret store.
+- [X] Sync loop with =matrix.sync_timeout= and =matrix.max_retries=; offline / reconnecting states. =matrix.proxy= fails closed until matrix-glib can route through a proxy; =matrix.request_timeout= waits for a matrix-glib setter; =matrix.sync_mode= =sliding= waits for sliding sync.
+- [X] Room list model fed from sync: names, avatars, previews, unread and highlight counts, DMs, invites, spaces, tags.
+- [X] Timeline model fed from sync: every message kind, state summaries, edits, reactions, redactions, receipts, back-pagination, local echo and send queue with =matrix.max_retries=, failed-send state with a reason, retry and discard.
+- [X] GTK and TUI sign-in, account switcher, sync status, invites; notifications through =LatticeNotifier= (content only with =notifications.show_content=).
+- [ ] Sliding sync (MSC4186), once matrix-glib has it.
 
 * TODO M2 — E2EE user experience
+
+Pending matrix-glib's E2EE milestone (an =MatrixEncryptor= and inbound decryption). Until then encrypted rooms refuse sends with a clear reason and show messages as undecryptable; the bridge already re-renders a row in place once matrix-glib attaches the decrypted event.
 
 - [ ] Interactive verification: SAS (emoji and decimal) and QR (=qrencode=), for own devices and other users.
 - [ ] Cross-signing bootstrap and reset; secret storage (SSSS) setup.
@@ -83,9 +86,9 @@ The toolkit-free library half is done ([[file:docs/rendering/index.org][renderin
 - [X] Jump to latest, unread marker, following the bottom (=LatticeFollow= in both frontends).
 - [ ] Composer: Markdown out, Enter behaviour (=composer.send_on_enter=), completion and drafts done in both frontends; external editor (=composer.editor=) and spellcheck remain.
 - [X] Inbound HTML through an allowlist sanitizer; remote images never fetched, only =mxc://=. (Frontends draw the item markup or spans.)
-- [ ] Replies, edits, reactions, redactions and mentions drawn and sent as intents (=LatticeChatController::outgoing=); threads and pills remain, and sending waits for sync (M1).
+- [ ] Replies, edits, reactions, redactions and mentions drawn and sent (=LatticeChatController::outgoing= through the sync bridge); threads and pills remain.
 - [ ] Media: BlurHash placeholders in both frontends (kitty/sixel inline in the TUI); downloads, size limits (=media.auto_download_max_mb=), the encrypted media cache (=media.cache_max_mb=), uploads with metadata stripping and compression (=media.strip_metadata=, =media.compress_images=) remain.
-- [ ] File attachments: chosen and queued (GTK file dialog, attachment chips, file cards); upload waits for M1; voice messages (GStreamer).
+- [ ] File attachments: chosen, uploaded with metadata stripped (=media.strip_metadata=) and optionally compressed (=media.compress_images=), sent; voice messages (GStreamer) remain.
 - [X] Emoji picker (GTK) and =:shortcode:= completion in both frontends (=composer.emoji_completion=).
 - [X] TUI: the same buffers with inline BlurHash images over kitty or sixel (=ui.tui.images=, detected with a timeout), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=), UTF-8 line editing, history, completion, help.
 - [ ] Notifications honouring push rules, =notifications.*= (content hidden by default).
@@ -110,10 +113,11 @@ Library side done; the frontend presentations remain.
 - [ ] Spaces: hierarchy, space switcher, filtering the room list.
 - [ ] Polls (MSC3381), location sharing.
 - [ ] Push rules editor and pushers.
-- [ ] Room directory, create room / DM, invites, knock, join, leave, upgrades.
-- [ ] Moderation: kick, ban, power levels, server ACLs, reporting.
-- [ ] Settings parity: every schema option editable in both frontends, with confirmation for =SECURITY= options; app lock (=security.app_lock=, =security.app_lock_timeout=).
-- [ ] Private read receipts (=security.send_read_receipts=), typing opt-out (=security.send_typing=).
+- [ ] Room directory, create room / DM, invites, join, leave (done in both frontends and as slash commands); knock and upgrades remain.
+- [ ] Moderation: kick, ban, unban, basic power levels (done); server ACLs and reporting remain.
+- [X] Settings parity: every schema option editable in both frontends (generated from the schema), with confirmation for =SECURITY= options.
+- [ ] App lock (=security.app_lock=, =security.app_lock_timeout=).
+- [X] Private read receipts (=security.send_read_receipts=), typing opt-out (=security.send_typing=).
 
 * TODO M6 — calls
 

@@ -9,7 +9,7 @@ This is the client-side threat model. The protocol and cryptography side (Olm/Me
 
 | Asset | Where it lives | Impact if lost |
 |-------+----------------+----------------|
-| Access and refresh tokens (planned M1) | secret store (libsecret or passphrase-encrypted) | account takeover until revoked |
+| Access and refresh tokens | secret store (libsecret or passphrase-encrypted) | account takeover until revoked |
 | Device keys, Olm/Megolm state, cross-signing and backup keys | matrix-glib, pickled in its SQLCipher store | decryption and impersonation; see matrix-glib |
 | Store key and pickle keys | secret store | offline decryption of everything above |
 | Recovery key / passphrase (planned M2) | entered by the user, never stored by lattice | full account trust takeover |
@@ -62,14 +62,17 @@ Out of scope: an attacker with code execution as the user (they can read the key
 
 | Threat | Mitigation | Status |
 |--------+------------+--------|
-| Secrets in the config file | no option can hold a secret; secrets only in the secret store | done (schema), store planned M1 |
+| Secrets in the config file | no option can hold a secret; tokens and the store key only in the secret store; =accounts.yaml= holds user ids and homeservers | done; tests search every written file for the tokens ([[file:accounts.org][accounts.org]]) |
 | Secrets or plaintext in logs and error messages | rule in AGENTS.md; logging documented as content-free | rule enforced in review |
 | Decrypted content on the lock screen | =notifications.show_content= defaults to =false=, flagged =SECURITY= | default done; confirmation dialog pending |
-| Room keys shared with injected devices | =security.share_keys_with: verified= by default | default done; enforcement with M1/M2 |
+| Room keys shared with injected devices | =security.share_keys_with: verified= by default | default done; enforcement with M2 |
 | Forged history via forwarded keys | =security.accept_forwarded_keys: own_verified=; no looser value exists | default done; enforcement with M2 |
 | Link disclosure to the homeserver | =security.url_previews: false=; never in encrypted rooms | default done |
-| Location leak in uploaded photos | =media.strip_metadata: true= | default done; upload path M3 |
-| Plain HTTP to a remote homeserver | only loopback, only with =matrix.allow_insecure_loopback= | default done; transport in matrix-glib |
+| Location leak in uploaded photos | =media.strip_metadata: true=; EXIF/GPS, XMP, IPTC, comments and PNG text removed before upload; unparseable images refused | done (=test-media=, =/bridge/attachment-stripped=) |
+| Plain HTTP to a remote homeserver | only loopback, only with =matrix.allow_insecure_loopback= | done (matrix-glib transport, =/account/probe=) |
+| A stolen SSO login token or OIDC code via the redirect | loopback listener on 127.0.0.1 with a random path, exact =Host=, constant-time state check, PKCE S256, single use, no-store/no-referrer page | done ([[file:accounts.org][accounts.org]], =/account/sso=, =/account/oidc=) |
+| Traffic bypassing a configured proxy | =matrix.proxy= cannot be honoured yet, so lattice refuses to connect at all | done (=/account/proxy-fail-closed=) |
+| Plaintext sent into an encrypted room | no encryptor until M2: matrix-glib refuses and queues nothing; attachments fail before upload | done (=/bridge/encrypted-refused=) |
 | Script or markup injection through HTML | allowlist sanitizer over the spec's tag and attribute list, own tolerant tokenizer, script-like content and =mx-reply= dropped, attribute values checked after entity decoding, depth and size caps; Pango markup generated from runs (escaped, balanced); adversarial corpus and fuzz in =test-render-sanitizer= | done (library); frontends must use the item markup, never the raw =formatted_body= |
 | Dangerous links (=javascript:=, =data:=, look-alike text) | scheme allowlist after removing whitespace and controls; relative links dropped; the target shown when the text differs | done (library) |
 | Spoofed text (bidi overrides, control characters) in bodies, names, keys | removed from every rendered output, room-list string, reaction key and typing name | done (library) |
@@ -77,7 +80,7 @@ Out of scope: an attacker with code execution as the user (they can read the key
 | Unbounded memory from relations to unknown events | pending relations capped at =LATTICE_TIMELINE_MAX_PENDING= | done (library) |
 | Malformed BlurHash from a sender | exact length and charset validation, bounded decode size, invalid hashes dropped from items | done (library) |
 | Drafts (message content) readable by others | =drafts.yaml= written atomically, =0600=, in a =0700= directory; size caps; damaged files refused | done (library) |
-| Tracking pixels / IP leak through remote images | only =mxc://= through authenticated media; the sanitizer keeps =img= only with an =mxc://= source and shows other images as their alt text | sanitizer done; media loading planned M3 |
+| Tracking pixels / IP leak through remote images | only =mxc://= through authenticated media; the sanitizer keeps =img= only with an =mxc://= source and shows other images as their alt text | done: =lattice_account_download_media_async()= fetches =mxc://= only; frontends draw thumbnails as they adopt it |
 | Terminal escape injection in the TUI | control characters stripped in the library before any text reaches a frontend; the TUI strips again before drawing | library done; TUI timeline planned M3 |
 | Decompression bombs and huge images | size limits before decode, decode at display size | planned M3 |
 | Hostile plugin | LuaJIT without =io= / =os= / =ffi= / =jit= / =debug= and text-only loading; suet with =sandbox= and =restrict-gir=; instruction, step and memory limits; deny-by-default grants; failures isolated ([[file:plugin-sandbox.org][plugin-sandbox.org]]) | done |

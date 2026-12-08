@@ -16,7 +16,7 @@
 | Header | Path | Declares |
 |--------+------+----------|
 | =lattice.h= | =src/= | umbrella; includes everything below in dependency order |
-| =lattice-types.h= | =src/core/= | forward typedefs: =LatticeApp=, =LatticeConfig=, =LatticeTheme=, =LatticeBackend=, =LatticeBackendRegistry=, =LatticePlugin=, =LatticePluginManager=, =LatticeStickerStore= |
+| =lattice-types.h= | =src/core/= | forward typedefs: =LatticeApp=, =LatticeConfig=, =LatticeTheme=, =LatticeBackend=, =LatticeBackendRegistry=, =LatticePlugin=, =LatticePluginManager=, =LatticeStickerStore=, =LatticeAccount=, =LatticeAccountManager=, =LatticeNotifier=, =LatticeRoom= |
 | =lattice-version.h= | =src/core/= | =LATTICE_CHECK_VERSION()=, =lattice_get_version()=, =lattice_get_git_sha()=; includes the generated =lattice-version-generated.h= |
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
@@ -52,6 +52,13 @@
 | =lattice-member.h= | =src/model/= | =LatticeMember= |
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
 | =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
+| =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps |
+| =lattice-secret-prompt.h= | =src/account/= | =LatticeSecretPrompt= (interface the frontends implement), =lattice_secret_free()= |
+| =lattice-notifier.h= | =src/account/= | =LatticeNotifier= (interface the frontends implement), =LatticeNotification=, =LatticeNotificationReason= |
+| =lattice-homeserver.h= | =src/account/= | =LatticeHomeserver= (a probed server and its login flows) |
+| =lattice-room.h= | =src/account/= | =LatticeRoom=, =LatticePublicRoom=, =LatticeJoinRule=, =LatticeHistoryVisibility=, =LatticeRoomPermission= |
+| =lattice-account.h= | =src/account/= | =LatticeAccount=, =LATTICE_ACCOUNT_LOGIN_TIMEOUT_S= |
+| =lattice-account-manager.h= | =src/account/= | =LatticeAccountManager=, =LATTICE_ACCOUNTS_FILE=, =LATTICE_ACCOUNTS_MAX= |
 
 Private to the library and never installed: =lattice-rich-text-private.h= (the builder behind =LatticeRichText=), =lattice-emoji-private.h= and the generated =lattice-emoji-table.c=, =lattice-timeline-item-private.h=, =lattice-room-list-item-private.h=, =lattice-list-diff-private.h= (the exact =items-changed= helper). They refuse inclusion without =LATTICE_COMPILATION= and are not scanned by =g-ir-scanner=.
 
@@ -92,7 +99,7 @@ Adding a public header: include it from =lattice.h=, add it to =PUBLIC_HEADERS= 
 
 * lattice-app.h — LatticeApp
 
-Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme= (=LatticeTheme=, read-only, notifies), =demo= (boolean, read-only, notifies when the demo account starts), =sync-state= (=LatticeSyncState=, read-only).
+Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme= (=LatticeTheme=, read-only, notifies), =demo= (boolean, read-only, notifies when the demo account starts), =sync-state= (=LatticeSyncState=, read-only; follows the active account), =active-account= (the active =LatticeAccount=, read-only, notifies).
 
 | Function | Returns | Notes |
 |----------+---------+-------|
@@ -111,15 +118,22 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_get_demo(self)= / =lattice_app_get_sync_state(self)= | =gboolean= / =LatticeSyncState= | =SIGNED_OUT= without an account, =OFFLINE= for the demo |
 | =lattice_app_get_own_user_id(self)= | transfer none, nullable | |
 | =lattice_app_get_account_label(self)= | transfer full, nullable | "Demo account (@you:lattice.demo)" |
-| =lattice_app_get_rooms(self)= | transfer none | the room list: empty when signed out; a different object after =activate_demo= (read it again on =notify::demo=) |
+| =lattice_app_get_rooms(self)= | transfer none | the room list: the demo's, the active account's, or an empty one; a different object after =rooms-changed= |
 | =lattice_app_get_timeline(self, room_id)= | transfer none, nullable | the room's =LatticeTimelineModel=, with =ui.monospace_font= applied |
 | =lattice_app_get_members(self, room_id)= | transfer none, nullable | a =GListModel= of =LatticeMember= |
-| =lattice_app_get_chat_controller(self, room_id)= | transfer none, nullable | made on first use with the config and plugin manager, kept per room (reply/edit modes survive switching rooms) |
+| =lattice_app_get_chat_controller(self, room_id)= | transfer none, nullable | made on first use with the config and plugin manager, kept per account and room (reply/edit modes survive switching rooms); attached to the demo or to the active account's sync bridge |
 | =lattice_app_get_drafts(self)= | transfer none | the =LatticeDraftStore= at the default path, loaded on first use |
+| =lattice_app_get_accounts(self)= | transfer none | the =LatticeAccountManager= (made with the app; frontends call its =load_async= once up) |
+| =lattice_app_get_active_account(self)= | transfer none, nullable | =NULL= in the demo or when signed out |
+| =lattice_app_set_notifier(self, notifier)= | | the frontend's =LatticeNotifier= |
+| =lattice_app_get_room(self, room_id)= | transfer none, nullable | the active account's =LatticeRoom=; an offline one in the demo |
+| =lattice_app_open_room(self, room_id)= / =lattice_app_mark_read(self, room_id)= | | the =room_opened= hook and the read marker |
+| =lattice_app_set_typing(self, room_id, typing)= / =lattice_app_get_typing_label(self, room_id)= | / transfer full, nullable | debounced typing notifications; "Alice is typing…" |
+| =lattice_app_can_load_older(self, room_id)= / =lattice_app_load_older(self, room_id)= | | back-pagination when a frontend scrolls to the top |
 
 =LatticeSyncState= (=SIGNED_OUT=, =OFFLINE=, =CONNECTING=, =SYNCING=, =ONLINE=; append-only) and =lattice_sync_state_get_label(state)= ("Offline", "Online", …) for status lines.
 
-Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), the outbound sink the sync layer connects to for plugin messages; =plugin-notification= (=plugin_id=, =title=, =body=). Both are re-emitted from the plugin manager after the plugin's call returned.
+Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), emitted for plugin messages, which the app then sends from the account that has the room (=lattice_account_send_text()=); =plugin-notification= (=plugin_id=, =title=, =body=). Both are re-emitted from the plugin manager after the plugin's call returned. =rooms-changed= (no arguments): =lattice_app_get_rooms()= returns a different list now (demo, sign-in or out, another active account).
 
 * lattice-config-schema.h — the option schema
 
@@ -132,6 +146,10 @@ Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), the outbound si
 | =lattice_config_schema_get_option(index)= | transfer none, nullable (out of range) |
 | =lattice_config_schema_lookup(key)= | transfer none, nullable |
 | =lattice_config_option_validate(option, value, error)= | booleans =true= / =false= (case-insensitive), ints fully parsed and within =min..max=, enums one of =choices=; strings and lists always pass; sections never take a value |
+| =lattice_config_option_get_title(option)= | transfer full: a settings-row title from the key's last part (=ui.show_avatars= → "Show avatars") |
+| =lattice_config_option_get_summary(option)= | transfer full: the first line of the doc |
+| =lattice_config_option_get_choices(option)= | transfer full, zero-terminated: an enum's values (empty otherwise) |
+| =lattice_config_option_get_section(option)= | transfer none: the section row the option belongs to (=ui.tui.keymap= → =ui.tui=) |
 | =lattice_config_schema_render_yaml()= | transfer full: the commented default config (=data/default-config.yaml=) |
 | =lattice_config_schema_render_org()= | transfer full: =docs/configuration/options.org= |
 
@@ -402,7 +420,7 @@ Enums (append-only, each with a =LATTICE_TYPE_*=): =LatticeTimelineItemKind= (=T
 
 * lattice-timeline-item.h — LatticeTimelineItem, LatticeReaction
 
-Final, read-only =GObject= types; every property and its getter are listed in [[file:../models/index.org][models]]. Getters return transfer none; =lattice_timeline_item_get_reactions()= is a =GListModel= of =LatticeReaction=, =lattice_timeline_item_get_read_by()= a zero-terminated string array, =lattice_timeline_item_get_rich_text()= the =LatticeRichText=. =lattice_timeline_item_is_virtual()= is =TRUE= for day dividers and the unread marker. =LatticeReaction= has =key=, =count=, =mine= (=lattice_reaction_get_key= / =_get_count= / =_get_mine=).
+Final, read-only =GObject= types; every property and its getter are listed in [[file:../models/index.org][models]]. Getters return transfer none; =lattice_timeline_item_get_reactions()= is a =GListModel= of =LatticeReaction=, =lattice_timeline_item_get_read_by()= a zero-terminated string array, =lattice_timeline_item_get_rich_text()= the =LatticeRichText=. =lattice_timeline_item_is_virtual()= is =TRUE= for day dividers and the unread marker. =lattice_timeline_item_get_send_error()= (property =send-error=) says why a =FAILED= message was not sent (plain text, no secrets). =LatticeReaction= has =key=, =count=, =mine= (=lattice_reaction_get_key= / =_get_count= / =_get_mine=).
 
 * lattice-timeline-model.h — LatticeTimelineModel
 
@@ -413,6 +431,7 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_TIMELINE_ITEM
 | =lattice_timeline_model_new(own_user_id)= | transfer full |
 | =_append_event(data)= / =_prepend_event(data)= | relations change their target; echoes are taken over; duplicates reloaded |
 | =_add_local_echo(data)= / =_set_send_state(txn_id, state)= | =FALSE= for an unusable or unknown transaction id |
+| =_set_send_failed(txn_id, reason)= / =_remove_local_echo(txn_id)= | =FAILED= with a reason; drop an echo the server never confirmed |
 | =_replace_event(data)= / =_remove_event(event_id)= | =FALSE= if not loaded |
 | =_set_fully_read(event_id)= / =_get_fully_read()= | the unread marker |
 | =_set_receipt(user_id, event_id)= | =event_id= nullable |
@@ -468,17 +487,18 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 
 * lattice-member.h — LatticeMember
 
-Final, read-only =GObject=: =user-id=, =display-name= (falls back to the user id; control-stripped, at most 256 characters, plain text), =avatar-mxc=. =lattice_member_new(user_id, display_name, avatar_mxc)= (transfer full) and a getter per property. A =GListModel= of these is what =lattice_composer_completion_set_members()= takes.
+Final, read-only =GObject=: =user-id=, =display-name= (falls back to the user id; control-stripped, at most 256 characters, plain text), =avatar-mxc=, =membership= (=LatticeMembership=: =NONE=, =JOIN=, =INVITE=, =LEAVE=, =BAN=, =KNOCK=; append-only), =power-level=. =lattice_member_new(user_id, display_name, avatar_mxc)= (transfer full), a getter per property, and =lattice_member_set_room_state(membership, power_level)= (the sync bridge sets them). A =GListModel= of these is what =lattice_composer_completion_set_members()= takes.
 
 * lattice-chat-controller.h — LatticeChatController
 
-Final =GObject=: what the composer's actions do in one room (see [[file:../models/index.org][models]]). Properties: =room-id=, =markdown= (read-write), =encrypted= (read-write), =reply-to=, =editing= (read-only, notify). Signal =outgoing(LatticeEventData *data, const gchar *local_path)=: every intent leaves here (a message with its transaction id, or a relation: =REPLACE=, =ANNOTATION=, =REDACTION=); =local_path= names a file to upload first, else =NULL=.
+Final =GObject=: what the composer's actions do in one room (see [[file:../models/index.org][models]]). Properties: =room-id=, =markdown= (read-write), =encrypted= (read-write), =reply-to=, =editing= (read-only, notify). Signal =outgoing(LatticeEventData *data, const gchar *local_path)=: every intent leaves here (a message with its transaction id, or a relation: =REPLACE=, =ANNOTATION=, =REDACTION=); =local_path= names a file to upload first, else =NULL=. Signal =discard(txn_id)=: a message that never reached the server was dropped. Signal =room-command(command, argument)= (returns =gboolean=, first handler that returns =TRUE= wins): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm=, =/directory=; the sync bridge runs all but =directory=, which frontends draw; unhandled, the command fails with =LATTICE_ERROR_NOT_SUPPORTED=.
 
 | Function | Notes |
 |----------+-------|
 | =lattice_chat_controller_new(room_id, timeline, config, plugins)= | transfer full; =config= and =plugins= nullable |
 | =_send_text(text, feedback, error)= | =TRUE=: consumed (sent, edited or a command ran); =feedback= transfer full, nullable; errors: =INVALID= (empty, whitespace, invalid UTF-8, over =LATTICE_CHAT_MAX_MESSAGE_BYTES=), =NOT_FOUND= (unknown command), =DENIED= (plugin veto), a plugin command's error |
 | =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
+| =_discard(txn_id, error)= | removes an unsent (failed or queued) message and emits =discard=; =NOT_FOUND= for anything the server has |
 | =_send_attachment(path, error)= / =_send_sticker(sticker, error)= | local echo (=IMAGE=, =VIDEO=, =AUDIO=, =FILE=, =STICKER=) and =outgoing= with the file |
 | =_set_reply_to(event_id)= / =_start_edit(event_id, text)= / =_start_edit_last(text)= / =_cancel()= | composer modes; =text= out, transfer full |
 | =_describe_mode()= | transfer full, nullable: the banner text |
@@ -489,7 +509,86 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 
 * lattice-demo-source.h — LatticeDemoSource
 
-Final =GObject=: the offline demo account. =lattice_demo_source_new(now_ms)= (0 for the clock; transfer full) fills a =LatticeRoomListModel= and one =LatticeTimelineModel= per room; =_get_rooms()=, =_get_timeline(room_id)=, =_get_members(room_id)= (transfer none, nullable), =_get_own_user_id()= (=LATTICE_DEMO_OWN_USER_ID=); =_attach(controller)= makes it play the server for a controller (messages confirmed after =LATTICE_DEMO_ACK_DELAY_MS= on the default main context, relations on the next idle). Normally reached through =lattice_app_activate_demo()=.
+Final =GObject=: the offline demo account. =lattice_demo_source_new(now_ms)= (0 for the clock; transfer full) fills a =LatticeRoomListModel= and one =LatticeTimelineModel= per room; =_get_rooms()=, =_get_timeline(room_id)=, =_get_members(room_id)= (transfer none, nullable), =_get_own_user_id()= (=LATTICE_DEMO_OWN_USER_ID=); =_get_room(room_id)= (an offline =LatticeRoom=: fixed details, every action fails with =LATTICE_ERROR_NOT_SUPPORTED=); =_attach(controller)= makes it play the server for a controller (messages confirmed after =LATTICE_DEMO_ACK_DELAY_MS= on the default main context, relations on the next idle). Normally reached through =lattice_app_activate_demo()=.
+
+* lattice-media.h — preparing attachments
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_media_sniff_mimetype(data, filename)= | transfer full: magic bytes for PNG, JPEG, GIF and WebP, else GIO's guess (never an =image/= type the bytes did not confirm), else =application/octet-stream=; always a tame =type/subtype= |
+| =lattice_media_probe_image(data, mimetype, width, height, error)= | type and size from the headers, no decoding; =LATTICE_ERROR_INVALID= otherwise or past =LATTICE_MEDIA_MAX_DIMENSION= |
+| =lattice_media_strip_metadata(data, mimetype, changed, error)= | transfer full: JPEG without EXIF/GPS, XMP, IPTC, comments; PNG without =eXIf=, =tEXt=, =zTXt=, =iTXt=, =tIME= (and bytes after =IEND=); WebP without =EXIF= and =XMP= (=VP8X= flags cleared); other types unchanged; a malformed JPEG, PNG or WebP fails (=LATTICE_ERROR_INVALID=) so the original is never uploaded |
+| =lattice_media_has_metadata(data, mimetype)= | whether stripping would change anything |
+| =lattice_media_can_decode()= | gdk-pixbuf compiled in (=PIXBUF=1=): BlurHash for uploads and =media.compress_images= |
+| =LATTICE_MEDIA_MAX_UPLOAD_BYTES= / =LATTICE_MEDIA_COMPRESS_MAX_DIMENSION= / =LATTICE_MEDIA_MAX_DIMENSION= | 100 MiB / 2560 / 65535 |
+
+The sync bridge runs all of this on a worker thread before each upload; see [[file:../accounts/index.org][accounts]].
+
+* lattice-secret-prompt.h — LatticeSecretPrompt
+
+Interface (=LATTICE_TYPE_SECRET_PROMPT=) a frontend implements for =security.secret_backend: passphrase=: =ask_passphrase_async(title, description, create)= / =_finish()= (transfer full; wipe with =lattice_secret_free()=). A missing vfunc fails with =LATTICE_ERROR_NOT_SUPPORTED=. =lattice_secret_free(secret)= overwrites a secret string (not optimised away) and frees it.
+
+* lattice-notifier.h — LatticeNotifier, LatticeNotification
+
+=LatticeNotifier= is an interface (=show(notification, error)= required, =withdraw(account_id, room_id)= optional); =lattice_notifier_show()= fails with =LATTICE_ERROR_NOT_SUPPORTED= without =show=. =LatticeNotification= is final and read-only: =account-id=, =room-id=, =event-id=, =title= (plain text), =body= (plain text, =NULL= when the content must not be shown), =reason= (=LatticeNotificationReason=: =MESSAGE=, =DIRECT=, =MENTION=, =HIGHLIGHT=; append-only), =sound=. =lattice_notification_new()= (transfer full) and =_set_sound()= exist for the library and tests. The rules are in [[file:../accounts/index.org][accounts]].
+
+* lattice-homeserver.h — LatticeHomeserver
+
+Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base_url()=, =_get_server_name()=, =_get_login_flows()= (zero-terminated, transfer none), =_supports_password()=, =_supports_sso()=, =_supports_oidc()= (OAuth 2.0 metadata usable with PKCE S256), =_get_account_management_uri()= (nullable).
+
+* lattice-room.h — LatticeRoom, LatticePublicRoom
+
+=LatticeRoom= is final; get it from =lattice_account_get_room()= or =lattice_app_get_room()=. Read-only properties, re-notified when the room changes: =room-id=, =display-name=, =name=, =topic=, =avatar-mxc=, =canonical-alias=, =encrypted=, =join-rule= (=LatticeJoinRule=: =UNKNOWN=, =PUBLIC=, =INVITE=, =KNOCK=, =RESTRICTED=, =KNOCK_RESTRICTED=, =PRIVATE=), =history-visibility= (=LatticeHistoryVisibility=: =SHARED=, =INVITED=, =JOINED=, =WORLD_READABLE=), =guest-access=, =membership=, =is-direct=, =is-space=. Signal =changed=: room state changed (permissions may differ). All enums are append-only.
+
+| Function | Notes |
+|----------+-------|
+| getters for every property, =_get_joined_member_count()=, =_get_own_power_level()= | strings transfer none |
+| =_get_members()= | transfer none: =GListModel= of =LatticeMember= with membership and power level |
+| =_can(permission)= | =LatticeRoomPermission=: =SET_NAME=, =SET_TOPIC=, =SET_AVATAR=, =ENABLE_ENCRYPTION= (never in an encrypted room), =SET_JOIN_RULE=, =SET_HISTORY_VISIBILITY=, =SET_GUEST_ACCESS=, =SET_POWER_LEVELS=, =INVITE=, =KICK=, =BAN=, =REDACT_OTHERS=, =SEND_MESSAGE= (power levels; the server decides) |
+| =_set_name_async=, =_set_topic_async=, =_set_avatar_async(path)=, =_enable_encryption_async= (irreversible), =_set_join_rule_async= (public, invite, knock), =_set_history_visibility_async=, =_set_guest_access_async=, =_set_power_level_async(user, level)=, =_invite_async=, =_kick_async(user, reason)=, =_ban_async(user, reason)=, =_unban_async=, =_leave_async=, =_forget_async=, =_accept_invite_async=, =_decline_invite_async= | all complete with =lattice_room_action_finish()= (GI: =finish-func=); an offline (demo) room fails with =LATTICE_ERROR_NOT_SUPPORTED= |
+
+=LatticePublicRoom= (final, read-only) is a directory entry: =_get_room_id()=, =_get_name()=, =_get_topic()= (one clean line each), =_get_canonical_alias()= and =_get_avatar_mxc()= (validated or =NULL=), =_get_member_count()=, =_get_world_readable()=.
+
+* lattice-account.h — LatticeAccount
+
+Final =GObject=: one Matrix account (see [[file:../accounts/index.org][accounts]]). Properties (read-only, notify): =user-id=, =homeserver=, =display-name=, =avatar-mxc=, =sync-state=, =error= (one line, no secrets), =signed-in=, =pending-uri= (the browser address of a running SSO/OIDC sign-in). Signals: =open-uri(uri)= (open it in a browser or show it), =action-failed(message)= (a toast), =typing-changed(room_id)=, =rooms-changed= (=_get_rooms()= is another list), =room-joined(room_id)= (after =/join=, =/createroom=, =/dm=).
+
+| Function | Notes |
+|----------+-------|
+| =_login_password_async(user, password)=, =_login_sso_async(idp_id)=, =_login_oidc_async()= | complete with =_login_finish()=; on success the account joins the manager's list, becomes active and syncs |
+| =_restore_async()= / =_restore_finish()= | from the secret store; the account stays listed (signed out, =error= set) when it cannot |
+| =_logout_async(delete_local_data)= / =_logout_finish()= | server logout, tokens wiped, removed from the list; optionally the store, the media cache and their keys |
+| =_start_sync()= / =_stop_sync()= | |
+| =_get_rooms()=, =_get_timeline(room_id)=, =_get_members(room_id)=, =_get_room(room_id)= | transfer none |
+| =_get_typing_label(room_id)= | transfer full, nullable |
+| =_attach_controller(controller)= | its =outgoing=, =discard= and =room-command= go to this account |
+| =_open_room=, =_mark_read=, =_set_typing(room_id, typing)= | the =room_opened= hook; receipts (private with =security.send_read_receipts= off); debounced typing (=security.send_typing=) |
+| =_can_load_older(room_id)=, =_load_older_async(room_id, limit)= / =_finish= | back-pagination |
+| =_send_text(room_id, text, error)= | plain text without a composer (plugin messages) |
+| =_download_media_async(mxc, width, height)= / =_finish(mimetype)= | authenticated, cached, decrypted for encrypted attachments; a thumbnail when a size is given; encoded bytes, never =http(s)://= |
+| =_create_room_async(name, topic, public, encrypted, invite)=, =_create_dm_async(user, encrypted)=, =_join_room_async(id_or_alias)= | complete with =_room_finish()= (the room id) |
+| =_query_directory_async(server, filter, limit, since)= / =_finish(next_batch)= | a =GListModel= of =LatticePublicRoom= |
+| =_set_display_name_async(name)=, =_set_avatar_async(path)= | complete with =_profile_finish()= |
+| =_get_label()= | transfer full: "Alice (@alice:example.org)" |
+
+* lattice-account-manager.h — LatticeAccountManager
+
+Final =GObject= owned by =LatticeApp=. Properties: =config= (construct-only), =active= (read-only, notify).
+
+| Function | Notes |
+|----------+-------|
+| =lattice_account_manager_new(config)= | transfer full |
+| =_set_data_dir(dir)= / =_get_data_dir()= | default =$XDG_DATA_HOME/lattice= |
+| =_set_plugins(plugins)= / =_set_notifier(notifier)= / =_get_notifier()= / =_set_secret_prompt(prompt)= | wiring from the app and the frontend |
+| =_use_memory_secrets()= | tokens in memory only (tests, ephemeral sessions) |
+| =_get_secret_store()= / =_set_secret_store(store, error)= | the =MatrixSecretStore= as a =GObject= (tests and embedders that use matrix-glib) |
+| =_unlock_async()= / =_finish= | opens the store =security.secret_backend= names; a wrong passphrase is =LATTICE_ERROR_DENIED= |
+| =_load_async()= / =_finish= | reads =accounts.yaml=, unlocks, restores every account |
+| =_probe_async(server)= / =_finish= | a =LatticeHomeserver=; names go through =.well-known= discovery, URLs are checked against the transport policy |
+| =_new_account(homeserver, error)= | transfer full: an account to sign in with |
+| =_get_accounts()= | transfer none: =GListModel= of =LatticeAccount= |
+| =_lookup(user_id)=, =_get_active()=, =_set_active(user_id, error)=, =_find_room_account(room_id)= | |
+| =_save(error)= / =_stop_all()= | the account list (atomic, =0600=); stop every sync loop |
 
 * Using it through GI
 

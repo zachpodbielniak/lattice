@@ -8,6 +8,7 @@ lattice renders untrusted content from strangers on every sync and holds end-to-
 - [[file:threat-model.org][threat-model.org]] — what lattice protects, from whom, where the trust boundaries are, and which mitigations exist today versus planned.
 - [[file:secure-defaults.org][secure-defaults.org]] — every configuration option flagged =LATTICE_CONFIG_FLAG_SECURITY=, its default, what loosening it exposes, and the confirmation rule.
 - [[file:plugin-sandbox.org][plugin-sandbox.org]] — how Lua and Tallow plugins are confined (sandboxes, budgets, deny-by-default capabilities) and how sticker packs and archives are validated, with the test that pins each rule.
+- [[file:accounts.org][accounts.org]] — tokens only in the secret store, the hardened SSO/OIDC loopback redirect, proxy fail-closed, metadata stripping of uploads, notification content.
 - [[file:headless-testing.org][headless-testing.org]] — how =tools/lattice-headless.sh= keeps GUI test, screenshot and smoke runs off the developer's live display and session bus.
 
 Protocol and cryptography are matrix-glib's responsibility; its own security documentation (=deps/matrix-glib/docs/security/=) covers secret handling, the vodozemac shim and the E2EE invariants that are stricter than the spec. lattice relies on those and adds the client-side rules: what is displayed, stored, logged, notified and executed.
@@ -16,9 +17,10 @@ Protocol and cryptography are matrix-glib's responsibility; its own security doc
 
 - Protocol and crypto only through matrix-glib and its =MatrixCryptoProvider=; =clients/= never touches matrix-glib.
 - Secrets never in config files, logs, error messages or notifications; =notifications.show_content= is off by default.
-- Secrets live in libsecret (=security.secret_backend=) and matrix-glib's SQLCipher store.
+- Secrets live in libsecret or the passphrase store (=security.secret_backend=) and matrix-glib's SQLCipher store; =accounts.yaml= names accounts only. The SSO/OIDC loopback redirect is bound to 127.0.0.1, unguessable and state-checked in constant time. A configured proxy that cannot be honoured blocks connecting.
+- Uploads are stripped of EXIF/GPS and other metadata (=media.strip_metadata=); unparseable images are refused.
 - Strict defaults in the schema; loosening a =SECURITY= option asks for confirmation.
-- Inbound HTML through an allowlist sanitizer (planned); no remote images, only =mxc://=.
+- Inbound HTML through an allowlist sanitizer; no remote images, only =mxc://=.
 - Plugins sandboxed (LuaJIT without io/os/ffi/jit/debug and text-only loading; suet with sandbox and restrict-gir), with instruction, step and memory budgets and deny-by-default capabilities; a failing plugin is isolated. Sticker images checked by magic bytes, size and path; remote images =mxc://= only.
 - Config writes atomic, =0600= in =0700= directories, with conflict detection; theme files size-capped and validated.
 - Hardened build flags never removed.

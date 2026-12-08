@@ -32,6 +32,8 @@ has(
 	const gchar *data;
 
 	data = g_bytes_get_data(bytes, &len);
+	if (data == NULL)
+		return FALSE;
 	return memmem(data, len, needle, strlen(needle)) != NULL;
 }
 

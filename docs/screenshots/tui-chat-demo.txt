@@ -1,34 +1,34 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · gnu89, GTK4, ncurses    encrypted
  / filter rooms             │       👀 1
                             │
-▌ Lattice Dev •       19:17 │ Alice Chen  16:51
+▌ Lattice Dev •       19:41 │ Alice Chen  17:15
 ▌ You: Pushing the scr…  2  │       ▎ Bob Martin: Morning! Here is the repro for the scroll jump I mentioned:
                             │       Ah, that is the focus trap from AGENTS.md: parent the popover to the scroller, not
   Weekend plans   Yesterday │       the list.
-  Dana Kim: In! I'll brin…  │ 16:53 [image: timeline-redesign.png 245.8 kB]
+  Dana Kim: In! I'll brin…  │ 17:17 [image: timeline-redesign.png 245.8 kB]
                             │       [🎉 3]  😍 1
-  Alice Chen •        18:16 │
-  No rush, whenever yo…  2  │ Dana Kim  17:20
+  Alice Chen •        18:39 │
+  No rush, whenever yo…  2  │ Dana Kim  17:44
                             │       Writing from my new phone; I have not verified this session yet, sorry! ⚠
-  Matrix HQ           17:47 │       unverified device
+  Matrix HQ           18:11 │       unverified device
   Eve Novak: you were…  @1  │
-                            │ You  17:38
-  GTK Developers      16:35 │       Looks great 🎉 Can someone share the release tarball?
+                            │ You  18:02
+  GTK Developers      16:59 │       Looks great 🎉 Can someone share the release tarball?
   Eve Novak invit…  invite  │       ❤️ 1
                             │
-  Bob Martin •    Yesterday │ Alice Chen  17:56
+  Bob Martin •    Yesterday │ Alice Chen  18:20
   You: Got it, thanks!      │       [file: lattice-0.2.0.tar.xz 1.2 MB]
-                            │ 18:00 Release notes are in docs/rendering/index.org 📄 (edited)
+                            │ 18:23 Release notes are in docs/rendering/index.org 📄 (edited)
   Release notes   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
-  CI Bot: lattice 0.2.0 r…  │ CI Bot  18:32
+  CI Bot: lattice 0.2.0 r…  │ CI Bot  18:56
                             │       ✅ Build #482 passed on main (3m 05s)
                             │       seen by Carol Diaz
                             │
-                            │ Bob Martin  18:50
+                            │ Bob Martin  19:14
                             │       🚀
                             │       seen by Alice Chen, Bob Martin
                             │
-                            │ You  19:17
+                            │ You  19:41
                             │       Pushing the screenshots now. Did the CI runner come back?
                             │       ✗ not sent  R retry · X discard
                             │

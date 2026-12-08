@@ -110,15 +110,28 @@ GTK switch / TUI key
           └─> lattice_file_write_atomic(path, 0600)              temp file, fsync, rename; dirs 0700
 #+end_example
 
-** A message from the network (models done, bridge planned M1)
+** A message from the network
 
 #+begin_example
-homeserver ──TLS──> matrix-glib (transport, sync, E2EE, SQLCipher store)
-                        └─> liblattice account/sync layer (planned) ──> LatticeEventData / LatticeRoomData
-                                └─> LatticeTimelineModel / LatticeRoomListModel (done)
-                                       └─> lattice_html_sanitize() for formatted bodies, mxc-only media (done)
-                                       └─> frontends bind the models and draw
+homeserver ──TLS──> matrix-glib (transport, sync, store, send queue, media)
+                        └─> MatrixClient / MatrixRoomList / MatrixTimeline
+                               └─> LatticeMatrixBridge (src/bridge/, one per LatticeAccount)
+                                      └─> LatticeEventData / LatticeRoomData (lattice-event-convert.c)
+                                             └─> LatticeTimelineModel / LatticeRoomListModel
+                                                    └─> lattice_html_sanitize() for formatted bodies, mxc-only media
+                                                    └─> frontends bind the models and draw
+                                      └─> LatticeNotifier (frontend) / plugin hooks for live messages
 #+end_example
+
+** A message from the composer
+
+#+begin_example
+composer ──> LatticeChatController (commands, before_send, Markdown, local echo)
+                └─ ::outgoing ──> LatticeMatrixBridge ──> matrix_room_send_*() / upload / redact / retry
+                                     └─> MatrixSendQueue ──> PUT /send ──> echo state ──> the row's send state
+#+end_example
+
+The account layer (=src/account/=) and the bridge are described in [[file:../accounts/index.org][accounts]] and [[file:../bridge/index.org][bridge]].
 
 * Dependency graph
 
@@ -128,7 +141,7 @@ lattice (binary) ── liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.
         │                               │        └── vodozemac shim (static inside matrix-glib)
         │                               ├── libyaml-glib-1.0.a (static, --exclude-libs: private)
         │                               ├── libtallow-suet-1.0.a + libtallow-rt-1.0.a (SUET=1; the runtime whole and exported)
-        │                               ├── luajit-5.1 (LUA=1), libarchive (ARCHIVE=1), libffi, girepository-2.0 (SUET=1)
+        │                               ├── luajit-5.1 (LUA=1), libarchive (ARCHIVE=1), gdk-pixbuf-2.0 (PIXBUF=1), libffi, girepository-2.0 (SUET=1)
         │                               └── glib-2.0, gobject-2.0, gio-2.0, gmodule-2.0, json-glib-1.0,
         │                                   yaml-0.1, libsoup-3.0, libcmark
         ├── gtk4, libadwaita-1 (GTK=1)

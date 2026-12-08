@@ -9,9 +9,9 @@
 
 | Distribution | Packages |
 |--------------+----------|
-| Fedora (also RHEL, CentOS, Rocky, Alma) | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
-| Debian (also Ubuntu, Mint, Pop) | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
-| Arch (also Manjaro, EndeavourOS, CachyOS) | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gobject-introspection rust qrencode gstreamer gst-plugins-base= |
+| Fedora (also RHEL, CentOS, Rocky, Alma) | =gcc make pkgconf-pkg-config git glib2-devel gtk4-devel libadwaita-devel ncurses-devel libsoup3-devel json-glib-devel libyaml-devel cmark-devel openssl-devel libsecret-devel sqlcipher-devel luajit-devel libffi-devel libarchive-devel gdk-pixbuf2-devel gobject-introspection-devel cargo rust qrencode-devel gstreamer1-devel gstreamer1-plugins-base-devel= |
+| Debian (also Ubuntu, Mint, Pop) | =gcc make pkg-config git libglib2.0-dev libgtk-4-dev libadwaita-1-dev libncurses-dev libsoup-3.0-dev libjson-glib-dev libyaml-dev libcmark-dev libssl-dev libsecret-1-dev libsqlcipher-dev libluajit-5.1-dev libffi-dev libarchive-dev libgdk-pixbuf-2.0-dev gobject-introspection libgirepository1.0-dev libgirepository-2.0-dev cargo rustc libqrencode-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev= |
+| Arch (also Manjaro, EndeavourOS, CachyOS) | =gcc make pkgconf git glib2 gtk4 libadwaita ncurses libsoup3 json-glib libyaml cmark openssl libsecret sqlcipher luajit libffi libarchive gdk-pixbuf2 gobject-introspection rust qrencode gstreamer gst-plugins-base= |
 
 What they are for:
 
@@ -19,11 +19,12 @@ What they are for:
 |-----------------------+---------+--------|
 | =glib2-devel= | everything (GLib, GObject, GIO, GModule) | used |
 | =libyaml-devel= | yaml-glib, the config parser | used |
-| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | required by liblattice's build today; event bodies, HTTP and Markdown in later milestones | linked; libcmark renders composer Markdown (M3 library), the others are used from M1 |
+| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | liblattice: event content and directory JSON, the SSO/OIDC loopback listener, composer Markdown | used |
 | =gtk4-devel=, =libadwaita-devel= | the GTK frontend (optional: =GTK=0=) | used |
 | =ncurses-devel= | the terminal frontend, =ncursesw= (optional: =TUI=0=) | used |
 | =openssl-devel=, =sqlcipher-devel=, =cargo=, =rust= | matrix-glib (crypto, vodozemac shim, encrypted store) | used by matrix-glib |
-| =libsecret-devel= | secret storage | planned (M1) |
+| =libsecret-devel= | the default secret store (=security.secret_backend: libsecret=), through matrix-glib | used |
+| =gdk-pixbuf2-devel= | image decoding for uploads: dimensions, BlurHash, =media.compress_images= (optional: =PIXBUF=0=; metadata stripping works without it) | used |
 | =luajit-devel= | Lua plugins (optional: =LUA=0=) | used |
 | =libffi-devel=, =gobject-introspection-devel= (=girepository-2.0=) | Tallow plugins on suet (optional: =SUET=0=) | used |
 | =libarchive-devel= | =.zip= sticker pack import (optional: =ARCHIVE=0=) | used |

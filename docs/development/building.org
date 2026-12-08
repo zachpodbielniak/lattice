@@ -52,6 +52,7 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =LUA=0= or =LUA=1= | 1 if =luajit= is found by pkg-config | Lua plugins on LuaJIT (=-DLATTICE_HAVE_LUA=1=); without it Lua plugins fail with =LATTICE_ERROR_NOT_SUPPORTED= |
 | =SUET=0= or =SUET=1= | 1 if =libffi=, =gmodule-2.0= and =girepository-2.0= are found | Tallow plugins on suet (=-DLATTICE_HAVE_SUET=1=): builds =deps/tallow='s runtime and VM archives and links them into liblattice |
 | =ARCHIVE=0= or =ARCHIVE=1= | 1 if =libarchive= is found | =.zip= sticker pack import (=-DLATTICE_HAVE_ARCHIVE=1=); without it only directories import |
+| =PIXBUF=0= or =PIXBUF=1= | 1 if =gdk-pixbuf-2.0= is found | image decoding for uploads (=-DLATTICE_HAVE_PIXBUF=1=): dimensions from the decoder, BlurHash placeholders, =media.compress_images=; without it metadata is still stripped and dimensions read from the headers (=lattice_media_can_decode()=) |
 | =DEBUG=1= | 0 | =-O0 -g3 -DLATTICE_DEBUG=, output in =build/debug/=; release is =-O2 -g -DNDEBUG -D_FORTIFY_SOURCE=3= |
 | =ASAN=1= | 0 | AddressSanitizer |
 | =UBSAN=1= | 0 | UndefinedBehaviorSanitizer, non-recoverable |

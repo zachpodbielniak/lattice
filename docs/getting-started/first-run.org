@@ -52,7 +52,7 @@ lists the built-in themes and any user themes in =~/.config/lattice/themes/=, ma
 ** GTK frontend
 
 - A split view: a sidebar with a room search field and an empty "No rooms yet" page, and a welcome page with the active theme and version.
-- "Sign in" shows a toast saying sign-in arrives with the matrix-glib auth milestone.
+- "Sign in" opens the sign-in dialog (homeserver, then password, SSO or OIDC); see [[file:../accounts/index.org][accounts]]. Later starts restore the signed-in accounts from the secret store.
 - The primary menu has Preferences (=Ctrl+,=) and About. =Ctrl+Q= closes the window.
 - Preferences: Appearance (colour theme; message column width, compact layout, avatars, read receipts) and Privacy (send read receipts, send typing notifications, notifications, show message text). Every change is validated and saved through liblattice; a failure (for example a conflict) is shown as a toast.
 

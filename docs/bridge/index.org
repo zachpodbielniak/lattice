@@ -1,0 +1,119 @@
+#+title: The sync bridge
+#+description: How LatticeMatrixBridge maps matrix-glib's rooms and timelines onto the lattice models, and sends what the composer emits
+#+authors: Zach Podbielniak
+#+created: 2026-12-07
+
+* Overview
+
+Each signed-in =LatticeAccount= owns one =LatticeMatrixBridge= (=src/bridge/lattice-matrix-bridge.c=, private: its header names matrix-glib types, which never appear in public headers). It is the only code that turns matrix-glib objects into what the frontends draw, and the only code that turns composer intents into matrix-glib sends. The event conversion itself is =src/bridge/lattice-event-convert.c=.
+
+| matrix-glib | lattice | When |
+|-------------+---------+------|
+| =MatrixRoomList= (=MatrixClient::room-added= / =room-removed=) | =LatticeRoomListModel= (one =LatticeRoomData= per room) | always, for every room |
+| =MatrixTimeline= (a =GListModel= of =MatrixEvent=) | =LatticeTimelineModel= | made the first time a frontend asks for the room, then kept in step |
+| =matrix_room_get_members()= | a =GListStore= of =LatticeMember= | made on first use, spliced exactly |
+| =MatrixRoom= | =LatticeRoom= | on first use (settings, moderation) |
+| =MatrixRoom:typing-user-ids= | =lattice_account_get_typing_label()=, =LatticeAccount::typing-changed= | always |
+| =LatticeChatController::outgoing= / =discard= / =room-command= | matrix-glib sends, retries, cancels, room actions | for controllers attached to the account |
+
+* The room list
+
+| =LatticeRoomData= field | Source |
+|------------------------+--------|
+| =name= | =matrix_room_get_display_name()= (name, alias or heroes), one clean line |
+| =canonical_alias=, =avatar_mxc=, =topic= | room state (validated by matrix-glib) |
+| =last_message=, =last_activity_ms= | the newest event that makes a preview: "You: …", "Bob: …", "* Bob waves", "Bob sent an image", "Bob: Encrypted message", "Bob deleted a message", a state summary; "Invitation" for invites |
+| =unread_count=, =highlight_count= | =unread_notifications= from sync |
+| =flags= | =DM= (=m.direct=), =FAVOURITE= / =LOW_PRIORITY= (=m.tag=), =INVITE= (membership), =ENCRYPTED= (sticky), =SPACE= (=m.room.create= type) |
+| =spaces= | =m.space.parent= of the room, plus every joined space whose =m.space.child= lists it |
+
+The entry is republished on any room property change, timeline change, state change (a space's children change every room's spaces) and =m.direct= change.
+
+* Timeline rows
+
+| Matrix event | Row (=LatticeTimelineItemKind=) | Notes |
+|--------------+-------------------------------+-------|
+| =m.room.message= =m.text= (and unknown msgtypes) | =TEXT= | =body=; =formatted_body= only with =format= =org.matrix.custom.html=, sanitized by the timeline model; reply target and thread root |
+| =m.notice= / =m.emote= | =NOTICE= / =EMOTE= | |
+| =m.image= / =m.file= / =m.audio= / =m.video= | =IMAGE= / =FILE= / =AUDIO= / =VIDEO= | =MatrixMediaInfo=: mxc (of the ciphertext for encrypted files), mimetype, size, width, height, BlurHash (=xyz.amorgan.blurhash=) |
+| =m.location= | =LOCATION= | body |
+| =m.sticker= | =STICKER= | media info |
+| =m.room.encrypted= | the decrypted event's row with =encrypted= set, once matrix-glib attached it; otherwise =ENCRYPTED_UNDECRYPTABLE= ("Unable to decrypt this message") | see "Encryption" |
+| =m.poll.start= (stable and MSC3381 unstable) | =POLL= | the question |
+| =m.poll.response= / =m.poll.end= | =STATE= with =ui.show_hidden_events=, else no row | |
+| =m.call.member= | =CALL= | "Bob joined the call" (left: hidden events only) |
+| any redacted message | =REDACTED= | |
+| =m.room.member= | =STATE= | "Carol joined", "Bob invited Carol", "Carol left", "Carol declined the invitation", "Bob removed Carol: reason", "Bob banned Carol", "Bob unbanned Carol", "Carol asked to join", "Old changed their display name to New"; avatar-only changes with hidden events only |
+| =m.room.name= / =m.room.topic= / =m.room.avatar= | =STATE= | "Alice changed the room name to …" (names and topics cut to a line) |
+| =m.room.encryption= / =m.room.create= / =m.room.tombstone= | =STATE= | "turned on end-to-end encryption", "created the room", "upgraded this room" |
+| =m.room.canonical_alias=, =join_rules=, =history_visibility=, =guest_access=, =power_levels=, =pinned_events=, other state | =STATE= with =ui.show_hidden_events= only | "Alice changed the power levels", "Alice sent [type]" |
+| other event types | =STATE= "[type]" with =ui.show_hidden_events= only | |
+
+Sender names come from the room's member list (matrix-glib disambiguates and sanitises them) and every summary is plain text, one line, without control or bidi characters: the timeline model escapes it again before it reaches a markup parser.
+
+** Relations
+
+matrix-glib aggregates relations onto their targets (they are not list items) and re-announces the target with =items-changed=. The bridge turns that back into the model's relation input:
+
+| Aggregated in matrix-glib | Fed to =LatticeTimelineModel= |
+|---------------------------+-------------------------------|
+| an edit (=matrix_event_get_replacement()=) | a =REPLACE= relation with the newest valid replacement's content, so the row shows "(edited)" |
+| reactions (=MatrixReactionSummary=) | the difference since last time: new (key, sender) pairs as =ANNOTATION= with the reaction event id, vanished ones as =REDACTION= of that id |
+| a redaction | the target reloads as =REDACTED= |
+| receipts (=MatrixRoom::receipts-changed=) | =lattice_timeline_model_set_receipt()= for every member but the user |
+| =m.fully_read= | =lattice_timeline_model_set_fully_read()= |
+
+matrix-glib v0.2.0 keeps the placeholder id (=$local.<txn>=) of the user's own reaction in its summary after the reaction was sent; the bridge records the real id when the reaction's echo is confirmed and uses it, so taking a reaction back redacts the right event.
+
+** Keeping in step
+
+The bridge mirrors the matrix timeline's items and translates each splice: appends and prepends (back-pagination) feed the model in order; an item re-announced in place (edit, reaction, redaction, decryption, send state) is reloaded and its relations re-applied; removed echoes leave the model; anything else (a gap: a =limited= sync replaces the list) rebuilds the model from the matrix timeline. =ui.show_hidden_events= changes rebuild open timelines.
+
+* Local echoes and sending
+
+The composer's =LatticeChatController= shows its own echo (a lattice transaction id) before it emits =outgoing=. The bridge then calls matrix-glib, whose send queue appends its own echo (a matrix transaction id and a =$local.= placeholder event id) to the matrix timeline while the call runs; the bridge maps that echo to the lattice transaction, so the room shows one row:
+
+| =MatrixEvent:send-state= | Row |
+|--------------------------+-----|
+| =QUEUED=, =SENDING= | =LATTICE_SEND_STATE_SENDING= |
+| =SENT= | the row takes the real event id and =SENT= |
+| =FAILED= | =FAILED= with =send-error= ("Not sent: you are not allowed to post here", "Not sent: this room is end-to-end encrypted, and sending encrypted messages is not available yet", ...) |
+| =CANCELLED= | the row is removed |
+
+The server's copy (matched by =unsigned.transaction_id=) replaces matrix-glib's echo in place and reloads the same row.
+
+| Intent | matrix-glib call |
+|--------+------------------|
+| text (Markdown renders =formatted_body=) | =matrix_room_send_text()=; with a reply target =matrix_room_send_reply()= |
+| =/me= | =matrix_room_send_emote()= (a reply: =m.emote= with =m.in_reply_to=) |
+| notice | =matrix_room_send_notice()= |
+| edit (=REPLACE=) | =matrix_room_send_edit()= (=m.new_content=, =* = fallback) |
+| reaction (=ANNOTATION=) | =matrix_room_send_reaction()= |
+| taking a reaction back, deleting (=REDACTION=) | =matrix_room_redact_async()= (with the reason) |
+| retry of a =FAILED= message | =matrix_send_queue_retry()= (same transaction id) |
+| discard | =matrix_send_queue_cancel()= |
+| attachment | =lattice_media= preparation on a worker thread, =matrix_media_manager_upload_async()= (=upload_encrypted_async()= in an encrypted room once an encryptor exists), =matrix_room_send_media()= with filename, size, dimensions and BlurHash; the msgtype follows the sniffed type |
+| sticker | its =mxc://= URL, or its local image uploaded once per session, =matrix_room_send_sticker()= |
+| plugin message | =matrix_room_send_text()= (plain) |
+
+Failures of edits, reactions and deletions (which have no row) surface as =LatticeAccount::action-failed=.
+
+* Encryption
+
+Until the E2EE milestone (M2) lands in matrix-glib and lattice, the client has no =MatrixEncryptor=:
+
+- matrix-glib refuses every send to an encrypted room (=MATRIX_ERROR_UNTRUSTED=) and queues nothing; the row shows =FAILED= with the reason. Attachments fail before anything is uploaded.
+- incoming =m.room.encrypted= events are =ENCRYPTED_UNDECRYPTABLE= rows. When decryption exists, matrix-glib attaches the decrypted event (=matrix_encrypted_event_set_decrypted()=) and re-announces the item; the bridge then converts the decrypted event with =encrypted= set and the row re-renders in place. Notifications for encrypted rooms never carry content until then.
+
+* Live events
+
+The first completed sync marks the account live (=MatrixSyncProvider::synced=). From then on, messages appended by sync:
+
+- run the =message_received= plugin hook (=room_id=, =event_id=, =sender=, =name=, =body=; only plugins granted =read_messages= see it);
+- are collected per room and turned into notifications at the end of the batch (rules in [[file:../accounts/index.org][accounts]]).
+
+=lattice_app_open_room()= runs the =room_opened= hook (=room_id=, =name=).
+
+* Tests
+
+=tests/test-bridge.c= signs a =LatticeApp= in to the mock homeserver and feeds =tests/fixtures/bridge-sync-initial.json= and =bridge-sync-update.json=: the room list, every row kind above, hidden events, receipts and the read marker, edits, reactions and redactions arriving later, members and power levels, the request shapes of every send (text, Markdown, emote, reply, edit, reaction and its removal, deletion), failed sends with retry and discard, the encrypted-room refusal, an upload whose body is checked for the EXIF and text markers of the source file, read receipts (public and private), debounced typing, notifications with and without =notifications.show_content=, the plugin hooks and a plugin message, back-pagination, room actions and slash commands.
