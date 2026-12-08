@@ -157,6 +157,8 @@ test_demo_call(void)
 	g_clear_error(&error);
 
 	/* a video join: connecting, then connected with the local tile first */
+	/* nobody to show small before joining */
+	g_assert_null(lattice_call_get_focus(call));
 	result = NULL;
 	lattice_call_join_async(call, LATTICE_CALL_INTENT_VIDEO, NULL, store_result, &result);
 	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTING);
@@ -179,6 +181,9 @@ test_demo_call(void)
 	g_assert_true(lattice_call_participant_get_encrypted(alice));
 	g_assert_cmpint(lattice_call_participant_get_trust(alice), ==, LATTICE_TRUST_LEVEL_VERIFIED);
 	g_assert_true(lattice_call_participant_get_video_muted(nth_participant(call, 3)));   /* Carol: camera off */
+	/* picture-in-picture shows the presenter (Carol shares her screen) */
+	g_assert_true(lattice_call_get_focus(call) == lattice_call_get_presenter(call));
+	g_assert_true(lattice_call_get_focus(call) == nth_participant(call, 3));
 
 	/* test-pattern video, as RGBA, when GStreamer is built in */
 	if (lattice_call_is_supported())

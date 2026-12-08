@@ -1137,6 +1137,57 @@ lattice_gtk_call_header_buttons(
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->call_voice_button);
 }
 
+/* ── picture-in-picture ──────────────────────────────────────────────── */
+
+/* how often the small picture takes a new frame, at most */
+#define PIP_FRAME_US (100 * G_TIME_SPAN_MILLISECOND)
+
+/*
+ * pip_tick:
+ *
+ * While the banner's small picture is on screen (a tick callback only
+ * runs while its widget is mapped, and goes with it), about ten times a
+ * second: the joined call's focus (lattice_call_get_focus(): the
+ * presenter's screen, else a speaker's or someone's camera) as a texture,
+ * or nothing (the frame's background) when there is no picture to show.
+ */
+static gboolean
+pip_tick(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	LatticeGtkBackend *backend = user_data;
+	gint64 *last = g_object_get_data(G_OBJECT(widget), "lattice-pip-last");
+	gint64 now = gdk_frame_clock_get_frame_time(clock);
+	LatticeCall *active;
+	LatticeCallParticipant *focus;
+	g_autoptr(GBytes) frame = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	guint width = 0;
+	guint height = 0;
+	gsize stride = 0;
+	guint stride_u = 0;
+
+	if (last != NULL && now - *last < PIP_FRAME_US)
+		return G_SOURCE_CONTINUE;
+	if (last != NULL)
+		*last = now;
+	active = (backend->app != NULL) ? lattice_app_get_active_call(backend->app) : NULL;
+	focus = (active != NULL) ? lattice_call_get_focus(active) : NULL;
+	if (focus != NULL && lattice_call_participant_get_has_screen_share(focus))
+		frame = lattice_call_participant_get_screen_frame(focus, &width, &height, &stride_u);
+	if (frame == NULL && focus != NULL && !lattice_call_participant_get_video_muted(focus))
+		frame = lattice_call_participant_get_frame(focus, &width, &height, &stride_u);
+	stride = stride_u;
+	if (frame != NULL && width > 0 && height > 0)
+		texture = gdk_memory_texture_new((gint)width, (gint)height, GDK_MEMORY_R8G8B8A8, frame, stride);
+	gtk_picture_set_paintable(GTK_PICTURE(widget), texture != NULL ? GDK_PAINTABLE(texture) : NULL);
+	if (focus != NULL)
+		gtk_widget_set_tooltip_text(widget, lattice_call_participant_get_display_name(focus));
+	return G_SOURCE_CONTINUE;
+}
+
 /*
  * lattice_gtk_call_banner_new:
  *
@@ -1155,6 +1206,37 @@ lattice_gtk_call_banner_new(
 	gtk_revealer_set_transition_type(GTK_REVEALER(chat->call_banner), GTK_REVEALER_TRANSITION_TYPE_SLIDE_DOWN);
 	box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
 	gtk_widget_add_css_class(box, "lattice-call-banner");
+	/* picture-in-picture: the call elsewhere, small and live; a click returns */
+	chat->call_pip_picture = gtk_picture_new();
+	gtk_picture_set_content_fit(GTK_PICTURE(chat->call_pip_picture), GTK_CONTENT_FIT_COVER);
+	gtk_picture_set_can_shrink(GTK_PICTURE(chat->call_pip_picture), TRUE);
+	gtk_widget_set_size_request(chat->call_pip_picture, 128, 72);
+	g_object_set_data_full(G_OBJECT(chat->call_pip_picture), "lattice-pip-last", g_new0(gint64, 1), g_free);
+	gtk_widget_add_tick_callback(chat->call_pip_picture, pip_tick, chat->backend, NULL);
+	chat->call_pip = gtk_button_new();
+	/* a GtkPicture asks for its frame's size and a size request is only a
+	 * floor: two clamps cap it at 128 x 72 */
+	{
+		GtkWidget *wide = adw_clamp_new();
+		GtkWidget *tall = adw_clamp_new();
+
+		adw_clamp_set_maximum_size(ADW_CLAMP(wide), 128);
+		adw_clamp_set_tightening_threshold(ADW_CLAMP(wide), 128);
+		gtk_orientable_set_orientation(GTK_ORIENTABLE(tall), GTK_ORIENTATION_VERTICAL);
+		adw_clamp_set_maximum_size(ADW_CLAMP(tall), 72);
+		adw_clamp_set_tightening_threshold(ADW_CLAMP(tall), 72);
+		adw_clamp_set_child(ADW_CLAMP(tall), chat->call_pip_picture);
+		adw_clamp_set_child(ADW_CLAMP(wide), tall);
+		gtk_button_set_child(GTK_BUTTON(chat->call_pip), wide);
+	}
+	gtk_widget_add_css_class(chat->call_pip, "lattice-call-pip");
+	gtk_widget_set_overflow(chat->call_pip, GTK_OVERFLOW_HIDDEN);
+	gtk_widget_set_valign(chat->call_pip, GTK_ALIGN_CENTER);
+	gtk_widget_set_visible(chat->call_pip, FALSE);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(chat->call_pip), GTK_ACCESSIBLE_PROPERTY_LABEL,
+	                               "Return to the call", -1);
+	g_signal_connect(chat->call_pip, "clicked", G_CALLBACK(on_return_clicked), chat);
+	gtk_box_append(GTK_BOX(box), chat->call_pip);
 	icon = gtk_image_new_from_icon_name("call-start-symbolic");
 	gtk_widget_add_css_class(icon, "lattice-call-banner-icon");
 	gtk_box_append(GTK_BOX(box), icon);
@@ -1219,6 +1301,7 @@ lattice_gtk_call_update(
 
 	/* the banner: a call elsewhere, else one here we are not in */
 	gtk_widget_set_visible(chat->call_banner_return, FALSE);
+	gtk_widget_set_visible(chat->call_pip, FALSE);
 	gtk_widget_set_visible(chat->call_banner_voice, FALSE);
 	gtk_widget_set_visible(chat->call_banner_video, FALSE);
 	if (active != NULL && active != call)
@@ -1232,6 +1315,8 @@ lattice_gtk_call_update(
 		gtk_label_set_text(GTK_LABEL(chat->call_banner_label), title);
 		gtk_label_set_text(GTK_LABEL(chat->call_banner_detail), detail);
 		gtk_widget_set_visible(chat->call_banner_return, TRUE);
+		/* picture-in-picture while joined (not while it still connects) */
+		gtk_widget_set_visible(chat->call_pip, lattice_call_get_joined(active));
 		gtk_revealer_set_reveal_child(GTK_REVEALER(chat->call_banner), TRUE);
 	}
 	else if (available && !joined_here && lattice_call_get_ongoing(call))
@@ -1629,12 +1714,31 @@ on_screenshot_joined(
 	share_screen(user_data, call, TRUE);
 }
 
+/* LATTICE_SCREENSHOT_CALL=pip: once the demo call connects, open another
+ * room: the banner's picture-in-picture shows the call. */
+static void
+on_screenshot_pip(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeCall *call;
+
+	(void)pspec;
+	call = LATTICE_CALL(object);
+	if (lattice_call_get_state(call) != LATTICE_CALL_STATE_CONNECTED)
+		return;
+	g_signal_handlers_disconnect_by_func(call, on_screenshot_pip, user_data);
+	lattice_gtk_sidebar_select_room(user_data, LATTICE_DEMO_ROOM_ID);
+}
+
 /*
  * lattice_gtk_call_screenshot:
  *
  * LATTICE_SCREENSHOT_CALL (headless screenshots of the demo only):
  * "video" joins the open room's call with video, "screenshare" also
- * shares this session's screen once connected, "incoming" makes the
+ * shares this session's screen once connected, "pip" opens another room
+ * once connected (picture-in-picture in the banner), "incoming" makes the
  * demo's direct chat with Alice ring.
  */
 void
@@ -1642,12 +1746,16 @@ lattice_gtk_call_screenshot(
 	LatticeGtkBackend *self,
 	const gchar       *what
 ){
-	if ((g_strcmp0(what, "video") == 0 || g_strcmp0(what, "screenshare") == 0) && self->chat != NULL &&
-	    self->chat->call != NULL)
+	if ((g_strcmp0(what, "video") == 0 || g_strcmp0(what, "screenshare") == 0 || g_strcmp0(what, "pip") == 0) &&
+	    self->chat != NULL && self->chat->call != NULL)
 	{
-		lattice_gtk_call_join(self, self->chat->call, LATTICE_CALL_INTENT_VIDEO, FALSE);
+		LatticeCall *call = self->chat->call;
+
+		lattice_gtk_call_join(self, call, LATTICE_CALL_INTENT_VIDEO, FALSE);
 		if (g_strcmp0(what, "screenshare") == 0)
-			g_signal_connect(self->chat->call, "notify::state", G_CALLBACK(on_screenshot_joined), self);
+			g_signal_connect(call, "notify::state", G_CALLBACK(on_screenshot_joined), self);
+		else if (g_strcmp0(what, "pip") == 0)
+			g_signal_connect(call, "notify::state", G_CALLBACK(on_screenshot_pip), self);
 	}
 	else if (g_strcmp0(what, "incoming") == 0)
 		lattice_app_demo_ring(self->app, "!dm-alice:lattice.demo");
@@ -1670,6 +1778,14 @@ lattice_gtk_call_report(
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_CALL"), "1") != 0 || self->chat == NULL ||
 	    self->chat->call_view == NULL)
 		return;
+	/* picture-in-picture, while the call is elsewhere */
+	if (self->chat->call_pip != NULL && gtk_widget_get_visible(self->chat->call_pip))
+	{
+		g_print("gui-smoke: picture-in-picture shown, %s\n",
+		        gtk_picture_get_paintable(GTK_PICTURE(self->chat->call_pip_picture)) != NULL ? "with a picture"
+		                                                                                    : "no picture");
+		return;
+	}
 	view = self->chat->call_view;
 	video = 0;
 	for (i = 0; i < view->tiles->len; i++)

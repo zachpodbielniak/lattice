@@ -448,6 +448,24 @@ screenshot_tick(
 }
 
 /*
+ * smoke_hold_us:
+ *
+ * How long gui-smoke keeps the signed-in window up before the screenshot:
+ * 1.5 s, or LATTICE_GUI_SMOKE_HOLD_S seconds (1 to 600) to watch a real
+ * session for a while (receiving, the connection state).
+ */
+static gint64
+smoke_hold_us(void)
+{
+	const gchar *hold = g_getenv("LATTICE_GUI_SMOKE_HOLD_S");
+	guint64 s;
+
+	if (hold != NULL && g_ascii_string_to_unsigned(hold, 10, 1, 600, &s, NULL))
+		return (gint64)s * G_USEC_PER_SEC;
+	return 1500 * 1000;
+}
+
+/*
  * smoke_tick:
  *
  * make gui-smoke: once the signed-in account shows rooms (and a moment
@@ -470,10 +488,11 @@ smoke_tick(
 			self->smoke_seen = g_get_monotonic_time();
 			lattice_gtk_sidebar_select_first(self);
 		}
-		if (g_get_monotonic_time() - self->smoke_seen > 1500 * 1000)
+		if (g_get_monotonic_time() - self->smoke_seen > smoke_hold_us())
 		{
 			g_print("gui-smoke: signed in as %s, %u rooms\n",
 			        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
+			g_print("gui-smoke: connection %s\n", lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));
 			screenshot_tick(self);
 			return G_SOURCE_REMOVE;
 		}

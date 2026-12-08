@@ -142,6 +142,12 @@ lattice_demo_source_get_thread_timeline(
 );
 
 void
+lattice_demo_source_mark_read(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+);
+
+void
 lattice_demo_source_mark_thread_read(
 	LatticeDemoSource *self,
 	const gchar       *room_id,

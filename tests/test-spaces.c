@@ -187,6 +187,53 @@ static const gchar hostile_hierarchy[] =
 	"  \"canonical_alias\":\"#sub:other.test\",\"num_joined_members\":12,\"join_rule\":\"public\"}"
 	"],\"next_batch\":\"next\\u0001token\"}";
 
+/*
+ * "Mark all as read": a space clears its own rooms (its sub-spaces'
+ * included) and no other; with no space, every room.  Spaces and
+ * invitations are not counted.
+ */
+static void
+test_mark_all_read(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	LatticeRoomListModel *rooms;
+	LatticeRoomListItem *hq;
+	LatticeRoomListItem *weekend;
+	guint marked;
+
+	lattice_app_activate_demo(app);
+	rooms = lattice_app_get_rooms(app);
+	hq = lattice_room_list_model_lookup(rooms, "!hq:matrix.org");
+	weekend = lattice_room_list_model_lookup(rooms, "!weekend:lattice.demo");
+	g_assert_nonnull(hq);
+	g_assert_nonnull(weekend);
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(hq) + lattice_room_list_item_get_highlight_count(hq),
+	                 >, 0);
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(rooms, LATTICE_DEMO_SPACE_PROJECT), >, 0);
+
+	/* the project space: Matrix HQ (in its Upstream sub-space) is read,
+	 * the friends' rooms are not */
+	g_assert_false(lattice_room_list_model_room_in_space(rooms, "!weekend:lattice.demo", LATTICE_DEMO_SPACE_PROJECT));
+	marked = lattice_app_mark_all_read(app, LATTICE_DEMO_SPACE_PROJECT);
+	g_assert_cmpuint(marked, >, 0);
+	hq = lattice_room_list_model_lookup(rooms, "!hq:matrix.org");
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(hq), ==, 0);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(hq), ==, 0);
+	g_assert_cmpuint(lattice_room_list_model_get_space_unread(rooms, LATTICE_DEMO_SPACE_PROJECT), ==, 0);
+
+	/* again: nothing left there */
+	g_assert_cmpuint(lattice_app_mark_all_read(app, LATTICE_DEMO_SPACE_PROJECT), ==, 0);
+
+	/* every room */
+	g_assert_cmpuint(lattice_room_list_model_get_total_unread(rooms), >, 0);
+	g_assert_cmpuint(lattice_app_mark_all_read(app, NULL), >, 0);
+	g_assert_cmpuint(lattice_room_list_model_get_total_unread(rooms), ==, 0);
+
+	/* a space nobody has: nothing */
+	g_assert_cmpuint(lattice_app_mark_all_read(app, "!nowhere:example.org"), ==, 0);
+}
+
 static void
 test_hierarchy_parse(void)
 {
@@ -546,6 +593,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/spaces/filter-nested", test_filter_nested);
 	g_test_add_func("/spaces/demo", test_demo_spaces);
+	g_test_add_func("/spaces/mark-all-read", test_mark_all_read);
 	g_test_add_func("/spaces/hierarchy-parse", test_hierarchy_parse);
 	g_test_add("/spaces/bridge", Fixture, NULL, fixture_init,
 	           test_bridge_spaces, fixture_clear);

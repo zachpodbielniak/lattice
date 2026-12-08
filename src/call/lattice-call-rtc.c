@@ -1387,12 +1387,32 @@ lattice_call_rtc_select_device(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Not a capture device");
 		return FALSE;
 	}
-	/* the choice applies from the next join (matrix-glib builds the
-	 * capture pipeline when it connects) */
+	/* kept for the next join, and switched at once in a running call
+	 * (matrix-glib swaps the source in the live track: same track, key and
+	 * transceiver, nothing renegotiated) */
 	if (lattice_call_device_get_kind(device) == LATTICE_CALL_DEVICE_KIND_CAMERA)
+	{
 		g_set_object(&self->video_device, (GstDevice *)handle);
+		if (self->rtc != NULL && self->call->media_enabled)
+		{
+			/* the camera with our own tile's preview, as at join */
+			GstElement *camera = make_camera(self);
+
+			if (camera == NULL)
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "Could not open the camera");
+				return FALSE;
+			}
+			matrix_rtc_call_set_video_source(self->rtc, camera);
+		}
+	}
 	else
+	{
 		g_set_object(&self->audio_device, (GstDevice *)handle);
+		if (self->rtc != NULL && self->call->media_enabled &&
+		    !matrix_rtc_call_set_audio_device(self->rtc, self->audio_device, error))
+			return FALSE;
+	}
 	return TRUE;
 }
 

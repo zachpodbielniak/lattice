@@ -1245,6 +1245,29 @@ lattice_demo_source_get_thread_timeline(
 }
 
 /**
+ * lattice_demo_source_mark_read:
+ * @self: a #LatticeDemoSource
+ * @room_id: a demo room
+ *
+ * The room was read: its unread and highlight counts go to zero (the demo
+ * keeps no receipts).
+ */
+void
+lattice_demo_source_mark_read(
+	LatticeDemoSource *self,
+	const gchar       *room_id
+){
+	LatticeRoomData *data;
+
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	data = (room_id != NULL) ? g_hash_table_lookup(self->room_data, room_id) : NULL;
+	if (data == NULL)
+		return;
+	lattice_room_data_set_counts(data, 0, 0);
+	lattice_room_list_model_update_room(self->rooms, data);
+}
+
+/**
  * lattice_demo_source_mark_thread_read:
  * @self: a #LatticeDemoSource
  * @room_id: a room id

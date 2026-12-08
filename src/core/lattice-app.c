@@ -1572,9 +1572,58 @@ lattice_app_mark_read(
 	LatticeAccount *account;
 
 	g_return_if_fail(LATTICE_IS_APP(self));
+	if (self->demo != NULL)
+	{
+		lattice_demo_source_mark_read(self->demo, room_id);
+		return;
+	}
 	account = lattice_app_get_active_account(self);
 	if (account != NULL)
 		lattice_account_mark_read(account, room_id);
+}
+
+/**
+ * lattice_app_mark_all_read:
+ * @self: a #LatticeApp
+ * @space_id: (nullable): a space's room id, or %NULL for every room
+ *
+ * "Mark all as read": the read marker of every room with unread messages
+ * or mentions moves to its newest message (lattice_app_mark_read()):
+ * all of the active account's rooms, or a space's rooms, its sub-spaces'
+ * included (lattice_room_list_model_list_in_space()).  Invitations and
+ * the spaces themselves are left alone.
+ *
+ * Returns: how many rooms were marked
+ */
+guint
+lattice_app_mark_all_read(
+	LatticeApp  *self,
+	const gchar *space_id
+){
+	LatticeRoomListModel *rooms;
+	g_autoptr(GListModel) list = NULL;
+	guint marked = 0;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), 0);
+	rooms = lattice_app_get_rooms(self);
+	if (rooms == NULL)
+		return 0;
+	list = (space_id != NULL) ? lattice_room_list_model_list_in_space(rooms, space_id, FALSE)
+	                          : lattice_room_list_model_list_rooms(rooms);
+	for (i = 0; list != NULL && i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, i);
+		LatticeRoomFlags flags = lattice_room_list_item_get_flags(item);
+
+		if ((flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE)) != 0)
+			continue;
+		if (lattice_room_list_item_get_unread_count(item) == 0 && lattice_room_list_item_get_highlight_count(item) == 0)
+			continue;
+		lattice_app_mark_read(self, lattice_room_list_item_get_room_id(item));
+		marked++;
+	}
+	return marked;
 }
 
 /**

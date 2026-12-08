@@ -159,7 +159,9 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_get_active_account(self)= | transfer none, nullable | =NULL= in the demo or when signed out |
 | =lattice_app_set_notifier(self, notifier)= | | the frontend's =LatticeNotifier= |
 | =lattice_app_get_room(self, room_id)= | transfer none, nullable | the active account's =LatticeRoom=; an offline one in the demo |
-| =lattice_app_open_room(self, room_id)= / =lattice_app_mark_read(self, room_id)= | | the =room_opened= hook and the read marker |
+| =lattice_app_open_room(self, room_id)= / =lattice_app_mark_read(self, room_id)= | | the =room_opened= hook and the read marker (the demo clears the room's counts) |
+| =lattice_app_mark_all_read(self, space_id)= | the number of rooms marked | "Mark all as read": every room with unread messages or mentions in a space (sub-spaces included), or every room for =NULL=; spaces and invitations are skipped |
+| =lattice_call_get_focus(call)= | | whom picture-in-picture shows (see [[file:../calls/index.org][calls]]) |
 | =lattice_app_set_typing(self, room_id, typing)= / =lattice_app_get_typing_label(self, room_id)= | / transfer full, nullable | debounced typing notifications; "Alice is typing…" |
 | =lattice_app_can_load_older(self, room_id)= / =lattice_app_load_older(self, room_id)= | | back-pagination when a frontend scrolls to the top |
 

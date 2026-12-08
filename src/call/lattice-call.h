@@ -304,6 +304,11 @@ lattice_call_get_presenter(
 	LatticeCall *self
 );
 
+LatticeCallParticipant *
+lattice_call_get_focus(
+	LatticeCall *self
+);
+
 gchar *
 lattice_call_dup_screen_share_notice(
 	LatticeCall *self

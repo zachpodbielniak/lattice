@@ -74,6 +74,7 @@ What Element Call does: this session's screen (or one window) goes out as the ca
 | =lattice_call_set_screen_share_enabled_async(enabled, parent_window)= / =_finish()= | starts (asks the desktop) or stops |
 | =lattice_call_get_screen_sharing()=, =LatticeCall:screen-sharing= | whether we share |
 | =lattice_call_get_presenter()= | whose screen to show large: another participant's share first, else ours |
+| =lattice_call_get_focus()= | whom a small view shows (picture-in-picture): the presenter, else another participant who speaks, else another with video, else the first other, else this session; =NULL= when not joined |
 | =lattice_call_dup_screen_share_notice()= | "Carol Diaz is sharing their screen", "… and 1 other are sharing their screens", "You are sharing your screen" |
 
 Starting, in a real call (=src/call/lattice-call-rtc.c=):
@@ -136,7 +137,7 @@ This session can encrypt a call only when its end-to-end encryption is fully up 
 
 * Frontends
 
-GTK (=docs/frontends/gtk.org=, "Calls"): voice and video buttons in the room header, a banner over the transcript for a call in progress (Join, Join with video) or a call in another room (Return to call), the in-call view (a grid of rounded tiles with video or the avatar, a name pill with a muted mark, a ring while speaking, a shield; the encryption and state line; microphone, camera, screen share, devices and hang-up controls; while someone presents, their screen large on a "stage" with the participants in a strip under it), an incoming-call card over the window (accept, decline), a phone icon in the room list.
+GTK (=docs/frontends/gtk.org=, "Calls"): voice and video buttons in the room header, a banner over the transcript for a call in progress (Join, Join with video) or a call in another room (Return to call, with a small live picture of =lattice_call_get_focus()=: picture-in-picture), the in-call view (a grid of rounded tiles with video or the avatar, a name pill with a muted mark, a ring while speaking, a shield; the encryption and state line; microphone, camera, screen share, devices and hang-up controls; while someone presents, their screen large on a "stage" with the participants in a strip under it), an incoming-call card over the window (accept, decline), a phone icon in the room list.
 
 Terminal (=docs/frontends/tui.org=, "Calls"): the commands, a call line at the top of the conversation (every participant with =[speaking]=, =[muted]=, =[camera on]=, =[sharing screen]=, then who presents), an incoming-call box (=a= answer, =d= decline, =Esc= later).  A terminal plays audio only; a video call still sends the camera, and the others' video and shared screens show as their names.  =/screenshare= shares this machine's screen through the desktop's portal like the GTK button.
 

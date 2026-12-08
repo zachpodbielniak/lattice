@@ -19,7 +19,10 @@
 # <build dir>/gui-smoke-call.png; it must report four tiles, at least two
 # of them drawing test-pattern video when GStreamer is built in, and the
 # screen share stage shown (Carol Diaz presents), drawing her test-pattern
-# screen when GStreamer is built in.
+# screen when GStreamer is built in.  Then picture-in-picture: in the call,
+# another room opens (LATTICE_SCREENSHOT_CALL=pip, <build dir>/
+# gui-smoke-pip.png); the banner must show the call small, with a picture
+# when GStreamer is built in.
 #
 # Examples:
 #   tools/lattice-gui-smoke.sh build/release
@@ -142,6 +145,30 @@ main () {
 	grep '^gui-smoke: call view' "${call_log}"
 	grep '^gui-smoke: screen share stage' "${call_log}"
 
+	# picture-in-picture: in the call, then another room; the banner shows
+	# the call small (Carol's shared screen when GStreamer plays it)
+	local pip_out="${build}/gui-smoke-pip.png"
+	local pip_log="${build}/gui-smoke-pip.log"
+	rm -f -- "${pip_out}"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+		LATTICE_SCREENSHOT_ROOM='!design:lattice.demo' LATTICE_SCREENSHOT_CALL=pip LATTICE_GUI_SMOKE_CALL=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${pip_out}")" \
+		"${build}/lattice" --demo --backend gtk > "${pip_log}" 2>&1 || { tail -20 "${pip_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: picture-in-picture shown' "${pip_log}" || [[ ! -s "${pip_out}" ]]
+	then
+		tail -20 "${pip_log}" >&2
+		echo 'gui-smoke: no picture-in-picture away from the call' >&2
+		exit 1
+	fi
+	if grep -q 'calls built in' "${call_log}" && ! grep -q 'picture-in-picture shown, with a picture' "${pip_log}"
+	then
+		echo 'gui-smoke: picture-in-picture draws no picture' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: picture-in-picture' "${pip_log}"
+
 	# a sent message's row follows its item: once the demo confirms it, the
 	# "Sending…" caption must be gone (GtkListView keeps a row's widgets
 	# when the same item comes back, so a row that does not watch its item
@@ -160,7 +187,7 @@ main () {
 		exit 1
 	fi
 	grep '^gui-smoke: after the echo' "${send_log}"
-	echo "gui-smoke: passed (${out}, ${call_out}, ${send_out})"
+	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out})"
 }
 
 main "$@"

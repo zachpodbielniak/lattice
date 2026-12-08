@@ -7,7 +7,9 @@
  * one avatar per joined space (liblattice's lattice_room_list_model_
  * list_spaces()), each with the unread total of its rooms (sub-spaces
  * included).  Choosing one sets the room list's space filter; the
- * library decides what belongs to a space.  The rail is a handful of
+ * library decides what belongs to a space.  Right-click (or a long
+ * press) offers "Mark all as read" for that space, or for every room on
+ * "All rooms" (lattice_app_mark_all_read()).  The rail is a handful of
  * buttons (a user has few spaces), rebuilt only when the spaces or their
  * counts change.
  *
@@ -104,6 +106,9 @@ rail_button(
 		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), badge);
 	}
 	gtk_button_set_child(GTK_BUTTON(button), overlay);
+	/* right-click: "Mark all as read" of this space ("lattice-space-id",
+	 * set by the caller; none on "All rooms": every room) */
+	lattice_gtk_add_read_menu(r->self, button, TRUE);
 	return button;
 }
 

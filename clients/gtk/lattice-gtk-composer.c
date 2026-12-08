@@ -1003,6 +1003,19 @@ lattice_gtk_composer_new(
 	gtk_widget_set_margin_top(outer, 6);
 	gtk_widget_set_margin_bottom(outer, 12);
 
+	/* who is typing, right above the text (the header shows it too) */
+	chat->typing_label = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(chat->typing_label), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(chat->typing_label), PANGO_ELLIPSIZE_END);
+	gtk_widget_add_css_class(chat->typing_label, "lattice-typing");
+	gtk_widget_set_margin_start(chat->typing_label, 12);
+	chat->typing_revealer = gtk_revealer_new();
+	gtk_revealer_set_transition_type(GTK_REVEALER(chat->typing_revealer), GTK_REVEALER_TRANSITION_TYPE_CROSSFADE);
+	gtk_revealer_set_child(GTK_REVEALER(chat->typing_revealer), chat->typing_label);
+	gtk_accessible_update_property(GTK_ACCESSIBLE(chat->typing_label), GTK_ACCESSIBLE_PROPERTY_LABEL,
+	                               "Typing", -1);
+	gtk_box_append(GTK_BOX(outer), chat->typing_revealer);
+
 	/* reply / edit banner */
 	banner = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
 	gtk_widget_add_css_class(banner, "lattice-composer-banner");

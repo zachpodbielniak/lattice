@@ -208,12 +208,16 @@ struct _LatticeGtkChat
 	LatticeGtkCallView        *call_view;       /* the "call" page */
 	GtkWidget                 *call_voice_button;
 	GtkWidget                 *call_video_button;
+	GtkWidget                 *typing_revealer; /* "Alice is typing…" just above the composer */
+	GtkWidget                 *typing_label;
 	GtkWidget                 *call_banner;     /* GtkRevealer */
 	GtkWidget                 *call_banner_label;
 	GtkWidget                 *call_banner_detail;
 	GtkWidget                 *call_banner_voice;
 	GtkWidget                 *call_banner_video;
 	GtkWidget                 *call_banner_return;
+	GtkWidget                 *call_pip;        /* picture-in-picture: a button around a GtkPicture */
+	GtkWidget                 *call_pip_picture;
 };
 
 /* lattice-gtk-backend.c */
@@ -541,6 +545,13 @@ void
 lattice_gtk_spaces_command(
 	LatticeGtkBackend *self,
 	const gchar       *argument
+);
+
+void
+lattice_gtk_add_read_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	gboolean           space
 );
 
 void

@@ -1631,6 +1631,60 @@ lattice_call_get_presenter(
 }
 
 /**
+ * lattice_call_get_focus:
+ * @self: a #LatticeCall
+ *
+ * Who a small view of the call shows (picture-in-picture while the user
+ * looks at another room): the presenter (lattice_call_get_presenter():
+ * their screen), else another participant who is speaking, else another
+ * with video, else the first other participant, else this session.
+ *
+ * Returns: (transfer none) (nullable): the participant, or %NULL when the
+ *   call is not joined
+ */
+LatticeCallParticipant *
+lattice_call_get_focus(
+	LatticeCall *self
+){
+	LatticeCallParticipant *presenter;
+	LatticeCallParticipant *video;
+	LatticeCallParticipant *other;
+	LatticeCallParticipant *local;
+	guint i;
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	if (!state_is_joined(self->state))
+		return NULL;
+	presenter = lattice_call_get_presenter(self);
+	if (presenter != NULL)
+		return presenter;
+	video = NULL;
+	other = NULL;
+	local = NULL;
+	n = g_list_model_get_n_items(G_LIST_MODEL(self->participants));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeCallParticipant) p = g_list_model_get_item(G_LIST_MODEL(self->participants), i);
+
+		/* the store keeps every participant: the pointers stay valid */
+		if (lattice_call_participant_get_is_local(p))
+		{
+			local = p;
+			continue;
+		}
+		if (lattice_call_participant_get_speaking(p))
+			return p;
+		if (video == NULL && lattice_call_participant_get_has_video(p) &&
+		    !lattice_call_participant_get_video_muted(p))
+			video = p;
+		if (other == NULL)
+			other = p;
+	}
+	return video != NULL ? video : other != NULL ? other : local;
+}
+
+/**
  * lattice_call_dup_screen_share_notice:
  * @self: a #LatticeCall
  *

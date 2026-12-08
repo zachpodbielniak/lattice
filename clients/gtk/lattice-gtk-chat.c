@@ -238,7 +238,9 @@ on_items_changed(
  * lattice_gtk_chat_update_subtitle:
  *
  * The header's second line: who is typing (from the library) while
- * anyone is, otherwise the topic or address.  Plain text.
+ * anyone is, otherwise the topic or address; and the same "Alice is
+ * typing…" just above the composer, where the eye is while writing (as
+ * other chat clients show it).  Plain text.
  */
 void
 lattice_gtk_chat_update_subtitle(
@@ -252,6 +254,13 @@ lattice_gtk_chat_update_subtitle(
 		typing = lattice_app_get_typing_label(chat->backend->app, chat->room_id);
 	adw_window_title_set_subtitle(chat->title, typing != NULL ? typing
 	                              : (chat->topic_line != NULL ? chat->topic_line : ""));
+	if (chat->typing_revealer != NULL && !chat->widgets_gone)
+	{
+		/* keep the last text while it fades out */
+		if (typing != NULL)
+			gtk_label_set_text(GTK_LABEL(chat->typing_label), typing);
+		gtk_revealer_set_reveal_child(GTK_REVEALER(chat->typing_revealer), typing != NULL);
+	}
 }
 
 /*

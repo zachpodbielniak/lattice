@@ -33,6 +33,142 @@ typedef struct
 	GtkWidget *badge;
 } RoomRow;
 
+/* ── "Mark as read" menus (room rows, the space rail) ───────────────── */
+
+/* what a menu marks: one room, or every room of a space (NULL: all) */
+#define READ_MENU_ROOM  (1)
+#define READ_MENU_SPACE (2)
+
+/* Removes a closed menu from its anchor (once its click is handled). */
+static gboolean
+read_menu_unparent(
+	gpointer user_data
+){
+	gtk_widget_unparent(GTK_WIDGET(user_data));
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_read_menu_closed(
+	GtkPopover *popover,
+	gpointer    user_data
+){
+	(void)user_data;
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, read_menu_unparent, g_object_ref(popover), g_object_unref);
+}
+
+static void
+on_read_menu_activate(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *anchor = g_object_get_data(G_OBJECT(button), "lattice-anchor");
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	gint mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(anchor), "lattice-read-menu"));
+
+	if (mode == READ_MENU_ROOM)
+	{
+		const gchar *room_id = g_object_get_data(G_OBJECT(anchor), "lattice-room-id");
+
+		if (room_id != NULL)
+			lattice_app_mark_read(self->app, room_id);
+	}
+	else
+	{
+		guint n = lattice_app_mark_all_read(self->app, g_object_get_data(G_OBJECT(anchor), "lattice-space-id"));
+		g_autofree gchar *line = (n == 1) ? g_strdup("Marked 1 room as read")
+		                         : n == 0 ? g_strdup("Nothing was unread")
+		                                  : g_strdup_printf("Marked %u rooms as read", n);
+
+		lattice_gtk_toast(self, line);
+	}
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+}
+
+/* Right-click (or a long press): the menu, at the pointer. */
+static void
+read_menu_show(
+	LatticeGtkBackend *self,
+	GtkWidget         *anchor,
+	gdouble            x,
+	gdouble            y
+){
+	GtkWidget *popover;
+	GtkWidget *button;
+	gint mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(anchor), "lattice-read-menu"));
+	GdkRectangle at = { (gint)x, (gint)y, 1, 1 };
+
+	if (mode == READ_MENU_ROOM && g_object_get_data(G_OBJECT(anchor), "lattice-room-id") == NULL)
+		return;
+	popover = gtk_popover_new();
+	gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
+	gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
+	gtk_widget_add_css_class(popover, "menu");
+	button = gtk_button_new_with_label(mode == READ_MENU_ROOM ? "Mark as read" : "Mark all as read");
+	gtk_widget_add_css_class(button, "flat");
+	g_object_set_data(G_OBJECT(button), "lattice-anchor", anchor);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_read_menu_activate), self);
+	gtk_popover_set_child(GTK_POPOVER(popover), button);
+	gtk_widget_set_parent(popover, anchor);
+	g_signal_connect(popover, "closed", G_CALLBACK(on_read_menu_closed), NULL);
+	gtk_popover_popup(GTK_POPOVER(popover));
+}
+
+static void
+on_read_menu_click(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	(void)n_press;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	read_menu_show(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture)), x, y);
+}
+
+static void
+on_read_menu_long_press(
+	GtkGestureLongPress *gesture,
+	gdouble              x,
+	gdouble              y,
+	gpointer             user_data
+){
+	read_menu_show(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture)), x, y);
+}
+
+/**
+ * lattice_gtk_add_read_menu:
+ * @self: the backend
+ * @widget: a room row or a rail button
+ * @space: %TRUE for a rail button ("Mark all as read" of the space in its
+ *   "lattice-space-id" data, %NULL for every room), %FALSE for a room row
+ *   ("Mark as read" of the room in its "lattice-room-id" data)
+ *
+ * Right-click and long-press menus that mark rooms read through the
+ * library (lattice_app_mark_read(), lattice_app_mark_all_read()).
+ */
+void
+lattice_gtk_add_read_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	gboolean           space
+){
+	GtkGesture *click = gtk_gesture_click_new();
+	GtkGesture *press = gtk_gesture_long_press_new();
+
+	g_object_set_data(G_OBJECT(widget), "lattice-read-menu",
+	                  GINT_TO_POINTER(space ? READ_MENU_SPACE : READ_MENU_ROOM));
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
+	g_signal_connect(click, "pressed", G_CALLBACK(on_read_menu_click), self);
+	gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(click));
+	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
+	g_signal_connect(press, "pressed", G_CALLBACK(on_read_menu_long_press), self);
+	gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(press));
+}
+
 static void
 on_setup(
 	GtkSignalListItemFactory *factory,
@@ -45,7 +181,6 @@ on_setup(
 	GtkWidget *bottom;
 
 	(void)factory;
-	(void)user_data;
 	r = g_new0(RoomRow, 1);
 	r->row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
 	gtk_widget_add_css_class(r->row, "lattice-room-row");
@@ -94,6 +229,8 @@ on_setup(
 	gtk_box_append(GTK_BOX(r->row), text);
 
 	g_object_set_data_full(G_OBJECT(r->row), "lattice-room-row", r, g_free);
+	/* right-click: "Mark as read" (the room id is set when bound) */
+	lattice_gtk_add_read_menu(user_data, r->row, FALSE);
 	gtk_list_item_set_child(GTK_LIST_ITEM(object), r->row);
 }
 
@@ -138,6 +275,9 @@ on_bind(
 	self = user_data;
 	room = gtk_list_item_get_item(GTK_LIST_ITEM(object));
 	r = g_object_get_data(G_OBJECT(gtk_list_item_get_child(GTK_LIST_ITEM(object))), "lattice-room-row");
+	/* what the row's "Mark as read" marks */
+	g_object_set_data_full(G_OBJECT(r->row), "lattice-room-id", g_strdup(lattice_room_list_item_get_room_id(room)),
+	                       g_free);
 	/* unread counts and the preview change in place: follow the room */
 	lattice_gtk_row_follow(GTK_LIST_ITEM(object), gtk_list_item_get_child(GTK_LIST_ITEM(object)), room, on_bind,
 	                       user_data);

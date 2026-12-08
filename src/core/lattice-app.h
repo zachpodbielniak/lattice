@@ -241,6 +241,12 @@ lattice_app_open_room(
 	const gchar *room_id
 );
 
+guint
+lattice_app_mark_all_read(
+	LatticeApp  *self,
+	const gchar *space_id
+);
+
 void
 lattice_app_mark_read(
 	LatticeApp  *self,
