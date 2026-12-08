@@ -1,0 +1,35 @@
+{
+  "next_batch": "s2",
+  "rooms": {
+    "join": {
+      "!main:mock.test": {
+        "timeline": {
+          "events": [
+            {"type": "m.room.message", "sender": "@bob:mock.test", "event_id": "$u1", "origin_server_ts": 5000, "content": {"msgtype": "m.text", "body": "* hello edited", "m.new_content": {"msgtype": "m.text", "body": "hello edited"}, "m.relates_to": {"rel_type": "m.replace", "event_id": "$t1"}}},
+            {"type": "m.reaction", "sender": "@bob:mock.test", "event_id": "$u2", "origin_server_ts": 5001, "content": {"m.relates_to": {"rel_type": "m.annotation", "event_id": "$t3", "key": "🎉"}}},
+            {"type": "m.room.redaction", "sender": "@bob:mock.test", "event_id": "$u3", "origin_server_ts": 5002, "redacts": "$t14", "content": {"redacts": "$t14"}},
+            {"type": "m.room.message", "sender": "@bob:mock.test", "event_id": "$u4", "origin_server_ts": 5003, "content": {"msgtype": "m.text", "body": "hey alice liddell, look at this"}}
+          ]
+        },
+        "ephemeral": {"events": [{"type": "m.typing", "content": {"user_ids": []}}]},
+        "unread_notifications": {"notification_count": 4, "highlight_count": 2}
+      },
+      "!dm:mock.test": {
+        "timeline": {
+          "events": [
+            {"type": "m.room.message", "sender": "@bob:mock.test", "event_id": "$u5", "origin_server_ts": 5004, "content": {"msgtype": "m.text", "body": "ping"}}
+          ]
+        },
+        "unread_notifications": {"notification_count": 2, "highlight_count": 0}
+      },
+      "!enc:mock.test": {
+        "timeline": {
+          "events": [
+            {"type": "m.room.encrypted", "sender": "@bob:mock.test", "event_id": "$u6", "origin_server_ts": 5005, "content": {"algorithm": "m.megolm.v1.aes-sha2", "sender_key": "c2VuZGVyX2tleQ", "device_id": "BOBDEV", "session_id": "c2Vzc2lvbg", "ciphertext": "c2VjcmV0IGNvbnRlbnQ"}}
+          ]
+        },
+        "unread_notifications": {"notification_count": 1, "highlight_count": 0}
+      }
+    }
+  }
+}

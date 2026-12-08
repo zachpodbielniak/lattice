@@ -1,0 +1,1116 @@
+/* test-bridge.c - matrix-glib's rooms and timelines as lattice models, and back
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A LatticeApp signs in to the in-process mock homeserver
+ * (lattice-test-homeserver.h) and receives tests/fixtures/bridge-sync-*.json:
+ * every kind of room and timeline event lattice draws.  The tests check
+ * the room list and timeline rows the bridge makes from them, that edits,
+ * reactions, redactions and receipts arriving later change the existing
+ * rows, that what a LatticeChatController emits becomes the right HTTP
+ * request (method, path, body), that encrypted rooms refuse plaintext,
+ * that attachments are uploaded without their metadata, that
+ * notifications honour notifications.show_content, and that plugins see
+ * the message_received and room_opened hooks.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+#include <glib/gstdio.h>
+
+#define MAIN_ROOM "!main:mock.test"
+#define DM_ROOM   "!dm:mock.test"
+#define ENC_ROOM  "!enc:mock.test"
+
+/* ── a notifier that records ─────────────────────────────────────────── */
+
+#define TEST_TYPE_NOTIFIER (test_notifier_get_type())
+G_DECLARE_FINAL_TYPE(TestNotifier, test_notifier, TEST, NOTIFIER, GObject)
+
+struct _TestNotifier
+{
+	GObject    parent_instance;
+	GPtrArray *shown;      /* LatticeNotification refs */
+	guint      withdrawn;
+};
+
+static void test_notifier_iface_init(LatticeNotifierInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestNotifier, test_notifier, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_NOTIFIER, test_notifier_iface_init))
+
+static gboolean
+test_notifier_show(
+	LatticeNotifier      *notifier,
+	LatticeNotification  *notification,
+	GError              **error
+){
+	(void)error;
+	g_ptr_array_add(TEST_NOTIFIER(notifier)->shown, g_object_ref(notification));
+	return TRUE;
+}
+
+static void
+test_notifier_withdraw(
+	LatticeNotifier *notifier,
+	const gchar     *account_id,
+	const gchar     *room_id
+){
+	(void)account_id;
+	(void)room_id;
+	TEST_NOTIFIER(notifier)->withdrawn++;
+}
+
+static void
+test_notifier_iface_init(
+	LatticeNotifierInterface *iface
+){
+	iface->show = test_notifier_show;
+	iface->withdraw = test_notifier_withdraw;
+}
+
+static void
+test_notifier_finalize(
+	GObject *object
+){
+	g_ptr_array_unref(TEST_NOTIFIER(object)->shown);
+	G_OBJECT_CLASS(test_notifier_parent_class)->finalize(object);
+}
+
+static void
+test_notifier_class_init(
+	TestNotifierClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = test_notifier_finalize;
+}
+
+static void
+test_notifier_init(
+	TestNotifier *self
+){
+	self->shown = g_ptr_array_new_with_free_func(g_object_unref);
+}
+
+/* ── fixture ─────────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	ThServer       *th;
+	LatticeConfig  *config;
+	LatticeApp     *app;
+	LatticeAccount *account;
+	TestNotifier   *notifier;
+	gchar          *dir;
+} Fixture;
+
+static gchar *
+read_fixture(
+	const gchar *name
+){
+	g_autofree gchar *path = g_build_filename(LATTICE_TEST_FIXTURES, name, NULL);
+	gchar *text;
+
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	return text;
+}
+
+static void
+push_fixture(
+	Fixture     *f,
+	const gchar *name
+){
+	g_autofree gchar *body = read_fixture(name);
+
+	th_push_sync(f->th, TH_ALICE_TOKEN, body);
+	TH_WAIT_UNTIL(th_sync_idle(f->th, TH_ALICE_TOKEN));
+	th_spin(20);
+}
+
+/* Signs alice in through a LatticeApp and delivers the initial fixture. */
+static void
+fixture_init(
+	Fixture *f
+){
+	LatticeAccountManager *manager;
+
+	f->th = th_server_new(FALSE);
+	f->config = th_config_new();
+	f->app = lattice_app_new(f->config);
+	f->notifier = g_object_new(TEST_TYPE_NOTIFIER, NULL);
+	lattice_app_set_notifier(f->app, LATTICE_NOTIFIER(f->notifier));
+	manager = lattice_app_get_accounts(f->app);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(manager, f->dir);
+	lattice_account_manager_use_memory_secrets(manager);
+	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	g_assert_true(lattice_app_get_active_account(f->app) == f->account);
+	push_fixture(f, "bridge-sync-initial.json");
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	lattice_account_manager_stop_all(lattice_app_get_accounts(f->app));
+	g_clear_object(&f->account);
+	g_clear_object(&f->app);
+	g_clear_object(&f->notifier);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+	th_server_free(f->th);
+}
+
+static LatticeRoomListItem *
+room_item(
+	Fixture     *f,
+	const gchar *room_id
+){
+	return lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), room_id);
+}
+
+static LatticeTimelineItem *
+event_item(
+	LatticeTimelineModel *timeline,
+	const gchar          *event_id
+){
+	return lattice_timeline_model_lookup(timeline, event_id, NULL);
+}
+
+static guint
+reaction_count(
+	LatticeTimelineItem *item,
+	const gchar         *key
+){
+	GListModel *reactions;
+	guint i;
+
+	reactions = lattice_timeline_item_get_reactions(item);
+	for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+	{
+		g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+
+		if (g_strcmp0(lattice_reaction_get_key(r), key) == 0)
+			return lattice_reaction_get_count(r);
+	}
+	return 0;
+}
+
+static JsonObject *
+body_object(
+	const MockRequest *request,
+	JsonParser        *parser
+){
+	g_assert_nonnull(request);
+	g_assert_true(json_parser_load_from_data(parser, request->body, -1, NULL));
+	g_assert_true(JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)));
+	return json_node_get_object(json_parser_get_root(parser));
+}
+
+/* The transaction id: the last path segment of a send. */
+static const gchar *
+txn_of(
+	const MockRequest *request
+){
+	return strrchr(request->path, '/') + 1;
+}
+
+/* ── the room list ───────────────────────────────────────────────────── */
+
+static void
+test_room_list(void)
+{
+	Fixture f = { 0 };
+	LatticeRoomListModel *rooms;
+	LatticeRoomListItem *item;
+
+	fixture_init(&f);
+	rooms = lattice_app_get_rooms(f.app);
+	g_assert_true(rooms == lattice_account_get_rooms(f.account));
+	g_assert_cmpuint(lattice_room_list_model_get_n_rooms(rooms), ==, 5);
+
+	item = room_item(&f, MAIN_ROOM);
+	g_assert_nonnull(item);
+	g_assert_cmpstr(lattice_room_list_item_get_name(item), ==, "Main Hall");
+	g_assert_cmpstr(lattice_room_list_item_get_canonical_alias(item), ==, "#main:mock.test");
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(item), ==, 3);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(item), ==, 1);
+	g_assert_true(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_FAVOURITE);
+	g_assert_false(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_DM);
+	g_assert_true(lattice_room_list_item_in_space(item, "!space:mock.test"));
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: replying");
+	g_assert_cmpint(lattice_room_list_item_get_last_activity(item), ==, 1019);
+
+	item = room_item(&f, DM_ROOM);
+	g_assert_true(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_DM);
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: hi alice");
+
+	item = room_item(&f, ENC_ROOM);
+	g_assert_true(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_ENCRYPTED);
+	g_assert_cmpstr(lattice_room_list_item_get_name(item), ==, "Secret Room");
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Bob: Encrypted message");
+
+	item = room_item(&f, "!space:mock.test");
+	g_assert_true(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_SPACE);
+
+	item = room_item(&f, "!inv:mock.test");
+	g_assert_true(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE);
+	g_assert_cmpstr(lattice_room_list_item_get_name(item), ==, "Invited Room");
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(item), ==, "Invitation");
+
+	/* the room details behind the list */
+	{
+		LatticeRoom *room = lattice_app_get_room(f.app, MAIN_ROOM);
+		GListModel *members;
+
+		g_assert_nonnull(room);
+		g_assert_cmpstr(lattice_room_get_display_name(room), ==, "Main Hall");
+		g_assert_cmpint(lattice_room_get_join_rule(room), ==, LATTICE_JOIN_RULE_INVITE);
+		g_assert_cmpint(lattice_room_get_own_power_level(room), ==, 100);
+		g_assert_true(lattice_room_can(room, LATTICE_ROOM_PERMISSION_KICK));
+		g_assert_true(lattice_room_can(room, LATTICE_ROOM_PERMISSION_ENABLE_ENCRYPTION));
+		g_assert_false(lattice_room_can(lattice_app_get_room(f.app, ENC_ROOM),
+		                                LATTICE_ROOM_PERMISSION_ENABLE_ENCRYPTION));
+		members = lattice_room_get_members(room);
+		g_assert_cmpuint(g_list_model_get_n_items(members), ==, 3);
+		g_assert_true(members == lattice_app_get_members(f.app, MAIN_ROOM));
+	}
+
+	/* the typing label leaves the user out */
+	{
+		g_autofree gchar *typing = lattice_app_get_typing_label(f.app, MAIN_ROOM);
+
+		g_assert_nonnull(typing);
+		g_assert_nonnull(strstr(typing, "Bob"));
+	}
+	fixture_clear(&f);
+}
+
+/* ── timeline rows of every kind ─────────────────────────────────────── */
+
+static void
+test_timeline_kinds(void)
+{
+	Fixture f = { 0 };
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	g_autoptr(GError) error = NULL;
+	guint i;
+	gboolean marker;
+
+	fixture_init(&f);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	g_assert_nonnull(timeline);
+
+	item = event_item(timeline, "$t1");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	g_assert_cmpstr(lattice_timeline_item_get_sender_name(item), ==, "Bob");
+	g_assert_nonnull(strstr(lattice_timeline_item_get_markup(item), "world"));
+	g_assert_null(strstr(lattice_timeline_item_get_markup(item), "script"));
+	g_assert_null(strstr(lattice_timeline_item_get_markup(item), "alert"));
+	g_assert_cmpuint(reaction_count(item, "\xf0\x9f\x91\x8d"), ==, 2);
+
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t2")), ==, LATTICE_TIMELINE_ITEM_KIND_NOTICE);
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t3")), ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
+	item = event_item(timeline, "$t4");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	g_assert_cmpstr(lattice_timeline_item_get_media_mxc(item), ==, "mxc://mock.test/cat");
+	g_assert_cmpstr(lattice_timeline_item_get_media_mimetype(item), ==, "image/png");
+	g_assert_cmpuint(lattice_timeline_item_get_media_width(item), ==, 64);
+	g_assert_cmpuint(lattice_timeline_item_get_media_height(item), ==, 48);
+	g_assert_cmpuint(lattice_timeline_item_get_media_size(item), ==, 1234);
+	g_assert_cmpstr(lattice_timeline_item_get_media_blurhash(item), ==, "LEHV6nWB2yk8pyo0adR*.7kCMdnj");
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t5")), ==, LATTICE_TIMELINE_ITEM_KIND_FILE);
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t6")), ==, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t7")), ==, LATTICE_TIMELINE_ITEM_KIND_VIDEO);
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t8")), ==,
+	                LATTICE_TIMELINE_ITEM_KIND_STICKER);
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t9")), ==,
+	                LATTICE_TIMELINE_ITEM_KIND_LOCATION);
+
+	/* state: human summaries */
+	item = event_item(timeline, "$t10");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_STATE);
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "Carol joined");
+	item = event_item(timeline, "$t11");
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "Alice Liddell changed the room name to Main Hall");
+
+	/* edits, redactions; relations are never rows */
+	item = event_item(timeline, "$t12");
+	g_assert_true(lattice_timeline_item_get_edited(item));
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "edited text");
+	g_assert_null(event_item(timeline, "$t13"));
+	g_assert_null(event_item(timeline, "$t14"));
+	g_assert_cmpint(lattice_timeline_item_get_kind(event_item(timeline, "$t16")), ==,
+	                LATTICE_TIMELINE_ITEM_KIND_REDACTED);
+	g_assert_null(event_item(timeline, "$t17"));
+
+	/* hidden by default */
+	g_assert_null(event_item(timeline, "$t18"));
+	g_assert_null(event_item(timeline, "$t19"));
+
+	/* replies with their preview, receipts, the read marker */
+	item = event_item(timeline, "$t20");
+	g_assert_cmpstr(lattice_timeline_item_get_reply_to(item), ==, "$t1");
+	g_assert_nonnull(lattice_timeline_item_get_reply_preview(item));
+	g_assert_nonnull(lattice_timeline_item_get_read_by(item));
+	g_assert_true(g_strv_contains(lattice_timeline_item_get_read_by(item), TH_BOB));
+	g_assert_cmpstr(lattice_timeline_model_get_fully_read(timeline), ==, "$t10");
+	marker = FALSE;
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) row = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+		if (lattice_timeline_item_get_kind(row) == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER)
+			marker = TRUE;
+	}
+	g_assert_true(marker);
+
+	/* ui.show_hidden_events brings the rest in */
+	g_assert_true(lattice_config_set_boolean(f.config, "ui.show_hidden_events", TRUE, &error));
+	g_assert_cmpstr(lattice_timeline_item_get_body(event_item(timeline, "$t18")), ==,
+	                "Alice Liddell changed the power levels");
+	g_assert_cmpstr(lattice_timeline_item_get_body(event_item(timeline, "$t19")), ==, "[org.example.custom]");
+
+	/* an encrypted event without decryption: undecryptable, encrypted */
+	item = event_item(lattice_app_get_timeline(f.app, ENC_ROOM), "$e5");
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE);
+	g_assert_true(lattice_timeline_item_get_encrypted(item));
+	g_assert_null(strstr(lattice_timeline_item_get_body(item), "Y2lwaGVy"));
+	fixture_clear(&f);
+}
+
+/* ── later changes reach existing rows ───────────────────────────────── */
+
+static void
+test_updates_propagate(void)
+{
+	Fixture f = { 0 };
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	GListModel *members;
+	guint i;
+	gboolean found_bob;
+
+	fixture_init(&f);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	members = lattice_app_get_members(f.app, MAIN_ROOM);
+	push_fixture(&f, "bridge-sync-update.json");
+
+	item = event_item(timeline, "$t1");
+	g_assert_true(lattice_timeline_item_get_edited(item));
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "hello edited");
+	/* bob's reaction was redacted, carol's stays */
+	g_assert_cmpuint(reaction_count(item, "\xf0\x9f\x91\x8d"), ==, 1);
+	g_assert_cmpuint(reaction_count(event_item(timeline, "$t3"), "\xf0\x9f\x8e\x89"), ==, 1);
+	g_assert_nonnull(event_item(timeline, "$u4"));
+	g_assert_null(event_item(timeline, "$u1"));
+
+	/* the room list follows: counts, preview */
+	item = NULL;
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(room_item(&f, MAIN_ROOM)), ==, 4);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(room_item(&f, MAIN_ROOM)), ==, 2);
+	g_assert_cmpstr(lattice_room_list_item_get_last_message(room_item(&f, DM_ROOM)), ==, "Bob: ping");
+	{
+		g_autofree gchar *typing = lattice_app_get_typing_label(f.app, MAIN_ROOM);
+
+		g_assert_null(typing);
+	}
+
+	/* members: power levels from the newest power_levels event */
+	found_bob = FALSE;
+	for (i = 0; i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+
+		if (g_strcmp0(lattice_member_get_user_id(m), TH_BOB) == 0)
+		{
+			found_bob = TRUE;
+			g_assert_cmpint(lattice_member_get_power_level(m), ==, 50);
+			g_assert_cmpint(lattice_member_get_membership(m), ==, LATTICE_MEMBERSHIP_JOIN);
+		}
+	}
+	g_assert_true(found_bob);
+	fixture_clear(&f);
+}
+
+/* ── outgoing: what the composer does becomes the right request ──────── */
+
+static void
+test_outgoing(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	const MockRequest *put;
+	JsonObject *body;
+	JsonObject *relates;
+	g_autofree gchar *sent_id = NULL;
+	g_autofree gchar *echo = NULL;
+	g_autofree gchar *reaction_id = NULL;
+	guint puts;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	g_assert_true(lattice_chat_controller_get_timeline(controller) == timeline);
+
+	/* text with Markdown: local echo, then the PUT, then SENT */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/");
+	g_assert_true(lattice_chat_controller_send_text(controller, "hello **there**", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/");
+	body = body_object(put, parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.text");
+	g_assert_cmpstr(json_object_get_string_member(body, "format"), ==, "org.matrix.custom.html");
+	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"), "<strong>there</strong>"));
+	sent_id = g_strdup_printf("$sent%u", f.th->next_event);
+	TH_WAIT_UNTIL(event_item(timeline, sent_id) != NULL);
+	item = event_item(timeline, sent_id);
+	g_assert_cmpint(lattice_timeline_item_get_send_state(item), ==, LATTICE_SEND_STATE_SENT);
+	g_assert_true(lattice_timeline_item_get_is_own(item));
+	/* one row for it, not two (the lattice and matrix echoes are one) */
+	{
+		g_autofree gchar *text = g_strdup(lattice_timeline_item_get_body(item));
+		guint n = 0;
+		guint i;
+
+		for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+		{
+			g_autoptr(LatticeTimelineItem) row = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+			if (g_strcmp0(lattice_timeline_item_get_body(row), text) == 0)
+				n++;
+		}
+		g_assert_cmpuint(n, ==, 1);
+		g_assert_nonnull(strstr(text, "there"));
+	}
+
+	/* the remote echo (same transaction) keeps the one row */
+	echo = g_strdup_printf("{\"next_batch\":\"s9\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+	                       "{\"type\":\"m.room.message\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"%s\","
+	                       "\"origin_server_ts\":9000,\"unsigned\":{\"transaction_id\":\"%s\"},"
+	                       "\"content\":{\"msgtype\":\"m.text\",\"body\":\"hello there\"}}]}}}}}",
+	                       sent_id, txn_of(put));
+	th_push_sync(f.th, TH_ALICE_TOKEN, echo);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	g_assert_cmpint(lattice_timeline_item_get_send_state(event_item(timeline, sent_id)), ==,
+	                LATTICE_SEND_STATE_SENT);
+
+	/* /me */
+	g_assert_true(lattice_chat_controller_send_text(controller, "/me waves back", NULL, &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 2);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.emote");
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "waves back");
+
+	/* a reply */
+	g_assert_true(lattice_chat_controller_set_reply_to(controller, "$t1"));
+	g_assert_true(lattice_chat_controller_send_text(controller, "agreed", NULL, &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 3);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	relates = json_object_get_object_member(body, "m.relates_to");
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(relates, "m.in_reply_to"),
+	                                              "event_id"), ==, "$t1");
+
+	/* an edit of the own message */
+	g_assert_true(lattice_chat_controller_edit(controller, sent_id, "hello *again*", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==
+	              puts + 4);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	relates = json_object_get_object_member(body, "m.relates_to");
+	g_assert_cmpstr(json_object_get_string_member(relates, "rel_type"), ==, "m.replace");
+	g_assert_cmpstr(json_object_get_string_member(relates, "event_id"), ==, sent_id);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "m.new_content"), "body"),
+	                ==, "hello *again*");
+
+	/* a reaction, then taking it back (a redaction of the reaction) */
+	g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$t2", "\xe2\x9c\x85", &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.reaction/") == 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.reaction/");
+	body = body_object(put, parser);
+	relates = json_object_get_object_member(body, "m.relates_to");
+	g_assert_cmpstr(json_object_get_string_member(relates, "rel_type"), ==, "m.annotation");
+	g_assert_cmpstr(json_object_get_string_member(relates, "key"), ==, "\xe2\x9c\x85");
+	{
+		/* the server's copy, with the id the send returned */
+		g_autofree gchar *reaction = NULL;
+
+		g_free(reaction_id);
+		reaction_id = g_strdup_printf("$sent%u", f.th->next_event);
+		reaction = g_strdup_printf(
+			"{\"next_batch\":\"s10\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+			"{\"type\":\"m.reaction\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"%s\","
+			"\"origin_server_ts\":9100,\"unsigned\":{\"transaction_id\":\"%s\"},"
+			"\"content\":{\"m.relates_to\":{\"rel_type\":\"m.annotation\",\"event_id\":\"$t2\",\"key\":\"\xe2\x9c\x85\"}}}"
+			"]}}}}}", reaction_id, txn_of(put));
+
+		th_push_sync(f.th, TH_ALICE_TOKEN, reaction);
+		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	}
+	g_assert_cmpuint(reaction_count(event_item(timeline, "$t2"), "\xe2\x9c\x85"), ==, 1);
+	g_assert_cmpstr(lattice_timeline_model_find_reaction(timeline, "$t2", "\xe2\x9c\x85", NULL), ==, reaction_id);
+	g_assert_true(lattice_chat_controller_toggle_reaction(controller, "$t2", "\xe2\x9c\x85", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/redact/") == 1);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/redact/")->path,
+	                        reaction_id));
+
+	/* deleting an own message */
+	g_assert_true(lattice_chat_controller_redact(controller, sent_id, "typo", &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/redact/") == 2);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/redact/");
+	g_assert_true(g_str_has_prefix(put->path, "/_matrix/client/v3/rooms/" MAIN_ROOM "/redact/"));
+	g_assert_nonnull(strstr(put->path, sent_id));
+	g_assert_nonnull(strstr(put->body, "typo"));
+	fixture_clear(&f);
+}
+
+/* A refused send fails with its reason; retry resends; discard cancels. */
+static void
+test_failed_send(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *txn = NULL;
+	guint puts;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	f.th->fail_sends = 1;
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/");
+	g_assert_true(lattice_chat_controller_send_text(controller, "will fail", NULL, &error));
+	item = lattice_chat_controller_get_last_failed(controller);
+	TH_WAIT_UNTIL((item = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	g_assert_nonnull(lattice_timeline_item_get_send_error(item));
+	g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(item), "not allowed"));
+	txn = g_strdup(lattice_timeline_item_get_txn_id(item));
+
+	/* retry: the same row goes out again and is sent */
+	g_assert_true(lattice_chat_controller_retry(controller, txn, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/") == puts + 2);
+	item = lattice_timeline_model_lookup_txn(timeline, txn);
+	TH_WAIT_UNTIL(lattice_timeline_item_get_send_state(lattice_timeline_model_lookup_txn(timeline, txn)) ==
+	              LATTICE_SEND_STATE_SENT);
+	g_assert_null(lattice_timeline_item_get_send_error(lattice_timeline_model_lookup_txn(timeline, txn)));
+
+	/* discard: a failed message leaves the timeline */
+	f.th->fail_sends = 1;
+	g_assert_true(lattice_chat_controller_send_text(controller, "give up on this", NULL, &error));
+	TH_WAIT_UNTIL((item = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	g_free(txn);
+	txn = g_strdup(lattice_timeline_item_get_txn_id(item));
+	g_assert_true(lattice_chat_controller_discard(controller, txn, &error));
+	g_assert_null(lattice_timeline_model_lookup_txn(timeline, txn));
+	th_spin(50);
+	g_assert_null(lattice_timeline_model_lookup_txn(timeline, txn));
+	g_assert_false(lattice_chat_controller_discard(controller, txn, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	fixture_clear(&f);
+}
+
+/* Plaintext never goes to an encrypted room: FAILED with a reason. */
+static void
+test_encrypted_refused(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	LatticeTimelineItem *item;
+	g_autoptr(GError) error = NULL;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
+	g_assert_true(lattice_chat_controller_get_encrypted(controller));
+	g_assert_true(lattice_chat_controller_send_text(controller, "top secret", NULL, &error));
+	TH_WAIT_UNTIL((item = lattice_chat_controller_get_last_failed(controller)) != NULL);
+	g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(item), "encrypted"));
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/"), ==, 0);
+	fixture_clear(&f);
+}
+
+/* ── attachments ─────────────────────────────────────────────────────── */
+
+/* A small PNG with a text chunk and EXIF that must not be uploaded. */
+static gchar *
+write_leaky_png(void)
+{
+	static const guint8 png[] = {
+		0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A,
+		0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 2, 0, 0, 0, 2, 8, 2, 0, 0, 0, 0, 0, 0, 0,
+		0, 0, 0, 21, 't', 'E', 'X', 't', 'L', 'o', 'c', 0, 'G', 'P', 'S', '5', '2', '.', '3', '6', 'N', ' ',
+		'h', 'o', 'm', 'e', '!', '!', '!', 0, 0, 0, 0,
+		0, 0, 0, 12, 'e', 'X', 'I', 'f', 'M', 'M', '*', 0, 'S', 'E', 'R', 'I', 'A', 'L', '9', '9', 0, 0, 0, 0,
+		0, 0, 0, 6, 'I', 'D', 'A', 'T', 'P', 'I', 'X', 'E', 'L', 'S', 0, 0, 0, 0,
+		0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82
+	};
+	gchar *path;
+
+	path = g_build_filename(g_get_tmp_dir(), "holiday.png", NULL);
+	g_assert_true(g_file_set_contents(path, (const gchar *)png, sizeof png, NULL));
+	return path;
+}
+
+static void
+test_attachment_stripped(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	const MockRequest *upload;
+	JsonObject *body;
+	const gchar *data;
+	gsize len;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = write_leaky_png();
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(f.th->uploads == 1);
+	upload = mock_homeserver_last(f.th->mock, "/_matrix/media/v3/upload");
+	g_assert_cmpstr(upload->content_type, ==, "image/png");
+	g_assert_nonnull(strstr(upload->query, "filename=holiday.png"));
+	/* the request body is the image without its metadata */
+	data = g_bytes_get_data(f.th->last_upload, &len);
+	g_assert_null(memmem(data, len, "GPS52", 5));
+	g_assert_null(memmem(data, len, "SERIAL99", 8));
+	g_assert_null(memmem(data, len, "tEXt", 4));
+	g_assert_null(memmem(data, len, "eXIf", 4));
+	g_assert_nonnull(memmem(data, len, "IHDR", 4));
+	g_assert_nonnull(memmem(data, len, "PIXELS", 6));
+	g_assert_nonnull(memmem(data, len, "IEND", 4));
+
+	/* then the event, pointing at the upload */
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/up1");
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(body, "info"), "w"), ==, 2);
+
+	/* an encrypted room uploads nothing until encryption is available */
+	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	TH_WAIT_UNTIL(lattice_chat_controller_get_last_failed(controller) != NULL);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	g_assert_nonnull(strstr(lattice_timeline_item_get_send_error(lattice_chat_controller_get_last_failed(controller)),
+	                        "encrypted"));
+	g_unlink(path);
+	fixture_clear(&f);
+}
+
+/* ── reading and typing ──────────────────────────────────────────────── */
+
+static void
+test_receipts_and_typing(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	const MockRequest *request;
+	guint typing;
+
+	fixture_init(&f);
+
+	/* opening the room marks it read: public receipt by default */
+	lattice_app_open_room(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") == 1);
+	request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers");
+	g_assert_nonnull(strstr(request->body, "\"m.read\""));
+	g_assert_nonnull(strstr(request->body, "$t20"));
+	g_assert_cmpuint(f.notifier->withdrawn, >=, 1);
+	/* nothing new: nothing sent */
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers"), ==, 1);
+
+	/* private receipts with security.send_read_receipts off */
+	g_assert_true(lattice_config_set_boolean(f.config, "security.send_read_receipts", FALSE, &error));
+	push_fixture(&f, "bridge-sync-update.json");
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") == 2);
+	request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers");
+	g_assert_nonnull(strstr(request->body, "m.read.private"));
+	g_assert_null(strstr(request->body, "\"m.read\""));
+
+	/* typing: one notification while typing on, one "stopped" */
+	lattice_app_set_typing(f.app, MAIN_ROOM, TRUE);
+	lattice_app_set_typing(f.app, MAIN_ROOM, TRUE);
+	lattice_app_set_typing(f.app, MAIN_ROOM, TRUE);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/typing/") == 1);
+	request = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/typing/");
+	g_assert_nonnull(strstr(request->path, TH_ALICE));
+	g_assert_nonnull(strstr(request->body, "true"));
+	lattice_app_set_typing(f.app, MAIN_ROOM, FALSE);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/typing/") == 2);
+	request = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/typing/");
+	g_assert_nonnull(strstr(request->body, "false"));
+
+	/* security.send_typing off: silence */
+	g_assert_true(lattice_config_set_boolean(f.config, "security.send_typing", FALSE, &error));
+	typing = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/typing/");
+	lattice_app_set_typing(f.app, MAIN_ROOM, TRUE);
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/typing/"), ==, typing);
+	fixture_clear(&f);
+}
+
+/* ── notifications ───────────────────────────────────────────────────── */
+
+static LatticeNotification *
+shown_for(
+	Fixture     *f,
+	const gchar *room_id
+){
+	guint i;
+
+	for (i = 0; i < f->notifier->shown->len; i++)
+	{
+		LatticeNotification *n = f->notifier->shown->pdata[i];
+
+		if (g_strcmp0(lattice_notification_get_room_id(n), room_id) == 0)
+			return n;
+	}
+	return NULL;
+}
+
+static void
+test_notifications(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeNotification *n;
+
+	fixture_init(&f);
+	/* the initial sync is history: nothing notifies */
+	g_assert_cmpuint(f.notifier->shown->len, ==, 0);
+
+	/* content hidden by default */
+	push_fixture(&f, "bridge-sync-update.json");
+	n = shown_for(&f, DM_ROOM);
+	g_assert_nonnull(n);
+	g_assert_cmpint(lattice_notification_get_reason(n), ==, LATTICE_NOTIFICATION_REASON_DIRECT);
+	g_assert_cmpstr(lattice_notification_get_title(n), ==, "Bob");
+	g_assert_null(lattice_notification_get_body(n));
+	g_assert_cmpstr(lattice_notification_get_account_id(n), ==, TH_ALICE);
+	g_assert_cmpstr(lattice_notification_get_event_id(n), ==, "$u5");
+	n = shown_for(&f, MAIN_ROOM);
+	g_assert_nonnull(n);
+	g_assert_cmpint(lattice_notification_get_reason(n), ==, LATTICE_NOTIFICATION_REASON_MENTION);
+	g_assert_cmpstr(lattice_notification_get_title(n), ==, "Bob in Main Hall");
+	g_assert_null(lattice_notification_get_body(n));
+	n = shown_for(&f, ENC_ROOM);
+	g_assert_nonnull(n);
+	g_assert_null(lattice_notification_get_body(n));
+	g_assert_cmpuint(f.notifier->shown->len, ==, 3);
+
+	/* with show_content: plaintext rooms show the text, encrypted never */
+	g_ptr_array_set_size(f.notifier->shown, 0);
+	g_assert_true(lattice_config_set_boolean(f.config, "notifications.show_content", TRUE, &error));
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"s3\",\"rooms\":{\"join\":{"
+	             "\"" DM_ROOM "\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\","
+	             "\"event_id\":\"$v1\",\"origin_server_ts\":6000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"pong\"}},"
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_ALICE "\",\"event_id\":\"$v2\",\"origin_server_ts\":6001,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"my own\"}}]},"
+	             "\"unread_notifications\":{\"notification_count\":3}},"
+	             "\"" ENC_ROOM "\":{\"timeline\":{\"events\":[{\"type\":\"m.room.encrypted\",\"sender\":\"" TH_BOB "\","
+	             "\"event_id\":\"$v3\",\"origin_server_ts\":6002,\"content\":{\"algorithm\":\"m.megolm.v1.aes-sha2\","
+	             "\"sender_key\":\"a2V5\",\"device_id\":\"BOBDEV\",\"session_id\":\"c2Vz\",\"ciphertext\":\"bW9yZQ\"}}]},"
+	             "\"unread_notifications\":{\"notification_count\":2}}}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	th_spin(20);
+	n = shown_for(&f, DM_ROOM);
+	g_assert_nonnull(n);
+	g_assert_cmpstr(lattice_notification_get_body(n), ==, "pong");
+	n = shown_for(&f, ENC_ROOM);
+	g_assert_nonnull(n);
+	g_assert_null(lattice_notification_get_body(n));
+	/* own messages never notify */
+	g_assert_cmpuint(f.notifier->shown->len, ==, 2);
+
+	/* notifications.enabled off: nothing */
+	g_ptr_array_set_size(f.notifier->shown, 0);
+	g_assert_true(lattice_config_set_boolean(f.config, "notifications.enabled", FALSE, &error));
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"s4\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$w1\",\"origin_server_ts\":7000,"
+	             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"still there?\"}}]}}}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	th_spin(20);
+	g_assert_cmpuint(f.notifier->shown->len, ==, 0);
+	fixture_clear(&f);
+}
+
+/* ── plugin hooks ────────────────────────────────────────────────────── */
+
+static void
+on_plugin_notification(
+	LatticeApp  *app,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *body,
+	gpointer     user_data
+){
+	GPtrArray *seen;
+
+	(void)app;
+	(void)plugin_id;
+	seen = user_data;
+	g_ptr_array_add(seen, g_strdup_printf("%s|%s", title, body));
+}
+
+static gboolean
+seen_contains(
+	GPtrArray   *seen,
+	const gchar *needle
+){
+	guint i;
+
+	for (i = 0; i < seen->len; i++)
+		if (strstr(seen->pdata[i], needle) != NULL)
+			return TRUE;
+	return FALSE;
+}
+
+static void
+test_plugin_hooks(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) seen = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *root = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *manifest = NULL;
+	g_autofree gchar *source = NULL;
+	g_autofree gchar *mpath = NULL;
+	g_autofree gchar *spath = NULL;
+	LatticePluginManager *plugins;
+	const gchar *grants[] = { "watcher:read_messages", "watcher:notify", "watcher:send_messages", NULL };
+	const gchar *search[2];
+	guint sends;
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("built without LuaJIT");
+		return;
+	}
+	fixture_init(&f);
+	root = g_build_filename(g_get_tmp_dir(), "bridge-plugins", NULL);
+	dir = g_build_filename(root, "watcher", NULL);
+	g_assert_cmpint(g_mkdir_with_parents(dir, 0700), ==, 0);
+	manifest = g_strdup("id: \"watcher\"\nversion: \"1.0.0\"\nruntime: \"lua\"\nentry: \"main.lua\"\n"
+	                    "capabilities: [\"read_messages\", \"notify\", \"send_messages\"]\n"
+	                    "hooks: [\"message_received\", \"room_opened\"]\n");
+	source = g_strdup("function on_message_received(ev)\n"
+	                  "  lattice.notify(\"got\", ev.sender .. \" \" .. ev.room_id .. \" \" .. (ev.body or \"\"))\n"
+	                  "  if ev.body == \"ping\" then lattice.send_message(ev.room_id, \"pong from plugin\") end\n"
+	                  "end\n"
+	                  "function on_room_opened(ev)\n"
+	                  "  lattice.notify(\"opened\", ev.room_id .. \" \" .. (ev.name or \"\"))\n"
+	                  "end\n");
+	mpath = g_build_filename(dir, "plugin.yaml", NULL);
+	spath = g_build_filename(dir, "main.lua", NULL);
+	g_assert_true(g_file_set_contents(mpath, manifest, -1, NULL));
+	g_assert_true(g_file_set_contents(spath, source, -1, NULL));
+	g_assert_true(lattice_config_set_string_list(f.config, "plugins.grants", grants, &error));
+	g_assert_no_error(error);
+
+	plugins = lattice_app_get_plugins(f.app);
+	search[0] = root;
+	search[1] = NULL;
+	lattice_plugin_manager_set_search_path(plugins, search);
+	lattice_plugin_manager_load_all(plugins);
+	g_signal_connect(f.app, "plugin-notification", G_CALLBACK(on_plugin_notification), seen);
+
+	/* room_opened: the room id and name, nothing else */
+	lattice_app_open_room(f.app, MAIN_ROOM);
+	g_assert_true(seen_contains(seen, "opened|" MAIN_ROOM " Main Hall"));
+
+	/* message_received for live messages only; the send goes out as the user */
+	sends = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/");
+	push_fixture(&f, "bridge-sync-update.json");
+	g_assert_true(seen_contains(seen, "got|" TH_BOB " " DM_ROOM " ping"));
+	g_assert_true(seen_contains(seen, "got|" TH_BOB " " MAIN_ROOM " hey alice liddell"));
+	g_assert_false(seen_contains(seen, "hello **world**"));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/") ==
+	              sends + 1);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/")->body,
+	                        "pong from plugin"));
+	fixture_clear(&f);
+}
+
+/* ── back-pagination ─────────────────────────────────────────────────── */
+
+static void
+test_load_older(void)
+{
+	Fixture f = { 0 };
+	LatticeTimelineModel *timeline;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeTimelineItem) first = NULL;
+	GAsyncResult *result;
+	const MockRequest *request;
+
+	fixture_init(&f);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	f.th->messages_body = g_strdup(
+		"{\"start\":\"p1\",\"chunk\":["
+		"{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$old2\",\"origin_server_ts\":900,"
+		"\"room_id\":\"" MAIN_ROOM "\",\"content\":{\"msgtype\":\"m.text\",\"body\":\"older two\"}},"
+		"{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$old1\",\"origin_server_ts\":800,"
+		"\"room_id\":\"" MAIN_ROOM "\",\"content\":{\"msgtype\":\"m.text\",\"body\":\"older one\"}}]}");
+	g_assert_true(lattice_app_can_load_older(f.app, MAIN_ROOM));
+	result = NULL;
+	lattice_account_load_older_async(f.account, MAIN_ROOM, 0, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_load_older_finish(f.account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	request = th_last_prefix(f.th, "GET", "/_matrix/client/v3/rooms/" MAIN_ROOM "/messages");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->query, "dir=b"));
+	g_assert_nonnull(strstr(request->query, "from=p1"));
+	g_assert_nonnull(event_item(timeline, "$old1"));
+	g_assert_nonnull(event_item(timeline, "$old2"));
+	/* the oldest is first (after its day divider) */
+	{
+		guint i;
+
+		for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)) && first == NULL; i++)
+		{
+			g_autoptr(LatticeTimelineItem) row = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+			if (!lattice_timeline_item_is_virtual(row))
+				first = g_object_ref(row);
+		}
+	}
+	g_assert_cmpstr(lattice_timeline_item_get_event_id(first), ==, "$old1");
+	/* no end token: the start of the room */
+	g_assert_false(lattice_app_can_load_older(f.app, MAIN_ROOM));
+	fixture_clear(&f);
+}
+
+/* ── room management and commands ────────────────────────────────────── */
+
+static void
+on_action_failed(
+	LatticeAccount *account,
+	const gchar    *message,
+	gpointer        user_data
+){
+	(void)account;
+	g_ptr_array_add(user_data, g_strdup(message));
+}
+
+static void
+test_room_actions(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeRoom *room;
+	LatticeChatController *controller;
+	GAsyncResult *result;
+	const MockRequest *request;
+	g_autoptr(GPtrArray) failures = g_ptr_array_new_with_free_func(g_free);
+
+	fixture_init(&f);
+	room = lattice_app_get_room(f.app, MAIN_ROOM);
+
+	result = NULL;
+	lattice_room_set_name_async(room, "Renamed", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_action_finish(room, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	request = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/state/m.room.name");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->body, "Renamed"));
+
+	result = NULL;
+	lattice_room_kick_async(room, TH_BOB, "spam", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_action_finish(room, result, &error));
+	g_object_unref(result);
+	request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/kick");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->body, TH_BOB));
+	g_assert_nonnull(strstr(request->body, "spam"));
+
+	result = NULL;
+	lattice_room_enable_encryption_async(room, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_action_finish(room, result, &error));
+	g_object_unref(result);
+	request = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/state/m.room.encryption");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->body, "m.megolm.v1.aes-sha2"));
+
+	/* a restricted rule cannot be set from here; nothing is sent */
+	result = NULL;
+	lattice_room_set_join_rule_async(room, LATTICE_JOIN_RULE_RESTRICTED, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_room_action_finish(room, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	g_object_unref(result);
+
+	/* slash commands through the controller and the bridge */
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/topic New topic here", NULL, &error));
+	TH_WAIT_UNTIL(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/state/m.room.topic") != NULL);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM
+	                                       "/state/m.room.topic")->body, "New topic here"));
+	g_assert_true(lattice_chat_controller_send_text(controller, "/invite @carol:mock.test", NULL, &error));
+	TH_WAIT_UNTIL(th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/invite") != NULL);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/join #elsewhere:mock.test", NULL, &error));
+	TH_WAIT_UNTIL(th_last_prefix(f.th, "POST", "/_matrix/client/v3/join/") != NULL);
+	/* a bad user id never reaches the server */
+	g_signal_connect(f.account, "action-failed", G_CALLBACK(on_action_failed), failures);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/ban not-a-user", NULL, &error));
+	TH_WAIT_UNTIL(failures->len == 1);
+	g_assert_null(th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/ban"));
+	g_ptr_array_set_size(failures, 0);
+	g_signal_handlers_disconnect_by_data(f.account, failures);
+	fixture_clear(&f);
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/bridge/room-list", test_room_list);
+	g_test_add_func("/bridge/timeline-kinds", test_timeline_kinds);
+	g_test_add_func("/bridge/updates-propagate", test_updates_propagate);
+	g_test_add_func("/bridge/outgoing", test_outgoing);
+	g_test_add_func("/bridge/failed-send", test_failed_send);
+	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
+	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
+	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
+	g_test_add_func("/bridge/notifications", test_notifications);
+	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
+	g_test_add_func("/bridge/load-older", test_load_older);
+	g_test_add_func("/bridge/room-actions", test_room_actions);
+	return g_test_run();
+}

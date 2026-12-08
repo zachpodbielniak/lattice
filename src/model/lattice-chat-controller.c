@@ -973,7 +973,8 @@ lattice_chat_controller_send_text(
 				            "/%s needs a signed-in account", name);
 				return FALSE;
 			}
-			if (feedback != NULL)
+			/* the frontend draws the directory itself; the rest wait on the server */
+			if (feedback != NULL && g_strcmp0(name, "directory") != 0)
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}

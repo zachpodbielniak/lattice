@@ -1,0 +1,863 @@
+/* test-account.c - signing in, out and back: LatticeAccount and its manager
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Every test runs a real MatrixClient against the in-process mock
+ * homeserver (lattice-test-homeserver.h) with an in-memory secret store.
+ * What matters most here: tokens and keys reach the secret store and
+ * nothing else (accounts.yaml, the config, the data and cache
+ * directories are searched for them byte by byte), and the loopback
+ * listener of SSO and OIDC sign-in refuses forged redirects.
+ */
+
+#define _GNU_SOURCE
+#include "lattice-test-homeserver.h"
+
+#include <glib/gstdio.h>
+#include <sys/stat.h>
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	ThServer              *th;
+	LatticeConfig         *config;
+	LatticeAccountManager *manager;
+	gchar                 *dir;
+} Fixture;
+
+static void
+fixture_init(
+	Fixture  *f,
+	gboolean  oidc
+){
+	f->th = th_server_new(oidc);
+	f->config = th_config_new();
+	f->manager = lattice_account_manager_new(f->config);
+	f->dir = th_fresh_dir();
+	lattice_account_manager_set_data_dir(f->manager, f->dir);
+	lattice_account_manager_use_memory_secrets(f->manager);
+}
+
+static void
+fixture_clear(
+	Fixture *f
+){
+	if (f->manager != NULL)
+		lattice_account_manager_stop_all(f->manager);
+	g_clear_object(&f->manager);
+	g_clear_object(&f->config);
+	g_free(f->dir);
+	th_server_free(f->th);
+}
+
+/* Looks a secret up in the manager's (matrix-glib) secret store. */
+static GBytes *
+lookup_secret(
+	LatticeAccountManager *manager,
+	const gchar           *account,
+	const gchar           *name
+){
+	MatrixSecretStore *store;
+	GAsyncResult *result;
+	GBytes *value;
+	g_autoptr(GError) error = NULL;
+
+	store = MATRIX_SECRET_STORE(lattice_account_manager_get_secret_store(manager));
+	result = NULL;
+	matrix_secret_store_lookup_async(store, account, name, NULL, mock_store_result, &result);
+	mock_await(&result);
+	value = matrix_secret_store_lookup_finish(store, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	return value;
+}
+
+/* Everything lattice may have written to disk. */
+static GString *
+all_written_files(void)
+{
+	GString *out;
+
+	out = g_string_new(NULL);
+	th_collect_files(g_get_user_data_dir(), out);
+	th_collect_files(g_get_user_config_dir(), out);
+	th_collect_files(g_get_user_cache_dir(), out);
+	return out;
+}
+
+static gboolean
+contains(
+	GString     *haystack,
+	const gchar *needle
+){
+	return memmem(haystack->str, haystack->len, needle, strlen(needle)) != NULL;
+}
+
+static gchar *
+accounts_file(
+	LatticeAccountManager *manager
+){
+	return g_build_filename(lattice_account_manager_get_data_dir(manager), LATTICE_ACCOUNTS_FILE, NULL);
+}
+
+/* A browser: GET @url and return the status (the loop keeps running). */
+static guint
+browser_get(
+	const gchar *url
+){
+	g_autoptr(SoupSession) session = soup_session_new();
+	g_autoptr(SoupMessage) message = soup_message_new("GET", url);
+	g_autoptr(GBytes) body = NULL;
+	GAsyncResult *result;
+
+	g_assert_nonnull(message);
+	result = NULL;
+	soup_session_send_and_read_async(session, message, G_PRIORITY_DEFAULT, NULL, mock_store_result, &result);
+	mock_await(&result);
+	body = soup_session_send_and_read_finish(session, result, NULL);
+	g_object_unref(result);
+	return soup_message_get_status(message);
+}
+
+static void
+on_open_uri(
+	LatticeAccount *account,
+	const gchar    *uri,
+	gpointer        user_data
+){
+	gchar **slot;
+
+	(void)account;
+	slot = user_data;
+	g_free(*slot);
+	*slot = g_strdup(uri);
+}
+
+static gchar *
+query_value(
+	const gchar *url,
+	const gchar *name
+){
+	g_autoptr(GUri) uri = NULL;
+	g_autoptr(GHashTable) params = NULL;
+
+	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED_QUERY, NULL);
+	g_assert_nonnull(uri);
+	g_assert_nonnull(g_uri_get_query(uri));
+	params = g_uri_parse_params(g_uri_get_query(uri), -1, "&", G_URI_PARAMS_NONE, NULL);
+	return g_strdup(g_hash_table_lookup(params, name));
+}
+
+/* ── probing ─────────────────────────────────────────────────────────── */
+
+static LatticeHomeserver *
+probe(
+	LatticeAccountManager  *manager,
+	const gchar            *server,
+	GError                **error
+){
+	GAsyncResult *result;
+	LatticeHomeserver *hs;
+
+	result = NULL;
+	lattice_account_manager_probe_async(manager, server, NULL, mock_store_result, &result);
+	mock_await(&result);
+	hs = lattice_account_manager_probe_finish(manager, result, error);
+	g_object_unref(result);
+	return hs;
+}
+
+static void
+test_probe(void)
+{
+	Fixture f = { 0 };
+	Fixture o = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeHomeserver) hs = NULL;
+	g_autoptr(LatticeHomeserver) hso = NULL;
+	g_autofree gchar *slash = NULL;
+
+	fixture_init(&f, FALSE);
+	slash = g_strconcat(th_url(f.th), "/", NULL);
+	hs = probe(f.manager, slash, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(lattice_homeserver_get_base_url(hs), ==, th_url(f.th));
+	g_assert_true(lattice_homeserver_supports_password(hs));
+	g_assert_true(lattice_homeserver_supports_sso(hs));
+	g_assert_false(lattice_homeserver_supports_oidc(hs));
+
+	/* plain http to anything but loopback is refused before any request */
+	g_assert_null(probe(f.manager, "http://example.org", &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+	g_assert_null(probe(f.manager, "   ", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	fixture_init(&o, TRUE);
+	hso = probe(o.manager, th_url(o.th), &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_homeserver_supports_oidc(hso));
+	fixture_clear(&o);
+
+	/* without matrix.allow_insecure_loopback the mock is unreachable */
+	g_assert_true(lattice_config_set_boolean(f.config, "matrix.allow_insecure_loopback", FALSE, &error));
+	g_assert_null(probe(f.manager, th_url(f.th), &error));
+	g_assert_nonnull(error);
+	fixture_clear(&f);
+}
+
+/* matrix.proxy cannot be honoured yet, so nothing connects around it. */
+static void
+test_proxy_fail_closed(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	GAsyncResult *result;
+	guint before;
+
+	fixture_init(&f, FALSE);
+	g_assert_true(lattice_config_set_string(f.config, "matrix.proxy", "socks5://127.0.0.1:9050", &error));
+	before = f.th->mock->requests->len;
+	g_assert_null(probe(f.manager, th_url(f.th), &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	g_assert_no_error(error);
+	result = NULL;
+	lattice_account_login_password_async(account, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_object_unref(result);
+	g_assert_cmpuint(f.th->mock->requests->len, ==, before);
+	fixture_clear(&f);
+}
+
+/* ── password sign-in ────────────────────────────────────────────────── */
+
+static void
+test_password_login(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GBytes) session = NULL;
+	g_autoptr(GBytes) key = NULL;
+	g_autoptr(GString) files = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *hash = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *store = NULL;
+	ThSyncQueue *q;
+	GStatBuf st;
+
+	fixture_init(&f, FALSE);
+	g_assert_true(lattice_config_set_int(f.config, "matrix.sync_timeout", 4321, &error));
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+
+	/* listed, active, syncing, with the profile */
+	g_assert_true(lattice_account_get_signed_in(account));
+	g_assert_cmpstr(lattice_account_get_user_id(account), ==, TH_ALICE);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 1);
+	g_assert_true(lattice_account_manager_get_active(f.manager) == account);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_account_get_display_name(account), "Alice Liddell") == 0);
+	TH_WAIT_UNTIL(lattice_account_get_sync_state(account) == LATTICE_SYNC_STATE_ONLINE);
+	g_assert_nonnull(lattice_account_get_rooms(account));
+
+	/* matrix.sync_timeout reaches the long poll (the first sync never waits) */
+	q = g_hash_table_lookup(f.th->sync, TH_ALICE_TOKEN);
+	g_assert_nonnull(strstr(q->last_query, "timeout=4321"));
+
+	/* the token is in the secret store and nowhere else */
+	session = lookup_secret(f.manager, TH_ALICE, "session");
+	g_assert_nonnull(session);
+	g_assert_nonnull(memmem(g_bytes_get_data(session, NULL), g_bytes_get_size(session), TH_ALICE_TOKEN,
+	                        strlen(TH_ALICE_TOKEN)));
+	key = lookup_secret(f.manager, TH_ALICE, "lattice.store-key");
+	g_assert_nonnull(key);
+	g_assert_cmpuint(g_bytes_get_size(key), ==, 32);
+	files = all_written_files();
+	g_assert_false(contains(files, TH_ALICE_TOKEN));
+	g_assert_false(contains(files, "correct horse"));
+
+	/* the account list: 0600, user id and homeserver, no token */
+	path = accounts_file(f.manager);
+	g_assert_cmpint(g_stat(path, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
+	g_assert_nonnull(strstr(list, TH_ALICE));
+	g_assert_nonnull(strstr(list, th_url(f.th)));
+	g_assert_null(strstr(list, "syt_"));
+	g_assert_null(strstr(list, "token"));
+
+	/* the store: a hashed, private directory */
+	hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, TH_ALICE, -1);
+	hash[32] = '\0';
+	dir = g_build_filename(lattice_account_manager_get_data_dir(f.manager), "accounts", hash, NULL);
+	g_assert_cmpint(g_stat(dir, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0700);
+	store = g_build_filename(dir, "store.db", NULL);
+	g_assert_true(g_file_test(store, G_FILE_TEST_IS_REGULAR));
+	fixture_clear(&f);
+}
+
+static void
+test_wrong_password(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	GAsyncResult *result;
+	g_autofree gchar *path = NULL;
+
+	fixture_init(&f, FALSE);
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	result = NULL;
+	lattice_account_login_password_async(account, "alice", "Tr0ub4dor&3", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, MATRIX_SERVER_ERROR, MATRIX_SERVER_ERROR_FORBIDDEN);
+	g_assert_null(strstr(error->message, "Tr0ub4dor"));
+	g_object_unref(result);
+	g_clear_error(&error);
+	g_assert_false(lattice_account_get_signed_in(account));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
+	path = accounts_file(f.manager);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+
+	/* empty credentials never reach the server */
+	result = NULL;
+	lattice_account_login_password_async(account, "alice", "", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_object_unref(result);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/login"), ==, 1);
+	fixture_clear(&f);
+}
+
+/* ── restoring and signing out ───────────────────────────────────────── */
+
+static void
+test_restore(void)
+{
+	ThServer *th;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(MatrixSecretStoreMemory) secrets = NULL;
+	LatticeAccountManager *first;
+	LatticeAccountManager *second;
+	LatticeAccount *account;
+	g_autoptr(LatticeAccount) a = NULL;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+	ThSyncQueue *q;
+	guint requests;
+	g_autofree gchar *dir = NULL;
+
+	th = th_server_new(FALSE);
+	config = th_config_new();
+	secrets = matrix_secret_store_memory_new();
+	dir = th_fresh_dir();
+
+	first = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(first, dir);
+	g_assert_true(lattice_account_manager_set_secret_store(first, G_OBJECT(secrets), &error));
+	a = th_login(th, first, "alice", "correct horse", TH_ALICE_TOKEN);
+	g_clear_object(&a);
+	lattice_account_manager_stop_all(first);
+	g_object_unref(first);
+	q = g_hash_table_lookup(th->sync, TH_ALICE_TOKEN);
+	requests = q->requests;
+
+	/* a fresh process: the list, the secret store, the encrypted store */
+	second = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(second, dir);
+	g_assert_false(lattice_account_manager_set_secret_store(second, G_OBJECT(config), &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_true(lattice_account_manager_set_secret_store(second, G_OBJECT(secrets), &error));
+	result = NULL;
+	lattice_account_manager_load_async(second, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(second, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	account = lattice_account_manager_get_active(second);
+	g_assert_nonnull(account);
+	g_assert_cmpstr(lattice_account_get_user_id(account), ==, TH_ALICE);
+	g_assert_true(lattice_account_get_signed_in(account));
+	TH_WAIT_UNTIL(q->requests > requests);
+	g_assert_cmpstr(lattice_account_get_homeserver(account), ==, th_url(th));
+	lattice_account_manager_stop_all(second);
+	g_object_unref(second);
+
+	/* without the session the account stays listed, signed out */
+	result = NULL;
+	matrix_secret_store_clear_async(MATRIX_SECRET_STORE(secrets), TH_ALICE, "session", NULL, mock_store_result,
+	                                &result);
+	mock_await(&result);
+	g_assert_true(matrix_secret_store_clear_finish(MATRIX_SECRET_STORE(secrets), result, NULL));
+	g_object_unref(result);
+	second = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(second, dir);
+	lattice_account_manager_set_secret_store(second, G_OBJECT(secrets), NULL);
+	result = NULL;
+	lattice_account_manager_load_async(second, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(second, result, &error));
+	g_object_unref(result);
+	account = lattice_account_manager_lookup(second, TH_ALICE);
+	g_assert_nonnull(account);
+	g_assert_false(lattice_account_get_signed_in(account));
+	g_assert_nonnull(lattice_account_get_error(account));
+	g_assert_cmpint(lattice_account_get_sync_state(account), ==, LATTICE_SYNC_STATE_SIGNED_OUT);
+
+	/* signing in again replaces the expired entry instead of refusing */
+	a = th_login(th, second, "alice", "correct horse", TH_ALICE_TOKEN);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(second)), ==, 1);
+	g_assert_true(lattice_account_manager_get_active(second) == a);
+	g_clear_object(&a);
+	lattice_account_manager_stop_all(second);
+	g_object_unref(second);
+	th_server_free(th);
+}
+
+static void
+test_logout(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GBytes) session = NULL;
+	g_autoptr(GBytes) key = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *hash = NULL;
+	g_autofree gchar *dir = NULL;
+	GAsyncResult *result;
+
+	fixture_init(&f, FALSE);
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, TH_ALICE, -1);
+	hash[32] = '\0';
+	dir = g_build_filename(lattice_account_manager_get_data_dir(f.manager), "accounts", hash, NULL);
+	g_assert_true(g_file_test(dir, G_FILE_TEST_IS_DIR));
+
+	result = NULL;
+	lattice_account_logout_async(account, TRUE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+
+	/* the server was told, the secrets and the local data are gone */
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/logout"), ==, 1);
+	g_assert_cmpstr(mock_homeserver_last(f.th->mock, "/_matrix/client/v3/logout")->authorization, ==,
+	                "Bearer " TH_ALICE_TOKEN);
+	session = lookup_secret(f.manager, TH_ALICE, "session");
+	g_assert_null(session);
+	key = lookup_secret(f.manager, TH_ALICE, "lattice.store-key");
+	g_assert_null(key);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+	g_assert_false(lattice_account_get_signed_in(account));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
+	g_assert_null(lattice_account_manager_get_active(f.manager));
+	path = accounts_file(f.manager);
+	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
+	g_assert_null(strstr(list, TH_ALICE));
+	fixture_clear(&f);
+}
+
+/* ── several accounts ────────────────────────────────────────────────── */
+
+static void
+test_multi_account(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) alice = NULL;
+	g_autoptr(LatticeAccount) bob = NULL;
+	g_autofree gchar *list = NULL;
+	g_autofree gchar *path = NULL;
+	LatticeAccountManager *again;
+	GAsyncResult *result;
+	GObject *secrets;
+
+	fixture_init(&f, FALSE);
+	alice = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+	bob = th_login(f.th, f.manager, TH_BOB, "battery staple", TH_BOB_TOKEN);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 2);
+	g_assert_true(lattice_account_manager_get_active(f.manager) == bob);
+
+	/* signing in twice as the same user is refused */
+	{
+		g_autoptr(LatticeAccount) twice = lattice_account_manager_new_account(f.manager, th_url(f.th), NULL);
+
+		result = NULL;
+		lattice_account_login_password_async(twice, "alice", "correct horse", NULL, mock_store_result, &result);
+		mock_await(&result);
+		g_assert_false(lattice_account_login_finish(twice, result, &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+		g_clear_error(&error);
+		g_object_unref(result);
+		g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 2);
+	}
+
+	g_assert_true(lattice_account_manager_set_active(f.manager, TH_ALICE, &error));
+	g_assert_false(lattice_account_manager_set_active(f.manager, "@nobody:mock.test", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+	path = accounts_file(f.manager);
+	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
+	g_assert_nonnull(strstr(list, "active: \"" TH_ALICE "\""));
+	g_assert_nonnull(strstr(list, TH_BOB));
+
+	/* both come back, alice active */
+	secrets = lattice_account_manager_get_secret_store(f.manager);
+	g_object_ref(secrets);
+	lattice_account_manager_stop_all(f.manager);
+	g_clear_object(&alice);
+	g_clear_object(&bob);
+	g_clear_object(&f.manager);
+	again = lattice_account_manager_new(f.config);
+	lattice_account_manager_set_data_dir(again, f.dir);
+	lattice_account_manager_set_secret_store(again, secrets, NULL);
+	g_object_unref(secrets);
+	result = NULL;
+	lattice_account_manager_load_async(again, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(again, result, &error));
+	g_object_unref(result);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(again)), ==, 2);
+	g_assert_cmpstr(lattice_account_get_user_id(lattice_account_manager_get_active(again)), ==, TH_ALICE);
+	g_assert_true(lattice_account_get_signed_in(lattice_account_manager_lookup(again, TH_BOB)));
+	lattice_account_manager_stop_all(again);
+	g_object_unref(again);
+	fixture_clear(&f);
+}
+
+/* A damaged account list is reported and left alone. */
+static void
+test_damaged_list(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *after = NULL;
+	GAsyncResult *result;
+	static const gchar damaged[] = "accounts: [ {user_id: \"@x:y\", homeserver: ";
+	static const gchar hostile[] =
+		"accounts:\n"
+		"  - user_id: \"not a user\"\n    homeserver: \"https://a.example\"\n"
+		"  - user_id: \"@x:mock.test\"\n    homeserver: \"ftp://evil.example\"\n"
+		"  - user_id: \"@y:mock.test\"\n";
+
+	fixture_init(&f, FALSE);
+	path = accounts_file(f.manager);
+	g_assert_cmpint(g_mkdir_with_parents(lattice_account_manager_get_data_dir(f.manager), 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, damaged, -1, NULL));
+	result = NULL;
+	lattice_account_manager_load_async(f.manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_manager_load_finish(f.manager, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_object_unref(result);
+	g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+	g_assert_cmpstr(after, ==, damaged);
+
+	/* invalid entries are skipped, nothing is restored */
+	g_assert_true(g_file_set_contents(path, hostile, -1, NULL));
+	result = NULL;
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*skipping an invalid entry*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*skipping an invalid entry*");
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*skipping an invalid entry*");
+	lattice_account_manager_load_async(f.manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(f.manager, result, &error));
+	g_test_assert_expected_messages();
+	g_object_unref(result);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
+	fixture_clear(&f);
+}
+
+/* ── SSO through the loopback listener ───────────────────────────────── */
+
+static void
+test_sso(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(LatticeAccount) retry = NULL;
+	g_autofree gchar *uri = NULL;
+	g_autofree gchar *redirect = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *wrong = NULL;
+	g_autofree gchar *forged = NULL;
+	g_autofree gchar *no_token = NULL;
+	g_autofree gchar *good = NULL;
+	g_autoptr(GString) files = NULL;
+	GAsyncResult *result;
+
+	fixture_init(&f, FALSE);
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	g_signal_connect(account, "open-uri", G_CALLBACK(on_open_uri), &uri);
+	result = NULL;
+	lattice_account_login_sso_async(account, NULL, NULL, mock_store_result, &result);
+	TH_WAIT_UNTIL(uri != NULL);
+
+	/* the homeserver's SSO page, coming back to our loopback listener */
+	g_assert_true(g_str_has_prefix(uri, th_url(f.th)));
+	g_assert_nonnull(strstr(uri, "/_matrix/client/v3/login/sso/redirect?redirectUrl="));
+	g_assert_cmpstr(lattice_account_get_pending_uri(account), ==, uri);
+	redirect = query_value(uri, "redirectUrl");
+	{
+		g_autofree gchar *decoded = g_uri_unescape_string(redirect, NULL);
+
+		g_free(redirect);
+		redirect = g_steal_pointer(&decoded);
+	}
+	g_assert_true(g_str_has_prefix(redirect, "http://127.0.0.1:"));
+	state = query_value(redirect, "state");
+	g_assert_cmpuint(strlen(state), ==, 32);
+
+	/* forged redirects: wrong state, missing token, wrong method/path */
+	wrong = g_strdup_printf("%.*sstate=%s&loginToken=%s", (int)(strstr(redirect, "state=") - redirect), redirect,
+	                        "00000000000000000000000000000000", TH_SSO_TOKEN);
+	g_assert_cmpuint(browser_get(wrong), ==, 400);
+	no_token = g_strdup(redirect);
+	g_assert_cmpuint(browser_get(no_token), ==, 400);
+	{
+		g_autofree gchar *base = g_strndup(redirect, strstr(redirect, "/sso/") - redirect);
+		g_autofree gchar *elsewhere = g_strconcat(base, "/sso/guess?state=", state, "&loginToken=x", NULL);
+
+		g_assert_cmpuint(browser_get(elsewhere), ==, 404);
+	}
+	g_assert_null(result);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/_matrix/client/v3/login"), ==, 0);
+
+	/* the right state with a token the server rejects: the sign-in fails */
+	forged = g_strdup_printf("%s&loginToken=forged-token", redirect);
+	g_assert_cmpuint(browser_get(forged), ==, 200);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, MATRIX_SERVER_ERROR, MATRIX_SERVER_ERROR_FORBIDDEN);
+	g_clear_error(&error);
+	g_object_unref(result);
+	g_assert_null(lattice_account_get_pending_uri(account));
+	/* the listener is closed afterwards */
+	g_assert_cmpuint(browser_get(forged), !=, 200);
+
+	/* a fresh attempt with a good token signs in */
+	retry = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	g_clear_pointer(&uri, g_free);
+	g_signal_connect(retry, "open-uri", G_CALLBACK(on_open_uri), &uri);
+	result = NULL;
+	lattice_account_login_sso_async(retry, NULL, NULL, mock_store_result, &result);
+	TH_WAIT_UNTIL(uri != NULL);
+	g_free(redirect);
+	redirect = query_value(uri, "redirectUrl");
+	{
+		g_autofree gchar *decoded = g_uri_unescape_string(redirect, NULL);
+
+		g_free(redirect);
+		redirect = g_steal_pointer(&decoded);
+	}
+	good = g_strdup_printf("%s&loginToken=%s", redirect, TH_SSO_TOKEN);
+	g_assert_cmpuint(browser_get(good), ==, 200);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(retry, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	g_assert_cmpstr(lattice_account_get_user_id(retry), ==, TH_ALICE);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	files = all_written_files();
+	g_assert_false(contains(files, TH_SSO_TOKEN));
+	g_assert_false(contains(files, TH_ALICE_TOKEN));
+	fixture_clear(&f);
+}
+
+/* An SSO sign-in can be cancelled while it waits for the browser. */
+static void
+test_sso_cancel(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GCancellable) cancellable = g_cancellable_new();
+	g_autofree gchar *uri = NULL;
+	GAsyncResult *result;
+
+	fixture_init(&f, FALSE);
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	g_signal_connect(account, "open-uri", G_CALLBACK(on_open_uri), &uri);
+	result = NULL;
+	lattice_account_login_sso_async(account, NULL, cancellable, mock_store_result, &result);
+	TH_WAIT_UNTIL(uri != NULL);
+	g_cancellable_cancel(cancellable);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(account, result, &error));
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_object_unref(result);
+	fixture_clear(&f);
+}
+
+/* ── OIDC ────────────────────────────────────────────────────────────── */
+
+static void
+test_oidc(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GBytes) session = NULL;
+	g_autoptr(GString) files = NULL;
+	g_autofree gchar *uri = NULL;
+	g_autofree gchar *redirect = NULL;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *scope = NULL;
+	g_autofree gchar *wrong = NULL;
+	g_autofree gchar *good = NULL;
+	g_autofree gchar *method = NULL;
+	GAsyncResult *result;
+
+	fixture_init(&f, TRUE);
+	account = lattice_account_manager_new_account(f.manager, th_url(f.th), &error);
+	g_signal_connect(account, "open-uri", G_CALLBACK(on_open_uri), &uri);
+	result = NULL;
+	lattice_account_login_oidc_async(account, NULL, mock_store_result, &result);
+	TH_WAIT_UNTIL(uri != NULL);
+
+	/* the authorization request: PKCE S256 and a loopback redirect */
+	g_assert_nonnull(strstr(uri, "/authorize?"));
+	redirect = query_value(uri, "redirect_uri");
+	{
+		g_autofree gchar *decoded = g_uri_unescape_string(redirect, NULL);
+
+		g_free(redirect);
+		redirect = g_steal_pointer(&decoded);
+	}
+	g_assert_true(g_str_has_prefix(redirect, "http://127.0.0.1:"));
+	g_assert_nonnull(strstr(redirect, "/oidc/"));
+	state = query_value(uri, "state");
+	method = query_value(uri, "code_challenge_method");
+	g_assert_cmpstr(method, ==, "S256");
+	scope = query_value(uri, "scope");
+	{
+		g_autofree gchar *decoded = g_uri_unescape_string(scope, NULL);
+		const gchar *device;
+
+		device = strstr(decoded, "urn:matrix:client:device:");
+		g_assert_nonnull(device);
+		f.th->oidc_device = g_strdup(device + strlen("urn:matrix:client:device:"));
+	}
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/register"), ==, 1);
+
+	/* a forged state is turned away and the sign-in keeps waiting */
+	wrong = g_strdup_printf("%s?code=the-code&state=%s", redirect, "forgedforgedforgedforged");
+	g_assert_cmpuint(browser_get(wrong), ==, 400);
+	th_spin(50);
+	g_assert_null(result);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/token"), ==, 0);
+
+	good = g_strdup_printf("%s?code=the-code&state=%s", redirect, state);
+	g_assert_cmpuint(browser_get(good), ==, 200);
+	mock_await(&result);
+	g_assert_true(lattice_account_login_finish(account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	g_assert_cmpstr(lattice_account_get_user_id(account), ==, TH_ALICE);
+
+	/* tokens only in the secret store */
+	session = lookup_secret(f.manager, TH_ALICE, "session");
+	g_assert_nonnull(memmem(g_bytes_get_data(session, NULL), g_bytes_get_size(session), "oidc_access_TOKEN",
+	                        strlen("oidc_access_TOKEN")));
+	TH_WAIT_UNTIL(th_sync_idle(f.th, "oidc_access_TOKEN"));
+	files = all_written_files();
+	g_assert_false(contains(files, "oidc_access_TOKEN"));
+	g_assert_false(contains(files, "oidc_refresh_TOKEN"));
+	fixture_clear(&f);
+}
+
+/* ── the directory and profile ───────────────────────────────────────── */
+
+static void
+test_directory_and_profile(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) account = NULL;
+	g_autoptr(GListModel) rooms = NULL;
+	g_autoptr(LatticePublicRoom) room = NULL;
+	g_autofree gchar *next = NULL;
+	g_autofree gchar *joined = NULL;
+	GAsyncResult *result;
+
+	fixture_init(&f, FALSE);
+	account = th_login(f.th, f.manager, "alice", "correct horse", TH_ALICE_TOKEN);
+
+	result = NULL;
+	lattice_account_query_directory_async(account, NULL, "square", 10, NULL, NULL, mock_store_result, &result);
+	mock_await(&result);
+	rooms = lattice_account_query_directory_finish(account, result, &next, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	/* the malformed entry is dropped, untrusted fields cleaned */
+	g_assert_cmpuint(g_list_model_get_n_items(rooms), ==, 1);
+	room = g_list_model_get_item(rooms, 0);
+	g_assert_cmpstr(lattice_public_room_get_room_id(room), ==, "!pub:mock.test");
+	g_assert_cmpstr(lattice_public_room_get_name(room), ==, "Public Square");
+	g_assert_cmpuint(lattice_public_room_get_member_count(room), ==, 42);
+	g_assert_null(lattice_public_room_get_avatar_mxc(room));
+	g_assert_true(lattice_public_room_get_world_readable(room));
+	g_assert_cmpstr(next, ==, "p2");
+	g_assert_nonnull(strstr(mock_homeserver_last(f.th->mock, "/_matrix/client/v3/publicRooms")->body, "square"));
+
+	result = NULL;
+	lattice_account_join_room_async(account, "#square:mock.test", NULL, mock_store_result, &result);
+	mock_await(&result);
+	joined = lattice_account_room_finish(account, result, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(joined, ==, "!joined:mock.test");
+	g_object_unref(result);
+
+	result = NULL;
+	lattice_account_set_display_name_async(account, "Alice L.", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_profile_finish(account, result, &error));
+	g_object_unref(result);
+	{
+		const MockRequest *put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/profile/");
+
+		g_assert_true(put != NULL && strstr(put->body, "Alice L.") != NULL);
+	}
+	fixture_clear(&f);
+}
+
+int
+main(
+	int   argc,
+	char *argv[]
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/account/probe", test_probe);
+	g_test_add_func("/account/proxy-fail-closed", test_proxy_fail_closed);
+	g_test_add_func("/account/password-login", test_password_login);
+	g_test_add_func("/account/wrong-password", test_wrong_password);
+	g_test_add_func("/account/restore", test_restore);
+	g_test_add_func("/account/logout", test_logout);
+	g_test_add_func("/account/multi-account", test_multi_account);
+	g_test_add_func("/account/damaged-list", test_damaged_list);
+	g_test_add_func("/account/sso", test_sso);
+	g_test_add_func("/account/sso-cancel", test_sso_cancel);
+	g_test_add_func("/account/oidc", test_oidc);
+	g_test_add_func("/account/directory-and-profile", test_directory_and_profile);
+	return g_test_run();
+}

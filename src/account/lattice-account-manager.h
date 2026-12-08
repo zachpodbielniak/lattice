@@ -94,6 +94,13 @@ lattice_account_manager_get_secret_store(
 	LatticeAccountManager *self
 );
 
+gboolean
+lattice_account_manager_set_secret_store(
+	LatticeAccountManager  *self,
+	GObject                *store,
+	GError                **error
+);
+
 void
 lattice_account_manager_unlock_async(
 	LatticeAccountManager *self,

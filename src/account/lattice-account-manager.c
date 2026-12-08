@@ -378,6 +378,35 @@ lattice_account_manager_get_secret_store(
 	return (GObject *)self->secrets;
 }
 
+/**
+ * lattice_account_manager_set_secret_store:
+ * @self: a #LatticeAccountManager
+ * @store: a `MatrixSecretStore` from matrix-glib (for an embedder that
+ *   keeps its own, or tests sharing one between managers)
+ * @error: return location for a #GError
+ *
+ * Uses @store instead of the one `security.secret_backend` names.  Call
+ * before anything is unlocked or loaded.
+ *
+ * Returns: %FALSE (%LATTICE_ERROR_INVALID) when @store is not a secret
+ *   store
+ */
+gboolean
+lattice_account_manager_set_secret_store(
+	LatticeAccountManager  *self,
+	GObject                *store,
+	GError                **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	if (store == NULL || !MATRIX_IS_SECRET_STORE(store))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a MatrixSecretStore");
+		return FALSE;
+	}
+	g_set_object(&self->secrets, MATRIX_SECRET_STORE(store));
+	return TRUE;
+}
+
 MatrixSecretStore *
 lattice_account_manager_get_secret_store_internal(
 	LatticeAccountManager *self
@@ -1204,9 +1233,17 @@ lattice_account_manager_account_signed_in_internal(
 	LatticeAccountManager *self,
 	LatticeAccount        *account
 ){
+	LatticeAccount *previous;
 	guint position;
 
-	if (!g_list_store_find(self->accounts, account, &position))
+	/* a signed-out entry for the same user (an expired session) gives
+	 * way to the account that just signed in, in the same place */
+	previous = lattice_account_manager_lookup(self, lattice_account_get_user_id(account));
+	if (previous != NULL && previous != account && g_list_store_find(self->accounts, previous, &position))
+	{
+		g_list_store_splice(self->accounts, position, 1, (gpointer *)&account, 1);
+	}
+	else if (!g_list_store_find(self->accounts, account, &position))
 		g_list_store_append(self->accounts, account);
 	g_set_object(&self->active, account);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE]);

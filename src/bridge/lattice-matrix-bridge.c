@@ -80,6 +80,7 @@ struct _LatticeMatrixBridge
 
 	LatticeAccount       *account;         /* owner, not a reference */
 	MatrixClient         *client;          /* ref */
+	LatticeConfig        *config;          /* ref */
 	LatticeRoomListModel *rooms;
 	GHashTable           *room_bridges;    /* room id -> RoomBridge */
 	GHashTable           *txn_map;         /* matrix txn id -> lattice txn id */
@@ -87,6 +88,7 @@ struct _LatticeMatrixBridge
 	gchar                *sending_txn;     /* lattice txn of the send in progress */
 	GHashTable           *encrypted_files; /* mxc -> MatrixEncryptedFile (ref) */
 	GHashTable           *sticker_mxc;     /* file sha256 -> mxc (this session) */
+	GHashTable           *local_ids;       /* "$local.<txn>" -> the id the server gave */
 	GPtrArray            *controllers;     /* weak */
 	gboolean              live;
 	gboolean              shut_down;
@@ -112,7 +114,33 @@ static LatticeConfig *
 bridge_config(
 	LatticeMatrixBridge *self
 ){
-	return lattice_account_manager_get_config(lattice_account_get_manager_internal(self->account));
+	return self->config;
+}
+
+/* The account's manager, or NULL once it is gone (shutdown order). */
+static LatticeAccountManager *
+bridge_manager(
+	LatticeMatrixBridge *self
+){
+	return (self->account != NULL) ? lattice_account_get_manager_internal(self->account) : NULL;
+}
+
+static LatticePluginManager *
+bridge_plugins(
+	LatticeMatrixBridge *self
+){
+	LatticeAccountManager *manager = bridge_manager(self);
+
+	return (manager != NULL) ? lattice_account_manager_get_plugins_internal(manager) : NULL;
+}
+
+static LatticeNotifier *
+bridge_notifier(
+	LatticeMatrixBridge *self
+){
+	LatticeAccountManager *manager = bridge_manager(self);
+
+	return (manager != NULL) ? lattice_account_manager_get_notifier(manager) : NULL;
 }
 
 static gboolean
@@ -320,6 +348,10 @@ sync_reactions(
 				gchar *id;
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
+				/* matrix-glib v0.2.0 keeps an own reaction's placeholder id
+				 * after it was sent: use the real one we recorded */
+				if (rid != NULL && g_hash_table_contains(rb->bridge->local_ids, rid))
+					rid = g_hash_table_lookup(rb->bridge->local_ids, rid);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
 				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
 			}
@@ -472,7 +504,8 @@ feed_event(
 	register_media(rb->bridge, event);
 	if (rb->timeline == NULL)
 		return;
-	if (matrix_event_is_local_echo(event) && matrix_event_get_event_id(event) == NULL)
+	/* an echo has a placeholder id until the server confirmed it */
+	if (matrix_event_is_local_echo(event) && matrix_event_get_send_state(event) != MATRIX_SEND_STATE_SENT)
 	{
 		feed_echo(rb, event);
 		return;
@@ -584,7 +617,7 @@ dispatch_message_hook(
 	GVariantDict dict;
 	g_autofree gchar *name = NULL;
 
-	plugins = lattice_account_manager_get_plugins_internal(lattice_account_get_manager_internal(rb->bridge->account));
+	plugins = bridge_plugins(rb->bridge);
 	if (plugins == NULL)
 		return;
 	effective = lattice_convert_effective_event(event);
@@ -614,7 +647,6 @@ notify_message(
 	MatrixEvent               *event,
 	LatticeNotificationReason  reason
 ){
-	LatticeAccountManager *manager;
 	LatticeNotifier *notifier;
 	MatrixEvent *effective;
 	g_autoptr(LatticeNotification) notification = NULL;
@@ -624,8 +656,7 @@ notify_message(
 	g_autofree gchar *title = NULL;
 	g_autofree gchar *body = NULL;
 
-	manager = lattice_account_get_manager_internal(rb->bridge->account);
-	notifier = lattice_account_manager_get_notifier(manager);
+	notifier = bridge_notifier(rb->bridge);
 	if (notifier == NULL)
 		return;
 	sender = lattice_convert_sender_name(rb->room, matrix_event_get_sender(event));
@@ -1275,9 +1306,11 @@ lattice_matrix_bridge_finalize(
 	g_hash_table_unref(self->echoes);
 	g_hash_table_unref(self->encrypted_files);
 	g_hash_table_unref(self->sticker_mxc);
+	g_hash_table_unref(self->local_ids);
 	g_ptr_array_unref(self->controllers);
 	g_free(self->sending_txn);
 	g_clear_object(&self->rooms);
+	g_clear_object(&self->config);
 	G_OBJECT_CLASS(lattice_matrix_bridge_parent_class)->finalize(object);
 }
 
@@ -1300,6 +1333,7 @@ lattice_matrix_bridge_init(
 	self->encrypted_files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
 	                                              (GDestroyNotify)matrix_encrypted_file_unref);
 	self->sticker_mxc = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->local_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->controllers = g_ptr_array_new();
 }
 
@@ -1322,6 +1356,7 @@ lattice_matrix_bridge_new(
 	self = g_object_new(LATTICE_TYPE_MATRIX_BRIDGE, NULL);
 	self->account = account;
 	self->client = g_object_ref(client);
+	self->config = g_object_ref(lattice_account_manager_get_config(lattice_account_get_manager_internal(account)));
 	self->room_added_id = g_signal_connect(client, "room-added", G_CALLBACK(on_room_added), self);
 	self->room_removed_id = g_signal_connect(client, "room-removed", G_CALLBACK(on_room_removed), self);
 	self->account_data_id = g_signal_connect(client, "account-data-changed",
@@ -1364,13 +1399,8 @@ lattice_matrix_bridge_shutdown(
 		g_clear_signal_handler(&self->account_data_id, self->client);
 		g_clear_signal_handler(&self->synced_id, matrix_client_get_sync_provider(self->client));
 	}
-	if (self->config_id != 0)
-	{
-		LatticeConfig *config = bridge_config(self);
-
-		if (config != NULL)
-			g_clear_signal_handler(&self->config_id, config);
-	}
+	if (self->config_id != 0 && self->config != NULL)
+		g_clear_signal_handler(&self->config_id, self->config);
 	g_hash_table_remove_all(self->room_bridges);
 	g_clear_object(&self->client);
 }
@@ -1535,7 +1565,7 @@ lattice_matrix_bridge_open_room(
 	rb = lookup_room(self, room_id);
 	if (rb == NULL)
 		return;
-	plugins = lattice_account_manager_get_plugins_internal(lattice_account_get_manager_internal(self->account));
+	plugins = bridge_plugins(self);
 	if (plugins != NULL)
 	{
 		GVariantDict dict;
@@ -1592,7 +1622,7 @@ lattice_matrix_bridge_mark_read(
 		if (!matrix_event_is_local_echo(event))
 			event_id = matrix_event_get_event_id(event);
 	}
-	notifier = lattice_account_manager_get_notifier(lattice_account_get_manager_internal(self->account));
+	notifier = bridge_notifier(self);
 	if (notifier != NULL)
 		lattice_notifier_withdraw(notifier, lattice_account_get_user_id(self->account), room_id);
 	if (event_id == NULL || g_strcmp0(event_id, rb->last_read) == 0)
@@ -2180,6 +2210,63 @@ on_redacted(
 	g_object_unref(self);
 }
 
+/* A reaction being sent, and the message it belongs to. */
+typedef struct
+{
+	LatticeMatrixBridge *self;
+	gchar               *room_id;
+	gchar               *target;
+} ReactionWatch;
+
+static void
+reaction_watch_free(
+	gpointer  data,
+	GClosure *closure
+){
+	ReactionWatch *watch;
+
+	(void)closure;
+	watch = data;
+	g_object_unref(watch->self);
+	g_free(watch->room_id);
+	g_free(watch->target);
+	g_free(watch);
+}
+
+/*
+ * on_reaction_echo_state:
+ *
+ * The own reaction was sent (its placeholder id became the real one),
+ * failed or was cancelled: re-read the target's aggregated reactions so
+ * the model holds the id a later "take it back" must redact.
+ */
+static void
+on_reaction_echo_state(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	ReactionWatch *watch;
+	RoomBridge *rb;
+	MatrixEvent *target;
+
+	(void)pspec;
+	watch = user_data;
+	if (matrix_event_get_send_state(MATRIX_EVENT(object)) == MATRIX_SEND_STATE_SENT &&
+	    matrix_event_get_transaction_id(MATRIX_EVENT(object)) != NULL &&
+	    matrix_event_get_event_id(MATRIX_EVENT(object)) != NULL &&
+	    !g_str_has_prefix(matrix_event_get_event_id(MATRIX_EVENT(object)), "$local."))
+		g_hash_table_replace(watch->self->local_ids,
+		                     g_strconcat("$local.", matrix_event_get_transaction_id(MATRIX_EVENT(object)), NULL),
+		                     g_strdup(matrix_event_get_event_id(MATRIX_EVENT(object))));
+	rb = lookup_room(watch->self, watch->room_id);
+	if (rb == NULL)
+		return;
+	target = matrix_timeline_lookup_event(rb->mtimeline, watch->target);
+	if (target != NULL)
+		sync_reactions(rb, target);
+}
+
 /*
  * on_outgoing:
  *
@@ -2216,14 +2303,26 @@ on_outgoing(
 	case LATTICE_EVENT_RELATION_ANNOTATION:
 	{
 		g_autoptr(MatrixEvent) echo = NULL;
+		ReactionWatch *watch;
 
 		echo = matrix_room_send_reaction(rb->room, data->relates_to, data->reaction_key, &error);
 		if (echo == NULL)
+		{
 			report(self, "Could not react", error);
+			return;
+		}
+		/* a reaction echo is no row: follow it to refresh its target */
+		watch = g_new0(ReactionWatch, 1);
+		watch->self = g_object_ref(self);
+		watch->room_id = g_strdup(rb->room_id);
+		watch->target = g_strdup(data->relates_to);
+		g_signal_connect_data(echo, "notify::send-state", G_CALLBACK(on_reaction_echo_state), watch,
+		                      reaction_watch_free, 0);
 		return;
 	}
 	case LATTICE_EVENT_RELATION_REDACTION:
-		if (data->relates_to == NULL || g_str_has_prefix(data->relates_to, "~pending"))
+		if (data->relates_to == NULL || g_str_has_prefix(data->relates_to, "~pending") ||
+		    g_str_has_prefix(data->relates_to, "$local."))
 		{
 			error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "the reaction is still being sent");
 			report(self, "Could not remove the reaction", error);

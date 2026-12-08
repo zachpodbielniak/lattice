@@ -869,8 +869,9 @@ on_duplicate_logged_out(
  * on_logged_in:
  *
  * The flow produced a session.  An account that is already signed in is
- * refused (and the new device logged out again); otherwise the store key
- * is fetched or made.
+ * refused (and the new device logged out again); a listed account that is
+ * signed out (its session expired) is replaced by this one, keeping its
+ * store; otherwise the store key is fetched or made.
  */
 static void
 on_logged_in(
@@ -880,6 +881,7 @@ on_logged_in(
 ){
 	GTask *task;
 	LatticeAccount *self;
+	LatticeAccount *existing;
 	LoginData *login;
 	MatrixSecretStore *secrets;
 	GError *error;
@@ -900,7 +902,8 @@ on_logged_in(
 		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "the account manager is gone"));
 		return;
 	}
-	if (lattice_account_manager_lookup(self->manager, matrix_session_get_user_id(login->session)) != NULL)
+	existing = lattice_account_manager_lookup(self->manager, matrix_session_get_user_id(login->session));
+	if (existing != NULL && existing != self && lattice_account_get_signed_in(existing))
 	{
 		MatrixHttp *http;
 
