@@ -87,9 +87,36 @@ Rules for tests:
 | =/backend/fallback-only-for-default= | without a display the default falls back to =tui= with a notice; an explicit choice (CLI, environment or explicit config) errors instead |
 | =/backend/errors= | unknown names and an empty registry are errors |
 | =/backend/no-shadowing= | a name or alias cannot be registered twice, case-insensitively |
+| =/backend/explicit-only= | an explicit-only backend (the web frontend) runs when named by name or alias and is never the fallback for an unavailable default |
 | =/app/selection= | =LatticeApp= applies =$LATTICE_BACKEND= and the explicitness rule (a config repeating =gtk4= keeps the fallback) |
 | =/app/theme= | theme switching through the app persists =ui.theme= and notifies =theme= |
 | =/app/unknown-theme= | an unknown theme in the config falls back to =system= with a warning |
+
+** test-net — address checks for local listeners
+
+| Test | Covers |
+|------+--------|
+| =/net/loopback= | loopback and wildcard addresses; names, numeric and padded spellings are not loopback |
+| =/net/host-loopback= | the =Host= check for a loopback listener: 30 hostile spellings (names, other or zero-padded ports, userinfo, paths, CR/LF, brackets around IPv4, numeric hosts, percent-encoding, non-ASCII, oversized) are refused |
+| =/net/host-network= | a listener on one address accepts only it; a wildcard listener any IP literal, never a name |
+| =/net/origin= | =http://= origins, IPv6 in brackets, wildcards shown as loopback |
+
+** test-web — the web frontend over HTTP
+
+Starts the real binary (=lattice --demo --backend web=, =web.port: 0=, =web.max_request_kb: 16=) and drives it with libsoup; skipped without =WEB=1=. The server dies with the test (=PR_SET_PDEATHSIG=). See [[file:../security/web-frontend.org][web-frontend security]].
+
+| Test | Covers |
+|------+--------|
+| =/web/auth-required= | no session: the token page (401) and nothing from the rooms, on every route; static files public; a traversal path is not served |
+| =/web/wrong-token= | a wrong token (one digit off, empty, junk) by URL and by form, and a forged cookie: 401, no cookie |
+| =/web/session-cookie= | the right token: 303, an =HttpOnly=, =SameSite=Strict=, =Path=/= cookie that is not the token; the page lists the rooms with badges, never contains the token, loads htmx from itself, has no inline script or style attribute |
+| =/web/csrf= | POST without, with a wrong, or with a bogus field token: 403; the right token with a foreign =Origin= or =Sec-Fetch-Site: cross-site=: 403; without a session: 401; PUT: 405; with token and our Origin: 200 |
+| =/web/host-check= | foreign names, other ports, junk =Host= values: refused (421, or libsoup's 400); =localhost= with the right port served |
+| =/web/send-roundtrip= | a sent message is in the timeline; an unknown room 404; a control-character event id refused |
+| =/web/sanitized-output= | an XSS corpus (script, handlers, =javascript:= links in HTML and Markdown, iframe, svg, style, object/embed, forms, meta refresh, remote images) comes back with no such tag, handler, script URL or remote origin in any real tag, the text escaped |
+| =/web/size-limit= | a body over the limit (413) and a chunked one (413 or closed) never reach the room |
+| =/web/security-headers= | CSP without =unsafe-*=, nosniff, no-store, DENY on pages, static files, the theme, fragments and 404s; =/theme.css= is the library palette; htmx 2.0.4 served locally |
+| =/web/logout= | logging out clears the cookie and ends the session |
 
 ** test-plugin-manifest — manifests, discovery and grants
 
@@ -308,6 +335,7 @@ What each covers is tabulated in [[file:../rendering/index.org][rendering]] (Tes
 
 Not part of =make tests=: they need tmux, a headless compositor, or podman.
 
+- =make web-smoke= runs =lattice --demo --backend web= on an ephemeral loopback port in a scratch home (=tools/lattice-web-smoke.sh=) and checks with =curl= the token page, the Host check, the session, a send round-trip and a forged POST; with =WEBKIT=1= it then renders =docs/screenshots/web-chat-demo.png= in WebKitGTK under =tools/lattice-headless.sh=. See [[file:../frontends/web.org][web.org]].
 - =make tui-smoke= runs =lattice --demo --backend tui= in a private tmux server (=tools/lattice-tui-capture.sh=, its own =-L= socket, no user configuration, a scratch =HOME=), types a message and checks the capture for the rooms, rows, the unread marker, the failed message, the typed message and the status line. See [[file:../frontends/tui.org][tui.org]].
 - =make tui-smoke= also opens the security overlay (=E=: "Security & Privacy", "Sessions (3)") and a demo verification (=V=: "Horse", "they match").
 - =make gui-smoke= runs =tests/lattice-mock-hs= (=tests/lattice-mock-hs.c=, built like a test but not one: the E2EE mock homeserver as a program, two rooms, printing its 127.0.0.1 URL), writes a scratch config allowing plain http to loopback, and runs =lattice --backend gtk= under =tools/lattice-headless.sh= with =LATTICE_GUI_SMOKE=1= (=tools/lattice-gui-smoke.sh=): the frontend types the homeserver into its sign-in dialog, signs in as the mock's alice with password, keeps the session in memory (no keyring), waits for the room list and saves =build/<type>/gui-smoke.png=. It fails unless the log says =gui-smoke: signed in as @alice:mock.test= and the PNG exists. The knobs only act together with =LATTICE_SCREENSHOT=, i.e. under the headless script.

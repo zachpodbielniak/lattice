@@ -1,0 +1,1024 @@
+/* lattice-web-render.c - the web frontend's HTML
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Every piece of HTML the browser sees, built with htmx-glib's typed
+ * elements (the HtmxBuilder only for the document shell).  Untrusted
+ * text (names, topics, bodies, previews, reaction keys) goes in as text
+ * content or attribute values, which htmx-glib escapes; message bodies
+ * go in as lattice_rich_text_get_html(), the output of the library's
+ * allowlist sanitizer, and nothing else is ever inserted raw.
+ *
+ * The page never holds the access token or anything secret: the one
+ * per-session value is the CSRF token, in the body's hx-headers and in
+ * the _csrf fields of plain forms.
+ */
+
+#include "lattice-web-private.h"
+
+#include <json-glib/json-glib.h>
+#include <string.h>
+
+/* htmx settings from the page itself: no eval, no inline styles, no
+ * history snapshots in localStorage (they would hold decrypted text). */
+static const gchar htmx_config[] =
+	"{\"includeIndicatorStyles\":false,\"allowEval\":false,\"allowScriptTags\":false,"
+	"\"selfRequestsOnly\":true,\"historyCacheSize\":0,\"refreshOnHistoryMiss\":true}";
+
+/* ── small builders ──────────────────────────────────────────────────── */
+
+/* Sets @cls (if any) and escaped @text (if any) on @node; returns it. */
+static HtmxNode *
+dress(
+	gpointer     element,
+	const gchar *cls,
+	const gchar *text
+){
+	if (cls != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(element), cls);
+	if (text != NULL)
+		htmx_node_set_text_content(HTMX_NODE(element), text);
+	return HTMX_NODE(element);
+}
+
+/* Adds @child to @parent and drops the caller's reference. */
+static void
+adopt(
+	gpointer parent,
+	gpointer child
+){
+	htmx_node_add_child(HTMX_NODE(parent), HTMX_NODE(child));
+	g_object_unref(child);
+}
+
+/* A <span class=@cls>@text</span>. */
+static HtmxSpan *
+span(
+	const gchar *cls,
+	const gchar *text
+){
+	HtmxSpan *s;
+
+	s = htmx_span_new();
+	dress(s, cls, text);
+	return s;
+}
+
+/* A URL with one escaped query parameter, "/chat?room=%21abc%3Aexample". */
+static gchar *
+url_with(
+	const gchar *path,
+	const gchar *key,
+	const gchar *value
+){
+	g_autofree gchar *escaped = g_uri_escape_string(value != NULL ? value : "", NULL, FALSE);
+
+	return g_strdup_printf("%s?%s=%s", path, key, escaped);
+}
+
+/* hx-vals as JSON, built by json-glib so every value is escaped. */
+static gchar *
+vals_json(
+	const gchar *room_id,
+	const gchar *event_id,
+	const gchar *key
+){
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonGenerator) generator = json_generator_new();
+	g_autoptr(JsonNode) root = NULL;
+
+	json_builder_begin_object(builder);
+	json_builder_set_member_name(builder, "room");
+	json_builder_add_string_value(builder, room_id);
+	if (event_id != NULL)
+	{
+		json_builder_set_member_name(builder, "event");
+		json_builder_add_string_value(builder, event_id);
+	}
+	if (key != NULL)
+	{
+		json_builder_set_member_name(builder, "key");
+		json_builder_add_string_value(builder, key);
+	}
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	json_generator_set_root(generator, root);
+	return json_generator_to_data(generator, NULL);
+}
+
+/* A button that POSTs @vals to @action and swaps @target. */
+static HtmxButton *
+action_button(
+	const gchar *label,
+	const gchar *cls,
+	const gchar *action,
+	const gchar *vals,
+	const gchar *target,
+	const gchar *title
+){
+	HtmxButton *button;
+
+	button = htmx_button_new_with_label(label);
+	htmx_button_set_button_type(button, HTMX_BUTTON_BUTTON);
+	if (cls != NULL)
+		htmx_element_add_class(HTMX_ELEMENT(button), cls);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-post", action);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-vals", vals);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-target", target);
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-swap", "outerHTML");
+	/* the composer's text rides along, so a reply or cancel keeps the draft */
+	htmx_element_set_attribute(HTMX_ELEMENT(button), "hx-include", "#composer-text");
+	if (title != NULL)
+		htmx_element_set_attribute(HTMX_ELEMENT(button), "title", title);
+	return button;
+}
+
+/* A hidden _csrf field for a plain (non-htmx) form. */
+static HtmxInput *
+csrf_field(
+	const gchar *csrf
+){
+	return htmx_input_new_hidden("_csrf", csrf != NULL ? csrf : "");
+}
+
+/* Renders @element and drops it. */
+static gchar *
+finish(
+	gpointer element
+){
+	gchar *html;
+
+	html = htmx_element_render(HTMX_ELEMENT(element));
+	g_object_unref(element);
+	return html;
+}
+
+/* ── the room list ───────────────────────────────────────────────────── */
+
+/* One room row: name, last message, the unread badge. */
+static HtmxLi *
+room_row(
+	LatticeRoomListItem *room,
+	const gchar         *selected
+){
+	HtmxLi *li;
+	HtmxA *link;
+	const gchar *room_id;
+	const gchar *last;
+	guint unread;
+	guint highlight;
+	LatticeRoomFlags flags;
+	g_autofree gchar *href = NULL;
+	g_autofree gchar *chat = NULL;
+
+	room_id = lattice_room_list_item_get_room_id(room);
+	unread = lattice_room_list_item_get_unread_count(room);
+	highlight = lattice_room_list_item_get_highlight_count(room);
+	flags = lattice_room_list_item_get_flags(room);
+	href = url_with("/", "room", room_id);
+	chat = url_with("/chat", "room", room_id);
+
+	li = htmx_li_new();
+	dress(li, "room", NULL);
+	if (g_strcmp0(room_id, selected) == 0)
+	{
+		htmx_element_add_class(HTMX_ELEMENT(li), "selected");
+		htmx_element_set_attribute(HTMX_ELEMENT(li), "aria-current", "true");
+	}
+	if (unread > 0)
+		htmx_element_add_class(HTMX_ELEMENT(li), "unread");
+
+	/* a real link (works without script), upgraded to a pane swap */
+	link = htmx_a_new_with_href(href);
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-get", chat);
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-target", "#chat");
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-swap", "outerHTML");
+	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-push-url", href);
+	adopt(link, span("room-name", lattice_room_list_item_get_name(room)));
+	if ((flags & LATTICE_ROOM_FLAGS_INVITE) != 0)
+		adopt(link, span("room-last", "Invitation"));
+	else
+	{
+		last = lattice_room_list_item_get_last_message(room);
+		if (last != NULL && *last != '\0')
+			adopt(link, span("room-last", last));
+	}
+	if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
+		adopt(link, span("room-lock", "\xf0\x9f\x94\x92"));
+	if (unread > 0 || highlight > 0)
+	{
+		g_autofree gchar *count = g_strdup_printf("%u", highlight > 0 ? highlight : unread);
+		HtmxSpan *badge = span(highlight > 0 ? "badge highlight" : "badge", count);
+
+		htmx_element_set_attribute(HTMX_ELEMENT(badge), "aria-label",
+		                           highlight > 0 ? "mentions" : "unread messages");
+		adopt(link, badge);
+	}
+	adopt(li, link);
+	return li;
+}
+
+/*
+ * lattice_web_render_rooms:
+ *
+ * The room list, which refreshes itself on the "rooms" event; @oob marks
+ * it for an out-of-band swap (sent along with a chat pane, so the
+ * selection follows the room that was opened).
+ */
+gchar *
+lattice_web_render_rooms(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	gboolean           oob
+){
+	HtmxNav *nav;
+	HtmxUl *list;
+	GListModel *rooms;
+	g_autofree gchar *refresh = NULL;
+	guint n;
+	guint i;
+
+	nav = htmx_nav_new();
+	htmx_element_set_id(HTMX_ELEMENT(nav), "rooms");
+	dress(nav, "rooms", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "aria-label", "Rooms");
+	refresh = url_with("/rooms", "room", room_id);
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "hx-get", refresh);
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "hx-trigger", "lattice-refresh");
+	htmx_element_set_attribute(HTMX_ELEMENT(nav), "hx-swap", "outerHTML");
+	if (oob)
+		htmx_element_set_attribute(HTMX_ELEMENT(nav), "hx-swap-oob", "true");
+
+	list = htmx_ul_new();
+	rooms = (self->rooms != NULL) ? G_LIST_MODEL(self->rooms) : NULL;
+	n = (rooms != NULL) ? g_list_model_get_n_items(rooms) : 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(rooms, i);
+
+		adopt(list, room_row(room, room_id));
+	}
+	if (n == 0)
+		adopt(list, dress(htmx_li_new(), "empty", "No rooms yet"));
+	adopt(nav, list);
+
+	/* the status line under the list: connection, last notice */
+	{
+		HtmxDiv *status = htmx_div_new();
+		g_autofree gchar *label = lattice_app_get_account_label(self->app);
+		g_autofree gchar *line = g_strdup_printf("%s \xc2\xb7 %s", label != NULL ? label : "",
+		                                         lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));
+
+		dress(status, "status", NULL);
+		adopt(status, span("account", line));
+		if (self->status != NULL)
+			adopt(status, span("notice", self->status));
+		adopt(nav, status);
+	}
+	return finish(nav);
+}
+
+/* ── the timeline ────────────────────────────────────────────────────── */
+
+/* The body of a message row: sanitized HTML from the library, or text. */
+static HtmxDiv *
+message_body(
+	LatticeTimelineItem *item
+){
+	HtmxDiv *body;
+	LatticeTimelineItemKind kind;
+	LatticeRichText *rich;
+	const gchar *text;
+
+	body = htmx_div_new();
+	dress(body, "body", NULL);
+	kind = lattice_timeline_item_get_kind(item);
+	text = lattice_timeline_item_get_body(item);
+	switch (kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+	{
+		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker", "voice message" };
+		const gchar *what;
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *label = NULL;
+
+		what = (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE) ? names[0] :
+		       (kind == LATTICE_TIMELINE_ITEM_KIND_VIDEO) ? names[1] :
+		       (kind == LATTICE_TIMELINE_ITEM_KIND_FILE) ? names[2] :
+		       (kind == LATTICE_TIMELINE_ITEM_KIND_STICKER) ? names[4] :
+		       lattice_timeline_item_get_is_voice(item) ? names[5] : names[3];
+		size = lattice_timeline_item_get_media_size(item) > 0
+		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : NULL;
+		label = g_strdup_printf("[%s: %s%s%s]", what, text != NULL ? text : "", size != NULL ? " " : "",
+		                        size != NULL ? size : "");
+		adopt(body, span("media", label));
+		return body;
+	}
+	case LATTICE_TIMELINE_ITEM_KIND_REDACTED:
+		adopt(body, span("dim", "(message deleted)"));
+		return body;
+	case LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE:
+	{
+		const gchar *detail = lattice_timeline_item_get_verification_detail(item);
+
+		adopt(body, span("error", "\xe2\x9c\x97 unable to decrypt this message"));
+		if (detail != NULL)
+			adopt(body, span("dim", detail));
+		return body;
+	}
+	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
+	{
+		g_autofree gchar *prefix = g_strdup_printf("* %s ", lattice_timeline_item_get_sender_name(item));
+
+		htmx_element_add_class(HTMX_ELEMENT(body), "emote");
+		adopt(body, span("emote-sender", prefix));
+		break;
+	}
+	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
+		htmx_element_add_class(HTMX_ELEMENT(body), "notice");
+		break;
+	default:
+		break;
+	}
+
+	/* the content: the sanitizer's HTML, or the plain body escaped */
+	rich = lattice_timeline_item_get_rich_text(item);
+	if (rich != NULL && lattice_rich_text_get_html(rich) != NULL)
+	{
+		HtmxDiv *content = htmx_div_new();
+
+		dress(content, lattice_timeline_item_get_big_emoji(item) ? "content big-emoji" : "content", NULL);
+		htmx_node_set_html_content(HTMX_NODE(content), lattice_rich_text_get_html(rich));
+		adopt(body, content);
+	}
+	else
+		adopt(body, dress(htmx_div_new(), "content", text != NULL ? text : ""));
+	return body;
+}
+
+/* " (edited)", the trust badge, "sending…" after a body. */
+static HtmxDiv *
+message_meta(
+	LatticeTimelineItem *item
+){
+	HtmxDiv *meta;
+	LatticeVerification trust;
+
+	meta = htmx_div_new();
+	dress(meta, "meta", NULL);
+	if (lattice_timeline_item_get_edited(item))
+		adopt(meta, span("dim", "(edited)"));
+	trust = lattice_timeline_item_get_verification(item);
+	if (lattice_timeline_item_get_encrypted(item))
+	{
+		if (trust == LATTICE_VERIFICATION_VERIFIED)
+			adopt(meta, span("trust verified", "\xe2\x9c\x93"));
+		else if (trust == LATTICE_VERIFICATION_UNVERIFIED)
+			adopt(meta, span("trust warning", "\xe2\x9a\xa0 unverified session"));
+		else if (trust == LATTICE_VERIFICATION_UNKNOWN_DEVICE)
+			adopt(meta, span("trust warning", "\xe2\x9a\xa0 unknown session"));
+		else if (trust == LATTICE_VERIFICATION_UNTRUSTED_FORWARDED)
+			adopt(meta, span("trust warning", "\xe2\x9a\xa0 sender not confirmed"));
+	}
+	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_SENDING)
+		adopt(meta, span("dim", "\xe2\x80\xa6sending"));
+	if (lattice_timeline_item_get_send_state(item) == LATTICE_SEND_STATE_FAILED)
+	{
+		const gchar *reason = lattice_timeline_item_get_send_error(item);
+
+		adopt(meta, span("error", reason != NULL ? reason : "not sent"));
+	}
+	return meta;
+}
+
+/* The reaction chips (own ones marked) and the row's actions. */
+static void
+message_actions(
+	HtmxLi                *row,
+	LatticeTimelineItem   *item,
+	LatticeChatController *controller,
+	const gchar           *room_id
+){
+	GListModel *reactions;
+	const gchar *event_id;
+	guint i;
+
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (event_id == NULL)
+		return;
+	reactions = lattice_timeline_item_get_reactions(item);
+	if (reactions != NULL && g_list_model_get_n_items(reactions) > 0)
+	{
+		HtmxDiv *chips = htmx_div_new();
+
+		dress(chips, "reactions", NULL);
+		for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+		{
+			g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+			g_autofree gchar *label = g_strdup_printf("%s %u", lattice_reaction_get_key(r),
+			                                          lattice_reaction_get_count(r));
+			g_autofree gchar *vals = vals_json(room_id, event_id, lattice_reaction_get_key(r));
+
+			adopt(chips, action_button(label, lattice_reaction_get_mine(r) ? "reaction mine" : "reaction",
+			                           "/react", vals, "#timeline", NULL));
+		}
+		adopt(row, chips);
+	}
+
+	/* reply, a quick reaction, edit: shown on hover or focus */
+	{
+		HtmxDiv *actions = htmx_div_new();
+		g_autofree gchar *vals = vals_json(room_id, event_id, NULL);
+		g_autofree gchar *thumbs = vals_json(room_id, event_id, "\xf0\x9f\x91\x8d");
+
+		dress(actions, "actions", NULL);
+		if (controller != NULL && lattice_chat_controller_can_reply(controller, item))
+			adopt(actions, action_button("Reply", "act", "/reply", vals, "#composer", "Reply to this message"));
+		adopt(actions, action_button("\xf0\x9f\x91\x8d", "act", "/react", thumbs, "#timeline", "React with a thumbs up"));
+		if (controller != NULL && lattice_chat_controller_can_edit(controller, item))
+			adopt(actions, action_button("Edit", "act", "/edit", vals, "#composer", "Edit this message"));
+		adopt(row, actions);
+	}
+}
+
+/* One timeline row. */
+static HtmxLi *
+timeline_row(
+	LatticeTimelineItem   *item,
+	LatticeChatController *controller,
+	const gchar           *room_id,
+	LatticeTimeFormat      time_format
+){
+	HtmxLi *row;
+	LatticeTimelineItemKind kind;
+	g_autofree gchar *at = NULL;
+
+	row = htmx_li_new();
+	kind = lattice_timeline_item_get_kind(item);
+	switch (kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER:
+		dress(row, "day", NULL);
+		adopt(row, span(NULL, lattice_timeline_item_get_body(item)));
+		return row;
+	case LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER:
+		dress(row, "unread-marker", NULL);
+		adopt(row, span(NULL, "New messages"));
+		return row;
+	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
+		dress(row, "security-warning", NULL);
+		adopt(row, dress(htmx_strong_new(), NULL, "\xe2\x9a\xa0 Encryption identity changed"));
+		adopt(row, span(NULL, lattice_timeline_item_get_body(item)));
+		return row;
+	case LATTICE_TIMELINE_ITEM_KIND_STATE:
+	case LATTICE_TIMELINE_ITEM_KIND_CALL:
+		dress(row, "state", lattice_timeline_item_get_body(item));
+		return row;
+	default:
+		break;
+	}
+
+	/* a message: run grouping comes from the library (run-start) */
+	dress(row, "msg", NULL);
+	if (lattice_timeline_item_get_is_own(item))
+		htmx_element_add_class(HTMX_ELEMENT(row), "own");
+	htmx_element_add_class(HTMX_ELEMENT(row), lattice_timeline_item_get_run_start(item) ? "run-start" : "run-cont");
+	at = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), time_format);
+	if (lattice_timeline_item_get_run_start(item))
+	{
+		HtmxDiv *head = htmx_div_new();
+		g_autofree gchar *hue = g_strdup_printf("sender hue-%u",
+		                                        lattice_text_sender_hue(lattice_timeline_item_get_sender_id(item)));
+
+		dress(head, "msg-head", NULL);
+		adopt(head, span(lattice_timeline_item_get_is_own(item) ? "sender own" : hue,
+		                 lattice_timeline_item_get_sender_name(item)));
+		adopt(head, dress(htmx_time_new(), "time", at));
+		adopt(row, head);
+	}
+	else
+		adopt(row, dress(htmx_time_new(), "time gutter", at));
+
+	/* the quoted reply */
+	if (lattice_timeline_item_get_reply_to(item) != NULL)
+	{
+		const gchar *preview = lattice_timeline_item_get_reply_preview(item);
+
+		adopt(row, dress(htmx_blockquote_new(), "reply-quote", preview != NULL ? preview : "an earlier message"));
+	}
+	adopt(row, message_body(item));
+	adopt(row, message_meta(item));
+	message_actions(row, item, controller, room_id);
+	return row;
+}
+
+/*
+ * lattice_web_render_timeline:
+ *
+ * The newest LATTICE_WEB_MAX_ROWS rows of @room_id, which refresh
+ * themselves on the room's "timeline" event.
+ */
+gchar *
+lattice_web_render_timeline(
+	LatticeWebBackend *self,
+	const gchar       *room_id
+){
+	HtmxDiv *pane;
+	HtmxOl *list;
+	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
+	LatticeTimeFormat time_format;
+	g_autofree gchar *format = NULL;
+	g_autofree gchar *refresh = NULL;
+	guint n;
+	guint i;
+
+	pane = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(pane), "timeline");
+	dress(pane, "timeline", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(pane), "role", "log");
+	htmx_element_set_attribute(HTMX_ELEMENT(pane), "aria-live", "polite");
+	refresh = url_with("/timeline", "room", room_id);
+	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-get", refresh);
+	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-trigger", "lattice-refresh");
+	htmx_element_set_attribute(HTMX_ELEMENT(pane), "hx-swap", "outerHTML");
+
+	timeline = (room_id != NULL) ? lattice_app_get_timeline(self->app, room_id) : NULL;
+	if (timeline == NULL)
+		return finish(pane);
+	controller = lattice_app_get_chat_controller(self->app, room_id);
+	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
+	time_format = lattice_time_format_from_string(format);
+	lattice_web_watch_room(self, room_id);
+
+	list = htmx_ol_new();
+	n = g_list_model_get_n_items(G_LIST_MODEL(timeline));
+	for (i = (n > LATTICE_WEB_MAX_ROWS) ? n - LATTICE_WEB_MAX_ROWS : 0; i < n; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+		adopt(list, timeline_row(item, controller, room_id, time_format));
+	}
+	adopt(pane, list);
+	return finish(pane);
+}
+
+/* ── the composer ────────────────────────────────────────────────────── */
+
+/*
+ * lattice_web_render_composer:
+ *
+ * The composer form: the library's reply/edit banner with a cancel
+ * button, the text (kept after a refused send) and Send.  @notice is a
+ * plain-text line (a command's output, a refusal).
+ */
+gchar *
+lattice_web_render_composer(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *draft,
+	const gchar       *notice
+){
+	HtmxForm *form;
+	HtmxTextarea *text;
+	HtmxButton *send;
+	LatticeChatController *controller;
+	g_autofree gchar *mode = NULL;
+
+	form = htmx_form_new();
+	htmx_element_set_id(HTMX_ELEMENT(form), "composer");
+	dress(form, "composer", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-post", "/send");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-target", "#composer");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-swap", "outerHTML");
+	if (room_id == NULL)
+		return finish(form);
+	controller = lattice_app_get_chat_controller(self->app, room_id);
+	adopt(form, htmx_input_new_hidden("room", room_id));
+
+	/* "Replying to Alice: …" or "Editing your message", from the library */
+	mode = (controller != NULL) ? lattice_chat_controller_describe_mode(controller) : NULL;
+	if (mode != NULL)
+	{
+		HtmxDiv *banner = htmx_div_new();
+		g_autofree gchar *vals = vals_json(room_id, NULL, NULL);
+
+		dress(banner, "mode", NULL);
+		adopt(banner, span(NULL, mode));
+		adopt(banner, action_button("Cancel", "act", "/cancel", vals, "#composer", NULL));
+		adopt(form, banner);
+	}
+	if (notice != NULL)
+		adopt(form, dress(htmx_div_new(), "composer-notice", notice));
+
+	text = htmx_textarea_new_with_name("body");
+	htmx_element_set_id(HTMX_ELEMENT(text), "composer-text");
+	htmx_textarea_set_rows(text, 2);
+	htmx_textarea_set_placeholder(text, "Message (Enter sends, Shift+Enter for a new line)");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "aria-label", "Message");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "maxlength", "32768");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "autofocus", "autofocus");
+	if (draft != NULL)
+		htmx_node_set_text_content(HTMX_NODE(text), draft);
+	adopt(form, text);
+	send = htmx_button_new_with_label("Send");
+	htmx_button_set_button_type(send, HTMX_BUTTON_SUBMIT);
+	adopt(form, send);
+	return finish(form);
+}
+
+/*
+ * lattice_web_render_chat:
+ *
+ * The chat pane for @room_id: header, timeline, typing line, composer.
+ * Without a room, an empty pane that says what to do.
+ */
+gchar *
+lattice_web_render_chat(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *draft,
+	const gchar       *notice
+){
+	HtmxMain *chat;
+	LatticeRoomListItem *room;
+
+	chat = htmx_main_new();
+	htmx_element_set_id(HTMX_ELEMENT(chat), "chat");
+	dress(chat, "chat", NULL);
+	room = (room_id != NULL && self->rooms != NULL) ? lattice_room_list_model_lookup(self->rooms, room_id) : NULL;
+	if (room == NULL || lattice_app_get_timeline(self->app, room_id) == NULL)
+	{
+		adopt(chat, dress(htmx_p_new(), "placeholder", "Choose a room on the left."));
+		return finish(chat);
+	}
+	htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-room", room_id);
+
+	/* the header: name, topic, encryption */
+	{
+		HtmxHeader *header = htmx_header_new();
+		const gchar *topic = lattice_room_list_item_get_topic(room);
+
+		dress(header, "chat-header", NULL);
+		adopt(header, dress(htmx_h2_new(), NULL, lattice_room_list_item_get_name(room)));
+		if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
+			adopt(header, span("encrypted", "\xf0\x9f\x94\x92 end-to-end encrypted"));
+		if (topic != NULL && *topic != '\0')
+			adopt(header, dress(htmx_p_new(), "topic", topic));
+		adopt(chat, header);
+	}
+
+	/* the timeline, the typing line, the composer */
+	{
+		g_autofree gchar *timeline = lattice_web_render_timeline(self, room_id);
+		g_autofree gchar *composer = lattice_web_render_composer(self, room_id, draft, notice);
+		g_autofree gchar *typing = lattice_app_get_typing_label(self->app, room_id);
+		HtmxDiv *holder = htmx_div_new();
+
+		/* already rendered by this file: the parts are our own markup */
+		htmx_node_set_html_content(HTMX_NODE(holder), timeline);
+		dress(holder, "chat-body", NULL);
+		adopt(chat, holder);
+		adopt(chat, dress(htmx_div_new(), "typing", typing != NULL ? typing : ""));
+		holder = htmx_div_new();
+		dress(holder, "chat-foot", NULL);
+		htmx_node_set_html_content(HTMX_NODE(holder), composer);
+		adopt(chat, holder);
+	}
+	return finish(chat);
+}
+
+/* ── the gates: token, app lock, passphrase, sign-in ─────────────────── */
+
+/* A labelled field. */
+static HtmxLabel *
+field(
+	const gchar    *label,
+	HtmxInputType   type,
+	const gchar    *name,
+	const gchar    *value,
+	const gchar    *autocomplete
+){
+	HtmxLabel *wrap;
+	HtmxInput *input;
+
+	wrap = htmx_label_new();
+	adopt(wrap, span("field-label", label));
+	input = htmx_input_new(type);
+	htmx_input_set_name(input, name);
+	if (value != NULL)
+		htmx_input_set_value(input, value);
+	htmx_input_set_required(input, TRUE);
+	if (autocomplete != NULL)
+		htmx_element_set_attribute(HTMX_ELEMENT(input), "autocomplete", autocomplete);
+	adopt(wrap, input);
+	return wrap;
+}
+
+/* A <section class="gate"> card with a title and a lead paragraph. */
+static HtmxSection *
+gate_card(
+	const gchar *title,
+	const gchar *lead
+){
+	HtmxSection *card;
+
+	card = htmx_section_new();
+	htmx_element_set_id(HTMX_ELEMENT(card), "gate");
+	dress(card, "gate", NULL);
+	adopt(card, dress(htmx_h1_new(), NULL, title));
+	if (lead != NULL)
+		adopt(card, dress(htmx_p_new(), NULL, lead));
+	return card;
+}
+
+/* A plain POST form (works without script) to @action. */
+static HtmxForm *
+gate_form(
+	const gchar *action,
+	const gchar *csrf
+){
+	HtmxForm *form;
+
+	/* not htmx_form_new_with_action(): at 728baca it leaks the lowered
+	 * method string (LeakSanitizer); to be fixed upstream */
+	form = htmx_form_new();
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "action", action);
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "method", "post");
+	if (csrf != NULL)
+		adopt(form, csrf_field(csrf));
+	return form;
+}
+
+/* The document shell around @content (the builder's one job). */
+static gchar *
+page_shell(
+	const gchar *title,
+	const gchar *csrf,
+	const gchar *content
+){
+	g_autoptr(HtmxBuilder) builder = htmx_builder_new();
+
+	htmx_builder_doctype(builder);
+	htmx_builder_begin(builder, "html");
+	htmx_builder_attr(builder, "lang", "en");
+	htmx_builder_begin(builder, "head");
+	htmx_builder_begin_void(builder, "meta");
+	htmx_builder_attr(builder, "charset", "utf-8");
+	htmx_builder_end_void(builder);
+	htmx_builder_begin_void(builder, "meta");
+	htmx_builder_attr(builder, "name", "viewport");
+	htmx_builder_attr(builder, "content", "width=device-width, initial-scale=1");
+	htmx_builder_end_void(builder);
+	htmx_builder_begin_void(builder, "meta");
+	htmx_builder_attr(builder, "name", "htmx-config");
+	htmx_builder_attr(builder, "content", htmx_config);
+	htmx_builder_end_void(builder);
+	htmx_builder_begin(builder, "title");
+	htmx_builder_text(builder, title);
+	htmx_builder_end(builder);
+	htmx_builder_begin_void(builder, "link");
+	htmx_builder_attr(builder, "rel", "stylesheet");
+	htmx_builder_attr(builder, "href", "/static/lattice.css");
+	htmx_builder_end_void(builder);
+	htmx_builder_begin_void(builder, "link");
+	htmx_builder_id(builder, "theme-css");
+	htmx_builder_attr(builder, "rel", "stylesheet");
+	htmx_builder_attr(builder, "href", "/theme.css");
+	htmx_builder_end_void(builder);
+	/* same-origin files only: the CSP allows no inline script */
+	htmx_builder_begin(builder, "script");
+	htmx_builder_attr(builder, "src", "/static/htmx.min.js");
+	htmx_builder_attr(builder, "defer", "defer");
+	htmx_builder_end(builder);
+	htmx_builder_begin(builder, "script");
+	htmx_builder_attr(builder, "src", "/static/lattice.js");
+	htmx_builder_attr(builder, "defer", "defer");
+	htmx_builder_end(builder);
+	htmx_builder_end(builder); /* head */
+	htmx_builder_begin(builder, "body");
+	if (csrf != NULL)
+	{
+		g_autofree gchar *headers = NULL;
+		g_autoptr(JsonBuilder) json = json_builder_new();
+		g_autoptr(JsonGenerator) generator = json_generator_new();
+		g_autoptr(JsonNode) root = NULL;
+
+		/* htmx sends the CSRF token as a header on every request */
+		json_builder_begin_object(json);
+		json_builder_set_member_name(json, "X-CSRF-Token");
+		json_builder_add_string_value(json, csrf);
+		json_builder_end_object(json);
+		root = json_builder_get_root(json);
+		json_generator_set_root(generator, root);
+		headers = json_generator_to_data(generator, NULL);
+		htmx_builder_attr(builder, "hx-headers", headers);
+	}
+	htmx_builder_raw_html(builder, content);
+	htmx_builder_end(builder); /* body */
+	htmx_builder_end(builder); /* html */
+	return htmx_builder_render(builder);
+}
+
+/*
+ * lattice_web_render_token_page:
+ *
+ * The page a browser without a session sees: where the access token is
+ * and a field to paste it into.  It never shows or holds the token.
+ */
+gchar *
+lattice_web_render_token_page(
+	const gchar *error
+){
+	HtmxSection *card;
+	HtmxForm *form;
+	HtmxButton *go;
+	g_autofree gchar *content = NULL;
+
+	card = gate_card("lattice",
+	                 "This lattice runs in a terminal. Open the link it printed there, or paste the access token "
+	                 "it printed (it changes at every start).");
+	if (error != NULL)
+		adopt(card, dress(htmx_p_new(), "error", error));
+	form = gate_form("/login", NULL);
+	adopt(form, field("Access token", HTMX_INPUT_PASSWORD, "token", NULL, "off"));
+	go = htmx_button_new_with_label("Continue");
+	htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+	adopt(form, go);
+	adopt(card, form);
+	content = finish(card);
+	return page_shell("lattice", NULL, content);
+}
+
+/*
+ * lattice_web_needs_gate:
+ *
+ * Whether the page shows a gate instead of the rooms: the app lock is
+ * locked, the library asks for the start-up passphrase, or (outside the
+ * demo) no account is signed in.
+ */
+gboolean
+lattice_web_needs_gate(
+	LatticeWebBackend *self
+){
+	LatticeAppLock *lock;
+	LatticeAccount *account;
+
+	lock = lattice_app_get_app_lock(self->app);
+	if (lock != NULL && lattice_app_lock_get_locked(lock))
+		return TRUE;
+	if (self->pass_task != NULL)
+		return TRUE;
+	if (lattice_app_get_demo(self->app))
+		return FALSE;
+	account = lattice_app_get_active_account(self->app);
+	return account == NULL || !lattice_account_get_signed_in(account);
+}
+
+/*
+ * lattice_web_render_gate:
+ *
+ * The gate's card: the app lock, the passphrase prompt, or sign-in.
+ * Rooms are never drawn behind it.
+ */
+gchar *
+lattice_web_render_gate(
+	LatticeWebBackend *self,
+	const gchar       *csrf
+){
+	LatticeAppLock *lock;
+	HtmxSection *card;
+	HtmxForm *form;
+	HtmxButton *go;
+
+	lock = lattice_app_get_app_lock(self->app);
+	if (lock != NULL && lattice_app_lock_get_locked(lock))
+	{
+		gboolean pin = lattice_app_lock_get_method(lock) != LATTICE_APP_LOCK_METHOD_PASSPHRASE;
+
+		card = gate_card("lattice is locked", "Rooms stay hidden until it is unlocked.");
+		if (self->unlock_error != NULL)
+			adopt(card, dress(htmx_p_new(), "error", self->unlock_error));
+		form = gate_form("/unlock", csrf);
+		adopt(form, field(pin ? "PIN" : "Passphrase", HTMX_INPUT_PASSWORD, "secret", NULL, "off"));
+		go = htmx_button_new_with_label(self->unlock_busy ? "Checking\xe2\x80\xa6" : "Unlock");
+		htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+		adopt(form, go);
+		adopt(card, form);
+		return finish(card);
+	}
+	if (self->pass_task != NULL)
+	{
+		card = gate_card(self->pass_title != NULL ? self->pass_title : "Unlock lattice",
+		                 self->pass_create ? "Choose a passphrase for lattice's secret store; it is asked at every start."
+		                                   : "lattice's secrets are kept under a passphrase.");
+		if (self->pass_error != NULL)
+			adopt(card, dress(htmx_p_new(), "error", self->pass_error));
+		form = gate_form("/passphrase", csrf);
+		adopt(form, field("Passphrase", HTMX_INPUT_PASSWORD, "passphrase", NULL,
+		                  self->pass_create ? "new-password" : "current-password"));
+		if (self->pass_create)
+			adopt(form, field("Again", HTMX_INPUT_PASSWORD, "passphrase2", NULL, "new-password"));
+		go = htmx_button_new_with_label("Unlock");
+		htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+		adopt(form, go);
+		adopt(card, form);
+		return finish(card);
+	}
+
+	/* sign in with a password (the other methods: GTK or the terminal) */
+	card = gate_card("Sign in to Matrix", self->loaded ? NULL : "Loading stored accounts\xe2\x80\xa6");
+	if (self->signin_error != NULL)
+		adopt(card, dress(htmx_p_new(), "error", self->signin_error));
+	if (self->signin_busy)
+	{
+		adopt(card, dress(htmx_p_new(), NULL, "Signing in\xe2\x80\xa6"));
+		return finish(card);
+	}
+	form = gate_form("/signin", csrf);
+	adopt(form, field("Homeserver", HTMX_INPUT_TEXT, "server",
+	                  self->signin_server != NULL ? self->signin_server : "matrix.org", "url"));
+	adopt(form, field("User", HTMX_INPUT_TEXT, "user", self->signin_user, "username"));
+	adopt(form, field("Password", HTMX_INPUT_PASSWORD, "password", NULL, "current-password"));
+	go = htmx_button_new_with_label("Sign in");
+	htmx_button_set_button_type(go, HTMX_BUTTON_SUBMIT);
+	adopt(form, go);
+	adopt(card, form);
+	adopt(card, dress(htmx_p_new(), "dim",
+	                  "Single sign-on, OIDC and QR sign-in are offered by the GTK and terminal frontends."));
+	return finish(card);
+}
+
+/*
+ * lattice_web_render_page:
+ *
+ * The whole page: the gate, or the sidebar and the chat pane for
+ * @room_id (the first room when %NULL).
+ */
+gchar *
+lattice_web_render_page(
+	LatticeWebBackend *self,
+	const gchar       *csrf,
+	const gchar       *room_id
+){
+	HtmxDiv *app;
+	HtmxAside *side;
+	g_autofree gchar *content = NULL;
+	g_autofree gchar *first = NULL;
+
+	if (lattice_web_needs_gate(self))
+	{
+		g_autofree gchar *gate = lattice_web_render_gate(self, csrf);
+
+		return page_shell("lattice", csrf, gate);
+	}
+	if (room_id == NULL && self->rooms != NULL && g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
+	{
+		g_autoptr(LatticeRoomListItem) top = g_list_model_get_item(G_LIST_MODEL(self->rooms), 0);
+
+		first = g_strdup(lattice_room_list_item_get_room_id(top));
+		room_id = first;
+	}
+	if (room_id != NULL)
+		lattice_app_open_room(self->app, room_id);
+
+	app = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(app), "app");
+	dress(app, "app", NULL);
+	side = htmx_aside_new();
+	dress(side, "sidebar", NULL);
+	adopt(side, dress(htmx_h1_new(), "brand", "lattice"));
+	{
+		g_autofree gchar *rooms = lattice_web_render_rooms(self, room_id, FALSE);
+		HtmxDiv *holder = htmx_div_new();
+		HtmxForm *out = gate_form("/logout", csrf);
+		HtmxButton *bye = htmx_button_new_with_label("Close this browser session");
+
+		/* our own markup, rendered above */
+		htmx_node_set_html_content(HTMX_NODE(holder), rooms);
+		dress(holder, "rooms-holder", NULL);
+		adopt(side, holder);
+		htmx_button_set_button_type(bye, HTMX_BUTTON_SUBMIT);
+		dress(bye, "linkish", NULL);
+		adopt(out, bye);
+		dress(out, "logout", NULL);
+		adopt(side, out);
+	}
+	adopt(app, side);
+	{
+		g_autofree gchar *chat = lattice_web_render_chat(self, room_id, NULL, NULL);
+		HtmxDiv *holder = htmx_div_new();
+
+		htmx_node_set_html_content(HTMX_NODE(holder), chat);
+		dress(holder, "chat-holder", NULL);
+		adopt(app, holder);
+	}
+	content = finish(app);
+	return page_shell("lattice", csrf, content);
+}

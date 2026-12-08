@@ -32,12 +32,14 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
 - [[file:frontends/index.org][Frontends]] — what both frontends take from liblattice, and the offline demo.
   - [[file:frontends/gtk.org][gtk.org]] — the GTK4/libadwaita chat window.
   - [[file:frontends/tui.org][tui.org]] — the ncursesw terminal client.
+  - [[file:frontends/web.org][web.org]] — the browser frontend (=--backend web=): HTMX on htmx-glib, on a loopback port.
 - [[file:plugins/index.org][Plugins]] — Lua and Tallow plugins: manifest, host API, sandbox, capabilities, hooks.
 - [[file:stickers/index.org][Stickers]] — local packs, MSC2545 packs, import and search.
 - [[file:security/index.org][Security]]
   - [[file:security/threat-model.org][threat-model.org]] — assets, adversaries, trust boundaries, mitigations.
   - [[file:security/secure-defaults.org][secure-defaults.org]] — every security-flagged option and why its default is what it is.
   - [[file:security/plugin-sandbox.org][plugin-sandbox.org]] — how plugins are confined and sticker packs validated, with the test for each rule.
+  - [[file:security/web-frontend.org][web-frontend.org]] — the web frontend's local server: loopback, the per-launch token, sessions, CSRF, CSP, the Host check, limits.
   - [[file:security/accounts.org][accounts.org]] — token handling, the loopback redirect, the proxy (never bypassed), upload metadata, notification content.
   - [[file:security/headless-testing.org][headless-testing.org]] — how GUI runs are kept off the developer's display.
 - [[file:development/index.org][Development]]

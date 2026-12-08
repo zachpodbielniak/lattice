@@ -1,0 +1,111 @@
+#+title: The web frontend
+#+description: lattice --backend web: a server-rendered HTMX interface on htmx-glib, on a loopback port, behind a per-launch access token
+#+authors: Zach Podbielniak
+#+created: 2026-12-08
+
+The =web= backend (alias =htmx=, =clients/web/=) serves lattice to a browser: an HTMX interface rendered on the server by htmx-glib (=deps/htmx-glib=), on =127.0.0.1= by default. Like the GTK and terminal frontends it is presentation only (see [[file:index.org][frontends]]): the room list, the rows and their runs, the sanitized message HTML, what Send does and every decision about addresses come from liblattice.
+
+#+begin_src sh
+lattice --demo --backend web
+# lattice: web frontend listening on http://127.0.0.1:8765/
+# lattice: open http://127.0.0.1:8765/login?token=3f9c…
+#+end_src
+
+Open the printed link in a browser on the same computer. The token is new at every start and is printed to the terminal only; the link trades it for a session cookie and redirects to the page, so the token leaves the address bar at once. Pasting the token into the form at =/= does the same without putting it in a URL. Ctrl+C (SIGINT) or SIGTERM stops the server.
+
+[[file:../screenshots/web-chat-demo.png]]
+
+The image is =web-chat-demo.png=, rendered by =make web-smoke= in a headless WebKitGTK view on the private headless display (see [[*Smoke test and screenshot][below]]).
+
+* Building
+
+The frontend is compiled into the =lattice= binary when =WEB=1= (auto-detected: the =deps/htmx-glib= submodule is checked out and =glib-compile-resources= exists). =make WEB=0= builds without it; =make GTK=0 TUI=0 lib= never touches it (liblattice does not depend on htmx-glib).
+
+- htmx-glib is built by a sub-make (=static=, always release, sanitizers off, with lattice's hardening flags since it parses requests from the network) and linked statically into the binary only. It needs =libsoup-3.0= and =json-glib-1.0=, which liblattice requires anyway, so no new distribution package is needed.
+- =data/web/= (=htmx.min.js=, =lattice.js=, =lattice.css=) becomes a GResource compiled into the binary (=lattice-web-resources.c=, generated). htmx is never loaded from a CDN. Provenance and licences: [[file:../../data/web/PROVENANCE.org][data/web/PROVENANCE.org]].
+- =make layering-check= covers =clients/web/=: no matrix-glib, no toolkit header, and liblattice never includes an htmx-glib header.
+
+* Options
+
+| Option | Default | Meaning |
+|--------+---------+---------|
+| =web.listen= | =127.0.0.1= | the address to bind: an IP address or =localhost=. Security-flagged: anything that is not loopback is asked for on the terminal at every start (see [[file:../security/web-frontend.org][web-frontend security]]) |
+| =web.port= | =8765= | the TCP port; =0= lets the system choose (the address is printed) |
+| =web.max_request_kb= | =64= | the largest request body read; bigger ones are answered 413 before they are read |
+| =web.session_hours= | =12= | how long a browser stays signed in after presenting the token; every session ends when lattice exits |
+
+=ui.backend: web= (or =htmx=) starts the web frontend by default. The web frontend is /explicit-only/ (=lattice_backend_get_explicit_only()=): it runs when it is named by =--backend=, =$LATTICE_BACKEND= or =ui.backend=, and is never the fallback when the GTK default has no display, because it opens a listening port.
+
+* Files
+
+| File | Does |
+|------+------|
+| =lattice-web-private.h= | the backend struct and the functions the files share |
+| =lattice-web-backend.c= | the =LatticeBackend=, the =HtmxServer=, the guard middleware (size, headers, Host, session, CSRF, Origin), the access token and sessions, static files, =/theme.css=, the =/events= stream |
+| =lattice-web-render.c= | all HTML: the document shell (=HtmxBuilder=), the room list with unread badges, the timeline with run grouping, the composer, the gates (token, app lock, passphrase, sign-in), built with htmx-glib's typed elements |
+| =lattice-web-routes.c= | what requests do: open a room, send, reply, react, edit, cancel; sign-in, the passphrase prompt (=LatticeSecretPrompt=), the app lock; the notifier (=LatticeNotifier=) |
+
+* What it takes from liblattice
+
+| Need | Library | Web |
+|------+---------+-----|
+| the room list | =LatticeRoomListModel= (order, unread and highlight counts, flags) | =<nav id="rooms">=, a bold badge per room (highlights in the destructive colour) |
+| a room's rows | =LatticeTimelineModel= / =LatticeTimelineItem= (run starts, day dividers, the unread marker, edits, reactions, replies, send state, trust) | the newest 200 rows as an =<ol>=; a header on the first row of a run, the time in the gutter of the others |
+| message text | =lattice_rich_text_get_html()=: the allowlist sanitizer's output | inserted as the message body; nothing else is ever inserted raw |
+| what Send does | =LatticeChatController= (=send_text()=, =set_reply_to()=, =start_edit()=, =toggle_reaction()=, =cancel()=, =describe_mode()=, =can_reply()=, =can_edit()=) | the composer form, the reply/edit banner, the row actions |
+| labels | =lattice_text_time_label()=, =_format_size()=, =_sender_hue()=, =lattice_sync_state_get_label()=, =lattice_app_get_typing_label()= | times, sizes, name colours (=.hue-0= … =.hue-7=), the status line |
+| the theme | =lattice_theme_get_web_css()=: the palette as CSS custom properties (=--window-bg-color=, …), =color-scheme=, fonts | =/theme.css=; =lattice.css= uses only those properties, so the same theme colours GTK, the terminal and the browser. The =system= theme follows the browser's =prefers-color-scheme= |
+| addresses | =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()=, =lattice_net_format_origin()= | where to listen, whether to ask, the Host check |
+| accounts | =LatticeAccountManager= (=load_async()=, =probe_async()=, =unlock_async()=, =new_account()=), =LatticeAccount= (=login_password_async()=) | the sign-in gate (password; SSO, OIDC and QR sign-in stay in the GTK and terminal frontends) |
+| the app lock | =LatticeAppLock= (=get_locked()=, =unlock_async()=, =report_activity()=, =check_idle()=) | the lock gate; every POST counts as activity |
+
+* The page
+
+One document (=GET /=) with two panes: the sidebar (room list, status line with the account and the connection, the last notice, "Close this browser session") and the chat pane (room header with name, topic and the encryption mark; the timeline; the typing line; the composer). Every interaction is an htmx request that swaps a fragment:
+
+| Request | Answers | Swaps |
+|---------+---------+-------|
+| =GET /?room=ID= | the whole page with that room open | (a navigation) |
+| =GET /chat?room=ID= | the chat pane, and the room list out of band (the selection follows) | =#chat= |
+| =GET /rooms?room=ID= | the room list | =#rooms= |
+| =GET /timeline?room=ID= | the rows | =#timeline= |
+| =POST /send= (=room=, =body=) | the composer (empty, or keeping the text with the refusal), and the timeline out of band | =#composer= |
+| =POST /reply=, =/edit=, =/cancel= (=room=, =event=; the composer text rides along) | the composer in its new mode | =#composer= |
+| =POST /react= (=room=, =event=, =key=) | the rows | =#timeline= |
+| =POST /signin=, =/passphrase=, =/unlock= | 303 to =/= (post, redirect, get) | (a navigation) |
+| =POST /logout= | the token page, and a cookie that expires at once | (a navigation) |
+| =GET /events= | the server-sent event stream | — |
+
+Ids from requests are validated (present, at most 512 bytes, UTF-8, no control characters) and must name a room the active account has; a reaction key is at most 64 bytes. Anything else is a 404 and nothing is called.
+
+** Live updates
+
+=GET /events= is an =HtmxSseConnection= per open page. The backend follows the active room list (=items-changed=, rebinding on =LatticeApp::rooms-changed=), every timeline a page has shown, =notify::theme=, =notify::sync-state= and =notify::active-account=, gathers changes for 60 ms and sends:
+
+- =rooms= — the room list (or a gate) changed;
+- =timeline= with a room id — that room's rows changed;
+- =theme= — the theme changed (the page reloads =/theme.css=).
+
+=data/web/lattice.js= turns each event into an htmx refresh of the element that listens for =lattice-refresh= (=#rooms=, =#timeline=), or reloads the page while a gate is shown. The stream carries event names and room ids only, never markup, and nothing from it is evaluated. A browser without =EventSource= polls every 5 seconds instead.
+
+** The gates
+
+Instead of the rooms the page shows, in this order: the app lock while =LatticeAppLock= is locked (rooms stay hidden, as in GTK and the terminal); the passphrase question while liblattice asks through the frontend's =LatticeSecretPrompt= (=security.secret_backend: passphrase=; asked twice when the store is new); outside the demo, sign-in while no account is signed in. Fragment requests behind a gate answer with =HX-Refresh=, so the browser reloads into the gate rather than showing stale rooms.
+
+** The script
+
+=lattice.js= is the page's only code (no inline script exists; the policy forbids it). Besides the event stream it sends the composer on Enter (Shift+Enter is a new line), keeps the timeline at the newest row while it was there, focuses the composer after a send, and gives links in messages =target="_blank"= and =rel="noopener noreferrer"=. htmx itself is configured from the page (=<meta name="htmx-config">=): no =eval=, no script tags in swapped content, no inline indicator styles, same-origin requests only, and no history snapshots (=historyCacheSize: 0=), which would otherwise keep decrypted messages in =localStorage=.
+
+* Security
+
+The full design and the test that pins each rule are in [[file:../security/web-frontend.org][web-frontend security]]. In short: loopback only unless confirmed; a per-launch token from the kernel, printed to the terminal and never put in a page; an HttpOnly, SameSite=Strict session cookie; CSRF token and same-origin Origin on every POST; a strict Content-Security-Policy with no inline script or style and nothing from another origin; the Host check against DNS rebinding; bounded request bodies; no caching.
+
+* Tests
+
+=tests/test-web.c= (in =make tests=) starts the real binary, =lattice --demo --backend web=, on an ephemeral port of =127.0.0.1= with a private config, reads the printed address and token, and drives it with libsoup: authentication required, wrong token and forged cookie refused, the cookie's attributes, CSRF (missing, wrong, cross-site Origin, =Sec-Fetch-Site=), methods, the Host check (names, other ports, junk), a send round-trip, an XSS corpus that must come back with no live tag, handler or script URL, the size limit (declared and chunked), security headers on every kind of answer, the theme stylesheet, htmx served locally, logout. The server is killed with the test even when an assertion aborts it (=PR_SET_PDEATHSIG=). Without =WEB=1= every case is skipped.
+
+=tests/test-net.c= covers the address decisions with mostly hostile input; =/theme/web-css= in =tests/test-theme.c= covers the stylesheet; =/backend/explicit-only= in =tests/test-backend.c= covers the no-fallback rule.
+
+* Smoke test and screenshot
+
+=make web-smoke= (=tools/lattice-web-smoke.sh=) runs =lattice --demo --backend web= on an ephemeral loopback port in a scratch home and checks with =curl= that the page needs the token, that a message sent with the CSRF token appears in the timeline and that a forged one is refused. When =webkitgtk-6.0= is installed (=pkg-config webkitgtk-6.0=, Fedora =webkitgtk6.0-devel=), it then builds =tools/lattice-web-shot.c= and renders the page in a WebKitGTK view on the private headless display (=tools/lattice-headless.sh=, never the live one) to =docs/screenshots/web-chat-demo.png=. The tool receives the login link through its environment, loads it (the redirect leaves the token behind), waits for the page and snapshots it.

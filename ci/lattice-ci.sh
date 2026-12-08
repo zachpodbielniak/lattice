@@ -20,6 +20,7 @@
 #   screenshots   make screenshots (headless mutter; artifacts)
 #   tui-smoke     make tui-smoke (private tmux server)
 #   gui-smoke     make gui-smoke (headless mutter, mock homeserver)
+#   web-smoke     make web-smoke (the web frontend over curl; headless WebKitGTK screenshot)
 #   integration   make test-integration as an unprivileged user (rootless
 #                 podman inside the container; needs a runner that allows
 #                 nested user namespaces; pulls the pinned Synapse image)
@@ -48,7 +49,7 @@ readonly LOG_DIR="ci-logs"
 
 usage () {
 	echo 'lattice-ci.sh requires 1 positional argument'
-	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|integration>'
+	echo 'lattice-ci.sh <deps|submodules|build-tests|sanitizers|no-toolkit|checks|screenshots|tui-smoke|gui-smoke|web-smoke|integration>'
 	exit 2
 }
 
@@ -142,6 +143,11 @@ job_gui_smoke () {
 	make gui-smoke
 }
 
+job_web_smoke () {
+	run_logged web-smoke-build make all -j"$(ncpu)"
+	make web-smoke
+}
+
 # The integration test refuses root podman (rootless only), so it runs
 # as an unprivileged user with its own subordinate ids.
 job_integration () {
@@ -185,6 +191,7 @@ main () {
 		screenshots) job_screenshots ;;
 		tui-smoke) job_tui_smoke ;;
 		gui-smoke) job_gui_smoke ;;
+		web-smoke) job_web_smoke ;;
 		integration) job_integration ;;
 		*) usage ;;
 	esac

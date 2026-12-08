@@ -238,6 +238,31 @@ CLIENT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CLIE
                   $(if $(filter 1,$(GTK_SPELLING)),-DLATTICE_HAVE_LIBSPELLING=1)
 CLIENT_LIBS    := $(shell pkg-config --libs $(CLIENT_PKG_DEPS) 2>/dev/null)
 
+# ── the web frontend (WEB=0|1) ─────────────────────────────────────────
+#
+# `lattice --backend web` (alias htmx): a server-rendered HTMX interface on
+# a loopback port, built on htmx-glib (deps/htmx-glib, linked statically
+# into the binary only; liblattice never sees it).  htmx-glib needs only
+# libsoup-3.0 and json-glib-1.0, which liblattice already requires, and
+# glib-compile-resources compiles data/web/ (htmx.min.js, lattice.js,
+# lattice.css) into the binary.  Auto: on when the submodule is checked
+# out and glib-compile-resources exists.  The sub-make builds it release,
+# sanitizers off, with our hardening flags: it parses requests from the
+# network.
+HTMX_GLIB_DIR = $(DEPS_DIR)/htmx-glib
+HTMX_GLIB_OUT = $(HTMX_GLIB_DIR)/build/release
+HTMX_GLIB_LIB = $(HTMX_GLIB_OUT)/libhtmx-glib-1.0.a
+HTMX_GLIB_MAKEFLAGS = $(DEP_MAKEFLAGS) \
+                      CFLAGS_OPT="-O2 -DNDEBUG $(HARDEN_CFLAGS) -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"
+GLIB_COMPILE_RESOURCES ?= glib-compile-resources
+WEB ?= $(shell test -f $(HTMX_GLIB_DIR)/Makefile && command -v $(GLIB_COMPILE_RESOURCES) >/dev/null 2>&1 \
+               && echo 1 || echo 0)
+WEB_RESOURCES_C = $(OUTDIR)/lattice-web-resources.c
+ifeq ($(WEB),1)
+    CLIENT_CFLAGS += -DLATTICE_HAVE_WEB=1 -isystem $(HTMX_GLIB_DIR)/src -isystem $(HTMX_GLIB_OUT)
+    WEB_LINK       = $(HTMX_GLIB_LIB)
+endif
+
 # ── Library and binary names ───────────────────────────────────────────
 LIB_BASENAME = liblattice-$(API_VERSION)
 LIB_STATIC   = $(OUTDIR)/$(LIB_BASENAME).a

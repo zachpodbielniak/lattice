@@ -19,10 +19,10 @@
 # User interface settings shared by every backend.
 ui:
 
-  # Frontend started when --backend is not given. `gtk` is an alias of `gtk4`.
+  # Frontend started when --backend is not given. `gtk` is an alias of `gtk4`; `htmx` is an alias of `web` (the browser frontend, see `web`).
   # Precedence: --backend, then $LATTICE_BACKEND, then this option.
   # When this is left at the default and no display is available, lattice falls back to `tui` with a notice.
-  # one of: gtk4|gtk|tui, default: gtk4
+  # one of: gtk4|gtk|tui|web|htmx, default: gtk4
   backend: gtk4
 
   # Colour theme nick. Built in: system, light, dark, catppuccin-mocha, catppuccin-latte, gruvbox-dark, nord.
@@ -97,6 +97,28 @@ ui:
     # Width of the room list pane in columns.
     # type: integer 12..80, default: 28
     room_list_width: 28
+
+# ────────────────────────────────────────────────────────────────────
+# The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port.
+# Every start prints a fresh access token to the terminal; a browser needs it once, then holds an HttpOnly, SameSite=Strict session cookie.
+web:
+
+  # Address the web frontend listens on: an IP address or `localhost`. Loopback (127.0.0.1, ::1, localhost) keeps it on this computer.
+  # Any other address puts it on the network over plain HTTP (no TLS): the access token and every message travel unencrypted. lattice asks for confirmation on the terminal at every start and refuses without one.
+  # type: string, default: "127.0.0.1"
+  listen: "127.0.0.1"
+
+  # TCP port of the web frontend. 0 lets the system choose a free port (the address is printed at start).
+  # type: integer 0..65535, default: 8765
+  port: 8765
+
+  # Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read.
+  # type: integer 4..1024, default: 64
+  max_request_kb: 64
+
+  # How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits.
+  # type: integer 1..720, default: 12
+  session_hours: 12
 
 # ────────────────────────────────────────────────────────────────────
 # Message composer behaviour.
