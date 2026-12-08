@@ -197,7 +197,7 @@ On 2026-12-08 lattice v0.20.2 to v0.20.7 (matrix-glib v0.10.2, then v0.10.3) cal
 | media, lattice → Element Call | Element Call decodes erin's frame-encrypted VP8 (480x240 after LiveKit's simulcast layer choice; the =videotestsrc= ball on screen) and plays her audio track |
 | media, Element Call → lattice | before matrix-glib v0.10.3: nothing; the subscriber transport stopped (=NOT_LINKED=) half a second into every join, because the first packets reached a remote track before its decoding branch was linked.  From v0.10.3 (the new pad is held until linked): Bob's Opus and VP8 decrypted and decoded at erin's sinks, about 2,090 audio and 830 video sink renders in 15 s, the same in three joins in a row; the call line shows =bob [speaking · camera on]= |
 | screen sharing, lattice → Element Call | before matrix-glib v0.10.4 LiveKit dropped the share ("Incoming unhandled RTP ssrc": the offer was made before the encoder's caps, so its =a=ssrc= was not the one on the wire), and then a 1280x720 share decoded nothing (no NACK: lost keyframe packets were never resent).  From v0.10.4: =SCREEN_SHARE= published, Element Call shows it as the presenter at 1280x720, 15 fps |
-| screen sharing, Element Call → lattice | announced and shown as a share (=bob [… sharing screen]=); media: see the bandwidth limitation below |
+| screen sharing, Element Call → lattice | announced and shown as a share (=bob [… sharing screen]=); LiveKit allocates it once lattice sends REMB (v0.10.5), but the video does not start yet: see "Limitations" |
 | token refresh mid-call | one delayed-leave restart failed on an expired access token; the client refreshed it and the next restart (4 s later, well inside the 18 s delay) succeeded |
 
 Not run: a second SFU.
@@ -213,7 +213,7 @@ The environment needs one addition for =lk-jwt-service=: it checks the OpenID to
 * Limitations
 
 - Interoperability was run against real servers in both directions (see "Interoperability"), with one LiveKit SFU.
-- Bandwidth estimation: LiveKit offers subscribers =goog-remb= and forwards video by the estimate the receiver reports; lattice (GStreamer) sends no REMB, so the SFU forwards only what fits its default allowance.  One camera plays; a sender's camera and screen share together stopped after the first frames (Element Call, 1280x720 share).  Not fixed yet.
+- Element Call sending a camera and a screen share at once: since matrix-glib v0.10.5 lattice reports its bandwidth (REMB) and LiveKit allocates both, but the video still waits for a keyframe ("Dropping inter-frame before intra-frame") and does not start, although LiveKit logs forwarding keyframes.  In some joins Element Call's media key never reaches lattice (no audio either).  A camera alone plays.  Both are open (roadmap).
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
 - The camera stays open while muted in a video call (see Privacy).
 - No call history beyond the timeline rows.
