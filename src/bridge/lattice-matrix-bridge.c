@@ -3606,6 +3606,22 @@ on_client_command_done(
 	command_data_free(c);
 }
 
+/* /delpack finished. */
+static void
+on_delpack_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CommandData *c;
+	g_autoptr(GError) error = NULL;
+
+	c = user_data;
+	if (!lattice_account_publish_sticker_pack_finish(LATTICE_ACCOUNT(source), result, &error))
+		report(c->self, c->what, error);
+	command_data_free(c);
+}
+
 /* /createspace finished: like a created room, the frontend may switch to it. */
 static void
 on_space_command_done(
@@ -3722,6 +3738,10 @@ on_room_command(
 	else if (g_strcmp0(command, "createroom") == 0)
 		matrix_client_create_room_async(self->client, argument, NULL, MATRIX_ROOM_PRESET_PRIVATE_CHAT, TRUE, NULL,
 		                                FALSE, NULL, on_client_command_done, c);
+	else if (g_strcmp0(command, "delpack") == 0)
+		/* "/delpack" alone deletes the room's default pack (state key "") */
+		lattice_account_delete_room_pack_async(self->account, lattice_chat_controller_get_room_id(controller),
+		                                       argument != NULL ? argument : "", NULL, on_delpack_done, c);
 	else if (g_strcmp0(command, "createspace") == 0)
 	{
 		/* "/createspace + name": this room becomes the space's first room */

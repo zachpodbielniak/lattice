@@ -59,6 +59,16 @@ lattice_account_publish_sticker_pack_finish(
 );
 
 void
+lattice_account_delete_room_pack_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *state_key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
 lattice_account_set_emote_room_enabled_async(
 	LatticeAccount      *self,
 	const gchar         *room_id,

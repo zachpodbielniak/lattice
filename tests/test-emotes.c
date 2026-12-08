@@ -646,6 +646,22 @@ test_publish(void)
 	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" OTHER_ROOM "/state/"));
 	(void)requests;
 
+	/* deleting a room pack: an empty state content; refused where we may not */
+	lattice_account_delete_room_pack_async(f.account, EMO_ROOM, "frogs", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_publish_sticker_pack_finish(f.account, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" EMO_ROOM "/state/im.ponies.room_emotes/frogs");
+	g_assert_cmpstr(put->body, ==, "{}");
+	lattice_account_delete_room_pack_async(f.account, OTHER_ROOM, "", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_publish_sticker_pack_finish(f.account, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" OTHER_ROOM "/state/"));
+
 	/* enabling a room pack everywhere */
 	lattice_account_set_emote_room_enabled_async(f.account, EMO_ROOM, "frogs", TRUE, NULL, mock_store_result,
 	                                             &result);

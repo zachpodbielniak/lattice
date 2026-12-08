@@ -140,6 +140,7 @@ static const struct
 	{ "preview", BUILTIN_ROOM_ARG, "What a room is before joining: /preview #room:server" },
 	{ "space", BUILTIN_ROOM_ARG, "Show one space's rooms: /space name|all (terminal)" },
 	{ "sticker", BUILTIN_ROOM, "Send a sticker: /sticker name (no name: the picker, or the list)" },
+	{ "delpack", BUILTIN_ROOM, "Delete this room's image pack: /delpack [state key] (needs the power to change it)" },
 	{ "voice", BUILTIN_ROOM, "Record a voice message (terminal; GTK: the microphone button)" },
 	{ "play", BUILTIN_ROOM, "Play the newest voice message, or stop (terminal)" },
 	{ "acl", BUILTIN_ROOM, "Edit the room's server ACL (terminal; GTK: Room settings)" },

@@ -892,6 +892,86 @@ lattice_account_publish_sticker_pack_async(
 }
 
 static void
+on_room_pack_deleted(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	GError *error;
+	g_autofree gchar *event_id = NULL;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	event_id = matrix_room_send_state_event_finish(MATRIX_ROOM(source), result, &error);
+	if (event_id != NULL)
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error != NULL ? error
+		                                        : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "not deleted"));
+	g_object_unref(task);
+}
+
+/**
+ * lattice_account_delete_room_pack_async: (finish-func publish_sticker_pack_finish)
+ * @self: a signed-in #LatticeAccount
+ * @room_id: the room holding the pack
+ * @state_key: the pack's state key (lattice_sticker_pack_get_state_key();
+ *   "" for the default pack)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_publish_sticker_pack_finish()
+ * @user_data: data for @callback
+ *
+ * Deletes a room's image pack: its `im.ponies.room_emotes` state is
+ * replaced by an empty content (state cannot be removed; MSC2545 clients
+ * read an empty pack as none).  Needs the same power as publishing:
+ * without it %LATTICE_ERROR_DENIED before anything is sent;
+ * %LATTICE_ERROR_INVALID for a malformed state key.
+ */
+void
+lattice_account_delete_room_pack_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *state_key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	MatrixClient *client;
+	MatrixRoom *room;
+	g_autoptr(JsonObject) empty = NULL;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_delete_room_pack_async);
+	client = lattice_account_get_client_internal(self);
+	if (client == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the account is not signed in");
+		g_object_unref(task);
+		return;
+	}
+	if (state_key == NULL || strlen(state_key) > 255 || !g_utf8_validate(state_key, -1, NULL))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a pack's state key");
+		g_object_unref(task);
+		return;
+	}
+	if (room_id == NULL || !lattice_account_can_publish_room_pack(self, room_id) ||
+	    (room = find_room(client, room_id)) == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                        "you are not allowed to change this room's image packs");
+		g_object_unref(task);
+		return;
+	}
+	empty = json_object_new();
+	matrix_room_send_state_event_async(room, MATRIX_EMOTE_PACK_ROOM_TYPE, state_key, empty, cancellable,
+	                                   on_room_pack_deleted, task);
+}
+
+static void
 on_room_enabled(
 	GObject      *source,
 	GAsyncResult *result,
