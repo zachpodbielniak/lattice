@@ -1600,6 +1600,96 @@ lattice_chat_controller_send_attachment(
 }
 
 /**
+ * lattice_chat_controller_send_voice:
+ * @self: a #LatticeChatController
+ * @path: the recording: Ogg (Opus), as the frontends record it
+ * @duration_ms: its duration, 1..%LATTICE_VOICE_MAX_DURATION_MS
+ * @waveform: (array length=n_waveform) (nullable): its waveform
+ *   (lattice_waveform_builder_finish()), samples 0..1024
+ * @n_waveform: the number of samples (at most 1024)
+ * @error: return location for a #GError
+ *
+ * Queues a voice message (MSC3245): the bridge uploads @path (encrypted
+ * in an encrypted room) and sends it with matrix_room_send_voice_message().
+ * The local echo is a voice row at once.  Refused before anything is
+ * queued: not a regular Ogg file (%LATTICE_ERROR_INVALID), a duration or
+ * waveform out of range (%LATTICE_ERROR_INVALID), larger than the
+ * server's upload limit (%LATTICE_ERROR_TOO_LARGE), or a thread
+ * (%LATTICE_ERROR_NOT_SUPPORTED).  The caller keeps (and later wipes)
+ * the file only after the upload: the bridge reads it right away.
+ *
+ * Returns: %TRUE if the voice message was queued
+ */
+gboolean
+lattice_chat_controller_send_voice(
+	LatticeChatController  *self,
+	const gchar            *path,
+	gint64                  duration_ms,
+	const guint16          *waveform,
+	guint                   n_waveform,
+	GError                **error
+){
+	g_autoptr(GFile) file = NULL;
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(GFileInputStream) stream = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	guint8 magic[4];
+	gsize got = 0;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+	if (self->thread_root != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Voice messages cannot be sent into a thread yet");
+		return FALSE;
+	}
+	if (duration_ms <= 0 || duration_ms > LATTICE_VOICE_MAX_DURATION_MS || n_waveform > LATTICE_VOICE_WAVEFORM_MAX ||
+	    (waveform == NULL && n_waveform > 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid voice message duration or waveform");
+		return FALSE;
+	}
+	for (i = 0; i < n_waveform; i++)
+		if (waveform[i] > LATTICE_VOICE_WAVEFORM_MAX)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "waveform samples are 0..1024");
+			return FALSE;
+		}
+	file = g_file_new_for_path(path);
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
+	                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, error);
+	if (info == NULL)
+		return FALSE;
+	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
+		return FALSE;
+	}
+	/* an Ogg stream, nothing else, goes out as a voice message */
+	stream = g_file_read(file, NULL, error);
+	if (stream == NULL)
+		return FALSE;
+	if (!g_input_stream_read_all(G_INPUT_STREAM(stream), magic, sizeof magic, &got, NULL, error))
+		return FALSE;
+	if (got != sizeof magic || memcmp(magic, "OggS", 4) != 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a voice message must be an Ogg recording");
+		return FALSE;
+	}
+	if (self->upload_limit > 0 &&
+	    !lattice_media_check_upload_size((guint64)g_file_info_get_size(info), self->upload_limit, error))
+		return FALSE;
+
+	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	lattice_event_data_set_body(data, "Voice message", NULL);
+	lattice_event_data_set_media(data, NULL, "audio/ogg", (guint64)g_file_info_get_size(info), 0, 0, NULL);
+	lattice_event_data_set_voice(data, duration_ms, waveform, n_waveform);
+	return queue_message(self, data, path, error);
+}
+
+/**
  * lattice_chat_controller_send_sticker:
  * @self: a #LatticeChatController
  * @sticker: a sticker from a pack

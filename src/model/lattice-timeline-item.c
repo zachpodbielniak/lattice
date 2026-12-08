@@ -215,6 +215,10 @@ struct _LatticeTimelineItem
 	LatticeVerification      verification;
 	gchar                   *verification_detail;
 	LatticeLocation         *location;         /* LOCATION rows with a valid geo: URI */
+	gboolean                 voice;            /* an AUDIO row that is a voice message */
+	gint64                   audio_duration;   /* ms, 0 unknown */
+	guint16                 *waveform;         /* voice: 0..1024 each */
+	guint                    n_waveform;
 	LatticePoll             *poll;             /* POLL rows, set by the model */
 };
 
@@ -287,6 +291,7 @@ lattice_timeline_item_finalize(
 	g_free(self->send_error);
 	g_free(self->verification_detail);
 	g_clear_object(&self->location);
+	g_free(self->waveform);
 	g_clear_object(&self->poll);
 	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
 }
@@ -731,6 +736,20 @@ lattice_timeline_item_load(
 	set_string(&self->media_blurhash, lattice_blurhash_is_valid(data->media_blurhash) ? data->media_blurhash : NULL);
 	self->encrypted = data->encrypted;
 	self->verification = data->verification;
+	/* voice messages: the waveform was clamped when the data was made */
+	self->voice = data->voice && self->kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO;
+	self->audio_duration = MAX(data->audio_duration_ms, 0);
+	g_clear_pointer(&self->waveform, g_free);
+	self->n_waveform = 0;
+	if (self->voice && data->waveform != NULL && data->n_waveform > 0)
+	{
+		guint i;
+
+		self->n_waveform = MIN(data->n_waveform, (guint)LATTICE_VOICE_WAVEFORM_MAX);
+		self->waveform = g_new(guint16, self->n_waveform);
+		for (i = 0; i < self->n_waveform; i++)
+			self->waveform[i] = MIN(data->waveform[i], (guint16)LATTICE_VOICE_WAVEFORM_MAX);
+	}
 	set_string(&self->verification_detail, data->verification_detail);
 	/* a location is drawn only from a geo: URI that parses (untrusted) */
 	g_clear_object(&self->location);
@@ -840,6 +859,10 @@ lattice_timeline_item_redact(
 	g_clear_pointer(&self->media_mxc, g_free);
 	g_clear_pointer(&self->media_mimetype, g_free);
 	g_clear_pointer(&self->media_blurhash, g_free);
+	g_clear_pointer(&self->waveform, g_free);
+	self->n_waveform = 0;
+	self->voice = FALSE;
+	self->audio_duration = 0;
 	self->media_size = 0;
 	self->media_width = 0;
 	self->media_height = 0;
@@ -1529,6 +1552,56 @@ lattice_timeline_item_get_verification_detail(
 ){
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
 	return self->verification_detail;
+}
+
+/**
+ * lattice_timeline_item_get_is_voice:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: whether this AUDIO row is a voice message (MSC3245)
+ */
+gboolean
+lattice_timeline_item_get_is_voice(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
+	return self->voice;
+}
+
+/**
+ * lattice_timeline_item_get_audio_duration:
+ * @self: a #LatticeTimelineItem
+ *
+ * Returns: a voice message's duration in milliseconds, 0 when unknown
+ */
+gint64
+lattice_timeline_item_get_audio_duration(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), 0);
+	return self->audio_duration;
+}
+
+/**
+ * lattice_timeline_item_get_waveform:
+ * @self: a #LatticeTimelineItem
+ * @n_samples: (out): the number of samples
+ *
+ * A voice message's waveform (samples 0..1024, at most 1024 of them);
+ * fit it to a width with lattice_voice_waveform_resample().
+ *
+ * Returns: (transfer none) (array length=n_samples) (nullable): the
+ *   samples, %NULL when the message has none
+ */
+const guint16 *
+lattice_timeline_item_get_waveform(
+	LatticeTimelineItem *self,
+	guint               *n_samples
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	g_return_val_if_fail(n_samples != NULL, NULL);
+	*n_samples = self->n_waveform;
+	return self->waveform;
 }
 
 /**

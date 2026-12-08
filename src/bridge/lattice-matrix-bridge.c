@@ -2944,6 +2944,9 @@ attach_send(
 	self->sending_txn = g_strdup(a->data->txn_id);
 	if (a->data->kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
 		echo = matrix_room_send_sticker(rb->room, body, info, &error);
+	else if (a->data->voice)
+		echo = matrix_room_send_voice_message(rb->room, info, a->data->audio_duration_ms, a->data->waveform,
+		                                      a->data->n_waveform, NULL, &error);
 	else
 	{
 		/* the sniffed type decides: a renamed file is not an image */
@@ -3109,6 +3112,21 @@ on_prepared(
 	{
 		attach_fail(a, error);
 		return;
+	}
+	/* a voice message is an Ogg stream (checked again on what is sent) */
+	if (a->data->voice)
+	{
+		gsize len = 0;
+		const guint8 *d = g_bytes_get_data(a->upload->data, &len);
+
+		if (d == NULL || len < 4 || memcmp(d, "OggS", 4) != 0)
+		{
+			error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_INVALID, "a voice message must be Ogg");
+			attach_fail(a, error);
+			return;
+		}
+		g_free(a->upload->mimetype);
+		a->upload->mimetype = g_strdup("audio/ogg");
 	}
 
 	/* a sticker image this session already uploaded */

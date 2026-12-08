@@ -41,6 +41,17 @@ lattice_path_resolve_inside(
 	GError      **error
 );
 
+gchar *
+lattice_file_make_private_dir(
+	const gchar  *prefix,
+	GError      **error
+);
+
+void
+lattice_file_wipe_dir(
+	const gchar *dir
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_FILE_H */

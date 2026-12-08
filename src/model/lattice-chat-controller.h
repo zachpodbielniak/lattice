@@ -178,6 +178,16 @@ lattice_chat_controller_send_attachment(
 );
 
 gboolean
+lattice_chat_controller_send_voice(
+	LatticeChatController  *self,
+	const gchar            *path,
+	gint64                  duration_ms,
+	const guint16          *waveform,
+	guint                   n_waveform,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_send_sticker(
 	LatticeChatController  *self,
 	LatticeSticker         *sticker,

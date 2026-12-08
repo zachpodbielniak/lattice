@@ -41,7 +41,10 @@ $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) -MMD -MP -Itests \
 		-DLATTICE_TEST_FIXTURES='"$(CURDIR)/tests/fixtures"' -DLATTICE_SRCDIR='"$(CURDIR)"' \
 		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
-		$(LIB_PKG_LIBS) $(LDFLAGS_SAN)
+		$(LIB_PKG_LIBS) $(TEST_EXTRA_LIBS) -lm $(LDFLAGS_SAN)
+
+# test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
+$(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
 
 # The integration test (tests/integration/) is a pure liblattice consumer:
 # unlike the suites above it gets no matrix-glib include path, so only

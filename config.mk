@@ -179,17 +179,24 @@ GTK ?= $(shell pkg-config --exists $(GTK_PKG_DEPS) 2>/dev/null && echo 1 || echo
 TUI_PKG_DEPS = ncursesw
 TUI ?= $(shell pkg-config --exists $(TUI_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
-# GST=0|1  the GTK frontend's "Scan with camera" (GStreamer: a camera
-#          source into an appsink; frames are decoded by liblattice, or by
-#          gst-plugins-bad's `zbar` element in binary mode when it is
-#          installed).  Needs GTK=1; auto-detected.  Without it the
-#          verification dialog offers "Scan from image file" only.
+# GST=0|1  GStreamer in the binary: the GTK frontend's "Scan with camera"
+#          (a camera source into an appsink; frames are decoded by
+#          liblattice, or by gst-plugins-bad's `zbar` element in binary
+#          mode when it is installed) and voice messages in both
+#          frontends (recording: autoaudiosrc -> opusenc -> oggmux with a
+#          level element for the waveform; playback with playbin in the
+#          terminal, GtkMediaFile in GTK).  Needs GTK=1 or TUI=1;
+#          auto-detected.  Without it the verification dialog offers
+#          "Scan from image file" only and voice messages are shown but
+#          not recorded (nor played in the terminal).
 GST_PKG_DEPS = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
-ifeq ($(GTK),1)
+ifneq ($(GTK)$(TUI),00)
     GST ?= $(shell pkg-config --exists $(GST_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 else
     GST := 0
 endif
+# tests that drive the recording pipeline from audiotestsrc (test-voice)
+GST_TEST_LIBS := $(if $(filter 1,$(GST)),$(shell pkg-config --libs gstreamer-1.0 2>/dev/null))
 
 # The GTK composer's spell checking (libspelling-1, on a GtkSourceBuffer):
 # with SPELL=1, GTK=1 and libspelling installed.

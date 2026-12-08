@@ -56,6 +56,7 @@
 #include "model/lattice-chat-controller.h"
 #include "model/lattice-demo-source.h"
 #include "media/lattice-media.h"
+#include "media/lattice-voice.h"
 #include "security/lattice-qr.h"
 #include "security/lattice-device.h"
 #include "security/lattice-verification-session.h"

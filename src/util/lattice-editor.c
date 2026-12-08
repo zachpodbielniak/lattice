@@ -87,58 +87,14 @@ typedef struct
 	gchar *path;
 } Draft;
 
-/* Overwrites a regular file with zeros, syncs it and removes it. */
-static void
-wipe_file(
-	const gchar *path
-){
-	gint fd;
-	struct stat st;
-	gchar zeros[4096];
-	off_t done;
-
-	fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
-	if (fd >= 0)
-	{
-		if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode))
-		{
-			memset(zeros, 0, sizeof zeros);
-			for (done = 0; done < st.st_size;)
-			{
-				ssize_t n = write(fd, zeros, (size_t)MIN((off_t)sizeof zeros, st.st_size - done));
-
-				if (n <= 0)
-					break;
-				done += n;
-			}
-			(void)fsync(fd);
-		}
-		close(fd);
-	}
-	(void)unlink(path);
-}
-
 /* Wipes everything in the draft's directory, then the directory. */
 static void
 draft_free(
 	Draft *draft
 ){
-	g_autoptr(GDir) dir = NULL;
-	const gchar *name;
-
 	if (draft == NULL)
 		return;
-	if (draft->dir != NULL && (dir = g_dir_open(draft->dir, 0, NULL)) != NULL)
-	{
-		while ((name = g_dir_read_name(dir)) != NULL)
-		{
-			g_autofree gchar *path = g_build_filename(draft->dir, name, NULL);
-
-			wipe_file(path);
-		}
-	}
-	if (draft->dir != NULL)
-		(void)rmdir(draft->dir);
+	lattice_file_wipe_dir(draft->dir);
 	g_free(draft->dir);
 	g_free(draft->path);
 	g_free(draft);
@@ -153,25 +109,14 @@ draft_new(
 	GError      **error
 ){
 	g_autoptr(Draft) draft = NULL;
-	g_autofree gchar *template = NULL;
-	const gchar *base;
 	gint fd;
 	gsize len;
 	gsize done;
 
 	draft = g_new0(Draft, 1);
-	base = g_get_user_runtime_dir();
-	if (base == NULL || !g_file_test(base, G_FILE_TEST_IS_DIR))
-		base = g_get_tmp_dir();
-	template = g_build_filename(base, "lattice-edit-XXXXXX", NULL);
-	if (mkdtemp(template) == NULL)
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "cannot make a private directory for the draft: %s",
-		            g_strerror(errno));
+	draft->dir = lattice_file_make_private_dir("lattice-edit", error);
+	if (draft->dir == NULL)
 		return NULL;
-	}
-	draft->dir = g_steal_pointer(&template);
-	(void)chmod(draft->dir, 0700);
 	draft->path = g_build_filename(draft->dir, DRAFT_NAME, NULL);
 	fd = open(draft->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0)

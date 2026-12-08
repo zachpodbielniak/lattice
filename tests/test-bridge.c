@@ -752,6 +752,105 @@ test_attachment_stripped(void)
 	fixture_clear(&f);
 }
 
+/*
+ * A voice message: an Ogg recording uploaded as audio/ogg and sent with the
+ * MSC3245 marker, the MSC1767 audio block (duration, waveform) and
+ * info.duration; the local echo is a voice row; encrypted rooms send it
+ * encrypted; non-Ogg files and bad lengths or waveforms are refused before
+ * anything is queued.
+ */
+static void
+test_voice_message(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *not_ogg = NULL;
+	const guint16 waveform[] = { 0, 256, 1024, 512, 128 };
+	const guint16 too_loud[] = { 0, 2000 };
+	const MockRequest *upload;
+	JsonObject *body;
+	JsonArray *wave;
+	const guint16 *shown;
+	guint n = 0;
+	guint before;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = g_build_filename(g_get_tmp_dir(), "voice.ogg", NULL);
+	g_assert_true(g_file_set_contents(path, "OggS\0\2fake opus pages", 22, NULL));
+	not_ogg = g_build_filename(g_get_tmp_dir(), "voice.wav", NULL);
+	g_assert_true(g_file_set_contents(not_ogg, "RIFF....WAVE", -1, NULL));
+
+	/* refusals first: nothing queued, nothing uploaded */
+	before = g_list_model_get_n_items(G_LIST_MODEL(lattice_chat_controller_get_timeline(controller)));
+	g_assert_false(lattice_chat_controller_send_voice(controller, not_ogg, 3000, NULL, 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_voice(controller, path, 0, NULL, 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_voice(controller, path, LATTICE_VOICE_MAX_DURATION_MS + 1, NULL, 0,
+	                                                  &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_send_voice(controller, path, 3000, too_loud, 2, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(lattice_chat_controller_get_timeline(controller))), ==,
+	                 before);
+	g_assert_cmpuint(f.th->uploads, ==, 0);
+
+	/* the voice message */
+	g_assert_true(lattice_chat_controller_send_voice(controller, path, 12345, waveform, G_N_ELEMENTS(waveform),
+	                                                 &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(f.th->uploads == 1);
+	upload = mock_homeserver_last(f.th->mock, "/_matrix/media/v3/upload");
+	g_assert_cmpstr(upload->content_type, ==, "audio/ogg");
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 1);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.audio");
+	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/up1");
+	g_assert_true(json_object_has_member(body, "org.matrix.msc3245.voice"));
+	g_assert_cmpint(json_object_get_int_member(json_object_get_object_member(body, "info"), "duration"), ==, 12345);
+	g_assert_cmpstr(json_object_get_string_member(json_object_get_object_member(body, "info"), "mimetype"), ==,
+	                "audio/ogg");
+	wave = json_object_get_array_member(json_object_get_object_member(body, "org.matrix.msc1767.audio"),
+	                                    "waveform");
+	g_assert_cmpuint(json_array_get_length(wave), ==, 5);
+	g_assert_cmpint(json_array_get_int_element(wave, 2), ==, 1024);
+
+	/* the row is a voice message with its waveform */
+	{
+		GListModel *items = G_LIST_MODEL(lattice_chat_controller_get_timeline(controller));
+		g_autoptr(LatticeTimelineItem) last = g_list_model_get_item(items, g_list_model_get_n_items(items) - 1);
+
+		g_assert_cmpint(lattice_timeline_item_get_kind(last), ==, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+		g_assert_true(lattice_timeline_item_get_is_voice(last));
+		g_assert_cmpint(lattice_timeline_item_get_audio_duration(last), ==, 12345);
+		shown = lattice_timeline_item_get_waveform(last, &n);
+		g_assert_cmpuint(n, ==, 5);
+		g_assert_cmpuint(shown[3], ==, 512);
+	}
+
+	/* an encrypted room: the upload is ciphertext, the event m.room.encrypted */
+	controller = lattice_app_get_chat_controller(f.app, ENC_ROOM);
+	g_assert_true(lattice_chat_controller_send_voice(controller, path, 2000, waveform, G_N_ELEMENTS(waveform),
+	                                                 &error));
+	TH_WAIT_UNTIL(f.th->uploads == 2);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/m.room.encrypted/") == 1);
+	g_assert_null(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/")->body,
+	                     "msc3245"));
+	g_assert_null(lattice_chat_controller_get_last_failed(controller));
+	g_unlink(path);
+	g_unlink(not_ogg);
+	fixture_clear(&f);
+}
+
 /* ── reading and typing ──────────────────────────────────────────────── */
 
 static void
@@ -1142,6 +1241,7 @@ main(
 	g_test_add_func("/bridge/failed-send", test_failed_send);
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
+	g_test_add_func("/bridge/voice-message", test_voice_message);
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
 	g_test_add_func("/bridge/notifications", test_notifications);
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);

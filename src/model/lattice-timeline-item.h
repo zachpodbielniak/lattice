@@ -207,6 +207,22 @@ lattice_timeline_item_get_verification_detail(
 	LatticeTimelineItem *self
 );
 
+gboolean
+lattice_timeline_item_get_is_voice(
+	LatticeTimelineItem *self
+);
+
+gint64
+lattice_timeline_item_get_audio_duration(
+	LatticeTimelineItem *self
+);
+
+const guint16 *
+lattice_timeline_item_get_waveform(
+	LatticeTimelineItem *self,
+	guint               *n_samples
+);
+
 LatticeLocation *
 lattice_timeline_item_get_location(
 	LatticeTimelineItem *self
