@@ -415,8 +415,6 @@ screenshot_tick(
 
 	self = LATTICE_GTK_BACKEND(user_data);
 	path = g_getenv("LATTICE_SCREENSHOT");
-	lattice_gtk_call_report(self);
-	send_report(self);
 	w = gtk_widget_get_width(self->window);
 	h = gtk_widget_get_height(self->window);
 	paintable = gtk_widget_paintable_new(self->window);
@@ -424,13 +422,27 @@ screenshot_tick(
 	gdk_paintable_snapshot(paintable, snapshot, w, h);
 	node = gtk_snapshot_free_to_node(snapshot);
 	renderer = gtk_native_get_renderer(GTK_NATIVE(self->window));
-	if (node != NULL && renderer != NULL)
+	g_object_unref(paintable);
+
+	/* nothing drawn yet (a frame still pending, e.g. a call whose media
+	 * stack starts on first use): try again shortly rather than quitting
+	 * without a picture and without a word (a flaky gui-smoke) */
+	if ((node == NULL || renderer == NULL || w <= 0 || h <= 0) && self->screenshot_tries < 20)
+	{
+		self->screenshot_tries++;
+		g_timeout_add(250, screenshot_tick, self);
+		return G_SOURCE_REMOVE;
+	}
+	lattice_gtk_call_report(self);
+	send_report(self);
+	if (node == NULL || renderer == NULL)
+		g_printerr("lattice: nothing was drawn; no screenshot at %s\n", path);
+	else
 	{
 		texture = gsk_renderer_render_texture(renderer, node, &GRAPHENE_RECT_INIT(0, 0, w, h));
 		if (!gdk_texture_save_to_png(texture, path))
 			g_printerr("lattice: could not write %s\n", path);
 	}
-	g_object_unref(paintable);
 	g_application_quit(G_APPLICATION(self->adw_app));
 	return G_SOURCE_REMOVE;
 }

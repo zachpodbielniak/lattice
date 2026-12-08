@@ -124,6 +124,7 @@ struct _LatticeGtkBackend
 
 	/* make gui-smoke (headless only) */
 	gboolean             smoke;
+	guint                screenshot_tries;  /* screenshot_tick() retries while nothing is drawn */
 	gboolean             smoke_failed;
 	gint64               smoke_deadline;
 	gint64               smoke_seen;       /* when the rooms appeared */
