@@ -437,6 +437,117 @@ test_send_receive_policy(void)
 	e2_server_free(server);
 }
 
+/*
+ * Exporting a live encrypted room: the gate, then JSON with each event as
+ * received (m.room.encrypted ciphertext) and the decrypted event beside
+ * it, and an org file with the plaintext under its warning.
+ */
+static void
+test_export_live(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(LatticeExportOptions) options = NULL;
+	g_autoptr(JsonParser) parser = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *org = NULL;
+	g_autofree gchar *text = NULL;
+	GAsyncResult *result = NULL;
+	LatticeRoom *room;
+	JsonArray *events;
+	Party *alice;
+	Party *bob;
+	guint n = 0;
+	guint i;
+	gboolean found = FALSE;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(bob->security, TH_ALICE)) == 1);
+	controller = party_controller(bob, E2_ROOM);
+	lattice_chat_controller_accept_unverified(controller);
+	if (!lattice_chat_controller_send_text(controller, "export me", NULL, &error))
+	{
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+		g_clear_error(&error);
+		lattice_chat_controller_accept_unverified(controller);
+		g_assert_true(lattice_chat_controller_send_text(controller, "export me", NULL, &error));
+	}
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(find_body(alice, E2_ROOM, "export me") != NULL);
+
+	room = lattice_account_get_room(alice->account, E2_ROOM);
+	g_assert_nonnull(room);
+	dir = g_dir_make_tmp("lattice-export-XXXXXX", &error);
+	g_assert_no_error(error);
+	path = g_build_filename(dir, "room.json", NULL);
+
+	/* the plaintext gate */
+	lattice_room_export_async(room, LATTICE_EXPORT_FORMAT_JSON, path, NULL, NULL, op_done, &result);
+	mock_await(&result);
+	g_assert_false(lattice_room_export_finish(room, result, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+
+	options = lattice_export_options_new();
+	lattice_export_options_set_confirmed(options, TRUE);
+	lattice_room_export_async(room, LATTICE_EXPORT_FORMAT_JSON, path, options, NULL, op_done, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_export_finish(room, result, &n, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_cmpuint(n, >, 0);
+
+	parser = json_parser_new();
+	g_assert_true(json_parser_load_from_file(parser, path, &error));
+	g_assert_no_error(error);
+	events = json_object_get_array_member(json_node_get_object(json_parser_get_root(parser)), "events");
+	for (i = 0; i < json_array_get_length(events); i++)
+	{
+		JsonObject *ev = json_array_get_object_element(events, i);
+		JsonObject *dec;
+
+		if (g_strcmp0(json_object_get_string_member_with_default(ev, "type", ""), "m.room.encrypted") != 0 ||
+		    !json_object_has_member(ev, "decrypted"))
+			continue;
+		dec = json_object_get_object_member(ev, "decrypted");
+		if (g_strcmp0(json_object_get_string_member_with_default(json_object_get_object_member(dec, "content"),
+		                                                          "body", ""), "export me") == 0)
+		{
+			/* as received: ciphertext, no plaintext beside the decrypted copy */
+			g_assert_true(json_object_has_member(json_object_get_object_member(ev, "content"), "ciphertext"));
+			g_assert_false(json_object_has_member(ev, "lattice_synthesized"));
+			found = TRUE;
+		}
+	}
+	g_assert_true(found);
+
+	/* org: the plaintext, under the warning */
+	org = g_build_filename(dir, "room.org", NULL);
+	lattice_room_export_async(room, LATTICE_EXPORT_FORMAT_ORG, org, options, NULL, op_done, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_export_finish(room, result, NULL, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_true(g_file_get_contents(org, &text, NULL, NULL));
+	g_assert_nonnull(strstr(text, "# WARNING: "));
+	g_assert_nonnull(strstr(text, "\nexport me\n"));
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 /* A key that arrives after its message: the row re-renders in place. */
 static void
 test_late_key_rerender(void)
@@ -1074,6 +1185,113 @@ test_qr(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 }
 
+/*
+ * QR verification end to end: alice shows the code, its modules are drawn
+ * into grayscale pixels and read back with the zbar decoder (binary mode),
+ * and bob hands the bytes to lattice_verification_session_scan_qr().
+ */
+static void
+test_qr_scan(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeVerificationSession) outgoing = NULL;
+	g_autoptr(LatticeVerificationSession) incoming = NULL;
+	g_autoptr(GBytes) modules = NULL;
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree guint8 *px = NULL;
+	const guint8 *m;
+	guint width;
+	guint side;
+	guint x;
+	guint y;
+	Party *alice;
+	Party *bob;
+
+	if (!lattice_qr_is_supported() || !lattice_qr_can_decode())
+	{
+		g_test_skip("built without libqrencode or zbar");
+		return;
+	}
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new("all");
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	/* a QR code carries both sides' cross-signing keys: set them up */
+	{
+		Party *who[2];
+		guint i;
+
+		who[0] = alice;
+		who[1] = bob;
+		for (i = 0; i < 2; i++)
+		{
+			GAsyncResult *result = NULL;
+			gchar *key;
+
+			TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(who[i]->security) ==
+			              LATTICE_CROSS_SIGNING_NOT_SET_UP);
+			lattice_security_center_setup_recovery_async(who[i]->security, NULL, FALSE, NULL, op_done, &result);
+			mock_await(&result);
+			key = lattice_security_center_setup_recovery_finish(who[i]->security, result, &error);
+			g_assert_no_error(error);
+			lattice_secret_free(key);
+			g_object_unref(result);
+		}
+	}
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(bob->security, TH_ALICE)) == 1);
+	g_signal_connect(bob->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+	outgoing = lattice_security_center_verify_device(alice->security, TH_BOB, "BOB2", &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(incoming != NULL);
+	g_assert_true(lattice_verification_session_accept(incoming, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_READY &&
+	              lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_READY);
+	g_assert_true(lattice_verification_session_can_show_qr(outgoing));
+	g_assert_true(lattice_verification_session_can_scan_qr(incoming));
+
+	/* alice's code, drawn 3 px per module with a 4-module quiet zone */
+	modules = lattice_verification_session_get_qr_modules(outgoing, &width, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(modules);
+	m = g_bytes_get_data(modules, NULL);
+	side = (width + 8) * 3;
+	px = g_malloc(side * side);
+	memset(px, 255, side * side);
+	for (y = 0; y < side; y++)
+		for (x = 0; x < side; x++)
+		{
+			guint mx = x / 3;
+			guint my = y / 3;
+
+			if (mx >= 4 && my >= 4 && mx < 4 + width && my < 4 + width && m[(my - 4) * width + (mx - 4)] != 0)
+				px[y * side + x] = 0;
+		}
+	payload = lattice_qr_decode_gray(px, (gsize)side * side, side, side, side, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(payload);
+	g_assert_cmpmem(g_bytes_get_data(payload, NULL), 6, "MATRIX", 6);
+
+	/* bob scans: alice is asked whether bob reported success */
+	g_assert_true(lattice_verification_session_scan_qr(incoming, payload, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_RECIPROCATED);
+	g_assert_true(lattice_verification_session_confirm_reciprocation(outgoing, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_DONE &&
+	              lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_DONE);
+
+	party_free(alice);
+	party_free(bob);
+	e2_server_free(server);
+}
+
 /* ── SSO identity providers ──────────────────────────────────────────── */
 
 static void
@@ -1235,6 +1453,8 @@ main(
 	g_test_add_func("/e2ee/encrypted-media", test_encrypted_media);
 	g_test_add_func("/e2ee/decode-negative", test_decode_negative);
 	g_test_add_func("/e2ee/qr", test_qr);
+	g_test_add_func("/e2ee/qr-scan", test_qr_scan);
+	g_test_add_func("/e2ee/export-live", test_export_live);
 	g_test_add_func("/e2ee/identity-providers", test_identity_providers);
 	g_test_add_func("/e2ee/demo-security", test_demo_security);
 	return g_test_run();

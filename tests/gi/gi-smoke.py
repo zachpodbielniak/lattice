@@ -8,6 +8,7 @@
 # No display is used.
 
 import gi
+import os
 gi.require_version("Lattice","1.0")
 from gi.repository import Lattice
 c = Lattice.Config.new()
@@ -154,6 +155,43 @@ if Lattice.qr_is_supported():
     modules, width = Lattice.qr_encode(GLib.Bytes.new(b"MATRIX qr from gi"))
     print("qr:", width, modules.get_size())
     assert modules.get_size() == width * width
+    if Lattice.qr_can_decode():
+        # draw the modules as a PGM (4 px each, 4-module quiet zone) and read it back
+        m = modules.get_data()
+        side = (width + 8) * 4
+        rows = bytearray()
+        for y in range(side):
+            for x in range(side):
+                mx, my = x // 4 - 4, y // 4 - 4
+                dark = 0 <= mx < width and 0 <= my < width and m[my * width + mx] == 1
+                rows.append(0 if dark else 255)
+        pgm = b"P5\n%d %d\n255\n" % (side, side) + bytes(rows)
+        payload = Lattice.qr_decode_image(pgm)
+        print("qr-decode:", payload.get_data())
+        assert payload.get_data() == b"MATRIX qr from gi"
+        got = Lattice.qr_payload_from_scanner("QR-Code", GLib.Bytes.new(b"MATRIX x"))
+        assert got.get_data() == b"MATRIX x"
+# chat export: options, argument parsing, the plaintext gate (an encrypted demo room)
+opts = Lattice.ExportOptions.new()
+opts.set_include_media(True)
+assert opts.get_include_media() and opts.get_include_state() and not opts.get_confirmed()
+parsed, fmt, path = Lattice.export_parse_arguments("json ~/out.json --no-state")
+assert fmt == Lattice.ExportFormat.JSON and path == "~/out.json" and not parsed.get_include_state()
+room = app.get_room("!dm-alice:lattice.demo")
+assert room.export_needs_confirmation()
+print("export:", Lattice.export_format_get_extension(fmt), room.export_suggest_filename(Lattice.ExportFormat.ORG)[:10])
+loop = GLib.MainLoop()
+outcome = {}
+def on_exported(src, res):
+    try:
+        src.export_finish(res)
+        outcome["ok"] = True
+    except GLib.Error as e:
+        outcome["code"] = e.code
+    loop.quit()
+room.export_async(Lattice.ExportFormat.ORG, os.path.join(os.environ["HOME"], "x.org"), None, None, on_exported)
+loop.run()
+assert outcome.get("code") == Lattice.Error.NEEDS_CONFIRMATION, outcome
 idps = Lattice.identity_providers_parse('{"flows":[{"type":"m.login.sso","identity_providers":[{"id":"gl","name":"GitLab"}]}]}')
 print("idps:", [(i.get_id(), i.get_name()) for i in idps])
 assert idps.get_n_items() == 1

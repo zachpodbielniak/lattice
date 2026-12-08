@@ -2834,8 +2834,8 @@ on_nick_done(
 /*
  * on_room_command:
  *
- * LatticeChatController::room-command: everything but `directory`, which
- * the frontend draws.  Identifiers are validated by matrix-glib before
+ * LatticeChatController::room-command: everything but `directory` and
+ * `export`, which the frontend draws and runs.  Identifiers are validated by matrix-glib before
  * any request; failures come back as LatticeAccount::action-failed.
  */
 static gboolean
@@ -2853,7 +2853,7 @@ on_room_command(
 	CommandData *c;
 
 	self = LATTICE_MATRIX_BRIDGE(user_data);
-	if (g_strcmp0(command, "directory") == 0 || self->client == NULL)
+	if (g_strcmp0(command, "directory") == 0 || g_strcmp0(command, "export") == 0 || self->client == NULL)
 		return FALSE;
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
 	words = g_strsplit(argument != NULL ? argument : "", " ", 2);

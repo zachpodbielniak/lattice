@@ -600,6 +600,7 @@ lattice_demo_source_get_room(
 		return NULL;
 	room = lattice_room_new_offline_internal(data->room_id, data->name, data->canonical_alias, data->topic,
 	                                         data->flags, g_hash_table_lookup(self->members, room_id));
+	lattice_room_set_offline_source_internal(room, lattice_demo_source_get_timeline(self, room_id), self);
 	g_hash_table_insert(self->details, g_strdup(room_id), room);
 	return room;
 }

@@ -72,6 +72,7 @@ LIB_SOURCES = \
 	src/account/lattice-loopback.c \
 	src/account/lattice-account.c \
 	src/account/lattice-account-manager.c \
+	src/export/lattice-export.c \
 	src/bridge/lattice-event-convert.c \
 	src/bridge/lattice-matrix-bridge.c
 
@@ -123,7 +124,8 @@ PUBLIC_HEADERS = \
 	src/account/lattice-homeserver.h \
 	src/account/lattice-room.h \
 	src/account/lattice-account.h \
-	src/account/lattice-account-manager.h
+	src/account/lattice-account-manager.h \
+	src/export/lattice-export.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
                     $(OUTDIR)/lattice-tallow-host.h
@@ -380,6 +382,8 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-media.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_EXPORT=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-export.png $(BIN_TARGET) --demo
 	@rm -f $(SHOT_CONFIG)
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
@@ -392,8 +396,9 @@ screenshots: $(BIN_TARGET)
 # The terminal frontend, driven in a private tmux server (tmux -L, its own
 # socket; never the user's): the demo must draw its rooms and rows, a
 # typed message must appear, and the settings overlay (every schema
-# option), the room info overlay and /directory must draw.  Opt-in: needs
-# tmux.
+# option), the room info overlay and /directory must draw, and /export
+# must ask before writing the encrypted room's plaintext, then write a
+# 0600 file.  Opt-in: needs tmux.
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
@@ -407,10 +412,14 @@ tui-smoke: $(BIN_TARGET)
 		--expect 'Members (6)' --expect 'needs a signed-in account' \
 		--keys 'Escape Escape E' --expect 'Security & Privacy' --expect 'Sessions (3)' \
 		--keys 'Escape V' --expect 'they match' --expect 'Horse' \
+		--keys 'Escape Escape i' --text '/export org ~/smoke-export.org' --keys 'Enter' \
+		--expect 'Export an encrypted room' --keys 'y' --expect 'events written' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
+	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
+		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
 	@echo "tui-smoke: passed"
 	@rm -rf $(SMOKE_TMP)
 

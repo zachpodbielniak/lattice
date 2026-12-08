@@ -119,6 +119,7 @@ static const struct
 	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
 	{ "dm", BUILTIN_ROOM_ARG, "Start a direct chat: /dm @user:server" },
 	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
+	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
 };
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
@@ -311,13 +312,15 @@ lattice_chat_controller_class_init(
 	 * @self: the controller
 	 * @command: the command without its slash (`join`, `leave`, `invite`,
 	 *   `kick`, `ban`, `unban`, `topic`, `nick`, `createroom`, `dm`,
-	 *   `directory`)
+	 *   `directory`, `export`)
 	 * @argument: what followed it, trimmed (possibly empty)
 	 *
 	 * A room or account command was typed.  The sync bridge runs the ones
 	 * that talk to the server (errors arrive as
 	 * #LatticeAccount::action-failed); a frontend handles `directory`
-	 * (opening its room directory with @argument as the search).  A
+	 * (opening its room directory with @argument as the search) and
+	 * `export` (lattice_export_parse_arguments(), then
+	 * lattice_room_export_async() after asking about plaintext).  A
 	 * handler returns %TRUE when it took the command; with none, the
 	 * command fails with %LATTICE_ERROR_NOT_SUPPORTED.
 	 *
@@ -1035,8 +1038,9 @@ lattice_chat_controller_send_text(
 				            "/%s needs a signed-in account", name);
 				return FALSE;
 			}
-			/* the frontend draws the directory itself; the rest wait on the server */
-			if (feedback != NULL && g_strcmp0(name, "directory") != 0)
+			/* the frontend draws the directory and runs exports itself; the
+			 * rest wait on the server */
+			if (feedback != NULL && g_strcmp0(name, "directory") != 0 && g_strcmp0(name, "export") != 0)
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}

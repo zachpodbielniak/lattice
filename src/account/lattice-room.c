@@ -143,6 +143,8 @@ struct _LatticeRoom
 	gchar          *off_alias;
 	gchar          *off_topic;
 	LatticeRoomFlags off_flags;
+	LatticeTimelineModel *off_timeline;  /* ref: what an export reads */
+	LatticeDemoSource    *off_demo;      /* weak: the demo's media */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeRoom, lattice_room, G_TYPE_OBJECT)
@@ -191,6 +193,10 @@ lattice_room_dispose(
 	if (self->account != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(self->account), (gpointer *)&self->account);
 	self->account = NULL;
+	if (self->off_demo != NULL)
+		g_object_remove_weak_pointer(G_OBJECT(self->off_demo), (gpointer *)&self->off_demo);
+	self->off_demo = NULL;
+	g_clear_object(&self->off_timeline);
 	g_clear_object(&self->room);
 	g_clear_object(&self->members);
 	G_OBJECT_CLASS(lattice_room_parent_class)->dispose(object);
@@ -453,6 +459,49 @@ lattice_room_get_matrix_room_internal(
 	LatticeRoom *self
 ){
 	return self->room;
+}
+
+/* The signed-in account the room belongs to; NULL for an offline room. */
+LatticeAccount *
+lattice_room_get_account_internal(
+	LatticeRoom *self
+){
+	return self->account;
+}
+
+/*
+ * lattice_room_set_offline_source_internal:
+ *
+ * Where an offline (demo) room's history and media come from, for
+ * lattice_room_export_async(): the timeline is held, the demo source
+ * only watched (it owns the room).
+ */
+void
+lattice_room_set_offline_source_internal(
+	LatticeRoom          *self,
+	LatticeTimelineModel *timeline,
+	LatticeDemoSource    *demo
+){
+	g_set_object(&self->off_timeline, timeline);
+	if (self->off_demo != NULL)
+		g_object_remove_weak_pointer(G_OBJECT(self->off_demo), (gpointer *)&self->off_demo);
+	self->off_demo = demo;
+	if (demo != NULL)
+		g_object_add_weak_pointer(G_OBJECT(demo), (gpointer *)&self->off_demo);
+}
+
+LatticeTimelineModel *
+lattice_room_get_offline_timeline_internal(
+	LatticeRoom *self
+){
+	return self->off_timeline;
+}
+
+LatticeDemoSource *
+lattice_room_get_offline_demo_internal(
+	LatticeRoom *self
+){
+	return self->off_demo;
 }
 
 /*
