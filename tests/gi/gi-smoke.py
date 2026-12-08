@@ -267,3 +267,17 @@ except GLib.Error as e:
 live = app.get_live_locations(Lattice.DEMO_ROOM_ID)
 assert live.get_n_items() >= 1 and live.get_item(0).get_location() is not None
 print("polls:", poll.dup_summary(), loc.format_coordinates())
+
+# calls: the demo's call room (no media, no device), the summary and
+# participants, device lists (GListModels), the encryption gate and commands
+call = app.get_call(Lattice.DEMO_CALL_ROOM_ID)
+assert call is not None and call.get_ongoing() and call.get_available()
+assert call.get_participants().get_n_items() == 3
+assert call.get_participants().get_item(0).get_display_name() == "Alice Chen"
+assert call.get_microphones().get_n_items() == 2 and call.get_cameras().get_item(0).get_selected()
+assert call.check_join()
+assert Lattice.Call.is_command("hangup") and not Lattice.Call.is_command("leave")
+assert app.get_call("!gtk:lattice.demo") is None
+assert app.demo_ring("!dm-alice:lattice.demo") and app.get_call("!dm-alice:lattice.demo").get_ringing()
+assert app.get_call("!dm-alice:lattice.demo").decline()
+print("calls:", call.dup_summary(), "|", call.get_encryption_label(), "| supported:", Lattice.Call.is_supported())

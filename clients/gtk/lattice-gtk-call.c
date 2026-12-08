@@ -34,8 +34,6 @@
 
 #include "lattice-gtk-private.h"
 
-#include <math.h>
-
 /* One tile of the grid. */
 typedef struct
 {
@@ -371,9 +369,10 @@ rebuild_grid(
 		return;
 	list = lattice_call_get_participants(view->call);
 	n = g_list_model_get_n_items(list);
-	columns = (n <= 1) ? 1 : (guint)ceil(sqrt((gdouble)n));
-	if (n == 2)
-		columns = 2;
+	/* the smallest square that holds everyone: 1, 2x2, 3x3, ... (two side by side) */
+	columns = 1;
+	while (columns * columns < n)
+		columns++;
 	for (i = 0; i < n; i++)
 	{
 		g_autoptr(LatticeCallParticipant) p = g_list_model_get_item(list, i);
