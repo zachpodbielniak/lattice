@@ -857,6 +857,104 @@ lattice_web_render_timeline(
 	return finish(pane);
 }
 
+/* ── composer completion ─────────────────────────────────────────────── */
+
+/**
+ * lattice_web_completion_items:
+ * @self: the backend
+ * @room_id: the room
+ * @thread: (nullable): the thread the composer replies in
+ * @text: the composer's text
+ * @cursor: the cursor, in characters
+ *
+ * The library's candidates for the trigger at @cursor (/command, @user,
+ * #room, :emoji), configured as the terminal's composer is: the
+ * controller's commands (built-ins and plugins), the room's members, the
+ * account's rooms, emoji when composer.emoji_completion is on.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeCompletionItem
+ */
+GListModel *
+lattice_web_completion_items(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *text,
+	gint               cursor
+){
+	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
+	LatticeChatController *controller;
+
+	controller = (thread != NULL) ? lattice_app_get_thread_controller(self->app, room_id, thread)
+	                              : lattice_app_get_chat_controller(self->app, room_id);
+	if (controller != NULL)
+		lattice_chat_controller_update_completion(controller, completion);
+	lattice_composer_completion_set_members(completion, lattice_app_get_members(self->app, room_id));
+	if (self->rooms != NULL)
+		lattice_composer_completion_set_rooms(completion, G_LIST_MODEL(self->rooms));
+	lattice_composer_completion_set_emoji_enabled(completion,
+	                                              lattice_config_get_boolean(lattice_app_get_config(self->app),
+	                                                                         "composer.emoji_completion"));
+	return lattice_composer_completion_complete(completion, text, cursor, LATTICE_WEB_MAX_COMPLETIONS);
+}
+
+/**
+ * lattice_web_render_completion:
+ * @self: the backend
+ * @room_id: (nullable): the room
+ * @thread: (nullable): the thread
+ * @text: (nullable): the composer's text
+ * @cursor: the cursor, in characters
+ *
+ * The suggestion list above the composer (#completion): one button per
+ * candidate, its label and detail, posting /complete/apply with its
+ * position.  Empty (but present, so it can be swapped) when nothing is
+ * being completed.
+ *
+ * Returns: (transfer full): the HTML
+ */
+gchar *
+lattice_web_render_completion(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *text,
+	gint               cursor
+){
+	HtmxDiv *box;
+	g_autoptr(GListModel) items = NULL;
+	guint n;
+	guint i;
+
+	box = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(box), "completion");
+	dress(box, "completion", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "role", "listbox");
+	htmx_element_set_attribute(HTMX_ELEMENT(box), "aria-label", "Suggestions");
+	if (room_id == NULL || text == NULL)
+		return finish(box);
+	items = lattice_web_completion_items(self, room_id, thread, text, cursor);
+	n = (items != NULL) ? g_list_model_get_n_items(items) : 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeCompletionItem) item = g_list_model_get_item(items, i);
+		g_autofree gchar *index = g_strdup_printf("%u", i);
+		g_autofree gchar *vals = vals_json(room_id, NULL, index);
+		const gchar *detail = lattice_completion_item_get_detail(item);
+		HtmxButton *button;
+
+		button = action_button(lattice_completion_item_get_label(item), i == 0 ? "suggestion first" : "suggestion",
+		                       "/complete/apply", vals, "#composer", detail);
+		htmx_element_set_attribute(HTMX_ELEMENT(button), "role", "option");
+		if (detail != NULL && *detail != '\0')
+		{
+			adopt(button, span("suggestion-detail dim", detail));
+		}
+		adopt(box, button);
+	}
+	return finish(box);
+}
+
 /* ── the composer ────────────────────────────────────────────────────── */
 
 /*
@@ -873,6 +971,31 @@ lattice_web_render_composer(
 	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
+){
+	return lattice_web_render_composer_at(self, room_id, thread, draft, notice, -1);
+}
+
+/**
+ * lattice_web_render_composer_at:
+ * @self: the backend
+ * @room_id: (nullable): the room
+ * @thread: (nullable): the thread the composer replies in
+ * @draft: (nullable): the text
+ * @notice: (nullable): a plain-text line under the mode banner
+ * @cursor: where the script puts the cursor (characters), -1 for the end
+ *
+ * lattice_web_render_composer() with a cursor (after a completion).
+ *
+ * Returns: (transfer full): the HTML
+ */
+gchar *
+lattice_web_render_composer_at(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *draft,
+	const gchar       *notice,
+	gint               cursor
 ){
 	HtmxForm *form;
 	HtmxTextarea *text;
@@ -915,6 +1038,16 @@ lattice_web_render_composer(
 	if (notice != NULL)
 		adopt(form, dress(htmx_div_new(), "composer-notice", notice));
 
+	/* suggestions, filled by GET /complete as the user types */
+	{
+		g_autofree gchar *box = lattice_web_render_completion(self, NULL, NULL, NULL, 0);
+		HtmxDiv *holder = htmx_div_new();
+
+		htmx_node_set_html_content(HTMX_NODE(holder), box);
+		dress(holder, "completion-holder", NULL);
+		adopt(form, holder);
+	}
+
 	text = htmx_textarea_new_with_name("body");
 	htmx_element_set_id(HTMX_ELEMENT(text), "composer-text");
 	htmx_textarea_set_rows(text, 2);
@@ -923,6 +1056,19 @@ lattice_web_render_composer(
 	htmx_element_set_attribute(HTMX_ELEMENT(text), "aria-label", "Message");
 	htmx_element_set_attribute(HTMX_ELEMENT(text), "maxlength", "32768");
 	htmx_element_set_attribute(HTMX_ELEMENT(text), "autofocus", "autofocus");
+	/* typing asks for suggestions; the script adds the cursor (characters) */
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "hx-get", "/complete");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "hx-trigger", "input changed delay:120ms, click");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "hx-target", "#completion");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "hx-swap", "outerHTML");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "hx-include", "#composer [name=room], #thread-id");
+	htmx_element_set_attribute(HTMX_ELEMENT(text), "aria-controls", "completion");
+	if (cursor >= 0)
+	{
+		g_autofree gchar *at = g_strdup_printf("%d", cursor);
+
+		htmx_element_set_attribute(HTMX_ELEMENT(text), "data-cursor", at);
+	}
 	if (draft != NULL)
 		htmx_node_set_text_content(HTMX_NODE(text), draft);
 	adopt(form, text);

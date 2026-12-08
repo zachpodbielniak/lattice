@@ -320,7 +320,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 	margin: 0 auto;
 }
 
-.composer .mode, .composer .composer-notice {
+.composer .mode, .composer .composer-notice, .composer .completion-holder {
 	grid-column: 1 / -1;
 	display: flex;
 	align-items: center;
@@ -389,3 +389,11 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .thread-list .thread a { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.5rem 0.6rem; border-radius: 8px; text-decoration: none; color: inherit; }
 .thread-list .thread a:hover { background: var(--window-bg-color); }
 .thread-list .thread.unread .thread-preview { font-weight: 600; }
+
+/* composer completion */
+.completion { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.composer .completion-holder:has(.completion:empty) { display: none; }
+.completion:empty { display: none; }
+.completion .suggestion { background: var(--view-bg-color); color: var(--view-fg-color); border-color: var(--lattice-dim-fg); display: inline-flex; gap: 0.4rem; align-items: baseline; }
+.completion .suggestion.first { border-color: var(--accent-color); }
+.completion .suggestion-detail { font-size: 0.85em; }

@@ -9,6 +9,9 @@
  *     stream carries
  *     event names and room ids, never markup, and nothing is evaluated;
  *   - sends the composer on Enter (Shift+Enter is a new line);
+ *   - completion: sends the cursor (in characters) with the composer's
+ *     text, Tab takes the first suggestion, Escape drops the list, and
+ *     the cursor lands where the library put it;
  *   - keeps the timeline scrolled to the newest row while it was there;
  *   - opens links from messages in a new tab without an opener.
  * No inline script exists anywhere (the Content-Security-Policy forbids
@@ -101,8 +104,49 @@
 		}
 	}
 
+	/* the composer's cursor in characters (code points), as the library counts */
+	function cursorChars(text) {
+		return Array.from(text.value.slice(0, text.selectionStart)).length;
+	}
+
+	/* puts the cursor at @chars code points into the text */
+	function placeCursor(text, chars) {
+		var units = Array.from(text.value).slice(0, chars).join("").length;
+		text.setSelectionRange(units, units);
+	}
+
+	function clearCompletion() {
+		var box = document.getElementById("completion");
+		if (box) {
+			box.textContent = "";
+		}
+	}
+
+	/* every request that carries the composer's text also carries its cursor */
+	document.addEventListener("htmx:configRequest", function (event) {
+		var text = document.getElementById("composer-text");
+		if (text && Object.prototype.hasOwnProperty.call(event.detail.parameters, "body")) {
+			event.detail.parameters.cursor = String(cursorChars(text));
+		}
+	});
+
 	document.addEventListener("keydown", function (event) {
 		var target = event.target;
+		var first;
+		/* Tab takes the first suggestion, Escape drops the list */
+		if (target && target.id === "composer-text" && (event.key === "Tab" || event.key === "Escape")) {
+			first = document.querySelector("#completion .suggestion");
+			if (first && event.key === "Tab" && !event.shiftKey) {
+				event.preventDefault();
+				first.click();
+				return;
+			}
+			if (first && event.key === "Escape") {
+				event.preventDefault();
+				clearCompletion();
+				return;
+			}
+		}
 		if (target && target.id === "composer-text" && event.key === "Enter" &&
 		    !event.shiftKey && !event.isComposing) {
 			event.preventDefault();
@@ -123,6 +167,10 @@
 			var text = document.getElementById("composer-text");
 			if (text) {
 				text.focus();
+				/* after a completion: the cursor goes where the library said */
+				if (text.dataset.cursor !== undefined) {
+					placeCursor(text, parseInt(text.dataset.cursor, 10));
+				}
 			}
 		}
 	});

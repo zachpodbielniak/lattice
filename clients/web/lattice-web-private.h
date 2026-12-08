@@ -55,6 +55,12 @@ G_BEGIN_DECLS
 /* an image inside a message (a custom emoji): this square thumbnail */
 #define LATTICE_WEB_INLINE_SIZE (96)
 
+/* the most suggestions shown above the composer */
+#define LATTICE_WEB_MAX_COMPLETIONS (8)
+
+/* the longest composer text a completion request is looked at for */
+#define LATTICE_WEB_MAX_BODY_TEXT (32768)
+
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
 
@@ -189,6 +195,34 @@ lattice_web_render_composer(
 	const gchar       *thread,
 	const gchar       *draft,
 	const gchar       *notice
+);
+
+gchar *
+lattice_web_render_composer_at(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *draft,
+	const gchar       *notice,
+	gint               cursor
+);
+
+GListModel *
+lattice_web_completion_items(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *text,
+	gint               cursor
+);
+
+gchar *
+lattice_web_render_completion(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *text,
+	gint               cursor
 );
 
 gchar *

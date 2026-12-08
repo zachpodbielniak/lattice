@@ -280,6 +280,125 @@ handle_threads(
 	return lattice_web_html(lattice_web_render_threads(self, room_id));
 }
 
+/* ── composer completion ─────────────────────────────────────────────── */
+
+/*
+ * request_cursor:
+ *
+ * The composer's cursor in characters (the script sends it; it counts
+ * code points, not UTF-16 units), clamped to @text.  Without one, the
+ * end of the text.
+ */
+static gint
+request_cursor(
+	HtmxRequest *request,
+	const gchar *text
+){
+	const gchar *value;
+	glong length;
+	gint64 at;
+
+	length = (text != NULL) ? g_utf8_strlen(text, -1) : 0;
+	value = param(request, "cursor");
+	if (value == NULL || !g_ascii_string_to_signed(value, 10, 0, G_MAXINT, &at, NULL))
+		return (gint)length;
+	return (gint)MIN(at, (gint64)length);
+}
+
+/* The composer text of a request, if it is valid UTF-8 of a sane size. */
+static const gchar *
+request_body(
+	HtmxRequest *request
+){
+	const gchar *body;
+
+	body = param(request, "body");
+	if (body == NULL || strlen(body) > LATTICE_WEB_MAX_BODY_TEXT || !g_utf8_validate(body, -1, NULL))
+		return NULL;
+	return body;
+}
+
+/*
+ * handle_complete:
+ *
+ * GET /complete?room=ID[&thread=ID]&body=TEXT&cursor=N: the suggestion
+ * list for the trigger at the cursor (the library decides what that is).
+ */
+static HtmxResponse *
+handle_complete(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *thread;
+	const gchar *body;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	if (room_id == NULL)
+		return not_found();
+	thread = request_thread(self, request, room_id);
+	body = request_body(request);
+	return lattice_web_html(lattice_web_render_completion(self, room_id, thread, body,
+	                                                      request_cursor(request, body)));
+}
+
+/*
+ * handle_complete_apply:
+ *
+ * POST /complete/apply (room, thread, body, cursor, key = the position in
+ * the list): recomputes the list for that text and cursor, applies that
+ * candidate (lattice_composer_completion_apply()) and answers with the
+ * composer holding the result, its cursor after the insertion.  Nothing
+ * is trusted from the browser but the position: the text inserted is the
+ * library's.
+ */
+static HtmxResponse *
+handle_complete_apply(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *thread;
+	const gchar *body;
+	const gchar *key;
+	g_autoptr(GListModel) items = NULL;
+	g_autoptr(LatticeCompletionItem) item = NULL;
+	g_autofree gchar *result = NULL;
+	guint64 index;
+	gint cursor;
+	gint new_cursor = -1;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	body = request_body(request);
+	key = param(request, "key");
+	if (room_id == NULL || body == NULL || key == NULL ||
+	    !g_ascii_string_to_unsigned(key, 10, 0, LATTICE_WEB_MAX_COMPLETIONS - 1, &index, NULL))
+		return not_found();
+	thread = request_thread(self, request, room_id);
+	cursor = request_cursor(request, body);
+	items = lattice_web_completion_items(self, room_id, thread, body, cursor);
+	if (items == NULL || (guint)index >= g_list_model_get_n_items(items))
+		return lattice_web_html(lattice_web_render_composer(self, room_id, thread, body, NULL));
+	item = g_list_model_get_item(items, (guint)index);
+	result = lattice_composer_completion_apply(body, cursor, item, &new_cursor);
+	return lattice_web_html(lattice_web_render_composer_at(self, room_id, thread, result != NULL ? result : body,
+	                                                       NULL, result != NULL ? new_cursor : -1));
+}
+
 /* ── Security & Privacy ──────────────────────────────────────────────── */
 
 /* GET /security: the pane (part=1: the refreshable part only). */
@@ -1327,6 +1446,8 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/timeline", handle_timeline, self);
 	htmx_router_get(router, "/media", handle_media, self);
 	htmx_router_get(router, "/thread", handle_thread, self);
+	htmx_router_get(router, "/complete", handle_complete, self);
+	htmx_router_post(router, "/complete/apply", handle_complete_apply, self);
 	htmx_router_get(router, "/threads", handle_threads, self);
 	htmx_router_get(router, "/security", handle_security, self);
 	htmx_router_post(router, "/verify", handle_verify, self);

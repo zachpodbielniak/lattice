@@ -974,6 +974,79 @@ test_threads(void)
 	}
 }
 
+/*
+ * Composer completion: the composer asks /complete as it types; a
+ * mention, a command and an emoji are offered by the library; applying
+ * one returns the composer with the library's text and the cursor after
+ * it, counted in characters (an emoji before the trigger counts once);
+ * nothing outside a trigger is offered; a position past the list, junk,
+ * another room and a missing token are refused.
+ */
+static void
+test_completion(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) chat = request("GET", "/chat?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(chat->body, "hx-get=\"/complete\""));
+		g_assert_nonnull(strstr(chat->body, "id=\"completion\""));
+	}
+	{
+		g_autoptr(Reply) mention = request("GET", "/complete?room=%21lattice-dev%3Alattice.demo&body=thanks+%40al&cursor=10",
+		                                   NULL, TRUE, NULL);
+		g_autoptr(Reply) command = request("GET", "/complete?room=%21lattice-dev%3Alattice.demo&body=%2Fme&cursor=3",
+		                                   NULL, TRUE, NULL);
+		g_autoptr(Reply) plain = request("GET", "/complete?room=%21lattice-dev%3Alattice.demo&body=hello&cursor=5",
+		                                 NULL, TRUE, NULL);
+		g_autoptr(Reply) elsewhere = request("GET", "/complete?room=%21nowhere%3Aevil.example&body=%40al", NULL, TRUE,
+		                                     NULL);
+
+		g_assert_cmpuint(mention->status, ==, 200);
+		g_assert_nonnull(strstr(mention->body, "Alice Chen"));
+		g_assert_nonnull(strstr(mention->body, "hx-post=\"/complete/apply\""));
+		g_assert_nonnull(strstr(command->body, "/me"));
+		g_assert_null(strstr(plain->body, "suggestion"));
+		g_assert_cmpuint(elsewhere->status, ==, 404);
+	}
+	/* apply: the library's text, the cursor in characters */
+	{
+		/* "🎉 :thumbsu" + " and more", the cursor after "thumbsu" (10 characters) */
+		g_autoptr(Reply) r = post_csrf("/complete/apply",
+		                               "room=%21lattice-dev%3Alattice.demo&key=0&cursor=10"
+		                               "&body=%F0%9F%8E%89+%3Athumbsu+and+more");
+		g_autoptr(Reply) m = post_csrf("/complete/apply",
+		                               "room=%21lattice-dev%3Alattice.demo&key=0&cursor=10&body=thanks+%40al");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "\xf0\x9f\x8e\x89 \xf0\x9f\x91\x8d"));
+		g_assert_nonnull(strstr(r->body, "and more"));
+		g_assert_nonnull(strstr(r->body, "data-cursor=\"4\""));
+		g_assert_nonnull(strstr(m->body, "thanks @alice:lattice.demo"));
+	}
+	/* refused or harmless */
+	{
+		g_autoptr(Reply) past = post_csrf("/complete/apply",
+		                                  "room=%21lattice-dev%3Alattice.demo&key=7&cursor=10&body=thanks+%40al");
+		g_autoptr(Reply) junk = post_csrf("/complete/apply",
+		                                  "room=%21lattice-dev%3Alattice.demo&key=-1&cursor=10&body=thanks+%40al");
+		g_autoptr(Reply) huge = post_csrf("/complete/apply",
+		                                  "room=%21lattice-dev%3Alattice.demo&key=0&cursor=99999&body=thanks+%40al");
+		g_autoptr(Reply) no_csrf = request("POST", "/complete/apply",
+		                                   "room=%21lattice-dev%3Alattice.demo&key=0&cursor=10&body=thanks+%40al", TRUE,
+		                                   NULL);
+
+		/* a position past the list: the text comes back unchanged */
+		g_assert_cmpuint(past->status, ==, 200);
+		g_assert_nonnull(strstr(past->body, "thanks @al<"));
+		g_assert_cmpuint(junk->status, ==, 404);
+		/* a cursor past the end is the end */
+		g_assert_nonnull(strstr(huge->body, "thanks @alice:lattice.demo"));
+		g_assert_cmpuint(no_csrf->status, ==, 403);
+	}
+}
+
 /* Logging out ends the session. */
 static void
 test_logout(void)
@@ -1017,6 +1090,7 @@ main(
 	g_test_add_func("/web/security", test_security);
 	g_test_add_func("/web/polls", test_polls);
 	g_test_add_func("/web/threads", test_threads);
+	g_test_add_func("/web/completion", test_completion);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();
