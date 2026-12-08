@@ -17,7 +17,9 @@
 # Then the call view: the offline demo (no network, no devices) joins its
 # call with video (LATTICE_SCREENSHOT_CALL=video) and saves
 # <build dir>/gui-smoke-call.png; it must report four tiles, at least two
-# of them drawing test-pattern video when GStreamer is built in.
+# of them drawing test-pattern video when GStreamer is built in, and the
+# screen share stage shown (Carol Diaz presents), drawing her test-pattern
+# screen when GStreamer is built in.
 #
 # Examples:
 #   tools/lattice-gui-smoke.sh build/release
@@ -126,7 +128,19 @@ main () {
 		echo 'gui-smoke: the demo call shows no video' >&2
 		exit 1
 	fi
+	# Carol presents: the stage is up, with her screen when GStreamer plays it
+	if ! grep -q '^gui-smoke: screen share stage shown' "${call_log}"
+	then
+		echo 'gui-smoke: the demo call shows no screen share stage' >&2
+		exit 1
+	fi
+	if grep -q '(calls built in)' "${call_log}" && ! grep -q 'drawing a shared screen' "${call_log}"
+	then
+		echo 'gui-smoke: the screen share stage draws no shared screen' >&2
+		exit 1
+	fi
 	grep '^gui-smoke: call view' "${call_log}"
+	grep '^gui-smoke: screen share stage' "${call_log}"
 	echo "gui-smoke: passed (${out}, ${call_out})"
 }
 

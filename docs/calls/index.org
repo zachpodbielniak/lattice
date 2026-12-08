@@ -4,17 +4,18 @@
 #+categories: calls matrixrtc livekit e2ee privacy gstreamer
 #+created: 2026-12-08T00:00:00-05:00
 #+updated: 2026-12-08T00:00:00-05:00
-#+version: 0.1
+#+version: 0.2
 
 * Overview
 
-lattice makes group voice and video calls the way Element Call does: MatrixRTC (MSC4143) memberships in the room, a LiveKit SFU found through the homeserver, media keys exchanged over Olm and LiveKit frame encryption on every packet.  Everything below the user interface is matrix-glib's optional MatrixRTC library (=libmatrix-glib-rtc-1.0=, =deps/matrix-glib/docs/rtc/index.org=); liblattice wraps it in one object per room, =LatticeCall= (=src/call/=), which is all the frontends see.  =clients/= never touches GStreamer or matrix-glib for a call.
+lattice makes group voice and video calls, with screen sharing, the way Element Call does: MatrixRTC (MSC4143) memberships in the room, a LiveKit SFU found through the homeserver, media keys exchanged over Olm and LiveKit frame encryption on every packet.  Everything below the user interface is matrix-glib's optional MatrixRTC library (=libmatrix-glib-rtc-1.0=, =deps/matrix-glib/docs/rtc/index.org=); liblattice wraps it in one object per room, =LatticeCall= (=src/call/=), which is all the frontends see.  =clients/= never touches GStreamer or matrix-glib for a call.
 
 | Piece | Where | What |
 |-------+-------+------|
 | =LatticeCall= | =src/call/lattice-call.c= | one per room: state, participants, toggles, devices, ringing, the encryption gate, the commands |
 | =LatticeCallParticipant= | =src/call/lattice-call-participant.c= | one device in the call: who, media, speaking, encryption, trust, video frames |
 | =LatticeCallDevice= | =src/call/lattice-call-device.c= | a microphone or camera to choose |
+| =LatticeScreenCast= | =src/call/lattice-screen-cast.c= | the XDG ScreenCast portal: which screen or window to share (asked every time) |
 | MatrixRTC glue | =src/call/lattice-call-rtc.c= | the only file that includes =matrix-glib-rtc.h= (=CALLS=1=) |
 | the demo | =src/call/lattice-call-demo.c= | synthetic participants, test-pattern video |
 | GTK | =clients/gtk/lattice-gtk-call.c= | header buttons, banners, the call grid, the incoming card |
@@ -29,7 +30,7 @@ lattice makes group voice and video calls the way Element Call does: MatrixRTC (
 
 With =CALLS=0= the whole =LatticeCall= API stays (the GIR is the same): =lattice_call_is_supported()= is =FALSE=, every signed-in account's calls are unavailable (=lattice_call_get_available()= is =FALSE=, joining fails with =LATTICE_ERROR_NOT_SUPPORTED=), call rows still show in timelines, and the offline demo still shows its call (avatars instead of video).
 
-Fedora packages: build =gstreamer1-devel=, =gstreamer1-plugins-base-devel=, =gstreamer1-plugins-bad-free-devel= (webrtcbin, =gstreamer-webrtc-1.0=, =gstreamer-sdp-1.0=); run =gstreamer1-plugins-base= (Opus, =audiotestsrc=, =videotestsrc=), =gstreamer1-plugins-good= (VPX, RTP payloaders), =gstreamer1-plugins-bad-free= (webrtcbin, DTLS/SRTP), =libnice-gstreamer1= (ICE for webrtcbin; without it a join with media fails with =LATTICE_ERROR_NOT_SUPPORTED= instead of half-working).  =make list-deps= prints them per distribution.
+Fedora packages: build =gstreamer1-devel=, =gstreamer1-plugins-base-devel=, =gstreamer1-plugins-bad-free-devel= (webrtcbin, =gstreamer-webrtc-1.0=, =gstreamer-sdp-1.0=); run =gstreamer1-plugins-base= (Opus, =audiotestsrc=, =videotestsrc=), =gstreamer1-plugins-good= (VPX, RTP payloaders), =gstreamer1-plugins-bad-free= (webrtcbin, DTLS/SRTP), =libnice-gstreamer1= (ICE for webrtcbin; without it a join with media fails with =LATTICE_ERROR_NOT_SUPPORTED= instead of half-working), =pipewire-gstreamer= (=pipewiresrc=, to share a screen; without it sharing fails with =LATTICE_ERROR_NOT_SUPPORTED= naming the package) and a desktop with =xdg-desktop-portal= and a ScreenCast backend (GNOME's, wlroots', KDE's). Screen sharing adds no build dependency: =pipewiresrc= is looked up at run time and the portal is plain D-Bus (=gio-unix-2.0= for the fd).  =make list-deps= prints them per distribution.
 
 * The model
 
@@ -46,7 +47,7 @@ Fedora packages: build =gstreamer1-devel=, =gstreamer1-plugins-base-devel=, =gst
 =lattice_call_get_participants()= is a =GListModel= of =LatticeCallParticipant=:
 
 - not joined: one entry per member holding a call membership (other than this session), without media state; the banner's "Alice and Carol are in the call";
-- joined: every device in the call, this session first (=lattice_call_get_local_participant()=), with =has-audio=, =has-video=, =audio-muted=, =video-muted=, =speaking=, =encrypted= (this session holds their media key) and =trust=.
+- joined: every device in the call, this session first (=lattice_call_get_local_participant()=), with =has-audio=, =has-video=, =audio-muted=, =video-muted=, =has-screen-share=, =speaking=, =encrypted= (this session holds their media key) and =trust=.
 
 Names and avatars come from the room's members (=lattice_convert_sender_name()=, cleaned to one bounded line without control or bidi characters), never from the SFU's self-declared participant name: an SFU is not trusted to say who someone is.  Avatars are =mxc://= only.  =trust= is =LATTICE_TRUST_LEVEL_VERIFIED= only when matrix-glib reports the device verified, =UNVERIFIED= otherwise, =NONE= in an unencrypted call; frontends draw a shield.
 
@@ -56,9 +57,31 @@ The RTC library hands every remote video track to an RGBA =appsink= (its default
 
 The local preview: a video join wraps the camera (the chosen device, else =autovideosrc=) in a bin whose =tee= also feeds a small (480 px wide) RGBA appsink; the preview frames reach the local participant only while the camera sends.
 
+A shared screen has its own frame slot on the participant, filled and checked the same way: =has-screen-frame=, =::screen-frame=, =lattice_call_participant_get_screen_frame()=. A remote share comes from matrix-glib's =::remote-screen-share-added= appsink (never the camera's), our own from a 960 px preview beside the capture. A frame for a participant who does not share (any more) is refused, and stopping drops the picture.
+
 ** Toggles and devices
 
 =lattice_call_set_microphone_muted()=, =lattice_call_set_camera_enabled()= (a video call only; a voice call has no camera track at all).  =lattice_call_get_microphones()= / =_get_cameras()= list devices through a =GstDeviceMonitor= on first use (listing probes, it opens nothing); =lattice_call_select_device()= uses one from the next join (matrix-glib builds the capture pipeline when it connects) and frontends store the choice in =calls.audio_device= / =calls.video_device= (the device's name).
+
+** Screen sharing
+
+What Element Call does: this session's screen (or one window) goes out as the call's LiveKit screen share track, a VP8 track of its own (at most 1920x1080, 15 fps), end-to-end encrypted with our media key exactly like the camera (matrix-glib's =matrix_rtc_call_start_screen_share()=, =deps/matrix-glib/docs/rtc/index.org=, "Screen sharing"). The MatrixRTC membership carries nothing about it; Element Call sees it from the LiveKit track source, and lattice reads others' shares the same way.
+
+| Function | What |
+|----------+------|
+| =lattice_call_check_screen_share(error)= | whether a share could start now: =INVALID= (not connected), =NOT_SUPPORTED= (=CALLS=0=, or a call joined with media off) |
+| =lattice_call_set_screen_share_enabled_async(enabled, parent_window)= / =_finish()= | starts (asks the desktop) or stops |
+| =lattice_call_get_screen_sharing()=, =LatticeCall:screen-sharing= | whether we share |
+| =lattice_call_get_presenter()= | whose screen to show large: another participant's share first, else ours |
+| =lattice_call_dup_screen_share_notice()= | "Carol Diaz is sharing their screen", "… and 1 other are sharing their screens", "You are sharing your screen" |
+
+Starting, in a real call (=src/call/lattice-call-rtc.c=):
+
+1. =lattice_call_check_screen_share()=; =pipewiresrc= must exist (Fedora =pipewire-gstreamer=).
+2. =LatticeScreenCast= asks the XDG ScreenCast portal on the session bus (=src/call/lattice-screen-cast.c=, GIO only, so both frontends use it): =CreateSession=, =SelectSources= (=types= monitor and/or window as offered, =multiple= false, =cursor_mode= embedded when offered, =persist_mode= 0 and *never* a =restore_token=), =Start= with the frontend's window as the picker's parent (=wayland:<exported xdg-foreign handle>= from GTK; none from the terminal), =OpenPipeWireRemote=. The desktop shows its picker *every time*; nothing is remembered between shares. A cancelled picker is =G_IO_ERROR_CANCELLED= (frontends say nothing); no portal is =LATTICE_ERROR_NOT_SUPPORTED=.
+3. The picked stream becomes =pipewiresrc fd=<portal fd> path=<node>= (=always-copy=, =keepalive-time= 1 s so a still screen keeps sending), wrapped in a bin whose =tee= also feeds our own tile's preview; matrix-glib publishes it.
+
+Stopping (the button, =/screenshare off=, leaving, the call failing, the account going) stops the capture first, then closes the portal session and its fd; the desktop's own "stop sharing" control (the portal's =Session::Closed=) does the same. The demo shares a test pattern instead (no portal, nothing captured) and Carol Diaz presents one in its call.
 
 ** Joining, ringing, declining
 
@@ -76,7 +99,7 @@ Incoming: a live =ring= that names our user id, from someone else, in a room who
 
 ** Commands
 
-=lattice_call_run_command(call, command, argument, feedback, error)= is what =/call=, =/videocall=, =/hangup=, =/mute [on|off]=, =/camera [on|off]=, =/answer= and =/decline= do, for both frontends (=lattice_call_is_command()=).  They are =LatticeChatController= builtins of the room kind, which the frontends handle (the sync bridge leaves them alone); =/call= and =/videocall= check first, so a =NEEDS_CONFIRMATION= error tells the frontend to ask, call =lattice_call_confirm_unencrypted()= and run the command again.
+=lattice_call_run_command(call, command, argument, feedback, error)= is what =/call=, =/videocall=, =/hangup=, =/mute [on|off]=, =/camera [on|off]=, =/screenshare [on|off]=, =/answer= and =/decline= do, for both frontends (=lattice_call_is_command()=).  They are =LatticeChatController= builtins of the room kind, which the frontends handle (the sync bridge leaves them alone); =/call= and =/videocall= check first, so a =NEEDS_CONFIRMATION= error tells the frontend to ask, call =lattice_call_confirm_unencrypted()= and run the command again.
 
 ** Text for the frontends
 
@@ -108,18 +131,19 @@ This session can encrypt a call only when its end-to-end encryption is fully up 
 - Device lists are probed only when a frontend asks for them; nothing captures until a join with media.
 - Tokens (the OpenID token, the SFU JWT) and media keys are matrix-glib's: never logged, wiped after use.
 - Remote participants' names come from the room, never from the SFU.
+- The screen is never captured without asking: only the user's own action (the share button, =/screenshare=) starts a share, and it always goes through the desktop's ScreenCast portal, which shows its picker every time (=persist_mode= 0, no restore token; =test-screen-cast= pins both). Starting a share shows a notice ("everyone in the call can see it"); the desktop's own sharing indicator stays up while it runs. Tests, the demo and screenshots never ask a portal or capture a screen: tests run a fake portal on a private D-Bus, the demo and screenshots share =videotestsrc= patterns.
 
 * Frontends
 
-GTK (=docs/frontends/gtk.org=, "Calls"): voice and video buttons in the room header, a banner over the transcript for a call in progress (Join, Join with video) or a call in another room (Return to call), the in-call view (a grid of rounded tiles with video or the avatar, a name pill with a muted mark, a ring while speaking, a shield; the encryption and state line; microphone, camera, devices and hang-up controls), an incoming-call card over the window (accept, decline), a phone icon in the room list.
+GTK (=docs/frontends/gtk.org=, "Calls"): voice and video buttons in the room header, a banner over the transcript for a call in progress (Join, Join with video) or a call in another room (Return to call), the in-call view (a grid of rounded tiles with video or the avatar, a name pill with a muted mark, a ring while speaking, a shield; the encryption and state line; microphone, camera, screen share, devices and hang-up controls; while someone presents, their screen large on a "stage" with the participants in a strip under it), an incoming-call card over the window (accept, decline), a phone icon in the room list.
 
-Terminal (=docs/frontends/tui.org=, "Calls"): the commands, a call line at the top of the conversation (every participant with =[speaking]=, =[muted]=, =[camera on]=), an incoming-call box (=a= answer, =d= decline, =Esc= later).  A terminal plays audio only; a video call still sends the camera, and the others' video shows as their names.
+Terminal (=docs/frontends/tui.org=, "Calls"): the commands, a call line at the top of the conversation (every participant with =[speaking]=, =[muted]=, =[camera on]=, =[sharing screen]=, then who presents), an incoming-call box (=a= answer, =d= decline, =Esc= later).  A terminal plays audio only; a video call still sends the camera, and the others' video and shared screens show as their names.  =/screenshare= shares this machine's screen through the desktop's portal like the GTK button.
 
 * The demo
 
-=lattice --demo= has a room with a call in progress, "Design sync" (=LATTICE_DEMO_CALL_ROOM_ID=): Alice (speaking, camera on), Eve (muted, camera on) and Carol (camera off).  Joining takes 300 ms; with GStreamer built in each camera is a =videotestsrc= pattern into an RGBA appsink (a silent =audiotestsrc= beside it), the local preview is a test pattern too, and no microphone or camera is ever opened.  Every other demo room can start a call that waits for others.  =lattice_app_demo_ring(app, room_id)= makes a demo room's call ring (screenshots: =LATTICE_SCREENSHOT_CALL=incoming=; the terminal: =LATTICE_TUI_CALL_RING=1=).
+=lattice --demo= has a room with a call in progress, "Design sync" (=LATTICE_DEMO_CALL_ROOM_ID=): Alice (speaking, camera on), Eve (muted, camera on) and Carol (camera off, sharing her screen: a 1280x720 =videotestsrc= pattern).  Sharing our own screen in the demo shares another test pattern; no portal is asked.  Joining takes 300 ms; with GStreamer built in each camera is a =videotestsrc= pattern into an RGBA appsink (a silent =audiotestsrc= beside it), the local preview is a test pattern too, and no microphone or camera is ever opened.  Every other demo room can start a call that waits for others.  =lattice_app_demo_ring(app, room_id)= makes a demo room's call ring (screenshots: =LATTICE_SCREENSHOT_CALL=incoming=; the terminal: =LATTICE_TUI_CALL_RING=1=).
 
-Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]], [[file:../screenshots/gtk-call-incoming.png][gtk-call-incoming.png]], [[file:../screenshots/gtk-call-join-banner.png][gtk-call-join-banner.png]], [[file:../screenshots/tui-call.txt][tui-call.txt]].
+Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]] (Carol presents), [[file:../screenshots/gtk-call-screen-share.png][gtk-call-screen-share.png]] (we share too: =LATTICE_SCREENSHOT_CALL=screenshare=), [[file:../screenshots/gtk-call-incoming.png][gtk-call-incoming.png]], [[file:../screenshots/gtk-call-join-banner.png][gtk-call-join-banner.png]], [[file:../screenshots/tui-call.txt][tui-call.txt]].
 
 * Options
 
@@ -147,10 +171,14 @@ Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]], [[f
 | =/calls/rtc/outgoing-ring= | =/videocall= in a direct chat rings the other member (=ring=, mention, video intent) |
 | =/calls/rtc/unencrypted-refusal= | an encrypted room whose session never published its keys: refused with nothing published, then =NEEDS_CONFIRMATION= with the option on, then an unencrypted call after confirming, forgotten after it |
 | =/calls/rtc/disabled= | =calls.enabled= off: unavailable, refused |
+| =/calls/demo/screen-share= | not before joining; Carol presents (her screen as screen frames, never camera frames); =/screenshare on= shares the demo pattern, the presenter stays Carol, the notices, =/screenshare= toggles off and drops our picture, a bad argument, leaving ends a share |
+| =/calls/rtc/screen-share= | a ParticipantUpdate with Bob's =SCREEN_SHARE= track: =has-screen-share= (not =has-video=), the presenter, the notice and status line; his share ends; ours is refused with media off (=NOT_SUPPORTED=) before any portal is asked |
+
+=tests/test-screen-cast.c= runs =LatticeScreenCast= against a fake =org.freedesktop.portal.Desktop= on a private =GTestDBus= bus (its own dbus-daemon; skipped without one): what =SelectSources= asks (monitor or window, one stream, the cursor embedded, =persist_mode= 0, no =restore_token=), the parent window passed on (and an oversized one dropped), the PipeWire fd and node, a second share asking again, stop closing the session and the fd, a cancelled picker, the desktop closing the session (=::closed=, no second =Close=), no stream, node 0, no usable source type, and no portal at all.
 
 The mock SFU sends only what a media-off join needs; matrix-glib's own suites cover signalling, the key exchange and frame encryption in depth.  A media-on loopback test is not possible from lattice: =MatrixRtcCall= has no loopback or test mode, and its webrtcbin loopback (=/rtc/pipeline/webrtcbin-loopback= in =deps/matrix-glib/tests/test-rtc-frame.c=) runs below the call object.
 
-=make gui-smoke= also renders the demo's call view headless and checks four tiles, three of them drawing test-pattern video (=CALLS=1=); =make tui-smoke= answers a demo ring, mutes and hangs up.
+=make gui-smoke= also renders the demo's call view headless and checks four tiles, three of them drawing test-pattern video (=CALLS=1=), and the screen share stage drawing Carol's shared screen; =make tui-smoke= answers a demo ring, mutes, shares the screen (the demo pattern) and hangs up.
 
 * Limitations
 
@@ -158,5 +186,6 @@ The mock SFU sends only what a media-off join needs; matrix-glib's own suites co
 - One SFU per call (no multi-SFU subscriptions); one joined call per process.
 - A device chosen during a call applies from the next join.
 - The camera stays open while muted in a video call (see Privacy).
-- No screen sharing, no picture-in-picture, no call history beyond the timeline rows.
+- No picture-in-picture, no call history beyond the timeline rows.
+- Screen sharing: one screen or window, video only (no shared-screen audio is sent; a remote one plays); the stage shows one presenter (another's share before ours); a terminal cannot show a shared screen. A share from a real desktop was not run here (the portal and =pipewiresrc= path is tested against a fake portal; the publishing path in matrix-glib with =videotestsrc=).
 - Only the active account's incoming calls raise the prompt.

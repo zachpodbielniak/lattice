@@ -16,7 +16,11 @@
  * (LatticeApp::incoming-call, declining), the outgoing ring of a direct
  * chat, call rows in the timeline, and the refusal of an unencrypted call
  * in an encrypted room unless calls.allow_unencrypted is on and the user
- * confirmed.  No device is opened, nothing leaves 127.0.0.1.
+ * confirmed.  Screen sharing: the demo (Carol Diaz presents a test
+ * pattern; sharing our own screen shares one too, no portal), and with
+ * MatrixRTC a remote screen share told apart from the camera and the
+ * refusal to share without media.  No device, screen or portal is
+ * opened, nothing leaves 127.0.0.1.
  *
  * The media path (webrtcbin, frame encryption) is matrix-glib's and is
  * tested there (test-rtc-frame's webrtcbin loopback); MatrixRtcCall has
@@ -100,6 +104,7 @@ test_config(void)
 	g_assert_false(lattice_config_set_int(config, "calls.ring_timeout", 5000, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
 	g_assert_true(lattice_call_is_command("videocall"));
+	g_assert_true(lattice_call_is_command("screenshare"));
 	g_assert_false(lattice_call_is_command("leave"));
 }
 
@@ -205,7 +210,7 @@ test_demo_call(void)
 	line = lattice_call_dup_status_line(call);
 	g_assert_cmpstr(line, ==, "In call (video, encrypted): You [muted \xc2\xb7 camera on] \xc2\xb7 Alice Chen "
 	                          "[speaking \xc2\xb7 camera on] \xc2\xb7 Eve Novak [muted \xc2\xb7 camera on] \xc2\xb7 "
-	                          "Carol Diaz");
+	                          "Carol Diaz [sharing screen]");
 
 	/* camera off: the local frame goes */
 	lattice_call_set_camera_enabled(call, FALSE);
@@ -298,6 +303,138 @@ test_demo_ring(void)
 	g_assert_true(lattice_call_get_camera_enabled(call));
 	lattice_call_hang_up(call);
 	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+}
+
+static gboolean
+has_screen_frame(
+	LatticeCallParticipant *p
+){
+	return lattice_call_participant_get_has_screen_frame(p);
+}
+
+static void
+store_share_result(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+/* The demo's screen sharing: Carol presents, we share a test pattern too
+ * (no portal), the presenter and notices, stopping, leaving. */
+static void
+test_demo_screen_share(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *notice = NULL;
+	g_autofree gchar *feedback = NULL;
+	LatticeCall *call;
+	LatticeCallParticipant *local;
+	LatticeCallParticipant *carol;
+	GAsyncResult *result;
+
+	lattice_app_activate_demo(app);
+	call = lattice_app_get_call(app, LATTICE_DEMO_CALL_ROOM_ID);
+	/* not before joining: no presenter, no sharing */
+	g_assert_null(lattice_call_get_presenter(call));
+	g_assert_null(lattice_call_dup_screen_share_notice(call));
+	g_assert_false(lattice_call_check_screen_share(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_call_run_command(call, "screenshare", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	result = NULL;
+	lattice_call_set_screen_share_enabled_async(call, TRUE, NULL, NULL, store_share_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_set_screen_share_enabled_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_clear_object(&result);
+
+	/* a voice join is enough to see a share */
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_clear_object(&result);
+	carol = nth_participant(call, 3);
+	g_assert_cmpstr(lattice_call_participant_get_display_name(carol), ==, "Carol Diaz");
+	g_assert_true(lattice_call_participant_get_has_screen_share(carol));
+	g_assert_false(lattice_call_participant_get_has_video(carol));   /* her camera is off */
+	g_assert_false(lattice_call_participant_get_has_screen_share(nth_participant(call, 1)));
+	g_assert_true(lattice_call_get_presenter(call) == carol);
+	notice = lattice_call_dup_screen_share_notice(call);
+	g_assert_cmpstr(notice, ==, "Carol Diaz is sharing their screen");
+	g_clear_pointer(&notice, g_free);
+	if (lattice_call_is_supported())
+	{
+		g_autoptr(GBytes) frame = NULL;
+		guint w;
+		guint h;
+		guint stride;
+
+		/* her screen arrives as its own frames, never as camera frames */
+		TH_WAIT_UNTIL(has_screen_frame(carol));
+		frame = lattice_call_participant_get_screen_frame(carol, &w, &h, &stride);
+		g_assert_nonnull(frame);
+		g_assert_cmpuint(w, ==, 1280);
+		g_assert_cmpuint(h, ==, 720);
+		g_assert_cmpuint(g_bytes_get_size(frame), >=, (gsize)stride * h);
+		g_assert_false(lattice_call_participant_get_has_frame(carol));
+	}
+
+	/* we share: the property, our tile, "/screenshare" toggles */
+	local = lattice_call_get_local_participant(call);
+	g_assert_true(lattice_call_check_screen_share(call, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_call_run_command(call, "screenshare", "on", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(feedback, ==, "Sharing your screen (the demo shares a test pattern)");
+	g_clear_pointer(&feedback, g_free);
+	TH_WAIT_UNTIL(lattice_call_get_screen_sharing(call));
+	g_assert_true(lattice_call_participant_get_has_screen_share(local));
+	/* another's screen comes first */
+	g_assert_true(lattice_call_get_presenter(call) == carol);
+	notice = lattice_call_dup_screen_share_notice(call);
+	g_assert_cmpstr(notice, ==, "Carol Diaz and 1 other are sharing their screens");
+	g_clear_pointer(&notice, g_free);
+	{
+		g_autofree gchar *status = lattice_call_participant_dup_status(local);
+
+		g_assert_nonnull(strstr(status, "sharing screen"));
+	}
+	if (lattice_call_is_supported())
+		TH_WAIT_UNTIL(has_screen_frame(local));
+
+	/* stop: the flag, the tile and its picture go */
+	g_assert_true(lattice_call_run_command(call, "screenshare", NULL, &feedback, &error));
+	g_assert_cmpstr(feedback, ==, "Stopped sharing your screen");
+	TH_WAIT_UNTIL(!lattice_call_get_screen_sharing(call));
+	g_assert_false(lattice_call_participant_get_has_screen_share(local));
+	g_assert_false(lattice_call_participant_get_has_screen_frame(local));
+	g_assert_false(lattice_call_run_command(call, "screenshare", "sideways", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	/* sharing again, then leaving ends it */
+	result = NULL;
+	lattice_call_set_screen_share_enabled_async(call, TRUE, NULL, NULL, store_share_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_set_screen_share_enabled_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_true(lattice_call_get_screen_sharing(call));
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+	g_assert_false(lattice_call_get_screen_sharing(call));
+	g_assert_null(lattice_call_get_presenter(call));
+	/* before joining again Carol shows without media: not sharing */
+	g_assert_false(lattice_call_participant_get_has_screen_share(carol));
 }
 
 static gboolean
@@ -413,6 +550,35 @@ pb_participant(
 	}
 	pb_string(p, 9, "SFU-NAME-NOT-TRUSTED");
 	return p;
+}
+
+/* SignalResponse.update (5): ParticipantUpdate { participants (1) }: Bob
+ * with his microphone and, if @screen, a screen share track (VIDEO,
+ * source SCREEN_SHARE). */
+static GByteArray *
+pb_update_bob(
+	gboolean screen
+){
+	GByteArray *bob;
+	GByteArray *update;
+	GByteArray *top;
+
+	bob = pb_participant("PA_bob", TH_BOB ":" BOB_DEVICE, 2, TRUE);
+	if (screen)
+	{
+		GByteArray *t = g_byte_array_new();
+
+		pb_string(t, 1, "TR_bob_screen");
+		pb_uint(t, 2, 1);    /* VIDEO */
+		pb_string(t, 3, "screen_share");
+		pb_uint(t, 9, 3);    /* SCREEN_SHARE */
+		pb_message(bob, 4, t);
+	}
+	update = g_byte_array_new();
+	pb_message(update, 1, bob);
+	top = g_byte_array_new();
+	pb_message(top, 5, update);
+	return top;
 }
 
 typedef struct
@@ -746,6 +912,95 @@ test_rtc_join_leave(void)
 }
 
 static gboolean
+bob_sharing(
+	LatticeCall *call
+){
+	return g_list_model_get_n_items(lattice_call_get_participants(call)) == 2 &&
+	       lattice_call_participant_get_has_screen_share(nth_participant(call, 1));
+}
+
+static gboolean
+bob_not_sharing(
+	LatticeCall *call
+){
+	return g_list_model_get_n_items(lattice_call_get_participants(call)) == 2 &&
+	       !lattice_call_participant_get_has_screen_share(nth_participant(call, 1));
+}
+
+/* A remote screen share (LiveKit source SCREEN_SHARE) is a share, not a
+ * camera; sharing ours is refused without media, before any portal. */
+static void
+test_rtc_screen_share(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	LatticeCallParticipant *bob;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *notice = NULL;
+	g_autofree gchar *line = NULL;
+	GAsyncResult *result;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	lattice_call_set_media_enabled(call, FALSE);
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(two_participants(call));
+	bob = nth_participant(call, 1);
+	g_assert_false(lattice_call_participant_get_has_screen_share(bob));
+	g_assert_null(lattice_call_get_presenter(call));
+
+	/* Bob shares: has-screen-share, not has-video; he presents */
+	sfu_send(f.sfu, pb_update_bob(TRUE));
+	TH_WAIT_UNTIL(bob_sharing(call));
+	g_assert_false(lattice_call_participant_get_has_video(bob));
+	g_assert_true(lattice_call_participant_get_has_audio(bob));
+	g_assert_true(lattice_call_get_presenter(call) == bob);
+	notice = lattice_call_dup_screen_share_notice(call);
+	g_assert_cmpstr(notice, ==, TH_BOB " is sharing their screen");
+	line = lattice_call_dup_status_line(call);
+	g_assert_nonnull(strstr(line, TH_BOB " [sharing screen]"));
+	/* his screen has no frames yet (media is off): nothing stale drawn */
+	g_assert_false(lattice_call_participant_get_has_screen_frame(bob));
+
+	/* he stops */
+	sfu_send(f.sfu, pb_update_bob(FALSE));
+	TH_WAIT_UNTIL(bob_not_sharing(call));
+	g_assert_null(lattice_call_get_presenter(call));
+
+	/* ours: refused with media off, before any portal is asked */
+	g_assert_false(lattice_call_check_screen_share(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	result = NULL;
+	lattice_call_set_screen_share_enabled_async(call, TRUE, "wayland:nothing", NULL, store_share_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_set_screen_share_enabled_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_false(lattice_call_get_screen_sharing(call));
+	/* stopping while not sharing is fine */
+	result = NULL;
+	lattice_call_set_screen_share_enabled_async(call, FALSE, NULL, NULL, store_share_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_set_screen_share_enabled_finish(call, result, &error));
+	g_clear_object(&result);
+
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+	fixture_clear(&f);
+}
+
+static gboolean
 call_ongoing(
 	LatticeCall *call
 ){
@@ -1016,10 +1271,12 @@ main(
 	g_test_add_func("/calls/demo/call", test_demo_call);
 	g_test_add_func("/calls/demo/ring", test_demo_ring);
 	g_test_add_func("/calls/demo/ring-timeout", test_ring_timeout);
+	g_test_add_func("/calls/demo/screen-share", test_demo_screen_share);
 	g_test_add_func("/calls/rtc/join-participants-leave", test_rtc_join_leave);
 	g_test_add_func("/calls/rtc/incoming-ring-decline", test_rtc_incoming);
 	g_test_add_func("/calls/rtc/outgoing-ring", test_rtc_outgoing_ring);
 	g_test_add_func("/calls/rtc/unencrypted-refusal", test_rtc_unencrypted_refusal);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
+	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
 	return g_test_run();
 }

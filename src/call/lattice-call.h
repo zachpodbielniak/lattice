@@ -272,6 +272,44 @@ lattice_call_select_device(
 );
 
 gboolean
+lattice_call_get_screen_sharing(
+	LatticeCall *self
+);
+
+gboolean
+lattice_call_check_screen_share(
+	LatticeCall  *self,
+	GError      **error
+);
+
+void
+lattice_call_set_screen_share_enabled_async(
+	LatticeCall         *self,
+	gboolean             enabled,
+	const gchar         *parent_window,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_call_set_screen_share_enabled_finish(
+	LatticeCall   *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
+LatticeCallParticipant *
+lattice_call_get_presenter(
+	LatticeCall *self
+);
+
+gchar *
+lattice_call_dup_screen_share_notice(
+	LatticeCall *self
+);
+
+gboolean
 lattice_call_run_command(
 	LatticeCall  *self,
 	const gchar  *command,

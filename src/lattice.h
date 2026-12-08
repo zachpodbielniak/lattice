@@ -83,6 +83,7 @@
 #include "call/lattice-call-device.h"
 #include "call/lattice-call-participant.h"
 #include "call/lattice-call.h"
+#include "call/lattice-screen-cast.h"
 
 #undef LATTICE_INSIDE
 

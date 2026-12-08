@@ -5,16 +5,19 @@
  *
  * A terminal cannot show video, so calls here are audio first: /call
  * and /videocall join (a video call sends the camera; the others' video
- * shows as names), /hangup leaves, /mute and /camera toggle, /answer and
- * /decline answer a ring.  What each command does is liblattice's
- * (lattice_call_run_command()).
+ * shows as names), /hangup leaves, /mute and /camera toggle, /screenshare
+ * shares a screen (the desktop's portal asks which; shared screens are
+ * not drawn here, the call line says who shares), /answer and /decline
+ * answer a ring.  What each command does is liblattice's
+ * (lattice_call_run_command(), lattice_call_set_screen_share_enabled_async()).
  *
  * Drawn here:
  *
  *   the call line   the first row of the conversation pane while this
  *                   session is in a call (lattice_call_dup_status_line():
  *                   state, encryption and every participant with its
- *                   speaking / muted / camera marks) or while the open
+ *                   speaking / muted / camera / sharing screen marks,
+ *                   then who shares a screen) or while the open
  *                   room has a call in progress (who is in it, how to
  *                   join)
  *   the call box    an overlay for an incoming ring (a answer, d
@@ -31,6 +34,8 @@ typedef enum
 	CALL_BOX_RING,
 	CALL_BOX_UNENCRYPTED
 } CallBox;
+
+static void share_screen(LatticeTuiBackend *self, LatticeCall *call, const gchar *argument);
 
 /* The call box's state: one call at a time, kept on the backend object. */
 typedef struct
@@ -232,6 +237,11 @@ lattice_tui_call_command(
 		join(self, call, LATTICE_CALL_INTENT_AUDIO, TRUE);
 		return TRUE;
 	}
+	if (g_strcmp0(command, "screenshare") == 0)
+	{
+		share_screen(self, call, argument);
+		return TRUE;
+	}
 	if (!lattice_call_run_command(call, command, argument, &feedback, &error))
 		status_later(self, error->message);
 	else if (feedback != NULL)
@@ -327,6 +337,57 @@ lattice_tui_call_stop(
 	g_free(g_object_steal_data(G_OBJECT(self), "lattice-tui-call"));
 }
 
+static void
+on_shared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeTuiBackend *self;
+	g_autoptr(GError) error = NULL;
+
+	self = user_data;
+	if (!lattice_call_set_screen_share_enabled_finish(LATTICE_CALL(source), result, &error))
+		lattice_tui_set_status(self, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED)
+		                             ? "Screen sharing cancelled" : error->message);
+	else
+		lattice_tui_set_status(self, lattice_call_get_screen_sharing(LATTICE_CALL(source))
+		                             ? "You are sharing your screen: everyone in the call can see it"
+		                             : "Stopped sharing your screen");
+	lattice_tui_queue_redraw(self);
+	g_object_unref(self);
+}
+
+/* /screenshare [on|off]: liblattice checks, the desktop asks which screen. */
+static void
+share_screen(
+	LatticeTuiBackend *self,
+	LatticeCall       *call,
+	const gchar       *argument
+){
+	g_autofree gchar *arg = g_strstrip(g_strdup(argument != NULL ? argument : ""));
+	g_autoptr(GError) error = NULL;
+	gboolean on;
+
+	if (*arg == '\0')
+		on = !lattice_call_get_screen_sharing(call);
+	else if (g_ascii_strcasecmp(arg, "on") == 0 || g_ascii_strcasecmp(arg, "off") == 0)
+		on = g_ascii_strcasecmp(arg, "on") == 0;
+	else
+	{
+		status_later(self, "/screenshare: expected on, off or nothing");
+		return;
+	}
+	if (on && !lattice_call_check_screen_share(call, &error))
+	{
+		status_later(self, error->message);
+		return;
+	}
+	if (on)
+		status_later(self, "Choose a screen or window to share\xe2\x80\xa6");
+	lattice_call_set_screen_share_enabled_async(call, on, NULL, NULL, on_shared, g_object_ref(self));
+}
+
 /* ── drawing ─────────────────────────────────────────────────────────── */
 
 /*
@@ -344,6 +405,8 @@ lattice_tui_call_line(
 	LatticeCall *active;
 	LatticeCall *here;
 	g_autofree gchar *line = NULL;
+	g_autofree gchar *notice = NULL;
+	g_autofree gchar *sharing = NULL;
 
 	*joined = FALSE;
 	active = lattice_app_get_active_call(self->app);
@@ -354,11 +417,19 @@ lattice_tui_call_line(
 		follow(self, active);
 		*joined = TRUE;
 		line = lattice_call_dup_status_line(active);
+		/* who shares a screen: a terminal cannot draw it, so it says so */
+		notice = lattice_call_dup_screen_share_notice(active);
+		if (notice != NULL)
+			sharing = g_strdup_printf(" \xc2\xb7 \xe2\x96\xa3 %s%s", notice,
+			                          lattice_call_get_screen_sharing(active) &&
+			                          lattice_call_participant_get_is_local(lattice_call_get_presenter(active))
+			                          ? "" : " (not shown in a terminal)");
 		room = lattice_room_list_model_lookup(self->rooms, lattice_call_get_room_id(active));
 		if (room != NULL && g_strcmp0(self->room_id, lattice_call_get_room_id(active)) != 0)
-			return g_strdup_printf("\xe2\x98\x8e %s \xe2\x80\x94 %s \xc2\xb7 /hangup /mute", line,
-			                       lattice_room_list_item_get_name(room));
-		return g_strdup_printf("\xe2\x98\x8e %s \xc2\xb7 /hangup /mute%s", line,
+			return g_strdup_printf("\xe2\x98\x8e %s%s \xe2\x80\x94 %s \xc2\xb7 /hangup /mute", line,
+			                       sharing != NULL ? sharing : "", lattice_room_list_item_get_name(room));
+		return g_strdup_printf("\xe2\x98\x8e %s%s \xc2\xb7 /hangup /mute%s /screenshare", line,
+		                       sharing != NULL ? sharing : "",
 		                       lattice_call_get_intent(active) == LATTICE_CALL_INTENT_VIDEO ? " /camera" : "");
 	}
 	here = (self->room_id != NULL) ? lattice_app_get_call(self->app, self->room_id) : NULL;

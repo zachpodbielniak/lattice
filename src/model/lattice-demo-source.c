@@ -1325,9 +1325,11 @@ lattice_demo_source_get_live_locations(
 /* The people already in the demo's call (Design sync). */
 static const LatticeCallDemoPerson demo_call_people[] = {
 	{ "@alice:lattice.demo", "Alice Chen", "mxc://lattice.demo/avatar-alice",
-	  "pattern=ball background-color=0xff1e1e2e foreground-color=0xff89b4fa", FALSE, TRUE },
-	{ "@eve:matrix.org", "Eve Novak", NULL, "pattern=smpte", TRUE, FALSE },
-	{ "@carol:lattice.demo", "Carol Diaz", "mxc://lattice.demo/avatar-carol", NULL, FALSE, FALSE },
+	  "pattern=ball background-color=0xff1e1e2e foreground-color=0xff89b4fa", FALSE, TRUE, NULL },
+	{ "@eve:matrix.org", "Eve Novak", NULL, "pattern=smpte", TRUE, FALSE, NULL },
+	/* camera off, presenting: her shared screen is a test pattern */
+	{ "@carol:lattice.demo", "Carol Diaz", "mxc://lattice.demo/avatar-carol", NULL, FALSE, FALSE,
+	  "pattern=colors" },
 };
 
 /*

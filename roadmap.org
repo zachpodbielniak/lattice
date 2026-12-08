@@ -150,7 +150,8 @@ Library side done; the frontend presentations remain.
 
 - [X] MatrixRTC voice and video calls as a separate optional library (matrix-glib v0.6.1's =libmatrix-glib-rtc-1.0=), linked only with =CALLS=1= so liblattice never needs a media stack it does not use.
 - [X] The calls UI in both frontends on =LatticeCall= ([[file:docs/calls/index.org][calls]]): header buttons, the call-in-progress banner and room list icon, the in-call grid (video tiles from RGBA frames, name pills, speaking rings, mute marks, shields), microphone/camera/devices/hang-up controls, DM ringing with an incoming-call card (GTK) or box (terminal, =a= / =d=), declines, call rows in the timeline, =/call= =/videocall= =/hangup= =/mute= =/camera= =/answer= =/decline=; the encryption gate (=calls.allow_unencrypted=, asked per call), no automatic camera, the demo's call with test-pattern video.
-- [ ] Screen sharing, picture-in-picture, switching a running call's devices (matrix-glib builds the capture pipeline when it connects).
+- [X] Screen sharing ([[file:docs/calls/index.org][calls]], "Screen sharing"): matrix-glib publishes a caller-supplied source as LiveKit's encrypted screen share track and tells remote shares from cameras; lattice asks the desktop's XDG ScreenCast portal every time (=LatticeScreenCast=, =pipewiresrc=), GTK shows the presenter's screen large with a share button, the terminal says who shares and has =/screenshare=; the demo presents test patterns.
+- [ ] Picture-in-picture, switching a running call's devices (matrix-glib builds the capture pipeline when it connects).
 - [ ] A call against a real LiveKit SFU and Element Call (interoperability is matrix-glib's; not verified locally).
 
 * TODO Later

@@ -97,6 +97,24 @@ lattice_call_participant_get_frame(
 	guint                  *stride
 );
 
+gboolean
+lattice_call_participant_get_has_screen_share(
+	LatticeCallParticipant *self
+);
+
+gboolean
+lattice_call_participant_get_has_screen_frame(
+	LatticeCallParticipant *self
+);
+
+GBytes *
+lattice_call_participant_get_screen_frame(
+	LatticeCallParticipant *self,
+	guint                  *width,
+	guint                  *height,
+	guint                  *stride
+);
+
 gchar *
 lattice_call_participant_dup_status(
 	LatticeCallParticipant *self
