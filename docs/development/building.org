@@ -40,7 +40,7 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =version= | print the version from =config.mk= |
 | =run= | build and run =lattice $(ARGS)= on *your* display; interactive use by a human only |
 | =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured) |
-| =install-deps= / =list-deps= | install or print the distribution's build packages (=DISTRO=fedora=, =debian=, =arch=); =install-deps= refuses on ostree/bootc hosts |
+| =install-deps= / =list-deps= | install or print the distribution's build packages (=DISTRO=fedora=, =debian=, =arch=); =install-deps= runs the package manager directly as root, through =sudo= otherwise, and refuses on ostree/bootc hosts; checked in fresh =fedora:45= and =archlinux= containers (every listed package installed, every pkg-config module found) |
 | =clean= | remove this build type's output (=build/release= or =build/debug=); deps kept |
 | =clean-deps= | clean the vendored dependencies |
 | =clean-all= | everything, deps included |

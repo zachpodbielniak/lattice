@@ -79,11 +79,24 @@ main () {
 				echo "  ${PACKAGES[${distro}]}" >&2
 				exit 1
 			fi
+			# root installs directly (containers, chroots: often no sudo);
+			# anyone else goes through sudo
+			local -a as_root=()
+			if [[ ${EUID} -ne 0 ]]
+			then
+				if ! command -v sudo > /dev/null 2>&1
+				then
+					echo 'install-deps: not root and no sudo; run as root or install sudo' >&2
+					exit 1
+				fi
+				as_root=(sudo)
+			fi
 			# shellcheck disable=SC2086
 			case "${distro}" in
-				fedora) sudo dnf install -y ${PACKAGES[fedora]} ;;
-				debian) sudo apt-get update && sudo apt-get install -y ${PACKAGES[debian]} ;;
-				arch) sudo pacman -S --needed --noconfirm ${PACKAGES[arch]} ;;
+				fedora) "${as_root[@]}" dnf install -y ${PACKAGES[fedora]} ;;
+				debian) "${as_root[@]}" apt-get update && "${as_root[@]}" apt-get install -y ${PACKAGES[debian]} ;;
+				# a full upgrade with the install: Arch does not support partial upgrades
+				arch) "${as_root[@]}" pacman -Syu --needed --noconfirm ${PACKAGES[arch]} ;;
 			esac
 			;;
 		*)

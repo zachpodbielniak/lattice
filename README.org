@@ -157,7 +157,7 @@ The target is feature parity with FluffyChat and Element, in both frontends:
 
 * Build dependencies
 
-Run =make list-deps= to print the packages for the detected distribution (or =make list-deps DISTRO=fedora|debian|arch=). =make install-deps= installs them on a mutable host and refuses on an ostree/bootc host. The lists come from =tools/lattice-install-deps.sh= and cover lattice and its submodules, including dependencies of planned layers.
+Run =make list-deps= to print the packages for the detected distribution (or =make list-deps DISTRO=fedora|debian|arch=). =make install-deps= installs them on a mutable host (directly as root, as in a container or chroot; through =sudo= otherwise; on Arch with a full =pacman -Syu=, which Arch requires) and refuses on an ostree/bootc host. The lists come from =tools/lattice-install-deps.sh= and cover lattice and its submodules, including dependencies of planned layers.
 
 | Distribution | Packages |
 |--------------+----------|
