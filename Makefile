@@ -54,6 +54,7 @@ LIB_SOURCES = \
 	src/model/lattice-chat-run.c \
 	src/model/lattice-follow.c \
 	src/model/lattice-event-data.c \
+	src/model/lattice-url-preview.c \
 	src/model/lattice-timeline-item.c \
 	src/model/lattice-timeline-model.c \
 	src/model/lattice-composer-completion.c \
@@ -130,6 +131,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
 	src/model/lattice-thread.h \
+	src/model/lattice-url-preview.h \
 	src/model/lattice-timeline-item.h \
 	src/model/lattice-timeline-model.h \
 	src/model/lattice-composer-completion.h \

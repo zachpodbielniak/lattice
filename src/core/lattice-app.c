@@ -659,6 +659,18 @@ lattice_app_wants_demo(
 	return cli_demo || g_strcmp0(g_getenv("LATTICE_DEMO"), "1") == 0;
 }
 
+static void
+on_demo_previews_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeApp *self = LATTICE_APP(user_data);
+
+	if (self->demo != NULL)
+		lattice_demo_source_set_url_previews(self->demo, lattice_config_get_boolean(config, key));
+}
+
 /**
  * lattice_app_activate_demo:
  * @self: a #LatticeApp
@@ -679,6 +691,9 @@ lattice_app_activate_demo(
 		return;
 	self->demo = lattice_demo_source_new(0);
 	self->demo_security = lattice_security_center_new_demo_internal(lattice_demo_source_get_own_user_id(self->demo));
+	/* link previews follow security.url_previews, as an account's would */
+	lattice_demo_source_set_url_previews(self->demo, lattice_config_get_boolean(self->config, "security.url_previews"));
+	g_signal_connect(self->config, "changed::security.url_previews", G_CALLBACK(on_demo_previews_changed), self);
 
 	/*
 	 * The demo's own list is the one it updates, so it becomes the app's

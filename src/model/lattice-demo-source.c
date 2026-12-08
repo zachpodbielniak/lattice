@@ -631,8 +631,11 @@ fill_rooms(
 	              LATTICE_ROOM_FLAGS_LOW_PRIORITY, releases);
 	post(tl, message("$rel-1", &user_ci, yesterday - 600 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
 	                 "**lattice 0.2.0** released: rendering and chat view-models", FALSE));
-	publish_room(self, "!releases:lattice.demo", yesterday - 600 * min,
-	             "CI Bot: lattice 0.2.0 released: rendering and chat view-models", 0, 0);
+	/* a link with a preview (shown when security.url_previews is on) */
+	post(tl, message("$rel-2", &user_ci, yesterday - 590 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
+	                 "Release notes: https://lattice.demo/releases/0.2.0", FALSE));
+	publish_room(self, "!releases:lattice.demo", yesterday - 590 * min,
+	             "CI Bot: Release notes: https://lattice.demo/releases/0.2.0", 0, 0);
 
 	add_demo_spaces(self, yesterday - 30 * min);
 }
@@ -1127,6 +1130,36 @@ lattice_demo_source_get_media(
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "this build cannot make images");
 	return NULL;
 #endif
+}
+
+/**
+ * lattice_demo_source_set_url_previews:
+ * @self: a #LatticeDemoSource
+ * @enabled: security.url_previews
+ *
+ * The demo's link previews follow the option like a real account's
+ * would: on, the release room's link shows its (made-up, offline)
+ * preview; off, none.  The demo never fetches anything.
+ */
+void
+lattice_demo_source_set_url_previews(
+	LatticeDemoSource *self,
+	gboolean           enabled
+){
+	LatticeTimelineModel *tl;
+	g_autoptr(LatticeUrlPreview) preview = NULL;
+
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	tl = g_hash_table_lookup(self->timelines, "!releases:lattice.demo");
+	if (tl == NULL)
+		return;
+	if (enabled)
+		preview = lattice_url_preview_new("https://lattice.demo/releases/0.2.0", "lattice 0.2.0: rendering and chat "
+		                                  "view-models",
+		                                  "The allowlist sanitizer, Markdown out, BlurHash, run grouping and the "
+		                                  "timeline model land in the library, with headless tests.",
+		                                  "lattice.demo", "mxc://lattice.demo/ridge-at-dusk", 800, 500);
+	lattice_timeline_model_set_url_preview(tl, "$rel-2", preview);
 }
 
 /**

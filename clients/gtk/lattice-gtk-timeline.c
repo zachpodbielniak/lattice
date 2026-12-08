@@ -506,9 +506,98 @@ text_block(
 	return label;
 }
 
-/* What the message is: text, media, a file. */
+/*
+ * url_preview_card:
+ *
+ * A link preview under a message (security.url_previews; the library
+ * never fetches one in an encrypted room): the site, the title and the
+ * description as plain text (never markup), the image from mxc:// at
+ * thumbnail size through the authenticated media path.
+ */
+static GtkWidget *
+url_preview_card(
+	LatticeGtkChat    *chat,
+	LatticeUrlPreview *preview
+){
+	GtkWidget *card;
+	GtkWidget *text;
+	GtkWidget *label;
+
+	card = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	gtk_widget_add_css_class(card, "lattice-file-card");
+	gtk_widget_add_css_class(card, "lattice-url-preview");
+	gtk_widget_set_halign(card, GTK_ALIGN_START);
+	gtk_widget_set_margin_top(card, 6);
+	if (lattice_url_preview_get_image_mxc(preview) != NULL)
+	{
+		GtkWidget *picture = gtk_picture_new();
+
+		gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
+		gtk_widget_set_size_request(picture, 72, 72);
+		gtk_widget_set_valign(picture, GTK_ALIGN_START);
+		gtk_widget_add_css_class(picture, "lattice-url-preview-image");
+		gtk_box_append(GTK_BOX(card), picture);
+		lattice_gtk_media_load_picture(chat->backend, picture, lattice_url_preview_get_image_mxc(preview), 72, 72);
+	}
+	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
+	label = gtk_label_new(lattice_url_preview_get_site_name(preview) != NULL
+	                      ? lattice_url_preview_get_site_name(preview) : lattice_url_preview_get_url(preview));
+	gtk_widget_add_css_class(label, "lattice-meta");
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
+	gtk_box_append(GTK_BOX(text), label);
+	if (lattice_url_preview_get_title(preview) != NULL)
+	{
+		label = gtk_label_new(lattice_url_preview_get_title(preview));
+		gtk_widget_add_css_class(label, "heading");
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_lines(GTK_LABEL(label), 2);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
+		gtk_box_append(GTK_BOX(text), label);
+	}
+	if (lattice_url_preview_get_description(preview) != NULL)
+	{
+		label = gtk_label_new(lattice_url_preview_get_description(preview));
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0);
+		gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+		gtk_label_set_lines(GTK_LABEL(label), 3);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 48);
+		gtk_box_append(GTK_BOX(text), label);
+	}
+	gtk_box_append(GTK_BOX(card), text);
+	return card;
+}
+
+static GtkWidget *content_block_inner(LatticeGtkChat *chat, LatticeTimelineItem *item);
+
+/* What the message is, with its link preview under it when it has one. */
 static GtkWidget *
 content_block(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	GtkWidget *inner;
+	GtkWidget *box;
+	LatticeUrlPreview *preview;
+
+	inner = content_block_inner(chat, item);
+	preview = lattice_timeline_item_get_url_preview(item);
+	if (preview == NULL)
+		return inner;
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_box_append(GTK_BOX(box), inner);
+	gtk_box_append(GTK_BOX(box), url_preview_card(chat, preview));
+	return box;
+}
+
+/* What the message is: text, media, a file. */
+static GtkWidget *
+content_block_inner(
 	LatticeGtkChat      *chat,
 	LatticeTimelineItem *item
 ){

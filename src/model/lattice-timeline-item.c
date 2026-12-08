@@ -215,6 +215,7 @@ struct _LatticeTimelineItem
 	LatticeVerification      verification;
 	gchar                   *verification_detail;
 	LatticeLocation         *location;         /* LOCATION rows with a valid geo: URI */
+	LatticeUrlPreview       *url_preview;      /* security.url_previews, set by the bridge */
 	gboolean                 voice;            /* an AUDIO row that is a voice message */
 	gint64                   audio_duration;   /* ms, 0 unknown */
 	guint16                 *waveform;         /* voice: 0..1024 each */
@@ -291,6 +292,7 @@ lattice_timeline_item_finalize(
 	g_free(self->send_error);
 	g_free(self->verification_detail);
 	g_clear_object(&self->location);
+	g_clear_object(&self->url_preview);
 	g_free(self->waveform);
 	g_clear_object(&self->poll);
 	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
@@ -860,6 +862,7 @@ lattice_timeline_item_redact(
 	g_clear_pointer(&self->media_mimetype, g_free);
 	g_clear_pointer(&self->media_blurhash, g_free);
 	g_clear_pointer(&self->waveform, g_free);
+	g_clear_object(&self->url_preview);
 	self->n_waveform = 0;
 	self->voice = FALSE;
 	self->audio_duration = 0;
@@ -1552,6 +1555,36 @@ lattice_timeline_item_get_verification_detail(
 ){
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
 	return self->verification_detail;
+}
+
+/**
+ * lattice_timeline_item_get_url_preview:
+ * @self: a #LatticeTimelineItem
+ *
+ * The preview of the message's first link (security.url_previews on, an
+ * unencrypted room; never in an encrypted one), once the homeserver
+ * answered.
+ *
+ * Returns: (transfer none) (nullable): the preview
+ */
+LatticeUrlPreview *
+lattice_timeline_item_get_url_preview(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->url_preview;
+}
+
+/* The model sets it; TRUE when it changed. */
+gboolean
+lattice_timeline_item_set_url_preview(
+	LatticeTimelineItem *self,
+	LatticeUrlPreview   *preview
+){
+	if (self->url_preview == preview)
+		return FALSE;
+	g_set_object(&self->url_preview, preview);
+	return TRUE;
 }
 
 /**

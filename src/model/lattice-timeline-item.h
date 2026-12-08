@@ -207,6 +207,11 @@ lattice_timeline_item_get_verification_detail(
 	LatticeTimelineItem *self
 );
 
+LatticeUrlPreview *
+lattice_timeline_item_get_url_preview(
+	LatticeTimelineItem *self
+);
+
 gboolean
 lattice_timeline_item_get_is_voice(
 	LatticeTimelineItem *self

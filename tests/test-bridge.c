@@ -851,6 +851,77 @@ test_voice_message(void)
 	fixture_clear(&f);
 }
 
+/*
+ * URL previews (security.url_previews): off by default, nothing is asked;
+ * on, the first link of a message in an unencrypted room is previewed
+ * once (a second message with the same link reuses it), its strings
+ * cleaned and the image kept as mxc:// only; never in an encrypted room,
+ * never for a matrix.to permalink.
+ */
+#define PREVIEW_PATH "/_matrix/client/v1/media/preview_url"
+#define LINK_MSG(room, id, ts, body) \
+	"\"" room "\":{\"timeline\":{\"events\":[{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\"," \
+	"\"event_id\":\"" id "\",\"origin_server_ts\":" ts ",\"content\":{\"msgtype\":\"m.text\",\"body\":\"" body "\"}}]}}"
+
+static void
+test_url_preview(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	LatticeUrlPreview *preview;
+
+	fixture_init(&f);
+	mock_homeserver_add_response(f.th->mock, "GET", PREVIEW_PATH, 200,
+	                             "{\"og:title\":\"Lattice\\n\\u0007 release notes\",\"og:description\":\"What is new\","
+	                             "\"og:site_name\":\"example.org\",\"og:image\":\"mxc://example.org/thumb\","
+	                             "\"og:image:width\":640,\"og:image:height\":320}", NULL, NULL);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+
+	/* off (the default): nothing is asked */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p1\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link1", "9000", "see https://example.org/notes") "}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN) && lattice_timeline_model_lookup(timeline, "$link1", NULL) != NULL);
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 0);
+	g_assert_null(lattice_timeline_item_get_url_preview(lattice_timeline_model_lookup(timeline, "$link1", NULL)));
+
+	/* on: one request, the row gets the cleaned preview */
+	g_assert_true(lattice_config_needs_confirmation(f.config, "security.url_previews", "true"));
+	g_assert_true(lattice_config_set_boolean(f.config, "security.url_previews", TRUE, &error));
+	g_assert_no_error(error);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p2\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link2", "9100", "again https://example.org/notes and https://other.example") "}}}");
+	TH_WAIT_UNTIL((item = lattice_timeline_model_lookup(timeline, "$link2", NULL)) != NULL &&
+	              lattice_timeline_item_get_url_preview(item) != NULL);
+	preview = lattice_timeline_item_get_url_preview(item);
+	g_assert_cmpstr(lattice_url_preview_get_url(preview), ==, "https://example.org/notes");
+	g_assert_cmpstr(lattice_url_preview_get_title(preview), ==, "Lattice release notes");
+	g_assert_cmpstr(lattice_url_preview_get_description(preview), ==, "What is new");
+	g_assert_cmpstr(lattice_url_preview_get_site_name(preview), ==, "example.org");
+	g_assert_cmpstr(lattice_url_preview_get_image_mxc(preview), ==, "mxc://example.org/thumb");
+	g_assert_cmpint(lattice_url_preview_get_image_width(preview), ==, 640);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 1);
+	g_assert_nonnull(strstr(th_last_prefix(f.th, "GET", PREVIEW_PATH)->query, "example.org%2Fnotes"));
+
+	/* the same link again: no second request */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p3\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link3", "9200", "https://example.org/notes") "}}}");
+	TH_WAIT_UNTIL((item = lattice_timeline_model_lookup(timeline, "$link3", NULL)) != NULL &&
+	              lattice_timeline_item_get_url_preview(item) != NULL);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 1);
+
+	/* never in an encrypted room, never for a permalink */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"p4\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$link4", "9300", "https://matrix.to/#/@bob:mock.test") ","
+	             LINK_MSG(ENC_ROOM, "$link5", "9301", "https://secret.example/page") "}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN) && lattice_timeline_model_lookup(timeline, "$link4", NULL) != NULL);
+	th_spin(100);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", PREVIEW_PATH), ==, 1);
+	fixture_clear(&f);
+}
+
 /* ── reading and typing ──────────────────────────────────────────────── */
 
 static void
@@ -1242,6 +1313,7 @@ main(
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
 	g_test_add_func("/bridge/voice-message", test_voice_message);
+	g_test_add_func("/bridge/url-preview", test_url_preview);
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);
 	g_test_add_func("/bridge/notifications", test_notifications);
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);

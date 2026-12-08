@@ -30,6 +30,7 @@ typedef struct _LatticeRoom             LatticeRoom;
 typedef struct _LatticeSecurityCenter   LatticeSecurityCenter;
 typedef struct _LatticeNotificationSettings LatticeNotificationSettings;
 typedef struct _LatticeAppLock          LatticeAppLock;
+typedef struct _LatticeUrlPreview       LatticeUrlPreview;
 
 G_END_DECLS
 

@@ -46,6 +46,7 @@
 #include "model/lattice-event-data.h"
 #include "model/lattice-poll.h"
 #include "model/lattice-thread.h"
+#include "model/lattice-url-preview.h"
 #include "model/lattice-timeline-item.h"
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-composer-completion.h"

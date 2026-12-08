@@ -118,7 +118,7 @@ The toolkit-free library half is done ([[file:docs/rendering/index.org][renderin
 - [X] Emoji picker (GTK) and =:shortcode:= completion in both frontends (=composer.emoji_completion=).
 - [X] TUI: the same buffers with inline BlurHash images over kitty or sixel (=ui.tui.images=, detected with a timeout), mouse (=ui.tui.mouse=), vi and emacs keymaps (=ui.tui.keymap=), UTF-8 line editing, history, completion, help.
 - [X] Notifications honouring push rules (matrix-glib's evaluator on the decrypted event), =notifications.*= (content hidden by default); local unread counts for encrypted rooms.
-- [ ] URL previews, off by default and never in encrypted rooms (=security.url_previews=).
+- [X] URL previews, off by default and never in encrypted rooms (=security.url_previews=): the first link of a message in an unencrypted room is previewed through the homeserver (matrix-glib v0.6.2 =MatrixUrlPreview=), once per link per session, cleaned (=LatticeUrlPreview=) and drawn as a card (GTK, with the =mxc://= image through authenticated media) or three lines (terminal).
 
 * TODO M4 — plugins and stickers
 

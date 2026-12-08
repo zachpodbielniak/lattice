@@ -108,6 +108,8 @@ struct _LatticeMatrixBridge
 	gchar                *sending_txn;     /* lattice txn of the send in progress */
 	GHashTable           *encrypted_files; /* mxc -> MatrixEncryptedFile (ref) */
 	GHashTable           *sticker_mxc;     /* file sha256 -> mxc (this session) */
+	GHashTable           *previews;        /* url -> LatticeUrlPreview, or the failure marker */
+	GHashTable           *preview_waiting; /* url -> GPtrArray of "room id\nevent id" */
 	gboolean              no_async_upload; /* the server lacks /media/v1/create (MSC2246) */
 	GPtrArray            *controllers;     /* weak */
 	gboolean              live;
@@ -129,6 +131,7 @@ struct _LatticeMatrixBridge
 G_DEFINE_FINAL_TYPE(LatticeMatrixBridge, lattice_matrix_bridge, G_TYPE_OBJECT)
 
 static void room_bridge_update_list(RoomBridge *rb);
+static void maybe_preview(RoomBridge *rb, const LatticeEventData *data);
 static void on_controller_gone(gpointer data, GObject *where);
 static LatticeTrustLevel user_trust(LatticeMatrixBridge *self, const gchar *user_id);
 static LatticeTrustLevel room_trust(RoomBridge *rb);
@@ -573,6 +576,7 @@ feed_event(
 		lattice_timeline_model_prepend_event(rb->timeline, data);
 	else
 		lattice_timeline_model_append_event(rb->timeline, data);
+	maybe_preview(rb, data);
 	apply_relations(rb, event);
 	/* a thread root (or an inline reply) is shown in its thread view too */
 	lattice_bridge_threads_feed(rb->threads, event);
@@ -1054,6 +1058,132 @@ live_event(
 		return;
 	if (rb->pending_notify->len < 100)
 		g_ptr_array_add(rb->pending_notify, g_object_ref(event));
+}
+
+/* ── URL previews (security.url_previews) ────────────────────────────── */
+
+/* the most previews (and failures) remembered per session */
+#define LATTICE_BRIDGE_MAX_PREVIEWS (256)
+
+/* A failed preview is remembered as this object, so it is not asked again. */
+static GObject *
+preview_failed_marker(void)
+{
+	static GObject *marker;
+
+	if (g_once_init_enter_pointer(&marker))
+		g_once_init_leave_pointer(&marker, g_object_new(G_TYPE_OBJECT, NULL));
+	return marker;
+}
+
+typedef struct
+{
+	LatticeMatrixBridge *self;   /* ref */
+	gchar               *url;
+} PreviewJob;
+
+static void
+on_url_preview(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	PreviewJob *job;
+	LatticeMatrixBridge *self;
+	g_autoptr(MatrixUrlPreview) preview = NULL;
+	g_autoptr(LatticeUrlPreview) shown = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GPtrArray) waiting = NULL;
+	gchar *key = NULL;
+	guint i;
+
+	job = user_data;
+	self = job->self;
+	preview = matrix_media_manager_get_url_preview_finish(MATRIX_MEDIA_MANAGER(source), result, &error);
+	if (preview != NULL)
+		shown = lattice_url_preview_new(job->url, matrix_url_preview_get_title(preview),
+		                                matrix_url_preview_get_description(preview),
+		                                matrix_url_preview_get_site_name(preview),
+		                                matrix_url_preview_get_image_url(preview),
+		                                matrix_url_preview_get_image_width(preview),
+		                                matrix_url_preview_get_image_height(preview));
+	else
+		g_debug("no link preview: %s", error->message);
+	if (g_hash_table_size(self->previews) >= LATTICE_BRIDGE_MAX_PREVIEWS)
+		g_hash_table_remove_all(self->previews);
+	g_hash_table_replace(self->previews, g_strdup(job->url),
+	                     shown != NULL ? g_object_ref(G_OBJECT(shown)) : g_object_ref(preview_failed_marker()));
+	if (g_hash_table_steal_extended(self->preview_waiting, job->url, (gpointer *)&key, (gpointer *)&waiting))
+		g_free(key);
+	for (i = 0; shown != NULL && !self->shut_down && waiting != NULL && i < waiting->len; i++)
+	{
+		g_auto(GStrv) parts = g_strsplit(waiting->pdata[i], "\n", 2);
+		RoomBridge *rb = (parts[0] != NULL && parts[1] != NULL) ? lookup_room(self, parts[0]) : NULL;
+
+		/* the room may have turned encrypted meanwhile: never then */
+		if (rb != NULL && !matrix_room_is_encrypted(rb->room))
+			lattice_timeline_model_set_url_preview(rb->timeline, parts[1], shown);
+	}
+	g_object_unref(job->self);
+	g_free(job->url);
+	g_free(job);
+}
+
+/*
+ * maybe_preview:
+ *
+ * security.url_previews: the first link of a message in an unencrypted
+ * room is previewed through the homeserver (matrix-glib's
+ * MatrixUrlPreview), once per link per session; rows with the same link
+ * share the answer.  Never in an encrypted room: lattice does not ask,
+ * and matrix-glib refuses as well.
+ */
+static void
+maybe_preview(
+	RoomBridge             *rb,
+	const LatticeEventData *data
+){
+	LatticeMatrixBridge *self;
+	MatrixMediaManager *media;
+	g_autofree gchar *url = NULL;
+	GObject *cached;
+	GPtrArray *waiting;
+	PreviewJob *job;
+
+	self = rb->bridge;
+	if (self->client == NULL || !config_bool(self, "security.url_previews") || matrix_room_is_encrypted(rb->room))
+		return;
+	if (data->event_id == NULL || data->event_id[0] != '$' ||
+	    (data->kind != LATTICE_TIMELINE_ITEM_KIND_TEXT && data->kind != LATTICE_TIMELINE_ITEM_KIND_NOTICE &&
+	     data->kind != LATTICE_TIMELINE_ITEM_KIND_EMOTE))
+		return;
+	url = lattice_url_preview_find_link(data->body);
+	if (url == NULL)
+		return;
+	cached = g_hash_table_lookup(self->previews, url);
+	if (cached != NULL)
+	{
+		if (cached != preview_failed_marker())
+			lattice_timeline_model_set_url_preview(rb->timeline, data->event_id, LATTICE_URL_PREVIEW(cached));
+		return;
+	}
+	waiting = g_hash_table_lookup(self->preview_waiting, url);
+	if (waiting != NULL)
+	{
+		if (waiting->len < 64)
+			g_ptr_array_add(waiting, g_strdup_printf("%s\n%s", rb->room_id, data->event_id));
+		return;
+	}
+	waiting = g_ptr_array_new_with_free_func(g_free);
+	g_ptr_array_add(waiting, g_strdup_printf("%s\n%s", rb->room_id, data->event_id));
+	g_hash_table_insert(self->preview_waiting, g_strdup(url), waiting);
+	media = matrix_client_get_media_manager(self->client);
+	/* matrix-glib asks only when the client allows it: the option says so */
+	matrix_media_manager_set_allow_url_previews(media, TRUE);
+	job = g_new0(PreviewJob, 1);
+	job->self = g_object_ref(self);
+	job->url = g_steal_pointer(&url);
+	matrix_media_manager_get_url_preview_async(media, job->url, data->timestamp_ms, FALSE, NULL, on_url_preview, job);
 }
 
 /* ── the matrix timeline ─────────────────────────────────────────────── */
@@ -1977,6 +2107,8 @@ lattice_matrix_bridge_finalize(
 	g_hash_table_unref(self->echoes);
 	g_hash_table_unref(self->encrypted_files);
 	g_hash_table_unref(self->sticker_mxc);
+	g_hash_table_unref(self->previews);
+	g_hash_table_unref(self->preview_waiting);
 	g_ptr_array_unref(self->controllers);
 	g_hash_table_unref(self->trust_cache);
 	g_free(self->sending_txn);
@@ -2005,6 +2137,8 @@ lattice_matrix_bridge_init(
 	self->encrypted_files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
 	                                              (GDestroyNotify)matrix_encrypted_file_unref);
 	self->sticker_mxc = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->previews = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->preview_waiting = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
 	self->controllers = g_ptr_array_new();
 	self->trust_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
