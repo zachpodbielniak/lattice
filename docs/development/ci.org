@@ -51,6 +51,15 @@ GUI jobs follow the same rule as a developer's machine: =make screenshots= and =
 | nightly schedule | everything (=cron: 17 3 * * *= in the workflow) | everything (create a pipeline schedule in the project settings) |
 | by hand | everything (=workflow_dispatch=) | =integration= on "Run pipeline" (=CI_PIPELINE_SOURCE == web=) or its manual button |
 
+* The image sandbox (SELinux)
+
+Fedora's gdk-pixbuf decodes through glycin, which runs every image loader in bubblewrap (=bwrap --unshare-all --dev /dev=, a seccomp filter of its own). On an SELinux host a container runs as =container_t=, which may not mount devpts (=bwrap: Can't mount devpts on /dev/pts: Permission denied=), so every image test fails with "the image could not be read" (=test-e2ee=, =test-export=, =test-qr=). The decoder sandbox stays on: lattice never sets =GLYCIN_DISABLE_SANDBOX= (and Fedora's glycin ignores it anyway). The job container is started with =--security-opt label=disable= instead (seccomp and capabilities stay at the engine defaults), which lets bwrap build its own, stricter sandbox inside:
+
+- Forgejo: every job has =options: --security-opt label=disable= (the runner must allow container options, the default).
+- GitLab: the runner's executor sets =security_opt = ["label=disable"]= in =[runners.docker]= of =config.toml=; it cannot be set per job. Runners on hosts without SELinux need nothing.
+
+=ci/lattice-ci.sh build-tests= and =sanitizers= check bwrap first (=require_bwrap=) and stop with that explanation rather than three confusing test failures. Found by running the jobs locally in =ci/Containerfile= on a fresh clone (below), together with the missing =libasan= / =libubsan= (now in the image).
+
 * The integration job
 
 =make test-integration= starts a throwaway Synapse in *rootless* podman and refuses to run podman as root ([[file:integration.org][integration.org]]). CI jobs run as root in their container, so =ci/lattice-ci.sh integration= builds as root, gives the checkout to the unprivileged =lattice-ci= user (created on the fly in the plain Fedora image, prebuilt in =ci/Containerfile=), gives it subordinate ids (=/etc/subuid=, =/etc/subgid=) and a private =XDG_RUNTIME_DIR=, and runs =make test-integration= as that user with =runuser=.
@@ -69,7 +78,8 @@ The jobs are ordinary commands; with the image built (above):
 
 #+begin_src sh
 podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh submodules
-podman run --rm -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh sanitizers
+podman run --rm --security-opt label=disable -v "$PWD:/src" -w /src lattice-ci ci/lattice-ci.sh build-tests
+podman run --rm --security-opt label=disable -v "$PWD:/src" -w /src lattice-ci ci/lattice-ci.sh sanitizers
 podman run --rm --privileged --device /dev/fuse -v "$PWD:/src:Z" -w /src lattice-ci ci/lattice-ci.sh integration
 #+end_src
 
@@ -77,6 +87,6 @@ On an immutable host (Immutablue, Silverblue) this is also the way to run the fu
 
 * Limits
 
-- The CI definitions are validated for YAML syntax (=yq=) and the script with ShellCheck; they cannot be exercised outside a forge. The first run on each forge is the real test of the runner setup (labels, privileged containers, registry access).
+- The CI definitions are validated for YAML syntax (=yq=) and the script with ShellCheck, and every job has been run locally in =ci/Containerfile= on a fresh clone of the pushed tree (=build-tests=, =sanitizers=, =no-toolkit=, =checks=, =tui-smoke=, =gui-smoke=; =integration= runs on the host). What only a forge can show is the runner setup itself (labels, container options, registry access).
 - =fedora:latest= moves: a new Fedora release can bring a new GCC with new warnings, which the zero-warnings gate turns into failures. That is intended; pin =LATTICE_CI_IMAGE= to a prebuilt image to decouple a release branch.
 - The camera path of QR scanning (GStreamer, a real camera) cannot run in CI; its message helper and the frame decoder are unit-tested ([[file:../e2ee-ux/index.org][e2ee-ux]]).
