@@ -102,6 +102,8 @@ struct _LatticeSecurityCenter
 	gboolean                  rehydrate_wait;  /* the key is missing: wait for an unlock */
 	gboolean                  dehydrating;     /* a create or rehydrate runs */
 	gboolean                  dehydrate_failed;
+	gboolean                  dehydrate_delete;  /* the option went off: delete the server's device */
+	gboolean                  dehydrate_forget;  /* ... and forget the key (explicit request) */
 	LatticeConfig            *config;          /* ref while bound */
 	gulong                    config_id;
 };
@@ -748,6 +750,42 @@ on_rehydrated(
 }
 
 /*
+ * on_dehydrated_deleted:
+ *
+ * The background delete after security.dehydrated_device went off.  A
+ * failure is a status line; the key is kept (the user did not ask to
+ * forget it), so turning the option on again reuses it.
+ */
+static void
+on_dehydrated_deleted(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeSecurityCenter *self;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_SECURITY_CENTER(user_data);
+	if (!matrix_crypto_machine_delete_dehydrated_device_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		g_autofree gchar *line = describe_error(error);
+
+		g_message("deleting the dehydrated device: %s", line);
+		if ((gpointer)source == (gpointer)self->machine)
+			set_status(self, "Could not delete the device for offline messages from the server");
+	}
+	else if ((gpointer)source == (gpointer)self->machine)
+		set_status(self, "The device for offline messages was deleted from the server");
+	if ((gpointer)source == (gpointer)self->machine)
+	{
+		self->dehydrating = FALSE;
+		refresh_state(self);
+		dehydration_run(self);
+	}
+	g_object_unref(self);
+}
+
+/*
  * dehydration_run:
  *
  * The background part of MSC3814, never more than one step at a time:
@@ -766,6 +804,14 @@ dehydration_run(
 	{
 		self->dehydrating = TRUE;
 		matrix_crypto_machine_rehydrate_async(self->machine, self->cancellable, on_rehydrated, g_object_ref(self));
+		return;
+	}
+	if (self->dehydrate_delete && !dehydration_wanted(self))
+	{
+		self->dehydrate_delete = FALSE;
+		self->dehydrating = TRUE;
+		matrix_crypto_machine_delete_dehydrated_device_async(self->machine, FALSE, self->cancellable,
+		                                                     on_dehydrated_deleted, g_object_ref(self));
 		return;
 	}
 	if (dehydration_wanted(self) && !self->dehydrate_failed &&
@@ -790,6 +836,8 @@ on_dehydration_option(
 
 	self = LATTICE_SECURITY_CENTER(user_data);
 	self->dehydrate_failed = FALSE;
+	/* turned off: the server's dehydrated device goes (the key stays) */
+	self->dehydrate_delete = !dehydration_wanted(self);
 	dehydration_run(self);
 	update_dehydrated(self);
 }
@@ -1518,8 +1566,9 @@ op_begin(
  * lattice_security_center_unlock_async(),
  * lattice_security_center_enable_backup_async(),
  * lattice_security_center_restore_backup_async(),
- * lattice_security_center_rename_device_async() and
- * lattice_security_center_delete_device_async().  A user who cancels the
+ * lattice_security_center_rename_device_async(),
+ * lattice_security_center_delete_device_async() and
+ * lattice_security_center_delete_dehydrated_async().  A user who cancels the
  * password prompt gets %G_IO_ERROR_CANCELLED.
  *
  * Returns: %TRUE on success
@@ -2256,6 +2305,79 @@ lattice_security_center_enable_backup_async(
 	if (task == NULL)
 		return;
 	matrix_crypto_machine_create_key_backup_async(self->machine, cancellable, on_backup_created, task);
+}
+
+static void
+on_dehydrated_forgotten(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeSecurityCenter *self;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	self->dehydrating = FALSE;
+	if (!matrix_crypto_machine_delete_dehydrated_device_finish(MATRIX_CRYPTO_MACHINE(source), result, &error))
+	{
+		op_fail(task, error);
+		return;
+	}
+	op_done(task, "The device for offline messages and its key are gone");
+}
+
+/**
+ * lattice_security_center_delete_dehydrated_async: (finish-func finish)
+ * @self: a #LatticeSecurityCenter
+ * @forget_key: also forget the dehydration key (in secret storage and
+ *   on this session), so no later session can read what a dehydrated
+ *   device received
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_security_center_finish()
+ * @user_data: data for @callback
+ *
+ * Turns security.dehydrated_device off (a tightening: no confirmation)
+ * and deletes the account's dehydrated device (MSC3814) from the server.
+ * Turning the option off by itself already deletes the device in the
+ * background and keeps the key; this call is for "turn it off and forget
+ * the key", or for a device another session left behind.  Refused with
+ * %LATTICE_ERROR_CONFLICT while a dehydrated device is being created or
+ * deleted.
+ */
+void
+lattice_security_center_delete_dehydrated_async(
+	LatticeSecurityCenter *self,
+	gboolean               forget_key,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	GTask *task;
+	g_autoptr(GError) error = NULL;
+
+	g_return_if_fail(LATTICE_IS_SECURITY_CENTER(self));
+	if (self->dehydrating)
+	{
+		g_task_report_new_error(self, callback, user_data, lattice_security_center_delete_dehydrated_async,
+		                        LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+		                        "the device for offline messages is being updated; try again");
+		return;
+	}
+	task = op_begin(self, lattice_security_center_delete_dehydrated_async,
+	                "Deleting the device for offline messages", cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	/* claim the machine before the option change can start its own delete */
+	self->dehydrating = TRUE;
+	if (dehydration_wanted(self) &&
+	    !lattice_config_set_boolean(self->config, "security.dehydrated_device", FALSE, &error))
+		g_message("turning security.dehydrated_device off: %s", error->message);
+	self->dehydrate_delete = FALSE;
+	matrix_crypto_machine_delete_dehydrated_device_async(self->machine, forget_key, cancellable,
+	                                                     on_dehydrated_forgotten, task);
 }
 
 static void

@@ -313,6 +313,15 @@ lattice_security_center_enable_backup_async(
 );
 
 void
+lattice_security_center_delete_dehydrated_async(
+	LatticeSecurityCenter *self,
+	gboolean               forget_key,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+void
 lattice_security_center_restore_backup_async(
 	LatticeSecurityCenter *self,
 	const gchar           *recovery_key,

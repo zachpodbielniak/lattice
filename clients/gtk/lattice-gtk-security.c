@@ -1178,6 +1178,14 @@ on_dehydrated_confirmed(
 	    !lattice_config_set_boolean(lattice_app_get_config(view->backend->app), "security.dehydrated_device", TRUE,
 	                                &error))
 		lattice_gtk_toast(view->backend, error->message);
+	/* off: the library deletes the server's device and keeps the key */
+	if (g_strcmp0(response, "off") == 0 &&
+	    !lattice_config_set_boolean(lattice_app_get_config(view->backend->app), "security.dehydrated_device", FALSE,
+	                                &error))
+		lattice_gtk_toast(view->backend, error->message);
+	/* off and forget the key: one library call */
+	if (g_strcmp0(response, "forget") == 0)
+		lattice_security_center_delete_dehydrated_async(view->security, TRUE, NULL, on_op_done, view->backend);
 	queue_rebuild(view);
 }
 
@@ -1208,6 +1216,21 @@ on_dehydrated_switch(
 		g_signal_connect(dialog, "response", G_CALLBACK(on_dehydrated_confirmed), view);
 		adw_dialog_present(dialog, view->backend->window);
 		return TRUE;   /* the switch stays as it is until the answer */
+	}
+	if (!state && lattice_config_get_boolean(config, "security.dehydrated_device"))
+	{
+		dialog = adw_alert_dialog_new("Stop receiving keys while offline?",
+		                              "The extra device is deleted from your homeserver. Its key can stay in your "
+		                              "secret storage, so turning this on again later reuses it, or be forgotten "
+		                              "too.");
+		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "forget",
+		                               "Turn off and forget the key", "off", "Turn off", NULL);
+		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "forget", ADW_RESPONSE_DESTRUCTIVE);
+		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "off", ADW_RESPONSE_SUGGESTED);
+		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+		g_signal_connect(dialog, "response", G_CALLBACK(on_dehydrated_confirmed), view);
+		adw_dialog_present(dialog, view->backend->window);
+		return TRUE;
 	}
 	if (!lattice_config_set_boolean(config, "security.dehydrated_device", state, &error))
 		lattice_gtk_toast(view->backend, error->message);

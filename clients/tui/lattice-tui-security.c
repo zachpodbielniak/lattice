@@ -709,6 +709,23 @@ security_key(
 	/* a pending y/n */
 	if (self->ov_confirm != NULL)
 	{
+		/* stopping offline keys: y keeps the key, f forgets it too */
+		if (!function_key && g_str_has_prefix(self->ov_confirm, "Stop receiving"))
+		{
+			g_autoptr(GError) error = NULL;
+
+			if (ch == 'y' || ch == 'Y')
+			{
+				if (!lattice_config_set_boolean(lattice_app_get_config(self->app), "security.dehydrated_device",
+				                                FALSE, &error))
+					set_ov_status(self, error->message);
+			}
+			else if (ch == 'f' || ch == 'F')
+				lattice_security_center_delete_dehydrated_async(self->security, TRUE, NULL, on_op,
+				                                                g_object_ref(self));
+			g_clear_pointer(&self->ov_confirm, g_free);
+			return;
+		}
 		if (!function_key && (ch == 'y' || ch == 'Y'))
 		{
 			if (g_str_has_prefix(self->ov_confirm, "Reset"))
@@ -784,6 +801,9 @@ security_key(
 		else if (!on && lattice_config_needs_confirmation(config, "security.dehydrated_device", "true"))
 			self->ov_confirm = g_strdup("Keep receiving keys while offline? An encrypted device is kept on your "
 			                            "homeserver (y/n)");
+		else if (on)
+			self->ov_confirm = g_strdup("Stop receiving keys while offline? The device is deleted from your "
+			                            "homeserver (y = keep its key, f = forget the key too, n = cancel)");
 		else if (!lattice_config_set_boolean(config, "security.dehydrated_device", !on, &error))
 			set_ov_status(self, error->message);
 		break;

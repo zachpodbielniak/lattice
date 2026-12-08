@@ -341,6 +341,40 @@ test_toggle(void)
 		g_assert_null(strstr(files->str, key));
 		g_assert_null(strstr(files->str, json_object_get_string_member(data, "device_pickle")));
 	}
+
+	/* the option off deletes the server's device and keeps the key */
+	{
+		JsonObject *ad = json_object_get_object_member(server->account_data, TH_ALICE);
+		GAsyncResult *result = NULL;
+
+		g_assert_true(json_object_has_member(ad, "org.matrix.msc3814"));
+		g_assert_true(lattice_config_set_boolean(config, "security.dehydrated_device", FALSE, &error));
+		TH_WAIT_UNTIL(!json_object_has_member(server->dehydrated, TH_ALICE));
+		g_assert_cmpuint(th_count_prefix(server->th, "DELETE", E2_DEHYDRATED_PATH), ==, 1);
+		TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_OFF);
+		g_assert_cmpuint(json_object_get_size(json_object_get_object_member(ad, "org.matrix.msc3814")), >, 0);
+
+		/* on again: a new device, the same key reused */
+		g_assert_true(lattice_config_set_boolean(config, "security.dehydrated_device", TRUE, &error));
+		TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_ACTIVE);
+		g_assert_true(json_object_has_member(server->dehydrated, TH_ALICE));
+
+		/* off and forget the key in one call: the option, the device, the secret */
+		lattice_security_center_delete_dehydrated_async(alice->security, TRUE, NULL, op_done, &result);
+		mock_await(&result);
+		g_assert_true(lattice_security_center_finish(alice->security, result, &error));
+		g_assert_no_error(error);
+		g_clear_object(&result);
+		g_assert_false(lattice_config_get_boolean(config, "security.dehydrated_device"));
+		g_assert_false(json_object_has_member(server->dehydrated, TH_ALICE));
+		g_assert_cmpuint(th_count_prefix(server->th, "DELETE", E2_DEHYDRATED_PATH), ==, 2);
+		TH_WAIT_UNTIL(lattice_security_center_get_dehydrated_state(alice->security) == LATTICE_DEHYDRATED_OFF);
+		th_spin(100);
+		g_assert_cmpuint(th_count_prefix(server->th, "DELETE", E2_DEHYDRATED_PATH), ==, 2);
+		ad = json_object_get_object_member(server->account_data, TH_ALICE);
+		g_assert_cmpuint(json_object_get_size(json_object_get_object_member(ad, "org.matrix.msc3814")), ==, 0);
+	}
+
 	lattice_secret_free(key);
 	party_free(alice);
 	e2_server_free(server);
