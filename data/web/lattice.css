@@ -397,3 +397,17 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .completion .suggestion { background: var(--view-bg-color); color: var(--view-fg-color); border-color: var(--lattice-dim-fg); display: inline-flex; gap: 0.4rem; align-items: baseline; }
 .completion .suggestion.first { border-color: var(--accent-color); }
 .completion .suggestion-detail { font-size: 0.85em; }
+
+/* room settings */
+.room-settings { padding: 1rem 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+.room-settings .card { border: 1px solid var(--lattice-dim-fg); border-radius: 10px; padding: 0.8rem 1rem; display: flex; flex-direction: column; gap: 0.6rem; }
+.room-settings h3 { margin: 0; font-size: 1rem; }
+.room-settings .setting { display: flex; gap: 0.6rem; align-items: flex-end; flex-wrap: wrap; margin: 0; }
+.room-settings .setting label { display: flex; flex-direction: column; gap: 0.2rem; flex: 1; min-width: 14rem; }
+.room-settings .setting.readonly { align-items: baseline; }
+.room-settings .setting.readonly .field-label { min-width: 11rem; color: var(--lattice-dim-fg); }
+.room-settings select { font: inherit; color: var(--view-fg-color); background: var(--view-bg-color); border: 1px solid var(--lattice-dim-fg); border-radius: 6px; padding: 0.3em 0.5em; }
+.room-settings .members { list-style: none; margin: 0; padding: 0; max-height: 22rem; overflow: auto; }
+.room-settings .members li { display: flex; gap: 0.6rem; align-items: baseline; padding: 0.15rem 0; }
+.room-settings .member-id { font-size: 0.85em; color: var(--lattice-dim-fg); }
+.room-settings > button.destructive { align-self: flex-start; background: var(--error-color); border-color: var(--error-color); }

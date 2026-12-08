@@ -280,6 +280,215 @@ handle_threads(
 	return lattice_web_html(lattice_web_render_threads(self, room_id));
 }
 
+/* ── room settings ───────────────────────────────────────────────────── */
+
+/* GET /room-settings?room=ID[&part=1]: the room's settings. */
+static HtmxResponse *
+handle_room_settings(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	gboolean part;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	if (room_id == NULL)
+		return not_found();
+	part = g_strcmp0(htmx_request_get_query_param(request, "part"), "1") == 0;
+	return lattice_web_html(lattice_web_render_room_settings(self, room_id, !part, NULL));
+}
+
+/* One room settings change waiting for the library. */
+typedef struct
+{
+	HtmxResponse      *deferred;   /* the placeholder the server holds (owned) */
+	LatticeWebBackend *self;       /* ref */
+	gchar             *room_id;
+	const gchar       *done;       /* what to say when it worked (static) */
+	gboolean           leave;      /* the answer is a redirect to the page */
+} RoomJob;
+
+static void
+room_job_free(
+	RoomJob *job
+){
+	g_clear_object(&job->deferred);
+	g_clear_object(&job->self);
+	g_free(job->room_id);
+	g_free(job);
+}
+
+static RoomJob *
+room_job_new(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *done
+){
+	RoomJob *job = g_new0(RoomJob, 1);
+
+	job->deferred = htmx_response_new_deferred();
+	job->self = g_object_ref(self);
+	job->room_id = g_strdup(room_id);
+	job->done = done;
+	return job;
+}
+
+/* The change finished (or failed): the settings again, with a notice. */
+static void
+room_job_complete(
+	RoomJob      *job,
+	const GError *error
+){
+	g_autoptr(HtmxResponse) response = NULL;
+
+	if (job->leave && error == NULL)
+	{
+		/* the room is gone from the list: back to the page */
+		response = htmx_response_new_with_content("");
+		htmx_response_redirect(response, "/");
+	}
+	else
+		response = lattice_web_html(lattice_web_render_room_settings(job->self, job->room_id, FALSE,
+		                                                             error != NULL ? error->message : job->done));
+	htmx_response_complete(job->deferred, response);
+	room_job_free(job);
+}
+
+static void
+on_room_action_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)lattice_room_action_finish(LATTICE_ROOM(source), result, &error);
+	room_job_complete(user_data, error);
+}
+
+static void
+on_room_level_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)lattice_notification_settings_finish(LATTICE_NOTIFICATION_SETTINGS(source), result, &error);
+	room_job_complete(user_data, error);
+}
+
+/* An enum value from its nick, as the settings forms post it. */
+static gboolean
+enum_from_nick(
+	GType        type,
+	const gchar *nick,
+	gint        *value
+){
+	GEnumClass *klass;
+	GEnumValue *v;
+
+	if (nick == NULL)
+		return FALSE;
+	klass = g_type_class_ref(type);
+	v = g_enum_get_value_by_nick(klass, nick);
+	if (v != NULL)
+		*value = v->value;
+	g_type_class_unref(klass);
+	return v != NULL;
+}
+
+/*
+ * handle_room_change:
+ *
+ * POST /room/name, /room/topic, /room/notify, /room/join-rule,
+ * /room/history, /room/encrypt, /room/leave (room, value): one change,
+ * made by the library (which checks the account's power level again,
+ * and the values); the answer waits for it (deferred) and shows the
+ * settings with what happened.  Values are bounded and UTF-8; enum
+ * values must be one the form offers.
+ */
+static HtmxResponse *
+handle_room_change(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *room_id;
+	const gchar *path;
+	const gchar *value;
+	LatticeRoom *room;
+	RoomJob *job;
+	gint e;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	room_id = request_room(self, request);
+	room = (room_id != NULL) ? lattice_app_get_room(self->app, room_id) : NULL;
+	if (room == NULL)
+		return not_found();
+	path = htmx_request_get_path(request);
+	value = param(request, "value");
+	if (value != NULL && (strlen(value) > 4096 || !g_utf8_validate(value, -1, NULL)))
+		return not_found();
+
+	if (g_strcmp0(path, "/room/name") == 0 && value != NULL)
+	{
+		job = room_job_new(self, room_id, "Name saved.");
+		lattice_room_set_name_async(room, value, NULL, on_room_action_done, job);
+	}
+	else if (g_strcmp0(path, "/room/topic") == 0 && value != NULL)
+	{
+		job = room_job_new(self, room_id, "Topic saved.");
+		lattice_room_set_topic_async(room, value, NULL, on_room_action_done, job);
+	}
+	else if (g_strcmp0(path, "/room/notify") == 0 &&
+	         enum_from_nick(LATTICE_TYPE_ROOM_NOTIFICATION_LEVEL, value, &e) &&
+	         lattice_app_get_notification_settings(self->app) != NULL)
+	{
+		job = room_job_new(self, room_id, "Notifications saved.");
+		lattice_notification_settings_set_room_level_async(lattice_app_get_notification_settings(self->app), room_id,
+		                                                   (LatticeRoomNotificationLevel)e, NULL, on_room_level_done,
+		                                                   job);
+	}
+	else if (g_strcmp0(path, "/room/join-rule") == 0 && enum_from_nick(LATTICE_TYPE_JOIN_RULE, value, &e) &&
+	         (e == LATTICE_JOIN_RULE_PUBLIC || e == LATTICE_JOIN_RULE_INVITE || e == LATTICE_JOIN_RULE_KNOCK))
+	{
+		job = room_job_new(self, room_id, "Who can join: saved.");
+		lattice_room_set_join_rule_async(room, (LatticeJoinRule)e, NULL, on_room_action_done, job);
+	}
+	else if (g_strcmp0(path, "/room/history") == 0 && enum_from_nick(LATTICE_TYPE_HISTORY_VISIBILITY, value, &e))
+	{
+		job = room_job_new(self, room_id, "Who can read history: saved.");
+		lattice_room_set_history_visibility_async(room, (LatticeHistoryVisibility)e, NULL, on_room_action_done, job);
+	}
+	else if (g_strcmp0(path, "/room/encrypt") == 0)
+	{
+		job = room_job_new(self, room_id, "Encryption is on.");
+		lattice_room_enable_encryption_async(room, NULL, on_room_action_done, job);
+	}
+	else if (g_strcmp0(path, "/room/leave") == 0)
+	{
+		job = room_job_new(self, room_id, "Left the room.");
+		job->leave = TRUE;
+		lattice_room_leave_async(room, NULL, on_room_action_done, job);
+	}
+	else
+		return not_found();
+	return g_object_ref(job->deferred);
+}
+
 /* ── composer completion ─────────────────────────────────────────────── */
 
 /*
@@ -1447,6 +1656,14 @@ lattice_web_routes_register(
 	htmx_router_get(router, "/media", handle_media, self);
 	htmx_router_get(router, "/thread", handle_thread, self);
 	htmx_router_get(router, "/complete", handle_complete, self);
+	htmx_router_get(router, "/room-settings", handle_room_settings, self);
+	htmx_router_post(router, "/room/name", handle_room_change, self);
+	htmx_router_post(router, "/room/topic", handle_room_change, self);
+	htmx_router_post(router, "/room/notify", handle_room_change, self);
+	htmx_router_post(router, "/room/join-rule", handle_room_change, self);
+	htmx_router_post(router, "/room/history", handle_room_change, self);
+	htmx_router_post(router, "/room/encrypt", handle_room_change, self);
+	htmx_router_post(router, "/room/leave", handle_room_change, self);
 	htmx_router_post(router, "/complete/apply", handle_complete_apply, self);
 	htmx_router_get(router, "/threads", handle_threads, self);
 	htmx_router_get(router, "/security", handle_security, self);

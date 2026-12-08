@@ -1131,6 +1131,11 @@ lattice_web_render_chat(
 			if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
 				adopt(header, span("encrypted", "\xf0\x9f\x94\x92 end-to-end encrypted"));
 			adopt(header, pane_link(href, threads, "header-link", "Threads"));
+			{
+				g_autofree gchar *settings = url_with("/room-settings", "room", room_id);
+
+				adopt(header, pane_link(href, settings, "header-link", "Settings"));
+			}
 			if (topic != NULL && *topic != '\0')
 				adopt(header, dress(htmx_p_new(), "topic", topic));
 		}
@@ -1155,6 +1160,369 @@ lattice_web_render_chat(
 		adopt(chat, holder);
 	}
 	return finish(chat);
+}
+
+/* ── room settings ───────────────────────────────────────────────────── */
+
+static const gchar *
+join_rule_label(
+	LatticeJoinRule rule
+){
+	switch (rule)
+	{
+	case LATTICE_JOIN_RULE_PUBLIC: return "Anyone";
+	case LATTICE_JOIN_RULE_INVITE: return "Invited people";
+	case LATTICE_JOIN_RULE_KNOCK: return "Invited people; others may ask";
+	case LATTICE_JOIN_RULE_RESTRICTED: return "Members of certain spaces";
+	case LATTICE_JOIN_RULE_KNOCK_RESTRICTED: return "Members of certain spaces; others may ask";
+	case LATTICE_JOIN_RULE_PRIVATE: return "Private";
+	case LATTICE_JOIN_RULE_UNKNOWN:
+	default: return "Unknown";
+	}
+}
+
+static const gchar *
+history_label(
+	LatticeHistoryVisibility visibility
+){
+	switch (visibility)
+	{
+	case LATTICE_HISTORY_VISIBILITY_INVITED: return "Members, since they were invited";
+	case LATTICE_HISTORY_VISIBILITY_JOINED: return "Members, since they joined";
+	case LATTICE_HISTORY_VISIBILITY_WORLD_READABLE: return "Anyone";
+	case LATTICE_HISTORY_VISIBILITY_SHARED:
+	default: return "Members (all of it)";
+	}
+}
+
+/* An enum value's nick (the value a form posts). */
+static const gchar *
+enum_nick(
+	GType type,
+	gint  value
+){
+	GEnumClass *klass = g_type_class_ref(type);
+	GEnumValue *v = g_enum_get_value(klass, value);
+	const gchar *nick = (v != NULL) ? v->value_nick : NULL;
+
+	g_type_class_unref(klass);
+	return nick;
+}
+
+/*
+ * settings_form:
+ *
+ * One setting as a form that posts @field=value (and the room) to
+ * @action and swaps #room-settings: @control is its input or select.
+ */
+static HtmxForm *
+settings_form(
+	const gchar *room_id,
+	const gchar *action,
+	const gchar *label,
+	gpointer     control,
+	gboolean     with_button
+){
+	HtmxForm *form = htmx_form_new();
+	HtmxLabel *wrap = htmx_label_new();
+
+	dress(form, "setting", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-post", action);
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-target", "#room-settings");
+	htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-swap", "outerHTML");
+	adopt(form, htmx_input_new_hidden("room", room_id));
+	adopt(wrap, span("field-label", label));
+	adopt(wrap, control);
+	adopt(form, wrap);
+	/* a select saves when it changes; text waits for Save */
+	if (!with_button)
+		htmx_element_set_attribute(HTMX_ELEMENT(form), "hx-trigger", "change");
+	if (with_button)
+	{
+		HtmxButton *save = htmx_button_new_with_label("Save");
+
+		htmx_button_set_button_type(save, HTMX_BUTTON_SUBMIT);
+		adopt(form, save);
+	}
+	return form;
+}
+
+/* A <select name="value"> of @type's values in @values, @current selected. */
+static HtmxSelect *
+enum_select(
+	GType        type,
+	const gint  *values,
+	guint        n_values,
+	gint         current,
+	const gchar *(*label)(gint)
+){
+	HtmxSelect *select = htmx_select_new_with_name("value");
+	guint i;
+
+	for (i = 0; i < n_values; i++)
+	{
+		HtmxOption *option = htmx_option_new_with_value(enum_nick(type, values[i]), label(values[i]));
+
+		if (values[i] == current)
+			htmx_option_set_selected(option, TRUE);
+		adopt(select, option);
+	}
+	return select;
+}
+
+static const gchar *
+join_rule_label_int(
+	gint value
+){
+	return join_rule_label((LatticeJoinRule)value);
+}
+
+static const gchar *
+history_label_int(
+	gint value
+){
+	return history_label((LatticeHistoryVisibility)value);
+}
+
+static const gchar *
+level_label_int(
+	gint value
+){
+	return lattice_room_notification_level_get_label((LatticeRoomNotificationLevel)value);
+}
+
+/* A read-only setting: its label and value. */
+static HtmxP *
+setting_line(
+	const gchar *label,
+	const gchar *value
+){
+	HtmxP *p = htmx_p_new();
+
+	dress(p, "setting readonly", NULL);
+	adopt(p, span("field-label", label));
+	adopt(p, span("setting-value", value != NULL && *value != '\0' ? value : "\xe2\x80\x94"));
+	return p;
+}
+
+/**
+ * lattice_web_render_room_settings:
+ * @self: the backend
+ * @room_id: a room the account holds
+ * @pane: %TRUE for the whole chat pane, %FALSE for #room-settings only
+ * @notice: (nullable): a line saying what happened (saved, refused)
+ *
+ * The room's settings, as the library's #LatticeRoom has them: what the
+ * account may change (lattice_room_can(), its power level) is a form,
+ * the rest is shown.  Name and topic save with Save; the notification
+ * level, who may join and who may read history save on change; turning
+ * encryption on and leaving ask first (they cannot be undone here).
+ * Restricted join rules need a list of spaces and stay read-only.
+ *
+ * Returns: (transfer full): the HTML
+ */
+gchar *
+lattice_web_render_room_settings(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	gboolean           pane,
+	const gchar       *notice
+){
+	HtmxDiv *part;
+	LatticeRoom *room;
+	g_autofree gchar *refresh = url_with("/room-settings", "room", room_id);
+	g_autofree gchar *part_url = g_strdup_printf("%s&part=1", refresh);
+
+	part = htmx_div_new();
+	htmx_element_set_id(HTMX_ELEMENT(part), "room-settings");
+	dress(part, "room-settings", NULL);
+	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-get", part_url);
+	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-trigger", "lattice-refresh");
+	htmx_element_set_attribute(HTMX_ELEMENT(part), "hx-swap", "outerHTML");
+	room = lattice_app_get_room(self->app, room_id);
+	if (notice != NULL)
+		adopt(part, dress(htmx_p_new(), "composer-notice", notice));
+	if (room == NULL)
+		adopt(part, dress(htmx_p_new(), "placeholder", "This room's settings are not available."));
+	else
+	{
+		HtmxSection *card = htmx_section_new();
+
+		dress(card, "card", NULL);
+		adopt(card, dress(htmx_h3_new(), NULL, "General"));
+		/* name */
+		if (lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_NAME))
+		{
+			HtmxInput *input = htmx_input_new(HTMX_INPUT_TEXT);
+
+			htmx_input_set_name(input, "value");
+			htmx_input_set_value(input, lattice_room_get_name(room) != NULL ? lattice_room_get_name(room) : "");
+			htmx_element_set_attribute(HTMX_ELEMENT(input), "maxlength", "255");
+			adopt(card, settings_form(room_id, "/room/name", "Name", input, TRUE));
+		}
+		else
+			adopt(card, setting_line("Name", lattice_room_get_display_name(room)));
+		/* topic */
+		if (lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_TOPIC))
+		{
+			HtmxTextarea *text = htmx_textarea_new_with_name("value");
+
+			htmx_textarea_set_rows(text, 3);
+			htmx_element_set_attribute(HTMX_ELEMENT(text), "maxlength", "4096");
+			if (lattice_room_get_topic(room) != NULL)
+				htmx_node_set_text_content(HTMX_NODE(text), lattice_room_get_topic(room));
+			adopt(card, settings_form(room_id, "/room/topic", "Topic", text, TRUE));
+		}
+		else
+			adopt(card, setting_line("Topic", lattice_room_get_topic(room)));
+		adopt(card, setting_line("Address", lattice_room_get_canonical_alias(room)));
+		adopt(card, setting_line("Room id", room_id));
+		/* notifications: the account's push rules */
+		{
+			LatticeNotificationSettings *ns = lattice_app_get_notification_settings(self->app);
+
+			if (ns != NULL)
+			{
+				static const gint levels[] = { LATTICE_ROOM_NOTIFICATION_DEFAULT, LATTICE_ROOM_NOTIFICATION_ALL,
+				                               LATTICE_ROOM_NOTIFICATION_MENTIONS, LATTICE_ROOM_NOTIFICATION_MUTE };
+				HtmxSelect *select = enum_select(LATTICE_TYPE_ROOM_NOTIFICATION_LEVEL, levels, G_N_ELEMENTS(levels),
+				                                 lattice_notification_settings_get_room_level(ns, room_id),
+				                                 level_label_int);
+
+				adopt(card, settings_form(room_id, "/room/notify", "Notifications", select, FALSE));
+			}
+		}
+		adopt(part, card);
+
+		/* security and privacy */
+		card = htmx_section_new();
+		dress(card, "card", NULL);
+		adopt(card, dress(htmx_h3_new(), NULL, "Security & privacy"));
+		if (lattice_room_get_encrypted(room))
+			adopt(card, setting_line("Encryption", "On: messages are end-to-end encrypted (it cannot be turned off)"));
+		else
+		{
+			adopt(card, setting_line("Encryption", "Off"));
+			if (lattice_room_can(room, LATTICE_ROOM_PERMISSION_ENABLE_ENCRYPTION))
+			{
+				g_autofree gchar *vals = vals_json(room_id, NULL, NULL);
+				HtmxButton *on = action_button("Turn on encryption", NULL, "/room/encrypt", vals, "#room-settings",
+				                               NULL);
+
+				htmx_element_set_attribute(HTMX_ELEMENT(on), "hx-confirm",
+				                           "Turn on end-to-end encryption? It cannot be turned off again, and "
+				                           "bridges or bots that cannot decrypt will stop working.");
+				adopt(card, on);
+			}
+		}
+		{
+			LatticeJoinRule rule = lattice_room_get_join_rule(room);
+
+			if (lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_JOIN_RULE) &&
+			    (rule == LATTICE_JOIN_RULE_PUBLIC || rule == LATTICE_JOIN_RULE_INVITE ||
+			     rule == LATTICE_JOIN_RULE_KNOCK))
+			{
+				static const gint rules[] = { LATTICE_JOIN_RULE_INVITE, LATTICE_JOIN_RULE_KNOCK,
+				                              LATTICE_JOIN_RULE_PUBLIC };
+
+				adopt(card, settings_form(room_id, "/room/join-rule", "Who can join",
+				                          enum_select(LATTICE_TYPE_JOIN_RULE, rules, G_N_ELEMENTS(rules), rule,
+				                                      join_rule_label_int), FALSE));
+			}
+			else
+				adopt(card, setting_line("Who can join", join_rule_label(rule)));
+		}
+		{
+			LatticeHistoryVisibility history = lattice_room_get_history_visibility(room);
+
+			if (lattice_room_can(room, LATTICE_ROOM_PERMISSION_SET_HISTORY_VISIBILITY))
+			{
+				static const gint visibilities[] = { LATTICE_HISTORY_VISIBILITY_SHARED,
+				                                     LATTICE_HISTORY_VISIBILITY_INVITED,
+				                                     LATTICE_HISTORY_VISIBILITY_JOINED,
+				                                     LATTICE_HISTORY_VISIBILITY_WORLD_READABLE };
+
+				adopt(card, settings_form(room_id, "/room/history", "Who can read history",
+				                          enum_select(LATTICE_TYPE_HISTORY_VISIBILITY, visibilities,
+				                                      G_N_ELEMENTS(visibilities), history, history_label_int),
+				                          FALSE));
+			}
+			else
+				adopt(card, setting_line("Who can read history", history_label(history)));
+		}
+		adopt(part, card);
+
+		/* members */
+		{
+			GListModel *members = lattice_room_get_members(room);
+			guint n = (members != NULL) ? g_list_model_get_n_items(members) : 0;
+			g_autofree gchar *heading = g_strdup_printf("Members (%u)", lattice_room_get_joined_member_count(room));
+			HtmxUl *list = htmx_ul_new();
+			guint i;
+
+			card = htmx_section_new();
+			dress(card, "card", NULL);
+			adopt(card, dress(htmx_h3_new(), NULL, heading));
+			dress(list, "members", NULL);
+			for (i = 0; i < MIN(n, LATTICE_WEB_MAX_MEMBERS); i++)
+			{
+				g_autoptr(LatticeMember) member = g_list_model_get_item(members, i);
+				HtmxLi *li = htmx_li_new();
+				gint power = lattice_member_get_power_level(member);
+
+				adopt(li, span("member-name", lattice_member_get_display_name(member)));
+				adopt(li, dress(htmx_code_new(), "member-id", lattice_member_get_user_id(member)));
+				if (power >= 100)
+					adopt(li, span("dim", "admin"));
+				else if (power >= 50)
+					adopt(li, span("dim", "moderator"));
+				adopt(list, li);
+			}
+			if (n > LATTICE_WEB_MAX_MEMBERS)
+			{
+				g_autofree gchar *more = g_strdup_printf("and %u more", n - LATTICE_WEB_MAX_MEMBERS);
+
+				adopt(list, dress(htmx_li_new(), "dim", more));
+			}
+			adopt(card, list);
+			adopt(part, card);
+		}
+
+		/* leave */
+		{
+			g_autofree gchar *vals = vals_json(room_id, NULL, NULL);
+			HtmxButton *leave = action_button("Leave room", "destructive", "/room/leave", vals, "#room-settings",
+			                                  NULL);
+
+			htmx_element_set_attribute(HTMX_ELEMENT(leave), "hx-confirm",
+			                           "Leave this room? To come back you may need a new invitation.");
+			adopt(part, leave);
+		}
+	}
+	if (!pane)
+		return finish(part);
+	{
+		HtmxMain *chat = htmx_main_new();
+		HtmxHeader *header = htmx_header_new();
+		HtmxDiv *body = htmx_div_new();
+		g_autofree gchar *href = url_with("/", "room", room_id);
+		g_autofree gchar *back = url_with("/chat", "room", room_id);
+		LatticeRoomListItem *item = (self->rooms != NULL) ? lattice_room_list_model_lookup(self->rooms, room_id) : NULL;
+		g_autofree gchar *title = g_strdup_printf("Settings: %s",
+		                                          item != NULL ? lattice_room_list_item_get_name(item) : room_id);
+
+		htmx_element_set_id(HTMX_ELEMENT(chat), "chat");
+		dress(chat, "chat settings-page", NULL);
+		htmx_element_set_attribute(HTMX_ELEMENT(chat), "data-room", room_id);
+		dress(header, "chat-header", NULL);
+		adopt(header, dress(htmx_h2_new(), NULL, title));
+		adopt(header, pane_link(href, back, "header-link", "\xe2\x86\x90 Back to the room"));
+		adopt(chat, header);
+		dress(body, "chat-body", NULL);
+		adopt(body, part);
+		adopt(chat, body);
+		return finish(chat);
+	}
 }
 
 /* ── threads ─────────────────────────────────────────────────────────── */

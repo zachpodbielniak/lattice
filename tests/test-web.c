@@ -1047,6 +1047,87 @@ test_completion(void)
 	}
 }
 
+/*
+ * Room settings: the header links them; the pane shows the room as the
+ * library has it, with forms for what the account may change and
+ * confirmations before encryption and leaving; a change is the
+ * library's (the demo saves a notification level and refuses room
+ * changes with its message); junk values, unknown actions, other rooms
+ * and a missing token are refused.
+ */
+static void
+test_room_settings(void)
+{
+	static const gchar room[] = "room=%21lattice-dev%3Alattice.demo";
+
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) chat = request("GET", "/chat?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+		g_autoptr(Reply) pane = request("GET", "/room-settings?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+
+		g_assert_nonnull(strstr(chat->body, "hx-get=\"/room-settings?room=%21lattice-dev%3Alattice.demo\""));
+		g_assert_cmpuint(pane->status, ==, 200);
+		g_assert_nonnull(strstr(pane->body, "Settings: Lattice Dev"));
+		g_assert_nonnull(strstr(pane->body, "#lattice-dev:lattice.demo"));
+		g_assert_nonnull(strstr(pane->body, "Members (6)"));
+		g_assert_nonnull(strstr(pane->body, "hx-post=\"/room/notify\""));
+		g_assert_nonnull(strstr(pane->body, "hx-confirm=\"Leave this room?"));
+		g_assert_nonnull(strstr(pane->body, "it cannot be turned off"));
+	}
+	{
+		g_autofree gchar *mute = g_strdup_printf("%s&value=mute", room);
+		g_autofree gchar *topic = g_strdup_printf("%s&value=a+new+topic", room);
+		g_autoptr(Reply) a = post_csrf("/room/notify", mute);
+		g_autoptr(Reply) b = post_csrf("/room/topic", topic);
+
+		g_assert_cmpuint(a->status, ==, 200);
+		g_assert_nonnull(strstr(a->body, "Notifications saved."));
+		/* the <option> for mute carries "selected", whatever the attribute order */
+		{
+			const gchar *at = strstr(a->body, "value=\"mute\"");
+			const gchar *open;
+			const gchar *close;
+			g_autofree gchar *tag = NULL;
+
+			g_assert_nonnull(at);
+			open = g_strrstr_len(a->body, at - a->body, "<option");
+			close = strchr(at, '>');
+			g_assert_nonnull(open);
+			g_assert_nonnull(close);
+			tag = g_strndup(open, (gsize)(close - open));
+			g_assert_nonnull(strstr(tag, "selected"));
+		}
+		/* the demo refuses room changes: the library's message, no crash */
+		g_assert_cmpuint(b->status, ==, 200);
+		g_assert_nonnull(strstr(b->body, "demo"));
+	}
+	{
+		g_autofree gchar *bad_level = g_strdup_printf("%s&value=loud", room);
+		g_autofree gchar *bad_rule = g_strdup_printf("%s&value=restricted", room);
+		g_autoptr(Reply) r1 = post_csrf("/room/notify", bad_level);
+		g_autoptr(Reply) r2 = post_csrf("/room/join-rule", bad_rule);
+		g_autoptr(Reply) r3 = post_csrf("/room/name", "room=%21nowhere%3Aevil.example&value=x");
+		g_autoptr(Reply) r4 = post_csrf("/room/name", room);
+		g_autoptr(Reply) r5 = request("POST", "/room/leave", room, TRUE, NULL);
+		g_autoptr(Reply) r6 = request("GET", "/room-settings?room=%21nowhere%3Aevil.example", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(r1->status, ==, 404);
+		g_assert_cmpuint(r2->status, ==, 404);
+		g_assert_cmpuint(r3->status, ==, 404);
+		g_assert_cmpuint(r4->status, ==, 404);
+		g_assert_cmpuint(r5->status, ==, 403);
+		g_assert_cmpuint(r6->status, ==, 404);
+	}
+	/* back to the default for the cases after this one */
+	{
+		g_autofree gchar *level = g_strdup_printf("%s&value=default", room);
+		g_autoptr(Reply) r = post_csrf("/room/notify", level);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+}
+
 /* Logging out ends the session. */
 static void
 test_logout(void)
@@ -1091,6 +1172,7 @@ main(
 	g_test_add_func("/web/polls", test_polls);
 	g_test_add_func("/web/threads", test_threads);
 	g_test_add_func("/web/completion", test_completion);
+	g_test_add_func("/web/room-settings", test_room_settings);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();

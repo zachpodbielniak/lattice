@@ -61,6 +61,9 @@ G_BEGIN_DECLS
 /* the longest composer text a completion request is looked at for */
 #define LATTICE_WEB_MAX_BODY_TEXT (32768)
 
+/* the most members a room settings page lists */
+#define LATTICE_WEB_MAX_MEMBERS (200)
+
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
 
@@ -223,6 +226,14 @@ lattice_web_render_completion(
 	const gchar       *thread,
 	const gchar       *text,
 	gint               cursor
+);
+
+gchar *
+lattice_web_render_room_settings(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	gboolean           pane,
+	const gchar       *notice
 );
 
 gchar *
