@@ -544,6 +544,11 @@ test_outgoing(void)
 	relates = json_object_get_object_member(body, "m.relates_to");
 	g_assert_cmpstr(json_object_get_string_member(relates, "rel_type"), ==, "m.annotation");
 	g_assert_cmpstr(json_object_get_string_member(relates, "key"), ==, "\xe2\x9c\x85");
+	/* once sent, the own reaction carries the id the server returned, before any sync */
+	g_free(reaction_id);
+	reaction_id = g_strdup_printf("$sent%u", f.th->next_event);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_timeline_model_find_reaction(timeline, "$t2", "\xe2\x9c\x85", NULL),
+	                        reaction_id) == 0);
 	{
 		/* the server's copy, with the id the send returned */
 		g_autofree gchar *reaction = NULL;

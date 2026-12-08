@@ -32,7 +32,7 @@ Design goals, in order:
 - Stickers (M4, library): local and MSC2545 packs, import, search; local sticker images are uploaded once per session. See [[file:docs/stickers/index.org][docs/stickers]].
 - The base: configuration from one schema with a comment-preserving writer, seven themes shared by both frontends, the backend registry, headless screenshots and a hermetic test suite that runs a real matrix-glib client against an in-process mock homeserver.
 
-Not yet: scanning QR codes (lattice can show them; scanning needs a decoder), dehydrated devices, sliding sync, routing through =matrix.proxy= (lattice refuses to connect while it is set rather than bypass it). The phases are in [[file:roadmap.org][roadmap.org]].
+Not yet: scanning QR codes (lattice can show them; scanning needs a decoder), dehydrated devices, sliding sync. The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Signing in
 
@@ -80,7 +80,7 @@ The terminal sign-in screen, as text: [[file:docs/screenshots/tui-login.txt][tui
 
 The target is feature parity with FluffyChat and Element, in both frontends:
 
-- Accounts: simplified sliding sync; proxy support once matrix-glib has it.
+- Accounts: simplified sliding sync.
 - End-to-end encryption UX (done; see Status): QR scanning and dehydrated devices remain.
 - Chat: grouped message runs, bubbles or compact IRC-style layout, day dividers, jump to latest, Markdown out and sanitized HTML in, replies, threads, edits, reactions, redactions, read receipts and typing, media with blurhash previews, file attachments, emoji picker and completion, voice messages. The toolkit-free half is in liblattice already: the allowlist HTML sanitizer with Pango and terminal outputs, Markdown out, BlurHash, emoji, and the timeline, room list, follow, completion and draft models ([[file:docs/rendering/index.org][rendering]], [[file:docs/models/index.org][models]]), and both frontends draw them ([[file:docs/frontends/index.org][frontends]]); threads and voice messages remain.
 - Terminal frontend: the same features with inline images over the kitty graphics protocol or sixel.

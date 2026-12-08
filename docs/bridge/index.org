@@ -63,7 +63,7 @@ matrix-glib aggregates relations onto their targets (they are not list items) an
 | receipts (=MatrixRoom::receipts-changed=) | =lattice_timeline_model_set_receipt()= for every member but the user |
 | =m.fully_read= | =lattice_timeline_model_set_fully_read()= |
 
-matrix-glib v0.2.0 keeps the placeholder id (=$local.<txn>=) of the user's own reaction in its summary after the reaction was sent; the bridge records the real id when the reaction's echo is confirmed and uses it, so taking a reaction back redacts the right event.
+Since matrix-glib v0.3.2 the user's own reaction carries the id the server returned as soon as it is sent (no =$local.<txn>= placeholder left in the summary); the bridge re-reads the summary when the reaction's echo is confirmed, so taking a reaction back redacts the real event (=/bridge/outgoing= checks this before any sync). A reaction still being sent cannot be taken back yet.
 
 ** Keeping in step
 

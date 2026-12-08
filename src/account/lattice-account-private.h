@@ -42,6 +42,29 @@ lattice_account_manager_get_secret_store_internal(
 	LatticeAccountManager *self
 );
 
+/* matrix.proxy and matrix.request_timeout onto a transport: an invalid
+ * proxy fails (the caller must not connect), an empty one means the
+ * system's proxy settings. */
+G_GNUC_INTERNAL gboolean
+lattice_transport_configure_internal(
+	MatrixHttp    *http,
+	LatticeConfig *config,
+	GError       **error
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_account_manager_get_oidc_client_internal(
+	LatticeAccountManager *self,
+	const gchar           *issuer
+);
+
+G_GNUC_INTERNAL void
+lattice_account_manager_remember_oidc_client_internal(
+	LatticeAccountManager *self,
+	const gchar           *issuer,
+	const gchar           *client_id
+);
+
 G_GNUC_INTERNAL LatticeSecretPrompt *
 lattice_account_manager_get_secret_prompt_internal(
 	LatticeAccountManager *self

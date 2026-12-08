@@ -115,7 +115,7 @@ Runs real =LatticeAccount= / =LatticeAccountManager= objects (and so a real =Mat
 | Path | Checks |
 |------+--------|
 | =/account/probe= | base URL, password/SSO/OIDC flags; non-loopback =http://= and empty input refused; without =matrix.allow_insecure_loopback= the mock is unreachable |
-| =/account/proxy-fail-closed= | with =matrix.proxy= set nothing is requested (=LATTICE_ERROR_NOT_SUPPORTED=) |
+| =/account/proxy-fail-closed= | an unreachable =matrix.proxy=: probe and sign-in fail with no direct request; an unusable address is refused (=LATTICE_ERROR_CONFIG=); a working HTTP proxy (the mock itself) carries the probe |
 | =/account/password-login= | listed, active, profile, =ONLINE=; =matrix.sync_timeout= in the long poll; the token in the secret store and in *no* file under the XDG data, config and cache directories (nor the password); =accounts.yaml= 0600 without tokens; the store directory hashed and 0700 |
 | =/account/wrong-password= | =M_FORBIDDEN= without the password in the message; nothing listed or written; empty credentials never sent |
 | =/account/restore= | a second manager on the same data directory and secret store restores and syncs; without the session the account stays listed, signed out, with an error; signing in again replaces it |

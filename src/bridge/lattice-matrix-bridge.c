@@ -101,7 +101,6 @@ struct _LatticeMatrixBridge
 	gchar                *sending_txn;     /* lattice txn of the send in progress */
 	GHashTable           *encrypted_files; /* mxc -> MatrixEncryptedFile (ref) */
 	GHashTable           *sticker_mxc;     /* file sha256 -> mxc (this session) */
-	GHashTable           *local_ids;       /* "$local.<txn>" -> the id the server gave */
 	GPtrArray            *controllers;     /* weak */
 	gboolean              live;
 	gboolean              shut_down;
@@ -372,10 +371,6 @@ sync_reactions(
 				gchar *id;
 
 				rid = matrix_reaction_summary_get_reaction_event_id(summary, keys[i], senders[j]);
-				/* matrix-glib v0.2.0 keeps an own reaction's placeholder id
-				 * after it was sent: use the real one we recorded */
-				if (rid != NULL && g_hash_table_contains(rb->bridge->local_ids, rid))
-					rid = g_hash_table_lookup(rb->bridge->local_ids, rid);
 				id = (rid != NULL) ? g_strdup(rid) : g_strdup_printf("~pending\n%s\n%s", keys[i], senders[j]);
 				g_hash_table_replace(now, id, g_strdup_printf("%s\n%s", keys[i], senders[j]));
 			}
@@ -1653,7 +1648,6 @@ lattice_matrix_bridge_finalize(
 	g_hash_table_unref(self->echoes);
 	g_hash_table_unref(self->encrypted_files);
 	g_hash_table_unref(self->sticker_mxc);
-	g_hash_table_unref(self->local_ids);
 	g_ptr_array_unref(self->controllers);
 	g_hash_table_unref(self->trust_cache);
 	g_free(self->sending_txn);
@@ -1681,7 +1675,6 @@ lattice_matrix_bridge_init(
 	self->encrypted_files = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
 	                                              (GDestroyNotify)matrix_encrypted_file_unref);
 	self->sticker_mxc = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-	self->local_ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->controllers = g_ptr_array_new();
 	self->trust_cache = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
@@ -2612,13 +2605,7 @@ on_reaction_echo_state(
 
 	(void)pspec;
 	watch = user_data;
-	if (matrix_event_get_send_state(MATRIX_EVENT(object)) == MATRIX_SEND_STATE_SENT &&
-	    matrix_event_get_transaction_id(MATRIX_EVENT(object)) != NULL &&
-	    matrix_event_get_event_id(MATRIX_EVENT(object)) != NULL &&
-	    !g_str_has_prefix(matrix_event_get_event_id(MATRIX_EVENT(object)), "$local."))
-		g_hash_table_replace(watch->self->local_ids,
-		                     g_strconcat("$local.", matrix_event_get_transaction_id(MATRIX_EVENT(object)), NULL),
-		                     g_strdup(matrix_event_get_event_id(MATRIX_EVENT(object))));
+	/* matrix-glib (v0.3.2) gives the sent reaction its real id itself */
 	rb = lookup_room(watch->self, watch->room_id);
 	if (rb == NULL)
 		return;

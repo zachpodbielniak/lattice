@@ -55,7 +55,7 @@ The result, a =LatticeHomeserver=, carries the base URL and the login types of =
 
 ** OIDC (OAuth 2.0, MSC2965 / MSC3861)
 
-=lattice_account_login_oidc_async()= runs matrix-glib's =MatrixLoginOidc=: discovery of the provider, dynamic registration as a public native client with the loopback redirect URI, an authorization URL with PKCE S256, a random state and nonce and a fresh device id, then =open-uri=. The listener pre-checks the returned state in constant time (a forged redirect is turned away without spending the attempt); matrix-glib checks it again with the redirect URI before exchanging the code and verifying the token with =/whoami=. The client is registered on every sign-in (the loopback port changes); the issuer and client id are kept in the session for refreshing.
+=lattice_account_login_oidc_async()= runs matrix-glib's =MatrixLoginOidc=: discovery of the provider, dynamic registration as a public native client with the loopback redirect URI, an authorization URL with PKCE S256, a random state and nonce and a fresh device id, then =open-uri=. The listener pre-checks the returned state in constant time (a forged redirect is turned away without spending the attempt); matrix-glib checks it again with the redirect URI before exchanging the code and verifying the token with =/whoami=. The loopback redirect is registered without its port (RFC 8252, matrix-glib v0.3.2), so lattice keeps the registration — the issuer and the client id, nothing secret for a public client — in =$XDG_DATA_HOME/lattice/oidc-clients.yaml= (0600, atomic) and reuses it on the next sign-in with that issuer (=matrix_login_oidc_set_client_registration()=; =/account/oidc= checks no second =/register=). A registration the server rejects is forgotten by matrix-glib and replaced. The issuer and client id are also kept in the session for refreshing.
 
 ** After any sign-in
 
@@ -102,9 +102,10 @@ Signing out with "delete local data" wipes the =e2ee-*= secrets with the store; 
 | Path | Mode | Content |
 |------+------+---------|
 | =$XDG_DATA_HOME/lattice/accounts.yaml= | 0600 (directory 0700), written atomically | the active user id, and per account the user id and homeserver base URL; never a token |
-| =$XDG_DATA_HOME/lattice/accounts/<hash>/store.db= | 0600 in a 0700 directory | matrix-glib's SQLCipher store: sync token, rooms, state, timelines, (later) crypto pickles |
+| =$XDG_DATA_HOME/lattice/accounts/<hash>/store.db= | 0600 in a 0700 directory | matrix-glib's SQLCipher store: sync token, rooms, state, timelines, crypto pickles (encrypted again under the pickle key) |
 | =$XDG_CACHE_HOME/lattice/media/<hash>/= | 0700 / 0600 | matrix-glib's encrypted media cache (AES-GCM entries, HMAC-named) |
 | =$XDG_DATA_HOME/lattice/secrets/= | 0700 / 0600 | the passphrase secret store (only with =passphrase=) |
+| =$XDG_DATA_HOME/lattice/oidc-clients.yaml= | 0600, written atomically | OAuth 2.0 client registrations: issuer and client id per provider (public clients: no secret) |
 
 =<hash>= is the first 32 hex digits of SHA-256 of the user id, so directory listings do not name the accounts.
 
@@ -136,8 +137,8 @@ Applied at sign-in and again whenever the option changes:
 | =matrix.sync_timeout= | =MatrixSyncV2:timeout-ms= (the long-poll timeout of =/sync=) |
 | =matrix.max_retries= | =MatrixHttp= retries and =MatrixSendQueue:max-retries= |
 | =matrix.allow_insecure_loopback= | plain =http://= for =127.0.0.1=, =::1= and =localhost= only (probe, discovery, the account's transport) |
-| =matrix.proxy= | *fail closed*: matrix-glib v0.2.0 cannot route through a proxy, so with a proxy set lattice refuses to probe, sign in or restore (=LATTICE_ERROR_NOT_SUPPORTED=) rather than connect around it |
-| =matrix.request_timeout= | not applied yet: matrix-glib exposes no request timeout; libsoup's own (60 s) applies |
+| =matrix.proxy= | every request through the proxy (=matrix_client_set_proxy()=; the probe's transport and discovery too, =matrix_discovery_resolve_with_http_async()=): http, https or socks5; empty uses the system's proxy settings. *Fail closed*: matrix-glib never falls back to a direct connection when the proxy is unreachable, and an unusable address refuses to probe, sign in or restore (=LATTICE_ERROR_CONFIG=) or stops a running account's sync until it is fixed |
+| =matrix.request_timeout= | per request attempt (=matrix_client_set_request_timeout()=, seconds, 5-600). It applies to uploads too: an attempt on a slow link that takes longer fails and is retried (=matrix.max_retries=), so raise it for large media on slow connections |
 | =matrix.sync_mode= | =auto= and =v2= use =/sync= v2; =sliding= falls back to v2 until matrix-glib has sliding sync |
 | =matrix.lazy_load_members= | matrix-glib always lazy-loads members |
 | =security.send_read_receipts= | =m.read=, or =m.read.private= when off |
@@ -185,4 +186,4 @@ Uploads (attachments, stickers, avatars) are read, size-capped (100 MiB), type-s
 
 * Tests
 
-=tests/test-account.c= (probe, proxy fail-closed, password sign-in with the token searched for in every written file, wrong password, restore in a second manager, logout with local data deletion, two accounts and the active one, damaged lists, SSO with forged redirects, cancellation, OIDC with a forged state, directory and profile) and =tests/test-media.c= (metadata stripping, malformed files). They run against the in-process mock homeserver in =tests/lattice-test-homeserver.h=, built on matrix-glib's =mock-homeserver.c=.
+=tests/test-account.c= (probe, the proxy (unreachable: no direct request; unusable: refused; working: used), password sign-in with the token searched for in every written file, wrong password, restore in a second manager, logout with local data deletion, two accounts and the active one, damaged lists, SSO with forged redirects, cancellation, OIDC with a forged state, directory and profile) and =tests/test-media.c= (metadata stripping, malformed files). They run against the in-process mock homeserver in =tests/lattice-test-homeserver.h=, built on matrix-glib's =mock-homeserver.c=.

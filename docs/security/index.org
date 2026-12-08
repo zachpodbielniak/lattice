@@ -21,7 +21,7 @@ The encryption UX and its rules (secrets wiped, recovery key shown once, policie
 
 - Protocol and crypto only through matrix-glib and its =MatrixCryptoProvider=; =clients/= never touches matrix-glib.
 - Secrets never in config files, logs, error messages or notifications; =notifications.show_content= is off by default.
-- Secrets live in libsecret or the passphrase store (=security.secret_backend=) and matrix-glib's SQLCipher store; =accounts.yaml= names accounts only. The SSO/OIDC loopback redirect is bound to 127.0.0.1, unguessable and state-checked in constant time. A configured proxy that cannot be honoured blocks connecting.
+- Secrets live in libsecret or the passphrase store (=security.secret_backend=) and matrix-glib's SQLCipher store; =accounts.yaml= names accounts only. The SSO/OIDC loopback redirect is bound to 127.0.0.1, unguessable and state-checked in constant time. All traffic goes through a configured proxy, never around it; one that cannot be used blocks connecting.
 - Uploads are stripped of EXIF/GPS and other metadata (=media.strip_metadata=); unparseable images are refused.
 - Strict defaults in the schema; loosening a =SECURITY= option asks for confirmation.
 - Inbound HTML through an allowlist sanitizer; no remote images, only =mxc://=.

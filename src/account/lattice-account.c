@@ -23,12 +23,14 @@
  *   matrix.sync_timeout          MatrixSyncV2:timeout-ms
  *   matrix.max_retries           MatrixHttp and MatrixSendQueue retries
  *   matrix.allow_insecure_loopback  plain http:// for 127.0.0.1/::1 only
- *   matrix.proxy                 fail closed: matrix-glib cannot route
- *                                through a proxy yet, so a configured
- *                                proxy refuses to connect rather than
- *                                bypass it
- *   matrix.request_timeout       libsoup's own timeout (matrix-glib has
- *                                no setter yet; documented)
+ *   matrix.proxy                 every request through the proxy
+ *                                (matrix_client_set_proxy()); an invalid
+ *                                one refuses to connect, and matrix-glib
+ *                                never falls back to a direct connection
+ *   matrix.request_timeout       per request attempt
+ *                                (matrix_client_set_request_timeout();
+ *                                an upload attempt slower than this
+ *                                fails and is retried)
  *   security.url_previews        MatrixMediaManager:allow-url-previews
  *   media.cache_max_mb           the encrypted media cache size
  *   security.share_keys_with     MatrixCryptoPolicy (who gets room keys)
@@ -76,6 +78,7 @@ struct _LatticeAccount
 	LatticeSyncState       sync_state;
 	gboolean               signed_in;
 	gboolean               busy;          /* a sign-in or restore runs */
+	gboolean               proxy_broken;  /* matrix.proxy unusable: not connecting */
 
 	MatrixHttp            *http;
 	MatrixStore           *store;
@@ -488,32 +491,25 @@ lattice_account_report_internal(
 /*
  * ensure_http:
  *
- * The MatrixHttp for the homeserver.  A configured proxy cannot be
- * honoured by matrix-glib yet, so lattice refuses to connect at all
- * rather than send traffic around the proxy the user asked for.
+ * The MatrixHttp for the homeserver, with matrix.proxy and
+ * matrix.request_timeout applied.  A proxy that cannot be used fails
+ * here: lattice never connects around the proxy the user asked for.
  */
 static gboolean
 ensure_http(
 	LatticeAccount  *self,
 	GError         **error
 ){
-	g_autofree gchar *proxy = NULL;
-	LatticeConfig *config;
-
-	config = account_config(self);
-	proxy = (config != NULL) ? lattice_config_get_string(config, "matrix.proxy") : NULL;
-	if (proxy != NULL && *proxy != '\0')
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
-		                    "matrix.proxy is set, but this version cannot send Matrix traffic through a proxy; "
-		                    "lattice will not connect around it");
-		return FALSE;
-	}
 	if (self->http != NULL)
-		return TRUE;
+		return lattice_transport_configure_internal(self->http, account_config(self), error);
 	self->http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), error);
 	if (self->http == NULL)
 		return FALSE;
+	if (!lattice_transport_configure_internal(self->http, account_config(self), error))
+	{
+		g_clear_object(&self->http);
+		return FALSE;
+	}
 	{
 		g_autofree gchar *agent = g_strdup_printf("lattice/%s", lattice_get_version());
 
@@ -540,6 +536,30 @@ lattice_account_apply_config_internal(
 		matrix_http_set_max_retries(self->http, retries);
 	if (self->client == NULL)
 		return;
+	{
+		g_autofree gchar *proxy = NULL;
+		g_autoptr(GError) error = NULL;
+
+		/* the client's transport: an unusable proxy stops the account (fail closed) */
+		proxy = (account_config(self) != NULL) ? lattice_config_get_string(account_config(self), "matrix.proxy")
+		                                       : NULL;
+		if (!matrix_client_set_proxy(self->client, (proxy != NULL && *proxy != '\0') ? proxy : NULL, &error))
+		{
+			matrix_client_stop_sync(self->client);
+			if (self->signed_in)
+				set_sync_state(self, LATTICE_SYNC_STATE_OFFLINE);
+			set_error(self, "matrix.proxy is not a usable proxy address; not connecting without it");
+			self->proxy_broken = TRUE;
+		}
+		else if (self->proxy_broken)
+		{
+			self->proxy_broken = FALSE;
+			set_error(self, NULL);
+			lattice_account_start_sync(self);
+		}
+		matrix_client_set_request_timeout(self->client,
+		                                  (guint)CLAMP(cfg_int(self, "matrix.request_timeout"), 5, 600));
+	}
 	matrix_send_queue_set_max_retries(matrix_client_get_send_queue(self->client), retries);
 	provider = matrix_client_get_sync_provider(self->client);
 	if (MATRIX_IS_SYNC_V2(provider))
@@ -1002,6 +1022,8 @@ on_logged_in(
 
 		/* do not leave a stray device behind */
 		http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), NULL);
+		if (http != NULL && !lattice_transport_configure_internal(http, account_config(self), NULL))
+			g_clear_object(&http);
 		if (http != NULL)
 		{
 			matrix_http_set_access_token(http, matrix_session_get_access_token(login->session));
@@ -1386,6 +1408,15 @@ on_oidc_registered(
 		login_fail(task, error);
 		return;
 	}
+	/* keep the registration (issuer and client id; nothing secret) for next time */
+	if (self->manager != NULL)
+	{
+		g_autofree gchar *client_id = NULL;
+		g_autofree gchar *issuer = NULL;
+
+		if (matrix_login_oidc_get_client_registration(login->oidc, &client_id, &issuer))
+			lattice_account_manager_remember_oidc_client_internal(self->manager, issuer, client_id);
+	}
 	url = matrix_login_oidc_build_authorization_url(login->oidc, NULL, &error);
 	if (url == NULL)
 	{
@@ -1421,6 +1452,15 @@ on_oidc_discovered(
 	{
 		login_fail(task, error);
 		return;
+	}
+	/* an earlier registration with this issuer is reused (no new client) */
+	if (self->manager != NULL)
+	{
+		const gchar *issuer = matrix_login_oidc_get_issuer(MATRIX_LOGIN_OIDC(source));
+		const gchar *client_id = lattice_account_manager_get_oidc_client_internal(self->manager, issuer);
+
+		if (client_id != NULL)
+			(void)matrix_login_oidc_set_client_registration(MATRIX_LOGIN_OIDC(source), client_id, issuer, NULL);
 	}
 	matrix_login_oidc_register_client_async(MATRIX_LOGIN_OIDC(source), self->http, g_task_get_cancellable(task),
 	                                        on_oidc_registered, task);
@@ -1845,7 +1885,7 @@ lattice_account_start_sync(
 	LatticeAccount *self
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
-	if (self->client == NULL || !self->signed_in)
+	if (self->client == NULL || !self->signed_in || self->proxy_broken)
 		return;
 	matrix_client_start_sync(self->client);
 }
