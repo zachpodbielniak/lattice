@@ -70,25 +70,6 @@ Terminal backend settings.
 - =ui.tui.room_list_width= :: Width of the room list pane in columns.
   - Type: integer 12..80; default =28=
 
-* =web=
-
-The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port. Every start prints a fresh access token to the terminal; a browser needs it once, then holds an HttpOnly, SameSite=Strict session cookie.
-
-- =web.listen= :: Address the web frontend listens on: an IP address or `localhost`. Loopback (127.0.0.1, ::1, localhost) keeps it on this computer. Any other address puts it on the network over plain HTTP (no TLS): the access token and every message travel unencrypted. lattice asks for confirmation on the terminal at every start and refuses without one.
-  - Type: string; default ="127.0.0.1"=
-  - Takes effect after a restart
-  - Security-relevant: loosening it asks for confirmation
-
-- =web.port= :: TCP port of the web frontend. 0 lets the system choose a free port (the address is printed at start).
-  - Type: integer 0..65535; default =8765=
-  - Takes effect after a restart
-
-- =web.max_request_kb= :: Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read.
-  - Type: integer 4..1024; default =64=
-
-- =web.session_hours= :: How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits.
-  - Type: integer 1..720; default =12=
-
 * =composer=
 
 Message composer behaviour.
@@ -295,3 +276,22 @@ Diagnostics. Logs never contain tokens, keys or message content.
 - =logging.file= :: Also append logs to this file (created 0600). Empty logs to stderr only.
   - Type: string; default =""=
   - Optional; example =~/.local/state/lattice/lattice.log=
+
+* =web=
+
+The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port. Every start prints a fresh access token to the terminal; a browser needs it once, then holds an HttpOnly, SameSite=Strict session cookie.
+
+- =web.listen= :: Address the web frontend listens on: an IP address or `localhost`. Loopback (127.0.0.1, ::1, localhost) keeps it on this computer. Any other address puts it on the network over plain HTTP (no TLS): the access token and every message travel unencrypted. lattice asks for confirmation on the terminal at every start and refuses without one.
+  - Type: string; default ="127.0.0.1"=
+  - Takes effect after a restart
+  - Security-relevant: loosening it asks for confirmation
+
+- =web.port= :: TCP port of the web frontend. 0 lets the system choose a free port (the address is printed at start).
+  - Type: integer 0..65535; default =8765=
+  - Takes effect after a restart
+
+- =web.max_request_kb= :: Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read.
+  - Type: integer 4..1024; default =64=
+
+- =web.session_hours= :: How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits.
+  - Type: integer 1..720; default =12=

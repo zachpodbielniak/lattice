@@ -76,20 +76,6 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.tui.room_list_width", I, NF, "28", NULL, 12, 80, NULL,
 	  "Width of the room list pane in columns." },
 
-	/* ── web ────────────────────────────────────────────────────────── */
-	{ "web", S, NF, NULL, NULL, 0, 0, NULL,
-	  "The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port.\n"
-	  "Every start prints a fresh access token to the terminal; a browser needs it once, then holds an HttpOnly, SameSite=Strict session cookie." },
-	{ "web.listen", T, SC | RS, "127.0.0.1", NULL, 0, 0, NULL,
-	  "Address the web frontend listens on: an IP address or `localhost`. Loopback (127.0.0.1, ::1, localhost) keeps it on this computer.\n"
-	  "Any other address puts it on the network over plain HTTP (no TLS): the access token and every message travel unencrypted. lattice asks for confirmation on the terminal at every start and refuses without one." },
-	{ "web.port", I, RS, "8765", NULL, 0, 65535, NULL,
-	  "TCP port of the web frontend. 0 lets the system choose a free port (the address is printed at start)." },
-	{ "web.max_request_kb", I, NF, "64", NULL, 4, 1024, NULL,
-	  "Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read." },
-	{ "web.session_hours", I, NF, "12", NULL, 1, 720, NULL,
-	  "How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits." },
-
 	/* ── composer ───────────────────────────────────────────────────── */
 	{ "composer", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Message composer behaviour." },
@@ -226,6 +212,20 @@ static const LatticeConfigOption schema[] = {
 	  "Minimum level written to stderr and the log file." },
 	{ "logging.file", T, CM, "", NULL, 0, 0, "~/.local/state/lattice/lattice.log",
 	  "Also append logs to this file (created 0600). Empty logs to stderr only." },
+
+	/* ── web ────────────────────────────────────────────────────────── */
+	{ "web", S, NF, NULL, NULL, 0, 0, NULL,
+	  "The browser frontend (`lattice --backend web`): a server-rendered HTMX interface on a local HTTP port.\n"
+	  "Every start prints a fresh access token to the terminal; a browser needs it once, then holds an HttpOnly, SameSite=Strict session cookie." },
+	{ "web.listen", T, SC | RS, "127.0.0.1", NULL, 0, 0, NULL,
+	  "Address the web frontend listens on: an IP address or `localhost`. Loopback (127.0.0.1, ::1, localhost) keeps it on this computer.\n"
+	  "Any other address puts it on the network over plain HTTP (no TLS): the access token and every message travel unencrypted. lattice asks for confirmation on the terminal at every start and refuses without one." },
+	{ "web.port", I, RS, "8765", NULL, 0, 65535, NULL,
+	  "TCP port of the web frontend. 0 lets the system choose a free port (the address is printed at start)." },
+	{ "web.max_request_kb", I, NF, "64", NULL, 4, 1024, NULL,
+	  "Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read." },
+	{ "web.session_hours", I, NF, "12", NULL, 1, 720, NULL,
+	  "How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits." },
 };
 
 /**
