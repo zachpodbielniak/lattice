@@ -107,6 +107,7 @@ emit_response(
 	r = data;
 	g_dbus_connection_emit_signal(r->portal->conn, r->sender, r->path, "org.freedesktop.portal.Request", "Response",
 	                              g_variant_new("(u@a{sv})", r->response, r->results), NULL);
+	g_variant_unref(r->results);
 	g_free(r->sender);
 	g_free(r->path);
 	g_free(r);

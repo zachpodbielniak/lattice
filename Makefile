@@ -592,7 +592,7 @@ tui-smoke: $(BIN_TARGET)
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'a' --expect 'In call (video' \
 		--keys 'i' --text '/mute' --keys 'Enter Enter' --expect 'You [muted]' \
-		--keys 'Escape i' --text '/screenshare' --keys 'Enter Enter' --expect 'You are sharing your screen' \
+		--keys 'Escape i' --text '/screenshare' --keys 'Enter Enter' --expect 'You are sharing your' \
 		--expect 'sharing screen]' \
 		--keys 'Escape i' --text '/hangup' --keys 'Enter Enter' --expect 'Left the call' \
 		$(SMOKE_TMP)/call.txt -- \
