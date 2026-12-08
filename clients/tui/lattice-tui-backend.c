@@ -353,6 +353,11 @@ on_room_command(
 		lattice_tui_plugins_open(LATTICE_TUI_BACKEND(user_data));
 		return TRUE;
 	}
+	if (g_strcmp0(command, "pushers") == 0)
+	{
+		lattice_tui_pushers_open(LATTICE_TUI_BACKEND(user_data));
+		return TRUE;
+	}
 	if (g_strcmp0(command, "export") == 0)
 	{
 		lattice_tui_export_command(LATTICE_TUI_BACKEND(user_data), argument);
@@ -1439,6 +1444,8 @@ lattice_tui_backend_finalize(
 	g_string_free(self->lock_buf2, TRUE);
 	g_free(self->lock_error);
 	g_clear_object(&self->spell);
+	g_clear_object(&self->pushers);
+	g_free(self->pusher_url);
 	g_strfreev(self->spell_suggest);
 	g_string_free(self->login_pass, TRUE);
 	g_string_free(self->pass1, TRUE);

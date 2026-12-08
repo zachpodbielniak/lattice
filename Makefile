@@ -85,6 +85,7 @@ LIB_SOURCES = \
 	src/account/lattice-account.c \
 	src/account/lattice-account-manager.c \
 	src/account/lattice-account-admin.c \
+	src/account/lattice-pushers.c \
 	src/account/lattice-qr-login.c \
 	src/account/lattice-account-emotes.c \
 	src/account/lattice-space.c \
@@ -156,6 +157,7 @@ PUBLIC_HEADERS = \
 	src/account/lattice-account.h \
 	src/account/lattice-account-manager.h \
 	src/account/lattice-account-admin.h \
+	src/account/lattice-pushers.h \
 	src/account/lattice-account-threads.h \
 	src/account/lattice-qr-login.h \
 	src/account/lattice-account-emotes.h \

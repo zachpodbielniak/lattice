@@ -287,6 +287,11 @@ on_room_command(
 		lattice_gtk_spaces_command(self, argument);
 		return TRUE;
 	}
+	if (g_strcmp0(command, "pushers") == 0)
+	{
+		lattice_gtk_account_admin_show(self);
+		return TRUE;
+	}
 	if (g_strcmp0(command, "plugins") == 0)
 	{
 		adw_dialog_present(lattice_gtk_prefs_new(self, "plugins"), self->window);

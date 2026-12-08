@@ -71,6 +71,7 @@
 #include "account/lattice-account.h"
 #include "account/lattice-account-manager.h"
 #include "account/lattice-account-admin.h"
+#include "account/lattice-pushers.h"
 #include "account/lattice-account-threads.h"
 #include "account/lattice-qr-login.h"
 #include "account/lattice-account-emotes.h"

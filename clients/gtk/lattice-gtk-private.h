@@ -354,6 +354,14 @@ lattice_gtk_create_space_show(
 	LatticeGtkBackend *self
 );
 
+/* lattice-gtk-pushers.c: push gateways */
+void
+lattice_gtk_pushers_add_groups(
+	LatticeGtkBackend *self,
+	LatticeAccount    *account,
+	GtkWidget         *page
+);
+
 /* lattice-gtk-plugins.c: the plugin consent UI */
 GtkWidget *
 lattice_gtk_plugins_group_new(

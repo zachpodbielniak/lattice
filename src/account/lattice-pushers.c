@@ -1,0 +1,462 @@
+/* lattice-pushers.c - push gateways (HTTP pushers, UnifiedPush)
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A pusher tells the homeserver to forward notifications to a push
+ * gateway (`POST /pushers/set`, matrix-glib's MatrixPusher).  A desktop
+ * client has no platform push service of its own, but a user with a
+ * UnifiedPush distributor (ntfy, NextPush) or a self-hosted gateway can
+ * register one: the gateway URL (https, ending in
+ * /_matrix/push/v1/notify; matrix-glib refuses anything else, http only
+ * for loopback) and the push key (for UnifiedPush, the distributor's
+ * endpoint).  lattice lists, adds and removes them; it never acts as a
+ * gateway itself.
+ *
+ * Everything the server lists is cleaned before it is kept (one line,
+ * bounded); the push key is shown shortened (it is a capability URL for
+ * UnifiedPush) by lattice_pusher_describe().
+ */
+
+#include "lattice.h"
+#include "account/lattice-account-private.h"
+#include "bridge/lattice-event-convert-private.h"
+
+#include <string.h>
+
+struct _LatticePusher
+{
+	GObject  parent_instance;
+
+	gchar   *app_id;
+	gchar   *pushkey;
+	gchar   *kind;
+	gchar   *app_display_name;
+	gchar   *device_display_name;
+	gchar   *url;
+};
+
+G_DEFINE_FINAL_TYPE(LatticePusher, lattice_pusher, G_TYPE_OBJECT)
+
+static void
+lattice_pusher_finalize(
+	GObject *object
+){
+	LatticePusher *self;
+
+	self = LATTICE_PUSHER(object);
+	g_free(self->app_id);
+	g_free(self->pushkey);
+	g_free(self->kind);
+	g_free(self->app_display_name);
+	g_free(self->device_display_name);
+	g_free(self->url);
+	G_OBJECT_CLASS(lattice_pusher_parent_class)->finalize(object);
+}
+
+static void
+lattice_pusher_class_init(
+	LatticePusherClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = lattice_pusher_finalize;
+}
+
+static void
+lattice_pusher_init(
+	LatticePusher *self
+){
+}
+
+/**
+ * lattice_pusher_get_app_id:
+ * @self: a #LatticePusher
+ *
+ * Returns: (transfer none): the app id it was registered under
+ */
+const gchar *
+lattice_pusher_get_app_id(
+	LatticePusher *self
+){
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	return self->app_id;
+}
+
+/**
+ * lattice_pusher_get_pushkey:
+ * @self: a #LatticePusher
+ *
+ * Returns: (transfer none): the push key (UnifiedPush: the endpoint)
+ */
+const gchar *
+lattice_pusher_get_pushkey(
+	LatticePusher *self
+){
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	return self->pushkey;
+}
+
+/**
+ * lattice_pusher_get_kind:
+ * @self: a #LatticePusher
+ *
+ * Returns: (transfer none): `http` (or `email`, set up elsewhere)
+ */
+const gchar *
+lattice_pusher_get_kind(
+	LatticePusher *self
+){
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	return self->kind;
+}
+
+/**
+ * lattice_pusher_get_app_display_name:
+ * @self: a #LatticePusher
+ *
+ * Returns: (transfer none) (nullable): the application's name
+ */
+const gchar *
+lattice_pusher_get_app_display_name(
+	LatticePusher *self
+){
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	return self->app_display_name;
+}
+
+/**
+ * lattice_pusher_get_device_display_name:
+ * @self: a #LatticePusher
+ *
+ * Returns: (transfer none) (nullable): the device's name
+ */
+const gchar *
+lattice_pusher_get_device_display_name(
+	LatticePusher *self
+){
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	return self->device_display_name;
+}
+
+/**
+ * lattice_pusher_get_url:
+ * @self: a #LatticePusher
+ *
+ * Returns: (transfer none) (nullable): the push gateway (HTTP pushers)
+ */
+const gchar *
+lattice_pusher_get_url(
+	LatticePusher *self
+){
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	return self->url;
+}
+
+/**
+ * lattice_pusher_describe:
+ * @self: a #LatticePusher
+ *
+ * One line for a list: the device, the gateway's host and the start of
+ * the push key ("Laptop · ntfy.sh · https://ntfy.sh/up…").
+ *
+ * Returns: (transfer full): the line
+ */
+gchar *
+lattice_pusher_describe(
+	LatticePusher *self
+){
+	g_autoptr(GUri) uri = NULL;
+	g_autofree gchar *key = NULL;
+	const gchar *host = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_PUSHER(self), NULL);
+	if (self->url != NULL)
+		uri = g_uri_parse(self->url, G_URI_FLAGS_NONE, NULL);
+	if (uri != NULL)
+		host = g_uri_get_host(uri);
+	key = (g_utf8_strlen(self->pushkey, -1) > 24) ? g_strdup_printf("%.24s\xe2\x80\xa6", self->pushkey)
+	                                              : g_strdup(self->pushkey);
+	return g_strdup_printf("%s \xc2\xb7 %s \xc2\xb7 %s",
+	                       self->device_display_name != NULL ? self->device_display_name : self->app_id,
+	                       host != NULL ? host : self->kind, key);
+}
+
+/* The pusher matrix-glib would send, or NULL with INVALID. */
+static MatrixPusher *
+build_pusher(
+	const gchar  *url,
+	const gchar  *pushkey,
+	const gchar  *app_id,
+	const gchar  *device,
+	GError      **error
+){
+	MatrixPusher *pusher;
+	g_autoptr(GError) matrix_error = NULL;
+
+	pusher = matrix_pusher_new_http(pushkey != NULL ? pushkey : "",
+	                                (app_id != NULL && *app_id != '\0') ? app_id : LATTICE_PUSHER_DEFAULT_APP_ID,
+	                                "lattice", (device != NULL && *device != '\0') ? device : "lattice", NULL,
+	                                url != NULL ? url : "", NULL, &matrix_error);
+	if (pusher == NULL)
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid pusher: %s",
+		            matrix_error != NULL ? matrix_error->message : "rejected");
+	return pusher;
+}
+
+/**
+ * lattice_pusher_check:
+ * @url: the push gateway (https, ending in /_matrix/push/v1/notify)
+ * @pushkey: the push key (UnifiedPush: the distributor's endpoint)
+ * @app_id: (nullable): the app id (%LATTICE_PUSHER_DEFAULT_APP_ID when
+ *   %NULL or empty)
+ * @error: return location for a #GError
+ *
+ * Validates a pusher exactly as lattice_account_add_pusher_async() will
+ * (matrix-glib's rules), for a form to say what is wrong before sending.
+ *
+ * Returns: %TRUE when it is acceptable
+ */
+gboolean
+lattice_pusher_check(
+	const gchar  *url,
+	const gchar  *pushkey,
+	const gchar  *app_id,
+	GError      **error
+){
+	g_autoptr(MatrixPusher) pusher = build_pusher(url, pushkey, app_id, NULL, error);
+
+	return pusher != NULL;
+}
+
+/* ── the account's pushers ───────────────────────────────────────────── */
+
+static void
+on_pushers(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GListModel) list = NULL;
+	GListStore *store;
+	GError *error;
+	guint i;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	list = matrix_client_get_pushers_finish(MATRIX_CLIENT(source), result, &error);
+	if (list == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	store = g_list_store_new(LATTICE_TYPE_PUSHER);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(MatrixPusher) item = g_list_model_get_item(list, i);
+		g_autoptr(LatticePusher) pusher = g_object_new(LATTICE_TYPE_PUSHER, NULL);
+
+		/* a stranger's server may list anything: one clean, bounded line each */
+		pusher->app_id = lattice_convert_clean_line(matrix_pusher_get_app_id(item), 64);
+		pusher->pushkey = lattice_convert_clean_line(matrix_pusher_get_pushkey(item), 512);
+		pusher->kind = lattice_convert_clean_line(matrix_pusher_get_kind(item), 16);
+		pusher->app_display_name = lattice_convert_clean_line(matrix_pusher_get_app_display_name(item), 64);
+		pusher->device_display_name = lattice_convert_clean_line(matrix_pusher_get_device_display_name(item), 64);
+		pusher->url = lattice_convert_clean_line(matrix_pusher_get_url(item), 512);
+		if (pusher->app_id == NULL || pusher->pushkey == NULL)
+			continue;
+		if (pusher->kind == NULL)
+			pusher->kind = g_strdup("http");
+		g_list_store_append(store, pusher);
+	}
+	g_task_return_pointer(task, store, g_object_unref);
+}
+
+/* A task that needs the signed-in client, or NULL (already failed). */
+static GTask *
+pusher_task(
+	LatticeAccount      *self,
+	gpointer             tag,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, tag);
+	if (lattice_account_get_client_internal(self) == NULL || !lattice_account_get_signed_in(self))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_object_unref(task);
+		return NULL;
+	}
+	return task;
+}
+
+/**
+ * lattice_account_get_pushers_async: (finish-func get_pushers_finish)
+ * @self: a #LatticeAccount
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_get_pushers_finish()
+ * @user_data: data for @callback
+ *
+ * Lists the account's pushers (`GET /pushers`), every session's.
+ */
+void
+lattice_account_get_pushers_async(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = pusher_task(self, lattice_account_get_pushers_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	matrix_client_get_pushers_async(lattice_account_get_client_internal(self), cancellable, on_pushers, task);
+}
+
+/**
+ * lattice_account_get_pushers_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): a #GListModel of #LatticePusher
+ */
+GListModel *
+lattice_account_get_pushers_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+on_pusher_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	GError *error;
+	gboolean ok;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	if (g_task_get_source_tag(task) == lattice_account_remove_pusher_async)
+		ok = matrix_client_remove_pusher_finish(MATRIX_CLIENT(source), result, &error);
+	else
+		ok = matrix_client_set_pusher_finish(MATRIX_CLIENT(source), result, &error);
+	if (!ok)
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_account_add_pusher_async: (finish-func pusher_finish)
+ * @self: a #LatticeAccount
+ * @url: the push gateway: https, ending in `/_matrix/push/v1/notify`
+ *   (http only to a loopback host)
+ * @pushkey: the push key (UnifiedPush: the distributor's endpoint)
+ * @app_id: (nullable): the app id (%LATTICE_PUSHER_DEFAULT_APP_ID)
+ * @device_display_name: (nullable): this device's name
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_pusher_finish()
+ * @user_data: data for @callback
+ *
+ * Registers an HTTP pusher (`POST /pushers/set`, appended to the
+ * existing ones).  A gateway or key matrix-glib refuses is
+ * %LATTICE_ERROR_INVALID before anything is sent.
+ */
+void
+lattice_account_add_pusher_async(
+	LatticeAccount      *self,
+	const gchar         *url,
+	const gchar         *pushkey,
+	const gchar         *app_id,
+	const gchar         *device_display_name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	g_autoptr(MatrixPusher) pusher = NULL;
+	GError *error = NULL;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = pusher_task(self, lattice_account_add_pusher_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	pusher = build_pusher(url, pushkey, app_id, device_display_name, &error);
+	if (pusher == NULL)
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	matrix_client_set_pusher_async(lattice_account_get_client_internal(self), pusher, TRUE, cancellable,
+	                               on_pusher_set, task);
+}
+
+/**
+ * lattice_account_remove_pusher_async: (finish-func pusher_finish)
+ * @self: a #LatticeAccount
+ * @app_id: the pusher's app id
+ * @pushkey: its push key
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_pusher_finish()
+ * @user_data: data for @callback
+ *
+ * Removes a pusher (`POST /pushers/set` with `kind: null`).
+ */
+void
+lattice_account_remove_pusher_async(
+	LatticeAccount      *self,
+	const gchar         *app_id,
+	const gchar         *pushkey,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = pusher_task(self, lattice_account_remove_pusher_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	if (app_id == NULL || *app_id == '\0' || pushkey == NULL || *pushkey == '\0')
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "which pusher?");
+		g_object_unref(task);
+		return;
+	}
+	matrix_client_remove_pusher_async(lattice_account_get_client_internal(self), app_id, pushkey, cancellable,
+	                                  on_pusher_set, task);
+}
+
+/**
+ * lattice_account_pusher_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Completes lattice_account_add_pusher_async() and
+ * lattice_account_remove_pusher_async().
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_account_pusher_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}

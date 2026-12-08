@@ -299,6 +299,10 @@ struct _LatticeTuiBackend
 	gsize                   spell_start;   /* the word they would replace (bytes) */
 	gsize                   spell_end;
 
+	/* push gateways (lattice-tui-pushers.c) */
+	GListModel             *pushers;       /* LatticePusher, as last listed */
+	gchar                  *pusher_url;    /* adding: the URL typed first */
+
 	/* voice messages (lattice-tui-voice.c) */
 	struct _LatticeVoiceRecorder *voice_recorder;  /* recording or previewing, or NULL */
 	gboolean                voice_preview;
@@ -460,6 +464,24 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-pushers.c: push gateways */
+void
+lattice_tui_pushers_open(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_pushers_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_pushers_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 /* lattice-tui-plugins.c: the plugin consent overlay */
