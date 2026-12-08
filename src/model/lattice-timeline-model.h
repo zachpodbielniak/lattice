@@ -77,6 +77,19 @@ lattice_timeline_model_set_send_state(
 );
 
 gboolean
+lattice_timeline_model_set_send_failed(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id,
+	const gchar          *reason
+);
+
+gboolean
+lattice_timeline_model_remove_local_echo(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id
+);
+
+gboolean
 lattice_timeline_model_replace_event(
 	LatticeTimelineModel   *self,
 	const LatticeEventData *data

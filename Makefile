@@ -59,7 +59,17 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
 	src/model/lattice-chat-controller.c \
-	src/model/lattice-demo-source.c
+	src/model/lattice-demo-source.c \
+	src/media/lattice-media.c \
+	src/account/lattice-secret-prompt.c \
+	src/account/lattice-notifier.c \
+	src/account/lattice-homeserver.c \
+	src/account/lattice-room.c \
+	src/account/lattice-loopback.c \
+	src/account/lattice-account.c \
+	src/account/lattice-account-manager.c \
+	src/bridge/lattice-event-convert.c \
+	src/bridge/lattice-matrix-bridge.c
 
 PUBLIC_HEADERS = \
 	src/lattice.h \
@@ -98,7 +108,14 @@ PUBLIC_HEADERS = \
 	src/model/lattice-room-list-model.h \
 	src/model/lattice-member.h \
 	src/model/lattice-chat-controller.h \
-	src/model/lattice-demo-source.h
+	src/model/lattice-demo-source.h \
+	src/media/lattice-media.h \
+	src/account/lattice-secret-prompt.h \
+	src/account/lattice-notifier.h \
+	src/account/lattice-homeserver.h \
+	src/account/lattice-room.h \
+	src/account/lattice-account.h \
+	src/account/lattice-account-manager.h
 
 GENERATED_HEADERS = $(OUTDIR)/lattice-version-generated.h $(OUTDIR)/lattice-default-config.h \
                     $(OUTDIR)/lattice-tallow-host.h

@@ -33,8 +33,11 @@ struct _LatticeApp
 	LatticeStickerStore     *stickers;  /* lazy */
 	LatticeDemoSource       *demo;      /* the offline demo account, or NULL */
 	LatticeRoomListModel    *rooms;     /* the demo's, or an empty list */
-	GHashTable              *controllers; /* room id -> LatticeChatController */
+	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
+	LatticeAccountManager   *accounts;
+	LatticeAccount          *watched;   /* the active account whose signals we follow */
+	LatticeRoomListModel    *empty_rooms;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeApp, lattice_app, G_TYPE_OBJECT)
@@ -46,6 +49,7 @@ enum
 	PROP_THEME,
 	PROP_DEMO,
 	PROP_SYNC_STATE,
+	PROP_ACTIVE_ACCOUNT,
 	N_PROPS
 };
 
@@ -55,6 +59,7 @@ enum
 {
 	SIGNAL_PLUGIN_SEND_MESSAGE,
 	SIGNAL_PLUGIN_NOTIFICATION,
+	SIGNAL_ROOMS_CHANGED,
 	N_SIGNALS
 };
 
@@ -107,7 +112,17 @@ lattice_app_dispose(
 		g_signal_handlers_disconnect_by_data(self->config, self);
 	if (self->plugins != NULL)
 		g_signal_handlers_disconnect_by_data(self->plugins, self);
+	if (self->watched != NULL)
+		g_signal_handlers_disconnect_by_data(self->watched, self);
+	g_clear_object(&self->watched);
+	if (self->accounts != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->accounts, self);
+		lattice_account_manager_stop_all(self->accounts);
+	}
 	g_clear_pointer(&self->controllers, g_hash_table_unref);
+	g_clear_object(&self->accounts);
+	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->rooms);
@@ -151,6 +166,9 @@ lattice_app_get_property(
 	case PROP_SYNC_STATE:
 		g_value_set_enum(value, lattice_app_get_sync_state(self));
 		break;
+	case PROP_ACTIVE_ACCOUNT:
+		g_value_set_object(value, lattice_app_get_active_account(self));
+		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -176,6 +194,8 @@ lattice_app_set_property(
 	}
 }
 
+static void on_active_account_changed(GObject *object, GParamSpec *pspec, gpointer user_data);
+
 static void
 lattice_app_constructed(
 	GObject *object
@@ -188,6 +208,8 @@ lattice_app_constructed(
 		self->config = lattice_config_new();
 	g_signal_connect(self->config, "changed::ui.theme", G_CALLBACK(on_theme_changed), self);
 	reload_theme(self);
+	self->accounts = lattice_account_manager_new(self->config);
+	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);
 }
 
 static void
@@ -236,6 +258,15 @@ lattice_app_class_init(
 	props[PROP_SYNC_STATE] = g_param_spec_enum("sync-state", NULL, NULL, LATTICE_TYPE_SYNC_STATE,
 	                                           LATTICE_SYNC_STATE_SIGNED_OUT,
 	                                           G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
+
+	/**
+	 * LatticeApp:active-account:
+	 *
+	 * The signed-in account the frontends show (#LatticeAccount), or
+	 * %NULL (signed out, or the offline demo).
+	 */
+	props[PROP_ACTIVE_ACCOUNT] = g_param_spec_object("active-account", NULL, NULL, G_TYPE_OBJECT,
+	                                                 G_PARAM_READABLE | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 
 	/**
@@ -265,6 +296,17 @@ lattice_app_class_init(
 	signals[SIGNAL_PLUGIN_NOTIFICATION] = g_signal_new("plugin-notification", G_TYPE_FROM_CLASS(klass),
 	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 3,
 	                                                   G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+	/**
+	 * LatticeApp::rooms-changed:
+	 * @self: the app
+	 *
+	 * lattice_app_get_rooms() returns a different list now (the demo was
+	 * activated, an account signed in or out, or another account became
+	 * active): frontends rebind their room list and close the open room
+	 * if it is gone.
+	 */
+	signals[SIGNAL_ROOMS_CHANGED] = g_signal_new("rooms-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -273,6 +315,7 @@ lattice_app_init(
 ){
 	self->backends = lattice_backend_registry_new();
 	self->rooms = lattice_room_list_model_new();
+	self->empty_rooms = g_object_ref(self->rooms);
 	self->controllers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 }
 
@@ -406,8 +449,18 @@ on_plugin_send_message(
 	const gchar          *text,
 	gpointer              user_data
 ){
+	LatticeApp *self;
+	LatticeAccount *account;
+	g_autoptr(GError) error = NULL;
+
 	(void)manager;
-	g_signal_emit(user_data, signals[SIGNAL_PLUGIN_SEND_MESSAGE], 0, plugin_id, room_id, text);
+	self = LATTICE_APP(user_data);
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_SEND_MESSAGE], 0, plugin_id, room_id, text);
+
+	/* the account that has the room sends it as the user */
+	account = lattice_account_manager_find_room_account(self->accounts, room_id);
+	if (account != NULL && !lattice_account_send_text(account, room_id, text, &error))
+		g_message("plugin %s: message not sent: %s", plugin_id, error->message);
 }
 
 static void
@@ -444,6 +497,7 @@ lattice_app_get_plugins(
 		self->plugins = lattice_plugin_manager_new(self->config);
 		g_signal_connect(self->plugins, "send-message", G_CALLBACK(on_plugin_send_message), self);
 		g_signal_connect(self->plugins, "notification", G_CALLBACK(on_plugin_notification), self);
+		lattice_account_manager_set_plugins(self->accounts, self->plugins);
 	}
 	return self->plugins;
 }
@@ -615,6 +669,7 @@ lattice_app_activate_demo(
 	self->rooms = g_object_ref(demo_rooms);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_DEMO]);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATE]);
+	g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
 }
 
 /**
@@ -641,8 +696,13 @@ LatticeSyncState
 lattice_app_get_sync_state(
 	LatticeApp *self
 ){
+	LatticeAccount *account;
+
 	g_return_val_if_fail(LATTICE_IS_APP(self), LATTICE_SYNC_STATE_SIGNED_OUT);
-	return (self->demo != NULL) ? LATTICE_SYNC_STATE_OFFLINE : LATTICE_SYNC_STATE_SIGNED_OUT;
+	if (self->demo != NULL)
+		return LATTICE_SYNC_STATE_OFFLINE;
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_sync_state(account) : LATTICE_SYNC_STATE_SIGNED_OUT;
 }
 
 /**
@@ -655,8 +715,13 @@ const gchar *
 lattice_app_get_own_user_id(
 	LatticeApp *self
 ){
+	LatticeAccount *account;
+
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
-	return (self->demo != NULL) ? lattice_demo_source_get_own_user_id(self->demo) : NULL;
+	if (self->demo != NULL)
+		return lattice_demo_source_get_own_user_id(self->demo);
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_user_id(account) : NULL;
 }
 
 /**
@@ -672,10 +737,13 @@ gchar *
 lattice_app_get_account_label(
 	LatticeApp *self
 ){
+	LatticeAccount *account;
+
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
-	if (self->demo == NULL)
-		return NULL;
-	return g_strdup_printf("Demo account (%s)", lattice_demo_source_get_own_user_id(self->demo));
+	if (self->demo != NULL)
+		return g_strdup_printf("Demo account (%s)", lattice_demo_source_get_own_user_id(self->demo));
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_label(account) : NULL;
 }
 
 /**
@@ -692,8 +760,13 @@ LatticeRoomListModel *
 lattice_app_get_rooms(
 	LatticeApp *self
 ){
+	LatticeAccount *account;
+
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
-	return self->rooms;
+	if (self->demo != NULL)
+		return self->rooms;
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_rooms(account) : self->empty_rooms;
 }
 
 /**
@@ -711,8 +784,14 @@ lattice_app_get_timeline(
 	LatticeTimelineModel *timeline;
 
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
-	if (self->demo == NULL || room_id == NULL)
+	if (room_id == NULL)
 		return NULL;
+	if (self->demo == NULL)
+	{
+		LatticeAccount *account = lattice_account_manager_get_active(self->accounts);
+
+		return (account != NULL) ? lattice_account_get_timeline(account, room_id) : NULL;
+	}
 	timeline = lattice_demo_source_get_timeline(self->demo, room_id);
 	if (timeline != NULL)
 	{
@@ -736,10 +815,15 @@ lattice_app_get_members(
 	LatticeApp  *self,
 	const gchar *room_id
 ){
+	LatticeAccount *account;
+
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
-	if (self->demo == NULL || room_id == NULL)
+	if (room_id == NULL)
 		return NULL;
-	return lattice_demo_source_get_members(self->demo, room_id);
+	if (self->demo != NULL)
+		return lattice_demo_source_get_members(self->demo, room_id);
+	account = lattice_account_manager_get_active(self->accounts);
+	return (account != NULL) ? lattice_account_get_members(account, room_id) : NULL;
 }
 
 /**
@@ -761,12 +845,16 @@ lattice_app_get_chat_controller(
 ){
 	LatticeChatController *controller;
 	LatticeTimelineModel *timeline;
+	LatticeAccount *account;
+	g_autofree gchar *key = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	if (room_id == NULL)
 		return NULL;
-	controller = g_hash_table_lookup(self->controllers, room_id);
-	if (controller != NULL)
+	account = (self->demo == NULL) ? lattice_account_manager_get_active(self->accounts) : NULL;
+	key = g_strdup_printf("%s\n%s", account != NULL ? lattice_account_get_user_id(account) : "demo", room_id);
+	controller = g_hash_table_lookup(self->controllers, key);
+	if (controller != NULL && lattice_chat_controller_get_timeline(controller) == lattice_app_get_timeline(self, room_id))
 		return controller;
 	timeline = lattice_app_get_timeline(self, room_id);
 	if (timeline == NULL)
@@ -774,7 +862,9 @@ lattice_app_get_chat_controller(
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
-	g_hash_table_insert(self->controllers, g_strdup(room_id), controller);
+	else if (account != NULL)
+		lattice_account_attach_controller(account, controller);
+	g_hash_table_replace(self->controllers, g_steal_pointer(&key), controller);
 	return controller;
 }
 
@@ -802,4 +892,259 @@ lattice_app_get_drafts(
 			g_warning("drafts: %s", error->message);
 	}
 	return self->drafts;
+}
+
+/* ── accounts ────────────────────────────────────────────────────────── */
+
+static void
+on_account_sync_state(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)object;
+	(void)pspec;
+	g_object_notify_by_pspec(G_OBJECT(user_data), props[PROP_SYNC_STATE]);
+}
+
+static void
+on_account_rooms_changed(
+	LatticeAccount *account,
+	gpointer        user_data
+){
+	(void)account;
+	g_signal_emit(user_data, signals[SIGNAL_ROOMS_CHANGED], 0);
+}
+
+/* Follows the active account: its sync state and its room list. */
+static void
+on_active_account_changed(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeApp *self;
+	LatticeAccount *active;
+
+	(void)object;
+	(void)pspec;
+	self = LATTICE_APP(user_data);
+	active = lattice_account_manager_get_active(self->accounts);
+	if (self->watched != NULL)
+		g_signal_handlers_disconnect_by_data(self->watched, self);
+	g_set_object(&self->watched, active);
+	if (active != NULL)
+	{
+		g_signal_connect(active, "notify::sync-state", G_CALLBACK(on_account_sync_state), self);
+		g_signal_connect(active, "rooms-changed", G_CALLBACK(on_account_rooms_changed), self);
+	}
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_ACTIVE_ACCOUNT]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATE]);
+	if (self->demo == NULL)
+		g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
+}
+
+/**
+ * lattice_app_get_accounts:
+ * @self: a #LatticeApp
+ *
+ * The account manager: sign-in, the account list, the active account.
+ * A frontend calls lattice_account_manager_load_async() once it is up
+ * (after setting its #LatticeSecretPrompt).
+ *
+ * Returns: (transfer none): the account manager
+ */
+LatticeAccountManager *
+lattice_app_get_accounts(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	return self->accounts;
+}
+
+/**
+ * lattice_app_get_active_account:
+ * @self: a #LatticeApp
+ *
+ * Returns: (transfer none) (nullable): the active account, or %NULL in
+ *   the demo or when signed out
+ */
+LatticeAccount *
+lattice_app_get_active_account(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->demo != NULL)
+		return NULL;
+	return lattice_account_manager_get_active(self->accounts);
+}
+
+/**
+ * lattice_app_set_notifier:
+ * @self: a #LatticeApp
+ * @notifier: (nullable): the frontend's notifier
+ *
+ * Where message notifications go (see #LatticeNotifier).
+ */
+void
+lattice_app_set_notifier(
+	LatticeApp      *self,
+	LatticeNotifier *notifier
+){
+	g_return_if_fail(LATTICE_IS_APP(self));
+	lattice_account_manager_set_notifier(self->accounts, notifier);
+}
+
+/**
+ * lattice_app_get_room:
+ * @self: a #LatticeApp
+ * @room_id: a room id
+ *
+ * Returns: (transfer none) (nullable): the active account's room, for
+ *   settings and moderation (%NULL in the demo)
+ */
+LatticeRoom *
+lattice_app_get_room(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	account = lattice_app_get_active_account(self);
+	return (account != NULL) ? lattice_account_get_room(account, room_id) : NULL;
+}
+
+/**
+ * lattice_app_open_room:
+ * @self: a #LatticeApp
+ * @room_id: the room a frontend now shows
+ *
+ * Tells the active account (the `room_opened` hook, read marker).
+ */
+void
+lattice_app_open_room(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	account = lattice_app_get_active_account(self);
+	if (account != NULL)
+		lattice_account_open_room(account, room_id);
+}
+
+/**
+ * lattice_app_mark_read:
+ * @self: a #LatticeApp
+ * @room_id: a room on screen with new messages
+ *
+ * Moves the read marker (see lattice_account_mark_read()).
+ */
+void
+lattice_app_mark_read(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	account = lattice_app_get_active_account(self);
+	if (account != NULL)
+		lattice_account_mark_read(account, room_id);
+}
+
+/**
+ * lattice_app_set_typing:
+ * @self: a #LatticeApp
+ * @room_id: the room whose composer changed
+ * @typing: %TRUE on every edit, %FALSE when sent or emptied
+ *
+ * Debounced typing notifications (see lattice_account_set_typing()).
+ */
+void
+lattice_app_set_typing(
+	LatticeApp  *self,
+	const gchar *room_id,
+	gboolean     typing
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	account = lattice_app_get_active_account(self);
+	if (account != NULL)
+		lattice_account_set_typing(account, room_id, typing);
+}
+
+/**
+ * lattice_app_get_typing_label:
+ * @self: a #LatticeApp
+ * @room_id: a room
+ *
+ * Returns: (transfer full) (nullable): "Alice is typing…", or %NULL
+ */
+gchar *
+lattice_app_get_typing_label(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	account = lattice_app_get_active_account(self);
+	return (account != NULL) ? lattice_account_get_typing_label(account, room_id) : NULL;
+}
+
+/**
+ * lattice_app_can_load_older:
+ * @self: a #LatticeApp
+ * @room_id: a room
+ *
+ * Returns: whether lattice_app_load_older() may find more history
+ */
+gboolean
+lattice_app_can_load_older(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	account = lattice_app_get_active_account(self);
+	return account != NULL && lattice_account_can_load_older(account, room_id);
+}
+
+static void
+on_older_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_account_load_older_finish(LATTICE_ACCOUNT(source), result, &error))
+		g_debug("older history not loaded: %s", error->message);
+}
+
+/**
+ * lattice_app_load_older:
+ * @self: a #LatticeApp
+ * @room_id: a room scrolled to its top
+ *
+ * Back-pagination, fire and forget: older events appear at the start of
+ * the room's timeline.  A load already running is not repeated.
+ */
+void
+lattice_app_load_older(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	account = lattice_app_get_active_account(self);
+	if (account != NULL && lattice_account_can_load_older(account, room_id))
+		lattice_account_load_older_async(account, room_id, 0, NULL, on_older_loaded, NULL);
 }

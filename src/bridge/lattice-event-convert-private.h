@@ -1,0 +1,73 @@
+/* lattice-event-convert-private.h - MatrixEvent to LatticeEventData
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_EVENT_CONVERT_PRIVATE_H
+#define LATTICE_EVENT_CONVERT_PRIVATE_H
+
+#ifndef LATTICE_COMPILATION
+#error "lattice-event-convert-private.h is internal to liblattice."
+#endif
+
+#include "lattice.h"
+#include "matrix-glib.h"
+
+G_BEGIN_DECLS
+
+/* The longest preview line in the room list, in characters. */
+#define LATTICE_CONVERT_PREVIEW_MAX (120)
+
+G_GNUC_INTERNAL gchar *
+lattice_convert_sender_name(
+	MatrixRoom  *room,
+	const gchar *user_id
+);
+
+G_GNUC_INTERNAL LatticeEventData *
+lattice_convert_event(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	gboolean     show_hidden
+);
+
+G_GNUC_INTERNAL LatticeEventData *
+lattice_convert_edit(
+	MatrixRoom  *room,
+	MatrixEvent *event
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_convert_state_summary(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	gboolean     show_hidden
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_convert_preview(
+	MatrixRoom  *room,
+	MatrixEvent *event,
+	const gchar *own_user_id
+);
+
+G_GNUC_INTERNAL MatrixEvent *
+lattice_convert_effective_event(
+	MatrixEvent *event
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_convert_is_message(
+	MatrixEvent *event
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_convert_clean_line(
+	const gchar *text,
+	guint        max_chars
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_EVENT_CONVERT_PRIVATE_H */

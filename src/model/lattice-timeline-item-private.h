@@ -95,6 +95,12 @@ lattice_timeline_item_set_send_state(
 );
 
 gboolean
+lattice_timeline_item_set_send_error(
+	LatticeTimelineItem *self,
+	const gchar         *reason
+);
+
+gboolean
 lattice_timeline_item_set_reply_preview(
 	LatticeTimelineItem *self,
 	const gchar         *preview

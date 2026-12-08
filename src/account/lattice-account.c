@@ -1,0 +1,2752 @@
+/* lattice-account.c - one Matrix account: sign-in, sync and its rooms
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * A LatticeAccount wraps one MatrixClient.  It signs in (password, SSO
+ * with a loopback redirect, OAuth 2.0 / OIDC with PKCE and a loopback
+ * redirect), restores a stored session, signs out, runs the sync loop and
+ * owns the LatticeMatrixBridge that turns the client's rooms into the
+ * models frontends draw.
+ *
+ * Secrets.  The access and refresh tokens live only in the
+ * MatrixSecretStore (as matrix-glib's serialised session), and so does
+ * the 32-byte SQLCipher key of the account's store (generated with
+ * matrix_secure_random() at the first sign-in).  The store itself is
+ * `$XDG_DATA_HOME/lattice/accounts/<sha256(user id)>/store.db`, in a 0700
+ * directory.  Nothing secret is written to the account list, the config,
+ * a log line or an error message.  Passwords and login tokens are wiped
+ * as soon as matrix-glib has them.
+ *
+ * Configuration (re-applied when it changes):
+ *
+ *   matrix.sync_timeout          MatrixSyncV2:timeout-ms
+ *   matrix.max_retries           MatrixHttp and MatrixSendQueue retries
+ *   matrix.allow_insecure_loopback  plain http:// for 127.0.0.1/::1 only
+ *   matrix.proxy                 fail closed: matrix-glib cannot route
+ *                                through a proxy yet, so a configured
+ *                                proxy refuses to connect rather than
+ *                                bypass it
+ *   matrix.request_timeout       libsoup's own timeout (matrix-glib has
+ *                                no setter yet; documented)
+ *   security.url_previews        MatrixMediaManager:allow-url-previews
+ *   media.cache_max_mb           the encrypted media cache size
+ */
+
+#include "lattice.h"
+#include "account/lattice-account-private.h"
+#include "bridge/lattice-matrix-bridge-private.h"
+#include "bridge/lattice-event-convert-private.h"
+#include "media/lattice-media-private.h"
+
+#include <glib/gstdio.h>
+#include <string.h>
+
+#define LATTICE_CLIENT_NAME "lattice"
+#define LATTICE_CLIENT_URI  "https://gitlab.com/zachpodbielniak/lattice"
+
+/**
+ * LatticeAccount:
+ *
+ * One Matrix account.
+ */
+struct _LatticeAccount
+{
+	GObject                parent_instance;
+
+	LatticeAccountManager *manager;      /* weak: the manager owns accounts */
+	gchar                 *homeserver;
+	gchar                 *user_id;
+	gchar                 *display_name;
+	gchar                 *avatar_mxc;
+	gchar                 *error;
+	gchar                 *pending_uri;
+	LatticeSyncState       sync_state;
+	gboolean               signed_in;
+	gboolean               busy;          /* a sign-in or restore runs */
+
+	MatrixHttp            *http;
+	MatrixStore           *store;
+	MatrixClient          *client;
+	LatticeMatrixBridge   *bridge;
+	LatticeRoomListModel  *empty_rooms;
+	gulong                 sync_state_id;
+	gulong                 invalidated_id;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeAccount, lattice_account, G_TYPE_OBJECT)
+
+enum
+{
+	PROP_0,
+	PROP_USER_ID,
+	PROP_HOMESERVER,
+	PROP_DISPLAY_NAME,
+	PROP_AVATAR_MXC,
+	PROP_SYNC_STATE,
+	PROP_ERROR,
+	PROP_SIGNED_IN,
+	PROP_PENDING_URI,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
+
+enum
+{
+	SIGNAL_OPEN_URI,
+	SIGNAL_ACTION_FAILED,
+	SIGNAL_TYPING_CHANGED,
+	SIGNAL_ROOMS_CHANGED,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
+
+/* ── small state setters ─────────────────────────────────────────────── */
+
+static void
+set_string_prop(
+	LatticeAccount  *self,
+	gchar          **field,
+	const gchar     *value,
+	guint            prop
+){
+	if (g_strcmp0(*field, value) == 0)
+		return;
+	g_free(*field);
+	*field = g_strdup(value);
+	g_object_notify_by_pspec(G_OBJECT(self), props[prop]);
+}
+
+static void
+set_error(
+	LatticeAccount *self,
+	const gchar    *message
+){
+	set_string_prop(self, &self->error, message, PROP_ERROR);
+}
+
+static void
+set_sync_state(
+	LatticeAccount   *self,
+	LatticeSyncState  state
+){
+	if (self->sync_state == state)
+		return;
+	self->sync_state = state;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATE]);
+}
+
+static void
+set_pending_uri(
+	LatticeAccount *self,
+	const gchar    *uri
+){
+	set_string_prop(self, &self->pending_uri, uri, PROP_PENDING_URI);
+}
+
+static LatticeConfig *
+account_config(
+	LatticeAccount *self
+){
+	return (self->manager != NULL) ? lattice_account_manager_get_config(self->manager) : NULL;
+}
+
+static gboolean
+cfg_bool(
+	LatticeAccount *self,
+	const gchar    *key
+){
+	LatticeConfig *config = account_config(self);
+
+	return config != NULL && lattice_config_get_boolean(config, key);
+}
+
+static gint64
+cfg_int(
+	LatticeAccount *self,
+	const gchar    *key
+){
+	LatticeConfig *config = account_config(self);
+
+	return (config != NULL) ? lattice_config_get_int(config, key) : 0;
+}
+
+/* ── GObject ─────────────────────────────────────────────────────────── */
+
+static void
+release_client(
+	LatticeAccount *self
+){
+	if (self->bridge != NULL)
+	{
+		lattice_matrix_bridge_shutdown(self->bridge);
+		g_clear_object(&self->bridge);
+		g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
+	}
+	if (self->client != NULL)
+	{
+		matrix_client_stop_sync(self->client);
+		g_clear_signal_handler(&self->sync_state_id, self->client);
+		g_clear_signal_handler(&self->invalidated_id, self->client);
+		g_clear_object(&self->client);
+	}
+	g_clear_object(&self->store);
+}
+
+static void
+lattice_account_dispose(
+	GObject *object
+){
+	LatticeAccount *self;
+
+	self = LATTICE_ACCOUNT(object);
+	release_client(self);
+	g_clear_object(&self->http);
+	if (self->manager != NULL)
+		g_object_remove_weak_pointer(G_OBJECT(self->manager), (gpointer *)&self->manager);
+	self->manager = NULL;
+	G_OBJECT_CLASS(lattice_account_parent_class)->dispose(object);
+}
+
+static void
+lattice_account_finalize(
+	GObject *object
+){
+	LatticeAccount *self;
+
+	self = LATTICE_ACCOUNT(object);
+	g_free(self->homeserver);
+	g_free(self->user_id);
+	g_free(self->display_name);
+	g_free(self->avatar_mxc);
+	g_free(self->error);
+	g_free(self->pending_uri);
+	g_clear_object(&self->empty_rooms);
+	G_OBJECT_CLASS(lattice_account_parent_class)->finalize(object);
+}
+
+static void
+lattice_account_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	LatticeAccount *self;
+
+	self = LATTICE_ACCOUNT(object);
+	switch (prop_id)
+	{
+	case PROP_USER_ID:
+		g_value_set_string(value, self->user_id);
+		break;
+	case PROP_HOMESERVER:
+		g_value_set_string(value, self->homeserver);
+		break;
+	case PROP_DISPLAY_NAME:
+		g_value_set_string(value, lattice_account_get_display_name(self));
+		break;
+	case PROP_AVATAR_MXC:
+		g_value_set_string(value, self->avatar_mxc);
+		break;
+	case PROP_SYNC_STATE:
+		g_value_set_enum(value, self->sync_state);
+		break;
+	case PROP_ERROR:
+		g_value_set_string(value, self->error);
+		break;
+	case PROP_SIGNED_IN:
+		g_value_set_boolean(value, self->signed_in);
+		break;
+	case PROP_PENDING_URI:
+		g_value_set_string(value, self->pending_uri);
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
+lattice_account_class_init(
+	LatticeAccountClass *klass
+){
+	GObjectClass *object_class;
+	const GParamFlags ro = G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY;
+
+	object_class = G_OBJECT_CLASS(klass);
+	object_class->dispose = lattice_account_dispose;
+	object_class->finalize = lattice_account_finalize;
+	object_class->get_property = lattice_account_get_property;
+
+	/**
+	 * LatticeAccount:user-id:
+	 *
+	 * The Matrix user id, once known (after sign-in or for a stored
+	 * account).
+	 */
+	props[PROP_USER_ID] = g_param_spec_string("user-id", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeAccount:homeserver:
+	 *
+	 * The homeserver's base URL.
+	 */
+	props[PROP_HOMESERVER] = g_param_spec_string("homeserver", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeAccount:display-name:
+	 *
+	 * The user's display name, or the user id.
+	 */
+	props[PROP_DISPLAY_NAME] = g_param_spec_string("display-name", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeAccount:avatar-mxc:
+	 *
+	 * The user's avatar, or %NULL.
+	 */
+	props[PROP_AVATAR_MXC] = g_param_spec_string("avatar-mxc", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeAccount:sync-state:
+	 *
+	 * The connection state.
+	 */
+	props[PROP_SYNC_STATE] = g_param_spec_enum("sync-state", NULL, NULL, LATTICE_TYPE_SYNC_STATE,
+	                                           LATTICE_SYNC_STATE_SIGNED_OUT, ro);
+	/**
+	 * LatticeAccount:error:
+	 *
+	 * The last problem, one line of plain text without secrets, or %NULL.
+	 */
+	props[PROP_ERROR] = g_param_spec_string("error", NULL, NULL, NULL, ro);
+	/**
+	 * LatticeAccount:signed-in:
+	 *
+	 * Whether the account holds a valid session.
+	 */
+	props[PROP_SIGNED_IN] = g_param_spec_boolean("signed-in", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeAccount:pending-uri:
+	 *
+	 * While an SSO or OIDC sign-in waits for the browser, the address the
+	 * user must open; %NULL otherwise.
+	 */
+	props[PROP_PENDING_URI] = g_param_spec_string("pending-uri", NULL, NULL, NULL, ro);
+	g_object_class_install_properties(object_class, N_PROPS, props);
+
+	/**
+	 * LatticeAccount::open-uri:
+	 * @self: the account
+	 * @uri: an https address of the homeserver or its identity provider
+	 *
+	 * An SSO or OIDC sign-in needs the browser: open @uri (GTK) or show it
+	 * (terminal).  The sign-in completes when the browser returns to
+	 * lattice's loopback listener.
+	 */
+	signals[SIGNAL_OPEN_URI] = g_signal_new("open-uri", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                        NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+	/**
+	 * LatticeAccount::action-failed:
+	 * @self: the account
+	 * @message: one line of plain text
+	 *
+	 * Something the user asked for (an edit, a reaction, a deletion)
+	 * failed; frontends show a toast.
+	 */
+	signals[SIGNAL_ACTION_FAILED] = g_signal_new("action-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+	/**
+	 * LatticeAccount::typing-changed:
+	 * @self: the account
+	 * @room_id: the room
+	 *
+	 * Who is typing in @room_id changed (lattice_account_get_typing_label()).
+	 */
+	signals[SIGNAL_TYPING_CHANGED] = g_signal_new("typing-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                              0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+	/**
+	 * LatticeAccount::rooms-changed:
+	 * @self: the account
+	 *
+	 * lattice_account_get_rooms() returns a different list now (signed in
+	 * or out): read it again.
+	 */
+	signals[SIGNAL_ROOMS_CHANGED] = g_signal_new("rooms-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
+}
+
+static void
+lattice_account_init(
+	LatticeAccount *self
+){
+	self->sync_state = LATTICE_SYNC_STATE_SIGNED_OUT;
+	self->empty_rooms = lattice_room_list_model_new();
+}
+
+/*
+ * lattice_account_new_internal:
+ *
+ * An account for @homeserver (a base URL), stored (@user_id known) or
+ * about to sign in (@user_id NULL).
+ */
+LatticeAccount *
+lattice_account_new_internal(
+	LatticeAccountManager *manager,
+	const gchar           *homeserver,
+	const gchar           *user_id
+){
+	LatticeAccount *self;
+
+	self = g_object_new(LATTICE_TYPE_ACCOUNT, NULL);
+	self->manager = manager;
+	g_object_add_weak_pointer(G_OBJECT(manager), (gpointer *)&self->manager);
+	self->homeserver = g_strdup(homeserver);
+	self->user_id = g_strdup(user_id);
+	return self;
+}
+
+MatrixClient *
+lattice_account_get_client_internal(
+	LatticeAccount *self
+){
+	return self->client;
+}
+
+LatticeAccountManager *
+lattice_account_get_manager_internal(
+	LatticeAccount *self
+){
+	return self->manager;
+}
+
+void
+lattice_account_emit_typing_changed_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_signal_emit(self, signals[SIGNAL_TYPING_CHANGED], 0, room_id);
+}
+
+void
+lattice_account_report_internal(
+	LatticeAccount *self,
+	const gchar    *message
+){
+	g_signal_emit(self, signals[SIGNAL_ACTION_FAILED], 0, message);
+}
+
+/* ── the transport and configuration ─────────────────────────────────── */
+
+/*
+ * ensure_http:
+ *
+ * The MatrixHttp for the homeserver.  A configured proxy cannot be
+ * honoured by matrix-glib yet, so lattice refuses to connect at all
+ * rather than send traffic around the proxy the user asked for.
+ */
+static gboolean
+ensure_http(
+	LatticeAccount  *self,
+	GError         **error
+){
+	g_autofree gchar *proxy = NULL;
+	LatticeConfig *config;
+
+	config = account_config(self);
+	proxy = (config != NULL) ? lattice_config_get_string(config, "matrix.proxy") : NULL;
+	if (proxy != NULL && *proxy != '\0')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "matrix.proxy is set, but this version cannot send Matrix traffic through a proxy; "
+		                    "lattice will not connect around it");
+		return FALSE;
+	}
+	if (self->http != NULL)
+		return TRUE;
+	self->http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), error);
+	if (self->http == NULL)
+		return FALSE;
+	{
+		g_autofree gchar *agent = g_strdup_printf("lattice/%s", lattice_get_version());
+
+		matrix_http_set_user_agent(self->http, agent);
+	}
+	matrix_http_set_max_retries(self->http, (guint)CLAMP(cfg_int(self, "matrix.max_retries"), 0, 50));
+	return TRUE;
+}
+
+/*
+ * lattice_account_apply_config_internal:
+ *
+ * Pushes the matrix.*, security.* and media.* options into the client.
+ */
+void
+lattice_account_apply_config_internal(
+	LatticeAccount *self
+){
+	MatrixSyncProvider *provider;
+	guint retries;
+
+	retries = (guint)CLAMP(cfg_int(self, "matrix.max_retries"), 0, 50);
+	if (self->http != NULL)
+		matrix_http_set_max_retries(self->http, retries);
+	if (self->client == NULL)
+		return;
+	matrix_send_queue_set_max_retries(matrix_client_get_send_queue(self->client), retries);
+	provider = matrix_client_get_sync_provider(self->client);
+	if (MATRIX_IS_SYNC_V2(provider))
+		matrix_sync_v2_set_timeout_ms(MATRIX_SYNC_V2(provider),
+		                              (guint)CLAMP(cfg_int(self, "matrix.sync_timeout"), 1000, 120000));
+	matrix_media_manager_set_allow_url_previews(matrix_client_get_media_manager(self->client),
+	                                            cfg_bool(self, "security.url_previews"));
+}
+
+/* ── sync state ──────────────────────────────────────────────────────── */
+
+static LatticeSyncState
+map_sync_state(
+	MatrixSyncState state
+){
+	switch (state)
+	{
+	case MATRIX_SYNC_STATE_INITIAL:
+		return LATTICE_SYNC_STATE_SYNCING;
+	case MATRIX_SYNC_STATE_SYNCING:
+		return LATTICE_SYNC_STATE_ONLINE;
+	case MATRIX_SYNC_STATE_BACKOFF:
+		return LATTICE_SYNC_STATE_CONNECTING;
+	case MATRIX_SYNC_STATE_ERROR:
+	case MATRIX_SYNC_STATE_STOPPED:
+	default:
+		return LATTICE_SYNC_STATE_OFFLINE;
+	}
+}
+
+static void
+on_sync_state_changed(
+	MatrixClient    *client,
+	MatrixSyncState  state,
+	gpointer         user_data
+){
+	LatticeAccount *self;
+	MatrixSyncProvider *provider;
+
+	self = LATTICE_ACCOUNT(user_data);
+	if (!self->signed_in)
+		return;
+	set_sync_state(self, map_sync_state(state));
+	provider = matrix_client_get_sync_provider(client);
+	if ((state == MATRIX_SYNC_STATE_BACKOFF || state == MATRIX_SYNC_STATE_ERROR) && MATRIX_IS_SYNC_V2(provider) &&
+	    matrix_sync_v2_get_last_error(MATRIX_SYNC_V2(provider)) != NULL)
+	{
+		g_autofree gchar *line = lattice_convert_clean_line(
+			matrix_sync_v2_get_last_error(MATRIX_SYNC_V2(provider))->message, 160);
+
+		set_error(self, line);
+	}
+	else if (state == MATRIX_SYNC_STATE_SYNCING)
+		set_error(self, NULL);
+}
+
+static void
+on_session_invalidated(
+	MatrixClient *client,
+	gboolean      soft_logout,
+	gpointer      user_data
+){
+	LatticeAccount *self;
+
+	(void)client;
+	self = LATTICE_ACCOUNT(user_data);
+	self->signed_in = FALSE;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
+	set_sync_state(self, LATTICE_SYNC_STATE_SIGNED_OUT);
+	set_error(self, soft_logout ? "Your session expired; sign in again"
+	                            : "You were signed out on the server; sign in again");
+}
+
+static void
+on_profile(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccount *self;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *avatar = NULL;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_ACCOUNT(user_data);
+	if (matrix_client_get_profile_finish(MATRIX_CLIENT(source), result, &name, &avatar, &error))
+	{
+		g_autofree gchar *clean = (name != NULL) ? lattice_convert_clean_line(name, 64) : NULL;
+
+		set_string_prop(self, &self->display_name, clean, PROP_DISPLAY_NAME);
+		set_string_prop(self, &self->avatar_mxc, avatar, PROP_AVATAR_MXC);
+	}
+	g_object_unref(self);
+}
+
+/*
+ * adopt_client:
+ *
+ * The client is signed in: wire its signals, apply the configuration,
+ * enable the encrypted media cache, build the bridge and start syncing.
+ */
+static void
+adopt_client(
+	LatticeAccount *self
+){
+	LatticeConfig *config;
+	g_autofree gchar *hash = NULL;
+	g_autofree gchar *cache_dir = NULL;
+	guint64 cache_bytes;
+
+	config = account_config(self);
+	self->sync_state_id = g_signal_connect(self->client, "sync-state-changed",
+	                                       G_CALLBACK(on_sync_state_changed), self);
+	self->invalidated_id = g_signal_connect(self->client, "session-invalidated",
+	                                        G_CALLBACK(on_session_invalidated), self);
+	lattice_account_apply_config_internal(self);
+
+	hash = lattice_account_hash_user_id(self->user_id);
+	cache_dir = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
+	cache_bytes = (guint64)CLAMP(cfg_int(self, "media.cache_max_mb"), 16, 65536) * 1024 * 1024;
+	if (config != NULL)
+		matrix_client_enable_media_cache_async(self->client, cache_dir, cache_bytes, NULL, NULL, NULL);
+
+	self->bridge = lattice_matrix_bridge_new(self, self->client);
+	self->signed_in = TRUE;
+	set_error(self, NULL);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
+	g_signal_emit(self, signals[SIGNAL_ROOMS_CHANGED], 0);
+	set_sync_state(self, LATTICE_SYNC_STATE_CONNECTING);
+	matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile, g_object_ref(self));
+	lattice_account_start_sync(self);
+}
+
+/*
+ * open_store:
+ *
+ * The account's SQLCipher store, keyed by @key, in a private directory.
+ */
+static gboolean
+open_store(
+	LatticeAccount  *self,
+	GBytes          *key,
+	GError         **error
+){
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *path = NULL;
+	MatrixStoreSql *store;
+
+	dir = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
+	if (g_mkdir_with_parents(dir, 0700) != 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "could not create the account directory");
+		return FALSE;
+	}
+	g_chmod(dir, 0700);
+	path = g_build_filename(dir, "store.db", NULL);
+	store = matrix_store_sql_new(path, key, error);
+	if (store == NULL)
+		return FALSE;
+	g_clear_object(&self->store);
+	self->store = MATRIX_STORE(store);
+	return TRUE;
+}
+
+/* ── signing in ──────────────────────────────────────────────────────── */
+
+/*
+ * LoginData:
+ *
+ * The state of one sign-in: the flow being run, the session it produced,
+ * and for browser sign-ins the loopback listener and the expected state.
+ */
+typedef struct
+{
+	MatrixAuthFlow  *flow;
+	MatrixSession   *session;
+	LatticeLoopback *loopback;
+	MatrixLoginOidc *oidc;
+	gchar           *state;
+	gchar           *idp_id;
+} LoginData;
+
+static void
+login_data_free(
+	gpointer data
+){
+	LoginData *login;
+
+	login = data;
+	g_clear_object(&login->flow);
+	g_clear_pointer(&login->session, matrix_session_free);
+	g_clear_pointer(&login->loopback, lattice_loopback_free);
+	g_clear_object(&login->oidc);
+	if (login->state != NULL)
+		matrix_secure_free_string(login->state);
+	g_free(login->idp_id);
+	g_free(login);
+}
+
+static void
+login_fail(
+	GTask  *task,
+	GError *error
+){
+	LatticeAccount *self;
+
+	self = g_task_get_source_object(task);
+	self->busy = FALSE;
+	set_pending_uri(self, NULL);
+	g_task_return_error(task, error);
+	g_object_unref(task);
+}
+
+static void
+on_session_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	if (!matrix_secret_store_store_finish(MATRIX_SECRET_STORE(source), result, &error))
+	{
+		release_client(self);
+		login_fail(task, error);
+		return;
+	}
+	self->busy = FALSE;
+	set_pending_uri(self, NULL);
+	if (self->manager != NULL)
+		lattice_account_manager_account_signed_in_internal(self->manager, self);
+	adopt_client(self);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+/* The store is open: make the client, adopt the session, persist it. */
+static void
+login_with_store(
+	GTask *task
+){
+	LatticeAccount *self;
+	LoginData *login;
+	MatrixSecretStore *secrets;
+	g_autoptr(GBytes) json = NULL;
+	GError *error;
+
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	secrets = lattice_account_manager_get_secret_store_internal(self->manager);
+	error = NULL;
+	self->client = matrix_client_new(self->http, secrets, self->store);
+	if (!matrix_client_set_session(self->client, login->session, &error))
+	{
+		release_client(self);
+		login_fail(task, error);
+		return;
+	}
+	json = matrix_session_to_json(login->session);
+	matrix_secret_store_store_async(secrets, self->user_id, MATRIX_CLIENT_SESSION_SECRET, json,
+	                                g_task_get_cancellable(task), on_session_stored, task);
+}
+
+static void
+on_store_key_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	g_autoptr(GBytes) key = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	key = g_object_steal_data(G_OBJECT(task), "lattice-store-key");
+	if (!matrix_secret_store_store_finish(MATRIX_SECRET_STORE(source), result, &error))
+	{
+		login_fail(task, error);
+		return;
+	}
+	if (!open_store(self, key, &error))
+	{
+		login_fail(task, error);
+		return;
+	}
+	login_with_store(task);
+}
+
+static void
+on_store_key_looked_up(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	g_autoptr(GBytes) key = NULL;
+	GError *error;
+	guint8 *fresh;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	key = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	if (key == NULL && error != NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	if (key != NULL && g_bytes_get_size(key) == MATRIX_STORE_KEY_LEN)
+	{
+		if (!open_store(self, key, &error))
+		{
+			login_fail(task, error);
+			return;
+		}
+		login_with_store(task);
+		return;
+	}
+
+	/* first sign-in of this user here: a fresh 32-byte store key */
+	fresh = g_malloc(MATRIX_STORE_KEY_LEN);
+	if (!matrix_secure_random(fresh, MATRIX_STORE_KEY_LEN, &error))
+	{
+		matrix_secure_wipe(fresh, MATRIX_STORE_KEY_LEN);
+		g_free(fresh);
+		login_fail(task, error);
+		return;
+	}
+	g_clear_pointer(&key, g_bytes_unref);
+	key = matrix_secure_bytes_new_take(fresh, MATRIX_STORE_KEY_LEN);
+	g_object_set_data_full(G_OBJECT(task), "lattice-store-key", g_bytes_ref(key), (GDestroyNotify)g_bytes_unref);
+	matrix_secret_store_store_async(MATRIX_SECRET_STORE(source), self->user_id, LATTICE_SECRET_STORE_KEY, key,
+	                                g_task_get_cancellable(task), on_store_key_stored, task);
+}
+
+static void
+on_duplicate_logged_out(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	(void)matrix_auth_logout_finish(result, NULL);
+	g_object_unref(user_data);
+}
+
+/*
+ * on_logged_in:
+ *
+ * The flow produced a session.  An account that is already signed in is
+ * refused (and the new device logged out again); otherwise the store key
+ * is fetched or made.
+ */
+static void
+on_logged_in(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	LoginData *login;
+	MatrixSecretStore *secrets;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	error = NULL;
+	login->session = matrix_auth_flow_login_finish(MATRIX_AUTH_FLOW(source), result, &error);
+	g_clear_object(&login->flow);
+	if (login->session == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	if (self->manager == NULL)
+	{
+		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "the account manager is gone"));
+		return;
+	}
+	if (lattice_account_manager_lookup(self->manager, matrix_session_get_user_id(login->session)) != NULL)
+	{
+		MatrixHttp *http;
+
+		/* do not leave a stray device behind */
+		http = matrix_http_new(self->homeserver, cfg_bool(self, "matrix.allow_insecure_loopback"), NULL);
+		if (http != NULL)
+		{
+			matrix_http_set_access_token(http, matrix_session_get_access_token(login->session));
+			matrix_auth_logout_async(http, NULL, on_duplicate_logged_out, http);
+		}
+		login_fail(task, g_error_new(LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "%s is already signed in",
+		                             matrix_session_get_user_id(login->session)));
+		return;
+	}
+	g_free(self->user_id);
+	self->user_id = g_strdup(matrix_session_get_user_id(login->session));
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_USER_ID]);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_DISPLAY_NAME]);
+
+	secrets = lattice_account_manager_get_secret_store_internal(self->manager);
+	if (secrets == NULL)
+	{
+		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED, "the secret store is locked"));
+		return;
+	}
+	matrix_secret_store_lookup_async(secrets, self->user_id, LATTICE_SECRET_STORE_KEY, g_task_get_cancellable(task),
+	                                 on_store_key_looked_up, task);
+}
+
+/* Starts @flow (owned by the task data) against the homeserver. */
+static void
+run_flow(
+	GTask *task
+){
+	LatticeAccount *self;
+	LoginData *login;
+
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	matrix_auth_flow_login_async(login->flow, self->http, g_task_get_cancellable(task), on_logged_in, task);
+}
+
+/* Common start of every sign-in; NULL when it cannot start. */
+static GTask *
+login_begin(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	GError *error;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_login_finish);
+	g_task_set_task_data(task, g_new0(LoginData, 1), login_data_free);
+	error = NULL;
+	if (self->signed_in || self->busy)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "already signed in or signing in");
+		g_object_unref(task);
+		return NULL;
+	}
+	if (self->manager == NULL || lattice_account_manager_get_secret_store_internal(self->manager) == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                        "the secret store is locked; unlock it first");
+		g_object_unref(task);
+		return NULL;
+	}
+	if (!ensure_http(self, &error))
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return NULL;
+	}
+	self->busy = TRUE;
+	return task;
+}
+
+/**
+ * lattice_account_login_password_async: (finish-func login_finish)
+ * @self: an account made by lattice_account_manager_new_account()
+ * @user: a user id (`@alice:example.org`) or a localpart (`alice`)
+ * @password: the password; it is wiped once matrix-glib has copied it
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_login_finish()
+ * @user_data: data for @callback
+ *
+ * Signs in with `m.login.password`.  On success the account joins the
+ * manager's list, its store is opened (made on first sign-in) and sync
+ * starts.  A wrong password fails with the server's `M_FORBIDDEN`; the
+ * password never appears in an error.
+ */
+void
+lattice_account_login_password_async(
+	LatticeAccount      *self,
+	const gchar         *user,
+	const gchar         *password,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LoginData *login;
+	MatrixLoginPassword *flow;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = login_begin(self, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	if (user == NULL || *user == '\0' || password == NULL || *password == '\0')
+	{
+		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_INVALID, "enter a user and a password"));
+		return;
+	}
+	login = g_task_get_task_data(task);
+	flow = matrix_login_password_new(user, password);
+	matrix_login_password_set_device_display_name(flow, LATTICE_CLIENT_NAME);
+	login->flow = MATRIX_AUTH_FLOW(flow);
+	run_flow(task);
+}
+
+/* ── SSO ─────────────────────────────────────────────────────────────── */
+
+/* The query parameter @name of @url, decoded, or NULL. */
+static gchar *
+query_param(
+	const gchar *url,
+	const gchar *name
+){
+	g_autoptr(GUri) uri = NULL;
+	g_autoptr(GHashTable) params = NULL;
+	const gchar *query;
+	const gchar *value;
+
+	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED_QUERY, NULL);
+	if (uri == NULL)
+		return NULL;
+	query = g_uri_get_query(uri);
+	if (query == NULL)
+		return NULL;
+	params = g_uri_parse_params(query, -1, "&", G_URI_PARAMS_NONE, NULL);
+	if (params == NULL)
+		return NULL;
+	value = g_hash_table_lookup(params, name);
+	return g_strdup(value);
+}
+
+/* Constant-time equality of two (possibly NULL) strings. */
+static gboolean
+secret_equal(
+	const gchar *a,
+	const gchar *b
+){
+	gsize la;
+	gsize lb;
+
+	if (a == NULL || b == NULL)
+		return FALSE;
+	la = strlen(a);
+	lb = strlen(b);
+	if (la != lb)
+		return FALSE;
+	return matrix_secure_equal(a, b, la);
+}
+
+/*
+ * check_sso:
+ *
+ * Accepts a redirect only when its `state` is ours (constant time) and it
+ * carries a login token.
+ */
+static gboolean
+check_sso(
+	const gchar *url,
+	gpointer     user_data
+){
+	LoginData *login;
+	g_autofree gchar *state = NULL;
+	gchar *token;
+	gboolean ok;
+
+	login = user_data;
+	state = query_param(url, "state");
+	ok = secret_equal(state, login->state);
+	token = query_param(url, "loginToken");
+	ok = ok && token != NULL && *token != '\0';
+	if (token != NULL)
+		matrix_secure_free_string(token);
+	return ok;
+}
+
+static void
+on_sso_redirect(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	LoginData *login;
+	gchar *url;
+	gchar *token;
+	MatrixLoginToken *flow;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	error = NULL;
+	(void)source;
+	url = lattice_loopback_wait_finish(login->loopback, result, &error);
+	set_pending_uri(self, NULL);
+	if (url == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	token = matrix_sso_parse_login_token(url, &error);
+	matrix_secure_free_string(url);
+	if (token == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	flow = matrix_login_token_new(token);
+	matrix_secure_free_string(token);
+	matrix_login_token_set_device_display_name(flow, LATTICE_CLIENT_NAME);
+	login->flow = MATRIX_AUTH_FLOW(flow);
+	run_flow(task);
+}
+
+/**
+ * lattice_account_login_sso_async: (finish-func login_finish)
+ * @self: an account made by lattice_account_manager_new_account()
+ * @idp_id: (nullable): an identity provider id, or %NULL for the
+ *   server's choice
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_login_finish()
+ * @user_data: data for @callback
+ *
+ * Signs in through the homeserver's single sign-on: listens on
+ * 127.0.0.1 (a random port and path), emits #LatticeAccount::open-uri
+ * with the SSO address (also #LatticeAccount:pending-uri), and waits up
+ * to %LATTICE_ACCOUNT_LOGIN_TIMEOUT_S for the browser to come back with a
+ * login token and the random `state` lattice put in the redirect.
+ * Redirects with a wrong or missing state are refused without ending the
+ * wait; the token is exchanged with `m.login.token`.
+ */
+void
+lattice_account_login_sso_async(
+	LatticeAccount      *self,
+	const gchar         *idp_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LoginData *login;
+	guint8 random[16];
+	g_autofree gchar *redirect = NULL;
+	g_autofree gchar *url = NULL;
+	GError *error;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = login_begin(self, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	login = g_task_get_task_data(task);
+	login->idp_id = g_strdup(idp_id);
+	error = NULL;
+
+	/* a fresh state, bound into the redirect URL */
+	if (!matrix_secure_random(random, sizeof random, &error))
+	{
+		login_fail(task, error);
+		return;
+	}
+	login->state = g_malloc(sizeof random * 2 + 1);
+	for (i = 0; i < sizeof random; i++)
+		g_snprintf(login->state + i * 2, 3, "%02x", random[i]);
+	matrix_secure_wipe(random, sizeof random);
+
+	login->loopback = lattice_loopback_new("/sso", &error);
+	if (login->loopback == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	redirect = g_strdup_printf("%s?state=%s", lattice_loopback_get_redirect_uri(login->loopback), login->state);
+	url = matrix_sso_get_redirect_url(self->homeserver, redirect, idp_id, &error);
+	if (url == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	lattice_loopback_wait_async(login->loopback, LATTICE_ACCOUNT_LOGIN_TIMEOUT_S, check_sso, login, cancellable,
+	                            on_sso_redirect, task);
+	set_pending_uri(self, url);
+	g_signal_emit(self, signals[SIGNAL_OPEN_URI], 0, url);
+}
+
+/* ── OIDC ────────────────────────────────────────────────────────────── */
+
+/*
+ * check_oidc:
+ *
+ * A first, constant-time check of the redirect's `state` against the one
+ * in the authorization URL, so a forged request is turned away without
+ * spending the real attempt; matrix-glib checks it again (and the
+ * redirect URI) when it takes the code.
+ */
+static gboolean
+check_oidc(
+	const gchar *url,
+	gpointer     user_data
+){
+	LoginData *login;
+	g_autofree gchar *state = NULL;
+	g_autofree gchar *code = NULL;
+	g_autofree gchar *err = NULL;
+
+	login = user_data;
+	state = query_param(url, "state");
+	if (!secret_equal(state, login->state))
+		return FALSE;
+	code = query_param(url, "code");
+	err = query_param(url, "error");
+	return (code != NULL && *code != '\0') || err != NULL;
+}
+
+static void
+on_oidc_redirect(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	LoginData *login;
+	gchar *url;
+	GError *error;
+
+	(void)source;
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	error = NULL;
+	url = lattice_loopback_wait_finish(login->loopback, result, &error);
+	set_pending_uri(self, NULL);
+	if (url == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	if (!matrix_login_oidc_set_redirect_response(login->oidc, url, &error))
+	{
+		matrix_secure_free_string(url);
+		login_fail(task, error);
+		return;
+	}
+	matrix_secure_free_string(url);
+	login->flow = MATRIX_AUTH_FLOW(g_object_ref(login->oidc));
+	run_flow(task);
+}
+
+static void
+on_oidc_registered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	LoginData *login;
+	g_autofree gchar *url = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	login = g_task_get_task_data(task);
+	error = NULL;
+	if (!matrix_login_oidc_register_client_finish(MATRIX_LOGIN_OIDC(source), result, &error))
+	{
+		login_fail(task, error);
+		return;
+	}
+	url = matrix_login_oidc_build_authorization_url(login->oidc, NULL, &error);
+	if (url == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	login->state = query_param(url, "state");
+	if (login->state == NULL)
+	{
+		login_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "no state in the request"));
+		return;
+	}
+	lattice_loopback_wait_async(login->loopback, LATTICE_ACCOUNT_LOGIN_TIMEOUT_S, check_oidc, login,
+	                            g_task_get_cancellable(task), on_oidc_redirect, task);
+	set_pending_uri(self, url);
+	g_signal_emit(self, signals[SIGNAL_OPEN_URI], 0, url);
+}
+
+static void
+on_oidc_discovered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	if (!matrix_login_oidc_discover_finish(MATRIX_LOGIN_OIDC(source), result, &error))
+	{
+		login_fail(task, error);
+		return;
+	}
+	matrix_login_oidc_register_client_async(MATRIX_LOGIN_OIDC(source), self->http, g_task_get_cancellable(task),
+	                                        on_oidc_registered, task);
+}
+
+/**
+ * lattice_account_login_oidc_async: (finish-func login_finish)
+ * @self: an account made by lattice_account_manager_new_account()
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_login_finish()
+ * @user_data: data for @callback
+ *
+ * Signs in with OAuth 2.0 (OIDC-native, MSC2965 / MSC3861): discovers the
+ * provider, registers lattice as a public native client with a loopback
+ * redirect URI (127.0.0.1, random port and path), emits
+ * #LatticeAccount::open-uri with the authorization address (PKCE S256,
+ * random state and nonce), waits for the browser, checks the state in
+ * constant time and exchanges the code.
+ */
+void
+lattice_account_login_oidc_async(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LoginData *login;
+	GError *error;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = login_begin(self, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	login = g_task_get_task_data(task);
+	error = NULL;
+	login->loopback = lattice_loopback_new("/oidc", &error);
+	if (login->loopback == NULL)
+	{
+		login_fail(task, error);
+		return;
+	}
+	login->oidc = matrix_login_oidc_new(lattice_loopback_get_redirect_uri(login->loopback), LATTICE_CLIENT_NAME,
+	                                    LATTICE_CLIENT_URI);
+	matrix_login_oidc_discover_async(login->oidc, self->http, cancellable, on_oidc_discovered, task);
+}
+
+/**
+ * lattice_account_login_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Completes any sign-in.
+ *
+ * Returns: %TRUE when signed in
+ */
+gboolean
+lattice_account_login_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── restoring ───────────────────────────────────────────────────────── */
+
+static void
+restore_fail(
+	GTask  *task,
+	GError *error
+){
+	LatticeAccount *self;
+
+	self = g_task_get_source_object(task);
+	self->busy = FALSE;
+	release_client(self);
+	set_sync_state(self, LATTICE_SYNC_STATE_SIGNED_OUT);
+	set_error(self, "Signed out: sign in again");
+	g_task_return_error(task, error);
+	g_object_unref(task);
+}
+
+static void
+on_session_restored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	if (!matrix_client_restore_session_finish(MATRIX_CLIENT(source), result, &error))
+	{
+		restore_fail(task, error);
+		return;
+	}
+	self->busy = FALSE;
+	adopt_client(self);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void
+on_restore_key(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	g_autoptr(GBytes) key = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	key = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	if (key == NULL)
+	{
+		restore_fail(task, error != NULL ? error
+		             : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no stored session"));
+		return;
+	}
+	if (!open_store(self, key, &error))
+	{
+		restore_fail(task, error);
+		return;
+	}
+	self->client = matrix_client_new(self->http, MATRIX_SECRET_STORE(source), self->store);
+	matrix_client_restore_session_async(self->client, self->user_id, g_task_get_cancellable(task),
+	                                    on_session_restored, task);
+}
+
+/**
+ * lattice_account_restore_async:
+ * @self: a stored account (from the account list)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_restore_finish()
+ * @user_data: data for @callback
+ *
+ * Signs in from the secret store: the store key opens the account's
+ * store, matrix-glib restores the session, rooms come back from the
+ * store and sync resumes.  Without a stored session the account stays
+ * listed, signed out, with #LatticeAccount:error set.
+ */
+void
+lattice_account_restore_async(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	MatrixSecretStore *secrets;
+	GError *error;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_restore_async);
+	error = NULL;
+	if (self->signed_in || self->busy || self->user_id == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "nothing to restore");
+		g_object_unref(task);
+		return;
+	}
+	secrets = (self->manager != NULL) ? lattice_account_manager_get_secret_store_internal(self->manager) : NULL;
+	if (secrets == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "the secret store is locked");
+		g_object_unref(task);
+		return;
+	}
+	if (!ensure_http(self, &error))
+	{
+		set_error(self, error->message);
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	self->busy = TRUE;
+	set_sync_state(self, LATTICE_SYNC_STATE_CONNECTING);
+	matrix_secret_store_lookup_async(secrets, self->user_id, LATTICE_SECRET_STORE_KEY, cancellable,
+	                                 on_restore_key, task);
+}
+
+/**
+ * lattice_account_restore_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the session was restored
+ */
+gboolean
+lattice_account_restore_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── signing out ─────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean  delete_local;
+	guint     pending;
+	GError   *server_error;
+} LogoutData;
+
+static void
+logout_data_free(
+	gpointer data
+){
+	LogoutData *logout;
+
+	logout = data;
+	g_clear_error(&logout->server_error);
+	g_free(logout);
+}
+
+/* Recursively deletes @dir (our own account directory only). */
+static void
+delete_tree(
+	const gchar *dir
+){
+	g_autoptr(GDir) handle = NULL;
+	const gchar *name;
+
+	handle = g_dir_open(dir, 0, NULL);
+	if (handle == NULL)
+		return;
+	while ((name = g_dir_read_name(handle)) != NULL)
+	{
+		g_autofree gchar *path = g_build_filename(dir, name, NULL);
+
+		if (g_file_test(path, G_FILE_TEST_IS_DIR) && !g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+			delete_tree(path);
+		else
+			g_unlink(path);
+	}
+	g_rmdir(dir);
+}
+
+static void
+logout_done(
+	GTask *task
+){
+	LatticeAccount *self;
+	LogoutData *logout;
+
+	self = g_task_get_source_object(task);
+	logout = g_task_get_task_data(task);
+	if (--logout->pending > 0)
+		return;
+
+	/* local state goes after the secrets */
+	if (logout->delete_local && self->manager != NULL && self->user_id != NULL)
+	{
+		g_autofree gchar *dir = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
+		g_autofree gchar *hash = lattice_account_hash_user_id(self->user_id);
+		g_autofree gchar *cache = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
+
+		delete_tree(dir);
+		delete_tree(cache);
+	}
+	if (self->manager != NULL)
+		lattice_account_manager_account_signed_out_internal(self->manager, self);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void
+on_secret_cleared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!matrix_secret_store_clear_finish(MATRIX_SECRET_STORE(source), result, &error))
+		g_warning("could not clear a stored secret: %s", error->message);
+	logout_done(G_TASK(user_data));
+}
+
+/* Wipes the session (and with @delete_local the keys) from the store. */
+static void
+clear_secrets(
+	GTask *task
+){
+	LatticeAccount *self;
+	LogoutData *logout;
+	MatrixSecretStore *secrets;
+	static const gchar * const local_names[] = { LATTICE_SECRET_STORE_KEY, MATRIX_CLIENT_MEDIA_CACHE_SECRET };
+	guint i;
+
+	self = g_task_get_source_object(task);
+	logout = g_task_get_task_data(task);
+	secrets = (self->manager != NULL) ? lattice_account_manager_get_secret_store_internal(self->manager) : NULL;
+	logout->pending = 1;
+	if (secrets != NULL && self->user_id != NULL)
+	{
+		logout->pending++;
+		matrix_secret_store_clear_async(secrets, self->user_id, MATRIX_CLIENT_SESSION_SECRET, NULL,
+		                                on_secret_cleared, task);
+		for (i = 0; logout->delete_local && i < G_N_ELEMENTS(local_names); i++)
+		{
+			logout->pending++;
+			matrix_secret_store_clear_async(secrets, self->user_id, local_names[i], NULL, on_secret_cleared, task);
+		}
+	}
+	release_client(self);
+	self->signed_in = FALSE;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SIGNED_IN]);
+	set_sync_state(self, LATTICE_SYNC_STATE_SIGNED_OUT);
+	logout_done(task);
+}
+
+static void
+on_server_logout(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LogoutData *logout;
+	g_autoptr(GError) error = NULL;
+
+	task = G_TASK(user_data);
+	logout = g_task_get_task_data(task);
+	if (!matrix_client_logout_finish(MATRIX_CLIENT(source), result, &error))
+	{
+		/* signed out here anyway; the server keeps the device until it
+		 * is removed from another session */
+		g_debug("server logout failed: %s", error->message);
+	}
+	(void)logout;
+	clear_secrets(task);
+}
+
+/**
+ * lattice_account_logout_async:
+ * @self: a #LatticeAccount
+ * @delete_local_data: also delete the account's store, media cache and
+ *   their keys (otherwise a later sign-in reuses them)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_logout_finish()
+ * @user_data: data for @callback
+ *
+ * Signs out: stops sync, logs the device out on the server, wipes the
+ * tokens from the secret store and removes the account from the list.
+ * When the server cannot be reached the local sign-out still happens.
+ */
+void
+lattice_account_logout_async(
+	LatticeAccount      *self,
+	gboolean             delete_local_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LogoutData *logout;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_logout_async);
+	logout = g_new0(LogoutData, 1);
+	logout->delete_local = delete_local_data;
+	g_task_set_task_data(task, logout, logout_data_free);
+	if (self->client != NULL && self->signed_in)
+	{
+		matrix_client_logout_async(self->client, cancellable, on_server_logout, task);
+		return;
+	}
+	clear_secrets(task);
+}
+
+/**
+ * lattice_account_logout_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE once signed out locally
+ */
+gboolean
+lattice_account_logout_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/**
+ * lattice_account_start_sync:
+ * @self: a signed-in #LatticeAccount
+ *
+ * Starts (or resumes) the sync loop.
+ */
+void
+lattice_account_start_sync(
+	LatticeAccount *self
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->client == NULL || !self->signed_in)
+		return;
+	matrix_client_start_sync(self->client);
+}
+
+/**
+ * lattice_account_stop_sync:
+ * @self: a #LatticeAccount
+ *
+ * Stops the sync loop (the account stays signed in, shown as offline).
+ */
+void
+lattice_account_stop_sync(
+	LatticeAccount *self
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->client == NULL)
+		return;
+	matrix_client_stop_sync(self->client);
+	if (self->signed_in)
+		set_sync_state(self, LATTICE_SYNC_STATE_OFFLINE);
+}
+
+/* ── identity getters ────────────────────────────────────────────────── */
+
+/**
+ * lattice_account_get_user_id:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): the user id
+ */
+const gchar *
+lattice_account_get_user_id(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->user_id;
+}
+
+/**
+ * lattice_account_get_homeserver:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none): the homeserver base URL
+ */
+const gchar *
+lattice_account_get_homeserver(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->homeserver;
+}
+
+/**
+ * lattice_account_get_display_name:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): the display name, else the user id
+ */
+const gchar *
+lattice_account_get_display_name(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->display_name != NULL && *self->display_name != '\0') ? self->display_name : self->user_id;
+}
+
+/**
+ * lattice_account_get_avatar_mxc:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): the avatar's `mxc://` URI
+ */
+const gchar *
+lattice_account_get_avatar_mxc(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->avatar_mxc;
+}
+
+/**
+ * lattice_account_get_label:
+ * @self: a #LatticeAccount
+ *
+ * What a status line says about the account: "Alice (@alice:example.org)".
+ *
+ * Returns: (transfer full): the label
+ */
+gchar *
+lattice_account_get_label(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->user_id == NULL)
+		return g_strdup(self->homeserver);
+	if (self->display_name != NULL && *self->display_name != '\0' &&
+	    g_strcmp0(self->display_name, self->user_id) != 0)
+		return g_strdup_printf("%s (%s)", self->display_name, self->user_id);
+	return g_strdup(self->user_id);
+}
+
+/**
+ * lattice_account_get_sync_state:
+ * @self: a #LatticeAccount
+ *
+ * Returns: the connection state
+ */
+LatticeSyncState
+lattice_account_get_sync_state(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), LATTICE_SYNC_STATE_SIGNED_OUT);
+	return self->sync_state;
+}
+
+/**
+ * lattice_account_get_error:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): the last problem, or %NULL
+ */
+const gchar *
+lattice_account_get_error(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->error;
+}
+
+/**
+ * lattice_account_get_signed_in:
+ * @self: a #LatticeAccount
+ *
+ * Returns: whether the account holds a valid session
+ */
+gboolean
+lattice_account_get_signed_in(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return self->signed_in;
+}
+
+/**
+ * lattice_account_get_pending_uri:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): the address a browser sign-in
+ *   waits on, or %NULL
+ */
+const gchar *
+lattice_account_get_pending_uri(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->pending_uri;
+}
+
+/* ── rooms ───────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_account_get_rooms:
+ * @self: a #LatticeAccount
+ *
+ * The account's room list; empty while signed out.  It is a different
+ * object after #LatticeAccount::rooms-changed.
+ *
+ * Returns: (transfer none): the room list
+ */
+LatticeRoomListModel *
+lattice_account_get_rooms(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_rooms(self->bridge) : self->empty_rooms;
+}
+
+/**
+ * lattice_account_get_timeline:
+ * @self: a #LatticeAccount
+ * @room_id: a room id
+ *
+ * Returns: (transfer none) (nullable): the room's timeline
+ */
+LatticeTimelineModel *
+lattice_account_get_timeline(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_timeline(self->bridge, room_id) : NULL;
+}
+
+/**
+ * lattice_account_get_members:
+ * @self: a #LatticeAccount
+ * @room_id: a room id
+ *
+ * Returns: (transfer none) (nullable): a #GListModel of #LatticeMember
+ */
+GListModel *
+lattice_account_get_members(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_members(self->bridge, room_id) : NULL;
+}
+
+/**
+ * lattice_account_get_room:
+ * @self: a #LatticeAccount
+ * @room_id: a room id
+ *
+ * Returns: (transfer none) (nullable): the room, for settings and
+ *   moderation
+ */
+LatticeRoom *
+lattice_account_get_room(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_room(self->bridge, room_id) : NULL;
+}
+
+/**
+ * lattice_account_get_typing_label:
+ * @self: a #LatticeAccount
+ * @room_id: a room id
+ *
+ * Returns: (transfer full) (nullable): "Alice is typing…", or %NULL
+ */
+gchar *
+lattice_account_get_typing_label(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return (self->bridge != NULL) ? lattice_matrix_bridge_get_typing_label(self->bridge, room_id) : NULL;
+}
+
+/**
+ * lattice_account_attach_controller:
+ * @self: a #LatticeAccount
+ * @controller: the controller of one of the account's rooms
+ *
+ * Makes the account send what @controller emits.
+ */
+void
+lattice_account_attach_controller(
+	LatticeAccount        *self,
+	LatticeChatController *controller
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_attach_controller(self->bridge, controller);
+}
+
+/**
+ * lattice_account_open_room:
+ * @self: a #LatticeAccount
+ * @room_id: the room a frontend now shows
+ *
+ * Runs the `room_opened` plugin hook and marks the room read.
+ */
+void
+lattice_account_open_room(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_open_room(self->bridge, room_id);
+}
+
+/**
+ * lattice_account_mark_read:
+ * @self: a #LatticeAccount
+ * @room_id: a room on screen
+ *
+ * Moves the read marker and receipt to the newest message (a private
+ * receipt when `security.send_read_receipts` is off).
+ */
+void
+lattice_account_mark_read(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_mark_read(self->bridge, room_id);
+}
+
+/**
+ * lattice_account_set_typing:
+ * @self: a #LatticeAccount
+ * @room_id: a room
+ * @typing: whether the user is typing (call on every edit; %FALSE when
+ *   the message was sent or the composer emptied)
+ *
+ * Debounced typing notifications, honouring `security.send_typing`.
+ */
+void
+lattice_account_set_typing(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	gboolean        typing
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_set_typing(self->bridge, room_id, typing);
+}
+
+/**
+ * lattice_account_can_load_older:
+ * @self: a #LatticeAccount
+ * @room_id: a room
+ *
+ * Returns: whether older history may exist and no load is running
+ */
+gboolean
+lattice_account_can_load_older(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return self->bridge != NULL && lattice_matrix_bridge_can_paginate(self->bridge, room_id);
+}
+
+static void
+on_loaded_older(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	if (!lattice_matrix_bridge_paginate_finish(LATTICE_MATRIX_BRIDGE(source), result, &error))
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_account_load_older_async:
+ * @self: a #LatticeAccount
+ * @room_id: a room
+ * @limit: how many events to ask for (0 for the default)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_load_older_finish()
+ * @user_data: data for @callback
+ *
+ * Back-pagination: older events appear at the start of the room's
+ * timeline.  Frontends call it when the user scrolls to the top.
+ */
+void
+lattice_account_load_older_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	guint                limit,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_load_older_async);
+	if (self->bridge == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_object_unref(task);
+		return;
+	}
+	lattice_matrix_bridge_paginate_async(self->bridge, room_id, limit, cancellable, on_loaded_older, task);
+}
+
+/**
+ * lattice_account_load_older_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the page was loaded (or nothing older exists)
+ */
+gboolean
+lattice_account_load_older_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/**
+ * lattice_account_send_text:
+ * @self: a #LatticeAccount
+ * @room_id: a room of the account
+ * @text: plain text
+ * @error: return location for a #GError
+ *
+ * Sends plain text without the composer (plugin messages).
+ *
+ * Returns: %TRUE if it was queued
+ */
+gboolean
+lattice_account_send_text(
+	LatticeAccount  *self,
+	const gchar     *room_id,
+	const gchar     *text,
+	GError         **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->bridge == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		return FALSE;
+	}
+	if (text == NULL || !g_utf8_validate(text, -1, NULL) || *text == '\0' ||
+	    strlen(text) > LATTICE_CHAT_MAX_MESSAGE_BYTES)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid message");
+		return FALSE;
+	}
+	return lattice_matrix_bridge_send_text(self->bridge, room_id, text, error);
+}
+
+/* ── media ───────────────────────────────────────────────────────────── */
+
+static void
+on_media(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	GBytes *bytes;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	bytes = lattice_matrix_bridge_download_finish(LATTICE_MATRIX_BRIDGE(source), result, &error);
+	if (bytes == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, bytes, (GDestroyNotify)g_bytes_unref);
+}
+
+/**
+ * lattice_account_download_media_async:
+ * @self: a #LatticeAccount
+ * @mxc_uri: an `mxc://` URI from a timeline item, room or member
+ * @thumbnail_width: a thumbnail width, or 0 for the original
+ * @thumbnail_height: a thumbnail height, or 0 for the original
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_download_media_finish()
+ * @user_data: data for @callback
+ *
+ * Fetches media through matrix-glib's authenticated media API and
+ * encrypted cache (encrypted attachments are decrypted and hash
+ * checked).  The bytes are encoded (PNG, JPEG, ...): frontends decode
+ * them at display size.  Never fetches `http(s)://` URLs.
+ */
+void
+lattice_account_download_media_async(
+	LatticeAccount      *self,
+	const gchar         *mxc_uri,
+	guint                thumbnail_width,
+	guint                thumbnail_height,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_download_media_async);
+	if (self->bridge == NULL || mxc_uri == NULL || !matrix_mxc_uri_is_valid(mxc_uri))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an mxc:// address");
+		g_object_unref(task);
+		return;
+	}
+	lattice_matrix_bridge_download_async(self->bridge, mxc_uri, thumbnail_width, thumbnail_height, cancellable,
+	                                     on_media, task);
+}
+
+/**
+ * lattice_account_download_media_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @mimetype: (out) (optional) (transfer full): the sniffed type
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the encoded bytes
+ */
+GBytes *
+lattice_account_download_media_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	gchar          **mimetype,
+	GError         **error
+){
+	GBytes *bytes;
+
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	bytes = g_task_propagate_pointer(G_TASK(result), error);
+	if (bytes != NULL && mimetype != NULL)
+		*mimetype = lattice_media_sniff_mimetype(bytes, NULL);
+	return bytes;
+}
+
+/* ── uploads (avatars) ───────────────────────────────────────────────── */
+
+static void
+on_avatar_upload(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	gchar *mxc;
+	GError *error;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	mxc = matrix_media_manager_upload_finish(MATRIX_MEDIA_MANAGER(source), result, &error);
+	if (mxc == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, mxc, g_free);
+}
+
+static void
+on_upload_prepared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	g_autoptr(LatticeMediaUpload) upload = NULL;
+	GError *error;
+
+	(void)source;
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	upload = lattice_media_prepare_finish(result, &error);
+	if (upload == NULL || self->client == NULL)
+	{
+		g_task_return_error(task, error != NULL ? error
+		                    : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in"));
+		g_object_unref(task);
+		return;
+	}
+	if (!upload->is_image)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a PNG, JPEG, GIF or WebP image");
+		g_object_unref(task);
+		return;
+	}
+	matrix_media_manager_upload_async(matrix_client_get_media_manager(self->client), upload->data, upload->mimetype,
+	                                  upload->filename, g_task_get_cancellable(task), on_avatar_upload, task);
+}
+
+/*
+ * lattice_account_upload_file_async:
+ *
+ * Uploads a local image (stripped and maybe compressed as attachments
+ * are) and returns its mxc:// URI; for avatars.
+ */
+void
+lattice_account_upload_file_async(
+	LatticeAccount      *self,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_upload_file_async);
+	if (self->client == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_object_unref(task);
+		return;
+	}
+	lattice_media_prepare_async(path, cfg_bool(self, "media.strip_metadata"), TRUE, cancellable,
+	                            on_upload_prepared, task);
+}
+
+gchar *
+lattice_account_upload_file_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── creating, joining, directory ────────────────────────────────────── */
+
+static void
+on_room_op(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	gchar *room_id;
+	GError *error;
+	gpointer tag;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	tag = g_task_get_task_data(task);
+	if (tag == (gpointer)lattice_account_create_dm_async)
+		room_id = matrix_client_create_dm_finish(MATRIX_CLIENT(source), result, &error);
+	else if (tag == (gpointer)lattice_account_join_room_async)
+		room_id = matrix_client_join_room_finish(MATRIX_CLIENT(source), result, &error);
+	else
+		room_id = matrix_client_create_room_finish(MATRIX_CLIENT(source), result, &error);
+	if (room_id == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, room_id, g_free);
+}
+
+/* A task for an account operation that needs the client. */
+static GTask *
+client_task(
+	LatticeAccount      *self,
+	gpointer             tag,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, tag);
+	g_task_set_task_data(task, tag, NULL);
+	if (self->client == NULL || !self->signed_in)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in");
+		g_object_unref(task);
+		return NULL;
+	}
+	return task;
+}
+
+/**
+ * lattice_account_create_room_async: (finish-func room_finish)
+ * @self: a #LatticeAccount
+ * @name: (nullable): the room name
+ * @topic: (nullable): the topic
+ * @public_room: a public room (anyone may join, listed nowhere until
+ *   published) instead of a private, invite-only one
+ * @encrypted: turn on end-to-end encryption from the start
+ * @invite: (nullable) (array zero-terminated=1): users to invite
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_room_finish()
+ * @user_data: data for @callback
+ *
+ * Creates a room.
+ */
+void
+lattice_account_create_room_async(
+	LatticeAccount      *self,
+	const gchar         *name,
+	const gchar         *topic,
+	gboolean             public_room,
+	gboolean             encrypted,
+	const gchar * const *invite,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = client_task(self, lattice_account_create_room_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	matrix_client_create_room_async(self->client, name, topic,
+	                                public_room ? MATRIX_ROOM_PRESET_PUBLIC_CHAT : MATRIX_ROOM_PRESET_PRIVATE_CHAT,
+	                                encrypted, invite, FALSE, cancellable, on_room_op, task);
+}
+
+/**
+ * lattice_account_create_dm_async: (finish-func room_finish)
+ * @self: a #LatticeAccount
+ * @user_id: the other person
+ * @encrypted: turn on end-to-end encryption
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_room_finish()
+ * @user_data: data for @callback
+ *
+ * Starts a direct chat (and records it in `m.direct`).
+ */
+void
+lattice_account_create_dm_async(
+	LatticeAccount      *self,
+	const gchar         *user_id,
+	gboolean             encrypted,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = client_task(self, lattice_account_create_dm_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	matrix_client_create_dm_async(self->client, user_id, encrypted, cancellable, on_room_op, task);
+}
+
+/**
+ * lattice_account_join_room_async: (finish-func room_finish)
+ * @self: a #LatticeAccount
+ * @room_id_or_alias: `!room:server` or `#alias:server`
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_room_finish()
+ * @user_data: data for @callback
+ *
+ * Joins a room.
+ */
+void
+lattice_account_join_room_async(
+	LatticeAccount      *self,
+	const gchar         *room_id_or_alias,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = client_task(self, lattice_account_join_room_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	matrix_client_join_room_async(self->client, room_id_or_alias, NULL, cancellable, on_room_op, task);
+}
+
+/**
+ * lattice_account_room_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult of creating, starting or joining a room
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the room id
+ */
+gchar *
+lattice_account_room_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+on_directory(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GListStore) store = NULL;
+	JsonObject *root;
+	JsonArray *chunk;
+	GError *error;
+	guint i;
+	guint n;
+
+	task = G_TASK(user_data);
+	error = NULL;
+	node = matrix_client_query_public_rooms_finish(MATRIX_CLIENT(source), result, &error);
+	if (node == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	store = g_list_store_new(LATTICE_TYPE_PUBLIC_ROOM);
+	root = JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+	chunk = (root != NULL && json_object_has_member(root, "chunk") &&
+	         JSON_NODE_HOLDS_ARRAY(json_object_get_member(root, "chunk")))
+	        ? json_object_get_array_member(root, "chunk") : NULL;
+	n = (chunk != NULL) ? MIN(json_array_get_length(chunk), 500) : 0;
+	for (i = 0; i < n; i++)
+	{
+		JsonNode *entry = json_array_get_element(chunk, i);
+		g_autoptr(LatticePublicRoom) room = NULL;
+
+		if (!JSON_NODE_HOLDS_OBJECT(entry))
+			continue;
+		room = lattice_public_room_new_from_json_internal(json_node_get_object(entry));
+		if (room != NULL)
+			g_list_store_append(store, room);
+	}
+	if (root != NULL && json_object_has_member(root, "next_batch"))
+	{
+		JsonNode *next = json_object_get_member(root, "next_batch");
+
+		if (JSON_NODE_HOLDS_VALUE(next) && json_node_get_value_type(next) == G_TYPE_STRING &&
+		    strlen(json_node_get_string(next)) < 1024)
+			g_object_set_data_full(G_OBJECT(task), "lattice-next", g_strdup(json_node_get_string(next)), g_free);
+	}
+	g_task_return_pointer(task, g_steal_pointer(&store), g_object_unref);
+}
+
+/**
+ * lattice_account_query_directory_async:
+ * @self: a #LatticeAccount
+ * @server: (nullable): another server's directory, or %NULL for the
+ *   homeserver's
+ * @filter: (nullable): a search term
+ * @limit: entries per page (0 for 30)
+ * @since: (nullable): the next-batch token of the previous page
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_query_directory_finish()
+ * @user_data: data for @callback
+ *
+ * Browses the public room directory.
+ */
+void
+lattice_account_query_directory_async(
+	LatticeAccount      *self,
+	const gchar         *server,
+	const gchar         *filter,
+	guint                limit,
+	const gchar         *since,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = client_task(self, lattice_account_query_directory_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	matrix_client_query_public_rooms_async(self->client, server, filter, limit > 0 ? MIN(limit, 500) : 30, since,
+	                                       cancellable, on_directory, task);
+}
+
+/**
+ * lattice_account_query_directory_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @next_batch: (out) (optional) (transfer full) (nullable): the token for
+ *   the next page, or %NULL at the end
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): a #GListModel of #LatticePublicRoom
+ */
+GListModel *
+lattice_account_query_directory_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	gchar          **next_batch,
+	GError         **error
+){
+	GListModel *rooms;
+
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	rooms = g_task_propagate_pointer(G_TASK(result), error);
+	if (rooms != NULL && next_batch != NULL)
+		*next_batch = g_strdup(g_object_get_data(G_OBJECT(result), "lattice-next"));
+	return rooms;
+}
+
+/* ── profile ─────────────────────────────────────────────────────────── */
+
+static void
+on_profile_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = NULL;
+	LatticeAccount *self;
+	GError *error;
+	gboolean ok;
+	gpointer tag;
+
+	task = G_TASK(user_data);
+	self = g_task_get_source_object(task);
+	error = NULL;
+	tag = g_task_get_task_data(task);
+	if (tag == (gpointer)lattice_account_set_display_name_async)
+		ok = matrix_client_set_display_name_finish(MATRIX_CLIENT(source), result, &error);
+	else
+		ok = matrix_client_set_avatar_url_finish(MATRIX_CLIENT(source), result, &error);
+	if (!ok)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	if (self->client != NULL)
+		matrix_client_get_profile_async(self->client, self->user_id, NULL, on_profile, g_object_ref(self));
+	g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_account_set_display_name_async: (finish-func profile_finish)
+ * @self: a #LatticeAccount
+ * @display_name: the new display name
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_profile_finish()
+ * @user_data: data for @callback
+ *
+ * Changes the user's display name.
+ */
+void
+lattice_account_set_display_name_async(
+	LatticeAccount      *self,
+	const gchar         *display_name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = client_task(self, lattice_account_set_display_name_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	if (display_name == NULL || !g_utf8_validate(display_name, -1, NULL) || strlen(display_name) > 256)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid display name");
+		g_object_unref(task);
+		return;
+	}
+	matrix_client_set_display_name_async(self->client, display_name, cancellable, on_profile_set, task);
+}
+
+static void
+on_own_avatar_uploaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task;
+	LatticeAccount *self;
+	g_autofree gchar *mxc = NULL;
+	GError *error;
+
+	task = G_TASK(user_data);
+	self = LATTICE_ACCOUNT(source);
+	error = NULL;
+	mxc = lattice_account_upload_file_finish(self, result, &error);
+	if (mxc == NULL || self->client == NULL)
+	{
+		g_task_return_error(task, error != NULL ? error
+		                    : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, "not signed in"));
+		g_object_unref(task);
+		return;
+	}
+	matrix_client_set_avatar_url_async(self->client, mxc, g_task_get_cancellable(task), on_profile_set, task);
+}
+
+/**
+ * lattice_account_set_avatar_async: (finish-func profile_finish)
+ * @self: a #LatticeAccount
+ * @path: (nullable): a local image (metadata stripped before upload), or
+ *   %NULL to remove the avatar
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_profile_finish()
+ * @user_data: data for @callback
+ *
+ * Changes the user's avatar.
+ */
+void
+lattice_account_set_avatar_async(
+	LatticeAccount      *self,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = client_task(self, lattice_account_set_avatar_async, cancellable, callback, user_data);
+	if (task == NULL)
+		return;
+	if (path == NULL)
+	{
+		matrix_client_set_avatar_url_async(self->client, NULL, cancellable, on_profile_set, task);
+		return;
+	}
+	lattice_account_upload_file_async(self, path, cancellable, on_own_avatar_uploaded, task);
+}
+
+/**
+ * lattice_account_profile_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult of a profile change
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the server accepted the change
+ */
+gboolean
+lattice_account_profile_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}

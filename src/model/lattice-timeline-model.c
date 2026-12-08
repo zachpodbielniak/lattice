@@ -801,6 +801,73 @@ lattice_timeline_model_set_send_state(
 }
 
 /**
+ * lattice_timeline_model_set_send_failed:
+ * @self: a #LatticeTimelineModel
+ * @txn_id: a local echo's transaction id
+ * @reason: (nullable): why it was not sent (plain text, shown to the user)
+ *
+ * Marks a local echo %LATTICE_SEND_STATE_FAILED with a reason
+ * (#LatticeTimelineItem:send-error).
+ *
+ * Returns: %FALSE if no echo has @txn_id
+ */
+gboolean
+lattice_timeline_model_set_send_failed(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id,
+	const gchar          *reason
+){
+	LatticeTimelineItem *item;
+	gboolean changed;
+
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), FALSE);
+	if (txn_id == NULL)
+		return FALSE;
+	item = g_hash_table_lookup(self->by_txn, txn_id);
+	if (item == NULL)
+		return FALSE;
+	changed = lattice_timeline_item_set_send_state(item, LATTICE_SEND_STATE_FAILED);
+	changed = lattice_timeline_item_set_send_error(item, reason) || changed;
+	if (changed)
+	{
+		mark_dirty(self, item);
+		rebuild(self);
+	}
+	return TRUE;
+}
+
+/**
+ * lattice_timeline_model_remove_local_echo:
+ * @self: a #LatticeTimelineModel
+ * @txn_id: a local echo's transaction id
+ *
+ * Removes a message that was never sent (a cancelled send).  An echo the
+ * server already confirmed (it has an event id) stays.
+ *
+ * Returns: %TRUE if a row was removed
+ */
+gboolean
+lattice_timeline_model_remove_local_echo(
+	LatticeTimelineModel *self,
+	const gchar          *txn_id
+){
+	LatticeTimelineItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), FALSE);
+	if (txn_id == NULL)
+		return FALSE;
+	item = g_hash_table_lookup(self->by_txn, txn_id);
+	if (item == NULL || lattice_timeline_item_get_event_id(item) != NULL)
+		return FALSE;
+	unregister_reply(self, item);
+	g_hash_table_remove(self->dirty, item);
+	g_ptr_array_remove(self->events, item);
+	g_hash_table_remove(self->by_txn, txn_id);
+	rebuild(self);
+	return TRUE;
+}
+
+/**
  * lattice_timeline_model_replace_event:
  * @self: a #LatticeTimelineModel
  * @data: a new version of a loaded event (for example, decrypted at last)

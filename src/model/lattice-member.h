@@ -15,6 +15,31 @@
 
 G_BEGIN_DECLS
 
+/**
+ * LatticeMembership:
+ * @LATTICE_MEMBERSHIP_NONE: not a member (or unknown)
+ * @LATTICE_MEMBERSHIP_JOIN: joined
+ * @LATTICE_MEMBERSHIP_INVITE: invited
+ * @LATTICE_MEMBERSHIP_LEAVE: left (or was kicked)
+ * @LATTICE_MEMBERSHIP_BAN: banned
+ * @LATTICE_MEMBERSHIP_KNOCK: asked to join
+ *
+ * A user's membership in a room.  Append-only.
+ */
+typedef enum
+{
+	LATTICE_MEMBERSHIP_NONE,
+	LATTICE_MEMBERSHIP_JOIN,
+	LATTICE_MEMBERSHIP_INVITE,
+	LATTICE_MEMBERSHIP_LEAVE,
+	LATTICE_MEMBERSHIP_BAN,
+	LATTICE_MEMBERSHIP_KNOCK
+} LatticeMembership;
+
+GType
+lattice_membership_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_MEMBERSHIP (lattice_membership_get_type ())
+
 #define LATTICE_TYPE_MEMBER (lattice_member_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeMember, lattice_member, LATTICE, MEMBER, GObject)
@@ -39,6 +64,23 @@ lattice_member_get_display_name(
 const gchar *
 lattice_member_get_avatar_mxc(
 	LatticeMember *self
+);
+
+LatticeMembership
+lattice_member_get_membership(
+	LatticeMember *self
+);
+
+gint64
+lattice_member_get_power_level(
+	LatticeMember *self
+);
+
+void
+lattice_member_set_room_state(
+	LatticeMember     *self,
+	LatticeMembership  membership,
+	gint64             power_level
 );
 
 G_END_DECLS

@@ -65,6 +65,7 @@ static GParamSpec *props[N_PROPS];
 enum
 {
 	SIGNAL_OUTGOING,
+	SIGNAL_DISCARD,
 	N_SIGNALS
 };
 
@@ -249,6 +250,18 @@ lattice_chat_controller_class_init(
 	                                        NULL, NULL, NULL, G_TYPE_NONE, 2,
 	                                        LATTICE_TYPE_EVENT_DATA | G_SIGNAL_TYPE_STATIC_SCOPE,
 	                                        G_TYPE_STRING);
+
+	/**
+	 * LatticeChatController::discard:
+	 * @self: the controller
+	 * @txn_id: the transaction of a message that will not be sent
+	 *
+	 * A failed or queued message was discarded
+	 * (lattice_chat_controller_discard()); the sync bridge cancels it in
+	 * its send queue.  The local echo is already gone.
+	 */
+	signals[SIGNAL_DISCARD] = g_signal_new("discard", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                       NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -1154,6 +1167,39 @@ lattice_chat_controller_retry(
 	                             lattice_timeline_item_get_media_blurhash(item));
 	lattice_event_data_set_encryption(data, lattice_timeline_item_get_encrypted(item), LATTICE_VERIFICATION_NONE);
 	g_signal_emit(self, signals[SIGNAL_OUTGOING], 0, data, NULL);
+	return TRUE;
+}
+
+/**
+ * lattice_chat_controller_discard:
+ * @self: a #LatticeChatController
+ * @txn_id: the transaction of a message in state
+ *   %LATTICE_SEND_STATE_FAILED (or still %LATTICE_SEND_STATE_SENDING)
+ * @error: return location for a #GError
+ *
+ * Gives up on a message that has not reached the server: its row leaves
+ * the timeline and #LatticeChatController::discard tells the sync layer
+ * to drop it from its queue.
+ *
+ * Returns: %TRUE if the message was discarded
+ */
+gboolean
+lattice_chat_controller_discard(
+	LatticeChatController  *self,
+	const gchar            *txn_id,
+	GError                **error
+){
+	LatticeTimelineItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	item = lattice_timeline_model_lookup_txn(self->timeline, txn_id);
+	if (item == NULL || lattice_timeline_item_get_event_id(item) != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no unsent message to discard");
+		return FALSE;
+	}
+	g_signal_emit(self, signals[SIGNAL_DISCARD], 0, txn_id);
+	lattice_timeline_model_remove_local_echo(self->timeline, txn_id);
 	return TRUE;
 }
 
