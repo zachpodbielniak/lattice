@@ -380,6 +380,26 @@ lattice_tui_verify_open(
 	LatticeTuiBackend *self
 ){
 	lattice_tui_security_follow(self);
+	/* never a finished one (finding #9: V reopened a cancelled request
+	 * while a new one waited): the newest verification still in progress */
+	if (self->verify != NULL && lattice_verification_session_is_finished(self->verify))
+	{
+		g_signal_handlers_disconnect_by_data(self->verify, self);
+		g_clear_object(&self->verify);
+	}
+	if (self->verify == NULL && self->security != NULL)
+	{
+		GListModel *sessions = lattice_security_center_get_sessions(self->security);
+		guint n = g_list_model_get_n_items(sessions);
+
+		while (n > 0 && self->verify == NULL)
+		{
+			g_autoptr(LatticeVerificationSession) s = g_list_model_get_item(sessions, --n);
+
+			if (!lattice_verification_session_is_finished(s))
+				self->verify = g_object_ref(s);
+		}
+	}
 	if (self->verify == NULL && self->security != NULL && lattice_app_get_demo(self->app))
 		self->verify = lattice_security_center_verify_device(self->security, "@alice:lattice.demo", "ALICEPHONE",
 		                                                     NULL);
@@ -388,6 +408,8 @@ lattice_tui_verify_open(
 		lattice_tui_set_status(self, "No verification is waiting");
 		return;
 	}
+	/* once per session, however often V is pressed */
+	g_signal_handlers_disconnect_by_func(self->verify, G_CALLBACK(lattice_tui_queue_redraw), self);
 	g_signal_connect_swapped(self->verify, "notify::state", G_CALLBACK(lattice_tui_queue_redraw), self);
 	self->verify_decimals = FALSE;
 	lattice_tui_overlay_open(self, TUI_OVERLAY_VERIFY);

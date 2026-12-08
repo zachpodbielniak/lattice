@@ -660,6 +660,14 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		LATTICE_TUI_VERIFY_REQUEST=1 $(abspath $(BIN_TARGET)) --demo --backend tui
+	# a declined request is never reopened: V afterwards starts a new one
+	# (the demo's, at the emoji) instead of showing the cancelled request
+	tools/lattice-tui-capture.sh --size 120x36 --expect 'wants to verify you' \
+		--keys 'F12' --keys 'Escape' --keys 'V' --expect 'they match' \
+		$(SMOKE_TMP)/verify-again.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		LATTICE_TUI_VERIFY_REQUEST=1 $(abspath $(BIN_TARGET)) --demo --backend tui
 	# ... but not while the user is typing: the status line asks, and the
 	# prompt opens once they leave insert mode
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text 'draft for later' --keys 'End' \
