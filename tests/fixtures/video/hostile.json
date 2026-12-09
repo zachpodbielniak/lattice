@@ -1,0 +1,6 @@
+{"_type":"video","title":"evil","thumbnail":"file:///etc/passwd",
+ "formats":[
+  {"format_id":"a","url":"file:///home/user/.ssh/id_ed25519","protocol":"https","vcodec":"avc1","acodec":"mp4a","height":720},
+  {"format_id":"b","url":"https://user:pw@evil.example/x.mp4","protocol":"https","vcodec":"avc1","acodec":"mp4a","height":480},
+  {"format_id":"c","url":"data:video/mp4;base64,AAAA","protocol":"https","vcodec":"avc1","acodec":"mp4a","height":360}
+ ]}

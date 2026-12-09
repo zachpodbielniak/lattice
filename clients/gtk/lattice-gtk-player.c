@@ -14,7 +14,16 @@
  *     dialog's video lets go of it meanwhile, so it plays once), and
  *     comes back on Escape, F, a double click or the window closing;
  *   - keys, in the dialog and in fullscreen: Space plays or pauses, M
- *     mutes, Up / Down change the volume by 10 %, Left / Right seek 5 s.
+ *     mutes, Up / Down change the volume by 10 %, Left / Right seek 5 s;
+ *   - pop out: the stream moves into a window of its own (resizable, with
+ *     its own fullscreen button) and the dialog closes;
+ *   - open in the external player (media.video.external_player): the
+ *     downloaded (and decrypted) file is written to a private folder in
+ *     $XDG_RUNTIME_DIR on lattice's I/O thread, handed to the player, and
+ *     wiped once the player exits.
+ *
+ * media.video.open says what clicking a video message does: inline (this
+ * dialog), popout (straight into a window) or external.
  */
 
 #include "lattice-gtk-private.h"
@@ -30,7 +39,26 @@ typedef struct
 	GtkWidget         *fullscreen;  /* the fullscreen window, or NULL */
 	GtkWidget         *full_video;  /* its video */
 	gboolean           audio;
+	gchar             *filename;
+	GBytes            *bytes;       /* the media, once downloaded */
+	gboolean           popped;      /* moved into a window: closing does not pause */
+	gboolean           pop_when_loaded;
+	gboolean           external_when_loaded;
 } Player;
+
+static void
+player_free(
+	gpointer data
+){
+	Player *p = data;
+
+	g_free(p->filename);
+	g_clear_pointer(&p->bytes, g_bytes_unref);
+	g_free(p);
+}
+
+static void pop_out(Player *p);
+static void open_external(LatticeGtkBackend *self, GBytes *bytes, const gchar *filename);
 
 /* The stream playing now (in the dialog or in fullscreen), or NULL. */
 static GtkMediaStream *
@@ -255,8 +283,257 @@ on_dialog_closed(
 		p->full_video = NULL;
 		gtk_window_destroy(GTK_WINDOW(window));
 	}
+	if (!p->popped && gtk_video_get_media_stream(GTK_VIDEO(p->video)) != NULL)
+		gtk_media_stream_pause(gtk_video_get_media_stream(GTK_VIDEO(p->video)));
+}
+
+/* ── its own window ──────────────────────────────────────────────────── */
+
+static void
+on_window_fullscreen(
+	GtkButton *button,
+	gpointer   user_data
+){
+	GtkWindow *window = GTK_WINDOW(user_data);
+
+	(void)button;
+	if (gtk_window_is_fullscreen(window))
+		gtk_window_unfullscreen(window);
+	else
+		gtk_window_fullscreen(window);
+}
+
+static gboolean
+on_window_key(
+	GtkEventControllerKey *key,
+	guint                  keyval,
+	guint                  code,
+	GdkModifierType        mods,
+	gpointer               user_data
+){
+	GtkWindow *window = GTK_WINDOW(user_data);
+	GtkWidget *video = g_object_get_data(G_OBJECT(window), "lattice-video");
+	GtkMediaStream *stream = gtk_video_get_media_stream(GTK_VIDEO(video));
+
+	(void)key;
+	(void)code;
+	(void)mods;
+	if (keyval == GDK_KEY_Escape && gtk_window_is_fullscreen(window))
+		gtk_window_unfullscreen(window);
+	else if (keyval == GDK_KEY_f || keyval == GDK_KEY_F)
+		on_window_fullscreen(NULL, window);
+	else if (keyval == GDK_KEY_space && stream != NULL)
+		gtk_media_stream_set_playing(stream, !gtk_media_stream_get_playing(stream));
+	else
+		return FALSE;
+	return TRUE;
+}
+
+/* the window closes: the stream stops with it */
+static gboolean
+on_window_close(
+	GtkWindow *window,
+	gpointer   user_data
+){
+	GtkWidget *video = g_object_get_data(G_OBJECT(window), "lattice-video");
+	GtkMediaStream *stream = gtk_video_get_media_stream(GTK_VIDEO(video));
+
+	(void)user_data;
+	if (stream != NULL)
+		gtk_media_stream_pause(stream);
+	return FALSE;
+}
+
+/* A window of its own for @stream (resizable, F or its button: fullscreen). */
+static GtkWidget *
+player_window(
+	LatticeGtkBackend *self,
+	GtkMediaStream    *stream,
+	const gchar       *title
+){
+	GtkWidget *window = gtk_window_new();
+	GtkWidget *header = gtk_header_bar_new();
+	GtkWidget *full = gtk_button_new_from_icon_name("view-fullscreen-symbolic");
+	GtkWidget *video = gtk_video_new();
+	GtkEventController *key = gtk_event_controller_key_new();
+
+	gtk_window_set_application(GTK_WINDOW(window), GTK_APPLICATION(self->adw_app));
+	gtk_window_set_title(GTK_WINDOW(window), title != NULL ? title : "Video");
+	gtk_window_set_default_size(GTK_WINDOW(window), 960, 600);
+	gtk_widget_set_tooltip_text(full, "Fullscreen (F)");
+	g_signal_connect(full, "clicked", G_CALLBACK(on_window_fullscreen), window);
+	gtk_header_bar_pack_end(GTK_HEADER_BAR(header), full);
+	gtk_window_set_titlebar(GTK_WINDOW(window), header);
+	gtk_video_set_autoplay(GTK_VIDEO(video), TRUE);
+	if (stream != NULL)
+		gtk_video_set_media_stream(GTK_VIDEO(video), stream);
+	gtk_window_set_child(GTK_WINDOW(window), video);
+	g_object_set_data(G_OBJECT(window), "lattice-video", video);
+	g_signal_connect(key, "key-pressed", G_CALLBACK(on_window_key), window);
+	gtk_widget_add_controller(window, key);
+	g_signal_connect(window, "close-request", G_CALLBACK(on_window_close), NULL);
+	gtk_window_present(GTK_WINDOW(window));
+	return window;
+}
+
+/* Pop out: the stream goes to a window of its own, the dialog closes. */
+static void
+pop_out(
+	Player *p
+){
+	g_autoptr(GtkMediaStream) stream = NULL;
+
+	if (p->fullscreen != NULL)
+		leave_fullscreen(p);
+	if (gtk_video_get_media_stream(GTK_VIDEO(p->video)) == NULL)
+	{
+		/* still downloading: it pops out when it is in */
+		p->pop_when_loaded = TRUE;
+		return;
+	}
+	stream = g_object_ref(gtk_video_get_media_stream(GTK_VIDEO(p->video)));
+	p->popped = TRUE;
+	gtk_video_set_media_stream(GTK_VIDEO(p->video), NULL);
+	player_window(p->backend, stream, p->filename);
+	adw_dialog_close(p->dialog);
+}
+
+static void
+on_popout_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	pop_out(user_data);
+}
+
+/* ── the external player ─────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeGtkBackend     *backend;
+	LatticeExternalPlayer *player;
+	gchar                 *dir;
+	gchar                 *path;
+} External;
+
+static void
+external_free(
+	External *e
+){
+	g_object_unref(e->backend);
+	g_clear_object(&e->player);
+	g_free(e->dir);
+	g_free(e->path);
+	g_free(e);
+}
+
+/* the player exited: its private copy is wiped (on the I/O thread) */
+static void
+on_external_exited(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	External *e = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_external_player_launch_finish(LATTICE_EXTERNAL_PLAYER(source), result, &error))
+		lattice_gtk_toast(e->backend, error->message);
+	lattice_file_wipe_dir_async(e->dir, NULL, NULL, NULL);
+	external_free(e);
+}
+
+static void
+on_external_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	External *e = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
+
+	(void)source;
+	if (!lattice_file_write_finish(result, &error))
+	{
+		lattice_gtk_toast(e->backend, error->message);
+		lattice_file_wipe_dir_async(e->dir, NULL, NULL, NULL);
+		external_free(e);
+		return;
+	}
+	name = lattice_external_player_describe(e->player);
+	text = g_strdup_printf("Opening in %s", name);
+	lattice_gtk_toast(e->backend, text);
+	lattice_external_player_launch_async(e->player, e->path, NULL, on_external_exited, e);
+}
+
+/* a name that is only letters, digits, dots, dashes and underscores */
+static gchar *
+safe_name(
+	const gchar *filename
+){
+	g_autofree gchar *base = filename != NULL ? g_path_get_basename(filename) : g_strdup("video");
+	gchar *p;
+
+	for (p = base; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-' && *p != '_')
+			*p = '_';
+	if (base[0] == '.' || base[0] == '\0')
+		return g_strconcat("video", base, NULL);
+	return g_steal_pointer(&base);
+}
+
+/* the media to a private file (I/O thread), then the external player */
+static void
+open_external(
+	LatticeGtkBackend *self,
+	GBytes            *bytes,
+	const gchar       *filename
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *name = NULL;
+	External *e;
+	LatticeExternalPlayer *player = lattice_gtk_video_player(self, &error);
+
+	if (player == NULL)
+	{
+		lattice_gtk_toast(self, error->message);
+		return;
+	}
+	e = g_new0(External, 1);
+	e->backend = g_object_ref(self);
+	e->player = player;
+	/* $XDG_RUNTIME_DIR: memory, private (0700) */
+	e->dir = lattice_file_make_private_dir("lattice-play", &error);
+	if (e->dir == NULL)
+	{
+		lattice_gtk_toast(self, error->message);
+		external_free(e);
+		return;
+	}
+	name = safe_name(filename);
+	e->path = g_build_filename(e->dir, name, NULL);
+	lattice_file_write_async(e->path, bytes, 0600, NULL, on_external_written, e);
+}
+
+static void
+on_external_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Player *p = user_data;
+
+	(void)button;
+	if (p->bytes == NULL)
+	{
+		p->external_when_loaded = TRUE;
+		return;
+	}
 	if (gtk_video_get_media_stream(GTK_VIDEO(p->video)) != NULL)
 		gtk_media_stream_pause(gtk_video_get_media_stream(GTK_VIDEO(p->video)));
+	open_external(p->backend, p->bytes, p->filename);
 }
 
 /* ── loading ─────────────────────────────────────────────────────────── */
@@ -273,6 +550,7 @@ on_play_bytes(
 	g_autoptr(GInputStream) stream = NULL;
 	g_autoptr(GtkMediaStream) media = NULL;
 	LatticeGtkBackend *self = g_object_get_data(G_OBJECT(video), "lattice-backend");
+	Player *p = g_object_get_data(G_OBJECT(video), "lattice-player");
 
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
 	if (bytes == NULL)
@@ -285,6 +563,28 @@ on_play_bytes(
 	stream = g_memory_input_stream_new_from_bytes(bytes);
 	media = gtk_media_file_new_for_input_stream(stream);
 	gtk_video_set_media_stream(GTK_VIDEO(video), media);
+	if (p != NULL && gtk_widget_get_root(video) != NULL)
+	{
+		g_clear_pointer(&p->bytes, g_bytes_unref);
+		p->bytes = g_bytes_ref(bytes);
+		if (p->external_when_loaded)
+		{
+			p->external_when_loaded = FALSE;
+			open_external(p->backend, p->bytes, p->filename);
+			/* the player has it: this dialog is not needed */
+			adw_dialog_close(p->dialog);
+			g_object_unref(video);
+			return;
+		}
+		if (p->pop_when_loaded)
+		{
+			p->pop_when_loaded = FALSE;
+			gtk_media_stream_play(media);
+			pop_out(p);
+			g_object_unref(video);
+			return;
+		}
+	}
 	gtk_media_stream_play(media);
 	g_object_unref(video);
 }
@@ -316,11 +616,12 @@ lattice_gtk_player_open(
 	p = g_new0(Player, 1);
 	p->backend = self;
 	p->audio = audio;
+	p->filename = g_strdup(filename);
 	p->dialog = adw_dialog_new();
 	adw_dialog_set_title(p->dialog, filename != NULL ? filename : (audio ? "Audio" : "Video"));
 	adw_dialog_set_content_width(p->dialog, audio ? 420 : 800);
 	adw_dialog_set_content_height(p->dialog, audio ? 160 : 560);
-	g_object_set_data_full(G_OBJECT(p->dialog), "lattice-player", p, g_free);
+	g_object_set_data_full(G_OBJECT(p->dialog), "lattice-player", p, player_free);
 	view = adw_toolbar_view_new();
 	header = adw_header_bar_new();
 	if (!audio)
@@ -331,11 +632,30 @@ lattice_gtk_player_open(
 		gtk_widget_add_css_class(full, "lattice-player-fullscreen-button");
 		g_signal_connect(full, "clicked", G_CALLBACK(on_fullscreen_clicked), p);
 		adw_header_bar_pack_end(ADW_HEADER_BAR(header), full);
+		{
+			GtkWidget *pop = gtk_button_new_from_icon_name("window-new-symbolic");
+			g_autoptr(LatticeExternalPlayer) player = lattice_gtk_video_player(self, NULL);
+
+			gtk_widget_set_tooltip_text(pop, "Pop out into a window of its own");
+			g_signal_connect(pop, "clicked", G_CALLBACK(on_popout_clicked), p);
+			adw_header_bar_pack_end(ADW_HEADER_BAR(header), pop);
+			if (player != NULL)
+			{
+				GtkWidget *ext = gtk_button_new_from_icon_name("video-display-symbolic");
+				g_autofree gchar *name = lattice_external_player_describe(player);
+				g_autofree gchar *tip = g_strdup_printf("Open in %s", name);
+
+				gtk_widget_set_tooltip_text(ext, tip);
+				g_signal_connect(ext, "clicked", G_CALLBACK(on_external_clicked), p);
+				adw_header_bar_pack_end(ADW_HEADER_BAR(header), ext);
+			}
+		}
 	}
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
 	p->video = gtk_video_new();
 	gtk_video_set_autoplay(GTK_VIDEO(p->video), TRUE);
 	g_object_set_data(G_OBJECT(p->video), "lattice-backend", self);
+	g_object_set_data(G_OBJECT(p->video), "lattice-player", p);
 	attach_input(p, GTK_WIDGET(p->dialog), p->video);
 	g_signal_connect(p->dialog, "closed", G_CALLBACK(on_dialog_closed), p);
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), p->video);
@@ -358,10 +678,24 @@ lattice_gtk_media_play(
 	LatticeGtkBackend   *self,
 	LatticeTimelineItem *item
 ){
+	g_autofree gchar *open = NULL;
+	gboolean audio = lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO;
+	AdwDialog *dialog;
+	Player *p;
+
 	if (lattice_timeline_item_get_media_mxc(item) == NULL)
 		return;
-	lattice_gtk_player_open(self, lattice_timeline_item_get_media_mxc(item), lattice_timeline_item_get_media_filename(item),
-	                        lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	dialog = lattice_gtk_player_open(self, lattice_timeline_item_get_media_mxc(item),
+	                                 lattice_timeline_item_get_media_filename(item), audio);
+	if (audio)
+		return;
+	/* media.video.open: straight into a window, or the external player */
+	open = lattice_config_get_string(lattice_app_get_config(self->app), "media.video.open");
+	p = g_object_get_data(G_OBJECT(dialog), "lattice-player");
+	if (g_strcmp0(open, "popout") == 0)
+		p->pop_when_loaded = TRUE;
+	else if (g_strcmp0(open, "external") == 0)
+		p->external_when_loaded = TRUE;
 }
 
 /* ── for make gui-smoke ──────────────────────────────────────────────── */

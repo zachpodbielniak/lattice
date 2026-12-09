@@ -490,6 +490,23 @@ EDITOR
 		exit 1
 	fi
 	grep -E '^gui-smoke: (panes|after closing)' "${tiles_log}"
+
+	# a video link in the chat: the demo's test stream plays inline and its
+	# frames reach the picture (yt-dlp is not run in the demo)
+	local video_log="${build}/gui-smoke-video.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_VIDEO=1 \
+		LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-video.png")" \
+		"${build}/lattice" --demo --backend gtk > "${video_log}" 2>&1 || { tail -20 "${video_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: at the screenshot, videos 1, playing 1, frames yes$' "${video_log}"
+	then
+		grep '^gui-smoke:' "${video_log}" >&2
+		echo 'gui-smoke: a video link does not play in the chat' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: at the screenshot' "${video_log}"
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 

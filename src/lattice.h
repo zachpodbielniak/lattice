@@ -68,6 +68,8 @@
 #include "model/lattice-demo-source.h"
 #include "media/lattice-media.h"
 #include "media/lattice-voice.h"
+#include "media/lattice-video.h"
+#include "media/lattice-external-player.h"
 #include "security/lattice-qr.h"
 #include "security/lattice-device.h"
 #include "security/lattice-verification-session.h"

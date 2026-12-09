@@ -83,6 +83,8 @@ LIB_SOURCES = \
 	src/model/lattice-demo-polls.c \
 	src/media/lattice-media.c \
 	src/media/lattice-voice.c \
+	src/media/lattice-video.c \
+	src/media/lattice-external-player.c \
 	src/security/lattice-qr.c \
 	src/security/lattice-device.c \
 	src/security/lattice-verification-session.c \
@@ -178,6 +180,8 @@ PUBLIC_HEADERS = \
 	src/model/lattice-demo-source.h \
 	src/media/lattice-media.h \
 	src/media/lattice-voice.h \
+	src/media/lattice-video.h \
+	src/media/lattice-external-player.h \
 	src/security/lattice-qr.h \
 	src/security/lattice-device.h \
 	src/security/lattice-verification-session.h \
@@ -818,6 +822,13 @@ run: all
 	$(BIN_TARGET) $(ARGS)
 
 # ── install ────────────────────────────────────────────────────────────
+.PHONY: install-plugins  ## Install the built-in plugins: ~/.local/share/lattice/plugins, or /usr/share/lattice/plugins as root
+install-plugins:
+	@if [ "$$(id -u)" = 0 ]; then dest="$(DESTDIR)/usr/share/lattice/plugins"; \
+	else dest="$${XDG_DATA_HOME:-$$HOME/.local/share}/lattice/plugins"; fi; \
+	cd ./data/plugins/builtin >/dev/null && find . -type f -exec install -D -m 0644 {} "$$dest/{}" \; && \
+	echo "install-plugins: the built-in plugins are in $$dest (all off until you turn them on)"
+
 .PHONY: install  ## Install lattice, liblattice, headers, .pc, GIR and data under PREFIX
 install: all
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR) \
@@ -839,7 +850,7 @@ endif
 	install -d $(DESTDIR)$(DATADIR)/lattice/themes
 	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
 	# the built-in plugins: installed, never on until the user turns one on
-	cd data/plugins/builtin && find . -type f -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/plugins/{} \;
+	cd ./data/plugins/builtin >/dev/null && find . -type f -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/plugins/{} \;
 ifeq ($(SUET),1)
 	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
 endif

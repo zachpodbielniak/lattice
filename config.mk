@@ -11,7 +11,7 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 28
+VERSION_MINOR = 29
 VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0

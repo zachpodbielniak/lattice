@@ -140,6 +140,8 @@ struct _LatticeGtkBackend
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
+	GHashTable          *video_sessions;   /* "event id\nurl" -> a video link's state (lattice-gtk-video.c) */
+	GListModel          *video_players;    /* LatticeExternalPlayer: found at start-up, off the UI thread */
 
 	/* calls (lattice-gtk-call.c) */
 	GtkWidget           *incoming;         /* GtkRevealer: the incoming-call card */
@@ -999,6 +1001,40 @@ lattice_gtk_unverified_confirm(
 	LatticeGtkChat *chat,
 	const gchar    *message,
 	void          (*resend)(LatticeGtkChat *chat)
+);
+
+/* lattice-gtk-video.c */
+void
+lattice_gtk_video_init(
+	LatticeGtkBackend *self
+);
+
+LatticeExternalPlayer *
+lattice_gtk_video_player(
+	LatticeGtkBackend  *self,
+	GError            **error
+);
+
+GtkWidget *
+lattice_gtk_video_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	gboolean             encrypted
+);
+
+void
+lattice_gtk_video_clear(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_video_play_first(
+	LatticeGtkBackend *self
+);
+
+gchar *
+lattice_gtk_video_describe(
+	LatticeGtkBackend *self
 );
 
 /* lattice-gtk-media.c */

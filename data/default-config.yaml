@@ -271,6 +271,59 @@ media:
   # type: boolean, default: true
   compress_images: true
 
+  # Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the chat, in a window of their own, or in your video player. Links are described by yt-dlp; nothing is fetched until you ask (see load).
+  video:
+
+    # Show a player under messages that link a video on one of the sites below.
+    # type: boolean, default: true
+    embeds: true
+
+    # What Play does: inline in the chat, popout in a window of its own, external in your video player (video messages too).
+    # one of: inline|popout|external, default: inline
+    open: inline
+
+    # When a link's title and thumbnail are fetched: on_click when you press Play; automatic as the message shows (the site learns you saw it; never in encrypted rooms).
+    # one of: on_click|automatic, default: on_click
+    load: on_click
+
+    # The quality videos start at: the highest at or below this (best, or audio for sound only); the player's menu changes it.
+    # one of: best|2160p|1440p|1080p|720p|480p|360p|audio, default: 720p
+    quality: 720p
+
+    # The volume videos start at, in percent; the player's volume slider changes it.
+    # type: integer 0..100, default: 80
+    volume: 80
+
+    # The yt-dlp command that describes video links (a program on PATH, a full path, or a command such as `flatpak run --command=yt-dlp io.mpv.Mpv`). It is run without a shell, with your own yt-dlp configuration ignored, through matrix.proxy when set.
+    # type: string, default: "yt-dlp"
+    ytdlp: "yt-dlp"
+
+    # The video player Open in player starts: auto is the first found of mpv, Celluloid, Haruna, Clapper and VLC, installed as programs on PATH or as Flatpak apps (user or system); custom runs external_command.
+    # one of: auto|mpv|celluloid|haruna|clapper|vlc|custom, default: auto
+    external_player: auto
+
+    # With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last.
+    # type: string, default: ""
+    # external_command: "mpv --force-window=immediate %u"
+
+    # Sites whose links get a player (a site matches itself and its subdomains). yt-dlp knows many more; add them here.
+    # type: list of strings
+    sites:
+      - "youtube.com"
+      - "youtu.be"
+      - "x.com"
+      - "twitter.com"
+      - "odysee.com"
+      - "vimeo.com"
+      - "twitch.tv"
+      - "rumble.com"
+      - "dailymotion.com"
+      - "streamable.com"
+      - "bitchute.com"
+      - "reddit.com"
+      - "v.redd.it"
+      - "bsky.app"
+
 # ────────────────────────────────────────────────────────────────────
 # Your own key bindings, over the profile ui.keymap chose.
 keys:
@@ -322,7 +375,7 @@ plugins:
   # enable:
   #   - "hello-lua"
 
-  # Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory.
+  # Extra directories searched for plugins, after $LATTICE_PLUGINS_DIR and before ~/.config/lattice/plugins, ~/.local/share/lattice/plugins, /etc/lattice/plugins and /usr/share/lattice/plugins (a plugin found earlier overrides one with the same id later).
   # type: list of strings, default: empty
   # dirs:
   #   - "~/src/my-lattice-plugins"

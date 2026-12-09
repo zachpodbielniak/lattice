@@ -6,9 +6,12 @@
  * The plugin manager is owned by LatticeApp (lattice_app_get_plugins()).
  * It:
  *
- * - discovers plugin directories in plugins.dirs, then
- *   $XDG_DATA_HOME/lattice/plugins, then $(DATADIR)/lattice/plugins; the
- *   first plugin with a given id wins, later ones are reported shadowed;
+ * - discovers plugin directories in $LATTICE_PLUGINS_DIR (a ':' list),
+ *   plugins.dirs, ~/.config/lattice/plugins, ~/.local/share/lattice/plugins,
+ *   /etc/lattice/plugins, $(DATADIR)/lattice/plugins and
+ *   /usr/share/lattice/plugins, in that order; the first plugin with a
+ *   given id wins (so a copy higher up overrides one below it), later
+ *   ones are reported shadowed;
  * - honours plugins.enabled (none loaded) and plugins.disabled;
  * - grants capabilities from plugins.grants ("id:capability"), and only
  *   those the manifest also requested: deny by default;
@@ -558,9 +561,37 @@ lattice_plugin_manager_set_search_path(
 	self->search_path = dirs != NULL ? g_strdupv((gchar **)dirs) : NULL;
 }
 
+/* @dir (taken) onto the path, once */
+static void
+add_dir(
+	GStrvBuilder *builder,
+	GPtrArray    *seen,
+	gchar        *dir
+){
+	guint i;
+
+	for (i = 0; i < seen->len; i++)
+		if (strcmp(g_ptr_array_index(seen, i), dir) == 0)
+		{
+			g_free(dir);
+			return;
+		}
+	g_strv_builder_add(builder, dir);
+	g_ptr_array_add(seen, dir);
+}
+
 /**
  * lattice_plugin_manager_get_search_path:
  * @self: a #LatticePluginManager
+ *
+ * The directories searched for plugins, highest first (a plugin found
+ * higher up shadows one with the same id below it): each folder of
+ * $LATTICE_PLUGINS_DIR (separated by ':'), plugins.dirs,
+ * $XDG_CONFIG_HOME/lattice/plugins (your own, dropped in by hand),
+ * $XDG_DATA_HOME/lattice/plugins (`make install-plugins`),
+ * /etc/lattice/plugins, $(DATADIR)/lattice/plugins (`make install`) and
+ * /usr/share/lattice/plugins (`sudo make install-plugins`, packages);
+ * each folder once.  lattice_plugin_manager_set_search_path() replaces it.
  *
  * Returns: (transfer full) (array zero-terminated=1): the directories
  *   searched for plugins, in order (`~` expanded)
@@ -571,6 +602,8 @@ lattice_plugin_manager_get_search_path(
 ){
 	g_auto(GStrv) configured = NULL;
 	GStrvBuilder *builder;
+	GPtrArray *seen;
+	const gchar *env;
 	GStrv result;
 	guint i;
 
@@ -579,16 +612,34 @@ lattice_plugin_manager_get_search_path(
 		return g_strdupv(self->search_path);
 
 	builder = g_strv_builder_new();
+	seen = g_ptr_array_new_with_free_func(g_free);
+	/* $LATTICE_PLUGINS_DIR first: a plugin there overrides every other */
+	env = g_getenv("LATTICE_PLUGINS_DIR");
+	if (env != NULL && *env != '\0')
+	{
+		g_auto(GStrv) dirs = g_strsplit(env, G_SEARCHPATH_SEPARATOR_S, -1);
+
+		for (i = 0; dirs[i] != NULL; i++)
+			if (*dirs[i] != '\0')
+				add_dir(builder, seen, lattice_path_expand(dirs[i]));
+	}
 	configured = lattice_config_get_string_list(self->config, "plugins.dirs");
 	for (i = 0; configured != NULL && configured[i] != NULL; i++)
 	{
 		if (*configured[i] != '\0')
-			g_strv_builder_take(builder, lattice_path_expand(configured[i]));
+			add_dir(builder, seen, lattice_path_expand(configured[i]));
 	}
-	g_strv_builder_take(builder, g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL));
-	g_strv_builder_take(builder, g_build_filename(LATTICE_DATADIR, "plugins", NULL));
+	add_dir(builder, seen, g_build_filename(g_get_user_config_dir(), "lattice", "plugins", NULL));
+	add_dir(builder, seen, g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL));
+	add_dir(builder, seen, g_strdup("/etc/lattice/plugins"));
+	add_dir(builder, seen, g_build_filename(LATTICE_SYSCONFDIR, "lattice", "plugins", NULL));
+	/* where `make install` put them ($(DATADIR), /usr/local/share by
+	 * default), then the distribution's */
+	add_dir(builder, seen, g_build_filename(LATTICE_DATADIR, "plugins", NULL));
+	add_dir(builder, seen, g_strdup("/usr/share/lattice/plugins"));
 	result = g_strv_builder_end(builder);
 	g_strv_builder_unref(builder);
+	g_ptr_array_unref(seen);
 	return result;
 }
 

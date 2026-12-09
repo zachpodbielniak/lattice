@@ -1,0 +1,90 @@
+#+title: Videos
+#+description: Video links played in the chat (yt-dlp, GStreamer), pop-out, fullscreen, external players, video messages, options, privacy
+#+authors: Zach Podbielniak
+#+created: 2026-12-09
+#+updated: 2026-12-09
+
+A message that links a video on a site lattice knows gets a player under it, so you never leave the chat to watch: YouTube, X (Twitter), Odysee, Vimeo, Twitch, Rumble, Dailymotion, Streamable, BitChute, Reddit and Bluesky by default (=media.video.sites=; yt-dlp knows many more, add their hosts). Video messages sent in Matrix get the same choices: in lattice, in a window of their own, or in your own video player.
+
+[[file:../screenshots/gtk-video-inline.png]]
+
+* Using it
+
+| What | How |
+|------+-----|
+| Play in the chat | the big Play on the card, or "Play here" |
+| Pop out into a window of its own | "Pop out" on the card, or the pop-out button in the player's bar (P); the window has the same bar |
+| Fullscreen | the fullscreen button, F, or a double click on the picture; Escape, F or a double click again comes back |
+| Your video player | "Open in mpv" (or Clapper, VLC, ...) on the card or the bar (O); in the terminal, =M-x open-video= (=C-c v=, doom =SPC o v=, vim =g v=) |
+| Play / pause | the play button, Space or K, a click on the picture |
+| Seek | the position slider; Left / Right: 10 seconds |
+| Volume | the speaker button (a slider; remembered as =media.video.volume=); Up / Down; M mutes |
+| Quality | the quality menu: "2160p (4K)", "1440p (QHD)", "1080p60 (Full HD)", "720p (HD)", "480p (SD)", "360p", "Audio only"; the video carries on from the same moment |
+| Stop | the stop button: the player goes, the card shows Play again |
+
+A video playing in the chat pauses when its message scrolls away (the transcript reuses rows); one in its own window or fullscreen keeps playing. Closing the window brings it back into the chat, paused.
+
+What Play does by default is =media.video.open=: =inline= (in the chat), =popout= (straight into a window of its own) or =external= (straight to your video player). It applies to video messages too, where =inline= is lattice's own player dialog, which also has pop-out and "Open in" buttons.
+
+In the terminal there is no picture: a message with a video link shows "▶ YouTube video · M-x open-video plays it in your video player", and =open-video= lists the room's video links, newest first.
+
+* Options (Preferences > Media > Video)
+
+| Option | Default | What |
+|--------+---------+------|
+| =media.video.embeds= | =true= | a player under messages linking a video |
+| =media.video.open= | =inline= | what Play does: =inline=, =popout=, =external= |
+| =media.video.load= | =on_click= | when a link is looked up: when you press Play, or =automatic= as the message shows (never in encrypted rooms) |
+| =media.video.quality= | =720p= | the quality a video starts at: the highest at or below it, =best=, or =audio= |
+| =media.video.volume= | =80= | the starting volume, in percent (the slider changes it) |
+| =media.video.ytdlp= | =yt-dlp= | the yt-dlp command (a program, a path, or a command with arguments) |
+| =media.video.external_player= | =auto= | =auto= (the first found of mpv, Celluloid, Haruna, Clapper, VLC), one of them, or =custom= |
+| =media.video.external_command= | (none) | with =custom=: the command, =%u= being the link or file (=mpv --force-window=immediate %u=) |
+| =media.video.sites= | the sites above | hosts whose links get a player (a host matches itself and its subdomains) |
+
+* How it works
+
+** Looking a link up: yt-dlp
+
+=lattice_video_resolve_async()= (liblattice, =src/media/lattice-video.c=) runs yt-dlp as a child process: =media.video.ytdlp= split like a shell would but never run by one, then =--ignore-config --no-playlist --dump-single-json --skip-download --no-warnings --no-progress=, =--proxy= with =matrix.proxy= when set, and the page URL after =--= (so it can never be read as an option). The child is waited for without blocking, stopped after 60 seconds, and its JSON (at most 16 MiB) is parsed on a worker thread. A description is reused for 30 minutes (stream addresses expire after hours).
+
+The qualities (=lattice_video_info_get_formats()=): one per height, highest first, at each height the stream most decoders play (H.264, then VP9, then AV1, then the higher frame rate and bitrate). A video-only stream is paired with the best audio-only stream (AAC first), which is how sites such as YouTube serve anything above 360p; a stream with both plays alone. HLS (X) plays as is; DASH manifests and storyboards are not offered. "Audio only" comes last.
+
+** Playing: GStreamer
+
+The GTK frontend (=clients/gtk/lattice-gtk-video.c=) plays with its own GStreamer pipeline: a =uridecodebin= per stream (the video and the audio of a split format play together, kept in sync by the pipeline), the picture converted to RGBA into an =appsink= whose frames become =GdkTexture=s that wrap the decoded buffer (no copy), the sound through =volume= into =autoaudiosink=. The stream's request headers from yt-dlp (never cookies) and =matrix.proxy= (http proxies) go to the HTTP source.
+
+Nothing waits on the UI thread: the pipeline is built, its state changed (play, pause), seeked, its volume set, its position queried, and it is torn down on one control thread, in order; the bus is watched on the main loop; at most one frame per main-loop turn is handed to the picture. Fullscreen and the pop-out window show the same picture, so changing where a video plays never restarts it.
+
+Formats GStreamer cannot decode report "this video's format cannot be decoded here": install =gstreamer1-plugin-libav= (Fedora; =gstreamer1.0-libav= on Debian, =gst-libav= on Arch) for H.264, VP9 and AV1, or pick another quality.
+
+** External players
+
+=lattice_external_players_detect_async()= looks (on a worker thread) for mpv, Celluloid, Haruna, Clapper and VLC: as programs on =$PATH=, and as Flatpak apps installed for you (=~/.local/share/flatpak/exports/bin/<app id>=) or for the system (=/var/lib/flatpak/exports/bin/<app id>=), when =flatpak= itself is on =$PATH=. =media.video.external_player= picks one (=auto=: the first found, programs before Flatpaks).
+
+| Player | How it is started | Given |
+|--------+-------------------+-------|
+| mpv (program) | =mpv -- URL= | the page (mpv reads it with yt-dlp itself) |
+| mpv (Flatpak) | =flatpak run --user io.mpv.Mpv -- URL= (=--system= for a system install) | the page |
+| Celluloid, Haruna | the same way | the page |
+| Clapper, VLC | =clapper URL=, =flatpak run --user com.github.rafostar.Clapper URL= | the stream lattice resolved (one with picture and sound) |
+| custom | =media.video.external_command=, =%u= replaced | the page |
+| a video message | the downloaded, decrypted file, written to a private folder in =$XDG_RUNTIME_DIR= (0700, the file 0600) on lattice's I/O thread; a Flatpak gets it through =--file-forwarding= (that file only); the folder is wiped when the player exits | |
+
+The player runs detached, never through a shell; only http(s) links and absolute paths are ever passed.
+
+* Privacy and security
+
+- Nothing is fetched until you ask: with =media.video.load: on_click= (the default) the site learns nothing until you press Play. =automatic= looks links up as the messages show, which tells the site the link was seen; it never happens in encrypted rooms.
+- yt-dlp, the thumbnail and the streams go through =matrix.proxy= when it is set (an http(s) proxy for the streams; yt-dlp and the thumbnail also take socks5).
+- A description comes from a stranger's page by way of yt-dlp, so it is checked: only http and https streams and thumbnails are kept (never =file:=, =data:= or credentials in the URL; a page whose every format is something else is "no format can be played here"), titles and names are one line of valid UTF-8 and length-capped, headers without cookies or line breaks, playlists refused. The demo's test streams (=lattice-test://=) can only come from the demo, never from yt-dlp.
+- yt-dlp runs without your yt-dlp configuration (=--ignore-config=: a config could write files or run commands), never through a shell, with the URL after =--=; a description larger than 16 MiB or slower than 60 s is refused.
+- A decrypted video message given to an external player lives only in a private folder in =$XDG_RUNTIME_DIR= (memory), and is wiped (zeroed, synced, removed) when the player exits.
+
+* Tests
+
+=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive.
+
+* Packages
+
+Fedora: =yt-dlp=, =gstreamer1-plugins-good= (=souphttpsrc=), =gstreamer1-plugins-bad-free= (HLS), =gstreamer1-plugin-libav= (H.264, VP9, AV1); a player: =mpv= or a Flatpak (=io.mpv.Mpv=, =com.github.rafostar.Clapper=, =org.videolan.VLC=). =make install-deps= installs them.

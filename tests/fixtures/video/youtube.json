@@ -1,0 +1,16 @@
+{"_type":"video","id":"abc","title":"A talk\nabout GLib","uploader":"Some Channel","duration":245,"thumbnail":"https://i.ytimg.com/vi/abc/hq.jpg","is_live":false,"extractor_key":"Youtube",
+ "http_headers":{"User-Agent":"Mozilla/5.0","Accept":"*/*","Cookie":"secret=1"},
+ "formats":[
+  {"format_id":"sb0","url":"https://i.ytimg.com/sb/abc/storyboard3_L0.jpg","protocol":"mhtml","vcodec":"none","acodec":"none","ext":"mhtml"},
+  {"format_id":"139","url":"https://rr1.googlevideo.com/a139","protocol":"https","vcodec":"none","acodec":"mp4a.40.5","tbr":48.8},
+  {"format_id":"140","url":"https://rr1.googlevideo.com/a140","protocol":"https","vcodec":"none","acodec":"mp4a.40.2","tbr":129.5},
+  {"format_id":"251","url":"https://rr1.googlevideo.com/a251","protocol":"https","vcodec":"none","acodec":"opus","tbr":160.0},
+  {"format_id":"18","url":"https://rr1.googlevideo.com/p18","protocol":"https","vcodec":"avc1.42001E","acodec":"mp4a.40.2","height":360,"fps":30,"tbr":500},
+  {"format_id":"134","url":"https://rr1.googlevideo.com/v134","protocol":"https","vcodec":"avc1.4d401e","acodec":"none","height":360,"fps":30,"tbr":300},
+  {"format_id":"136","url":"https://rr1.googlevideo.com/v136","protocol":"https","vcodec":"avc1.4d401f","acodec":"none","height":720,"fps":30,"tbr":1500},
+  {"format_id":"247","url":"https://rr1.googlevideo.com/v247","protocol":"https","vcodec":"vp9","acodec":"none","height":720,"fps":30,"tbr":1400},
+  {"format_id":"299","url":"https://rr1.googlevideo.com/v299","protocol":"https","vcodec":"avc1.64002a","acodec":"none","height":1080,"fps":60,"tbr":5000},
+  {"format_id":"303","url":"https://rr1.googlevideo.com/v303","protocol":"https","vcodec":"vp09.00.41.08","acodec":"none","height":1080,"fps":60,"tbr":4000},
+  {"format_id":"401","url":"https://rr1.googlevideo.com/v401","protocol":"https","vcodec":"av01.0.12M.08","acodec":"none","height":2160,"fps":30,"tbr":15000},
+  {"format_id":"dash","url":"https://rr1.googlevideo.com/manifest.mpd","protocol":"http_dash_segments","vcodec":"avc1","acodec":"none","height":1440}
+ ]}

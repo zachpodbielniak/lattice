@@ -243,7 +243,7 @@ lattice_tui_plugins_draw(
 	if (!lattice_plugin_manager_is_loaded(manager_of(self)))
 		lattice_tui_draw_text(y + 4, x + 2, w - 4, "Loading plugins\xe2\x80\xa6", A_NORMAL, PAIR_POPUP);
 	else if (rows->len == 0)
-		lattice_tui_draw_text(y + 4, x + 2, w - 4, "No plugins installed (~/.local/share/lattice/plugins).",
+		lattice_tui_draw_text(y + 4, x + 2, w - 4, "No plugins installed (put your own in ~/.config/lattice/plugins, or run make install-plugins).",
 		                      A_NORMAL, PAIR_POPUP);
 	self->ov_sel = CLAMP(self->ov_sel, 0, MAX((gint)rows->len - 1, 0));
 

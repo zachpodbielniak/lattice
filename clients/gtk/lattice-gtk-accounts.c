@@ -357,6 +357,7 @@ on_rooms_changed(
 	self = user_data;
 	watch_active(self);
 	lattice_gtk_security_follow(self);
+	lattice_gtk_video_clear(self);
 	lattice_gtk_media_clear(self);
 	lattice_gtk_sidebar_bind(self);
 	lattice_gtk_accounts_refresh(self);

@@ -37,6 +37,7 @@ The early-exit options are handled in the order =--license=, =--version=, =--gen
 |----------+--------|
 | =LATTICE_BACKEND= | Frontend choice, used when =--backend= is not given. Empty counts as unset. Explicit: it must be available. |
 | =LATTICE_CONFIG= | Config file to use instead of the search path. Must exist. Saves go back to it. |
+| =LATTICE_PLUGINS_DIR= | Plugin folders searched before all others (separated by =:=): a plugin there shadows one with the same id in =~/.config/lattice/plugins=, =~/.local/share/lattice/plugins=, =/etc/lattice/plugins= or =/usr/share/lattice/plugins= (see [[file:../plugins/index.org][plugins]]). |
 | =LATTICE_DEMO= | =1= starts the offline demo account, as =--demo= does. |
 | =XDG_CONFIG_HOME= | Base of the user config (=lattice/config.yaml=), user themes (=lattice/themes/=) and =lattice/style.css=. |
 | =XDG_CONFIG_DIRS= | System config directories searched for =lattice/config.yaml= after the user path. |

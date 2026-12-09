@@ -434,6 +434,44 @@ url_preview_lines(
 }
 
 /*
+ * video_line:
+ *
+ * Under a message that links a video (media.video.sites): "▶ YouTube
+ * video, open-video plays it in your player".  The terminal draws no
+ * video; the external player does.
+ */
+static void
+video_line(
+	LatticeTuiBackend   *self,
+	LatticeTimelineItem *item,
+	gint                 width,
+	gint                 gutter,
+	GPtrArray           *out
+){
+	LatticeConfig *config = lattice_app_get_config(self->app);
+	g_auto(GStrv) sites = NULL;
+	g_autofree gchar *url = NULL;
+	g_autofree gchar *site = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *cut = NULL;
+	TuiLine *line;
+
+	if (!lattice_config_get_boolean(config, "media.video.embeds"))
+		return;
+	sites = lattice_config_get_string_list(config, "media.video.sites");
+	url = lattice_video_link_find(lattice_timeline_item_get_body(item), (const gchar * const *)sites);
+	if (url == NULL)
+		return;
+	site = lattice_video_link_site_name(url);
+	text = g_strdup_printf("%s video \xc2\xb7 M-x open-video plays it in your video player", site);
+	cut = lattice_tui_ellipsize(text, MAX(8, width - gutter - 2));
+	line = lattice_tui_line_new(gutter);
+	lattice_tui_line_add(line, "\xe2\x96\xb6 ", A_BOLD, PAIR_ACCENT);
+	lattice_tui_line_add(line, cut, A_NORMAL, PAIR_DIM);
+	g_ptr_array_add(out, line);
+}
+
+/*
  * layout_item:
  *
  * The lines of one row, appended to @out.  @after_divider drops the
@@ -533,6 +571,7 @@ layout_item(
 	lattice_tui_poll_lines(self, item, width, gutter, out);
 	/* a link preview (security.url_previews; never in encrypted rooms) */
 	url_preview_lines(item, width, gutter, out);
+	video_line(self, item, width, gutter, out);
 
 	/* a continuation puts its time in the gutter of its first line */
 	if (!lattice_timeline_item_get_run_start(item) && first_body < out->len)

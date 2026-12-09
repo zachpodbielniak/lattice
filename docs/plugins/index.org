@@ -104,13 +104,21 @@ Each plugin gets its own =lua_State= on a custom allocator.
 
 * Discovery
 
-Plugins are directories, searched in order:
+Plugins are directories, searched in this order; a plugin found higher up *shadows* (overrides) one with the same id further down, so you can override a built-in plugin at runtime by putting your own copy in your config folder or pointing =$LATTICE_PLUGINS_DIR= at it:
 
-1. each entry of =plugins.dirs= (=~= expanded with =lattice_path_expand()=);
-2. =$XDG_DATA_HOME/lattice/plugins/= (usually =~/.local/share/lattice/plugins/=);
-3. the system directory, =$(DATADIR)/lattice/plugins/=.
+| # | Folder | For |
+|---+--------+-----|
+| 1 | each folder in =$LATTICE_PLUGINS_DIR= (separated by =:=) | a plugin you are working on, an override for one run |
+| 2 | each entry of =plugins.dirs= (=~= expanded) | folders you keep elsewhere |
+| 3 | =$XDG_CONFIG_HOME/lattice/plugins/= (=~/.config/lattice/plugins/=) | your own plugins, dropped in by hand |
+| 4 | =$XDG_DATA_HOME/lattice/plugins/= (=~/.local/share/lattice/plugins/=) | =make install-plugins= |
+| 5 | =/etc/lattice/plugins/= | the machine's administrator |
+| 6 | =$(DATADIR)/lattice/plugins/= (=/usr/local/share/lattice/plugins/= by default) | =make install= |
+| 7 | =/usr/share/lattice/plugins/= | =sudo make install-plugins=, distribution packages |
 
-Within a directory, subdirectories are visited in name order (hidden ones skipped). The first plugin with a given id wins; later ones are reported as shadowed. =lattice_plugin_manager_set_search_path()= replaces the whole path (tests, portable installs).
+=make install-plugins= copies the built-in plugins (=data/plugins/builtin/=) to =~/.local/share/lattice/plugins/=; run as root (=sudo make install-plugins=) it installs them to =/usr/share/lattice/plugins/= for everyone. Installing never turns a plugin on.
+
+Within a directory, subdirectories are visited in name order (hidden ones skipped). The first plugin with a given id wins; later ones are reported as shadowed (=lattice_plugin_manager_get_warnings()=, and =lattice --list-plugins=). =lattice_plugin_manager_get_search_path()= returns the path; =lattice_plugin_manager_set_search_path()= replaces it (tests, portable installs).
 
 Every plugin found is *listed*; a plugin is *loaded* only when it is turned on:
 

@@ -716,15 +716,23 @@ content_block(
 ){
 	GtkWidget *inner;
 	GtkWidget *box;
+	GtkWidget *video = NULL;
 	LatticeUrlPreview *preview;
+	LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
 
 	inner = content_block_inner(chat, item);
 	preview = lattice_timeline_item_get_url_preview(item);
-	if (preview == NULL)
+	/* a link to a video: its player (lattice-gtk-video.c), not a preview */
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_TEXT || kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
+		video = lattice_gtk_video_card(chat, item, lattice_timeline_item_get_encrypted(item));
+	if (preview == NULL && video == NULL)
 		return inner;
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_box_append(GTK_BOX(box), inner);
-	gtk_box_append(GTK_BOX(box), url_preview_card(chat, preview));
+	if (video != NULL)
+		gtk_box_append(GTK_BOX(box), video);
+	else
+		gtk_box_append(GTK_BOX(box), url_preview_card(chat, preview));
 	return box;
 }
 

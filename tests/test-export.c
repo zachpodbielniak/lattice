@@ -249,7 +249,7 @@ test_org(void)
 	g_assert_false(lattice_room_export_needs_confirmation(room));
 	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_ORG, path, NULL, &n, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(n, ==, 6);
+	g_assert_cmpuint(n, ==, 7);   /* the demo room has 3 messages (one links a video), the hostile ones 4 */
 	text = read_file(path);
 
 	/* a caption is the message's text; the attachment keeps its name */
@@ -475,8 +475,8 @@ test_media(void)
 	{
 		/* the demo generates its image (gdk-pixbuf) */
 		g_assert_cmpuint(files, ==, 1);
-		g_assert_nonnull(strstr(text, "- Attachment: [[file:chat_files/0005-bashrc_x_.png]["));
-		g_assert_null(strstr(text, "[[file:chat_files/0005-bashrc_x_.png][../../../.bashrc [x]].png]]"));
+		g_assert_nonnull(strstr(text, "- Attachment: [[file:chat_files/0006-bashrc_x_.png]["));
+		g_assert_null(strstr(text, "[[file:chat_files/0006-bashrc_x_.png][../../../.bashrc [x]].png]]"));
 	}
 	else
 	{
@@ -495,11 +495,11 @@ test_media(void)
 		g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_HTML, odd, options, NULL, &error));
 		g_assert_no_error(error);
 		html = read_file(odd);
-		g_assert_nonnull(strstr(html, "<img src=\"odd%20%5Bx%5D%20%22q%22_files/0005-bashrc_x_.png\""));
+		g_assert_nonnull(strstr(html, "<img src=\"odd%20%5Bx%5D%20%22q%22_files/0006-bashrc_x_.png\""));
 		g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_ORG, odd_org, options, NULL, &error));
 		g_assert_no_error(error);
 		org = read_file(odd_org);
-		g_assert_nonnull(strstr(org, "[[file:odd \\[x\\]_files/0005-bashrc_x_.png]["));
+		g_assert_nonnull(strstr(org, "[[file:odd \\[x\\]_files/0006-bashrc_x_.png]["));
 	}
 }
 
@@ -529,7 +529,7 @@ test_range_and_state(void)
 
 	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_JSON, path, options, &all, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(all, ==, 7);
+	g_assert_cmpuint(all, ==, 8);
 
 	/* only the hostile messages (an hour after NOW_MS, three seconds) */
 	lattice_export_options_set_since(options, NOW_MS + 3600 * 1000);

@@ -181,6 +181,37 @@ static const LatticeConfigOption schema[] = {
 	  "Remove EXIF/GPS metadata from images before upload." },
 	{ "media.compress_images", B, NF, "true", NULL, 0, 0, NULL,
 	  "Downscale large images before upload (the original can still be sent as a file)." },
+	{ "media.video", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the chat, in a window of their "
+	  "own, or in your video player. Links are described by yt-dlp; nothing is fetched until you ask (see load)." },
+	{ "media.video.embeds", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show a player under messages that link a video on one of the sites below." },
+	{ "media.video.open", E, NF, "inline", "inline|popout|external", 0, 0, NULL,
+	  "What Play does: inline in the chat, popout in a window of its own, external in your video player "
+	  "(video messages too)." },
+	{ "media.video.load", E, SC, "on_click", "on_click|automatic", 0, 0, NULL,
+	  "When a link's title and thumbnail are fetched: on_click when you press Play; automatic as the message "
+	  "shows (the site learns you saw it; never in encrypted rooms)." },
+	{ "media.video.quality", E, NF, "720p", "best|2160p|1440p|1080p|720p|480p|360p|audio", 0, 0, NULL,
+	  "The quality videos start at: the highest at or below this (best, or audio for sound only); the "
+	  "player's menu changes it." },
+	{ "media.video.volume", I, NF, "80", NULL, 0, 100, NULL,
+	  "The volume videos start at, in percent; the player's volume slider changes it." },
+	{ "media.video.ytdlp", T, NF, "yt-dlp", NULL, 0, 0, NULL,
+	  "The yt-dlp command that describes video links (a program on PATH, a full path, or a command such as "
+	  "`flatpak run --command=yt-dlp io.mpv.Mpv`). It is run without a shell, with your own yt-dlp configuration "
+	  "ignored, through matrix.proxy when set." },
+	{ "media.video.external_player", E, NF, "auto", "auto|mpv|celluloid|haruna|clapper|vlc|custom", 0, 0, NULL,
+	  "The video player Open in player starts: auto is the first found of mpv, Celluloid, Haruna, Clapper and VLC, "
+	  "installed as programs on PATH or as Flatpak apps (user or system); custom runs external_command." },
+	{ "media.video.external_command", T, CM, "", NULL, 0, 0, "mpv --force-window=immediate %u",
+	  "With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last." },
+	{ "media.video.sites", L, NF,
+	  "youtube.com,youtu.be,x.com,twitter.com,odysee.com,vimeo.com,twitch.tv,rumble.com,"
+	  "dailymotion.com,streamable.com,bitchute.com,reddit.com,v.redd.it,bsky.app",
+	  NULL, 0, 0, NULL,
+	  "Sites whose links get a player (a site matches itself and its subdomains). yt-dlp knows many more; add them "
+	  "here." },
 
 	/* ── plugins ────────────────────────────────────────────────────── */
 	{ "keys", S, NF, NULL, NULL, 0, 0, NULL,
@@ -218,7 +249,9 @@ static const LatticeConfigOption schema[] = {
 	  "Plugin ids you turned on. Nothing is on by default; the plugins page adds an id here after you accept its "
 	  "permissions." },
 	{ "plugins.dirs", L, CM, "", NULL, 0, 0, "~/src/my-lattice-plugins",
-	  "Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory." },
+	  "Extra directories searched for plugins, after $LATTICE_PLUGINS_DIR and before ~/.config/lattice/plugins, "
+	  "~/.local/share/lattice/plugins, /etc/lattice/plugins and /usr/share/lattice/plugins (a plugin found earlier "
+	  "overrides one with the same id later)." },
 	{ "plugins.disabled", L, CM, "", NULL, 0, 0, "shout",
 	  "Plugin ids never to load, even when listed in plugins.enable." },
 	{ "plugins.settings", L, CM, "", NULL, 0, 0, "glab-issue:host=https://gitlab.com",
@@ -683,7 +716,10 @@ lattice_config_schema_render_yaml(void)
 			g_string_append_printf(out, "%s# type: string, default: \"%s\"\n", indent, o->default_value);
 			break;
 		case LATTICE_CONFIG_TYPE_STRING_LIST:
-			g_string_append_printf(out, "%s# type: list of strings, default: empty\n", indent);
+			if (o->default_value != NULL && *o->default_value != '\0')
+				g_string_append_printf(out, "%s# type: list of strings\n", indent);
+			else
+				g_string_append_printf(out, "%s# type: list of strings, default: empty\n", indent);
 			break;
 		case LATTICE_CONFIG_TYPE_SECTION:
 			break;
@@ -774,7 +810,10 @@ lattice_config_schema_render_org(void)
 			g_string_append_printf(out, "  - Type: string; default =\"%s\"=\n", o->default_value);
 			break;
 		case LATTICE_CONFIG_TYPE_STRING_LIST:
-			g_string_append(out, "  - Type: list of strings; default empty\n");
+			if (o->default_value != NULL && *o->default_value != '\0')
+				g_string_append_printf(out, "  - Type: list of strings; default =%s=\n", o->default_value);
+			else
+				g_string_append(out, "  - Type: list of strings; default empty\n");
 			break;
 		case LATTICE_CONFIG_TYPE_SECTION:
 			break;

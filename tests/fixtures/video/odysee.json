@@ -1,0 +1,2 @@
+{"_type":"video","title":"Odysee clip","uploader":"@someone","duration":61,"thumbnail":"https://thumbs.odycdn.com/x.webp",
+ "formats":[{"format_id":"original","url":"https://player.odycdn.com/api/v3/streams/free/x/y.mp4","protocol":"https","ext":"mp4","height":1080,"width":1920}]}

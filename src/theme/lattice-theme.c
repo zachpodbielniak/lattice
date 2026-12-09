@@ -133,6 +133,12 @@ static const gchar structure_css[] =
 	"@define-color lattice_dim_fg alpha(@window_fg_color, 0.55);\n"
 
 	/* message bubbles (own messages; every message in compact mode has none) */
+	".lattice-video-card { padding: 8px 10px; }\n"
+	".lattice-video-card > overlay, .lattice-video-card aspectframe { border-radius: 8px; }\n"
+	".lattice-video-placeholder { background-color: alpha(currentColor, 0.08); border-radius: 8px; }\n"
+	".lattice-video-picture { background-color: black; }\n"
+	".lattice-video-play { min-width: 64px; min-height: 64px; }\n"
+	".lattice-video-window .lattice-video-controls { padding: 4px; }\n"
 	".lattice-bubble { border-radius: 18px; padding: 7px 13px; }\n"
 	".lattice-bubble.own { background-color: @lattice_bubble_own_bg; color: @lattice_bubble_own_fg; }\n"
 	".lattice-bubble.other { background-color: @lattice_bubble_other_bg; }\n"

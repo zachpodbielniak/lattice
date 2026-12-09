@@ -1,0 +1,6 @@
+{"_type":"video","title":"X post","uploader":"someone","duration":12.6,
+ "formats":[
+  {"format_id":"hls-audio-128000-Audio","url":"https://video.twimg.com/a.m3u8","protocol":"m3u8_native","vcodec":"none","acodec":"mp4a.40.2"},
+  {"format_id":"hls-832","url":"https://video.twimg.com/v832.m3u8","protocol":"m3u8_native","vcodec":"avc1.4D401F","acodec":"none","height":720},
+  {"format_id":"http-2176","url":"https://video.twimg.com/v.mp4","protocol":"https","vcodec":"avc1","acodec":"mp4a","height":720}
+ ]}

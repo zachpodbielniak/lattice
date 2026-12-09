@@ -1,0 +1,216 @@
+/* lattice-video.h - video links: finding them, resolving them, qualities
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+
+#ifndef LATTICE_VIDEO_H
+#define LATTICE_VIDEO_H
+
+#if !defined(LATTICE_INSIDE) && !defined(LATTICE_COMPILATION)
+#error "Only <lattice.h> can be included directly."
+#endif
+
+#include <gio/gio.h>
+#include "core/lattice-types.h"
+
+G_BEGIN_DECLS
+
+/**
+ * LATTICE_VIDEO_RESOLVE_TIMEOUT_S:
+ *
+ * How long yt-dlp may take to describe a video before it is stopped.
+ */
+#define LATTICE_VIDEO_RESOLVE_TIMEOUT_S (60)
+
+/**
+ * LATTICE_VIDEO_MAX_JSON_BYTES:
+ *
+ * The largest description yt-dlp may print (16 MiB); more is refused.
+ */
+#define LATTICE_VIDEO_MAX_JSON_BYTES (16 * 1024 * 1024)
+
+/**
+ * LATTICE_VIDEO_TEST_SCHEME:
+ *
+ * The scheme of the demo's streams ("lattice-test://smpte"): a frontend
+ * plays them from test sources, never from the network.  A description
+ * from yt-dlp never carries it (only http and https streams are kept).
+ */
+#define LATTICE_VIDEO_TEST_SCHEME "lattice-test"
+
+/* ── links ───────────────────────────────────────────────────────────── */
+
+gchar *
+lattice_video_link_find(
+	const gchar         *text,
+	const gchar * const *sites
+);
+
+gboolean
+lattice_video_link_matches(
+	const gchar         *url,
+	const gchar * const *sites
+);
+
+gchar *
+lattice_video_link_site_name(
+	const gchar *url
+);
+
+/* ── one way to play a video ─────────────────────────────────────────── */
+
+#define LATTICE_TYPE_VIDEO_FORMAT (lattice_video_format_get_type())
+G_DECLARE_FINAL_TYPE(LatticeVideoFormat, lattice_video_format, LATTICE, VIDEO_FORMAT, GObject)
+
+const gchar *
+lattice_video_format_get_label(
+	LatticeVideoFormat *self
+);
+
+guint
+lattice_video_format_get_height(
+	LatticeVideoFormat *self
+);
+
+guint
+lattice_video_format_get_fps(
+	LatticeVideoFormat *self
+);
+
+gboolean
+lattice_video_format_get_audio_only(
+	LatticeVideoFormat *self
+);
+
+const gchar *
+lattice_video_format_get_video_uri(
+	LatticeVideoFormat *self
+);
+
+const gchar *
+lattice_video_format_get_audio_uri(
+	LatticeVideoFormat *self
+);
+
+gchar **
+lattice_video_format_get_headers(
+	LatticeVideoFormat *self
+);
+
+/* ── a video, described ──────────────────────────────────────────────── */
+
+#define LATTICE_TYPE_VIDEO_INFO (lattice_video_info_get_type())
+G_DECLARE_FINAL_TYPE(LatticeVideoInfo, lattice_video_info, LATTICE, VIDEO_INFO, GObject)
+
+LatticeVideoInfo *
+lattice_video_info_new_from_json(
+	const gchar  *page_url,
+	const gchar  *json,
+	gssize        length,
+	GError      **error
+);
+
+LatticeVideoInfo *
+lattice_video_info_new_demo(
+	const gchar *page_url
+);
+
+const gchar *
+lattice_video_info_get_page_url(
+	LatticeVideoInfo *self
+);
+
+const gchar *
+lattice_video_info_get_title(
+	LatticeVideoInfo *self
+);
+
+const gchar *
+lattice_video_info_get_uploader(
+	LatticeVideoInfo *self
+);
+
+const gchar *
+lattice_video_info_get_site_name(
+	LatticeVideoInfo *self
+);
+
+const gchar *
+lattice_video_info_get_thumbnail_url(
+	LatticeVideoInfo *self
+);
+
+gint64
+lattice_video_info_get_duration(
+	LatticeVideoInfo *self
+);
+
+gboolean
+lattice_video_info_get_is_live(
+	LatticeVideoInfo *self
+);
+
+GListModel *
+lattice_video_info_get_formats(
+	LatticeVideoInfo *self
+);
+
+LatticeVideoFormat *
+lattice_video_info_pick_format(
+	LatticeVideoInfo *self,
+	const gchar      *quality
+);
+
+const gchar *
+lattice_video_info_get_direct_uri(
+	LatticeVideoInfo *self
+);
+
+/* ── asking yt-dlp ───────────────────────────────────────────────────── */
+
+void
+lattice_video_resolve_async(
+	LatticeApp          *app,
+	const gchar         *page_url,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+LatticeVideoInfo *
+lattice_video_resolve_finish(
+	GAsyncResult  *result,
+	GError       **error
+);
+
+void
+lattice_video_fetch_thumbnail_async(
+	LatticeApp          *app,
+	LatticeVideoInfo    *info,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GBytes *
+lattice_video_fetch_thumbnail_finish(
+	GAsyncResult  *result,
+	GError       **error
+);
+
+gchar **
+lattice_video_ytdlp_argv(
+	LatticeConfig  *config,
+	const gchar    *page_url,
+	GError        **error
+);
+
+gchar *
+lattice_video_format_duration(
+	gint64 seconds
+);
+
+G_END_DECLS
+
+#endif /* LATTICE_VIDEO_H */

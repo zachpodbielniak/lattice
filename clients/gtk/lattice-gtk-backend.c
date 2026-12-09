@@ -41,7 +41,9 @@
  * review thread in the threads pane, LATTICE_SCREENSHOT_SPACE=<room id>
  * a space chosen in the rail (LATTICE_SCREENSHOT_SPACE_BROWSE=1 also its
  * browser), LATTICE_SCREENSHOT_SCROLL=top the open room's transcript
- * scrolled to its oldest loaded message (the demo's reactions).  Only ever under
+ * scrolled to its oldest loaded message (the demo's reactions),
+ * LATTICE_SCREENSHOT_VIDEO=1 the open room's first video link playing in
+ * the chat (with LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo').  Only ever under
  * tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
@@ -1218,6 +1220,20 @@ screenshot_scroll_top(
  * writes it as PNG, then quits.  Runs on an idle after the first frame so
  * the layout has been allocated.
  */
+/* the screenshot of a video playing in the chat: the first card plays */
+static gboolean
+screenshot_video(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *state = NULL;
+
+	lattice_gtk_video_play_first(self);
+	state = lattice_gtk_video_describe(self);
+	g_print("gui-smoke: %s\n", state);
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean
 screenshot_tick(
 	gpointer user_data
@@ -1234,6 +1250,12 @@ screenshot_tick(
 
 	self = LATTICE_GTK_BACKEND(user_data);
 	path = g_getenv("LATTICE_SCREENSHOT");
+	if (g_getenv("LATTICE_SCREENSHOT_VIDEO") != NULL)
+	{
+		g_autofree gchar *state = lattice_gtk_video_describe(self);
+
+		g_print("gui-smoke: at the screenshot, %s\n", state);
+	}
 	w = gtk_widget_get_width(self->window);
 	h = gtk_widget_get_height(self->window);
 	paintable = gtk_widget_paintable_new(self->window);
@@ -1668,6 +1690,8 @@ on_activate(
 			lattice_gtk_threads_screenshot(self);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0)
+			g_timeout_add(500, screenshot_video, self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SCROLL"), "top") == 0)
 			g_timeout_add(700, screenshot_scroll_top, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") == 0)
@@ -1695,7 +1719,8 @@ on_activate(
 			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);
 		}
 		/* a call needs a moment more: connecting, then the first frames */
-		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIEWER") != NULL
+		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIEWER") != NULL ||
+		              g_getenv("LATTICE_SCREENSHOT_VIDEO") != NULL
 		              ? 2500 : 1500, screenshot_tick, self);
 	}
 }
@@ -1768,12 +1793,15 @@ gtk_backend_run(
 	 * composer.  Read and compiled on a worker: the first frame never waits */
 	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
 	lattice_app_preload(app);
+	lattice_gtk_video_init(self);
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
+	lattice_gtk_video_clear(self);
+	g_clear_object(&self->video_players);
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;
 	lattice_gtk_threads_free(self);

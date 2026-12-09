@@ -1111,6 +1111,135 @@ cmd_mark_all_read(
 	say(self, text);
 }
 
+/* ── open-video: a video link in the external player ─────────────────── */
+
+typedef struct
+{
+	LatticeCommands *self;
+	gchar           *url;
+} OpenVideo;
+
+static void
+open_video_free(
+	OpenVideo *o
+){
+	g_object_unref(o->self);
+	g_free(o->url);
+	g_free(o);
+}
+
+static void
+open_video_launch(
+	OpenVideo *o,
+	GListModel *found
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeExternalPlayer) player = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
+
+	player = lattice_external_players_choose(found, lattice_app_get_config(o->self->app), &error);
+	if (player == NULL || !lattice_external_player_launch(player, o->url, &error))
+	{
+		say(o->self, error->message);
+		return;
+	}
+	name = lattice_external_player_describe(player);
+	text = g_strdup_printf("Opening in %s", name);
+	say(o->self, text);
+}
+
+/* the players were looked for (off the main loop): the chosen one plays */
+static void
+on_players_for_video(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	OpenVideo *o = user_data;
+	g_autoptr(GListModel) found = NULL;
+
+	(void)source;
+	found = lattice_external_players_detect_finish(result, NULL);
+	open_video_launch(o, found);
+	open_video_free(o);
+}
+
+static void
+on_video_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	OpenVideo *o;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0')
+		return;
+	o = g_new0(OpenVideo, 1);
+	o->self = g_object_ref(self);
+	o->url = g_strdup(value);
+	/* a player that reads pages (mpv: yt-dlp inside) gets the page */
+	lattice_external_players_detect_async(NULL, on_players_for_video, o);
+}
+
+/* The room's video links (media.video.sites), newest first. */
+static GPtrArray *
+video_candidates(
+	LatticeCommands *self
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	GListModel *timeline = (self->app != NULL && self->room_id != NULL)
+	                       ? G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id)) : NULL;
+	g_auto(GStrv) sites = lattice_config_get_string_list(lattice_app_get_config(self->app), "media.video.sites");
+	guint n = timeline != NULL ? g_list_model_get_n_items(timeline) : 0;
+	guint i;
+
+	for (i = n; i > 0 && out->len < MAX_ATTACHMENTS; i--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(timeline, i - 1);
+		g_autofree gchar *url = lattice_video_link_find(lattice_timeline_item_get_body(item),
+		                                                (const gchar * const *)sites);
+		g_autofree gchar *site = NULL;
+		g_autofree gchar *when = NULL;
+		g_autofree gchar *detail = NULL;
+
+		if (url == NULL)
+			continue;
+		site = lattice_video_link_site_name(url);
+		when = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), LATTICE_TIME_FORMAT_24H);
+		detail = g_strdup_printf("%s \xc2\xb7 %s \xc2\xb7 %s", site != NULL ? site : "video",
+		                         lattice_timeline_item_get_sender_name(item), when);
+		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, url, detail, url));
+	}
+	return out;
+}
+
+/* M-x open-video: pick one of the room's video links (newest first) and
+ * it plays in the external player (media.video.external_player) */
+static void
+cmd_open_video(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) videos = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (current_room(self, "open a video") == NULL)
+		return;
+	videos = video_candidates(self);
+	if (videos->len == 0)
+	{
+		say(self, "No video links in this room (loaded so far)");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Open video:", NULL, videos, NULL, NULL, NULL, TRUE, on_video_chosen,
+	                        g_object_ref(self), g_object_unref);
+}
+
 static void
 cmd_reply_last(
 	LatticeCommands *self,
@@ -1741,6 +1870,8 @@ lattice_commands_new(
 	lattice_commands_register(self, "mark-all-read", "Mark every room read", cmd_mark_all_read, NULL, NULL);
 	lattice_commands_register(self, "reply-last", "Reply to the newest message from someone else", cmd_reply_last,
 	                          NULL, NULL);
+	lattice_commands_register(self, "open-video", "Play one of the room's video links in your video player",
+	                          cmd_open_video, NULL, NULL);
 	lattice_commands_register(self, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
 	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);

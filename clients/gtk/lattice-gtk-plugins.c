@@ -646,7 +646,7 @@ populate(
 		GtkWidget *row = adw_action_row_new();
 
 		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "No plugins installed");
-		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Put plugins in ~/.local/share/lattice/plugins");
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Put your own plugins in ~/.config/lattice/plugins, or run make install-plugins");
 		add_row(page, row);
 		return;
 	}

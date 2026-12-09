@@ -294,17 +294,67 @@ test_search_path(void)
 	g_autoptr(LatticeConfig) config = lattice_config_new();
 	g_autoptr(LatticePluginManager) manager = NULL;
 	g_auto(GStrv) path = NULL;
-	const gchar *dirs[] = { "~/my-plugins", NULL };
+	const gchar *dirs[] = { "~/my-plugins", "/env/two", NULL };
 	g_autofree gchar *expanded = g_build_filename(g_get_home_dir(), "my-plugins", NULL);
-	g_autofree gchar *user = g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL);
+	g_autofree gchar *config_dir = g_build_filename(g_get_user_config_dir(), "lattice", "plugins", NULL);
+	g_autofree gchar *data_dir = g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL);
+	guint n;
 
+	/* $LATTICE_PLUGINS_DIR (a ':' list) comes first, then plugins.dirs,
+	 * then the config and data folders, /etc, then the system ones; a
+	 * folder named twice is searched once */
+	g_setenv("LATTICE_PLUGINS_DIR", "/env/one:/env/two:", TRUE);
 	g_assert_true(lattice_config_set_string_list(config, "plugins.dirs", dirs, NULL));
 	manager = lattice_plugin_manager_new(config);
 	path = lattice_plugin_manager_get_search_path(manager);
-	g_assert_cmpuint(g_strv_length(path), ==, 3);
-	g_assert_cmpstr(path[0], ==, expanded);
-	g_assert_cmpstr(path[1], ==, user);
-	g_assert_true(g_str_has_suffix(path[2], "/lattice/plugins"));
+	g_unsetenv("LATTICE_PLUGINS_DIR");
+	n = g_strv_length(path);
+	g_assert_cmpuint(n, >=, 7);
+	g_assert_cmpstr(path[0], ==, "/env/one");
+	g_assert_cmpstr(path[1], ==, "/env/two");
+	g_assert_cmpstr(path[2], ==, expanded);
+	g_assert_cmpstr(path[3], ==, config_dir);
+	g_assert_cmpstr(path[4], ==, data_dir);
+	g_assert_cmpstr(path[5], ==, "/etc/lattice/plugins");
+	g_assert_cmpstr(path[n - 1], ==, "/usr/share/lattice/plugins");
+}
+
+/* a plugin higher on the path shadows one with the same id below it:
+ * $LATTICE_PLUGINS_DIR over ~/.config over ~/.local/share */
+static void
+test_search_path_shadowing(void)
+{
+	g_autofree gchar *env_root = test_plugin_root("env-root");
+	g_autofree gchar *config_root = g_build_filename(g_get_user_config_dir(), "lattice", "plugins", NULL);
+	g_autofree gchar *data_root = g_build_filename(g_get_user_data_dir(), "lattice", "plugins", NULL);
+	g_autofree gchar *a = write_plugin(env_root, "dup", "lua", "[]", "[]", "x = 1\n");
+	g_autofree gchar *b = write_plugin(config_root, "dup", "lua", "[]", "[]", "x = 2\n");
+	g_autofree gchar *c = write_plugin(config_root, "mine", "lua", "[]", "[]", "x = 3\n");
+	g_autofree gchar *d = write_plugin(data_root, "mine", "lua", "[]", "[]", "x = 4\n");
+	g_autofree gchar *e = write_plugin(data_root, "installed", "lua", "[]", "[]", "x = 5\n");
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticePluginManager) manager = NULL;
+	LatticePlugin *plugin;
+
+	g_setenv("LATTICE_PLUGINS_DIR", env_root, TRUE);
+	manager = lattice_plugin_manager_new(config);
+	test_turn_on_all(manager);
+	g_unsetenv("LATTICE_PLUGINS_DIR");
+
+	plugin = lattice_plugin_manager_lookup(manager, "dup");
+	g_assert_nonnull(plugin);
+	g_assert_true(g_str_has_prefix(lattice_plugin_get_dir(plugin), env_root));
+	plugin = lattice_plugin_manager_lookup(manager, "mine");
+	g_assert_nonnull(plugin);
+	g_assert_true(g_str_has_prefix(lattice_plugin_get_dir(plugin), config_root));
+	plugin = lattice_plugin_manager_lookup(manager, "installed");
+	g_assert_nonnull(plugin);
+	g_assert_true(g_str_has_prefix(lattice_plugin_get_dir(plugin), data_root));
+	(void)a;
+	(void)b;
+	(void)c;
+	(void)d;
+	(void)e;
 }
 
 /* hook names round-trip */
@@ -341,6 +391,7 @@ main(
 	g_test_add_func("/plugin/manager/disabled-globally", test_disabled_globally);
 	g_test_add_func("/plugin/manager/grants", test_grants);
 	g_test_add_func("/plugin/manager/search-path", test_search_path);
+	g_test_add_func("/plugin/manager/search-path-shadowing", test_search_path_shadowing);
 	g_test_add_func("/plugin/hook-names", test_hook_names);
 	return g_test_run();
 }
