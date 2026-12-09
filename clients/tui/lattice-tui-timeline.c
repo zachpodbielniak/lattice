@@ -193,6 +193,9 @@ rich_segs(
 		add_seg(segs, text + pos, start - pos, base_attr, base_pair);
 		style_to_curses(lattice_text_span_get_style(span), &attr, &pair);
 		token_to_curses(lattice_text_span_get_token(span), &attr, &pair);
+		/* a terminal has one text size: h1 and h2 are also underlined */
+		if (lattice_text_span_get_heading_level(span) >= 1 && lattice_text_span_get_heading_level(span) <= 2)
+			attr |= A_UNDERLINE;
 		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_SPOILER) != 0)
 			add_spoiler(segs, text + start, end - start, attr, pair);
 		else

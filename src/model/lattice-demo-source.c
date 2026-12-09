@@ -637,7 +637,7 @@ fill_rooms(
 	                 "**lattice 0.2.0** released: rendering and chat view-models", FALSE));
 	/* a table (sent as a GitHub pipe table) and a long quoted line */
 	post(tl, message("$rel-1t", &user_ci, yesterday - 596 * min, LATTICE_TIMELINE_ITEM_KIND_NOTICE,
-	                 "| Frontend | Status | Tests |\n| --- | --- | ---: |\n| GTK | **ready** | 412 |\n"
+	                 "# Release 0.2.0\n\n### Frontends\n\n| Frontend | Status | Tests |\n| --- | --- | ---: |\n| GTK | **ready** | 412 |\n"
 	                 "| Terminal | ready | 187 |\n| Web | `beta` | 96 |", FALSE));
 	post(tl, message("$rel-1q", &user_alice, yesterday - 594 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "> The web frontend stays in beta until it has the same keyboard navigation, read receipts "

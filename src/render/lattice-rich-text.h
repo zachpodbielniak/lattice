@@ -158,6 +158,11 @@ lattice_text_span_get_token(
 	LatticeTextSpan *self
 );
 
+guint
+lattice_text_span_get_heading_level(
+	LatticeTextSpan *self
+);
+
 /* ── LatticeRichText ─────────────────────────────────────────────────── */
 
 #define LATTICE_TYPE_RICH_TEXT (lattice_rich_text_get_type ())

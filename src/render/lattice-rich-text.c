@@ -116,6 +116,7 @@ struct _LatticeTextSpan
 	gchar            *background;
 	gchar            *link;
 	LatticeCodeToken  token;
+	guint             heading_level;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeTextSpan, lattice_text_span, G_TYPE_OBJECT)
@@ -374,6 +375,21 @@ lattice_text_span_get_token(
 ){
 	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), LATTICE_CODE_TOKEN_NONE);
 	return self->token;
+}
+
+/**
+ * lattice_text_span_get_heading_level:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: for a %LATTICE_TEXT_STYLE_HEADING span, its level, 1 (`h1`,
+ *   the largest) to 6; 0 for any other span
+ */
+guint
+lattice_text_span_get_heading_level(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), 0);
+	return self->heading_level;
 }
 
 /* ── LatticeRichText ─────────────────────────────────────────────────── */
@@ -675,6 +691,7 @@ typedef struct
 	gchar *bg;
 	gchar *link;
 	guint  token;   /* LatticeCodeToken, in a highlighted code block */
+	guint  heading; /* 1..6 on a HEADING run, else 0 */
 } Run;
 
 /* A code block that names its language: [start, end) of the text. */
@@ -695,6 +712,7 @@ struct _LatticeRichBuilder
 	gsize     max_text;
 	gboolean  full;
 	GArray   *prefixes;  /* PrefixMark: where a line's prefix was written */
+	guint     heading;   /* the level HEADING runs get (lattice_rich_builder_set_heading()) */
 };
 
 /* A line prefix in the text: [start, start + len). */
@@ -924,18 +942,20 @@ add_run(
 	const gchar        *link
 ){
 	Run run;
+	guint heading;
 
 	if (end <= start)
 		return;
 	if (style == 0 && fg == NULL && bg == NULL && link == NULL)
 		return;
+	heading = (style & LATTICE_TEXT_STYLE_HEADING) != 0 ? CLAMP(b->heading, 1, 6) : 0;
 	/* each custom emoji is its own run: a frontend replaces it by one image */
 	if (b->runs->len > 0 && (style & LATTICE_TEXT_STYLE_EMOTE) == 0)
 	{
 		Run *last;
 
 		last = &g_array_index(b->runs, Run, b->runs->len - 1);
-		if (last->end == start && last->style == style && g_strcmp0(last->fg, fg) == 0 &&
+		if (last->end == start && last->style == style && last->heading == heading && g_strcmp0(last->fg, fg) == 0 &&
 		    g_strcmp0(last->bg, bg) == 0 && g_strcmp0(last->link, link) == 0)
 		{
 			last->end = end;
@@ -945,6 +965,8 @@ add_run(
 	run.start = start;
 	run.end = end;
 	run.style = style;
+	run.token = 0;
+	run.heading = heading;
 	run.fg = g_strdup(fg);
 	run.bg = g_strdup(bg);
 	run.link = g_strdup(link);
@@ -1183,6 +1205,21 @@ lattice_rich_builder_truncate(
 	builder->full = FALSE;
 }
 
+/*
+ * lattice_rich_builder_set_heading:
+ *
+ * The level (1..6) of the heading being written: runs appended with
+ * %LATTICE_TEXT_STYLE_HEADING carry it (an out-of-range level is
+ * clamped).  Other runs ignore it.
+ */
+void
+lattice_rich_builder_set_heading(
+	LatticeRichBuilder *builder,
+	guint               level
+){
+	builder->heading = level;
+}
+
 const gchar *
 lattice_rich_builder_peek_text(
 	LatticeRichBuilder *builder
@@ -1208,8 +1245,14 @@ append_markup_attrs(
 	before = out->len;
 	if (run->style & (LATTICE_TEXT_STYLE_BOLD | LATTICE_TEXT_STYLE_HEADING | LATTICE_TEXT_STYLE_MENTION))
 		g_string_append(out, " weight=\"bold\"");
+	/* one size per level, h1 the largest; h5 and h6 are body-sized and
+	 * smaller (bold tells them from text) */
 	if (run->style & LATTICE_TEXT_STYLE_HEADING)
-		g_string_append(out, " size=\"larger\"");
+	{
+		static const gchar *const sizes[] = { "150%", "150%", "130%", "115%", "105%", "100%", "90%" };
+
+		g_string_append_printf(out, " size=\"%s\"", sizes[MIN(run->heading, 6u)]);
+	}
 	if (run->style & LATTICE_TEXT_STYLE_ITALIC)
 		g_string_append(out, " style=\"italic\"");
 	if (run->style & LATTICE_TEXT_STYLE_UNDERLINE)
@@ -1592,6 +1635,7 @@ lattice_rich_builder_finish(
 		span = lattice_text_span_new((guint)run->start, (guint)run->end, (LatticeTextStyle)run->style,
 		                             run->fg, run->bg, run->link);
 		span->token = (LatticeCodeToken)run->token;
+		span->heading_level = run->heading;
 		g_list_store_append(self->spans, span);
 		g_object_unref(span);
 	}

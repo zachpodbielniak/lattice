@@ -433,6 +433,7 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | =lattice_rich_text_get_block_quote_depth(self, index)= | 0 text, 1 a quote, 2 a quote in a quote |
 | =lattice_text_span_new(start, end, style, foreground, background, link)= | transfer full |
 | =lattice_text_span_get_start= / =_get_end= / =_get_style= / =_get_foreground= / =_get_background= / =_get_link= | byte offsets into the text; colours =#rrggbb= or =NULL= |
+| =lattice_text_span_get_heading_level(self)= | 1 (=h1=) .. 6 on a =HEADING= span, else 0 |
 
 * lattice-html-sanitizer.h — inbound HTML
 

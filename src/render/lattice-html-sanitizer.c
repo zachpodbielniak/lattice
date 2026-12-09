@@ -827,6 +827,7 @@ typedef struct
 	gint         next_number;
 	guint        cells;
 	gchar       *code_lang;  /* a <code class="language-x"> in a <pre>: x */
+	guint        heading;    /* h1..h6: 1..6 */
 	gsize        code_start; /* builder offset where its text began */
 	gsize        html_start; /* s->html offset after its start tag */
 } Frame;
@@ -1065,12 +1066,16 @@ current_style(
 	*fg = NULL;
 	*bg = NULL;
 	*link = NULL;
+	/* the innermost heading's level, for the runs written now */
+	lattice_rich_builder_set_heading(s->b, 0);
 	for (i = 0; i < s->stack->len; i++)
 	{
 		Frame *f;
 
 		f = &g_array_index(s->stack, Frame, i);
 		*style |= f->style;
+		if (f->heading > 0)
+			lattice_rich_builder_set_heading(s->b, f->heading);
 		if (f->fg != NULL)
 			*fg = f->fg;
 		if (f->bg != NULL)
@@ -1878,6 +1883,7 @@ handle_start(
 	else if (name[0] == 'h' && g_ascii_isdigit(name[1]))
 	{
 		f.style |= LATTICE_TEXT_STYLE_HEADING;
+		f.heading = (guint)(name[1] - '0');
 		block_break(s, 1);
 	}
 	else if (strcmp(name, "p") == 0)

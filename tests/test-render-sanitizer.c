@@ -642,6 +642,51 @@ test_quote_blocks(void)
 	g_assert_null(lattice_rich_text_get_block_markup(none, 0));
 }
 
+/*
+ * Headings: each level its own size, h1 the largest (the bug: every
+ * level was the same "larger", so an h2 could look like an h1); the
+ * level is on the spans; a heading inside a heading takes the inner one.
+ */
+static void
+test_heading_levels(void)
+{
+	g_autoptr(LatticeRichText) rt = sanitize("<h1>one</h1><h2>two</h2><h3>three</h3><h4>four</h4>"
+	                                         "<h5>five</h5><h6>six</h6><p>body</p>");
+	g_autoptr(LatticeRichText) nested = sanitize("<h1>a<h3>b</h3></h1>");
+	static const gchar *const words[] = { "one", "two", "three", "four", "five", "six" };
+	static const gchar *const sizes[] = { "150%", "130%", "115%", "105%", "100%", "90%" };
+	const gchar *markup = lattice_rich_text_get_markup(rt);
+	const gchar *text = lattice_rich_text_get_text(rt);
+	GListModel *spans = lattice_rich_text_get_spans(rt);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(words); i++)
+	{
+		g_autofree gchar *expect = g_strdup_printf("size=\"%s\">%s<", sizes[i], words[i]);
+		gsize at = (gsize)(strstr(text, words[i]) - text);
+		guint k;
+		gboolean found = FALSE;
+
+		g_assert_nonnull(strstr(markup, expect));
+		for (k = 0; k < g_list_model_get_n_items(spans); k++)
+		{
+			g_autoptr(LatticeTextSpan) span = g_list_model_get_item(spans, k);
+
+			if (lattice_text_span_get_start(span) <= at && at < lattice_text_span_get_end(span))
+			{
+				g_assert_cmpuint(lattice_text_span_get_heading_level(span), ==, i + 1);
+				found = TRUE;
+			}
+		}
+		g_assert_true(found);
+	}
+	/* body text is no heading */
+	g_assert_false(style_at(rt, strstr(text, "body") - text) & LATTICE_TEXT_STYLE_HEADING);
+	g_assert_null(strstr(markup, "size=\"larger\""));
+	g_assert_nonnull(strstr(lattice_rich_text_get_markup(nested), "size=\"115%\">b<"));
+	g_assert_nonnull(strstr(lattice_rich_text_get_markup(nested), "size=\"150%\">a"));
+}
+
 static void
 test_colors_and_spoilers(void)
 {
@@ -825,6 +870,7 @@ main(
 	g_test_add_func("/sanitizer/structure", test_lists_quotes_tables);
 	g_test_add_func("/sanitizer/table-grid", test_table_grid);
 	g_test_add_func("/sanitizer/quote-blocks", test_quote_blocks);
+	g_test_add_func("/sanitizer/heading-levels", test_heading_levels);
 	g_test_add_func("/sanitizer/colors", test_colors_and_spoilers);
 	g_test_add_func("/sanitizer/entities", test_entities);
 	g_test_add_func("/sanitizer/nul-invalid-utf8", test_nul_and_invalid_utf8);

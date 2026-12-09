@@ -98,6 +98,12 @@ lattice_rich_builder_get_length(
 );
 
 void
+lattice_rich_builder_set_heading(
+	LatticeRichBuilder *builder,
+	guint               level
+);
+
+void
 lattice_rich_builder_truncate(
 	LatticeRichBuilder *builder,
 	gsize               length
