@@ -149,6 +149,10 @@ The camera path needs hardware and is not unit-tested; what it hands over is: =l
 
 A message that could not be decrypted is re-rendered in place when its key arrives (a to-device key, a restored backup): the matrix-glib timeline re-announces the event, the bridge reloads the row (=/e2ee/late-key-rerender=).
 
+A badge follows trust after the message was decrypted. When a session is verified (emoji, QR, by hand), blocked or unset, or cross-signing trust changes, matrix-glib (0.10.11) checks the decrypted messages of the people concerned again and re-announces the ones whose verdict moved; the bridge redraws those rows. Before, a message received from a session not yet verified kept "Unverified session" for good, even after a successful verification, while the room and member shields already showed the green lock. Test: =/e2ee/sas= (a message from before the verification turns verified).
+
+Verification is not reciprocal by itself: each side records its own trust. When the emoji match, each side marks the other's session (and, between users, their identity) verified on its own side; the other person's lattice shows you as verified because they verified you in the same exchange, not because you verified them. Verifying another user is published (signed with your user-signing key and uploaded, so your other sessions trust them too) only when this session holds your cross-signing keys; without them the "Verified" text says it stays on this session, and how to fix that: verify this session with another of yours, or enter the recovery key, then verify again.
+
 ** Rooms and members
 
 The bridge computes each encrypted room's trust from its joined and invited members' sessions: =LATTICE_ROOM_FLAGS_IDENTITY_CHANGED= when anyone's identity was reset, else =_UNVERIFIED= when any session is not verified (or not known yet), else =_VERIFIED=; =lattice_room_flags_get_trust()= turns the flags into a =LatticeTrustLevel= and =lattice_trust_level_describe()= into a tooltip. Members carry =LatticeMember:trust=. GTK draws the room header shield and the member shields (with Verify in encrypted rooms); the terminal draws the room's shield in its header.

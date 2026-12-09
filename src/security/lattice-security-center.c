@@ -1117,6 +1117,10 @@ track_session(
 
 	name = name_of(self, matrix_verification_request_get_other_user_id(request));
 	session = lattice_verification_session_new_internal(request, self->user_id, name);
+	/* verifying someone else is published only with the cross-signing
+	 * keys on this session (lattice-verification-session.c says so) */
+	lattice_verification_session_set_can_publish_internal(session,
+	                                                      matrix_crypto_machine_has_cross_signing_keys(self->machine));
 	g_list_store_append(self->sessions, session);
 	g_signal_connect_object(session, "notify::state", G_CALLBACK(on_session_state), self, 0);
 	return session;

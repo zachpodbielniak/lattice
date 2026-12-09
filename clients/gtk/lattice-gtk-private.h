@@ -58,6 +58,10 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_RECEIPT_AVATAR  (16)
 #define LATTICE_GTK_RECEIPT_AVATARS (3)
 #define LATTICE_GTK_RECEIPT_COLUMN  (80)
+/* the image viewer: the largest side an original is decoded at, and
+ * how far it zooms in (times the image's own size) */
+#define LATTICE_GTK_VIEWER_MAX_PX   (4096)
+#define LATTICE_GTK_VIEWER_MAX_ZOOM (8.0)
 #define LATTICE_GTK_ROW_MARGIN  (16)
 #define LATTICE_GTK_RUN_SPACING (14)
 #define LATTICE_GTK_MSG_SPACING (3)
@@ -983,9 +987,35 @@ lattice_gtk_media_auto_ok(
 );
 
 void
+lattice_gtk_media_load_original(
+	LatticeGtkBackend *self,
+	GtkWidget         *picture,
+	const gchar       *mxc,
+	void             (*done)(GtkWidget *picture, gpointer data),
+	gpointer           data
+);
+
+AdwDialog *
 lattice_gtk_media_view(
 	LatticeGtkBackend   *self,
 	LatticeTimelineItem *item
+);
+
+gchar *
+lattice_gtk_viewer_describe(
+	AdwDialog *dialog
+);
+
+gdouble
+lattice_gtk_viewer_scroll_factor(
+	GdkScrollUnit unit,
+	gdouble       dy
+);
+
+void
+lattice_gtk_viewer_zoom(
+	AdwDialog *dialog,
+	gdouble    factor
 );
 
 void
@@ -998,6 +1028,30 @@ void
 lattice_gtk_media_save_clicked(
 	LatticeGtkBackend *self,
 	GtkWidget         *button
+);
+
+AdwDialog *
+lattice_gtk_player_open(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *filename,
+	gboolean           audio
+);
+
+void
+lattice_gtk_player_play_stream(
+	AdwDialog      *dialog,
+	GtkMediaStream *stream
+);
+
+void
+lattice_gtk_player_fullscreen(
+	AdwDialog *dialog
+);
+
+gchar *
+lattice_gtk_player_describe(
+	AdwDialog *dialog
 );
 
 void

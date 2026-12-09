@@ -272,6 +272,21 @@ count_labels(
 	return n;
 }
 
+/* Counts the widgets under @widget of @type. */
+static guint
+count_type(
+	GtkWidget *widget,
+	GType      type
+){
+	GtkWidget *child;
+	guint n;
+
+	n = G_TYPE_CHECK_INSTANCE_TYPE(widget, type) ? 1 : 0;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_type(child, type);
+	return n;
+}
+
 /* Counts the widgets under @widget that carry the CSS class @name. */
 static guint
 count_class(
@@ -510,6 +525,181 @@ collect_class_texts(
 		g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", gtk_button_get_label(GTK_BUTTON(widget)));
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		collect_class_texts(child, name, out);
+}
+
+/*
+ * smoke_player:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_PLAYER=1, --demo): a video player
+ * (the demo has no video to fetch, so a stream is handed to it): the
+ * fullscreen button, fullscreen moves the stream into the fullscreen
+ * window, leaving it brings the stream back; the volume control is
+ * GtkVideo's (GtkMediaControls).  One step per timeout, for the window
+ * manager.
+ */
+static gboolean
+smoke_player(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static AdwDialog *dialog = NULL;
+	static guint step = 0;
+	g_autofree gchar *state = NULL;
+
+	if (dialog == NULL)
+	{
+		g_autoptr(GtkMediaStream) stream = gtk_media_file_new();
+
+		dialog = lattice_gtk_player_open(self, NULL, "clip.webm", FALSE);
+		lattice_gtk_player_play_stream(dialog, stream);
+		g_timeout_add(200, smoke_player, self);
+		return G_SOURCE_REMOVE;
+	}
+	state = lattice_gtk_player_describe(dialog);
+	if (step == 0)
+	{
+		g_print("gui-smoke: player opened: %s, volume control %s\n", state,
+		        count_type(GTK_WIDGET(dialog), GTK_TYPE_MEDIA_CONTROLS) > 0 ? "yes" : "no");
+		lattice_gtk_player_fullscreen(dialog);
+	}
+	else if (step == 1)
+	{
+		g_print("gui-smoke: player fullscreen: %s\n", state);
+		lattice_gtk_player_fullscreen(dialog);
+	}
+	else
+	{
+		g_print("gui-smoke: player back: %s\n", state);
+		return G_SOURCE_REMOVE;
+	}
+	step++;
+	g_timeout_add(300, smoke_player, self);
+	return G_SOURCE_REMOVE;
+}
+
+/* The second step of smoke_focus(): after the idle that hands over focus. */
+static gboolean
+smoke_focus_check(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	GtkWidget *focus = gtk_root_get_focus(gtk_widget_get_root(GTK_WIDGET(self->chat->text)));
+
+	/* the window's focus widget (has-focus also wants an active window,
+	 * which a headless one need not be) */
+	g_print("gui-smoke: room chosen: %s, composer focused: %s (%s)\n",
+	        self->chat->room_id != NULL ? self->chat->room_id : "(none)",
+	        focus == GTK_WIDGET(self->chat->text) ? "yes" : "no",
+	        focus != NULL ? G_OBJECT_TYPE_NAME(focus) : "nothing");
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * smoke_focus:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_FOCUS=1, --demo): the keyboard is in
+ * the room search; Enter on the "Weekend plans" row of the list (its
+ * ::activate) opens it and puts the cursor in its composer.  (A pointer
+ * click takes the same path from the list's capture controller; a real
+ * pointer cannot be sent headless.)
+ */
+static gboolean
+smoke_focus(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GListModel *rows = G_LIST_MODEL(self->room_selection);
+	guint i;
+
+	gtk_widget_grab_focus(self->room_search);
+	for (i = 0; i < g_list_model_get_n_items(rows); i++)
+	{
+		g_autoptr(GObject) row = g_list_model_get_item(rows, i);
+
+		if (LATTICE_IS_ROOM_LIST_ITEM(row) &&
+		    g_strcmp0(lattice_room_list_item_get_room_id(LATTICE_ROOM_LIST_ITEM(row)), "!weekend:lattice.demo") == 0)
+		{
+			gtk_single_selection_set_selected(self->room_selection, i);
+			g_signal_emit_by_name(self->room_view, "activate", i);
+			break;
+		}
+	}
+	g_timeout_add(200, smoke_focus_check, self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * smoke_viewer:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_VIEWER=1, --demo, Alice's room): the
+ * room's image opens in the viewer; once the original is in, it reports
+ * the fit, a 4x zoom (which must scroll) and the fit again, then zooms in
+ * once more for the screenshot.  The steps wait for the image and for
+ * the layout between zooms (a timeout each).
+ */
+static gboolean
+smoke_viewer(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static AdwDialog *dialog = NULL;
+	static guint step = 0;
+	static guint waited = 0;
+	g_autofree gchar *state = NULL;
+
+	if (dialog == NULL)
+	{
+		GListModel *items = G_LIST_MODEL(self->chat->timeline);
+		guint i;
+
+		for (i = 0; items != NULL && i < g_list_model_get_n_items(items) && dialog == NULL; i++)
+		{
+			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(items, i);
+
+			if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE)
+				dialog = lattice_gtk_media_view(self, item);
+		}
+		if (dialog == NULL)
+		{
+			g_print("gui-smoke: viewer: no image in the room\n");
+			return G_SOURCE_REMOVE;
+		}
+		g_timeout_add(100, smoke_viewer, self);
+		return G_SOURCE_REMOVE;
+	}
+	state = lattice_gtk_viewer_describe(dialog);
+	if (step == 0)
+	{
+		/* the original is being decoded */
+		if (g_str_has_prefix(state, "not loaded") && ++waited < 30)
+		{
+			g_timeout_add(100, smoke_viewer, self);
+			return G_SOURCE_REMOVE;
+		}
+		g_print("gui-smoke: viewer opened: %s\n", state);
+		/* Ctrl+scroll: a wheel notch and a long touchpad flick zoom one
+		 * step each (a flick once went from the fit to the limit) */
+		g_print("gui-smoke: viewer ctrl+scroll: wheel notch x%.2f, 400 px flick x%.2f, 20 px x%.2f\n",
+		        lattice_gtk_viewer_scroll_factor(GDK_SCROLL_UNIT_WHEEL, -1.0),
+		        lattice_gtk_viewer_scroll_factor(GDK_SCROLL_UNIT_SURFACE, -400.0),
+		        lattice_gtk_viewer_scroll_factor(GDK_SCROLL_UNIT_SURFACE, -20.0));
+		lattice_gtk_viewer_zoom(dialog, 4.0);
+	}
+	else if (step == 1)
+	{
+		g_print("gui-smoke: viewer zoomed: %s\n", state);
+		lattice_gtk_viewer_zoom(dialog, 0.0);
+	}
+	else
+	{
+		g_print("gui-smoke: viewer fitted again: %s\n", state);
+		lattice_gtk_viewer_zoom(dialog, 2.0);
+		return G_SOURCE_REMOVE;
+	}
+	step++;
+	g_timeout_add(250, smoke_viewer, self);
+	return G_SOURCE_REMOVE;
 }
 
 /* "room, room" of the panes in order, the focused one marked with *. */
@@ -1205,6 +1395,12 @@ on_activate(
 			smoke_groups(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "1") == 0)
 			g_timeout_add(300, smoke_tiles, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0)
+			g_timeout_add(300, smoke_viewer, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_FOCUS"), "1") == 0)
+			g_timeout_add(300, smoke_focus, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PLAYER"), "1") == 0)
+			g_timeout_add(300, smoke_player, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
 		{
 			/* Ctrl+= twice, through the actions the keys are bound to */
@@ -1212,7 +1408,8 @@ on_activate(
 			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);
 		}
 		/* a call needs a moment more: connecting, then the first frames */
-		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL ? 2500 : 1500, screenshot_tick, self);
+		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIEWER") != NULL
+		              ? 2500 : 1500, screenshot_tick, self);
 	}
 }
 

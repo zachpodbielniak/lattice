@@ -507,6 +507,54 @@ test_local_echo(void)
 	spy_clear(&spy);
 }
 
+/*
+ * The server's copy of an own message can arrive before the send's
+ * answer and without the transaction id (servers give it only to the
+ * session that sent it; a refreshed access token can count as another).
+ * It is added as its own row; when the echo then learns the same event
+ * id, the echo goes instead of becoming a second row: the message shows
+ * once.  It once stayed twice until the room was reopened.
+ */
+static void
+test_remote_copy_before_answer(void)
+{
+	g_autoptr(LatticeTimelineModel) m = lattice_timeline_model_new(ME);
+	guint i;
+	guint copies;
+
+	setup();
+	append(m, "$1", ALICE, utc_ms(7, 10, 0), "hi");
+	{
+		g_autoptr(LatticeEventData) d = message(NULL, ME, utc_ms(7, 10, 1), "can you send it again");
+
+		lattice_event_data_set_txn_id(d, "txn1");
+		g_assert_true(lattice_timeline_model_add_local_echo(m, d));
+	}
+	/* the copy from sync, no transaction id */
+	append(m, "$own", ME, utc_ms(7, 10, 2), "can you send it again");
+	g_assert_cmpuint(lattice_timeline_model_get_n_events(m), ==, 3);
+	/* the send's answer: the echo is $own */
+	{
+		g_autoptr(LatticeEventData) d = message("$own", ME, utc_ms(7, 10, 2), "can you send it again");
+
+		lattice_event_data_set_txn_id(d, "txn1");
+		lattice_timeline_model_append_event(m, d);
+	}
+	g_assert_cmpuint(lattice_timeline_model_get_n_events(m), ==, 2);
+	copies = 0;
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(m)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(m), i);
+
+		if (g_strcmp0(lattice_timeline_item_get_body(item), "can you send it again") == 0)
+			copies++;
+	}
+	g_assert_cmpuint(copies, ==, 1);
+	g_assert_nonnull(lattice_timeline_model_lookup(m, "$own", NULL));
+	/* the transaction id is gone with the echo: nothing left to fail */
+	g_assert_false(lattice_timeline_model_set_send_state(m, "txn1", LATTICE_SEND_STATE_FAILED));
+}
+
 static void
 test_unread_marker_and_receipts(void)
 {
@@ -798,6 +846,7 @@ main(
 	g_test_add_func("/timeline/reactions", test_reactions);
 	g_test_add_func("/timeline/pending-bounded", test_pending_is_bounded);
 	g_test_add_func("/timeline/local-echo", test_local_echo);
+	g_test_add_func("/timeline/remote-copy-before-answer", test_remote_copy_before_answer);
 	g_test_add_func("/timeline/marker-receipts", test_unread_marker_and_receipts);
 	g_test_add_func("/timeline/replies", test_replies);
 	g_test_add_func("/timeline/rendered", test_rendered_content);

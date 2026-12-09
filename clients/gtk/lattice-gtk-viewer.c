@@ -1,0 +1,631 @@
+/* lattice-gtk-viewer.c - the image viewer: zoom and pan
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Clicking an image opens it in a dialog, first fitted to the window
+ * (never enlarged).  From there:
+ *
+ *   - zoom: Ctrl + the scroll wheel (around the pointer), a touchpad
+ *     pinch, + and - (keys or the header's buttons), up to
+ *     LATTICE_GTK_VIEWER_MAX_ZOOM times the image's own size;
+ *   - 0 or the zoom label fits it again, 1 or "1:1" shows it at its own
+ *     size, a double click switches between the fit and 100 % (200 % for
+ *     an image smaller than the window);
+ *   - pan: drag it, or scroll (without Ctrl) as in any scrolled view.
+ *
+ * The image is the original, not a server thumbnail, decoded at most
+ * LATTICE_GTK_VIEWER_MAX_PX on a side (lattice_gtk_media_load_original()).
+ *
+ * Layout: a GtkScrolledWindow around a GtkPicture.  Fitted, the picture
+ * scales itself down into the view (GTK_CONTENT_FIT_SCALE_DOWN, no
+ * scrollbars).  Zoomed, its minimum size is the image at the zoom and it
+ * fills that size; the viewport scrolls over it.  A zoom around a point
+ * keeps that point of the image under it: the new scroll position is set
+ * once the picture has its new size (a tick callback).
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <math.h>
+
+#define ZOOM_STEP (1.25)
+/* touchpads and high-resolution wheels scroll in pixels: this many make
+ * one wheel step */
+#define SCROLL_PX_PER_STEP (50.0)
+
+typedef struct
+{
+	LatticeGtkBackend *backend;
+	GtkWidget         *scroller;
+	GtkWidget         *picture;
+	GtkWidget         *label;      /* the zoom, "Fit" or "150 %" */
+	gboolean           fit;
+	gdouble            scale;      /* when not fitted: image pixels -> view pixels */
+	gdouble            pointer_x;  /* the last pointer position in the scroller */
+	gdouble            pointer_y;
+	gdouble            drag_h;     /* the scroll position a drag started at */
+	gdouble            drag_v;
+	gdouble            pinch_scale;
+	gboolean           pending;    /* a scroll position waits for the new size */
+	gdouble            pending_h;
+	gdouble            pending_v;
+} Viewer;
+
+/* The image's own size, or FALSE before it arrived. */
+static gboolean
+image_size(
+	Viewer *v,
+	gint   *width,
+	gint   *height
+){
+	GdkPaintable *paintable = gtk_picture_get_paintable(GTK_PICTURE(v->picture));
+
+	*width = paintable != NULL ? gdk_paintable_get_intrinsic_width(paintable) : 0;
+	*height = paintable != NULL ? gdk_paintable_get_intrinsic_height(paintable) : 0;
+	return *width > 0 && *height > 0;
+}
+
+/* The scale that fits the image into the view, never above 1. */
+static gdouble
+fit_scale(
+	Viewer *v
+){
+	gint iw;
+	gint ih;
+	gint vw = gtk_widget_get_width(v->scroller);
+	gint vh = gtk_widget_get_height(v->scroller);
+
+	if (!image_size(v, &iw, &ih) || vw <= 0 || vh <= 0)
+		return 1.0;
+	return MIN(1.0, MIN((gdouble)vw / iw, (gdouble)vh / ih));
+}
+
+/* The scale the image is drawn at now. */
+static gdouble
+current_scale(
+	Viewer *v
+){
+	return v->fit ? fit_scale(v) : v->scale;
+}
+
+/* Sets the picture and the scroller for the fit or the zoom. */
+static void
+apply(
+	Viewer *v
+){
+	gint iw;
+	gint ih;
+
+	if (v->fit || !image_size(v, &iw, &ih))
+	{
+		gtk_picture_set_content_fit(GTK_PICTURE(v->picture), GTK_CONTENT_FIT_SCALE_DOWN);
+		gtk_widget_set_size_request(v->picture, -1, -1);
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(v->scroller), GTK_POLICY_NEVER, GTK_POLICY_NEVER);
+		gtk_button_set_label(GTK_BUTTON(v->label), "Fit");
+		gtk_widget_remove_css_class(v->scroller, "lattice-viewer-zoomed");
+		return;
+	}
+	{
+		g_autofree gchar *text = g_strdup_printf("%d %%", (gint)(v->scale * 100.0 + 0.5));
+
+		gtk_picture_set_content_fit(GTK_PICTURE(v->picture), GTK_CONTENT_FIT_FILL);
+		gtk_widget_set_size_request(v->picture, MAX(1, (gint)(iw * v->scale + 0.5)),
+		                            MAX(1, (gint)(ih * v->scale + 0.5)));
+		gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(v->scroller), GTK_POLICY_AUTOMATIC,
+		                               GTK_POLICY_AUTOMATIC);
+		gtk_button_set_label(GTK_BUTTON(v->label), text);
+		gtk_widget_add_css_class(v->scroller, "lattice-viewer-zoomed");
+	}
+}
+
+/* Once the picture has its new size: the scroll position waiting for it. */
+static gboolean
+on_tick(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	Viewer *v = user_data;
+	GtkScrolledWindow *scroller = GTK_SCROLLED_WINDOW(widget);
+
+	(void)clock;
+	if (v->pending)
+	{
+		gtk_adjustment_set_value(gtk_scrolled_window_get_hadjustment(scroller), v->pending_h);
+		gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(scroller), v->pending_v);
+		v->pending = FALSE;
+	}
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * zoom_to:
+ *
+ * Draws the image at @scale (clamped: from the fit, or 1 % for a small
+ * fit, up to LATTICE_GTK_VIEWER_MAX_ZOOM), keeping the image point under
+ * (@x, @y) of the view where it is; a scale at or below the fit fits.
+ */
+static void
+zoom_to(
+	Viewer *v,
+	gdouble scale,
+	gdouble x,
+	gdouble y
+){
+	GtkAdjustment *h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(v->scroller));
+	GtkAdjustment *vv = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->scroller));
+	gdouble fit = fit_scale(v);
+	gdouble before = current_scale(v);
+	gdouble ratio;
+	gint iw;
+	gint ih;
+	gint vw = gtk_widget_get_width(v->scroller);
+	gint vh = gtk_widget_get_height(v->scroller);
+	gdouble content_x;
+	gdouble content_y;
+
+	if (!image_size(v, &iw, &ih))
+		return;
+	scale = CLAMP(scale, MIN(fit, 0.01), LATTICE_GTK_VIEWER_MAX_ZOOM);
+	if (scale <= fit * 1.001)
+	{
+		v->fit = TRUE;
+		v->pending = FALSE;
+		apply(v);
+		return;
+	}
+	/* the image point under (x, y): where it is in the scrolled content
+	 * (a picture narrower than the view is centred in it) */
+	content_x = v->fit ? x - MAX(0.0, (vw - iw * before) / 2.0) : gtk_adjustment_get_value(h) + x -
+	                                                                 MAX(0.0, (vw - iw * before) / 2.0);
+	content_y = v->fit ? y - MAX(0.0, (vh - ih * before) / 2.0) : gtk_adjustment_get_value(vv) + y -
+	                                                                 MAX(0.0, (vh - ih * before) / 2.0);
+	ratio = scale / before;
+	v->fit = FALSE;
+	v->scale = scale;
+	apply(v);
+	v->pending = TRUE;
+	v->pending_h = MAX(0.0, content_x * ratio - x);
+	v->pending_v = MAX(0.0, content_y * ratio - y);
+	gtk_widget_add_tick_callback(v->scroller, on_tick, v, NULL);
+}
+
+/* Zooms by @factor around the view's centre. */
+static void
+zoom_by(
+	Viewer *v,
+	gdouble factor
+){
+	zoom_to(v, current_scale(v) * factor, gtk_widget_get_width(v->scroller) / 2.0,
+	        gtk_widget_get_height(v->scroller) / 2.0);
+}
+
+/* Fits the image again. */
+static void
+fit(
+	Viewer *v
+){
+	v->fit = TRUE;
+	v->pending = FALSE;
+	apply(v);
+}
+
+/* ── input ───────────────────────────────────────────────────────────── */
+
+static void
+on_motion(
+	GtkEventControllerMotion *controller,
+	gdouble                   x,
+	gdouble                   y,
+	gpointer                  user_data
+){
+	Viewer *v = user_data;
+
+	(void)controller;
+	v->pointer_x = x;
+	v->pointer_y = y;
+}
+
+/*
+ * on_scroll:
+ *
+ * Ctrl + the wheel zooms around the pointer, one ZOOM_STEP per wheel
+ * step; without Ctrl it scrolls.  Deltas in pixels (touchpads,
+ * high-resolution wheels) count SCROLL_PX_PER_STEP to a step, and one
+ * event never zooms more than a step: a delta read as steps once took
+ * the image from the fit to the 800 % limit in one flick.
+ */
+static gboolean
+on_scroll(
+	GtkEventControllerScroll *controller,
+	gdouble                   dx,
+	gdouble                   dy,
+	gpointer                  user_data
+){
+	Viewer *v = user_data;
+	GdkModifierType state;
+
+	(void)dx;
+	state = gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller));
+	if ((state & GDK_CONTROL_MASK) == 0 || dy == 0.0)
+		return FALSE;
+	zoom_to(v, current_scale(v) * lattice_gtk_viewer_scroll_factor(gtk_event_controller_scroll_get_unit(controller), dy),
+	        v->pointer_x, v->pointer_y);
+	return TRUE;
+}
+
+/**
+ * lattice_gtk_viewer_scroll_factor:
+ * @unit: the scroll's unit (wheel steps, or surface pixels)
+ * @dy: the vertical delta (negative: away from the user, zoom in)
+ *
+ * Returns: the zoom factor for one Ctrl+scroll event: ZOOM_STEP per
+ *   wheel step, SCROLL_PX_PER_STEP pixels to a step, at most one step
+ */
+gdouble
+lattice_gtk_viewer_scroll_factor(
+	GdkScrollUnit unit,
+	gdouble       dy
+){
+	gdouble steps = unit == GDK_SCROLL_UNIT_SURFACE ? dy / SCROLL_PX_PER_STEP : dy;
+
+	return pow(ZOOM_STEP, -CLAMP(steps, -1.0, 1.0));
+}
+
+static void
+on_pinch_begin(
+	GtkGesture       *gesture,
+	GdkEventSequence *sequence,
+	gpointer          user_data
+){
+	Viewer *v = user_data;
+
+	(void)gesture;
+	(void)sequence;
+	v->pinch_scale = current_scale(v);
+}
+
+/* A touchpad or touchscreen pinch: the scale relative to its start. */
+static void
+on_pinch(
+	GtkGestureZoom *gesture,
+	gdouble         scale,
+	gpointer        user_data
+){
+	Viewer *v = user_data;
+	gdouble x = gtk_widget_get_width(v->scroller) / 2.0;
+	gdouble y = gtk_widget_get_height(v->scroller) / 2.0;
+
+	gtk_gesture_get_bounding_box_center(GTK_GESTURE(gesture), &x, &y);
+	zoom_to(v, v->pinch_scale * scale, x, y);
+}
+
+static void
+on_drag_begin(
+	GtkGestureDrag *gesture,
+	gdouble         x,
+	gdouble         y,
+	gpointer        user_data
+){
+	Viewer *v = user_data;
+
+	(void)x;
+	(void)y;
+	if (v->fit)
+	{
+		gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_DENIED);
+		return;
+	}
+	v->drag_h = gtk_adjustment_get_value(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(v->scroller)));
+	v->drag_v = gtk_adjustment_get_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->scroller)));
+	gtk_widget_set_cursor_from_name(v->scroller, "grabbing");
+}
+
+/* Dragging moves the image with the pointer. */
+static void
+on_drag_update(
+	GtkGestureDrag *gesture,
+	gdouble         dx,
+	gdouble         dy,
+	gpointer        user_data
+){
+	Viewer *v = user_data;
+
+	(void)gesture;
+	gtk_adjustment_set_value(gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(v->scroller)), v->drag_h - dx);
+	gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->scroller)), v->drag_v - dy);
+}
+
+static void
+on_drag_end(
+	GtkGestureDrag *gesture,
+	gdouble         dx,
+	gdouble         dy,
+	gpointer        user_data
+){
+	Viewer *v = user_data;
+
+	(void)gesture;
+	(void)dx;
+	(void)dy;
+	gtk_widget_set_cursor_from_name(v->scroller, v->fit ? NULL : "grab");
+}
+
+/* A double click: the fit <-> 100 % (200 % for a small image). */
+static void
+on_click(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	Viewer *v = user_data;
+
+	(void)gesture;
+	if (n_press != 2)
+		return;
+	if (v->fit)
+		zoom_to(v, fit_scale(v) >= 1.0 ? 2.0 : 1.0, x, y);
+	else
+		fit(v);
+}
+
+/* + - 0 1, as in image viewers. */
+static gboolean
+on_key(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	Viewer *v = user_data;
+
+	(void)controller;
+	(void)keycode;
+	if ((state & (GDK_ALT_MASK | GDK_SUPER_MASK)) != 0)
+		return FALSE;
+	switch (keyval)
+	{
+	case GDK_KEY_plus:
+	case GDK_KEY_equal:
+	case GDK_KEY_KP_Add:
+		zoom_by(v, ZOOM_STEP);
+		return TRUE;
+	case GDK_KEY_minus:
+	case GDK_KEY_KP_Subtract:
+		zoom_by(v, 1.0 / ZOOM_STEP);
+		return TRUE;
+	case GDK_KEY_0:
+	case GDK_KEY_KP_0:
+		fit(v);
+		return TRUE;
+	case GDK_KEY_1:
+	case GDK_KEY_KP_1:
+		zoom_by(v, 1.0 / current_scale(v));
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+static void
+on_zoom_in(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	zoom_by(user_data, ZOOM_STEP);
+}
+
+static void
+on_zoom_out(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	zoom_by(user_data, 1.0 / ZOOM_STEP);
+}
+
+static void
+on_fit(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	fit(user_data);
+}
+
+static void
+on_actual(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Viewer *v = user_data;
+
+	(void)button;
+	zoom_by(v, 1.0 / current_scale(v));
+}
+
+/* The original arrived: start fitted. */
+static void
+on_loaded(
+	GtkWidget *picture,
+	gpointer   data
+){
+	(void)picture;
+	fit(data);
+}
+
+/* A flat header button with an icon and a tooltip. */
+static GtkWidget *
+tool(
+	const gchar *icon,
+	const gchar *tip,
+	GCallback    callback,
+	Viewer      *v
+){
+	GtkWidget *button = gtk_button_new_from_icon_name(icon);
+
+	gtk_widget_set_tooltip_text(button, tip);
+	g_signal_connect(button, "clicked", callback, v);
+	return button;
+}
+
+/**
+ * lattice_gtk_media_view:
+ * @self: the backend
+ * @item: an image or sticker row
+ *
+ * The image viewer (see the top of this file), with Save as… in the
+ * header.
+ *
+ * Returns: (transfer none): the dialog
+ */
+AdwDialog *
+lattice_gtk_media_view(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+){
+	AdwDialog *dialog;
+	GtkWidget *view;
+	GtkWidget *header;
+	GtkWidget *save;
+	GtkWidget *zoom;
+	GtkEventController *controller;
+	GtkGesture *gesture;
+	const gchar *name;
+	Viewer *v;
+
+	v = g_new0(Viewer, 1);
+	v->backend = self;
+	v->fit = TRUE;
+	v->scale = 1.0;
+	name = lattice_timeline_item_get_media_filename(item);
+	dialog = adw_dialog_new();
+	adw_dialog_set_title(dialog, name != NULL ? name : "Image");
+	adw_dialog_set_content_width(dialog, 960);
+	adw_dialog_set_content_height(dialog, 720);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-viewer", v, g_free);
+	view = adw_toolbar_view_new();
+	header = adw_header_bar_new();
+
+	save = gtk_button_new_from_icon_name("folder-download-symbolic");
+	gtk_widget_set_tooltip_text(save, "Save as\xe2\x80\xa6");
+	g_object_set_data_full(G_OBJECT(save), "lattice-item", g_object_ref(item), g_object_unref);
+	g_signal_connect_swapped(save, "clicked", G_CALLBACK(lattice_gtk_media_save_clicked), self);
+	adw_header_bar_pack_start(ADW_HEADER_BAR(header), save);
+
+	/* the zoom: out, the level (fits again), in, the image's own size */
+	zoom = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(zoom, "linked");
+	gtk_box_append(GTK_BOX(zoom), tool("zoom-out-symbolic", "Zoom out (-)", G_CALLBACK(on_zoom_out), v));
+	v->label = gtk_button_new_with_label("Fit");
+	gtk_widget_set_tooltip_text(v->label, "Fit to the window (0)");
+	gtk_widget_set_size_request(v->label, 72, -1);
+	g_signal_connect(v->label, "clicked", G_CALLBACK(on_fit), v);
+	gtk_box_append(GTK_BOX(zoom), v->label);
+	gtk_box_append(GTK_BOX(zoom), tool("zoom-in-symbolic", "Zoom in (+, Ctrl+scroll, pinch)", G_CALLBACK(on_zoom_in), v));
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), tool("zoom-original-symbolic", "Actual size (1)",
+	                                                     G_CALLBACK(on_actual), v));
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), zoom);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
+
+	v->picture = gtk_picture_new();
+	gtk_picture_set_can_shrink(GTK_PICTURE(v->picture), TRUE);
+	gtk_widget_set_halign(v->picture, GTK_ALIGN_CENTER);
+	gtk_widget_set_valign(v->picture, GTK_ALIGN_CENTER);
+	v->scroller = gtk_scrolled_window_new();
+	gtk_widget_add_css_class(v->scroller, "lattice-viewer");
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->scroller), v->picture);
+	gtk_widget_set_hexpand(v->scroller, TRUE);
+	gtk_widget_set_vexpand(v->scroller, TRUE);
+
+	/* input on the scroller: Ctrl+wheel and the pointer it zooms
+	 * around, pinch, drag to pan, double click */
+	controller = gtk_event_controller_motion_new();
+	g_signal_connect(controller, "motion", G_CALLBACK(on_motion), v);
+	gtk_widget_add_controller(v->scroller, controller);
+	controller = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+	gtk_event_controller_set_propagation_phase(controller, GTK_PHASE_CAPTURE);
+	g_signal_connect(controller, "scroll", G_CALLBACK(on_scroll), v);
+	gtk_widget_add_controller(v->scroller, controller);
+	gesture = gtk_gesture_zoom_new();
+	g_signal_connect(gesture, "begin", G_CALLBACK(on_pinch_begin), v);
+	g_signal_connect(gesture, "scale-changed", G_CALLBACK(on_pinch), v);
+	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	gesture = gtk_gesture_drag_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_PRIMARY);
+	g_signal_connect(gesture, "drag-begin", G_CALLBACK(on_drag_begin), v);
+	g_signal_connect(gesture, "drag-update", G_CALLBACK(on_drag_update), v);
+	g_signal_connect(gesture, "drag-end", G_CALLBACK(on_drag_end), v);
+	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	gesture = gtk_gesture_click_new();
+	g_signal_connect(gesture, "pressed", G_CALLBACK(on_click), v);
+	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	controller = gtk_event_controller_key_new();
+	g_signal_connect(controller, "key-pressed", G_CALLBACK(on_key), v);
+	gtk_widget_add_controller(GTK_WIDGET(dialog), controller);
+
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), v->scroller);
+	adw_dialog_set_child(dialog, view);
+	apply(v);
+	lattice_gtk_media_load_original(self, v->picture, lattice_timeline_item_get_media_mxc(item), on_loaded, v);
+	adw_dialog_present(dialog, self->window);
+	return dialog;
+}
+
+/* ── for make gui-smoke ──────────────────────────────────────────────── */
+
+/**
+ * lattice_gtk_viewer_describe:
+ * @dialog: a dialog from lattice_gtk_media_view()
+ *
+ * Returns: (transfer full): "loaded WxH, fit|N %, pannable yes|no"
+ */
+gchar *
+lattice_gtk_viewer_describe(
+	AdwDialog *dialog
+){
+	Viewer *v = g_object_get_data(G_OBJECT(dialog), "lattice-viewer");
+	GtkAdjustment *h;
+	GtkAdjustment *vv;
+	gboolean pannable;
+	gint iw;
+	gint ih;
+
+	if (v == NULL || !image_size(v, &iw, &ih))
+		return g_strdup("not loaded");
+	h = gtk_scrolled_window_get_hadjustment(GTK_SCROLLED_WINDOW(v->scroller));
+	vv = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(v->scroller));
+	pannable = gtk_adjustment_get_upper(h) > gtk_adjustment_get_page_size(h) + 1.0 ||
+	           gtk_adjustment_get_upper(vv) > gtk_adjustment_get_page_size(vv) + 1.0;
+	if (v->fit)
+		return g_strdup_printf("loaded %dx%d, fit, pannable %s", iw, ih, pannable ? "yes" : "no");
+	return g_strdup_printf("loaded %dx%d, %d %%, pannable %s", iw, ih, (gint)(v->scale * 100.0 + 0.5),
+	                       pannable ? "yes" : "no");
+}
+
+/**
+ * lattice_gtk_viewer_zoom:
+ * @dialog: a dialog from lattice_gtk_media_view()
+ * @factor: the zoom, relative to now (<= 0 fits)
+ *
+ * What + and - do (around the view's centre).
+ */
+void
+lattice_gtk_viewer_zoom(
+	AdwDialog *dialog,
+	gdouble    factor
+){
+	Viewer *v = g_object_get_data(G_OBJECT(dialog), "lattice-viewer");
+
+	if (v == NULL)
+		return;
+	if (factor <= 0.0)
+		fit(v);
+	else
+		zoom_by(v, factor);
+}

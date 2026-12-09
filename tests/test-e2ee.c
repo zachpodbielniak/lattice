@@ -729,6 +729,23 @@ test_sas(void)
 	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(bob->security, TH_ALICE)) == 1);
 	g_signal_connect(bob->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
 
+	/* bob writes before anyone is verified: alice shows "unverified
+	 * session" on it, until the verification below */
+	{
+		g_autoptr(LatticeChatController) early = party_controller(bob, E2_ROOM);
+
+		if (!lattice_chat_controller_send_text(early, "before the verification", NULL, &error))
+		{
+			g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+			g_clear_error(&error);
+			lattice_chat_controller_accept_unverified(early);
+			g_assert_true(lattice_chat_controller_send_text(early, "before the verification", NULL, &error));
+		}
+		g_assert_no_error(error);
+		TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "before the verification")) != NULL);
+		g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNVERIFIED);
+	}
+
 	/* alice asks bob's session */
 	outgoing = lattice_security_center_verify_device(alice->security, TH_BOB, "BOB2", &error);
 	g_assert_no_error(error);
@@ -776,6 +793,14 @@ test_sas(void)
 	g_clear_pointer(&status, g_free);
 	status = lattice_verification_session_dup_status_text(outgoing);
 	g_assert_nonnull(strstr(status, "Verified"));
+	/* alice holds no cross-signing keys here: the text says the
+	 * verification stays on this session */
+	g_assert_nonnull(strstr(status, "Verified on this session"));
+	g_assert_nonnull(strstr(status, "cross-signing keys"));
+	/* the message from before the verification is verified now too: its
+	 * verdict follows trust, it is not kept from when it was decrypted */
+	TH_WAIT_UNTIL((item = find_body(alice, E2_ROOM, "before the verification")) != NULL &&
+	              lattice_timeline_item_get_verification(item) == LATTICE_VERIFICATION_VERIFIED);
 	/* finished sessions leave the list */
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_security_center_get_sessions(alice->security)), ==, 0);
 

@@ -223,49 +223,70 @@ lattice_gtk_media_auto_ok(
 
 /* ── the viewer ──────────────────────────────────────────────────────── */
 
+/* An original on its way to the viewer. */
+typedef struct
+{
+	GWeakRef  target;
+	void    (*done)(GtkWidget *picture, gpointer data);
+	gpointer  data;
+} Original;
+
+static void
+on_original(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Original *load = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autoptr(GtkWidget) target = g_weak_ref_get(&load->target);
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	if (bytes != NULL)
+		texture = texture_from(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, &error);
+	if (texture != NULL && target != NULL)
+	{
+		gtk_picture_set_paintable(GTK_PICTURE(target), GDK_PAINTABLE(texture));
+		if (load->done != NULL)
+			load->done(target, load->data);
+	}
+	else if (error != NULL)
+		g_debug("media original: %s", error->message);
+	g_weak_ref_clear(&load->target);
+	g_free(load);
+}
+
 /**
- * lattice_gtk_media_view:
+ * lattice_gtk_media_load_original:
  * @self: the backend
- * @item: an image or sticker row
+ * @picture: a GtkPicture
+ * @mxc: the media
+ * @done: (nullable) (scope async): called once the image is shown
+ * @data: for @done
  *
- * A dialog with the image, decoded at most 1600 px wide, scaled down to
- * the dialog (never up).
+ * The original image (not a server thumbnail), decoded at most
+ * LATTICE_GTK_VIEWER_MAX_PX on a side, for the viewer, where it is
+ * zoomed.  Not cached: one is large, and the viewer is closed soon.
  */
 void
-lattice_gtk_media_view(
-	LatticeGtkBackend   *self,
-	LatticeTimelineItem *item
+lattice_gtk_media_load_original(
+	LatticeGtkBackend *self,
+	GtkWidget         *picture,
+	const gchar       *mxc,
+	void             (*done)(GtkWidget *picture, gpointer data),
+	gpointer           data
 ){
-	AdwDialog *dialog;
-	GtkWidget *view;
-	GtkWidget *header;
-	GtkWidget *picture;
-	GtkWidget *save;
-	const gchar *name;
+	Original *load;
 
-	name = lattice_timeline_item_get_media_filename(item);
-	dialog = adw_dialog_new();
-	adw_dialog_set_title(dialog, name != NULL ? name : "Image");
-	adw_dialog_set_content_width(dialog, 960);
-	adw_dialog_set_content_height(dialog, 720);
-	view = adw_toolbar_view_new();
-	header = adw_header_bar_new();
-	save = gtk_button_new_from_icon_name("folder-download-symbolic");
-	gtk_widget_set_tooltip_text(save, "Save as\xe2\x80\xa6");
-	g_object_set_data_full(G_OBJECT(save), "lattice-item", g_object_ref(item), g_object_unref);
-	g_signal_connect_swapped(save, "clicked", G_CALLBACK(lattice_gtk_media_save_clicked), self);
-	adw_header_bar_pack_start(ADW_HEADER_BAR(header), save);
-	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), header);
-	picture = gtk_picture_new();
-	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_SCALE_DOWN);
-	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-	gtk_widget_set_margin_start(picture, 12);
-	gtk_widget_set_margin_end(picture, 12);
-	gtk_widget_set_margin_bottom(picture, 12);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), picture);
-	adw_dialog_set_child(dialog, view);
-	load_into(self, G_OBJECT(picture), lattice_timeline_item_get_media_mxc(item), 1600, 1600, FALSE);
-	adw_dialog_present(dialog, self->window);
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || self->app == NULL)
+		return;
+	load = g_new0(Original, 1);
+	g_weak_ref_init(&load->target, picture);
+	load->done = done;
+	load->data = data;
+	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_original, load);
 }
 
 /* ── saving ──────────────────────────────────────────────────────────── */
@@ -387,78 +408,6 @@ lattice_gtk_media_save_clicked(
 
 	if (item != NULL)
 		lattice_gtk_media_save(self, item);
-}
-
-/* ── playback ────────────────────────────────────────────────────────── */
-
-static void
-on_play_bytes(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	GtkWidget *video;
-	g_autoptr(GBytes) bytes = NULL;
-	g_autoptr(GError) error = NULL;
-	g_autoptr(GInputStream) stream = NULL;
-	g_autoptr(GtkMediaStream) media = NULL;
-	LatticeGtkBackend *self;
-
-	video = user_data;
-	self = g_object_get_data(G_OBJECT(video), "lattice-backend");
-	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
-	if (bytes == NULL)
-	{
-		if (self != NULL)
-			lattice_gtk_toast(self, error->message);
-		g_object_unref(video);
-		return;
-	}
-	stream = g_memory_input_stream_new_from_bytes(bytes);
-	media = gtk_media_file_new_for_input_stream(stream);
-	gtk_video_set_media_stream(GTK_VIDEO(video), media);
-	gtk_media_stream_play(media);
-	g_object_unref(video);
-}
-
-/**
- * lattice_gtk_media_play:
- * @self: the backend
- * @item: an audio or video row
- *
- * Plays the media in a small dialog through GtkMediaFile (GStreamer when
- * GTK was built with it; otherwise GTK shows that it cannot play).  The
- * download respects `media.auto_download_max_mb` only for automatic
- * loads; this is the user's click.
- */
-void
-lattice_gtk_media_play(
-	LatticeGtkBackend   *self,
-	LatticeTimelineItem *item
-){
-	AdwDialog *dialog;
-	GtkWidget *view;
-	GtkWidget *video;
-	gboolean audio;
-
-	if (lattice_timeline_item_get_media_mxc(item) == NULL)
-		return;
-	audio = lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO;
-	dialog = adw_dialog_new();
-	adw_dialog_set_title(dialog, lattice_timeline_item_get_media_filename(item) != NULL
-	                     ? lattice_timeline_item_get_media_filename(item) : (audio ? "Audio" : "Video"));
-	adw_dialog_set_content_width(dialog, audio ? 420 : 800);
-	adw_dialog_set_content_height(dialog, audio ? 160 : 560);
-	view = adw_toolbar_view_new();
-	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(view), adw_header_bar_new());
-	video = gtk_video_new();
-	gtk_video_set_autoplay(GTK_VIDEO(video), TRUE);
-	g_object_set_data(G_OBJECT(video), "lattice-backend", self);
-	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), video);
-	adw_dialog_set_child(dialog, view);
-	adw_dialog_present(dialog, self->window);
-	lattice_app_download_media_async(self->app, lattice_timeline_item_get_media_mxc(item), 0, 0, NULL, on_play_bytes,
-	                                 g_object_ref(video));
 }
 
 /**

@@ -40,6 +40,7 @@ struct _LatticeVerificationSession
 	gchar                     *title;
 	gchar                     *cancel_reason;
 	gboolean                   incoming;
+	gboolean                   local_only;  /* verifying someone else stays on this session */
 	gulong                     state_id;
 
 	/* the demo session */
@@ -554,13 +555,41 @@ lattice_verification_session_dup_status_text(
 	case LATTICE_VERIFICATION_STATE_RECIPROCATED:
 		return g_strdup("The other session scanned your code. Confirm only if it reported success.");
 	case LATTICE_VERIFICATION_STATE_DONE:
-		return own ? g_strdup("Verified. This session and your other session trust each other.")
-		           : g_strdup_printf("Verified. Messages from %s are now marked as trusted.", self->other_name);
+		if (own)
+			return g_strdup("Verified. This session and your other session trust each other.");
+		/* without the user-signing key the verification is not
+		 * published: the other side and your other sessions do not
+		 * learn of it from here */
+		if (self->local_only)
+			return g_strdup_printf("Verified on this session: messages from %s are marked as trusted here. This "
+			                       "session does not hold your cross-signing keys, so the verification is not "
+			                       "shared with your other sessions; verify this session with one of them, or "
+			                       "enter your recovery key, then verify %s again. %s verifies you on their "
+			                       "side on their own.", self->other_name, self->other_name, self->other_name);
+		return g_strdup_printf("Verified. Messages from %s are now marked as trusted. %s verifies you on their "
+		                       "side on their own.", self->other_name, self->other_name);
 	case LATTICE_VERIFICATION_STATE_CANCELLED:
 	default:
 		return g_strdup_printf("Verification cancelled: %s.",
 		                       self->cancel_reason != NULL ? self->cancel_reason : "it was cancelled");
 	}
+}
+
+/*
+ * lattice_verification_session_set_can_publish_internal:
+ *
+ * Whether this session holds the cross-signing keys, so that verifying
+ * another user is signed and published (the security center knows).
+ * Without them the verification stays on this session, and the "done"
+ * text says so.
+ */
+void
+lattice_verification_session_set_can_publish_internal(
+	LatticeVerificationSession *self,
+	gboolean                    can_publish
+){
+	g_return_if_fail(LATTICE_IS_VERIFICATION_SESSION(self));
+	self->local_only = !can_publish;
 }
 
 /**

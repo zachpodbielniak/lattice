@@ -394,6 +394,87 @@ on_selected(
 		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);
 }
 
+/* The open room's composer takes the keyboard, once the selection has
+ * opened the room (an idle: the click or Enter selects first). */
+static gboolean
+focus_composer_idle(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->chat != NULL && self->chat->room_id != NULL)
+		lattice_gtk_composer_focus(self->chat);
+	return G_SOURCE_REMOVE;
+}
+
+/* Whether @widget is part of a room's row (lattice-room-row): itself or
+ * an ancestor, or the list's row widget whose child it is (a click in
+ * the row's padding). */
+static gboolean
+is_room_row(
+	GtkWidget *widget
+){
+	GtkWidget *w;
+
+	for (w = widget; w != NULL; w = gtk_widget_get_parent(w))
+		if (gtk_widget_has_css_class(w, "lattice-room-row"))
+			return TRUE;
+	return widget != NULL && gtk_widget_get_first_child(widget) != NULL &&
+	       gtk_widget_has_css_class(gtk_widget_get_first_child(widget), "lattice-room-row");
+}
+
+/*
+ * on_room_list_event:
+ *
+ * A room chosen with the pointer (the primary button released on a
+ * room's row, the open one included): type at once, without reaching
+ * for the composer.  A group header, or anything else, leaves the
+ * focus.  The event goes on to the list either way.
+ */
+static gboolean
+on_room_list_event(
+	GtkEventControllerLegacy *controller,
+	GdkEvent                 *event,
+	gpointer                  user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *view = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+	GtkNative *native;
+	graphene_point_t at;
+	graphene_point_t in_view;
+	gdouble x;
+	gdouble y;
+	gdouble nx;
+	gdouble ny;
+
+	if (gdk_event_get_event_type(event) != GDK_BUTTON_RELEASE ||
+	    gdk_button_event_get_button(event) != GDK_BUTTON_PRIMARY || !gdk_event_get_position(event, &x, &y))
+		return FALSE;
+	/* the event's surface position, in the list's coordinates */
+	native = gtk_widget_get_native(view);
+	if (native == NULL)
+		return FALSE;
+	gtk_native_get_surface_transform(native, &nx, &ny);
+	at = GRAPHENE_POINT_INIT((float)(x - nx), (float)(y - ny));
+	if (!gtk_widget_compute_point(GTK_WIDGET(native), view, &at, &in_view))
+		return FALSE;
+	if (is_room_row(gtk_widget_pick(view, in_view.x, in_view.y, GTK_PICK_DEFAULT)))
+		g_idle_add(focus_composer_idle, self);
+	return FALSE;
+}
+
+/* Enter on a room in the list: the same. */
+static void
+on_room_activated(
+	GtkListView *view,
+	guint        position,
+	gpointer     user_data
+){
+	(void)view;
+	(void)position;
+	g_idle_add(focus_composer_idle, user_data);
+}
+
 /*
  * on_rooms_changed:
  *
@@ -874,6 +955,18 @@ lattice_gtk_sidebar_new(
 	self->room_view = GTK_LIST_VIEW(gtk_list_view_new(g_object_ref(GTK_SELECTION_MODEL(self->room_selection)),
 	                                                  g_object_ref(factory)));
 	gtk_widget_add_css_class(GTK_WIDGET(self->room_view), "navigation-sidebar");
+	{
+		/* choosing a room (a click, Enter) puts the cursor in its
+		 * composer; arrow keys only move through the list */
+		GtkEventController *events = gtk_event_controller_legacy_new();
+
+		/* capture: it sees the release before the rows' own gestures,
+		 * which claim the click; it never claims anything itself */
+		gtk_event_controller_set_propagation_phase(events, GTK_PHASE_CAPTURE);
+		g_signal_connect(events, "event", G_CALLBACK(on_room_list_event), self);
+		gtk_widget_add_controller(GTK_WIDGET(self->room_view), events);
+		g_signal_connect(self->room_view, "activate", G_CALLBACK(on_room_activated), self);
+	}
 	{
 		/* the groups' headers (lattice-gtk-room-groups.c) */
 		g_autoptr(GtkListItemFactory) headers = lattice_gtk_room_groups_header_factory(self);

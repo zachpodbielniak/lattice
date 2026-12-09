@@ -738,6 +738,25 @@ add_event(
 	if (!at_start && data->txn_id != NULL)
 	{
 		item = g_hash_table_lookup(self->by_txn, data->txn_id);
+		if (item != NULL && lattice_timeline_item_get_event_id(item) == NULL && data->event_id != NULL &&
+		    g_hash_table_lookup(self->by_id, data->event_id) != NULL)
+		{
+			/*
+			 * The server's copy is here already, as its own row: it
+			 * came before the send's answer and without the
+			 * transaction id (servers give it only to the session
+			 * that sent it, and a refreshed access token can count as
+			 * another).  The echo goes; the row that is there stays
+			 * (reloaded), so the message shows once.
+			 */
+			unregister_reply(self, item);
+			g_hash_table_remove(self->dirty, item);
+			g_hash_table_remove(self->by_txn, data->txn_id);
+			g_ptr_array_remove(self->events, item);
+			lattice_timeline_model_replace_event(self, data);
+			rebuild(self);
+			return;
+		}
 		if (item != NULL && lattice_timeline_item_get_event_id(item) == NULL)
 		{
 			lattice_timeline_item_load(item, data, self->own_user_id, code_font(self));

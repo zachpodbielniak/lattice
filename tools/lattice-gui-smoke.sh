@@ -274,6 +274,60 @@ EDITOR
 	fi
 	grep '^gui-smoke: receipt column width' "${receipts_log}"
 
+	# the image viewer: the original opens fitted, zooms 4x (and can be
+	# panned then), fits again
+	local viewer_log="${build}/gui-smoke-viewer.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_VIEWER=1 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-viewer.png")" \
+		"${build}/lattice" --demo --backend gtk > "${viewer_log}" 2>&1 || { tail -20 "${viewer_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: viewer opened: loaded [0-9]+x[0-9]+, fit, pannable no$' "${viewer_log}" ||
+		! grep -qE '^gui-smoke: viewer zoomed: loaded [0-9]+x[0-9]+, 400 %, pannable yes$' "${viewer_log}" ||
+		! grep -qE '^gui-smoke: viewer fitted again: loaded [0-9]+x[0-9]+, fit, pannable no$' "${viewer_log}" ||
+		! grep -qE '^gui-smoke: viewer ctrl\+scroll: wheel notch x1\.25, 400 px flick x1\.25, 20 px x1\.09$' "${viewer_log}"
+	then
+		grep '^gui-smoke:' "${viewer_log}" >&2
+		echo 'gui-smoke: the image viewer does not zoom and pan as it should' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: viewer' "${viewer_log}"
+
+	# choosing a room (Enter on its row; a click takes the same path)
+	# puts the cursor in its composer
+	local focus_log="${build}/gui-smoke-focus.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_FOCUS=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-focus.png")" \
+		"${build}/lattice" --demo --backend gtk > "${focus_log}" 2>&1 || { tail -20 "${focus_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: room chosen: !weekend:lattice.demo, composer focused: yes' "${focus_log}"
+	then
+		grep '^gui-smoke:' "${focus_log}" >&2
+		echo 'gui-smoke: choosing a room does not put the cursor in its composer' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: room chosen' "${focus_log}"
+
+	# the video player: a fullscreen button, volume control, the stream
+	# moves into fullscreen and back
+	local player_log="${build}/gui-smoke-player.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_PLAYER=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-player.png")" \
+		"${build}/lattice" --demo --backend gtk > "${player_log}" 2>&1 || { tail -20 "${player_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: player opened: fullscreen button yes, in fullscreen no, stream in dialog, volume control yes$' "${player_log}" ||
+		! grep -q '^gui-smoke: player fullscreen: fullscreen button yes, in fullscreen yes, stream in fullscreen$' "${player_log}" ||
+		! grep -q '^gui-smoke: player back: fullscreen button yes, in fullscreen no, stream in dialog$' "${player_log}"
+	then
+		grep '^gui-smoke:' "${player_log}" >&2
+		echo 'gui-smoke: the video player lacks fullscreen or volume' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: player' "${player_log}"
+
 	# a signed-in start: an empty list, nothing selected, then rooms
 	# arriving in batches and moving as a first sync lists them; nobody
 	# scrolled, so the list must still show its top (it used to follow

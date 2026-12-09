@@ -45,6 +45,12 @@ lattice_verification_session_new_internal(
 	const gchar               *other_name
 );
 
+G_GNUC_INTERNAL void
+lattice_verification_session_set_can_publish_internal(
+	LatticeVerificationSession *self,
+	gboolean                    can_publish
+);
+
 G_GNUC_INTERNAL LatticeVerificationSession *
 lattice_verification_session_new_demo_internal(
 	const gchar              *own_user_id,
