@@ -475,3 +475,16 @@ lattice_gtk_threads_screenshot(
 	 * 0 and GTK warns about negative allocations */
 	g_timeout_add(300, screenshot_open, self);
 }
+
+/*
+ * lattice_gtk_threads_follow_pane:
+ *
+ * Another pane took the focus (lattice-gtk-tiles.c): the threads pane
+ * shows the threads of its room.
+ */
+void
+lattice_gtk_threads_follow_pane(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_threads_room_changed(self, self->chat != NULL ? self->chat->room_id : NULL);
+}

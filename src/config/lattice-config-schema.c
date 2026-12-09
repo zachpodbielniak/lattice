@@ -51,6 +51,9 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.zoom", I, NF, "100", NULL, 50, 300, NULL,
 	  "Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages "
 	  "(Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100)." },
+	{ "ui.tile_layout", E, NF, "columns", "columns|rows|grid|main", 0, 0, NULL,
+	  "How rooms opened side by side are tiled (GTK): columns, rows, a grid, or one main pane with the rest "
+	  "stacked beside it (Ctrl+Alt+L for the next)." },
 	{ "ui.chat_fill", I, NF, "90", NULL, 40, 100, NULL,
 	  "With ui.chat_width 0: how much of the conversation's width the message column takes, in percent (GTK)." },
 	{ "ui.message_spacing", I, NF, "12", NULL, 0, 64, NULL,

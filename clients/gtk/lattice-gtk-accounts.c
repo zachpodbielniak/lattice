@@ -264,8 +264,9 @@ lattice_gtk_window_shows_room(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
 ){
-	return self->window != NULL && gtk_window_is_active(GTK_WINDOW(self->window)) && self->chat != NULL &&
-	       room_id != NULL && g_strcmp0(self->chat->room_id, room_id) == 0;
+	/* any pane showing it (lattice-gtk-tiles.c) */
+	return self->window != NULL && gtk_window_is_active(GTK_WINDOW(self->window)) && room_id != NULL &&
+	       lattice_gtk_tiles_find(self, room_id) != NULL;
 }
 
 static void
@@ -278,8 +279,8 @@ on_typing_changed(
 
 	(void)account;
 	self = user_data;
-	if (self->chat != NULL && g_strcmp0(self->chat->room_id, room_id) == 0)
-		lattice_gtk_chat_update_subtitle(self->chat);
+	if (lattice_gtk_tiles_find(self, room_id) != NULL)
+		lattice_gtk_chat_update_subtitle(lattice_gtk_tiles_find(self, room_id));
 }
 
 static void
@@ -359,7 +360,7 @@ on_rooms_changed(
 	lattice_gtk_media_clear(self);
 	lattice_gtk_sidebar_bind(self);
 	lattice_gtk_accounts_refresh(self);
-	lattice_gtk_chat_update_welcome(self->chat);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_update_welcome);
 }
 
 static void

@@ -303,6 +303,24 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: zoom' "${zoom_log}"
+
+	# tiles: Alice and Matrix HQ open beside the showcase, Alice again only
+	# takes the focus, the grid puts the window's buttons on the top-right
+	# pane, closing Matrix HQ keeps the focus on Alice
+	local tiles_log="${build}/gui-smoke-tiles.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_TILES=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-tiles.png")" \
+		"${build}/lattice" --demo --backend gtk > "${tiles_log}" 2>&1 || { tail -20 "${tiles_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: panes !lattice-dev:lattice.demo, \*!dm-alice:lattice.demo, !hq:matrix.org; window buttons on pane 1$' "${tiles_log}" ||
+		! grep -q '^gui-smoke: after closing one, panes !lattice-dev:lattice.demo, \*!dm-alice:lattice.demo$' "${tiles_log}"
+	then
+		grep '^gui-smoke:' "${tiles_log}" >&2
+		echo 'gui-smoke: rooms side by side do not tile as they should' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (panes|after closing)' "${tiles_log}"
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 

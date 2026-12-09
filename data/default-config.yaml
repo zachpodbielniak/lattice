@@ -47,6 +47,10 @@ ui:
   # type: integer 50..300, default: 100
   zoom: 100
 
+  # How rooms opened side by side are tiled (GTK): columns, rows, a grid, or one main pane with the rest stacked beside it (Ctrl+Alt+L for the next).
+  # one of: columns|rows|grid|main, default: columns
+  tile_layout: columns
+
   # With ui.chat_width 0: how much of the conversation's width the message column takes, in percent (GTK).
   # type: integer 40..100, default: 90
   chat_fill: 90

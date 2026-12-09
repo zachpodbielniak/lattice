@@ -51,6 +51,7 @@ G_BEGIN_DECLS
 
 /* Transcript geometry, in pixels. */
 #define LATTICE_GTK_AVATAR      (36)
+#define LATTICE_GTK_MAX_PANES   (6)
 #define LATTICE_GTK_GUTTER      (LATTICE_GTK_AVATAR + 12)
 #define LATTICE_GTK_ROW_MARGIN  (16)
 #define LATTICE_GTK_RUN_SPACING (14)
@@ -95,6 +96,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *room_search;
 	GtkListView         *room_view;
 	GListModel                *room_sections;   /* the rooms as a GtkSectionModel (group headers) */
+	GPtrArray                 *panes;           /* LatticeGtkChat: the tiled panes, self->chat focused (lattice-gtk-tiles.c) */
+	GtkWidget                 *tiles;           /* AdwBin: the conversation area */
+	guint                      equalize_id;     /* idle sharing the splits evenly */
 	gint                       zoom;            /* ui.zoom, percent (lattice-gtk-zoom.c) */
 	gint                       base_dpi;        /* the desktop's gtk-xft-dpi, before the zoom */
 	GtkCssProvider            *zoom_css;        /* icon sizes at the zoom */
@@ -148,6 +152,8 @@ struct _LatticeGtkChat
 	LatticeGtkBackend         *backend;
 
 	GtkWidget                 *root;            /* AdwToolbarView */
+	GtkWidget                 *header;          /* AdwHeaderBar: window buttons only on the top corners */
+	GtkWidget                 *pane_close;      /* close this pane (with two or more) */
 	GtkWidget                 *stack;           /* "empty" | "room" */
 	GtkWidget                 *welcome;
 	GtkWidget                 *welcome_actions; /* "Sign in", "Try the offline demo": without an account */
@@ -522,6 +528,68 @@ lattice_gtk_zoom_px(
 
 void
 lattice_gtk_zoom_init(
+	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_tiles_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_tiles_free(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_tiles_relayout(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_tiles_focus(
+	LatticeGtkBackend *self,
+	LatticeGtkChat    *chat
+);
+
+LatticeGtkChat *
+lattice_gtk_tiles_open(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	LatticeGtkChat    *after
+);
+
+void
+lattice_gtk_tiles_close(
+	LatticeGtkBackend *self,
+	LatticeGtkChat    *chat
+);
+
+LatticeGtkChat *
+lattice_gtk_tiles_find(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_gtk_tiles_drop_gone(
+	LatticeGtkBackend    *self,
+	LatticeRoomListModel *rooms
+);
+
+void
+lattice_gtk_tiles_foreach(
+	LatticeGtkBackend *self,
+	void             (*func)(LatticeGtkChat *chat)
+);
+
+void
+lattice_gtk_sidebar_follow_open_room(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_follow_pane(
 	LatticeGtkBackend *self
 );
 

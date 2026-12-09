@@ -30,6 +30,9 @@ User interface settings shared by every backend.
 - =ui.zoom= :: Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages (Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100).
   - Type: integer 50..300; default =100=
 
+- =ui.tile_layout= :: How rooms opened side by side are tiled (GTK): columns, rows, a grid, or one main pane with the rest stacked beside it (Ctrl+Alt+L for the next).
+  - One of =columns|rows|grid|main=; default =columns=
+
 - =ui.chat_fill= :: With ui.chat_width 0: how much of the conversation's width the message column takes, in percent (GTK).
   - Type: integer 40..100; default =90=
 

@@ -951,7 +951,9 @@ lattice_gtk_chat_open_room(
 	/* the room_opened hook and the read marker */
 	lattice_app_open_room(app, room_id);
 	/* the threads pane follows the open room */
-	lattice_gtk_threads_room_changed(chat->backend, room_id);
+	/* the threads pane follows the focused pane only (lattice-gtk-tiles.c) */
+	if (chat == chat->backend->chat)
+		lattice_gtk_threads_room_changed(chat->backend, room_id);
 }
 
 /*
@@ -1251,6 +1253,7 @@ chat_build(
 
 	chat->root = adw_toolbar_view_new();
 	header = adw_header_bar_new();
+	chat->header = header;
 	chat->title = ADW_WINDOW_TITLE(adw_window_title_new("lattice", NULL));
 	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), GTK_WIDGET(chat->title));
 	chat->sidebar_button = gtk_button_new_from_icon_name("sidebar-show-symbolic");
@@ -1292,6 +1295,12 @@ chat_build(
 	}
 	else
 	{
+		/* with two panes or more: close this one (lattice-gtk-tiles.c) */
+		chat->pane_close = gtk_button_new_from_icon_name("window-close-symbolic");
+		gtk_widget_set_tooltip_text(chat->pane_close, "Close this pane (Ctrl+Shift+W)");
+		gtk_widget_add_css_class(chat->pane_close, "flat");
+		gtk_widget_set_visible(chat->pane_close, FALSE);
+		adw_header_bar_pack_start(ADW_HEADER_BAR(header), chat->pane_close);
 		lattice_gtk_call_header_buttons(chat, header);
 		chat->threads_button = gtk_button_new_from_icon_name("mail-reply-all-symbolic");
 		gtk_widget_set_tooltip_text(chat->threads_button, "Threads");

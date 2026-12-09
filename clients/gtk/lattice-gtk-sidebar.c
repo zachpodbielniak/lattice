@@ -87,6 +87,23 @@ on_read_menu_activate(
 		gtk_popover_popdown(GTK_POPOVER(popover));
 }
 
+/* "Open in new pane": the room beside the focused one. */
+static void
+on_open_in_pane(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *anchor = g_object_get_data(G_OBJECT(button), "lattice-anchor");
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	g_autofree gchar *room_id = g_strdup(g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
+
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	if (room_id != NULL)
+		lattice_gtk_tiles_open(self, room_id, self->chat);
+}
+
 /* Right-click (or a long press): the menu, at the pointer. */
 static void
 read_menu_show(
@@ -115,9 +132,20 @@ read_menu_show(
 	g_object_set_data(G_OBJECT(button), "lattice-anchor", anchor);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_read_menu_activate), self);
 	gtk_box_append(GTK_BOX(box), button);
-	/* a room's menu also moves it between groups (lattice-gtk-room-groups.c) */
+	/* a room's menu opens it beside the others (lattice-gtk-tiles.c) and
+	 * moves it between groups (lattice-gtk-room-groups.c) */
 	if (mode == READ_MENU_ROOM)
+	{
+		GtkWidget *open = gtk_button_new_with_label("Open in new pane");
+
+		gtk_widget_add_css_class(open, "flat");
+		if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(open))))
+			gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(open))), 0.0f);
+		g_object_set_data(G_OBJECT(open), "lattice-anchor", anchor);
+		g_signal_connect(open, "clicked", G_CALLBACK(on_open_in_pane), self);
+		gtk_box_append(GTK_BOX(box), open);
 		lattice_gtk_room_groups_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
+	}
 	gtk_popover_set_child(GTK_POPOVER(popover), box);
 	gtk_widget_set_parent(popover, anchor);
 	g_signal_connect(popover, "closed", G_CALLBACK(on_read_menu_closed), NULL);
@@ -392,14 +420,10 @@ on_rooms_changed(
 	/* a room joined or created on request opens once it is listed */
 	if (self->pending_room != NULL && lattice_gtk_sidebar_select_room(self, self->pending_room))
 		g_clear_pointer(&self->pending_room, g_free);
+	/* rooms left or forgotten: their panes close (lattice-gtk-tiles.c) */
+	lattice_gtk_tiles_drop_gone(self, self->rooms);
 	if (self->chat->room_id == NULL)
 		return;
-	/* the open room was left or forgotten: close it */
-	if (lattice_room_list_model_lookup(self->rooms, self->chat->room_id) == NULL)
-	{
-		lattice_gtk_chat_open_room(self->chat, NULL);
-		return;
-	}
 	lattice_gtk_invite_bar_update(self->chat);
 	for (i = 0; i < g_list_model_get_n_items(model); i++)
 	{
@@ -759,14 +783,11 @@ lattice_gtk_sidebar_bind(
 	lattice_gtk_sidebar_update_status(self);
 	lattice_gtk_spaces_bind(self);
 
-	/* the open room belongs to the previous list: close it if it is gone */
+	/* the open rooms belong to the previous list: their panes close if
+	 * they are gone (another account) */
+	lattice_gtk_tiles_drop_gone(self, rooms);
 	if (self->chat != NULL && self->chat->room_id != NULL)
-	{
-		if (lattice_room_list_model_lookup(rooms, self->chat->room_id) == NULL)
-			lattice_gtk_chat_open_room(self->chat, NULL);
-		else
-			on_rooms_changed(G_LIST_MODEL(rooms), 0, 0, 0, self);
-	}
+		on_rooms_changed(G_LIST_MODEL(rooms), 0, 0, 0, self);
 }
 
 /*
@@ -793,6 +814,17 @@ lattice_gtk_sidebar_new(
 	self->sidebar_title = adw_window_title_new("lattice", NULL);
 	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), self->sidebar_title);
 	menu = g_menu_new();
+	{
+		/* side-by-side rooms (lattice-gtk-tiles.c) */
+		g_autoptr(GMenu) layout = g_menu_new();
+
+		g_menu_append(layout, "Columns", "app.tile-layout::columns");
+		g_menu_append(layout, "Rows", "app.tile-layout::rows");
+		g_menu_append(layout, "Grid", "app.tile-layout::grid");
+		g_menu_append(layout, "Main and stack", "app.tile-layout::main");
+		g_menu_append(layout, "Close pane", "app.pane-close");
+		g_menu_append_submenu(menu, "Layout", G_MENU_MODEL(layout));
+	}
 	g_menu_append(menu, "Preferences", "app.preferences");
 	g_menu_append(menu, "Security & Privacy", "app.security");
 	g_menu_append(menu, "Keyboard Shortcuts", "app.shortcuts");
@@ -875,4 +907,35 @@ lattice_gtk_sidebar_new(
 		adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), row);
 	}
 	return toolbar;
+}
+
+/*
+ * lattice_gtk_sidebar_follow_open_room:
+ *
+ * The focused pane changed (lattice-gtk-tiles.c): the room list selects
+ * its room without opening anything, or nothing for an empty pane.
+ */
+void
+lattice_gtk_sidebar_follow_open_room(
+	LatticeGtkBackend *self
+){
+	GListModel *model;
+	guint i;
+
+	if (self->room_selection == NULL)
+		return;
+	model = G_LIST_MODEL(self->room_selection);
+	g_signal_handlers_block_by_func(self->room_selection, on_selected, self);
+	gtk_single_selection_set_selected(self->room_selection, GTK_INVALID_LIST_POSITION);
+	for (i = 0; self->chat != NULL && self->chat->room_id != NULL && i < g_list_model_get_n_items(model); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(model, i);
+
+		if (g_strcmp0(lattice_room_list_item_get_room_id(room), self->chat->room_id) == 0)
+		{
+			gtk_single_selection_set_selected(self->room_selection, i);
+			break;
+		}
+	}
+	g_signal_handlers_unblock_by_func(self->room_selection, on_selected, self);
 }

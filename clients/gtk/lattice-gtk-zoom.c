@@ -74,8 +74,7 @@ apply_zoom(
 	 * the transcripts */
 	if (self->room_sections != NULL)
 		lattice_gtk_sidebar_bind(self);
-	if (self->chat != NULL)
-		lattice_gtk_chat_reload(self->chat);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_reload);
 }
 
 static void

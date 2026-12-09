@@ -183,6 +183,7 @@ static const gchar structure_css[] =
 	".lattice-room-group-header { margin: 0; }\n"
 	".lattice-room-group-row { margin: 2px 6px 0 6px; padding: 2px 6px; min-height: 0; }\n"
 	".lattice-room-group-rows { padding-top: 2px; }\n"
+	".lattice-pane-active headerbar { box-shadow: inset 0 -2px @accent_bg_color; }\n"
 	".lattice-poll-card, .lattice-location-card { background-color: @card_bg_color; border-radius: 12px;"
 	" padding: 10px 12px; border: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-poll-question { font-weight: bold; }\n"

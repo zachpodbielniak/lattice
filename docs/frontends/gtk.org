@@ -33,6 +33,19 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 
 An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the spaces rail and the room list as the sidebar (300 to 400 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header.
 
+** Rooms side by side (=lattice-gtk-tiles.c=)
+
+The conversation area holds one or more panes, each a whole chat (=LatticeGtkChat=: header, transcript, composer), tiled in the layout =ui.tile_layout= names: =columns= (side by side, the default), =rows= (one above another), =grid= (as square as it goes: rows of ⌈√n⌉ columns) or =main= (one large pane, 60 %, the rest stacked beside it).
+
+- *Opening*: drag a room from the room list onto the conversation area (it opens after the pane it is dropped on: a =GtkDropTarget= for =LatticeRoomListItem= on the area), or "Open in new pane" in the room's right-click menu. A room open already gets the focus instead; a pane with nothing open takes the room; past six panes the room opens in the focused pane, with a toast.
+- *Focus*: the focused pane is the backend's =self->chat=, so the room list (which selects its room), the threads pane (which follows its room), the keyboard and every action act on it. A click or keyboard focus in a pane focuses it; the focused pane's header has an accent line under it (=.lattice-pane-active=). Ctrl+Alt+Right / Left move the focus.
+- *Closing*: each pane gets a close button once there are two; Ctrl+Shift+W closes the focused one. Its draft is saved; the last pane never closes. A room that leaves the list (left, forgotten, another account) closes its pane.
+- *Window buttons*: only the top-left pane keeps the window's start buttons and only the top-right one its end buttons, so the window has one set; the first pane carries the room-list button of a narrow window.
+- *Splits* are =GtkPaned= with wide handles: they can be dragged; a new pane or layout shares the space evenly again.
+- *Layouts* are in the main menu (Layout: Columns, Rows, Grid, Main and stack, Close pane; the stateful action =app.tile-layout=), and Ctrl+Alt+L goes to the next one. Saved in =ui.tile_layout=; open panes are not remembered across starts.
+- Everything that applied to "the" chat applies to every pane: appearance and zoom redraw all of them, the welcome page follows the account in each, a room on screen in any pane does not notify, calls act on the pane that shows the call's room (and bring it to the front when joined).
+- =make gui-smoke= opens two rooms beside the showcase, opens one again (only the focus moves), switches to the grid (the window's buttons on the top-right pane) and closes a pane (the focus stays where it was). A real pointer drag is not simulated.
+
 ** Room list (=LatticeRoomListModel=)
 
 - A =GtkListView= (style class =navigation-sidebar=) over a =GtkSingleSelection= of =lattice_app_get_rooms()=. The model orders (by group, then activity) and reports exact =items-changed=; the list only draws.

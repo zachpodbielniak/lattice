@@ -490,6 +490,55 @@ collect_class_texts(
 		collect_class_texts(child, name, out);
 }
 
+/* "room, room" of the panes in order, the focused one marked with *. */
+static gchar *
+describe_panes(
+	LatticeGtkBackend *self
+){
+	GString *out = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; i < self->panes->len; i++)
+	{
+		LatticeGtkChat *chat = g_ptr_array_index(self->panes, i);
+
+		g_string_append_printf(out, "%s%s%s", i > 0 ? ", " : "", chat == self->chat ? "*" : "",
+		                       chat->room_id != NULL ? chat->room_id : "(empty)");
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * smoke_tiles:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_TILES=1, --demo): Alice and Matrix HQ
+ * open beside the showcase (as a drop or "Open in new pane" does), Alice
+ * again only takes the focus, the grid layout, then Matrix HQ's pane
+ * closes.  rooms_report() says what is left.
+ */
+static gboolean
+smoke_tiles(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *three = NULL;
+	guint i;
+	gint end_buttons = -1;
+
+	lattice_gtk_tiles_open(self, "!dm-alice:lattice.demo", self->chat);
+	lattice_gtk_tiles_open(self, "!hq:matrix.org", NULL);
+	lattice_gtk_tiles_open(self, "!dm-alice:lattice.demo", NULL);
+	g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "tile-layout", g_variant_new_string("grid"));
+	three = describe_panes(self);
+	for (i = 0; i < self->panes->len; i++)
+		if (adw_header_bar_get_show_end_title_buttons(
+		        ADW_HEADER_BAR(((LatticeGtkChat *)g_ptr_array_index(self->panes, i))->header)))
+			end_buttons = (gint)i;
+	g_print("gui-smoke: panes %s; window buttons on pane %d\n", three, end_buttons);
+	lattice_gtk_tiles_close(self, lattice_gtk_tiles_find(self, "!hq:matrix.org"));
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * smoke_groups:
  *
@@ -522,6 +571,12 @@ rooms_report(
 ){
 	GtkAdjustment *adj;
 
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "1") == 0)
+	{
+		g_autofree gchar *panes = describe_panes(self);
+
+		g_print("gui-smoke: after closing one, panes %s\n", panes);
+	}
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
 	{
 		gint dpi = 0;
@@ -875,8 +930,7 @@ on_appearance_changed(
 	(void)config;
 	(void)key;
 	self = LATTICE_GTK_BACKEND(user_data);
-	if (self->chat != NULL)
-		lattice_gtk_chat_reload(self->chat);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_reload);
 }
 
 /* The split view's collapsed state shows the "rooms" button in the header. */
@@ -890,8 +944,10 @@ on_collapsed(
 
 	(void)pspec;
 	self = LATTICE_GTK_BACKEND(user_data);
-	gtk_widget_set_visible(self->chat->sidebar_button,
-	                       adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
+	/* on the first pane (the top-left one) */
+	if (self->panes != NULL && self->panes->len > 0)
+		gtk_widget_set_visible(((LatticeGtkChat *)g_ptr_array_index(self->panes, 0))->sidebar_button,
+		                       adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
 }
 
 /* Saves the open room's draft before the window goes. */
@@ -904,8 +960,8 @@ on_close_request(
 
 	(void)window;
 	self = LATTICE_GTK_BACKEND(user_data);
-	if (self->chat != NULL)
-		lattice_gtk_composer_unbind(self->chat);
+	/* every pane's draft */
+	lattice_gtk_tiles_foreach(self, lattice_gtk_composer_unbind);
 	return FALSE;
 }
 
@@ -982,7 +1038,7 @@ on_activate(
 	sidebar = lattice_gtk_sidebar_new(self);
 	adw_overlay_split_view_set_sidebar(self->split, sidebar);
 	/* the conversation, with the threads pane at its end */
-	adw_overlay_split_view_set_content(self->split, lattice_gtk_threads_wrap(self, self->chat->root));
+	adw_overlay_split_view_set_content(self->split, lattice_gtk_threads_wrap(self, lattice_gtk_tiles_new(self)));
 	adw_overlay_split_view_set_min_sidebar_width(self->split, 300);
 	adw_overlay_split_view_set_max_sidebar_width(self->split, 400);
 	g_signal_connect(self->split, "notify::collapsed", G_CALLBACK(on_collapsed), self);
@@ -1115,6 +1171,8 @@ on_activate(
 			g_timeout_add(100, rooms_stream_in, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
 			smoke_groups(self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "1") == 0)
+			g_timeout_add(300, smoke_tiles, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
 		{
 			/* Ctrl+= twice, through the actions the keys are bound to */
@@ -1201,6 +1259,8 @@ gtk_backend_run(
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;
 	lattice_gtk_threads_free(self);
+	/* the other panes first, then the focused one */
+	lattice_gtk_tiles_free(self);
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);

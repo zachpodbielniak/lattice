@@ -137,8 +137,7 @@ start_join(
 		lattice_call_accept_async(r->call, NULL, on_joined, self);
 	else
 		lattice_call_join_async(r->call, r->intent, NULL, on_joined, self);
-	if (self->chat != NULL)
-		lattice_gtk_call_update(self->chat);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_call_update);
 }
 
 static void
@@ -177,7 +176,10 @@ lattice_gtk_call_join(
 
 	if (call == NULL)
 		return;
-	if (self->chat != NULL && g_strcmp0(self->chat->room_id, lattice_call_get_room_id(call)) != 0)
+	/* the call's room comes to the front: its pane, else the focused one */
+	if (lattice_gtk_tiles_find(self, lattice_call_get_room_id(call)) != NULL)
+		lattice_gtk_tiles_focus(self, lattice_gtk_tiles_find(self, lattice_call_get_room_id(call)));
+	else if (self->chat != NULL && g_strcmp0(self->chat->room_id, lattice_call_get_room_id(call)) != 0)
 		lattice_gtk_sidebar_select_room(self, lattice_call_get_room_id(call));
 	r = g_new0(JoinRequest, 1);
 	r->self = self;
@@ -689,18 +691,21 @@ on_shared(
 	ShareRequest *r;
 	g_autoptr(GError) error = NULL;
 	LatticeGtkBackend *self;
+	LatticeGtkChat *pane;
 
 	r = user_data;
 	self = r->self;
-	if (self->chat != NULL && self->chat->call_view != NULL)
-		self->chat->call_view->share_pending = FALSE;
+	/* the pane that shows the call */
+	pane = lattice_gtk_tiles_find(self, lattice_call_get_room_id(LATTICE_CALL(source)));
+	if (pane != NULL && pane->call_view != NULL)
+		pane->call_view->share_pending = FALSE;
 	if (!lattice_call_set_screen_share_enabled_finish(LATTICE_CALL(source), result, &error) &&
 	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->window != NULL)
 		lattice_gtk_toast(self, error->message);
 	else if (lattice_call_get_screen_sharing(LATTICE_CALL(source)) && self->window != NULL)
 		lattice_gtk_toast(self, "You are sharing your screen: everyone in the call can see it");
-	if (self->chat != NULL && self->chat->call_view != NULL)
-		update_controls(self->chat->call_view);
+	if (pane != NULL && pane->call_view != NULL)
+		update_controls(pane->call_view);
 	share_request_free(r);
 }
 
@@ -756,10 +761,14 @@ share_screen(
 		lattice_gtk_toast(self, error->message);
 		return;
 	}
-	if (self->chat != NULL && self->chat->call_view != NULL)
 	{
-		self->chat->call_view->share_pending = TRUE;
-		update_controls(self->chat->call_view);
+		LatticeGtkChat *pane = lattice_gtk_tiles_find(self, lattice_call_get_room_id(call));
+
+		if (pane != NULL && pane->call_view != NULL)
+		{
+			pane->call_view->share_pending = TRUE;
+			update_controls(pane->call_view);
+		}
 	}
 	r = g_new0(ShareRequest, 1);
 	r->self = self;
@@ -1576,8 +1585,22 @@ on_active_joined(
 	(void)object;
 	(void)pspec;
 	self = user_data;
-	if (self->chat != NULL)
-		lattice_gtk_call_update(self->chat);
+	lattice_gtk_tiles_foreach(self, lattice_gtk_call_update);
+}
+
+/* A pane's call view goes with the window. */
+static void
+call_view_free(
+	LatticeGtkChat *chat
+){
+	LatticeGtkCallView *view = chat->call_view;
+
+	if (view == NULL)
+		return;
+	view_bind(view, NULL);
+	g_ptr_array_unref(view->tiles);
+	g_free(view);
+	chat->call_view = NULL;
 }
 
 /*
@@ -1605,15 +1628,8 @@ lattice_gtk_call_stop(
 		g_signal_handlers_disconnect_by_func(self->active_call, on_active_joined, self);
 		g_clear_object(&self->active_call);
 	}
-	if (self->chat != NULL && self->chat->call_view != NULL)
-	{
-		LatticeGtkCallView *view = self->chat->call_view;
-
-		view_bind(view, NULL);
-		g_ptr_array_unref(view->tiles);
-		g_free(view);
-		self->chat->call_view = NULL;
-	}
+	/* every pane's call view */
+	lattice_gtk_tiles_foreach(self, call_view_free);
 }
 
 /*
