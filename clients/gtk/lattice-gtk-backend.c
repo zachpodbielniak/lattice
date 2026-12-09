@@ -287,6 +287,28 @@ count_class(
 	return n;
 }
 
+/* The most a row with read receipts gives its receipts column: the
+ * row's width less its message content's (the first child). */
+static gint
+widest_receipt_slot(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+	gint widest = 0;
+
+	/* the content's margins (an own message's indent) are its too */
+	if (gtk_widget_has_css_class(widget, "lattice-receipts-line") && gtk_widget_get_first_child(widget) != NULL)
+	{
+		GtkWidget *content = gtk_widget_get_first_child(widget);
+
+		return gtk_widget_get_width(widget) - gtk_widget_get_width(content) - gtk_widget_get_margin_start(content) -
+		       gtk_widget_get_margin_end(content);
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		widest = MAX(widest, widest_receipt_slot(child));
+	return widest;
+}
+
 /*
  * smoke_keys:
  *
@@ -668,6 +690,11 @@ send_report(
 		g_print("gui-smoke: captions shown: %u\n", count_class(GTK_WIDGET(self->chat->view), "lattice-media-caption"));
 		g_print("gui-smoke: receipt avatars: %u\n",
 		        count_class(GTK_WIDGET(self->chat->view), "lattice-receipt-avatar"));
+		/* the receipts column keeps its own width: when it expanded it
+		 * took half the row and pushed an own message off the right */
+		g_print("gui-smoke: receipt column width: %d of %d\n",
+		        widest_receipt_slot(GTK_WIDGET(self->chat->view)),
+		        lattice_gtk_zoom_px(self, LATTICE_GTK_RECEIPT_COLUMN) + 6);
 	}
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") != 0 || self->chat == NULL)
 		return;

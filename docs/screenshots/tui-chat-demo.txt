@@ -1,35 +1,35 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
- / filter rooms             │       ❤️ 1
-                            │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
-▌ Lattice Dev •       01:45 │
-▌ You: Pushing the scr…  2  │ Alice Chen  00:55
-                            │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Weekend plans   Yesterday │ 00:57 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-  Dana Kim: In! I'll brin…  │  ──────────────────────────────────── New messages ────────────────────────────────────
-                            │ CI Bot  01:17
-  Alice Chen •        01:11 │       ✅ Build #482 passed on main (3m 05s)
-  You: Voice message     5  │       seen by Carol Diaz
-                            │
-  Matrix HQ           00:49 │ Bob Martin  01:28
-  Eve Novak: you were…  @1  │       🚀 ✓
-                            │       seen by Alice Chen, Bob Martin
-  Design sync •       00:30 │
-  Eve Novak joined the ca…  │ Carol Diaz  01:34
-                            │       Two green builds in a row :lattice: :party: ✓
-  GTK Developers      00:05 │ 01:35 📊 Which code name for the 0.7 release? ✓
-  Eve Novak invit…  invite  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      19:56 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       22:38 │ Alice Chen  21:17
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 21:21 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plans   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Dana Kim: In! I'll brin…  │ CI Bot  21:53
+ People                     │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Alice Chen •        21:44 │
+  You: Voice message     5  │ Bob Martin  22:11
+                            │       🚀 ✓                                                                          AC BM
+  Bob Martin •    Yesterday │
+  Bob Martin: New phone, …  │ Carol Diaz  22:20
+ Rooms                      │       Two green builds in a row :lattice: :party: ✓
+  Matrix HQ           21:08 │ 22:22 📊 Which code name for the 0.7 release? ✓
+  Eve Novak: you were…  @1  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
                             │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
-  Bob Martin •    Yesterday │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
-  Bob Martin: New phone, …  │       6 votes · you voted  · /vote N
-                            │
-  Release notes   Yesterday │ Bob Martin  01:37
+  Design sync •       20:36 │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Eve Novak joined the ca…  │       6 votes · you voted  · /vote N
+ Low priority               │
+  Release notes   Yesterday │ Bob Martin  22:26
   CI Bot: Release notes: …  │       📍 Meetup: Brandenburg Gate ✓
                             │       52.51628° N, 13.37770° E
-                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
                             │
-                            │ You  01:45
-                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did the CI runner
-                            │       come back? ✓
+                            │ You  22:38
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
                             │    i to write, ? for help

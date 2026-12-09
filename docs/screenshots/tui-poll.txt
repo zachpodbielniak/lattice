@@ -1,39 +1,39 @@
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
- / filter rooms             │
-                            │ You  00:44
-▌ Lattice Dev •       01:45 │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the release tarball
-▌ You: Pushing the scr…  2  │       in #releases:lattice.demo? ✓
-                            │       ❤️ 1
-  Weekend plans   Yesterday │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
-  Dana Kim: In! I'll brin…  │
-                            │ Alice Chen  00:55
-  Alice Chen •        01:11 │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  You: Voice message     5  │ 00:57 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-                            │  ──────────────────────────────────── New messages ────────────────────────────────────
-  Matrix HQ           00:49 │ CI Bot  01:17
-  Eve Novak: you were…  @1  │       ✅ Build #482 passed on main (3m 05s)
-                            │       seen by Carol Diaz
-  Design sync •       00:30 │
-  Eve Novak joined the ca…  │ Bob Martin  01:28
-                            │       🚀 ✓
-  GTK Developers      00:05 │       seen by Alice Chen, Bob Martin
-  Eve Novak invit…  invite  │
-                            │ Carol Diaz  01:34
-  Bob Martin •    Yesterday │       Two green builds in a row :lattice: :party: ✓
-  Bob Martin: New phone, …  │ 01:35 📊 Which code name for the 0.7 release? ✓
-                            │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+ / filter rooms             │       Writing from my new phone; I have not verified this session yet,
+ Invites                    │       sorry! ⚠ unverified session
+  GTK Developers      19:56 │
+  Eve Novak invit…  invite  │ You  20:59
+ Favourites                 │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+▌ Lattice Dev •       22:38 │       release tarball in #releases:lattice.demo? ✓
+▌ You: Pushing the scr…  2  │       ❤️ 1
+                            │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+  Weekend plans   Yesterday │
+  Dana Kim: In! I'll brin…  │ Alice Chen  21:17
+ People                     │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+  Alice Chen •        21:44 │ 21:21 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  You: Voice message     5  │  ──────────────────────────────────── New messages ────────────────────────────────────
+                            │ CI Bot  21:53
+  Bob Martin •    Yesterday │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Bob Martin: New phone, …  │
+ Rooms                      │ Bob Martin  22:11
+  Matrix HQ           21:08 │       🚀 ✓                                                                          AC BM
+  Eve Novak: you were…  @1  │
+                            │ Carol Diaz  22:20
+  Design sync •       20:36 │       Two green builds in a row :lattice: :party: ✓
+  Eve Novak joined the ca…  │ 22:22 📊 Which code name for the 0.7 release? ✓
+ Low priority               │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
   Release notes   Yesterday │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
   CI Bot: Release notes: …  │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
                             │       6 votes · you voted  · /vote N
                             │
-                            │ Bob Martin  01:37
+                            │ Bob Martin  22:26
                             │       📍 Meetup: Brandenburg Gate ✓
                             │       52.51628° N, 13.37770° E
-                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
                             │
-                            │ You  01:45
-                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did the CI runner
-                            │       come back? ✓
+                            │ You  22:38
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
                             │    i to write, ? for help

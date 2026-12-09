@@ -263,6 +263,16 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: receipt avatars' "${receipts_log}"
+	# the column stays its own width (it once took half the row)
+	local column
+	column="$(sed -n 's/^gui-smoke: receipt column width: \([0-9]*\) of \([0-9]*\)$/\1 \2/p' "${receipts_log}")"
+	if [[ -z "${column}" ]] || (( ${column% *} > ${column#* } ))
+	then
+		grep '^gui-smoke:' "${receipts_log}" >&2
+		echo 'gui-smoke: the read receipts column is wider than its fixed width' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: receipt column width' "${receipts_log}"
 
 	# a signed-in start: an empty list, nothing selected, then rooms
 	# arriving in batches and moving as a first sync lists them; nobody

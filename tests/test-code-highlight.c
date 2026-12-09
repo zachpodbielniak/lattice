@@ -124,6 +124,29 @@ test_languages(void)
 	g_assert_cmpint(token_of(yaml, "120"), ==, LATTICE_CODE_TOKEN_NUMBER);
 	g_assert_cmpint(token_of(lisp, "defun"), ==, LATTICE_CODE_TOKEN_KEYWORD);
 	g_assert_cmpint(token_of(lisp, "message"), ==, LATTICE_CODE_TOKEN_FUNCTION);
+	/* Tallow (```tallow, the language of lattice's suet plugins) */
+	{
+		g_autoptr(LatticeRichText) tlw = lattice_html_sanitize(
+			"<pre><code class=\"language-tallow\">import lattice;\n/* a command */\n"
+			"fn on_command(ev: Event) -&gt; own ?str {\n\tlet n: i32 = 42;\n"
+			"\treturn some \"hi ${ev.args}\".dup();\n}\n</code></pre>", -1, NULL);
+		g_autoptr(LatticeRichText) tlw_alias = lattice_html_sanitize(
+			"<pre><code class=\"language-tlw\">pure fn f() -&gt; bool = true;</code></pre>", -1, NULL);
+
+		g_assert_cmpint(token_of(tlw, "import"), ==, LATTICE_CODE_TOKEN_KEYWORD);
+		g_assert_cmpint(token_of(tlw, "/* a command */"), ==, LATTICE_CODE_TOKEN_COMMENT);
+		g_assert_cmpint(token_of(tlw, "fn"), ==, LATTICE_CODE_TOKEN_KEYWORD);
+		g_assert_cmpint(token_of(tlw, "on_command"), ==, LATTICE_CODE_TOKEN_FUNCTION);
+		g_assert_cmpint(token_of(tlw, "Event"), ==, LATTICE_CODE_TOKEN_TYPE);
+		g_assert_cmpint(token_of(tlw, "own"), ==, LATTICE_CODE_TOKEN_KEYWORD);
+		g_assert_cmpint(token_of(tlw, "i32"), ==, LATTICE_CODE_TOKEN_TYPE);
+		g_assert_cmpint(token_of(tlw, "42"), ==, LATTICE_CODE_TOKEN_NUMBER);
+		g_assert_cmpint(token_of(tlw, "some"), ==, LATTICE_CODE_TOKEN_CONSTANT);
+		g_assert_cmpint(token_of(tlw, "\"hi ${ev.args}\""), ==, LATTICE_CODE_TOKEN_STRING);
+		g_assert_cmpint(token_of(tlw_alias, "pure"), ==, LATTICE_CODE_TOKEN_KEYWORD);
+		g_assert_cmpint(token_of(tlw_alias, "bool"), ==, LATTICE_CODE_TOKEN_TYPE);
+		g_assert_cmpint(token_of(tlw_alias, "true"), ==, LATTICE_CODE_TOKEN_CONSTANT);
+	}
 	g_assert_cmpint(token_of(diff, "@@"), ==, LATTICE_CODE_TOKEN_PREPROC);
 	g_assert_cmpint(token_of(diff, "+new"), ==, LATTICE_CODE_TOKEN_STRING);
 	g_assert_cmpint(token_of(diff, "-old"), ==, LATTICE_CODE_TOKEN_CONSTANT);

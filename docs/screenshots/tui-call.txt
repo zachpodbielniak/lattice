@@ -1,222 +1,222 @@
 ----- after: Escape j j j j
- lattice              demo  │ ☎ Alice Chen, Eve Novak and Carol Diaz are in the call · /call or /videocall to join
- / filter rooms             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-                            │
-  Lattice Dev •       02:31 │
+ lattice              demo  │ Matrix HQ — The Official Matrix HQ · please read the room rules
+ / filter rooms             │
+ Invites                    │
+  GTK Developers      19:57 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:39 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-  Alice Chen •        01:43 │
+ People                     │
+  Alice Chen •        21:45 │
   You: Voice message     5  │
-                            │
-  Matrix HQ           01:11 │
-  Eve Novak: you were…  @1  │
-                            │
-▌ Design sync •       00:43 │
-▌ Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:07 │
-  Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
+ Rooms                      │
+▌ Matrix HQ           21:09 │
+▌ Eve Novak: you were…  @1  │
                             │
-  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: Release notes: …  │ Carol Diaz  00:35
-                            │       Mockups for the call grid are in the shared folder. ✓
+  Design sync •       20:36 │
+  Eve Novak joined the ca…  │
+ Low priority               │
+  Release notes   Yesterday │
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Eve Novak  20:24
+                            │       Has anyone tried simplified sliding sync on a small homeserver?
                             │
-                            │ Eve Novak  00:38                    ✓
-                            │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
-                            │                              Alice Chen started a video call
-                            │                                Carol Diaz joined the call
-                            │                                 Eve Novak joined the call
+                            │ Eve Novak  21:09
+                            │       You (@you:lattice.demo) you were asking about MSC4186, this thread is
+                            │       for you
                             │
                             │    i to write, ? for help
- Demo account (@you:lattice.demo) │ Offline │ Design sync │ System                                      NORMAL · ? help
+ Demo account (@you:lattice.demo) │ Offline │ Matrix HQ │ System                                        NORMAL · ? help
 ----- after: i
- lattice              demo  │ ☎ Alice Chen, Eve Novak and Carol Diaz are in the call · /call or /videocall to join
- / filter rooms             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-                            │
-  Lattice Dev •       02:31 │
+ lattice              demo  │ Matrix HQ — The Official Matrix HQ · please read the room rules
+ / filter rooms             │
+ Invites                    │
+  GTK Developers      19:57 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:39 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-  Alice Chen •        01:43 │
+ People                     │
+  Alice Chen •        21:45 │
   You: Voice message     5  │
-                            │
-  Matrix HQ           01:11 │
-  Eve Novak: you were…  @1  │
-                            │
-▌ Design sync •       00:43 │
-▌ Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:07 │
-  Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
+ Rooms                      │
+▌ Matrix HQ           21:09 │
+▌ Eve Novak: you were…  @1  │
                             │
-  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: Release notes: …  │ Carol Diaz  00:35
-                            │       Mockups for the call grid are in the shared folder. ✓
+  Design sync •       20:36 │
+  Eve Novak joined the ca…  │
+ Low priority               │
+  Release notes   Yesterday │
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Eve Novak  20:24
+                            │       Has anyone tried simplified sliding sync on a small homeserver?
                             │
-                            │ Eve Novak  00:38                    ✓
-                            │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
-                            │                              Alice Chen started a video call
-                            │                                Carol Diaz joined the call
-                            │                                 Eve Novak joined the call
+                            │ Eve Novak  21:09
+                            │       You (@you:lattice.demo) you were asking about MSC4186, this thread is
+                            │       for you
                             │
                             │  ❯ Message (Enter sends, / commands, @ people, : emoji)
- Demo account (@you:lattice.demo) │ Offline │ Design sync │ System                                      INSERT · ? help
+ Demo account (@you:lattice.demo) │ Offline │ Matrix HQ │ System                                        INSERT · ? help
 ----- after: /videocall
- lattice              demo  │ ☎ Alice Chen, Eve Novak and Carol Diaz are in the call · /call or /videocall to join
- / filter rooms             │ Design sync — Weekly design review                                  ✓ encrypted, verified
-                            │
-  Lattice Dev •       02:31 │
+ lattice              demo  │ Matrix HQ — The Official Matrix HQ · please read the room rules
+ / filter rooms             │
+ Invites                    │
+  GTK Developers      19:57 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:39 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-  Alice Chen •        01:43 │
+ People                     │
+  Alice Chen •        21:45 │
   You: Voice message     5  │
-                            │
-  Matrix HQ           01:11 │
-  Eve Novak: you were…  @1  │
-                            │
-▌ Design sync •       00:43 │
-▌ Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:07 │
-  Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
+ Rooms                      │
+▌ Matrix HQ           21:09 │
+▌ Eve Novak: you were…  @1  │
                             │
-  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: Release notes: …  │ Carol Diaz  00:35
-                            │       Mockups for the call grid are in the shared folder. ✓
+  Design sync •       20:36 │
+  Eve Novak joined the ca…  │
+ Low priority               │
+  Release notes   Yesterday │
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Eve Novak  20:24
+                            │       Has anyone tried simplified sliding sync on a small homeserver?
                             │
-                            │ Eve Novak  00:38                    ✓
-                            │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
-                            │                              Alice Chen started a video call
-                            │                                Carol Diaz joined the call
-                            │                                 Eve Novak joined the call
+                            │ Eve Novak  21:09
+                            │       You (@you:lattice.demo) you were asking about MSC4186, this thread is
+                            │       for you
                             │   /videocall  Start or join this room's video call (th…
                             │  ❯ /videocall
- Demo account (@you:lattice.demo) │ Offline │ Design sync │ System                                      INSERT · ? help
+ Demo account (@you:lattice.demo) │ Offline │ Matrix HQ │ System                                        INSERT · ? help
 ----- after: Enter Enter
- lattice              demo  │ ☎ Connecting (video, encrypted): Alice Chen [muted] · Eve Novak [muted] · Carol Diaz
- / filter rooms             │   [muted] · /hangup /mute /camera /screenshare
-                            │ Design sync — Weekly design review                                  ✓ encrypted, verified
-  Lattice Dev •       02:31 │
+ lattice              demo  │ ☎ In call (video, NOT encrypted): You [camera on] · /hangup /mute /camera /screenshare
+ / filter rooms             │ Matrix HQ — The Official Matrix HQ · please read the room rules
+ Invites                    │
+  GTK Developers      19:57 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:39 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-  Alice Chen •        01:43 │
+ People                     │
+  Alice Chen •        21:45 │
   You: Voice message     5  │
-                            │
-  Matrix HQ           01:11 │
-  Eve Novak: you were…  @1  │
-                            │
-▌ Design sync •       00:43 │
-▌ Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:07 │
-  Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
+ Rooms                      │
+▌ Matrix HQ           21:09 │
+▌ Eve Novak: you were…  @1  │
                             │
-  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: Release notes: …  │ Carol Diaz  00:35
-                            │       Mockups for the call grid are in the shared folder. ✓
+  Design sync •       20:36 │
+  Eve Novak joined the ca…  │
+ Low priority               │
+  Release notes   Yesterday │
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Eve Novak  20:24
+                            │       Has anyone tried simplified sliding sync on a small homeserver?
                             │
-                            │ Eve Novak  00:38                    ✓
-                            │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
-                            │                              Alice Chen started a video call
-                            │                                Carol Diaz joined the call
-                            │                                 Eve Novak joined the call
+                            │ Eve Novak  21:09
+                            │       You (@you:lattice.demo) you were asking about MSC4186, this thread is
+                            │       for you
                             │
                             │  ❯ Message (Enter sends, / commands, @ people, : emoji)
- Demo account (@you:lattice.demo) │ Offline │ Design sync │ System
+ Demo account (@you:lattice.demo) │ Offline │ Matrix HQ │ System
 ----- after: Escape
- lattice              demo  │ ☎ In call (video, encrypted): You [camera on] · Alice Chen [speaking · camera on] · Eve
- / filter rooms             │   Novak [muted · camera on] · Carol Diaz [sharing screen] · ▣ Carol Diaz is sharing
-                            │ Design sync — Weekly design review                                  ✓ encrypted, verified
-  Lattice Dev •       02:31 │
+ lattice              demo  │ ☎ In call (video, NOT encrypted): You [camera on] · /hangup /mute /camera /screenshare
+ / filter rooms             │ Matrix HQ — The Official Matrix HQ · please read the room rules
+ Invites                    │
+  GTK Developers      19:57 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:39 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-  Alice Chen •        01:43 │
+ People                     │
+  Alice Chen •        21:45 │
   You: Voice message     5  │
-                            │
-  Matrix HQ           01:11 │
-  Eve Novak: you were…  @1  │
-                            │
-▌ Design sync •       00:43 │
-▌ Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:07 │
-  Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
+ Rooms                      │
+▌ Matrix HQ           21:09 │
+▌ Eve Novak: you were…  @1  │
                             │
-  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: Release notes: …  │ Carol Diaz  00:35
-                            │       Mockups for the call grid are in the shared folder. ✓
+  Design sync •       20:36 │
+  Eve Novak joined the ca…  │
+ Low priority               │
+  Release notes   Yesterday │
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Eve Novak  20:24
+                            │       Has anyone tried simplified sliding sync on a small homeserver?
                             │
-                            │ Eve Novak  00:38                    ✓
-                            │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
-                            │                              Alice Chen started a video call
-                            │                                Carol Diaz joined the call
-                            │                                 Eve Novak joined the call
+                            │ Eve Novak  21:09
+                            │       You (@you:lattice.demo) you were asking about MSC4186, this thread is
+                            │       for you
                             │
                             │    i to write, ? for help
- Demo account (@you:lattice.demo) │ Offline │ Design sync │ System                                      NORMAL · ? help
+ Demo account (@you:lattice.demo) │ Offline │ Matrix HQ │ System                                        NORMAL · ? help
 ----- final
- lattice              demo  │ ☎ In call (video, encrypted): You [camera on] · Alice Chen [speaking · camera on] · Eve
- / filter rooms             │   Novak [muted · camera on] · Carol Diaz [sharing screen] · ▣ Carol Diaz is sharing
-                            │ Design sync — Weekly design review                                  ✓ encrypted, verified
-  Lattice Dev •       02:31 │
+ lattice              demo  │ ☎ In call (video, NOT encrypted): You [camera on] · /hangup /mute /camera /screenshare
+ / filter rooms             │ Matrix HQ — The Official Matrix HQ · please read the room rules
+ Invites                    │
+  GTK Developers      19:57 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:39 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-  Alice Chen •        01:43 │
+ People                     │
+  Alice Chen •        21:45 │
   You: Voice message     5  │
-                            │
-  Matrix HQ           01:11 │
-  Eve Novak: you were…  @1  │
-                            │
-▌ Design sync •       00:43 │
-▌ Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:07 │
-  Eve Novak invit…  invite  │
                             │
   Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
+ Rooms                      │
+▌ Matrix HQ           21:09 │
+▌ Eve Novak: you were…  @1  │
                             │
-  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  CI Bot: Release notes: …  │ Carol Diaz  00:35
-                            │       Mockups for the call grid are in the shared folder. ✓
+  Design sync •       20:36 │
+  Eve Novak joined the ca…  │
+ Low priority               │
+  Release notes   Yesterday │
+  CI Bot: Release notes: …  │
+                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
+                            │ Eve Novak  20:24
+                            │       Has anyone tried simplified sliding sync on a small homeserver?
                             │
-                            │ Eve Novak  00:38                    ✓
-                            │       Rounded tiles and a name pill, nice. Let's talk it through. ✓
-                            │                              Alice Chen started a video call
-                            │                                Carol Diaz joined the call
-                            │                                 Eve Novak joined the call
+                            │ Eve Novak  21:09
+                            │       You (@you:lattice.demo) you were asking about MSC4186, this thread is
+                            │       for you
                             │
                             │    i to write, ? for help
- Demo account (@you:lattice.demo) │ Offline │ Design sync │ System                                      NORMAL · ? help
+ Demo account (@you:lattice.demo) │ Offline │ Matrix HQ │ System                                        NORMAL · ? help

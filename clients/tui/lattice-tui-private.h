@@ -150,6 +150,7 @@ typedef struct
 typedef struct
 {
 	GPtrArray *segs;   /* TuiSeg */
+	GPtrArray *right;  /* TuiSeg drawn against the right edge (read receipts), or NULL */
 	gint       indent;
 	gboolean   center;
 	/* an inline image placeholder starts on this line */
@@ -709,6 +710,14 @@ lattice_tui_line_free(
 
 void
 lattice_tui_line_add(
+	TuiLine     *line,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+);
+
+void
+lattice_tui_line_add_right(
 	TuiLine     *line,
 	const gchar *text,
 	attr_t       attr,

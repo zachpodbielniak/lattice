@@ -1,35 +1,35 @@
 ----- after: Escape N
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter ro
-              Notifications                                                                                 e, `sha256s
-▌ Lattice De  Rules of the demo account (kept in memory)
-▌ You: Pushi
-              [x] Mentions           Your name, your user name, explicit mentions and @room
-  Weekend pl  [x] Direct messages    Every message in a direct chat, encrypted or not
-  Dana Kim:   [x] Group messages     Every message in group rooms, encrypted or not                         ─────────
+ Invites      Notifications
+  GTK Develo  Rules of the demo account (kept in memory)
+  Eve Novak                                                                                                 e, `sha256s
+ Favourites   [x] Mentions           Your name, your user name, explicit mentions and @room
+▌ Lattice De  [x] Direct messages    Every message in a direct chat, encrypted or not
+▌ You: Pushi  [x] Group messages     Every message in group rooms, encrypted or not
               [x] Invitations        When someone invites you to a room
-  Alice Chen  [ ] Calls              When someone calls you
-  You: Voice  [x] Keywords           Messages containing one of your keywords
-
-  Matrix HQ       This room          Default
+  Weekend pl  [ ] Calls              When someone calls you                                                 ─────────
+  Dana Kim:   [x] Keywords           Messages containing one of your keywords
+ People                                                                                                              CD
+  Alice Chen      This room          Default
+  You: Voice
+              Keywords                                                                                            AC BM
+  Bob Martin      lattice
+  Bob Martin      release
+ Rooms        +   Add a keyword
+  Matrix HQ
   Eve Novak:
-              Keywords
-  Design syn      lattice
-  Eve Novak       release
-              +   Add a keyword
-  GTK Develo
+
+  Design syn
   Eve Novak
-
-  Bob Martin
-  Bob Martin
-
+ Low priorit
   Release no
   CI Bot: Re
 
-                                                                                                            28/13.37770
 
 
-                                                                                                            I runner
+
+
 
 
               j/k move · Enter toggle, cycle or add · d remove keyword · Esc close
@@ -38,35 +38,35 @@
 ----- final
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
  / filter ro
-              Notifications                                                                                 e, `sha256s
-▌ Lattice De  Rules of the demo account (kept in memory)
-▌ You: Pushi
-              [x] Mentions           Your name, your user name, explicit mentions and @room
-  Weekend pl  [x] Direct messages    Every message in a direct chat, encrypted or not
-  Dana Kim:   [x] Group messages     Every message in group rooms, encrypted or not                         ─────────
+ Invites      Notifications
+  GTK Develo  Rules of the demo account (kept in memory)
+  Eve Novak                                                                                                 e, `sha256s
+ Favourites   [x] Mentions           Your name, your user name, explicit mentions and @room
+▌ Lattice De  [x] Direct messages    Every message in a direct chat, encrypted or not
+▌ You: Pushi  [x] Group messages     Every message in group rooms, encrypted or not
               [x] Invitations        When someone invites you to a room
-  Alice Chen  [ ] Calls              When someone calls you
-  You: Voice  [x] Keywords           Messages containing one of your keywords
-
-  Matrix HQ       This room          Default
+  Weekend pl  [ ] Calls              When someone calls you                                                 ─────────
+  Dana Kim:   [x] Keywords           Messages containing one of your keywords
+ People                                                                                                              CD
+  Alice Chen      This room          Default
+  You: Voice
+              Keywords                                                                                            AC BM
+  Bob Martin      lattice
+  Bob Martin      release
+ Rooms        +   Add a keyword
+  Matrix HQ
   Eve Novak:
-              Keywords
-  Design syn      lattice
-  Eve Novak       release
-              +   Add a keyword
-  GTK Develo
+
+  Design syn
   Eve Novak
-
-  Bob Martin
-  Bob Martin
-
+ Low priorit
   Release no
   CI Bot: Re
 
-                                                                                                            28/13.37770
 
 
-                                                                                                            I runner
+
+
 
 
               j/k move · Enter toggle, cycle or add · d remove keyword · Esc close

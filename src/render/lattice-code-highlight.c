@@ -105,6 +105,16 @@ static const Language languages[] = {
 	  "mut pub ref return self static struct super trait type unsafe use where while",
 	  "i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64 bool char str String Vec Option Result Box",
 	  "true false None Some Ok Err Self" },
+	/* Tallow (deps/tallow; lattice's suet plugins): block comments only
+	 * (`//` is not Tallow), "..." strings with ${} and '...' chars,
+	 * Capitalised names are types; the words are tallowc's own
+	 * (compiler/tallowc/ide.tlw: keyword_list, prim_list, builtin_fn_list) */
+	{ "tallow tlw", MODE_CODE, none, "/*", "*/", "\"'", FALSE, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE, FALSE,
+	  "module import as extern fn type struct let var return if else match while for in break continue own "
+	  "borrow move inline is pure async await iface impl unsafe test prop where otherwise uses requires ensures "
+	  "decreases invariant panic exit assert fail block take replace",
+	  "i8 i16 i32 i64 u8 u16 u32 u64 int f32 f64 str bool GError",
+	  "true false none some ok err self" },
 	{ "go golang", MODE_CODE, slashes, "/*", "*/", "\"'`", FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE,
 	  "break case chan const continue default defer else fallthrough for func go goto if import interface map "
 	  "package range return select struct switch type var",

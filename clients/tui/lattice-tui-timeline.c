@@ -627,33 +627,95 @@ layout_item(
 		}
 		g_ptr_array_add(out, line);
 	}
+}
 
-	/* receipts (ui.show_read_receipts) */
-	if (self->show_receipts && lattice_timeline_item_get_read_by(item) != NULL &&
-	    lattice_timeline_item_get_read_by(item)[0] != NULL)
+/* ── read receipts ───────────────────────────────────────────────────── */
+
+/* Columns kept free on the right of a message's lines for its readers:
+ * TUI_RECEIPT_READERS initials ("AB ") and a "+NN". */
+#define TUI_RECEIPT_READERS (3)
+#define TUI_RECEIPT_COLS    (TUI_RECEIPT_READERS * 3 + 4)
+
+/* A reader's initials: the first letters of the first two words of the
+ * name (one when it is one word), upper-cased. */
+static gchar *
+initials(
+	const gchar *name
+){
+	GString *out = g_string_new(NULL);
+	const gchar *p = name;
+	gboolean at_word = TRUE;
+
+	if (*p == '@')
+		p++;
+	for (; *p != '\0' && g_utf8_strlen(out->str, -1) < 2; p = g_utf8_next_char(p))
 	{
-		const gchar * const *ids = lattice_timeline_item_get_read_by(item);
-		GListModel *members = lattice_app_get_members(self->app, self->room_id);
-		g_autoptr(GString) seen = g_string_new("seen by ");
-		TuiLine *line = lattice_tui_line_new(gutter);
-		guint i;
+		gunichar c = g_utf8_get_char(p);
 
-		for (i = 0; ids[i] != NULL; i++)
+		if (g_unichar_isalnum(c))
 		{
-			const gchar *name = ids[i];
-			guint m;
-
-			for (m = 0; members != NULL && m < g_list_model_get_n_items(members); m++)
-			{
-				g_autoptr(LatticeMember) member = g_list_model_get_item(members, m);
-
-				if (g_strcmp0(lattice_member_get_user_id(member), ids[i]) == 0)
-					name = lattice_member_get_display_name(member);
-			}
-			g_string_append_printf(seen, "%s%s", i > 0 ? ", " : "", name);
+			if (at_word)
+				g_string_append_unichar(out, g_unichar_toupper(c));
+			at_word = FALSE;
 		}
-		lattice_tui_line_add(line, seen->str, A_NORMAL, PAIR_DIM);
-		g_ptr_array_add(out, line);
+		else
+			at_word = TRUE;
+		if (c == ':')
+			break;
+	}
+	if (out->len == 0)
+		g_string_append(out, "?");
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * add_receipts:
+ *
+ * ui.show_read_receipts: the people whose newest read receipt is @item
+ * (=read-by=; the model moves each down to the newest event they read)
+ * against the right edge of the item's last line, as initials in their
+ * name colours, at most TUI_RECEIPT_READERS, then "+N".  The item's text
+ * was wrapped TUI_RECEIPT_COLS narrower, so they always fit.
+ */
+static void
+add_receipts(
+	LatticeTuiBackend   *self,
+	LatticeTimelineItem *item,
+	TuiLine             *line
+){
+	const gchar * const *ids = lattice_timeline_item_get_read_by(item);
+	GListModel *members;
+	guint total;
+	guint i;
+
+	if (ids == NULL || ids[0] == NULL)
+		return;
+	members = lattice_app_get_members(self->app, self->room_id);
+	total = g_strv_length((gchar **)ids);
+	for (i = 0; i < total && i < TUI_RECEIPT_READERS; i++)
+	{
+		const gchar *name = ids[i];
+		g_autofree gchar *chip = NULL;
+		g_autofree gchar *letters = NULL;
+		guint m;
+
+		for (m = 0; members != NULL && m < g_list_model_get_n_items(members); m++)
+		{
+			g_autoptr(LatticeMember) member = g_list_model_get_item(members, m);
+
+			if (g_strcmp0(lattice_member_get_user_id(member), ids[i]) == 0)
+				name = lattice_member_get_display_name(member);
+		}
+		letters = initials(name);
+		chip = g_strdup_printf(" %s", letters);
+		lattice_tui_line_add_right(line, chip, A_BOLD,
+		                           (gshort)(PAIR_HUE_0 + (gint)lattice_text_sender_hue(ids[i])));
+	}
+	if (total > TUI_RECEIPT_READERS)
+	{
+		g_autofree gchar *more = g_strdup_printf(" +%u", MIN(total - TUI_RECEIPT_READERS, 99u));
+
+		lattice_tui_line_add_right(line, more, A_NORMAL, PAIR_DIM);
 	}
 }
 
@@ -751,7 +813,16 @@ lattice_tui_timeline_draw(
 		}
 		else
 			after_divider = TRUE;
-		layout_item(self, item, after_divider, width - 2, chunk);
+		/* messages leave room on the right for their readers
+		 * (add_receipts()); dividers keep the whole width */
+		if (self->show_receipts && !lattice_timeline_item_is_virtual(item) && width - 2 > TUI_RECEIPT_COLS + 20)
+		{
+			layout_item(self, item, after_divider, width - 2 - TUI_RECEIPT_COLS, chunk);
+			if (chunk->len > 0)
+				add_receipts(self, item, g_ptr_array_index(chunk, chunk->len - 1));
+		}
+		else
+			layout_item(self, item, after_divider, width - 2, chunk);
 		/* prepend the chunk, keeping its order */
 		for (j = chunk->len; j > 0; j--)
 			g_ptr_array_insert(lines, 0, g_ptr_array_index(chunk, j - 1));

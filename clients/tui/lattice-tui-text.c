@@ -86,6 +86,12 @@ lattice_tui_line_free(
 	for (i = 0; i < line->segs->len; i++)
 		seg_free(g_ptr_array_index(line->segs, i));
 	g_ptr_array_unref(line->segs);
+	if (line->right != NULL)
+	{
+		for (i = 0; i < line->right->len; i++)
+			seg_free(g_ptr_array_index(line->right, i));
+		g_ptr_array_unref(line->right);
+	}
 	g_free(line->image_hash);
 	g_free(line->image_mxc);
 	g_free(line);
@@ -120,6 +126,36 @@ lattice_tui_line_add(
 	seg->attr = attr;
 	seg->pair = pair;
 	g_ptr_array_add(line->segs, seg);
+}
+
+/**
+ * lattice_tui_line_add_right:
+ * @line: a line
+ * @text: what to draw
+ * @attr: its attributes
+ * @pair: its colour pair
+ *
+ * A segment of the line's right-aligned part (read receipts), drawn
+ * against the pane's right edge after the line itself.
+ */
+void
+lattice_tui_line_add_right(
+	TuiLine     *line,
+	const gchar *text,
+	attr_t       attr,
+	gshort       pair
+){
+	TuiSeg *seg;
+
+	if (text == NULL || *text == '\0')
+		return;
+	if (line->right == NULL)
+		line->right = g_ptr_array_new();
+	seg = g_new0(TuiSeg, 1);
+	seg->text = g_strdup(text);
+	seg->attr = attr;
+	seg->pair = pair;
+	g_ptr_array_add(line->right, seg);
 }
 
 gint
@@ -208,6 +244,24 @@ lattice_tui_draw_line(
 
 		lattice_tui_draw_text(y, x + col, width - col, seg->text, seg->attr, seg->pair);
 		col += lattice_tui_text_width(seg->text);
+	}
+	/* the right-aligned part, when it fits beside the line */
+	if (line->right != NULL)
+	{
+		gint right = 0;
+
+		for (i = 0; i < line->right->len; i++)
+			right += lattice_tui_text_width(((TuiSeg *)g_ptr_array_index(line->right, i))->text);
+		if (right > width || col > width - right)
+			return;
+		col = width - right;
+		for (i = 0; i < line->right->len; i++)
+		{
+			TuiSeg *seg = g_ptr_array_index(line->right, i);
+
+			lattice_tui_draw_text(y, x + col, width - col, seg->text, seg->attr, seg->pair);
+			col += lattice_tui_text_width(seg->text);
+		}
 	}
 }
 

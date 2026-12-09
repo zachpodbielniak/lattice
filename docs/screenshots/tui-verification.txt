@@ -1,73 +1,73 @@
 ----- after: Escape V
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
- / filter rooms             │       ❤️ 1
-                            │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
-▌ Lattice Dev •       01:44 │
-▌ You: Pushing the scr…  2  │ Alice Chen  00:55
-                            │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Weekend plans   Yesterday │ 00:57 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-  Dana Kim: In! I'll brin…  │  ──────────────────────────────────── New messages ────────────────────────────────────
-                            │ CI Bot  01:17
-  Alice Chen •
-  You: Voice m  Verify Alice Chen
-
-  Matrix HQ     Check that Alice Chen sees the same emoji, in the same order. Compare in person or over
-  Eve Novak: y  a call you trust.
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      19:56 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       22:38 │ Alice Chen  21:17
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 21:21 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plan                                                                                            ───────────
+  Dana Kim: In  Verify Alice Chen
+ People                                                                                                              CD
+  Alice Chen •  Check that Alice Chen sees the same emoji, in the same order. Compare in person or over
+  You: Voice m  a call you trust.
+                                                                                                                  AC BM
+  Bob Martin •
+  Bob Martin:        🐎          🐟          🌽          👓          💡          🏁          🔔
+ Rooms
+  Matrix HQ        Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
+  Eve Novak: y
 
   Design sync
-  Eve Novak jo       🐎          🐟          🌽          👓          💡          🏁          🔔
-
-  GTK Develope     Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
-  Eve Novak in
-
-  Bob Martin •
-  Bob Martin:
-
+  Eve Novak jo
+ Low priority
   Release note
   CI Bot: Rele  y they match · n they don't match · # numbers/emoji · Esc cancel
 
-                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
                             │
-                            │ You  01:44
-                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did the CI runner
-                            │       come back? ✓
+                            │ You  22:38
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
                             │    i to write, ? for help
  Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
 ----- final
  lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
- / filter rooms             │       ❤️ 1
-                            │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
-▌ Lattice Dev •       01:44 │
-▌ You: Pushing the scr…  2  │ Alice Chen  00:55
-                            │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
-  Weekend plans   Yesterday │ 00:57 Release notes are in docs/rendering/index.org 📄 (edited) ✓
-  Dana Kim: In! I'll brin…  │  ──────────────────────────────────── New messages ────────────────────────────────────
-                            │ CI Bot  01:17
-  Alice Chen •
-  You: Voice m  Verify Alice Chen
-
-  Matrix HQ     Check that Alice Chen sees the same emoji, in the same order. Compare in person or over
-  Eve Novak: y  a call you trust.
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      19:56 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       22:38 │ Alice Chen  21:17
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 21:21 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plan                                                                                            ───────────
+  Dana Kim: In  Verify Alice Chen
+ People                                                                                                              CD
+  Alice Chen •  Check that Alice Chen sees the same emoji, in the same order. Compare in person or over
+  You: Voice m  a call you trust.
+                                                                                                                  AC BM
+  Bob Martin •
+  Bob Martin:        🐎          🐟          🌽          👓          💡          🏁          🔔
+ Rooms
+  Matrix HQ        Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
+  Eve Novak: y
 
   Design sync
-  Eve Novak jo       🐎          🐟          🌽          👓          💡          🏁          🔔
-
-  GTK Develope     Horse        Fish        Corn      Glasses    Light Bulb     Flag        Bell
-  Eve Novak in
-
-  Bob Martin •
-  Bob Martin:
-
+  Eve Novak jo
+ Low priority
   Release note
   CI Bot: Rele  y they match · n they don't match · # numbers/emoji · Esc cancel
 
-                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.51628/13.37770
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
                             │
-                            │ You  01:44
-                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did the CI runner
-                            │       come back? ✓
+                            │ You  22:38
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
                             │       ✗ not sent  R retry · X discard
                             │  📍 Alice Chen · On my way to the meetup · updated 3 min ago · 32 min left
                             │    i to write, ? for help

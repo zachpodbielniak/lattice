@@ -1302,15 +1302,19 @@ receipts_column(
 	LatticeTimelineItem *item
 ){
 	GtkWidget *column;
+	GtkWidget *avatars;
 	const gchar * const *read_by;
 	guint total;
 	guint i;
 
 	if (!chat->show_receipts)
 		return NULL;
-	column = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	column = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 	gtk_widget_add_css_class(column, "lattice-receipts");
 	gtk_widget_set_size_request(column, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_RECEIPT_COLUMN), -1);
+	/* never expands: an expanding child (a spacer once did) makes the
+	 * column expand too, and it took half the row from the message */
+	gtk_widget_set_hexpand(column, FALSE);
 	gtk_widget_set_halign(column, GTK_ALIGN_END);
 	gtk_widget_set_valign(column, GTK_ALIGN_END);
 	gtk_widget_set_margin_start(column, 6);
@@ -1321,15 +1325,16 @@ receipts_column(
 
 	total = g_strv_length((gchar **)read_by);
 	{
-		GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 		g_autofree gchar *tip = seen_by_text(chat, read_by);
 
-		/* the avatars sit at the right end of the column */
-		gtk_widget_set_hexpand(spacer, TRUE);
-		gtk_box_append(GTK_BOX(column), spacer);
 		gtk_widget_set_tooltip_text(column, tip);
 		gtk_accessible_update_property(GTK_ACCESSIBLE(column), GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
 	}
+	/* the avatars sit at the right end of the fixed-width column */
+	avatars = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	gtk_widget_set_halign(avatars, GTK_ALIGN_END);
+	gtk_widget_set_hexpand(avatars, TRUE);
+	gtk_box_append(GTK_BOX(column), avatars);
 	for (i = 0; i < total && i < LATTICE_GTK_RECEIPT_AVATARS; i++)
 	{
 		GtkWidget *avatar = adw_avatar_new(lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_RECEIPT_AVATAR),
@@ -1339,13 +1344,13 @@ receipts_column(
 			lattice_gtk_media_load_avatar(chat->backend, avatar, lattice_gtk_chat_member_avatar(chat, read_by[i]));
 		gtk_widget_set_valign(avatar, GTK_ALIGN_END);
 		gtk_widget_add_css_class(avatar, "lattice-receipt-avatar");
-		gtk_box_append(GTK_BOX(column), avatar);
+		gtk_box_append(GTK_BOX(avatars), avatar);
 	}
 	if (total > LATTICE_GTK_RECEIPT_AVATARS)
 	{
 		g_autofree gchar *more = g_strdup_printf("+%u", total - LATTICE_GTK_RECEIPT_AVATARS);
 
-		gtk_box_append(GTK_BOX(column), caption(more, "lattice-meta"));
+		gtk_box_append(GTK_BOX(avatars), caption(more, "lattice-meta"));
 	}
 	return column;
 }
@@ -1374,6 +1379,7 @@ with_receipts(
 		return;
 	}
 	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	gtk_widget_add_css_class(line, "lattice-receipts-line");
 	content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_set_hexpand(content, TRUE);
 	build(chat, item, content);

@@ -1,73 +1,73 @@
 ----- after: Escape j j
  lattice              demo  │ Alice Chen                                                          ✓ encrypted, verified
- / filter rooms             │          1
-                            │
-  Lattice Dev •       01:44 │
+ / filter rooms             │
+ Invites                    │
+  GTK Developers      19:56 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:38 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-▌ Alice Chen •        01:11 │
+ People                     │
+▌ Alice Chen •        21:44 │
 ▌ You: Voice message     5  │
                             │
-  Matrix HQ           00:49 │
-  Eve Novak: you were…  @1  │
-                            │
-  Design sync •       00:30 │
-  Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:05 │  ────────────────────────────────────── Yesterday ──────────────────────────────────────
-  Eve Novak invit…  invite  │ You  17:30
-                            │       Did the theme refactor land? ✓
-  Bob Martin •    Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
-                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  Release notes   Yesterday │ Alice Chen  01:06
-  CI Bot: Release notes: …  │       Are you around for a quick call about the composer? ✓
-                            │ 01:07 No rush, whenever you are free. ✓
-                            │ 01:08 [image: ridge-at-dusk.png 412.3 kB] ✓
-                            │ 01:09 From the hike last weekend ⛰️ ✓
-                            │ 01:10 [voice 0:12] ▆▃▃▇▆▂▂▁▂▂▆█▄▂▇▇ ✓
+ Rooms                      │
+  Matrix HQ           21:08 │
+  Eve Novak: you were…  @1  │  ────────────────────────────────────── Yesterday ──────────────────────────────────────
+                            │ You  17:30
+  Design sync •       20:36 │       Did the theme refactor land? ✓
+  Eve Novak joined the ca…  │  ──────────────────────────────────── New messages ────────────────────────────────────
+ Low priority               │
+  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
+  CI Bot: Release notes: …  │ Alice Chen  21:35
+                            │       Are you around for a quick call about the composer? ✓
+                            │ 21:37 No rush, whenever you are free. ✓
+                            │ 21:39 [image: ridge-at-dusk.png 412.3 kB] From the hike last weekend ⛰️ ✓
+                            │ 21:42 [voice 0:12] ▆▃▃▇▆▂▂▁▂▂▆█▄▂▇▇ ✓
                             │
-                            │ You  01:11
+                            │ You  21:44
                             │       [voice 0:05] ▇▅▂▅▂▁▂▆▆▃▃▆▆▂▃▁ ✓
                             │
                             │    i to write, ? for help
  Demo account (@you:lattice.demo) │ Offline │ Alice Chen │ System                                       NORMAL · ? help
 ----- final
  lattice              demo  │ Alice Chen                                                          ✓ encrypted, verified
- / filter rooms             │          1
-                            │
-  Lattice Dev •       01:44 │
+ / filter rooms             │
+ Invites                    │
+  GTK Developers      19:56 │          1
+  Eve Novak invit…  invite  │
+ Favourites                 │
+  Lattice Dev •       22:38 │
   You: Pushing the scr…  2  │
                             │
   Weekend plans   Yesterday │
   Dana Kim: In! I'll brin…  │
-                            │
-▌ Alice Chen •        01:11 │
+ People                     │
+▌ Alice Chen •        21:44 │
 ▌ You: Voice message     5  │
                             │
-  Matrix HQ           00:49 │
-  Eve Novak: you were…  @1  │
-                            │
-  Design sync •       00:30 │
-  Eve Novak joined the ca…  │
-                            │
-  GTK Developers      00:05 │  ────────────────────────────────────── Yesterday ──────────────────────────────────────
-  Eve Novak invit…  invite  │ You  17:30
-                            │       Did the theme refactor land? ✓
-  Bob Martin •    Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Bob Martin •    Yesterday │
   Bob Martin: New phone, …  │
-                            │  ──────────────────────────────────────── Today ────────────────────────────────────────
-  Release notes   Yesterday │ Alice Chen  01:06
-  CI Bot: Release notes: …  │       Are you around for a quick call about the composer? ✓
-                            │ 01:07 No rush, whenever you are free. ✓
-                            │ 01:08 [image: ridge-at-dusk.png 412.3 kB] ✓
-                            │ 01:09 From the hike last weekend ⛰️ ✓
-                            │ 01:10 [voice 0:12] ▆▃▃▇▆▂▂▁▂▂▆█▄▂▇▇ ✓
+ Rooms                      │
+  Matrix HQ           21:08 │
+  Eve Novak: you were…  @1  │  ────────────────────────────────────── Yesterday ──────────────────────────────────────
+                            │ You  17:30
+  Design sync •       20:36 │       Did the theme refactor land? ✓
+  Eve Novak joined the ca…  │  ──────────────────────────────────── New messages ────────────────────────────────────
+ Low priority               │
+  Release notes   Yesterday │  ──────────────────────────────────────── Today ────────────────────────────────────────
+  CI Bot: Release notes: …  │ Alice Chen  21:35
+                            │       Are you around for a quick call about the composer? ✓
+                            │ 21:37 No rush, whenever you are free. ✓
+                            │ 21:39 [image: ridge-at-dusk.png 412.3 kB] From the hike last weekend ⛰️ ✓
+                            │ 21:42 [voice 0:12] ▆▃▃▇▆▂▂▁▂▂▆█▄▂▇▇ ✓
                             │
-                            │ You  01:11
+                            │ You  21:44
                             │       [voice 0:05] ▇▅▂▅▂▁▂▆▆▃▃▆▆▂▃▁ ✓
                             │
                             │    i to write, ? for help
