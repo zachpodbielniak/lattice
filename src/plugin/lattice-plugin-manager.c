@@ -77,6 +77,203 @@ pending_effect_free(
 	g_free(effect);
 }
 
+/* ── the storage thread (data) ───────────────────────────────────────── */
+
+/*
+ * StorageWriter:
+ *
+ * Writes plugin storage files off the main loop.  The main loop puts the
+ * new text of a file in @pending (the latest text per file wins) and, when
+ * the file was not already waiting, queues its path; the thread takes the
+ * text and writes it atomically.  @io is held from taking the text until
+ * the file is on disk, so a reader (lattice_plugin_manager_storage_read_
+ * internal(), on a load worker) sees either the queued text or the written
+ * file, never the file before a write it should see.  The main loop only
+ * ever takes @lock, and only around table updates.
+ */
+typedef struct
+{
+	gatomicrefcount  ref;
+	GMutex           lock;     /* pending, thread, quitting */
+	GMutex           io;       /* held while a file is being written */
+	GHashTable      *pending;  /* path -> StorageText */
+	GAsyncQueue     *queue;    /* StorageJob */
+	GThread         *thread;   /* started at the first write */
+	gboolean         quitting;
+} StorageWriter;
+
+typedef struct
+{
+	gchar *text;
+	gsize  len;
+} StorageText;
+
+typedef enum
+{
+	STORAGE_JOB_WRITE,
+	STORAGE_JOB_BARRIER,
+	STORAGE_JOB_QUIT
+} StorageJobKind;
+
+/* a synchronous flush: the caller waits on @cond until @done */
+typedef struct
+{
+	GMutex   mutex;
+	GCond    cond;
+	gboolean done;
+} StorageBarrier;
+
+typedef struct
+{
+	StorageJobKind  kind;
+	gchar          *path;    /* WRITE */
+	GTask          *task;    /* BARRIER, asynchronous */
+	StorageBarrier *barrier; /* BARRIER, synchronous */
+} StorageJob;
+
+static void
+storage_text_free(
+	gpointer data
+){
+	StorageText *text = data;
+
+	g_free(text->text);
+	g_free(text);
+}
+
+static StorageWriter *
+storage_writer_new(void)
+{
+	StorageWriter *writer;
+
+	writer = g_new0(StorageWriter, 1);
+	g_atomic_ref_count_init(&writer->ref);
+	g_mutex_init(&writer->lock);
+	g_mutex_init(&writer->io);
+	writer->pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, storage_text_free);
+	writer->queue = g_async_queue_new();
+	return writer;
+}
+
+static StorageWriter *
+storage_writer_ref(
+	StorageWriter *writer
+){
+	g_atomic_ref_count_inc(&writer->ref);
+	return writer;
+}
+
+static void
+storage_writer_unref(
+	StorageWriter *writer
+){
+	if (!g_atomic_ref_count_dec(&writer->ref))
+		return;
+	g_hash_table_unref(writer->pending);
+	g_async_queue_unref(writer->queue);
+	g_mutex_clear(&writer->lock);
+	g_mutex_clear(&writer->io);
+	g_free(writer);
+}
+
+/*
+ * storage_write_one:
+ *
+ * The storage thread's part of one WRITE: take the latest text of @path
+ * (none when an earlier job already wrote it) and write it.  A failure is
+ * logged with the file and the reason; the plugin's store in memory keeps
+ * the change, and the next write tries again.
+ */
+static void
+storage_write_one(
+	StorageWriter *writer,
+	const gchar   *path
+){
+	StorageText *text = NULL;
+	gpointer key = NULL;
+	g_autoptr(GError) error = NULL;
+
+	g_mutex_lock(&writer->io);
+	g_mutex_lock(&writer->lock);
+	if (g_hash_table_steal_extended(writer->pending, path, &key, (gpointer *)&text))
+		g_free(key);
+	g_mutex_unlock(&writer->lock);
+	if (text != NULL && !lattice_file_write_atomic(path, text->text, (gssize)text->len, 0600, &error))
+		g_warning("plugin storage %s was not written: %s", path, error->message);
+	g_mutex_unlock(&writer->io);
+	if (text != NULL)
+		storage_text_free(text);
+}
+
+/*
+ * storage_thread:
+ *
+ * Runs the jobs in the order they were queued, so a flush completes only
+ * after every write queued before it.  Ends at QUIT, after the jobs ahead.
+ */
+static gpointer
+storage_thread(
+	gpointer data
+){
+	StorageWriter *writer = data;
+	gboolean running = TRUE;
+
+	while (running)
+	{
+		StorageJob *job = g_async_queue_pop(writer->queue);
+
+		switch (job->kind)
+		{
+		case STORAGE_JOB_WRITE:
+			storage_write_one(writer, job->path);
+			break;
+		case STORAGE_JOB_BARRIER:
+			if (job->task != NULL)
+				g_task_return_boolean(job->task, TRUE);
+			if (job->barrier != NULL)
+			{
+				g_mutex_lock(&job->barrier->mutex);
+				job->barrier->done = TRUE;
+				g_cond_signal(&job->barrier->cond);
+				g_mutex_unlock(&job->barrier->mutex);
+			}
+			break;
+		case STORAGE_JOB_QUIT:
+			running = FALSE;
+			break;
+		}
+		g_free(job->path);
+		g_clear_object(&job->task);
+		g_free(job);
+	}
+	storage_writer_unref(writer);
+	return NULL;
+}
+
+/*
+ * storage_push:
+ *
+ * Queues @job, starting the thread first if needed.  Called with
+ * writer->lock held.  FALSE (and @job freed) once the writer is quitting.
+ */
+static gboolean
+storage_push(
+	StorageWriter *writer,
+	StorageJob    *job
+){
+	if (writer->quitting)
+	{
+		g_free(job->path);
+		g_clear_object(&job->task);
+		g_free(job);
+		return FALSE;
+	}
+	if (writer->thread == NULL)
+		writer->thread = g_thread_new("lattice-plugin-storage", storage_thread, storage_writer_ref(writer));
+	g_async_queue_push(writer->queue, job);
+	return TRUE;
+}
+
 /**
  * LatticePluginManager:
  *
@@ -98,6 +295,8 @@ struct _LatticePluginManager
 	GHashTable     *requests;     /* request id -> PluginRequest (network) */
 	SoupSession    *http;         /* plugins' network capability, lazy */
 	guint           next_request;
+	StorageWriter  *storage;      /* plugin storage files, written off the main loop */
+	guint           generation;   /* bumped by every (un)load: stale async loads stop */
 };
 
 G_DEFINE_FINAL_TYPE(LatticePluginManager, lattice_plugin_manager, G_TYPE_OBJECT)
@@ -107,6 +306,7 @@ enum
 	SIGNAL_SEND_MESSAGE,
 	SIGNAL_NOTIFY,
 	SIGNAL_PLUGIN_FAILED,
+	SIGNAL_LOADED,
 	N_SIGNALS
 };
 
@@ -192,6 +392,27 @@ lattice_plugin_manager_dispose(
 	g_clear_object(&self->http);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->config);
+
+	/* the storage thread finishes the writes it holds, then ends; nobody
+	 * waits for it here (a host that must know they are on disk flushes
+	 * first: lattice_plugin_manager_flush_storage_async()) */
+	if (self->storage != NULL)
+	{
+		StorageJob *job = g_new0(StorageJob, 1);
+		GThread *thread;
+
+		job->kind = STORAGE_JOB_QUIT;
+		g_mutex_lock(&self->storage->lock);
+		if (self->storage->thread != NULL)
+			storage_push(self->storage, job);
+		else
+			g_free(job);
+		self->storage->quitting = TRUE;
+		thread = g_steal_pointer(&self->storage->thread);
+		g_mutex_unlock(&self->storage->lock);
+		if (thread != NULL)
+			g_thread_unref(thread);
+	}
 	G_OBJECT_CLASS(lattice_plugin_manager_parent_class)->dispose(object);
 }
 
@@ -208,6 +429,7 @@ lattice_plugin_manager_finalize(
 	g_ptr_array_unref(self->warnings);
 	g_ptr_array_unref(self->pending);
 	g_strfreev(self->search_path);
+	g_clear_pointer(&self->storage, storage_writer_unref);
 	G_OBJECT_CLASS(lattice_plugin_manager_parent_class)->finalize(object);
 }
 
@@ -258,6 +480,16 @@ lattice_plugin_manager_class_init(
 	 */
 	signals[SIGNAL_PLUGIN_FAILED] = g_signal_new("plugin-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                             0, NULL, NULL, NULL, G_TYPE_NONE, 1, LATTICE_TYPE_PLUGIN);
+	/**
+	 * LatticePluginManager::loaded:
+	 * @self: the manager
+	 *
+	 * A load finished (lattice_plugin_manager_load_all() or its
+	 * asynchronous form): the plugin list, states and warnings are
+	 * current.  A frontend showing plugins refreshes here.
+	 */
+	signals[SIGNAL_LOADED] = g_signal_new("loaded", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                      0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -270,6 +502,7 @@ lattice_plugin_manager_init(
 	self->pending = g_ptr_array_new_with_free_func(pending_effect_free);
 	self->timers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_timer_free);
 	self->requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_request_free);
+	self->storage = storage_writer_new();
 }
 
 /**
@@ -714,31 +947,303 @@ apply_grants(
 	g_strfreev(granted);
 }
 
+/* ── plugin storage files ────────────────────────────────────────────── */
+
 /*
- * discover:
+ * lattice_plugin_manager_storage_write_internal:
+ *
+ * Queues @text (taken) as the new contents of the storage file @path.
+ * Main loop; never touches the disk.  A later write of the same file
+ * before this one reached the disk replaces it.
+ */
+void
+lattice_plugin_manager_storage_write_internal(
+	LatticePluginManager *self,
+	const gchar          *path,
+	gchar                *text,
+	gsize                 len
+){
+	StorageText *entry;
+	gboolean queued;
+
+	entry = g_new0(StorageText, 1);
+	entry->text = text;
+	entry->len = len;
+	g_mutex_lock(&self->storage->lock);
+	queued = g_hash_table_contains(self->storage->pending, path);
+	g_hash_table_replace(self->storage->pending, g_strdup(path), entry);
+	if (!queued)
+	{
+		StorageJob *job = g_new0(StorageJob, 1);
+
+		job->kind = STORAGE_JOB_WRITE;
+		job->path = g_strdup(path);
+		if (!storage_push(self->storage, job))
+			g_hash_table_remove(self->storage->pending, path);
+	}
+	g_mutex_unlock(&self->storage->lock);
+}
+
+/*
+ * lattice_plugin_manager_storage_read_internal:
+ *
+ * The contents of the storage file @path: the text still queued for it,
+ * else the file (a regular file, not a link).  @text is NULL (and TRUE
+ * returned) when there is neither.  Reads the disk: worker threads only.
+ */
+gboolean
+lattice_plugin_manager_storage_read_internal(
+	LatticePluginManager  *self,
+	const gchar           *path,
+	gchar                **text,
+	gsize                 *len,
+	GError               **error
+){
+	StorageWriter *writer = self->storage;
+	StorageText *queued;
+	gboolean ok = TRUE;
+
+	*text = NULL;
+	*len = 0;
+	g_mutex_lock(&writer->io);
+	g_mutex_lock(&writer->lock);
+	queued = g_hash_table_lookup(writer->pending, path);
+	if (queued != NULL)
+	{
+		*text = g_memdup2(queued->text, queued->len + 1);
+		*len = queued->len;
+	}
+	g_mutex_unlock(&writer->lock);
+	if (queued == NULL && g_file_test(path, G_FILE_TEST_EXISTS))
+	{
+		if (!g_file_test(path, G_FILE_TEST_IS_REGULAR) || g_file_test(path, G_FILE_TEST_IS_SYMLINK))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s is not a regular file", path);
+			ok = FALSE;
+		}
+		else
+			ok = g_file_get_contents(path, text, len, error);
+	}
+	g_mutex_unlock(&writer->io);
+	return ok;
+}
+
+/* the synchronous flush's wait */
+static void
+storage_barrier_wait(
+	StorageWriter *writer
+){
+	StorageBarrier barrier;
+	StorageJob *job;
+	gboolean queued;
+
+	g_mutex_init(&barrier.mutex);
+	g_cond_init(&barrier.cond);
+	barrier.done = FALSE;
+	job = g_new0(StorageJob, 1);
+	job->kind = STORAGE_JOB_BARRIER;
+	job->barrier = &barrier;
+	g_mutex_lock(&writer->lock);
+	queued = writer->thread != NULL && storage_push(writer, job);
+	if (!queued && writer->thread == NULL)
+		g_free(job);
+	g_mutex_unlock(&writer->lock);
+	if (queued)
+	{
+		g_mutex_lock(&barrier.mutex);
+		while (!barrier.done)
+			g_cond_wait(&barrier.cond, &barrier.mutex);
+		g_mutex_unlock(&barrier.mutex);
+	}
+	g_mutex_clear(&barrier.mutex);
+	g_cond_clear(&barrier.cond);
+}
+
+/**
+ * lattice_plugin_manager_flush_storage:
+ * @self: a #LatticePluginManager
+ *
+ * Waits until every plugin storage write queued so far is on disk.  This
+ * blocks: it is for command-line tools, tests and a host's exit path after
+ * its main loop ended, never for a UI thread (use
+ * lattice_plugin_manager_flush_storage_async()).
+ */
+void
+lattice_plugin_manager_flush_storage(
+	LatticePluginManager *self
+){
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	storage_barrier_wait(self->storage);
+}
+
+/**
+ * lattice_plugin_manager_flush_storage_async:
+ * @self: a #LatticePluginManager
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called once every storage write queued so far
+ *   is on disk
+ * @user_data: data for @callback
+ *
+ * The flush without blocking: the storage thread answers once it has
+ * written everything queued before this call.
+ */
+void
+lattice_plugin_manager_flush_storage_async(
+	LatticePluginManager *self,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+){
+	g_autoptr(GTask) task = NULL;
+	StorageJob *job;
+	gboolean queued;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_plugin_manager_flush_storage_async);
+	job = g_new0(StorageJob, 1);
+	job->kind = STORAGE_JOB_BARRIER;
+	job->task = g_object_ref(task);
+	g_mutex_lock(&self->storage->lock);
+	queued = self->storage->thread != NULL && storage_push(self->storage, job);
+	if (!queued && self->storage->thread == NULL)
+	{
+		g_object_unref(job->task);
+		g_free(job);
+	}
+	g_mutex_unlock(&self->storage->lock);
+	/* nothing was ever written (or the writer is gone): nothing to wait for */
+	if (!queued)
+		g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_plugin_manager_flush_storage_finish:
+ * @self: a #LatticePluginManager
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE once the queued writes are on disk
+ */
+gboolean
+lattice_plugin_manager_flush_storage_finish(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── loading ─────────────────────────────────────────────────────────── */
+
+/*
+ * LoadItem:
+ * One turned-on plugin on its way in: its runtime (made on the main loop),
+ * then, from the worker, its store and its compiled entry or the error.
+ */
+typedef struct
+{
+	LatticePlugin        *plugin;
+	LatticePluginRuntime *runtime;
+	JsonObject           *storage;
+	GError               *storage_error;
+	GError               *error;
+} LoadItem;
+
+static void
+load_item_free(
+	gpointer data
+){
+	LoadItem *item = data;
+
+	g_clear_object(&item->plugin);
+	g_clear_object(&item->runtime);
+	g_clear_pointer(&item->storage, json_object_unref);
+	g_clear_error(&item->storage_error);
+	g_clear_error(&item->error);
+	g_free(item);
+}
+
+/*
+ * LoadJob:
+ * One load_all, in three steps: discover (worker: directories and
+ * manifests), plan (main loop: states, grants, runtimes), prepare (worker:
+ * storage files, entry scripts read and compiled), then finish (main loop:
+ * registration, the list published).  Everything the workers touch is
+ * copied into the job first, so they never read the configuration or the
+ * manager's lists.
+ */
+typedef struct
+{
+	guint      generation;
+	GStrv      search_path;
+	GPtrArray *found;     /* LatticePlugin, discovery order */
+	GPtrArray *warnings;  /* gchar*, from discovery */
+	GPtrArray *items;     /* LoadItem, the plugins to load */
+} LoadJob;
+
+static void
+load_job_free(
+	gpointer data
+){
+	LoadJob *job = data;
+
+	g_strfreev(job->search_path);
+	g_ptr_array_unref(job->found);
+	g_ptr_array_unref(job->warnings);
+	g_ptr_array_unref(job->items);
+	g_free(job);
+}
+
+/*
+ * load_begin:
+ *
+ * Unloads everything and starts a job, or returns NULL when plugins are
+ * off (plugins.enabled FALSE: nothing is listed or loaded).
+ */
+static LoadJob *
+load_begin(
+	LatticePluginManager *self
+){
+	LoadJob *job;
+
+	lattice_plugin_manager_unload_all(self);
+	self->generation++;
+	if (!lattice_config_get_boolean(self->config, "plugins.enabled"))
+		return NULL;
+	job = g_new0(LoadJob, 1);
+	job->generation = self->generation;
+	job->search_path = lattice_plugin_manager_get_search_path(self);
+	job->found = g_ptr_array_new_with_free_func(g_object_unref);
+	job->warnings = g_ptr_array_new_with_free_func(g_free);
+	job->items = g_ptr_array_new_with_free_func(load_item_free);
+	return job;
+}
+
+/*
+ * load_discover:
  *
  * Every valid plugin directory on the search path, first id wins.
  * Subdirectories are visited in name order so the result is stable.
+ * Reads directories and manifests: worker thread (or a blocking caller).
  */
 static void
-discover(
-	LatticePluginManager *self,
-	GPtrArray            *found
+load_discover(
+	LoadJob *job
 ){
-	g_auto(GStrv) path = NULL;
 	g_autoptr(GHashTable) seen = NULL;
 	guint i;
 
 	seen = g_hash_table_new(g_str_hash, g_str_equal);
-	path = lattice_plugin_manager_get_search_path(self);
-	for (i = 0; path[i] != NULL; i++)
+	for (i = 0; job->search_path[i] != NULL; i++)
 	{
 		g_autoptr(GDir) dir = NULL;
 		g_autoptr(GPtrArray) names = NULL;
 		const gchar *name;
 		guint j;
 
-		dir = g_dir_open(path[i], 0, NULL);
+		dir = g_dir_open(job->search_path[i], 0, NULL);
 		if (dir == NULL)
 			continue;
 		names = g_ptr_array_new_with_free_func(g_free);
@@ -750,7 +1255,7 @@ discover(
 		g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
 		for (j = 0; j < names->len; j++)
 		{
-			g_autofree gchar *full = g_build_filename(path[i], g_ptr_array_index(names, j), NULL);
+			g_autofree gchar *full = g_build_filename(job->search_path[i], g_ptr_array_index(names, j), NULL);
 			g_autoptr(GError) error = NULL;
 			LatticePlugin *plugin;
 
@@ -759,106 +1264,52 @@ discover(
 			plugin = lattice_plugin_new_from_dir(full, &error);
 			if (plugin == NULL)
 			{
-				add_warning(self, "%s", error->message);
+				g_ptr_array_add(job->warnings, g_strdup(error->message));
 				continue;
 			}
 			if (g_hash_table_contains(seen, lattice_plugin_get_id(plugin)))
 			{
-				add_warning(self, "%s: plugin id \"%s\" is already provided by an earlier directory; skipped",
-				            full, lattice_plugin_get_id(plugin));
+				g_ptr_array_add(job->warnings,
+				                g_strdup_printf("%s: plugin id \"%s\" is already provided by an earlier directory; skipped",
+				                                full, lattice_plugin_get_id(plugin)));
 				g_object_unref(plugin);
 				continue;
 			}
-			g_ptr_array_add(found, plugin);
+			g_ptr_array_add(job->found, plugin);
 			g_hash_table_add(seen, (gpointer)lattice_plugin_get_id(plugin));
 		}
 	}
 }
 
 /*
- * load_one:
+ * load_plan:
  *
- * One plugin into its own runtime, its registration run.  A failure is
- * recorded on the plugin (FAILED, with the reason); nothing else changes.
+ * Main loop, no I/O: the discovery warnings recorded, each plugin's state
+ * decided (plugins.disabled, plugins.enable), the turned-on ones granted
+ * their capabilities and given a fresh runtime.
  */
 static void
-load_one(
+load_plan(
 	LatticePluginManager *self,
-	LatticePlugin        *plugin
+	LoadJob              *job
 ){
-	g_autoptr(LatticePluginRuntime) runtime = NULL;
-	g_autoptr(GError) error = NULL;
-	gboolean ok;
-
-	runtime = lattice_plugin_runtime_new_for_name(lattice_plugin_get_runtime(plugin), self->config, &error);
-	if (runtime == NULL)
-	{
-		lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, error->message);
-		add_warning(self, "plugin %s: %s", lattice_plugin_get_id(plugin), error->message);
-		return;
-	}
-
-	self->depth++;
-	lattice_plugin_begin_call(plugin, -1, TRUE);
-	ok = lattice_plugin_runtime_load(runtime, plugin, &error);
-	lattice_plugin_take_veto(plugin, NULL);
-	lattice_plugin_end_call(plugin);
-	self->depth--;
-
-	if (!ok)
-	{
-		remove_commands_of(self, plugin);
-		lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, error->message);
-		add_warning(self, "plugin %s failed to load", lattice_plugin_get_id(plugin));
-		g_ptr_array_set_size(self->pending, 0);
-		return;
-	}
-	lattice_plugin_set_runtime_object(plugin, runtime);
-	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_LOADED, NULL);
-	flush_effects(self);
-}
-
-/**
- * lattice_plugin_manager_load_all:
- * @self: a #LatticePluginManager
- *
- * Unloads everything, then discovers every plugin on the search path and
- * loads those the user turned on (`plugins.enable`, not in
- * `plugins.disabled`), each with the capabilities `plugins.grants` gives
- * it.  `plugins.enabled` FALSE loads (and lists) nothing.  Never fails as a whole: each plugin's outcome is its
- * state, and problems found on the way are in
- * lattice_plugin_manager_get_warnings().
- */
-void
-lattice_plugin_manager_load_all(
-	LatticePluginManager *self
-){
-	g_autoptr(GPtrArray) found = NULL;
 	g_autoptr(GHashTable) grants = NULL;
 	g_auto(GStrv) disabled = NULL;
 	g_auto(GStrv) enabled = NULL;
 	guint i;
 
-	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
-	g_return_if_fail(self->depth == 0);
-
-	lattice_plugin_manager_unload_all(self);
-	self->loaded = TRUE;
-	if (!lattice_config_get_boolean(self->config, "plugins.enabled"))
-		return;
-
-	found = g_ptr_array_new_with_free_func(g_object_unref);
-	discover(self, found);
+	for (i = 0; i < job->warnings->len; i++)
+		add_warning(self, "%s", (const gchar *)g_ptr_array_index(job->warnings, i));
 	grants = parse_grants(self);
 	disabled = lattice_config_get_string_list(self->config, "plugins.disabled");
 	enabled = lattice_config_get_string_list(self->config, "plugins.enable");
 
-	for (i = 0; i < found->len; i++)
+	for (i = 0; i < job->found->len; i++)
 	{
-		LatticePlugin *plugin = g_ptr_array_index(found, i);
+		LatticePlugin *plugin = g_ptr_array_index(job->found, i);
+		g_autoptr(GError) error = NULL;
+		LoadItem *item;
 
-		lattice_plugin_set_manager(plugin, self);
-		g_list_store_append(self->plugins, plugin);
 		if (disabled != NULL && g_strv_contains((const gchar * const *)disabled, lattice_plugin_get_id(plugin)))
 		{
 			lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, "listed in plugins.disabled");
@@ -873,8 +1324,294 @@ lattice_plugin_manager_load_all(
 			continue;
 		}
 		apply_grants(self, plugin, grants);
-		load_one(self, plugin);
+		item = g_new0(LoadItem, 1);
+		item->plugin = g_object_ref(plugin);
+		item->runtime = lattice_plugin_runtime_new_for_name(lattice_plugin_get_runtime(plugin), self->config, &error);
+		if (item->runtime == NULL)
+			item->error = g_steal_pointer(&error);
+		g_ptr_array_add(job->items, item);
 	}
+}
+
+/*
+ * load_prepare:
+ *
+ * Worker thread (or a blocking caller): each turned-on plugin's store read
+ * (when it holds `storage`) and its entry read and compiled, nothing of it
+ * run.  Touches only the job, the plugins' manifest data and the storage
+ * writer's queue.
+ */
+static void
+load_prepare(
+	LatticePluginManager *self,
+	LoadJob              *job
+){
+	guint i;
+
+	for (i = 0; i < job->items->len; i++)
+	{
+		LoadItem *item = g_ptr_array_index(job->items, i);
+
+		if (item->runtime == NULL)
+			continue;
+		if (lattice_plugin_has_capability(item->plugin, "storage"))
+			item->storage = lattice_plugin_host_storage_load(self, item->plugin, &item->storage_error);
+		if (!lattice_plugin_runtime_prepare(item->runtime, item->plugin, &item->error))
+			g_clear_object(&item->runtime);
+	}
+}
+
+/*
+ * register_one:
+ *
+ * One prepared plugin's registration run on the main loop.  A failure is
+ * recorded on the plugin (FAILED, with the reason); nothing else changes.
+ */
+static void
+register_one(
+	LatticePluginManager *self,
+	LoadItem             *item
+){
+	g_autoptr(GError) error = NULL;
+	LatticePlugin *plugin = item->plugin;
+	gboolean ok;
+
+	if (item->runtime == NULL)
+	{
+		lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, item->error->message);
+		add_warning(self, "plugin %s: %s", lattice_plugin_get_id(plugin), item->error->message);
+		return;
+	}
+	lattice_plugin_set_storage_internal(plugin, item->storage, item->storage_error);
+
+	self->depth++;
+	lattice_plugin_begin_call(plugin, -1, TRUE);
+	ok = lattice_plugin_runtime_load(item->runtime, plugin, &error);
+	lattice_plugin_take_veto(plugin, NULL);
+	lattice_plugin_end_call(plugin);
+	self->depth--;
+
+	if (!ok)
+	{
+		remove_commands_of(self, plugin);
+		lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_FAILED, error->message);
+		add_warning(self, "plugin %s failed to load", lattice_plugin_get_id(plugin));
+		g_ptr_array_set_size(self->pending, 0);
+		return;
+	}
+	lattice_plugin_set_runtime_object(plugin, item->runtime);
+	lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_LOADED, NULL);
+	flush_effects(self);
+}
+
+/*
+ * load_finish:
+ *
+ * Main loop: the plugins listed (in discovery order) and the turned-on
+ * ones registered, then ::loaded.
+ */
+static void
+load_finish(
+	LatticePluginManager *self,
+	LoadJob              *job
+){
+	guint i;
+
+	for (i = 0; i < job->found->len; i++)
+	{
+		LatticePlugin *plugin = g_ptr_array_index(job->found, i);
+
+		lattice_plugin_set_manager(plugin, self);
+		g_list_store_append(self->plugins, plugin);
+	}
+	for (i = 0; i < job->items->len; i++)
+		register_one(self, g_ptr_array_index(job->items, i));
+	self->loaded = TRUE;
+	g_signal_emit(self, signals[SIGNAL_LOADED], 0);
+}
+
+/**
+ * lattice_plugin_manager_load_all:
+ * @self: a #LatticePluginManager
+ *
+ * Unloads everything, then discovers every plugin on the search path and
+ * loads those the user turned on (`plugins.enable`, not in
+ * `plugins.disabled`), each with the capabilities `plugins.grants` gives
+ * it.  `plugins.enabled` FALSE loads (and lists) nothing.  Never fails as
+ * a whole: each plugin's outcome is its state, and problems found on the
+ * way are in lattice_plugin_manager_get_warnings().
+ *
+ * This reads plugin directories, manifests, entry scripts and storage
+ * files and blocks until it has: it is for command-line tools and tests.
+ * A UI uses lattice_plugin_manager_load_all_async().
+ */
+void
+lattice_plugin_manager_load_all(
+	LatticePluginManager *self
+){
+	LoadJob *job;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	g_return_if_fail(self->depth == 0);
+
+	job = load_begin(self);
+	if (job == NULL)
+	{
+		self->loaded = TRUE;
+		g_signal_emit(self, signals[SIGNAL_LOADED], 0);
+		return;
+	}
+	load_discover(job);
+	load_plan(self, job);
+	load_prepare(self, job);
+	load_finish(self, job);
+	load_job_free(job);
+}
+
+/* a job still current: no unload or newer load started since */
+static gboolean
+load_is_current(
+	GTask *task
+){
+	LatticePluginManager *self = g_task_get_source_object(task);
+	LoadJob *job = g_task_get_task_data(task);
+
+	if (job->generation == self->generation && !g_task_return_error_if_cancelled(task))
+		return TRUE;
+	if (!g_task_had_error(task))
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED,
+		                        "a newer plugin load or unload replaced this one");
+	return FALSE;
+}
+
+static void
+load_prepare_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)cancellable;
+	load_prepare(source, data);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_load_prepared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+
+	(void)source;
+	(void)result;
+	if (!load_is_current(task))
+		return;
+	load_finish(g_task_get_source_object(task), g_task_get_task_data(task));
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+load_discover_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	load_discover(data);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_load_discovered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GTask) step = NULL;
+	LatticePluginManager *self = LATTICE_PLUGIN_MANAGER(source);
+
+	(void)result;
+	if (!load_is_current(task))
+		return;
+	load_plan(self, g_task_get_task_data(task));
+
+	/* the job is shared by the steps; the outer task owns it */
+	step = g_task_new(self, g_task_get_cancellable(task), on_load_prepared, g_object_ref(task));
+	g_task_set_task_data(step, g_task_get_task_data(task), NULL);
+	g_task_run_in_thread(step, load_prepare_thread);
+}
+
+/**
+ * lattice_plugin_manager_load_all_async:
+ * @self: a #LatticePluginManager
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called once the plugins are loaded
+ * @user_data: data for @callback
+ *
+ * lattice_plugin_manager_load_all() without blocking: directories,
+ * manifests, entry scripts and storage files are read (and scripts
+ * compiled) on a worker thread; only the plugins' registration runs on the
+ * main loop.  Everything is unloaded at once; until the load finishes no
+ * plugin is listed or called.  A later load or unload makes this one end
+ * with %G_IO_ERROR_CANCELLED, changing nothing.  ::loaded is emitted when
+ * it finishes.
+ */
+void
+lattice_plugin_manager_load_all_async(
+	LatticePluginManager *self,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GTask) step = NULL;
+	LoadJob *job;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_plugin_manager_load_all_async);
+	if (self->depth != 0)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+		                        "plugins cannot be reloaded while a plugin call runs");
+		return;
+	}
+	job = load_begin(self);
+	if (job == NULL)
+	{
+		self->loaded = TRUE;
+		g_signal_emit(self, signals[SIGNAL_LOADED], 0);
+		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	g_task_set_task_data(task, job, load_job_free);
+	step = g_task_new(self, cancellable, on_load_discovered, g_object_ref(task));
+	g_task_set_task_data(step, job, NULL);
+	g_task_run_in_thread(step, load_discover_thread);
+}
+
+/**
+ * lattice_plugin_manager_load_all_finish:
+ * @self: a #LatticePluginManager
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE once the load finished; %FALSE with
+ *   %G_IO_ERROR_CANCELLED when a newer load or an unload replaced it
+ */
+gboolean
+lattice_plugin_manager_load_all_finish(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 /**
@@ -905,6 +1642,7 @@ lattice_plugin_manager_unload_all(
 	g_ptr_array_set_size(self->warnings, 0);
 	g_ptr_array_set_size(self->pending, 0);
 	self->loaded = FALSE;
+	self->generation++;
 }
 
 /**
@@ -1381,7 +2119,8 @@ lattice_plugin_manager_get_unapproved(
  *
  * Unloads every plugin and loads them again with the current
  * configuration (new grants, plugins.disabled).  Refused while a plugin
- * call runs.
+ * call runs.  Blocks on the disk like lattice_plugin_manager_load_all():
+ * a UI uses lattice_plugin_manager_load_all_async(), which reloads too.
  */
 void
 lattice_plugin_manager_reload(
@@ -1389,7 +2128,6 @@ lattice_plugin_manager_reload(
 ){
 	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
 	g_return_if_fail(self->depth == 0);
-	lattice_plugin_manager_unload_all(self);
 	lattice_plugin_manager_load_all(self);
 }
 

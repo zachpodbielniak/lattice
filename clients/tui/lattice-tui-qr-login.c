@@ -258,45 +258,40 @@ qr_start(
 	lattice_qr_login_start_async(qr->login, scanned, NULL, on_qr_done, g_object_ref(qr->backend));
 }
 
-/* Reads an image of the other device's code (bounded before reading). */
+/* the code was read (off the UI thread): sign in with it */
 static void
-qr_scan_file(
-	TuiQr       *qr,
-	const gchar *typed
+on_qr_file_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
 ){
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *data = NULL;
+	g_autoptr(LatticeTuiBackend) backend = user_data;
 	g_autoptr(GBytes) payload = NULL;
 	g_autoptr(GError) error = NULL;
-	GStatBuf st;
-	gsize len;
+	TuiQr *qr = tui_qr(backend);
 
-	path = g_strstrip(g_strdup(typed));
-	if (g_str_has_prefix(path, "~/"))
-	{
-		gchar *full = g_build_filename(g_get_home_dir(), path + 2, NULL);
-
-		g_free(path);
-		path = full;
-	}
-	if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-	    st.st_size > LATTICE_QR_DECODE_MAX_BYTES)
-	{
-		set_status(qr, "That is not an image file of a usable size");
-		return;
-	}
-	if (!g_file_get_contents(path, &data, &len, &error))
-	{
-		set_status(qr, error->message);
-		return;
-	}
-	payload = lattice_qr_decode_image((const guint8 *)data, len, &error);
+	(void)source;
+	payload = lattice_qr_decode_finish(result, &error);
 	if (payload == NULL)
 	{
 		set_status(qr, error != NULL ? error->message : "No QR code was found");
 		return;
 	}
 	qr_start(qr, payload);
+}
+
+/* Reads an image of the other device's code: checked (bounded before
+ * reading), read and decoded on a worker thread by liblattice. */
+static void
+qr_scan_file(
+	TuiQr       *qr,
+	const gchar *typed
+){
+	g_autofree gchar *path = NULL;
+
+	path = lattice_path_expand(g_strstrip(g_strdup(typed)));
+	set_status(qr, "Reading the code\xe2\x80\xa6");
+	lattice_qr_decode_file_async(path, NULL, on_qr_file_decoded, g_object_ref(qr->backend));
 }
 
 static void

@@ -497,6 +497,19 @@ test_files(void)
 /* ── the shipped examples, approved the way the frontends do ─────────── */
 
 static void
+on_examples_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	g_assert_true(lattice_plugin_manager_load_all_finish(LATTICE_PLUGIN_MANAGER(source), result, &error));
+	g_assert_no_error(error);
+	*(gboolean *)user_data = TRUE;
+}
+
+static void
 test_examples(void)
 {
 	g_autofree gchar *examples = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "examples", NULL);
@@ -507,6 +520,7 @@ test_examples(void)
 	g_autoptr(GPtrArray) notes = g_ptr_array_new_with_free_func(g_free);
 	g_autoptr(GError) error = NULL;
 	struct passwd *pw = getpwuid(getuid());
+	gboolean loaded = FALSE;
 	GListModel *list;
 	guint i;
 
@@ -539,7 +553,13 @@ test_examples(void)
 		g_assert_true(lattice_plugin_manager_approve(manager, plugin, &error));
 		g_assert_no_error(error);
 	}
-	lattice_plugin_manager_reload(manager);
+	/* the way the frontends load them: read and compiled (Lua and Tallow)
+	 * on a worker thread, registered on the main loop */
+	lattice_plugin_manager_load_all_async(manager, NULL, on_examples_loaded, &loaded);
+	g_assert_false(lattice_plugin_manager_is_loaded(manager));
+	while (!loaded)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(lattice_plugin_manager_is_loaded(manager));
 	expect_state(manager, "reminder", LATTICE_PLUGIN_STATE_LOADED);
 	expect_state(manager, "org-capture", LATTICE_PLUGIN_STATE_LOADED);
 	expect_state(manager, "gitlab-issue", LATTICE_PLUGIN_STATE_LOADED);

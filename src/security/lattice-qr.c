@@ -16,6 +16,8 @@
 #include "matrix-glib.h"
 
 #include <string.h>
+#include <sys/stat.h>
+#include <glib/gstdio.h>
 
 #ifdef LATTICE_HAVE_QRENCODE
 #include <qrencode.h>
@@ -467,4 +469,127 @@ lattice_qr_payload_from_scanner(
 	}
 	data = g_bytes_get_data(symbol_bytes, &length);
 	return check_payload(data, length, error);
+}
+
+/* ── reading a code off the main loop ───────────────────────────────── */
+
+/* a worker thread: @data is a GBytes (the image) or a path (a file) */
+static void
+decode_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_autoptr(GBytes) owned = NULL;
+	g_autofree gchar *contents = NULL;
+	GError *error = NULL;
+	GBytes *payload;
+	gsize len = 0;
+
+	(void)source;
+	(void)cancellable;
+	if (g_task_get_source_tag(task) == lattice_qr_decode_file_async)
+	{
+		GStatBuf st;
+
+		/* bounded before it is read */
+		if (g_stat(data, &st) != 0 || !S_ISREG(st.st_mode))
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "No such image file");
+			return;
+		}
+		if (st.st_size <= 0 || st.st_size > LATTICE_QR_DECODE_MAX_BYTES)
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			                        "That file is empty or too large for a QR code image");
+			return;
+		}
+		if (!g_file_get_contents(data, &contents, &len, &error))
+		{
+			g_task_return_error(task, error);
+			return;
+		}
+		payload = lattice_qr_decode_image((const guint8 *)contents, len, &error);
+	}
+	else
+	{
+		const guint8 *bytes = g_bytes_get_data(data, &len);
+
+		payload = lattice_qr_decode_image(bytes, len, &error);
+	}
+	if (payload == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, payload, (GDestroyNotify)g_bytes_unref);
+}
+
+/**
+ * lattice_qr_decode_image_async:
+ * @data: an image file's bytes from the user
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the payload
+ * @user_data: data for @callback
+ *
+ * lattice_qr_decode_image() on a worker thread (decoding and reading the
+ * code are CPU work a frontend never does on its UI thread).
+ */
+void
+lattice_qr_decode_image_async(
+	GBytes              *data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+
+	g_return_if_fail(data != NULL);
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_qr_decode_image_async);
+	g_task_set_task_data(task, g_bytes_ref(data), (GDestroyNotify)g_bytes_unref);
+	g_task_run_in_thread(task, decode_thread);
+}
+
+/**
+ * lattice_qr_decode_file_async:
+ * @path: an image file the user named
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the payload
+ * @user_data: data for @callback
+ *
+ * The file checked (a regular file of at most
+ * %LATTICE_QR_DECODE_MAX_BYTES), read and decoded on a worker thread.
+ * Besides lattice_qr_decode_image()'s errors: %LATTICE_ERROR_NOT_FOUND for
+ * no such file, %LATTICE_ERROR_INVALID for an empty or oversized one.
+ */
+void
+lattice_qr_decode_file_async(
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+
+	g_return_if_fail(path != NULL);
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_qr_decode_file_async);
+	g_task_set_task_data(task, g_strdup(path), g_free);
+	g_task_run_in_thread(task, decode_thread);
+}
+
+/**
+ * lattice_qr_decode_finish:
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full): the payload bytes (wiped when freed), or %NULL
+ */
+GBytes *
+lattice_qr_decode_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
 }

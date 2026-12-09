@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
 
@@ -91,6 +91,24 @@ lattice_media_decode_image(
 	guint   *width,
 	guint   *height,
 	GError **error
+);
+
+void
+lattice_media_decode_image_async(
+	GBytes              *data,
+	guint                max_width,
+	guint                max_height,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GBytes *
+lattice_media_decode_image_finish(
+	GAsyncResult  *result,
+	guint         *width,
+	guint         *height,
+	GError       **error
 );
 
 gboolean

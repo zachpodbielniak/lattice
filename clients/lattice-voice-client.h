@@ -28,10 +28,14 @@ lattice_voice_recorder_start(
 	GError                  **error
 );
 
-gboolean
-lattice_voice_recorder_stop(
-	LatticeVoiceRecorder  *self,
-	GError               **error
+/* What a stop or a send came to: @error is NULL on success. */
+typedef void (*LatticeVoiceRecorderDone)(LatticeVoiceRecorder *recorder, const GError *error, gpointer user_data);
+
+void
+lattice_voice_recorder_stop_async(
+	LatticeVoiceRecorder     *self,
+	LatticeVoiceRecorderDone  done,
+	gpointer                  user_data
 );
 
 const gchar *
@@ -55,11 +59,12 @@ lattice_voice_recorder_get_waveform(
 	guint                *n_points
 );
 
-gboolean
-lattice_voice_recorder_send(
-	LatticeVoiceRecorder   *self,
-	LatticeChatController  *controller,
-	GError                **error
+void
+lattice_voice_recorder_send_async(
+	LatticeVoiceRecorder     *self,
+	LatticeChatController    *controller,
+	LatticeVoiceRecorderDone  done,
+	gpointer                  user_data
 );
 
 void

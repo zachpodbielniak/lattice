@@ -58,6 +58,26 @@ lattice_sticker_store_is_loaded(
 	LatticeStickerStore *self
 );
 
+void
+lattice_sticker_store_load_async(
+	LatticeStickerStore *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_sticker_store_load_finish(
+	LatticeStickerStore  *self,
+	GAsyncResult         *result,
+	GError              **error
+);
+
+gboolean
+lattice_sticker_store_is_loading(
+	LatticeStickerStore *self
+);
+
 gchar **
 lattice_sticker_store_get_warnings(
 	LatticeStickerStore *self

@@ -116,6 +116,8 @@ Every plugin found is *listed*; a plugin is *loaded* only when it is turned on:
 - =plugins.disabled= keeps a plugin off even when it is in =plugins.enable= (turning it on from the plugins page takes it out).
 - =plugins.enabled: false= lists and loads nothing.
 
+Loading never blocks the interface. The frontends call =lattice_plugin_manager_load_all_async()=: the directories, manifests and entry scripts are read, storage files loaded and the scripts compiled (=lattice_plugin_runtime_prepare()=: Lua chunks, Tallow modules with their standard library) on a worker thread; only each plugin's registration (=plugin_register=, a Lua chunk's top level) runs on the main loop, under its budget. Until the load is done no plugin is listed or called, and =LatticePluginManager::loaded= says when it is. A second load (turning a plugin on, "Reload") replaces one still running. =lattice_plugin_manager_load_all()= does the same in one blocking call, for =lattice --list-plugins= and tests.
+
 * Manifest
 
 Each plugin directory holds =plugin.yaml=, parsed with yaml-glib and validated strictly. Any violation refuses the plugin with =LATTICE_ERROR_PLUGIN= and a warning (=lattice_plugin_manager_get_warnings()=); the client keeps running.
@@ -194,8 +196,8 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =register_command(name, description)= | =commands= | registers =/name= (=[a-z0-9_-]{1,32}=); only while the plugin loads, only with the =command= hook declared; a name another plugin took is refused |
 | =send_message(room_id, text)= | =send_messages= | sends =text= (non-empty UTF-8, at most 64 KiB) to =room_id= (=!opaque:server=) as the user, through =LatticeApp::plugin-send-message=; at most 5 per call |
 | =notify(title, body)= | =notify= | a notification through =LatticeApp::plugin-notification=; both reduced to plain one-line text |
-| =storage_get(key)= | =storage= | the stored string, or =nil= / =none= |
-| =storage_set(key, value)= | =storage= | stores a string; Lua =nil= deletes. Keys: non-empty UTF-8, at most 256 bytes |
+| =storage_get(key)= | =storage= | the stored string, or =nil= / =none=. Answered from memory: the store was read before the plugin loaded |
+| =storage_set(key, value)= | =storage= | stores a string; Lua =nil= deletes. Keys: non-empty UTF-8, at most 256 bytes. The change is in memory at once; the file is written by the manager's storage thread, never the main loop |
 | =storage_delete(key)= | =storage= | deletes a key |
 | =config_get(key)= | none | a =ui.*= option as text (booleans ="true"= / ="false"=, lists comma-separated), =nil= / =none= for an unknown key; any other section is =LATTICE_ERROR_DENIED= |
 | =veto(reason)= | none | inside =on_before_send= only: stop the send |

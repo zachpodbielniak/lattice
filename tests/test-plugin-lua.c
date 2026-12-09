@@ -535,6 +535,8 @@ test_storage(void)
 	g_assert_cmpstr(out, ==, "42 and more");
 	g_clear_pointer(&out, g_free);
 
+	/* the file is written by the storage thread; a flush waits for it */
+	lattice_plugin_manager_flush_storage(manager);
 	g_assert_cmpint(g_stat(path, &st), ==, 0);
 	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
 
@@ -563,10 +565,167 @@ test_storage(void)
 	g_assert_cmpstr(out, ==, "<nil>");
 	g_clear_pointer(&out, g_free);
 
-	/* a corrupt store is an error, never silently replaced */
+	/* a corrupt store is an error, never silently replaced: found when
+	 * the plugin loads, and every get and set fails with it */
+	lattice_plugin_manager_flush_storage(manager);
 	g_assert_true(g_file_set_contents(path, "[not an object", -1, NULL));
+	lattice_plugin_manager_reload(manager);
 	out = run_command(manager, "/get secret", &error);
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_clear_error(&error);
+	out = run_command(manager, "/set secret again", &error);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_IO);
+	g_clear_error(&error);
+	lattice_plugin_manager_flush_storage(manager);
+	{
+		g_autofree gchar *kept = NULL;
+
+		g_assert_true(g_file_get_contents(path, &kept, NULL, NULL));
+		g_assert_cmpstr(kept, ==, "[not an object");
+	}
+}
+
+/* run the default main context until *@flag */
+static void
+spin_until(
+	gboolean *flag
+){
+	while (!*flag)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+typedef struct
+{
+	gboolean  done;
+	gboolean  ok;
+	GError   *error;
+} AsyncDone;
+
+static void
+on_loaded_async(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AsyncDone *done = user_data;
+
+	done->ok = lattice_plugin_manager_load_all_finish(LATTICE_PLUGIN_MANAGER(source), result, &done->error);
+	done->done = TRUE;
+}
+
+static void
+on_flushed_async(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AsyncDone *done = user_data;
+
+	done->ok = lattice_plugin_manager_flush_storage_finish(LATTICE_PLUGIN_MANAGER(source), result, &done->error);
+	done->done = TRUE;
+}
+
+static void
+on_loaded_signal(
+	LatticePluginManager *manager,
+	gpointer              user_data
+){
+	(void)manager;
+	(*(guint *)user_data)++;
+}
+
+/*
+ * Nothing a UI does blocks on the disk: plugins load on a worker (nothing
+ * listed until the load finishes, a newer load replaces an older one),
+ * storage reads answer from memory and writes reach the file through the
+ * storage thread, and a reload sees writes that are still queued.
+ */
+static void
+test_storage_async(void)
+{
+	g_autofree gchar *root = test_plugin_root("storage-async");
+	g_autofree gchar *a = write_plugin(root, "counter", "lua", "[\"commands\", \"storage\"]", "[\"command\"]",
+		"lattice.register_command('bump', 'x')\n"
+		"lattice.register_command('n', 'x')\n"
+		"function on_command(ev)\n"
+		"  if ev.command == 'bump' then\n"
+		"    for i = 1, 50 do\n"
+		"      lattice.storage_set('n', tostring(tonumber(lattice.storage_get('n') or '0') + 1))\n"
+		"    end\n"
+		"  end\n"
+		"  return lattice.storage_get('n') or '0'\n"
+		"end\n");
+	const gchar *grants[] = { "counter:commands", "counter:storage", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autofree gchar *path = g_build_filename(g_get_user_data_dir(), "lattice", "plugin-data", "counter.json", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *text = NULL;
+	AsyncDone first = { FALSE, FALSE, NULL };
+	AsyncDone second = { FALSE, FALSE, NULL };
+	AsyncDone flushed = { FALSE, FALSE, NULL };
+	guint loaded = 0;
+
+	g_signal_connect(manager, "loaded", G_CALLBACK(on_loaded_signal), &loaded);
+
+	/* 50 writes in one call; reload at once, without a flush: the load
+	 * reads the queued text, not the older file */
+	out = run_command(manager, "/bump", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "50");
+	g_clear_pointer(&out, g_free);
+
+	lattice_plugin_manager_load_all_async(manager, NULL, on_loaded_async, &first);
+	/* nothing is listed or callable until the worker's part is done */
+	g_assert_false(lattice_plugin_manager_is_loaded(manager));
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_plugin_manager_get_plugins(manager)), ==, 0);
+	g_assert_false(lattice_plugin_manager_is_command(manager, "/n"));
+	/* a second load replaces the first, which ends cancelled */
+	lattice_plugin_manager_load_all_async(manager, NULL, on_loaded_async, &second);
+	spin_until(&first.done);
+	spin_until(&second.done);
+	g_assert_false(first.ok);
+	g_assert_error(first.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&first.error);
+	g_assert_no_error(second.error);
+	g_assert_true(second.ok);
+	g_assert_cmpuint(loaded, ==, 1);
+	g_assert_true(lattice_plugin_manager_is_loaded(manager));
+	expect_state(manager, "counter", LATTICE_PLUGIN_STATE_LOADED);
+
+	out = run_command(manager, "/n", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "50");
+	g_clear_pointer(&out, g_free);
+
+	/* the asynchronous flush: the file holds the last value */
+	lattice_plugin_manager_flush_storage_async(manager, NULL, on_flushed_async, &flushed);
+	spin_until(&flushed.done);
+	g_assert_no_error(flushed.error);
+	g_assert_true(flushed.ok);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_cmpstr(text, ==, "{\"n\":\"50\"}");
+
+	/* reads come from memory: the file gone, the value is still there */
+	g_assert_cmpint(g_unlink(path), ==, 0);
+	out = run_command(manager, "/n", &error);
+	g_assert_cmpstr(out, ==, "50");
+	g_clear_pointer(&out, g_free);
+	out = run_command(manager, "/bump", &error);
+	g_assert_cmpstr(out, ==, "100");
+	lattice_plugin_manager_flush_storage(manager);
+	g_clear_pointer(&text, g_free);
+	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+	g_assert_cmpstr(text, ==, "{\"n\":\"100\"}");
+
+	/* an unload stops a load in flight */
+	first.done = FALSE;
+	lattice_plugin_manager_load_all_async(manager, NULL, on_loaded_async, &first);
+	lattice_plugin_manager_unload_all(manager);
+	spin_until(&first.done);
+	g_assert_error(first.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&first.error);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_plugin_manager_get_plugins(manager)), ==, 0);
 }
 
 /* config_get: ui.* only */
@@ -637,6 +796,7 @@ test_hook_gating(void)
 		                                          "watcher.json", NULL);
 		g_autofree gchar *text = NULL;
 
+		lattice_plugin_manager_flush_storage(manager);
 		g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
 		g_assert_nonnull(strstr(text, "\"room\":\"!r:x/7\""));
 		g_assert_nonnull(strstr(text, "\"timer\":\"tick\""));
@@ -928,6 +1088,7 @@ main(
 	g_test_add_func("/plugin/lua/before-send-chain", test_before_send_chain);
 	g_test_add_func("/plugin/lua/commands", test_commands);
 	g_test_add_func("/plugin/lua/storage", test_storage);
+	g_test_add_func("/plugin/lua/storage-async", test_storage_async);
 	g_test_add_func("/plugin/lua/config-get", test_config_get);
 	g_test_add_func("/plugin/lua/hook-gating", test_hook_gating);
 	g_test_add_func("/plugin/lua/examples", test_examples);

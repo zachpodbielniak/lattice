@@ -430,34 +430,38 @@ lattice_plugin_host_storage_path(
 }
 
 /*
- * storage_load:
+ * lattice_plugin_host_storage_load:
  *
  * The plugin's store as a JSON object (empty when there is no file yet).
- * A file over the cap or not a JSON object of strings is an error, never
- * silently replaced.
+ * A file over the cap or not a JSON object is an error, never silently
+ * replaced.  Reads the disk (through @manager, so writes still queued
+ * count): call it on a worker thread, never the main loop.  Touches only
+ * @plugin's immutable manifest data.
+ *
+ * Returns: (transfer full) (nullable): the store
  */
-static JsonObject *
-storage_load(
-	LatticePlugin  *plugin,
-	GError        **error
+JsonObject *
+lattice_plugin_host_storage_load(
+	LatticePluginManager  *manager,
+	LatticePlugin         *plugin,
+	GError               **error
 ){
 	g_autofree gchar *path = NULL;
 	g_autofree gchar *text = NULL;
 	g_autoptr(JsonParser) parser = NULL;
 	g_autoptr(GError) local = NULL;
 	JsonNode *root;
-	gsize len;
+	gsize len = 0;
 
 	path = lattice_plugin_host_storage_path(plugin);
-	if (!g_file_test(path, G_FILE_TEST_EXISTS))
-		return json_object_new();
-	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR) || g_file_test(path, G_FILE_TEST_IS_SYMLINK) ||
-	    !g_file_get_contents(path, &text, &len, &local))
+	if (!lattice_plugin_manager_storage_read_internal(manager, path, &text, &len, &local))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "plugin storage for %s cannot be read",
 		            lattice_plugin_get_id(plugin));
 		return NULL;
 	}
+	if (text == NULL)
+		return json_object_new();
 	if (len > LATTICE_PLUGIN_STORAGE_MAX_BYTES)
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "plugin storage for %s is over its size cap",
@@ -486,7 +490,8 @@ check_key(
 
 /*
  * lattice.storage_get(key) -> string or nil: `storage` only.  @value is
- * NULL (and TRUE returned) when the key is absent.
+ * NULL (and TRUE returned) when the key is absent.  Answers from the
+ * store read before the plugin loaded: no disk access.
  */
 gboolean
 lattice_plugin_host_storage_get(
@@ -501,21 +506,21 @@ lattice_plugin_host_storage_get(
 	*value = NULL;
 	if (!require_capability(plugin, "storage", "storage_get", error) || !check_key(key, error))
 		return FALSE;
-	store = storage_load(plugin, error);
+	store = lattice_plugin_get_storage_internal(plugin, error);
 	if (store == NULL)
 		return FALSE;
 	member = json_object_get_member(store, key);
 	if (member != NULL && JSON_NODE_HOLDS_VALUE(member) && json_node_get_value_type(member) == G_TYPE_STRING)
 		*value = g_strdup(json_node_get_string(member));
-	json_object_unref(store);
 	return TRUE;
 }
 
 /*
  * lattice.storage_set(key, value): `storage` only; a NULL @value deletes
- * the key.  The whole file stays under LATTICE_PLUGIN_STORAGE_MAX_BYTES
- * (refused otherwise, the old file kept) and is written atomically, 0600,
- * in a 0700 directory.
+ * the key.  The whole store stays under LATTICE_PLUGIN_STORAGE_MAX_BYTES
+ * (refused otherwise, nothing changed).  The store in memory changes at
+ * once; the file is written by the manager's storage thread, atomically,
+ * 0600, in a 0700 directory, never by the main loop.
  */
 gboolean
 lattice_plugin_host_storage_set(
@@ -524,26 +529,42 @@ lattice_plugin_host_storage_set(
 	const gchar    *value,
 	GError        **error
 ){
+	g_autoptr(JsonObject) copy = NULL;
 	g_autoptr(JsonNode) root = NULL;
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *path = NULL;
+	LatticePluginManager *manager;
 	JsonObject *store;
+	GList *members;
+	GList *l;
 	gsize len;
 
 	if (!require_capability(plugin, "storage", "storage_set", error) || !check_key(key, error))
 		return FALSE;
 	if (value != NULL && !check_text("storage value", value, LATTICE_PLUGIN_STORAGE_MAX_BYTES, TRUE, error))
 		return FALSE;
-	store = storage_load(plugin, error);
+	manager = lattice_plugin_get_manager(plugin);
+	store = lattice_plugin_get_storage_internal(plugin, error);
 	if (store == NULL)
 		return FALSE;
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+		return FALSE;
+	}
+
+	/* the change on a copy, so a store over the cap leaves the old one */
+	copy = json_object_new();
+	members = json_object_get_members(store);
+	for (l = members; l != NULL; l = l->next)
+		if (value != NULL || strcmp(l->data, key) != 0)
+			json_object_set_member(copy, l->data, json_node_copy(json_object_get_member(store, l->data)));
+	g_list_free(members);
 	if (value != NULL)
-		json_object_set_string_member(store, key, value);
-	else if (json_object_has_member(store, key))
-		json_object_remove_member(store, key);
+		json_object_set_string_member(copy, key, value);
 
 	root = json_node_new(JSON_NODE_OBJECT);
-	json_node_take_object(root, store);
+	json_node_set_object(root, copy);
 	text = json_to_string(root, FALSE);
 	len = strlen(text);
 	if (len > LATTICE_PLUGIN_STORAGE_MAX_BYTES)
@@ -553,8 +574,10 @@ lattice_plugin_host_storage_set(
 		            LATTICE_PLUGIN_STORAGE_MAX_BYTES);
 		return FALSE;
 	}
+	lattice_plugin_set_storage_internal(plugin, copy, NULL);
 	path = lattice_plugin_host_storage_path(plugin);
-	return lattice_file_write_atomic(path, text, (gssize)len, 0600, error);
+	lattice_plugin_manager_storage_write_internal(manager, path, g_steal_pointer(&text), len);
+	return TRUE;
 }
 
 /*

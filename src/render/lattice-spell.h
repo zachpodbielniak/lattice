@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
 
@@ -43,6 +43,20 @@ LatticeSpellChecker *
 lattice_spell_checker_new(
 	const gchar  *language,
 	GError      **error
+);
+
+void
+lattice_spell_checker_new_async(
+	const gchar         *language,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+LatticeSpellChecker *
+lattice_spell_checker_new_finish(
+	GAsyncResult  *result,
+	GError       **error
 );
 
 const gchar *

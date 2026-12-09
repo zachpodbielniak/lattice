@@ -435,6 +435,7 @@ main(
 	g_autoptr(LatticeApp) app = NULL;
 	g_autofree gchar *notice = NULL;
 	LatticeBackend *backend;
+	gint status;
 	GPtrArray *warnings;
 	guint i;
 
@@ -539,5 +540,11 @@ main(
 	}
 	if (notice != NULL)
 		g_printerr("lattice: %s\n", notice);
-	return lattice_backend_run(backend, app, argc, argv);
+	status = lattice_backend_run(backend, app, argc, argv);
+	/* the frontend is gone: wait for the plugin storage writes still
+	 * queued, so nothing a plugin stored is lost at exit */
+	lattice_plugin_manager_flush_storage(lattice_app_get_plugins(app));
+	lattice_io_flush();
+	lattice_log_flush();
+	return status;
 }

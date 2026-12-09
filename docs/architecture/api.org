@@ -21,6 +21,7 @@
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
+| =lattice-io.h= | =src/util/= | the ordered I/O thread: =lattice_io_run_in_thread()=, =lattice_io_flush()=, =lattice_file_write_async()=, =lattice_file_wipe_dir_async()= |
 | =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
 | =lattice-net.h= | =src/util/= | address checks for local listeners (the web frontend): =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()= (the DNS-rebinding guard), =lattice_net_format_origin()= |
 | =lattice-desktop.h= | =src/util/= | the desktop session: =lattice_desktop_tiling_window_manager()= (which tiling window manager runs, from the compositors' sockets and the desktop names), =LatticeWindowButtons=, =lattice_window_buttons_from_string()=, =lattice_window_buttons_shown()= (=ui.window_buttons=) |
@@ -273,6 +274,20 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 | =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
 
+* lattice-io.h — the ordered I/O thread
+
+Nothing that can block runs on the main loop (see [[file:index.org][index.org]], "Threads"). Work on lattice's own files runs on one thread, in the order it was asked for, so a write and a later read of the same file never cross and two saves never race; anything without an order (decoding, listing a folder) uses =g_task_run_in_thread()=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_io_run_in_thread(task, func)= | like =g_task_run_in_thread()=, on the ordered thread; =func= returns the task's result, which arrives in the task's own context |
+| =lattice_io_flush()= | waits for every job queued so far: blocking, for the exit path after the main loop ended, tools and tests |
+| =lattice_io_flush_async(cancellable, callback, data)= / =_finish(result, error)= | the same without blocking |
+| =lattice_file_write_async(path, contents, mode, ...)= / =lattice_file_write_finish(result, error)= | =lattice_file_write_atomic()= on the thread (parents made =0700=) |
+| =lattice_file_wipe_dir_async(dir, ...)= / =_finish(result, error)= | =lattice_file_wipe_dir()= (each file zeroed, synced, removed, then the folder) on the thread |
+
+The asynchronous forms built on it: =lattice_config_save_async()=, =lattice_draft_store_load_async()= / =_save_async()=, the query history, the account list and OAuth client registrations, export media, editor drafts, sign-out deletion. A blocking counterpart (=lattice_config_save()=, =lattice_draft_store_save()=, =lattice_plugin_manager_load_all()=, =lattice_sticker_store_load()=, =lattice_chat_controller_send_attachment()=, =lattice_editor_edit_sync()=) is for command-line tools and tests and says so.
+
 * lattice-desktop.h — the desktop session
 
 Toolkit-free: it reads an environment (the process's own, or one passed in as a NULL-terminated =KEY=VALUE= list, which is how =test-desktop= tests it). =lattice_desktop_tiling_window_manager(envp)= names the tiling window manager the session runs under, or returns =NULL=: the compositors' IPC variables first (=GOWL_SOCKET=, =SWAYSOCK=, =HYPRLAND_INSTANCE_SIGNATURE=, =NIRI_SOCKET=, =I3SOCK=), then the names in =XDG_CURRENT_DESKTOP=, =XDG_SESSION_DESKTOP= and =DESKTOP_SESSION= against window managers that tile by default. =lattice_window_buttons_shown(buttons, envp)= resolves =ui.window_buttons= (=LatticeWindowButtons=: =AUTO=, =SHOW=, =HIDE=; =lattice_window_buttons_from_string()=): =AUTO= hides the window's buttons under a tiling window manager. The GTK frontend applies it (see [[file:../frontends/gtk.org][gtk.org]]).
@@ -295,7 +310,8 @@ Pure parsing (=GInetAddress=); nothing resolves a name or opens a socket. Used b
 | Function | Notes |
 |----------+-------|
 | =lattice_editor_get_argv(config, error)= | transfer full: =composer.editor=, else =$VISUAL=, else =$EDITOR=, split with =g_shell_parse_argv()= (shell quoting, never a shell); =NOT_FOUND= when none is set, =CONFIG= when it cannot be parsed |
-| =lattice_editor_edit_sync(config, text, error)= | runs the editor in the foreground on the caller's terminal (the TUI calls =endwin()= first); the edited text, final newlines trimmed; =FAILED= when the editor cannot start or exits non-zero, =TOO_LARGE= past =LATTICE_EDITOR_MAX_TEXT= (1 MiB), =INVALID= for a non-UTF-8 or non-regular file, =NOT_FOUND= when the editor removed it |
+| =lattice_editor_edit_in_terminal_async(config, text, ...)= / =lattice_editor_edit_finish()= | the terminal frontend's: the editor runs on the caller's terminal (stdin inherited) while its main loop keeps running; the caller stops reading keys and drawing until the callback (=lattice_tui_lend_terminal()=); the draft is made, read back and wiped on the I/O thread |
+| =lattice_editor_edit_sync(config, text, error)= | blocking (tools, tests): runs the editor in the foreground on the caller's terminal; the edited text, final newlines trimmed; =FAILED= when the editor cannot start or exits non-zero, =TOO_LARGE= past =LATTICE_EDITOR_MAX_TEXT= (1 MiB), =INVALID= for a non-UTF-8 or non-regular file, =NOT_FOUND= when the editor removed it |
 | =lattice_editor_edit_async(config, text, ...)= / =_finish(result, error)= | the same without blocking (=GSubprocess=; the GTK frontend); an editor that fails within =LATTICE_EDITOR_TERMINAL_RETRY_US= (2 s) runs again inside a terminal |
 | =lattice_editor_get_terminal_argv(config, error)= | transfer full: the terminal for a terminal editor, before the editor's own arguments: =composer.terminal= (whole), else =$TERMINAL= + =-e=, else the first of gst (=-e=), foot, kitty, alacritty (=-e=), wezterm (=start --=), gnome-terminal (=--wait --=), xterm (=-e=), xdg-terminal-exec on =PATH=; =NOT_FOUND=, =CONFIG= |
 

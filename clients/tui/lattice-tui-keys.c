@@ -417,27 +417,41 @@ on_open_query(
 }
 
 static void
+on_attach_queued(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeTuiBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error))
+		return;
+	if (self->minibuffer != NULL)
+		lattice_minibuffer_message(self->minibuffer, error->message);
+	lattice_tui_queue_redraw(self);
+}
+
+static void
 on_attach_file(
 	LatticeCommands *commands,
 	const gchar     *path,
 	gpointer         user_data
 ){
 	LatticeTuiBackend *self = user_data;
-	g_autoptr(GError) error = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *text = NULL;
 
 	(void)commands;
 	if (self->controller == NULL)
 		return;
-	/* the terminal has no attachment strip: the file goes at once */
-	if (lattice_chat_controller_send_attachment(self->controller, path, &error))
-	{
-		g_autofree gchar *name = g_path_get_basename(path);
-		g_autofree gchar *text = g_strdup_printf("Sending %s", name);
-
-		lattice_minibuffer_message(self->minibuffer, text);
-	}
-	else
-		lattice_minibuffer_message(self->minibuffer, error->message);
+	/* the terminal has no attachment strip: the file goes at once (looked
+	 * at on a worker thread; a refusal comes back as a message) */
+	lattice_chat_controller_send_attachment_async(self->controller, path, NULL, NULL, on_attach_queued,
+	                                              g_object_ref(self));
+	name = g_path_get_basename(path);
+	text = g_strdup_printf("Sending %s", name);
+	lattice_minibuffer_message(self->minibuffer, text);
 	lattice_tui_queue_redraw(self);
 }
 

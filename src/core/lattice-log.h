@@ -55,6 +55,9 @@ lattice_log_set_stderr(
 );
 
 void
+lattice_log_flush(void);
+
+void
 lattice_log_shutdown(void);
 
 G_END_DECLS

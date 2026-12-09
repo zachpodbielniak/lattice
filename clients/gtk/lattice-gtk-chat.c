@@ -1253,12 +1253,13 @@ on_thread_close(
 	lattice_gtk_threads_close(chat->backend);
 }
 
-/* A pasted image's private directory: wiped (zeros, then removed) and freed. */
+/* A pasted image's private directory: wiped (zeros, then removed) on the
+ * I/O thread, and freed. */
 static void
 pasted_dir_free(
 	gpointer data
 ){
-	lattice_file_wipe_dir(data);
+	lattice_file_wipe_dir_async(data, NULL, NULL, NULL);
 	g_free(data);
 }
 
@@ -1279,6 +1280,7 @@ chat_build(
 	chat = g_new0(LatticeGtkChat, 1);
 	chat->backend = self;
 	chat->attachments = g_ptr_array_new_with_free_func(g_free);
+	chat->attachment_sizes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	chat->pasted_dirs = g_ptr_array_new_with_free_func(pasted_dir_free);
 	chat->completion = lattice_composer_completion_new();
 	chat->completion_active = -1;
@@ -1493,6 +1495,7 @@ lattice_gtk_chat_free(
 	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
 	g_ptr_array_unref(chat->attachments);
+	g_hash_table_unref(chat->attachment_sizes);
 	g_ptr_array_unref(chat->pasted_dirs);
 	g_free(chat->room_placeholder);
 	g_free(chat);

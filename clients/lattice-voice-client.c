@@ -8,8 +8,10 @@
  * element, Opus in Ogg, a file in a private 0700 directory); this file
  * runs it, feeds the level reports to a LatticeWaveformBuilder, stops it
  * cleanly (EOS, so the Ogg file is complete) and hands the result to
- * lattice_chat_controller_send_voice(), which also wipes the recording
- * once it has been read.  The microphone is opened only when the user
+ * lattice_chat_controller_send_voice_async(), which also wipes the
+ * recording once it has been read.  Nothing here waits on the UI thread:
+ * the end of stream is watched for from the 50 ms bus poll, and the
+ * pipeline is shut down (and a discarded recording wiped) on a worker.  The microphone is opened only when the user
  * starts a recording (lattice_voice_recorder_start()) and closed when it
  * stops; nothing records in the background.  Recordings longer than
  * LATTICE_VOICE_MAX_DURATION_MS stop by themselves.
@@ -34,10 +36,26 @@ struct _LatticeVoiceRecorder
 	guint                     limit_id;    /* the maximum duration */
 	gint64                    started;     /* monotonic us */
 	gint64                    duration;    /* ms, once stopped */
-	gboolean                  stopped;
+	gboolean                  stopped;     /* stopped and shut down */
+	gboolean                  stopping;    /* EOS sent, waiting for it */
+	gint64                    deadline;    /* monotonic us: give up on EOS */
+	GPtrArray                *waiters;     /* StopWaiter*, told when stopped */
+	gboolean                  sending;     /* the send is in flight */
+	gboolean                  starting;    /* the source is being opened on a worker */
+	gboolean                  stop_asked;  /* stop asked for while starting */
+	gboolean                  free_pending;/* freed while stopping or sending */
 	gchar                    *error;       /* a pipeline error, for stop() */
 	gboolean                  sent;
 };
+
+typedef struct
+{
+	LatticeVoiceRecorderDone done;
+	gpointer                 user_data;
+} StopWaiter;
+
+static void finish_stop(LatticeVoiceRecorder *self);
+static void recorder_destroy(LatticeVoiceRecorder *self);
 
 static void
 ensure_gst(void)
@@ -70,9 +88,30 @@ poll_bus(
 			g_autoptr(GError) error = NULL;
 
 			gst_message_parse_error(message, &error, NULL);
-			self->error = g_strdup(error != NULL ? error->message : "the recording failed");
+			self->error = g_strdup(error != NULL ? (self->stopping ? "the recording failed" : error->message)
+			                                     : "the recording failed");
+			if (self->stopping)
+			{
+				gst_message_unref(message);
+				finish_stop(self);
+				return G_SOURCE_REMOVE;
+			}
+		}
+		else if (GST_MESSAGE_TYPE(message) == GST_MESSAGE_EOS && self->stopping)
+		{
+			gst_message_unref(message);
+			finish_stop(self);
+			return G_SOURCE_REMOVE;
 		}
 		gst_message_unref(message);
+	}
+	/* no end of stream within five seconds: the file is incomplete */
+	if (self->stopping && g_get_monotonic_time() >= self->deadline)
+	{
+		if (self->error == NULL)
+			self->error = g_strdup("the recording did not finish");
+		finish_stop(self);
+		return G_SOURCE_REMOVE;
 	}
 	return G_SOURCE_CONTINUE;
 }
@@ -84,10 +123,55 @@ on_limit(
 	LatticeVoiceRecorder *self = user_data;
 
 	self->limit_id = 0;
-	(void)lattice_voice_recorder_stop(self, NULL);
+	/* the frontend hears it (finished) and stops the recording itself */
 	if (self->func != NULL)
 		self->func(self, TRUE, self->user_data);
 	return G_SOURCE_REMOVE;
+}
+
+static void
+start_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	if (gst_element_set_state(GST_ELEMENT(data), GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the microphone could not be opened");
+	else
+		g_task_return_boolean(task, TRUE);
+}
+
+/* the source is open (or not): a failure ends the recording */
+static void
+on_started(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeVoiceRecorder *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	self->starting = FALSE;
+	if (!g_task_propagate_boolean(G_TASK(result), &error) && self->error == NULL)
+		self->error = g_strdup(error->message);
+	if (self->free_pending)
+	{
+		recorder_destroy(self);
+		return;
+	}
+	if (self->stop_asked)
+	{
+		self->stop_asked = FALSE;
+		lattice_voice_recorder_stop_async(self, NULL, NULL);
+		return;
+	}
+	/* the frontend hears of a failure as the end of the recording */
+	if (self->error != NULL && self->func != NULL)
+		self->func(self, TRUE, self->user_data);
 }
 
 /*
@@ -130,69 +214,136 @@ lattice_voice_recorder_start(
 		return NULL;
 	}
 	self->bus = gst_element_get_bus(self->pipeline);
-	if (gst_element_set_state(self->pipeline, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE)
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the microphone could not be opened");
-		lattice_voice_recorder_free(self);
-		return NULL;
-	}
+	/* the microphone is opened on a worker thread: a sound server that is
+	 * slow to answer never stalls the UI */
+	self->starting = TRUE;
 	self->started = g_get_monotonic_time();
 	self->poll_id = g_timeout_add(50, poll_bus, self);
 	self->limit_id = g_timeout_add((guint)LATTICE_VOICE_MAX_DURATION_MS, on_limit, self);
+	{
+		g_autoptr(GTask) task = g_task_new(NULL, NULL, on_started, self);
+
+		g_task_set_task_data(task, gst_object_ref(self->pipeline), gst_object_unref);
+		g_task_run_in_thread(task, start_thread);
+	}
 	return self;
 }
 
-/*
- * lattice_voice_recorder_stop:
- *
- * Ends the stream (EOS, waited for up to five seconds, so the Ogg file
- * is complete) and closes the source.  Safe to call twice.
- */
-gboolean
-lattice_voice_recorder_stop(
-	LatticeVoiceRecorder  *self,
-	GError               **error
+/* the pipeline set to NULL (the source closed) on a worker thread */
+static void
+shutdown_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
 ){
-	GstMessage *message;
+	(void)source;
+	(void)cancellable;
+	gst_element_set_state(GST_ELEMENT(data), GST_STATE_NULL);
+	g_task_return_boolean(task, TRUE);
+}
 
-	if (self->stopped)
-	{
-		if (self->error != NULL)
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, self->error);
-		return self->error == NULL;
-	}
+/* stopped: the waiters hear it (unless the recorder was freed meanwhile) */
+static void
+on_shut_down(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeVoiceRecorder *self = user_data;
+	g_autoptr(GPtrArray) waiters = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	(void)source;
+	(void)result;
+	self->stopping = FALSE;
 	self->stopped = TRUE;
-	self->duration = (g_get_monotonic_time() - self->started) / 1000;
-	if (self->limit_id != 0)
-		g_source_remove(self->limit_id);
-	self->limit_id = 0;
+	waiters = g_steal_pointer(&self->waiters);
+	if (self->error != NULL)
+		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, self->error);
+	for (i = 0; waiters != NULL && i < waiters->len && !self->free_pending; i++)
+	{
+		StopWaiter *w = g_ptr_array_index(waiters, i);
+
+		w->done(self, error, w->user_data);
+	}
+	if (self->free_pending && !self->sending)
+		recorder_destroy(self);
+}
+
+/* the end of stream (or an error, or the deadline): shut the pipeline down */
+static void
+finish_stop(
+	LatticeVoiceRecorder *self
+){
+	g_autoptr(GTask) task = NULL;
+
 	if (self->poll_id != 0)
 		g_source_remove(self->poll_id);
 	self->poll_id = 0;
-	poll_bus(self);
-	gst_element_send_event(self->pipeline, gst_event_new_eos());
-	message = gst_bus_timed_pop_filtered(self->bus, 5 * GST_SECOND,
-	                                     GST_MESSAGE_EOS | GST_MESSAGE_ERROR | GST_MESSAGE_ELEMENT);
-	while (message != NULL && GST_MESSAGE_TYPE(message) == GST_MESSAGE_ELEMENT)
-	{
-		const GstStructure *s = gst_message_get_structure(message);
+	task = g_task_new(NULL, NULL, on_shut_down, self);
+	g_task_set_task_data(task, gst_object_ref(self->pipeline), gst_object_unref);
+	g_task_run_in_thread(task, shutdown_thread);
+}
 
-		if (gst_structure_has_name(s, "level"))
-			(void)lattice_waveform_builder_add_level_value(self->builder, gst_structure_get_value(s, "rms"));
-		gst_message_unref(message);
-		message = gst_bus_timed_pop_filtered(self->bus, 5 * GST_SECOND,
-		                                     GST_MESSAGE_EOS | GST_MESSAGE_ERROR | GST_MESSAGE_ELEMENT);
+/*
+ * lattice_voice_recorder_stop_async:
+ *
+ * Ends the stream (EOS, watched for up to five seconds from the bus poll,
+ * so the Ogg file is complete) and closes the source on a worker thread;
+ * @done hears the outcome.  Never waits on the caller's thread.  Safe to
+ * call twice; a stopped recorder answers at once.
+ */
+void
+lattice_voice_recorder_stop_async(
+	LatticeVoiceRecorder     *self,
+	LatticeVoiceRecorderDone  done,
+	gpointer                  user_data
+){
+	StopWaiter *waiter;
+
+	if (self->stopped)
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (self->error != NULL)
+			error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED, self->error);
+		if (done != NULL)
+			done(self, error, user_data);
+		return;
 	}
-	if (message == NULL && self->error == NULL)
-		self->error = g_strdup("the recording did not finish");
-	else if (message != NULL && GST_MESSAGE_TYPE(message) == GST_MESSAGE_ERROR && self->error == NULL)
-		self->error = g_strdup("the recording failed");
-	if (message != NULL)
-		gst_message_unref(message);
-	gst_element_set_state(self->pipeline, GST_STATE_NULL);
+	if (self->waiters == NULL)
+		self->waiters = g_ptr_array_new_with_free_func(g_free);
+	if (done != NULL)
+	{
+		waiter = g_new0(StopWaiter, 1);
+		waiter->done = done;
+		waiter->user_data = user_data;
+		g_ptr_array_add(self->waiters, waiter);
+	}
+	if (self->stopping)
+		return;
+	if (self->starting)
+	{
+		self->stop_asked = TRUE;
+		return;
+	}
+	self->stopping = TRUE;
+	self->duration = (g_get_monotonic_time() - self->started) / 1000;
+	self->deadline = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	if (self->limit_id != 0)
+		g_source_remove(self->limit_id);
+	self->limit_id = 0;
+	/* the pipeline already failed: no stream to end */
 	if (self->error != NULL)
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, self->error);
-	return self->error == NULL;
+	{
+		finish_stop(self);
+		return;
+	}
+	gst_element_send_event(self->pipeline, gst_event_new_eos());
+	if (self->poll_id == 0)
+		self->poll_id = g_timeout_add(50, poll_bus, self);
 }
 
 const gchar *
@@ -207,7 +358,7 @@ gint64
 lattice_voice_recorder_get_duration(
 	LatticeVoiceRecorder *self
 ){
-	if (self->stopped)
+	if (self->stopped || self->stopping)
 		return self->duration;
 	return (g_get_monotonic_time() - self->started) / 1000;
 }
@@ -229,53 +380,173 @@ lattice_voice_recorder_get_waveform(
 	return lattice_waveform_builder_finish(self->builder, LATTICE_VOICE_WAVEFORM_POINTS, n_points);
 }
 
-/*
- * lattice_voice_recorder_send:
- *
- * Stops if needed and sends the recording through @controller; the
- * library wipes the file once it has read it.
- */
-gboolean
-lattice_voice_recorder_send(
-	LatticeVoiceRecorder   *self,
-	LatticeChatController  *controller,
-	GError                **error
+typedef struct
+{
+	LatticeVoiceRecorder     *self;
+	LatticeChatController    *controller;
+	LatticeVoiceRecorderDone  done;
+	gpointer                  user_data;
+} SendJob;
+
+static void
+on_voice_queued(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
 ){
+	SendJob *job = user_data;
+	LatticeVoiceRecorder *self = job->self;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error))
+		self->sent = TRUE;
+	self->sending = FALSE;
+	if (self->free_pending)
+		recorder_destroy(self);
+	else if (job->done != NULL)
+		job->done(self, error, job->user_data);
+	g_object_unref(job->controller);
+	g_free(job);
+}
+
+static void
+on_stopped_for_send(
+	LatticeVoiceRecorder *self,
+	const GError         *error,
+	gpointer              user_data
+){
+	SendJob *job = user_data;
 	g_autofree guint16 *waveform = NULL;
 	guint n = 0;
 
-	if (!lattice_voice_recorder_stop(self, error))
-		return FALSE;
+	if (error != NULL)
+	{
+		self->sending = FALSE;
+		if (job->done != NULL)
+			job->done(self, error, job->user_data);
+		g_object_unref(job->controller);
+		g_free(job);
+		return;
+	}
 	waveform = lattice_voice_recorder_get_waveform(self, &n);
-	if (!lattice_chat_controller_send_voice(controller, self->path, MAX(self->duration, 1), waveform, n, error))
-		return FALSE;
-	self->sent = TRUE;
-	return TRUE;
+	lattice_chat_controller_send_voice_async(job->controller, self->path, MAX(self->duration, 1), waveform, n, NULL,
+	                                         on_voice_queued, job);
 }
 
-/* Stops, and wipes the recording unless it was sent (the library wipes those). */
+/*
+ * lattice_voice_recorder_send_async:
+ *
+ * Stops if needed and sends the recording through @controller (the file
+ * checked on a worker thread); the library wipes it once it has read it.
+ * @done hears the outcome; freeing the recorder meanwhile is safe (then
+ * @done is not called).
+ */
+void
+lattice_voice_recorder_send_async(
+	LatticeVoiceRecorder     *self,
+	LatticeChatController    *controller,
+	LatticeVoiceRecorderDone  done,
+	gpointer                  user_data
+){
+	SendJob *job;
+
+	if (self->sending)
+		return;
+	self->sending = TRUE;
+	job = g_new0(SendJob, 1);
+	job->self = self;
+	job->controller = g_object_ref(controller);
+	job->done = done;
+	job->user_data = user_data;
+	lattice_voice_recorder_stop_async(self, on_stopped_for_send, job);
+}
+
+/* the pipeline shut down and, when it was not sent, the recording wiped:
+ * both on a worker thread */
+typedef struct
+{
+	GstElement *pipeline;   /* (nullable) */
+	gchar      *path;       /* (nullable) a recording to discard */
+} Teardown;
+
+static void
+teardown_free(
+	gpointer data
+){
+	Teardown *t = data;
+
+	if (t->pipeline != NULL)
+		gst_object_unref(t->pipeline);
+	g_free(t->path);
+	g_free(t);
+}
+
+static void
+teardown_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	Teardown *t = data;
+
+	(void)source;
+	(void)cancellable;
+	if (t->pipeline != NULL)
+		gst_element_set_state(t->pipeline, GST_STATE_NULL);
+	if (t->path != NULL)
+		lattice_voice_recording_discard(t->path);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+recorder_destroy(
+	LatticeVoiceRecorder *self
+){
+	g_autoptr(GTask) task = NULL;
+	Teardown *t;
+
+	if (self->limit_id != 0)
+		g_source_remove(self->limit_id);
+	if (self->poll_id != 0)
+		g_source_remove(self->poll_id);
+	t = g_new0(Teardown, 1);
+	if (self->pipeline != NULL && !self->stopped)
+		t->pipeline = gst_object_ref(self->pipeline);
+	if (!self->sent)
+		t->path = g_strdup(self->path);
+	if (t->pipeline != NULL || t->path != NULL)
+	{
+		task = g_task_new(NULL, NULL, NULL, NULL);
+		g_task_set_task_data(task, t, teardown_free);
+		g_task_run_in_thread(task, teardown_thread);
+	}
+	else
+		teardown_free(t);
+	g_clear_object(&self->bus);
+	g_clear_object(&self->pipeline);
+	g_clear_pointer(&self->waiters, g_ptr_array_unref);
+	g_clear_object(&self->builder);
+	g_free(self->path);
+	g_free(self->error);
+	g_free(self);
+}
+
+/* Closes the source and wipes the recording unless it was sent (the
+ * library wipes those), off the UI thread.  While a stop or a send is in
+ * flight, that finishes first and nobody is called back. */
 void
 lattice_voice_recorder_free(
 	LatticeVoiceRecorder *self
 ){
 	if (self == NULL)
 		return;
-	if (self->pipeline != NULL && !self->stopped)
-		(void)lattice_voice_recorder_stop(self, NULL);
-	if (self->limit_id != 0)
-		g_source_remove(self->limit_id);
-	if (self->poll_id != 0)
-		g_source_remove(self->poll_id);
-	if (self->pipeline != NULL)
-		gst_element_set_state(self->pipeline, GST_STATE_NULL);
-	g_clear_object(&self->bus);
-	g_clear_object(&self->pipeline);
-	if (!self->sent)
-		lattice_voice_recording_discard(self->path);
-	g_clear_object(&self->builder);
-	g_free(self->path);
-	g_free(self->error);
-	g_free(self);
+	if (self->stopping || self->sending || self->starting)
+	{
+		self->free_pending = TRUE;
+		return;
+	}
+	recorder_destroy(self);
 }
 
 /* ── playback ────────────────────────────────────────────────────────── */
@@ -330,16 +601,33 @@ lattice_voice_play_file(
 	return TRUE;
 }
 
+/* the player shut down (its threads joined, the device closed) on a worker */
+static void
+player_shutdown_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	gst_element_set_state(GST_ELEMENT(data), GST_STATE_NULL);
+	g_task_return_boolean(task, TRUE);
+}
+
 void
 lattice_voice_play_stop(void)
 {
+	g_autoptr(GTask) task = NULL;
+
 	if (player == NULL)
 		return;
 	if (player_watch != 0)
 		g_source_remove(player_watch);
 	player_watch = 0;
-	gst_element_set_state(player, GST_STATE_NULL);
-	gst_clear_object(&player);
+	task = g_task_new(NULL, NULL, NULL, NULL);
+	g_task_set_task_data(task, g_steal_pointer(&player), gst_object_unref);
+	g_task_run_in_thread(task, player_shutdown_thread);
 }
 
 gboolean

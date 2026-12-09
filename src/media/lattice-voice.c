@@ -474,6 +474,30 @@ lattice_voice_recording_discard(
 }
 
 /**
+ * lattice_voice_recording_discard_in_background:
+ * @path: (nullable): a path from lattice_voice_recording_path_new()
+ *
+ * lattice_voice_recording_discard() on lattice's I/O thread: returns at
+ * once.  A path that is not inside a `lattice-voice-` directory is left
+ * alone.
+ */
+void
+lattice_voice_recording_discard_in_background(
+	const gchar *path
+){
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *base = NULL;
+
+	if (path == NULL)
+		return;
+	dir = g_path_get_dirname(path);
+	base = g_path_get_basename(dir);
+	if (!g_str_has_prefix(base, "lattice-voice-"))
+		return;
+	lattice_file_wipe_dir_async(dir, NULL, NULL, NULL);
+}
+
+/**
  * lattice_voice_pipeline_description:
  * @source: the GStreamer source element and its properties
  *   (`autoaudiosrc` for the microphone; tests use `audiotestsrc ...`);

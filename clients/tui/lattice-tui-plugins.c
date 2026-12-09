@@ -187,7 +187,9 @@ lattice_tui_plugins_draw(
 	lattice_tui_draw_text(y + 2, x + 2, w - 4,
 	                      "Plugins are off until you turn them on and accept what they ask for; they run sandboxed.",
 	                      A_NORMAL, PAIR_POPUP_DIM);
-	if (rows->len == 0)
+	if (!lattice_plugin_manager_is_loaded(manager_of(self)))
+		lattice_tui_draw_text(y + 4, x + 2, w - 4, "Loading plugins\xe2\x80\xa6", A_NORMAL, PAIR_POPUP);
+	else if (rows->len == 0)
 		lattice_tui_draw_text(y + 4, x + 2, w - 4, "No plugins installed (~/.local/share/lattice/plugins).",
 		                      A_NORMAL, PAIR_POPUP);
 	self->ov_sel = CLAMP(self->ov_sel, 0, MAX((gint)rows->len - 1, 0));
@@ -252,19 +254,14 @@ commit(
 	GError            *error,
 	const gchar       *done
 ){
-	g_autoptr(GError) save_error = NULL;
-
 	if (!ok)
 	{
 		set_status(self, error != NULL ? error->message : "failed");
 		return;
 	}
-	if (!lattice_config_save(lattice_app_get_config(self->app), &save_error))
-	{
-		set_status(self, save_error->message);
-		return;
-	}
-	lattice_plugin_manager_reload(manager_of(self));
+	lattice_tui_save_config(self, NULL);
+	/* read and compiled off the main loop; ::loaded redraws */
+	lattice_plugin_manager_load_all_async(manager_of(self), NULL, NULL, NULL);
 	set_status(self, done);
 }
 
@@ -327,8 +324,8 @@ lattice_tui_plugins_key(
 		self->ov_sel = move_selection(rows, self->ov_sel, -1);
 	else if (!function_key && ch == 'r')
 	{
-		lattice_plugin_manager_reload(manager);
-		set_status(self, "Plugins reloaded");
+		lattice_plugin_manager_load_all_async(manager, NULL, NULL, NULL);
+		set_status(self, "Reloading plugins\xe2\x80\xa6");
 	}
 	else if (!function_key && ch == 'd' && plugin != NULL)
 		commit(self, lattice_plugin_manager_set_enabled(manager, row->plugin, FALSE, &error), error,

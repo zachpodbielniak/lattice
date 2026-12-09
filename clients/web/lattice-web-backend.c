@@ -1213,7 +1213,8 @@ web_run(
 	self->origin = lattice_net_format_origin(self->listen, self->port);
 
 	/* the library's side: plugins, the room list, accounts */
-	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
+	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
+	lattice_app_preload(app);
 	rebind_rooms(self);
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect(app, "rooms-changed", G_CALLBACK(on_app_rooms_changed), self)));

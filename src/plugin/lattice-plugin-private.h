@@ -14,6 +14,7 @@
 #define LATTICE_PLUGIN_PRIVATE_H
 
 #include "lattice.h"
+#include <json-glib/json-glib.h>
 
 G_BEGIN_DECLS
 
@@ -49,6 +50,19 @@ lattice_plugin_set_manager(
 G_GNUC_INTERNAL LatticePluginManager *
 lattice_plugin_get_manager(
 	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_set_storage_internal(
+	LatticePlugin *self,
+	JsonObject    *store,
+	const GError  *error
+);
+
+G_GNUC_INTERNAL JsonObject *
+lattice_plugin_get_storage_internal(
+	LatticePlugin  *self,
+	GError        **error
 );
 
 G_GNUC_INTERNAL void
@@ -225,6 +239,13 @@ lattice_plugin_host_storage_path(
 	LatticePlugin *plugin
 );
 
+G_GNUC_INTERNAL JsonObject *
+lattice_plugin_host_storage_load(
+	LatticePluginManager  *manager,
+	LatticePlugin         *plugin,
+	GError               **error
+);
+
 /* ── scoped capabilities (lattice-plugin.c) ──────────────────────────── */
 
 /* the most files: or network: entries a manifest may declare */
@@ -306,6 +327,28 @@ lattice_plugin_manager_http_request_internal(
 #define LATTICE_PLUGIN_FILE_MAX_BYTES (1024 * 1024)
 #define LATTICE_PLUGIN_FILE_MAX_INFLIGHT (4)
 #define LATTICE_PLUGIN_FILE_MAX_ENTRIES (1000)
+
+/*
+ * Plugin storage files go through the manager's storage thread: writes are
+ * queued (the latest text per file wins) and written in order off the main
+ * loop; a read sees queued text first, so it never returns a stale file.
+ */
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_storage_read_internal(
+	LatticePluginManager  *self,
+	const gchar           *path,
+	gchar                **text,
+	gsize                 *len,
+	GError               **error
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_storage_write_internal(
+	LatticePluginManager *self,
+	const gchar          *path,
+	gchar                *text,
+	gsize                 len
+);
 
 G_GNUC_INTERNAL gchar *
 lattice_plugin_manager_file_internal(

@@ -120,15 +120,12 @@ commit(
 	Page        *page,
 	const gchar *done
 ){
-	g_autoptr(GError) error = NULL;
 	LatticeApp *app = page->self->app;
 
-	if (!lattice_config_save(lattice_app_get_config(app), &error))
-		lattice_gtk_toast(page->self, error->message);
-	else if (done != NULL)
-		lattice_gtk_toast(page->self, done);
-	lattice_plugin_manager_reload(lattice_app_get_plugins(app));
-	repopulate_later(page);
+	lattice_gtk_save_config(page->self, done);
+	/* read and compiled off the main loop; ::loaded redraws the page */
+	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
+	populate(page);
 }
 
 /* One question: what is asked, and what happens on yes. */
@@ -457,6 +454,14 @@ populate(
 	for (i = 0; i < page->rows->len; i++)
 		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(page->group), g_ptr_array_index(page->rows, i));
 	g_ptr_array_set_size(page->rows, 0);
+	if (!lattice_plugin_manager_is_loaded(manager))
+	{
+		GtkWidget *row = adw_action_row_new();
+
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Loading plugins\xe2\x80\xa6");
+		add_row(page, row);
+		return;
+	}
 	if (plugins == NULL || g_list_model_get_n_items(plugins) == 0)
 	{
 		GtkWidget *row = adw_action_row_new();
@@ -472,6 +477,19 @@ populate(
 
 		add_row(page, plugin_row(page, plugin));
 	}
+}
+
+/* a load finished: redraw (the handler goes with the group) */
+static void
+on_plugins_loaded(
+	LatticePluginManager *manager,
+	gpointer              user_data
+){
+	Page *page = g_object_get_data(G_OBJECT(user_data), "lattice-plugins-page");
+
+	(void)manager;
+	if (page != NULL)
+		repopulate_later(page);
 }
 
 /*
@@ -504,6 +522,8 @@ lattice_gtk_plugins_group_new(
 	adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(page->group), reload);
 	/* the page lives as long as the group */
 	g_object_set_data_full(G_OBJECT(page->group), "lattice-plugins-page", page, page_unref);
+	g_signal_connect_object(lattice_app_get_plugins(self->app), "loaded", G_CALLBACK(on_plugins_loaded),
+	                        page->group, 0);
 	populate(page);
 	return page->group;
 }

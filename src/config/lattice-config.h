@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 #include "core/lattice-types.h"
 
 G_BEGIN_DECLS
@@ -138,6 +138,26 @@ gchar *
 lattice_config_to_string(
 	LatticeConfig  *self,
 	GError        **error
+);
+
+void
+lattice_config_save_async(
+	LatticeConfig       *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_config_save_finish(
+	LatticeConfig  *self,
+	GAsyncResult   *result,
+	GError        **error
+);
+
+void
+lattice_config_save_in_background(
+	LatticeConfig *self
 );
 
 gboolean

@@ -35,6 +35,10 @@ struct _LatticeApp
 	LatticeBackendRegistry  *backends;
 	LatticeTheme            *theme;
 	gchar                   *theme_dir; /* NULL: the user default */
+	GListStore              *themes;    /* LatticeTheme: every theme, read off the main loop */
+	GFileMonitor            *theme_watch; /* the user theme folder: a change rescans */
+	guint                    theme_rescan; /* debounce source */
+	guint                    theme_gen;  /* bumped per rescan: a stale one is dropped */
 	LatticePluginManager    *plugins;   /* lazy */
 	LatticeStickerStore     *stickers;  /* lazy */
 	LatticeDemoSource       *demo;      /* the offline demo account, or NULL */
@@ -78,11 +82,30 @@ enum
 
 static guint signals[N_SIGNALS];
 
+/* the theme @nick among those read, or NULL (no disk access) */
+static LatticeTheme *
+find_theme(
+	LatticeApp  *self,
+	const gchar *nick
+){
+	guint i;
+
+	for (i = 0; self->themes != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->themes)); i++)
+	{
+		g_autoptr(LatticeTheme) t = g_list_model_get_item(G_LIST_MODEL(self->themes), i);
+
+		if (g_strcmp0(lattice_theme_get_nick(t), nick) == 0)
+			return g_steal_pointer(&t);
+	}
+	return NULL;
+}
+
 /*
  * reload_theme:
  *
- * Resolves `ui.theme` to a theme, falling back to "system" (with a warning)
- * when the nick is unknown, e.g. a user theme file that was deleted.
+ * Resolves `ui.theme` to a theme among those already read (never the
+ * disk), falling back to "system" (with a warning) when the nick is
+ * unknown, e.g. a user theme file that was deleted.
  */
 static void
 reload_theme(
@@ -92,12 +115,14 @@ reload_theme(
 	LatticeTheme *theme;
 
 	nick = lattice_config_get_string(self->config, "ui.theme");
-	theme = lattice_theme_lookup(nick, self->theme_dir);
+	theme = find_theme(self, nick);
 	if (theme == NULL)
 	{
 		g_warning("Unknown theme \"%s\"; using \"system\"", nick);
-		theme = lattice_theme_lookup("system", self->theme_dir);
+		theme = find_theme(self, "system");
 	}
+	if (theme == NULL)
+		return;
 	g_clear_object(&self->theme);
 	self->theme = theme;
 	/* the code colours of every message follow the theme */
@@ -107,6 +132,110 @@ reload_theme(
 		lattice_render_style_set_code_colors(lattice_render_style_get_default(), (const gchar * const *)colors);
 	}
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_THEME]);
+}
+
+/* a rescan's list in place of the old one, then ui.theme again */
+static void
+take_themes(
+	LatticeApp *self,
+	GListModel *themes
+){
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_object_unref);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(themes); i++)
+		g_ptr_array_add(items, g_list_model_get_item(themes, i));
+	g_list_store_splice(self->themes, 0, g_list_model_get_n_items(G_LIST_MODEL(self->themes)), items->pdata,
+	                    items->len);
+	reload_theme(self);
+}
+
+static void
+rescan_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	g_task_return_pointer(task, lattice_theme_list(data), g_object_unref);
+}
+
+static void
+on_rescanned(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GListModel) themes = NULL;
+	LatticeApp *self = LATTICE_APP(source);
+
+	themes = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (themes == NULL || GPOINTER_TO_UINT(user_data) != self->theme_gen || self->themes == NULL)
+		return;
+	take_themes(self, themes);
+}
+
+/* the theme files read again on a worker thread */
+static void
+rescan_themes(
+	LatticeApp *self
+){
+	g_autoptr(GTask) task = NULL;
+
+	self->theme_gen++;
+	task = g_task_new(self, NULL, on_rescanned, GUINT_TO_POINTER(self->theme_gen));
+	g_task_set_task_data(task, g_strdup(self->theme_dir), g_free);
+	g_task_run_in_thread(task, rescan_thread);
+}
+
+static gboolean
+on_rescan_due(
+	gpointer user_data
+){
+	LatticeApp *self = user_data;
+
+	self->theme_rescan = 0;
+	rescan_themes(self);
+	return G_SOURCE_REMOVE;
+}
+
+/* the user theme folder changed: rescan once it settles */
+static void
+on_theme_dir_changed(
+	GFileMonitor      *monitor,
+	GFile             *file,
+	GFile             *other,
+	GFileMonitorEvent  event,
+	gpointer           user_data
+){
+	LatticeApp *self = user_data;
+
+	(void)monitor;
+	(void)file;
+	(void)other;
+	(void)event;
+	g_clear_handle_id(&self->theme_rescan, g_source_remove);
+	self->theme_rescan = g_timeout_add(250, on_rescan_due, self);
+}
+
+/* watch the user theme folder (the inotify watch is set up by GIO) */
+static void
+watch_theme_dir(
+	LatticeApp *self
+){
+	g_autofree gchar *dir = NULL;
+	g_autoptr(GFile) file = NULL;
+
+	if (self->theme_watch != NULL)
+		g_file_monitor_cancel(self->theme_watch);
+	g_clear_object(&self->theme_watch);
+	dir = self->theme_dir != NULL ? g_strdup(self->theme_dir) : lattice_theme_get_user_dir();
+	file = g_file_new_for_path(dir);
+	self->theme_watch = g_file_monitor_directory(file, G_FILE_MONITOR_NONE, NULL, NULL);
+	if (self->theme_watch != NULL)
+		g_signal_connect(self->theme_watch, "changed", G_CALLBACK(on_theme_dir_changed), self);
 }
 
 /* ui.monospace_font: the code font of every message (LatticeRenderStyle). */
@@ -177,6 +306,12 @@ lattice_app_dispose(
 	g_clear_object(&self->config);
 	g_clear_object(&self->backends);
 	g_clear_object(&self->theme);
+	g_clear_handle_id(&self->theme_rescan, g_source_remove);
+	if (self->theme_watch != NULL)
+		g_file_monitor_cancel(self->theme_watch);
+	g_clear_object(&self->theme_watch);
+	g_clear_object(&self->themes);
+	self->theme_gen++;
 	G_OBJECT_CLASS(lattice_app_parent_class)->dispose(object);
 }
 
@@ -259,7 +394,15 @@ lattice_app_constructed(
 	if (self->config == NULL)
 		self->config = lattice_config_new();
 	g_signal_connect(self->config, "changed::ui.theme", G_CALLBACK(on_theme_changed), self);
-	reload_theme(self);
+	/* read once here, before any main loop runs; later changes to the user
+	 * theme folder are read again on a worker thread */
+	self->themes = g_list_store_new(LATTICE_TYPE_THEME);
+	{
+		g_autoptr(GListModel) themes = lattice_theme_list(self->theme_dir);
+
+		take_themes(self, themes);
+	}
+	watch_theme_dir(self);
 	g_signal_connect(self->config, "changed::ui.monospace_font", G_CALLBACK(on_code_font_changed), self);
 	apply_code_font(self);
 	self->accounts = lattice_account_manager_new(self->config);
@@ -465,6 +608,7 @@ lattice_app_get_theme(
  * @dir: (nullable): directory of user themes, %NULL for the default
  *
  * Overrides where user themes are found (tests, portable installs).
+ * Reads the folder at once (blocking): call it before the main loop runs.
  */
 void
 lattice_app_set_theme_dir(
@@ -474,12 +618,22 @@ lattice_app_set_theme_dir(
 	g_return_if_fail(LATTICE_IS_APP(self));
 	g_free(self->theme_dir);
 	self->theme_dir = g_strdup(dir);
-	reload_theme(self);
+	/* read now (this is for start-up and tests), then watched */
+	{
+		g_autoptr(GListModel) themes = lattice_theme_list(self->theme_dir);
+
+		self->theme_gen++;
+		take_themes(self, themes);
+	}
+	watch_theme_dir(self);
 }
 
 /**
  * lattice_app_list_themes:
  * @self: a #LatticeApp
+ *
+ * The themes as last read (no disk access): read at start-up and again,
+ * off the main loop, whenever the user theme folder changes.
  *
  * Returns: (transfer full): a #GListModel of #LatticeTheme, the
  *   selectable themes
@@ -488,8 +642,19 @@ GListModel *
 lattice_app_list_themes(
 	LatticeApp *self
 ){
+	GListStore *copy;
+	guint i;
+
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
-	return lattice_theme_list(self->theme_dir);
+	/* a copy: a rescan never shifts a list a widget is showing */
+	copy = g_list_store_new(LATTICE_TYPE_THEME);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->themes)); i++)
+	{
+		g_autoptr(LatticeTheme) t = g_list_model_get_item(G_LIST_MODEL(self->themes), i);
+
+		g_list_store_append(copy, t);
+	}
+	return G_LIST_MODEL(copy);
 }
 
 /**
@@ -515,7 +680,7 @@ lattice_app_set_theme(
 	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
 	g_return_val_if_fail(nick != NULL, FALSE);
 
-	theme = lattice_theme_lookup(nick, self->theme_dir);
+	theme = find_theme(self, nick);
 	if (theme == NULL)
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME, "unknown theme \"%s\"", nick);
@@ -523,7 +688,9 @@ lattice_app_set_theme(
 	}
 	if (!lattice_config_set_string(self->config, "ui.theme", nick, error))
 		return FALSE;
-	return lattice_config_save(self->config, error);
+	/* written on the I/O thread; a failure there is logged */
+	lattice_config_save_in_background(self->config);
+	return TRUE;
 }
 
 static void
@@ -1389,18 +1556,29 @@ lattice_app_load_older_thread(
  *
  * Returns: (transfer none): the draft store
  */
+static void
+on_drafts_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_draft_store_load_finish(LATTICE_DRAFT_STORE(source), result, &error))
+		g_warning("drafts: %s", error->message);
+}
+
 LatticeDraftStore *
 lattice_app_get_drafts(
 	LatticeApp *self
 ){
-	g_autoptr(GError) error = NULL;
-
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	if (self->drafts == NULL)
 	{
+		/* read on the I/O thread; :loaded turns TRUE when it is in */
 		self->drafts = lattice_draft_store_new(NULL);
-		if (!lattice_draft_store_load(self->drafts, &error))
-			g_warning("drafts: %s", error->message);
+		lattice_draft_store_load_async(self->drafts, NULL, on_drafts_loaded, NULL);
 	}
 	return self->drafts;
 }
@@ -1966,6 +2144,37 @@ append_packs(
 	}
 }
 
+static void
+on_stickers_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)user_data;
+	(void)lattice_sticker_store_load_finish(LATTICE_STICKER_STORE(source), result, NULL);
+}
+
+/**
+ * lattice_app_preload:
+ * @self: a #LatticeApp
+ *
+ * Starts reading, on worker threads, what a frontend will soon want and
+ * the app otherwise reads on first use: the drafts file and the local
+ * sticker packs.  Returns at once.  A frontend calls it as it starts.
+ */
+void
+lattice_app_preload(
+	LatticeApp *self
+){
+	LatticeStickerStore *store;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	(void)lattice_app_get_drafts(self);
+	store = lattice_app_get_stickers(self);
+	if (!lattice_sticker_store_is_loaded(store) && !lattice_sticker_store_is_loading(store))
+		lattice_sticker_store_load_async(store, NULL, on_stickers_loaded, NULL);
+}
+
 /**
  * lattice_app_get_sticker_packs:
  * @self: a #LatticeApp
@@ -1976,7 +2185,7 @@ append_packs(
  *   %LATTICE_STICKER_USAGE_NONE for every pack)
  *
  * What a picker offers in @room_id: the local packs of the sticker store
- * (loaded on first use), then the active account's packs from the server
+ * (read on a worker thread on first use; see lattice_app_preload()), then the active account's packs from the server
  * (its personal pack and, with `stickers.show_room_packs`, the room's and
  * the enabled rooms' packs; see lattice_account_get_emote_packs()), or
  * the demo's pack.
@@ -1996,8 +2205,10 @@ lattice_app_get_sticker_packs(
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	out = g_list_store_new(LATTICE_TYPE_STICKER_PACK);
 	store = lattice_app_get_stickers(self);
-	if (!lattice_sticker_store_is_loaded(store))
-		lattice_sticker_store_load(store);
+	/* the local packs are read off the main loop; until then a picker
+	 * shows the server's (LatticeStickerStore::loaded says when) */
+	if (!lattice_sticker_store_is_loaded(store) && !lattice_sticker_store_is_loading(store))
+		lattice_sticker_store_load_async(store, NULL, on_stickers_loaded, NULL);
 	append_packs(out, lattice_sticker_store_get_packs(store), usage);
 	if (self->demo != NULL)
 		append_packs(out, lattice_demo_source_get_emote_packs(self->demo), usage);

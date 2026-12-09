@@ -70,6 +70,8 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | effects queued during a call and emitted after it, so handlers cannot re-enter a running VM; dispatch refused while a call runs | — |
 | a crash, a budget or a memory overrun unloads that plugin only; the others keep running | =/plugin/lua/error-isolation=, =/plugin/lua/before-send-chain= |
 | storage: per-plugin JSON, =0600= in =0700=, atomic, 256 KiB cap, corrupt files refused | =/plugin/lua/storage= |
+| storage: read on a worker before the plugin loads, written by the manager's storage thread (the latest text per file wins; a load sees writes still queued); the main loop never touches the file; =lattice_plugin_manager_flush_storage()= at exit | =/plugin/lua/storage-async= |
+| loading: discovery, manifests, entry scripts, the Tallow standard library and compilation on a worker (=lattice_plugin_runtime_prepare()=); only =plugin_register= runs on the main loop; a newer load or an unload replaces one in flight | =/plugin/lua/storage-async=, =/plugin/permissions/examples= |
 | =config_get= limited to =ui.*= | =/plugin/lua/config-get= |
 | logs name the plugin and hook, never the failure text (it may quote message content) | review |
 

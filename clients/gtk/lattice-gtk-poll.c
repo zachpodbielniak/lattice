@@ -978,6 +978,8 @@ on_share_send(
 	adw_dialog_close(sd->dialog);
 }
 
+static void on_session_bus(GObject *source, GAsyncResult *result, gpointer user_data);
+
 /*
  * lattice_gtk_location_dialog:
  *
@@ -995,7 +997,6 @@ lattice_gtk_location_dialog(
 	GtkWidget *send;
 	GtkWidget *page;
 	GtkWidget *group;
-	GDBusConnection *bus;
 
 	sd = g_new0(ShareDialog, 1);
 	sd->chat = chat;
@@ -1054,19 +1055,33 @@ lattice_gtk_location_dialog(
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), page);
 	adw_dialog_set_child(sd->dialog, view);
 
-	/* the location portal, only if the session has one (never activated by us) */
-	bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-	if (bus != NULL)
-	{
-		g_dbus_connection_call(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
-		                       "org.freedesktop.DBus.Properties", "Get",
-		                       g_variant_new("(ss)", "org.freedesktop.portal.Location", "version"),
-		                       G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, on_portal_probe,
-		                       g_object_ref(sd->locate));
-		g_object_unref(bus);
-	}
+	/* the location portal, only if the session has one (never activated by
+	 * us); the bus is asked for without waiting */
+	g_bus_get(G_BUS_TYPE_SESSION, NULL, on_session_bus, g_object_ref(sd->locate));
 	adw_dialog_present(sd->dialog, chat->backend->window);
 	gtk_widget_grab_focus(sd->coords);
+}
+
+/* the session bus is there (or not): probe the location portal */
+static void
+on_session_bus(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GDBusConnection) bus = g_bus_get_finish(result, NULL);
+
+	(void)source;
+	if (bus == NULL)
+	{
+		g_object_unref(user_data);
+		return;
+	}
+	g_dbus_connection_call(bus, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop",
+	                       "org.freedesktop.DBus.Properties", "Get",
+	                       g_variant_new("(ss)", "org.freedesktop.portal.Location", "version"),
+	                       G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, on_portal_probe,
+	                       user_data);
 }
 
 /*

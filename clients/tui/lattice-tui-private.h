@@ -204,6 +204,8 @@ struct _LatticeTuiBackend
 	gboolean                mouse;
 	TuiMode                 mode;
 	guint                   redraw_id;
+	guint                   stdin_id;      /* the key reader; removed while the terminal is lent */
+	gboolean                terminal_lent; /* an external editor owns the terminal */
 	gint                    rows;
 	gint                    cols;
 
@@ -217,6 +219,7 @@ struct _LatticeTuiBackend
 	/* the open room */
 	gchar                  *room_id;
 	gchar                  *thread_root;   /* the pane shows this thread, or NULL */
+	gulong                  drafts_loaded_id; /* waiting for the drafts file */
 	LatticeTimelineModel   *timeline;
 	LatticeChatController  *controller;
 	LatticeFollow          *follow;
@@ -319,6 +322,7 @@ struct _LatticeTuiBackend
 	/* spell checking (composer.spellcheck; lattice-tui-composer.c) */
 	LatticeSpellChecker    *spell;         /* lazy; NULL when off or unavailable */
 	gboolean                spell_tried;
+	gboolean                spell_loading; /* being made on a worker thread */
 	gchar                 **spell_suggest; /* Alt+$: the offered words, or NULL */
 	gsize                   spell_start;   /* the word they would replace (bytes) */
 	gsize                   spell_end;
@@ -360,6 +364,22 @@ void
 lattice_tui_set_status(
 	LatticeTuiBackend *self,
 	const gchar       *text
+);
+
+void
+lattice_tui_lend_terminal(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_reclaim_terminal(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_save_config(
+	LatticeTuiBackend *self,
+	const gchar       *done
 );
 
 /* lattice-tui-stickers.c */

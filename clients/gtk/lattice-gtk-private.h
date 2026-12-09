@@ -229,6 +229,9 @@ struct _LatticeGtkChat
 	GObject                   *spelling;        /* SpellingTextBufferAdapter (LIBSPELLING), or NULL */
 	gulong                     spelling_id;     /* changed::composer.spellcheck */
 	gboolean                   composer_bound;
+	gulong                     drafts_loaded_id; /* waiting for the drafts file, while bound */
+	gboolean                   attachments_sending; /* the attachments are on their way out */
+	GHashTable                *attachment_sizes;    /* path -> guint64*: sizes, found off the UI thread */
 	gboolean                   widgets_gone;    /* the window was destroyed */
 	GtkWidget                 *placeholder;
 	GtkWidget                 *sticker_box;
@@ -270,6 +273,12 @@ lattice_gtk_toast(
 void
 lattice_gtk_show_preferences(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_save_config(
+	LatticeGtkBackend *self,
+	const gchar       *done
 );
 
 /* lattice-gtk-prefs.c */
@@ -933,11 +942,6 @@ lattice_gtk_markup_label(
 	const gchar *plain
 );
 
-GdkTexture *
-lattice_gtk_texture_from_file(
-	const gchar *path,
-	gint         size
-);
 
 /* lattice-gtk-security.c */
 void
@@ -1005,6 +1009,13 @@ lattice_gtk_media_load_picture(
 	const gchar       *mxc,
 	guint              w,
 	guint              h
+);
+
+void
+lattice_gtk_media_load_file_picture(
+	GtkWidget   *picture,
+	const gchar *path,
+	guint        size
 );
 
 void

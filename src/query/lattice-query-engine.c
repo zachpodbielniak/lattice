@@ -239,6 +239,9 @@ struct _LatticeQueryEngine
 	LatticeQueryRun *assist_run;
 	GPtrArray       *history;      /* gchar*, oldest first */
 	gchar           *history_path; /* NULL: not persisted */
+	guint            history_gen;  /* bumped by set_history_file: a stale read is dropped */
+	gboolean         history_read; /* the file was read: writing it cannot lose entries */
+	gboolean         history_dirty;/* added to while the file was being read */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeQueryEngine, lattice_query_engine, G_TYPE_OBJECT)
@@ -720,36 +723,102 @@ lattice_query_engine_describe(
 
 /* ── History ─────────────────────────────────────────────────────────── */
 
+/* the file's queries, oldest first: the I/O thread */
+static void
+history_read_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_autofree gchar *contents = NULL;
+	g_auto(GStrv) lines = NULL;
+	GPtrArray *found;
+	guint i;
+
+	(void)source;
+	(void)cancellable;
+	found = g_ptr_array_new_with_free_func(g_free);
+	if (g_file_get_contents(data, &contents, NULL, NULL) && g_utf8_validate(contents, -1, NULL))
+	{
+		lines = g_strsplit(contents, "\n", -1);
+		for (i = 0; lines[i] != NULL; i++)
+			if (*lines[i] != '\0')
+				g_ptr_array_add(found, g_strdup(lines[i]));
+	}
+	g_task_return_pointer(task, found, (GDestroyNotify)g_ptr_array_unref);
+}
+
+static void history_write(LatticeQueryEngine *self);
+
+/* the read is in: the file's queries go before those added meanwhile */
+static void
+on_history_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeQueryEngine *self = LATTICE_QUERY_ENGINE(source);
+	g_autoptr(GPtrArray) found = NULL;
+	g_autoptr(GPtrArray) merged = NULL;
+	guint gen = GPOINTER_TO_UINT(user_data);
+	guint i;
+	guint j;
+
+	found = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (gen != self->history_gen || found == NULL)
+		return;
+	merged = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < found->len; i++)
+	{
+		gboolean newer = FALSE;
+
+		for (j = 0; j < self->history->len && !newer; j++)
+			newer = strcmp(g_ptr_array_index(found, i), g_ptr_array_index(self->history, j)) == 0;
+		if (!newer)
+			g_ptr_array_add(merged, g_strdup(g_ptr_array_index(found, i)));
+	}
+	for (j = 0; j < self->history->len; j++)
+		g_ptr_array_add(merged, g_strdup(g_ptr_array_index(self->history, j)));
+	while (merged->len > LATTICE_QUERY_HISTORY_MAX)
+		g_ptr_array_remove_index(merged, 0);
+	g_ptr_array_unref(self->history);
+	self->history = g_steal_pointer(&merged);
+	self->history_read = TRUE;
+	if (self->history_dirty)
+		history_write(self);
+	self->history_dirty = FALSE;
+}
+
 /**
  * lattice_query_engine_set_history_file:
  * @self: a #LatticeQueryEngine
  * @path: (nullable): where past queries are kept (one per line, 0600);
  *   %NULL keeps them in memory only
  *
- * Reads the file's queries.  The app uses
- * `$XDG_STATE_HOME/lattice/query-history`.
+ * Reads the file's queries on lattice's I/O thread (never blocking the
+ * caller); they join the history when the read is done, before any query
+ * added meanwhile.  The app uses `$XDG_STATE_HOME/lattice/query-history`.
  */
 void
 lattice_query_engine_set_history_file(
 	LatticeQueryEngine *self,
 	const gchar        *path
 ){
-	g_autofree gchar *contents = NULL;
-	g_auto(GStrv) lines = NULL;
-	guint i;
+	g_autoptr(GTask) task = NULL;
 
 	g_return_if_fail(LATTICE_IS_QUERY_ENGINE(self));
 	g_free(self->history_path);
 	self->history_path = g_strdup(path);
 	g_ptr_array_set_size(self->history, 0);
-	if (path == NULL || !g_file_get_contents(path, &contents, NULL, NULL) || !g_utf8_validate(contents, -1, NULL))
+	self->history_gen++;
+	self->history_read = path == NULL;
+	self->history_dirty = FALSE;
+	if (path == NULL)
 		return;
-	lines = g_strsplit(contents, "\n", -1);
-	for (i = 0; lines[i] != NULL; i++)
-		if (*lines[i] != '\0')
-			g_ptr_array_add(self->history, g_strdup(lines[i]));
-	while (self->history->len > LATTICE_QUERY_HISTORY_MAX)
-		g_ptr_array_remove_index(self->history, 0);
+	task = g_task_new(self, NULL, on_history_read, GUINT_TO_POINTER(self->history_gen));
+	g_task_set_task_data(task, g_strdup(path), g_free);
+	lattice_io_run_in_thread(task, history_read_thread);
 }
 
 /**
@@ -778,7 +847,8 @@ lattice_query_engine_get_history(
  * @query: a query that ran
  *
  * Remembers @query as the newest (an earlier copy moves up), keeping
- * %LATTICE_QUERY_HISTORY_MAX, and writes the history file if there is one.
+ * %LATTICE_QUERY_HISTORY_MAX, and writes the history file if there is one
+ * (on lattice's I/O thread).
  * Queries are kept on one line each: line breaks become spaces.
  */
 void
@@ -787,8 +857,6 @@ lattice_query_engine_add_history(
 	const gchar        *query
 ){
 	g_autofree gchar *line = NULL;
-	g_autoptr(GString) out = NULL;
-	g_autoptr(GError) error = NULL;
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_QUERY_ENGINE(self));
@@ -808,16 +876,43 @@ lattice_query_engine_add_history(
 		g_ptr_array_remove_index(self->history, 0);
 	if (self->history_path == NULL)
 		return;
+	/* written only once the file was read, so nothing in it is lost */
+	if (!self->history_read)
+	{
+		self->history_dirty = TRUE;
+		return;
+	}
+	history_write(self);
+}
+
+static void
+on_history_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	(void)user_data;
+	if (!lattice_file_write_finish(result, &error))
+		g_debug("Could not save the query history: %s", error->message);
+}
+
+/* the history to its file, on the I/O thread (0600, the folder 0700) */
+static void
+history_write(
+	LatticeQueryEngine *self
+){
+	g_autoptr(GString) out = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	guint i;
+
 	out = g_string_new(NULL);
 	for (i = 0; i < self->history->len; i++)
 		g_string_append_printf(out, "%s\n", (const gchar *)g_ptr_array_index(self->history, i));
-	{
-		g_autofree gchar *dir = g_path_get_dirname(self->history_path);
-
-		g_mkdir_with_parents(dir, 0700);
-	}
-	if (!lattice_file_write_atomic(self->history_path, out->str, (gssize)out->len, 0600, &error))
-		g_debug("Could not save the query history: %s", error->message);
+	bytes = g_bytes_new(out->str, out->len);
+	lattice_file_write_async(self->history_path, bytes, 0600, NULL, on_history_written, NULL);
 }
 
 /* ── Saved queries ───────────────────────────────────────────────────── */
@@ -935,7 +1030,9 @@ lattice_query_engine_save(
 	g_ptr_array_add(next, NULL);
 	if (!lattice_config_set_string_list(config, "search.saved", (const gchar * const *)next->pdata, error))
 		return FALSE;
-	return lattice_config_save(config, error);
+	/* written on the I/O thread; a failure there is logged */
+	lattice_config_save_in_background(config);
+	return TRUE;
 }
 
 /* ── Quick search ────────────────────────────────────────────────────── */

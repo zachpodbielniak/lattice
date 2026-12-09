@@ -1431,34 +1431,67 @@ export_write_thread(
 
 static void export_next_media(GTask *task);
 
-/* Saves @bytes as @r's attachment; failures are noted on the record. */
+/* a written attachment: recorded, then the walk goes on */
+typedef struct
+{
+	GTask        *task;
+	ExportRecord *record;
+	gchar        *rel;
+} MediaWrite;
+
+static void
+on_media_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	MediaWrite *w = user_data;
+	ExportJob *job = g_task_get_task_data(w->task);
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	if (lattice_file_write_finish(result, &error))
+		w->record->media_file = g_steal_pointer(&w->rel);
+	else
+		w->record->media_error = g_strdup("could not be written");
+	job->next_media++;
+	export_next_media(w->task);
+	g_free(w->rel);
+	g_free(w);
+}
+
+/*
+ * save_media:
+ *
+ * One attachment into the media folder, written on lattice's I/O thread;
+ * the walk goes on (export_next_media()) when it is on disk.
+ */
 static void
 save_media(
-	ExportJob    *job,
+	GTask        *task,
 	ExportRecord *r,
 	guint         index,
 	GBytes       *bytes
 ){
+	ExportJob *job = g_task_get_task_data(task);
 	g_autofree gchar *name = NULL;
 	g_autofree gchar *full = NULL;
-	g_autoptr(GError) error = NULL;
-	const gchar *data;
-	gsize len;
+	MediaWrite *w;
 
-	data = g_bytes_get_data(bytes, &len);
-	if ((gint64)len > LATTICE_EXPORT_MAX_MEDIA_BYTES)
+	if ((gint64)g_bytes_get_size(bytes) > LATTICE_EXPORT_MAX_MEDIA_BYTES)
 	{
 		r->media_error = g_strdup("too large");
+		job->next_media++;
+		export_next_media(task);
 		return;
 	}
 	name = safe_file_name(index, r->media_filename);
 	full = g_build_filename(job->media_dir, name, NULL);
-	if (!lattice_file_write_atomic(full, data != NULL ? data : "", (gssize)len, 0600, &error))
-	{
-		r->media_error = g_strdup("could not be written");
-		return;
-	}
-	r->media_file = g_strdup_printf("%s/%s", job->media_rel, name);
+	w = g_new0(MediaWrite, 1);
+	w->task = task;
+	w->record = r;
+	w->rel = g_strdup_printf("%s/%s", job->media_rel, name);
+	lattice_file_write_async(full, bytes, 0600, NULL, on_media_written, w);
 }
 
 static void
@@ -1475,9 +1508,11 @@ on_media_downloaded(
 
 	bytes = lattice_account_download_media_finish(LATTICE_ACCOUNT(source), result, NULL, &error);
 	if (bytes != NULL)
-		save_media(job, r, job->next_media + 1, bytes);
-	else
-		r->media_error = g_strdup("could not be downloaded");
+	{
+		save_media(task, r, job->next_media + 1, bytes);
+		return;
+	}
+	r->media_error = g_strdup("could not be downloaded");
 	job->next_media++;
 	export_next_media(task);
 }
@@ -1526,9 +1561,11 @@ export_next_media(
 			g_autoptr(GBytes) bytes = lattice_demo_source_get_media(job->demo, r->media_mxc, NULL);
 
 			if (bytes != NULL)
-				save_media(job, r, job->next_media + 1, bytes);
-			else
-				r->media_error = g_strdup("not available");
+			{
+				save_media(task, r, job->next_media + 1, bytes);
+				return;
+			}
+			r->media_error = g_strdup("not available");
 		}
 		job->next_media++;
 	}
@@ -1714,6 +1751,67 @@ lattice_room_export_media_dir(
 	}
 }
 
+/*
+ * export_prepare_thread:
+ *
+ * The I/O thread: the export file is not a directory, and the media
+ * directory (beside the file, private, never a symlink) exists.
+ */
+static void
+export_prepare_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	ExportJob *job = data;
+
+	(void)source;
+	(void)cancellable;
+	if (g_file_test(job->path, G_FILE_TEST_IS_DIR))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                        "the export needs a file path (absolute, or starting with ~/)");
+		return;
+	}
+	if (job->include_media)
+	{
+		if (g_file_test(job->media_dir, G_FILE_TEST_IS_SYMLINK) ||
+		    (g_file_test(job->media_dir, G_FILE_TEST_EXISTS) && !g_file_test(job->media_dir, G_FILE_TEST_IS_DIR)))
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			                        "%s exists and is not a directory", job->media_dir);
+			return;
+		}
+		if (g_mkdir_with_parents(job->media_dir, 0700) != 0)
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "Cannot create %s", job->media_dir);
+			return;
+		}
+		(void)g_chmod(job->media_dir, 0700);
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_export_prepared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	GError *error = NULL;
+
+	(void)source;
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	export_next_media(task);
+}
+
 /**
  * lattice_room_export_async:
  * @room: a #LatticeRoom (of a signed-in account, or the demo)
@@ -1776,7 +1874,7 @@ lattice_room_export_async(
 		return;
 	}
 	expanded = (path != NULL && *path != '\0') ? lattice_path_expand(path) : NULL;
-	if (expanded == NULL || !g_path_is_absolute(expanded) || g_file_test(expanded, G_FILE_TEST_IS_DIR))
+	if (expanded == NULL || !g_path_is_absolute(expanded))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
 		                        "the export needs a file path (absolute, or starting with ~/)");
@@ -1817,7 +1915,6 @@ lattice_room_export_async(
 
 	collect(job, timeline, options, lattice_room_get_matrix_room_internal(room));
 
-	/* the media directory: beside the file, private, never a symlink */
 	if (job->include_media)
 	{
 		g_autofree gchar *base = NULL;
@@ -1825,24 +1922,15 @@ lattice_room_export_async(
 		job->media_dir = lattice_room_export_media_dir(job->path);
 		base = g_path_get_basename(job->media_dir);
 		job->media_rel = g_steal_pointer(&base);
-		if (g_file_test(job->media_dir, G_FILE_TEST_IS_SYMLINK) ||
-		    (g_file_test(job->media_dir, G_FILE_TEST_EXISTS) && !g_file_test(job->media_dir, G_FILE_TEST_IS_DIR)))
-		{
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
-			                        "%s exists and is not a directory", job->media_dir);
-			g_object_unref(task);
-			return;
-		}
-		if (g_mkdir_with_parents(job->media_dir, 0700) != 0)
-		{
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "Cannot create %s", job->media_dir);
-			g_object_unref(task);
-			return;
-		}
-		(void)g_chmod(job->media_dir, 0700);
 	}
 	job->next_media = 0;
-	export_next_media(task);
+	/* the paths are checked (and the media folder made) on the I/O thread */
+	{
+		g_autoptr(GTask) prepare = g_task_new(NULL, cancellable, on_export_prepared, task);
+
+		g_task_set_task_data(prepare, job, NULL);
+		lattice_io_run_in_thread(prepare, export_prepare_thread);
+	}
 }
 
 /**

@@ -1683,85 +1683,142 @@ lattice_chat_controller_send_attachment(
 	return lattice_chat_controller_send_attachment_with_caption(self, path, NULL, error);
 }
 
-/**
- * lattice_chat_controller_send_attachment_with_caption:
- * @self: a #LatticeChatController
- * @path: a local file
- * @caption: (nullable): text to send with it, or %NULL (blank is none)
- * @error: return location for a #GError
- *
- * Queues a file for upload: an `m.image`, `m.video`, `m.audio` or
- * `m.file` local echo named after the file, and
- * #LatticeChatController::outgoing with @path.  Only regular files are
- * accepted.
- *
- * With a caption (spec v1.10, "Media captions") the event's body is the
- * caption, rendered like a message (Markdown with pills and custom
- * emoji when composer.markdown is on; the same size limit), and its
- * `filename` the file's name.  Clients that know no captions show the
- * caption where they would show the name.
- *
- * Returns: %TRUE if the file was queued
+/*
+ * FileFacts:
+ * What sending a file needs to know from the disk, found by inspect_file()
+ * (a worker thread for the asynchronous forms).
  */
-gboolean
-lattice_chat_controller_send_attachment_with_caption(
+typedef struct
+{
+	guint64  size;
+	gchar   *content_type;  /* (nullable) */
+} FileFacts;
+
+static void
+file_facts_free(
+	gpointer data
+){
+	FileFacts *facts = data;
+
+	g_free(facts->content_type);
+	g_free(facts);
+}
+
+/*
+ * inspect_file:
+ *
+ * The file at @path: a regular file, its size and content type; for a
+ * voice message (@voice) also an Ogg stream (its first bytes "OggS"), and
+ * a symbolic link is not followed.  Reads the disk: never the main loop
+ * in a frontend.
+ */
+static FileFacts *
+inspect_file(
+	const gchar  *path,
+	gboolean      voice,
+	GError      **error
+){
+	g_autoptr(GFile) file = NULL;
+	g_autoptr(GFileInfo) info = NULL;
+	FileFacts *facts;
+
+	file = g_file_new_for_path(path);
+	info = g_file_query_info(file, voice ? G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE
+	                                     : G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE ","
+	                                       G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE,
+	                         voice ? G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS : G_FILE_QUERY_INFO_NONE, NULL, error);
+	if (info == NULL)
+		return NULL;
+	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
+		return NULL;
+	}
+	if (voice)
+	{
+		g_autoptr(GFileInputStream) stream = NULL;
+		guint8 magic[4];
+		gsize got = 0;
+
+		/* an Ogg stream, nothing else, goes out as a voice message */
+		stream = g_file_read(file, NULL, error);
+		if (stream == NULL)
+			return NULL;
+		if (!g_input_stream_read_all(G_INPUT_STREAM(stream), magic, sizeof magic, &got, NULL, error))
+			return NULL;
+		if (got != sizeof magic || memcmp(magic, "OggS", 4) != 0)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			                    "a voice message must be an Ogg recording");
+			return NULL;
+		}
+	}
+	facts = g_new0(FileFacts, 1);
+	facts->size = (guint64)g_file_info_get_size(info);
+	if (!voice && g_file_info_get_content_type(info) != NULL)
+		facts->content_type = g_strdup(g_file_info_get_content_type(info));
+	return facts;
+}
+
+/* the checks that need no disk: a thread is refused, the caption checked */
+static gboolean
+check_attachment(
 	LatticeChatController  *self,
-	const gchar            *path,
 	const gchar            *caption,
 	GError                **error
 ){
 	g_autofree gchar *trimmed = NULL;
-	g_autofree gchar *body = NULL;
-	g_autofree gchar *formatted = NULL;
-	g_auto(GStrv) mentions = NULL;
-	g_autoptr(GFile) file = NULL;
-	g_autoptr(GFileInfo) info = NULL;
-	g_autoptr(LatticeEventData) data = NULL;
-	g_autofree gchar *name = NULL;
-	g_autofree gchar *mime = NULL;
-	const gchar *type;
-	LatticeTimelineItemKind kind;
 
-	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
-	g_return_val_if_fail(path != NULL, FALSE);
 	if (self->thread_root != NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
 		                    "Attachments cannot be sent into a thread yet");
 		return FALSE;
 	}
+	trimmed = (caption != NULL) ? g_strstrip(g_strdup(caption)) : NULL;
+	return trimmed == NULL || *trimmed == '\0' || check_body(trimmed, error);
+}
+
+/* the attachment's event, from what the disk said: main loop, no I/O */
+static gboolean
+compose_attachment(
+	LatticeChatController  *self,
+	const gchar            *path,
+	const gchar            *caption,
+	const FileFacts        *facts,
+	GError                **error
+){
+	g_autofree gchar *trimmed = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *formatted = NULL;
+	g_auto(GStrv) mentions = NULL;
+	g_autoptr(LatticeEventData) data = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *mime = NULL;
+	const gchar *type;
+	LatticeTimelineItemKind kind;
+
+	if (!check_attachment(self, caption, error))
+		return FALSE;
 	/* the caption: checked and rendered as a message would be */
 	trimmed = (caption != NULL) ? g_strstrip(g_strdup(caption)) : NULL;
 	if (trimmed != NULL && *trimmed == '\0')
 		g_clear_pointer(&trimmed, g_free);
 	if (trimmed != NULL)
 	{
-		if (!check_body(trimmed, error))
-			return FALSE;
 		render_mentions(self, trimmed, self->markdown, &body, &formatted, &mentions);
 		apply_custom_emoji(self, body, &formatted);
 	}
 
-	file = g_file_new_for_path(path);
-	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE ","
-	                         G_FILE_ATTRIBUTE_STANDARD_CONTENT_TYPE, G_FILE_QUERY_INFO_NONE, NULL, error);
-	if (info == NULL)
-		return FALSE;
-	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
-		return FALSE;
-	}
-
-	type = g_file_info_get_content_type(info);
+	type = facts->content_type;
 	/*
 	 * The server's limit, before anything is queued: only an image that
 	 * media.compress_images may still shrink is let through to the upload
 	 * path, which checks again after preparing it.
 	 */
-	if (self->upload_limit > 0 && (guint64)g_file_info_get_size(info) > self->upload_limit &&
+	if (self->upload_limit > 0 && facts->size > self->upload_limit &&
 	    !(self->compress_images && type != NULL && g_content_type_is_mime_type(type, "image/*")) &&
-	    !lattice_media_check_upload_size((guint64)g_file_info_get_size(info), self->upload_limit, error))
+	    !lattice_media_check_upload_size(facts->size, self->upload_limit, error))
 		return FALSE;
 	mime = (type != NULL) ? g_content_type_get_mime_type(type) : NULL;
 	if (mime == NULL)
@@ -1784,8 +1841,263 @@ lattice_chat_controller_send_attachment_with_caption(
 	}
 	else
 		lattice_event_data_set_body(data, name, NULL);
-	lattice_event_data_set_media(data, NULL, mime, (guint64)g_file_info_get_size(info), 0, 0, NULL);
+	lattice_event_data_set_media(data, NULL, mime, facts->size, 0, 0, NULL);
 	lattice_event_data_set_media_filename(data, name);
+	return queue_message(self, data, path, error);
+}
+
+/**
+ * lattice_chat_controller_send_attachment_with_caption:
+ * @self: a #LatticeChatController
+ * @path: a local file
+ * @caption: (nullable): text to send with it, or %NULL (blank is none)
+ * @error: return location for a #GError
+ *
+ * Queues a file for upload: an `m.image`, `m.video`, `m.audio` or
+ * `m.file` local echo named after the file, and
+ * #LatticeChatController::outgoing with @path.  Only regular files are
+ * accepted.
+ *
+ * With a caption (spec v1.10, "Media captions") the event's body is the
+ * caption, rendered like a message (Markdown with pills and custom
+ * emoji when composer.markdown is on; the same size limit), and its
+ * `filename` the file's name.  Clients that know no captions show the
+ * caption where they would show the name.
+ *
+ * This looks at the file on the caller's thread (blocking): it is for
+ * scripts and tests.  A frontend uses
+ * lattice_chat_controller_send_attachment_async().
+ *
+ * Returns: %TRUE if the file was queued
+ */
+gboolean
+lattice_chat_controller_send_attachment_with_caption(
+	LatticeChatController  *self,
+	const gchar            *path,
+	const gchar            *caption,
+	GError                **error
+){
+	FileFacts *facts;
+	gboolean ok;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(path != NULL, FALSE);
+	if (!check_attachment(self, caption, error))
+		return FALSE;
+	facts = inspect_file(path, FALSE, error);
+	if (facts == NULL)
+		return FALSE;
+	ok = compose_attachment(self, path, caption, facts, error);
+	file_facts_free(facts);
+	return ok;
+}
+
+/* the asynchronous sends: what the call asked for, kept for the answer */
+typedef struct
+{
+	gchar   *path;
+	gchar   *caption;
+	gboolean voice;
+	gint64   duration_ms;
+	guint16 *waveform;
+	guint    n_waveform;
+} SendFile;
+
+static void
+send_file_free(
+	gpointer data
+){
+	SendFile *send = data;
+
+	g_free(send->path);
+	g_free(send->caption);
+	g_free(send->waveform);
+	g_free(send);
+}
+
+static void
+inspect_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	SendFile *send = data;
+	GError *error = NULL;
+	FileFacts *facts;
+
+	(void)source;
+	(void)cancellable;
+	facts = inspect_file(send->path, send->voice, &error);
+	if (facts == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, facts, file_facts_free);
+}
+
+static gboolean compose_voice(LatticeChatController *self, const gchar *path, gint64 duration_ms,
+                              const guint16 *waveform, guint n_waveform, const FileFacts *facts, GError **error);
+
+/* the disk answered: the event is made and queued on the main loop */
+static void
+on_inspected(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	LatticeChatController *self = LATTICE_CHAT_CONTROLLER(source);
+	SendFile *send = g_task_get_task_data(task);
+	FileFacts *facts;
+	GError *error = NULL;
+	gboolean ok;
+
+	facts = g_task_propagate_pointer(G_TASK(result), &error);
+	if (facts == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	if (send->voice)
+		ok = compose_voice(self, send->path, send->duration_ms, send->waveform, send->n_waveform, facts, &error);
+	else
+		ok = compose_attachment(self, send->path, send->caption, facts, &error);
+	file_facts_free(facts);
+	if (ok)
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error);
+}
+
+static void
+send_file_start(
+	LatticeChatController *self,
+	GTask                 *task,
+	SendFile              *send
+){
+	g_autoptr(GTask) inspect = NULL;
+
+	g_task_set_task_data(task, send, send_file_free);
+	inspect = g_task_new(self, g_task_get_cancellable(task), on_inspected, g_object_ref(task));
+	g_task_set_task_data(inspect, send, NULL);
+	g_task_run_in_thread(inspect, inspect_thread);
+}
+
+/**
+ * lattice_chat_controller_send_attachment_async: (finish-func send_file_finish)
+ * @self: a #LatticeChatController
+ * @path: a local file
+ * @caption: (nullable): text to send with it, or %NULL (blank is none)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called once the file is queued (or refused)
+ * @user_data: data for @callback
+ *
+ * lattice_chat_controller_send_attachment_with_caption() with the file
+ * looked at on a worker thread: the local echo appears when the answer
+ * comes, and the caller's thread never waits for the disk.
+ */
+void
+lattice_chat_controller_send_attachment_async(
+	LatticeChatController *self,
+	const gchar           *path,
+	const gchar           *caption,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	g_autoptr(GTask) task = NULL;
+	GError *error = NULL;
+	SendFile *send;
+
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(path != NULL);
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_chat_controller_send_attachment_async);
+	if (!check_attachment(self, caption, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	send = g_new0(SendFile, 1);
+	send->path = g_strdup(path);
+	send->caption = g_strdup(caption);
+	send_file_start(self, task, send);
+}
+
+/**
+ * lattice_chat_controller_send_file_finish:
+ * @self: a #LatticeChatController
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * The end of lattice_chat_controller_send_attachment_async() and
+ * lattice_chat_controller_send_voice_async().
+ *
+ * Returns: %TRUE if the file was queued
+ */
+gboolean
+lattice_chat_controller_send_file_finish(
+	LatticeChatController  *self,
+	GAsyncResult           *result,
+	GError                **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* the checks of a voice message that need no disk */
+static gboolean
+check_voice(
+	LatticeChatController  *self,
+	gint64                  duration_ms,
+	const guint16          *waveform,
+	guint                   n_waveform,
+	GError                **error
+){
+	guint i;
+
+	if (self->thread_root != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "Voice messages cannot be sent into a thread yet");
+		return FALSE;
+	}
+	if (duration_ms <= 0 || duration_ms > LATTICE_VOICE_MAX_DURATION_MS || n_waveform > LATTICE_VOICE_WAVEFORM_MAX ||
+	    (waveform == NULL && n_waveform > 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid voice message duration or waveform");
+		return FALSE;
+	}
+	for (i = 0; i < n_waveform; i++)
+		if (waveform[i] > LATTICE_VOICE_WAVEFORM_MAX)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "waveform samples are 0..1024");
+			return FALSE;
+		}
+	return TRUE;
+}
+
+/* the voice message's event, from what the disk said: main loop, no I/O */
+static gboolean
+compose_voice(
+	LatticeChatController  *self,
+	const gchar            *path,
+	gint64                  duration_ms,
+	const guint16          *waveform,
+	guint                   n_waveform,
+	const FileFacts        *facts,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+
+	if (!check_voice(self, duration_ms, waveform, n_waveform, error))
+		return FALSE;
+	if (self->upload_limit > 0 && !lattice_media_check_upload_size(facts->size, self->upload_limit, error))
+		return FALSE;
+	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	lattice_event_data_set_body(data, "Voice message", NULL);
+	lattice_event_data_set_media(data, NULL, "audio/ogg", facts->size, 0, 0, NULL);
+	lattice_event_data_set_voice(data, duration_ms, waveform, n_waveform);
 	return queue_message(self, data, path, error);
 }
 
@@ -1809,6 +2121,10 @@ lattice_chat_controller_send_attachment_with_caption(
  * lattice_voice_recording_path_new() is wiped by the library once it has
  * been read for the upload; other files are left alone.
  *
+ * This reads the file on the caller's thread (blocking): it is for
+ * scripts and tests.  A frontend uses
+ * lattice_chat_controller_send_voice_async().
+ *
  * Returns: %TRUE if the voice message was queued
  */
 gboolean
@@ -1820,64 +2136,66 @@ lattice_chat_controller_send_voice(
 	guint                   n_waveform,
 	GError                **error
 ){
-	g_autoptr(GFile) file = NULL;
-	g_autoptr(GFileInfo) info = NULL;
-	g_autoptr(GFileInputStream) stream = NULL;
-	g_autoptr(LatticeEventData) data = NULL;
-	guint8 magic[4];
-	gsize got = 0;
-	guint i;
+	FileFacts *facts;
+	gboolean ok;
 
 	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
 	g_return_val_if_fail(path != NULL, FALSE);
-	if (self->thread_root != NULL)
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
-		                    "Voice messages cannot be sent into a thread yet");
+	if (!check_voice(self, duration_ms, waveform, n_waveform, error))
 		return FALSE;
-	}
-	if (duration_ms <= 0 || duration_ms > LATTICE_VOICE_MAX_DURATION_MS || n_waveform > LATTICE_VOICE_WAVEFORM_MAX ||
-	    (waveform == NULL && n_waveform > 0))
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid voice message duration or waveform");
+	facts = inspect_file(path, TRUE, error);
+	if (facts == NULL)
 		return FALSE;
-	}
-	for (i = 0; i < n_waveform; i++)
-		if (waveform[i] > LATTICE_VOICE_WAVEFORM_MAX)
-		{
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "waveform samples are 0..1024");
-			return FALSE;
-		}
-	file = g_file_new_for_path(path);
-	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE "," G_FILE_ATTRIBUTE_STANDARD_TYPE,
-	                         G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS, NULL, error);
-	if (info == NULL)
-		return FALSE;
-	if (g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a regular file");
-		return FALSE;
-	}
-	/* an Ogg stream, nothing else, goes out as a voice message */
-	stream = g_file_read(file, NULL, error);
-	if (stream == NULL)
-		return FALSE;
-	if (!g_input_stream_read_all(G_INPUT_STREAM(stream), magic, sizeof magic, &got, NULL, error))
-		return FALSE;
-	if (got != sizeof magic || memcmp(magic, "OggS", 4) != 0)
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a voice message must be an Ogg recording");
-		return FALSE;
-	}
-	if (self->upload_limit > 0 &&
-	    !lattice_media_check_upload_size((guint64)g_file_info_get_size(info), self->upload_limit, error))
-		return FALSE;
+	ok = compose_voice(self, path, duration_ms, waveform, n_waveform, facts, error);
+	file_facts_free(facts);
+	return ok;
+}
 
-	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
-	lattice_event_data_set_body(data, "Voice message", NULL);
-	lattice_event_data_set_media(data, NULL, "audio/ogg", (guint64)g_file_info_get_size(info), 0, 0, NULL);
-	lattice_event_data_set_voice(data, duration_ms, waveform, n_waveform);
-	return queue_message(self, data, path, error);
+/**
+ * lattice_chat_controller_send_voice_async: (finish-func send_file_finish)
+ * @self: a #LatticeChatController
+ * @path: the recording: Ogg (Opus)
+ * @duration_ms: its duration, 1..%LATTICE_VOICE_MAX_DURATION_MS
+ * @waveform: (array length=n_waveform) (nullable): its waveform
+ * @n_waveform: the number of samples (at most 1024)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called once it is queued (or refused)
+ * @user_data: data for @callback
+ *
+ * lattice_chat_controller_send_voice() with the file checked on a worker
+ * thread; finish with lattice_chat_controller_send_file_finish().
+ */
+void
+lattice_chat_controller_send_voice_async(
+	LatticeChatController *self,
+	const gchar           *path,
+	gint64                 duration_ms,
+	const guint16         *waveform,
+	guint                  n_waveform,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	g_autoptr(GTask) task = NULL;
+	GError *error = NULL;
+	SendFile *send;
+
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	g_return_if_fail(path != NULL);
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_chat_controller_send_voice_async);
+	if (!check_voice(self, duration_ms, waveform, n_waveform, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	send = g_new0(SendFile, 1);
+	send->path = g_strdup(path);
+	send->voice = TRUE;
+	send->duration_ms = duration_ms;
+	send->n_waveform = n_waveform;
+	send->waveform = n_waveform > 0 ? g_memdup2(waveform, n_waveform * sizeof(guint16)) : NULL;
+	send_file_start(self, task, send);
 }
 
 /**

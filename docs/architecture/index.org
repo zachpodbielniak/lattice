@@ -242,6 +242,32 @@ Nothing of search reads or writes the disk on the main loop, and the main loop n
 
 The run's thread asks the main loop through =g_main_context_invoke= and waits on a condition variable, looking at the run's cancellable every 50 ms. A cancelled run marks the pending call abandoned and goes on; the main-loop side takes the call's lock, sees the mark and touches nothing (the context may already be freed). The context keeps only weak references (=GWeakRef=) to the app and the clients, so the run's thread never drops the last reference of a main-loop object. =lattice_query_engine_run_sync()= (the command line, tests) runs the same thread and iterates the caller's main context while it waits.
 
+** Threads: nothing that can block runs on the main loop
+
+The main loop draws, handles keys and runs plugin and sync callbacks. Anything that can wait (the disk, a device, a decoder, a child process) runs elsewhere and answers through a =GTask= callback on the main loop. The rule has no exceptions in the frontends; a blocking form of an API exists only for command-line tools and tests, and its documentation says so.
+
+| Work                                                        | Where it runs                                                                                   |
+|-------------------------------------------------------------+-------------------------------------------------------------------------------------------------|
+| lattice's own small files (configuration, drafts, query history, the account list, OAuth client registrations, export media, editor drafts, wipes) | the ordered I/O thread (=lattice_io_run_in_thread()=, =src/util/lattice-io.c=): one thread, jobs in the order asked, so a write and a later read of the same file never cross |
+| plugin storage files                                        | the plugin manager's storage thread (the latest text per file wins; a load reads queued text first) |
+| plugin discovery, manifests, entry scripts, Lua and Tallow compilation | a worker (=lattice_plugin_manager_load_all_async()=, =lattice_plugin_runtime_prepare()=); only the registration runs on the main loop |
+| log lines (file and stderr), opening the log file           | the logger thread (bounded queue; a fatal message flushes it first)                            |
+| image decoding (thumbnails, avatars, the viewer, stickers, the terminal's images) | a worker (=lattice_media_decode_image_async()=); the main loop only wraps the RGBA in a texture |
+| QR codes from image files                                   | a worker (=lattice_qr_decode_file_async()=, =lattice_qr_decode_image_async()=)                  |
+| sticker packs (folders, manifests, every image probed)      | a worker (=lattice_sticker_store_load_async()=), swapped in on the main loop                    |
+| theme files                                                 | read once at start-up, before any loop; read again on a worker when the user theme folder changes |
+| an attachment's or voice message's type, size and magic bytes | a worker (=lattice_chat_controller_send_attachment_async()=, =_send_voice_async()=)            |
+| a typed path (attach, save as), file-name completion        | GIO's asynchronous queries; folders listed on a worker (=lattice_minibuffer_complete_files_async()=) |
+| an account's SQLCipher store (open, key check, migrations)  | a worker, before the session is restored                                                       |
+| signing out with local data deleted                         | the I/O thread                                                                                  |
+| the microphone and the player (GStreamer state changes, the end of a recording) | a worker; the end of stream is watched from the 50 ms bus poll                           |
+| the spell checker's dictionary                              | a worker (=lattice_spell_checker_new_async()=)                                                 |
+| the external editor in the terminal frontend                | a child process; the terminal is lent (keys and drawing pause), the main loop keeps running    |
+
+The frontends save with =lattice_config_save_async()= (=lattice_gtk_save_config()=, =lattice_tui_save_config()=), =lattice_draft_store_save_in_background()= and the like. A frontend that loads something the app reads on first use calls =lattice_app_preload()= as it starts (drafts, sticker packs). On the way out, after its main loop ended, =clients/main.c= waits for what is queued: =lattice_plugin_manager_flush_storage()=, =lattice_io_flush()=, =lattice_log_flush()=.
+
+Left on the main loop on purpose: =mkdtemp()= of a private folder in =$XDG_RUNTIME_DIR= (memory, not disk), =g_get_user_special_dir()= (GLib reads =user-dirs.dirs= once and caches it), BlurHash placeholders (a few hundred pixels), and plugin code itself (bounded by its instruction and memory budgets).
+
 * Public API
 
 The public headers, every function and the GIR notes are in [[file:api.org][api.org]].

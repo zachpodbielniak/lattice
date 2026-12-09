@@ -603,15 +603,14 @@ apply_setting(
 		ok = lattice_config_set_string(config, key, value, &error);
 		break;
 	}
-	if (ok)
-		ok = lattice_config_save(config, &error);
 	if (!ok)
 	{
 		set_ov_status(self, error->message);
 		return;
 	}
 	done = g_strdup_printf("%s saved%s", key, (opt->flags & LATTICE_CONFIG_FLAG_RESTART) ? " (restart to apply)" : "");
-	set_ov_status(self, done);
+	set_ov_status(self, "Saving\xe2\x80\xa6");
+	lattice_tui_save_config(self, done);
 }
 
 /* Applies at once, or first asks when it loosens a protection. */

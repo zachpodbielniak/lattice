@@ -193,7 +193,9 @@ lattice_tui_sticker_command(
 	n = g_list_model_get_n_items(found);
 	if (n == 0)
 	{
-		g_autofree gchar *text = (*name == '\0')
+		g_autofree gchar *text = !lattice_sticker_store_is_loaded(lattice_app_get_stickers(self->app))
+		                         ? g_strdup("/sticker: the sticker packs are still loading; try again in a moment")
+		                         : (*name == '\0')
 		                         ? g_strdup("/sticker: no sticker packs (import one, or enable a room's)")
 		                         : g_strdup_printf("/sticker: nothing called %s", name);
 

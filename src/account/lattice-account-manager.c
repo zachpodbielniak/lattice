@@ -53,6 +53,7 @@ struct _LatticeAccountManager
 	gboolean              loading;
 	gboolean              offline;      /* load opens stores read-only (lattice --query) */
 	GHashTable           *oidc_clients;  /* issuer -> client id, lazy */
+	gboolean              oidc_read;     /* oidc-clients.yaml was read (off the main loop) */
 	gboolean              content_locked;       /* the app lock is closed */
 	gchar                *passphrase_verifier;  /* PBKDF2 verifier, memory only */
 	gchar                *pending_passphrase;   /* wiped once verified or refused */
@@ -548,12 +549,11 @@ secrets_dir(
 	return g_build_filename(self->data_dir, "secrets", NULL);
 }
 
-/* Whether the passphrase store holds anything yet. */
+/* Whether the passphrase store in @dir holds anything yet (reads the disk). */
 static gboolean
 passphrase_store_exists(
-	LatticeAccountManager *self
+	const gchar *dir
 ){
-	g_autofree gchar *dir = secrets_dir(self);
 	g_autoptr(GDir) handle = NULL;
 	const gchar *name;
 
@@ -714,6 +714,31 @@ on_passphrase(
 	g_object_unref(task);
 }
 
+static void ask_passphrase(LatticeAccountManager *self, GTask *task, gboolean create);
+
+static void
+store_exists_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	g_task_return_boolean(task, passphrase_store_exists(data));
+}
+
+static void
+on_store_looked_at(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	gboolean exists = g_task_propagate_boolean(G_TASK(result), NULL);
+
+	ask_passphrase(LATTICE_ACCOUNT_MANAGER(source), G_TASK(user_data), !exists);
+}
+
 /**
  * lattice_account_manager_unlock_async:
  * @self: a #LatticeAccountManager
@@ -736,7 +761,6 @@ lattice_account_manager_unlock_async(
 ){
 	GTask *task;
 	g_autofree gchar *backend = NULL;
-	gboolean create;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
 	task = g_task_new(self, cancellable, callback, user_data);
@@ -762,7 +786,23 @@ lattice_account_manager_unlock_async(
 		g_object_unref(task);
 		return;
 	}
-	create = !passphrase_store_exists(self);
+	/* whether the store exists yet is asked of the disk off the main loop */
+	{
+		g_autoptr(GTask) look = g_task_new(self, cancellable, on_store_looked_at, task);
+
+		g_task_set_task_data(look, secrets_dir(self), g_free);
+		lattice_io_run_in_thread(look, store_exists_thread);
+	}
+}
+
+static void
+ask_passphrase(
+	LatticeAccountManager *self,
+	GTask                 *task,
+	gboolean               create
+){
+	GCancellable *cancellable = g_task_get_cancellable(task);
+
 	lattice_secret_prompt_ask_passphrase_async(self->prompt, create ? "Choose a passphrase" : "Unlock lattice",
 	                                           create ? "lattice encrypts your sign-in tokens and keys with it. "
 	                                                    "It cannot be recovered."
@@ -816,41 +856,37 @@ oidc_value_ok(
 }
 
 /*
- * oidc_clients:
+ * parse_oidc_clients:
  *
- * The registrations, read from the data directory on first use.  The file
- * is untrusted input: size-capped, UTF-8, entries checked, at most
- * OIDC_CLIENTS_MAX kept; a broken file is ignored (lattice registers again).
+ * The registrations in @text (the file; NULL when there is none) into
+ * self->oidc_clients.  The file is untrusted input: size-capped, UTF-8,
+ * entries checked, at most OIDC_CLIENTS_MAX kept; a broken file is
+ * ignored (lattice registers again).
  */
-static GHashTable *
-oidc_clients(
-	LatticeAccountManager *self
+static void
+parse_oidc_clients(
+	LatticeAccountManager *self,
+	const gchar           *text,
+	gsize                  len
 ){
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *text = NULL;
 	g_autoptr(YamlParser) parser = NULL;
 	YamlNode *root;
 	YamlNode *node;
 	YamlSequence *list;
-	gsize len;
 	guint i;
 
-	if (self->oidc_clients != NULL)
-		return self->oidc_clients;
-	self->oidc_clients = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-	path = g_build_filename(self->data_dir, OIDC_CLIENTS_FILE, NULL);
-	if (!g_file_get_contents(path, &text, &len, NULL) || len > OIDC_CLIENTS_MAX_FILE ||
-	    memchr(text, '\0', len) != NULL || !g_utf8_validate(text, len, NULL))
-		return self->oidc_clients;
+	if (text == NULL || len > OIDC_CLIENTS_MAX_FILE || memchr(text, '\0', len) != NULL ||
+	    !g_utf8_validate(text, len, NULL))
+		return;
 	parser = yaml_parser_new();
 	if (!yaml_parser_load_from_data(parser, text, (gssize)len, NULL))
-		return self->oidc_clients;
+		return;
 	root = yaml_parser_get_root(parser);
 	if (root == NULL || yaml_node_get_node_type(root) != YAML_NODE_MAPPING)
-		return self->oidc_clients;
+		return;
 	node = yaml_mapping_get_member(yaml_node_get_mapping(root), "clients");
 	if (node == NULL || yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
-		return self->oidc_clients;
+		return;
 	list = yaml_node_get_sequence(node);
 	for (i = 0; i < yaml_sequence_get_length(list) && g_hash_table_size(self->oidc_clients) < OIDC_CLIENTS_MAX; i++)
 	{
@@ -862,10 +898,90 @@ oidc_clients(
 			continue;
 		issuer = mapping_scalar(yaml_node_get_mapping(entry), "issuer");
 		client_id = mapping_scalar(yaml_node_get_mapping(entry), "client_id");
-		if (oidc_value_ok(issuer, 1024) && oidc_value_ok(client_id, 256))
+		if (oidc_value_ok(issuer, 1024) && oidc_value_ok(client_id, 256) &&
+		    !g_hash_table_contains(self->oidc_clients, issuer))
 			g_hash_table_replace(self->oidc_clients, g_strdup(issuer), g_strdup(client_id));
 	}
+}
+
+/* the registrations as known so far (no disk access) */
+static GHashTable *
+oidc_clients(
+	LatticeAccountManager *self
+){
+	if (self->oidc_clients == NULL)
+		self->oidc_clients = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	return self->oidc_clients;
+}
+
+static void
+read_oidc_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	gchar *text = NULL;
+	gsize len = 0;
+
+	(void)source;
+	(void)cancellable;
+	if (!g_file_get_contents(data, &text, &len, NULL))
+	{
+		g_task_return_pointer(task, NULL, NULL);
+		return;
+	}
+	g_task_return_pointer(task, g_bytes_new_take(text, len), (GDestroyNotify)g_bytes_unref);
+}
+
+static void
+on_oidc_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccountManager *self = LATTICE_ACCOUNT_MANAGER(source);
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+
+	bytes = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (!self->oidc_read)
+	{
+		gsize len = 0;
+		const gchar *text = bytes != NULL ? g_bytes_get_data(bytes, &len) : NULL;
+
+		/* what this session learned meanwhile stays; the file fills in */
+		(void)oidc_clients(self);
+		parse_oidc_clients(self, text, len);
+		self->oidc_read = TRUE;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+/*
+ * lattice_account_manager_load_oidc_clients_async_internal:
+ *
+ * Reads oidc-clients.yaml on lattice's I/O thread (once); @callback runs
+ * when lattice_account_manager_get_oidc_client_internal() knows them.
+ */
+void
+lattice_account_manager_load_oidc_clients_async_internal(
+	LatticeAccountManager *self,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GTask) read = NULL;
+
+	task = g_task_new(self, NULL, callback, user_data);
+	if (self->oidc_read)
+	{
+		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	read = g_task_new(self, NULL, on_oidc_read, g_object_ref(task));
+	g_task_set_task_data(read, g_build_filename(self->data_dir, OIDC_CLIENTS_FILE, NULL), g_free);
+	lattice_io_run_in_thread(read, read_oidc_thread);
 }
 
 /*
@@ -881,6 +997,20 @@ lattice_account_manager_get_oidc_client_internal(
 	if (issuer == NULL)
 		return NULL;
 	return g_hash_table_lookup(oidc_clients(self), issuer);
+}
+
+static void
+on_oidc_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	(void)user_data;
+	if (!lattice_file_write_finish(result, &error))
+		g_message("could not save the OAuth 2.0 client registration: %s", error->message);
 }
 
 /*
@@ -902,7 +1032,7 @@ lattice_account_manager_remember_oidc_client_internal(
 	gpointer value;
 	g_autoptr(GString) out = NULL;
 	g_autofree gchar *path = NULL;
-	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = NULL;
 
 	if (!oidc_value_ok(issuer, 1024) || (client_id != NULL && !oidc_value_ok(client_id, 256)))
 		return;
@@ -923,11 +1053,13 @@ lattice_account_manager_remember_oidc_client_internal(
 		yaml_quote(out, value);
 		g_string_append_c(out, '\n');
 	}
-	if (g_mkdir_with_parents(self->data_dir, 0700) != 0)
+	/* written on the I/O thread (after the read, which was queued first);
+	 * before the file was read it would lose entries, so it waits */
+	if (!self->oidc_read)
 		return;
 	path = g_build_filename(self->data_dir, OIDC_CLIENTS_FILE, NULL);
-	if (!lattice_file_write_atomic(path, out->str, (gssize)out->len, 0600, &error))
-		g_message("could not save the OAuth 2.0 client registration: %s", error->message);
+	bytes = g_bytes_new(out->str, out->len);
+	lattice_file_write_async(path, bytes, 0600, NULL, on_oidc_written, NULL);
 }
 
 static gchar *
@@ -967,22 +1099,21 @@ yaml_quote(
  *
  * Writes accounts.yaml: each signed-in account's user id and homeserver,
  * and the active one.  Atomic, mode 0600, directory 0700.  It holds no
- * secret.
+ * secret.  This blocks on the disk (tests, tools); the manager itself
+ * saves on lattice's I/O thread after every change.
  *
  * Returns: %TRUE when written
  */
-gboolean
-lattice_account_manager_save(
-	LatticeAccountManager  *self,
-	GError                **error
+/* accounts.yaml's text: the signed-in accounts and the active one */
+static GString *
+serialize_list(
+	LatticeAccountManager *self
 ){
-	g_autoptr(GString) out = NULL;
-	g_autofree gchar *path = NULL;
+	GString *out;
 	guint i;
 	guint n;
 	guint written;
 
-	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
 	out = g_string_new("# lattice accounts: user ids and homeservers only.\n"
 	                   "# Tokens and keys live in the secret store (security.secret_backend), never here.\n");
 	if (self->active != NULL && lattice_account_get_user_id(self->active) != NULL)
@@ -1009,6 +1140,19 @@ lattice_account_manager_save(
 	}
 	if (written == 0)
 		g_string_append(out, "  []\n");
+	return out;
+}
+
+gboolean
+lattice_account_manager_save(
+	LatticeAccountManager  *self,
+	GError                **error
+){
+	g_autoptr(GString) out = NULL;
+	g_autofree gchar *path = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self), FALSE);
+	out = serialize_list(self);
 	path = accounts_path(self);
 	if (g_mkdir_with_parents(self->data_dir, 0700) != 0)
 	{
@@ -1020,15 +1164,35 @@ lattice_account_manager_save(
 
 /* Saves, logging (not failing) on error: the list is a convenience. */
 static void
-save_quietly(
-	LatticeAccountManager *self
+on_list_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
 ){
 	g_autoptr(GError) error = NULL;
 
+	(void)source;
+	(void)user_data;
+	if (!lattice_file_write_finish(result, &error))
+		g_warning("accounts: %s", error->message);
+}
+
+/* Saves on lattice's I/O thread, logging (not failing) on error: the
+ * list is a convenience.  Saves stay in order there. */
+static void
+save_quietly(
+	LatticeAccountManager *self
+){
+	g_autoptr(GString) out = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autofree gchar *path = NULL;
+
 	if (self->loading)
 		return;
-	if (!lattice_account_manager_save(self, &error))
-		g_warning("accounts: %s", error->message);
+	out = serialize_list(self);
+	bytes = g_bytes_new(out->str, out->len);
+	path = accounts_path(self);
+	lattice_file_write_async(path, bytes, 0600, NULL, on_list_saved, NULL);
 }
 
 static const gchar *
@@ -1045,37 +1209,31 @@ mapping_scalar(
 }
 
 /*
- * read_list:
+ * parse_list:
  *
  * Parses accounts.yaml into new (signed-out) accounts.  Entries with an
  * invalid user id or a homeserver URL the transport policy refuses are
  * skipped with a warning; a damaged file is an error and is left alone.
  */
 static gboolean
-read_list(
+parse_list(
 	LatticeAccountManager  *self,
+	const gchar            *path,
+	const gchar            *text,
+	gsize                   len,
 	gchar                 **active,
 	GError                **error
 ){
-	g_autofree gchar *path = NULL;
-	g_autofree gchar *text = NULL;
 	g_autoptr(GError) local = NULL;
 	g_autoptr(YamlParser) parser = NULL;
 	YamlNode *root;
 	YamlNode *node;
 	YamlSequence *list;
-	gsize len;
 	guint i;
 	guint n;
 
-	path = accounts_path(self);
-	if (!g_file_test(path, G_FILE_TEST_EXISTS))
+	if (text == NULL)
 		return TRUE;
-	if (!g_file_get_contents(path, &text, &len, &local))
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "cannot read %s: %s", path, local->message);
-		return FALSE;
-	}
 	if (len > ACCOUNTS_MAX_FILE || memchr(text, '\0', len) != NULL || !g_utf8_validate(text, len, NULL))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is too large or not UTF-8 text", path);
@@ -1121,6 +1279,37 @@ read_list(
 		g_list_store_append(self->accounts, account);
 	}
 	return TRUE;
+}
+
+/* the file's text (NULL when there is none): the I/O thread */
+static void
+read_list_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	gchar *text = NULL;
+	gsize len = 0;
+	GError *error = NULL;
+	GBytes *bytes;
+
+	(void)source;
+	(void)cancellable;
+	if (!g_file_test(data, G_FILE_TEST_EXISTS))
+	{
+		g_task_return_pointer(task, NULL, NULL);
+		return;
+	}
+	if (!g_file_get_contents(data, &text, &len, &error))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "cannot read %s: %s", (const gchar *)data,
+		                        error->message);
+		g_error_free(error);
+		return;
+	}
+	bytes = g_bytes_new_take(text, len);
+	g_task_return_pointer(task, bytes, (GDestroyNotify)g_bytes_unref);
 }
 
 /* ── loading ─────────────────────────────────────────────────────────── */
@@ -1254,6 +1443,46 @@ lattice_account_manager_set_offline(
 	self->offline = offline != FALSE;
 }
 
+/* accounts.yaml is in: parsed here, then the secret store is unlocked */
+static void
+on_list_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAccountManager *self = LATTICE_ACCOUNT_MANAGER(source);
+	GTask *task = user_data;
+	LoadData *load = g_task_get_task_data(task);
+	g_autoptr(GBytes) bytes = NULL;
+	const gchar *path = g_task_get_task_data(G_TASK(result));
+	GError *error = NULL;
+
+	bytes = g_task_propagate_pointer(G_TASK(result), &error);
+	if (error == NULL)
+	{
+		gsize len = 0;
+		const gchar *text = bytes != NULL ? g_bytes_get_data(bytes, &len) : NULL;
+
+		(void)parse_list(self, path, text, len, &load->active, &error);
+	}
+	if (error != NULL)
+	{
+		self->loading = FALSE;
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) == 0)
+	{
+		/* nothing to restore: no need to touch the keyring yet */
+		self->loading = FALSE;
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	lattice_account_manager_unlock_async(self, g_task_get_cancellable(task), on_load_unlocked, task);
+}
+
 /**
  * lattice_account_manager_load_async:
  * @self: a #LatticeAccountManager
@@ -1282,24 +1511,15 @@ lattice_account_manager_load_async(
 	g_task_set_source_tag(task, lattice_account_manager_load_async);
 	load = g_new0(LoadData, 1);
 	g_task_set_task_data(task, load, load_data_free);
-	error = NULL;
+	(void)error;
 	self->loading = TRUE;
-	if (!read_list(self, &load->active, &error))
+	/* accounts.yaml is read on lattice's I/O thread */
 	{
-		self->loading = FALSE;
-		g_task_return_error(task, error);
-		g_object_unref(task);
-		return;
+		g_autoptr(GTask) read = g_task_new(self, cancellable, on_list_read, task);
+
+		g_task_set_task_data(read, accounts_path(self), g_free);
+		lattice_io_run_in_thread(read, read_list_thread);
 	}
-	if (g_list_model_get_n_items(G_LIST_MODEL(self->accounts)) == 0)
-	{
-		/* nothing to restore: no need to touch the keyring yet */
-		self->loading = FALSE;
-		g_task_return_boolean(task, TRUE);
-		g_object_unref(task);
-		return;
-	}
-	lattice_account_manager_unlock_async(self, cancellable, on_load_unlocked, task);
 }
 
 /**

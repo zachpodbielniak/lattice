@@ -366,6 +366,7 @@ test_password_login(void)
 	path = accounts_file(f.manager);
 	g_assert_cmpint(g_stat(path, &st), ==, 0);
 	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+	lattice_io_flush();   /* the list is saved on the I/O thread */
 	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
 	g_assert_nonnull(strstr(list, TH_ALICE));
 	g_assert_nonnull(strstr(list, th_url(f.th)));
@@ -607,6 +608,7 @@ test_logout(void)
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_account_manager_get_accounts(f.manager)), ==, 0);
 	g_assert_null(lattice_account_manager_get_active(f.manager));
 	path = accounts_file(f.manager);
+	lattice_io_flush();   /* the list is saved on the I/O thread */
 	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
 	g_assert_null(strstr(list, TH_ALICE));
 	fixture_clear(&f);
@@ -652,6 +654,7 @@ test_multi_account(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
 	g_clear_error(&error);
 	path = accounts_file(f.manager);
+	lattice_io_flush();   /* the list is saved on the I/O thread */
 	g_assert_true(g_file_get_contents(path, &list, NULL, NULL));
 	g_assert_nonnull(strstr(list, "active: \"" TH_ALICE "\""));
 	g_assert_nonnull(strstr(list, TH_BOB));
@@ -707,6 +710,7 @@ test_damaged_list(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
 	g_object_unref(result);
+	lattice_io_flush();
 	g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
 	g_assert_cmpstr(after, ==, damaged);
 

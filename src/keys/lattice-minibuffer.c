@@ -1167,6 +1167,8 @@ compare_files(
  * up to its last '/' (~ is the home directory), directories first, each
  * valued in the user's own spelling ("~/Documents/").  Hidden entries
  * only once the part after the '/' starts with '.'.  At most 5000.
+ * Reads the directory on the caller's thread: a frontend's prompt uses
+ * lattice_minibuffer_complete_files_async() instead.
  *
  * Returns: (transfer full) (element-type LatticeCandidate): the entries
  */
@@ -1227,6 +1229,238 @@ lattice_minibuffer_complete_files(
 		label = is_dir ? g_strconcat(name, "/", NULL) : g_strdup(name);
 		value = g_strconcat(typed_dir, label, NULL);
 		g_ptr_array_add(out, lattice_candidate_new(is_dir ? LATTICE_CANDIDATE_DIRECTORY : LATTICE_CANDIDATE_FILE,
+		                                           label, NULL, value));
+	}
+	g_ptr_array_sort(out, compare_files);
+	return out;
+}
+
+/* ── file completion off the main loop ──────────────────────────────── */
+
+/* one directory entry, as the worker found it */
+typedef struct
+{
+	gchar    *name;
+	gboolean  is_dir;
+} FileEntry;
+
+static void
+file_entry_free(
+	gpointer data
+){
+	FileEntry *entry = data;
+
+	g_free(entry->name);
+	g_free(entry);
+}
+
+/*
+ * FileCompletion:
+ * A file prompt's state: the last directory listed (on a worker thread)
+ * and its entries.  The completer answers from it and, for a directory it
+ * has not listed yet, starts the listing and answers nothing; the
+ * listing refreshes the prompt when it is in.
+ */
+typedef struct
+{
+	GWeakRef   minibuffer;
+	gchar     *dir;       /* the directory listed, or NULL */
+	GPtrArray *entries;   /* FileEntry */
+	gchar     *loading;   /* the directory being listed, or NULL */
+	gint       ref;
+} FileCompletion;
+
+static void
+file_completion_unref(
+	FileCompletion *fc
+){
+	if (--fc->ref > 0)
+		return;
+	g_weak_ref_clear(&fc->minibuffer);
+	g_free(fc->dir);
+	g_clear_pointer(&fc->entries, g_ptr_array_unref);
+	g_free(fc->loading);
+	g_free(fc);
+}
+
+/**
+ * lattice_minibuffer_file_completion_new: (skip)
+ * @self: the minibuffer the prompt is on
+ *
+ * The data for lattice_minibuffer_complete_files_async(); free it with
+ * lattice_minibuffer_file_completion_free() (the prompt's
+ * completer_destroy).
+ *
+ * Returns: (transfer full): the state
+ */
+gpointer
+lattice_minibuffer_file_completion_new(
+	LatticeMinibuffer *self
+){
+	FileCompletion *fc;
+
+	fc = g_new0(FileCompletion, 1);
+	g_weak_ref_init(&fc->minibuffer, self);
+	fc->ref = 1;
+	return fc;
+}
+
+/**
+ * lattice_minibuffer_file_completion_free: (skip)
+ * @data: from lattice_minibuffer_file_completion_new()
+ */
+void
+lattice_minibuffer_file_completion_free(
+	gpointer data
+){
+	file_completion_unref(data);
+}
+
+static void
+list_dir_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_autoptr(GDir) dir = NULL;
+	GPtrArray *entries;
+	const gchar *name;
+
+	(void)source;
+	(void)cancellable;
+	entries = g_ptr_array_new_with_free_func(file_entry_free);
+	dir = g_dir_open(data, 0, NULL);
+	while (dir != NULL && (name = g_dir_read_name(dir)) != NULL && entries->len < MAX_FILES * 2)
+	{
+		g_autofree gchar *full = NULL;
+		FileEntry *entry;
+
+		if (!g_utf8_validate(name, -1, NULL))
+			continue;
+		full = g_build_filename(data, name, NULL);
+		entry = g_new0(FileEntry, 1);
+		entry->name = g_strdup(name);
+		entry->is_dir = g_file_test(full, G_FILE_TEST_IS_DIR);
+		g_ptr_array_add(entries, entry);
+	}
+	g_task_return_pointer(task, entries, (GDestroyNotify)g_ptr_array_unref);
+}
+
+static void
+on_dir_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	FileCompletion *fc = user_data;
+	g_autoptr(LatticeMinibuffer) minibuffer = NULL;
+	GPtrArray *entries;
+	const gchar *dir = g_task_get_task_data(G_TASK(result));
+
+	(void)source;
+	entries = g_task_propagate_pointer(G_TASK(result), NULL);
+	if (g_strcmp0(fc->loading, dir) == 0)
+	{
+		g_free(fc->dir);
+		fc->dir = g_strdup(dir);
+		g_clear_pointer(&fc->entries, g_ptr_array_unref);
+		fc->entries = g_steal_pointer(&entries);
+		g_clear_pointer(&fc->loading, g_free);
+		/* the prompt asks its completer again, which answers from this */
+		minibuffer = g_weak_ref_get(&fc->minibuffer);
+		if (minibuffer != NULL)
+			lattice_minibuffer_refresh(minibuffer);
+	}
+	if (entries != NULL)
+		g_ptr_array_unref(entries);
+	file_completion_unref(fc);
+}
+
+/**
+ * lattice_minibuffer_complete_files_async: (skip)
+ * @input: what is typed: a path ("~/Doc", "/etc/", "./src/m")
+ * @query: (out) (transfer full) (nullable): the part to match: after the
+ *   last '/'
+ * @user_data: from lattice_minibuffer_file_completion_new()
+ *
+ * lattice_minibuffer_complete_files() for a frontend: the directory is
+ * listed on a worker thread and the prompt refreshed when it is in;
+ * until then (and for a directory being listed) there are no candidates.
+ * A #LatticeCompleter.
+ *
+ * Returns: (transfer full) (element-type LatticeCandidate): the entries
+ */
+GPtrArray *
+lattice_minibuffer_complete_files_async(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+){
+	FileCompletion *fc = user_data;
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autofree gchar *typed_dir = NULL;
+	g_autofree gchar *real_dir = NULL;
+	const gchar *slash;
+	const gchar *tail;
+	gboolean hidden;
+	guint i;
+
+	if (query != NULL)
+		*query = NULL;
+	if (input == NULL)
+		input = "";
+	if (strcmp(input, "~") == 0)
+		input = "~/";
+	slash = strrchr(input, '/');
+	if (slash == NULL)
+	{
+		typed_dir = g_strdup("");
+		tail = input;
+	}
+	else
+	{
+		typed_dir = g_strndup(input, (gsize)(slash - input + 1));
+		tail = slash + 1;
+	}
+	if (query != NULL)
+		*query = g_strdup(tail);
+	if (slash == NULL)
+		real_dir = g_get_current_dir();
+	else if (g_str_has_prefix(input, "~/"))
+		real_dir = g_build_filename(g_get_home_dir(), typed_dir + 2, NULL);
+	else
+		real_dir = g_strdup(typed_dir);
+
+	if (g_strcmp0(fc->dir, real_dir) != 0)
+	{
+		/* not listed yet: list it off the main loop, answer later */
+		if (g_strcmp0(fc->loading, real_dir) != 0)
+		{
+			g_autoptr(GTask) task = NULL;
+
+			g_free(fc->loading);
+			fc->loading = g_strdup(real_dir);
+			fc->ref++;
+			task = g_task_new(NULL, NULL, on_dir_listed, fc);
+			g_task_set_task_data(task, g_strdup(real_dir), g_free);
+			g_task_run_in_thread(task, list_dir_thread);
+		}
+		return out;
+	}
+	hidden = tail[0] == '.';
+	for (i = 0; fc->entries != NULL && i < fc->entries->len && out->len < MAX_FILES; i++)
+	{
+		FileEntry *entry = g_ptr_array_index(fc->entries, i);
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *value = NULL;
+
+		if ((entry->name[0] == '.') != hidden)
+			continue;
+		label = entry->is_dir ? g_strconcat(entry->name, "/", NULL) : g_strdup(entry->name);
+		value = g_strconcat(typed_dir, label, NULL);
+		g_ptr_array_add(out, lattice_candidate_new(entry->is_dir ? LATTICE_CANDIDATE_DIRECTORY
+		                                                         : LATTICE_CANDIDATE_FILE,
 		                                           label, NULL, value));
 	}
 	g_ptr_array_sort(out, compare_files);

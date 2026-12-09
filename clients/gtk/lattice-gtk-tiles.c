@@ -594,8 +594,8 @@ on_layout_action(
 		lattice_gtk_toast(self, error->message);
 		return;
 	}
-	if (lattice_config_get_path(config) != NULL && !lattice_config_save(config, &error))
-		lattice_gtk_toast(self, error->message);
+	if (lattice_config_get_path(config) != NULL)
+		lattice_gtk_save_config(self, NULL);
 }
 
 static void

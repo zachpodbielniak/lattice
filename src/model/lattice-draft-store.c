@@ -35,8 +35,12 @@ struct _LatticeDraftStore
 	GObject     parent_instance;
 
 	gchar      *path;
-	GHashTable *drafts; /* room id -> Draft */
+	GHashTable *drafts;       /* room id -> Draft */
 	gboolean    dirty;
+	gboolean    loaded;       /* the file was read (or there was none) */
+	gboolean    loading;      /* lattice_draft_store_load_async() in flight */
+	gboolean    save_pending; /* a save asked for while loading: done after */
+	GHashTable *touched;      /* rooms changed while loading: the file does not override them */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeDraftStore, lattice_draft_store, G_TYPE_OBJECT)
@@ -45,6 +49,7 @@ enum
 {
 	PROP_0,
 	PROP_PATH,
+	PROP_LOADED,
 	N_PROPS
 };
 
@@ -70,6 +75,7 @@ lattice_draft_store_finalize(
 	self = LATTICE_DRAFT_STORE(object);
 	g_free(self->path);
 	g_hash_table_unref(self->drafts);
+	g_hash_table_unref(self->touched);
 	G_OBJECT_CLASS(lattice_draft_store_parent_class)->finalize(object);
 }
 
@@ -84,6 +90,9 @@ lattice_draft_store_get_property(
 	{
 	case PROP_PATH:
 		g_value_set_string(value, LATTICE_DRAFT_STORE(object)->path);
+		break;
+	case PROP_LOADED:
+		g_value_set_boolean(value, LATTICE_DRAFT_STORE(object)->loaded);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -130,6 +139,14 @@ lattice_draft_store_class_init(
 	 */
 	props[PROP_PATH] = g_param_spec_string("path", NULL, NULL, NULL,
 	                                       G_PARAM_READWRITE | G_PARAM_CONSTRUCT_ONLY | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeDraftStore:loaded:
+	 *
+	 * Whether the drafts file was read.  A composer bound before that
+	 * shows the room's draft when this turns %TRUE.
+	 */
+	props[PROP_LOADED] = g_param_spec_boolean("loaded", NULL, NULL, FALSE,
+	                                          G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -138,6 +155,7 @@ lattice_draft_store_init(
 	LatticeDraftStore *self
 ){
 	self->drafts = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, draft_free);
+	self->touched = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 }
 
 /**
@@ -250,20 +268,45 @@ enforce_room_cap(
 	}
 }
 
+static gboolean
+load_file(
+	LatticeDraftStore  *self,
+	GError            **error
+);
+
 /**
  * lattice_draft_store_load:
  * @self: a #LatticeDraftStore
  * @error: return location for a #GError
  *
- * Replaces the drafts in memory with the file's.  A missing file is an
- * empty store.  Entries that are not well-formed (a non-string text, an
- * oversized or invalid draft, a bad room id) are skipped.
+ * Replaces the drafts in memory with the file's.  This reads the disk and
+ * blocks: it is for command-line tools and tests; a frontend uses
+ * lattice_draft_store_load_async().
  *
  * Returns: %FALSE with %LATTICE_ERROR_IO when the file cannot be read,
  *   %LATTICE_ERROR_INVALID when it is too large or not YAML
  */
 gboolean
 lattice_draft_store_load(
+	LatticeDraftStore  *self,
+	GError            **error
+){
+	gboolean ok;
+
+	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
+	ok = load_file(self, error);
+	if (!self->loaded)
+	{
+		self->loaded = TRUE;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_LOADED]);
+	}
+	return ok;
+}
+
+/* the file into self->drafts (replacing them): any thread, on a store
+ * nobody else touches meanwhile */
+static gboolean
+load_file(
 	LatticeDraftStore  *self,
 	GError            **error
 ){
@@ -277,7 +320,6 @@ lattice_draft_store_load(
 	guint i;
 	guint n;
 
-	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
 	g_hash_table_remove_all(self->drafts);
 	self->dirty = FALSE;
 	if (!g_file_test(self->path, G_FILE_TEST_EXISTS))
@@ -397,26 +439,16 @@ yaml_quote(
 	g_string_append_c(out, '"');
 }
 
-/**
- * lattice_draft_store_save:
- * @self: a #LatticeDraftStore
- * @error: return location for a #GError
- *
- * Writes every draft, sorted by room id, atomically with mode 0600 (the
- * directory is created 0700).
- *
- * Returns: %FALSE with %LATTICE_ERROR_IO when the file cannot be written
- */
-gboolean
-lattice_draft_store_save(
-	LatticeDraftStore  *self,
-	GError            **error
+/* the file's text: every draft, sorted by room id */
+static gchar *
+serialize(
+	LatticeDraftStore *self,
+	gsize             *len
 ){
 	g_autoptr(GString) out = NULL;
 	g_auto(GStrv) rooms = NULL;
 	guint i;
 
-	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
 	out = g_string_new("# lattice composer drafts: what was typed in a room and not sent.\n"
 	                   "# Written by lattice; every value is a double-quoted YAML string.\n"
 	                   "drafts:\n");
@@ -434,10 +466,258 @@ lattice_draft_store_save(
 		yaml_quote(out, d->text);
 		g_string_append_printf(out, "\n    updated: %" G_GINT64_FORMAT "\n", d->updated);
 	}
-	if (!lattice_file_write_atomic(self->path, out->str, (gssize)out->len, 0600, error))
+	*len = out->len;
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+/**
+ * lattice_draft_store_save:
+ * @self: a #LatticeDraftStore
+ * @error: return location for a #GError
+ *
+ * Writes every draft, sorted by room id, atomically with mode 0600 (the
+ * directory is created 0700).  This blocks on the disk: it is for
+ * command-line tools and tests; a frontend uses
+ * lattice_draft_store_save_async().
+ *
+ * Returns: %FALSE with %LATTICE_ERROR_IO when the file cannot be written
+ */
+gboolean
+lattice_draft_store_save(
+	LatticeDraftStore  *self,
+	GError            **error
+){
+	g_autofree gchar *text = NULL;
+	gsize len;
+
+	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
+	text = serialize(self, &len);
+	if (!lattice_file_write_atomic(self->path, text, (gssize)len, 0600, error))
 		return FALSE;
 	self->dirty = FALSE;
 	return TRUE;
+}
+
+static void
+on_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	LatticeDraftStore *self = g_task_get_source_object(task);
+	GError *error = NULL;
+
+	(void)source;
+	if (!lattice_file_write_finish(result, &error))
+	{
+		/* not on disk: the next save tries again */
+		self->dirty = TRUE;
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_draft_store_save_async:
+ * @self: a #LatticeDraftStore
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async) (nullable): called once the file is written
+ * @user_data: data for @callback
+ *
+ * lattice_draft_store_save() without blocking: the text is made here, the
+ * file written on lattice's I/O thread (saves in order).  Asked for while
+ * the file is still being read, the save waits for the read, so drafts on
+ * disk are never overwritten by an incomplete set.
+ */
+void
+lattice_draft_store_save_async(
+	LatticeDraftStore   *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	gchar *text;
+	gsize len;
+
+	g_return_if_fail(LATTICE_IS_DRAFT_STORE(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_draft_store_save_async);
+	if (self->loading)
+	{
+		self->save_pending = TRUE;
+		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	text = serialize(self, &len);
+	bytes = g_bytes_new_take(text, len);
+	self->dirty = FALSE;
+	lattice_file_write_async(self->path, bytes, 0600, cancellable, on_saved, g_object_ref(task));
+}
+
+/**
+ * lattice_draft_store_save_finish:
+ * @self: a #LatticeDraftStore
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE once the drafts are on disk (or queued behind the read)
+ */
+gboolean
+lattice_draft_store_save_finish(
+	LatticeDraftStore  *self,
+	GAsyncResult       *result,
+	GError            **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+static void
+on_saved_quietly(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_draft_store_save_finish(LATTICE_DRAFT_STORE(source), result, &error))
+		g_warning("drafts were not saved: %s", error->message);
+}
+
+/**
+ * lattice_draft_store_save_in_background:
+ * @self: a #LatticeDraftStore
+ *
+ * Saves when there are unsaved changes, without blocking; a failure is
+ * logged and the drafts stay marked unsaved.
+ */
+void
+lattice_draft_store_save_in_background(
+	LatticeDraftStore *self
+){
+	g_return_if_fail(LATTICE_IS_DRAFT_STORE(self));
+	if (self->dirty)
+		lattice_draft_store_save_async(self, NULL, on_saved_quietly, NULL);
+}
+
+/* the I/O thread: the file read into a store of its own */
+static void
+load_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	g_autoptr(LatticeDraftStore) read = NULL;
+	GError *error = NULL;
+
+	(void)data;
+	(void)cancellable;
+	read = lattice_draft_store_new(LATTICE_DRAFT_STORE(source)->path);
+	if (!load_file(read, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_pointer(task, g_steal_pointer(&read), g_object_unref);
+}
+
+/**
+ * lattice_draft_store_load_async:
+ * @self: a #LatticeDraftStore
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async) (nullable): called once the file was read
+ * @user_data: data for @callback
+ *
+ * Reads the drafts file on lattice's I/O thread and adds its drafts; a
+ * room whose draft changed in the meantime keeps that change.
+ * #LatticeDraftStore:loaded turns %TRUE either way (a file that cannot be
+ * read is an error here and leaves the drafts in memory).
+ */
+void
+lattice_draft_store_load_async(
+	LatticeDraftStore   *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+
+	g_return_if_fail(LATTICE_IS_DRAFT_STORE(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_draft_store_load_async);
+	self->loading = TRUE;
+	g_hash_table_remove_all(self->touched);
+	lattice_io_run_in_thread(task, load_thread);
+}
+
+/**
+ * lattice_draft_store_load_finish:
+ * @self: a #LatticeDraftStore
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the file was read (or there was none)
+ */
+gboolean
+lattice_draft_store_load_finish(
+	LatticeDraftStore  *self,
+	GAsyncResult       *result,
+	GError            **error
+){
+	g_autoptr(LatticeDraftStore) read = NULL;
+	GHashTableIter it;
+	gpointer key;
+	gpointer value;
+
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	read = g_task_propagate_pointer(G_TASK(result), error);
+	self->loading = FALSE;
+	if (read != NULL)
+	{
+		/* the file's drafts, except where this session already changed one */
+		g_hash_table_iter_init(&it, read->drafts);
+		while (g_hash_table_iter_next(&it, &key, &value))
+		{
+			if (g_hash_table_contains(self->touched, key) || g_hash_table_contains(self->drafts, key))
+				continue;
+			g_hash_table_iter_steal(&it);
+			g_hash_table_replace(self->drafts, key, value);
+		}
+		enforce_room_cap(self);
+	}
+	g_hash_table_remove_all(self->touched);
+	if (!self->loaded)
+	{
+		self->loaded = TRUE;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_LOADED]);
+	}
+	if (self->save_pending)
+	{
+		self->save_pending = FALSE;
+		self->dirty = TRUE;
+		lattice_draft_store_save_in_background(self);
+	}
+	return read != NULL;
+}
+
+/**
+ * lattice_draft_store_get_loaded:
+ * @self: a #LatticeDraftStore
+ *
+ * Returns: whether the drafts file was read
+ */
+gboolean
+lattice_draft_store_get_loaded(
+	LatticeDraftStore *self
+){
+	g_return_val_if_fail(LATTICE_IS_DRAFT_STORE(self), FALSE);
+	return self->loaded;
 }
 
 /**
@@ -489,6 +769,8 @@ lattice_draft_store_set(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Invalid room id for a draft");
 		return FALSE;
 	}
+	if (self->loading)
+		g_hash_table_add(self->touched, g_strdup(room_id));
 	if (text == NULL || *text == '\0')
 	{
 		if (g_hash_table_remove(self->drafts, room_id))

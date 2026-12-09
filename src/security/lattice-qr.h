@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
 
@@ -53,6 +53,28 @@ GBytes *
 lattice_qr_decode_image(
 	const guint8  *data,
 	gsize          length,
+	GError       **error
+);
+
+void
+lattice_qr_decode_image_async(
+	GBytes              *data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+void
+lattice_qr_decode_file_async(
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+GBytes *
+lattice_qr_decode_finish(
+	GAsyncResult  *result,
 	GError       **error
 );
 

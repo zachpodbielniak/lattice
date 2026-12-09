@@ -333,9 +333,9 @@ command_for(
  * @text: (nullable): the draft so far
  * @error: return location for a #GError
  *
- * Runs the editor in the foreground on the caller's terminal (the
- * terminal frontend calls endwin() first and resumes after) and returns
- * the edited text.  An editor that cannot start or exits with a failure
+ * Runs the editor in the foreground on the caller's terminal and waits
+ * for it (blocking: scripts and tests; the terminal frontend uses
+ * lattice_editor_edit_in_terminal_async()) and returns the edited text.  An editor that cannot start or exits with a failure
  * status is %LATTICE_ERROR_FAILED (the draft is kept by the caller).
  * The temporary files are wiped on every path.
  *
@@ -383,20 +383,71 @@ typedef struct
 	gchar         **argv;         /* the editor and the draft's path */
 	LatticeConfig  *config;       /* (nullable) for composer.terminal */
 	gboolean        in_terminal;  /* the second run, inside a terminal */
+	gboolean        foreground;   /* on the caller's own terminal (the TUI) */
 	gint64          started;      /* monotonic, when this run started */
 } EditJob;
+
+/* the draft wiped on lattice's I/O thread, its record freed now */
+static void
+draft_free_in_background(
+	Draft *draft
+){
+	if (draft == NULL)
+		return;
+	lattice_file_wipe_dir_async(draft->dir, NULL, NULL, NULL);
+	g_free(draft->dir);
+	g_free(draft->path);
+	g_free(draft);
+}
 
 static void
 edit_job_free(
 	EditJob *job
 ){
-	draft_free(job->draft);
+	draft_free_in_background(job->draft);
 	g_strfreev(job->argv);
 	g_clear_object(&job->config);
 	g_free(job);
 }
 
 static void on_editor_exited(GObject *source, GAsyncResult *result, gpointer user_data);
+
+static void
+draft_read_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+	gchar *text;
+
+	(void)source;
+	(void)cancellable;
+	text = draft_read(data, &error);
+	if (text == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, text, g_free);
+}
+
+static void
+on_draft_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+	gchar *text;
+
+	(void)source;
+	text = g_task_propagate_pointer(G_TASK(result), &error);
+	if (text == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, text, g_free);
+}
 
 /*
  * edit_job_spawn:
@@ -428,7 +479,9 @@ edit_job_spawn(
 	for (i = 0; job->argv[i] != NULL; i++)
 		g_ptr_array_add(argv, job->argv[i]);
 	g_ptr_array_add(argv, NULL);
-	process = g_subprocess_newv((const gchar * const *)argv->pdata, G_SUBPROCESS_FLAGS_NONE, error);
+	/* the terminal frontend lends its terminal: the editor gets stdin too */
+	process = g_subprocess_newv((const gchar * const *)argv->pdata,
+	                            job->foreground ? G_SUBPROCESS_FLAGS_STDIN_INHERIT : G_SUBPROCESS_FLAGS_NONE, error);
 	if (process == NULL)
 		return FALSE;
 	job->started = g_get_monotonic_time();
@@ -460,7 +513,8 @@ on_editor_exited(
 	error = NULL;
 	if (!g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, NULL))
 	{
-		if (!job->in_terminal && g_get_monotonic_time() - job->started < LATTICE_EDITOR_TERMINAL_RETRY_US &&
+		if (!job->in_terminal && !job->foreground &&
+		    g_get_monotonic_time() - job->started < LATTICE_EDITOR_TERMINAL_RETRY_US &&
 		    !g_task_return_error_if_cancelled(task))
 		{
 			g_autoptr(GError) terminal_error = NULL;
@@ -478,11 +532,98 @@ on_editor_exited(
 			                        "the editor failed; the draft is unchanged");
 		return;
 	}
-	text = draft_read(job->draft, &error);
-	if (text == NULL)
+	/* read back on the I/O thread */
+	{
+		g_autoptr(GTask) read = g_task_new(NULL, NULL, on_draft_read, g_object_ref(task));
+
+		g_task_set_task_data(read, job->draft, NULL);
+		lattice_io_run_in_thread(read, draft_read_thread);
+	}
+	(void)error;
+	(void)text;
+}
+
+static void
+draft_new_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+	Draft *draft;
+
+	(void)source;
+	(void)cancellable;
+	draft = draft_new(data, &error);
+	if (draft == NULL)
 		g_task_return_error(task, error);
 	else
-		g_task_return_pointer(task, text, g_free);
+		g_task_return_pointer(task, draft, (GDestroyNotify)draft_free);
+}
+
+/* the draft file is there (made on the I/O thread): start the editor */
+static void
+on_draft_made(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	EditJob *job = g_task_get_task_data(task);
+	GError *error = NULL;
+
+	(void)source;
+	job->draft = g_task_propagate_pointer(G_TASK(result), &error);
+	if (job->draft == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	job->argv = command_for(job->config, job->draft, &error);
+	if (job->argv == NULL || !edit_job_spawn(task, &error))
+	{
+		g_autofree gchar *message = g_strdup(error != NULL ? error->message : "unknown error");
+
+		g_clear_error(&error);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start the editor: %s", message);
+	}
+}
+
+static void
+edit_start(
+	LatticeConfig       *config,
+	const gchar         *text,
+	gboolean             foreground,
+	gpointer             source_tag,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GTask) make = NULL;
+	g_auto(GStrv) argv = NULL;
+	EditJob *job;
+	GError *error;
+
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, source_tag);
+	error = NULL;
+	argv = lattice_editor_get_argv(config, &error);
+	if (argv == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	job = g_new0(EditJob, 1);
+	job->config = (config != NULL) ? g_object_ref(config) : NULL;
+	job->foreground = foreground;
+	/* a foreground editor already has a terminal: never a second one */
+	job->in_terminal = FALSE;
+	g_task_set_task_data(task, job, (GDestroyNotify)edit_job_free);
+	make = g_task_new(NULL, NULL, on_draft_made, g_object_ref(task));
+	g_task_set_task_data(make, g_strdup(text != NULL ? text : ""), g_free);
+	lattice_io_run_in_thread(make, draft_new_thread);
 }
 
 /**
@@ -498,7 +639,8 @@ on_editor_exited(
  * exit without blocking (the GTK frontend).  An editor that fails within
  * LATTICE_EDITOR_TERMINAL_RETRY_US runs again inside a terminal
  * (lattice_editor_get_terminal_argv()), which is how a terminal editor
- * works from a graphical window.
+ * works from a graphical window.  The draft file is made, read back and
+ * wiped on lattice's I/O thread.
  */
 void
 lattice_editor_edit_async(
@@ -508,40 +650,31 @@ lattice_editor_edit_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
-	g_autoptr(GTask) task = NULL;
-	g_auto(GStrv) argv = NULL;
-	EditJob *job;
-	Draft *draft;
-	GError *error;
+	edit_start(config, text, FALSE, lattice_editor_edit_async, cancellable, callback, user_data);
+}
 
-	task = g_task_new(NULL, cancellable, callback, user_data);
-	g_task_set_source_tag(task, lattice_editor_edit_async);
-	error = NULL;
-	argv = lattice_editor_get_argv(config, &error);
-	if (argv == NULL)
-	{
-		g_task_return_error(task, error);
-		return;
-	}
-	g_clear_pointer(&argv, g_strfreev);
-	draft = draft_new(text, &error);
-	if (draft == NULL)
-	{
-		g_task_return_error(task, error);
-		return;
-	}
-	job = g_new0(EditJob, 1);
-	job->draft = draft;
-	job->config = (config != NULL) ? g_object_ref(config) : NULL;
-	g_task_set_task_data(task, job, (GDestroyNotify)edit_job_free);
-	job->argv = command_for(config, draft, &error);
-	if (job->argv == NULL || !edit_job_spawn(task, &error))
-	{
-		g_autofree gchar *message = g_strdup(error != NULL ? error->message : "unknown error");
-
-		g_clear_error(&error);
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start the editor: %s", message);
-	}
+/**
+ * lattice_editor_edit_in_terminal_async: (finish-func lattice_editor_edit_finish)
+ * @config: (nullable): the configuration (composer.editor)
+ * @text: (nullable): the draft so far
+ * @cancellable: (nullable): a #GCancellable (the editor is not killed)
+ * @callback: completed with lattice_editor_edit_finish()
+ * @user_data: data for @callback
+ *
+ * For the terminal frontend: the editor runs on the caller's own
+ * terminal (stdin, stdout and stderr inherited; the caller stops reading
+ * and drawing until @callback), and the caller's main loop keeps running
+ * meanwhile.  Nothing is retried in another terminal.
+ */
+void
+lattice_editor_edit_in_terminal_async(
+	LatticeConfig       *config,
+	const gchar         *text,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	edit_start(config, text, TRUE, lattice_editor_edit_in_terminal_async, cancellable, callback, user_data);
 }
 
 /**

@@ -110,6 +110,10 @@ assert_cleaned(void)
 
 	g_autofree gchar *base = NULL;
 
+	/* the draft is wiped on the I/O thread once the run is over */
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	lattice_io_flush();
 	g_assert_cmpuint(g_strv_length(lines), >=, 3);
 	base = g_path_get_basename(lines[2]);
 	g_assert_true(g_str_has_prefix(base, "lattice-edit-"));

@@ -124,6 +124,11 @@ lattice_voice_recording_path_new(
 );
 
 void
+lattice_voice_recording_discard_in_background(
+	const gchar *path
+);
+
+void
 lattice_voice_recording_discard(
 	const gchar *path
 );

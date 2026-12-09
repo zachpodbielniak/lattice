@@ -75,8 +75,9 @@ static void
 play_cleanup(void)
 {
 	lattice_voice_play_stop();
+	/* wiped on the I/O thread */
 	if (play_dir != NULL)
-		lattice_file_wipe_dir(play_dir);
+		lattice_file_wipe_dir_async(play_dir, NULL, NULL, NULL);
 	g_clear_pointer(&play_dir, g_free);
 }
 
@@ -85,6 +86,30 @@ typedef struct
 	LatticeTuiBackend *self;
 	gchar             *event_id;
 } PlayJob;
+
+static void
+on_play_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeTuiBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+
+	(void)source;
+	if (play_dir == NULL)
+		return;
+	path = g_build_filename(play_dir, "voice.ogg", NULL);
+	if (!lattice_file_write_finish(result, &error) || !lattice_voice_play_file(path, &error))
+	{
+		lattice_tui_set_status(self, error->message);
+		play_cleanup();
+	}
+	else
+		lattice_tui_set_status(self, "Playing the voice message (Enter stops)");
+	lattice_tui_queue_redraw(self);
+}
 
 static void
 on_play_bytes(
@@ -105,16 +130,10 @@ on_play_bytes(
 		lattice_tui_set_status(job->self, error->message);
 	else
 	{
+		/* written on the I/O thread, played when it is there */
 		path = g_build_filename(play_dir, "voice.ogg", NULL);
-		if (!lattice_file_write_atomic(path, g_bytes_get_data(bytes, NULL), (gssize)g_bytes_get_size(bytes), 0600,
-		                               &error) ||
-		    !lattice_voice_play_file(path, &error))
-		{
-			lattice_tui_set_status(job->self, error->message);
-			play_cleanup();
-		}
-		else
-			lattice_tui_set_status(job->self, "Playing the voice message (Enter stops)");
+		lattice_file_write_async(path, bytes, 0600, NULL, on_play_written, g_object_ref(job->self));
+		lattice_tui_set_status(job->self, "Loading the voice message\xe2\x80\xa6");
 	}
 	lattice_tui_queue_redraw(job->self);
 	g_object_unref(job->self);
@@ -209,6 +228,43 @@ voice_close(
 	self->voice_preview = FALSE;
 }
 
+/* stopped (off the UI thread): the preview, or the reason it failed */
+static void
+on_tui_stopped(
+	LatticeVoiceRecorder *recorder,
+	const GError         *error,
+	gpointer              user_data
+){
+	LatticeTuiBackend *self = user_data;
+
+	(void)recorder;
+	if (error != NULL)
+	{
+		lattice_tui_set_status(self, error->message);
+		voice_close(self);
+	}
+	else
+		self->voice_preview = TRUE;
+	lattice_tui_queue_redraw(self);
+}
+
+/* the voice message was queued (or refused) */
+static void
+on_tui_sent(
+	LatticeVoiceRecorder *recorder,
+	const GError         *error,
+	gpointer              user_data
+){
+	LatticeTuiBackend *self = user_data;
+
+	(void)recorder;
+	if (error != NULL)
+		lattice_tui_set_status(self, error->message);
+	voice_close(self);
+	lattice_tui_timeline_bottom(self);
+	lattice_tui_queue_redraw(self);
+}
+
 static void
 on_recorder(
 	LatticeVoiceRecorder *recorder,
@@ -217,11 +273,9 @@ on_recorder(
 ){
 	LatticeTuiBackend *self = user_data;
 
+	/* the longest recording, or the microphone failed: stop it */
 	if (finished)
-	{
-		self->voice_preview = TRUE;
-		lattice_tui_queue_redraw(self);
-	}
+		lattice_voice_recorder_stop_async(recorder, on_tui_stopped, self);
 }
 
 /* /voice: start recording (the microphone opens here, on the command). */
@@ -302,16 +356,9 @@ lattice_tui_voice_key(
 	}
 	if (!self->voice_preview)
 	{
+		/* stopped off the UI thread; the preview shows when it is */
 		if (enter)
-		{
-			if (!lattice_voice_recorder_stop(self->voice_recorder, &error))
-			{
-				lattice_tui_set_status(self, error->message);
-				voice_close(self);
-				return TRUE;
-			}
-			self->voice_preview = TRUE;
-		}
+			lattice_voice_recorder_stop_async(self->voice_recorder, on_tui_stopped, self);
 		return TRUE;
 	}
 	if (!function_key && ch == 'p')
@@ -325,10 +372,8 @@ lattice_tui_voice_key(
 	if (enter && self->controller != NULL)
 	{
 		lattice_voice_play_stop();
-		if (!lattice_voice_recorder_send(self->voice_recorder, self->controller, &error))
-			lattice_tui_set_status(self, error->message);
-		voice_close(self);
-		lattice_tui_timeline_bottom(self);
+		/* the file is checked on a worker thread; the bar closes after */
+		lattice_voice_recorder_send_async(self->voice_recorder, self->controller, on_tui_sent, self);
 	}
 	return TRUE;
 }

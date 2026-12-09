@@ -57,6 +57,7 @@ struct _LatticeSuetRuntime
 	LatticePlugin *plugin; /* borrowed: the plugin owns its runtime */
 #ifdef LATTICE_HAVE_SUET
 	TallowSuet    *vm;
+	gboolean       prepared; /* compiled and checked, plugin_register not run */
 #endif
 };
 
@@ -544,10 +545,19 @@ suet_runtime_unload(
 		g_signal_handlers_disconnect_by_data(self->vm, self);
 	g_clear_object(&self->vm);
 	self->plugin = NULL;
+	self->prepared = FALSE;
 }
 
+/*
+ * suet_runtime_prepare:
+ *
+ * Reads the entry (size-capped, UTF-8), builds the sandboxed VM, compiles
+ * the module (the Tallow standard library is read from disk here) and
+ * checks plugin_register and every declared hook's signature.  Nothing
+ * runs and no host function is called: safe on a worker thread.
+ */
 static gboolean
-suet_runtime_load(
+suet_runtime_prepare(
 	LatticePluginRuntime  *runtime,
 	LatticePlugin         *plugin,
 	GError               **error
@@ -618,6 +628,24 @@ suet_runtime_load(
 			return FALSE;
 		}
 	}
+
+	self->prepared = TRUE;
+	return TRUE;
+}
+
+static gboolean
+suet_runtime_load(
+	LatticePluginRuntime  *runtime,
+	LatticePlugin         *plugin,
+	GError               **error
+){
+	LatticeSuetRuntime *self;
+	g_autoptr(GError) local = NULL;
+
+	self = LATTICE_SUET_RUNTIME(runtime);
+	if ((!self->prepared || self->plugin != plugin) && !suet_runtime_prepare(runtime, plugin, error))
+		return FALSE;
+	self->prepared = FALSE;
 
 	/* registration happens here and only here */
 	if (!tallow_suet_call(self->vm, "plugin_register", NULL, 0, NULL, &local))
@@ -721,6 +749,9 @@ static void
 lattice_suet_runtime_iface_init(
 	LatticePluginRuntimeInterface *iface
 ){
+#ifdef LATTICE_HAVE_SUET
+	iface->prepare = suet_runtime_prepare;
+#endif
 	iface->load = suet_runtime_load;
 	iface->call_hook = suet_runtime_call_hook;
 	iface->unload = suet_runtime_unload;

@@ -783,6 +783,111 @@ lattice_media_decode_image(
 #endif
 }
 
+/* ── decoding off the main loop ─────────────────────────────────────── */
+
+typedef struct
+{
+	GBytes *data;
+	guint   max_width;
+	guint   max_height;
+	guint   width;
+	guint   height;
+} DecodeJob;
+
+static void
+decode_job_free(
+	gpointer data
+){
+	DecodeJob *job = data;
+
+	g_bytes_unref(job->data);
+	g_free(job);
+}
+
+static void
+decode_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	DecodeJob *job = data;
+	GError *error = NULL;
+	GBytes *rgba;
+
+	(void)source;
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	rgba = lattice_media_decode_image(job->data, job->max_width, job->max_height, &job->width, &job->height,
+	                                  &error);
+	if (rgba == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, rgba, (GDestroyNotify)g_bytes_unref);
+	(void)cancellable;
+}
+
+/**
+ * lattice_media_decode_image_async:
+ * @data: an encoded image from a stranger (PNG, JPEG, GIF, WebP)
+ * @max_width: the widest it is drawn, in pixels (1-4096)
+ * @max_height: the tallest it is drawn, in pixels (1-4096)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the pixels
+ * @user_data: data for @callback
+ *
+ * lattice_media_decode_image() on a worker thread: decoding is CPU work a
+ * frontend never does on its UI thread.
+ */
+void
+lattice_media_decode_image_async(
+	GBytes              *data,
+	guint                max_width,
+	guint                max_height,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	DecodeJob *job;
+
+	g_return_if_fail(data != NULL);
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_media_decode_image_async);
+	job = g_new0(DecodeJob, 1);
+	job->data = g_bytes_ref(data);
+	job->max_width = max_width;
+	job->max_height = max_height;
+	g_task_set_task_data(task, job, decode_job_free);
+	g_task_run_in_thread(task, decode_thread);
+}
+
+/**
+ * lattice_media_decode_image_finish:
+ * @result: the #GAsyncResult
+ * @width: (out): the decoded width
+ * @height: (out): the decoded height
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full): @width x @height RGBA pixels, as
+ *   lattice_media_decode_image(), or %NULL
+ */
+GBytes *
+lattice_media_decode_image_finish(
+	GAsyncResult  *result,
+	guint         *width,
+	guint         *height,
+	GError       **error
+){
+	DecodeJob *job;
+
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	job = g_task_get_task_data(G_TASK(result));
+	*width = job->width;
+	*height = job->height;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
 /* ── preparing an upload ─────────────────────────────────────────────── */
 
 void

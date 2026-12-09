@@ -118,6 +118,15 @@ assert_query_error(
 
 /* ── Sources ─────────────────────────────────────────────────────────── */
 
+/* the I/O thread's queued work done and its answers delivered */
+static void
+io_settle(void)
+{
+	lattice_io_flush();
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+}
+
 static void
 test_sources(void)
 {
@@ -628,6 +637,7 @@ test_history_and_saved(void)
 	dir = g_dir_make_tmp("lattice-query-XXXXXX", NULL);
 	path = g_build_filename(dir, "state", "query-history", NULL);
 	lattice_query_engine_set_history_file(f.engine, path);
+	io_settle();
 	lattice_query_engine_add_history(f.engine, "messages | limit 1");
 	lattice_query_engine_add_history(f.engine, "rooms");
 	lattice_query_engine_add_history(f.engine, "messages |\nlimit 1");   /* one line; moves up */
@@ -636,6 +646,7 @@ test_history_and_saved(void)
 	g_assert_cmpuint(g_strv_length(history), ==, 2);
 	g_assert_cmpstr(history[0], ==, "messages | limit 1");
 	g_assert_cmpstr(history[1], ==, "rooms");
+	io_settle();
 	g_assert_cmpint(g_stat(path, &st), ==, 0);
 	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
 	for (i = 0; i < LATTICE_QUERY_HISTORY_MAX + 10; i++)
@@ -646,12 +657,29 @@ test_history_and_saved(void)
 	}
 	g_clear_pointer(&history, g_strfreev);
 
-	/* read back by another engine, capped */
+	/* read back by another engine (off the caller's thread), capped; a
+	 * query added before the read is in lands after the file's */
+	io_settle();
 	again = lattice_query_engine_new(NULL);
 	lattice_query_engine_set_history_file(again, path);
+	lattice_query_engine_add_history(again, "rooms | limit 3");
+	history = lattice_query_engine_get_history(again);
+	g_assert_cmpuint(g_strv_length(history), ==, 1);
+	g_clear_pointer(&history, g_strfreev);
+	io_settle();
+	history = lattice_query_engine_get_history(again);
+	g_assert_cmpstr(history[0], ==, "rooms | limit 3");
+	g_assert_cmpstr(history[1], ==, "messages | limit 111");
+	g_clear_pointer(&history, g_strfreev);
+	io_settle();
+	g_clear_object(&again);
+	again = lattice_query_engine_new(NULL);
+	lattice_query_engine_set_history_file(again, path);
+	io_settle();
 	history = lattice_query_engine_get_history(again);
 	g_assert_cmpuint(g_strv_length(history), ==, LATTICE_QUERY_HISTORY_MAX);
-	g_assert_cmpstr(history[0], ==, "messages | limit 111");
+	g_assert_cmpstr(history[0], ==, "rooms | limit 3");
+	g_assert_cmpstr(history[1], ==, "messages | limit 111");
 
 	/* saved queries go to search.saved in the config file */
 	config_path = g_build_filename(dir, "config.yaml", NULL);
@@ -672,6 +700,7 @@ test_history_and_saved(void)
 	{
 		g_autofree gchar *contents = NULL;
 
+		io_settle();
 		g_assert_true(g_file_get_contents(config_path, &contents, NULL, NULL));
 		g_assert_nonnull(strstr(contents, "photos = attachments"));
 		g_remove(config_path);

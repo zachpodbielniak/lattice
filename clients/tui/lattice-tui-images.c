@@ -197,6 +197,42 @@ thumb_free(
 }
 
 static void
+load_free(
+	ThumbLoad *load
+){
+	g_object_unref(load->self);
+	g_free(load->mxc);
+	g_free(load);
+}
+
+/* decoded (on a worker thread): it is drawn from now on */
+static void
+on_thumb_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThumbLoad *load = user_data;
+	g_autoptr(GBytes) rgba = NULL;
+	g_autoptr(GError) error = NULL;
+	TuiThumb *thumb;
+	guint w = 0;
+	guint h = 0;
+
+	(void)source;
+	rgba = lattice_media_decode_image_finish(result, &w, &h, &error);
+	thumb = (load->self->thumbs != NULL) ? g_hash_table_lookup(load->self->thumbs, load->mxc) : NULL;
+	if (rgba != NULL && thumb != NULL)
+	{
+		thumb->rgba = g_steal_pointer(&rgba);
+		thumb->w = w;
+		thumb->h = h;
+		lattice_tui_queue_redraw(load->self);
+	}
+	load_free(load);
+}
+
+static void
 on_thumb(
 	GObject      *source,
 	GAsyncResult *result,
@@ -205,20 +241,15 @@ on_thumb(
 	ThumbLoad *load = user_data;
 	g_autoptr(GBytes) bytes = NULL;
 	g_autoptr(GError) error = NULL;
-	TuiThumb *thumb;
 
 	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
-	thumb = (load->self->thumbs != NULL) ? g_hash_table_lookup(load->self->thumbs, load->mxc) : NULL;
-	if (bytes != NULL && thumb != NULL)
+	if (bytes == NULL)
 	{
-		/* decoded by liblattice, bounded, at display size */
-		thumb->rgba = lattice_media_decode_image(bytes, THUMB_MAX, THUMB_MAX, &thumb->w, &thumb->h, &error);
-		if (thumb->rgba != NULL)
-			lattice_tui_queue_redraw(load->self);
+		load_free(load);
+		return;
 	}
-	g_object_unref(load->self);
-	g_free(load->mxc);
-	g_free(load);
+	/* decoded by liblattice, bounded, at display size, off the UI thread */
+	lattice_media_decode_image_async(bytes, THUMB_MAX, THUMB_MAX, NULL, on_thumb_decoded, load);
 }
 
 /* The decoded thumbnail of @mxc, or NULL (asked for the first time). */

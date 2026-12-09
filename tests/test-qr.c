@@ -483,12 +483,138 @@ test_scanner_message(void)
 	g_clear_error(&error);
 }
 
-gint
+typedef struct
+{
+	gboolean  done;
+	GBytes   *payload;
+	GError   *error;
+} DecodeWait;
+
+static void
+on_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	DecodeWait *w = user_data;
+
+	(void)source;
+	w->payload = lattice_qr_decode_finish(result, &w->error);
+	w->done = TRUE;
+}
+
+static void
+decode_wait(
+	DecodeWait *w
+){
+	while (!w->done)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+/* the frontends' forms: a file named by the user, and image bytes, read
+ * and decoded on a worker thread; a missing or oversized file refused */
+static void
+test_decode_async(void)
+{
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GBytes) pgm = NULL;
+	g_autofree guint8 *px = NULL;
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "code.pgm", NULL);
+	g_autofree gchar *empty = g_build_filename(g_get_tmp_dir(), "empty.png", NULL);
+	DecodeWait w = { 0 };
+	guint n;
+
+	if (!need_codec())
+		return;
+	payload = g_bytes_new_static(binary_payload, sizeof binary_payload);
+	px = render(payload, &n);
+	pgm = make_pgm(px, n, NULL);
+	g_assert_true(g_file_set_contents(path, g_bytes_get_data(pgm, NULL), (gssize)g_bytes_get_size(pgm), NULL));
+
+	lattice_qr_decode_file_async(path, NULL, on_decoded, &w);
+	decode_wait(&w);
+	g_assert_no_error(w.error);
+	assert_payload(w.payload, binary_payload, sizeof binary_payload);
+	g_clear_pointer(&w.payload, g_bytes_unref);
+
+	memset(&w, 0, sizeof w);
+	lattice_qr_decode_image_async(pgm, NULL, on_decoded, &w);
+	decode_wait(&w);
+	g_assert_no_error(w.error);
+	assert_payload(w.payload, binary_payload, sizeof binary_payload);
+	g_clear_pointer(&w.payload, g_bytes_unref);
+
+	memset(&w, 0, sizeof w);
+	lattice_qr_decode_file_async("/nonexistent/code.png", NULL, on_decoded, &w);
+	decode_wait(&w);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&w.error);
+
+	g_assert_true(g_file_set_contents(empty, "", 0, NULL));
+	memset(&w, 0, sizeof w);
+	lattice_qr_decode_file_async(empty, NULL, on_decoded, &w);
+	decode_wait(&w);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&w.error);
+}
+
+/* images decode on a worker thread, bounded like the blocking form */
+static void
+on_image_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	DecodeWait *w = user_data;
+	guint width = 0;
+	guint height = 0;
+
+	(void)source;
+	w->payload = lattice_media_decode_image_finish(result, &width, &height, &w->error);
+	if (w->payload != NULL)
+		g_assert_cmpuint(g_bytes_get_size(w->payload), ==, (gsize)width * height * 4);
+	w->done = TRUE;
+}
+
+static void
+test_media_decode_async(void)
+{
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GBytes) png = NULL;
+	g_autoptr(GBytes) junk = g_bytes_new_static("not an image", 12);
+	g_autofree guint8 *px = NULL;
+	DecodeWait w = { 0 };
+	guint n;
+
+	if (!need_codec() || !lattice_media_can_decode())
+	{
+		g_test_skip("no image decoder");
+		return;
+	}
+	payload = g_bytes_new_static(binary_payload, sizeof binary_payload);
+	px = render(payload, &n);
+	png = make_png(px, n);
+	lattice_media_decode_image_async(png, 16, 16, NULL, on_image_decoded, &w);
+	decode_wait(&w);
+	g_assert_no_error(w.error);
+	g_assert_nonnull(w.payload);
+	g_clear_pointer(&w.payload, g_bytes_unref);
+
+	memset(&w, 0, sizeof w);
+	lattice_media_decode_image_async(junk, 16, 16, NULL, on_image_decoded, &w);
+	decode_wait(&w);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&w.error);
+}
+
+int
 main(
 	gint   argc,
 	gchar *argv[]
 ){
 	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/qr/decode-async", test_decode_async);
+	g_test_add_func("/qr/media-decode-async", test_media_decode_async);
 	g_test_add_func("/qr/roundtrip-gray", test_roundtrip_gray);
 	g_test_add_func("/qr/roundtrip-all-bytes", test_roundtrip_all_bytes);
 	g_test_add_func("/qr/roundtrip-files", test_roundtrip_files);

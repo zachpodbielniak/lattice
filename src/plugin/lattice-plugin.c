@@ -19,6 +19,7 @@
 #include <string.h>
 #include <glib/gstdio.h>
 #include <yaml-glib.h>
+#include <json-glib/json-glib.h>
 
 /* ── enums ───────────────────────────────────────────────────────────── */
 
@@ -208,6 +209,12 @@ struct _LatticePlugin
 	guint                 sends;
 	gboolean              vetoed;
 	gchar                *veto_reason;
+
+	/* the `storage` capability's store, read off the main loop before the
+	 * plugin loads (lattice_plugin_set_storage_internal); NULL with
+	 * storage_error when it could not be read */
+	JsonObject           *storage;
+	GError               *storage_error;
 };
 
 G_DEFINE_FINAL_TYPE(LatticePlugin, lattice_plugin, G_TYPE_OBJECT)
@@ -264,6 +271,8 @@ lattice_plugin_finalize(
 	g_strfreev(self->network_origins);
 	g_free(self->reason);
 	g_free(self->veto_reason);
+	g_clear_pointer(&self->storage, json_object_unref);
+	g_clear_error(&self->storage_error);
 	g_ptr_array_unref(self->commands);
 	G_OBJECT_CLASS(lattice_plugin_parent_class)->finalize(object);
 }
@@ -1362,6 +1371,52 @@ lattice_plugin_get_manager(
 	LatticePlugin *self
 ){
 	return self->manager;
+}
+
+/*
+ * lattice_plugin_set_storage_internal:
+ *
+ * Hands the plugin the store its `storage` capability reads and writes:
+ * @store (a reference is taken) or, when it could not be read, @error (a
+ * copy is kept).  Both NULL forgets it.  Main thread.
+ */
+void
+lattice_plugin_set_storage_internal(
+	LatticePlugin *self,
+	JsonObject    *store,
+	const GError  *error
+){
+	g_clear_pointer(&self->storage, json_object_unref);
+	g_clear_error(&self->storage_error);
+	if (store != NULL)
+		self->storage = json_object_ref(store);
+	else if (error != NULL)
+		self->storage_error = g_error_copy(error);
+}
+
+/*
+ * lattice_plugin_get_storage_internal:
+ *
+ * The store handed over by lattice_plugin_set_storage_internal(), never
+ * read from disk here.  A store that could not be read is that error; a
+ * plugin whose store was never read (not loaded through its manager) is
+ * LATTICE_ERROR_FAILED.
+ *
+ * Returns: (transfer none) (nullable): the store
+ */
+JsonObject *
+lattice_plugin_get_storage_internal(
+	LatticePlugin  *self,
+	GError        **error
+){
+	if (self->storage != NULL)
+		return self->storage;
+	if (self->storage_error != NULL)
+		g_propagate_error(error, g_error_copy(self->storage_error));
+	else
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "plugin storage for %s is not loaded",
+		            self->id);
+	return NULL;
 }
 
 void

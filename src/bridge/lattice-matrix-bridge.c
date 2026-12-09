@@ -3719,7 +3719,7 @@ on_prepared(
 	a->upload = lattice_media_prepare_finish(result, &error);
 	/* a voice recording was read: wipe it (paths outside lattice-voice- are left alone) */
 	if (a->data->voice)
-		lattice_voice_recording_discard(a->path);
+		lattice_voice_recording_discard_in_background(a->path);
 	if (a->upload == NULL || a->self->client == NULL)
 	{
 		attach_fail(a, error);

@@ -517,7 +517,9 @@ lattice_gtk_emote_sticker_command(
 	found = lattice_sticker_packs_search(packs, name, LATTICE_STICKER_USAGE_STICKER, 1);
 	if (g_list_model_get_n_items(found) == 0)
 	{
-		g_autofree gchar *text = g_strdup_printf("No sticker called \xe2\x80\x9c%s\xe2\x80\x9d", name);
+		g_autofree gchar *text = !lattice_sticker_store_is_loaded(lattice_app_get_stickers(chat->backend->app))
+		                         ? g_strdup("Sticker packs are still loading; try again in a moment")
+		                         : g_strdup_printf("No sticker called \xe2\x80\x9c%s\xe2\x80\x9d", name);
 
 		lattice_gtk_toast(chat->backend, text);
 		return;

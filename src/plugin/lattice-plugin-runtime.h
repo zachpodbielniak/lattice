@@ -50,13 +50,23 @@ struct _LatticePluginRuntimeInterface
 	                       GVariant             **result,
 	                       GError               **error);
 	void     (*unload)    (LatticePluginRuntime  *self);
+	gboolean (*prepare)   (LatticePluginRuntime  *self,
+	                       LatticePlugin         *plugin,
+	                       GError               **error);
 
 	/*< private >*/
-	gpointer padding[8];
+	gpointer padding[7];
 };
 
 gboolean
 lattice_plugin_runtime_load(
+	LatticePluginRuntime  *self,
+	LatticePlugin         *plugin,
+	GError               **error
+);
+
+gboolean
+lattice_plugin_runtime_prepare(
 	LatticePluginRuntime  *self,
 	LatticePlugin         *plugin,
 	GError               **error

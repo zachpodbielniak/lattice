@@ -185,6 +185,35 @@ lattice_chat_controller_send_attachment(
 	GError                **error
 );
 
+void
+lattice_chat_controller_send_attachment_async(
+	LatticeChatController *self,
+	const gchar           *path,
+	const gchar           *caption,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+void
+lattice_chat_controller_send_voice_async(
+	LatticeChatController *self,
+	const gchar           *path,
+	gint64                 duration_ms,
+	const guint16         *waveform,
+	guint                  n_waveform,
+	GCancellable          *cancellable,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
+gboolean
+lattice_chat_controller_send_file_finish(
+	LatticeChatController  *self,
+	GAsyncResult           *result,
+	GError                **error
+);
+
 gboolean
 lattice_chat_controller_send_voice(
 	LatticeChatController  *self,

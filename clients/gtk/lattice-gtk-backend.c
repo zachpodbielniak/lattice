@@ -96,6 +96,24 @@ on_font_changed(
 	load_structure_css(LATTICE_GTK_BACKEND(user_data));
 }
 
+/* style.css is in (or there is none): it goes on top of the theme */
+static void
+on_user_css_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeGtkBackend) self = user_data;
+	g_autofree gchar *text = NULL;
+	gsize len = 0;
+
+	if (!g_file_load_contents_finish(G_FILE(source), result, &text, &len, NULL, NULL) ||
+	    !g_utf8_validate(text, (gssize)len, NULL))
+		g_clear_pointer(&text, g_free);
+	if (self->user_css != NULL)
+		gtk_css_provider_load_from_string(self->user_css, text != NULL ? text : "");
+}
+
 /*
  * apply_theme:
  *
@@ -109,7 +127,7 @@ apply_theme(
 	LatticeTheme *theme;
 	AdwStyleManager *style;
 	g_autofree gchar *user_path = NULL;
-	g_autofree gchar *user_text = NULL;
+	g_autoptr(GFile) user_file = NULL;
 
 	theme = lattice_app_get_theme(self->app);
 	style = adw_style_manager_get_default();
@@ -128,11 +146,10 @@ apply_theme(
 
 	gtk_css_provider_load_from_string(self->palette_css, lattice_theme_get_css(theme));
 
+	/* the user's own style.css, read off the UI thread */
 	user_path = g_build_filename(g_get_user_config_dir(), "lattice", "style.css", NULL);
-	if (g_file_get_contents(user_path, &user_text, NULL, NULL))
-		gtk_css_provider_load_from_string(self->user_css, user_text);
-	else
-		gtk_css_provider_load_from_string(self->user_css, "");
+	user_file = g_file_new_for_path(user_path);
+	g_file_load_contents_async(user_file, NULL, on_user_css_read, g_object_ref(self));
 }
 
 static void
@@ -185,6 +202,42 @@ lattice_gtk_toast(
 
 	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
 	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(escaped));
+}
+
+static void
+on_config_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GError) error = NULL;
+	LatticeGtkBackend *self = g_task_get_source_object(task);
+	const gchar *done = g_task_get_task_data(task);
+
+	if (!lattice_config_save_finish(LATTICE_CONFIG(source), result, &error))
+		lattice_gtk_toast(self, error->message);
+	else if (done != NULL)
+		lattice_gtk_toast(self, done);
+}
+
+/*
+ * lattice_gtk_save_config:
+ *
+ * Saves the configuration on lattice's I/O thread (never the UI thread);
+ * a failure is a toast, and so is @done (nullable) on success.
+ */
+void
+lattice_gtk_save_config(
+	LatticeGtkBackend *self,
+	const gchar       *done
+){
+	GTask *task;
+
+	/* the task only carries the backend and the text to the callback */
+	task = g_task_new(self, NULL, NULL, NULL);
+	g_task_set_task_data(task, g_strdup(done), g_free);
+	lattice_config_save_async(lattice_app_get_config(self->app), NULL, on_config_saved, task);
 }
 
 /* ── window ──────────────────────────────────────────────────────────── */
@@ -1711,8 +1764,10 @@ gtk_backend_run(
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
 	self->adw_app = adw_application_new(LATTICE_GTK_APP_ID, G_APPLICATION_NON_UNIQUE);
 	g_signal_connect(self->adw_app, "activate", G_CALLBACK(on_activate), self);
-	/* plugins load once the frontend is up; their commands reach the composer */
-	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
+	/* plugins load once the frontend is up; their commands reach the
+	 * composer.  Read and compiled on a worker: the first frame never waits */
+	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
+	lattice_app_preload(app);
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);

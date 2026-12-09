@@ -49,7 +49,16 @@ struct _LatticeStickerStore
 	GListStore     *packs;
 	GPtrArray      *warnings;
 	gboolean        loaded;
+	gboolean        loading;  /* lattice_sticker_store_load_async() in flight */
 };
+
+enum
+{
+	STORE_SIGNAL_LOADED,
+	STORE_N_SIGNALS
+};
+
+static guint store_signals[STORE_N_SIGNALS];
 
 G_DEFINE_FINAL_TYPE(LatticeStickerStore, lattice_sticker_store, G_TYPE_OBJECT)
 
@@ -86,6 +95,15 @@ lattice_sticker_store_class_init(
 	object_class = G_OBJECT_CLASS(klass);
 	object_class->dispose = lattice_sticker_store_dispose;
 	object_class->finalize = lattice_sticker_store_finalize;
+
+	/**
+	 * LatticeStickerStore::loaded:
+	 * @self: the store
+	 *
+	 * The local packs were (re)loaded: a picker shows them now.
+	 */
+	store_signals[STORE_SIGNAL_LOADED] = g_signal_new("loaded", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                                  NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -251,47 +269,62 @@ collect_pack_warnings(
 		g_ptr_array_add(self->warnings, g_strdup(warnings[i]));
 }
 
-/**
- * lattice_sticker_store_load:
- * @self: a #LatticeStickerStore
- *
- * (Re)loads every local pack on the search path, replacing the local
- * packs loaded before; Matrix packs added with
- * lattice_sticker_store_add_pack() are kept.  The first pack with a given
- * id wins.  Skipped images and packs are listed in
- * lattice_sticker_store_get_warnings().
- */
-void
-lattice_sticker_store_load(
+/* what a read of the local packs found: any thread */
+typedef struct
+{
+	GPtrArray *packs;     /* LatticeStickerPack, search order */
+	GPtrArray *warnings;  /* gchar* */
+	gchar    **path;
+	gint64     max_bytes;
+} LocalRead;
+
+static void
+local_read_free(
+	gpointer data
+){
+	LocalRead *read = data;
+
+	g_clear_pointer(&read->packs, g_ptr_array_unref);
+	g_clear_pointer(&read->warnings, g_ptr_array_unref);
+	g_strfreev(read->path);
+	g_free(read);
+}
+
+static LocalRead *
+local_read_new(
 	LatticeStickerStore *self
 ){
-	g_auto(GStrv) path = NULL;
-	gint64 max_bytes;
+	LocalRead *read;
+
+	read = g_new0(LocalRead, 1);
+	read->packs = g_ptr_array_new_with_free_func(g_object_unref);
+	read->warnings = g_ptr_array_new_with_free_func(g_free);
+	read->path = lattice_sticker_store_get_search_path(self);
+	read->max_bytes = lattice_sticker_store_get_max_image_bytes(self);
+	return read;
+}
+
+/*
+ * read_local:
+ *
+ * Every pack directory on the search path, read and checked (manifests,
+ * every image probed).  Blocks on the disk: a worker thread, or a caller
+ * that may block.  Touches nothing but @read.
+ */
+static void
+read_local(
+	LocalRead *read
+){
 	guint i;
 
-	g_return_if_fail(LATTICE_IS_STICKER_STORE(self));
-
-	/* drop the local packs, keep the Matrix ones */
-	for (i = g_list_model_get_n_items(G_LIST_MODEL(self->packs)); i > 0; i--)
-	{
-		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(G_LIST_MODEL(self->packs), i - 1);
-
-		if (lattice_sticker_pack_get_dir(pack) != NULL)
-			g_list_store_remove(self->packs, i - 1);
-	}
-	g_ptr_array_set_size(self->warnings, 0);
-	self->loaded = TRUE;
-
-	max_bytes = lattice_sticker_store_get_max_image_bytes(self);
-	path = lattice_sticker_store_get_search_path(self);
-	for (i = 0; path[i] != NULL; i++)
+	for (i = 0; read->path[i] != NULL; i++)
 	{
 		g_autoptr(GDir) dir = NULL;
 		g_autoptr(GPtrArray) names = NULL;
 		const gchar *name;
 		guint j;
 
-		dir = g_dir_open(path[i], 0, NULL);
+		dir = g_dir_open(read->path[i], 0, NULL);
 		if (dir == NULL)
 			continue;
 		names = g_ptr_array_new_with_free_func(g_free);
@@ -303,28 +336,169 @@ lattice_sticker_store_load(
 		g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
 		for (j = 0; j < names->len; j++)
 		{
-			g_autofree gchar *full = g_build_filename(path[i], g_ptr_array_index(names, j), NULL);
-			g_autoptr(LatticeStickerPack) pack = NULL;
+			g_autofree gchar *full = g_build_filename(read->path[i], g_ptr_array_index(names, j), NULL);
 			g_autoptr(GError) error = NULL;
+			LatticeStickerPack *pack;
 
 			if (!g_file_test(full, G_FILE_TEST_IS_DIR))
 				continue;
-			pack = lattice_sticker_pack_new_from_dir(full, max_bytes, &error);
+			pack = lattice_sticker_pack_new_from_dir(full, read->max_bytes, &error);
 			if (pack == NULL)
 			{
-				store_warn(self, "%s", error->message);
+				g_ptr_array_add(read->warnings, g_strdup(error->message));
 				continue;
 			}
-			collect_pack_warnings(self, pack);
-			if (find_pack(self, lattice_sticker_pack_get_id(pack)) >= 0)
-			{
-				store_warn(self, "%s: pack id \"%s\" already loaded; skipped", full,
-				           lattice_sticker_pack_get_id(pack));
-				continue;
-			}
-			g_list_store_append(self->packs, pack);
+			g_ptr_array_add(read->packs, pack);
 		}
 	}
+}
+
+/*
+ * apply_local:
+ *
+ * The read packs in place of the local packs loaded before (Matrix packs
+ * kept); the first pack with a given id wins.  Main loop, no disk access.
+ */
+static void
+apply_local(
+	LatticeStickerStore *self,
+	LocalRead           *read
+){
+	guint i;
+
+	/* drop the local packs, keep the Matrix ones */
+	for (i = g_list_model_get_n_items(G_LIST_MODEL(self->packs)); i > 0; i--)
+	{
+		g_autoptr(LatticeStickerPack) pack = g_list_model_get_item(G_LIST_MODEL(self->packs), i - 1);
+
+		if (lattice_sticker_pack_get_dir(pack) != NULL)
+			g_list_store_remove(self->packs, i - 1);
+	}
+	g_ptr_array_set_size(self->warnings, 0);
+	self->loaded = TRUE;
+	for (i = 0; i < read->warnings->len; i++)
+		g_ptr_array_add(self->warnings, g_strdup(g_ptr_array_index(read->warnings, i)));
+	for (i = 0; i < read->packs->len; i++)
+	{
+		LatticeStickerPack *pack = g_ptr_array_index(read->packs, i);
+
+		collect_pack_warnings(self, pack);
+		if (find_pack(self, lattice_sticker_pack_get_id(pack)) >= 0)
+		{
+			store_warn(self, "%s: pack id \"%s\" already loaded; skipped", lattice_sticker_pack_get_dir(pack),
+			           lattice_sticker_pack_get_id(pack));
+			continue;
+		}
+		g_list_store_append(self->packs, pack);
+	}
+}
+
+/**
+ * lattice_sticker_store_load:
+ * @self: a #LatticeStickerStore
+ *
+ * (Re)loads every local pack on the search path, replacing the local
+ * packs loaded before; Matrix packs added with
+ * lattice_sticker_store_add_pack() are kept.  The first pack with a given
+ * id wins.  Skipped images and packs are listed in
+ * lattice_sticker_store_get_warnings().
+ *
+ * This reads every pack and probes every image, blocking: it is for
+ * command-line tools and tests.  A frontend uses
+ * lattice_sticker_store_load_async().
+ */
+void
+lattice_sticker_store_load(
+	LatticeStickerStore *self
+){
+	LocalRead *read;
+
+	g_return_if_fail(LATTICE_IS_STICKER_STORE(self));
+	read = local_read_new(self);
+	read_local(read);
+	apply_local(self, read);
+	local_read_free(read);
+	g_signal_emit(self, store_signals[STORE_SIGNAL_LOADED], 0);
+}
+
+static void
+load_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	read_local(data);
+	g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_sticker_store_load_async:
+ * @self: a #LatticeStickerStore
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async) (nullable): called once the packs are in
+ * @user_data: data for @callback
+ *
+ * lattice_sticker_store_load() with the reading (directories, manifests,
+ * every image probed) on a worker thread; the packs are swapped in on the
+ * main loop, then ::loaded.  A second call while one runs joins it.
+ */
+void
+lattice_sticker_store_load_async(
+	LatticeStickerStore *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+
+	g_return_if_fail(LATTICE_IS_STICKER_STORE(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_sticker_store_load_async);
+	g_task_set_task_data(task, local_read_new(self), local_read_free);
+	self->loading = TRUE;
+	g_task_run_in_thread(task, load_thread);
+}
+
+/**
+ * lattice_sticker_store_load_finish:
+ * @self: a #LatticeStickerStore
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Swaps the packs read in (main loop) and emits ::loaded.
+ *
+ * Returns: %TRUE
+ */
+gboolean
+lattice_sticker_store_load_finish(
+	LatticeStickerStore  *self,
+	GAsyncResult         *result,
+	GError              **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	self->loading = FALSE;
+	if (!g_task_propagate_boolean(G_TASK(result), error))
+		return FALSE;
+	apply_local(self, g_task_get_task_data(G_TASK(result)));
+	g_signal_emit(self, store_signals[STORE_SIGNAL_LOADED], 0);
+	return TRUE;
+}
+
+/**
+ * lattice_sticker_store_is_loading:
+ * @self: a #LatticeStickerStore
+ *
+ * Returns: %TRUE while lattice_sticker_store_load_async() reads
+ */
+gboolean
+lattice_sticker_store_is_loading(
+	LatticeStickerStore *self
+){
+	g_return_val_if_fail(LATTICE_IS_STICKER_STORE(self), FALSE);
+	return self->loading;
 }
 
 /**

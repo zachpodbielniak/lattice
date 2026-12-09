@@ -70,6 +70,7 @@ struct _LatticeLuaRuntime
 	gboolean       over_budget;
 	gboolean       over_memory;
 	GError        *host_error; /* the last host-function error of a call */
+	gboolean       prepared;   /* the compiled chunk is on the stack, not run */
 #endif
 };
 
@@ -915,6 +916,7 @@ lua_runtime_unload(
 	self->used = 0;
 	g_clear_error(&self->host_error);
 	self->plugin = NULL;
+	self->prepared = FALSE;
 }
 
 /* the global function @name, pushed, or FALSE (nothing pushed) */
@@ -930,8 +932,15 @@ push_global_function(
 	return FALSE;
 }
 
+/*
+ * lua_runtime_prepare:
+ *
+ * Reads the entry (size-capped, text only) and compiles it into a fresh
+ * sandboxed state, leaving the chunk on the stack unrun.  No plugin code
+ * runs and no host function is called: safe on a worker thread.
+ */
 static gboolean
-lua_runtime_load(
+lua_runtime_prepare(
 	LatticePluginRuntime  *runtime,
 	LatticePlugin         *plugin,
 	GError               **error
@@ -941,7 +950,6 @@ lua_runtime_load(
 	g_autofree gchar *chunkname = NULL;
 	g_autoptr(GError) local = NULL;
 	gsize len;
-	guint hook;
 
 	self = LATTICE_LUA_RUNTIME(runtime);
 	lua_runtime_unload(runtime);
@@ -973,7 +981,7 @@ lua_runtime_load(
 	open_sandbox(self->L);
 	open_api(self->L);
 
-	/* compile as text only, then run the chunk: the registration phase */
+	/* compile as text only; the chunk runs in load (the registration) */
 	chunkname = g_strdup_printf("=%s", lattice_plugin_get_id(plugin));
 	if (luaL_loadbufferx(self->L, source, len, chunkname, "t") != 0)
 	{
@@ -984,6 +992,25 @@ lua_runtime_load(
 		lua_runtime_unload(runtime);
 		return FALSE;
 	}
+	self->prepared = TRUE;
+	return TRUE;
+}
+
+static gboolean
+lua_runtime_load(
+	LatticePluginRuntime  *runtime,
+	LatticePlugin         *plugin,
+	GError               **error
+){
+	LatticeLuaRuntime *self;
+	guint hook;
+
+	self = LATTICE_LUA_RUNTIME(runtime);
+	if ((!self->prepared || self->plugin != plugin) && !lua_runtime_prepare(runtime, plugin, error))
+		return FALSE;
+	self->prepared = FALSE;
+
+	/* run the chunk: the registration phase */
 	if (!protected_call(self, 0, 0, lattice_plugin_get_id(plugin), error))
 	{
 		lua_runtime_unload(runtime);
@@ -1100,6 +1127,9 @@ static void
 lattice_lua_runtime_iface_init(
 	LatticePluginRuntimeInterface *iface
 ){
+#ifdef LATTICE_HAVE_LUA
+	iface->prepare = lua_runtime_prepare;
+#endif
 	iface->load = lua_runtime_load;
 	iface->call_hook = lua_runtime_call_hook;
 	iface->unload = lua_runtime_unload;

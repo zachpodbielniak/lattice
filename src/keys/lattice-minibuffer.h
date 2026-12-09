@@ -270,6 +270,23 @@ lattice_minibuffer_complete_files(
 	gchar       **query
 );
 
+gpointer
+lattice_minibuffer_file_completion_new(
+	LatticeMinibuffer *self
+);
+
+void
+lattice_minibuffer_file_completion_free(
+	gpointer data
+);
+
+GPtrArray *
+lattice_minibuffer_complete_files_async(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_MINIBUFFER_H */

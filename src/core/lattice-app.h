@@ -429,6 +429,11 @@ lattice_app_remove_room_group(
 	GError      **error
 );
 
+void
+lattice_app_preload(
+	LatticeApp *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_APP_H */

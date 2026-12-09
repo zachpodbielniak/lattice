@@ -55,6 +55,15 @@ lattice_editor_edit_async(
 	gpointer             user_data
 );
 
+void
+lattice_editor_edit_in_terminal_async(
+	LatticeConfig       *config,
+	const gchar         *text,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 gchar *
 lattice_editor_edit_finish(
 	GAsyncResult  *result,

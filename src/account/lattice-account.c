@@ -1470,35 +1470,117 @@ adopt_client(
 	start_crypto(self);
 }
 
-/*
- * open_store:
- *
- * The account's SQLCipher store, keyed by @key, in a private directory.
- */
-static gboolean
-open_store(
-	LatticeAccount  *self,
-	GBytes          *key,
-	GError         **error
+static void login_fail(GTask *task, GError *error);
+static void login_with_store(GTask *task);
+static void on_offline_store_opened(GObject *source, GAsyncResult *result, gpointer user_data);
+static void on_restore_store_opened(GObject *source, GAsyncResult *result, gpointer user_data);
+
+/* what opening a store needs, copied for the worker */
+typedef struct
+{
+	gchar  *dir;
+	GBytes *key;
+} StoreOpen;
+
+static void
+store_open_free(
+	gpointer data
 ){
-	g_autofree gchar *dir = NULL;
+	StoreOpen *open = data;
+
+	g_free(open->dir);
+	g_bytes_unref(open->key);
+	g_free(open);
+}
+
+/* a worker thread: the private directory, then SQLCipher (key check,
+ * migrations) */
+static void
+open_store_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	StoreOpen *open = data;
 	g_autofree gchar *path = NULL;
+	GError *error = NULL;
 	MatrixStoreSql *store;
 
-	dir = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
-	if (g_mkdir_with_parents(dir, 0700) != 0)
+	(void)source;
+	(void)cancellable;
+	if (g_mkdir_with_parents(open->dir, 0700) != 0)
 	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "could not create the account directory");
-		return FALSE;
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "could not create the account directory");
+		return;
 	}
-	g_chmod(dir, 0700);
-	path = g_build_filename(dir, "store.db", NULL);
-	store = matrix_store_sql_new(path, key, error);
+	g_chmod(open->dir, 0700);
+	path = g_build_filename(open->dir, "store.db", NULL);
+	store = matrix_store_sql_new(path, open->key, &error);
+	if (store == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, store, g_object_unref);
+}
+
+/*
+ * open_store_async:
+ *
+ * The account's SQLCipher store, keyed by @key, in a private directory:
+ * opened (and migrated) on a worker thread, never the main loop.  Finish
+ * with open_store_finish(), which makes it the account's store.
+ */
+static void
+open_store_async(
+	LatticeAccount      *self,
+	GBytes              *key,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	StoreOpen *open;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	open = g_new0(StoreOpen, 1);
+	open->dir = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
+	open->key = g_bytes_ref(key);
+	g_task_set_task_data(task, open, store_open_free);
+	g_task_run_in_thread(task, open_store_thread);
+}
+
+static gboolean
+open_store_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	MatrixStoreSql *store;
+
+	store = g_task_propagate_pointer(G_TASK(result), error);
 	if (store == NULL)
 		return FALSE;
 	g_clear_object(&self->store);
 	self->store = MATRIX_STORE(store);
 	return TRUE;
+}
+
+/* the store opened during a sign-in: the sign-in goes on */
+static void
+on_login_store_opened(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	GError *error = NULL;
+
+	if (!open_store_finish(LATTICE_ACCOUNT(source), result, &error))
+	{
+		login_fail(task, error);
+		return;
+	}
+	login_with_store(task);
 }
 
 /* ── signing in ──────────────────────────────────────────────────────── */
@@ -1627,12 +1709,7 @@ on_store_key_stored(
 		login_fail(task, error);
 		return;
 	}
-	if (!open_store(self, key, &error))
-	{
-		login_fail(task, error);
-		return;
-	}
-	login_with_store(task);
+	open_store_async(self, key, g_task_get_cancellable(task), on_login_store_opened, task);
 }
 
 static void
@@ -1658,12 +1735,7 @@ on_store_key_looked_up(
 	}
 	if (key != NULL && g_bytes_get_size(key) == MATRIX_STORE_KEY_LEN)
 	{
-		if (!open_store(self, key, &error))
-		{
-			login_fail(task, error);
-			return;
-		}
-		login_with_store(task);
+		open_store_async(self, key, g_task_get_cancellable(task), on_login_store_opened, task);
 		return;
 	}
 
@@ -2196,6 +2268,27 @@ on_oidc_registered(
 	g_signal_emit(self, signals[SIGNAL_OPEN_URI], 0, url);
 }
 
+/* the known registrations are in: reuse one, then register (or not) */
+static void
+on_oidc_clients_known(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeAccount *self = g_task_get_source_object(task);
+	MatrixLoginOidc *oidc = g_object_get_data(G_OBJECT(task), "lattice-oidc");
+	const gchar *issuer = matrix_login_oidc_get_issuer(oidc);
+	const gchar *client_id;
+
+	(void)g_task_propagate_boolean(G_TASK(result), NULL);
+	(void)source;
+	client_id = lattice_account_manager_get_oidc_client_internal(self->manager, issuer);
+	if (client_id != NULL)
+		(void)matrix_login_oidc_set_client_registration(oidc, client_id, issuer, NULL);
+	matrix_login_oidc_register_client_async(oidc, self->http, g_task_get_cancellable(task), on_oidc_registered, task);
+}
+
 static void
 on_oidc_discovered(
 	GObject      *source,
@@ -2214,14 +2307,13 @@ on_oidc_discovered(
 		login_fail(task, error);
 		return;
 	}
-	/* an earlier registration with this issuer is reused (no new client) */
+	/* an earlier registration with this issuer is reused (no new client);
+	 * the registrations file is read off the main loop first */
 	if (self->manager != NULL)
 	{
-		const gchar *issuer = matrix_login_oidc_get_issuer(MATRIX_LOGIN_OIDC(source));
-		const gchar *client_id = lattice_account_manager_get_oidc_client_internal(self->manager, issuer);
-
-		if (client_id != NULL)
-			(void)matrix_login_oidc_set_client_registration(MATRIX_LOGIN_OIDC(source), client_id, issuer, NULL);
+		g_object_set_data_full(G_OBJECT(task), "lattice-oidc", g_object_ref(source), g_object_unref);
+		lattice_account_manager_load_oidc_clients_async_internal(self->manager, on_oidc_clients_known, task);
+		return;
 	}
 	matrix_login_oidc_register_client_async(MATRIX_LOGIN_OIDC(source), self->http, g_task_get_cancellable(task),
 	                                        on_oidc_registered, task);
@@ -2333,12 +2425,27 @@ on_offline_key(
 		                    : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no stored session"));
 		return;
 	}
-	if (!open_store(self, key, &error))
+	g_object_set_data_full(G_OBJECT(task), "lattice-secrets", g_object_ref(source), g_object_unref);
+	open_store_async(self, key, g_task_get_cancellable(task), on_offline_store_opened, g_object_ref(task));
+}
+
+/* the store opened (off the main loop): the session comes back from it */
+static void
+on_offline_store_opened(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	LatticeAccount *self = LATTICE_ACCOUNT(source);
+	GError *error = NULL;
+
+	if (!open_store_finish(self, result, &error))
 	{
 		g_task_return_error(task, error);
 		return;
 	}
-	self->client = matrix_client_new(self->http, MATRIX_SECRET_STORE(source), self->store);
+	self->client = matrix_client_new(self->http, g_object_get_data(G_OBJECT(task), "lattice-secrets"), self->store);
 	matrix_client_restore_session_async(self->client, self->user_id, g_task_get_cancellable(task), on_offline_session,
 	                                    g_object_ref(task));
 }
@@ -2451,12 +2558,27 @@ on_restore_key(
 		             : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no stored session"));
 		return;
 	}
-	if (!open_store(self, key, &error))
+	g_object_set_data_full(G_OBJECT(task), "lattice-secrets", g_object_ref(source), g_object_unref);
+	open_store_async(self, key, g_task_get_cancellable(task), on_restore_store_opened, task);
+}
+
+/* the store opened (off the main loop): the session comes back from it */
+static void
+on_restore_store_opened(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeAccount *self = LATTICE_ACCOUNT(source);
+	GError *error = NULL;
+
+	if (!open_store_finish(self, result, &error))
 	{
 		restore_fail(task, error);
 		return;
 	}
-	self->client = matrix_client_new(self->http, MATRIX_SECRET_STORE(source), self->store);
+	self->client = matrix_client_new(self->http, g_object_get_data(G_OBJECT(task), "lattice-secrets"), self->store);
 	matrix_client_restore_session_async(self->client, self->user_id, g_task_get_cancellable(task),
 	                                    on_session_restored, task);
 }
@@ -2576,6 +2698,40 @@ delete_tree(
 }
 
 static void
+delete_local_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	gchar **dirs = data;
+	guint i;
+
+	(void)source;
+	(void)cancellable;
+	for (i = 0; dirs[i] != NULL; i++)
+		delete_tree(dirs[i]);
+	g_task_return_boolean(task, TRUE);
+}
+
+/* the account's files are gone: signed out */
+static void
+on_local_deleted(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeAccount *self = LATTICE_ACCOUNT(source);
+
+	(void)result;
+	if (self->manager != NULL)
+		lattice_account_manager_account_signed_out_internal(self->manager, self);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void
 logout_done(
 	GTask *task
 ){
@@ -2587,15 +2743,18 @@ logout_done(
 	if (--logout->pending > 0)
 		return;
 
-	/* local state goes after the secrets */
+	/* local state goes after the secrets, deleted on lattice's I/O thread */
 	if (logout->delete_local && self->manager != NULL && self->user_id != NULL)
 	{
-		g_autofree gchar *dir = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
+		g_autoptr(GTask) wipe = g_task_new(self, NULL, on_local_deleted, task);
+		gchar **dirs = g_new0(gchar *, 3);
 		g_autofree gchar *hash = lattice_account_hash_user_id(self->user_id);
-		g_autofree gchar *cache = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
 
-		delete_tree(dir);
-		delete_tree(cache);
+		dirs[0] = lattice_account_manager_account_dir_internal(self->manager, self->user_id);
+		dirs[1] = g_build_filename(g_get_user_cache_dir(), "lattice", "media", hash, NULL);
+		g_task_set_task_data(wipe, dirs, (GDestroyNotify)g_strfreev);
+		lattice_io_run_in_thread(wipe, delete_local_thread);
+		return;
 	}
 	if (self->manager != NULL)
 		lattice_account_manager_account_signed_out_internal(self->manager, self);

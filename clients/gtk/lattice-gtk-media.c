@@ -6,7 +6,8 @@
  * Every byte comes from liblattice: lattice_app_download_media_async()
  * (authenticated media, encrypted attachments decrypted and checked, the
  * demo's generated images) and every image is decoded by
- * lattice_media_decode_image() at the size it is drawn, never at a
+ * lattice_media_decode_image_async() (on a worker thread, never the UI
+ * thread) at the size it is drawn, never at a
  * stranger's 20000x20000.  This file only turns RGBA into GdkTextures,
  * keeps a small cache of them and swaps them into the widgets that asked,
  * if those widgets still want them (rows are recycled).
@@ -79,40 +80,60 @@ apply(
 		gtk_picture_set_paintable(GTK_PICTURE(target), GDK_PAINTABLE(texture));
 }
 
-/* RGBA from the library into a texture. */
+/* The decoded RGBA (from a worker thread) into a texture: no decoding here. */
 static GdkTexture *
-texture_from(
-	GBytes  *encoded,
-	guint    w,
-	guint    h,
-	GError **error
+texture_from_result(
+	GAsyncResult  *result,
+	GError       **error
 ){
 	g_autoptr(GBytes) rgba = NULL;
-	guint width;
-	guint height;
+	guint width = 0;
+	guint height = 0;
 
-	rgba = lattice_media_decode_image(encoded, w, h, &width, &height, error);
+	rgba = lattice_media_decode_image_finish(result, &width, &height, error);
 	if (rgba == NULL)
 		return NULL;
 	return gdk_memory_texture_new((gint)width, (gint)height, GDK_MEMORY_R8G8B8A8, rgba, (gsize)width * 4);
 }
 
+static void on_decoded(GObject *source, GAsyncResult *result, gpointer user_data);
+
+/* the bytes are in: decoded on a worker thread, never the UI thread */
 static void
 on_downloaded(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	Load *load;
+	Load *load = user_data;
 	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	if (bytes == NULL)
+	{
+		if (error != NULL)
+			g_debug("media %s: %s", load->avatar ? "avatar" : "thumbnail", error->message);
+		load_free(load);
+		return;
+	}
+	lattice_media_decode_image_async(bytes, load->w, load->h, NULL, on_decoded, load);
+}
+
+static void
+on_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Load *load;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autoptr(GObject) target = NULL;
 
+	(void)source;
 	load = user_data;
-	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
-	if (bytes != NULL)
-		texture = texture_from(bytes, load->w, load->h, &error);
+	texture = texture_from_result(result, &error);
 	target = g_weak_ref_get(&load->target);
 	if (texture != NULL)
 	{
@@ -183,6 +204,81 @@ lattice_gtk_media_load_picture(
 	load_into(self, G_OBJECT(picture), mxc, w * 2, h * 2, FALSE);
 }
 
+/* a local file on its way into a picture */
+typedef struct
+{
+	GWeakRef target;
+	guint    size;
+} FileLoad;
+
+static void
+file_load_free(
+	FileLoad *load
+){
+	g_weak_ref_clear(&load->target);
+	g_free(load);
+}
+
+static void
+on_file_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	FileLoad *load = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autoptr(GtkWidget) target = g_weak_ref_get(&load->target);
+
+	(void)source;
+	texture = texture_from_result(result, &error);
+	if (texture != NULL && target != NULL)
+		gtk_picture_set_paintable(GTK_PICTURE(target), GDK_PAINTABLE(texture));
+	file_load_free(load);
+}
+
+static void
+on_file_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	FileLoad *load = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+
+	bytes = g_file_load_bytes_finish(G_FILE(source), result, NULL, NULL);
+	if (bytes == NULL)
+	{
+		file_load_free(load);
+		return;
+	}
+	lattice_media_decode_image_async(bytes, load->size, load->size, NULL, on_file_decoded, load);
+}
+
+/**
+ * lattice_gtk_media_load_file_picture:
+ * @picture: a GtkPicture
+ * @path: a local image (a sticker pack's)
+ * @size: the largest side it is decoded at
+ *
+ * Read and decoded off the UI thread (bounded like any image), then shown
+ * if @picture is still there.
+ */
+void
+lattice_gtk_media_load_file_picture(
+	GtkWidget   *picture,
+	const gchar *path,
+	guint        size
+){
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+	FileLoad *load;
+
+	load = g_new0(FileLoad, 1);
+	g_weak_ref_init(&load->target, picture);
+	load->size = size;
+	g_file_load_bytes_async(file, NULL, on_file_read, load);
+}
+
 /**
  * lattice_gtk_media_load_avatar:
  * @self: the backend
@@ -232,20 +328,18 @@ typedef struct
 } Original;
 
 static void
-on_original(
+on_original_decoded(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
 	Original *load = user_data;
-	g_autoptr(GBytes) bytes = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autoptr(GtkWidget) target = g_weak_ref_get(&load->target);
 
-	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
-	if (bytes != NULL)
-		texture = texture_from(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, &error);
+	(void)source;
+	texture = texture_from_result(result, &error);
 	if (texture != NULL && target != NULL)
 	{
 		gtk_picture_set_paintable(GTK_PICTURE(target), GDK_PAINTABLE(texture));
@@ -256,6 +350,30 @@ on_original(
 		g_debug("media original: %s", error->message);
 	g_weak_ref_clear(&load->target);
 	g_free(load);
+}
+
+/* the original's bytes are in: decoded on a worker thread */
+static void
+on_original(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Original *load = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	if (bytes == NULL)
+	{
+		if (error != NULL)
+			g_debug("media original: %s", error->message);
+		g_weak_ref_clear(&load->target);
+		g_free(load);
+		return;
+	}
+	lattice_media_decode_image_async(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
+	                                 on_original_decoded, load);
 }
 
 /**

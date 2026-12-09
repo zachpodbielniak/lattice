@@ -1104,10 +1104,38 @@ security_key(
 /*
  * scan_qr_file:
  *
- * Reads an image of the other side's QR code (size-capped before it is
- * read), lets liblattice decode it and hands the payload to the session;
- * the payload is wiped when dropped.
+ * Reads an image of the other side's QR code: liblattice checks the size
+ * before reading, reads and decodes it on a worker thread, and the
+ * payload goes to the session (wiped when dropped).
  */
+typedef struct
+{
+	LatticeTuiBackend          *self;
+	LatticeVerificationSession *v;
+} ScanJob;
+
+/* the code was read (off the UI thread): hand it to the session */
+static void
+on_scan_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ScanJob *job = user_data;
+	g_autoptr(GBytes) payload = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)source;
+	payload = lattice_qr_decode_finish(result, &error);
+	if (payload == NULL || !lattice_verification_session_scan_qr(job->v, payload, &error))
+		set_ov_status(job->self, error != NULL ? error->message : "The code could not be read");
+	else
+		set_ov_status(job->self, "Code scanned: waiting for the other side");
+	g_object_unref(job->self);
+	g_object_unref(job->v);
+	g_free(job);
+}
+
 static void
 scan_qr_file(
 	LatticeTuiBackend          *self,
@@ -1115,37 +1143,16 @@ scan_qr_file(
 	const gchar                *typed
 ){
 	g_autofree gchar *path = NULL;
-	g_autofree gchar *data = NULL;
-	g_autoptr(GBytes) payload = NULL;
-	g_autoptr(GError) error = NULL;
-	GStatBuf st;
-	gsize len;
+	ScanJob *job;
 
 	if (typed == NULL || *typed == '\0')
 		return;
 	path = lattice_path_expand(typed);
-	if (g_stat(path, &st) != 0 || !S_ISREG(st.st_mode))
-	{
-		set_ov_status(self, "No such image file");
-		return;
-	}
-	if (st.st_size <= 0 || st.st_size > LATTICE_QR_DECODE_MAX_BYTES)
-	{
-		set_ov_status(self, "That file is empty or too large for a QR code image");
-		return;
-	}
-	if (!g_file_get_contents(path, &data, &len, &error))
-	{
-		set_ov_status(self, error->message);
-		return;
-	}
-	payload = lattice_qr_decode_image((const guint8 *)data, len, &error);
-	if (payload == NULL || !lattice_verification_session_scan_qr(v, payload, &error))
-	{
-		set_ov_status(self, error != NULL ? error->message : "The code could not be read");
-		return;
-	}
-	set_ov_status(self, "Code scanned: waiting for the other side");
+	job = g_new0(ScanJob, 1);
+	job->self = g_object_ref(self);
+	job->v = g_object_ref(v);
+	set_ov_status(self, "Reading the code\xe2\x80\xa6");
+	lattice_qr_decode_file_async(path, NULL, on_scan_decoded, job);
 }
 
 static void

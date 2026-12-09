@@ -77,6 +77,7 @@ file_child(void)
 	g_assert_no_error(error);
 	g_log("TestLog", G_LOG_LEVEL_MESSAGE, "shown \x1b]0;title\x07 here");
 	g_log("TestLog", G_LOG_LEVEL_DEBUG, "hidden at info");
+	lattice_log_flush();
 	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
 	g_assert_nonnull(strstr(text, "TestLog MESSAGE: shown  ]0;title  here\n"));
 	g_assert_null(strstr(text, "hidden"));
@@ -90,6 +91,7 @@ file_child(void)
 	/* debug on: it is written */
 	g_assert_true(lattice_config_set_string(config, "logging.level", "debug", &error));
 	g_log("TestLog", G_LOG_LEVEL_DEBUG, "now visible");
+	lattice_log_flush();
 	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
 	g_assert_nonnull(strstr(text, "DEBUG: now visible"));
 	g_clear_pointer(&text, g_free);
@@ -98,6 +100,7 @@ file_child(void)
 	g_assert_cmpint(symlink(path, link), ==, 0);
 	g_assert_true(lattice_config_set_string(config, "logging.file", link, &error));
 	g_log("TestLog", G_LOG_LEVEL_MESSAGE, "not through the link");
+	lattice_log_flush();
 	g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
 	g_assert_null(strstr(text, "not through the link"));
 	g_clear_pointer(&text, g_free);
@@ -105,6 +108,7 @@ file_child(void)
 	/* a looser existing file is narrowed */
 	g_assert_cmpint(g_chmod(path, 0644), ==, 0);
 	g_assert_true(lattice_config_set_string(config, "logging.file", path, &error));
+	lattice_log_flush();   /* the logger thread reopens the file */
 	g_assert_cmpint(stat(path, &st), ==, 0);
 	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
 	lattice_log_shutdown();

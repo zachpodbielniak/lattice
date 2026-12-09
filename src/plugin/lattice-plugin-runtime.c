@@ -60,6 +60,38 @@ lattice_plugin_runtime_load(
 }
 
 /**
+ * lattice_plugin_runtime_prepare:
+ * @self: a #LatticePluginRuntime
+ * @plugin: the plugin to run (its manifest already validated)
+ * @error: return location for a #GError
+ *
+ * Reads @plugin's entry script and compiles it into a fresh sandbox
+ * without running any of it.  This reads the disk and may take a while:
+ * call it on a worker thread, then lattice_plugin_runtime_load() on the
+ * main loop, which only runs the registration.  Optional: load prepares
+ * by itself when this was not called (blocking).  A runtime without this
+ * step does everything in load.
+ *
+ * Returns: %TRUE when the plugin is ready to load
+ */
+gboolean
+lattice_plugin_runtime_prepare(
+	LatticePluginRuntime  *self,
+	LatticePlugin         *plugin,
+	GError               **error
+){
+	LatticePluginRuntimeInterface *iface;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_RUNTIME(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(plugin), FALSE);
+
+	iface = LATTICE_PLUGIN_RUNTIME_GET_IFACE(self);
+	if (iface->prepare == NULL)
+		return TRUE;
+	return iface->prepare(self, plugin, error);
+}
+
+/**
  * lattice_plugin_runtime_call_hook:
  * @self: a #LatticePluginRuntime
  * @hook: the hook to call

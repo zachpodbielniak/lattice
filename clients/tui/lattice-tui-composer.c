@@ -203,21 +203,45 @@ lattice_tui_composer_save_draft(
 	if (self->room_id == NULL || self->controller == NULL || self->thread_root != NULL)
 		return;
 	drafts = lattice_app_get_drafts(self->app);
+	/* kept in memory now, written on the I/O thread */
 	if (!lattice_draft_store_set(drafts, self->room_id,
 	                             lattice_chat_controller_get_editing(self->controller) != NULL ? NULL
 	                                                                                           : self->line->str,
-	                             &error) ||
-	    (lattice_draft_store_get_dirty(drafts) && !lattice_draft_store_save(drafts, &error)))
+	                             &error))
 		lattice_tui_set_status(self, error->message);
+	lattice_draft_store_save_in_background(drafts);
+}
+
+/* the drafts file came in: an untouched composer shows the room's draft */
+static void
+on_drafts_loaded(
+	GObject    *drafts,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeTuiBackend *self = user_data;
+
+	(void)pspec;
+	g_signal_handler_disconnect(drafts, self->drafts_loaded_id);
+	self->drafts_loaded_id = 0;
+	if (self->thread_root != NULL || self->room_id == NULL || self->line->len != 0)
+		return;
+	lattice_tui_composer_set_text(self, lattice_draft_store_get(LATTICE_DRAFT_STORE(drafts), self->room_id));
+	lattice_tui_queue_redraw(self);
 }
 
 void
 lattice_tui_composer_load_draft(
 	LatticeTuiBackend *self
 ){
+	LatticeDraftStore *drafts = lattice_app_get_drafts(self->app);
+
 	lattice_tui_composer_set_text(self, self->thread_root != NULL ? ""
-	                                    : lattice_draft_store_get(lattice_app_get_drafts(self->app), self->room_id));
+	                                    : lattice_draft_store_get(drafts, self->room_id));
 	g_clear_object(&self->completion_items);
+	/* still being read off the UI thread: the draft comes in when it is */
+	if (!lattice_draft_store_get_loaded(drafts) && self->drafts_loaded_id == 0)
+		self->drafts_loaded_id = g_signal_connect(drafts, "notify::loaded", G_CALLBACK(on_drafts_loaded), self);
 }
 
 /* ── sending ─────────────────────────────────────────────────────────── */
@@ -322,33 +346,47 @@ lattice_tui_composer_send(
  *
  * Returns: %TRUE if the key was used
  */
-/*
- * edit_externally:
- *
- * Ctrl+G: curses steps aside (endwin()), the external editor runs in the
- * foreground on this terminal with the draft (lattice_editor_edit_sync(),
- * a private 0600 file that is wiped afterwards), and the screen comes
- * back with the edited text in the composer.
- */
+/* the editor exited: the terminal comes back, with the edited text */
 static void
-edit_externally(
-	LatticeTuiBackend *self
+on_edited(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
 ){
+	g_autoptr(LatticeTuiBackend) self = user_data;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
-	g_autofree gchar *draft = g_strndup(self->line->str, self->line->len);
 
-	def_prog_mode();
-	endwin();
-	text = lattice_editor_edit_sync(lattice_app_get_config(self->app), draft, &error);
-	reset_prog_mode();
-	clearok(curscr, TRUE);
-	refresh();
+	(void)source;
+	text = lattice_editor_edit_finish(result, &error);
+	lattice_tui_reclaim_terminal(self);
 	if (text == NULL)
 		lattice_tui_set_status(self, error->message);
 	else
 		lattice_tui_composer_set_text(self, text);
 	lattice_tui_queue_redraw(self);
+}
+
+/*
+ * edit_externally:
+ *
+ * Ctrl+G: curses steps aside (lattice_tui_lend_terminal()), the external
+ * editor runs on this terminal with the draft (a private 0600 file made,
+ * read back and wiped off the UI thread), and the screen comes back with
+ * the edited text in the composer.  The main loop keeps running (sync,
+ * timers) while the editor is open; only keys and drawing wait.
+ */
+static void
+edit_externally(
+	LatticeTuiBackend *self
+){
+	g_autofree gchar *draft = g_strndup(self->line->str, self->line->len);
+
+	if (self->terminal_lent)
+		return;
+	lattice_tui_lend_terminal(self);
+	lattice_editor_edit_in_terminal_async(lattice_app_get_config(self->app), draft, NULL, on_edited,
+	                                      g_object_ref(self));
 }
 
 /**
@@ -367,11 +405,26 @@ lattice_tui_composer_edit_externally(
 
 /* ── spell checking (composer.spellcheck) ──────────────────────────────── */
 
+static void
+on_spell_ready(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeTuiBackend) self = user_data;
+
+	(void)source;
+	self->spell_loading = FALSE;
+	self->spell = lattice_spell_checker_new_finish(result, NULL);
+	lattice_tui_queue_redraw(self);
+}
+
 /*
  * spell_checker:
  *
- * The library's checker (enchant, the locale's language), made on first
- * use; NULL when composer.spellcheck is off or nothing can check.
+ * The library's checker (enchant, the locale's language), made on a
+ * worker thread at first use; NULL when composer.spellcheck is off,
+ * nothing can check, or it is still being made.
  */
 static LatticeSpellChecker *
 spell_checker(
@@ -382,7 +435,8 @@ spell_checker(
 	if (self->spell == NULL && !self->spell_tried)
 	{
 		self->spell_tried = TRUE;
-		self->spell = lattice_spell_checker_new(NULL, NULL);
+		self->spell_loading = TRUE;
+		lattice_spell_checker_new_async(NULL, NULL, on_spell_ready, g_object_ref(self));
 	}
 	return self->spell;
 }
@@ -404,7 +458,8 @@ spell_offer(
 
 	if (checker == NULL)
 	{
-		lattice_tui_set_status(self, "Spell checking is off or not available");
+		lattice_tui_set_status(self, self->spell_loading ? "The dictionary is still loading"
+		                                                 : "Spell checking is off or not available");
 		return;
 	}
 	/* the last misspelled word that starts at or before the cursor */

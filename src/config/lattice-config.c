@@ -35,8 +35,9 @@ struct _LatticeConfig
 	YamlNode   *root;        /* the document; always a mapping */
 	gchar      *path;        /* file it was read from, NULL for built-in */
 	gchar      *save_path;   /* where lattice_config_save() writes */
-	gchar      *loaded_hash; /* SHA-256 of the file as read, for conflict detection */
+	gchar      *loaded_hash; /* SHA-256 of the file as read (or last queued for saving), for conflict detection */
 	GPtrArray  *warnings;    /* (element-type utf8) */
+	guint       save_seq;    /* saves queued: a failed save resets the hash only if it was the last */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeConfig, lattice_config, G_TYPE_OBJECT)
@@ -1055,6 +1056,185 @@ lattice_config_to_string(
 	return yaml_generator_to_data(gen, &len, error);
 }
 
+/* ── saving off the main loop ────────────────────────────────────────── */
+
+typedef struct
+{
+	gchar *path;      /* the file to write */
+	gchar *text;      /* the document */
+	gchar *expect;    /* (nullable) the hash the file must still have */
+	gchar *base;      /* (nullable) loaded_hash before this save */
+	gchar *new_hash;  /* the hash of @text */
+	guint  seq;
+} SaveJob;
+
+static void
+save_job_free(
+	gpointer data
+){
+	SaveJob *job = data;
+
+	g_free(job->path);
+	g_free(job->text);
+	g_free(job->expect);
+	g_free(job->base);
+	g_free(job->new_hash);
+	g_free(job);
+}
+
+/* the I/O thread: the conflict check and the atomic write */
+static void
+save_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	SaveJob *job = data;
+	g_autofree gchar *current = NULL;
+	GError *error = NULL;
+
+	(void)source;
+	(void)cancellable;
+	if (job->expect != NULL)
+	{
+		current = lattice_file_sha256(job->path);
+		if (current != NULL && g_strcmp0(current, job->expect) != 0)
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+			                        "%s changed on disk since it was loaded; not overwriting it", job->path);
+			return;
+		}
+	}
+	if (!lattice_file_write_atomic(job->path, job->text, -1, 0600, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_config_save_async:
+ * @self: a #LatticeConfig
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async) (nullable): called once the file is written
+ * @user_data: data for @callback
+ *
+ * lattice_config_save() without blocking: the document is made here (in
+ * memory), the conflict check and the write run on lattice's I/O thread,
+ * one save after another in the order they were asked for.  Fails, like
+ * the blocking form, with %LATTICE_ERROR_CONFLICT when the file was edited
+ * on disk since it was loaded.  A frontend calls this after every change.
+ */
+void
+lattice_config_save_async(
+	LatticeConfig       *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	GError *error = NULL;
+	SaveJob *job;
+	gchar *text;
+
+	g_return_if_fail(LATTICE_IS_CONFIG(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_config_save_async);
+	text = lattice_config_to_string(self, &error);
+	if (text == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	job = g_new0(SaveJob, 1);
+	job->path = g_strdup(self->save_path);
+	job->text = text;
+	if (self->path != NULL && g_strcmp0(self->path, self->save_path) == 0)
+		job->expect = g_strdup(self->loaded_hash);
+	job->base = g_strdup(self->loaded_hash);
+	job->new_hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
+	job->seq = ++self->save_seq;
+
+	/* the next save (queued behind this one) expects this text on disk */
+	g_free(self->loaded_hash);
+	self->loaded_hash = g_strdup(job->new_hash);
+	g_task_set_task_data(task, job, save_job_free);
+	lattice_io_run_in_thread(task, save_thread);
+}
+
+/**
+ * lattice_config_save_finish:
+ * @self: a #LatticeConfig
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the configuration is on disk
+ */
+gboolean
+lattice_config_save_finish(
+	LatticeConfig  *self,
+	GAsyncResult   *result,
+	GError        **error
+){
+	SaveJob *job;
+	gboolean ok;
+
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	job = g_task_get_task_data(G_TASK(result));
+	ok = g_task_propagate_boolean(G_TASK(result), error);
+	if (job == NULL)
+		return ok;
+	if (!ok)
+	{
+		/* the file is not what this save wrote: the next save checks
+		 * against what was there before, unless a newer one followed */
+		if (job->seq == self->save_seq)
+		{
+			g_free(self->loaded_hash);
+			self->loaded_hash = g_strdup(job->base);
+		}
+		return FALSE;
+	}
+	if (g_strcmp0(self->path, job->path) != 0)
+	{
+		g_free(self->path);
+		self->path = g_strdup(job->path);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PATH]);
+	}
+	return TRUE;
+}
+
+/* a save whose caller does not wait: a failure is logged */
+static void
+on_saved_quietly(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_config_save_finish(LATTICE_CONFIG(source), result, &error))
+		g_warning("the configuration was not saved: %s", error->message);
+}
+
+/**
+ * lattice_config_save_in_background:
+ * @self: a #LatticeConfig
+ *
+ * lattice_config_save_async() for a caller with nothing to do afterwards:
+ * a failure is logged as a warning.
+ */
+void
+lattice_config_save_in_background(
+	LatticeConfig *self
+){
+	g_return_if_fail(LATTICE_IS_CONFIG(self));
+	lattice_config_save_async(self, NULL, on_saved_quietly, NULL);
+}
+
 /**
  * lattice_config_save:
  * @self: a #LatticeConfig
@@ -1063,6 +1243,9 @@ lattice_config_to_string(
  * Writes the configuration to the save path atomically with mode 0600.
  * Refuses with %LATTICE_ERROR_CONFLICT if the file was edited on disk
  * since it was loaded, rather than silently discarding that edit.
+ *
+ * This blocks on the disk: it is for command-line tools and tests.  A
+ * frontend uses lattice_config_save_async().
  *
  * Returns: %TRUE on success
  */

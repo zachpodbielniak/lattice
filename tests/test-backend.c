@@ -303,6 +303,7 @@ test_app_theme(void)
 	g_assert_no_error(error);
 	g_assert_cmpstr(lattice_theme_get_nick(lattice_app_get_theme(app)), ==, "nord");
 	g_assert_cmpuint(notified, ==, 1);
+	lattice_io_flush();   /* the save runs on the I/O thread */
 	g_assert_true(g_file_get_contents(save, &text, NULL, NULL));
 	g_assert_nonnull(strstr(text, "theme: nord"));
 	g_assert_nonnull(strstr(text, "# Colour theme nick"));

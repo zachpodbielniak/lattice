@@ -28,6 +28,7 @@ LIB_SOURCES = \
 	src/core/lattice-app.c \
 	src/core/lattice-app-groups.c \
 	src/util/lattice-file.c \
+	src/util/lattice-io.c \
 	src/util/lattice-editor.c \
 	src/util/lattice-net.c \
 	src/util/lattice-desktop.c \
@@ -129,6 +130,7 @@ PUBLIC_HEADERS = \
 	src/core/lattice-log.h \
 	src/core/lattice-app.h \
 	src/util/lattice-file.h \
+	src/util/lattice-io.h \
 	src/util/lattice-editor.h \
 	src/util/lattice-net.h \
 	src/util/lattice-desktop.h \

@@ -672,6 +672,83 @@ test_attachment(void)
 	fixture_clear(&f);
 }
 
+typedef struct
+{
+	gboolean  done;
+	gboolean  ok;
+	GError   *error;
+} SendWait;
+
+static void
+on_file_sent(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SendWait *w = user_data;
+
+	w->ok = lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &w->error);
+	w->done = TRUE;
+}
+
+static void
+send_wait(
+	SendWait *w
+){
+	while (!w->done)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+/* the frontends' form: the file is looked at on a worker thread, the echo
+ * appears with the answer; refusals come back as errors */
+static void
+test_attachment_async(void)
+{
+	Fixture f = { 0 };
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "async.txt", NULL);
+	g_autofree gchar *voice = g_build_filename(g_get_tmp_dir(), "not-ogg.ogg", NULL);
+	static const guint16 wave[] = { 10, 20, 30 };
+	SendWait w = { 0 };
+	LatticeTimelineItem *item;
+
+	fixture_init(&f, NULL);
+	g_assert_true(g_file_set_contents(path, "seven b", -1, NULL));
+	lattice_chat_controller_send_attachment_async(f.controller, path, "  a *caption* ", NULL, on_file_sent, &w);
+	/* nothing queued until the disk answered */
+	g_assert_cmpuint(f.sent->len, ==, 0);
+	send_wait(&w);
+	g_assert_no_error(w.error);
+	g_assert_true(w.ok);
+	g_assert_cmpuint(f.sent->len, ==, 1);
+	item = last_item(&f);
+	g_assert_cmpuint(lattice_timeline_item_get_media_size(item), ==, 7);
+	g_assert_cmpstr(lattice_timeline_item_get_caption(item), ==, "a *caption*");
+
+	/* a folder: refused, nothing queued */
+	memset(&w, 0, sizeof w);
+	lattice_chat_controller_send_attachment_async(f.controller, g_get_tmp_dir(), NULL, NULL, on_file_sent, &w);
+	send_wait(&w);
+	g_assert_false(w.ok);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&w.error);
+
+	/* a voice message that is not Ogg, and one out of range */
+	g_assert_true(g_file_set_contents(voice, "RIFF....", -1, NULL));
+	memset(&w, 0, sizeof w);
+	lattice_chat_controller_send_voice_async(f.controller, voice, 1000, wave, G_N_ELEMENTS(wave), NULL, on_file_sent,
+	                                         &w);
+	send_wait(&w);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&w.error);
+	memset(&w, 0, sizeof w);
+	lattice_chat_controller_send_voice_async(f.controller, voice, 0, NULL, 0, NULL, on_file_sent, &w);
+	send_wait(&w);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&w.error);
+	g_assert_cmpuint(f.sent->len, ==, 1);
+	fixture_clear(&f);
+}
+
 /*
  * A caption (spec v1.10): the echo's body is the caption, rendered as a
  * message (Markdown), its file name stays the name; blank or the name
@@ -753,6 +830,7 @@ main(
 	g_test_add_func("/chat-controller/react-command", test_react_command);
 	g_test_add_func("/chat-controller/retry", test_retry);
 	g_test_add_func("/chat-controller/attachment", test_attachment);
+	g_test_add_func("/chat-controller/attachment-async", test_attachment_async);
 	g_test_add_func("/chat-controller/attachment-caption", test_attachment_caption);
 	g_test_add_func("/chat-controller/text-helpers", test_text_helpers);
 	return g_test_run();

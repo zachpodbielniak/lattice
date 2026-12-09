@@ -498,3 +498,66 @@ lattice_spell_checker_ignore_word(
 	enchant_dict_add_to_session(self->dict, word, (ssize_t)len);
 #endif
 }
+
+/* ── made off the main loop ─────────────────────────────────────────── */
+
+static void
+new_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+	LatticeSpellChecker *checker;
+
+	(void)source;
+	(void)cancellable;
+	checker = lattice_spell_checker_new(data, &error);
+	if (checker == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, checker, g_object_unref);
+}
+
+/**
+ * lattice_spell_checker_new_async:
+ * @language: (nullable): a dictionary tag; %NULL follows the locale
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the checker
+ * @user_data: data for @callback
+ *
+ * lattice_spell_checker_new() on a worker thread: opening the enchant
+ * broker and loading a dictionary reads files a frontend never waits for
+ * on its UI thread.
+ */
+void
+lattice_spell_checker_new_async(
+	const gchar         *language,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_spell_checker_new_async);
+	g_task_set_task_data(task, g_strdup(language), g_free);
+	g_task_run_in_thread(task, new_thread);
+}
+
+/**
+ * lattice_spell_checker_new_finish:
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the checker
+ */
+LatticeSpellChecker *
+lattice_spell_checker_new_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}

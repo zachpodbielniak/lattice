@@ -837,11 +837,10 @@ on_device_toggled(
 	config = lattice_app_get_config(view->chat->backend->app);
 	if (!lattice_config_set_string(config, lattice_call_device_get_kind(device) == LATTICE_CALL_DEVICE_KIND_CAMERA
 	                                       ? "calls.video_device" : "calls.audio_device",
-	                               lattice_call_device_get_name(device), &error) ||
-	    !lattice_config_save(config, &error))
+	                               lattice_call_device_get_name(device), &error))
 		lattice_gtk_toast(view->chat->backend, error->message);
 	else
-		lattice_gtk_toast(view->chat->backend, "The device is used from the next call on");
+		lattice_gtk_save_config(view->chat->backend, "The device is used from the next call on");
 }
 
 /* One section of the devices popover: a heading and a radio per device. */

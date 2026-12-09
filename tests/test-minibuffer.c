@@ -411,6 +411,22 @@ test_rooms(void)
 	fixture_teardown(&f);
 }
 
+/* the work a prompt started off the main loop (directory listings, path
+ * checks) done and its answers delivered */
+static void
+settle(void)
+{
+	gint64 end = g_get_monotonic_time() + G_USEC_PER_SEC / 4;
+
+	lattice_io_flush();
+	while (g_get_monotonic_time() < end)
+	{
+		while (g_main_context_iteration(NULL, FALSE))
+			;
+		g_usleep(2000);
+	}
+}
+
 static void
 test_find_file_attaches(void)
 {
@@ -430,12 +446,15 @@ test_find_file_attaches(void)
 	keys(f.mb, "C-u");
 	lattice_minibuffer_insert(f.mb, dir);
 	type(f.mb, "/ph");
+	settle();   /* the folder is listed on a worker thread */
 	keys(f.mb, "RET");
+	settle();   /* the file is checked off the main loop */
 	g_assert_cmpstr(f.attached, ==, file);
 	/* a missing file is refused */
 	g_clear_pointer(&f.attached, g_free);
 	g_assert_true(lattice_commands_run(f.cmds, "find-file /nonexistent/x.png"));
 	keys(f.mb, "M-RET");
+	settle();
 	g_assert_null(f.attached);
 	g_assert_nonnull(strstr(lattice_minibuffer_get_message(f.mb), "No such file"));
 	g_remove(file);
@@ -467,6 +486,7 @@ test_save(void)
 	keys(f.mb, "C-u");
 	lattice_minibuffer_insert(f.mb, chat);
 	keys(f.mb, "M-RET");
+	settle();   /* the path is checked off the main loop */
 	g_assert_nonnull(strstr(lattice_minibuffer_get_prompt(f.mb), "encrypted"));
 	type(f.mb, "yes");
 	keys(f.mb, "RET");
@@ -479,6 +499,7 @@ test_save(void)
 	keys(f.mb, "RET C-u");
 	lattice_minibuffer_insert(f.mb, chat);
 	keys(f.mb, "M-RET");
+	settle();
 	g_assert_nonnull(strstr(lattice_minibuffer_get_prompt(f.mb), "overwrite"));
 	keys(f.mb, "RET");
 	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Not done");
@@ -509,6 +530,46 @@ test_save(void)
 	fixture_teardown(&f);
 }
 
+/* the frontends' file completer: the folder is listed on a worker thread;
+ * until it is in there is nothing, then the prompt is refreshed with it */
+static void
+test_files_async(void)
+{
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-complete-XXXXXX", NULL);
+	g_autofree gchar *a = g_build_filename(dir, "alpha.txt", NULL);
+	g_autofree gchar *sub = g_build_filename(dir, "sub", NULL);
+	g_autofree gchar *typed = g_strconcat(dir, "/", NULL);
+	g_autoptr(GPtrArray) list = NULL;
+	gpointer state;
+	gchar *query = NULL;
+	guint i;
+	gboolean saw_dir = FALSE;
+
+	g_assert_true(g_file_set_contents(a, "x", 1, NULL));
+	g_assert_cmpint(g_mkdir(sub, 0700), ==, 0);
+	state = lattice_minibuffer_file_completion_new(mb);
+	list = lattice_minibuffer_complete_files_async(typed, &query, state);
+	g_assert_cmpuint(list->len, ==, 0);
+	g_free(query);
+	g_clear_pointer(&list, g_ptr_array_unref);
+	settle();
+	list = lattice_minibuffer_complete_files_async(typed, &query, state);
+	g_assert_cmpstr(query, ==, "");
+	g_free(query);
+	g_assert_cmpuint(list->len, ==, 2);
+	for (i = 0; i < list->len; i++)
+		if (g_strcmp0(lattice_candidate_get_label(g_ptr_array_index(list, i)), "sub/") == 0)
+			saw_dir = TRUE;
+	g_assert_true(saw_dir);
+	/* directories first, as the blocking completer has them */
+	g_assert_cmpstr(lattice_candidate_get_label(g_ptr_array_index(list, 0)), ==, "sub/");
+	lattice_minibuffer_file_completion_free(state);
+	g_remove(a);
+	g_rmdir(sub);
+	g_rmdir(dir);
+}
+
 int
 main(
 	int    argc,
@@ -518,6 +579,7 @@ main(
 	g_test_add_func("/minibuffer/prompt", test_prompt);
 	g_test_add_func("/minibuffer/editing", test_editing);
 	g_test_add_func("/minibuffer/files", test_files);
+	g_test_add_func("/minibuffer/files-async", test_files_async);
 	g_test_add_func("/minibuffer/echo", test_echo);
 	g_test_add_func("/commands/rooms", test_rooms);
 	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);

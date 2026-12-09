@@ -968,7 +968,7 @@ on_outgoing(
 
 	/* nothing is uploaded: the echo keeps its file name; a voice recording is wiped */
 	if (data->voice)
-		lattice_voice_recording_discard(local_path);
+		lattice_voice_recording_discard_in_background(local_path);
 	ack = g_new0(DemoAck, 1);
 	ack->self = g_object_ref(LATTICE_DEMO_SOURCE(user_data));
 	ack->room_id = g_strdup(lattice_chat_controller_get_room_id(controller));

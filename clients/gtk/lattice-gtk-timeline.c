@@ -223,29 +223,6 @@ caption(
 }
 
 /*
- * lattice_gtk_texture_from_file:
- *
- * A local image decoded at @size (never at its own size: AGENTS.md,
- * GtkPicture), copied into a GdkMemoryTexture.
- */
-GdkTexture *
-lattice_gtk_texture_from_file(
-	const gchar *path,
-	gint         size
-){
-	g_autoptr(GdkPixbuf) pixbuf = NULL;
-	g_autoptr(GBytes) bytes = NULL;
-
-	pixbuf = gdk_pixbuf_new_from_file_at_scale(path, size, size, TRUE, NULL);
-	if (pixbuf == NULL)
-		return NULL;
-	bytes = gdk_pixbuf_read_pixel_bytes(pixbuf);
-	return gdk_memory_texture_new(gdk_pixbuf_get_width(pixbuf), gdk_pixbuf_get_height(pixbuf),
-	                              gdk_pixbuf_get_has_alpha(pixbuf) ? GDK_MEMORY_R8G8B8A8 : GDK_MEMORY_R8G8B8,
-	                              bytes, (gsize)gdk_pixbuf_get_rowstride(pixbuf));
-}
-
-/*
  * blurhash_texture:
  *
  * The BlurHash placeholder at a small size (it is a blur; the GPU scales

@@ -204,6 +204,7 @@ apply_theme(
 /* ── redraws and status ──────────────────────────────────────────────── */
 
 static void draw(LatticeTuiBackend *self);
+static gboolean on_stdin(gint fd, GIOCondition condition, gpointer user_data);
 
 static gboolean
 redraw_idle(
@@ -213,8 +214,83 @@ redraw_idle(
 
 	self = LATTICE_TUI_BACKEND(user_data);
 	self->redraw_id = 0;
-	draw(self);
+	/* an external editor has the terminal: draw when it is back */
+	if (!self->terminal_lent)
+		draw(self);
 	return G_SOURCE_REMOVE;
+}
+
+static void
+on_config_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GError) error = NULL;
+	LatticeTuiBackend *self = g_task_get_source_object(task);
+	const gchar *text = g_task_get_task_data(task);
+
+	if (!lattice_config_save_finish(LATTICE_CONFIG(source), result, &error))
+		text = error->message;
+	if (text == NULL)
+		return;
+	g_free(self->ov_status);
+	self->ov_status = g_strdup(text);
+	lattice_tui_set_status(self, text);
+	lattice_tui_queue_redraw(self);
+}
+
+/*
+ * lattice_tui_save_config:
+ *
+ * Saves the configuration on lattice's I/O thread (never the UI thread);
+ * then shows the failure, or @done (nullable), in the overlay and the
+ * status line.
+ */
+void
+lattice_tui_save_config(
+	LatticeTuiBackend *self,
+	const gchar       *done
+){
+	GTask *task;
+
+	task = g_task_new(self, NULL, NULL, NULL);
+	g_task_set_task_data(task, g_strdup(done), g_free);
+	lattice_config_save_async(lattice_app_get_config(self->app), NULL, on_config_saved, task);
+}
+
+/*
+ * lattice_tui_lend_terminal:
+ *
+ * Hands the terminal to a child (the external editor): curses steps
+ * aside and the key reader and drawing stop; the main loop (sync,
+ * timers) keeps running.  lattice_tui_reclaim_terminal() takes it back.
+ */
+void
+lattice_tui_lend_terminal(
+	LatticeTuiBackend *self
+){
+	if (self->terminal_lent)
+		return;
+	self->terminal_lent = TRUE;
+	g_clear_handle_id(&self->stdin_id, g_source_remove);
+	def_prog_mode();
+	endwin();
+}
+
+void
+lattice_tui_reclaim_terminal(
+	LatticeTuiBackend *self
+){
+	if (!self->terminal_lent)
+		return;
+	self->terminal_lent = FALSE;
+	reset_prog_mode();
+	clearok(curscr, TRUE);
+	refresh();
+	self->stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
+	lattice_tui_queue_redraw(self);
 }
 
 void
@@ -615,6 +691,10 @@ draw(
 	g_autofree gchar *sync_text = NULL;
 	cchar_t bar;
 	LatticeRoomListItem *room;
+
+	/* an external editor owns the terminal: nothing is drawn over it */
+	if (self->terminal_lent)
+		return;
 
 	getmaxyx(stdscr, self->rows, self->cols);
 	lattice_tui_images_clear(self);
@@ -1379,7 +1459,6 @@ tui_run(
 	LatticeConfig *config;
 	g_autofree gchar *keymap = NULL;
 	g_autofree gchar *images = NULL;
-	guint stdin_id;
 	guint winch_id;
 	guint term_id;
 	gulong theme_id;
@@ -1403,7 +1482,11 @@ tui_run(
 	/* ask the terminal about graphics before curses owns it (bounded wait) */
 	self->gfx = lattice_tui_gfx_detect(images);
 
-	lattice_plugin_manager_load_all(lattice_app_get_plugins(app));
+	/* read and compiled on a worker; they register once the loop runs */
+	g_signal_connect_swapped(lattice_app_get_plugins(app), "loaded", G_CALLBACK(lattice_tui_queue_redraw), self);
+	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
+	lattice_app_preload(app);
+	g_signal_connect_swapped(lattice_app_get_stickers(app), "loaded", G_CALLBACK(lattice_tui_queue_redraw), self);
 	self->rooms = g_object_ref(lattice_app_get_rooms(app));
 	self->rooms_changed_id = g_signal_connect_after(self->rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
 
@@ -1462,13 +1545,13 @@ tui_run(
 	lattice_tui_verify_demo_hook(self);
 
 	self->loop = g_main_loop_new(NULL, FALSE);
-	stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
+	self->stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
 	winch_id = g_unix_signal_add(SIGWINCH, on_resize, self);
 	term_id = g_unix_signal_add(SIGTERM, on_quit_signal, self);
 	draw(self);
 	g_main_loop_run(self->loop);
 
-	g_source_remove(stdin_id);
+	g_clear_handle_id(&self->stdin_id, g_source_remove);
 	g_source_remove(winch_id);
 	g_source_remove(term_id);
 	if (self->redraw_id != 0)
@@ -1496,6 +1579,11 @@ tui_run(
 
 	g_signal_handler_disconnect(app, theme_id);
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
+	g_signal_handlers_disconnect_by_func(lattice_app_get_plugins(app), lattice_tui_queue_redraw, self);
+	g_signal_handlers_disconnect_by_func(lattice_app_get_stickers(app), lattice_tui_queue_redraw, self);
+	if (self->drafts_loaded_id != 0)
+		g_signal_handler_disconnect(lattice_app_get_drafts(app), self->drafts_loaded_id);
+	self->drafts_loaded_id = 0;
 	if (self->timeline != NULL && self->timeline_changed_id != 0)
 		g_signal_handler_disconnect(self->timeline, self->timeline_changed_id);
 	self->timeline_changed_id = 0;

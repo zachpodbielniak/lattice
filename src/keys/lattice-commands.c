@@ -417,18 +417,70 @@ cmd_switch_room(
 /* ── files ───────────────────────────────────────────────────────────── */
 
 /* Emits ::attach-file for @typed (a path as typed), or says why not. */
-static void
-attach(
-	LatticeCommands *self,
-	const gchar     *typed
-){
-	g_autofree gchar *path = expand_home(typed);
+/*
+ * PathCheck:
+ * What the disk says about a path the user typed, asked asynchronously:
+ * its type (G_FILE_TYPE_UNKNOWN when there is nothing there).
+ */
+typedef void (*PathChecked)(LatticeCommands *self, GFileType type, gpointer data);
 
-	if (current_room(self, "attach a file") == NULL)
-		return;
-	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR))
+typedef struct
+{
+	LatticeCommands *self;
+	PathChecked      done;
+	gpointer         data;
+	GDestroyNotify   destroy;
+} PathCheck;
+
+static void
+on_path_checked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	PathCheck *check = user_data;
+	g_autoptr(GFileInfo) info = NULL;
+
+	info = g_file_query_info_finish(G_FILE(source), result, NULL);
+	check->done(check->self, info != NULL ? g_file_info_get_file_type(info) : G_FILE_TYPE_UNKNOWN, check->data);
+	if (check->destroy != NULL)
+		check->destroy(check->data);
+	g_object_unref(check->self);
+	g_free(check);
+}
+
+/* asks the disk about @path off the main loop; @done hears the answer */
+static void
+check_path(
+	LatticeCommands *self,
+	const gchar     *path,
+	PathChecked      done,
+	gpointer         data,
+	GDestroyNotify   destroy
+){
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+	PathCheck *check;
+
+	check = g_new0(PathCheck, 1);
+	check->self = g_object_ref(self);
+	check->done = done;
+	check->data = data;
+	check->destroy = destroy;
+	g_file_query_info_async(file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, G_PRIORITY_DEFAULT, NULL,
+	                        on_path_checked, check);
+}
+
+static void
+on_attach_checked(
+	LatticeCommands *self,
+	GFileType        type,
+	gpointer         data
+){
+	const gchar *path = data;
+
+	if (type != G_FILE_TYPE_REGULAR)
 	{
-		g_autofree gchar *text = g_strdup_printf("No such file: %s", typed);
+		g_autofree gchar *text = g_strdup_printf("No such file: %s", path);
 
 		say(self, text);
 		return;
@@ -436,15 +488,20 @@ attach(
 	g_signal_emit(self, signals[SIGNAL_ATTACH_FILE], 0, path);
 }
 
-static GPtrArray *
-complete_files(
-	const gchar  *input,
-	gchar       **query,
-	gpointer      user_data
+static void
+attach(
+	LatticeCommands *self,
+	const gchar     *typed
 ){
-	(void)user_data;
-	return lattice_minibuffer_complete_files(input, query);
+	gchar *path;
+
+	if (current_room(self, "attach a file") == NULL)
+		return;
+	path = expand_home(typed);
+
+	check_path(self, path, on_attach_checked, path, g_free);
 }
+
 
 static void
 cmd_find_file(
@@ -476,7 +533,10 @@ cmd_find_file(
 	if (current_room(self, "attach a file") == NULL)
 		return;
 	lattice_minibuffer_read(self->minibuffer, "Find file:", argument != NULL ? argument : "~/", NULL,
-	                        complete_files, NULL, NULL, FALSE, on_attach_chosen, g_object_ref(self), g_object_unref);
+	                        lattice_minibuffer_complete_files_async,
+	                        lattice_minibuffer_file_completion_new(self->minibuffer),
+	                        lattice_minibuffer_file_completion_free, FALSE, on_attach_chosen, g_object_ref(self),
+	                        g_object_unref);
 }
 
 /* ── save: the chat ──────────────────────────────────────────────────── */
@@ -571,6 +631,32 @@ save_chat_confirm_encryption(
 	           save_chat_free);
 }
 
+/* the disk answered for the chat's file: refuse, ask, or save */
+static void
+on_chat_path_checked(
+	LatticeCommands *self,
+	GFileType        type,
+	gpointer         data
+){
+	SaveChat *next = data;
+
+	if (type == G_FILE_TYPE_DIRECTORY)
+	{
+		say(self, "That is a directory: name a file");
+		save_chat_free(next);
+		return;
+	}
+	if (type != G_FILE_TYPE_UNKNOWN)
+	{
+		g_autofree gchar *question = g_strdup_printf("%s exists; overwrite it?", next->path);
+
+		ask_yes_no(self, question, save_chat_confirm_encryption, next, save_chat_free);
+		return;
+	}
+	save_chat_confirm_encryption(next);
+	save_chat_free(next);
+}
+
 static void
 on_chat_path(
 	const gchar            *value,
@@ -588,21 +674,8 @@ on_chat_path(
 	next->room_id = g_strdup(s->room_id);
 	next->format = s->format;
 	next->path = expand_home(value);
-	if (g_file_test(next->path, G_FILE_TEST_IS_DIR))
-	{
-		say(s->self, "That is a directory: name a file");
-		save_chat_free(next);
-		return;
-	}
-	if (g_file_test(next->path, G_FILE_TEST_EXISTS))
-	{
-		g_autofree gchar *question = g_strdup_printf("%s exists; overwrite it?", value);
-
-		ask_yes_no(s->self, question, save_chat_confirm_encryption, next, save_chat_free);
-		return;
-	}
-	save_chat_confirm_encryption(next);
-	save_chat_free(next);
+	/* what is there is asked of the disk off the main loop */
+	check_path(s->self, next->path, on_chat_path_checked, next, NULL);
 }
 
 static void
@@ -634,8 +707,10 @@ on_chat_format(
 	documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
 	dir = abbreviate_home(documents != NULL ? documents : g_get_home_dir());
 	initial = g_build_filename(dir, name, NULL);
-	lattice_minibuffer_read(s->self->minibuffer, "Save the chat to:", initial, NULL, complete_files, NULL, NULL,
-	                        FALSE, on_chat_path, next, save_chat_free);
+	lattice_minibuffer_read(s->self->minibuffer, "Save the chat to:", initial, NULL,
+	                        lattice_minibuffer_complete_files_async,
+	                        lattice_minibuffer_file_completion_new(s->self->minibuffer),
+	                        lattice_minibuffer_file_completion_free, FALSE, on_chat_path, next, save_chat_free);
 }
 
 static void
@@ -741,6 +816,32 @@ save_media_run(
 	lattice_app_download_media_async(s->self->app, s->mxc, 0, 0, NULL, on_media_downloaded, run);
 }
 
+/* the disk answered for the attachment's file: refuse, ask, or save */
+static void
+on_media_path_checked(
+	LatticeCommands *self,
+	GFileType        type,
+	gpointer         data
+){
+	SaveMedia *next = data;
+
+	if (type == G_FILE_TYPE_DIRECTORY)
+	{
+		say(self, "That is a directory: name a file");
+		save_media_free(next);
+		return;
+	}
+	if (type != G_FILE_TYPE_UNKNOWN)
+	{
+		g_autofree gchar *question = g_strdup_printf("%s exists; overwrite it?", next->path);
+
+		ask_yes_no(self, question, save_media_run, next, save_media_free);
+		return;
+	}
+	save_media_run(next);
+	save_media_free(next);
+}
+
 static void
 on_media_path(
 	const gchar            *value,
@@ -757,21 +858,8 @@ on_media_path(
 	next->self = g_object_ref(s->self);
 	next->mxc = g_strdup(s->mxc);
 	next->path = expand_home(value);
-	if (g_file_test(next->path, G_FILE_TEST_IS_DIR))
-	{
-		say(s->self, "That is a directory: name a file");
-		save_media_free(next);
-		return;
-	}
-	if (g_file_test(next->path, G_FILE_TEST_EXISTS))
-	{
-		g_autofree gchar *question = g_strdup_printf("%s exists; overwrite it?", value);
-
-		ask_yes_no(s->self, question, save_media_run, next, save_media_free);
-		return;
-	}
-	save_media_run(next);
-	save_media_free(next);
+	/* what is there is asked of the disk off the main loop */
+	check_path(s->self, next->path, on_media_path_checked, next, NULL);
 }
 
 /* A file name safe to write: no directory parts, no leading dot. */
@@ -812,8 +900,10 @@ on_media_chosen(
 	downloads = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
 	dir = abbreviate_home(downloads != NULL ? downloads : g_get_home_dir());
 	initial = g_build_filename(dir, name, NULL);
-	lattice_minibuffer_read(self->minibuffer, "Save the attachment to:", initial, NULL, complete_files, NULL, NULL,
-	                        FALSE, on_media_path, s, save_media_free);
+	lattice_minibuffer_read(self->minibuffer, "Save the attachment to:", initial, NULL,
+	                        lattice_minibuffer_complete_files_async,
+	                        lattice_minibuffer_file_completion_new(self->minibuffer),
+	                        lattice_minibuffer_file_completion_free, FALSE, on_media_path, s, save_media_free);
 }
 
 /* The room's attachments, newest first. */

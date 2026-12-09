@@ -63,6 +63,41 @@ lattice_plugin_manager_load_all(
 );
 
 void
+lattice_plugin_manager_load_all_async(
+	LatticePluginManager *self,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+);
+
+gboolean
+lattice_plugin_manager_load_all_finish(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+);
+
+void
+lattice_plugin_manager_flush_storage(
+	LatticePluginManager *self
+);
+
+void
+lattice_plugin_manager_flush_storage_async(
+	LatticePluginManager *self,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+);
+
+gboolean
+lattice_plugin_manager_flush_storage_finish(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+);
+
+void
 lattice_plugin_manager_unload_all(
 	LatticePluginManager *self
 );

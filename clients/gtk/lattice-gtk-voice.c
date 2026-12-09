@@ -376,18 +376,21 @@ on_preview_notify(
 	                                                       : "media-playback-start-symbolic");
 }
 
-/* Stop: the recording ends and the preview shows (listen, send, discard). */
+/* The recording ended (off the UI thread): the preview shows. */
 static void
-show_preview(
-	Recording *rec
+on_stopped(
+	LatticeVoiceRecorder *recorder,
+	const GError         *error,
+	gpointer              user_data
 ){
-	g_autoptr(GError) error = NULL;
+	Recording *rec = user_data;
 	g_autofree guint16 *wave = NULL;
 	g_autofree gchar *time = NULL;
 	guint n = 0;
 	GtkWidget *area;
 
-	if (!lattice_voice_recorder_stop(rec->recorder, &error))
+	(void)recorder;
+	if (error != NULL)
 	{
 		lattice_gtk_toast(rec->chat->backend, error->message);
 		recording_close(rec);
@@ -410,6 +413,14 @@ show_preview(
 	gtk_stack_set_visible_child_name(GTK_STACK(rec->stack), "preview");
 }
 
+/* Stop: the recording ends and the preview shows (listen, send, discard). */
+static void
+show_preview(
+	Recording *rec
+){
+	lattice_voice_recorder_stop_async(rec->recorder, on_stopped, rec);
+}
+
 static void
 on_recorder_event(
 	LatticeVoiceRecorder *recorder,
@@ -420,7 +431,9 @@ on_recorder_event(
 
 	if (finished)
 	{
-		lattice_gtk_toast(rec->chat->backend, "The longest voice message is 15 minutes");
+		/* the longest recording (or the microphone failed: the stop says why) */
+		if (lattice_voice_recorder_get_duration(recorder) >= LATTICE_VOICE_MAX_DURATION_MS - 1000)
+			lattice_gtk_toast(rec->chat->backend, "The longest voice message is 15 minutes");
 		show_preview(rec);
 	}
 }
@@ -493,24 +506,37 @@ on_preview_play(
 	}
 }
 
+/* queued (or refused): the bar closes once it went */
+static void
+on_sent(
+	LatticeVoiceRecorder *recorder,
+	const GError         *error,
+	gpointer              user_data
+){
+	Recording *rec = user_data;
+
+	(void)recorder;
+	if (error != NULL)
+	{
+		lattice_gtk_toast(rec->chat->backend, error->message);
+		return;
+	}
+	recording_close(rec);
+}
+
 static void
 on_send_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
 	Recording *rec = user_data;
-	g_autoptr(GError) error = NULL;
 
 	if (rec->recorder == NULL || rec->chat->controller == NULL)
 		return;
 	if (rec->preview != NULL)
 		gtk_media_stream_pause(rec->preview);
-	if (!lattice_voice_recorder_send(rec->recorder, rec->chat->controller, &error))
-	{
-		lattice_gtk_toast(rec->chat->backend, error->message);
-		return;
-	}
-	recording_close(rec);
+	/* the file is checked on a worker thread */
+	lattice_voice_recorder_send_async(rec->recorder, rec->chat->controller, on_sent, rec);
 }
 
 static GtkWidget *

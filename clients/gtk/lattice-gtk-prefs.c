@@ -66,10 +66,7 @@ static void
 save_or_toast(
 	Prefs *prefs
 ){
-	g_autoptr(GError) error = NULL;
-
-	if (!lattice_config_save(prefs_config(prefs), &error))
-		lattice_gtk_toast(prefs->self, error->message);
+	lattice_gtk_save_config(prefs->self, NULL);
 }
 
 /*

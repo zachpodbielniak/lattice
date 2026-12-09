@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
 
@@ -58,6 +58,46 @@ gboolean
 lattice_draft_store_load(
 	LatticeDraftStore  *self,
 	GError            **error
+);
+
+void
+lattice_draft_store_load_async(
+	LatticeDraftStore   *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_draft_store_load_finish(
+	LatticeDraftStore  *self,
+	GAsyncResult       *result,
+	GError            **error
+);
+
+gboolean
+lattice_draft_store_get_loaded(
+	LatticeDraftStore *self
+);
+
+void
+lattice_draft_store_save_async(
+	LatticeDraftStore   *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_draft_store_save_finish(
+	LatticeDraftStore  *self,
+	GAsyncResult       *result,
+	GError            **error
+);
+
+void
+lattice_draft_store_save_in_background(
+	LatticeDraftStore *self
 );
 
 gboolean

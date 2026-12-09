@@ -87,6 +87,13 @@ lattice_transport_configure_internal(
 	GError       **error
 );
 
+G_GNUC_INTERNAL void
+lattice_account_manager_load_oidc_clients_async_internal(
+	LatticeAccountManager *self,
+	GAsyncReadyCallback    callback,
+	gpointer               user_data
+);
+
 G_GNUC_INTERNAL const gchar *
 lattice_account_manager_get_oidc_client_internal(
 	LatticeAccountManager *self,

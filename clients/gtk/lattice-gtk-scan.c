@@ -78,7 +78,7 @@ scan_file_free(
 }
 
 static void
-on_file_loaded(
+on_file_decoded(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
@@ -86,17 +86,34 @@ on_file_loaded(
 	ScanFile *s = user_data;
 	g_autoptr(GError) error = NULL;
 	g_autoptr(GBytes) payload = NULL;
+
+	(void)source;
+	payload = lattice_qr_decode_finish(result, &error);
+	deliver(s->backend, s->target, payload, error);
+	scan_file_free(s);
+}
+
+static void
+on_file_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ScanFile *s = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = NULL;
 	g_autofree gchar *data = NULL;
 	gsize len = 0;
 
 	if (!g_file_load_contents_finish(G_FILE(source), result, &data, &len, NULL, &error))
-		lattice_gtk_toast(s->backend, error->message);
-	else
 	{
-		payload = lattice_qr_decode_image((const guint8 *)data, len, &error);
-		deliver(s->backend, s->target, payload, error);
+		lattice_gtk_toast(s->backend, error->message);
+		scan_file_free(s);
+		return;
 	}
-	scan_file_free(s);
+	/* the code is read on a worker thread */
+	bytes = g_bytes_new_take(g_steal_pointer(&data), len);
+	lattice_qr_decode_image_async(bytes, NULL, on_file_decoded, s);
 }
 
 static void
