@@ -44,7 +44,7 @@ A query is text a person typed, so it is bounded like untrusted input:
 | query length                | 16 KiB                        | parsing                                           |
 | regular expression length   | 1024 characters (liblql)      | catastrophic patterns                             |
 
-Queries run on the main loop in small steps and can be cancelled: a new keystroke in quick search cancels the search before it, and =Ctrl+G= stops the query pane. Sources check for cancellation every 256 rows.
+Queries run on a thread of their own, and the event index answers on matrix-glib's index thread, so a slow query never freezes the window. They can be cancelled: a new keystroke in quick search cancels the search before it, and =Ctrl+G= stops the query pane. Sources check for cancellation every 256 rows. The query's thread reads nothing but copies: the room list is copied when the query starts, and members are copied from the main loop when the query asks for them.
 
 * The command line
 

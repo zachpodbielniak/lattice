@@ -381,6 +381,91 @@ test_async(void)
 	fixture_clear(&f);
 }
 
+/* ── Threads ───────────────────────────────────────────────────────── */
+
+/*
+ * A query runs on a thread of its own and asks the main loop only for
+ * quick copies (members, names): the callback never comes before the
+ * main loop is iterated, several runs at once agree, and a run cancelled
+ * while it waits for the main loop leaves nothing behind that a late
+ * main-loop answer could touch (ASAN catches a use after free).
+ */
+static void
+test_threads(void)
+{
+	static const gchar *query = "members | summarize n = count(), by: {room} | sort room";
+	Fixture f;
+	GAsyncResult *runs[8] = { NULL };
+	g_autoptr(GAsyncResult) async = NULL;
+	g_autoptr(GCancellable) cancel = NULL;
+	g_autoptr(LatticeQueryResult) expected = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *want = NULL;
+	guint done;
+	guint i;
+
+	fixture_init(&f);
+	expected = run(&f, query);
+	g_assert_cmpuint(lattice_query_result_get_n_rows(expected), >, 1);
+	want = lattice_query_result_to_csv(expected);
+
+	/* never synchronous: the answer waits for the main loop */
+	lattice_query_engine_run_async(f.engine, query, NULL, on_run, &async);
+	g_assert_null(async);
+	while (async == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	g_clear_object(&async);
+
+	/* runs at once each read their own copy and agree */
+	for (i = 0; i < G_N_ELEMENTS(runs); i++)
+		lattice_query_engine_run_async(f.engine, query, NULL, on_run, &runs[i]);
+	do
+	{
+		g_main_context_iteration(NULL, TRUE);
+		for (done = 0, i = 0; i < G_N_ELEMENTS(runs); i++)
+			done += runs[i] != NULL;
+	}
+	while (done < G_N_ELEMENTS(runs));
+	for (i = 0; i < G_N_ELEMENTS(runs); i++)
+	{
+		g_autoptr(LatticeQueryResult) result = lattice_query_engine_run_finish(f.engine, runs[i], &error);
+		g_autofree gchar *got = NULL;
+
+		g_assert_no_error(error);
+		got = lattice_query_result_to_csv(result);
+		g_assert_cmpstr(got, ==, want);
+		g_object_unref(runs[i]);
+	}
+
+	/* cancelled while it waits for the main loop: cancelled or done,
+	 * never a crash, and late main-loop answers find nothing to touch */
+	for (i = 0; i < 20; i++)
+	{
+		g_autoptr(LatticeQueryResult) result = NULL;
+		guint spins;
+
+		cancel = g_cancellable_new();
+		lattice_query_engine_run_async(f.engine, "members | filter user == user(\"nobody-at-all\")", cancel,
+		                               on_run, &async);
+		for (spins = 0; spins < i % 4; spins++)
+			g_main_context_iteration(NULL, FALSE);
+		g_cancellable_cancel(cancel);
+		while (async == NULL)
+			g_main_context_iteration(NULL, TRUE);
+		result = lattice_query_engine_run_finish(f.engine, async, &error);
+		g_assert_true(result != NULL || g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) ||
+		              g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_QUERY));
+		g_clear_error(&error);
+		g_clear_object(&async);
+		g_clear_object(&cancel);
+	}
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	fixture_clear(&f);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+}
+
 /* ── Quick search ────────────────────────────────────────────────────── */
 
 static void
@@ -672,6 +757,7 @@ main(
 	g_test_add_func("/query/functions", test_functions);
 	g_test_add_func("/query/sandbox", test_sandbox);
 	g_test_add_func("/query/async", test_async);
+	g_test_add_func("/query/threads", test_threads);
 	g_test_add_func("/query/quick", test_quick);
 	g_test_add_func("/query/result-output", test_result_output);
 	g_test_add_func("/query/history-and-saved", test_history_and_saved);

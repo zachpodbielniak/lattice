@@ -44,13 +44,13 @@
 
 LatticeQueryRun *
 lattice_query_run_new_internal(
-	LatticeApp *app,
-	guint       max_rows
+	LatticeQueryContext *context,
+	guint                max_rows
 ){
 	LatticeQueryRun *run;
 
 	run = g_atomic_rc_box_new0(LatticeQueryRun);
-	run->app = app != NULL ? g_object_ref(app) : NULL;
+	run->context = context;
 	run->max_rows = MAX(max_rows, 1);
 	return run;
 }
@@ -62,7 +62,6 @@ run_clear(
 	LatticeQueryRun *run = data;
 
 	lattice_query_context_free_internal(run->context);
-	g_clear_object(&run->app);
 }
 
 LatticeQueryRun *
@@ -79,13 +78,11 @@ lattice_query_run_unref_internal(
 	g_atomic_rc_box_release_full(run, run_clear);
 }
 
-/* The data of the run, gathered the first time it is needed. */
+/* The data of the run; NULL when it reads none. */
 LatticeQueryContext *
 lattice_query_run_get_context_internal(
 	LatticeQueryRun *run
 ){
-	if (run->context == NULL && run->app != NULL)
-		run->context = lattice_query_context_new_internal(run->app);
 	return run->context;
 }
 
@@ -1181,7 +1178,7 @@ rooms_fetch_async(
 			LatticeQueryRoom *room = g_ptr_array_index(rooms, i);
 			LqlRecord *row = lql_record_new();
 			g_autoptr(GPtrArray) spaces = g_ptr_array_new_with_free_func((GDestroyNotify)lql_value_unref);
-			GListModel *members;
+			GPtrArray *members;
 			guint s;
 
 			for (s = 0; room->spaces != NULL && room->spaces[s] != NULL; s++)
@@ -1200,7 +1197,7 @@ rooms_fetch_async(
 			lql_record_take(row, "highlights", lql_value_new_int(room->highlights));
 			lql_record_take(row, "last_activity", room->last_activity > 0
 			                ? lql_value_new_timestamp(room->last_activity * 1000) : lql_value_new_null());
-			lql_record_take(row, "members", members != NULL ? lql_value_new_int(g_list_model_get_n_items(members))
+			lql_record_take(row, "members", members != NULL ? lql_value_new_int(members->len)
 			                                                : lql_value_new_null());
 			lql_record_take(row, "spaces", lql_value_new_array(spaces));
 			lql_record_take(row, "account", str_value(room->account));
@@ -1215,7 +1212,7 @@ rooms_fetch_async(
 	for (i = 0; i < rooms->len && rows < self->run->max_rows; i++)
 	{
 		LatticeQueryRoom *room = g_ptr_array_index(rooms, i);
-		GListModel *members;
+		GPtrArray *members;
 		guint m;
 
 		if (wanted != NULL && !g_hash_table_contains(wanted, room->room_id))
@@ -1227,16 +1224,16 @@ rooms_fetch_async(
 			return;
 		}
 		members = lattice_query_context_get_members_internal(context, room->room_id);
-		for (m = 0; members != NULL && m < g_list_model_get_n_items(members) && rows < self->run->max_rows; m++)
+		for (m = 0; members != NULL && m < members->len && rows < self->run->max_rows; m++)
 		{
-			g_autoptr(LatticeMember) member = g_list_model_get_item(members, m);
+			LatticeQueryMember *member = g_ptr_array_index(members, m);
 			LqlRecord *row = lql_record_new();
 
 			lql_record_take(row, "room", str_value(room->name));
-			lql_record_take(row, "user", str_value(lattice_member_get_user_id(member)));
-			lql_record_take(row, "name", str_value(lattice_member_get_display_name(member)));
-			lql_record_take(row, "power", lql_value_new_int(lattice_member_get_power_level(member)));
-			lql_record_take(row, "membership", str_value(membership_name(lattice_member_get_membership(member))));
+			lql_record_take(row, "user", str_value(member->user_id));
+			lql_record_take(row, "name", str_value(member->name));
+			lql_record_take(row, "power", lql_value_new_int(member->power));
+			lql_record_take(row, "membership", str_value(membership_name(member->membership)));
 			lql_record_take(row, "room_id", str_value(room->room_id));
 			lql_record_take(row, "account", str_value(room->account));
 			lql_table_take_row(table, row);

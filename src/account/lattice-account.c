@@ -751,69 +751,40 @@ on_versions(
 
 /* ── search: the event index ───────────────────────────────────────── */
 
-/*
- * apply_search_config:
- *
- * search.enabled and search.index_encrypted decide what the client's
- * event index keeps.  matrix-glib purges when a switch turns off; an
- * index left by an earlier run (with the switch on then) is purged here
- * too, so "off" always means "nothing on disk".
- */
-/* The store key saying the index was emptied by a switch turned off: the
- * next start rebuilds every room (matrix-glib's "walked once" marks
- * would otherwise skip them). */
-#define SEARCH_REBUILD_KEY "lattice.search.rebuild"
-
 static void start_search(LatticeAccount *self);
 
-static gboolean
-search_needs_rebuild(
-	LatticeAccount *self
-){
-	g_autofree gchar *mark = NULL;
-	MatrixStore *store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
-
-	mark = store != NULL ? matrix_store_get_value(store, SEARCH_REBUILD_KEY, NULL) : NULL;
-	return g_strcmp0(mark, "1") == 0;
-}
-
 /*
  * apply_search_config:
  *
  * search.enabled and search.index_encrypted decide what the client's
- * event index keeps.  Turning one off empties what it covered (here too,
- * for an index left by an earlier run) and marks the store for a rebuild;
- * turning it back on during a session rebuilds at once.
+ * event index keeps.  matrix-glib does the work on its index thread:
+ * turning a switch off purges what it covered and forgets which rooms
+ * were walked, so turning it back on re-indexes them (restarted here at
+ * once when signed in).  Nothing here touches the disk on the main loop.
  */
 static void
 apply_search_config(
 	LatticeAccount *self
 ){
-	g_autoptr(GError) error = NULL;
-	MatrixStore *store;
 	gboolean enabled;
 	gboolean encrypted;
-	gint64 before;
+	gboolean was_enabled;
+	gboolean was_encrypted;
 
 	enabled = cfg_bool(self, "search.enabled");
 	encrypted = enabled && cfg_bool(self, "search.index_encrypted");
-	store = matrix_client_get_store(self->client);
-	/* counted before the switches: matrix-glib purges when one turns off */
-	before = store != NULL ? matrix_store_count_index(store, NULL, NULL) : 0;
+	was_enabled = matrix_client_get_index_events(self->client);
+	was_encrypted = matrix_client_get_index_encrypted(self->client);
+	/* A switch already off at start: an index left by an earlier run
+	 * (with it on then) must go too, so "off" always means "nothing on
+	 * disk".  Turning it on and off again queues that purge on the index
+	 * thread (a no-op when the index is empty). */
+	if (!enabled && !was_enabled)
+		matrix_client_set_index_events(self->client, TRUE);
+	if (enabled && !encrypted && !was_encrypted)
+		matrix_client_set_index_encrypted(self->client, TRUE);
 	matrix_client_set_index_events(self->client, enabled);
 	matrix_client_set_index_encrypted(self->client, encrypted);
-	if (store != NULL && (!enabled || !encrypted))
-	{
-		if (!matrix_store_purge_index(store, NULL, enabled, &error) &&
-		    !g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_NOT_SUPPORTED))
-			g_warning("Could not clear the search index: %s", error->message);
-		g_clear_error(&error);
-		/* only when rows went: a switch left off does not rebuild on
-		 * every start */
-		if (before > matrix_store_count_index(store, NULL, NULL) &&
-		    !matrix_store_set_value(store, SEARCH_REBUILD_KEY, "1", &error))
-			g_debug("Could not mark the search index for a rebuild: %s", error->message);
-	}
 	if (!enabled)
 	{
 		if (self->search_cancel != NULL)
@@ -821,8 +792,8 @@ apply_search_config(
 		g_clear_object(&self->search_cancel);
 		return;
 	}
-	/* on again in a running session: start over (a rebuild if marked) */
-	if (encrypted == cfg_bool(self, "search.index_encrypted") && self->signed_in && search_needs_rebuild(self))
+	/* on again in a running session: walk the history again */
+	if (self->signed_in && ((!was_enabled && self->search_cancel == NULL) || (encrypted && !was_encrypted)))
 	{
 		if (self->search_cancel != NULL)
 			g_cancellable_cancel(self->search_cancel);
@@ -927,75 +898,15 @@ on_history_indexed(
 	search_backfill_next(fill);
 }
 
-/* Rebuilding every room, one after the other (after a switch was off). */
-typedef struct
-{
-	LatticeAccount *account;
-	GPtrArray      *room_ids;
-	guint           next;
-} SearchRebuild;
-
-static void search_rebuild_next(SearchRebuild *rebuild);
-
-static void
-on_room_rebuilt(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
-){
-	SearchRebuild *rebuild = user_data;
-	g_autoptr(GError) error = NULL;
-
-	if (matrix_client_index_history_finish(MATRIX_CLIENT(source), result, &error) < 0 &&
-	    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-	{
-		g_object_unref(rebuild->account);
-		g_ptr_array_unref(rebuild->room_ids);
-		g_free(rebuild);
-		return;
-	}
-	search_rebuild_next(rebuild);
-}
-
-static void
-search_rebuild_next(
-	SearchRebuild *rebuild
-){
-	LatticeAccount *self = rebuild->account;
-
-	if (self->client == NULL || self->search_cancel == NULL || g_cancellable_is_cancelled(self->search_cancel))
-	{
-		g_object_unref(rebuild->account);
-		g_ptr_array_unref(rebuild->room_ids);
-		g_free(rebuild);
-		return;
-	}
-	if (rebuild->next >= rebuild->room_ids->len)
-	{
-		g_autoptr(GError) error = NULL;
-		GCancellable *cancel = g_object_ref(self->search_cancel);
-
-		/* every room rebuilt: the mark goes, then the normal walk (and
-		 * backfill) runs as on any start */
-		matrix_store_set_value(matrix_client_get_store(self->client), SEARCH_REBUILD_KEY, NULL, &error);
-		matrix_client_index_history_async(self->client, NULL, cancel, on_history_indexed, g_object_ref(self));
-		g_object_unref(cancel);
-		g_object_unref(rebuild->account);
-		g_ptr_array_unref(rebuild->room_ids);
-		g_free(rebuild);
-		return;
-	}
-	matrix_client_index_history_async(self->client, g_ptr_array_index(rebuild->room_ids, rebuild->next++),
-	                                  self->search_cancel, on_room_rebuilt, rebuild);
-}
-
 /*
  * start_search:
  *
  * Once per sign-in, when the first sync is under way (rooms and the
  * crypto machine are loaded): index the stored history no timeline has
- * shown yet (every room again after a switch was off), then backfill
- * search.backfill_days if asked.
+ * shown yet (matrix-glib skips rooms walked before, and forgets them
+ * when a switch purges), then backfill search.backfill_days if asked.
+ * The walk reads on the index thread; only decryption is on the main
+ * loop, a chunk at a time.
  */
 static void
 start_search(
@@ -1004,23 +915,6 @@ start_search(
 	if (self->search_cancel != NULL || self->client == NULL || !cfg_bool(self, "search.enabled"))
 		return;
 	self->search_cancel = g_cancellable_new();
-	if (search_needs_rebuild(self))
-	{
-		SearchRebuild *rebuild = g_new0(SearchRebuild, 1);
-		GListModel *rooms = matrix_client_get_rooms(self->client);
-		guint i;
-
-		rebuild->account = g_object_ref(self);
-		rebuild->room_ids = g_ptr_array_new_with_free_func(g_free);
-		for (i = 0; i < g_list_model_get_n_items(rooms); i++)
-		{
-			g_autoptr(MatrixRoom) room = g_list_model_get_item(rooms, i);
-
-			g_ptr_array_add(rebuild->room_ids, g_strdup(matrix_room_get_room_id(room)));
-		}
-		search_rebuild_next(rebuild);
-		return;
-	}
 	matrix_client_index_history_async(self->client, NULL, self->search_cancel, on_history_indexed,
 	                                  g_object_ref(self));
 }

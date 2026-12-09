@@ -376,14 +376,19 @@ typedef struct
 	LatticeQueryRun *run;
 	LqlEnvironment  *environment;
 	LqlExecutor     *executor;
+	LqlQuery        *prepared;
 	gint64           started;
 } RunData;
 
+/* Freed wherever the task ends: holds nothing of the main loop's (the
+ * context keeps only weak references to main-loop objects). */
 static void
 run_data_free(
 	RunData *data
 ){
 	g_free(data->query);
+	if (data->prepared != NULL)
+		lql_query_unref(data->prepared);
 	lattice_query_run_unref_internal(data->run);
 	g_clear_object(&data->environment);
 	g_clear_object(&data->executor);
@@ -401,19 +406,64 @@ truncated_warning(
 	                       "or a time to reach further back", run->max_rows);
 }
 
-static void
-on_executed(
-	GObject      *source,
-	GAsyncResult *result,
-	gpointer      user_data
+/*
+ * prepare_run:
+ * @with_data: gather the data context (a run), or not (a check)
+ *
+ * On the caller's (main) loop: parses and checks the query and, for a
+ * run, copies what the run's thread will read (the rooms, the accounts;
+ * lattice-query-data.c).  Cheap: no store is read here.
+ */
+static RunData *
+prepare_run(
+	LatticeQueryEngine *self,
+	const gchar        *query,
+	gboolean            with_data,
+	GCancellable       *cancellable,
+	GError            **error
 ){
-	g_autoptr(GTask) task = G_TASK(user_data);
-	RunData *data = g_task_get_task_data(task);
+	LatticeQueryContext *context;
+	RunData *data;
+	GError *local = NULL;
+
+	data = g_new0(RunData, 1);
+	data->query = g_strdup(query);
+	data->started = g_get_monotonic_time();
+	context = with_data && self->app != NULL ? lattice_query_context_new_internal(self->app, cancellable) : NULL;
+	data->run = lattice_query_run_new_internal(context, (guint)config_int(self, "search.max_rows", 50000));
+	data->environment = new_environment(self, data->run);
+	data->prepared = lql_environment_prepare(data->environment, query, NULL, &local);
+	if (data->prepared == NULL)
+	{
+		g_propagate_error(error, query_error(query, local));
+		run_data_free(data);
+		return NULL;
+	}
+	data->executor = lql_executor_new();
+	return data;
+}
+
+/*
+ * execute_in_thread:
+ *
+ * The run's own thread: liblql executes the whole pipeline here (with
+ * a private main context of its own), the sources read the event index
+ * through matrix-glib's index thread and ask the main loop only for
+ * quick copies (members, names).  The main loop never waits for a query.
+ */
+static void
+execute_in_thread(
+	GTask        *task,
+	gpointer      source_object,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	RunData *data = task_data;
 	g_autoptr(LqlTable) table = NULL;
 	g_autofree gchar *warning = NULL;
 	GError *error = NULL;
 
-	table = lql_executor_execute_finish(LQL_EXECUTOR(source), result, &error);
+	table = lql_executor_execute_sync(data->executor, data->prepared, cancellable, &error);
 	if (table == NULL)
 	{
 		g_task_return_error(task, query_error(data->query, error));
@@ -426,32 +476,6 @@ on_executed(
 	                      g_object_unref);
 }
 
-static RunData *
-prepare_run(
-	LatticeQueryEngine *self,
-	const gchar        *query,
-	LqlQuery          **prepared,
-	GError            **error
-){
-	RunData *data;
-	GError *local = NULL;
-
-	data = g_new0(RunData, 1);
-	data->query = g_strdup(query);
-	data->started = g_get_monotonic_time();
-	data->run = lattice_query_run_new_internal(self->app, (guint)config_int(self, "search.max_rows", 50000));
-	data->environment = new_environment(self, data->run);
-	*prepared = lql_environment_prepare(data->environment, query, NULL, &local);
-	if (*prepared == NULL)
-	{
-		g_propagate_error(error, query_error(query, local));
-		run_data_free(data);
-		return NULL;
-	}
-	data->executor = lql_executor_new();
-	return data;
-}
-
 /**
  * lattice_query_engine_run_async:
  * @self: a #LatticeQueryEngine
@@ -460,9 +484,11 @@ prepare_run(
  * @callback: called with the result
  * @user_data: data for @callback
  *
- * Runs a query on the main loop.  Errors are %LATTICE_ERROR_QUERY with a
- * message that points at the problem; a cancelled run gives
- * %G_IO_ERROR_CANCELLED.
+ * Runs a query on a thread of its own; @callback comes on the caller's
+ * thread-default main context.  Call it on the main loop (it copies the
+ * room lists there before the thread starts).  Errors are
+ * %LATTICE_ERROR_QUERY with a message that points at the problem; a
+ * cancelled run gives %G_IO_ERROR_CANCELLED.
  */
 void
 lattice_query_engine_run_async(
@@ -473,7 +499,6 @@ lattice_query_engine_run_async(
 	gpointer             user_data
 ){
 	g_autoptr(GTask) task = NULL;
-	g_autoptr(LqlQuery) prepared = NULL;
 	GError *error = NULL;
 	RunData *data;
 
@@ -482,14 +507,14 @@ lattice_query_engine_run_async(
 
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_query_engine_run_async);
-	data = prepare_run(self, query, &prepared, &error);
+	data = prepare_run(self, query, TRUE, cancellable, &error);
 	if (data == NULL)
 	{
 		g_task_return_error(task, error);
 		return;
 	}
 	g_task_set_task_data(task, data, (GDestroyNotify)run_data_free);
-	lql_executor_execute_async(data->executor, prepared, cancellable, on_executed, g_object_ref(task));
+	g_task_run_in_thread(task, execute_in_thread);
 }
 
 /**
@@ -510,6 +535,22 @@ lattice_query_engine_run_finish(
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+typedef struct
+{
+	GAsyncResult *result;
+} SyncWait;
+
+static void
+on_sync_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SyncWait *wait = user_data;
+
+	wait->result = g_object_ref(result);
+}
+
 /**
  * lattice_query_engine_run_sync:
  * @self: a #LatticeQueryEngine
@@ -518,7 +559,9 @@ lattice_query_engine_run_finish(
  * @error: return location for a #GError
  *
  * Runs a query and waits (for `lattice query` and tests; frontends use
- * lattice_query_engine_run_async()).
+ * lattice_query_engine_run_async()).  The query still runs on its own
+ * thread; this iterates the caller's thread-default main context while
+ * it waits, so the main-loop work the run asks for gets done.
  *
  * Returns: (transfer full) (nullable): the result
  */
@@ -529,28 +572,18 @@ lattice_query_engine_run_sync(
 	GCancellable       *cancellable,
 	GError            **error
 ){
-	g_autoptr(LqlQuery) prepared = NULL;
-	g_autoptr(LqlTable) table = NULL;
-	g_autofree gchar *warning = NULL;
-	GError *local = NULL;
-	RunData *data;
+	g_autoptr(GMainContext) context = NULL;
+	SyncWait wait = { NULL };
 	LatticeQueryResult *result;
 
 	g_return_val_if_fail(LATTICE_IS_QUERY_ENGINE(self), NULL);
 	g_return_val_if_fail(query != NULL, NULL);
-	data = prepare_run(self, query, &prepared, error);
-	if (data == NULL)
-		return NULL;
-	table = lql_executor_execute_sync(data->executor, prepared, cancellable, &local);
-	if (table == NULL)
-	{
-		g_propagate_error(error, query_error(query, local));
-		run_data_free(data);
-		return NULL;
-	}
-	warning = truncated_warning(data->run);
-	result = lattice_query_result_new_internal(table, warning, (g_get_monotonic_time() - data->started) / 1000);
-	run_data_free(data);
+	context = g_main_context_ref_thread_default();
+	lattice_query_engine_run_async(self, query, cancellable, on_sync_done, &wait);
+	while (wait.result == NULL)
+		g_main_context_iteration(context, TRUE);
+	result = lattice_query_engine_run_finish(self, wait.result, error);
+	g_object_unref(wait.result);
 	return result;
 }
 
@@ -571,12 +604,11 @@ lattice_query_engine_check(
 	const gchar        *query,
 	GError            **error
 ){
-	g_autoptr(LqlQuery) prepared = NULL;
 	RunData *data;
 
 	g_return_val_if_fail(LATTICE_IS_QUERY_ENGINE(self), FALSE);
 	g_return_val_if_fail(query != NULL, FALSE);
-	data = prepare_run(self, query, &prepared, error);
+	data = prepare_run(self, query, FALSE, NULL, error);
 	if (data == NULL)
 		return FALSE;
 	run_data_free(data);

@@ -192,7 +192,7 @@ liblql (=deps/libre-query-language=, LQL) runs search queries. Like yaml-glib it
 
 | Submodule | Pinned at | Built | Role |
 |-----------+-----------+-------+------|
-| =deps/matrix-glib= | =v0.11.0= | =make deps=, shared | protocol and E2EE |
+| =deps/matrix-glib= | =v0.12.1= | =make deps=, shared | protocol and E2EE |
 | =deps/orm-glib= | =v0.2.2= | by matrix-glib | SQLCipher store |
 | =deps/yaml-glib= | an untagged master commit | =make deps=, static | config parsing with comments |
 | =deps/libre-query-language= | =v0.24.0= | =make deps= (=static=), static | LQL: the search query language |
@@ -203,11 +203,11 @@ Dependencies are always built release with sanitizers off (=DEP_MAKEFLAGS=), eve
 * Search: the query layer
 
 #+begin_example
-sync / pagination / decryption           ← matrix-glib MatrixTimeline
-        │  matrix_client_index_event()
+sync / pagination / decryption           ← matrix-glib MatrixTimeline (main loop)
+        │  matrix_client_index_event(): queued, handed over when idle
         ▼
-event index (SQLCipher, per account)     ← matrix-glib MatrixStore: index_event / query_index
-        │  matrix_client_query_events(MatrixEventQuery)
+event index (SQLCipher, per account)     ← matrix-glib's index thread, its own connection (WAL)
+        │  matrix_client_query_events_async(MatrixEventQuery): answered on that thread
         ▼
 LatticeQueryContext (src/query/lattice-query-data.c): every signed-in account's rooms, members, index (or the demo)
         │
@@ -215,14 +215,31 @@ LatticeQueryContext (src/query/lattice-query-data.c): every signed-in account's 
 sources: messages, attachments, rooms, members   (src/query/lattice-query-sources.c; pushdown → MatrixEventQuery)
         │
         ▼
-LatticeQueryEngine (LqlEnvironment per run, limits)  → LatticeQueryResult (display cells, jump targets, chart)
+LatticeQueryEngine (LqlEnvironment per run, limits; the run on a thread of its own) → LatticeQueryResult (display cells, jump targets, chart)
         │                                              ▲
         ├── LatticeCommands: search-room / search-all → minibuffer candidates → ::open-event → lattice_app_reveal_event_async()
         ├── LatticeQueryPane (shared state) → GTK dialog / terminal overlay
         └── lattice --query (accounts opened read-only, no network)
 #+end_example
 
-The account side (=src/account/lattice-account.c=) turns indexing on from =search.*=, walks stored history once the first sync runs, backfills =search.backfill_days=, and rebuilds after a switch was turned off. The user documentation is [[file:../search/index.org][docs/search]].
+The account side (=src/account/lattice-account.c=) turns indexing on from =search.*=, walks stored history once the first sync runs, and backfills =search.backfill_days=. A switch turned off purges on matrix-glib's index thread and forgets which rooms were walked, so turning it on again re-indexes them. The user documentation is [[file:../search/index.org][docs/search]].
+
+** Threads: the main loop never waits for search
+
+Nothing of search reads or writes the disk on the main loop, and the main loop never waits for a query:
+
+| Work                                          | Where it runs                                                    |
+|-----------------------------------------------+------------------------------------------------------------------|
+| building an index row from an event           | main loop (cheap: no I/O); queued                                |
+| writing the queue (one transaction), purges   | matrix-glib's index thread, its own SQLCipher connection         |
+| reading stored history for the walk           | the index thread; each chunk is decrypted on the main loop       |
+| parsing and checking a query                  | main loop (=lattice_query_engine_run_async=, microseconds)        |
+| copying the room lists for the run            | main loop, once per run (a few hundred entries)                  |
+| executing the whole LQL pipeline              | the run's own thread (=g_task_run_in_thread=)                    |
+| the event index query (=messages=)            | the index thread, asked through the main loop, answered there     |
+| member lists, display names, =user()=         | copied on the main loop when the run asks, cached for the run   |
+
+The run's thread asks the main loop through =g_main_context_invoke= and waits on a condition variable, looking at the run's cancellable every 50 ms. A cancelled run marks the pending call abandoned and goes on; the main-loop side takes the call's lock, sees the mark and touches nothing (the context may already be freed). The context keeps only weak references (=GWeakRef=) to the app and the clients, so the run's thread never drops the last reference of a main-loop object. =lattice_query_engine_run_sync()= (the command line, tests) runs the same thread and iterates the caller's main context while it waits.
 
 * Public API
 

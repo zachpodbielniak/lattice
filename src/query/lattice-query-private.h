@@ -65,15 +65,33 @@ typedef struct
 } LatticeQueryHit;
 
 /*
+ * LatticeQueryMember:
+ * One member of a room, as copied from the main loop's member list.
+ */
+typedef struct
+{
+	gchar             *user_id;
+	gchar             *name;
+	gint               power;
+	LatticeMembership  membership;
+} LatticeQueryMember;
+
+/*
  * LatticeQueryContext:
- * What one query run reads, gathered once: the rooms of every signed-in
- * account (or the demo), and members as they are asked for.
+ * What one query run reads.  It is made on the main loop (where the app,
+ * the accounts and their models live) and then read by the run's own
+ * thread: the rooms, the own user id and the demo's messages are copied
+ * when it is made; members, names and the event index are asked for
+ * through the main loop (lattice_query_context_* hand the call over and
+ * wait, on the run's thread only), the index itself answering on
+ * matrix-glib's index thread.  The main loop never waits for a query.
  */
 typedef struct _LatticeQueryContext LatticeQueryContext;
 
 G_GNUC_INTERNAL LatticeQueryContext *
 lattice_query_context_new_internal(
-	LatticeApp *app
+	LatticeApp   *app,
+	GCancellable *cancellable
 );
 
 G_GNUC_INTERNAL void
@@ -92,7 +110,7 @@ lattice_query_context_lookup_room_internal(
 	const gchar         *room_id
 );
 
-G_GNUC_INTERNAL GListModel *
+G_GNUC_INTERNAL GPtrArray *
 lattice_query_context_get_members_internal(
 	LatticeQueryContext *self,
 	const gchar         *room_id
@@ -135,23 +153,23 @@ lattice_query_resolve_user_internal(
 /*
  * LatticeQueryRun:
  * What one run shares with its sources and functions (reference
- * counted; the sources and functions hold it): the app, the data context
- * (made when first needed: it reads every room), the row cap, and
- * whether a source was cut short.  Each run has an environment of its
- * own, so runs never share state.
+ * counted; the sources and functions hold it): the data context (made on
+ * the main loop before the run's thread starts; NULL for checking and
+ * completion, which read no data), the row cap, and whether a source was
+ * cut short.  Each run has an environment of its own, so runs never
+ * share state.
  */
 typedef struct
 {
-	LatticeApp          *app;        /* weak: the engine's app outlives its runs */
-	LatticeQueryContext *context;    /* NULL until a source or function needs it */
+	LatticeQueryContext *context;    /* owned; NULL: no data */
 	guint                max_rows;
 	gboolean             truncated;
 } LatticeQueryRun;
 
 G_GNUC_INTERNAL LatticeQueryRun *
 lattice_query_run_new_internal(
-	LatticeApp *app,
-	guint       max_rows
+	LatticeQueryContext *context,
+	guint                max_rows
 );
 
 G_GNUC_INTERNAL LatticeQueryRun *
