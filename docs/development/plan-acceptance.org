@@ -62,6 +62,6 @@ Totals of those runs: lattice 364 test cases passed, 0 failed (46 test programs,
 | README.org, LICENSE (AGPLv3) | both repositories |
 | Version and annotated tag on every landing that changes the build | =git tag= in both repositories (lattice up to v0.20.10, matrix-glib up to v0.10.6) |
 
-* Not covered here
+* Outside the plan
 
-- Running the GTK client by hand on the developer's live display: deliberately not done (the GUI runs only under =tools/lattice-headless.sh=); =make gui-drive= drives it over AT-SPI headless instead.
+- The plan's manual GTK check is "--backend gtk4 logs in to a test account on the local Synapse": done, headless (above). The plan does not ask for a run on the developer's own display, and the project rule is that the GUI runs only under =tools/lattice-headless.sh=, never on the live session; =make gui-drive= additionally clicks through the GTK client over AT-SPI in every release gate.
