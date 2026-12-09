@@ -1282,6 +1282,114 @@ load_discover(
 }
 
 /*
+ * apply_settings:
+ *
+ * @plugin's values from plugins.settings (`id:key=value`), each checked
+ * against its manifest; one that does not fit is a warning and the
+ * default stays.  Before the grants: a site in a setting is part of the
+ * network scope the grant was approved for.
+ */
+static void
+apply_settings(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin
+){
+	g_auto(GStrv) entries = lattice_config_get_string_list(self->config, "plugins.settings");
+	const gchar *id = lattice_plugin_get_id(plugin);
+	gsize id_len = strlen(id);
+	guint i;
+
+	lattice_plugin_clear_settings_internal(plugin);
+	for (i = 0; entries != NULL && entries[i] != NULL; i++)
+	{
+		const gchar *entry = entries[i];
+		const gchar *eq;
+		g_autofree gchar *key = NULL;
+		g_autofree gchar *norm = NULL;
+		g_autoptr(GError) error = NULL;
+
+		if (strncmp(entry, id, id_len) != 0 || entry[id_len] != ':')
+			continue;
+		eq = strchr(entry + id_len + 1, '=');
+		if (eq == NULL)
+		{
+			add_warning(self, "plugins.settings: ignoring \"%s\" (expected plugin-id:key=value)", entry);
+			continue;
+		}
+		key = g_strndup(entry + id_len + 1, (gsize)(eq - entry - id_len - 1));
+		if (!lattice_plugin_check_setting(plugin, key, eq + 1, &norm, &error))
+		{
+			add_warning(self, "plugins.settings: %s: %s; the default is used", id, error->message);
+			continue;
+		}
+		lattice_plugin_set_setting_internal(plugin, key, norm);
+	}
+}
+
+/**
+ * lattice_plugin_manager_set_setting:
+ * @self: a #LatticePluginManager
+ * @plugin_id: a discovered plugin
+ * @key: one of its settings
+ * @value: (nullable): the new value; %NULL goes back to the default
+ * @error: return location for a #GError
+ *
+ * Checks @value against the manifest (lattice_plugin_check_setting()),
+ * keeps it in `plugins.settings` and on the plugin at once.  A setting
+ * that names a site changes the plugin's network scope: the grant then no
+ * longer covers it (lattice_plugin_manager_get_unapproved()) until the
+ * user approves again.  The caller saves the configuration and reloads
+ * the plugins.
+ *
+ * Returns: %TRUE when the value was kept
+ */
+gboolean
+lattice_plugin_manager_set_setting(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	const gchar           *key,
+	const gchar           *value,
+	GError               **error
+){
+	g_auto(GStrv) entries = NULL;
+	g_autoptr(GPtrArray) next = NULL;
+	g_autofree gchar *prefix = NULL;
+	g_autofree gchar *norm = NULL;
+	LatticePlugin *plugin;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	plugin = lattice_plugin_manager_lookup(self, plugin_id);
+	if (plugin == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no plugin \"%s\"", plugin_id != NULL ? plugin_id : "");
+		return FALSE;
+	}
+	if (value != NULL && !lattice_plugin_check_setting(plugin, key, value, &norm, error))
+		return FALSE;
+	if (value == NULL && !lattice_plugin_has_setting(plugin, key))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "%s has no setting \"%s\"", plugin_id,
+		            key != NULL ? key : "");
+		return FALSE;
+	}
+	/* every other entry kept, this one replaced (or dropped) */
+	prefix = g_strdup_printf("%s:%s=", plugin_id, key);
+	entries = lattice_config_get_string_list(self->config, "plugins.settings");
+	next = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; entries != NULL && entries[i] != NULL; i++)
+		if (!g_str_has_prefix(entries[i], prefix))
+			g_ptr_array_add(next, g_strdup(entries[i]));
+	if (norm != NULL)
+		g_ptr_array_add(next, g_strconcat(prefix, norm, NULL));
+	g_ptr_array_add(next, NULL);
+	if (!lattice_config_set_string_list(self->config, "plugins.settings", (const gchar * const *)next->pdata, error))
+		return FALSE;
+	lattice_plugin_set_setting_internal(plugin, key, norm);
+	return TRUE;
+}
+
+/*
  * load_plan:
  *
  * Main loop, no I/O: the discovery warnings recorded, each plugin's state
@@ -1310,6 +1418,8 @@ load_plan(
 		g_autoptr(GError) error = NULL;
 		LoadItem *item;
 
+		/* every plugin's settings, on or off: the page shows them */
+		apply_settings(self, plugin);
 		if (disabled != NULL && g_strv_contains((const gchar * const *)disabled, lattice_plugin_get_id(plugin)))
 		{
 			lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, "listed in plugins.disabled");

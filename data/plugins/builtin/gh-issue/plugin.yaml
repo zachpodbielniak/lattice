@@ -1,0 +1,40 @@
+# gh-issue - /gh owner/repo#12 shows a GitHub issue
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The GitHub API host is yours to fill in: https://api.github.com, or a
+# GitHub Enterprise server's https://github.example.com (its API is under
+# /api/v3).  It is the only site the plugin may reach, and part of the
+# network permission: change it and lattice asks you to approve it again.
+id: "gh-issue"
+name: "GitHub issue"
+version: "1.0.0"
+description: "/gh owner/repo#12 looks the issue up on GitHub and shows it."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "commands"
+  - "network"
+  - "notify"
+hooks:
+  - "command"
+  - "http_response"
+settings:
+  - key: "host"
+    type: "text"
+    label: "GitHub API host"
+    description: "https://api.github.com, or your GitHub Enterprise server as https://host."
+    placeholder: "https://api.github.com"
+    origin: true
+  - key: "detail"
+    type: "choice"
+    label: "Show"
+    description: "How much of the issue the notification shows."
+    choices: ["title", "title and state", "title, state and link"]
+    default: "title and state"
+  - key: "labels"
+    type: "toggle"
+    label: "Include labels"
+    description: "Add the issue's labels to the notification."
+    default: "false"

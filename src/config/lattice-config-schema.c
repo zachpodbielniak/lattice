@@ -219,8 +219,13 @@ static const LatticeConfigOption schema[] = {
 	  "permissions." },
 	{ "plugins.dirs", L, CM, "", NULL, 0, 0, "~/src/my-lattice-plugins",
 	  "Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory." },
-	{ "plugins.disabled", L, CM, "", NULL, 0, 0, "example-plugin",
+	{ "plugins.disabled", L, CM, "", NULL, 0, 0, "shout",
 	  "Plugin ids never to load, even when listed in plugins.enable." },
+	{ "plugins.settings", L, CM, "", NULL, 0, 0, "glab-issue:host=https://gitlab.com",
+	  "Plugin settings as `plugin-id:key=value`, the values the plugins page shows (text boxes, drop-downs, check "
+	  "boxes) for the settings a plugin's manifest declares. A setting that names a site (a host) is part of the "
+	  "plugin's network permission: change it and the plugin asks for your approval again. Use the plugins page "
+	  "rather than writing these by hand." },
 	{ "plugins.grants", L, CM, "", NULL, 0, 0, "reminder:send_messages",
 	  "Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, "
 	  "storage, network, commands, files. network and files reach only the sites and paths the plugin's manifest lists; "

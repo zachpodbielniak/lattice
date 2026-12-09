@@ -60,6 +60,38 @@ lattice_plugin_state_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_PLUGIN_STATE (lattice_plugin_state_get_type ())
 
 /**
+ * LatticePluginSettingType:
+ * @LATTICE_PLUGIN_SETTING_TEXT: a line of text (a text box)
+ * @LATTICE_PLUGIN_SETTING_CHOICE: one of the manifest's choices (a drop-down)
+ * @LATTICE_PLUGIN_SETTING_TOGGLE: on or off, "true" or "false" (a check box)
+ *
+ * What kind of value a plugin setting holds, and so which widget edits
+ * it.  New values are only ever appended.
+ */
+typedef enum
+{
+	LATTICE_PLUGIN_SETTING_TEXT,
+	LATTICE_PLUGIN_SETTING_CHOICE,
+	LATTICE_PLUGIN_SETTING_TOGGLE
+} LatticePluginSettingType;
+
+GType
+lattice_plugin_setting_type_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_PLUGIN_SETTING_TYPE (lattice_plugin_setting_type_get_type ())
+
+/**
+ * LATTICE_PLUGIN_MAX_SETTINGS:
+ * The most settings a manifest may declare.
+ */
+#define LATTICE_PLUGIN_MAX_SETTINGS (16)
+
+/**
+ * LATTICE_PLUGIN_SETTING_MAX_BYTES:
+ * The longest value a text setting takes, in bytes.
+ */
+#define LATTICE_PLUGIN_SETTING_MAX_BYTES (512)
+
+/**
  * LatticePluginHook:
  * @LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED: a message was added to a timeline
  *   (needs `read_messages`); Lua `on_message_received`, Tallow
@@ -205,6 +237,74 @@ gchar *
 lattice_plugin_get_capability_digest(
 	LatticePlugin *self,
 	const gchar   *capability
+);
+
+gchar **
+lattice_plugin_get_setting_keys(
+	LatticePlugin *self
+);
+
+gboolean
+lattice_plugin_has_setting(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+LatticePluginSettingType
+lattice_plugin_get_setting_type(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+const gchar *
+lattice_plugin_get_setting_label(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+const gchar *
+lattice_plugin_get_setting_description(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+const gchar *
+lattice_plugin_get_setting_placeholder(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+const gchar *
+lattice_plugin_get_setting_default(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+gchar **
+lattice_plugin_get_setting_choices(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+gboolean
+lattice_plugin_get_setting_is_origin(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+const gchar *
+lattice_plugin_get_setting(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+gboolean
+lattice_plugin_check_setting(
+	LatticePlugin  *self,
+	const gchar    *key,
+	const gchar    *value,
+	gchar         **normalized,
+	GError        **error
 );
 
 gboolean

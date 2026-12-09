@@ -223,7 +223,7 @@ ci/                          Containerfile (the Fedora CI image) and lattice-ci.
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night), installed to $(DATADIR)/lattice/themes
 data/web/                    the web frontend's static files (htmx.min.js 2.0.4, lattice.js, lattice.css; PROVENANCE.org), compiled in
-data/plugins/examples/       example plugins: hello-lua, hello-tallow, shout
+data/plugins/builtin/        built-in plugins (installed, all off until turned on): the issue lookups, org-capture, reminder, keyword-alert, shout; hello-lua and hello-tallow check that plugins work
 data/stickers/examples/      an example local sticker pack
 data/emoji/                  Unicode emoji-test.txt and gemoji.json with licences and PROVENANCE.org
 tests/test-*.c               GTest suites (picked up automatically)

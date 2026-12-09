@@ -47,6 +47,29 @@ lattice_plugin_state_get_type(void)
 	return (GType)id;
 }
 
+static const GEnumValue setting_type_values[] = {
+	{ LATTICE_PLUGIN_SETTING_TEXT, "LATTICE_PLUGIN_SETTING_TEXT", "text" },
+	{ LATTICE_PLUGIN_SETTING_CHOICE, "LATTICE_PLUGIN_SETTING_CHOICE", "choice" },
+	{ LATTICE_PLUGIN_SETTING_TOGGLE, "LATTICE_PLUGIN_SETTING_TOGGLE", "toggle" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_plugin_setting_type_get_type:
+ *
+ * Returns: the #GType of #LatticePluginSettingType
+ */
+GType
+lattice_plugin_setting_type_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticePluginSettingType"),
+		                                              setting_type_values));
+	return (GType)id;
+}
+
 static const GEnumValue hook_values[] = {
 	{ LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED, "LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED", "message-received" },
 	{ LATTICE_PLUGIN_HOOK_BEFORE_SEND, "LATTICE_PLUGIN_HOOK_BEFORE_SEND", "before-send" },
@@ -194,6 +217,8 @@ struct _LatticePlugin
 	GStrv                 granted;
 	GPtrArray            *file_scopes;     /* LatticePluginFileScope*: the manifest's files: */
 	GStrv                 network_origins; /* the manifest's network: ("https://host[:port]") */
+	GPtrArray            *settings;   /* PluginSetting*: the manifest's settings:, in order */
+	GHashTable           *setting_values; /* key -> value the user set (plugins.settings) */
 	guint                 hooks;      /* bit per LatticePluginHook */
 
 	LatticePluginState    state;
@@ -269,6 +294,8 @@ lattice_plugin_finalize(
 	g_strfreev(self->granted);
 	g_clear_pointer(&self->file_scopes, g_ptr_array_unref);
 	g_strfreev(self->network_origins);
+	g_clear_pointer(&self->settings, g_ptr_array_unref);
+	g_clear_pointer(&self->setting_values, g_hash_table_unref);
 	g_free(self->reason);
 	g_free(self->veto_reason);
 	g_clear_pointer(&self->storage, json_object_unref);
@@ -541,8 +568,412 @@ manifest_list(
 }
 
 static const gchar * const manifest_keys[] = {
-	"id", "name", "version", "description", "runtime", "entry", "capabilities", "hooks", "files", "network", NULL
+	"id", "name", "version", "description", "runtime", "entry", "capabilities", "hooks", "files", "network",
+	"settings", NULL
 };
+
+/* ── settings ────────────────────────────────────────────────────────── */
+
+/* one entry of the manifest's settings: list */
+typedef struct
+{
+	gchar                    *key;
+	LatticePluginSettingType  type;
+	gchar                    *label;
+	gchar                    *description;
+	gchar                    *placeholder;
+	gchar                    *def;          /* (nullable) the default value */
+	GStrv                     choices;      /* CHOICE: the values offered */
+	gboolean                  origin;       /* TEXT: the value is a site the plugin reaches */
+} PluginSetting;
+
+static void
+plugin_setting_free(
+	gpointer data
+){
+	PluginSetting *s = data;
+
+	g_free(s->key);
+	g_free(s->label);
+	g_free(s->description);
+	g_free(s->placeholder);
+	g_free(s->def);
+	g_strfreev(s->choices);
+	g_free(s);
+}
+
+static const gchar * const setting_keys[] = {
+	"key", "type", "label", "description", "placeholder", "default", "choices", "origin", NULL
+};
+
+static PluginSetting *
+find_setting(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	guint i;
+
+	for (i = 0; key != NULL && self->settings != NULL && i < self->settings->len; i++)
+	{
+		PluginSetting *s = g_ptr_array_index(self->settings, i);
+
+		if (strcmp(s->key, key) == 0)
+			return s;
+	}
+	return NULL;
+}
+
+/* a setting key: [a-z0-9_]{1,32} */
+static gboolean
+setting_key_ok(
+	const gchar *key
+){
+	const gchar *p;
+
+	if (key == NULL || *key == '\0' || strlen(key) > 32)
+		return FALSE;
+	for (p = key; *p != '\0'; p++)
+		if (!g_ascii_islower(*p) && !g_ascii_isdigit(*p) && *p != '_')
+			return FALSE;
+	return TRUE;
+}
+
+/*
+ * check_value:
+ *
+ * @value for @s: a toggle "true" or "false"; a choice one of the choices;
+ * text UTF-8 without control characters, at most
+ * LATTICE_PLUGIN_SETTING_MAX_BYTES; an origin setting an https origin
+ * (normalized to "https://host[:port]") or empty (not set).  @normalized
+ * gets the value to keep.
+ */
+static gboolean
+check_value(
+	PluginSetting  *s,
+	const gchar    *value,
+	gchar         **normalized,
+	GError        **error
+){
+	const gchar *p;
+
+	if (value == NULL)
+		value = "";
+	switch (s->type)
+	{
+	case LATTICE_PLUGIN_SETTING_TOGGLE:
+		if (strcmp(value, "true") != 0 && strcmp(value, "false") != 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is on or off (true or false)", s->key);
+			return FALSE;
+		}
+		break;
+	case LATTICE_PLUGIN_SETTING_CHOICE:
+		if (s->choices == NULL || !g_strv_contains((const gchar * const *)s->choices, value))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s must be one of its choices", s->key);
+			return FALSE;
+		}
+		break;
+	case LATTICE_PLUGIN_SETTING_TEXT:
+	default:
+		if (strlen(value) > LATTICE_PLUGIN_SETTING_MAX_BYTES || !g_utf8_validate(value, -1, NULL))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is at most %d bytes of UTF-8 text",
+			            s->key, LATTICE_PLUGIN_SETTING_MAX_BYTES);
+			return FALSE;
+		}
+		for (p = value; *p != '\0'; p = g_utf8_next_char(p))
+		{
+			if (g_unichar_iscntrl(g_utf8_get_char(p)))
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is one line of text", s->key);
+				return FALSE;
+			}
+		}
+		if (s->origin && *value != '\0')
+		{
+			g_autofree gchar *stripped = g_strdup(value);
+			gchar *origin;
+
+			/* a trailing "/" is forgiven: https://host/ is https://host */
+			g_strstrip(stripped);
+			origin = lattice_plugin_origin_from_url(stripped, TRUE);
+			if (origin == NULL)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+				            "%s must be a site as https://host (no path, no user name)", s->key);
+				return FALSE;
+			}
+			if (normalized != NULL)
+				*normalized = origin;
+			else
+				g_free(origin);
+			return TRUE;
+		}
+		break;
+	}
+	if (normalized != NULL)
+		*normalized = g_strdup(value);
+	return TRUE;
+}
+
+/* a scalar member of a settings: entry (NULL when missing) */
+static gboolean
+setting_string(
+	YamlMapping  *map,
+	const gchar  *key,
+	gboolean      required,
+	gsize         max,
+	gchar       **out,
+	const gchar  *where,
+	GError      **error
+){
+	g_autoptr(GError) local = NULL;
+
+	if (manifest_string(map, key, required, max, out, &local))
+		return TRUE;
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: %s", where, local->message);
+	return FALSE;
+}
+
+/*
+ * manifest_settings:
+ *
+ * The manifest's settings: list: at most LATTICE_PLUGIN_MAX_SETTINGS
+ * mappings, each with a unique key, a type (text, choice, toggle), a
+ * label, and optionally a description, placeholder (text), default
+ * (checked like a value), choices (choice: 2 to 16) and origin (text:
+ * the value is a site the network capability reaches).
+ */
+static gboolean
+manifest_settings(
+	LatticePlugin  *self,
+	YamlMapping    *map,
+	GError        **error
+){
+	YamlNode *node;
+	YamlSequence *seq;
+	guint i;
+
+	self->settings = g_ptr_array_new_with_free_func(plugin_setting_free);
+	self->setting_values = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	node = yaml_mapping_get_member(map, "settings");
+	if (node == NULL || yaml_node_get_node_type(node) == YAML_NODE_NULL)
+		return TRUE;
+	if (yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: \"settings\" must be a list");
+		return FALSE;
+	}
+	seq = yaml_node_get_sequence(node);
+	if (yaml_sequence_get_length(seq) > LATTICE_PLUGIN_MAX_SETTINGS)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: at most %d settings",
+		            LATTICE_PLUGIN_MAX_SETTINGS);
+		return FALSE;
+	}
+	for (i = 0; i < yaml_sequence_get_length(seq); i++)
+	{
+		YamlNode *item = yaml_sequence_get_element(seq, i);
+		YamlMapping *entry;
+		PluginSetting *s;
+		g_autofree gchar *type = NULL;
+		g_autofree gchar *origin = NULL;
+		g_autofree gchar *where = g_strdup_printf("entry %u", i + 1);
+		g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func(g_free);
+		guint k;
+
+		if (item == NULL || yaml_node_get_node_type(item) != YAML_NODE_MAPPING)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s is not a mapping", where);
+			return FALSE;
+		}
+		entry = yaml_node_get_mapping(item);
+		for (k = 0; k < yaml_mapping_get_size(entry); k++)
+		{
+			const gchar *key = yaml_mapping_get_key(entry, k);
+
+			if (key == NULL || !g_strv_contains(setting_keys, key))
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: unknown key \"%s\"",
+				            where, key != NULL ? key : "");
+				return FALSE;
+			}
+		}
+		s = g_new0(PluginSetting, 1);
+		g_ptr_array_add(self->settings, s);
+		if (!setting_string(entry, "key", TRUE, 32, &s->key, where, error))
+			return FALSE;
+		if (!setting_key_ok(s->key))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: key \"%s\" must be [a-z0-9_]{1,32}", s->key);
+			return FALSE;
+		}
+		if (find_setting(self, s->key) != s)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: key \"%s\" listed twice",
+			            s->key);
+			return FALSE;
+		}
+		g_free(where);
+		where = g_strdup(s->key);
+		if (!setting_string(entry, "type", TRUE, 16, &type, where, error) ||
+		    !setting_string(entry, "label", TRUE, 128, &s->label, where, error) ||
+		    !setting_string(entry, "description", FALSE, 512, &s->description, where, error) ||
+		    !setting_string(entry, "placeholder", FALSE, 256, &s->placeholder, where, error) ||
+		    !setting_string(entry, "default", FALSE, LATTICE_PLUGIN_SETTING_MAX_BYTES, &s->def, where, error) ||
+		    !setting_string(entry, "origin", FALSE, 8, &origin, where, error) ||
+		    !manifest_list(entry, "choices", choices, error))
+			return FALSE;
+		if (strcmp(type, "text") == 0)
+			s->type = LATTICE_PLUGIN_SETTING_TEXT;
+		else if (strcmp(type, "choice") == 0)
+			s->type = LATTICE_PLUGIN_SETTING_CHOICE;
+		else if (strcmp(type, "toggle") == 0)
+			s->type = LATTICE_PLUGIN_SETTING_TOGGLE;
+		else
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: type \"%s\" (text, choice or toggle)", where, type);
+			return FALSE;
+		}
+		if (origin != NULL && strcmp(origin, "true") != 0 && strcmp(origin, "false") != 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: origin is true or false",
+			            where);
+			return FALSE;
+		}
+		s->origin = g_strcmp0(origin, "true") == 0;
+		if (s->origin && s->type != LATTICE_PLUGIN_SETTING_TEXT)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: only text can be an origin",
+			            where);
+			return FALSE;
+		}
+		if (s->placeholder != NULL && s->type != LATTICE_PLUGIN_SETTING_TEXT)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: only text has a placeholder",
+			            where);
+			return FALSE;
+		}
+		if ((s->type == LATTICE_PLUGIN_SETTING_CHOICE) != (choices->len > 0))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: a choice needs choices: (and only a choice has them)", where);
+			return FALSE;
+		}
+		if (s->type == LATTICE_PLUGIN_SETTING_CHOICE)
+		{
+			if (choices->len < 2 || choices->len > 16)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: 2 to 16 choices", where);
+				return FALSE;
+			}
+			for (k = 0; k < choices->len; k++)
+			{
+				const gchar *c = g_ptr_array_index(choices, k);
+				const gchar *q;
+
+				if (*c == '\0' || strlen(c) > 128 || !g_utf8_validate(c, -1, NULL))
+				{
+					g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+					            "manifest: settings: %s: a choice is 1 to 128 bytes of UTF-8", where);
+					return FALSE;
+				}
+				for (q = c; *q != '\0'; q = g_utf8_next_char(q))
+					if (g_unichar_iscntrl(g_utf8_get_char(q)))
+					{
+						g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+						            "manifest: settings: %s: a choice contains control characters", where);
+						return FALSE;
+					}
+			}
+			g_ptr_array_add(choices, NULL);
+			s->choices = (GStrv)g_ptr_array_free(g_steal_pointer(&choices), FALSE);
+		}
+		/* a toggle defaults to off; a choice to its first choice */
+		if (s->def == NULL && s->type == LATTICE_PLUGIN_SETTING_TOGGLE)
+			s->def = g_strdup("false");
+		if (s->def == NULL && s->type == LATTICE_PLUGIN_SETTING_CHOICE)
+			s->def = g_strdup(s->choices[0]);
+		if (s->def != NULL)
+		{
+			g_autoptr(GError) local = NULL;
+			gchar *norm = NULL;
+
+			if (!check_value(s, s->def, &norm, &local))
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: default: %s", where,
+				            local->message);
+				return FALSE;
+			}
+			g_free(s->def);
+			s->def = norm;
+		}
+	}
+	return TRUE;
+}
+
+/* the sites a setting adds to the network scope: set origin values */
+static void
+add_setting_origins(
+	LatticePlugin *self,
+	GStrvBuilder  *builder,
+	GPtrArray     *seen
+){
+	guint i;
+
+	for (i = 0; self->settings != NULL && i < self->settings->len; i++)
+	{
+		PluginSetting *s = g_ptr_array_index(self->settings, i);
+		const gchar *value;
+
+		if (!s->origin)
+			continue;
+		value = lattice_plugin_get_setting(self, s->key);
+		if (value == NULL || *value == '\0' || g_ptr_array_find_with_equal_func(seen, value, g_str_equal, NULL))
+			continue;
+		g_ptr_array_add(seen, (gpointer)value);
+		g_strv_builder_add(builder, value);
+	}
+}
+
+/* the manifest's network: list and the sites its origin settings hold */
+static gchar **
+effective_origins(
+	LatticePlugin *self
+){
+	g_autoptr(GPtrArray) seen = g_ptr_array_new();
+	GStrvBuilder *builder;
+	gchar **out;
+	guint i;
+
+	builder = g_strv_builder_new();
+	for (i = 0; self->network_origins != NULL && self->network_origins[i] != NULL; i++)
+	{
+		g_ptr_array_add(seen, self->network_origins[i]);
+		g_strv_builder_add(builder, self->network_origins[i]);
+	}
+	add_setting_origins(self, builder, seen);
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/* whether a setting names a site (so the network capability may have
+ * no network: list of its own) */
+static gboolean
+has_origin_setting(
+	LatticePlugin *self
+){
+	guint i;
+
+	for (i = 0; self->settings != NULL && i < self->settings->len; i++)
+		if (((PluginSetting *)g_ptr_array_index(self->settings, i))->origin)
+			return TRUE;
+	return FALSE;
+}
 
 static void
 file_scope_free(
@@ -872,7 +1303,8 @@ parse_manifest(
 
 	/* scoped capabilities: what they reach is declared, and declared
 	 * only with the capability */
-	if (!manifest_files(self, map, error) || !manifest_network(self, map, error))
+	if (!manifest_files(self, map, error) || !manifest_network(self, map, error) ||
+	    !manifest_settings(self, map, error))
 		return FALSE;
 	if (g_strv_contains((const gchar * const *)self->requested, "files") != (self->file_scopes->len > 0))
 	{
@@ -881,11 +1313,11 @@ parse_manifest(
 		return FALSE;
 	}
 	if (g_strv_contains((const gchar * const *)self->requested, "network") !=
-	    (g_strv_length(self->network_origins) > 0))
+	    (g_strv_length(self->network_origins) > 0 || has_origin_setting(self)))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
-		                    "manifest: the network capability needs a network: list of origins "
-		                    "(and a network: list the capability)");
+		                    "manifest: the network capability needs a network: list of origins or an origin "
+		                    "setting (and those need the capability)");
 		return FALSE;
 	}
 
@@ -1193,7 +1625,30 @@ scope_lines(
 	guint i;
 
 	if (g_strcmp0(capability, "network") == 0)
-		return g_strdupv(self->network_origins);
+	{
+		gchar **origins = effective_origins(self);
+		guint k;
+
+		/* an origin setting not filled in yet: said so, reaches nothing */
+		for (k = 0; display && self->settings != NULL && k < self->settings->len; k++)
+		{
+			PluginSetting *s = g_ptr_array_index(self->settings, k);
+			const gchar *value = s->origin ? lattice_plugin_get_setting(self, s->key) : "-";
+
+			if (value == NULL || *value == '\0')
+			{
+				GStrvBuilder *more = g_strv_builder_new();
+
+				g_strv_builder_addv(more, (const gchar **)origins);
+				g_strv_builder_take(more, g_strdup_printf("(%s: not set yet; it reaches nothing until you set it)",
+				                                          s->label));
+				g_strfreev(origins);
+				origins = g_strv_builder_end(more);
+				g_strv_builder_unref(more);
+			}
+		}
+		return origins;
+	}
 	if (g_strcmp0(capability, "files") != 0)
 		return NULL;
 	builder = g_strv_builder_new();
@@ -1270,6 +1725,272 @@ lattice_plugin_get_capability_digest(
 	return sum;
 }
 
+/**
+ * lattice_plugin_get_setting_keys:
+ * @self: a #LatticePlugin
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the keys of the
+ *   manifest's settings, in its order
+ */
+gchar **
+lattice_plugin_get_setting_keys(
+	LatticePlugin *self
+){
+	GStrvBuilder *builder;
+	gchar **out;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	builder = g_strv_builder_new();
+	for (i = 0; self->settings != NULL && i < self->settings->len; i++)
+		g_strv_builder_add(builder, ((PluginSetting *)g_ptr_array_index(self->settings, i))->key);
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/**
+ * lattice_plugin_has_setting:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: whether the manifest declares @key
+ */
+gboolean
+lattice_plugin_has_setting(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), FALSE);
+	return find_setting(self, key) != NULL;
+}
+
+/**
+ * lattice_plugin_get_setting_type:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: what the setting holds (text for an unknown key)
+ */
+LatticePluginSettingType
+lattice_plugin_get_setting_type(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), LATTICE_PLUGIN_SETTING_TEXT);
+	s = find_setting(self, key);
+	return s != NULL ? s->type : LATTICE_PLUGIN_SETTING_TEXT;
+}
+
+/**
+ * lattice_plugin_get_setting_label:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: (transfer none) (nullable): the label the manifest gives it
+ */
+const gchar *
+lattice_plugin_get_setting_label(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	s = find_setting(self, key);
+	return s != NULL ? s->label : NULL;
+}
+
+/**
+ * lattice_plugin_get_setting_description:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: (transfer none) (nullable): what the setting is for
+ */
+const gchar *
+lattice_plugin_get_setting_description(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	s = find_setting(self, key);
+	return s != NULL ? s->description : NULL;
+}
+
+/**
+ * lattice_plugin_get_setting_placeholder:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: (transfer none) (nullable): an example a text box shows while
+ *   empty
+ */
+const gchar *
+lattice_plugin_get_setting_placeholder(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	s = find_setting(self, key);
+	return s != NULL ? s->placeholder : NULL;
+}
+
+/**
+ * lattice_plugin_get_setting_default:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: (transfer none) (nullable): the value used until the user
+ *   sets one (toggles default to "false", choices to their first choice)
+ */
+const gchar *
+lattice_plugin_get_setting_default(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	s = find_setting(self, key);
+	return s != NULL ? s->def : NULL;
+}
+
+/**
+ * lattice_plugin_get_setting_choices:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: (transfer full) (nullable) (array zero-terminated=1): a choice
+ *   setting's values, in order
+ */
+gchar **
+lattice_plugin_get_setting_choices(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	s = find_setting(self, key);
+	return s != NULL ? g_strdupv(s->choices) : NULL;
+}
+
+/**
+ * lattice_plugin_get_setting_is_origin:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: whether the value is a site the network capability reaches
+ *   (changing it changes what the user approves)
+ */
+gboolean
+lattice_plugin_get_setting_is_origin(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), FALSE);
+	s = find_setting(self, key);
+	return s != NULL && s->origin;
+}
+
+/**
+ * lattice_plugin_get_setting:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: (transfer none) (nullable): the value the user set
+ *   (`plugins.settings`), else the default; %NULL for neither or an
+ *   unknown key
+ */
+const gchar *
+lattice_plugin_get_setting(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+	const gchar *value;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	s = find_setting(self, key);
+	if (s == NULL)
+		return NULL;
+	value = self->setting_values != NULL ? g_hash_table_lookup(self->setting_values, key) : NULL;
+	return value != NULL ? value : s->def;
+}
+
+/**
+ * lattice_plugin_check_setting:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ * @value: (nullable): a value for it (%NULL: the empty value)
+ * @normalized: (out) (optional) (transfer full): the value to keep (an
+ *   origin as "https://host[:port]")
+ * @error: return location for a #GError
+ *
+ * Whether @value fits the setting: a toggle "true" or "false", a choice
+ * one of its choices, text one line of UTF-8 of at most
+ * %LATTICE_PLUGIN_SETTING_MAX_BYTES (an origin setting: an https site, or
+ * empty).  %LATTICE_ERROR_NOT_FOUND for an unknown key,
+ * %LATTICE_ERROR_INVALID otherwise.
+ *
+ * Returns: %TRUE when it fits
+ */
+gboolean
+lattice_plugin_check_setting(
+	LatticePlugin  *self,
+	const gchar    *key,
+	const gchar    *value,
+	gchar         **normalized,
+	GError        **error
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), FALSE);
+	if (normalized != NULL)
+		*normalized = NULL;
+	s = find_setting(self, key);
+	if (s == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "%s has no setting \"%s\"", self->id,
+		            key != NULL ? key : "");
+		return FALSE;
+	}
+	return check_value(s, value, normalized, error);
+}
+
+/* The user's value of @key (checked by the caller); NULL forgets it. */
+void
+lattice_plugin_set_setting_internal(
+	LatticePlugin *self,
+	const gchar   *key,
+	const gchar   *value
+){
+	if (self->setting_values == NULL || find_setting(self, key) == NULL)
+		return;
+	if (value == NULL)
+		g_hash_table_remove(self->setting_values, key);
+	else
+		g_hash_table_replace(self->setting_values, g_strdup(key), g_strdup(value));
+}
+
+/* Forgets every value the user set (they come again from plugins.settings). */
+void
+lattice_plugin_clear_settings_internal(
+	LatticePlugin *self
+){
+	if (self->setting_values != NULL)
+		g_hash_table_remove_all(self->setting_values);
+}
+
 /* The files: scopes (LatticePluginFileScope*), for the host functions. */
 GPtrArray *
 lattice_plugin_get_file_scopes_internal(
@@ -1285,9 +2006,13 @@ lattice_plugin_network_allows_internal(
 	const gchar   *url
 ){
 	g_autofree gchar *origin = lattice_plugin_origin_from_url(url, FALSE);
+	g_auto(GStrv) origins = NULL;
 
-	return origin != NULL && self->network_origins != NULL &&
-	       g_strv_contains((const gchar * const *)self->network_origins, origin);
+	if (origin == NULL)
+		return FALSE;
+	/* the manifest's sites and those its origin settings hold now */
+	origins = effective_origins(self);
+	return g_strv_contains((const gchar * const *)origins, origin);
 }
 
 /**

@@ -4,8 +4,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Timers need no capability (only the timer hook); the notification does.
-# storage keeps the count of reminders set, as an example of the
-# plugin's private store.
+# storage keeps the count of reminders set, in the plugin's private
+# store.
 id: "reminder"
 name: "Reminder"
 version: "1.0.0"

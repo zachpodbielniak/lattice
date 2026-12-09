@@ -53,6 +53,26 @@ lattice_plugin_get_manager(
 );
 
 G_GNUC_INTERNAL void
+lattice_plugin_set_setting_internal(
+	LatticePlugin *self,
+	const gchar   *key,
+	const gchar   *value
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_clear_settings_internal(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_setting(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	gchar         **value,
+	GError        **error
+);
+
+G_GNUC_INTERNAL void
 lattice_plugin_set_storage_internal(
 	LatticePlugin *self,
 	JsonObject    *store,

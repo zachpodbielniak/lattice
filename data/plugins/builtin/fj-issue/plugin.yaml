@@ -1,0 +1,39 @@
+# fj-issue - /fj owner/repo#12 shows a Forgejo (or Gitea) issue
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# The Forgejo host is yours to fill in (https://codeberg.org, or your own
+# instance).  It is the only site the plugin may reach, and part of the
+# network permission: change it and lattice asks you to approve it again.
+id: "fj-issue"
+name: "Forgejo issue"
+version: "1.0.0"
+description: "/fj owner/repo#12 looks the issue up on your Forgejo (or Gitea) and shows it."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "commands"
+  - "network"
+  - "notify"
+hooks:
+  - "command"
+  - "http_response"
+settings:
+  - key: "host"
+    type: "text"
+    label: "Forgejo host"
+    description: "The Forgejo or Gitea the issues live on, as https://host (https://codeberg.org, or your own)."
+    placeholder: "https://codeberg.org"
+    origin: true
+  - key: "detail"
+    type: "choice"
+    label: "Show"
+    description: "How much of the issue the notification shows."
+    choices: ["title", "title and state", "title, state and link"]
+    default: "title and state"
+  - key: "labels"
+    type: "toggle"
+    label: "Include labels"
+    description: "Add the issue's labels to the notification."
+    default: "false"

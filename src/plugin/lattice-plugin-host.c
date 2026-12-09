@@ -581,6 +581,29 @@ lattice_plugin_host_storage_set(
 }
 
 /*
+ * lattice.setting(key) -> string or nil: the plugin's own setting (what
+ * the user set on the plugins page, else the manifest's default); no
+ * capability, since it is the plugin's own configuration.  Toggles are
+ * "true" or "false".  An unknown key or a setting with no value is nil.
+ */
+gboolean
+lattice_plugin_host_setting(
+	LatticePlugin  *plugin,
+	const gchar    *key,
+	gchar         **value,
+	GError        **error
+){
+	*value = NULL;
+	if (key == NULL || !g_utf8_validate(key, -1, NULL) || strlen(key) > 32)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.setting: a setting key");
+		return FALSE;
+	}
+	*value = g_strdup(lattice_plugin_get_setting(plugin, key));
+	return TRUE;
+}
+
+/*
  * lattice.config_get(key) -> string or nil: needs no capability, but only
  * `ui.*` options are readable (appearance, never accounts, paths or
  * security settings).  Lists come back comma-separated.

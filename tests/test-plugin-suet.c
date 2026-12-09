@@ -401,11 +401,11 @@ test_before_send(void)
 	g_assert_cmpstr(reason, ==, "filter: stopped by tallow");
 }
 
-/* the shipped hello-tallow example */
+/* the built-in hello-tallow */
 static void
-test_example(void)
+test_builtin(void)
 {
-	g_autofree gchar *examples = NULL;
+	g_autofree gchar *builtin = NULL;
 	g_autoptr(LatticePluginManager) manager = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *out = NULL;
@@ -413,8 +413,8 @@ test_example(void)
 
 	if (!have_suet())
 		return;
-	examples = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "examples", NULL);
-	manager = test_manager(examples, grants, 0, 0);
+	builtin = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "builtin", NULL);
+	manager = test_manager(builtin, grants, 0, 0);
 	expect_state(manager, "hello-tallow", LATTICE_PLUGIN_STATE_LOADED);
 	out = run_command(manager, "/hello-tallow", &error);
 	g_assert_no_error(error);
@@ -423,6 +423,43 @@ test_example(void)
 	out = run_command(manager, "/hello-tallow suet", &error);
 	g_assert_cmpstr(out, ==, "Hello, suet!");
 	g_assert_nonnull(strstr(lattice_suet_runtime_get_host_module_source(), "module lattice;"));
+}
+
+/* settings: setting() reads the plugin's own values, no capability */
+static void
+test_settings(void)
+{
+	g_autofree gchar *root = NULL;
+	g_autofree gchar *a = NULL;
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	const gchar *grants[] = { "conf:commands", NULL };
+
+	if (!have_suet())
+		return;
+	root = test_plugin_root("suet-settings");
+	a = write_plugin_extra(root, "conf", "tallow", "[\"commands\"]", "[\"command\"]",
+	                       "settings:\n"
+	                       "  - key: \"greeting\"\n    type: \"text\"\n    label: \"Greeting\"\n"
+	                       "  - key: \"loud\"\n    type: \"toggle\"\n    label: \"Loud\"\n",
+	                       "import lattice;\n"
+	                       "fn plugin_register() {\n\tregister_command(\"get\", \"x\");\n}\n"
+	                       "fn on_command(ev: Event) -> own ?str {\n"
+	                       "\treturn some (setting(ev.args) ?? \"unset\").dup();\n}\n");
+	manager = test_manager(root, grants, 0, 0);
+	expect_state(manager, "conf", LATTICE_PLUGIN_STATE_LOADED);
+	out = run_command(manager, "/get loud", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "false");
+	g_clear_pointer(&out, g_free);
+	out = run_command(manager, "/get greeting", &error);
+	g_assert_cmpstr(out, ==, "unset");
+	g_clear_pointer(&out, g_free);
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "conf", "greeting", "moin", &error));
+	lattice_plugin_manager_reload(manager);
+	out = run_command(manager, "/get greeting", &error);
+	g_assert_cmpstr(out, ==, "moin");
 }
 
 int
@@ -436,8 +473,9 @@ main(
 	g_test_add_func("/plugin/suet/step-limit", test_step_limit);
 	g_test_add_func("/plugin/suet/memory-limit", test_memory_limit);
 	g_test_add_func("/plugin/suet/host-functions", test_host_functions);
+	g_test_add_func("/plugin/suet/settings", test_settings);
 	g_test_add_func("/plugin/suet/load-checks", test_load_checks);
 	g_test_add_func("/plugin/suet/before-send", test_before_send);
-	g_test_add_func("/plugin/suet/example", test_example);
+	g_test_add_func("/plugin/suet/builtin", test_builtin);
 	return g_test_run();
 }

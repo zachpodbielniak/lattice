@@ -494,10 +494,224 @@ test_files(void)
 	unlink(link);
 }
 
-/* ── the shipped examples, approved the way the frontends do ─────────── */
+/* ── the built-in plugins, approved the way the frontends do ─────────── */
+
+/*
+ * Settings: the manifest declares them (a text box, a drop-down, a check
+ * box); values are checked against it, kept in plugins.settings and read
+ * by the plugin with lattice.setting(); a setting that names a site is
+ * part of the network permission, so changing it takes the grant away
+ * until the user approves the new site.
+ */
+static void
+test_settings(void)
+{
+	g_autofree gchar *root = test_plugin_root("settings");
+	static const gchar *extra =
+		"settings:\n"
+		"  - key: \"host\"\n"
+		"    type: \"text\"\n"
+		"    label: \"Host\"\n"
+		"    placeholder: \"https://example.org\"\n"
+		"    origin: true\n"
+		"  - key: \"style\"\n"
+		"    type: \"choice\"\n"
+		"    label: \"Style\"\n"
+		"    choices: [\"short\", \"long\"]\n"
+		"  - key: \"loud\"\n"
+		"    type: \"toggle\"\n"
+		"    label: \"Loud\"\n"
+		"    default: \"true\"\n"
+		"  - key: \"name\"\n"
+		"    type: \"text\"\n"
+		"    label: \"Name\"\n";
+	g_autofree gchar *a = write_plugin_extra(root, "cfg", "lua", "[\"commands\", \"network\"]",
+		"[\"command\", \"http_response\"]", extra,
+		"lattice.register_command('get', 'x')\n"
+		"lattice.register_command('fetch', 'x')\n"
+		"function on_command(ev)\n"
+		"  if ev.command == 'fetch' then return tostring(lattice.http_get(ev.args)) end\n"
+		"  return tostring(lattice.setting(ev.args))\n"
+		"end\n"
+		"function on_http_response(ev) end\n");
+	g_autoptr(LatticePluginManager) manager = bare_manager(root);
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) keys = NULL;
+	g_auto(GStrv) scope = NULL;
+	g_auto(GStrv) choices = NULL;
+	g_auto(GStrv) entries = NULL;
+	g_autofree gchar *out = NULL;
+	LatticePlugin *plugin;
+
+	/* no network in tests: a proxy that refuses */
+	g_assert_true(lattice_config_set_string(lattice_plugin_manager_get_config(manager), "matrix.proxy",
+	                                        "http://127.0.0.1:1", NULL));
+	plugin = lattice_plugin_manager_lookup(manager, "cfg");
+	g_assert_nonnull(plugin);
+	keys = lattice_plugin_get_setting_keys(plugin);
+	g_assert_cmpuint(g_strv_length(keys), ==, 4);
+	g_assert_cmpstr(keys[0], ==, "host");
+	g_assert_cmpint(lattice_plugin_get_setting_type(plugin, "style"), ==, LATTICE_PLUGIN_SETTING_CHOICE);
+	g_assert_cmpint(lattice_plugin_get_setting_type(plugin, "loud"), ==, LATTICE_PLUGIN_SETTING_TOGGLE);
+	g_assert_true(lattice_plugin_get_setting_is_origin(plugin, "host"));
+	g_assert_false(lattice_plugin_get_setting_is_origin(plugin, "name"));
+	choices = lattice_plugin_get_setting_choices(plugin, "style");
+	g_assert_cmpstr(choices[1], ==, "long");
+	/* defaults: the first choice, the toggle's own, nothing for text */
+	g_assert_cmpstr(lattice_plugin_get_setting(plugin, "style"), ==, "short");
+	g_assert_cmpstr(lattice_plugin_get_setting(plugin, "loud"), ==, "true");
+	g_assert_null(lattice_plugin_get_setting(plugin, "host"));
+	g_assert_cmpstr(lattice_plugin_get_setting_placeholder(plugin, "host"), ==, "https://example.org");
+
+	/* no host yet: the network permission reaches nothing, and says so */
+	scope = lattice_plugin_get_capability_scope(plugin, "network");
+	g_assert_cmpuint(g_strv_length(scope), ==, 1);
+	g_assert_nonnull(strstr(scope[0], "not set yet"));
+	g_clear_pointer(&scope, g_strfreev);
+
+	/* values are checked against the manifest */
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "style", "medium", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "loud", "yes", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "host", "http://plain.example", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "host", "https://user@x.example", &error));
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "host", "https://x.example/path", &error));
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "name", "two\nlines", &error));
+	g_clear_error(&error);
+	g_assert_false(lattice_plugin_manager_set_setting(manager, "cfg", "nope", "x", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* kept, normalized, and in the configuration */
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "cfg", "host", "https://Git.Example.org/", &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "cfg", "style", "long", &error));
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "cfg", "loud", "false", &error));
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "cfg", "name", "Zach", &error));
+	g_assert_cmpstr(lattice_plugin_get_setting(plugin, "host"), ==, "https://git.example.org");
+	entries = lattice_config_get_string_list(lattice_plugin_manager_get_config(manager), "plugins.settings");
+	g_assert_true(g_strv_contains((const gchar * const *)entries, "cfg:host=https://git.example.org"));
+	g_assert_true(g_strv_contains((const gchar * const *)entries, "cfg:style=long"));
+	scope = lattice_plugin_get_capability_scope(plugin, "network");
+	g_assert_cmpstr(scope[0], ==, "https://git.example.org");
+	g_clear_pointer(&scope, g_strfreev);
+
+	/* approved: the plugin reads them, and may reach that site only */
+	approve(manager, "cfg");
+	expect_state(manager, "cfg", LATTICE_PLUGIN_STATE_LOADED);
+	plugin = lattice_plugin_manager_lookup(manager, "cfg");
+	g_assert_cmpstr(lattice_plugin_get_setting(plugin, "style"), ==, "long");
+	out = run_command(manager, "/get host", &error);
+	g_assert_cmpstr(out, ==, "https://git.example.org");
+	g_clear_pointer(&out, g_free);
+	out = run_command(manager, "/get loud", &error);
+	g_assert_cmpstr(out, ==, "false");
+	g_clear_pointer(&out, g_free);
+	out = run_command(manager, "/get nope", &error);
+	g_assert_cmpstr(out, ==, "nil");
+	g_clear_pointer(&out, g_free);
+	out = run_command(manager, "/fetch https://elsewhere.example/x", &error);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_clear_pointer(&out, g_free);
+	g_assert_true(lattice_plugin_manager_is_granted(manager, "cfg", "network"));
+
+	/* a new host is a new site: the grant no longer covers it */
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "cfg", "host", "https://other.example", &error));
+	g_assert_false(lattice_plugin_manager_is_granted(manager, "cfg", "network"));
+	{
+		g_auto(GStrv) unapproved = lattice_plugin_manager_get_unapproved(manager, plugin);
+
+		g_assert_true(g_strv_contains((const gchar * const *)unapproved, "network"));
+	}
+	lattice_plugin_manager_reload(manager);
+	out = run_command(manager, "/fetch https://other.example/x", &error);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_clear_pointer(&out, g_free);
+	/* approved again: reachable */
+	approve(manager, "cfg");
+	out = run_command(manager, "/fetch https://other.example/x", &error);
+	g_assert_no_error(error);
+	g_clear_pointer(&out, g_free);
+
+	/* back to the default; a value the manifest no longer accepts is a
+	 * warning and the default is used */
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "cfg", "style", NULL, &error));
+	g_assert_cmpstr(lattice_plugin_get_setting(lattice_plugin_manager_lookup(manager, "cfg"), "style"), ==, "short");
+	{
+		const gchar *bad[] = { "cfg:style=medium", "cfg:broken", NULL };
+		g_auto(GStrv) warnings = NULL;
+		guint i;
+		gboolean saw = FALSE;
+
+		g_assert_true(lattice_config_set_string_list(lattice_plugin_manager_get_config(manager), "plugins.settings",
+		                                             bad, &error));
+		lattice_plugin_manager_reload(manager);
+		g_assert_cmpstr(lattice_plugin_get_setting(lattice_plugin_manager_lookup(manager, "cfg"), "style"), ==,
+		                "short");
+		warnings = lattice_plugin_manager_get_warnings(manager);
+		for (i = 0; warnings[i] != NULL; i++)
+			saw = saw || strstr(warnings[i], "plugins.settings") != NULL;
+		g_assert_true(saw);
+	}
+}
+
+/* manifests with broken settings are refused, each for its reason */
+static void
+test_settings_manifest(void)
+{
+	g_autofree gchar *root = test_plugin_root("settings-bad");
+	static const struct
+	{
+		const gchar *id;
+		const gchar *caps;
+		const gchar *extra;
+		const gchar *why;
+	} cases[] = {
+		{ "s-type", "[]", "settings:\n  - key: \"a\"\n    type: \"slider\"\n    label: \"A\"\n", "text, choice or toggle" },
+		{ "s-key", "[]", "settings:\n  - key: \"Bad-Key\"\n    type: \"text\"\n    label: \"A\"\n", "[a-z0-9_]" },
+		{ "s-twice", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
+		  "  - key: \"a\"\n    type: \"text\"\n    label: \"B\"\n", "twice" },
+		{ "s-nolabel", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n", "label" },
+		{ "s-unknown", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n    secret: \"x\"\n",
+		  "unknown key" },
+		{ "s-nochoices", "[]", "settings:\n  - key: \"a\"\n    type: \"choice\"\n    label: \"A\"\n", "choices" },
+		{ "s-onechoice", "[]", "settings:\n  - key: \"a\"\n    type: \"choice\"\n    label: \"A\"\n"
+		  "    choices: [\"x\"]\n", "2 to 16" },
+		{ "s-baddefault", "[]", "settings:\n  - key: \"a\"\n    type: \"toggle\"\n    label: \"A\"\n"
+		  "    default: \"maybe\"\n", "default" },
+		{ "s-origin-choice", "[\"network\"]", "settings:\n  - key: \"a\"\n    type: \"choice\"\n    label: \"A\"\n"
+		  "    choices: [\"x\", \"y\"]\n    origin: true\n", "only text" },
+		{ "s-origin-nocap", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n    origin: true\n",
+		  "network" },
+		{ "s-baddefault-origin", "[\"network\"]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
+		  "    origin: true\n    default: \"http://x\"\n", "default" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *dir = write_plugin_extra(root, cases[i].id, "lua", cases[i].caps, "[]", cases[i].extra,
+		                                           "x = 1\n");
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticePlugin) plugin = lattice_plugin_new_from_dir(dir, &error);
+
+		if (plugin != NULL || error == NULL || strstr(error->message, cases[i].why) == NULL)
+			g_error("%s: expected a refusal mentioning \"%s\", got %s", cases[i].id, cases[i].why,
+			        error != NULL ? error->message : "a plugin");
+	}
+}
 
 static void
-on_examples_loaded(
+on_builtin_loaded(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
@@ -510,9 +724,9 @@ on_examples_loaded(
 }
 
 static void
-test_examples(void)
+test_builtin(void)
 {
-	g_autofree gchar *examples = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "examples", NULL);
+	g_autofree gchar *builtin = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "builtin", NULL);
 	g_autofree gchar *inbox = g_build_filename(g_get_home_dir(), "Documents", "notes", "00_inbox", NULL);
 	g_autofree gchar *captured = NULL;
 	g_autofree gchar *out = NULL;
@@ -535,7 +749,7 @@ test_examples(void)
 		g_test_skip("no Lua runtime");
 		return;
 	}
-	manager = bare_manager(examples);
+	manager = bare_manager(builtin);
 	g_assert_true(lattice_config_set_string(lattice_plugin_manager_get_config(manager), "matrix.proxy",
 	                                        "http://127.0.0.1:1", NULL));
 	g_signal_connect(manager, "notification", G_CALLBACK(on_notify), notes);
@@ -550,19 +764,33 @@ test_examples(void)
 		if (g_strcmp0(lattice_plugin_get_runtime(plugin), "tallow") == 0 &&
 		    !lattice_plugin_runtime_is_supported("tallow"))
 			continue;
+		/* the issue plugins: their host is the user's to fill in, before
+		 * the approval (the site is part of what is approved) */
+		if (g_str_has_suffix(lattice_plugin_get_id(plugin), "-issue"))
+		{
+			const gchar *host = g_strcmp0(lattice_plugin_get_id(plugin), "glab-issue") == 0 ? "https://gitlab.com"
+			                  : g_strcmp0(lattice_plugin_get_id(plugin), "gh-issue") == 0 ? "https://api.github.com/"
+			                  : "https://codeberg.org";
+
+			g_assert_true(lattice_plugin_manager_set_setting(manager, lattice_plugin_get_id(plugin), "host", host,
+			                                                 &error));
+			g_assert_no_error(error);
+		}
 		g_assert_true(lattice_plugin_manager_approve(manager, plugin, &error));
 		g_assert_no_error(error);
 	}
 	/* the way the frontends load them: read and compiled (Lua and Tallow)
 	 * on a worker thread, registered on the main loop */
-	lattice_plugin_manager_load_all_async(manager, NULL, on_examples_loaded, &loaded);
+	lattice_plugin_manager_load_all_async(manager, NULL, on_builtin_loaded, &loaded);
 	g_assert_false(lattice_plugin_manager_is_loaded(manager));
 	while (!loaded)
 		g_main_context_iteration(NULL, TRUE);
 	g_assert_true(lattice_plugin_manager_is_loaded(manager));
 	expect_state(manager, "reminder", LATTICE_PLUGIN_STATE_LOADED);
 	expect_state(manager, "org-capture", LATTICE_PLUGIN_STATE_LOADED);
-	expect_state(manager, "gitlab-issue", LATTICE_PLUGIN_STATE_LOADED);
+	expect_state(manager, "glab-issue", LATTICE_PLUGIN_STATE_LOADED);
+	expect_state(manager, "gh-issue", LATTICE_PLUGIN_STATE_LOADED);
+	expect_state(manager, "fj-issue", LATTICE_PLUGIN_STATE_LOADED);
 
 	/* reminder */
 	out = run_command(manager, "/remind 1s stretch", &error);
@@ -588,12 +816,31 @@ test_examples(void)
 		g_assert_true(g_str_has_prefix(captured, "* TODO buy tallow\n  ["));
 	}
 
-	/* gitlab-issue: the request goes out (through the closed proxy: 0) */
-	out = run_command(manager, "/issue lattice/lattice#7", &error);
+	/* the issue plugins: each request goes to the host set (through the
+	 * closed proxy: 0); the network permission is exactly that site */
+	{
+		g_auto(GStrv) scope = lattice_plugin_get_capability_scope(lattice_plugin_manager_lookup(manager, "gh-issue"),
+		                                                          "network");
+
+		g_assert_cmpuint(g_strv_length(scope), ==, 1);
+		g_assert_cmpstr(scope[0], ==, "https://api.github.com");
+	}
+	out = run_command(manager, "/glab lattice/lattice#7", &error);
 	g_assert_no_error(error);
 	g_assert_cmpstr(out, ==, "Looking up lattice/lattice#7 ...");
 	g_clear_pointer(&out, g_free);
-	g_assert_nonnull(wait_note(notes, "gitlab-issue|lattice/lattice#7|not found (HTTP 0)", 30));
+	g_assert_nonnull(wait_note(notes, "glab-issue|lattice/lattice#7|not found (HTTP 0)", 30));
+	out = run_command(manager, "/gh owner/repo#7", &error);
+	g_assert_cmpstr(out, ==, "Looking up owner/repo#7 ...");
+	g_clear_pointer(&out, g_free);
+	g_assert_nonnull(wait_note(notes, "gh-issue|owner/repo#7|not found (HTTP 0)", 30));
+	out = run_command(manager, "/fj owner/repo#7", &error);
+	g_assert_cmpstr(out, ==, "Looking up owner/repo#7 ...");
+	g_clear_pointer(&out, g_free);
+	g_assert_nonnull(wait_note(notes, "fj-issue|owner/repo#7|not found (HTTP 0)", 30));
+	out = run_command(manager, "/fj nonsense", &error);
+	g_assert_cmpstr(out, ==, "Usage: /fj owner/repo#12");
+	g_clear_pointer(&out, g_free);
 
 	/* keyword-alert (Tallow) */
 	if (lattice_plugin_runtime_is_supported("tallow"))
@@ -624,6 +871,8 @@ main(
 	g_test_add_func("/plugin/permissions/manifest-scopes", test_manifest_scopes);
 	g_test_add_func("/plugin/permissions/scope-change", test_scope_change);
 	g_test_add_func("/plugin/permissions/files", test_files);
-	g_test_add_func("/plugin/permissions/examples", test_examples);
+	g_test_add_func("/plugin/permissions/settings", test_settings);
+	g_test_add_func("/plugin/permissions/settings-manifest", test_settings_manifest);
+	g_test_add_func("/plugin/permissions/builtin", test_builtin);
 	return g_test_run();
 }

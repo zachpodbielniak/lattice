@@ -239,6 +239,25 @@ host_storage_delete(
 }
 
 static gboolean
+host_setting(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gchar *value = NULL;
+
+	(void)vm;
+	if (!lattice_plugin_host_setting(self->plugin, arg_string(args, n_args, 0), &value, error))
+		return FALSE;
+	set_optional_string(result, value);
+	return TRUE;
+}
+
+static gboolean
 host_config_get(
 	TallowSuet    *vm,
 	const GValue  *args,
@@ -405,6 +424,7 @@ static const struct
 	{ "lattice_tlw_storage_set", host_storage_set },
 	{ "lattice_tlw_storage_delete", host_storage_delete },
 	{ "lattice_tlw_config_get", host_config_get },
+	{ "lattice_tlw_setting", host_setting },
 	{ "lattice_tlw_veto", host_veto },
 	{ "lattice_tlw_set_timer", host_set_timer },
 	{ "lattice_tlw_cancel_timer", host_cancel_timer },

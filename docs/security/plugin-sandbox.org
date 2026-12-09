@@ -14,6 +14,8 @@ Nothing, until the user turns the plugin on: an installed plugin is discovered a
 
 =files= and =network= reach outside lattice, so they are scoped: the manifest lists the folders (with =read= or =write=) and the https origins, the consent dialog shows them, and the grant records a fingerprint of the list (=id:files@<16 hex digits of a SHA-256>=). A plugin whose new version lists more or other folders or sites loses the capability until the user approves again; a grant without the fingerprint does not count.
 
+A plugin's settings (=lattice.setting()=) need no capability: they are its own configuration, set by the user on the plugins page and checked against the manifest. A setting that names a site is part of the =network= scope, never a way around it.
+
 Never reachable, whatever is granted: tokens, passwords, keys, the store or its key, the config file (=config_get= reads =ui.*= only), other plugins' storage (one file per validated id), any file outside the approved folders, lattice's own folders (configuration, data, state, cache, plugin directories, the system data directory) even inside an approved folder, any site outside the approved origins, processes, the environment, FFI, GIR.
 
 ** LuaJIT
@@ -59,7 +61,9 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | a URL outside =network:= is =LATTICE_ERROR_DENIED=, granted or not; http:// refused; redirects not followed; through =matrix.proxy=, failing closed | =/plugin/lua/timers-and-network= |
 | file calls: inside an approved folder only, write only where =access: write=; symlinks resolved (=realpath=) before the check, the last component opened =O_NOFOLLOW=; =..= refused before anything starts; lattice's own folders refused inside an approved one; UTF-8 text only, 1 MiB cap; writes atomic (temporary file renamed), new files =0600=; appends synced | =/plugin/permissions/files= |
 | file calls run on a worker thread and answer through =file_result=; the main loop never waits for the disk | =/plugin/permissions/files= |
-| the shipped examples load only after approval and work: a reminder, an org capture into =~/Documents/notes/00_inbox=, a GitLab lookup through the (closed) proxy, a Tallow keyword alert | =/plugin/permissions/examples= |
+| settings: declared in the manifest (type, label, choices, default), every value checked against it (one line of UTF-8, at most 512 bytes; a choice among its choices; a toggle true or false); a value that no longer fits falls back to the default with a warning | =/plugin/permissions/settings=, =/plugin/permissions/settings-manifest= |
+| a site setting (=origin: true=, text only) is an https origin; it joins the =network= scope and the grant's fingerprint, so a new value takes the permission away until approved; unset, the plugin reaches nothing | =/plugin/permissions/settings= |
+| the built-in plugins load only after approval and work: a reminder, an org capture into =~/Documents/notes/00_inbox=, a GitLab lookup through the (closed) proxy, a Tallow keyword alert | =/plugin/permissions/builtin= |
 
 ** Effects and isolation
 
@@ -71,7 +75,7 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | a crash, a budget or a memory overrun unloads that plugin only; the others keep running | =/plugin/lua/error-isolation=, =/plugin/lua/before-send-chain= |
 | storage: per-plugin JSON, =0600= in =0700=, atomic, 256 KiB cap, corrupt files refused | =/plugin/lua/storage= |
 | storage: read on a worker before the plugin loads, written by the manager's storage thread (the latest text per file wins; a load sees writes still queued); the main loop never touches the file; =lattice_plugin_manager_flush_storage()= at exit | =/plugin/lua/storage-async= |
-| loading: discovery, manifests, entry scripts, the Tallow standard library and compilation on a worker (=lattice_plugin_runtime_prepare()=); only =plugin_register= runs on the main loop; a newer load or an unload replaces one in flight | =/plugin/lua/storage-async=, =/plugin/permissions/examples= |
+| loading: discovery, manifests, entry scripts, the Tallow standard library and compilation on a worker (=lattice_plugin_runtime_prepare()=); only =plugin_register= runs on the main loop; a newer load or an unload replaces one in flight | =/plugin/lua/storage-async=, =/plugin/permissions/builtin= |
 | =config_get= limited to =ui.*= | =/plugin/lua/config-get= |
 | logs name the plugin and hook, never the failure text (it may quote message content) | review |
 

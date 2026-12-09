@@ -220,6 +220,15 @@ lattice_plugin_manager_get_unapproved(
 	LatticePlugin        *plugin
 );
 
+gboolean
+lattice_plugin_manager_set_setting(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	const gchar           *key,
+	const gchar           *value,
+	GError               **error
+);
+
 void
 lattice_plugin_manager_reload(
 	LatticePluginManager *self

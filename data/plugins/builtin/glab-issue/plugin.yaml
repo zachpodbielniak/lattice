@@ -1,0 +1,40 @@
+# glab-issue - /glab group/project#12 shows a GitLab issue
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Shows plugin settings: the GitLab host is yours to fill in (gitlab.com
+# or your own instance), and it is the only site the plugin may reach.
+# The host is part of the network permission: change it and lattice asks
+# you to approve the new site before the plugin can use it.
+id: "glab-issue"
+name: "GitLab issue"
+version: "1.0.0"
+description: "/glab group/project#12 looks the issue up on your GitLab and shows it."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "commands"
+  - "network"
+  - "notify"
+hooks:
+  - "command"
+  - "http_response"
+settings:
+  - key: "host"
+    type: "text"
+    label: "GitLab host"
+    description: "The GitLab the issues live on, as https://host (https://gitlab.com, or your own)."
+    placeholder: "https://gitlab.com"
+    origin: true
+  - key: "detail"
+    type: "choice"
+    label: "Show"
+    description: "How much of the issue the notification shows."
+    choices: ["title", "title and state", "title, state and link"]
+    default: "title and state"
+  - key: "labels"
+    type: "toggle"
+    label: "Include labels"
+    description: "Add the issue's labels to the notification."
+    default: "false"

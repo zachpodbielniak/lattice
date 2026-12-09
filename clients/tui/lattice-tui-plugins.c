@@ -11,7 +11,7 @@
  *         [x] Add /commands to the composer
  *         [x] Use these files and folders on this computer
  *               read and write /home/you/Documents/notes/00_inbox
- *   [off] GitLab issue  gitlab-issue · lua · off
+ *   [off] GitLab issue  glab-issue · lua · off
  *
  * Enter on an off plugin shows everything it asks for and turns it on
  * only on y (lattice_plugin_manager_approve(): on, and exactly that
@@ -30,14 +30,16 @@ typedef enum
 {
 	ROW_PLUGIN,
 	ROW_CAPABILITY,
-	ROW_SCOPE        /* a folder or site under a capability: not selectable */
+	ROW_SCOPE,       /* a folder or site under a capability: not selectable */
+	ROW_SETTING      /* one of the plugin's settings */
 } RowKind;
 
 typedef struct
 {
 	RowKind  kind;
 	gchar   *plugin;
-	gchar   *capability;
+	gchar   *capability;   /* ROW_SETTING: "network" for a site setting */
+	gchar   *setting;      /* ROW_SETTING: its key */
 	gchar   *text;
 } Row;
 
@@ -49,6 +51,7 @@ row_free(
 
 	g_free(row->plugin);
 	g_free(row->capability);
+	g_free(row->setting);
 	g_free(row->text);
 	g_free(row);
 }
@@ -124,9 +127,59 @@ build_rows(
 				g_ptr_array_add(rows, where);
 			}
 		}
+		/* its settings: a check box, a choice or a line of text each */
+		{
+			g_auto(GStrv) keys = lattice_plugin_get_setting_keys(plugin);
+
+			for (j = 0; keys != NULL && keys[j] != NULL; j++)
+			{
+				Row *set = g_new0(Row, 1);
+
+				set->kind = ROW_SETTING;
+				set->plugin = g_strdup(lattice_plugin_get_id(plugin));
+				set->setting = g_strdup(keys[j]);
+				if (lattice_plugin_get_setting_is_origin(plugin, keys[j]))
+					set->capability = g_strdup("network");
+				set->text = g_strdup(lattice_plugin_get_setting_label(plugin, keys[j]));
+				g_ptr_array_add(rows, set);
+			}
+		}
 	}
 	return rows;
 }
+
+/* What a setting's line shows after its label. */
+static gchar *
+setting_value_text(
+	LatticePlugin *plugin,
+	const gchar   *key
+){
+	const gchar *value = lattice_plugin_get_setting(plugin, key);
+	const gchar *example;
+
+	switch (lattice_plugin_get_setting_type(plugin, key))
+	{
+	case LATTICE_PLUGIN_SETTING_TOGGLE:
+		return g_strdup(g_strcmp0(value, "true") == 0 ? "[x]" : "[ ]");
+	case LATTICE_PLUGIN_SETTING_CHOICE:
+		return g_strdup_printf("< %s >", value != NULL ? value : "");
+	case LATTICE_PLUGIN_SETTING_TEXT:
+	default:
+		if (value != NULL && *value != '\0')
+			return g_strdup(value);
+		example = lattice_plugin_get_setting_placeholder(plugin, key);
+		return example != NULL ? g_strdup_printf("(not set; for example %s)", example) : g_strdup("(not set)");
+	}
+}
+
+/* A setting's new value: kept, then saved and reloaded; a new site the
+ * plugin may not reach yet is asked about first.  FALSE: refused. */
+static void
+apply_setting(
+	LatticeTuiBackend *self,
+	Row               *row,
+	const gchar       *value
+);
 
 /* The question shown before anything is granted: every line of it. */
 static gchar *
@@ -221,6 +274,22 @@ lattice_tui_plugins_draw(
 			                      A_BOLD, sel ? PAIR_POPUP_SEL : PAIR_ACCENT);
 			lattice_tui_draw_text(line, x + 12, w - 14, row->text, sel ? A_BOLD : A_NORMAL, pair);
 			break;
+		case ROW_SETTING:
+		{
+			LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, row->plugin);
+			g_autofree gchar *value = NULL;
+			g_autofree gchar *label = g_strdup_printf("%s:", row->text);
+			gboolean editing = sel && self->ov_editing;
+
+			if (plugin == NULL)
+				break;
+			value = editing ? g_strdup_printf("%s_", self->ov_edit->str) : setting_value_text(plugin, row->setting);
+			lattice_tui_fill(line, x + 1, 1, w - 2, pair);
+			lattice_tui_draw_text(line, x + 8, 28, label, sel ? A_BOLD : A_NORMAL, pair);
+			lattice_tui_draw_text(line, x + 37, w - 39, value, A_NORMAL,
+			                      editing ? PAIR_COMPOSER : (sel ? PAIR_POPUP_SEL : PAIR_ACCENT));
+			break;
+		}
 		case ROW_SCOPE:
 		default:
 			lattice_tui_draw_text(line, x + 14, w - 16, row->text, A_NORMAL, PAIR_POPUP_DIM);
@@ -231,9 +300,10 @@ lattice_tui_plugins_draw(
 		lattice_tui_draw_text(bottom + (gint)i, x + 2, w - 4, question[i], A_BOLD, PAIR_WARNING);
 	if (question == NULL && self->ov_status != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_ACCENT);
-	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
-	                      "j/k move \xc2\xb7 Enter turn on/off, allow/take back \xc2\xb7 d turn off \xc2\xb7 "
-	                      "r reload \xc2\xb7 Esc close",
+	lattice_tui_draw_text(y + h - 2, x + 2, w - 4, self->ov_editing
+	                      ? "type the value \xc2\xb7 Enter save \xc2\xb7 Esc cancel"
+	                      : "j/k move \xc2\xb7 Enter turn on/off, allow/take back, change a setting \xc2\xb7 "
+	                        "d turn off \xc2\xb7 r reload \xc2\xb7 Esc close",
 	                      A_NORMAL, PAIR_POPUP_DIM);
 }
 
@@ -263,6 +333,33 @@ commit(
 	/* read and compiled off the main loop; ::loaded redraws */
 	lattice_plugin_manager_load_all_async(manager_of(self), NULL, NULL, NULL);
 	set_status(self, done);
+}
+
+static void
+apply_setting(
+	LatticeTuiBackend *self,
+	Row               *row,
+	const gchar       *value
+){
+	LatticePluginManager *manager = manager_of(self);
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, row->plugin);
+	g_autoptr(GError) error = NULL;
+
+	if (plugin == NULL)
+		return;
+	if (!lattice_plugin_manager_set_setting(manager, row->plugin, row->setting, value, &error))
+	{
+		set_status(self, error->message);
+		return;
+	}
+	if (row->capability != NULL && lattice_plugin_manager_is_enabled(manager, row->plugin) &&
+	    !lattice_plugin_manager_is_granted(manager, row->plugin, "network"))
+	{
+		/* y grants it; anything else saves the site, unreached */
+		self->ov_confirm = consent_text(plugin, "network");
+		return;
+	}
+	commit(self, TRUE, NULL, "Saved");
 }
 
 /* The selectable row nearest @sel in @step's direction. */
@@ -296,6 +393,26 @@ lattice_tui_plugins_key(
 	row = (self->ov_sel >= 0 && (guint)self->ov_sel < rows->len) ? rows->pdata[self->ov_sel] : NULL;
 	plugin = row != NULL && row->plugin != NULL ? lattice_plugin_manager_lookup(manager, row->plugin) : NULL;
 
+	/* a setting's text being typed: Enter keeps it, Esc does not */
+	if (self->ov_editing)
+	{
+		if (!function_key && ch == 27)
+		{
+			self->ov_editing = FALSE;
+			set_status(self, "Nothing changed");
+		}
+		else if ((function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n')))
+		{
+			self->ov_editing = FALSE;
+			if (row != NULL && row->kind == ROW_SETTING)
+				apply_setting(self, row, self->ov_edit->len > 0 ? self->ov_edit->str : NULL);
+		}
+		else
+			lattice_tui_field_key(self->ov_edit, ch, function_key, LATTICE_PLUGIN_SETTING_MAX_BYTES);
+		lattice_tui_queue_redraw(self);
+		return TRUE;
+	}
+
 	/* a pending consent question: y allows, anything else does not */
 	if (self->ov_confirm != NULL)
 	{
@@ -307,6 +424,9 @@ lattice_tui_plugins_key(
 				commit(self, lattice_plugin_manager_set_granted(manager, row->plugin, row->capability, TRUE, &error),
 				       error, "Allowed");
 		}
+		else if (row != NULL && row->kind == ROW_SETTING)
+			/* the new site is kept, but not reached until allowed */
+			commit(self, TRUE, NULL, "Saved; the plugin cannot reach that site until you allow it");
 		else
 			set_status(self, "Nothing changed");
 		g_clear_pointer(&self->ov_confirm, g_free);
@@ -337,6 +457,35 @@ lattice_tui_plugins_key(
 		else
 			commit(self, lattice_plugin_manager_set_enabled(manager, row->plugin, FALSE, &error), error,
 			       "Turned off; its permissions were taken back");
+	}
+	else if (enter && plugin != NULL && row->kind == ROW_SETTING)
+	{
+		const gchar *value = lattice_plugin_get_setting(plugin, row->setting);
+
+		switch (lattice_plugin_get_setting_type(plugin, row->setting))
+		{
+		case LATTICE_PLUGIN_SETTING_TOGGLE:
+			apply_setting(self, row, g_strcmp0(value, "true") == 0 ? "false" : "true");
+			break;
+		case LATTICE_PLUGIN_SETTING_CHOICE:
+		{
+			/* the next choice, round */
+			g_auto(GStrv) choices = lattice_plugin_get_setting_choices(plugin, row->setting);
+			guint n = choices != NULL ? g_strv_length(choices) : 0;
+			guint i;
+
+			for (i = 0; i < n && g_strcmp0(choices[i], value) != 0; i++)
+				;
+			if (n > 0)
+				apply_setting(self, row, choices[(i + 1) % n]);
+			break;
+		}
+		case LATTICE_PLUGIN_SETTING_TEXT:
+		default:
+			g_string_assign(self->ov_edit, value != NULL ? value : "");
+			self->ov_editing = TRUE;
+			break;
+		}
 	}
 	else if (enter && plugin != NULL && row->kind == ROW_CAPABILITY)
 	{

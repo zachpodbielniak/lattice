@@ -804,13 +804,13 @@ test_hook_gating(void)
 	}
 }
 
-/* the shipped examples load and work */
+/* the built-in Lua plugins load and work */
 static void
-test_examples(void)
+test_builtin(void)
 {
-	g_autofree gchar *examples = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "examples", NULL);
+	g_autofree gchar *builtin = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "builtin", NULL);
 	const gchar *grants[] = { "hello-lua:commands", "hello-tallow:commands", "shout:read_messages", NULL };
-	g_autoptr(LatticePluginManager) manager = test_manager(examples, grants, 0, 0);
+	g_autoptr(LatticePluginManager) manager = test_manager(builtin, grants, 0, 0);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *out = NULL;
 	g_autofree gchar *text = NULL;
@@ -1091,7 +1091,7 @@ main(
 	g_test_add_func("/plugin/lua/storage-async", test_storage_async);
 	g_test_add_func("/plugin/lua/config-get", test_config_get);
 	g_test_add_func("/plugin/lua/hook-gating", test_hook_gating);
-	g_test_add_func("/plugin/lua/examples", test_examples);
+	g_test_add_func("/plugin/lua/builtin", test_builtin);
 	g_test_add_func("/plugin/lua/runtime-factory", test_runtime_factory);
 	g_test_add_func("/plugin/lua/grant-changes", test_grant_changes);
 	g_test_add_func("/plugin/lua/timers-and-network", test_timers_and_network);

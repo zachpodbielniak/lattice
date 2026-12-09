@@ -534,6 +534,30 @@ api_config_get(
 }
 
 static int
+api_setting(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const char *key;
+	gchar *value = NULL;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	key = luaL_checkstring(L, 1);
+	if (!lattice_plugin_host_setting(self->plugin, key, &value, &error))
+		return raise_host_error(L, self, error);
+	if (value == NULL)
+	{
+		lua_pushnil(L);
+		return 1;
+	}
+	/* copy into Lua first, then free: pushstring may raise on memory */
+	lua_pushlstring(L, value, strlen(value));
+	g_free(value);
+	return 1;
+}
+
+static int
 api_veto(
 	lua_State *L
 ){
@@ -713,6 +737,7 @@ open_api(
 		{ "storage_set", api_storage_set },
 		{ "storage_delete", api_storage_delete },
 		{ "config_get", api_config_get },
+		{ "setting", api_setting },
 		{ "veto", api_veto },
 		{ "set_timer", api_set_timer },
 		{ "cancel_timer", api_cancel_timer },

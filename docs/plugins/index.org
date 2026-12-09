@@ -15,7 +15,7 @@
 
 * Quick start
 
-Seven example plugins are installed with lattice (=$(DATADIR)/lattice/plugins/=, from =data/plugins/examples/=). All of them are off.
+Nine built-in plugins come with lattice (=$(DATADIR)/lattice/plugins/=, from =data/plugins/builtin/=): ready to use, and all of them off until you turn them on.
 
 1. Open Preferences > Plugins (GTK) or type =/plugins= (terminal).
 2. Turn one on. A dialog lists everything it asks for, for example for =org-capture=:
@@ -54,7 +54,7 @@ lattice --list-plugins
 # /hello               Say hello: /hello [name]
 #+end_src
 
-** The shipped examples
+** Built-in plugins
 
 | Plugin | Runtime | Asks for | Does |
 |--------+---------+----------+------|
@@ -63,10 +63,12 @@ lattice --list-plugins
 | =shout= | Lua | =read_messages= | =!shout text= is sent as =TEXT= (a =before_send= hook) |
 | =reminder= | Lua | =commands=, =notify=, =storage= | =/remind 10m stretch=: a notification later (timers) |
 | =org-capture= | Lua | =commands=, =files= (write =~/Documents/notes/00_inbox=), =notify= | =/capture text= appends a =* TODO= heading to =lattice.org= in your org inbox |
-| =gitlab-issue= | Lua | =commands=, =network= (=https://gitlab.com=), =notify= | =/issue group/project#12=: the issue's title and state from the GitLab API |
+| =glab-issue= | Lua | =commands=, =network= (the GitLab host you set), =notify= | =/glab group/project#12=: a GitLab issue (gitlab.com or your own) |
+| =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise) |
+| =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own) |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it |
 
-Read them in =data/plugins/examples/=: each is short and commented, and each shows one part of the API.
+They live in =data/plugins/builtin/=: each is short and commented, so they double as a reference for writing your own. =hello-lua= and =hello-tallow= are the smallest possible plugins: turn one on to check that plugins (and that runtime) work. The three issue plugins show settings: each has a host you fill in (there is no default site), a drop-down for how much to show and a check box for labels; the host is the only site the plugin can reach, and it is part of what you approve.
 
 * Runtimes
 
@@ -141,6 +143,22 @@ files:                         # with the files capability: what it may reach
     access: "write"            # read (the default) or write (includes read)
 network:                       # with the network capability: the sites
   - "https://gitlab.com"
+settings:                      # optional: what the user sets on the plugins page
+  - key: "host"                # [a-z0-9_]{1,32}, unique
+    type: "text"               # text (a text box), choice (a drop-down), toggle (a check box)
+    label: "GitLab host"       # required (at most 128 bytes)
+    description: "Where the issues live"   # optional (at most 512 bytes)
+    placeholder: "https://gitlab.com"      # optional, text only: an example
+    origin: true               # text only: the value is a site the network capability reaches
+  - key: "detail"
+    type: "choice"
+    label: "Show"
+    choices: ["title", "title and state"]  # 2 to 16; the default is the first
+    default: "title and state"
+  - key: "labels"
+    type: "toggle"
+    label: "Include labels"
+    default: "false"           # a toggle defaults to false
 #+end_src
 
 | Rule | Why |
@@ -157,7 +175,22 @@ network:                       # with the network capability: the sites
 | =files= and the =files= capability come together; so do =network= and =network= | a capability that reaches outside lattice always says where |
 | =files=: at most 16 entries, each =path= (absolute, or starting with =~/=; no =.= or =..= component; never =/=) and =access= (=read= or =write=); no other key | what the consent dialog shows is what is checked |
 | =network=: at most 16 origins, each =https://host= or =https://host:port= (no path, query or credentials); the host is compared in lower case | |
+| =network= may come with no =network:= list when a setting has =origin: true= (the user names the site) | the site is still declared, by the user, and approved |
+| =settings=: at most 16, each a mapping with only the keys shown; a =choice= has 2 to 16 =choices= (1 to 128 bytes each) and only a choice has them; =placeholder= and =origin= are for =text= only; a =default= must be a valid value | the page draws exactly what the manifest says |
 | A declared hook must have its function: checked at load, not at the first event | |
+
+* Settings
+
+A manifest may declare settings: values the user sets on the plugins page, each with the widget its type asks for, a text box (=text=), a drop-down (=choice=) or a check box (=toggle=). The plugin reads them with =lattice.setting(key)= (Tallow: =setting(key)=), which needs no capability: they are the plugin's own configuration. A toggle reads ="true"= or ="false"=; a setting with no value and no default reads =nil= (=none=).
+
+| Where | What |
+|-------+------|
+| GTK, Preferences > Plugins | inside the plugin's row (when it is on): a text row with an apply button, a drop-down row, a switch row |
+| terminal, =/plugins= | a line per setting under the plugin: Enter flips a check box, moves a choice to the next one, or opens a text value for typing (Enter keeps it, Esc does not) |
+| =plugins.settings= | the values, =plugin-id:key=value=; the pages write it, and lattice checks every value against the manifest when the plugins load (a value that no longer fits is a warning and the default is used) |
+| =lattice_plugin_manager_set_setting()= | the library call behind both pages: checked (=lattice_plugin_check_setting()=), kept, and the caller saves and reloads |
+
+A text setting with =origin: true= names a site: its value must be =https://host= or =https://host:port= (a trailing =/= is dropped, the host is put in lower case), and that site joins the plugin's =network= scope. This is how a plugin reaches a host only the user knows (their own GitLab, a GitHub Enterprise server, a Forgejo instance) without asking for the whole internet: the site is in the consent dialog like a manifest's =network:= entry, it is part of the grant's fingerprint, and changing it takes the =network= permission away until the user approves the new site (both pages ask at once). Until it is set, the dialog says so and the plugin reaches nothing.
 
 * Capabilities
 
@@ -170,7 +203,7 @@ Deny by default. A plugin holds a capability only when its manifest requests it 
 | =notify= | =lattice.notify()=: a notification, subject to =notifications.*= |
 | =storage= | =lattice.storage_get/set/delete()=: a private key-value store |
 | =commands= | =lattice.register_command()= and the =command= hook |
-| =network= | =lattice.http_get()= and =http_post()= to the sites in the manifest's =network:= list, and the =http_response= hook |
+| =network= | =lattice.http_get()= and =http_post()= to the sites in the manifest's =network:= list and in its =origin= settings, and the =http_response= hook |
 | =files= | =lattice.file_read/write/append/list()= inside the folders in the manifest's =files:= list (writing only where =access: write=), and the =file_result= hook |
 
 ** Scoped capabilities: files and network
@@ -199,6 +232,7 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =storage_get(key)= | =storage= | the stored string, or =nil= / =none=. Answered from memory: the store was read before the plugin loaded |
 | =storage_set(key, value)= | =storage= | stores a string; Lua =nil= deletes. Keys: non-empty UTF-8, at most 256 bytes. The change is in memory at once; the file is written by the manager's storage thread, never the main loop |
 | =storage_delete(key)= | =storage= | deletes a key |
+| =setting(key)= | none | this plugin's own setting (=Settings=): the value set, else the manifest's default; =nil= / =none= otherwise |
 | =config_get(key)= | none | a =ui.*= option as text (booleans ="true"= / ="false"=, lists comma-separated), =nil= / =none= for an unknown key; any other section is =LATTICE_ERROR_DENIED= |
 | =veto(reason)= | none | inside =on_before_send= only: stop the send |
 | =set_timer(name, seconds, repeat)= | none (the manifest must declare =timer=) | =on_timer(ev)= with =ev.name= after =seconds= (1 to 86400), once or every =seconds=; the same name replaces the timer; at most 16 per plugin; gone when the plugin is unloaded, disabled or fails |
@@ -243,7 +277,7 @@ The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's nam
 
 =lattice_plugin_manager_run_command(manager, room_id, "/name args", &output, &error)= runs the owning plugin's =on_command= with =command= and =args= set. An unknown command is =LATTICE_ERROR_NOT_FOUND=. =lattice_plugin_manager_is_command()=, =lattice_plugin_manager_list_commands()= and =lattice_plugin_manager_get_command_description()= serve completion and help.
 
-* Examples
+* Writing a plugin
 
 ** Lua
 
@@ -371,6 +405,7 @@ Preferences > Plugins (GTK) and =/plugins= (terminal) list every installed plugi
 - Turned off (the switch; =d= in the terminal), it is unloaded and every grant it had is removed (=lattice_plugin_manager_set_enabled()=).
 - Inside, a switch per permission: taking one back needs no question; giving it again asks, with the folders or sites.
 - A plugin that is on but now asks for more than was approved (a new permission, or files and network grants whose fingerprint no longer matches) says so; Review shows the dialog again.
+- Its settings, under the permissions: a text box, a drop-down or a check box each (=Settings=). Changing a site setting of a plugin that is on asks at once whether it may reach the new site; "Cancel" keeps the value, and the plugin cannot reach it until it is allowed.
 
 The frontend saves the configuration and reloads the plugins at once (=lattice_plugin_manager_reload()=); the library does the deciding.
 

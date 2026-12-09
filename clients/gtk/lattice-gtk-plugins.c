@@ -141,6 +141,7 @@ typedef struct
 	AskKind  kind;
 	gchar   *plugin;
 	gchar   *capability;
+	gboolean save_anyway;  /* a setting changed: saved even when refused */
 } Ask;
 
 static void
@@ -167,8 +168,12 @@ on_consent(
 
 	if (g_strcmp0(response, "allow") != 0 || plugin == NULL)
 	{
-		/* the switch goes back to how it was */
-		repopulate_later(ask->page);
+		/* a new site in a setting is kept, not reached until allowed;
+		 * otherwise the switch goes back to how it was */
+		if (ask->save_anyway)
+			commit(ask->page, "Saved; the plugin cannot reach that site until you allow it");
+		else
+			repopulate_later(ask->page);
 		ask_free(ask);
 		return;
 	}
@@ -188,11 +193,31 @@ on_consent(
 
 /* Asks before anything is granted; @capability NULL: turning it on. */
 static void
+ask_consent_full(
+	Page          *page,
+	LatticePlugin *plugin,
+	const gchar   *capability,
+	GtkWidget     *parent,
+	gboolean       save_anyway
+);
+
+static void
 ask_consent(
 	Page          *page,
 	LatticePlugin *plugin,
 	const gchar   *capability,
 	GtkWidget     *parent
+){
+	ask_consent_full(page, plugin, capability, parent, FALSE);
+}
+
+static void
+ask_consent_full(
+	Page          *page,
+	LatticePlugin *plugin,
+	const gchar   *capability,
+	GtkWidget     *parent,
+	gboolean       save_anyway
 ){
 	const gchar *one[2] = { capability, NULL };
 	g_autofree gchar *heading = NULL;
@@ -205,6 +230,7 @@ ask_consent(
 	ask->kind = capability == NULL ? ASK_TURN_ON : ASK_GRANT;
 	ask->plugin = g_strdup(lattice_plugin_get_id(plugin));
 	ask->capability = g_strdup(capability);
+	ask->save_anyway = save_anyway;
 	heading = capability == NULL
 	          ? g_strdup_printf("Turn on \xe2\x80\x9c%s\xe2\x80\x9d?", lattice_plugin_get_name(plugin))
 	          : g_strdup_printf("Allow \xe2\x80\x9c%s\xe2\x80\x9d to do this?", lattice_plugin_get_name(plugin));
@@ -227,6 +253,7 @@ typedef struct
 	Page  *page;
 	gchar *plugin;
 	gchar *capability;   /* NULL: the plugin's on/off switch */
+	gchar *setting;      /* a setting's row: its key */
 } RowData;
 
 static void
@@ -237,7 +264,151 @@ row_data_free(
 
 	g_free(d->plugin);
 	g_free(d->capability);
+	g_free(d->setting);
 	g_free(d);
+}
+
+/*
+ * apply_setting:
+ *
+ * A setting's new value (NULL: back to the default): checked and kept,
+ * then saved and the plugins reloaded.  A site the plugin is on and may
+ * not reach yet is asked about first, like any new permission.
+ */
+static void
+apply_setting(
+	RowData     *d,
+	const gchar *value,
+	GtkWidget   *widget
+){
+	LatticePluginManager *manager = lattice_app_get_plugins(d->page->self->app);
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, d->plugin);
+	g_autoptr(GError) error = NULL;
+
+	if (plugin == NULL)
+		return;
+	if (g_strcmp0(lattice_plugin_get_setting(plugin, d->setting), value) == 0)
+		return;
+	if (!lattice_plugin_manager_set_setting(manager, d->plugin, d->setting, value, &error))
+	{
+		lattice_gtk_toast(d->page->self, error->message);
+		repopulate_later(d->page);
+		return;
+	}
+	if (lattice_plugin_get_setting_is_origin(plugin, d->setting) &&
+	    lattice_plugin_manager_is_enabled(manager, d->plugin) &&
+	    !lattice_plugin_manager_is_granted(manager, d->plugin, "network"))
+	{
+		ask_consent_full(d->page, plugin, "network", widget, TRUE);
+		return;
+	}
+	commit(d->page, "Saved");
+}
+
+/* a text box: applied with its apply button (or Enter) */
+static void
+on_setting_applied(
+	AdwEntryRow *row,
+	gpointer     user_data
+){
+	const gchar *text = gtk_editable_get_text(GTK_EDITABLE(row));
+
+	apply_setting(user_data, (text == NULL || *text == '\0') ? NULL : text, GTK_WIDGET(row));
+}
+
+/* a drop-down: the choice picked */
+static void
+on_setting_selected(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	RowData *d = user_data;
+	GtkStringObject *item = adw_combo_row_get_selected_item(ADW_COMBO_ROW(object));
+
+	(void)pspec;
+	if (item != NULL)
+		apply_setting(d, gtk_string_object_get_string(item), GTK_WIDGET(object));
+}
+
+/* a switch: on or off */
+static void
+on_setting_switched(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)pspec;
+	apply_setting(user_data, adw_switch_row_get_active(ADW_SWITCH_ROW(object)) ? "true" : "false",
+	              GTK_WIDGET(object));
+}
+
+/* One setting as the widget its type asks for. */
+static GtkWidget *
+setting_row(
+	Page          *page,
+	LatticePlugin *plugin,
+	const gchar   *key
+){
+	const gchar *label = lattice_plugin_get_setting_label(plugin, key);
+	const gchar *about = lattice_plugin_get_setting_description(plugin, key);
+	const gchar *value = lattice_plugin_get_setting(plugin, key);
+	RowData *d;
+	GtkWidget *row;
+
+	d = g_new0(RowData, 1);
+	d->page = page;
+	d->plugin = g_strdup(lattice_plugin_get_id(plugin));
+	d->setting = g_strdup(key);
+	switch (lattice_plugin_get_setting_type(plugin, key))
+	{
+	case LATTICE_PLUGIN_SETTING_TOGGLE:
+		row = adw_switch_row_new();
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), label);
+		if (about != NULL)
+			adw_action_row_set_subtitle(ADW_ACTION_ROW(row), about);
+		adw_switch_row_set_active(ADW_SWITCH_ROW(row), g_strcmp0(value, "true") == 0);
+		g_signal_connect(row, "notify::active", G_CALLBACK(on_setting_switched), d);
+		break;
+	case LATTICE_PLUGIN_SETTING_CHOICE:
+	{
+		g_auto(GStrv) choices = lattice_plugin_get_setting_choices(plugin, key);
+		g_autoptr(GtkStringList) list = gtk_string_list_new((const gchar * const *)choices);
+		guint i;
+
+		row = adw_combo_row_new();
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), label);
+		if (about != NULL)
+			adw_action_row_set_subtitle(ADW_ACTION_ROW(row), about);
+		adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(list));
+		for (i = 0; choices != NULL && choices[i] != NULL; i++)
+			if (g_strcmp0(choices[i], value) == 0)
+				adw_combo_row_set_selected(ADW_COMBO_ROW(row), i);
+		g_signal_connect(row, "notify::selected", G_CALLBACK(on_setting_selected), d);
+		break;
+	}
+	case LATTICE_PLUGIN_SETTING_TEXT:
+	default:
+	{
+		const gchar *example = lattice_plugin_get_setting_placeholder(plugin, key);
+		g_autofree gchar *title = example != NULL && (value == NULL || *value == '\0')
+		                          ? g_strdup_printf("%s (for example %s)", label, example) : g_strdup(label);
+
+		row = adw_entry_row_new();
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+		adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(row), TRUE);
+		gtk_editable_set_text(GTK_EDITABLE(row), value != NULL ? value : "");
+		if (about != NULL)
+			gtk_widget_set_tooltip_text(row, about);
+		g_signal_connect(row, "apply", G_CALLBACK(on_setting_applied), d);
+		break;
+	}
+	}
+	g_object_set_data_full(G_OBJECT(row), "lattice-setting", d, row_data_free);
+	return row;
 }
 
 /* The expander's switch: on asks first; off takes everything back. */
@@ -438,6 +609,14 @@ plugin_row(
 
 		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Asks for nothing");
 		adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
+	}
+
+	/* its settings: a text box, a drop-down or a switch each */
+	{
+		g_auto(GStrv) keys = lattice_plugin_get_setting_keys(plugin);
+
+		for (j = 0; keys != NULL && keys[j] != NULL; j++)
+			adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), setting_row(page, plugin, keys[j]));
 	}
 	return expander;
 }

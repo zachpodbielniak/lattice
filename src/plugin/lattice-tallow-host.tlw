@@ -49,6 +49,10 @@ extern fn storage_delete(key: str) = "lattice_tlw_storage_delete";
 /* a ui.* option as text (none when unknown); no capability */
 extern fn config_get(key: str) -> own ?str = "lattice_tlw_config_get";
 
+/* this plugin's own setting (the plugins page; else the manifest's
+ * default); toggles are "true" / "false"; none when not set */
+extern fn setting(key: str) -> own ?str = "lattice_tlw_setting";
+
 /* stop the message being sent; only inside on_before_send */
 extern fn veto(reason: str) = "lattice_tlw_veto";
 
