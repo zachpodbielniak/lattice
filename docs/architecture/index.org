@@ -131,7 +131,8 @@ A fresh sign-in on an account with hundreds of encrypted rooms is the heaviest t
 1. *matrix-glib* parses large responses on a worker thread, applies rooms in chunks of about 20 ms that yield to the main loop (each chunk one store batch, the sync position committed in the last chunk's batch, a failed chunk rolled back), and reports a =MatrixSyncProgress= (stage, rooms loaded of rooms expected). See =deps/matrix-glib/docs/sync/index.org= (Chunked processing, Progress).
 2. *Sliding sync grows its window.* =LatticeAccount= makes matrix-glib's =all= list grow (=matrix_sliding_sync_list_set_growing()=): =LATTICE_ACCOUNT_SYNC_FIRST_ROOMS= (20) rooms first, so the room list paints within half a second, then =LATTICE_ACCOUNT_SYNC_BATCH_ROOMS= (100) per request until the whole list is in.
 3. *Progress, decided in the library.* =LatticeAccount= mirrors the progress (=sync-loading=, =sync-rooms-loaded=, =sync-rooms-total=, =lattice_account_get_sync_fraction()=) and composes the one line every frontend shows (=sync-status=: "Waiting for the server", "Setting up encryption", "Syncing 120 of 400 rooms"); while a first sync loads, =sync-state= stays =SYNCING= ("catching up") instead of =ONLINE=. =LatticeApp:sync-status= and =:sync-fraction= follow the active account. The GTK sidebar shows the line as its subtitle and a thin progress bar under the header, the terminal puts the line in its status line and the account switcher, the web page in its status line.
-4. *GStreamer starts on first use.* A room's =LatticeCall= watches call memberships without GStreamer; joining a call, listing devices or sharing the screen starts it (=media_init()= in =lattice-call-rtc.c=). Starting it scanned the plugin registry on the main loop (0.8 s with nothing cached) in the middle of the first sync.
+4. *No disk wait on the main loop.* matrix-glib's SQL store writes on a thread of its own (from v0.13.0): a sync chunk's batch is queued, not committed, on the main loop, and the batch completes once the thread has it on disk (the next request acknowledges it). The start-up restore reads every room's state and newest messages on that thread and applies them a few milliseconds at a time, alongside the first request, so the room list fills while the window paints. The event index and search queries have threads of their own (see "Threads: the main loop never waits for search" below). See =deps/matrix-glib/docs/storage/index.org= (The store's thread).
+5. *GStreamer starts on first use.* A room's =LatticeCall= watches call memberships without GStreamer; joining a call, listing devices or sharing the screen starts it (=media_init()= in =lattice-call-rtc.c=). Starting it scanned the plugin registry on the main loop (0.8 s with nothing cached) in the middle of the first sync.
 
 With =G_MESSAGES_DEBUG=Matrix,Lattice= every batch logs matrix-glib's stages (server wait, parse time and thread, E2EE, conversion, chunks) and the bridge's share ("bridge: N rooms added in X ms, M timeline updates in Y ms").
 
@@ -192,7 +193,7 @@ liblql (=deps/libre-query-language=, LQL) runs search queries. Like yaml-glib it
 
 | Submodule | Pinned at | Built | Role |
 |-----------+-----------+-------+------|
-| =deps/matrix-glib= | =v0.12.2= | =make deps=, shared | protocol and E2EE |
+| =deps/matrix-glib= | =v0.13.0= | =make deps=, shared | protocol and E2EE |
 | =deps/orm-glib= | =v0.2.2= | by matrix-glib | SQLCipher store |
 | =deps/yaml-glib= | an untagged master commit | =make deps=, static | config parsing with comments |
 | =deps/libre-query-language= | =v0.24.0= | =make deps= (=static=), static | LQL: the search query language |
