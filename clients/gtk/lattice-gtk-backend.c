@@ -1221,6 +1221,21 @@ screenshot_scroll_top(
  * the layout has been allocated.
  */
 /* the screenshot of a video playing in the chat: the first card plays */
+/* once it plays: a jump to LATTICE_GUI_SMOKE_VIDEO_SEEK seconds */
+static gboolean
+screenshot_video_seek(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	gdouble to = g_ascii_strtod(g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK"), NULL);
+	static guint tries;
+
+	if (!lattice_gtk_video_seek_first(self, to) && ++tries < 60)
+		return G_SOURCE_CONTINUE;
+	g_print("gui-smoke: seeked to %.0f s\n", to);
+	return G_SOURCE_REMOVE;
+}
+
 /* a second later: another quality, picked in the bar */
 static gboolean
 screenshot_video_quality(
@@ -1243,12 +1258,20 @@ screenshot_video(
 ){
 	LatticeGtkBackend *self = user_data;
 	g_autofree gchar *state = NULL;
+	g_autofree gchar *thumbs = lattice_gtk_video_describe_thumbnails(self);
+	static guint waited;
 
+	/* the thumbnail arrives (fetched, decoded off the UI thread): up to 3 s */
+	if (strncmp(thumbs, "thumbnails 0 ", 13) == 0 && ++waited < 30)
+		return G_SOURCE_CONTINUE;
+	g_print("gui-smoke: before play: %s\n", thumbs);
 	lattice_gtk_video_play_first(self);
 	state = lattice_gtk_video_describe(self);
 	g_print("gui-smoke: %s\n", state);
 	if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_QUALITY") != NULL)
 		g_timeout_add(500, screenshot_video_quality, self);
+	if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL)
+		g_timeout_add(500, screenshot_video_seek, self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1709,7 +1732,7 @@ on_activate(
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0)
-			g_timeout_add(500, screenshot_video, self);
+			g_timeout_add(100, screenshot_video, self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SCROLL"), "top") == 0)
 			g_timeout_add(700, screenshot_scroll_top, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") == 0)

@@ -530,6 +530,77 @@ test_save(void)
 	fixture_teardown(&f);
 }
 
+/* C-x C-s, Video: the room's linked video, a name offered in Downloads,
+ * written by yt-dlp (a fake one here; the demo's link stands for a real
+ * page through LATTICE_VIDEO_DEMO_URL); Attachment lists it too */
+static void
+test_save_video(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-save-video-XXXXXX", NULL);
+	g_autofree gchar *target = g_build_filename(dir, "trail.mp4", NULL);
+	g_autofree gchar *fixtures = g_build_filename(LATTICE_TEST_FIXTURES, "video", NULL);
+	g_autofree gchar *script = g_build_filename(fixtures, "fake-yt-dlp.sh", NULL);
+	g_autofree gchar *quoted_script = g_shell_quote(script);
+	g_autofree gchar *quoted_dir = g_shell_quote(fixtures);
+	g_autofree gchar *command = g_strdup_printf("bash %s %s", quoted_script, quoted_dir);
+	g_autofree gchar *contents = NULL;
+	gint64 until;
+
+	fixture_setup(&f);
+	g_assert_true(lattice_config_set_string(lattice_app_get_config(f.app), "media.video.ytdlp", command, &error));
+	g_setenv("LATTICE_VIDEO_DEMO_URL", "https://youtube.com/watch?v=abc", TRUE);
+	lattice_commands_set_room_id(f.cmds, WEEKEND);
+
+	/* the Save menu offers videos */
+	g_assert_true(lattice_commands_run(f.cmds, "save"));
+	type(f.mb, "video");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save video:");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), ==, 1);
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save the video to:");
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(f.mb), "/youtube-lattice-demo.mp4"));
+	keys(f.mb, "C-u");
+	lattice_minibuffer_insert(f.mb, target);
+	keys(f.mb, "M-RET");
+	g_assert_true(wait_for_written(f.mb, target));
+	g_assert_true(g_file_get_contents(target, &contents, NULL, NULL));
+	g_assert_cmpstr(contents, ==, "fake video");
+
+	/* Attachment lists the linked video too; saving it again asks first */
+	g_assert_true(lattice_commands_run(f.cmds, "save attachment"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save attachment:");
+	type(f.mb, "youtube");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save the video to:");
+	keys(f.mb, "C-u");
+	lattice_minibuffer_insert(f.mb, target);
+	keys(f.mb, "M-RET");
+	settle();
+	g_assert_nonnull(strstr(lattice_minibuffer_get_prompt(f.mb), "overwrite"));
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Not done");
+
+	/* without a stand-in page the demo has nothing to download */
+	g_unsetenv("LATTICE_VIDEO_DEMO_URL");
+	g_remove(target);
+	g_assert_true(lattice_commands_run(f.cmds, "save video"));
+	keys(f.mb, "RET C-u");
+	lattice_minibuffer_insert(f.mb, target);
+	keys(f.mb, "M-RET");
+	until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	while (!g_str_has_prefix(lattice_minibuffer_get_message(f.mb) != NULL ? lattice_minibuffer_get_message(f.mb) : "",
+	                         "Could not") && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_nonnull(strstr(lattice_minibuffer_get_message(f.mb), "test patterns"));
+	g_assert_false(g_file_test(target, G_FILE_TEST_EXISTS));
+
+	g_rmdir(dir);
+	fixture_teardown(&f);
+}
+
 /* the frontends' file completer: the folder is listed on a worker thread;
  * until it is in there is nothing, then the prompt is refreshed with it */
 static void
@@ -584,5 +655,6 @@ main(
 	g_test_add_func("/commands/rooms", test_rooms);
 	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);
 	g_test_add_func("/commands/save", test_save);
+	g_test_add_func("/commands/save-video", test_save_video);
 	return g_test_run();
 }

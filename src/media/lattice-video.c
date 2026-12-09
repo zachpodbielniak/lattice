@@ -32,7 +32,9 @@
 
 #include "lattice.h"
 
+#include <errno.h>
 #include <string.h>
+#include <glib/gstdio.h>
 #include <json-glib/json-glib.h>
 #include <libsoup/soup.h>
 
@@ -1120,6 +1122,30 @@ lattice_video_info_get_direct_uri(
 
 /* ── asking yt-dlp ───────────────────────────────────────────────────── */
 
+/* media.video.ytdlp, split like a shell would (never run by one) */
+static GStrv
+ytdlp_command(
+	LatticeConfig  *config,
+	GError        **error
+){
+	g_autofree gchar *command = config != NULL ? lattice_config_get_string(config, "media.video.ytdlp") : NULL;
+	GStrv base = NULL;
+
+	if (command == NULL || *g_strstrip(command) == '\0')
+	{
+		g_free(command);
+		command = g_strdup("yt-dlp");
+	}
+	if (!g_shell_parse_argv(command, NULL, &base, NULL) || base[0] == NULL)
+	{
+		g_strfreev(base);
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
+		                    "media.video.ytdlp is not a command lattice can run");
+		return NULL;
+	}
+	return base;
+}
+
 /**
  * lattice_video_ytdlp_argv:
  * @config: (nullable): the configuration (media.video.ytdlp, matrix.proxy)
@@ -1140,7 +1166,6 @@ lattice_video_ytdlp_argv(
 	const gchar    *page_url,
 	GError        **error
 ){
-	g_autofree gchar *command = NULL;
 	g_autofree gchar *proxy = NULL;
 	g_autofree gchar *host = url_host(page_url);
 	g_auto(GStrv) base = NULL;
@@ -1152,18 +1177,9 @@ lattice_video_ytdlp_argv(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an http(s) link");
 		return NULL;
 	}
-	command = config != NULL ? lattice_config_get_string(config, "media.video.ytdlp") : NULL;
-	if (command == NULL || *g_strstrip(command) == '\0')
-	{
-		g_free(command);
-		command = g_strdup("yt-dlp");
-	}
-	if (!g_shell_parse_argv(command, NULL, &base, NULL) || base[0] == NULL)
-	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG,
-		                    "media.video.ytdlp is not a command lattice can run");
+	base = ytdlp_command(config, error);
+	if (base == NULL)
 		return NULL;
-	}
 	builder = g_strv_builder_new();
 	g_strv_builder_addv(builder, (const gchar **)base);
 	g_strv_builder_add_many(builder, "--ignore-config", "--no-playlist", "--dump-single-json", "--skip-download",
@@ -1180,11 +1196,22 @@ lattice_video_ytdlp_argv(
 typedef struct
 {
 	gchar       *page_url;
+	GStrv        argv;
 	GSubprocess *process;
 	guint        timeout_id;
 	gboolean     timed_out;
+	gboolean     counted;   /* one of the lookups running now */
 	GBytes      *out;
 } Resolve;
+
+/* yt-dlp lookups running now, and those waiting their turn (main thread
+ * only): a room full of links looked up for their thumbnails starts at
+ * most LATTICE_VIDEO_RESOLVE_MAX_RUNNING at once */
+static guint resolve_running;
+static GQueue resolve_waiting = G_QUEUE_INIT;
+static guint resolve_pump_id;
+
+static gboolean resolve_pump(gpointer data);
 
 static void
 resolve_free(
@@ -1192,6 +1219,14 @@ resolve_free(
 ){
 	Resolve *r = data;
 
+	if (r->counted)
+	{
+		/* a place free: the next waiting lookup starts (not from here) */
+		resolve_running--;
+		if (resolve_pump_id == 0 && resolve_waiting.length > 0)
+			resolve_pump_id = g_idle_add(resolve_pump, NULL);
+	}
+	g_strfreev(r->argv);
 	g_free(r->page_url);
 	g_clear_object(&r->process);
 	g_clear_handle_id(&r->timeout_id, g_source_remove);
@@ -1290,6 +1325,22 @@ ytdlp_error(
 	return g_strdup("yt-dlp could not read that page");
 }
 
+/* yt-dlp failed: why, for a person; a post with no video is
+ * LATTICE_ERROR_NO_MEDIA (not a failure, nothing to play) */
+static GError *
+ytdlp_failure(
+	GBytes *err
+){
+	g_autofree gchar *why = ytdlp_error(err);
+	g_autofree gchar *folded = g_utf8_casefold(why, -1);
+
+	/* a post on a video site that is only text or pictures (most of X) */
+	if (strstr(folded, "no video") != NULL || strstr(folded, "no media") != NULL ||
+	    strstr(folded, "does not contain a video") != NULL)
+		return g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA, "this post has no video");
+	return g_error_new(LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", why);
+}
+
 static void on_parsed(GObject *source, GAsyncResult *result, gpointer user_data);
 
 static void
@@ -1320,16 +1371,7 @@ on_communicated(
 	}
 	if (!g_subprocess_get_successful(G_SUBPROCESS(source)) || out == NULL || g_bytes_get_size(out) == 0)
 	{
-		g_autofree gchar *why = ytdlp_error(err);
-		g_autofree gchar *folded = g_utf8_casefold(why, -1);
-
-		/* a post on a video site that is only text or pictures (most of
-		 * X): not a failure, just nothing to play */
-		if (strstr(folded, "no video") != NULL || strstr(folded, "no media") != NULL ||
-		    strstr(folded, "does not contain a video") != NULL)
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA, "this post has no video");
-		else
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", why);
+		g_task_return_error(task, ytdlp_failure(err));
 		return;
 	}
 	if (g_bytes_get_size(out) > LATTICE_VIDEO_MAX_JSON_BYTES)
@@ -1373,6 +1415,58 @@ on_parsed(
 	c->expires = g_get_monotonic_time() + (gint64)CACHE_SECONDS * G_USEC_PER_SEC;
 	g_hash_table_replace(cache, g_strdup(r->page_url), c);
 	g_task_return_pointer(task, info, g_object_unref);
+}
+
+/* a lookup's turn: yt-dlp starts (or a cache hit answers, or it was
+ * cancelled while it waited) */
+static void
+resolve_start(
+	GTask *task
+){
+	Resolve *r = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	Cached *c;
+
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	c = cache != NULL ? g_hash_table_lookup(cache, r->page_url) : NULL;
+	if (c != NULL && c->expires > g_get_monotonic_time())
+	{
+		g_task_return_pointer(task, g_object_ref(c->info), g_object_unref);
+		return;
+	}
+	r->counted = TRUE;
+	resolve_running++;
+	r->process = g_subprocess_newv((const gchar * const *)r->argv,
+	                               G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
+	if (r->process == NULL)
+	{
+		if (g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT))
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+			                        "yt-dlp is not installed (Preferences > Media > yt-dlp command)");
+		else
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot run yt-dlp: %s",
+			                        error->message);
+		return;
+	}
+	r->timeout_id = g_timeout_add_seconds(LATTICE_VIDEO_RESOLVE_TIMEOUT_S, on_resolve_timeout, r);
+	g_subprocess_communicate_async(r->process, NULL, g_task_get_cancellable(task), on_communicated,
+	                               g_object_ref(task));
+}
+
+static gboolean
+resolve_pump(
+	gpointer data
+){
+	(void)data;
+	resolve_pump_id = 0;
+	while (resolve_running < LATTICE_VIDEO_RESOLVE_MAX_RUNNING && resolve_waiting.length > 0)
+	{
+		g_autoptr(GTask) task = g_queue_pop_head(&resolve_waiting);
+
+		resolve_start(task);
+	}
+	return G_SOURCE_REMOVE;
 }
 
 /**
@@ -1436,21 +1530,14 @@ lattice_video_resolve_async(
 	}
 	r = g_new0(Resolve, 1);
 	r->page_url = g_strdup(page_url);
+	r->argv = g_steal_pointer(&argv);
 	g_task_set_task_data(task, r, resolve_free);
-	r->process = g_subprocess_newv((const gchar * const *)argv,
-	                               G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
-	if (r->process == NULL)
+	if (resolve_running >= LATTICE_VIDEO_RESOLVE_MAX_RUNNING)
 	{
-		if (g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT))
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
-			                        "yt-dlp is not installed (Preferences > Media > yt-dlp command)");
-		else
-			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot run yt-dlp: %s",
-			                        error->message);
+		g_queue_push_tail(&resolve_waiting, g_steal_pointer(&task));
 		return;
 	}
-	r->timeout_id = g_timeout_add_seconds(LATTICE_VIDEO_RESOLVE_TIMEOUT_S, on_resolve_timeout, r);
-	g_subprocess_communicate_async(r->process, NULL, cancellable, on_communicated, g_object_ref(task));
+	resolve_start(task);
 }
 
 /**
@@ -1520,11 +1607,26 @@ on_thumbnail(
 	SoupMessage *msg = g_task_get_task_data(task);
 	g_autoptr(GBytes) bytes = NULL;
 	GError *error = NULL;
+	g_autofree gchar *uri = NULL;
 
 	bytes = soup_session_send_and_read_finish(SOUP_SESSION(source), result, &error);
 	if (bytes == NULL)
 	{
 		g_task_return_error(task, error);
+		return;
+	}
+	/* YouTube's 1280x720 is missing for some (older) videos: its 320x180 */
+	uri = g_uri_to_string(soup_message_get_uri(msg));
+	if (soup_message_get_status(msg) == SOUP_STATUS_NOT_FOUND && g_str_has_prefix(uri, "https://i.ytimg.com/vi/") &&
+	    g_str_has_suffix(uri, "/hq720.jpg"))
+	{
+		g_autofree gchar *smaller = g_strndup(uri, strlen(uri) - strlen("hq720.jpg"));
+		g_autofree gchar *next = g_strconcat(smaller, "mqdefault.jpg", NULL);
+		SoupMessage *again = soup_message_new("GET", next);
+
+		g_task_set_task_data(task, again, g_object_unref);
+		soup_session_send_and_read_async(SOUP_SESSION(source), again, G_PRIORITY_LOW, g_task_get_cancellable(task),
+		                                 on_thumbnail, g_object_ref(task));
 		return;
 	}
 	if (soup_message_get_status(msg) != SOUP_STATUS_OK || g_bytes_get_size(bytes) > THUMBNAIL_MAX)
@@ -1533,6 +1635,187 @@ on_thumbnail(
 		return;
 	}
 	g_task_return_pointer(task, g_steal_pointer(&bytes), (GDestroyNotify)g_bytes_unref);
+}
+
+/* the demo's thumbnail: colour bars (320x180 PNG), never the network */
+static const guint8 demo_thumbnail[] = {
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x01, 0x40, 0x00, 0x00, 0x00, 0xb4, 0x08, 0x02, 0x00, 0x00, 0x00, 0x6a, 0x86, 0x62,
+	0x46, 0x00, 0x00, 0x03, 0x72, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0xed, 0xd5, 0x51, 0x0d, 0x02,
+	0x31, 0x10, 0x40, 0xc1, 0xf5, 0x50, 0x05, 0x58, 0x38, 0x1d, 0x28, 0x41, 0x65, 0x9d, 0x41, 0xce,
+	0x01, 0x1f, 0x97, 0xdc, 0x0b, 0xcc, 0xcb, 0x0a, 0xd8, 0xb4, 0x9d, 0x74, 0x76, 0xa8, 0x89, 0xcc,
+	0x74, 0x56, 0x39, 0x97, 0xb9, 0x7f, 0xf6, 0x94, 0x2e, 0xa7, 0x31, 0x95, 0x45, 0x00, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18,
+	0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80,
+	0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01,
+	0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x01, 0x06,
+	0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0xe0, 0x0b, 0x16, 0xa9, 0x9c, 0xc9, 0xca, 0xd4, 0x79, 0xaf,
+	0x91, 0x03, 0xe9, 0xf8, 0x0d, 0x3d, 0x92, 0xc8, 0xa7, 0x07, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30,
+	0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0,
+	0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00,
+	0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03,
+	0x0c, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x03, 0xfc, 0x25, 0xe0, 0xc7, 0xb3, 0x3c,
+	0xef, 0x76, 0xc7, 0xbc, 0xe2, 0xb3, 0xf4, 0xd3, 0x01, 0x0c, 0xb0, 0x00, 0x06, 0x18, 0x60, 0x01,
+	0x0c, 0x30, 0xc0, 0x02, 0x18, 0x60, 0x80, 0x01, 0x06, 0x18, 0x60, 0x01, 0x0c, 0x30, 0xc0, 0x02,
+	0x18, 0x60, 0x80, 0x05, 0x30, 0xc0, 0x02, 0x18, 0x60, 0x80, 0x05, 0x30, 0xc0, 0x00, 0x0b, 0x60,
+	0x80, 0x01, 0x06, 0x18, 0x60, 0x80, 0x05, 0x30, 0xc0, 0x00, 0x0b, 0x60, 0x80, 0x01, 0x16, 0xc0,
+	0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x0b, 0x60, 0x80, 0x01, 0x16, 0xc0, 0x00, 0x03, 0x2c, 0x80,
+	0x01, 0x16, 0xc0, 0x00, 0x03, 0x2c, 0x80, 0x01, 0x06, 0x58, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00,
+	0x03, 0x2c, 0x80, 0x01, 0x06, 0x58, 0x00, 0x03, 0x0c, 0xb0, 0x00, 0x06, 0x58, 0x00, 0x03, 0x0c,
+	0xb0, 0x00, 0x06, 0x18, 0x60, 0x01, 0x0c, 0x30, 0xc0, 0x02, 0x18, 0x60, 0x01, 0x0c, 0x30, 0xc0,
+	0x02, 0x18, 0x60, 0x80, 0x05, 0x30, 0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x02, 0x18, 0x60, 0x80,
+	0x05, 0x30, 0xc0, 0x00, 0x0b, 0x60, 0x80, 0x05, 0x30, 0xc0, 0x00, 0x0b, 0x60, 0x80, 0x01, 0x16,
+	0xc0, 0x00, 0x03, 0x0c, 0x30, 0xc0, 0x00, 0x0b, 0x60, 0x80, 0x01, 0x16, 0xc0, 0x00, 0x03, 0x2c,
+	0x80, 0x01, 0x06, 0xf8, 0x3f, 0xfa, 0x00, 0x4f, 0x92, 0x19, 0x33, 0x74, 0x7f, 0x4b, 0xbb, 0x00,
+	0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+};
+
+/**
+ * lattice_video_link_thumbnail_url:
+ * @page_url: a video link
+ *
+ * The thumbnail of a video whose site has one at a known address,
+ * without asking yt-dlp: YouTube's (watch?v=, youtu.be/, shorts/,
+ * embed/, live/) at i.ytimg.com.  For other sites, the thumbnail comes
+ * with the description (lattice_video_resolve_async()).
+ *
+ * Returns: (transfer full) (nullable): the https URL, or %NULL
+ */
+gchar *
+lattice_video_link_thumbnail_url(
+	const gchar *page_url
+){
+	g_autoptr(GUri) uri = page_url != NULL ? g_uri_parse(page_url, G_URI_FLAGS_ENCODED, NULL) : NULL;
+	const gchar *host;
+	const gchar *path;
+	const gchar *query;
+	g_autofree gchar *id = NULL;
+	const gchar *p;
+	gsize len;
+
+	if (uri == NULL || g_uri_get_host(uri) == NULL)
+		return NULL;
+	host = g_uri_get_host(uri);
+	path = g_uri_get_path(uri) != NULL ? g_uri_get_path(uri) : "";
+	query = g_uri_get_query(uri);
+	if (g_ascii_strcasecmp(host, "youtu.be") == 0 || g_str_has_suffix(host, ".youtu.be"))
+		id = g_strdup(path[0] == '/' ? path + 1 : path);
+	else if (g_ascii_strcasecmp(host, "youtube.com") == 0 || g_str_has_suffix(host, ".youtube.com"))
+	{
+		static const gchar *prefixes[] = { "/shorts/", "/embed/", "/live/", "/v/" };
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(prefixes) && id == NULL; i++)
+			if (g_str_has_prefix(path, prefixes[i]))
+				id = g_strdup(path + strlen(prefixes[i]));
+		if (id == NULL && strcmp(path, "/watch") == 0 && query != NULL)
+		{
+			g_auto(GStrv) parts = g_strsplit(query, "&", -1);
+
+			for (i = 0; parts[i] != NULL && id == NULL; i++)
+				if (g_str_has_prefix(parts[i], "v="))
+					id = g_strdup(parts[i] + 2);
+		}
+	}
+	if (id == NULL)
+		return NULL;
+	/* an id is YouTube's alphabet only (and stops at the next '/') */
+	len = strcspn(id, "/");
+	id[len] = '\0';
+	if (len < 6 || len > 20)
+		return NULL;
+	for (p = id; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_')
+			return NULL;
+	/* 16:9 at 1280x720 (most videos; mqdefault.jpg, 320x180, when not) */
+	return g_strdup_printf("https://i.ytimg.com/vi/%s/hq720.jpg", id);
+}
+
+/**
+ * lattice_video_fetch_thumbnail_url_async:
+ * @app: the #LatticeApp (matrix.proxy)
+ * @url: the thumbnail (lattice_video_link_thumbnail_url(),
+ *   lattice_video_info_get_thumbnail_url())
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the image's bytes (still encoded)
+ * @user_data: data for @callback
+ *
+ * Fetches a thumbnail (https only, through matrix.proxy, at most 4 MiB).
+ * Fetching contacts the site: frontends do it only as media.video.load
+ * and media.video.thumbnails allow.  The demo's are colour bars, never
+ * fetched (unless LATTICE_VIDEO_DEMO_URL names a real page).
+ */
+void
+lattice_video_fetch_thumbnail_url_async(
+	LatticeApp          *app,
+	const gchar         *url,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GError) error = NULL;
+	SoupSession *session;
+	SoupMessage *msg;
+
+	g_return_if_fail(LATTICE_IS_APP(app));
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_video_fetch_thumbnail_async);
+	if (lattice_app_get_demo(app) && g_getenv("LATTICE_VIDEO_DEMO_URL") == NULL)
+	{
+		g_task_return_pointer(task, g_bytes_new_static(demo_thumbnail, sizeof(demo_thumbnail)),
+		                      (GDestroyNotify)g_bytes_unref);
+		return;
+	}
+	if (url == NULL || !g_str_has_prefix(url, "https://"))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no thumbnail");
+		return;
+	}
+	session = thumbnail_session(lattice_app_get_config(app), &error);
+	if (session == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	msg = soup_message_new("GET", url);
+	if (msg == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "no thumbnail");
+		return;
+	}
+	g_task_set_task_data(task, msg, g_object_unref);
+	soup_session_send_and_read_async(session, msg, G_PRIORITY_LOW, cancellable, on_thumbnail, g_object_ref(task));
 }
 
 /**
@@ -1544,9 +1827,7 @@ on_thumbnail(
  *   encoded: decode them with lattice_media_decode_image_async())
  * @user_data: data for @callback
  *
- * Fetches the thumbnail (https, through matrix.proxy, at most 4 MiB).
- * Fetching contacts the site: frontends do it only after the user asked
- * for the video (or media.video.load is automatic).  The demo has none.
+ * The thumbnail of @info's video (lattice_video_fetch_thumbnail_url_async()).
  */
 void
 lattice_video_fetch_thumbnail_async(
@@ -1556,34 +1837,8 @@ lattice_video_fetch_thumbnail_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
-	g_autoptr(GTask) task = NULL;
-	g_autoptr(GError) error = NULL;
-	SoupSession *session;
-	SoupMessage *msg;
-
-	g_return_if_fail(LATTICE_IS_APP(app));
 	g_return_if_fail(LATTICE_IS_VIDEO_INFO(info));
-	task = g_task_new(NULL, cancellable, callback, user_data);
-	g_task_set_source_tag(task, lattice_video_fetch_thumbnail_async);
-	if (info->thumbnail_url == NULL || lattice_app_get_demo(app))
-	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no thumbnail");
-		return;
-	}
-	session = thumbnail_session(lattice_app_get_config(app), &error);
-	if (session == NULL)
-	{
-		g_task_return_error(task, g_steal_pointer(&error));
-		return;
-	}
-	msg = soup_message_new("GET", info->thumbnail_url);
-	if (msg == NULL)
-	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "no thumbnail");
-		return;
-	}
-	g_task_set_task_data(task, msg, g_object_unref);
-	soup_session_send_and_read_async(session, msg, G_PRIORITY_LOW, cancellable, on_thumbnail, g_object_ref(task));
+	lattice_video_fetch_thumbnail_url_async(app, info->thumbnail_url, cancellable, callback, user_data);
 }
 
 /**
@@ -1626,7 +1881,20 @@ struct _LatticeVideoStream
 	gint64         pos;        /* the next byte @body gives */
 	gint64         chunk_end;  /* the last byte @body gives */
 	gint64         size;       /* -1 until known */
+	GByteArray    *recent;     /* the last bytes read (a demuxer steps back) */
+	gint64         recent_start;
+	gint64         next;       /* where the last range ended: reading on from it is no jump */
 };
+
+/* bytes kept to read again (a pulling demuxer steps back a little before
+ * each read), and the furthest a read skips ahead in the open request
+ * rather than starting a new one */
+#define STREAM_RECENT_MAX (1024 * 1024)
+#define STREAM_SKIP_MAX   (2 * 1024 * 1024)
+/* the first request after a jump: a demuxer looking around the file (its
+ * end, its middle) reads a few bytes there, so a jump asks for little;
+ * reading on from it asks for a whole LATTICE_VIDEO_CHUNK_BYTES */
+#define STREAM_PROBE_BYTES (256 * 1024)
 
 G_DEFINE_FINAL_TYPE(LatticeVideoStream, lattice_video_stream, G_TYPE_OBJECT)
 
@@ -1638,6 +1906,7 @@ lattice_video_stream_finalize(
 
 	g_clear_object(&self->body);
 	g_clear_object(&self->session);
+	g_byte_array_unref(self->recent);
 	g_free(self->uri);
 	g_strfreev(self->headers);
 	g_free(self->proxy);
@@ -1658,6 +1927,31 @@ lattice_video_stream_init(
 ){
 	g_mutex_init(&self->lock);
 	self->size = -1;
+	self->recent = g_byte_array_new();
+}
+
+/* @n bytes just read at @self->pos - @n: kept for reading again */
+static void
+remember(
+	LatticeVideoStream *self,
+	const guint8       *data,
+	gsize               n
+){
+	gint64 at = self->pos - (gint64)n;
+
+	if (self->recent->len == 0 || self->recent_start + (gint64)self->recent->len != at)
+	{
+		g_byte_array_set_size(self->recent, 0);
+		self->recent_start = at;
+	}
+	g_byte_array_append(self->recent, data, (guint)n);
+	if (self->recent->len > STREAM_RECENT_MAX)
+	{
+		guint drop = self->recent->len - STREAM_RECENT_MAX;
+
+		g_byte_array_remove_range(self->recent, 0, drop);
+		self->recent_start += drop;
+	}
 }
 
 /**
@@ -1761,13 +2055,28 @@ open_range(
 	g_autoptr(SoupMessage) msg = NULL;
 	SoupMessageHeaders *req;
 	g_autofree gchar *range = NULL;
-	gint64 end = offset + LATTICE_VIDEO_CHUNK_BYTES - 1;
+	gint64 end = offset + (offset == 0 || offset == self->next ? LATTICE_VIDEO_CHUNK_BYTES : STREAM_PROBE_BYTES) - 1;
 	goffset start = 0;
 	goffset stop = 0;
 	goffset total = 0;
 	guint status;
 	guint i;
 
+	/* a request with little left is read to its end (kept for reading
+	 * again): its connection then serves the next one, where one left
+	 * half read would be closed and a new one opened */
+	if (self->body != NULL && self->chunk_end != G_MAXINT64 && self->chunk_end - self->pos < STREAM_PROBE_BYTES)
+	{
+		guint8 rest[16 * 1024];
+		gssize k;
+
+		while (self->pos <= self->chunk_end &&
+		       (k = g_input_stream_read(self->body, rest, sizeof(rest), cancellable, NULL)) > 0)
+		{
+			self->pos += k;
+			remember(self, rest, (gsize)k);
+		}
+	}
 	g_clear_object(&self->body);
 	if (self->session == NULL)
 	{
@@ -1807,6 +2116,7 @@ open_range(
 	{
 		self->pos = offset;
 		self->chunk_end = stop;
+		self->next = stop + 1;
 		if (total > 0)
 			self->size = total;
 		return TRUE;
@@ -1866,6 +2176,38 @@ lattice_video_stream_read(
 		g_mutex_unlock(&self->lock);
 		return 0;
 	}
+	/* read again: from the bytes kept */
+	if (self->recent->len > 0 && offset >= self->recent_start &&
+	    offset < self->recent_start + (gint64)self->recent->len)
+	{
+		gsize from = (gsize)(offset - self->recent_start);
+
+		n = (gssize)MIN(count, self->recent->len - from);
+		memcpy(buffer, self->recent->data + from, (gsize)n);
+		g_mutex_unlock(&self->lock);
+		return n;
+	}
+	/* a little ahead in the open request: read up to it */
+	while (self->body != NULL && offset > self->pos && offset - self->pos <= STREAM_SKIP_MAX &&
+	       offset <= self->chunk_end)
+	{
+		guint8 skip[16 * 1024];
+		gssize k = g_input_stream_read(self->body, skip, (gsize)MIN((gint64)sizeof(skip), offset - self->pos),
+		                               cancellable, error);
+
+		if (k <= 0)
+		{
+			g_clear_object(&self->body);
+			if (k < 0)
+			{
+				g_mutex_unlock(&self->lock);
+				return -1;
+			}
+			break;
+		}
+		self->pos += k;
+		remember(self, skip, (gsize)k);
+	}
 	if (self->body == NULL || offset != self->pos || offset > self->chunk_end)
 	{
 		if (!open_range(self, offset, cancellable, error))
@@ -1882,7 +2224,10 @@ lattice_video_stream_read(
 	count = (gsize)MIN((gint64)count, self->chunk_end - self->pos + 1);
 	n = g_input_stream_read(self->body, buffer, count, cancellable, error);
 	if (n > 0)
+	{
 		self->pos += n;
+		remember(self, buffer, (gsize)n);
+	}
 	if (n == 0)
 	{
 		/* the range ended early: the next read asks again from here */
@@ -1900,4 +2245,384 @@ lattice_video_stream_read(
 		g_clear_object(&self->body);
 	g_mutex_unlock(&self->lock);
 	return n;
+}
+
+/* ── downloading ─────────────────────────────────────────────────────── */
+
+/**
+ * lattice_video_download_format:
+ * @quality: (nullable): media.video.quality ("720p", "best", "audio", ...)
+ * @can_merge: whether ffmpeg is there to join a video and an audio stream
+ *
+ * yt-dlp's format selection for a download at @quality: the best at or
+ * below its height (the smallest above it if there is none); without
+ * ffmpeg, only streams that carry both picture and sound.
+ *
+ * Returns: (transfer full): the -f argument
+ */
+gchar *
+lattice_video_download_format(
+	const gchar *quality,
+	gboolean     can_merge
+){
+	guint height = 0;
+
+	if (g_strcmp0(quality, "audio") == 0)
+		return g_strdup("ba[ext=m4a]/ba/b");
+	if (quality != NULL && g_ascii_isdigit(quality[0]))
+		height = (guint)g_ascii_strtoull(quality, NULL, 10);
+	if (height == 0 || height > 10000)
+		return g_strdup(can_merge ? "bv*+ba/b" : "b");
+	if (can_merge)
+		return g_strdup_printf("bv*[height<=%u]+ba/b[height<=%u]/bv*+ba/b", height, height);
+	return g_strdup_printf("b[height<=%u]/b", height);
+}
+
+/**
+ * lattice_video_download_argv:
+ * @config: (nullable): the configuration (media.video.ytdlp, .quality,
+ *   matrix.proxy)
+ * @page_url: the page (an http(s) link)
+ * @path: the absolute file to write
+ * @can_merge: whether ffmpeg is there (a video and an audio stream are
+ *   joined into one MP4)
+ * @error: return location for a #GError
+ *
+ * What lattice runs to download @page_url to @path: never through a
+ * shell, without the user's yt-dlp configuration, @path's "%" escaped (it
+ * is a template), the URL after "--", the file's final name printed.
+ *
+ * Returns: (transfer full) (array zero-terminated=1) (nullable): argv
+ */
+gchar **
+lattice_video_download_argv(
+	LatticeConfig  *config,
+	const gchar    *page_url,
+	const gchar    *path,
+	gboolean        can_merge,
+	GError        **error
+){
+	g_autofree gchar *host = url_host(page_url);
+	g_autofree gchar *quality = NULL;
+	g_autofree gchar *format = NULL;
+	g_autofree gchar *proxy = NULL;
+	g_autoptr(GString) template = NULL;
+	g_auto(GStrv) base = NULL;
+	GStrvBuilder *builder;
+	const gchar *p;
+	gchar **out;
+
+	if (host == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an http(s) link");
+		return NULL;
+	}
+	if (path == NULL || !g_path_is_absolute(path) || g_str_has_suffix(path, "/"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "name a file to save the video to");
+		return NULL;
+	}
+	base = ytdlp_command(config, error);
+	if (base == NULL)
+		return NULL;
+	/* yt-dlp reads -o as a template: a "%" of the name is written "%%" */
+	template = g_string_new(NULL);
+	for (p = path; *p != '\0'; p++)
+	{
+		if (*p == '%')
+			g_string_append_c(template, '%');
+		g_string_append_c(template, *p);
+	}
+	quality = config != NULL ? lattice_config_get_string(config, "media.video.quality") : NULL;
+	format = lattice_video_download_format(quality, can_merge);
+	builder = g_strv_builder_new();
+	g_strv_builder_addv(builder, (const gchar **)base);
+	g_strv_builder_add_many(builder, "--ignore-config", "--no-playlist", "--no-progress", "--no-warnings",
+	                        "--force-overwrites", "--no-mtime", "-f", format, "-S", "vcodec:h264,acodec:aac", NULL);
+	if (can_merge)
+		g_strv_builder_add_many(builder, "--merge-output-format", "mp4", NULL);
+	g_strv_builder_add_many(builder, "--print", "after_move:filepath", "--no-simulate", "-o", template->str, NULL);
+	proxy = config != NULL ? lattice_config_get_string(config, "matrix.proxy") : NULL;
+	if (proxy != NULL && *proxy != '\0')
+		g_strv_builder_add_many(builder, "--proxy", proxy, NULL);
+	g_strv_builder_add_many(builder, "--", page_url, NULL);
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/**
+ * lattice_video_suggest_filename:
+ * @page_url: a video link
+ *
+ * A file name to offer for a download: the site and the video's id
+ * ("youtube-aqz-KE-bpKQ.mp4"), safe as one path component.
+ *
+ * Returns: (transfer full): the name
+ */
+gchar *
+lattice_video_suggest_filename(
+	const gchar *page_url
+){
+	g_autoptr(GUri) uri = page_url != NULL ? g_uri_parse(page_url, G_URI_FLAGS_ENCODED, NULL) : NULL;
+	g_autofree gchar *site = page_url != NULL ? lattice_video_link_site_name(page_url) : NULL;
+	g_autofree gchar *id = NULL;
+	g_autoptr(GString) out = g_string_new(NULL);
+	const gchar *query = uri != NULL ? g_uri_get_query(uri) : NULL;
+	const gchar *p;
+
+	/* YouTube's ?v=ID, else the last part of the path */
+	if (query != NULL)
+	{
+		g_auto(GStrv) parts = g_strsplit(query, "&", -1);
+		guint i;
+
+		for (i = 0; parts[i] != NULL && id == NULL; i++)
+			if (g_str_has_prefix(parts[i], "v="))
+				id = g_strdup(parts[i] + 2);
+	}
+	if (id == NULL && uri != NULL && g_uri_get_path(uri) != NULL)
+	{
+		g_auto(GStrv) parts = g_strsplit(g_uri_get_path(uri), "/", -1);
+		gint i;
+
+		for (i = (gint)g_strv_length(parts) - 1; i >= 0 && id == NULL; i--)
+			if (*parts[i] != '\0')
+				id = g_strdup(parts[i]);
+	}
+	g_string_append(out, site != NULL && *site != '\0' ? site : "video");
+	if (id != NULL)
+		g_string_append_printf(out, "-%s", id);
+	/* one safe component: letters, digits, "-", "_" and "." */
+	for (p = out->str; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_' && *p != '.')
+			out->str[p - out->str] = '_';
+	g_string_ascii_down(out);
+	if (out->len > 80)
+		g_string_truncate(out, 80);
+	while (out->len > 0 && out->str[0] == '.')
+		g_string_erase(out, 0, 1);
+	g_string_append(out, ".mp4");
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+typedef struct
+{
+	LatticeApp  *app;
+	gchar       *page_url;
+	gchar       *path;
+	gchar       *written;
+	gboolean     can_merge;
+	GSubprocess *process;
+} Download;
+
+static void
+download_free(
+	gpointer data
+){
+	Download *d = data;
+
+	g_clear_object(&d->app);
+	g_free(d->page_url);
+	g_free(d->path);
+	g_free(d->written);
+	g_clear_object(&d->process);
+	g_free(d);
+}
+
+/* the file, written: private to the user, like a saved attachment */
+static void
+download_seal(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	Download *d = task_data;
+
+	(void)source;
+	(void)cancellable;
+	if (g_chmod(d->written, 0600) != 0)
+	{
+		g_task_return_new_error(task, G_IO_ERROR, g_io_error_from_errno(errno), "%s: %s", d->written,
+		                        g_strerror(errno));
+		return;
+	}
+	g_task_return_pointer(task, g_strdup(d->written), g_free);
+}
+
+static void
+on_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	Download *d = g_task_get_task_data(task);
+	g_autoptr(GBytes) out = NULL;
+	g_autoptr(GBytes) err = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *want_dir = g_path_get_dirname(d->path);
+	g_auto(GStrv) lines = NULL;
+	gint i;
+
+	if (!g_subprocess_communicate_finish(G_SUBPROCESS(source), result, &out, &err, &error))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	if (!g_subprocess_get_successful(G_SUBPROCESS(source)))
+	{
+		g_task_return_error(task, ytdlp_failure(err));
+		return;
+	}
+	/* the file's final name (the extension may change with a merge): in
+	 * the folder asked for, else the name asked for */
+	text = out != NULL ? g_utf8_make_valid(g_bytes_get_data(out, NULL), (gssize)MIN(g_bytes_get_size(out), 65536))
+	                   : g_strdup("");
+	lines = g_strsplit(text, "\n", -1);
+	for (i = (gint)g_strv_length(lines) - 1; i >= 0 && d->written == NULL; i--)
+	{
+		gchar *line = g_strstrip(lines[i]);
+		g_autofree gchar *dir = NULL;
+
+		if (*line == '\0' || !g_path_is_absolute(line))
+			continue;
+		dir = g_path_get_dirname(line);
+		if (strcmp(dir, want_dir) == 0)
+			d->written = g_strdup(line);
+	}
+	if (d->written == NULL)
+		d->written = g_strdup(d->path);
+	g_task_run_in_thread(task, download_seal);
+}
+
+/* ffmpeg looked for (a search of $PATH: a worker thread) */
+static void
+download_find_ffmpeg(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	g_autofree gchar *ffmpeg = g_find_program_in_path("ffmpeg");
+
+	(void)source;
+	(void)task_data;
+	(void)cancellable;
+	g_task_return_boolean(task, ffmpeg != NULL);
+}
+
+static void
+on_ffmpeg_known(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	Download *d = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) argv = NULL;
+
+	(void)source;
+	d->can_merge = g_task_propagate_boolean(G_TASK(result), NULL);
+	argv = lattice_video_download_argv(lattice_app_get_config(d->app), d->page_url, d->path, d->can_merge, &error);
+	if (argv == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	d->process = g_subprocess_newv((const gchar * const *)argv,
+	                               G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
+	if (d->process == NULL)
+	{
+		if (g_error_matches(error, G_SPAWN_ERROR, G_SPAWN_ERROR_NOENT))
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+			                        "yt-dlp is not installed (Preferences > Media > yt-dlp command)");
+		else
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot run yt-dlp: %s",
+			                        error->message);
+		return;
+	}
+	{
+		/* the cancellable first: the task is handed on in the same call */
+		GCancellable *cancellable = g_task_get_cancellable(task);
+
+		g_subprocess_communicate_async(d->process, NULL, cancellable, on_downloaded, g_steal_pointer(&task));
+	}
+}
+
+/**
+ * lattice_video_download_async:
+ * @app: the #LatticeApp (its configuration: media.video.ytdlp, .quality,
+ *   matrix.proxy)
+ * @page_url: the video's page (an http(s) link)
+ * @path: the absolute file to write (replaced if it is there: ask first)
+ * @cancellable: (nullable): stops yt-dlp
+ * @callback: (scope async): called when the file is written
+ * @user_data: data for @callback
+ *
+ * Downloads the video on @page_url with yt-dlp, at media.video.quality,
+ * into @path: picture and sound in one MP4 when ffmpeg is installed (a
+ * separate video and audio stream joined), else the best single stream
+ * with both.  Nothing waits on the main loop: $PATH is searched and the
+ * file's mode set on worker threads, yt-dlp is waited for without
+ * blocking.  The file is private to the user (0600).  In the demo there
+ * is nothing to download (its videos are test patterns).
+ */
+void
+lattice_video_download_async(
+	LatticeApp          *app,
+	const gchar         *page_url,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GTask) find = NULL;
+	Download *d;
+
+	g_return_if_fail(LATTICE_IS_APP(app));
+	g_return_if_fail(page_url != NULL);
+	g_return_if_fail(path != NULL);
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_video_download_async);
+	if (lattice_app_get_demo(app))
+	{
+		const gchar *real = g_getenv("LATTICE_VIDEO_DEMO_URL");
+
+		if (real == NULL || (!g_str_has_prefix(real, "https://") && !g_str_has_prefix(real, "http://")))
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+			                        "the demo's videos are test patterns: there is nothing to download");
+			return;
+		}
+		page_url = real;
+	}
+	d = g_new0(Download, 1);
+	d->app = g_object_ref(app);
+	d->page_url = g_strdup(page_url);
+	d->path = g_strdup(path);
+	g_task_set_task_data(task, d, download_free);
+	find = g_task_new(NULL, cancellable, on_ffmpeg_known, g_steal_pointer(&task));
+	g_task_run_in_thread(find, download_find_ffmpeg);
+}
+
+/**
+ * lattice_video_download_finish:
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the file written (its extension
+ *   may differ from the one asked for when streams were joined)
+ */
+gchar *
+lattice_video_download_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
 }

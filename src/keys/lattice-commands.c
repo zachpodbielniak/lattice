@@ -740,8 +740,9 @@ save_chat(
 typedef struct
 {
 	LatticeCommands *self;
-	gchar           *mxc;
+	gchar           *mxc;     /* an attachment's mxc://, or a video link's page */
 	gchar           *path;    /* expanded */
+	gboolean         video;   /* a video link: downloaded with yt-dlp */
 } SaveMedia;
 
 static void
@@ -799,6 +800,31 @@ on_media_downloaded(
 	                                    NULL, on_media_written, s);
 }
 
+/* a video link, downloaded by yt-dlp: where it went */
+static void
+on_video_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SaveMedia *s = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *written = lattice_video_download_finish(result, &error);
+	g_autofree gchar *text = NULL;
+
+	(void)source;
+	if (written != NULL)
+	{
+		g_autofree gchar *shown = abbreviate_home(written);
+
+		text = g_strdup_printf("Wrote %s", shown);
+	}
+	else
+		text = g_strdup_printf("Could not download the video: %s", error->message);
+	say(s->self, text);
+	save_media_free(s);
+}
+
 static void
 save_media_run(
 	gpointer data
@@ -812,6 +838,13 @@ save_media_run(
 	run->self = g_object_ref(s->self);
 	run->mxc = g_strdup(s->mxc);
 	run->path = g_strdup(s->path);
+	run->video = s->video;
+	if (s->video)
+	{
+		say(s->self, "Downloading the video with yt-dlp\xe2\x80\xa6");
+		lattice_video_download_async(s->self->app, s->mxc, s->path, NULL, on_video_downloaded, run);
+		return;
+	}
 	say(s->self, "Downloading\xe2\x80\xa6");
 	lattice_app_download_media_async(s->self->app, s->mxc, 0, 0, NULL, on_media_downloaded, run);
 }
@@ -858,6 +891,7 @@ on_media_path(
 	next->self = g_object_ref(s->self);
 	next->mxc = g_strdup(s->mxc);
 	next->path = expand_home(value);
+	next->video = s->video;
 	/* what is there is asked of the disk off the main loop */
 	check_path(s->self, next->path, on_media_path_checked, next, NULL);
 }
@@ -878,6 +912,69 @@ safe_name(
 	return g_steal_pointer(&base);
 }
 
+/**
+ * lattice_commands_save_video:
+ * @self: a #LatticeCommands
+ * @page_url: a video link (YouTube, X, ...)
+ *
+ * Asks where to save the video on @page_url (in Downloads, named after
+ * the site and the video), asks before replacing a file, then downloads
+ * it with yt-dlp (lattice_video_download_async()) and says where it
+ * went.  C-x C-s offers the room's video links; a frontend's download
+ * button calls this.
+ */
+void
+lattice_commands_save_video(
+	LatticeCommands *self,
+	const gchar     *page_url
+){
+	SaveMedia *s;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *initial = NULL;
+	const gchar *downloads;
+
+	g_return_if_fail(LATTICE_IS_COMMANDS(self));
+	g_return_if_fail(page_url != NULL);
+	if (!g_str_has_prefix(page_url, "https://") && !g_str_has_prefix(page_url, "http://"))
+	{
+		say(self, "Only http(s) video links can be downloaded");
+		return;
+	}
+	s = g_new0(SaveMedia, 1);
+	s->self = g_object_ref(self);
+	s->mxc = g_strdup(page_url);
+	s->video = TRUE;
+	name = lattice_video_suggest_filename(page_url);
+	downloads = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+	dir = abbreviate_home(downloads != NULL ? downloads : g_get_home_dir());
+	initial = g_build_filename(dir, name, NULL);
+	lattice_minibuffer_read(self->minibuffer, "Save the video to:", initial, NULL,
+	                        lattice_minibuffer_complete_files_async,
+	                        lattice_minibuffer_file_completion_new(self->minibuffer),
+	                        lattice_minibuffer_file_completion_free, FALSE, on_media_path, s, save_media_free);
+}
+
+/* A room message's video link (media.video.sites) as a candidate, or NULL. */
+static LatticeCandidate *
+video_link_candidate(
+	LatticeTimelineItem *item,
+	const gchar * const *sites
+){
+	g_autofree gchar *url = lattice_video_link_find(lattice_timeline_item_get_body(item), sites);
+	g_autofree gchar *site = NULL;
+	g_autofree gchar *when = NULL;
+	g_autofree gchar *detail = NULL;
+
+	if (url == NULL)
+		return NULL;
+	site = lattice_video_link_site_name(url);
+	when = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), LATTICE_TIME_FORMAT_24H);
+	detail = g_strdup_printf("%s video \xc2\xb7 %s \xc2\xb7 %s", site != NULL ? site : "linked",
+	                         lattice_timeline_item_get_sender_name(item), when);
+	return lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, url, detail, url);
+}
+
 static void
 on_media_chosen(
 	const gchar            *value,
@@ -893,6 +990,12 @@ on_media_chosen(
 
 	if (value == NULL || candidate == NULL)
 		return;
+	if (g_str_has_prefix(value, "https://") || g_str_has_prefix(value, "http://"))
+	{
+		/* a video link: yt-dlp downloads it */
+		lattice_commands_save_video(self, value);
+		return;
+	}
 	s = g_new0(SaveMedia, 1);
 	s->self = g_object_ref(self);
 	s->mxc = g_strdup(value);
@@ -906,14 +1009,18 @@ on_media_chosen(
 	                        lattice_minibuffer_file_completion_free, FALSE, on_media_path, s, save_media_free);
 }
 
-/* The room's attachments, newest first. */
+/* The room's attachments and linked videos, newest first (with
+ * @videos_only, the linked videos alone). */
 static GPtrArray *
 attachment_candidates(
-	LatticeCommands *self
+	LatticeCommands *self,
+	gboolean         videos_only
 ){
 	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
 	GListModel *timeline = (self->app != NULL && self->room_id != NULL)
 	                       ? G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id)) : NULL;
+	g_auto(GStrv) sites = self->app != NULL
+	                      ? lattice_config_get_string_list(lattice_app_get_config(self->app), "media.video.sites") : NULL;
 	guint n;
 	guint i;
 
@@ -922,6 +1029,7 @@ attachment_candidates(
 	{
 		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(timeline, i - 1);
 		LatticeTimelineItemKind kind;
+		LatticeCandidate *link;
 		const gchar *mxc;
 		const gchar *name;
 		g_autofree gchar *when = NULL;
@@ -929,6 +1037,17 @@ attachment_candidates(
 		g_autofree gchar *detail = NULL;
 
 		kind = lattice_timeline_item_get_kind(item);
+		/* a linked video (YouTube, X, ...) is saved like an attachment,
+		 * downloaded with yt-dlp; videos_only leaves the rest out */
+		link = (kind == LATTICE_TIMELINE_ITEM_KIND_TEXT || kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
+		       ? video_link_candidate(item, (const gchar * const *)sites) : NULL;
+		if (link != NULL)
+		{
+			g_ptr_array_add(out, link);
+			continue;
+		}
+		if (videos_only)
+			continue;
 		if (kind != LATTICE_TIMELINE_ITEM_KIND_IMAGE && kind != LATTICE_TIMELINE_ITEM_KIND_FILE &&
 		    kind != LATTICE_TIMELINE_ITEM_KIND_VIDEO && kind != LATTICE_TIMELINE_ITEM_KIND_AUDIO &&
 		    kind != LATTICE_TIMELINE_ITEM_KIND_STICKER)
@@ -957,13 +1076,32 @@ save_attachment(
 
 	if (current_room(self, "save an attachment") == NULL)
 		return;
-	files = attachment_candidates(self);
+	files = attachment_candidates(self, FALSE);
 	if (files->len == 0)
 	{
-		say(self, "No attachments in this room (loaded so far)");
+		say(self, "No attachments or video links in this room (loaded so far)");
 		return;
 	}
 	lattice_minibuffer_read(self->minibuffer, "Save attachment:", NULL, files, NULL, NULL, NULL, TRUE,
+	                        on_media_chosen, g_object_ref(self), g_object_unref);
+}
+
+/* C-x C-s, Video: one of the room's linked videos, downloaded */
+static void
+save_video(
+	LatticeCommands *self
+){
+	g_autoptr(GPtrArray) videos = NULL;
+
+	if (current_room(self, "save a video") == NULL)
+		return;
+	videos = attachment_candidates(self, TRUE);
+	if (videos->len == 0)
+	{
+		say(self, "No video links in this room (loaded so far)");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Save video:", NULL, videos, NULL, NULL, NULL, TRUE,
 	                        on_media_chosen, g_object_ref(self), g_object_unref);
 }
 
@@ -978,6 +1116,8 @@ on_save_what(
 		save_chat(user_data);
 	else if (g_strcmp0(value, "attachment") == 0)
 		save_attachment(user_data);
+	else if (g_strcmp0(value, "video") == 0)
+		save_video(user_data);
 }
 
 static void
@@ -991,7 +1131,8 @@ cmd_save(
 	(void)user_data;
 	if (current_room(self, "save from it") == NULL)
 		return;
-	if (g_strcmp0(argument, "chat") == 0 || g_strcmp0(argument, "attachment") == 0)
+	if (g_strcmp0(argument, "chat") == 0 || g_strcmp0(argument, "attachment") == 0 ||
+	    g_strcmp0(argument, "video") == 0)
 	{
 		on_save_what(argument, NULL, self);
 		return;
@@ -999,7 +1140,11 @@ cmd_save(
 	g_ptr_array_add(what, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Chat history",
 	                                            "this room's messages: org, HTML or JSON", "chat"));
 	g_ptr_array_add(what, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Attachment",
-	                                            "a file, image or video from this room, newest first", "attachment"));
+	                                            "a file, image or video from this room, or a linked video, newest first",
+	                                            "attachment"));
+	g_ptr_array_add(what, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Video",
+	                                            "a video linked in this room (YouTube, X, ...), downloaded with yt-dlp",
+	                                            "video"));
 	lattice_minibuffer_read(self->minibuffer, "Save:", NULL, what, NULL, NULL, NULL, TRUE, on_save_what,
 	                        g_object_ref(self), g_object_unref);
 }
@@ -1189,31 +1334,7 @@ static GPtrArray *
 video_candidates(
 	LatticeCommands *self
 ){
-	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
-	GListModel *timeline = (self->app != NULL && self->room_id != NULL)
-	                       ? G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id)) : NULL;
-	g_auto(GStrv) sites = lattice_config_get_string_list(lattice_app_get_config(self->app), "media.video.sites");
-	guint n = timeline != NULL ? g_list_model_get_n_items(timeline) : 0;
-	guint i;
-
-	for (i = n; i > 0 && out->len < MAX_ATTACHMENTS; i--)
-	{
-		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(timeline, i - 1);
-		g_autofree gchar *url = lattice_video_link_find(lattice_timeline_item_get_body(item),
-		                                                (const gchar * const *)sites);
-		g_autofree gchar *site = NULL;
-		g_autofree gchar *when = NULL;
-		g_autofree gchar *detail = NULL;
-
-		if (url == NULL)
-			continue;
-		site = lattice_video_link_site_name(url);
-		when = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), LATTICE_TIME_FORMAT_24H);
-		detail = g_strdup_printf("%s \xc2\xb7 %s \xc2\xb7 %s", site != NULL ? site : "video",
-		                         lattice_timeline_item_get_sender_name(item), when);
-		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, url, detail, url));
-	}
-	return out;
+	return attachment_candidates(self, TRUE);
 }
 
 /* M-x open-video: pick one of the room's video links (newest first) and

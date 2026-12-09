@@ -192,6 +192,10 @@ static const LatticeConfigOption schema[] = {
 	{ "media.video.load", E, SC, "on_click", "on_click|automatic", 0, 0, NULL,
 	  "When a link's title and thumbnail are fetched: on_click when you press Play; automatic as the message "
 	  "shows (the site learns you saw it; never in encrypted rooms)." },
+	{ "media.video.thumbnails", E, SC, "unencrypted", "unencrypted|always|never", 0, 0, NULL,
+	  "Show a video's thumbnail before you press Play. Fetching it tells the site (YouTube, ...) the link was seen: "
+	  "unencrypted only in unencrypted rooms, always in every room, never waits for Play. YouTube's comes straight "
+	  "from its image server; other sites' need a yt-dlp lookup." },
 	{ "media.video.quality", E, NF, "720p", "best|2160p|1440p|1080p|720p|480p|360p|audio", 0, 0, NULL,
 	  "The quality videos start at: the highest at or below this (best, or audio for sound only); the "
 	  "player's menu changes it." },

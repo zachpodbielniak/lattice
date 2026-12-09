@@ -463,7 +463,7 @@ video_line(
 	if (url == NULL)
 		return;
 	site = lattice_video_link_site_name(url);
-	text = g_strdup_printf("%s video \xc2\xb7 M-x open-video plays it in your video player", site);
+	text = g_strdup_printf("%s video \xc2\xb7 M-x open-video plays it in your video player, C-x C-s saves it", site);
 	cut = lattice_tui_ellipsize(text, MAX(8, width - gutter - 2));
 	line = lattice_tui_line_new(gutter);
 	lattice_tui_line_add(line, "\xe2\x96\xb6 ", A_BOLD, PAIR_ACCENT);

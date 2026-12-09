@@ -1033,6 +1033,17 @@ lattice_gtk_video_play_first(
 );
 
 gchar *
+lattice_gtk_video_describe_thumbnails(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_video_seek_first(
+	LatticeGtkBackend *self,
+	gdouble            seconds
+);
+
+gchar *
 lattice_gtk_video_switch_quality(
 	LatticeGtkBackend *self
 );

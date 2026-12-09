@@ -24,6 +24,13 @@ G_BEGIN_DECLS
 #define LATTICE_VIDEO_RESOLVE_TIMEOUT_S (60)
 
 /**
+ * LATTICE_VIDEO_RESOLVE_MAX_RUNNING:
+ *
+ * The most yt-dlp lookups run at once; more wait their turn.
+ */
+#define LATTICE_VIDEO_RESOLVE_MAX_RUNNING (3)
+
+/**
  * LATTICE_VIDEO_MAX_JSON_BYTES:
  *
  * The largest description yt-dlp may print (16 MiB); more is refused.
@@ -193,6 +200,20 @@ lattice_video_fetch_thumbnail_async(
 	gpointer             user_data
 );
 
+gchar *
+lattice_video_link_thumbnail_url(
+	const gchar *page_url
+);
+
+void
+lattice_video_fetch_thumbnail_url_async(
+	LatticeApp          *app,
+	const gchar         *url,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 GBytes *
 lattice_video_fetch_thumbnail_finish(
 	GAsyncResult  *result,
@@ -209,6 +230,44 @@ lattice_video_ytdlp_argv(
 gchar *
 lattice_video_format_duration(
 	gint64 seconds
+);
+
+/* ── downloading ─────────────────────────────────────────────────────── */
+
+gchar *
+lattice_video_download_format(
+	const gchar *quality,
+	gboolean     can_merge
+);
+
+gchar **
+lattice_video_download_argv(
+	LatticeConfig  *config,
+	const gchar    *page_url,
+	const gchar    *path,
+	gboolean        can_merge,
+	GError        **error
+);
+
+gchar *
+lattice_video_suggest_filename(
+	const gchar *page_url
+);
+
+void
+lattice_video_download_async(
+	LatticeApp          *app,
+	const gchar         *page_url,
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gchar *
+lattice_video_download_finish(
+	GAsyncResult  *result,
+	GError       **error
 );
 
 /* ── a stream read in bounded ranges ─────────────────────────────────── */

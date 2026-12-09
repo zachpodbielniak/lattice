@@ -21,10 +21,13 @@ A message that links a video on a site lattice knows gets a player under it, so 
 | Volume | the speaker button (a slider; remembered as =media.video.volume=); Up / Down; M mutes |
 | Quality | the quality menu: "2160p (4K)", "1440p (QHD)", "1080p60 (Full HD)", "720p (HD)", "480p (SD)", "360p", "Audio only"; the video carries on from the same moment |
 | Stop | the stop button: the player goes, the card shows Play again |
+| Download | "Download" on the card or the download button in the bar, or =C-x C-s= (Save) then Video (or Attachment, which lists linked videos with the files): where to (Downloads, named after the site and the video, "youtube-aqz-ke-bpkq.mp4"), then yt-dlp downloads it at =media.video.quality= |
 
 A link to a post that has no video (most posts on X are text or pictures) is looked up like any other; the card then shrinks to "No video in this post", with no player (=LATTICE_ERROR_NO_MEDIA= from =lattice_video_resolve_finish()=).
 
 Changing the quality never rebuilds the player: every playback of a video draws into the same picture, so the new stream takes over where the old one was shown (the last frame stays until the first new one), in the chat, its own window or fullscreen. Pop-out, fullscreen and stop asked for from the player's own buttons, keys or a double click take effect once that click or key has been handled. The same holds for video messages: fullscreen in and out (F, F11, Escape, a double click, the button) and the pop-out are done after the key or click, never while the window it came from is still handling it.
+
+Before you press Play the card shows the video's thumbnail (=media.video.thumbnails=): YouTube's straight from its image server (=i.ytimg.com=, the 1280x720 one, else the 320x180), other sites' with the video's description (a yt-dlp lookup, at most three at once however many links a room has). Play stays pressable while that lookup runs.
 
 A video playing in the chat pauses when its message scrolls away (the transcript reuses rows); one in its own window or fullscreen keeps playing. Closing the window brings it back into the chat, paused.
 
@@ -39,6 +42,7 @@ In the terminal there is no picture: a message with a video link shows "▶ YouT
 | =media.video.embeds= | =true= | a player under messages linking a video |
 | =media.video.open= | =inline= | what Play does: =inline=, =popout=, =external= |
 | =media.video.load= | =on_click= | when a link is looked up: when you press Play, or =automatic= as the message shows (never in encrypted rooms) |
+| =media.video.thumbnails= | =unencrypted= | the thumbnail before Play: =unencrypted= (in unencrypted rooms), =always=, =never= (it waits for Play) |
 | =media.video.quality= | =720p= | the quality a video starts at: the highest at or below it, =best=, or =audio= |
 | =media.video.volume= | =80= | the starting volume, in percent (the slider changes it) |
 | =media.video.ytdlp= | =yt-dlp= | the yt-dlp command (a program, a path, or a command with arguments) |
@@ -79,9 +83,17 @@ Formats GStreamer cannot decode report "this video's format cannot be decoded he
 
 The player runs detached, never through a shell; only http(s) links and absolute paths are ever passed.
 
+** Seeking YouTube
+
+YouTube's files are fragmented MP4. GStreamer's MP4 demuxer cannot seek one that is pushed to it, so lattice's reader is a random-access =appsrc=: the demuxer pulls exactly the bytes it wants, where it wants them, and seeks like any file. A jump reads a small range first (256 KiB: a demuxer looking around the file wants a few bytes there) and a whole 10 MiB range once reading goes on; the last megabyte read is kept, so the demuxer stepping back a little before each read costs no request. Dragging the position slider asks for many jumps; only the newest is made, and the slider stays where you let go until the jump lands.
+
+** Downloading
+
+=lattice_video_download_async()= runs yt-dlp (no shell, =--ignore-config=, =--force-overwrites= once you agreed to replace a file, the URL after =--=, the file name's "%" escaped since =-o= is a template) at =media.video.quality=: with =ffmpeg= installed the best video and audio at or below that height joined into one MP4 (H.264 and AAC preferred), without it the best single stream with both. yt-dlp prints the file's final name; the file is made private to you (0600), like a saved attachment. In the demo there is nothing to download.
+
 * Privacy and security
 
-- Nothing is fetched until you ask: with =media.video.load: on_click= (the default) the site learns nothing until you press Play. =automatic= looks links up as the messages show, which tells the site the link was seen; it never happens in encrypted rooms.
+- Without your asking, only a thumbnail is fetched, and only in unencrypted rooms (=media.video.thumbnails: unencrypted=, the default): that tells the site the link was seen. =never= leaves everything until you press Play; =always= fetches thumbnails in encrypted rooms too. =media.video.load: automatic= looks every link up as the messages show (never in encrypted rooms).
 - yt-dlp, the thumbnail and the streams go through =matrix.proxy= when it is set (an http(s) proxy for the streams; yt-dlp and the thumbnail also take socks5).
 - A description comes from a stranger's page by way of yt-dlp, so it is checked: only http and https streams and thumbnails are kept (never =file:=, =data:= or credentials in the URL; a page whose every format is something else is "no format can be played here"), titles and names are one line of valid UTF-8 and length-capped, headers without cookies or line breaks, playlists refused. The demo's test streams (=lattice-test://=) can only come from the demo, never from yt-dlp.
 - yt-dlp runs without your yt-dlp configuration (=--ignore-config=: a config could write files or run commands), never through a shell, with the URL after =--=; a description larger than 16 MiB or slower than 60 s is refused.
@@ -93,7 +105,7 @@ The player runs detached, never through a shell; only http(s) links and absolute
 
 * Packages
 
-Fedora: =yt-dlp=, =gstreamer1-plugins-good= (=souphttpsrc=), =gstreamer1-plugins-bad-free= (HLS), =gstreamer1-plugin-libav= (H.264, VP9, AV1); a player: =mpv= or a Flatpak (=io.mpv.Mpv=, =com.github.rafostar.Clapper=, =org.videolan.VLC=). =make install-deps= installs them.
+Fedora: =yt-dlp=, =ffmpeg-free= (optional: downloads join the best video and audio; without it they are the best single stream), =gstreamer1-plugins-good= (=souphttpsrc=), =gstreamer1-plugins-bad-free= (HLS), =gstreamer1-plugin-libav= (H.264, VP9, AV1); a player: =mpv= or a Flatpak (=io.mpv.Mpv=, =com.github.rafostar.Clapper=, =org.videolan.VLC=). =make install-deps= installs them.
 
 * Checking a real site
 

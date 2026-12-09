@@ -102,6 +102,12 @@ lattice_commands_room_candidates(
 	LatticeCommands *self
 );
 
+void
+lattice_commands_save_video(
+	LatticeCommands *self,
+	const gchar     *page_url
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_COMMANDS_H */

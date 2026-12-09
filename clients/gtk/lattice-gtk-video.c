@@ -202,6 +202,8 @@ struct _Playback
 	gint64                  position;   /* ns */
 	gint64                  duration;   /* ns, 0 unknown */
 	gint64                  pending_seek; /* ns, -1 none */
+	gint                    seek_serial;  /* atomic: the newest seek asked for */
+	gboolean                seeking;      /* main loop: a jump under way (the slider keeps its target) */
 	gchar                  *error;
 	gboolean                stopped;
 	GHashTable             *levels;     /* main loop: element -> buffering percent */
@@ -257,6 +259,7 @@ typedef struct
 	Playback *pb;
 	GstState  state;
 	gint64    position;
+	gint      serial;    /* JOB_SEEK: which ask it is */
 } Job;
 
 static void job_run(gpointer data, gpointer user_data);
@@ -285,6 +288,8 @@ push_job(
 	job->pb = playback_ref(pb);
 	job->state = state;
 	job->position = position;
+	if (kind == JOB_SEEK)
+		job->serial = g_atomic_int_add(&pb->seek_serial, 1) + 1;
 	g_thread_pool_push(control(), job, NULL);
 }
 
@@ -335,13 +340,16 @@ on_new_preroll(
 /* ── YouTube's streams, read in bounded ranges ───────────────────────── */
 
 #define CHUNK_READ_BYTES (64 * 1024)
+#define CHUNK_MAX_PULL   (64 * 1024 * 1024)   /* the most one pull may ask for */
 
 /*
  * Chunked:
  * An appsrc fed from a LatticeVideoStream (bounded range requests: YouTube
- * throttles one open-ended request to about the video's bitrate).  Read
- * on the appsrc's streaming thread; seeks (from the seeking thread) move
- * the offset and drop a read that was under way.
+ * throttles one open-ended request to about the video's bitrate).  The
+ * appsrc is random-access, so the demuxer pulls: it asks for exactly the
+ * bytes it wants where it wants them (seek-data, then need-data), which
+ * is how a fragmented MP4 (YouTube's) can be seeked at all; pushed, the
+ * demuxer ignores every seek.  Read on the demuxer's streaming thread.
  */
 typedef struct
 {
@@ -380,28 +388,48 @@ chunked_need_data(
 	guint generation;
 	gssize n;
 
-	(void)length;
+	gsize want;
+	gsize got = 0;
+
 	g_mutex_lock(&c->lock);
 	offset = c->offset;
 	generation = c->generation;
 	g_mutex_unlock(&c->lock);
-	buffer = gst_buffer_new_allocate(NULL, CHUNK_READ_BYTES, NULL);
-	if (!gst_buffer_map(buffer, &map, GST_MAP_WRITE))
+	/* pulled: exactly @length (a short buffer is read as the end);
+	 * length 0 is a hint-free ask: a usual read */
+	want = length > 0 ? MIN((gsize)length, (gsize)CHUNK_MAX_PULL) : CHUNK_READ_BYTES;
+	buffer = gst_buffer_new_allocate(NULL, want, NULL);
+	if (buffer == NULL || !gst_buffer_map(buffer, &map, GST_MAP_WRITE))
 	{
-		gst_buffer_unref(buffer);
+		if (buffer != NULL)
+			gst_buffer_unref(buffer);
+		GST_ELEMENT_ERROR(src, RESOURCE, READ, ("out of memory for %" G_GSIZE_FORMAT " bytes", want), (NULL));
 		return;
 	}
-	n = lattice_video_stream_read(c->stream, offset, map.data, map.size, c->cancel, &error);
+	n = 0;
+	while (got < want)
+	{
+		n = lattice_video_stream_read(c->stream, offset + (gint64)got, map.data + got, want - got, c->cancel,
+		                              &error);
+		if (n <= 0)
+			break;
+		got += (gsize)n;
+	}
 	gst_buffer_unmap(buffer, &map);
-	if (n <= 0)
+	if (n < 0)
 	{
 		gst_buffer_unref(buffer);
-		if (n == 0)
-			gst_app_src_end_of_stream(src);
-		else if (!g_cancellable_is_cancelled(c->cancel))
+		if (!g_cancellable_is_cancelled(c->cancel))
 			GST_ELEMENT_ERROR(src, RESOURCE, READ, ("%s", error != NULL ? error->message : "read failed"), (NULL));
 		return;
 	}
+	if (got == 0)
+	{
+		gst_buffer_unref(buffer);
+		gst_app_src_end_of_stream(src);
+		return;
+	}
+	n = (gssize)got;
 	gst_buffer_set_size(buffer, n);
 	GST_BUFFER_OFFSET(buffer) = (guint64)offset;
 	GST_BUFFER_OFFSET_END(buffer) = (guint64)(offset + n);
@@ -458,8 +486,9 @@ chunked_setup(
 	g_mutex_init(&c->lock);
 	c->cancel = g_object_ref(pb->cancel);
 	c->size_told = lattice_video_stream_get_size(c->stream);
-	g_object_set(source, "stream-type", GST_APP_STREAM_TYPE_SEEKABLE, "format", GST_FORMAT_BYTES, "size",
+	g_object_set(source, "stream-type", GST_APP_STREAM_TYPE_RANDOM_ACCESS, "format", GST_FORMAT_BYTES, "size",
 	             c->size_told, "max-bytes", (guint64)(4 * 1024 * 1024), NULL);
+
 	callbacks.need_data = chunked_need_data;
 	callbacks.seek_data = chunked_seek_data;
 	gst_app_src_set_callbacks(GST_APP_SRC(source), &callbacks, c, chunked_free);
@@ -770,7 +799,9 @@ job_run(
 			gst_element_set_state(pb->pipeline, job->state);
 		break;
 	case JOB_SEEK:
-		if (pb->pipeline != NULL)
+		/* a slider dragged asks many times: only the newest jump is made
+		 * (each one waits for the network), the ones before it are dropped */
+		if (pb->pipeline != NULL && job->serial == g_atomic_int_get(&pb->seek_serial))
 			gst_element_seek_simple(pb->pipeline, GST_FORMAT_TIME, GST_SEEK_FLAG_FLUSH | GST_SEEK_FLAG_KEY_UNIT,
 			                        MAX(job->position, 0));
 		break;
@@ -875,7 +906,9 @@ on_queried(
 
 	if (pb->stopped)
 		return G_SOURCE_REMOVE;
-	if (a->position >= 0)
+	/* while a jump is under way the pipeline still reports where it was:
+	 * the slider stays at the target until the jump lands */
+	if (a->position >= 0 && !pb->seeking)
 		pb->position = a->position;
 	if (a->duration > 0)
 		pb->duration = a->duration;
@@ -968,6 +1001,8 @@ on_bus(
 		break;
 	}
 	case GST_MESSAGE_ASYNC_DONE:
+		/* a flushing jump has landed (or the first frame is in) */
+		pb->seeking = FALSE;
 		if (!pb->prerolled)
 		{
 			pb->prerolled = TRUE;
@@ -1091,7 +1126,10 @@ playback_seek(
 	pb->position = MAX(position, 0);
 	pb->ended = FALSE;
 	if (pb->prerolled)
+	{
+		pb->seeking = TRUE;
 		push_job(pb, JOB_SEEK, GST_STATE_VOID_PENDING, pb->position);
+	}
 	else
 		pb->pending_seek = pb->position;
 }
@@ -1733,7 +1771,10 @@ session_play(
 		s->want = where;
 		if (s->state == SESSION_FAILED)
 			s->state = SESSION_IDLE;
-		resolve(s);
+		if (s->state == SESSION_RESOLVING)
+			card_fill(s);  /* already being looked up (for its thumbnail): now busy */
+		else
+			resolve(s);
 		return;
 	}
 	if (where == WHERE_NONE)
@@ -2015,6 +2056,19 @@ on_external_clicked(
 	open_external(((Controls *)user_data)->session);
 }
 
+/* Download: where to, in the minibuffer (C-x C-s's video save) */
+static void
+on_download_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	VideoSession *s = ((Controls *)user_data)->session;
+
+	(void)button;
+	if (s->backend->commands != NULL)
+		lattice_commands_save_video(s->backend->commands, s->url);
+}
+
 static void
 on_stop_clicked(
 	GtkButton *button,
@@ -2139,6 +2193,8 @@ controls_new(
 
 		gtk_box_append(GTK_BOX(bar), icon_button("video-display-symbolic", tip, G_CALLBACK(on_external_clicked), c));
 	}
+	gtk_box_append(GTK_BOX(bar), icon_button("folder-download-symbolic", "Download (C-x C-s)",
+	                                         G_CALLBACK(on_download_clicked), c));
 	if (!in_window)
 		gtk_box_append(GTK_BOX(bar), icon_button("media-playback-stop-symbolic", "Stop",
 		                                         G_CALLBACK(on_stop_clicked), c));
@@ -2244,6 +2300,12 @@ on_card_play(
 		session_play(s, WHERE_POPOUT);
 	else if (strcmp(how, "external") == 0)
 		session_play(s, WHERE_NONE);
+	else if (strcmp(how, "download") == 0)
+	{
+		/* where to, in the minibuffer; yt-dlp downloads it */
+		if (s->backend->commands != NULL)
+			lattice_commands_save_video(s->backend->commands, s->url);
+	}
 	else
 		session_play(s, WHERE_INLINE);
 }
@@ -2369,8 +2431,10 @@ card_fill(
 	{
 		GtkWidget *overlay = gtk_overlay_new();
 		GtkWidget *base;
-		GtkWidget *big = gtk_button_new_from_icon_name(s->state == SESSION_RESOLVING ? "content-loading-symbolic"
-		                                                                              : "media-playback-start-symbolic");
+		/* busy only once Play was pressed (a lookup for the thumbnail
+		 * alone leaves Play to press) */
+		gboolean busy = s->state == SESSION_RESOLVING && s->play_when_ready;
+		GtkWidget *big = gtk_button_new_from_icon_name(busy ? "content-loading-symbolic" : "media-playback-start-symbolic");
 
 		if (s->thumbnail != NULL)
 		{
@@ -2392,8 +2456,8 @@ card_fill(
 		gtk_widget_set_halign(big, GTK_ALIGN_CENTER);
 		gtk_widget_set_valign(big, GTK_ALIGN_CENTER);
 		gtk_widget_set_size_request(big, 64, 64);
-		gtk_widget_set_sensitive(big, s->state != SESSION_RESOLVING);
-		gtk_widget_set_tooltip_text(big, s->state == SESSION_RESOLVING ? "Looking the video up\xe2\x80\xa6" : "Play");
+		gtk_widget_set_sensitive(big, !busy);
+		gtk_widget_set_tooltip_text(big, busy ? "Looking the video up\xe2\x80\xa6" : "Play");
 		g_signal_connect(big, "clicked", G_CALLBACK(on_card_play), s);
 		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), big);
 		gtk_box_append(GTK_BOX(card), overlay);
@@ -2411,6 +2475,7 @@ card_fill(
 
 			gtk_box_append(GTK_BOX(row), card_button(s, "video-display-symbolic", label, "external"));
 		}
+		gtk_box_append(GTK_BOX(row), card_button(s, "folder-download-symbolic", "Download", "download"));
 		gtk_box_append(GTK_BOX(card), row);
 	}
 }
@@ -2451,6 +2516,7 @@ lattice_gtk_video_card(
 	g_auto(GStrv) sites = NULL;
 	g_autofree gchar *url = NULL;
 	g_autofree gchar *load = NULL;
+	g_autofree gchar *thumbnails = NULL;
 	VideoSession *s;
 	GtkWidget *card;
 
@@ -2471,8 +2537,24 @@ lattice_gtk_video_card(
 	s->card = card;
 	g_object_weak_ref(G_OBJECT(card), on_card_gone, session_ref(s));
 	load = lattice_config_get_string(config, "media.video.load");
+	thumbnails = lattice_config_get_string(config, "media.video.thumbnails");
 	if (g_strcmp0(load, "automatic") == 0 && !encrypted && s->state == SESSION_IDLE)
 		resolve(s);
+	else if (s->state == SESSION_IDLE && !s->thumbnail_asked &&
+	         (g_strcmp0(thumbnails, "always") == 0 || (g_strcmp0(thumbnails, "unencrypted") == 0 && !encrypted)))
+	{
+		/* the thumbnail before Play: YouTube's from its known address,
+		 * other sites' with their description (a yt-dlp lookup) */
+		g_autofree gchar *thumb = lattice_video_link_thumbnail_url(url);
+
+		if (thumb != NULL)
+		{
+			s->thumbnail_asked = TRUE;
+			lattice_video_fetch_thumbnail_url_async(chat->backend->app, thumb, NULL, on_thumbnail, session_ref(s));
+		}
+		else
+			resolve(s);
+	}
 	card_fill(s);
 	return card;
 }
@@ -2521,6 +2603,72 @@ lattice_gtk_video_play_first(
 			session_play(s, WHERE_INLINE);
 			return TRUE;
 		}
+	}
+	return FALSE;
+}
+
+/*
+ * lattice_gtk_video_describe_thumbnails:
+ *
+ * For make gui-smoke, before Play: "thumbnails N of M" (cards whose
+ * thumbnail is shown, of all cards).
+ */
+gchar *
+lattice_gtk_video_describe_thumbnails(
+	LatticeGtkBackend *self
+){
+	GHashTableIter it;
+	gpointer value;
+	guint n = 0;
+	guint shown = 0;
+
+	if (self->video_sessions != NULL)
+	{
+		g_hash_table_iter_init(&it, self->video_sessions);
+		while (g_hash_table_iter_next(&it, NULL, &value))
+		{
+			VideoSession *s = value;
+
+			if (s->card == NULL)
+				continue;
+			n++;
+			if (s->thumbnail != NULL)
+				shown++;
+		}
+	}
+	return g_strdup_printf("thumbnails %u of %u", shown, n);
+}
+
+/*
+ * lattice_gtk_video_seek_first:
+ *
+ * For make gui-smoke: the first playing video jumps to @seconds, the way
+ * its position slider asks.
+ *
+ * Returns: whether a video was playing (and ready) to seek
+ */
+gboolean
+lattice_gtk_video_seek_first(
+	LatticeGtkBackend *self,
+	gdouble            seconds
+){
+	GHashTableIter it;
+	gpointer value;
+
+	if (self->video_sessions == NULL)
+		return FALSE;
+	g_hash_table_iter_init(&it, self->video_sessions);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		VideoSession *s = value;
+		Controls *c;
+
+		if (s->playback == NULL || !s->playback->prerolled || s->controls->len == 0)
+			continue;
+		c = g_ptr_array_index(s->controls, 0);
+		/* as a click on the slider does */
+		g_signal_emit_by_name(c->scale, "change-value", GTK_SCROLL_JUMP, seconds, &(gboolean){ FALSE });
+		return TRUE;
 	}
 	return FALSE;
 }
@@ -2600,7 +2748,8 @@ lattice_gtk_video_describe(
 			if (s->playback != NULL && s->paintable->texture != NULL)
 				frames = TRUE;
 			/* with LATTICE_VIDEO_DEMO_URL: where a real stream got to */
-			if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL && s->playback != NULL)
+			if ((g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL) &&
+			    s->playback != NULL)
 				g_string_append_printf(detail, "; state %d, prerolled %d, buffering %d, at %.1f s of %.1f s, error %s",
 				                       (gint)s->state, s->playback->prerolled, s->playback->buffering,
 				                       (gdouble)s->playback->position / GST_SECOND,

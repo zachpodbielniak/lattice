@@ -286,6 +286,10 @@ media:
     # one of: on_click|automatic, default: on_click
     load: on_click
 
+    # Show a video's thumbnail before you press Play. Fetching it tells the site (YouTube, ...) the link was seen: unencrypted only in unencrypted rooms, always in every room, never waits for Play. YouTube's comes straight from its image server; other sites' need a yt-dlp lookup.
+    # one of: unencrypted|always|never, default: unencrypted
+    thumbnails: unencrypted
+
     # The quality videos start at: the highest at or below this (best, or audio for sound only); the player's menu changes it.
     # one of: best|2160p|1440p|1080p|720p|480p|360p|audio, default: 720p
     quality: 720p

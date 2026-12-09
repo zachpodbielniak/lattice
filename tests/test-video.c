@@ -689,15 +689,32 @@ test_stream_ranges(void)
 	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 1), ==, expect);
 	g_free(expect);
 
-	/* a seek: a new range from there */
+	/* a jump: a small range from there (a demuxer looking around asks
+	 * for a few bytes), 256 KiB */
 	n = lattice_video_stream_read(stream, 1000, buffer, 100, NULL, &error);
 	g_assert_no_error(error);
 	g_assert_cmpint(n, ==, 100);
 	g_assert_true(memcmp(buffer, rs.data + 1000, 100) == 0);
-	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 2), ==, "bytes=1000-10486759");
+	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 2), ==, "bytes=1000-263143");
+	/* a step back into what was just read: from memory, no request */
+	n = lattice_video_stream_read(stream, 1040, buffer, 60, NULL, &error);
+	g_assert_cmpint(n, ==, 60);
+	g_assert_true(memcmp(buffer, rs.data + 1040, 60) == 0);
+	/* a little ahead in the open range: read up to it, no request */
+	n = lattice_video_stream_read(stream, 50000, buffer, 1000, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(n, >, 0);
+	g_assert_true(memcmp(buffer, rs.data + 50000, (gsize)n) == 0);
+	g_assert_cmpuint(rs.ranges->len, ==, 3);
+	/* past the small range: another */
+	n = lattice_video_stream_read(stream, 300000, buffer, 100, NULL, &error);
+	g_assert_cmpint(n, ==, 100);
+	g_assert_true(memcmp(buffer, rs.data + 300000, 100) == 0);
+	g_assert_cmpuint(rs.ranges->len, ==, 4);
+	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 3), ==, "bytes=300000-562143");
 	/* past the end: nothing, no request */
 	g_assert_cmpint(lattice_video_stream_read(stream, STREAM_BYTES, buffer, 10, NULL, &error), ==, 0);
-	g_assert_cmpuint(rs.ranges->len, ==, 3);
+	g_assert_cmpuint(rs.ranges->len, ==, 4);
 
 	/* a refusal is an error naming the status */
 	refused = lattice_video_stream_new(forbidden, headers, NULL);
@@ -716,6 +733,293 @@ test_stream_ranges(void)
 	g_free(rs.data);
 }
 
+/* ── downloading ─────────────────────────────────────────────────────── */
+
+/* the format asked for, the command (no shell, "%" escaped, the URL after
+ * "--"), the name offered */
+static void
+test_download_args(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) argv = NULL;
+	g_autofree gchar *f = NULL;
+	g_autofree gchar *name = NULL;
+	guint n;
+	guint i;
+	gboolean merge = FALSE;
+
+	f = lattice_video_download_format("720p", TRUE);
+	g_assert_cmpstr(f, ==, "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b");
+	g_free(f);
+	f = lattice_video_download_format("1080p", FALSE);
+	g_assert_cmpstr(f, ==, "b[height<=1080]/b");
+	g_free(f);
+	f = lattice_video_download_format("best", TRUE);
+	g_assert_cmpstr(f, ==, "bv*+ba/b");
+	g_free(f);
+	f = lattice_video_download_format("audio", FALSE);
+	g_assert_cmpstr(f, ==, "ba[ext=m4a]/ba/b");
+	g_free(f);
+	f = lattice_video_download_format(NULL, FALSE);
+	g_assert_cmpstr(f, ==, "b");
+
+	g_assert_true(lattice_config_set_string(config, "media.video.ytdlp", "yt-dlp --verbose", &error));
+	g_assert_true(lattice_config_set_string(config, "media.video.quality", "480p", &error));
+	argv = lattice_video_download_argv(config, "https://youtube.com/watch?v=x", "/tmp/100% real.mp4", TRUE, &error);
+	g_assert_no_error(error);
+	n = g_strv_length(argv);
+	g_assert_cmpstr(argv[0], ==, "yt-dlp");
+	g_assert_cmpstr(argv[1], ==, "--verbose");
+	g_assert_cmpstr(argv[n - 2], ==, "--");
+	g_assert_cmpstr(argv[n - 1], ==, "https://youtube.com/watch?v=x");
+	g_assert_true(g_strv_contains((const gchar * const *)argv, "--ignore-config"));
+	g_assert_true(g_strv_contains((const gchar * const *)argv, "--force-overwrites"));
+	g_assert_true(g_strv_contains((const gchar * const *)argv, "bv*[height<=480]+ba/b[height<=480]/bv*+ba/b"));
+	/* -o is a template: a "%" of the name is doubled */
+	g_assert_true(g_strv_contains((const gchar * const *)argv, "/tmp/100%% real.mp4"));
+	for (i = 0; argv[i] != NULL; i++)
+		merge |= g_strcmp0(argv[i], "--merge-output-format") == 0;
+	g_assert_true(merge);
+	g_clear_pointer(&argv, g_strfreev);
+	/* without ffmpeg nothing is merged */
+	argv = lattice_video_download_argv(config, "https://youtube.com/watch?v=x", "/tmp/a.mp4", FALSE, &error);
+	g_assert_false(g_strv_contains((const gchar * const *)argv, "--merge-output-format"));
+	g_assert_true(g_strv_contains((const gchar * const *)argv, "b[height<=480]/b"));
+	g_clear_pointer(&argv, g_strfreev);
+	/* refused: a relative path, a folder, a non-http link */
+	g_assert_null(lattice_video_download_argv(config, "https://youtube.com/watch?v=x", "a.mp4", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_null(lattice_video_download_argv(config, "https://youtube.com/watch?v=x", "/tmp/", TRUE, &error));
+	g_clear_error(&error);
+	g_assert_null(lattice_video_download_argv(config, "file:///etc/passwd", "/tmp/a.mp4", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	/* the name offered: the site and the id, one safe component */
+	name = lattice_video_suggest_filename("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=10");
+	g_assert_cmpstr(name, ==, "youtube-aqz-ke-bpkq.mp4");
+	g_free(name);
+	name = lattice_video_suggest_filename("https://x.com/SpaceX/status/1732824684683784516");
+	g_assert_cmpstr(name, ==, "x-1732824684683784516.mp4");
+	g_free(name);
+	name = lattice_video_suggest_filename("https://odysee.com/@lbry:3f/../../etc:7");
+	g_assert_null(strchr(name, '/'));
+	g_assert_true(name[0] != '.');
+}
+
+typedef struct
+{
+	gboolean  done;
+	gchar    *path;
+	GError   *error;
+} Downloaded;
+
+static void
+on_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Downloaded *d = user_data;
+
+	(void)source;
+	d->path = lattice_video_download_finish(result, &d->error);
+	d->done = TRUE;
+}
+
+static void
+download(
+	LatticeApp  *app,
+	const gchar *url,
+	const gchar *path,
+	Downloaded  *d
+){
+	gint64 until = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	memset(d, 0, sizeof(*d));
+	lattice_video_download_async(app, url, path, NULL, on_downloaded, d);
+	while (!d->done && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(d->done);
+}
+
+/* through a fake yt-dlp: the file written, private; its errors; the demo
+ * has nothing to download */
+static void
+test_download(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(LatticeConfig) demo_config = lattice_config_new();
+	g_autoptr(LatticeApp) demo = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_build_filename(LATTICE_TEST_FIXTURES, "video", NULL);
+	g_autofree gchar *script = g_build_filename(dir, "fake-yt-dlp.sh", NULL);
+	g_autofree gchar *quoted_script = g_shell_quote(script);
+	g_autofree gchar *quoted_dir = g_shell_quote(dir);
+	g_autofree gchar *command = g_strdup_printf("bash %s %s", quoted_script, quoted_dir);
+	g_autofree gchar *out_dir = g_dir_make_tmp("lattice-video-XXXXXX", NULL);
+	g_autofree gchar *target = g_build_filename(out_dir, "50% of a talk.mp4", NULL);
+	g_autofree gchar *contents = NULL;
+	Downloaded d;
+	GStatBuf st;
+
+	g_assert_true(lattice_config_set_string(config, "media.video.ytdlp", command, &error));
+	app = lattice_app_new(config);
+
+	download(app, "https://youtube.com/watch?v=abc", target, &d);
+	g_assert_no_error(d.error);
+	g_assert_cmpstr(d.path, ==, target);
+	g_assert_true(g_file_get_contents(target, &contents, NULL, NULL));
+	g_assert_cmpstr(contents, ==, "fake video");
+	g_assert_cmpint(g_stat(target, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+	g_free(d.path);
+
+	download(app, "https://youtube.com/watch?v=fail", target, &d);
+	g_assert_error(d.error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+	g_assert_cmpstr(d.error->message, ==, "[youtube] abc: Video unavailable");
+	g_clear_error(&d.error);
+	download(app, "https://x.com/someone/status/novideo", target, &d);
+	g_assert_error(d.error, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA);
+	g_clear_error(&d.error);
+
+	demo = lattice_app_new(demo_config);
+	lattice_app_activate_demo(demo);
+	download(demo, "https://youtube.com/watch?v=lattice-demo", target, &d);
+	g_assert_error(d.error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&d.error);
+
+	g_remove(target);
+	g_rmdir(out_dir);
+}
+
+/* ── thumbnails before Play ──────────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean  done;
+	GBytes   *bytes;
+	GError   *error;
+} Thumb;
+
+static void
+on_thumb(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Thumb *t = user_data;
+
+	(void)source;
+	t->bytes = lattice_video_fetch_thumbnail_finish(result, &t->error);
+	t->done = TRUE;
+}
+
+/* YouTube's thumbnail from the link alone (every form, never a look-alike
+ * or an id outside its alphabet); none for other sites; the demo's are
+ * colour bars (a PNG, no network); only https is fetched */
+static void
+test_thumbnails(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeConfig) demo_config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeApp) demo = lattice_app_new(demo_config);
+	static const struct
+	{
+		const gchar *link;
+		const gchar *thumb;
+	} cases[] = {
+		{ "https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=10", "https://i.ytimg.com/vi/aqz-KE-bpKQ/hq720.jpg" },
+		{ "https://youtu.be/dQw4w9WgXcQ?si=x", "https://i.ytimg.com/vi/dQw4w9WgXcQ/hq720.jpg" },
+		{ "https://m.youtube.com/shorts/abcdef_123", "https://i.ytimg.com/vi/abcdef_123/hq720.jpg" },
+		{ "https://www.youtube.com/embed/abcdef-123/", "https://i.ytimg.com/vi/abcdef-123/hq720.jpg" },
+		{ "https://www.youtube.com/watch?v=../../etc", NULL },
+		{ "https://www.youtube.com/watch?v=a%2Fb%2Fcdef", NULL },
+		{ "https://youtube.com.evil.example/watch?v=aqz-KE-bpKQ", NULL },
+		{ "https://www.youtube.com/channel/UCxyz", NULL },
+		{ "https://x.com/SpaceX/status/1732824684683784516", NULL },
+		{ "not a link", NULL },
+	};
+	Thumb t = { 0 };
+	gint64 until;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *got = lattice_video_link_thumbnail_url(cases[i].link);
+
+		g_assert_cmpstr(got, ==, cases[i].thumb);
+	}
+
+	lattice_app_activate_demo(demo);
+	lattice_video_fetch_thumbnail_url_async(demo, "https://i.ytimg.com/vi/lattice-demo/hq720.jpg", NULL, on_thumb, &t);
+	until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	while (!t.done && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_no_error(t.error);
+	g_assert_cmpuint(g_bytes_get_size(t.bytes), >, 8);
+	g_assert_true(memcmp(g_bytes_get_data(t.bytes, NULL), "\x89PNG", 4) == 0);
+	g_clear_pointer(&t.bytes, g_bytes_unref);
+
+	memset(&t, 0, sizeof(t));
+	lattice_video_fetch_thumbnail_url_async(app, "http://i.ytimg.com/vi/x/hq720.jpg", NULL, on_thumb, &t);
+	until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+	while (!t.done && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_null(t.bytes);
+	g_assert_error(t.error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&t.error);
+}
+
+/* many lookups at once (a room full of links, for their thumbnails):
+ * they wait their turn, LATTICE_VIDEO_RESOLVE_MAX_RUNNING at a time, and
+ * every one is answered */
+static void
+test_resolve_many(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_build_filename(LATTICE_TEST_FIXTURES, "video", NULL);
+	g_autofree gchar *script = g_build_filename(dir, "fake-yt-dlp.sh", NULL);
+	g_autofree gchar *quoted_script = g_shell_quote(script);
+	g_autofree gchar *quoted_dir = g_shell_quote(dir);
+	g_autofree gchar *command = g_strdup_printf("bash %s %s", quoted_script, quoted_dir);
+	Resolved r[8];
+	gint64 until;
+	guint i;
+	guint done;
+
+	g_assert_true(lattice_config_set_string(config, "media.video.ytdlp", command, &error));
+	app = lattice_app_new(config);
+	memset(r, 0, sizeof(r));
+	for (i = 0; i < G_N_ELEMENTS(r); i++)
+	{
+		g_autofree gchar *url = g_strdup_printf("https://youtube.com/watch?v=many%u", i);
+
+		lattice_video_resolve_async(app, url, NULL, on_resolved, &r[i]);
+	}
+	until = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+	do
+	{
+		g_main_context_iteration(NULL, TRUE);
+		for (i = 0, done = 0; i < G_N_ELEMENTS(r); i++)
+			done += r[i].done ? 1 : 0;
+	}
+	while (done < G_N_ELEMENTS(r) && g_get_monotonic_time() < until);
+	g_assert_cmpuint(done, ==, G_N_ELEMENTS(r));
+	for (i = 0; i < G_N_ELEMENTS(r); i++)
+	{
+		g_assert_no_error(r[i].error);
+		g_assert_cmpstr(lattice_video_info_get_title(r[i].info), ==, "A talk about GLib");
+		g_clear_object(&r[i].info);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -728,6 +1032,10 @@ main(
 	g_test_add_func("/video/hostile", test_hostile);
 	g_test_add_func("/video/long-urls", test_long_urls);
 	g_test_add_func("/video/stream-ranges", test_stream_ranges);
+	g_test_add_func("/video/download-args", test_download_args);
+	g_test_add_func("/video/download", test_download);
+	g_test_add_func("/video/thumbnails", test_thumbnails);
+	g_test_add_func("/video/resolve-many", test_resolve_many);
 	g_test_add_func("/video/demo", test_demo);
 	g_test_add_func("/video/argv", test_argv);
 	g_test_add_func("/video/resolve", test_resolve);
