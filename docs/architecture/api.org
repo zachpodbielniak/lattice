@@ -42,7 +42,7 @@
 | =lattice-sticker.h= | =src/sticker/= | =LatticeSticker=, =LatticeStickerUsage=, image and URI validation |
 | =lattice-sticker-pack.h= | =src/sticker/= | =LatticeStickerPack=, the MSC2545 event type names |
 | =lattice-sticker-store.h= | =src/sticker/= | =LatticeStickerStore=, =lattice_sticker_packs_search()=, =lattice_sticker_packs_render_emoticons()= (outgoing custom emoji) |
-| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT= |
+| =lattice-rich-text.h= | =src/render/= | =LatticeRichText=, =LatticeTextSpan=, =LatticeTextStyle= (=EMOTE=: custom emoji), =LATTICE_RICH_TEXT_MAX_TEXT=, =lattice_rich_text_get_object_markup()= / =LATTICE_RICH_TEXT_OBJECT=, quote blocks (=lattice_rich_text_get_n_blocks()=, =_get_block_markup()=, =_get_block_quote_depth()=) |
 | =lattice-html-sanitizer.h= | =src/render/= | =lattice_html_sanitize()=, the allowlist checks, input/output/depth caps |
 | =lattice-markdown.h= | =src/render/= | =lattice_markdown_render()=, =lattice_markdown_render_mentions()= (pills), =lattice_markdown_next_mention()=, =lattice_markdown_to_html()=, =LATTICE_MARKDOWN_FORMAT= |
 | =lattice-text.h= | =src/render/= | =LatticeTimeFormat=, link finding, emoji-only detection, time and day labels, sizes, typing summaries |
@@ -428,6 +428,9 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | =lattice_rich_text_get_text= / =_get_html= / =_get_markup= | transfer none; plain text, sanitized HTML, balanced Pango markup |
 | =lattice_rich_text_get_spans(self)= | transfer none, a =GListModel= of =LatticeTextSpan= in text order |
 | =lattice_rich_text_get_truncated(self)= | a size cap was hit |
+| =lattice_rich_text_get_n_blocks(self)= | quote blocks: 0 for a text with no quote |
+| =lattice_rich_text_get_block_markup(self, index)= | transfer none, nullable; the block's markup without its "▎ " bars |
+| =lattice_rich_text_get_block_quote_depth(self, index)= | 0 text, 1 a quote, 2 a quote in a quote |
 | =lattice_text_span_new(start, end, style, foreground, background, link)= | transfer full |
 | =lattice_text_span_get_start= / =_get_end= / =_get_style= / =_get_foreground= / =_get_background= / =_get_link= | byte offsets into the text; colours =#rrggbb= or =NULL= |
 

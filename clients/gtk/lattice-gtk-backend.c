@@ -503,11 +503,67 @@ collect_class_texts(
 		collect_class_texts(child, name, out);
 }
 
+static gboolean on_window_key(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                              GdkModifierType state, gpointer user_data);
+
+/*
+ * smoke_feed:
+ *
+ * One smoke key the way a real one goes: a "C-<letter>" first through
+ * the window-wide shortcuts (on_window_key(), which would take Ctrl+K
+ * for the room search), then the key system.
+ */
+static void
+smoke_feed(
+	LatticeGtkBackend *self,
+	const gchar       *key,
+	gboolean           typing
+){
+	if (strlen(key) == 3 && key[0] == 'C' && key[1] == '-' && g_ascii_isalpha(key[2]) &&
+	    on_window_key(NULL, gdk_unicode_to_keyval((guint)key[2]), 0, GDK_CONTROL_MASK, self))
+		return;
+	lattice_gtk_keys_feed_name(self, key, typing);
+}
+
+/* The first message label (.lattice-body, selectable) under @widget with text. */
+static GtkWidget *
+smoke_find_body(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+
+	if (GTK_IS_LABEL(widget) && gtk_widget_has_css_class(widget, "lattice-body") &&
+	    gtk_label_get_selectable(GTK_LABEL(widget)) && g_utf8_strlen(gtk_label_get_text(GTK_LABEL(widget)), -1) > 8)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = smoke_find_body(child);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+/* What the clipboard holds, for the copy check. */
+static void
+smoke_clipboard_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autofree gchar *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+
+	(void)user_data;
+	g_print("gui-smoke: clipboard \"%s\"\n", text != NULL ? text : "");
+}
+
 /*
  * smoke_keys_typed:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_KEYS="C-x" or "C-x C-f l a t", with
- * LATTICE_GUI_SMOKE_TYPING=0 for the normal state): the keys go through
+ * LATTICE_GUI_SMOKE_TYPING=0 for the normal state, LATTICE_GUI_SMOKE_SELECT=N
+ * to select a message's first N characters first): the keys go through
  * the same path as real ones (lattice_gtk_keys_feed_name()); it reports
  * what the minibuffer shows: its state, the prompt, the input, the
  * matches and the hints.
@@ -526,9 +582,21 @@ smoke_keys_typed(
 
 	if (typing && self->chat != NULL)
 		lattice_gtk_composer_focus(self->chat);
+	/* LATTICE_GUI_SMOKE_SELECT=N: the first N characters of a message selected */
+	if (g_getenv("LATTICE_GUI_SMOKE_SELECT") != NULL && self->chat != NULL)
+	{
+		GtkWidget *label = smoke_find_body(GTK_WIDGET(self->chat->view));
+
+		if (label != NULL)
+		{
+			gtk_widget_grab_focus(label);
+			gtk_label_select_region(GTK_LABEL(label), 0, (gint)g_ascii_strtoll(g_getenv("LATTICE_GUI_SMOKE_SELECT"), NULL, 10));
+			g_print("gui-smoke: selected in \"%s\"\n", gtk_label_get_text(GTK_LABEL(label)));
+		}
+	}
 	for (i = 0; keys[i] != NULL; i++)
 		if (*keys[i] != '\0')
-			lattice_gtk_keys_feed_name(self, keys[i], typing);
+			smoke_feed(self, keys[i], typing);
 	hints = lattice_minibuffer_get_hints(mb);
 	for (i = 0; i < lattice_minibuffer_get_n_matches(mb) && i < 3; i++)
 		g_string_append_printf(first, "%s%s", i > 0 ? ", " : "",
@@ -542,6 +610,11 @@ smoke_keys_typed(
 	        lattice_minibuffer_get_input(mb), lattice_minibuffer_get_n_matches(mb), first->str,
 	        hints != NULL ? hints->len : 0u,
 	        lattice_minibuffer_get_sequence(mb) != NULL ? lattice_minibuffer_get_sequence(mb) : "-");
+	g_print("gui-smoke: minibuffer selected %d\n", (gint)lattice_minibuffer_get_selected(mb));
+	if (lattice_minibuffer_get_message(mb) != NULL)
+		g_print("gui-smoke: message \"%s\"\n", lattice_minibuffer_get_message(mb));
+	if (g_getenv("LATTICE_GUI_SMOKE_SELECT") != NULL)
+		gdk_clipboard_read_text_async(gtk_widget_get_clipboard(self->window), NULL, smoke_clipboard_read, NULL);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1156,7 +1229,8 @@ smoke_tick(
  *
  * Window-wide keys, before any widget sees them: Ctrl+K room search,
  * Alt+Up/Down previous and next room, Escape leaves reply or edit mode
- * wherever focus is.
+ * wherever focus is.  None while a minibuffer prompt is open: its keys
+ * are its own.
  */
 static gboolean
 on_window_key(
@@ -1172,6 +1246,9 @@ on_window_key(
 	(void)controller;
 	(void)keycode;
 	self = LATTICE_GTK_BACKEND(user_data);
+	/* a minibuffer prompt has every key (C-k moves up its list, Escape cancels it) */
+	if (self->minibuffer != NULL && lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+		return FALSE;
 	mods = state & gtk_accelerator_get_default_mod_mask();
 	if (mods == GDK_CONTROL_MASK && (keyval == GDK_KEY_k || keyval == GDK_KEY_K))
 	{

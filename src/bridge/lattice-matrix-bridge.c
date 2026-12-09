@@ -1898,6 +1898,85 @@ room_bridge_update_call(
 		call->rtc = lattice_call_rtc_new(call, rb->bridge->account, rb->bridge->client, rb->room);
 }
 
+/*
+ * other_member:
+ *
+ * The one other person in the room: from the server's heroes (without
+ * the own user, which a server may list), else from the members known
+ * (joined or invited).  %NULL when there is not exactly one.
+ */
+static MatrixRoomMember *
+other_member(
+	RoomBridge *rb
+){
+	const gchar *own = own_user_id(rb->bridge);
+	g_auto(GStrv) heroes = matrix_room_get_heroes(rb->room);
+	MatrixRoomMember *found = NULL;
+	GListModel *members;
+	guint i;
+	guint n;
+
+	if (heroes != NULL)
+	{
+		const gchar *other = NULL;
+
+		for (i = 0; heroes[i] != NULL; i++)
+		{
+			if (g_strcmp0(heroes[i], own) == 0)
+				continue;
+			if (other != NULL)
+				return NULL;
+			other = heroes[i];
+		}
+		if (other != NULL)
+			return matrix_room_get_member(rb->room, other);
+	}
+	members = matrix_room_get_members(rb->room);
+	n = (members != NULL) ? g_list_model_get_n_items(members) : 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(MatrixRoomMember) member = g_list_model_get_item(members, i);
+		MatrixMembership membership = matrix_room_member_get_membership(member);
+
+		if (g_strcmp0(matrix_room_member_get_user_id(member), own) == 0 ||
+		    (membership != MATRIX_MEMBERSHIP_JOIN && membership != MATRIX_MEMBERSHIP_INVITE))
+			continue;
+		if (found != NULL)
+			return NULL;
+		found = member;
+	}
+	return found;
+}
+
+/*
+ * room_avatar:
+ *
+ * The room's avatar, and without one (most direct chats never set it)
+ * the other person's, as Element shows it: in a direct chat or a room
+ * of two, the one other member's avatar.
+ */
+static const gchar *
+room_avatar(
+	RoomBridge *rb
+){
+	const gchar *url;
+	MatrixRoomMember *member;
+
+	url = matrix_room_get_avatar_url(rb->room);
+	if (url != NULL && *url != '\0')
+		return url;
+	if (matrix_room_is_space(rb->room))
+		return NULL;
+	if (!matrix_room_is_direct(rb->room) &&
+	    matrix_room_get_joined_member_count(rb->room) + matrix_room_get_invited_member_count(rb->room) > 2)
+		return NULL;
+	member = other_member(rb);
+	if (member == NULL)
+		return NULL;
+	url = matrix_room_member_get_avatar_url(member);
+	return (url != NULL && *url != '\0') ? url : NULL;
+}
+
 static void
 room_bridge_update_list(
 	RoomBridge *rb
@@ -1917,7 +1996,7 @@ room_bridge_update_list(
 	name = lattice_convert_clean_line(matrix_room_get_display_name(rb->room), 256);
 	data = lattice_room_data_new(rb->room_id, name);
 	lattice_room_data_set_alias(data, matrix_room_get_canonical_alias(rb->room));
-	lattice_room_data_set_details(data, matrix_room_get_avatar_url(rb->room), matrix_room_get_topic(rb->room));
+	lattice_room_data_set_details(data, room_avatar(rb), matrix_room_get_topic(rb->room));
 
 	/* the newest event that makes a preview */
 	last_ts = 0;

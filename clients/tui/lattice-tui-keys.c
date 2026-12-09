@@ -72,8 +72,9 @@ tui_key_name(
 	{
 	case 0:    return lattice_key_name(0, "SPC", mods | LATTICE_KEY_CTRL);
 	case '\t': return lattice_key_name(0, "TAB", mods);
-	case '\r':
-	case '\n': return lattice_key_name(0, "RET", mods);
+	/* with nonl() Enter is \r; \n is Ctrl+J (down a minibuffer list) */
+	case '\r': return lattice_key_name(0, "RET", mods);
+	case '\n': return lattice_key_name('j', NULL, mods | LATTICE_KEY_CTRL);
 	case 27:   return lattice_key_name(0, "ESC", mods);
 	case 127:  return lattice_key_name(0, "DEL", mods);
 	default:
@@ -330,6 +331,27 @@ cmd_quit(
 		self->quit_requested = TRUE;
 }
 
+/*
+ * copy-selection (M-w): text on a terminal is selected by the terminal,
+ * not by lattice, so this says how: lattice has the mouse, so the
+ * terminal selects with Shift held and copies with its own keys.
+ */
+static void
+cmd_copy_selection(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeTuiBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self == NULL)
+		return;
+	lattice_minibuffer_message(self->minibuffer,
+	                           "Your terminal copies here: hold Shift, drag to select, then its copy key");
+}
+
 static void
 cmd_keyboard_quit(
 	LatticeCommands *commands,
@@ -439,6 +461,7 @@ register_commands(
 
 	g_object_set_data(G_OBJECT(c), "lattice-backend", self);
 	lattice_commands_register(c, "send-message", "Send the line", cmd_send, NULL, NULL);
+	lattice_commands_register(c, "copy-selection", "How to copy text in a terminal", cmd_copy_selection, NULL, NULL);
 	lattice_commands_register(c, "clear-message", "Clear the line", cmd_clear, NULL, NULL);
 	lattice_commands_register(c, "focus-composer", "Write (insert mode)", cmd_insert, NULL, NULL);
 	lattice_commands_register(c, "scroll-half-down", "Scroll down half a page", cmd_scroll, GINT_TO_POINTER(-1),

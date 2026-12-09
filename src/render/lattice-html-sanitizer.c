@@ -44,7 +44,7 @@
 #define MAX_LINK_LENGTH  (4096)
 #define MAX_ALT_LENGTH   (256)
 #define LIST_INDENT      "  "
-#define QUOTE_BAR        "\xe2\x96\x8e "              /* "▎ " */
+#define QUOTE_BAR        LATTICE_RICH_QUOTE_BAR      /* "▎ " */
 #define BULLET           "\xe2\x80\xa2 "              /* "• " */
 #define CELL_SEPARATOR   " \xe2\x94\x82 "             /* " │ " */
 #define RULE_TEXT        "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
@@ -831,6 +831,23 @@ typedef struct
 	gsize        html_start; /* s->html offset after its start tag */
 } Frame;
 
+/* One table row: its cells' plain text, and whether it is a header. */
+typedef struct
+{
+	GPtrArray *cells;    /* gchar* */
+	gboolean   header;
+} TableRow;
+
+static void
+table_row_free(
+	gpointer data
+){
+	TableRow *row = data;
+
+	g_ptr_array_unref(row->cells);
+	g_free(row);
+}
+
 typedef struct
 {
 	GString            *html;
@@ -843,6 +860,12 @@ typedef struct
 	gboolean            truncated;
 	const gchar        *skip_name;   /* dropping a subtree of this element */
 	guint               skip_depth;
+	/* a table being collected, to be written as an aligned grid */
+	guint               table_depth; /* nested tables are flattened */
+	gsize               table_start; /* builder offset where it began */
+	GPtrArray          *table_rows;  /* TableRow* */
+	TableRow           *table_row;   /* the row being read, or NULL */
+	gsize               cell_start;  /* builder offset of the cell's text */
 } San;
 
 static void
@@ -1259,6 +1282,192 @@ close_link(
 	emit_decoration(s, note);
 }
 
+/* ── tables ──────────────────────────────────────────────────────────── */
+
+#define TABLE_MAX_COLUMNS  (16)
+#define TABLE_MAX_CELL     (40)    /* columns of a cell, past it an ellipsis */
+#define TABLE_MAX_ROWS     (200)
+
+/* The display width of one character (wide: two, combining: none). */
+static gint
+char_columns(
+	gunichar c
+){
+	if (g_unichar_iszerowidth(c))
+		return 0;
+	return g_unichar_iswide(c) ? 2 : 1;
+}
+
+static gint
+text_columns(
+	const gchar *text
+){
+	const gchar *p;
+	gint n = 0;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+		n += char_columns(g_utf8_get_char(p));
+	return n;
+}
+
+/* A table starts: its cells are read as text, the grid written at its end. */
+static void
+table_open(
+	San *s
+){
+	/* set at the first row, so a <caption> before it stays */
+	s->table_start = G_MAXSIZE;
+	g_clear_pointer(&s->table_rows, g_ptr_array_unref);
+	s->table_rows = g_ptr_array_new_with_free_func(table_row_free);
+}
+
+/* A cell ends: its text since cell_start, whitespace collapsed, capped. */
+static void
+table_cell_done(
+	San *s
+){
+	const gchar *all = lattice_rich_builder_peek_text(s->b);
+	gsize len = lattice_rich_builder_get_length(s->b);
+	g_autofree gchar *raw = NULL;
+	GString *clean;
+	const gchar *p;
+	gint width = 0;
+	gboolean space = FALSE;
+
+	if (s->table_row->cells->len >= TABLE_MAX_COLUMNS)
+		return;
+	raw = s->cell_start < len ? g_strndup(all + s->cell_start, len - s->cell_start) : g_strdup("");
+	clean = g_string_new(NULL);
+	for (p = raw; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (g_unichar_isspace(c))
+		{
+			space = clean->len > 0;
+			continue;
+		}
+		if (space)
+		{
+			g_string_append_c(clean, ' ');
+			width++;
+			space = FALSE;
+		}
+		if (width + char_columns(c) > TABLE_MAX_CELL - 1 && g_utf8_next_char(p)[0] != '\0')
+		{
+			g_string_append(clean, "\xe2\x80\xa6");
+			break;
+		}
+		g_string_append_unichar(clean, c);
+		width += char_columns(c);
+	}
+	g_ptr_array_add(s->table_row->cells, g_string_free(clean, FALSE));
+}
+
+/* @row's cells padded to @widths, joined by " │ ". */
+static gchar *
+table_line(
+	TableRow *row,
+	GArray   *widths
+){
+	GString *out = g_string_new(NULL);
+	guint c;
+
+	for (c = 0; c < widths->len; c++)
+	{
+		const gchar *cell = c < row->cells->len ? g_ptr_array_index(row->cells, c) : "";
+		gint pad = g_array_index(widths, gint, c) - text_columns(cell);
+
+		if (c > 0)
+			g_string_append(out, " \xe2\x94\x82 ");
+		g_string_append(out, cell);
+		/* the last column needs no padding */
+		if (c + 1 < widths->len)
+			for (; pad > 0; pad--)
+				g_string_append_c(out, ' ');
+	}
+	/* an empty last cell leaves no trailing space */
+	while (out->len > 0 && out->str[out->len - 1] == ' ')
+		g_string_truncate(out, out->len - 1);
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * table_close:
+ *
+ * The outermost table ended: the text its cells left (" │ " between
+ * them) is taken back and written again as an aligned grid in the code
+ * font (columns padded to the widest cell, a header row bold with a
+ * "─┼─" rule under it), so GTK and the terminal show columns lined up.
+ * The HTML keeps the real table (the web frontend).  Cells lose their
+ * inline styles (links stay readable as text).
+ */
+static void
+table_close(
+	San *s
+){
+	g_autoptr(GPtrArray) rows = g_steal_pointer(&s->table_rows);
+	g_autoptr(GArray) widths = g_array_new(FALSE, TRUE, sizeof(gint));
+	guint columns = 0;
+	guint r;
+	guint c;
+	gboolean ruled = FALSE;
+
+	g_clear_pointer(&s->table_row, table_row_free);
+	if (rows == NULL)
+		return;
+	for (r = 0; r < rows->len; r++)
+		columns = MAX(columns, ((TableRow *)g_ptr_array_index(rows, r))->cells->len);
+	if (columns == 0 || s->table_start == G_MAXSIZE)
+		return;
+	g_array_set_size(widths, columns);
+	for (r = 0; r < rows->len && r < TABLE_MAX_ROWS; r++)
+	{
+		TableRow *row = g_ptr_array_index(rows, r);
+
+		for (c = 0; c < row->cells->len; c++)
+			g_array_index(widths, gint, c) = MAX(g_array_index(widths, gint, c),
+			                                      text_columns(g_ptr_array_index(row->cells, c)));
+	}
+	lattice_rich_builder_truncate(s->b, s->table_start);
+	s->pending_space = FALSE;
+	for (r = 0; r < rows->len && r < TABLE_MAX_ROWS; r++)
+	{
+		TableRow *row = g_ptr_array_index(rows, r);
+		g_autofree gchar *line = table_line(row, widths);
+
+		/* the rule after the header rows */
+		if (!row->header && r > 0 && !ruled && ((TableRow *)g_ptr_array_index(rows, r - 1))->header)
+		{
+			GString *rule = g_string_new(NULL);
+
+			for (c = 0; c < columns; c++)
+			{
+				gint w;
+
+				if (c > 0)
+					g_string_append(rule, "\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80");
+				for (w = 0; w < g_array_index(widths, gint, c); w++)
+					g_string_append(rule, "\xe2\x94\x80");
+			}
+			lattice_rich_builder_request_break(s->b, 1);
+			lattice_rich_builder_append(s->b, rule->str, -1, LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_DIM, NULL,
+			                            NULL, NULL);
+			g_string_free(rule, TRUE);
+			ruled = TRUE;
+		}
+		lattice_rich_builder_request_break(s->b, 1);
+		lattice_rich_builder_append(s->b, line, -1,
+		                            LATTICE_TEXT_STYLE_CODE | (row->header ? LATTICE_TEXT_STYLE_BOLD : 0), NULL,
+		                            NULL, NULL);
+	}
+	if (rows->len > TABLE_MAX_ROWS)
+	{
+		lattice_rich_builder_request_break(s->b, 1);
+		lattice_rich_builder_append(s->b, "\xe2\x80\xa6", -1, LATTICE_TEXT_STYLE_DIM, NULL, NULL, NULL);
+	}
+}
+
 /*
  * pop_frame:
  *
@@ -1276,6 +1485,16 @@ pop_frame(
 	name = f->name;
 	if (f->code_lang != NULL)
 		close_code(s, f);
+	/* a collected table: cells, rows, and at its end the grid */
+	if (s->table_depth == 1 && s->table_rows != NULL)
+	{
+		if ((strcmp(name, "td") == 0 || strcmp(name, "th") == 0) && s->table_row != NULL)
+			table_cell_done(s);
+		else if (strcmp(name, "tr") == 0 && s->table_row != NULL)
+			g_ptr_array_add(s->table_rows, g_steal_pointer(&s->table_row));
+	}
+	if (strcmp(name, "table") == 0 && s->table_depth > 0 && --s->table_depth == 0)
+		table_close(s);
 	g_string_append_printf(s->html, "</%s>", name);
 	if (strcmp(name, "a") == 0)
 		close_link(s, f);
@@ -1674,8 +1893,26 @@ handle_start(
 		f.style |= LATTICE_TEXT_STYLE_CODE;
 		block_break(s, 1);
 	}
-	else if (strcmp(name, "table") == 0 || strcmp(name, "tr") == 0 || strcmp(name, "details") == 0)
+	else if (strcmp(name, "table") == 0)
+	{
 		block_break(s, 1);
+		/* the outermost table is collected (table_open()) */
+		if (s->table_depth++ == 0)
+			table_open(s);
+	}
+	else if (strcmp(name, "tr") == 0 || strcmp(name, "details") == 0)
+	{
+		block_break(s, 1);
+		if (strcmp(name, "tr") == 0 && s->table_depth == 1 && s->table_rows != NULL)
+		{
+			g_clear_pointer(&s->table_row, table_row_free);
+			if (s->table_start == G_MAXSIZE)
+				s->table_start = lattice_rich_builder_get_length(s->b);
+			s->table_row = g_new0(TableRow, 1);
+			s->table_row->cells = g_ptr_array_new_with_free_func(g_free);
+			s->table_row->header = find_frame(s, "thead") != NULL;
+		}
+	}
 	else if (strcmp(name, "caption") == 0)
 	{
 		f.style |= LATTICE_TEXT_STYLE_ITALIC;
@@ -1701,6 +1938,13 @@ handle_start(
 				emit_decoration(s, CELL_SEPARATOR);
 			}
 			row->cells++;
+		}
+		/* the cell's text, for the grid */
+		if (s->table_depth == 1 && s->table_row != NULL)
+		{
+			s->cell_start = lattice_rich_builder_get_length(s->b);
+			if (strcmp(name, "th") == 0)
+				s->table_row->header = TRUE;
 		}
 	}
 	g_string_append_c(s->html, '>');
@@ -1904,5 +2148,7 @@ lattice_html_sanitize(
 	token_reset(&tok);
 	g_array_unref(tok.attrs);
 	g_array_unref(s.stack);
+	g_clear_pointer(&s.table_rows, g_ptr_array_unref);
+	g_clear_pointer(&s.table_row, table_row_free);
 	return lattice_rich_builder_finish(s.b, g_string_free(s.html, FALSE), monospace_family, truncated);
 }

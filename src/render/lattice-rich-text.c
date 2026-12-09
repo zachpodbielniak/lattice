@@ -396,6 +396,8 @@ struct _LatticeRichText
 	gchar      *object_markup;  /* custom emoji as U+FFFC, or NULL without any */
 	GListStore *spans;
 	gboolean    truncated;
+	GPtrArray  *block_markup;   /* quote blocks' markup, or NULL without a quote */
+	GArray     *block_depth;    /* guint: each block's quote depth */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeRichText, lattice_rich_text, G_TYPE_OBJECT)
@@ -424,6 +426,8 @@ lattice_rich_text_finalize(
 	g_free(self->markup);
 	g_free(self->object_markup);
 	g_clear_object(&self->spans);
+	g_clear_pointer(&self->block_markup, g_ptr_array_unref);
+	g_clear_pointer(&self->block_depth, g_array_unref);
 	G_OBJECT_CLASS(lattice_rich_text_parent_class)->finalize(object);
 }
 
@@ -585,6 +589,68 @@ lattice_rich_text_get_spans(
 }
 
 /**
+ * lattice_rich_text_get_n_blocks:
+ * @self: a #LatticeRichText
+ *
+ * A text with a quote in it comes in blocks as well: runs of lines at
+ * one quote depth, in order, so a frontend that wraps lines itself (a
+ * #GtkLabel) can draw a quote's bar beside every line it wraps onto,
+ * which the "▎ " at each line's start in lattice_rich_text_get_markup()
+ * cannot do.  Blank lines between blocks of different depths are left
+ * out (a frontend spaces the blocks).
+ *
+ * Returns: the number of blocks, 0 for a text with no quote (draw
+ *   lattice_rich_text_get_markup() as it is)
+ */
+guint
+lattice_rich_text_get_n_blocks(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), 0);
+	return (self->block_markup != NULL) ? self->block_markup->len : 0;
+}
+
+/**
+ * lattice_rich_text_get_block_markup:
+ * @self: a #LatticeRichText
+ * @index: a block, below lattice_rich_text_get_n_blocks()
+ *
+ * The block's Pango markup, without its quote bars ("▎ "): list
+ * indentation and every style stay.
+ *
+ * Returns: (transfer none) (nullable): the markup, or %NULL past the end
+ */
+const gchar *
+lattice_rich_text_get_block_markup(
+	LatticeRichText *self,
+	guint            index
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	if (self->block_markup == NULL || index >= self->block_markup->len)
+		return NULL;
+	return g_ptr_array_index(self->block_markup, index);
+}
+
+/**
+ * lattice_rich_text_get_block_quote_depth:
+ * @self: a #LatticeRichText
+ * @index: a block, below lattice_rich_text_get_n_blocks()
+ *
+ * Returns: how many quotes the block is in: 0 for text, 1 for a quote,
+ *   2 for a quote in a quote
+ */
+guint
+lattice_rich_text_get_block_quote_depth(
+	LatticeRichText *self,
+	guint            index
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), 0);
+	if (self->block_depth == NULL || index >= self->block_depth->len)
+		return 0;
+	return g_array_index(self->block_depth, guint, index);
+}
+
+/**
  * lattice_rich_text_get_truncated:
  * @self: a #LatticeRichText
  *
@@ -628,7 +694,15 @@ struct _LatticeRichBuilder
 	guint     pending;   /* requested line breaks not yet written */
 	gsize     max_text;
 	gboolean  full;
+	GArray   *prefixes;  /* PrefixMark: where a line's prefix was written */
 };
+
+/* A line prefix in the text: [start, start + len). */
+typedef struct
+{
+	gsize start;
+	gsize len;
+} PrefixMark;
 
 static void
 run_clear(
@@ -760,6 +834,7 @@ lattice_rich_builder_new(
 	g_array_set_clear_func(b->runs, run_clear);
 	b->code = g_array_new(FALSE, TRUE, sizeof(CodeRegion));
 	g_array_set_clear_func(b->code, code_region_clear);
+	b->prefixes = g_array_new(FALSE, TRUE, sizeof(PrefixMark));
 	b->max_text = (max_text > 0) ? max_text : LATTICE_RICH_TEXT_MAX_TEXT;
 	return b;
 }
@@ -773,6 +848,7 @@ lattice_rich_builder_free(
 	g_string_free(builder->text, TRUE);
 	g_array_unref(builder->runs);
 	g_array_unref(builder->code);
+	g_array_unref(builder->prefixes);
 	g_free(builder->prefix);
 	g_free(builder);
 }
@@ -959,7 +1035,15 @@ write_prefix(
 	LatticeRichBuilder *b
 ){
 	if (b->prefix != NULL && *b->prefix != '\0')
+	{
+		PrefixMark mark;
+
+		mark.start = b->text->len;
 		raw_append(b, b->prefix, strlen(b->prefix), LATTICE_TEXT_STYLE_DIM, NULL, NULL, NULL);
+		mark.len = b->text->len - mark.start;
+		if (mark.len > 0)
+			g_array_append_val(b->prefixes, mark);
+	}
 }
 
 void
@@ -1055,6 +1139,48 @@ lattice_rich_builder_get_length(
 	LatticeRichBuilder *builder
 ){
 	return builder->text->len;
+}
+
+/*
+ * lattice_rich_builder_truncate:
+ *
+ * Takes the text back to @length bytes (a character boundary the caller
+ * had from lattice_rich_builder_get_length()): runs and code regions past
+ * it go, one across it ends there.  The sanitizer rewrites a table it
+ * collected this way.
+ */
+void
+lattice_rich_builder_truncate(
+	LatticeRichBuilder *builder,
+	gsize               length
+){
+	guint i;
+
+	if (length >= builder->text->len)
+		return;
+	g_string_truncate(builder->text, length);
+	for (i = builder->runs->len; i > 0; i--)
+	{
+		Run *run = &g_array_index(builder->runs, Run, i - 1);
+
+		if (run->start >= length)
+			g_array_remove_index(builder->runs, i - 1);
+		else if (run->end > length)
+			run->end = length;
+	}
+	for (i = builder->code->len; i > 0; i--)
+	{
+		CodeRegion *region = &g_array_index(builder->code, CodeRegion, i - 1);
+
+		if (region->start >= length)
+			g_array_remove_index(builder->code, i - 1);
+		else if (region->end > length)
+			region->end = length;
+	}
+	while (builder->prefixes->len > 0 &&
+	       g_array_index(builder->prefixes, PrefixMark, builder->prefixes->len - 1).start >= length)
+		g_array_set_size(builder->prefixes, builder->prefixes->len - 1);
+	builder->full = FALSE;
 }
 
 const gchar *
@@ -1214,6 +1340,196 @@ build_markup(
 	return g_string_free(out, FALSE);
 }
 
+/* ── quote blocks ────────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gsize start;     /* the line, [start, end), without its "\n" */
+	gsize end;
+	gint  depth;     /* quote bars in its prefix; -1: a blank line left out */
+	gsize cut_from;  /* its prefix, whose bars are cut */
+	gsize cut_to;
+} QuoteLine;
+
+/*
+ * block_markup:
+ *
+ * The markup of the text's lines [@first, @last] with the quote bars in
+ * their prefixes cut out: the text and the runs are copied through a map
+ * of old offsets to new ones.
+ */
+static gchar *
+block_markup(
+	LatticeRichBuilder *b,
+	GArray             *lines,
+	guint               first,
+	guint               last,
+	const gchar        *mono
+){
+	gsize from = g_array_index(lines, QuoteLine, first).start;
+	gsize to = g_array_index(lines, QuoteLine, last).end;
+	g_autofree gsize *map = g_new0(gsize, to - from + 1);
+	g_autoptr(GArray) runs = g_array_new(FALSE, TRUE, sizeof(Run));
+	GString *text = g_string_sized_new(to - from);
+	gchar *markup;
+	guint l = first;
+	gsize i;
+	guint r;
+
+	/* the kept bytes, and each old offset's new one */
+	for (i = from; i < to; i++)
+	{
+		const QuoteLine *line;
+		gboolean cut = FALSE;
+
+		while (l < last && i >= g_array_index(lines, QuoteLine, l).end + 1)
+			l++;
+		line = &g_array_index(lines, QuoteLine, l);
+		map[i - from] = text->len;
+		if (i >= line->cut_from && i < line->cut_to &&
+		    i + strlen(LATTICE_RICH_QUOTE_BAR) <= line->cut_to &&
+		    strncmp(b->text->str + i, LATTICE_RICH_QUOTE_BAR, strlen(LATTICE_RICH_QUOTE_BAR)) == 0)
+		{
+			gsize k;
+
+			for (k = 1; k < strlen(LATTICE_RICH_QUOTE_BAR); k++)
+				map[i - from + k] = text->len;
+			i += strlen(LATTICE_RICH_QUOTE_BAR) - 1;
+			cut = TRUE;
+		}
+		if (!cut)
+			g_string_append_c(text, b->text->str[i]);
+	}
+	map[to - from] = text->len;
+
+	/* the runs over the block, moved */
+	for (r = 0; r < b->runs->len; r++)
+	{
+		const Run *run = &g_array_index(b->runs, Run, r);
+		Run moved;
+
+		if (run->end <= from || run->start >= to)
+			continue;
+		moved = *run;
+		moved.start = map[MAX(run->start, from) - from];
+		moved.end = map[MIN(run->end, to) - from];
+		if (moved.end <= moved.start)
+			continue;
+		/* borrowed strings: the array has no clear function */
+		g_array_append_val(runs, moved);
+	}
+	markup = build_markup(text->str, text->len, runs, mono, FALSE);
+	g_string_free(text, TRUE);
+	return markup;
+}
+
+/*
+ * compute_blocks:
+ *
+ * The text's lines with their quote depths (the bars in the prefix the
+ * builder wrote at their start), grouped into blocks of one depth.  A
+ * blank line goes with its neighbours when they are at one depth, and is
+ * left out between two depths.  Nothing when no line is quoted.
+ */
+static void
+compute_blocks(
+	LatticeRichBuilder *b,
+	LatticeRichText    *self,
+	const gchar        *mono
+){
+	g_autoptr(GArray) lines = g_array_new(FALSE, TRUE, sizeof(QuoteLine));
+	const gchar *text = b->text->str;
+	gsize len = b->text->len;
+	gsize pos = 0;
+	guint mark = 0;
+	gboolean any = FALSE;
+	guint i;
+
+	while (pos <= len)
+	{
+		const gchar *nl = memchr(text + pos, '\n', len - pos);
+		QuoteLine line;
+
+		memset(&line, 0, sizeof line);
+		line.start = pos;
+		line.end = (nl != NULL) ? (gsize)(nl - text) : len;
+		line.cut_from = line.cut_to = pos;
+		while (mark < b->prefixes->len && g_array_index(b->prefixes, PrefixMark, mark).start < pos)
+			mark++;
+		if (mark < b->prefixes->len && g_array_index(b->prefixes, PrefixMark, mark).start == pos)
+		{
+			const PrefixMark *m = &g_array_index(b->prefixes, PrefixMark, mark);
+			const gchar *p = text + m->start;
+			const gchar *stop = text + MIN(m->start + m->len, len);
+
+			line.cut_to = MIN(m->start + m->len, len);
+			while ((p = g_strstr_len(p, stop - p, LATTICE_RICH_QUOTE_BAR)) != NULL)
+			{
+				line.depth++;
+				p += strlen(LATTICE_RICH_QUOTE_BAR);
+			}
+		}
+		if (line.depth > 0)
+			any = TRUE;
+		/* blank: decided below */
+		if (line.end == line.start)
+			line.depth = -2;
+		g_array_append_val(lines, line);
+		if (nl == NULL)
+			break;
+		pos = line.end + 1;
+	}
+	if (!any)
+		return;
+
+	/* a blank line: its neighbours' depth when they agree, else left out */
+	for (i = 0; i < lines->len; i++)
+	{
+		QuoteLine *line = &g_array_index(lines, QuoteLine, i);
+		gint before = -1;
+		gint after = -1;
+		guint k;
+
+		if (line->depth != -2)
+			continue;
+		for (k = i; k > 0; k--)
+			if (g_array_index(lines, QuoteLine, k - 1).depth >= 0)
+			{
+				before = g_array_index(lines, QuoteLine, k - 1).depth;
+				break;
+			}
+		for (k = i + 1; k < lines->len; k++)
+			if (g_array_index(lines, QuoteLine, k).depth != -2)
+			{
+				after = g_array_index(lines, QuoteLine, k).depth;
+				break;
+			}
+		line->depth = (before >= 0 && before == after) ? before : -1;
+	}
+
+	self->block_markup = g_ptr_array_new_with_free_func(g_free);
+	self->block_depth = g_array_new(FALSE, FALSE, sizeof(guint));
+	i = 0;
+	while (i < lines->len)
+	{
+		guint first = i;
+		guint depth;
+		gint d = g_array_index(lines, QuoteLine, i).depth;
+
+		if (d < 0)
+		{
+			i++;
+			continue;
+		}
+		while (i + 1 < lines->len && g_array_index(lines, QuoteLine, i + 1).depth == d)
+			i++;
+		depth = (guint)d;
+		g_ptr_array_add(self->block_markup, block_markup(b, lines, first, i, mono));
+		g_array_append_val(self->block_depth, depth);
+		i++;
+	}
+}
+
 /*
  * lattice_rich_builder_finish:
  *
@@ -1254,6 +1570,8 @@ lattice_rich_builder_finish(
 		g_string_append(builder->text, "\xe2\x80\xa6");
 	/* code blocks that name their language: tokens */
 	apply_code(builder);
+	/* a quote: the text in blocks too, for frontends that wrap lines */
+	compute_blocks(builder, self, monospace_family);
 
 	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family, FALSE);
 	for (i = 0; i < builder->runs->len; i++)
@@ -1283,6 +1601,7 @@ lattice_rich_builder_finish(
 	self->truncated = truncated;
 	g_array_unref(builder->runs);
 	g_array_unref(builder->code);
+	g_array_unref(builder->prefixes);
 	g_free(builder->prefix);
 	g_free(builder);
 	return self;

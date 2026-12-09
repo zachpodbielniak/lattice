@@ -213,6 +213,23 @@ lattice_rich_text_get_spans(
 	LatticeRichText *self
 );
 
+guint
+lattice_rich_text_get_n_blocks(
+	LatticeRichText *self
+);
+
+const gchar *
+lattice_rich_text_get_block_markup(
+	LatticeRichText *self,
+	guint            index
+);
+
+guint
+lattice_rich_text_get_block_quote_depth(
+	LatticeRichText *self,
+	guint            index
+);
+
 gboolean
 lattice_rich_text_get_truncated(
 	LatticeRichText *self

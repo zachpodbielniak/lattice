@@ -146,6 +146,68 @@ lattice_gtk_markup_label(
 	return label;
 }
 
+/*
+ * quote_blocks:
+ *
+ * A message with a quote, as lattice_rich_text_get_n_blocks() splits
+ * it: one label per block, a quote's label inside one .lattice-quote box
+ * per level (the left border is its bar), so the bar runs down every
+ * line the label wraps onto.  "▎ " in one label marked only the first.
+ */
+static GtkWidget *
+quote_blocks(
+	LatticeRichText *rich,
+	gboolean         notice
+){
+	GtkWidget *box;
+	guint n;
+	guint i;
+
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	gtk_widget_set_halign(box, GTK_ALIGN_START);
+	gtk_widget_add_css_class(box, "lattice-blocks");
+	n = lattice_rich_text_get_n_blocks(rich);
+	for (i = 0; i < n; i++)
+	{
+		GtkWidget *block;
+		guint depth;
+		guint d;
+
+		block = lattice_gtk_markup_label(lattice_rich_text_get_block_markup(rich, i), "");
+		if (notice)
+			gtk_widget_add_css_class(block, "lattice-notice");
+		depth = lattice_rich_text_get_block_quote_depth(rich, i);
+		for (d = 0; d < depth; d++)
+		{
+			GtkWidget *quote = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+			gtk_widget_add_css_class(quote, "lattice-quote");
+			gtk_widget_set_halign(quote, GTK_ALIGN_START);
+			gtk_box_append(GTK_BOX(quote), block);
+			block = quote;
+		}
+		gtk_box_append(GTK_BOX(box), block);
+	}
+	return box;
+}
+
+/* Every message label under @widget at most @chars wide (an own bubble). */
+static void
+body_max_width(
+	GtkWidget *widget,
+	gint       chars
+){
+	GtkWidget *child;
+
+	if (GTK_IS_LABEL(widget))
+	{
+		gtk_label_set_max_width_chars(GTK_LABEL(widget), chars);
+		return;
+	}
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		body_max_width(child, chars);
+}
+
 static GtkWidget *
 caption(
 	const gchar *text,
@@ -547,6 +609,7 @@ text_block(
 	LatticeTimelineItem *item
 ){
 	LatticeTimelineItemKind kind;
+	LatticeRichText *rich;
 	GtkWidget *label;
 
 	kind = lattice_timeline_item_get_kind(item);
@@ -587,6 +650,10 @@ text_block(
 	default:
 		break;
 	}
+	/* a quote in it: blocks, each quote with a bar beside all of its lines */
+	rich = lattice_timeline_item_get_rich_text(item);
+	if (rich != NULL && lattice_rich_text_get_n_blocks(rich) > 0)
+		return quote_blocks(rich, kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE);
 	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_NOTICE)
 		gtk_widget_add_css_class(label, "lattice-notice");
@@ -1152,8 +1219,8 @@ build_own(
 		if (lattice_timeline_item_get_reply_to(item) != NULL)
 			gtk_box_append(GTK_BOX(content), reply_quote(item));
 		body = content_block(chat, item);
-		if (GTK_IS_LABEL(body))
-			gtk_label_set_max_width_chars(GTK_LABEL(body), 56);
+		if (GTK_IS_LABEL(body) || gtk_widget_has_css_class(body, "lattice-blocks"))
+			body_max_width(body, 56);
 		gtk_box_append(GTK_BOX(content), body);
 		gtk_widget_set_halign(content, GTK_ALIGN_END);
 	}

@@ -47,6 +47,7 @@ In doom and vim, Escape leaves the composer for the normal state (in GTK only wh
 | =r=, =e= | reply to the newest message / edit your last | the same |
 | =/= | search the rooms | filter the rooms |
 | =SPC= | the leader (doom) | the leader (doom) |
+| =y= | copy the selected text (=copy-selection=) | (=y= accepts an invite there; see Copying) |
 
 The terminal keeps every key it had (=I=, =A=, =S=, =T=, ...); the keymap takes only what it binds.
 
@@ -87,6 +88,7 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =C-c C-i= | room-info | the room's settings and members |
 | =C-c '= | edit-in-editor | write the message in =$EDITOR= (=composer.editor=); Ctrl+G did this before, and still does in the vim profile |
 | =C-h b= | describe-bindings | every key in force, fuzzy; choosing one runs it |
+| =M-w= | copy-selection | copy the selected text (Emacs's =kill-ring-save=); see Copying |
 | =C-g= | keyboard-quit | cancel: keys, a reply, an edit |
 
 ** The doom leader (=SPC= in the normal state, =M-SPC= always)
@@ -119,6 +121,16 @@ keys:
 
 Keys are written as Emacs prints them: modifiers =C-= (Ctrl), =M-= (Alt), =s-= (Super) in that order; a character carries Shift in itself (=G=, =C-P=, =:=); named keys =SPC=, =TAB=, =RET=, =ESC=, =DEL=, and =Left=, =Up=, =Home=, =Page_Down=, =Delete=, =F5= (Shift on them is =S-=: =S-TAB=). M-x lists the command names.
 
+** Copying
+
+In doom and emacs Ctrl+C starts a sequence, so it no longer copies. Instead, in GTK:
+
+- =y= copies the text selected in a message (a selection made with the mouse puts the keyboard on that message, so =y= is not typing). In doom and emacs both; never while typing, where =y= is a letter. With nothing selected, =y= does what it did (in doom's normal state: =copy-selection=, which says "Nothing selected").
+- =M-w= copies the selection anywhere, the composer included.
+- The minibuffer says how much: "Copied 12 characters". The text goes onto the clipboard (=gdk_clipboard_set_text()=).
+
+In the terminal, text is selected by the terminal itself, not by lattice; and since lattice takes the mouse, the terminal selects with Shift held. =M-w= (and =M-x copy-selection=) says so. =y= is not bound there: in the normal state it accepts an invite.
+
 * The minibuffer
 
 Three parts, from the top: the matches (at most 12 in GTK, 10 in the terminal, around the selection), the status line (the prompt and the input with a caret, the keys half typed, or a message) and the hint line. In GTK it floats over the bottom of the window, in the theme's colours and a little see-through; in the terminal it covers the bottom rows. It shows only while it has something.
@@ -135,7 +147,7 @@ Three parts, from the top: the matches (at most 12 in GTK, 10 in the terminal, a
 | =C-w=, =M-DEL= | delete a word (a path component counts) |
 | =C-y= | paste the clipboard (GTK; newlines become spaces) |
 | =TAB= | complete: the selected candidate (a directory: into it) |
-| =C-j= / =C-n= / =Down=, =C-k= / =C-p= / =Up= | the next / previous candidate (as Doom's vertico) |
+| =C-j= / =C-n= / =Down=, =C-k= / =C-p= / =Up= | the next / previous candidate (as Doom's vertico). In GTK, Ctrl+K outside a prompt is the room search; while a prompt is open the window's own shortcuts step aside, so =C-k= reaches it (it did not in 0.24.0). In the terminal Ctrl+J arrives as a newline (Enter is a carriage return, =nonl()=), named =C-j= (0.24.0 took it for =RET=). |
 | =Page_Down= / =C-v=, =Page_Up= / =M-v=, =M-<=, =M->= | ten down / up, the first / last |
 | =RET= | the selected candidate (a directory: into it), else the input |
 | =M-RET= | the input as typed (a new file name) |
@@ -161,8 +173,8 @@ The library carries out the commands it can do alone (=lattice_commands_new()= r
 
 - =test-keymap=: key names (modifiers, Shift folded into characters, named keys, bare modifiers), sequence checks, fuzzy matching (word starts, consecutive runs, orderless terms, UTF-8, invalid input), the doom profile (chords while typing, the leader only in the normal state, M-SPC, undefined sequences, C-g, which-key with prefix labels, where-is), emacs and vim, overrides and malformed lines.
 - =test-minibuffer=: prompts (ordering, the selection, required matches, M-RET, C-g), every editing key, pastes, file completion (directories first, hidden entries, descending with RET), the echo area; the commands on the demo: switch-room, M-x, find-file attaching a file (and refusing a missing one, and with no room), saving the chat (formats, the encrypted-room question, the overwrite question) and an attachment (written 0600).
-- =make gui-smoke=: =C-x= (the which-key list), =C-x b lat= (rooms matched), =C-x C-f= (the file prompt at =~/=), =SPC= out of the composer (the leader), =C-x b week RET= (the room switches), =C-x C-z= (undefined); =C-c '= edits in a stand-in =$VISUAL=.
-- =make tui-smoke=: =C-x= lists =C-f find-file= and =b switch-room=; =C-x b week RET= opens Weekend plans; =C-x C-z= is undefined.
+- =make gui-smoke=: =C-x= (the which-key list), =C-x b lat= (rooms matched), =C-x C-f= (the file prompt at =~/=), =SPC= out of the composer (the leader), =C-x b week RET= (the room switches), =C-x C-z= (undefined), =C-x b C-j C-j C-k= (the second candidate selected; Ctrl keys go through the window's shortcuts first, as real ones do), =y= and =M-w= on text selected in a message (the clipboard holds it); =C-c '= edits in a stand-in =$VISUAL=.
+- =make tui-smoke=: =C-x b C-j C-j C-k RET= opens the second room (Matrix HQ); =M-w= says how a terminal copies; =C-x= lists =C-f find-file= and =b switch-room=; =C-x b week RET= opens Weekend plans; =C-x C-z= is undefined.
 
 * Ideas for later
 

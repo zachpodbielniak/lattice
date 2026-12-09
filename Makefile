@@ -209,7 +209,8 @@ CLIENT_SOURCES = clients/main.c \
 LIB_OBJECTS    = $(patsubst src/%.c,$(OBJDIR)/lib/%.o,$(LIB_SOURCES))
 CLIENT_OBJECTS = $(patsubst clients/%.c,$(OBJDIR)/clients/%.o,$(CLIENT_SOURCES)) \
                  $(if $(filter 1,$(WEB)),$(OBJDIR)/clients/web/lattice-web-resources.o)
-TEST_SOURCES   = $(wildcard tests/test-*.c)
+# test-tui-text compiles the terminal client's text helper: only with TUI=1
+TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c),$(wildcard tests/test-*.c))
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
 INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse
@@ -677,9 +678,14 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		LATTICE_TUI_CALL_RING=1 $(abspath $(BIN_TARGET)) --demo --backend tui
-	# keys (ui.keymap doom): C-x lists what follows; C-x b, a few letters
-	# and RET switch rooms; C-x C-z is undefined
-	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-x' --expect 'C-f find-file' --expect 'b switch-room' \
+	# keys (ui.keymap doom): C-x b, C-j C-j C-k (Ctrl+J is \n, Ctrl+K up)
+	# and RET open the second room; C-x lists what follows; C-x b, a few
+	# letters and RET switch rooms; C-x C-z is undefined; M-w says how a
+	# terminal copies
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-x' --keys 'b' --keys 'C-j' --keys 'C-j' --keys 'C-k' \
+		--keys 'Enter' --expect 'The Official Matrix HQ' \
+		--keys 'M-w' --expect 'hold Shift, drag to select' \
+		--keys 'C-x' --expect 'C-f find-file' --expect 'b switch-room' \
 		--keys 'b' --text 'week' --expect 'Switch to room: week' --keys 'Enter' --expect 'Weekend plans' \
 		--keys 'Escape' --keys 'C-x' --keys 'C-z' --expect 'C-x C-z is undefined' \
 		$(SMOKE_TMP)/keys.txt -- \

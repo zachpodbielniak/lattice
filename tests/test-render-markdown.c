@@ -122,6 +122,60 @@ test_mentions(void)
 }
 
 /* Pills: display names as link text, m.mentions, the ranges a composer draws. */
+/*
+ * GitHub pipe tables (cmark has none): a header, a delimiter row, rows
+ * until a blank line; cells inline; "\|" a pipe in a cell; short rows
+ * padded, long ones cut; never inside code; the plain body as typed.
+ */
+static void
+test_tables(void)
+{
+	g_autofree gchar *simple = render("| test | thing |\n| --- | --- |\n| a | b |");
+	g_autofree gchar *styled = render("intro **x**\n\n|h1|`h2`|\n|:-|-:|\n|**b**|c \\| d|\n|only|\n|1|2|3|\n\nafter");
+	g_autofree gchar *bare = render("a | b\n--|--\n1 | 2");
+	g_autofree gchar *head_only = render("| x |\n|---|");
+	g_autofree gchar *blocky = render("| n |\n|---|\n| 1. |\n| # h |");
+	g_autofree gchar *fenced = render("```\n| a | b |\n|---|---|\n```");
+	g_autofree gchar *mismatch = render("| a | b |\n| --- |\n| c | d |");
+	g_autofree gchar *not_delim = render("| a | b |\n| -x- | --- |");
+	g_autofree gchar *indented = render("    | a | b |\n    |---|---|");
+	g_autoptr(GHashTable) names = g_hash_table_new(g_str_hash, g_str_equal);
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *html = NULL;
+	g_auto(GStrv) mentions = NULL;
+
+	/* the message from the bug report */
+	g_assert_cmpstr(simple, ==, "<table><thead><tr><th>test</th><th>thing</th></tr></thead>"
+	                            "<tbody><tr><td>a</td><td>b</td></tr></tbody></table>");
+	/* text around it as before; inline styles in cells; ragged rows */
+	g_assert_cmpstr(styled, ==, "<p>intro <strong>x</strong></p>"
+	                            "<table><thead><tr><th>h1</th><th><code>h2</code></th></tr></thead><tbody>"
+	                            "<tr><td><strong>b</strong></td><td>c | d</td></tr>"
+	                            "<tr><td>only</td><td></td></tr>"
+	                            "<tr><td>1</td><td>2</td></tr></tbody></table>"
+	                            "<p>after</p>");
+	g_assert_cmpstr(bare, ==, "<table><thead><tr><th>a</th><th>b</th></tr></thead>"
+	                          "<tbody><tr><td>1</td><td>2</td></tr></tbody></table>");
+	g_assert_cmpstr(head_only, ==, "<table><thead><tr><th>x</th></tr></thead></table>");
+	/* a cell that would be a block is its text */
+	g_assert_nonnull(strstr(blocky, "<td>1.</td>"));
+	g_assert_nonnull(strstr(blocky, "<td># h</td>"));
+	/* not tables */
+	g_assert_null(strstr(fenced, "<table>"));
+	g_assert_nonnull(strstr(fenced, "<pre><code>| a | b |"));
+	g_assert_null(mismatch != NULL ? strstr(mismatch, "<table>") : NULL);
+	g_assert_null(not_delim != NULL ? strstr(not_delim, "<table>") : NULL);
+	g_assert_null(strstr(indented, "<table>"));
+
+	/* pills in cells, the body as typed */
+	g_hash_table_insert(names, "@alice:example.org", "Alice");
+	g_assert_true(lattice_markdown_render_mentions("| who |\n|---|\n| @alice:example.org |", names, &body, &html,
+	                                               &mentions));
+	g_assert_nonnull(strstr(html, "<td><a href=\"https://matrix.to/#/@alice:example.org\">Alice</a></td>"));
+	g_assert_cmpuint(g_strv_length(mentions), ==, 1);
+	g_assert_cmpstr(body, ==, "| who |\n|---|\n| @alice:example.org |");
+}
+
 static void
 test_pills(void)
 {
@@ -234,6 +288,7 @@ main(
 	g_test_add_func("/markdown/raw-html", test_raw_html_escaped);
 	g_test_add_func("/markdown/mentions", test_mentions);
 	g_test_add_func("/markdown/pills", test_pills);
+	g_test_add_func("/markdown/tables", test_tables);
 	g_test_add_func("/markdown/links-images", test_links_and_images);
 	g_test_add_func("/markdown/hostile", test_hostile_input);
 	return g_test_run();

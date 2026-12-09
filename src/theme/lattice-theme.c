@@ -172,6 +172,9 @@ static const gchar structure_css[] =
 	" background-color: alpha(currentColor, 0.06); padding: 3px 10px; font-size: smaller; }\n"
 	".lattice-reply-quote .lattice-reply-sender { font-weight: bold; color: @accent_color; }\n"
 	".lattice-bubble.own .lattice-reply-quote { border-left-color: currentColor; }\n"
+	/* a quote in a message: the bar runs down every line it wraps onto */
+	".lattice-quote { border-left: 3px solid alpha(currentColor, 0.35); padding-left: 8px; }\n"
+	".lattice-bubble.own .lattice-quote { border-left-color: alpha(currentColor, 0.6); }\n"
 	".lattice-bubble.own .lattice-reply-quote .lattice-reply-sender { color: inherit; }\n"
 	".lattice-media { border-radius: 12px; background-color: @card_bg_color; }\n"
 	".lattice-media-badge { background-color: alpha(black, 0.45); color: white; border-radius: 999px;"

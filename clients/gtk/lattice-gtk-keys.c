@@ -289,6 +289,53 @@ on_clipboard_text(
 	g_object_unref(self);
 }
 
+/*
+ * copy_selection:
+ *
+ * The text selected in the widget with the keyboard (a message's label,
+ * the composer, an entry) onto the clipboard.  Returns how many
+ * characters were copied: 0 when nothing is selected (then nothing is
+ * touched).
+ */
+static glong
+copy_selection(
+	LatticeGtkBackend *self
+){
+	GtkWidget *focus;
+	g_autofree gchar *text = NULL;
+	gint start = 0;
+	gint end = 0;
+
+	focus = self->window != NULL ? gtk_root_get_focus(GTK_ROOT(self->window)) : NULL;
+	if (focus == NULL)
+		return 0;
+	if (GTK_IS_LABEL(focus) && gtk_label_get_selection_bounds(GTK_LABEL(focus), &start, &end) && end > start)
+	{
+		/* character offsets into the label's text (markup removed) */
+		const gchar *all = gtk_label_get_text(GTK_LABEL(focus));
+		glong length = g_utf8_strlen(all, -1);
+		const gchar *from = g_utf8_offset_to_pointer(all, MIN(start, length));
+		const gchar *to = g_utf8_offset_to_pointer(all, MIN(end, length));
+
+		text = g_strndup(from, (gsize)(to - from));
+	}
+	else if (GTK_IS_TEXT_VIEW(focus))
+	{
+		GtkTextBuffer *buffer = gtk_text_view_get_buffer(GTK_TEXT_VIEW(focus));
+		GtkTextIter a;
+		GtkTextIter b;
+
+		if (gtk_text_buffer_get_selection_bounds(buffer, &a, &b))
+			text = gtk_text_buffer_get_text(buffer, &a, &b, FALSE);
+	}
+	else if (GTK_IS_EDITABLE(focus) && gtk_editable_get_selection_bounds(GTK_EDITABLE(focus), &start, &end))
+		text = gtk_editable_get_chars(GTK_EDITABLE(focus), start, end);
+	if (text == NULL || *text == '\0')
+		return 0;
+	gdk_clipboard_set_text(gtk_widget_get_clipboard(self->window), text);
+	return g_utf8_strlen(text, -1);
+}
+
 /* Runs a command against the focused pane's room. */
 static void
 run_command(
@@ -329,6 +376,25 @@ lattice_gtk_keys_feed_name(
 			return TRUE;
 		}
 		return lattice_minibuffer_handle_key(self->minibuffer, key);
+	}
+	/*
+	 * y on selected message text copies it (yank, as in vim), in the
+	 * profiles where Ctrl+C starts a key sequence instead of copying.
+	 * Not while typing: y is a letter there.  Without a selection the
+	 * key goes on (doom's normal state binds y to copy-selection too).
+	 */
+	if (!typing && strcmp(key, "y") == 0 && lattice_keymap_get_pending(self->keymap) == NULL &&
+	    lattice_keymap_get_profile(self->keymap) != LATTICE_KEYMAP_PROFILE_VIM)
+	{
+		glong copied = copy_selection(self);
+
+		if (copied > 0)
+		{
+			g_autofree gchar *text = g_strdup_printf("Copied %ld character%s", copied, copied == 1 ? "" : "s");
+
+			lattice_minibuffer_message(self->minibuffer, text);
+			return TRUE;
+		}
 	}
 	switch (lattice_keymap_feed(self->keymap, key, typing, &command))
 	{
@@ -662,6 +728,29 @@ cmd_edit_in_editor(
 		lattice_gtk_composer_edit_externally(self->chat);
 }
 
+/* copy-selection (y, M-w): the selected text onto the clipboard. */
+static void
+cmd_copy_selection(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+	glong copied;
+	g_autofree gchar *text = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (self == NULL)
+		return;
+	copied = copy_selection(self);
+	if (copied == 0)
+		text = g_strdup("Nothing selected: select text in a message first");
+	else
+		text = g_strdup_printf("Copied %ld character%s", copied, copied == 1 ? "" : "s");
+	lattice_minibuffer_message(self->minibuffer, text);
+}
+
 static void
 cmd_keyboard_quit(
 	LatticeCommands *commands,
@@ -769,7 +858,7 @@ bind_normal_keys(
 		{ "C-u", "scroll-half-up" },   { "g g", "scroll-top" },          { "G", "scroll-bottom" },
 		{ "i", "focus-composer" },     { "a", "focus-composer" },        { "o", "focus-composer" },
 		{ "J", "next-room" },          { "K", "previous-room" },         { "r", "reply-last" },
-		{ "e", "edit-last" },          { "/", "search-rooms" },
+		{ "e", "edit-last" },          { "/", "search-rooms" },          { "y", "copy-selection" },
 	};
 	gsize i;
 
@@ -864,6 +953,8 @@ register_gtk_commands(
 	lattice_commands_register(c, "keyboard-quit", "Cancel: keys, a reply, an edit", cmd_keyboard_quit, NULL, NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in $EDITOR (composer.editor)",
 	                          cmd_edit_in_editor, NULL, NULL);
+	lattice_commands_register(c, "copy-selection", "Copy the selected text to the clipboard",
+	                          cmd_copy_selection, NULL, NULL);
 }
 
 /* The minibuffer's widgets (the window's bottom rows). */

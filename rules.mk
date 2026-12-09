@@ -55,6 +55,10 @@ $(OUTDIR)/tests/test-web-signin: $(if $(filter 1,$(WEB)),$(BIN_TARGET) $(MOCK_HS
 
 # test-voice records through GStreamer (audiotestsrc, never a microphone) when GST=1
 $(OUTDIR)/tests/test-voice: TEST_EXTRA_LIBS = $(GST_TEST_LIBS)
+# the terminal client's text helper, built into the test from its source
+$(OUTDIR)/tests/test-tui-text: clients/tui/lattice-tui-text.c clients/tui/lattice-tui-private.h
+$(OUTDIR)/tests/test-tui-text: TEST_EXTRA_CFLAGS = -Iclients/tui
+$(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI_PKG_DEPS))
 
 # The integration test (tests/integration/) is a pure liblattice consumer:
 # unlike the suites above it gets no matrix-glib include path, so only

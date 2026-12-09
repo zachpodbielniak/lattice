@@ -359,6 +359,10 @@ EDITOR
 	# C-x b lat: rooms by fuzzy match
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b l a t' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-rooms.png")"
 	keys_expect 'gui-smoke: minibuffer prompt, prompt "Switch to room:", input "lat", 2 matches (Lattice Dev, Release notes)'
+	# C-j down the list and C-k back up (Ctrl+K is also the room search outside a prompt)
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b C-j C-j C-k' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-move.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Switch to room:"'
+	keys_expect 'gui-smoke: minibuffer selected 1'
 	# C-x C-f: file names, from the home directory
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-f' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-find.png")"
 	keys_expect 'gui-smoke: minibuffer prompt, prompt "Find file:", input "~/"'
@@ -372,7 +376,15 @@ EDITOR
 	# C-x C-z: undefined, said so
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-z' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-undefined.png")"
 	keys_expect 'gui-smoke: minibuffer message'
-	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined: as expected'
+	# y on text selected in a message: copied to the clipboard; M-w too
+	keys_run LATTICE_GUI_SMOKE_KEYS='y' LATTICE_GUI_SMOKE_TYPING=0 LATTICE_GUI_SMOKE_SELECT=5 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-yank.png")"
+	keys_expect 'gui-smoke: message "Copied 5 characters"'
+	keys_expect 'gui-smoke: clipboard "Eveni"'
+	keys_run LATTICE_GUI_SMOKE_KEYS='M-w' LATTICE_GUI_SMOKE_TYPING=0 LATTICE_GUI_SMOKE_SELECT=3 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-copy.png")"
+	keys_expect 'gui-smoke: message "Copied 3 characters"'
+	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
 	# moves into fullscreen and back

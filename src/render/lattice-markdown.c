@@ -663,45 +663,41 @@ lattice_markdown_next_mention(
 	return FALSE;
 }
 
+/*
+ * render_cmark:
+ *
+ * @text (valid UTF-8) through cmark into @html.  With @inline, a lone
+ * paragraph is written without its <p> (a message of one line, a table
+ * cell).  Returns whether anything beyond text and line breaks was
+ * written; @plain (optional) gets the text as plain text.
+ */
 static gboolean
-render_full(
-	const gchar  *markdown,
-	GHashTable   *names,
-	GPtrArray    *mentions,
-	gchar       **body,
-	gchar       **formatted_body
+render_cmark(
+	const gchar *text,
+	GHashTable  *names,
+	GPtrArray   *mentions,
+	gboolean     inline_ok,
+	GString     *html,
+	GString     *plain
 ){
-	g_autofree gchar *valid = NULL;
-	g_autofree gchar *trimmed = NULL;
 	cmark_node *doc;
 	cmark_iter *iter;
 	cmark_event_type ev;
 	cmark_node *first;
 	gboolean single_paragraph;
 	Md md;
-	gboolean result;
 
-	if (body != NULL)
-		*body = NULL;
-	if (formatted_body != NULL)
-		*formatted_body = NULL;
-	valid = g_utf8_make_valid((markdown != NULL) ? markdown : "", -1);
-	if (body != NULL)
-		*body = g_strdup(valid);
-	if (strlen(valid) > LATTICE_MARKDOWN_MAX_INPUT)
-		return FALSE;
-
-	doc = cmark_parse_document(valid, strlen(valid), CMARK_OPT_DEFAULT | CMARK_OPT_VALIDATE_UTF8);
+	doc = cmark_parse_document(text, strlen(text), CMARK_OPT_DEFAULT | CMARK_OPT_VALIDATE_UTF8);
 	cmark_consolidate_text_nodes(doc);
 	first = cmark_node_first_child(doc);
-	single_paragraph = (first != NULL && cmark_node_next(first) == NULL &&
+	single_paragraph = (inline_ok && first != NULL && cmark_node_next(first) == NULL &&
 	                    cmark_node_get_type(first) == CMARK_NODE_PARAGRAPH);
 
 	memset(&md, 0, sizeof md);
 	md.names = names;
 	md.mentions = mentions;
-	md.html = g_string_new(NULL);
-	md.plain = g_string_new(NULL);
+	md.html = html;
+	md.plain = (plain != NULL) ? plain : g_string_new(NULL);
 	iter = cmark_iter_new(doc);
 	while ((ev = cmark_iter_next(iter)) != CMARK_EVENT_DONE)
 	{
@@ -715,6 +711,329 @@ render_full(
 	}
 	cmark_iter_free(iter);
 	cmark_node_free(doc);
+	if (plain == NULL)
+		g_string_free(md.plain, TRUE);
+	return md.formatted;
+}
+
+/* ── GFM pipe tables ─────────────────────────────────────────────────── */
+
+#define TABLE_MAX_COLUMNS  (64)
+
+/*
+ * split_row:
+ *
+ * The cells of one table line: outer whitespace and one leading and one
+ * trailing pipe dropped, split at every pipe not escaped with a
+ * backslash ("\|" stays in the cell as "|", as GitHub has it), each cell
+ * trimmed.  Returns NULL past TABLE_MAX_COLUMNS cells.
+ */
+static GPtrArray *
+split_row(
+	const gchar *line,
+	gsize        len
+){
+	g_autofree gchar *copy = g_strndup(line, len);
+	GPtrArray *cells = g_ptr_array_new_with_free_func(g_free);
+	GString *cell = g_string_new(NULL);
+	gchar *p;
+	gchar *end;
+
+	g_strstrip(copy);
+	p = copy;
+	end = copy + strlen(copy);
+	if (*p == '|')
+		p++;
+	if (end > p && end[-1] == '|' && !(end - 1 > p && end[-2] == '\\'))
+		end--;
+	for (; p < end; p++)
+	{
+		if (*p == '\\' && p + 1 < end && p[1] == '|')
+		{
+			g_string_append_c(cell, '|');
+			p++;
+			continue;
+		}
+		if (*p == '|')
+		{
+			g_ptr_array_add(cells, g_strstrip(g_string_free(cell, FALSE)));
+			cell = g_string_new(NULL);
+			continue;
+		}
+		g_string_append_c(cell, *p);
+	}
+	g_ptr_array_add(cells, g_strstrip(g_string_free(cell, FALSE)));
+	if (cells->len > TABLE_MAX_COLUMNS)
+	{
+		g_ptr_array_unref(cells);
+		return NULL;
+	}
+	return cells;
+}
+
+/* A delimiter row: cells of "-" (three or fewer are fine) with optional ":" at either end. */
+static gboolean
+is_delimiter_row(
+	const gchar *line,
+	gsize        len,
+	guint        columns
+){
+	g_autoptr(GPtrArray) cells = NULL;
+	guint i;
+
+	if (memchr(line, '|', len) == NULL && columns > 1)
+		return FALSE;
+	if (memchr(line, '-', len) == NULL)
+		return FALSE;
+	cells = split_row(line, len);
+	if (cells == NULL || cells->len != columns)
+		return FALSE;
+	for (i = 0; i < cells->len; i++)
+	{
+		const gchar *c = g_ptr_array_index(cells, i);
+		gsize n = strlen(c);
+		gsize k;
+
+		if (n > 0 && c[0] == ':')
+		{
+			c++;
+			n--;
+		}
+		if (n > 0 && c[n - 1] == ':')
+			n--;
+		if (n == 0)
+			return FALSE;
+		for (k = 0; k < n; k++)
+			if (c[k] != '-')
+				return FALSE;
+	}
+	return TRUE;
+}
+
+/* Leading spaces of a line (a tab counts four). */
+static guint
+line_indent(
+	const gchar *line,
+	gsize        len
+){
+	guint n = 0;
+	gsize i;
+
+	for (i = 0; i < len && (line[i] == ' ' || line[i] == '\t'); i++)
+		n += (line[i] == '\t') ? 4 : 1;
+	return n;
+}
+
+/* A fence opener or closer: three or more ` or ~ after at most three spaces. */
+static gchar
+fence_char(
+	const gchar *line,
+	gsize        len
+){
+	gsize i = 0;
+
+	while (i < len && i < 3 && line[i] == ' ')
+		i++;
+	if (i + 3 <= len && (line[i] == '`' || line[i] == '~') && line[i + 1] == line[i] && line[i + 2] == line[i])
+		return line[i];
+	return '\0';
+}
+
+static gboolean
+line_is_blank(
+	const gchar *line,
+	gsize        len
+){
+	gsize i;
+
+	for (i = 0; i < len; i++)
+		if (!g_ascii_isspace(line[i]))
+			return FALSE;
+	return TRUE;
+}
+
+/* One cell, rendered inline (bold, code, links, pills), or as escaped text. */
+static void
+render_cell(
+	GString     *html,
+	const gchar *cell,
+	GHashTable  *names,
+	GPtrArray   *mentions
+){
+	cmark_node *doc;
+	cmark_node *first;
+	gboolean is_inline;
+
+	if (*cell == '\0')
+		return;
+	/* a cell is inline only: one that cmark reads as a block ("1.", "# x") is text */
+	doc = cmark_parse_document(cell, strlen(cell), CMARK_OPT_DEFAULT | CMARK_OPT_VALIDATE_UTF8);
+	first = cmark_node_first_child(doc);
+	is_inline = (first != NULL && cmark_node_next(first) == NULL &&
+	             cmark_node_get_type(first) == CMARK_NODE_PARAGRAPH);
+	cmark_node_free(doc);
+	if (is_inline)
+		render_cmark(cell, names, mentions, TRUE, html, NULL);
+	else
+	{
+		g_autofree gchar *escaped = g_markup_escape_text(cell, -1);
+
+		g_string_append(html, escaped);
+	}
+}
+
+/* The rows [@first, @last) of @lines as a <table>: the first row is the header. */
+static void
+render_table(
+	GString     *html,
+	gchar      **lines,
+	guint        first,
+	guint        last,
+	guint        columns,
+	GHashTable  *names,
+	GPtrArray   *mentions
+){
+	guint r;
+	guint c;
+
+	g_string_append(html, "<table><thead><tr>");
+	{
+		g_autoptr(GPtrArray) head = split_row(lines[first], strlen(lines[first]));
+
+		for (c = 0; c < columns; c++)
+		{
+			g_string_append(html, "<th>");
+			render_cell(html, g_ptr_array_index(head, c), names, mentions);
+			g_string_append(html, "</th>");
+		}
+	}
+	g_string_append(html, "</tr></thead>");
+	if (last > first + 2)
+		g_string_append(html, "<tbody>");
+	for (r = first + 2; r < last; r++)
+	{
+		g_autoptr(GPtrArray) row = split_row(lines[r], strlen(lines[r]));
+
+		g_string_append(html, "<tr>");
+		/* GitHub's rule: missing cells are empty, extra cells are dropped */
+		for (c = 0; c < columns; c++)
+		{
+			g_string_append(html, "<td>");
+			if (row != NULL && c < row->len)
+				render_cell(html, g_ptr_array_index(row, c), names, mentions);
+			g_string_append(html, "</td>");
+		}
+		g_string_append(html, "</tr>");
+	}
+	if (last > first + 2)
+		g_string_append(html, "</tbody>");
+	g_string_append(html, "</table>");
+}
+
+/*
+ * render_with_tables:
+ *
+ * cmark has no tables (they are GitHub's extension), so they are found
+ * here first: a line with cells, then a delimiter row with as many
+ * ("| --- | :-: |"), then rows until a blank line or a line without a
+ * pipe.  Lines in a fenced or indented code block are never a table.
+ * The text between tables goes through cmark as before.  Returns FALSE,
+ * writing nothing, when @text has no table.
+ */
+static gboolean
+render_with_tables(
+	const gchar *text,
+	GHashTable  *names,
+	GPtrArray   *mentions,
+	GString     *html
+){
+	g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+	guint n = g_strv_length(lines);
+	GString *pending = g_string_new(NULL);
+	gboolean found = FALSE;
+	gchar fence = '\0';
+	guint i = 0;
+
+	while (i < n)
+	{
+		gsize len = strlen(lines[i]);
+		g_autoptr(GPtrArray) head = NULL;
+		guint end;
+
+		/* fenced code: inside it nothing is a table */
+		if (fence != '\0')
+		{
+			if (fence_char(lines[i], len) == fence)
+				fence = '\0';
+		}
+		else if ((fence = fence_char(lines[i], len)) != '\0')
+			;
+		else if (i + 1 < n && line_indent(lines[i], len) < 4 && memchr(lines[i], '|', len) != NULL &&
+		         (head = split_row(lines[i], len)) != NULL &&
+		         is_delimiter_row(lines[i + 1], strlen(lines[i + 1]), head->len))
+		{
+			/* the text before it, then the table */
+			if (pending->len > 0)
+			{
+				render_cmark(pending->str, names, mentions, FALSE, html, NULL);
+				g_string_truncate(pending, 0);
+			}
+			for (end = i + 2; end < n; end++)
+			{
+				gsize l = strlen(lines[end]);
+
+				if (line_is_blank(lines[end], l) || memchr(lines[end], '|', l) == NULL)
+					break;
+			}
+			render_table(html, lines, i, end, head->len, names, mentions);
+			found = TRUE;
+			i = end;
+			continue;
+		}
+		g_string_append(pending, lines[i]);
+		g_string_append_c(pending, '\n');
+		i++;
+	}
+	if (found && pending->len > 0 && !line_is_blank(pending->str, pending->len))
+		render_cmark(pending->str, names, mentions, FALSE, html, NULL);
+	g_string_free(pending, TRUE);
+	if (!found)
+		g_string_truncate(html, 0);
+	return found;
+}
+
+static gboolean
+render_full(
+	const gchar  *markdown,
+	GHashTable   *names,
+	GPtrArray    *mentions,
+	gchar       **body,
+	gchar       **formatted_body
+){
+	g_autofree gchar *valid = NULL;
+	g_autofree gchar *trimmed = NULL;
+	GString *html;
+	GString *plain;
+	gboolean formatted;
+	gboolean result;
+
+	if (body != NULL)
+		*body = NULL;
+	if (formatted_body != NULL)
+		*formatted_body = NULL;
+	valid = g_utf8_make_valid((markdown != NULL) ? markdown : "", -1);
+	if (body != NULL)
+		*body = g_strdup(valid);
+	if (strlen(valid) > LATTICE_MARKDOWN_MAX_INPUT)
+		return FALSE;
+
+	html = g_string_new(NULL);
+	plain = g_string_new(NULL);
+	/* a table is always formatting; its rows' mentions are found in order */
+	if (render_with_tables(valid, names, mentions, html))
+		formatted = TRUE;
+	else
+		formatted = render_cmark(valid, names, mentions, TRUE, html, plain);
 
 	/*
 	 * Plain text stays plain: nothing but text and soft line breaks, and
@@ -723,14 +1042,14 @@ render_full(
 	 * as typed and goes out as a plain body, which no client interprets.
 	 */
 	trimmed = g_strstrip(g_strdup(valid));
-	if (!md.formatted && strcmp(md.plain->str, trimmed) == 0)
+	if (!formatted && strcmp(plain->str, trimmed) == 0)
 		result = FALSE;
 	else
 		result = TRUE;
 	if (result && formatted_body != NULL)
-		*formatted_body = g_strdup(md.html->str);
-	g_string_free(md.html, TRUE);
-	g_string_free(md.plain, TRUE);
+		*formatted_body = g_strdup(html->str);
+	g_string_free(html, TRUE);
+	g_string_free(plain, TRUE);
 	return result;
 }
 

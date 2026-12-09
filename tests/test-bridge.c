@@ -1488,6 +1488,74 @@ test_room_actions(void)
 	fixture_clear(&f);
 }
 
+/* One joined room's sync JSON: its summary, then its state events. */
+static gchar *
+room_json(
+	const gchar *room_id,
+	const gchar *summary,
+	const gchar *state
+){
+	return g_strdup_printf("\"%s\":{\"summary\":{%s},\"state\":{\"events\":[%s]},"
+	                       "\"timeline\":{\"events\":[]}}", room_id, summary, state);
+}
+
+#define MEMBER(user, ts, extra) \
+	"{\"type\":\"m.room.member\",\"state_key\":\"" user "\",\"sender\":\"" user "\",\"event_id\":\"$m" ts "\"," \
+	"\"origin_server_ts\":" ts ",\"content\":{\"membership\":\"join\"" extra "}}"
+#define CREATE(ts) \
+	"{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"@alice:mock.test\",\"event_id\":\"$c" ts "\"," \
+	"\"origin_server_ts\":" ts ",\"content\":{\"room_version\":\"11\"}}"
+
+/*
+ * A room with no avatar of its own shows the other person's when it is a
+ * direct chat or a room of two (the bug: DMs had initials only): from
+ * the heroes (even when the server lists the own user among them), else
+ * from the members; a group room does not; a room's own avatar wins; the
+ * other person changing theirs changes the row.
+ */
+static void
+test_dm_avatar(void)
+{
+	Fixture f;
+	g_autofree gchar *dm = room_json("!dmav:mock.test",
+	                                 "\"m.heroes\":[\"@alice:mock.test\",\"@dora:mock.test\"],"
+	                                 "\"m.joined_member_count\":2",
+	                                 CREATE("1") "," MEMBER("@alice:mock.test", "2", "")
+	                                 "," MEMBER("@dora:mock.test", "3", ",\"avatar_url\":\"mxc://mock.test/dora\""));
+	g_autofree gchar *pair = room_json("!pair:mock.test", "\"m.joined_member_count\":2",
+	                                   CREATE("4") "," MEMBER("@alice:mock.test", "5", "")
+	                                   "," MEMBER("@ed:mock.test", "6", ",\"avatar_url\":\"mxc://mock.test/ed\""));
+	g_autofree gchar *group = room_json("!group:mock.test", "\"m.joined_member_count\":3",
+	                                    CREATE("7") "," MEMBER("@alice:mock.test", "8", "")
+	                                    "," MEMBER("@ed:mock.test", "9", ",\"avatar_url\":\"mxc://mock.test/ed\"")
+	                                    "," MEMBER("@fay:mock.test", "10", ""));
+	g_autofree gchar *own = room_json("!own:mock.test", "\"m.joined_member_count\":2",
+	                                  CREATE("11") "," MEMBER("@alice:mock.test", "12", "")
+	                                  "," MEMBER("@gus:mock.test", "13", ",\"avatar_url\":\"mxc://mock.test/gus\"")
+	                                  ",{\"type\":\"m.room.avatar\",\"state_key\":\"\",\"sender\":\"@gus:mock.test\","
+	                                  "\"event_id\":\"$a14\",\"origin_server_ts\":14,"
+	                                  "\"content\":{\"url\":\"mxc://mock.test/room\"}}");
+	g_autofree gchar *sync = g_strdup_printf("{\"next_batch\":\"s-av\",\"rooms\":{\"join\":{%s,%s,%s,%s}}}", dm,
+	                                         pair, group, own);
+	g_autofree gchar *later = room_json("!dmav:mock.test", "",
+	                                    MEMBER("@dora:mock.test", "20", ",\"avatar_url\":\"mxc://mock.test/dora2\""));
+	g_autofree gchar *sync2 = g_strdup_printf("{\"next_batch\":\"s-av2\",\"rooms\":{\"join\":{%s}}}", later);
+
+	fixture_init(&f);
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(room_item(&f, "!own:mock.test") != NULL);
+	th_spin(20);
+	g_assert_cmpstr(lattice_room_list_item_get_avatar_mxc(room_item(&f, "!dmav:mock.test")), ==, "mxc://mock.test/dora");
+	g_assert_cmpstr(lattice_room_list_item_get_avatar_mxc(room_item(&f, "!pair:mock.test")), ==, "mxc://mock.test/ed");
+	g_assert_null(lattice_room_list_item_get_avatar_mxc(room_item(&f, "!group:mock.test")));
+	g_assert_cmpstr(lattice_room_list_item_get_avatar_mxc(room_item(&f, "!own:mock.test")), ==, "mxc://mock.test/room");
+
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync2);
+	TH_WAIT_UNTIL(g_strcmp0(lattice_room_list_item_get_avatar_mxc(room_item(&f, "!dmav:mock.test")),
+	                        "mxc://mock.test/dora2") == 0);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int   argc,
@@ -1510,5 +1578,6 @@ main(
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
 	g_test_add_func("/bridge/load-older", test_load_older);
 	g_test_add_func("/bridge/room-actions", test_room_actions);
+	g_test_add_func("/bridge/dm-avatar", test_dm_avatar);
 	return g_test_run();
 }

@@ -356,11 +356,57 @@ typedef struct
 	gshort   pair;
 } Cell;
 
-/* Emits cells [from, to) as one line. */
+#define QUOTE_BAR_CHAR  ((gunichar)0x258E)   /* "▎", the sanitizer's quote bar */
+
+/*
+ * hang_end:
+ *
+ * The end of the quote bars at the start of a hard line (cells from
+ * @start of "▎" and spaces, holding at least one bar: a quote, perhaps in
+ * a list), which its wrapped lines repeat.  @start when there are none.
+ */
+static guint
+hang_end(
+	GArray *cells,
+	guint   start,
+	gint   *width
+){
+	guint i;
+	guint end = start;
+	gint w = 0;
+	gint w_end = 0;
+
+	for (i = start; i < cells->len; i++)
+	{
+		Cell *cell = &g_array_index(cells, Cell, i);
+
+		if (cell->c != ' ' && cell->c != QUOTE_BAR_CHAR)
+			break;
+		w += cell->w;
+		/* through the space after the last bar */
+		if (cell->c == QUOTE_BAR_CHAR)
+		{
+			end = i + 1;
+			if (i + 1 < cells->len && g_array_index(cells, Cell, i + 1).c == ' ')
+			{
+				end = i + 2;
+				w += 1;
+				i++;
+			}
+			w_end = w;
+		}
+	}
+	*width = w_end;
+	return end;
+}
+
+/* Emits cells [hang_from, hang_to) and then [from, to) as one line. */
 static void
 emit(
 	GPtrArray *out,
 	GArray    *cells,
+	guint      hang_from,
+	guint      hang_to,
 	guint      from,
 	guint      to,
 	gint       indent
@@ -375,9 +421,19 @@ emit(
 	run = g_string_new(NULL);
 	attr = 0;
 	pair = 0;
-	for (i = from; i < to; i++)
+	for (i = (hang_to > hang_from) ? hang_from : from; i < to; i++)
 	{
-		Cell *cell = &g_array_index(cells, Cell, i);
+		Cell *cell;
+
+		/* the hang, then the line itself */
+		if (hang_to > hang_from && i == hang_to)
+		{
+			hang_from = hang_to = 0;
+			i = from;
+			if (i >= to)
+				break;
+		}
+		cell = &g_array_index(cells, Cell, i);
 
 		if (run->len > 0 && (cell->attr != attr || cell->pair != pair))
 		{
@@ -401,6 +457,8 @@ emit(
  * line starts at @first_indent, the rest at @indent.  Breaks go after
  * spaces (which are then dropped at the start of the next line); a word
  * longer than a line is broken where it must be; "\n" always breaks.
+ * A line that starts with quote bars ("▎ ") keeps them on each line it
+ * wraps onto, so a long quoted line reads as quoted all the way down.
  */
 void
 lattice_tui_wrap(
@@ -418,6 +476,10 @@ lattice_tui_wrap(
 	gint col;
 	gint avail;
 	gboolean first;
+	guint hang_from = 0;   /* the hard line's quote bars, repeated on its wrapped lines */
+	guint hang_to = 0;
+	gint hang_w = 0;
+	gboolean wrapped = FALSE; /* the line being read continues a hard line */
 
 	cells = g_array_new(FALSE, FALSE, sizeof(Cell));
 	for (i = 0; i < segs->len; i++)
@@ -445,18 +507,24 @@ lattice_tui_wrap(
 	have_space = FALSE;
 	last_space = 0;
 	avail = MAX(4, width - first_indent);
+	hang_from = 0;
+	hang_to = hang_end(cells, 0, &hang_w);
 	for (i = 0; i < cells->len; i++)
 	{
 		Cell *cell = &g_array_index(cells, Cell, i);
 
 		if (cell->c == '\n')
 		{
-			emit(out, cells, start, i, first ? first_indent : indent);
+			emit(out, cells, wrapped ? hang_from : 0, wrapped ? hang_to : 0, start, i, first ? first_indent : indent);
 			first = FALSE;
 			avail = MAX(4, width - indent);
 			start = i + 1;
 			col = 0;
 			have_space = FALSE;
+			/* a new hard line: its own bars */
+			wrapped = FALSE;
+			hang_from = start;
+			hang_to = hang_end(cells, start, &hang_w);
 			continue;
 		}
 		if (col + cell->w > avail)
@@ -465,9 +533,11 @@ lattice_tui_wrap(
 
 			/* break after the last space, or right here */
 			end = (have_space && last_space > start) ? last_space : i;
-			emit(out, cells, start, end, first ? first_indent : indent);
+			emit(out, cells, wrapped ? hang_from : 0, wrapped ? hang_to : 0, start, end, first ? first_indent : indent);
 			first = FALSE;
-			avail = MAX(4, width - indent);
+			/* the next line continues this one: under the same bars */
+			wrapped = hang_to > hang_from;
+			avail = MAX(4, width - indent - (wrapped ? hang_w : 0));
 			start = end;
 			while (start < cells->len && g_array_index(cells, Cell, start).c == ' ')
 				start++;
@@ -486,5 +556,6 @@ lattice_tui_wrap(
 		col += cell->w;
 	}
 	if (start < cells->len || first)
-		emit(out, cells, start, cells->len, first ? first_indent : indent);
+		emit(out, cells, wrapped ? hang_from : 0, wrapped ? hang_to : 0, start, cells->len,
+		     first ? first_indent : indent);
 }

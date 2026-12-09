@@ -24,6 +24,9 @@ G_BEGIN_DECLS
 
 typedef struct _LatticeRichBuilder LatticeRichBuilder;
 
+/* A quote's bar in a line prefix (the sanitizer writes it, blocks cut it). */
+#define LATTICE_RICH_QUOTE_BAR  "\xe2\x96\x8e "   /* "▎ " */
+
 LatticeRichBuilder *
 lattice_rich_builder_new(
 	gsize max_text
@@ -92,6 +95,12 @@ lattice_rich_builder_is_full(
 gsize
 lattice_rich_builder_get_length(
 	LatticeRichBuilder *builder
+);
+
+void
+lattice_rich_builder_truncate(
+	LatticeRichBuilder *builder,
+	gsize               length
 );
 
 /* The text written so far (no pending breaks), for the anti-phishing

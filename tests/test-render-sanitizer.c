@@ -546,8 +546,11 @@ test_lists_quotes_tables(void)
 	                "<ul><li>one</li><li>two<ol start=\"5\"><li>a</li><li>b</li></ol></li></ul>after");
 	g_assert_cmpstr(lattice_rich_text_get_text(quote), ==, "\xe2\x96\x8e q1\n\xe2\x96\x8e q2\nafter");
 	g_assert_true(style_at(quote, 4) & LATTICE_TEXT_STYLE_QUOTE);
-	g_assert_cmpstr(lattice_rich_text_get_text(table), ==, "c\na \xe2\x94\x82 b\n1 \xe2\x94\x82 2");
+	/* a grid: the header bold, a rule under it, all in the code font */
+	g_assert_cmpstr(lattice_rich_text_get_text(table), ==,
+	                "c\na \xe2\x94\x82 b\n\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\n1 \xe2\x94\x82 2");
 	g_assert_true(style_at(table, 2) & LATTICE_TEXT_STYLE_BOLD);
+	g_assert_true(style_at(table, 2) & LATTICE_TEXT_STYLE_CODE);
 	g_assert_cmpstr(lattice_rich_text_get_text(pre), ==, "int x;\n  y < 2\ntail");
 	g_assert_true(style_at(pre, 0) & LATTICE_TEXT_STYLE_CODE);
 	g_assert_nonnull(strstr(lattice_rich_text_get_html(pre), "class=\"language-c\""));
@@ -557,6 +560,86 @@ test_lists_quotes_tables(void)
 	g_assert_true(style_at(heads, strlen("Title\n\nbody ")) & LATTICE_TEXT_STYLE_SUPERSCRIPT);
 	g_assert_cmpstr(lattice_rich_text_get_text(details), ==, "More\nhidden");
 	g_assert_cmpstr(lattice_rich_text_get_text(ws), ==, "lots of spaces");
+}
+
+/*
+ * Tables become aligned grids: columns padded to the widest cell (wide
+ * characters count two), ragged rows padded, a nested table flattened
+ * into its cell, an unclosed table still written, a link's target shown,
+ * the HTML keeping the real table for the web.
+ */
+static void
+test_table_grid(void)
+{
+	g_autoptr(LatticeRichText) aligned = sanitize("<table><tr><th>name</th><th>n</th></tr>"
+	                                              "<tr><td>a</td><td>12345</td></tr>"
+	                                              "<tr><td>\xe6\x97\xa5\xe6\x9c\xac</td></tr></table>after");
+	g_autoptr(LatticeRichText) plain = sanitize("<table><tr><td>x</td><td><b>yy</b></td></tr>"
+	                                            "<tr><td><a href=\"https://e.org\">l</a></td><td>z</td></tr></table>");
+	g_autoptr(LatticeRichText) nested = sanitize("<table><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td>"
+	                                             "<td>d</td></tr></table>");
+	g_autoptr(LatticeRichText) open = sanitize("<table><tr><td>one</td><td>two");
+	g_autoptr(LatticeRichText) empty = sanitize("<table></table>x");
+
+	/* the header column pads "a" to "name", the wide cell is 4 columns */
+	g_assert_cmpstr(lattice_rich_text_get_text(aligned), ==,
+	                "name \xe2\x94\x82 n\n"
+	                "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\xbc"
+	                "\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\n"
+	                "a    \xe2\x94\x82 12345\n"
+	                "\xe6\x97\xa5\xe6\x9c\xac \xe2\x94\x82\n"
+	                "after");
+	g_assert_true(style_at(aligned, 0) & LATTICE_TEXT_STYLE_BOLD);
+	g_assert_false(style_at(aligned, strlen(lattice_rich_text_get_text(aligned)) - 1) & LATTICE_TEXT_STYLE_CODE);
+	g_assert_nonnull(strstr(lattice_rich_text_get_html(aligned), "<th>name</th>"));
+
+	/* no header: no rule, no bold */
+	g_assert_cmpstr(lattice_rich_text_get_text(plain), ==, "x                 \xe2\x94\x82 yy\nl (https://e.org) \xe2\x94\x82 z");
+	g_assert_false(style_at(plain, 0) & LATTICE_TEXT_STYLE_BOLD);
+	g_assert_true(style_at(plain, 0) & LATTICE_TEXT_STYLE_CODE);
+
+	/* the inner table's text is part of the outer cell */
+	g_assert_cmpstr(lattice_rich_text_get_text(nested), ==, "a b \xe2\x94\x82 c \xe2\x94\x82 d");
+	g_assert_cmpstr(lattice_rich_text_get_text(open), ==, "one \xe2\x94\x82 two");
+	g_assert_cmpstr(lattice_rich_text_get_text(empty), ==, "x");
+}
+
+/*
+ * Quote blocks: lines grouped by quote depth with the bars cut out, so
+ * a frontend can draw the bar down every wrapped line (the bug: one bar
+ * on the first line of a long quoted line).
+ */
+static void
+test_quote_blocks(void)
+{
+	g_autoptr(LatticeRichText) reply = sanitize("<blockquote>a long <b>quoted</b> line</blockquote><p>my reply</p>");
+	g_autoptr(LatticeRichText) nested = sanitize("<blockquote>outer<blockquote>inner</blockquote>back</blockquote>");
+	g_autoptr(LatticeRichText) paras = sanitize("<blockquote><p>one</p><p>two</p></blockquote>after");
+	g_autoptr(LatticeRichText) none = sanitize("<p>no</p><p>quote</p>");
+
+	/* the bar stays in the plain text and the whole markup */
+	g_assert_nonnull(strstr(lattice_rich_text_get_text(reply), "\xe2\x96\x8e a long"));
+	g_assert_cmpuint(lattice_rich_text_get_n_blocks(reply), ==, 2);
+	g_assert_cmpuint(lattice_rich_text_get_block_quote_depth(reply, 0), ==, 1);
+	g_assert_null(strstr(lattice_rich_text_get_block_markup(reply, 0), "\xe2\x96\x8e"));
+	g_assert_nonnull(strstr(lattice_rich_text_get_block_markup(reply, 0), "a long <span weight=\"bold\">quoted</span> line"));
+	g_assert_cmpuint(lattice_rich_text_get_block_quote_depth(reply, 1), ==, 0);
+	g_assert_cmpstr(lattice_rich_text_get_block_markup(reply, 1), ==, "my reply");
+	g_assert_null(lattice_rich_text_get_block_markup(reply, 2));
+
+	g_assert_cmpuint(lattice_rich_text_get_n_blocks(nested), ==, 3);
+	g_assert_cmpuint(lattice_rich_text_get_block_quote_depth(nested, 0), ==, 1);
+	g_assert_cmpuint(lattice_rich_text_get_block_quote_depth(nested, 1), ==, 2);
+	g_assert_cmpuint(lattice_rich_text_get_block_quote_depth(nested, 2), ==, 1);
+	g_assert_nonnull(strstr(lattice_rich_text_get_block_markup(nested, 1), "inner"));
+	g_assert_null(strstr(lattice_rich_text_get_block_markup(nested, 1), "\xe2\x96\x8e"));
+
+	/* a blank line inside a quote stays in it */
+	g_assert_cmpuint(lattice_rich_text_get_n_blocks(paras), ==, 2);
+	g_assert_cmpstr(lattice_rich_text_get_block_markup(paras, 0), ==, "one\n\ntwo");
+
+	g_assert_cmpuint(lattice_rich_text_get_n_blocks(none), ==, 0);
+	g_assert_null(lattice_rich_text_get_block_markup(none, 0));
 }
 
 static void
@@ -740,6 +823,8 @@ main(
 	g_test_add_func("/sanitizer/unclosed", test_unclosed_and_misnested);
 	g_test_add_func("/sanitizer/deep-nesting", test_deep_nesting);
 	g_test_add_func("/sanitizer/structure", test_lists_quotes_tables);
+	g_test_add_func("/sanitizer/table-grid", test_table_grid);
+	g_test_add_func("/sanitizer/quote-blocks", test_quote_blocks);
 	g_test_add_func("/sanitizer/colors", test_colors_and_spoilers);
 	g_test_add_func("/sanitizer/entities", test_entities);
 	g_test_add_func("/sanitizer/nul-invalid-utf8", test_nul_and_invalid_utf8);

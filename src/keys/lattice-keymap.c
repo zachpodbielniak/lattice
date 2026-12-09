@@ -301,7 +301,7 @@ static const struct
 	{ "C-c C-c", "send-message" },    { "C-c C-k", "clear-message" }, { "C-c C-a", "attach-file" },
 	{ "C-c C-r", "reply-last" },      { "C-c C-e", "edit-last" },     { "C-c C-t", "threads" },
 	{ "C-c C-m", "mark-all-read" },   { "C-c C-i", "room-info" },     { "C-c '", "edit-in-editor" },
-	{ "C-h b", "describe-bindings" }, { "C-g", "keyboard-quit" },
+	{ "C-h b", "describe-bindings" }, { "C-g", "keyboard-quit" },   { "M-w", "copy-selection" },
 };
 
 static const struct
