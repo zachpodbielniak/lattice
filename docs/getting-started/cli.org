@@ -45,6 +45,8 @@ The early-exit options are handled in the order =--license=, =--version=, =--gen
 | =TERM= | The terminal frontend is unavailable when unset or =dumb=. |
 | =LATTICE_SCREENSHOT= | GTK frontend: render the window to this PNG path and quit. For headless use only (see [[file:../development/screenshots.org][screenshots]]). |
 | =LATTICE_SCREENSHOT_PREFS= | With =LATTICE_SCREENSHOT=, =1= opens the preferences dialog before rendering. |
+| =LATTICE_SCREENSHOT_WAIT_MS= | With =LATTICE_SCREENSHOT=, how long to wait before rendering (100 to 120000 ms). |
+| =LATTICE_VIDEO_DEMO_URL= | In the demo only: the video message looks this http(s) page up with yt-dlp instead of playing the test stream (see [[file:../media/video.org][videos]]). |
 | =LATTICE_SCREENSHOT_SIZE= | With =LATTICE_SCREENSHOT=, the window size as =WxH= (320x240 to 4096x4096). |
 
 * Exit status

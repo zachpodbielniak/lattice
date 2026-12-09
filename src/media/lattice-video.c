@@ -39,6 +39,7 @@
 /* how long a description is reused: stream URLs expire after hours */
 #define CACHE_SECONDS (30 * 60)
 #define TEXT_MAX      (512)
+#define URL_MAX       (16384)
 #define HEADER_MAX    (2048)
 
 /* ── links ───────────────────────────────────────────────────────────── */
@@ -469,6 +470,32 @@ json_number(
 	return 0;
 }
 
+/*
+ * json_url:
+ * A URL from yt-dlp's description, whole or not at all: never cut (a
+ * signed stream URL cut short is refused by its server), at most
+ * URL_MAX bytes, valid UTF-8 without control characters.
+ */
+static gchar *
+json_url(
+	JsonObject  *obj,
+	const gchar *key
+){
+	JsonNode *node = json_object_get_member(obj, key);
+	const gchar *s;
+	const gchar *p;
+
+	if (node == NULL || !JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING)
+		return NULL;
+	s = json_node_get_string(node);
+	if (s == NULL || strlen(s) > URL_MAX || !g_utf8_validate(s, -1, NULL))
+		return NULL;
+	for (p = s; *p != '\0'; p++)
+		if ((guchar)*p < 0x20 || *p == 0x7f)
+			return NULL;
+	return g_strdup(s);
+}
+
 /* a URL a player may open: http(s) only, no credentials, capped */
 static gchar *
 safe_stream_url(
@@ -476,7 +503,7 @@ safe_stream_url(
 ){
 	g_autoptr(GUri) uri = NULL;
 
-	if (url == NULL || strlen(url) > 16384)
+	if (url == NULL || strlen(url) > URL_MAX)
 		return NULL;
 	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
 	if (uri == NULL || g_uri_get_host(uri) == NULL || *g_uri_get_host(uri) == '\0' ||
@@ -585,6 +612,7 @@ typedef struct
 	guint       height;
 	guint       fps;
 	gdouble     tbr;
+	gboolean    hls;        /* a playlist of segments, not one file */
 	gboolean    has_video;
 	gboolean    has_audio;
 } Candidate;
@@ -606,7 +634,7 @@ read_candidate(
 	JsonObject *f
 ){
 	g_autofree gchar *protocol = json_text(f, "protocol");
-	g_autofree gchar *raw = json_text(f, "url");
+	g_autofree gchar *raw = json_url(f, "url");
 	Candidate *c;
 
 	if (!protocol_ok(protocol))
@@ -619,6 +647,7 @@ read_candidate(
 	c->height = (guint)CLAMP(json_number(f, "height"), 0, 10000);
 	c->fps = (guint)CLAMP(json_number(f, "fps") + 0.5, 0, 1000);
 	c->tbr = json_number(f, "tbr");
+	c->hls = protocol != NULL && g_str_has_prefix(protocol, "m3u8");
 	/* yt-dlp says "none" for a missing track; unknown means "maybe" */
 	c->has_video = !codec_none(c->vcodec) && (c->height > 0 || c->vcodec != NULL);
 	c->has_audio = !codec_none(c->acodec);
@@ -699,7 +728,8 @@ pick_formats(
 			continue;
 		aac = c->acodec != NULL && g_str_has_prefix(c->acodec, "mp4a");
 		best_aac = best_audio != NULL && best_audio->acodec != NULL && g_str_has_prefix(best_audio->acodec, "mp4a");
-		if (best_audio == NULL || (aac && !best_aac) || (aac == best_aac && c->tbr > best_audio->tbr))
+		if (best_audio == NULL || (best_audio->hls && !c->hls) ||
+		    (best_audio->hls == c->hls && ((aac && !best_aac) || (aac == best_aac && c->tbr > best_audio->tbr))))
 			best_audio = c;
 	}
 	/* the heights there are, highest first */
@@ -737,8 +767,11 @@ pick_formats(
 
 			if (!c->has_video || c->height != h || (!c->has_audio && best_audio == NULL))
 				continue;
-			rank = codec_rank(c->vcodec);
-			best_rank = best != NULL ? codec_rank(best->vcodec) : -1;
+			/* one file before a playlist (YouTube's HLS playlists refuse
+			 * players other than its own), then the codec, the frame
+			 * rate and the bitrate */
+			rank = codec_rank(c->vcodec) + (c->hls ? 0 : 10);
+			best_rank = best != NULL ? codec_rank(best->vcodec) + (best->hls ? 0 : 10) : -1;
 			if (best == NULL || rank > best_rank || (rank == best_rank && c->fps > best->fps) ||
 			    (rank == best_rank && c->fps == best->fps && c->tbr > best->tbr))
 				best = c;
@@ -823,7 +856,7 @@ lattice_video_info_new_from_json(
 	self->site_name = lattice_video_link_site_name(page_url);
 	if (self->site_name == NULL)
 		self->site_name = json_text(top, "extractor_key");
-	thumb = json_text(top, "thumbnail");
+	thumb = json_url(top, "thumbnail");
 	self->thumbnail_url = safe_stream_url(thumb);
 	self->duration = (gint64)CLAMP(json_number(top, "duration"), 0, G_MAXINT32);
 	{
@@ -1370,8 +1403,17 @@ lattice_video_resolve_async(
 	g_task_set_source_tag(task, lattice_video_resolve_async);
 	if (lattice_app_get_demo(app))
 	{
-		g_task_return_pointer(task, lattice_video_info_new_demo(page_url), g_object_unref);
-		return;
+		const gchar *real = g_getenv("LATTICE_VIDEO_DEMO_URL");
+
+		/* the demo plays its test streams; a developer checking real
+		 * sites headless names one page whose link it looks up instead
+		 * (only ever in the demo, never with an account) */
+		if (real == NULL || (!g_str_has_prefix(real, "https://") && !g_str_has_prefix(real, "http://")))
+		{
+			g_task_return_pointer(task, lattice_video_info_new_demo(page_url), g_object_unref);
+			return;
+		}
+		page_url = real;
 	}
 	c = cache != NULL ? g_hash_table_lookup(cache, page_url) : NULL;
 	if (c != NULL && c->expires > g_get_monotonic_time())
@@ -1547,4 +1589,304 @@ lattice_video_fetch_thumbnail_finish(
 ){
 	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
 	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── a stream read in bounded ranges ─────────────────────────────────── */
+
+/*
+ * LatticeVideoStream:
+ *
+ * A video stream read over HTTP in bounded ranges of
+ * LATTICE_VIDEO_CHUNK_BYTES (Range: bytes=A-B), one request after the
+ * other.  YouTube serves an open-ended request at about the video's own
+ * bitrate (so 1080p stalls), but a bounded range at full speed; mpv and
+ * yt-dlp read it the same way.  Every read blocks: it is for a streaming
+ * thread (GStreamer's), never the main loop.
+ */
+struct _LatticeVideoStream
+{
+	GObject        parent_instance;
+	GMutex         lock;
+	gchar         *uri;
+	GStrv          headers;
+	gchar         *proxy;
+	SoupSession   *session;
+	GInputStream  *body;
+	gint64         pos;        /* the next byte @body gives */
+	gint64         chunk_end;  /* the last byte @body gives */
+	gint64         size;       /* -1 until known */
+};
+
+G_DEFINE_FINAL_TYPE(LatticeVideoStream, lattice_video_stream, G_TYPE_OBJECT)
+
+static void
+lattice_video_stream_finalize(
+	GObject *object
+){
+	LatticeVideoStream *self = LATTICE_VIDEO_STREAM(object);
+
+	g_clear_object(&self->body);
+	g_clear_object(&self->session);
+	g_free(self->uri);
+	g_strfreev(self->headers);
+	g_free(self->proxy);
+	g_mutex_clear(&self->lock);
+	G_OBJECT_CLASS(lattice_video_stream_parent_class)->finalize(object);
+}
+
+static void
+lattice_video_stream_class_init(
+	LatticeVideoStreamClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = lattice_video_stream_finalize;
+}
+
+static void
+lattice_video_stream_init(
+	LatticeVideoStream *self
+){
+	g_mutex_init(&self->lock);
+	self->size = -1;
+}
+
+/**
+ * lattice_video_uri_wants_chunks:
+ * @uri: a stream URL from a #LatticeVideoFormat
+ *
+ * Whether @uri is served much faster in bounded ranges than in one
+ * request: YouTube's streams (googlevideo.com), never HLS playlists.
+ *
+ * Returns: %TRUE to read it with #LatticeVideoStream
+ */
+gboolean
+lattice_video_uri_wants_chunks(
+	const gchar *uri
+){
+	g_autoptr(GUri) parsed = NULL;
+	const gchar *host;
+
+	if (uri == NULL || !g_str_has_prefix(uri, "https://"))
+		return FALSE;
+	parsed = g_uri_parse(uri, G_URI_FLAGS_NONE, NULL);
+	host = parsed != NULL ? g_uri_get_host(parsed) : NULL;
+	if (host == NULL || strstr(g_uri_get_path(parsed), "/videoplayback") == NULL)
+		return FALSE;
+	return g_str_has_suffix(host, ".googlevideo.com");
+}
+
+/* the stream's length from its URL (YouTube's clen=), else -1 */
+static gint64
+length_from_uri(
+	const gchar *uri
+){
+	const gchar *p = strstr(uri, "clen=");
+	gint64 v;
+
+	if (p == NULL || (p != uri && p[-1] != '&' && p[-1] != '?' && p[-1] != '/'))
+		return -1;
+	v = g_ascii_strtoll(p + 5, NULL, 10);
+	return v > 0 ? v : -1;
+}
+
+/**
+ * lattice_video_stream_new:
+ * @uri: an http(s) stream URL
+ * @headers: (nullable) (array zero-terminated=1): "Name: value" request
+ *   headers (lattice_video_format_get_headers())
+ * @proxy: (nullable): an http(s) or socks5 proxy (matrix.proxy)
+ *
+ * Returns: (transfer full) (nullable): the stream, or %NULL when @uri is
+ *   not http(s)
+ */
+LatticeVideoStream *
+lattice_video_stream_new(
+	const gchar         *uri,
+	const gchar * const *headers,
+	const gchar         *proxy
+){
+	LatticeVideoStream *self;
+
+	g_return_val_if_fail(uri != NULL, NULL);
+	if (!g_str_has_prefix(uri, "https://") && !g_str_has_prefix(uri, "http://"))
+		return NULL;
+	self = g_object_new(LATTICE_TYPE_VIDEO_STREAM, NULL);
+	self->uri = g_strdup(uri);
+	self->headers = g_strdupv((gchar **)headers);
+	if (proxy != NULL && (g_str_has_prefix(proxy, "http://") || g_str_has_prefix(proxy, "https://") ||
+	                      g_str_has_prefix(proxy, "socks5://")))
+		self->proxy = g_strdup(proxy);
+	self->size = length_from_uri(uri);
+	return self;
+}
+
+/**
+ * lattice_video_stream_get_size:
+ * @self: a #LatticeVideoStream
+ *
+ * Returns: the stream's length in bytes, or -1 while it is not known
+ *   (it is after the first read)
+ */
+gint64
+lattice_video_stream_get_size(
+	LatticeVideoStream *self
+){
+	gint64 size;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), -1);
+	g_mutex_lock(&self->lock);
+	size = self->size;
+	g_mutex_unlock(&self->lock);
+	return size;
+}
+
+/* a request for [offset, offset + chunk), @self->lock held */
+static gboolean
+open_range(
+	LatticeVideoStream  *self,
+	gint64               offset,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	g_autoptr(SoupMessage) msg = NULL;
+	SoupMessageHeaders *req;
+	g_autofree gchar *range = NULL;
+	gint64 end = offset + LATTICE_VIDEO_CHUNK_BYTES - 1;
+	goffset start = 0;
+	goffset stop = 0;
+	goffset total = 0;
+	guint status;
+	guint i;
+
+	g_clear_object(&self->body);
+	if (self->session == NULL)
+	{
+		self->session = soup_session_new_with_options("timeout", 20, NULL);
+		if (self->proxy != NULL)
+		{
+			g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(self->proxy, NULL);
+
+			soup_session_set_proxy_resolver(self->session, resolver);
+		}
+	}
+	if (self->size > 0 && end > self->size - 1)
+		end = self->size - 1;
+	msg = soup_message_new("GET", self->uri);
+	if (msg == NULL)
+	{
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "the stream's address is not valid");
+		return FALSE;
+	}
+	req = soup_message_get_request_headers(msg);
+	for (i = 0; self->headers != NULL && self->headers[i] != NULL; i++)
+	{
+		g_auto(GStrv) kv = g_strsplit(self->headers[i], ": ", 2);
+
+		if (kv[0] != NULL && kv[1] != NULL && g_ascii_strcasecmp(kv[0], "Range") != 0)
+			soup_message_headers_replace(req, kv[0], kv[1]);
+	}
+	range = g_strdup_printf("bytes=%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT, offset, end);
+	soup_message_headers_replace(req, "Range", range);
+	self->body = soup_session_send(self->session, msg, cancellable, error);
+	if (self->body == NULL)
+		return FALSE;
+	status = soup_message_get_status(msg);
+	if (status == SOUP_STATUS_PARTIAL_CONTENT &&
+	    soup_message_headers_get_content_range(soup_message_get_response_headers(msg), &start, &stop, &total) &&
+	    start == offset)
+	{
+		self->pos = offset;
+		self->chunk_end = stop;
+		if (total > 0)
+			self->size = total;
+		return TRUE;
+	}
+	if (status == SOUP_STATUS_OK && offset == 0)
+	{
+		/* a server without ranges: the whole stream, once */
+		self->pos = 0;
+		self->size = soup_message_headers_get_content_length(soup_message_get_response_headers(msg));
+		self->chunk_end = self->size > 0 ? self->size - 1 : G_MAXINT64;
+		return TRUE;
+	}
+	g_clear_object(&self->body);
+	if (status == SOUP_STATUS_REQUESTED_RANGE_NOT_SATISFIABLE)
+	{
+		self->size = offset;
+		return TRUE;
+	}
+	g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "the video's server answered %u %s", status,
+	            soup_message_get_reason_phrase(msg) != NULL ? soup_message_get_reason_phrase(msg) : "");
+	return FALSE;
+}
+
+/**
+ * lattice_video_stream_read:
+ * @self: a #LatticeVideoStream
+ * @offset: the byte to read from
+ * @buffer: (array length=count) (element-type guint8) (out caller-allocates):
+ *   where the bytes go
+ * @count: at most this many
+ * @cancellable: (nullable): a #GCancellable
+ * @error: return location for a #GError
+ *
+ * Reads from @offset, continuing the current range request when @offset
+ * follows on from the last read, else starting a new one.  Blocks on the
+ * network: never call it on the main loop.
+ *
+ * Returns: the bytes read, 0 at the end of the stream, -1 on error
+ */
+gssize
+lattice_video_stream_read(
+	LatticeVideoStream  *self,
+	gint64               offset,
+	guint8              *buffer,
+	gsize                count,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	gssize n;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), -1);
+	g_return_val_if_fail(offset >= 0, -1);
+	g_return_val_if_fail(buffer != NULL || count == 0, -1);
+	g_mutex_lock(&self->lock);
+	if (self->size >= 0 && offset >= self->size)
+	{
+		g_mutex_unlock(&self->lock);
+		return 0;
+	}
+	if (self->body == NULL || offset != self->pos || offset > self->chunk_end)
+	{
+		if (!open_range(self, offset, cancellable, error))
+		{
+			g_mutex_unlock(&self->lock);
+			return -1;
+		}
+		if (self->body == NULL)
+		{
+			g_mutex_unlock(&self->lock);
+			return 0;
+		}
+	}
+	count = (gsize)MIN((gint64)count, self->chunk_end - self->pos + 1);
+	n = g_input_stream_read(self->body, buffer, count, cancellable, error);
+	if (n > 0)
+		self->pos += n;
+	if (n == 0)
+	{
+		/* the range ended early: the next read asks again from here */
+		g_clear_object(&self->body);
+		if (self->chunk_end == G_MAXINT64)
+			self->size = self->pos;
+		else if (self->pos <= self->chunk_end)
+		{
+			g_mutex_unlock(&self->lock);
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT, "the video's server stopped sending");
+			return -1;
+		}
+	}
+	if (self->pos > self->chunk_end)
+		g_clear_object(&self->body);
+	g_mutex_unlock(&self->lock);
+	return n;
 }

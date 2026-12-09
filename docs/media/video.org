@@ -48,11 +48,13 @@ In the terminal there is no picture: a message with a video link shows "▶ YouT
 
 =lattice_video_resolve_async()= (liblattice, =src/media/lattice-video.c=) runs yt-dlp as a child process: =media.video.ytdlp= split like a shell would but never run by one, then =--ignore-config --no-playlist --dump-single-json --skip-download --no-warnings --no-progress=, =--proxy= with =matrix.proxy= when set, and the page URL after =--= (so it can never be read as an option). The child is waited for without blocking, stopped after 60 seconds, and its JSON (at most 16 MiB) is parsed on a worker thread. A description is reused for 30 minutes (stream addresses expire after hours).
 
-The qualities (=lattice_video_info_get_formats()=): one per height, highest first, at each height the stream most decoders play (H.264, then VP9, then AV1, then the higher frame rate and bitrate). A video-only stream is paired with the best audio-only stream (AAC first), which is how sites such as YouTube serve anything above 360p; a stream with both plays alone. HLS (X) plays as is; DASH manifests and storyboards are not offered. "Audio only" comes last.
+The qualities (=lattice_video_info_get_formats()=): one per height, highest first, at each height a single file before an HLS playlist (YouTube's playlists refuse every player but its own), then the stream most decoders play (H.264, then VP9, then AV1), then the higher frame rate and bitrate. Stream URLs are kept whole or dropped, never cut: a signed URL is often over a kilobyte, and one cut short is refused with 403. A video-only stream is paired with the best audio-only stream (AAC first), which is how sites such as YouTube serve anything above 360p; a stream with both plays alone. HLS (X) plays as is; DASH manifests and storyboards are not offered. "Audio only" comes last.
 
 ** Playing: GStreamer
 
 The GTK frontend (=clients/gtk/lattice-gtk-video.c=) plays with its own GStreamer pipeline: a =uridecodebin= per stream (the video and the audio of a split format play together, kept in sync by the pipeline), the picture converted to RGBA into an =appsink= whose frames become =GdkTexture=s that wrap the decoded buffer (no copy), the sound through =volume= into =autoaudiosink=. The stream's request headers from yt-dlp (never cookies) and =matrix.proxy= (http proxies) go to the HTTP source.
+
+YouTube serves one open-ended request at about the video's own bitrate, so anything above 720p would stall; a bounded range comes at full speed. Its files (=*.googlevideo.com/videoplayback=, =lattice_video_uri_wants_chunks()=) are therefore read by =LatticeVideoStream= (liblattice) in ranges of 10 MiB (=Range: bytes=A-B=, one after the other, a new one from wherever a seek lands), fed to GStreamer through an =appsrc= on its streaming thread, the way mpv and yt-dlp read them. Every other site goes through =souphttpsrc= with buffering, each network stream's fill tracked on its own (a video and an audio stream report separately: playback waits while either is short). A paused video shows its frame (the sink's preroll), after loading and after a seek.
 
 Nothing waits on the UI thread: the pipeline is built, its state changed (play, pause), seeked, its volume set, its position queried, and it is torn down on one control thread, in order; the bus is watched on the main loop; at most one frame per main-loop turn is handed to the picture. Fullscreen and the pop-out window show the same picture, so changing where a video plays never restarts it.
 
@@ -83,8 +85,21 @@ The player runs detached, never through a shell; only http(s) links and absolute
 
 * Tests
 
-=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive.
+=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =lattice_video_uri_wants_chunks()= and long signed URLs (kept whole; past the cap dropped; a file before a playlist) against a fixture, and =LatticeVideoStream= against a local HTTP server (bounded ranges in order, the size from =Content-Range=, a seek, the request headers, the end, a 403). =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive.
 
 * Packages
 
 Fedora: =yt-dlp=, =gstreamer1-plugins-good= (=souphttpsrc=), =gstreamer1-plugins-bad-free= (HLS), =gstreamer1-plugin-libav= (H.264, VP9, AV1); a player: =mpv= or a Flatpak (=io.mpv.Mpv=, =com.github.rafostar.Clapper=, =org.videolan.VLC=). =make install-deps= installs them.
+
+* Checking a real site
+
+The tests never touch the network. To see a real link play, headless (never on your display), run the demo with =LATTICE_VIDEO_DEMO_URL= (the demo's video message then looks that page up with yt-dlp; only in the demo) and a longer screenshot wait:
+
+#+begin_src bash
+tools/lattice-headless.sh env HOME="$tmp" XDG_CONFIG_HOME="$tmp/.config" XDG_DATA_HOME="$tmp/.local/share" \
+	LATTICE_SCREENSHOT="$tmp/video.png" LATTICE_SCREENSHOT_VIDEO=1 LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo' \
+	LATTICE_SCREENSHOT_WAIT_MS=25000 LATTICE_VIDEO_DEMO_URL='https://www.youtube.com/watch?v=aqz-KE-bpKQ' \
+	build/release/lattice --demo --backend gtk
+#+end_src
+
+It prints =gui-smoke: at the screenshot, videos 1, playing 1, frames yes; state 2, prerolled 1, buffering 0, at 19.7 s of 634.6 s, error none= when the video plays. Checked this way: YouTube at 720p and 1080p, Dailymotion (HLS) and Odysee.

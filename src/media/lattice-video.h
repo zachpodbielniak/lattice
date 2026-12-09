@@ -211,6 +211,45 @@ lattice_video_format_duration(
 	gint64 seconds
 );
 
+/* ── a stream read in bounded ranges ─────────────────────────────────── */
+
+/**
+ * LATTICE_VIDEO_CHUNK_BYTES:
+ *
+ * The size of one range request of a #LatticeVideoStream (10 MiB).
+ */
+#define LATTICE_VIDEO_CHUNK_BYTES (10 * 1024 * 1024)
+
+#define LATTICE_TYPE_VIDEO_STREAM (lattice_video_stream_get_type())
+G_DECLARE_FINAL_TYPE(LatticeVideoStream, lattice_video_stream, LATTICE, VIDEO_STREAM, GObject)
+
+gboolean
+lattice_video_uri_wants_chunks(
+	const gchar *uri
+);
+
+LatticeVideoStream *
+lattice_video_stream_new(
+	const gchar         *uri,
+	const gchar * const *headers,
+	const gchar         *proxy
+);
+
+gint64
+lattice_video_stream_get_size(
+	LatticeVideoStream *self
+);
+
+gssize
+lattice_video_stream_read(
+	LatticeVideoStream  *self,
+	gint64               offset,
+	guint8              *buffer,
+	gsize                count,
+	GCancellable        *cancellable,
+	GError             **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_VIDEO_H */

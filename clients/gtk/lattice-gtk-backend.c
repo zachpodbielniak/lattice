@@ -1719,9 +1719,13 @@ on_activate(
 			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);
 		}
 		/* a call needs a moment more: connecting, then the first frames */
-		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIEWER") != NULL ||
-		              g_getenv("LATTICE_SCREENSHOT_VIDEO") != NULL
-		              ? 2500 : 1500, screenshot_tick, self);
+		if (g_getenv("LATTICE_SCREENSHOT_WAIT_MS") != NULL)
+			g_timeout_add((guint)CLAMP(g_ascii_strtoull(g_getenv("LATTICE_SCREENSHOT_WAIT_MS"), NULL, 10), 100, 120000),
+			              screenshot_tick, self);
+		else
+			g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIEWER") != NULL ||
+			              g_getenv("LATTICE_SCREENSHOT_VIDEO") != NULL
+			              ? 2500 : 1500, screenshot_tick, self);
 	}
 }
 

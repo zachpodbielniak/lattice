@@ -204,6 +204,8 @@ struct _Playback
 	gint64                  pending_seek; /* ns, -1 none */
 	gchar                  *error;
 	gboolean                stopped;
+	GHashTable             *levels;     /* main loop: element -> buffering percent */
+	GCancellable           *cancel;     /* the chunked reads, cancelled at the stop */
 };
 
 static Playback *
@@ -228,6 +230,8 @@ playback_unref(
 	g_strfreev(pb->headers);
 	g_free(pb->proxy);
 	g_free(pb->error);
+	g_clear_pointer(&pb->levels, g_hash_table_unref);
+	g_clear_object(&pb->cancel);
 	if (pb->latest != NULL)
 		gst_sample_unref(pb->latest);
 	g_mutex_clear(&pb->lock);
@@ -287,17 +291,16 @@ push_job(
 /* a frame from the streaming thread: kept, handed over in an idle */
 static gboolean deliver_frame(gpointer data);
 
-static GstFlowReturn
-on_new_sample(
-	GstAppSink *sink,
-	gpointer    user_data
+/* a decoded frame (streaming thread): the latest one, to the main loop */
+static void
+take_sample(
+	Playback  *pb,
+	GstSample *sample
 ){
-	Playback *pb = user_data;
-	GstSample *sample = gst_app_sink_pull_sample(sink);
 	gboolean schedule;
 
 	if (sample == NULL)
-		return GST_FLOW_OK;
+		return;
 	g_mutex_lock(&pb->lock);
 	if (pb->latest != NULL)
 		gst_sample_unref(pb->latest);
@@ -307,7 +310,159 @@ on_new_sample(
 	g_mutex_unlock(&pb->lock);
 	if (schedule)
 		g_idle_add_full(G_PRIORITY_DEFAULT, deliver_frame, playback_ref(pb), playback_unref);
+}
+
+static GstFlowReturn
+on_new_sample(
+	GstAppSink *sink,
+	gpointer    user_data
+){
+	take_sample(user_data, gst_app_sink_pull_sample(sink));
 	return GST_FLOW_OK;
+}
+
+/* the first frame while paused (after loading, after a seek): shown, so
+ * a paused video is a picture, never black */
+static GstFlowReturn
+on_new_preroll(
+	GstAppSink *sink,
+	gpointer    user_data
+){
+	take_sample(user_data, gst_app_sink_pull_preroll(sink));
+	return GST_FLOW_OK;
+}
+
+/* ── YouTube's streams, read in bounded ranges ───────────────────────── */
+
+#define CHUNK_READ_BYTES (64 * 1024)
+
+/*
+ * Chunked:
+ * An appsrc fed from a LatticeVideoStream (bounded range requests: YouTube
+ * throttles one open-ended request to about the video's bitrate).  Read
+ * on the appsrc's streaming thread; seeks (from the seeking thread) move
+ * the offset and drop a read that was under way.
+ */
+typedef struct
+{
+	LatticeVideoStream *stream;
+	GCancellable       *cancel;
+	GMutex              lock;
+	gint64              offset;
+	guint               generation;
+	gint64              size_told;
+} Chunked;
+
+static void
+chunked_free(
+	gpointer data
+){
+	Chunked *c = data;
+
+	g_object_unref(c->stream);
+	g_object_unref(c->cancel);
+	g_mutex_clear(&c->lock);
+	g_free(c);
+}
+
+static void
+chunked_need_data(
+	GstAppSrc *src,
+	guint      length,
+	gpointer   user_data
+){
+	Chunked *c = user_data;
+	g_autoptr(GError) error = NULL;
+	GstBuffer *buffer;
+	GstMapInfo map;
+	gint64 offset;
+	gint64 size;
+	guint generation;
+	gssize n;
+
+	(void)length;
+	g_mutex_lock(&c->lock);
+	offset = c->offset;
+	generation = c->generation;
+	g_mutex_unlock(&c->lock);
+	buffer = gst_buffer_new_allocate(NULL, CHUNK_READ_BYTES, NULL);
+	if (!gst_buffer_map(buffer, &map, GST_MAP_WRITE))
+	{
+		gst_buffer_unref(buffer);
+		return;
+	}
+	n = lattice_video_stream_read(c->stream, offset, map.data, map.size, c->cancel, &error);
+	gst_buffer_unmap(buffer, &map);
+	if (n <= 0)
+	{
+		gst_buffer_unref(buffer);
+		if (n == 0)
+			gst_app_src_end_of_stream(src);
+		else if (!g_cancellable_is_cancelled(c->cancel))
+			GST_ELEMENT_ERROR(src, RESOURCE, READ, ("%s", error != NULL ? error->message : "read failed"), (NULL));
+		return;
+	}
+	gst_buffer_set_size(buffer, n);
+	GST_BUFFER_OFFSET(buffer) = (guint64)offset;
+	GST_BUFFER_OFFSET_END(buffer) = (guint64)(offset + n);
+	size = lattice_video_stream_get_size(c->stream);
+	g_mutex_lock(&c->lock);
+	if (size > 0 && size != c->size_told)
+	{
+		c->size_told = size;
+		g_object_set(src, "size", size, NULL);
+	}
+	if (generation == c->generation)
+	{
+		c->offset = offset + n;
+		gst_app_src_push_buffer(src, buffer);
+	}
+	else
+		gst_buffer_unref(buffer);  /* read before a seek: not wanted */
+	g_mutex_unlock(&c->lock);
+}
+
+static gboolean
+chunked_seek_data(
+	GstAppSrc *src,
+	guint64    offset,
+	gpointer   user_data
+){
+	Chunked *c = user_data;
+
+	(void)src;
+	g_mutex_lock(&c->lock);
+	c->offset = (gint64)offset;
+	c->generation++;
+	g_mutex_unlock(&c->lock);
+	return TRUE;
+}
+
+/* an appsrc made by uridecodebin for "appsrc://": fed from the real URL */
+static void
+chunked_setup(
+	Playback    *pb,
+	GstElement  *source,
+	const gchar *uri
+){
+	GstAppSrcCallbacks callbacks = { 0 };
+	Chunked *c;
+
+	c = g_new0(Chunked, 1);
+	c->stream = lattice_video_stream_new(uri, (const gchar * const *)pb->headers, pb->proxy);
+	if (c->stream == NULL)
+	{
+		g_free(c);
+		return;
+	}
+	g_mutex_init(&c->lock);
+	c->cancel = g_object_ref(pb->cancel);
+	c->size_told = lattice_video_stream_get_size(c->stream);
+	g_object_set(source, "stream-type", GST_APP_STREAM_TYPE_SEEKABLE, "format", GST_FORMAT_BYTES, "size",
+	             c->size_told, "max-bytes", (guint64)(4 * 1024 * 1024), NULL);
+	callbacks.need_data = chunked_need_data;
+	callbacks.seek_data = chunked_seek_data;
+	gst_app_src_set_callbacks(GST_APP_SRC(source), &callbacks, c, chunked_free);
 }
 
 /* a pad of a decoder: into the video or the audio branch, else nowhere */
@@ -360,7 +515,14 @@ on_source_setup(
 	GObjectClass *klass = G_OBJECT_GET_CLASS(source);
 	guint i;
 
-	(void)decoder;
+	if (GST_IS_APP_SRC(source))
+	{
+		const gchar *uri = g_object_get_data(G_OBJECT(decoder), "lattice-uri");
+
+		if (uri != NULL)
+			chunked_setup(pb, source, uri);
+		return;
+	}
 	if (g_object_class_find_property(klass, "extra-headers") != NULL && pb->headers != NULL)
 	{
 		GstStructure *headers = gst_structure_new_empty("extra-headers");
@@ -439,7 +601,14 @@ source_for(
 	dec = gst_element_factory_make("uridecodebin", NULL);
 	if (dec == NULL)
 		return NULL;
-	g_object_set(dec, "uri", uri, "use-buffering", TRUE, NULL);
+	if (lattice_video_uri_wants_chunks(uri))
+	{
+		/* uridecodebin makes an appsrc, chunked_setup() feeds it */
+		g_object_set_data_full(G_OBJECT(dec), "lattice-uri", g_strdup(uri), g_free);
+		g_object_set(dec, "uri", "appsrc://", NULL);
+	}
+	else
+		g_object_set(dec, "uri", uri, "use-buffering", TRUE, NULL);
 	if (audio)
 		g_object_set_data(G_OBJECT(dec), "lattice-audio", GINT_TO_POINTER(1));
 	g_signal_connect(dec, "pad-added", G_CALLBACK(on_pad_added), pb);
@@ -484,6 +653,7 @@ build(
 		g_object_set(filter, "caps", caps, NULL);
 		g_object_set(sink, "sync", TRUE, "max-buffers", 2, "drop", TRUE, NULL);
 		callbacks.new_sample = on_new_sample;
+		callbacks.new_preroll = on_new_preroll;
 		gst_app_sink_set_callbacks(GST_APP_SINK(sink), &callbacks, playback_ref(pb), playback_unref);
 		gst_bin_add_many(GST_BIN(pb->pipeline), pb->video_in, convert, scale, filter, sink, NULL);
 		gst_element_link_many(pb->video_in, convert, scale, filter, sink, NULL);
@@ -621,6 +791,7 @@ job_run(
 		}
 		break;
 	case JOB_TEARDOWN:
+		g_cancellable_cancel(pb->cancel);
 		if (pb->pipeline != NULL)
 		{
 			gst_element_set_state(pb->pipeline, GST_STATE_NULL);
@@ -752,11 +923,19 @@ on_bus(
 	{
 		g_autoptr(GError) error = NULL;
 
-		gst_message_parse_error(message, &error, NULL);
-		g_debug("video: %s", error != NULL ? error->message : "error");
-		playback_fail(pb, error != NULL && error->domain == GST_STREAM_ERROR
-		                  ? "this video's format cannot be decoded here (a GStreamer decoder is missing)"
-		                  : "the video could not be played");
+		g_autofree gchar *debug = NULL;
+		g_autofree gchar *why = NULL;
+
+		gst_message_parse_error(message, &error, &debug);
+		g_warning("video: %s (%s)", error != NULL ? error->message : "error", debug != NULL ? debug : "");
+		if (error != NULL && error->domain == GST_STREAM_ERROR &&
+		    (error->code == GST_STREAM_ERROR_CODEC_NOT_FOUND || error->code == GST_STREAM_ERROR_TYPE_NOT_FOUND))
+			why = g_strdup("this video's format cannot be decoded here (install gstreamer1-plugin-libav, or "
+			               "pick another quality)");
+		else
+			why = g_strdup_printf("the video could not be played: %s",
+			                      error != NULL ? error->message : "GStreamer stopped");
+		playback_fail(pb, why);
 		break;
 	}
 	case GST_MESSAGE_EOS:
@@ -771,9 +950,17 @@ on_bus(
 	{
 		gint percent = 100;
 		gboolean was = pb->buffering;
+		GHashTableIter it;
+		gpointer level;
 
+		/* each network stream (a video and an audio one) reports its
+		 * own fill: the video waits while any of them is short */
 		gst_message_parse_buffering(message, &percent);
-		pb->buffering = percent < 100;
+		g_hash_table_replace(pb->levels, gst_object_ref(GST_MESSAGE_SRC(message)), GINT_TO_POINTER(percent));
+		pb->buffering = FALSE;
+		g_hash_table_iter_init(&it, pb->levels);
+		while (g_hash_table_iter_next(&it, NULL, &level))
+			pb->buffering |= GPOINTER_TO_INT(level) < 100;
 		if (pb->playing && was != pb->buffering)
 			push_job(pb, JOB_STATE, pb->buffering ? GST_STATE_PAUSED : GST_STATE_PLAYING, 0);
 		if (was != pb->buffering)
@@ -844,6 +1031,8 @@ playback_new(
 	g_mutex_init(&pb->lock);
 	pb->session = session;
 	pb->paintable = g_object_new(LATTICE_TYPE_VIDEO_PAINTABLE, NULL);
+	pb->levels = g_hash_table_new_full(g_direct_hash, g_direct_equal, gst_object_unref, NULL);
+	pb->cancel = g_cancellable_new();
 	pb->video_uri = g_strdup(lattice_video_format_get_video_uri(format));
 	pb->audio_uri = g_strdup(lattice_video_format_get_audio_uri(format));
 	pb->headers = lattice_video_format_get_headers(format);
@@ -866,6 +1055,7 @@ playback_stop(
 		return;
 	pb->stopped = TRUE;
 	pb->session = NULL;
+	g_cancellable_cancel(pb->cancel);  /* a read under way gives up now */
 	g_clear_handle_id(&pb->bus_watch, g_source_remove);
 	g_clear_handle_id(&pb->poll_id, g_source_remove);
 	push_job(pb, JOB_TEARDOWN, GST_STATE_NULL, 0);
@@ -2273,6 +2463,7 @@ lattice_gtk_video_describe(
 	guint n = 0;
 	guint playing = 0;
 	gboolean frames = FALSE;
+	g_autoptr(GString) detail = g_string_new(NULL);
 
 	if (self->video_sessions != NULL)
 	{
@@ -2286,7 +2477,17 @@ lattice_gtk_video_describe(
 				playing++;
 			if (s->playback != NULL && s->playback->paintable->texture != NULL)
 				frames = TRUE;
+			/* with LATTICE_VIDEO_DEMO_URL: where a real stream got to */
+			if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL && s->playback != NULL)
+				g_string_append_printf(detail, "; state %d, prerolled %d, buffering %d, at %.1f s of %.1f s, error %s",
+				                       (gint)s->state, s->playback->prerolled, s->playback->buffering,
+				                       (gdouble)s->playback->position / GST_SECOND,
+				                       (gdouble)s->playback->duration / GST_SECOND,
+				                       s->playback->error != NULL ? s->playback->error : "none");
+			else if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL)
+				g_string_append_printf(detail, "; state %d, no playback, error %s", (gint)s->state,
+				                       s->error != NULL ? s->error : "none");
 		}
 	}
-	return g_strdup_printf("videos %u, playing %u, frames %s", n, playing, frames ? "yes" : "no");
+	return g_strdup_printf("videos %u, playing %u, frames %s%s", n, playing, frames ? "yes" : "no", detail->str);
 }

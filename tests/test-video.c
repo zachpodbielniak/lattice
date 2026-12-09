@@ -15,6 +15,7 @@
 
 #include <lattice.h>
 #include <glib/gstdio.h>
+#include <libsoup/soup.h>
 #include <string.h>
 
 static const gchar *sites[] = { "youtube.com", "youtu.be", "x.com", "odysee.com", NULL };
@@ -495,6 +496,219 @@ test_players_choose(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
 }
 
+/* ── long signed URLs, files before playlists ─────────────────────── */
+
+/* a signed URL longer than any title is kept whole (cut short, its server
+ * refuses it with 403); one past the cap is dropped, never cut; a file
+ * is preferred to an HLS playlist at the same height, even a smoother one */
+static void
+test_long_urls(void)
+{
+	gsize len;
+	g_autofree gchar *json = fixture("long-urls.json", &len);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeVideoInfo) info = NULL;
+	LatticeVideoFormat *f;
+	const gchar *uri;
+
+	info = lattice_video_info_new_from_json("https://youtube.com/watch?v=long", json, (gssize)len, &error);
+	g_assert_no_error(error);
+	/* 1080 (a playlist only), 720 and audio; the 1440 stream's URL is past the cap */
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_video_info_get_formats(info)), ==, 3);
+	f = format_at(info, 0);
+	g_assert_cmpuint(lattice_video_format_get_height(f), ==, 1080);
+	g_assert_cmpstr(lattice_video_format_get_video_uri(f), ==,
+	                "https://manifest.googlevideo.com/api/manifest/hls_playlist/v612");
+	f = format_at(info, 1);
+	g_assert_cmpstr(lattice_video_format_get_label(f), ==, "720p (HD)");
+	uri = lattice_video_format_get_video_uri(f);
+	g_assert_true(g_str_has_prefix(uri, "https://rr3---sn-abc.googlevideo.com/videoplayback?expire=1&"));
+	g_assert_true(g_str_has_suffix(uri, "&sig=END&v=136"));
+	g_assert_cmpuint(strlen(uri), >, 1400);
+	/* the audio: the file, not the playlist with the higher bitrate */
+	g_assert_true(g_str_has_suffix(lattice_video_format_get_audio_uri(f), "&sig=END&a=140"));
+	g_assert_true(lattice_video_format_get_audio_only(format_at(info, 2)));
+	g_assert_cmpuint(strlen(lattice_video_info_get_thumbnail_url(info)), >, 700);
+	/* YouTube's files are read in ranges; its playlists, and others, are not */
+	g_assert_true(lattice_video_uri_wants_chunks(uri));
+	g_assert_false(lattice_video_uri_wants_chunks("https://manifest.googlevideo.com/api/manifest/hls_playlist/v612"));
+	g_assert_false(lattice_video_uri_wants_chunks("https://googlevideo.com.evil.example/videoplayback?x=1"));
+	g_assert_false(lattice_video_uri_wants_chunks("http://rr1.googlevideo.com/videoplayback?x=1"));
+	g_assert_false(lattice_video_uri_wants_chunks("https://example.com/videoplayback"));
+}
+
+/* ── reading a stream in bounded ranges ──────────────────────────────── */
+
+#define STREAM_BYTES (LATTICE_VIDEO_CHUNK_BYTES + 300 * 1024)
+
+typedef struct
+{
+	GMainContext *context;
+	GMainLoop    *loop;
+	SoupServer   *server;
+	GThread      *thread;
+	guint8       *data;
+	GPtrArray    *ranges;   /* the Range headers asked for */
+	GMutex        lock;
+	gchar        *base;
+	GCond         ready;
+	gboolean      up;
+} RangeServer;
+
+static void
+range_handler(
+	SoupServer        *server,
+	SoupServerMessage *msg,
+	const char        *path,
+	GHashTable        *query,
+	gpointer           user_data
+){
+	RangeServer *rs = user_data;
+	SoupMessageHeaders *req = soup_server_message_get_request_headers(msg);
+	SoupMessageHeaders *resp = soup_server_message_get_response_headers(msg);
+	const gchar *range = soup_message_headers_get_one(req, "Range");
+	gint64 start = 0;
+	gint64 end = STREAM_BYTES - 1;
+	g_autofree gchar *content_range = NULL;
+
+	(void)server;
+	(void)query;
+	g_mutex_lock(&rs->lock);
+	g_ptr_array_add(rs->ranges, g_strdup(range != NULL ? range : "(none)"));
+	g_mutex_unlock(&rs->lock);
+	if (g_strcmp0(path, "/forbidden") == 0)
+	{
+		soup_server_message_set_status(msg, SOUP_STATUS_FORBIDDEN, NULL);
+		return;
+	}
+	if (g_strcmp0(soup_message_headers_get_one(req, "User-Agent"), "Test-Agent/1") != 0)
+	{
+		soup_server_message_set_status(msg, SOUP_STATUS_BAD_REQUEST, NULL);
+		return;
+	}
+	if (range != NULL && sscanf(range, "bytes=%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT, &start, &end) >= 1)
+	{
+		end = MIN(end, STREAM_BYTES - 1);
+		content_range = g_strdup_printf("bytes %" G_GINT64_FORMAT "-%" G_GINT64_FORMAT "/%d", start, end,
+		                                STREAM_BYTES);
+		soup_message_headers_replace(resp, "Content-Range", content_range);
+		soup_server_message_set_status(msg, SOUP_STATUS_PARTIAL_CONTENT, NULL);
+	}
+	else
+		soup_server_message_set_status(msg, SOUP_STATUS_OK, NULL);
+	soup_server_message_set_response(msg, "video/mp4", SOUP_MEMORY_STATIC, (const gchar *)rs->data + start,
+	                                 (gsize)(end - start + 1));
+}
+
+static gpointer
+range_server_thread(
+	gpointer data
+){
+	RangeServer *rs = data;
+	g_autoptr(GError) error = NULL;
+	GSList *uris;
+
+	g_main_context_push_thread_default(rs->context);
+	rs->server = soup_server_new(NULL, NULL);
+	soup_server_add_handler(rs->server, NULL, range_handler, rs, NULL);
+	g_assert_true(soup_server_listen_local(rs->server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, &error));
+	g_assert_no_error(error);
+	uris = soup_server_get_uris(rs->server);
+	g_mutex_lock(&rs->lock);
+	rs->base = g_uri_to_string(uris->data);
+	rs->up = TRUE;
+	g_cond_signal(&rs->ready);
+	g_mutex_unlock(&rs->lock);
+	g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+	g_main_loop_run(rs->loop);
+	soup_server_disconnect(rs->server);
+	g_object_unref(rs->server);
+	g_main_context_pop_thread_default(rs->context);
+	return NULL;
+}
+
+/* bounded ranges in order, the size from Content-Range, a seek, the
+ * headers sent, the end, a refusal */
+static void
+test_stream_ranges(void)
+{
+	RangeServer rs = { 0 };
+	const gchar *headers[] = { "User-Agent: Test-Agent/1", "Range: bytes=5-6", NULL };
+	g_autoptr(LatticeVideoStream) stream = NULL;
+	g_autoptr(LatticeVideoStream) refused = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *uri = NULL;
+	g_autofree gchar *forbidden = NULL;
+	g_autofree guint8 *buffer = g_malloc(256 * 1024);
+	gint64 offset = 0;
+	gssize n;
+	guint i;
+	gchar *expect;
+
+	rs.data = g_malloc(STREAM_BYTES);
+	for (i = 0; i < STREAM_BYTES; i++)
+		rs.data[i] = (guint8)(i * 7 + (i >> 16));
+	rs.ranges = g_ptr_array_new_with_free_func(g_free);
+	g_mutex_init(&rs.lock);
+	g_cond_init(&rs.ready);
+	rs.context = g_main_context_new();
+	rs.loop = g_main_loop_new(rs.context, FALSE);
+	rs.thread = g_thread_new("range-server", range_server_thread, &rs);
+	g_mutex_lock(&rs.lock);
+	while (!rs.up)
+		g_cond_wait(&rs.ready, &rs.lock);
+	g_mutex_unlock(&rs.lock);
+	uri = g_strconcat(rs.base, "video?clen=", NULL);
+	forbidden = g_strconcat(rs.base, "forbidden", NULL);
+
+	g_assert_null(lattice_video_stream_new("file:///etc/passwd", NULL, NULL));
+	stream = lattice_video_stream_new(uri, headers, NULL);
+	g_assert_cmpint(lattice_video_stream_get_size(stream), ==, -1);
+	/* the whole stream, read on: two requests, each bounded */
+	while ((n = lattice_video_stream_read(stream, offset, buffer, 256 * 1024, NULL, &error)) > 0)
+	{
+		g_assert_true(memcmp(buffer, rs.data + offset, (gsize)n) == 0);
+		offset += n;
+	}
+	g_assert_no_error(error);
+	g_assert_cmpint(n, ==, 0);
+	g_assert_cmpint(offset, ==, STREAM_BYTES);
+	g_assert_cmpint(lattice_video_stream_get_size(stream), ==, STREAM_BYTES);
+	g_assert_cmpuint(rs.ranges->len, ==, 2);
+	expect = g_strdup_printf("bytes=0-%d", LATTICE_VIDEO_CHUNK_BYTES - 1);
+	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 0), ==, expect);
+	g_free(expect);
+	expect = g_strdup_printf("bytes=%d-%d", LATTICE_VIDEO_CHUNK_BYTES, STREAM_BYTES - 1);
+	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 1), ==, expect);
+	g_free(expect);
+
+	/* a seek: a new range from there */
+	n = lattice_video_stream_read(stream, 1000, buffer, 100, NULL, &error);
+	g_assert_no_error(error);
+	g_assert_cmpint(n, ==, 100);
+	g_assert_true(memcmp(buffer, rs.data + 1000, 100) == 0);
+	g_assert_cmpstr(g_ptr_array_index(rs.ranges, 2), ==, "bytes=1000-10486759");
+	/* past the end: nothing, no request */
+	g_assert_cmpint(lattice_video_stream_read(stream, STREAM_BYTES, buffer, 10, NULL, &error), ==, 0);
+	g_assert_cmpuint(rs.ranges->len, ==, 3);
+
+	/* a refusal is an error naming the status */
+	refused = lattice_video_stream_new(forbidden, headers, NULL);
+	g_assert_cmpint(lattice_video_stream_read(refused, 0, buffer, 10, NULL, &error), ==, -1);
+	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	g_assert_nonnull(strstr(error->message, "403"));
+
+	g_main_loop_quit(rs.loop);
+	g_thread_join(rs.thread);
+	g_main_loop_unref(rs.loop);
+	g_main_context_unref(rs.context);
+	g_ptr_array_unref(rs.ranges);
+	g_mutex_clear(&rs.lock);
+	g_cond_clear(&rs.ready);
+	g_free(rs.base);
+	g_free(rs.data);
+}
+
 int
 main(
 	int    argc,
@@ -505,6 +719,8 @@ main(
 	g_test_add_func("/video/youtube", test_youtube);
 	g_test_add_func("/video/other-sites", test_other_sites);
 	g_test_add_func("/video/hostile", test_hostile);
+	g_test_add_func("/video/long-urls", test_long_urls);
+	g_test_add_func("/video/stream-ranges", test_stream_ranges);
 	g_test_add_func("/video/demo", test_demo);
 	g_test_add_func("/video/argv", test_argv);
 	g_test_add_func("/video/resolve", test_resolve);
