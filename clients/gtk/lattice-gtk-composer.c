@@ -1449,6 +1449,10 @@ lattice_gtk_composer_new(
 	sticker_popover = gtk_popover_new();
 	gtk_popover_set_child(GTK_POPOVER(sticker_popover), sticker_scroller);
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(sticker), sticker_popover);
+	/* the composer sits at the bottom of the window: the picker opens
+	 * upwards, over the messages, never off the screen's bottom edge */
+	gtk_menu_button_set_direction(GTK_MENU_BUTTON(sticker), GTK_ARROW_UP);
+	gtk_popover_set_position(GTK_POPOVER(sticker_popover), GTK_POS_TOP);
 	g_signal_connect(sticker, "notify::active", G_CALLBACK(on_sticker_menu), chat);
 	gtk_box_append(GTK_BOX(frame), sticker);
 	gtk_box_append(GTK_BOX(row), frame);

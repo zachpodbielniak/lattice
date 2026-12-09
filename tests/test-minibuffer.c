@@ -127,6 +127,18 @@ test_prompt(void)
 	g_assert_cmpuint(a.calls, ==, 2);
 	g_assert_null(a.value);
 	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Quit");
+	/* a second C-g (keyboard-quit says "Quit" again) dismisses it at
+	 * once; a third says it again */
+	lattice_minibuffer_message(mb, "Quit");
+	g_assert_null(lattice_minibuffer_get_message(mb));
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_HIDDEN);
+	lattice_minibuffer_message(mb, "Quit");
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Quit");
+	/* any other message replaces it as before */
+	lattice_minibuffer_message(mb, "Copied 3 characters");
+	lattice_minibuffer_message(mb, "Copied 3 characters");
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Copied 3 characters");
+	lattice_minibuffer_message(mb, NULL);
 
 	/* not required: M-RET answers as typed */
 	lattice_minibuffer_read(mb, "Name:", "lat", c, NULL, NULL, NULL, FALSE, on_done, &a, NULL);

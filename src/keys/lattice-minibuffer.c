@@ -117,6 +117,7 @@ lattice_candidate_kind_get_type(void)
 		{ LATTICE_CANDIDATE_FILE, "LATTICE_CANDIDATE_FILE", "file" },
 		{ LATTICE_CANDIDATE_DIRECTORY, "LATTICE_CANDIDATE_DIRECTORY", "directory" },
 		{ LATTICE_CANDIDATE_COMMAND, "LATTICE_CANDIDATE_COMMAND", "command" },
+		{ LATTICE_CANDIDATE_MESSAGE, "LATTICE_CANDIDATE_MESSAGE", "message" },
 		{ 0, NULL, NULL }
 	};
 
@@ -565,6 +566,25 @@ finish(
 }
 
 /**
+ * lattice_minibuffer_refresh:
+ * @self: a #LatticeMinibuffer
+ *
+ * Asks an open prompt's completer for its candidates again, without a
+ * change of input: for a completer whose answers arrive later (a search
+ * running in the background).  Does nothing without an open prompt.
+ */
+void
+lattice_minibuffer_refresh(
+	LatticeMinibuffer *self
+){
+	g_return_if_fail(LATTICE_IS_MINIBUFFER(self));
+	if (!self->open)
+		return;
+	refresh(self);
+	changed(self);
+}
+
+/**
  * lattice_minibuffer_cancel:
  * @self: a #LatticeMinibuffer
  *
@@ -892,6 +912,9 @@ on_message_timeout(
  * @self: a #LatticeMinibuffer
  * @text: (nullable): what to say (plain text), for three seconds; %NULL
  *   clears the message
+ *
+ * "Quit" again while "Quit" still shows clears it instead: a second C-g
+ * dismisses the message, as the user does not want to wait it out.
  */
 void
 lattice_minibuffer_message(
@@ -899,6 +922,8 @@ lattice_minibuffer_message(
 	const gchar       *text
 ){
 	g_return_if_fail(LATTICE_IS_MINIBUFFER(self));
+	if (text != NULL && !self->open && g_strcmp0(text, "Quit") == 0 && g_strcmp0(self->message, "Quit") == 0)
+		text = NULL;
 	if (self->message_id != 0)
 	{
 		g_source_remove(self->message_id);
