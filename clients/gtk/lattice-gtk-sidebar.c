@@ -295,6 +295,8 @@ on_bind(
 	unread = lattice_room_list_item_get_unread_count(room);
 	highlight = lattice_room_list_item_get_highlight_count(room);
 
+	/* the avatar at the zoom (lattice-gtk-zoom.c) */
+	adw_avatar_set_size(ADW_AVATAR(r->avatar), lattice_gtk_zoom_px(self, 40));
 	adw_avatar_set_text(ADW_AVATAR(r->avatar), lattice_room_list_item_get_name(room));
 	adw_avatar_set_custom_image(ADW_AVATAR(r->avatar), NULL);
 	g_object_set_data(G_OBJECT(r->avatar), "lattice-media-key", NULL);

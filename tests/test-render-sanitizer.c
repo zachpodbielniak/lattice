@@ -663,7 +663,7 @@ test_monospace_family(void)
 {
 	g_autoptr(LatticeRichText) rt = lattice_html_sanitize("<code>x</code>", -1, "Iosevka \"Term\"");
 
-	g_assert_nonnull(strstr(lattice_rich_text_get_markup(rt), "font_family=\"Iosevka &quot;Term&quot;\""));
+	g_assert_nonnull(strstr(lattice_rich_text_get_markup(rt), "font=\"Iosevka &quot;Term&quot;\""));
 	check_markup(lattice_rich_text_get_markup(rt));
 }
 

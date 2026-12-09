@@ -1090,7 +1090,7 @@ build_own(
 	gboolean run_start;
 
 	run_start = lattice_timeline_item_get_run_start(item);
-	gtk_widget_set_margin_start(row, LATTICE_GTK_GUTTER + LATTICE_GTK_ROW_MARGIN);
+	gtk_widget_set_margin_start(row, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER) + LATTICE_GTK_ROW_MARGIN);
 
 	if (run_start)
 	{
@@ -1168,10 +1168,11 @@ build_other(
 	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
 
 	gutter = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_size_request(gutter, LATTICE_GTK_GUTTER, -1);
+	gtk_widget_set_size_request(gutter, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_GUTTER), -1);
 	if (run_start && chat->show_avatars)
 	{
-		GtkWidget *avatar = adw_avatar_new(LATTICE_GTK_AVATAR, lattice_timeline_item_get_sender_name(item), TRUE);
+		GtkWidget *avatar = adw_avatar_new(lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_AVATAR),
+		                                   lattice_timeline_item_get_sender_name(item), TRUE);
 
 		lattice_gtk_media_load_avatar(chat->backend, avatar, lattice_timeline_item_get_avatar_mxc(item));
 		gtk_widget_set_valign(avatar, GTK_ALIGN_START);

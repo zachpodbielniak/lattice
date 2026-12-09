@@ -117,6 +117,8 @@ write_value(
 	return TRUE;
 }
 
+static void font_parts(Prefs *prefs, const gchar *key, gchar **family, gint *size);
+static void font_row_update(Prefs *prefs, GtkWidget *row);
 static void revert_row(Prefs *prefs, GtkWidget *row);
 
 /* The pending change an alert asks about. */
@@ -437,6 +439,17 @@ revert_row(
 	{
 		g_autofree gchar *value = lattice_config_get_string(config, opt->key);
 
+		/* a font row is no entry: its size and subtitle */
+		if (g_object_get_data(G_OBJECT(row), "lattice-spin") != NULL)
+		{
+			g_autofree gchar *family = NULL;
+			gint size = 0;
+
+			font_parts(prefs, opt->key, &family, &size);
+			gtk_spin_button_set_value(GTK_SPIN_BUTTON(g_object_get_data(G_OBJECT(row), "lattice-spin")), size);
+			font_row_update(prefs, row);
+			break;
+		}
 		gtk_editable_set_text(GTK_EDITABLE(row), value != NULL ? value : "");
 		break;
 	}
@@ -491,6 +504,212 @@ theme_row(
 	return GTK_WIDGET(row);
 }
 
+/* ── the font rows (ui.font, ui.monospace_font) ───────────────────────── */
+
+/*
+ * The stored value is Pango's "Family Size" ("Inter 11", "JetBrains Mono
+ * 10"; empty: the desktop's font).  A font row shows the family, a size
+ * beside it (0: the desktop's size) and "Choose…" (GtkFontDialog, only
+ * monospaced families for the code font), like clawtilla's appearance
+ * page; a reset button goes back to the desktop's font.
+ */
+
+/* "Family Size" from a family (nullable) and a size (0: none). */
+static gchar *
+font_value(
+	const gchar *family,
+	gint         size
+){
+	if ((family == NULL || *family == '\0') && size <= 0)
+		return g_strdup("");
+	if (family == NULL || *family == '\0')
+		return g_strdup_printf("%d", size);
+	if (size <= 0)
+		return g_strdup(family);
+	return g_strdup_printf("%s %d", family, size);
+}
+
+/* The stored family (or NULL) and size (or 0) of a font option. */
+static void
+font_parts(
+	Prefs        *prefs,
+	const gchar  *key,
+	gchar       **family,
+	gint         *size
+){
+	g_autofree gchar *value = lattice_config_get_string(prefs_config(prefs), key);
+	PangoFontDescription *desc = NULL;
+
+	*family = NULL;
+	*size = 0;
+	if (value == NULL || *value == '\0')
+		return;
+	desc = pango_font_description_from_string(value);
+	if (pango_font_description_get_family(desc) != NULL)
+		*family = g_strdup(pango_font_description_get_family(desc));
+	if (pango_font_description_get_set_fields(desc) & PANGO_FONT_MASK_SIZE)
+		*size = pango_font_description_get_size(desc) / PANGO_SCALE;
+	pango_font_description_free(desc);
+}
+
+/* The subtitle: the family, or what follows the desktop. */
+static void
+font_row_update(
+	Prefs     *prefs,
+	GtkWidget *row
+){
+	const LatticeConfigOption *opt = row_option(row);
+	g_autofree gchar *family = NULL;
+	gint size = 0;
+	g_autofree gchar *line = NULL;
+
+	font_parts(prefs, opt->key, &family, &size);
+	line = g_strdup_printf("%s%s", family != NULL ? family : "The desktop's font",
+	                       size > 0 ? "" : (family != NULL ? ", the desktop's size" : ""));
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), line);
+}
+
+/* Stores family and size as one value. */
+static void
+font_store(
+	Prefs       *prefs,
+	GtkWidget   *row,
+	const gchar *family,
+	gint         size
+){
+	g_autofree gchar *value = font_value(family, size);
+
+	request_write(prefs, row, row_option(row), value);
+	font_row_update(prefs, row);
+}
+
+static void
+on_font_size(
+	GtkSpinButton *spin,
+	gpointer       user_data
+){
+	Prefs *prefs = user_data;
+	GtkWidget *row = g_object_get_data(G_OBJECT(spin), "lattice-row");
+	g_autofree gchar *family = NULL;
+	gint size = 0;
+
+	if (prefs->quiet)
+		return;
+	font_parts(prefs, row_option(row)->key, &family, &size);
+	font_store(prefs, row, family, gtk_spin_button_get_value_as_int(spin));
+}
+
+static void
+on_family_chosen(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GtkWidget *row = user_data;
+	Prefs *prefs = g_object_get_data(G_OBJECT(row), "lattice-prefs");
+	g_autoptr(PangoFontFamily) chosen = NULL;
+	g_autofree gchar *family = NULL;
+	gint size = 0;
+
+	chosen = gtk_font_dialog_choose_family_finish(GTK_FONT_DIALOG(source), result, NULL);
+	if (chosen != NULL && prefs != NULL)
+	{
+		font_parts(prefs, row_option(row)->key, &family, &size);
+		font_store(prefs, row, pango_font_family_get_name(chosen), size);
+	}
+	g_object_unref(row);
+}
+
+/* Only monospaced families, for the code font. */
+static gboolean
+is_monospace(
+	gpointer item,
+	gpointer user_data
+){
+	(void)user_data;
+	return PANGO_IS_FONT_FAMILY(item) && pango_font_family_is_monospace(PANGO_FONT_FAMILY(item));
+}
+
+static void
+on_font_choose(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Prefs *prefs = user_data;
+	GtkWidget *row = g_object_get_data(G_OBJECT(button), "lattice-row");
+	gboolean mono = g_strcmp0(row_option(row)->key, "ui.monospace_font") == 0;
+	g_autoptr(GtkFontDialog) dialog = gtk_font_dialog_new();
+	g_autofree gchar *family = NULL;
+	gint size = 0;
+
+	gtk_font_dialog_set_title(dialog, mono ? "Code font" : "Font");
+	if (mono)
+	{
+		g_autoptr(GtkCustomFilter) filter = gtk_custom_filter_new(is_monospace, NULL, NULL);
+
+		gtk_font_dialog_set_filter(dialog, GTK_FILTER(filter));
+	}
+	font_parts(prefs, row_option(row)->key, &family, &size);
+	g_object_set_data(G_OBJECT(row), "lattice-prefs", prefs);
+	gtk_font_dialog_choose_family(dialog, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, NULL,
+	                              on_family_chosen, g_object_ref(row));
+}
+
+static void
+on_font_reset(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Prefs *prefs = user_data;
+	GtkWidget *row = g_object_get_data(G_OBJECT(button), "lattice-row");
+	GtkWidget *spin = g_object_get_data(G_OBJECT(row), "lattice-spin");
+
+	prefs->quiet = TRUE;
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), 0);
+	prefs->quiet = FALSE;
+	font_store(prefs, row, NULL, 0);
+}
+
+/* One font row: the family as the subtitle, a size, Choose…, reset. */
+static GtkWidget *
+font_row(
+	Prefs                     *prefs,
+	const LatticeConfigOption *opt
+){
+	gboolean mono = g_strcmp0(opt->key, "ui.monospace_font") == 0;
+	GtkWidget *row = adw_action_row_new();
+	GtkWidget *spin = gtk_spin_button_new_with_range(0, 72, 1);
+	GtkWidget *choose = gtk_button_new_with_label("Choose\xe2\x80\xa6");
+	GtkWidget *reset = gtk_button_new_from_icon_name("edit-clear-symbolic");
+	g_autofree gchar *family = NULL;
+	gint size = 0;
+
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), mono ? "Code font" : "Font");
+	g_object_set_data(G_OBJECT(row), "lattice-option", (gpointer)opt);
+	font_parts(prefs, opt->key, &family, &size);
+	gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), size);
+	gtk_widget_set_valign(spin, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(spin, "Size in points (0: the desktop's size)");
+	gtk_accessible_update_property(GTK_ACCESSIBLE(spin), GTK_ACCESSIBLE_PROPERTY_LABEL,
+	                               mono ? "Code font size" : "Font size", -1);
+	g_object_set_data(G_OBJECT(spin), "lattice-row", row);
+	g_object_set_data(G_OBJECT(row), "lattice-spin", spin);
+	g_signal_connect(spin, "value-changed", G_CALLBACK(on_font_size), prefs);
+	gtk_widget_set_valign(choose, GTK_ALIGN_CENTER);
+	g_object_set_data(G_OBJECT(choose), "lattice-row", row);
+	g_signal_connect(choose, "clicked", G_CALLBACK(on_font_choose), prefs);
+	gtk_widget_set_valign(reset, GTK_ALIGN_CENTER);
+	gtk_widget_add_css_class(reset, "flat");
+	gtk_widget_set_tooltip_text(reset, "Back to the desktop's font");
+	g_object_set_data(G_OBJECT(reset), "lattice-row", row);
+	g_signal_connect(reset, "clicked", G_CALLBACK(on_font_reset), prefs);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), spin);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), choose);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), reset);
+	font_row_update(prefs, row);
+	return row;
+}
+
 /*
  * option_row:
  *
@@ -509,6 +728,8 @@ option_row(
 
 	if (g_strcmp0(opt->key, "ui.theme") == 0)
 		return theme_row(prefs);
+	if (g_strcmp0(opt->key, "ui.font") == 0 || g_strcmp0(opt->key, "ui.monospace_font") == 0)
+		return font_row(prefs, opt);
 	config = prefs_config(prefs);
 	title = lattice_config_option_get_title(opt);
 	subtitle = row_subtitle(opt);

@@ -63,6 +63,8 @@ LIB_SOURCES = \
 	src/model/lattice-composer-completion.c \
 	src/model/lattice-draft-store.c \
 	src/model/lattice-room-group.c \
+	src/render/lattice-code-highlight.c \
+	src/render/lattice-render-style.c \
 	src/model/lattice-room-list-item.c \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
@@ -150,6 +152,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-composer-completion.h \
 	src/model/lattice-draft-store.h \
 	src/model/lattice-room-group.h \
+	src/render/lattice-render-style.h \
 	src/model/lattice-room-list-item.h \
 	src/model/lattice-room-list-model.h \
 	src/model/lattice-member.h \
@@ -634,7 +637,7 @@ SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 tui-smoke: $(BIN_TARGET)
 	@rm -rf $(SMOKE_TMP) && mkdir -p $(SMOKE_TMP)/.config
 	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
-		--keys 'Escape S NPage NPage NPage' --keys 'q I' --keys 'Escape i' --text '/directory' --keys 'Enter Enter' \
+		--keys 'Escape S NPage NPage NPage NPage' --keys 'q I' --keys 'Escape i' --text '/directory' --keys 'Enter Enter' \
 		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
 		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \

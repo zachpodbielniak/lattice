@@ -131,6 +131,8 @@ reaction_ref_free(
 	g_free(ref);
 }
 
+static void on_render_style_changed(LatticeTimelineModel *self);
+
 static void
 lattice_timeline_model_finalize(
 	GObject *object
@@ -232,9 +234,38 @@ lattice_timeline_model_init(
 	self->threads = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->polls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->marker = lattice_timeline_item_new_virtual(LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER, 0, "New messages");
+	/* a new theme or code font: every message is rendered again */
+	g_signal_connect_object(lattice_render_style_get_default(), "changed", G_CALLBACK(on_render_style_changed), self,
+	                        G_CONNECT_SWAPPED);
 }
 
 /* ── rebuilding ──────────────────────────────────────────────────────── */
+
+static void rebuild(LatticeTimelineModel *self);
+static void mark_dirty(LatticeTimelineModel *self, LatticeTimelineItem *item);
+static const gchar *code_font(LatticeTimelineModel *self);
+
+/*
+ * on_render_style_changed:
+ *
+ * The code font or the code colours changed (LatticeRenderStyle): each
+ * message is rendered again and reported changed in place.
+ */
+static void
+on_render_style_changed(
+	LatticeTimelineModel *self
+){
+	guint i;
+
+	for (i = 0; i < self->events->len; i++)
+	{
+		LatticeTimelineItem *item = g_ptr_array_index(self->events, i);
+
+		lattice_timeline_item_rerender(item, code_font(self));
+		mark_dirty(self, item);
+	}
+	rebuild(self);
+}
 
 static gchar *
 day_key(
@@ -246,6 +277,17 @@ day_key(
 		return g_strdup("invalid");
 	return g_strdup_printf("%04d-%02d-%02d", g_date_time_get_year(dt), g_date_time_get_month(dt),
 	                       g_date_time_get_day_of_month(dt));
+}
+
+/* The code font: the render style's (the app's ui.monospace_font), else
+ * the one this model was given. */
+static const gchar *
+code_font(
+	LatticeTimelineModel *self
+){
+	const gchar *style = lattice_render_style_get_monospace(lattice_render_style_get_default());
+
+	return style != NULL ? style : self->mono;
 }
 
 static void
@@ -486,7 +528,7 @@ apply_relation(
 		/* only the original sender may edit a message */
 		if (g_strcmp0(data->sender, lattice_timeline_item_get_sender_id(item)) != 0)
 			return;
-		if (lattice_timeline_item_apply_edit(item, data, self->mono))
+		if (lattice_timeline_item_apply_edit(item, data, code_font(self)))
 		{
 			mark_dirty(self, item);
 			refresh_replies(self, data->relates_to);
@@ -698,7 +740,7 @@ add_event(
 		item = g_hash_table_lookup(self->by_txn, data->txn_id);
 		if (item != NULL && lattice_timeline_item_get_event_id(item) == NULL)
 		{
-			lattice_timeline_item_load(item, data, self->own_user_id, self->mono);
+			lattice_timeline_item_load(item, data, self->own_user_id, code_font(self));
 			lattice_timeline_item_set_send_state(item, LATTICE_SEND_STATE_SENT);
 			if (data->event_id != NULL)
 				g_hash_table_insert(self->by_id, g_strdup(data->event_id), item);
@@ -721,7 +763,7 @@ add_event(
 		return;
 	}
 
-	item = lattice_timeline_item_new_from_event(data, self->own_user_id, self->mono);
+	item = lattice_timeline_item_new_from_event(data, self->own_user_id, code_font(self));
 	attach_thread(self, item);
 	attach_poll(self, item);
 	if (at_start)
@@ -802,7 +844,7 @@ lattice_timeline_model_add_local_echo(
 	g_clear_pointer(&copy->event_id, g_free);
 	if (copy->sender == NULL)
 		copy->sender = g_strdup(self->own_user_id);
-	item = lattice_timeline_item_new_from_event(copy, self->own_user_id, self->mono);
+	item = lattice_timeline_item_new_from_event(copy, self->own_user_id, code_font(self));
 	lattice_timeline_item_set_send_state(item, LATTICE_SEND_STATE_SENDING);
 	g_ptr_array_add(self->events, item);
 	g_hash_table_insert(self->by_txn, g_strdup(data->txn_id), item);
@@ -933,7 +975,7 @@ lattice_timeline_model_replace_event(
 	if (item == NULL)
 		return FALSE;
 	unregister_reply(self, item);
-	lattice_timeline_item_load(item, data, self->own_user_id, self->mono);
+	lattice_timeline_item_load(item, data, self->own_user_id, code_font(self));
 	mark_dirty(self, item);
 	register_reply(self, item);
 	refresh_replies(self, data->event_id);

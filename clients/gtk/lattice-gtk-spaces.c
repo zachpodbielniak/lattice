@@ -82,7 +82,7 @@ rail_button(
 	gtk_widget_add_css_class(button, "lattice-space-button");
 	gtk_widget_set_tooltip_text(button, label);
 	overlay = gtk_overlay_new();
-	avatar = adw_avatar_new(32, label, icon == NULL);
+	avatar = adw_avatar_new(lattice_gtk_zoom_px(r->self, 32), label, icon == NULL);
 	gtk_widget_set_margin_top(avatar, 5);
 	gtk_widget_set_margin_end(avatar, 5);
 	gtk_widget_set_margin_start(avatar, 1);

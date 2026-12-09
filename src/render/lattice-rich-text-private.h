@@ -34,6 +34,14 @@ lattice_rich_builder_free(
 	LatticeRichBuilder *builder
 );
 
+void
+lattice_rich_builder_mark_code(
+	LatticeRichBuilder *builder,
+	gsize               start,
+	gsize               end,
+	const gchar        *language
+);
+
 /* Appends @len bytes of valid UTF-8 with one style; control and bidi
  * override characters are dropped, pending breaks and the line prefix
  * are written first. */

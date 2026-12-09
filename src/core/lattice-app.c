@@ -99,7 +99,34 @@ reload_theme(
 	}
 	g_clear_object(&self->theme);
 	self->theme = theme;
+	/* the code colours of every message follow the theme */
+	{
+		g_auto(GStrv) colors = lattice_theme_get_code_colors(theme);
+
+		lattice_render_style_set_code_colors(lattice_render_style_get_default(), (const gchar * const *)colors);
+	}
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_THEME]);
+}
+
+/* ui.monospace_font: the code font of every message (LatticeRenderStyle). */
+static void
+apply_code_font(
+	LatticeApp *self
+){
+	g_autofree gchar *mono = lattice_config_get_string(self->config, "ui.monospace_font");
+
+	lattice_render_style_set_monospace(lattice_render_style_get_default(), mono);
+}
+
+static void
+on_code_font_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	(void)config;
+	(void)key;
+	apply_code_font(user_data);
 }
 
 static void
@@ -231,6 +258,8 @@ lattice_app_constructed(
 		self->config = lattice_config_new();
 	g_signal_connect(self->config, "changed::ui.theme", G_CALLBACK(on_theme_changed), self);
 	reload_theme(self);
+	g_signal_connect(self->config, "changed::ui.monospace_font", G_CALLBACK(on_code_font_changed), self);
+	apply_code_font(self);
 	self->accounts = lattice_account_manager_new(self->config);
 	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);
 	self->app_lock = lattice_app_lock_new_internal(self->config, self->accounts);

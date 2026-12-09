@@ -22,7 +22,40 @@
 #include "lattice.h"
 #include "render/lattice-rich-text-private.h"
 
+#include "render/lattice-code-highlight-private.h"
+
 #include <string.h>
+
+/* ── LatticeCodeToken ────────────────────────────────────────────────── */
+
+static const GEnumValue token_values[] = {
+	{ LATTICE_CODE_TOKEN_NONE, "LATTICE_CODE_TOKEN_NONE", "none" },
+	{ LATTICE_CODE_TOKEN_KEYWORD, "LATTICE_CODE_TOKEN_KEYWORD", "keyword" },
+	{ LATTICE_CODE_TOKEN_TYPE, "LATTICE_CODE_TOKEN_TYPE", "type" },
+	{ LATTICE_CODE_TOKEN_FUNCTION, "LATTICE_CODE_TOKEN_FUNCTION", "function" },
+	{ LATTICE_CODE_TOKEN_STRING, "LATTICE_CODE_TOKEN_STRING", "string" },
+	{ LATTICE_CODE_TOKEN_NUMBER, "LATTICE_CODE_TOKEN_NUMBER", "number" },
+	{ LATTICE_CODE_TOKEN_CONSTANT, "LATTICE_CODE_TOKEN_CONSTANT", "constant" },
+	{ LATTICE_CODE_TOKEN_COMMENT, "LATTICE_CODE_TOKEN_COMMENT", "comment" },
+	{ LATTICE_CODE_TOKEN_PREPROC, "LATTICE_CODE_TOKEN_PREPROC", "preproc" },
+	{ LATTICE_CODE_TOKEN_COUNT, "LATTICE_CODE_TOKEN_COUNT", "count" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_code_token_get_type:
+ *
+ * Returns: the #GType of #LatticeCodeToken
+ */
+GType
+lattice_code_token_get_type(void)
+{
+	static gsize id = 0;
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticeCodeToken"), token_values));
+	return (GType)id;
+}
 
 /* ── LatticeTextStyle ────────────────────────────────────────────────── */
 
@@ -82,6 +115,7 @@ struct _LatticeTextSpan
 	gchar            *foreground;
 	gchar            *background;
 	gchar            *link;
+	LatticeCodeToken  token;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeTextSpan, lattice_text_span, G_TYPE_OBJECT)
@@ -326,6 +360,22 @@ lattice_text_span_get_link(
 	return self->link;
 }
 
+/**
+ * lattice_text_span_get_token:
+ * @self: a #LatticeTextSpan
+ *
+ * Returns: what this piece of a highlighted code block is, or
+ *   %LATTICE_CODE_TOKEN_NONE (lattice_render_style_get_code_color() has
+ *   its colour)
+ */
+LatticeCodeToken
+lattice_text_span_get_token(
+	LatticeTextSpan *self
+){
+	g_return_val_if_fail(LATTICE_IS_TEXT_SPAN(self), LATTICE_CODE_TOKEN_NONE);
+	return self->token;
+}
+
 /* ── LatticeRichText ─────────────────────────────────────────────────── */
 
 /**
@@ -558,12 +608,22 @@ typedef struct
 	gchar *fg;
 	gchar *bg;
 	gchar *link;
+	guint  token;   /* LatticeCodeToken, in a highlighted code block */
 } Run;
+
+/* A code block that names its language: [start, end) of the text. */
+typedef struct
+{
+	gsize  start;
+	gsize  end;
+	gchar *language;
+} CodeRegion;
 
 struct _LatticeRichBuilder
 {
 	GString  *text;
 	GArray   *runs;
+	GArray   *code;      /* CodeRegion */
 	gchar    *prefix;
 	guint     pending;   /* requested line breaks not yet written */
 	gsize     max_text;
@@ -582,6 +642,107 @@ run_clear(
 	g_free(run->link);
 }
 
+static void
+code_region_clear(
+	gpointer data
+){
+	g_free(((CodeRegion *)data)->language);
+}
+
+/*
+ * lattice_rich_builder_mark_code:
+ *
+ * The text from @start to @end (builder offsets, lattice_rich_builder_get_length())
+ * is a code block in @language: lattice_rich_builder_finish() splits its
+ * runs by token (lattice_code_highlight()).  An unknown language is
+ * ignored.
+ */
+void
+lattice_rich_builder_mark_code(
+	LatticeRichBuilder *builder,
+	gsize               start,
+	gsize               end,
+	const gchar        *language
+){
+	CodeRegion region;
+
+	if (end <= start || !lattice_code_language_known(language) || builder->code->len >= 64)
+		return;
+	region.start = start;
+	region.end = end;
+	region.language = g_strdup(language);
+	g_array_append_val(builder->code, region);
+}
+
+/* Splits the run that straddles @pos (start < pos < end) in two. */
+static void
+split_run_at(
+	LatticeRichBuilder *builder,
+	gsize               pos
+){
+	guint i;
+
+	for (i = 0; i < builder->runs->len; i++)
+	{
+		Run *run = &g_array_index(builder->runs, Run, i);
+		Run tail;
+
+		if (run->start >= pos || run->end <= pos)
+			continue;
+		tail = *run;
+		tail.start = pos;
+		tail.fg = g_strdup(run->fg);
+		tail.bg = g_strdup(run->bg);
+		tail.link = g_strdup(run->link);
+		run->end = pos;
+		g_array_insert_val(builder->runs, i + 1, tail);
+		return;
+	}
+}
+
+/*
+ * apply_code:
+ *
+ * Every marked code block, tokenised: its runs are split at the token
+ * edges and each piece inside a token takes the token's kind, which the
+ * markup colours from LatticeRenderStyle and the spans carry.
+ */
+static void
+apply_code(
+	LatticeRichBuilder *builder
+){
+	guint r;
+
+	for (r = 0; r < builder->code->len; r++)
+	{
+		const CodeRegion *region = &g_array_index(builder->code, CodeRegion, r);
+		g_autoptr(GArray) spans = NULL;
+		gsize end = MIN(region->end, builder->text->len);
+		guint s;
+
+		if (region->start >= end)
+			continue;
+		spans = lattice_code_highlight(region->language, builder->text->str + region->start, end - region->start);
+		for (s = 0; spans != NULL && s < spans->len; s++)
+		{
+			const LatticeCodeSpan *span = &g_array_index(spans, LatticeCodeSpan, s);
+			gsize from = region->start + span->start;
+			gsize to = region->start + span->end;
+			guint i;
+
+			split_run_at(builder, from);
+			split_run_at(builder, to);
+			for (i = 0; i < builder->runs->len; i++)
+			{
+				Run *run = &g_array_index(builder->runs, Run, i);
+
+				if (run->start >= from && run->end <= to && (run->style & LATTICE_TEXT_STYLE_CODE) != 0)
+					run->token = span->token;
+			}
+		}
+	}
+}
+
 /*
  * lattice_rich_builder_new:
  *
@@ -597,6 +758,8 @@ lattice_rich_builder_new(
 	b->text = g_string_new(NULL);
 	b->runs = g_array_new(FALSE, TRUE, sizeof(Run));
 	g_array_set_clear_func(b->runs, run_clear);
+	b->code = g_array_new(FALSE, TRUE, sizeof(CodeRegion));
+	g_array_set_clear_func(b->code, code_region_clear);
 	b->max_text = (max_text > 0) ? max_text : LATTICE_RICH_TEXT_MAX_TEXT;
 	return b;
 }
@@ -609,6 +772,7 @@ lattice_rich_builder_free(
 		return;
 	g_string_free(builder->text, TRUE);
 	g_array_unref(builder->runs);
+	g_array_unref(builder->code);
 	g_free(builder->prefix);
 	g_free(builder);
 }
@@ -928,8 +1092,15 @@ append_markup_attrs(
 		g_string_append(out, " strikethrough=\"true\"");
 	if (run->style & (LATTICE_TEXT_STYLE_CODE | LATTICE_TEXT_STYLE_MATHS))
 	{
-		family = g_markup_escape_text((mono != NULL && *mono != '\0') ? mono : "monospace", -1);
-		g_string_append_printf(out, " font_family=\"%s\"", family);
+		/* ui.monospace_font is a Pango description ("JetBrains Mono 10"):
+		 * as font_family it named no family and fell back */
+		if (mono != NULL && *mono != '\0')
+		{
+			family = g_markup_escape_text(mono, -1);
+			g_string_append_printf(out, " font=\"%s\"", family);
+		}
+		else
+			g_string_append(out, " font_family=\"monospace\"");
 	}
 	if (run->style & LATTICE_TEXT_STYLE_SUPERSCRIPT)
 		g_string_append(out, " rise=\"4000\" size=\"smaller\"");
@@ -942,9 +1113,18 @@ append_markup_attrs(
 	}
 	else
 	{
-		/* Colours were validated as #rrggbb by whoever made the run. */
+		/* Colours were validated as #rrggbb by whoever made the run; a
+		 * code token takes the render style's colour (the theme's) */
+		const gchar *token_fg = (run->fg == NULL && run->token != LATTICE_CODE_TOKEN_NONE)
+		                        ? lattice_render_style_get_code_color(lattice_render_style_get_default(), run->token)
+		                        : NULL;
+
 		if (run->fg != NULL)
 			g_string_append_printf(out, " foreground=\"%s\"", run->fg);
+		else if (token_fg != NULL)
+			g_string_append_printf(out, " foreground=\"%s\"", token_fg);
+		if (run->token == LATTICE_CODE_TOKEN_COMMENT && (run->style & LATTICE_TEXT_STYLE_ITALIC) == 0)
+			g_string_append(out, " style=\"italic\"");
 		if (run->bg != NULL)
 			g_string_append_printf(out, " background=\"%s\"", run->bg);
 		/* a mention is a pill: a tinted background readable on any palette */
@@ -1072,6 +1252,8 @@ lattice_rich_builder_finish(
 	}
 	if (truncated)
 		g_string_append(builder->text, "\xe2\x80\xa6");
+	/* code blocks that name their language: tokens */
+	apply_code(builder);
 
 	self->markup = build_markup(builder->text->str, builder->text->len, builder->runs, monospace_family, FALSE);
 	for (i = 0; i < builder->runs->len; i++)
@@ -1091,6 +1273,7 @@ lattice_rich_builder_finish(
 		run = &g_array_index(builder->runs, Run, i);
 		span = lattice_text_span_new((guint)run->start, (guint)run->end, (LatticeTextStyle)run->style,
 		                             run->fg, run->bg, run->link);
+		span->token = (LatticeCodeToken)run->token;
 		g_list_store_append(self->spans, span);
 		g_object_unref(span);
 	}
@@ -1099,6 +1282,7 @@ lattice_rich_builder_finish(
 	self->html = (html != NULL) ? html : g_strdup("");
 	self->truncated = truncated;
 	g_array_unref(builder->runs);
+	g_array_unref(builder->code);
 	g_free(builder->prefix);
 	g_free(builder);
 	return self;

@@ -633,7 +633,8 @@ test_rendered_content(void)
 
 	g_assert_cmpstr(lattice_timeline_item_get_formatted_body(html), ==, "<code>x</code>px");
 	g_assert_cmpstr(lattice_rich_text_get_text(lattice_timeline_item_get_rich_text(html)), ==, "x[image: px]");
-	g_assert_nonnull(strstr(lattice_timeline_item_get_markup(html), "font_family=\"Iosevka\""));
+	/* the code font is a Pango description (family and size) */
+	g_assert_nonnull(strstr(lattice_timeline_item_get_markup(html), "font=\"Iosevka\""));
 	g_assert_true(lattice_timeline_item_get_encrypted(html));
 	g_assert_cmpint(lattice_timeline_item_get_verification(html), ==, LATTICE_VERIFICATION_UNVERIFIED);
 	g_assert_null(lattice_timeline_item_get_media_blurhash(html));

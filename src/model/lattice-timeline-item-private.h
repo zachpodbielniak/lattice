@@ -134,6 +134,12 @@ lattice_timeline_item_dup_preview(
 	LatticeTimelineItem *self
 );
 
+G_GNUC_INTERNAL void
+lattice_timeline_item_rerender(
+	LatticeTimelineItem *self,
+	const gchar         *mono
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_TIMELINE_ITEM_PRIVATE_H */

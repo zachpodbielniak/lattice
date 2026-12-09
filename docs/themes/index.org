@@ -62,6 +62,23 @@ lattice also defines, for every theme that sets the colour on the right but not 
 
 =lattice_theme_get_missing_colors()= lists the required names a theme does not define. libadwaita has more colour tokens than this list; anything not defined keeps libadwaita's value in GTK.
 
+** Code colours
+
+Highlighted code blocks (see [[file:../rendering/index.org][rendering]]) take one colour per kind of token. A theme may set them, and otherwise they come from its palette (=lattice_theme_get_code_color()=; =lattice_theme_get_code_colors()= for all):
+
+| Name | Token | Without it |
+|------+-------+------------|
+| =lattice_code_keyword= | keywords, JSON/YAML keys, HTML tag names | =accent_color= |
+| =lattice_code_type= | type names, HTML attributes | =warning_color= |
+| =lattice_code_function= | functions | =lattice_link= |
+| =lattice_code_string= | strings, added diff lines | =success_color= |
+| =lattice_code_number= | numbers | =destructive_color= |
+| =lattice_code_constant= | constants, =$variables=, removed diff lines | =destructive_color= |
+| =lattice_code_comment= | comments (also italic) | =window_fg_color= halfway to =window_bg_color= |
+| =lattice_code_preproc= | =#include=, decorators, diff hunk headers | =accent_color= |
+
+The terminal uses the same roles in its colour pairs (accent, warning, link, success, error; comments dim and italic); the web frontend gets them as =--code-keyword= and friends.
+
 * Structural CSS
 
 =lattice_theme_get_structure_css()= returns the layout CSS for lattice's own widget classes (=.lattice-bubble= with =.own=, =.other=, =.cont=; =.lattice-sender=, =.lattice-time=, =.lattice-day-divider=, =.lattice-mention=, =.lattice-unread-badge=, =.lattice-room-row=, =.lattice-composer=, =.lattice-reaction= with =.mine=, =.lattice-encrypted-badge=, =.lattice-unverified-badge=). It uses only named colours (=@name=), never literals, so every palette applies; =/theme/structure-css= enforces that.

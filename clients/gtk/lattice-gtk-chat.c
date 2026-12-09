@@ -732,6 +732,8 @@ lattice_gtk_chat_show_menu(
 
 /* ── opening rooms ───────────────────────────────────────────────────── */
 
+static void apply_width(LatticeGtkChat *chat);
+
 /* Reads the appearance options rows depend on. */
 static void
 read_options(
@@ -746,8 +748,56 @@ read_options(
 	chat->show_receipts = lattice_config_get_boolean(config, "ui.show_read_receipts");
 	format = lattice_config_get_string(config, "ui.time_format");
 	chat->time_format = lattice_time_format_from_string(format);
-	adw_clamp_scrollable_set_maximum_size(chat->clamp, (gint)lattice_config_get_int(config, "ui.chat_width"));
-	adw_clamp_set_maximum_size(ADW_CLAMP(chat->composer_clamp), (gint)lattice_config_get_int(config, "ui.chat_width"));
+	apply_width(chat);
+}
+
+/*
+ * apply_width:
+ *
+ * The message column's width: ui.chat_width pixels at most (at least
+ * 360), or with ui.chat_width 0, ui.chat_fill percent of the
+ * conversation's width as it is now (chat->pane_width, from on_resized()),
+ * so the column follows the window.  The composer is clamped the same.
+ */
+static void
+apply_width(
+	LatticeGtkChat *chat
+){
+	LatticeConfig *config = lattice_app_get_config(chat->backend->app);
+	gint64 fixed = lattice_config_get_int(config, "ui.chat_width");
+	gint width;
+
+	if (fixed > 0)
+		width = (gint)MAX(fixed, 360);
+	else
+	{
+		gint64 fill = CLAMP(lattice_config_get_int(config, "ui.chat_fill"), 40, 100);
+
+		width = (chat->pane_width > 0) ? (gint)(chat->pane_width * fill / 100) : 760;
+		width = MAX(width, 360);
+	}
+	if (adw_clamp_scrollable_get_maximum_size(chat->clamp) != width)
+		adw_clamp_scrollable_set_maximum_size(chat->clamp, width);
+	if (chat->composer_clamp != NULL && adw_clamp_get_maximum_size(ADW_CLAMP(chat->composer_clamp)) != width)
+		adw_clamp_set_maximum_size(ADW_CLAMP(chat->composer_clamp), width);
+}
+
+/* The conversation got a new width (a zero-height strip spans it). */
+static void
+on_resized(
+	GtkDrawingArea *area,
+	gint            width,
+	gint            height,
+	gpointer        user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	(void)area;
+	(void)height;
+	if (width == chat->pane_width)
+		return;
+	chat->pane_width = width;
+	apply_width(chat);
 }
 
 /*
@@ -1319,6 +1369,17 @@ chat_build(
 	gtk_overlay_add_overlay(GTK_OVERLAY(chat->overlay), chat->pill);
 
 	room = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	{
+		/* a zero-height strip across the conversation: its "resize" says
+		 * how wide the pane is, for ui.chat_width 0 (apply_width()) */
+		GtkWidget *strip = gtk_drawing_area_new();
+
+		gtk_widget_set_hexpand(strip, TRUE);
+		gtk_widget_set_size_request(strip, -1, 0);
+		gtk_widget_set_can_target(strip, FALSE);
+		g_signal_connect(strip, "resize", G_CALLBACK(on_resized), chat);
+		gtk_box_append(GTK_BOX(room), strip);
+	}
 	if (!thread)
 		gtk_box_append(GTK_BOX(room), lattice_gtk_call_banner_new(chat));
 	chat->live_bar = lattice_gtk_live_bar_new(chat);

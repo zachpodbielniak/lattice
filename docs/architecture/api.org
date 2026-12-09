@@ -928,3 +928,15 @@ for theme in app.list_themes():
 
 From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=, the plugin manager with the shipped example plugins, sticker packs, store search); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.
 From the build tree, point GI at the outputs: =GI_TYPELIB_PATH=build/release LD_LIBRARY_PATH=build/release=. =make gi-check= does exactly that with a scratch =HOME= and no display, and runs =tests/gi/gi-smoke.py= against the typelib (config getters and a refused setter, theme listing, =LatticeApp=, the sanitizer and its span model, Markdown with out parameters, links, BlurHash bytes, emoji search, a timeline with a reaction, the room list feeding completion, the draft store); run it whenever a public signature or annotation changes, because ownership mistakes in annotations (a wrong =transfer= on a returned container) only show up from a binding. =LatticeBackend= is an ordinary abstract class in the GIR, so a GI language can in principle subclass it and register a frontend; this is not covered by tests yet.
+
+* lattice-render-style.h — LatticeRenderStyle
+
+One per process (=lattice_render_style_get_default()=): what message rendering takes from the app's appearance. The app sets it; timelines re-render on =::changed=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_render_style_set_code_colors(self, colors)= | one "#rrggbb" per =LatticeCodeToken= from =KEYWORD= on (anything else: no colour); =NULL= for none |
+| =lattice_render_style_get_code_color(self, token)= | transfer none, nullable |
+| =lattice_render_style_set_monospace(self, font)= / =_get_monospace()= | the code font, a Pango description; =NULL= for "monospace" |
+| =lattice_theme_get_code_color(theme, token)= / =lattice_theme_get_code_colors(theme)= | transfer full: the theme's =lattice_code_*= colours or its palette's (see themes) |
+| =lattice_text_span_get_token(span)= | the =LatticeCodeToken= of a piece of a highlighted code block |

@@ -34,6 +34,7 @@
 
 #include "lattice.h"
 #include "render/lattice-rich-text-private.h"
+#include "render/lattice-code-highlight-private.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -825,6 +826,9 @@ typedef struct
 	gboolean     ordered;
 	gint         next_number;
 	guint        cells;
+	gchar       *code_lang;  /* a <code class="language-x"> in a <pre>: x */
+	gsize        code_start; /* builder offset where its text began */
+	gsize        html_start; /* s->html offset after its start tag */
 } Frame;
 
 typedef struct
@@ -851,6 +855,97 @@ frame_clear(
 	g_free(f->fg);
 	g_free(f->bg);
 	g_free(f->link);
+	g_free(f->code_lang);
+}
+
+static void html_escape(GString *out, const gchar *text);
+
+/*
+ * close_code:
+ *
+ * The end of a <code class="language-x"> in a <pre>: the rich text marks
+ * the block for highlighting (lattice_rich_builder_mark_code()), and the
+ * HTML written since its start tag, when it is plain escaped text (no
+ * element inside), is written again with each token in a
+ * <span class="hl-keyword"> (lattice_code_token_class()), for the web
+ * frontend's stylesheet to colour.
+ */
+static void
+close_code(
+	San   *s,
+	Frame *f
+){
+	g_autofree gchar *raw = NULL;
+	g_autoptr(GArray) spans = NULL;
+	g_autoptr(GString) out = NULL;
+	const gchar *segment;
+	gsize len;
+	gsize pos = 0;
+	guint i;
+
+	lattice_rich_builder_mark_code(s->b, f->code_start, lattice_rich_builder_get_length(s->b), f->code_lang);
+	if (f->html_start > s->html->len)
+		return;
+	segment = s->html->str + f->html_start;
+	len = s->html->len - f->html_start;
+	if (len == 0 || memchr(segment, '<', len) != NULL)
+		return;
+	/* back to the text: the escaper wrote only these four entities */
+	{
+		GString *text = g_string_sized_new(len);
+		gsize k = 0;
+
+		while (k < len)
+		{
+			static const struct
+			{
+				const gchar *entity;
+				gchar        c;
+			} entities[] = { { "&amp;", '&' }, { "&lt;", '<' }, { "&gt;", '>' }, { "&quot;", '"' } };
+			guint e;
+			gboolean matched = FALSE;
+
+			for (e = 0; e < G_N_ELEMENTS(entities) && !matched; e++)
+			{
+				gsize n = strlen(entities[e].entity);
+
+				if (k + n <= len && strncmp(segment + k, entities[e].entity, n) == 0)
+				{
+					g_string_append_c(text, entities[e].c);
+					k += n;
+					matched = TRUE;
+				}
+			}
+			if (!matched)
+				g_string_append_c(text, segment[k++]);
+		}
+		raw = g_string_free(text, FALSE);
+	}
+	spans = lattice_code_highlight(f->code_lang, raw, strlen(raw));
+	if (spans == NULL || spans->len == 0)
+		return;
+	out = g_string_sized_new(len + spans->len * 32);
+	for (i = 0; i < spans->len; i++)
+	{
+		const LatticeCodeSpan *span = &g_array_index(spans, LatticeCodeSpan, i);
+		const gchar *cls = lattice_code_token_class(span->token);
+		g_autofree gchar *before = g_strndup(raw + pos, span->start - pos);
+		g_autofree gchar *piece = g_strndup(raw + span->start, span->end - span->start);
+
+		html_escape(out, before);
+		if (cls != NULL)
+			g_string_append_printf(out, "<span class=\"%s\">", cls);
+		html_escape(out, piece);
+		if (cls != NULL)
+			g_string_append(out, "</span>");
+		pos = span->end;
+	}
+	html_escape(out, raw + pos);
+	/* the coloured version only when it fits the output's cap */
+	if (f->html_start + out->len > LATTICE_HTML_MAX_OUTPUT)
+		return;
+	g_string_truncate(s->html, f->html_start);
+	g_string_append_len(s->html, out->str, (gssize)out->len);
 }
 
 static void
@@ -1179,6 +1274,8 @@ pop_frame(
 
 	f = &g_array_index(s->stack, Frame, s->stack->len - 1);
 	name = f->name;
+	if (f->code_lang != NULL)
+		close_code(s, f);
 	g_string_append_printf(s->html, "</%s>", name);
 	if (strcmp(name, "a") == 0)
 		close_link(s, f);
@@ -1543,6 +1640,9 @@ handle_start(
 		if (cls != NULL)
 			html_attr(s->html, "class", cls);
 		f.style |= LATTICE_TEXT_STYLE_CODE;
+		/* a fenced block that names its language is highlighted */
+		if (cls != NULL && s->pre_depth > 0)
+			f.code_lang = g_strdup(cls + strlen("language-"));
 	}
 	else if (strcmp(name, "b") == 0 || strcmp(name, "strong") == 0)
 		f.style |= LATTICE_TEXT_STYLE_BOLD;
@@ -1605,6 +1705,13 @@ handle_start(
 	}
 	g_string_append_c(s->html, '>');
 	g_array_append_val(s->stack, f);
+	if (f.code_lang != NULL)
+	{
+		Frame *code = &g_array_index(s->stack, Frame, s->stack->len - 1);
+
+		code->code_start = lattice_rich_builder_get_length(s->b);
+		code->html_start = s->html->len;
+	}
 
 	/* ── after the push: list bullets, quote bars, preformatted mode ── */
 	if (strcmp(name, "li") == 0)

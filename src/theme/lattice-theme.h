@@ -93,6 +93,17 @@ lattice_theme_get_color(
 	const gchar  *name
 );
 
+gchar *
+lattice_theme_get_code_color(
+	LatticeTheme *self,
+	guint         token
+);
+
+gchar **
+lattice_theme_get_code_colors(
+	LatticeTheme *self
+);
+
 gboolean
 lattice_theme_get_rgb(
 	LatticeTheme *self,

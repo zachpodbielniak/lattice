@@ -45,8 +45,14 @@ static const LatticeConfigOption schema[] = {
 	  "Interface font as a Pango description. Empty uses the desktop font." },
 	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
-	{ "ui.chat_width", I, NF, "1200", NULL, 360, 4000, NULL,
-	  "Maximum width of the message column in pixels (GTK); wider windows centre it." },
+	{ "ui.chat_width", I, NF, "0", NULL, 0, 4000, NULL,
+	  "Width of the message column (GTK): 0 follows the window (ui.chat_fill of the conversation's width); "
+	  "a number is a fixed maximum in pixels (at least 360), wider windows centre it." },
+	{ "ui.zoom", I, NF, "100", NULL, 50, 300, NULL,
+	  "Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages "
+	  "(Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100)." },
+	{ "ui.chat_fill", I, NF, "90", NULL, 40, 100, NULL,
+	  "With ui.chat_width 0: how much of the conversation's width the message column takes, in percent (GTK)." },
 	{ "ui.message_spacing", I, NF, "12", NULL, 0, 64, NULL,
 	  "Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI)." },
 	{ "ui.compact", B, NF, "false", NULL, 0, 0, NULL,

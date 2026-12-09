@@ -418,3 +418,13 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 /* sign in with a QR code */
 .gate .qr-holder { display: flex; justify-content: center; margin: 0.8rem 0; }
 .gate .qr-code { width: min(18rem, 80vw); height: auto; border-radius: 6px; }
+
+/* highlighted code blocks (lattice-code-highlight.c); colours from the theme */
+.hl-keyword { color: var(--code-keyword); }
+.hl-preproc { color: var(--code-preproc); }
+.hl-type { color: var(--code-type); }
+.hl-function { color: var(--code-function); }
+.hl-string { color: var(--code-string); }
+.hl-number { color: var(--code-number); }
+.hl-constant { color: var(--code-constant); }
+.hl-comment { color: var(--code-comment); font-style: italic; }

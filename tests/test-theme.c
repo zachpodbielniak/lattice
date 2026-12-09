@@ -172,7 +172,7 @@ test_font_css(void)
 		{ "Noto Sans 10.5", "", "window { font-family: \"Noto Sans\"; font-size: 10.5pt; }\n" },
 		{ "Cantarell", NULL, "window { font-family: \"Cantarell\"; }\n" },
 		{ NULL, "JetBrains Mono 10",
-		  ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"JetBrains Mono\"; }\n" },
+		  ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"JetBrains Mono\"; font-size: 10pt; }\n" },
 		/* hostile values never reach the CSS */
 		{ "Evil\"; } * { color: red; /*", NULL, "" },
 		{ "x{}", "mono;", "" },
@@ -225,7 +225,9 @@ test_web_css(void)
 	light_css = lattice_theme_get_web_css(light, "Inter 11", "JetBrains Mono 10");
 	g_assert_nonnull(strstr(light_css, "color-scheme: light;"));
 	g_assert_nonnull(strstr(light_css, "body { font-family: \"Inter\"; font-size: 11pt; }"));
-	g_assert_nonnull(strstr(light_css, "code, pre, kbd { font-family: \"JetBrains Mono\"; }"));
+	g_assert_nonnull(strstr(light_css, "code, pre, kbd { font-family: \"JetBrains Mono\"; font-size: 10pt; }"));
+	/* the code colours, for the hl-* classes */
+	g_assert_nonnull(strstr(light_css, "--code-keyword: #"));
 	system_css = lattice_theme_get_web_css(system, NULL, NULL);
 	g_assert_nonnull(strstr(system_css, "color-scheme: light dark;"));
 	g_assert_nonnull(strstr(system_css, "@media (prefers-color-scheme: dark)"));

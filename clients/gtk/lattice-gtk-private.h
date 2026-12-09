@@ -95,6 +95,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *room_search;
 	GtkListView         *room_view;
 	GListModel                *room_sections;   /* the rooms as a GtkSectionModel (group headers) */
+	gint                       zoom;            /* ui.zoom, percent (lattice-gtk-zoom.c) */
+	gint                       base_dpi;        /* the desktop's gtk-xft-dpi, before the zoom */
+	GtkCssProvider            *zoom_css;        /* icon sizes at the zoom */
 	GPtrArray                 *group_headers;   /* GtkListHeader: the bound group headers, refilled on change */
 	GtkWidget                 *group_footer;    /* collapsed groups after the last shown one */
 	gulong                     groups_changed_id; /* LatticeRoomListModel::groups-changed */
@@ -182,6 +185,7 @@ struct _LatticeGtkChat
 
 	/* the composer */
 	GtkWidget                 *composer_clamp;
+	gint                       pane_width;      /* the conversation's width (ui.chat_width 0 follows it) */
 	GtkWidget                 *banner_revealer;
 	GtkWidget                 *banner_icon;
 	GtkWidget                 *banner_label;
@@ -508,6 +512,17 @@ lattice_gtk_room_groups_fill_room_menu(
 	LatticeGtkBackend *self,
 	GtkWidget         *box,
 	const gchar       *room_id
+);
+
+gint
+lattice_gtk_zoom_px(
+	LatticeGtkBackend *self,
+	gint               px
+);
+
+void
+lattice_gtk_zoom_init(
+	LatticeGtkBackend *self
 );
 
 void

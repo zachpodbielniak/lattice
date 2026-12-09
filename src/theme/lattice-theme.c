@@ -1093,13 +1093,105 @@ lattice_theme_get_font_css(
 			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", size));
 		g_string_append(css, " }\n");
 	}
-	if (split_font(monospace_font, &mono, &mono_size) && mono != NULL)
-		g_string_append_printf(css, ".monospace, .lattice-recovery-key, .lattice-code { font-family: \"%s\"; }\n",
-		                       mono);
+	if (split_font(monospace_font, &mono, &mono_size) && (mono != NULL || mono_size > 0.0))
+	{
+		g_string_append(css, ".monospace, .lattice-recovery-key, .lattice-code {");
+		if (mono != NULL)
+			g_string_append_printf(css, " font-family: \"%s\";", mono);
+		if (mono_size > 0.0)
+			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", mono_size));
+		g_string_append(css, " }\n");
+	}
 	return g_string_free(css, FALSE);
 }
 
+/* ── code colours ────────────────────────────────────────────────────── */
+
+/* Each code token: the theme's own colour name, else where it comes from. */
+static const struct
+{
+	const gchar *name;
+	const gchar *fallback;
+} code_colors[LATTICE_CODE_TOKEN_COUNT] = {
+	[LATTICE_CODE_TOKEN_KEYWORD]  = { "lattice_code_keyword", "accent_color" },
+	[LATTICE_CODE_TOKEN_TYPE]     = { "lattice_code_type", "warning_color" },
+	[LATTICE_CODE_TOKEN_FUNCTION] = { "lattice_code_function", "lattice_link" },
+	[LATTICE_CODE_TOKEN_STRING]   = { "lattice_code_string", "success_color" },
+	[LATTICE_CODE_TOKEN_NUMBER]   = { "lattice_code_number", "destructive_color" },
+	[LATTICE_CODE_TOKEN_CONSTANT] = { "lattice_code_constant", "destructive_color" },
+	[LATTICE_CODE_TOKEN_COMMENT]  = { "lattice_code_comment", NULL },
+	[LATTICE_CODE_TOKEN_PREPROC]  = { "lattice_code_preproc", "accent_color" },
+};
+
+/**
+ * lattice_theme_get_code_color:
+ * @self: a #LatticeTheme
+ * @token: a #LatticeCodeToken
+ *
+ * The colour of a kind of code token: the theme's `lattice_code_keyword`,
+ * `_type`, `_function`, `_string`, `_number`, `_constant`, `_comment` or
+ * `_preproc` when it defines it, else from its palette (keywords and
+ * preprocessor lines the accent, types the warning colour, functions the
+ * link colour, strings the success colour, numbers and constants the
+ * destructive colour, comments the text colour halfway to the
+ * background).
+ *
+ * Returns: (transfer full) (nullable): "#rrggbb", or %NULL (no colour)
+ */
+gchar *
+lattice_theme_get_code_color(
+	LatticeTheme *self,
+	guint         token
+){
+	const gchar *own;
+	guint8 fr, fg, fb, br, bg, bb;
+
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	if (token <= LATTICE_CODE_TOKEN_NONE || token >= LATTICE_CODE_TOKEN_COUNT)
+		return NULL;
+	own = lattice_theme_get_color(self, code_colors[token].name);
+	if (own != NULL)
+		return g_strdup(own);
+	if (code_colors[token].fallback != NULL)
+		return g_strdup(lattice_theme_get_color(self, code_colors[token].fallback));
+	/* comments: the text, dimmed toward the background */
+	if (!lattice_theme_get_rgb(self, "window_fg_color", &fr, &fg, &fb) ||
+	    !lattice_theme_get_rgb(self, "window_bg_color", &br, &bg, &bb))
+		return NULL;
+	return g_strdup_printf("#%02x%02x%02x", (fr + br) / 2, (fg + bg) / 2, (fb + bb) / 2);
+}
+
+/**
+ * lattice_theme_get_code_colors:
+ * @self: a #LatticeTheme
+ *
+ * Every code token's colour (lattice_theme_get_code_color()), from
+ * %LATTICE_CODE_TOKEN_KEYWORD on in the enum's order, an empty string for
+ * none: what lattice_render_style_set_code_colors() takes.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the colours
+ */
+gchar **
+lattice_theme_get_code_colors(
+	LatticeTheme *self
+){
+	GPtrArray *out = g_ptr_array_new();
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_THEME(self), NULL);
+	for (i = LATTICE_CODE_TOKEN_KEYWORD; i < LATTICE_CODE_TOKEN_COUNT; i++)
+	{
+		gchar *color = lattice_theme_get_code_color(self, i);
+
+		g_ptr_array_add(out, color != NULL ? color : g_strdup(""));
+	}
+	g_ptr_array_add(out, NULL);
+	return (gchar **)g_ptr_array_free(out, FALSE);
+}
+
 /* ── the web frontend's stylesheet ───────────────────────────────────── */
+
+static void web_code_palette(GString *css, LatticeTheme *theme, const gchar *indent);
 
 /*
  * web_palette:
@@ -1150,6 +1242,33 @@ builtin_theme(
 	return NULL;
 }
 
+/*
+ * web_code_palette:
+ *
+ * The code token colours of @theme as custom properties
+ * (`--code-keyword`, `--code-string`, ...: lattice_theme_get_code_color()),
+ * for the stylesheet's `.hl-*` classes (lattice-code-highlight.c).
+ */
+static void
+web_code_palette(
+	GString      *css,
+	LatticeTheme *theme,
+	const gchar  *indent
+){
+	static const gchar * const names[LATTICE_CODE_TOKEN_COUNT] = {
+		NULL, "keyword", "type", "function", "string", "number", "constant", "comment", "preproc"
+	};
+	guint i;
+
+	for (i = LATTICE_CODE_TOKEN_KEYWORD; i < LATTICE_CODE_TOKEN_COUNT; i++)
+	{
+		g_autofree gchar *color = lattice_theme_get_code_color(theme, i);
+
+		if (color != NULL && *color == '#')
+			g_string_append_printf(css, "%s--code-%s: %s;\n", indent, names[i], color);
+	}
+}
+
 /**
  * lattice_theme_get_web_css:
  * @self: a #LatticeTheme
@@ -1196,8 +1315,10 @@ lattice_theme_get_web_css(
 	{
 		g_string_append(css, ":root {\n\tcolor-scheme: light dark;\n");
 		web_palette(css, light, NULL, "\t");
+		web_code_palette(css, light, "\t");
 		g_string_append(css, "}\n@media (prefers-color-scheme: dark) {\n\t:root {\n");
 		web_palette(css, dark, NULL, "\t\t");
+		web_code_palette(css, dark, "\t\t");
 		g_string_append(css, "\t}\n}\n");
 	}
 	else
@@ -1206,6 +1327,7 @@ lattice_theme_get_web_css(
 
 		g_string_append_printf(css, ":root {\n\tcolor-scheme: %s;\n", is_light ? "light" : "dark");
 		web_palette(css, self, is_light ? light : dark, "\t");
+		web_code_palette(css, self, "\t");
 		g_string_append(css, "}\n");
 	}
 
@@ -1219,7 +1341,14 @@ lattice_theme_get_web_css(
 			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", size));
 		g_string_append(css, " }\n");
 	}
-	if (split_font(monospace_font, &mono, &mono_size) && mono != NULL)
-		g_string_append_printf(css, "code, pre, kbd { font-family: \"%s\"; }\n", mono);
+	if (split_font(monospace_font, &mono, &mono_size) && (mono != NULL || mono_size > 0.0))
+	{
+		g_string_append(css, "code, pre, kbd {");
+		if (mono != NULL)
+			g_string_append_printf(css, " font-family: \"%s\";", mono);
+		if (mono_size > 0.0)
+			g_string_append_printf(css, " font-size: %spt;", g_ascii_formatd(number, sizeof number, "%g", mono_size));
+		g_string_append(css, " }\n");
+	}
 	return g_string_free(css, FALSE);
 }

@@ -36,6 +36,7 @@
 #include "sticker/lattice-sticker-store.h"
 #include "core/lattice-app.h"
 #include "render/lattice-rich-text.h"
+#include "render/lattice-render-style.h"
 #include "render/lattice-html-sanitizer.h"
 #include "render/lattice-markdown.h"
 #include "render/lattice-text.h"

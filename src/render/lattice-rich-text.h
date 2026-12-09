@@ -73,6 +73,40 @@ GType
 lattice_text_style_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_TEXT_STYLE (lattice_text_style_get_type ())
 
+/**
+ * LatticeCodeToken:
+ * @LATTICE_CODE_TOKEN_NONE: plain text, or no code
+ * @LATTICE_CODE_TOKEN_KEYWORD: a keyword (also a key in JSON/YAML, a tag name in HTML)
+ * @LATTICE_CODE_TOKEN_TYPE: a type name
+ * @LATTICE_CODE_TOKEN_FUNCTION: a function (a name before "(")
+ * @LATTICE_CODE_TOKEN_STRING: a string literal (added lines in a diff)
+ * @LATTICE_CODE_TOKEN_NUMBER: a number
+ * @LATTICE_CODE_TOKEN_CONSTANT: a constant, a $variable (removed lines in a diff)
+ * @LATTICE_CODE_TOKEN_COMMENT: a comment
+ * @LATTICE_CODE_TOKEN_PREPROC: a preprocessor line, a decorator, a diff hunk header
+ * @LATTICE_CODE_TOKEN_COUNT: the number of kinds (not a kind)
+ *
+ * What a piece of a highlighted code block is (a fenced block that names
+ * its language).  Append-only.
+ */
+typedef enum
+{
+	LATTICE_CODE_TOKEN_NONE,
+	LATTICE_CODE_TOKEN_KEYWORD,
+	LATTICE_CODE_TOKEN_TYPE,
+	LATTICE_CODE_TOKEN_FUNCTION,
+	LATTICE_CODE_TOKEN_STRING,
+	LATTICE_CODE_TOKEN_NUMBER,
+	LATTICE_CODE_TOKEN_CONSTANT,
+	LATTICE_CODE_TOKEN_COMMENT,
+	LATTICE_CODE_TOKEN_PREPROC,
+	LATTICE_CODE_TOKEN_COUNT
+} LatticeCodeToken;
+
+GType
+lattice_code_token_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_CODE_TOKEN (lattice_code_token_get_type ())
+
 /* ── LatticeTextSpan ─────────────────────────────────────────────────── */
 
 #define LATTICE_TYPE_TEXT_SPAN (lattice_text_span_get_type ())
@@ -116,6 +150,11 @@ lattice_text_span_get_background(
 
 const gchar *
 lattice_text_span_get_link(
+	LatticeTextSpan *self
+);
+
+LatticeCodeToken
+lattice_text_span_get_token(
 	LatticeTextSpan *self
 );
 

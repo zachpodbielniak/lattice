@@ -25,8 +25,13 @@ render(
 	{
 		g_autoptr(LatticeRichText) rt = lattice_html_sanitize(html, -1, NULL);
 
-		/* the sanitizer keeps everything the renderer produces */
-		g_assert_cmpstr(lattice_rich_text_get_html(rt), ==, html);
+		/* the sanitizer keeps everything the renderer produces; it adds
+		 * only the highlight spans of a code block that names its
+		 * language (lattice-code-highlight.c) */
+		g_autoptr(GRegex) spans = g_regex_new("<span class=\"hl-[a-z]+\">|</span>", 0, 0, NULL);
+		g_autofree gchar *shown = g_regex_replace_literal(spans, lattice_rich_text_get_html(rt), -1, 0, "", 0, NULL);
+
+		g_assert_cmpstr(shown, ==, html);
 	}
 	g_free(body);
 	return html;

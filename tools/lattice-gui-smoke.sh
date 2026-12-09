@@ -288,6 +288,21 @@ EDITOR
 		exit 1
 	fi
 	grep -E '^gui-smoke: (group headers|Matrix HQ|footer|after the drops)' "${groups_log}"
+
+	# zoom: Ctrl+= twice is 120 %: text, icons and avatars scale with it
+	local zoom_log="${build}/gui-smoke-zoom.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_ZOOM=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-zoom.png")" \
+		"${build}/lattice" --demo --backend gtk > "${zoom_log}" 2>&1 || { tail -20 "${zoom_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: zoom 120 %, text at 1.20 times the desktop'"'"'s, room avatars 48 px$' "${zoom_log}"
+	then
+		grep '^gui-smoke:' "${zoom_log}" >&2
+		echo 'gui-smoke: Ctrl+= does not zoom the window' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: zoom' "${zoom_log}"
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 

@@ -69,6 +69,50 @@ style_to_curses(
 	}
 }
 
+/*
+ * token_to_curses:
+ *
+ * A highlighted code block's token in the theme's pairs (the same roles
+ * the theme gives them in GTK: lattice_theme_get_code_color()): keywords
+ * and preprocessor lines the accent, types the warning colour, functions
+ * the link colour, strings the success colour, numbers and constants the
+ * error colour, comments dim and italic.
+ */
+static void
+token_to_curses(
+	LatticeCodeToken  token,
+	attr_t           *attr,
+	gshort           *pair
+){
+	switch (token)
+	{
+	case LATTICE_CODE_TOKEN_KEYWORD:
+	case LATTICE_CODE_TOKEN_PREPROC:
+		*pair = PAIR_ACCENT;
+		break;
+	case LATTICE_CODE_TOKEN_TYPE:
+		*pair = PAIR_WARNING;
+		break;
+	case LATTICE_CODE_TOKEN_FUNCTION:
+		*pair = PAIR_LINK;
+		break;
+	case LATTICE_CODE_TOKEN_STRING:
+		*pair = PAIR_SUCCESS;
+		break;
+	case LATTICE_CODE_TOKEN_NUMBER:
+	case LATTICE_CODE_TOKEN_CONSTANT:
+		*pair = PAIR_ERROR;
+		break;
+	case LATTICE_CODE_TOKEN_COMMENT:
+		*attr |= A_DIM | A_ITALIC;
+		break;
+	case LATTICE_CODE_TOKEN_NONE:
+	case LATTICE_CODE_TOKEN_COUNT:
+	default:
+		break;
+	}
+}
+
 static void
 add_seg(
 	GPtrArray   *segs,
@@ -148,6 +192,7 @@ rich_segs(
 			continue;
 		add_seg(segs, text + pos, start - pos, base_attr, base_pair);
 		style_to_curses(lattice_text_span_get_style(span), &attr, &pair);
+		token_to_curses(lattice_text_span_get_token(span), &attr, &pair);
 		if ((lattice_text_span_get_style(span) & LATTICE_TEXT_STYLE_SPOILER) != 0)
 			add_spoiler(segs, text + start, end - start, attr, pair);
 		else

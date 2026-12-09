@@ -522,6 +522,16 @@ rooms_report(
 ){
 	GtkAdjustment *adj;
 
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
+	{
+		gint dpi = 0;
+		gchar ratio[G_ASCII_DTOSTR_BUF_SIZE];
+
+		g_object_get(gtk_settings_get_default(), "gtk-xft-dpi", &dpi, NULL);
+		g_print("gui-smoke: zoom %d %%, text at %s times the desktop's, room avatars %d px\n", self->zoom,
+		        g_ascii_formatd(ratio, sizeof ratio, "%.2f", (gdouble)dpi / self->base_dpi),
+		        lattice_gtk_zoom_px(self, 40));
+	}
 	/* the headers the list draws, and what a room's menu offers */
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
 	{
@@ -955,6 +965,8 @@ on_activate(
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "app.preferences", prefs_accels);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "window.close", quit_accels);
+	/* Ctrl+= / Ctrl+- / Ctrl+0 (lattice-gtk-zoom.c) */
+	lattice_gtk_zoom_init(self);
 
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
 	gtk_window_set_title(GTK_WINDOW(self->window), "lattice");
@@ -1027,6 +1039,7 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.font", G_CALLBACK(on_font_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.monospace_font", G_CALLBACK(on_font_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.chat_width", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.chat_fill", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
@@ -1102,6 +1115,12 @@ on_activate(
 			g_timeout_add(100, rooms_stream_in, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
 			smoke_groups(self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
+		{
+			/* Ctrl+= twice, through the actions the keys are bound to */
+			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);
+			g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), "zoom-in", NULL);
+		}
 		/* a call needs a moment more: connecting, then the first frames */
 		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL ? 2500 : 1500, screenshot_tick, self);
 	}
@@ -1211,6 +1230,7 @@ lattice_gtk_backend_finalize(
 
 	self = LATTICE_GTK_BACKEND(object);
 	g_clear_object(&self->structure_css);
+	g_clear_object(&self->zoom_css);
 	g_clear_object(&self->palette_css);
 	g_clear_object(&self->user_css);
 	G_OBJECT_CLASS(lattice_gtk_backend_parent_class)->finalize(object);

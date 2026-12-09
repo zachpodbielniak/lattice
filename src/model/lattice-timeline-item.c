@@ -190,6 +190,7 @@ struct _LatticeTimelineItem
 	LatticeTimelineItemKind  kind;
 	gchar                   *body;
 	gboolean                 has_html;
+	gchar                   *formatted_source; /* the formatted_body rendered (for lattice_timeline_item_rerender()) */
 	LatticeRichText         *rich;
 	gboolean                 is_own;
 	gboolean                 run_start;
@@ -292,6 +293,7 @@ lattice_timeline_item_finalize(
 	g_free(self->media_mimetype);
 	g_free(self->media_blurhash);
 	g_free(self->media_filename);
+	g_free(self->formatted_source);
 	g_free(self->send_error);
 	g_free(self->verification_detail);
 	g_clear_object(&self->location);
@@ -704,9 +706,13 @@ render_content(
 	const gchar         *formatted_body,
 	const gchar         *mono
 ){
+	gchar *source = g_strdup(formatted_body);  /* @formatted_body may be the field itself */
+
 	g_clear_object(&self->rich);
 	g_free(self->body);
 	self->body = (body != NULL) ? g_utf8_make_valid(body, -1) : NULL;
+	g_free(self->formatted_source);
+	self->formatted_source = source;
 	self->has_html = (formatted_body != NULL);
 	if (formatted_body != NULL)
 		self->rich = lattice_html_sanitize(formatted_body, -1, mono);
@@ -1781,4 +1787,30 @@ lattice_timeline_item_is_virtual(
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), FALSE);
 	return self->kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER ||
 	       self->kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER;
+}
+
+/*
+ * lattice_timeline_item_rerender:
+ *
+ * Renders the content again from what it was rendered from (the body and
+ * the original formatted_body), with @mono as the code font and the
+ * current LatticeRenderStyle (code colours): after the theme or the code
+ * font changed.  Redacted and virtual rows have nothing to render.
+ */
+void
+lattice_timeline_item_rerender(
+	LatticeTimelineItem *self,
+	const gchar         *mono
+){
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *formatted = NULL;
+
+	g_return_if_fail(LATTICE_IS_TIMELINE_ITEM(self));
+	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED || self->kind == LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER ||
+	    self->kind == LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER || self->rich == NULL)
+		return;
+	body = g_strdup(self->body);
+	formatted = g_strdup(self->formatted_source);
+	render_content(self, body, formatted, mono);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
 }
