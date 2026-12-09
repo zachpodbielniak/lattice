@@ -23,6 +23,8 @@ G_BEGIN_DECLS
  * @LATTICE_CANDIDATE_DIRECTORY: a directory (value: its path with a
  *   trailing '/'): RET and TAB descend into it
  * @LATTICE_CANDIDATE_COMMAND: a command (value: its name)
+ * @LATTICE_CANDIDATE_MESSAGE: a message found by search (value: its room
+ *   id, event id and time in milliseconds, one per line); RET jumps to it
  *
  * What a candidate stands for, for its icon or colour.
  */
@@ -32,7 +34,8 @@ typedef enum
 	LATTICE_CANDIDATE_ROOM,
 	LATTICE_CANDIDATE_FILE,
 	LATTICE_CANDIDATE_DIRECTORY,
-	LATTICE_CANDIDATE_COMMAND
+	LATTICE_CANDIDATE_COMMAND,
+	LATTICE_CANDIDATE_MESSAGE
 } LatticeCandidateKind;
 
 GType
@@ -160,6 +163,11 @@ lattice_minibuffer_read(
 	LatticePromptDone   done,
 	gpointer            done_data,
 	GDestroyNotify      done_destroy
+);
+
+void
+lattice_minibuffer_refresh(
+	LatticeMinibuffer *self
 );
 
 void

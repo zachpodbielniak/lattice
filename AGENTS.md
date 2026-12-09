@@ -11,6 +11,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 - All Matrix protocol and all cryptography go through matrix-glib (`deps/matrix-glib`) and its `MatrixCryptoProvider`. lattice never hand-rolls crypto, never speaks the client-server API itself and never parses Olm/Megolm payloads. If lattice needs something matrix-glib cannot do, the change lands in matrix-glib first (see Versioning).
 - The one local primitive outside matrix-glib is the app lock's verifier: `PKCS5_PBKDF2_HMAC()` (SHA-512), `RAND_bytes()` and `CRYPTO_memcmp()` from OpenSSL's libcrypto (a liblattice dependency for this only), never anything on the wire.
 - Only `src/` (liblattice) may use matrix-glib. `clients/` never includes a matrix-glib header and never calls `matrix_*` (see Library first).
+- Only `src/query/` uses liblql (LQL, search). It is linked privately: `clients/` and public headers never include `lql.h` or call `lql_*`, and a query environment never registers a file, program, git or network provider (docs/search/privacy-security.org).
 - matrix-glib's own rules apply unchanged inside lattice: TLS verification is never disabled, plain `http://` only for loopback homeservers and only when `matrix.allow_insecure_loopback` is on, secrets wiped with `matrix_secure_*`, constant-time comparison of secret-derived values.
 
 ### Secrets

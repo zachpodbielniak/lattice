@@ -117,6 +117,12 @@ lattice_account_manager_unlock_finish(
 );
 
 void
+lattice_account_manager_set_offline(
+	LatticeAccountManager *self,
+	gboolean               offline
+);
+
+void
 lattice_account_manager_load_async(
 	LatticeAccountManager *self,
 	GCancellable          *cancellable,

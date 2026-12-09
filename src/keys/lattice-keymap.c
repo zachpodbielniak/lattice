@@ -275,6 +275,8 @@ static const struct
 	{ "t t", "next-theme" },       { "t z", "zoom-reset" },
 	{ "r i", "room-info" },        { "r s", "room-settings" },   { "r r", "mark-all-read" },
 	{ "r t", "threads" },          { "o p", "preferences" },     { "h b", "describe-bindings" },
+	{ "s s", "search-room" },      { "s S", "search-all" },      { "s q", "query" },
+	{ "s f", "find-attachments" }, { "s h", "saved-queries" },   { "s p", "query-history" },
 	{ "q q", "quit" },
 };
 
@@ -284,7 +286,7 @@ static const struct
 	const gchar *label;
 } doom_leader_labels[] = {
 	{ "b", "+room" }, { "f", "+file" }, { "w", "+window" }, { "t", "+toggle" }, { "r", "+room-info" },
-	{ "o", "+open" }, { "h", "+help" }, { "q", "+quit" },
+	{ "o", "+open" }, { "h", "+help" }, { "q", "+quit" }, { "s", "+search" },
 };
 
 /* Emacs's chords: doom and emacs. */
@@ -302,6 +304,8 @@ static const struct
 	{ "C-c C-r", "reply-last" },      { "C-c C-e", "edit-last" },     { "C-c C-t", "threads" },
 	{ "C-c C-m", "mark-all-read" },   { "C-c C-i", "room-info" },     { "C-c '", "edit-in-editor" },
 	{ "C-h b", "describe-bindings" }, { "C-g", "keyboard-quit" },   { "M-w", "copy-selection" },
+	{ "C-c s", "search-room" },       { "C-c S", "search-all" },      { "C-c q", "query" },
+	{ "C-c f", "find-attachments" },
 };
 
 static const struct
@@ -322,7 +326,14 @@ load_profile(
 	g_ptr_array_set_size(self->profile_bindings, 0);
 	g_hash_table_remove_all(self->labels);
 	if (self->profile == LATTICE_KEYMAP_PROFILE_VIM)
+	{
+		/* vim has no chords: search is ? (every room) and g / (this
+		 * room); / filters the room list as before */
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "?", "search-all");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g /", "search-room");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g q", "query");
 		return;
+	}
 	for (i = 0; i < G_N_ELEMENTS(emacs_chords); i++)
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_GLOBAL, emacs_chords[i].sequence, emacs_chords[i].command);
 	for (i = 0; i < G_N_ELEMENTS(emacs_labels); i++)

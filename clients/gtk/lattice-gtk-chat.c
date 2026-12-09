@@ -282,6 +282,9 @@ on_room_command(
 	self = user_data;
 	if (lattice_gtk_call_command(self, lattice_chat_controller_get_room_id(controller), command, argument))
 		return TRUE;
+	/* /search, /searchall, /find, /query: the search commands */
+	if (self->commands != NULL && lattice_commands_run_slash(self->commands, command, argument))
+		return TRUE;
 	if (g_strcmp0(command, "sticker") == 0 && self->chat != NULL)
 	{
 		lattice_gtk_emote_sticker_command(self->chat, argument);

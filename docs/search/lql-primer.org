@@ -1,0 +1,217 @@
+#+title: LQL primer
+#+description: The libre query language from zero, taught with lattice's own data: pipelines, sources, filter, fields, sort and limit, summarize, time, text, NULL, charts and reading errors
+#+authors: Zach Podbielniak
+#+categories: lattice docs search lql
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+LQL (the libre query language, =deps/libre-query-language=) is a pipeline language. The first stage names where the rows come from, and each =|= hands the rows to the next stage, which keeps, changes, sorts or counts them:
+
+#+begin_src lql :expect rows
+messages | filter sender == user("alice") | sort ts DESC | limit 5
+#+end_src
+
+Read it left to right: take every message, keep Alice's, newest first, the first five. This page teaches the parts you need for chat history. The full language, with every command and function, is documented in liblql's own docs (=deps/libre-query-language/docs/=, start with =language/syntax.org= and =commands/00_index.org=).
+
+Every example here runs on =lattice --demo=, in the query pane (=C-c q=) or with =lattice --demo -q '...'=.
+
+* Sources
+
+A pipeline starts with a source. lattice has four ([[file:sources.org][all their columns]]):
+
+#+begin_src lql :expect rows
+messages
+#+end_src
+
+#+begin_src lql :expect rows
+attachments
+#+end_src
+
+#+begin_src lql :expect rows
+rooms
+#+end_src
+
+#+begin_src lql :expect rows
+members
+#+end_src
+
+=fetch messages= is the same as =messages=. =data {name: "x", n: 1}= makes rows by hand, which is handy for trying a function:
+
+#+begin_src lql :expect rows
+data {} | fields me = me(), alice = user("alice")
+#+end_src
+
+* filter: keep some rows
+
+=filter CONDITION= keeps the rows where the condition is TRUE. Conditions compare fields with values using ~==~, ~!=~, ~<~, ~<=~, ~>~ and ~>=~, and combine with =and=, =or= and =not=:
+
+#+begin_src lql :expect rows
+messages | filter room == "Lattice Dev" and sender != me()
+#+end_src
+
+=in= tests a list:
+
+#+begin_src lql :expect rows
+attachments | filter kind in ["image", "video"]
+#+end_src
+
+Strings are in double quotes. Booleans are =TRUE= and =FALSE= in capitals: a lowercase =true= is read as a field named "true", which does not exist (so it is NULL). A boolean field can stand alone as a condition:
+
+#+begin_src lql :expect rows
+messages | filter edited
+#+end_src
+
+=filter_out= drops the rows where the condition is TRUE:
+
+#+begin_src lql :expect rows
+messages | filter_out sender == "@ci-bot:lattice.demo"
+#+end_src
+
+* fields: choose and compute columns
+
+=fields= keeps the columns you list, in that order. =NAME = EXPRESSION= computes a new one:
+
+#+begin_src lql :expect rows
+attachments | fields filename, kind, kib = size / 1024
+#+end_src
+
+=fields_add= adds columns and keeps the rest, =fields_remove= drops some, and =fields_rename= renames them.
+
+* sort and limit
+
+=sort= orders the rows by one or more keys (=ASC= is the default, =DESC= reverses), and =limit= keeps the first rows:
+
+#+begin_src lql :expect rows
+attachments | sort size DESC | limit 3 | fields filename, size
+#+end_src
+
+The message sources start newest first, so =messages | limit 10= gives the ten newest without a sort.
+
+* summarize: count and group
+
+=summarize= turns many rows into a few. =by:= sets the groups, and aggregates compute one value per group:
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {room} | sort n DESC
+#+end_src
+
+Several aggregates can be computed at once. The ones you will use most are =count()=, =count_distinct(x)=, =sum(x)=, =avg(x)=, =min(x)=, =max(x)=, =first(x)= and =last(x)=:
+
+#+begin_src lql :expect rows
+messages | summarize messages = count(), people = count_distinct(sender), first = min(ts), last = max(ts), by: {room}
+#+end_src
+
+Without =by:= you get one row for everything:
+
+#+begin_src lql :expect rows
+attachments | summarize files = count(), bytes = sum(size)
+#+end_src
+
+* Time
+
+=ts= is a timestamp, shown in your local time. =ago(DURATION)= is a time in the past. Durations are written as numbers with a unit: =90m=, =12h=, =7d=.
+
+#+begin_src lql :expect rows
+messages | filter ts > ago(30d) | summarize n = count(), by: {room}
+#+end_src
+
+=between(ts, a, b)= includes both ends. =bin(ts, 1h)= rounds down to buckets, for counting per hour or per day (buckets are in UTC). =hour(ts)=, =day_of_week(ts)= and =start_of_day(ts)= pick parts of a time:
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {hour = hour(ts)} | sort hour
+#+end_src
+
+#+begin_src lql
+messages | filter between(ts, ago(2d), ago(1d)) | fields ts, room, body
+#+end_src
+
+* Text
+
+=contains(text, part)= is case-sensitive. Pass =TRUE= as a third argument to ignore case:
+
+#+begin_src lql :expect rows
+messages | filter contains(body, "build", TRUE)
+#+end_src
+
+The =text= column joins the body and the attachment's file name, so one search finds both:
+
+#+begin_src lql :expect rows
+messages | filter contains(text, "dusk", TRUE) | fields body, filename
+#+end_src
+
+=starts_with=, =ends_with=, =lower=, =upper=, =trim=, =split=, =replace= and =length= work as their names say. Regular expressions use =matches_regex=, =extract_regex= and =replace_regex= (PCRE; =(?i)= ignores case):
+
+#+begin_src lql :expect rows
+messages | filter matches_regex(body, "(?i)\\bhik(e|ing)\\b") | fields room, body
+#+end_src
+
+=urls(text)= lists the links in a text. It returns an array; =expand= gives each item a row of its own:
+
+#+begin_src lql :expect rows
+messages | fields room, url = urls(body) | expand url | filter is_not_null(url)
+#+end_src
+
+* NULL
+
+A missing value is NULL: a text message has no =mimetype=, and a message outside a thread has no =thread=. Comparisons with NULL are neither TRUE nor FALSE, so =filter mimetype != "image/png"= drops the text messages too, and =filter thread != NULL= keeps nothing. Use =is_null= and =is_not_null=, or =coalesce= to give a default:
+
+#+begin_src lql :expect rows
+messages | filter is_null(mimetype) | summarize text_messages = count()
+#+end_src
+
+#+begin_src lql :expect rows
+messages | fields room, kind = coalesce(kind, "text") | summarize n = count(), by: {kind}
+#+end_src
+
+Aggregates skip NULL: =count(size)= counts only the rows that have a size, while =count()= counts every row.
+
+* Joining: lookup
+
+=lookup (PIPELINE), on: FIELD= adds the columns of the first matching row of another pipeline, prefixed =lookup_=. Here every direct chat gets its number of attachments:
+
+#+begin_src lql :expect rows
+rooms | filter dm | fields name, room_id | lookup (attachments | summarize files = count(), by: {room_id}), on: room_id | fields name, files = coalesce(lookup_files, 0)
+#+end_src
+
+* Charts
+
+=chart KIND, x: FIELD, y: FIELD= must be the last stage. It says how to draw the result. The query pane draws it in GTK and as text bars in the terminal, and =lattice -q ... -f chart= prints the text bars:
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {sender_name} | sort n DESC | limit 8 | chart hbar, x: sender_name, y: n
+#+end_src
+
+The kinds are =bar=, =hbar=, =line=, =area=, =stacked_bar=, =scatter=, =histogram=, =heatmap=, =sparkline= and =box=. lattice draws them all as bars of the first =y= column.
+
+* Reading errors
+
+An error names the problem and points at it with a caret:
+
+#+begin_src text
+1:12: filter takes 1 argument, not 0
+  messages | filter
+             ^
+#+end_src
+
+Two errors are common. One is an unknown field (a typo, or a column the source does not have: =describe= lists them). The other is a lowercase =true= or =null= (write =TRUE=, and use =is_null()=):
+
+#+begin_src lql :expect error
+messages | filter
+#+end_src
+
+#+begin_src lql :expect error
+messages | frobnicate
+#+end_src
+
+=describe= shows the columns at any point of a pipeline, with their types and how many values are NULL:
+
+#+begin_src lql :expect rows
+attachments | describe
+#+end_src
+
+* Going further
+
+liblql has much more than this page covers: =window= (running totals, =lag=, =rank=), =series= (fill the gaps in a time series), =forecast=, =anomalies=, =changepoints=, =parse= (regular expressions with named groups), =diff=, =append= and =dedup=. The [[file:cookbook.org][cookbook]] uses some of them on chat history. Their reference is in =deps/libre-query-language/docs/commands/=.

@@ -161,6 +161,7 @@ liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.0 (shared, $ORIGIN)
         │                               │        ├── orm-glib (static inside matrix-glib; built from lattice's deps/orm-glib)
         │                               │        └── vodozemac shim (static inside matrix-glib)
         │                               ├── libyaml-glib-1.0.a (static, --exclude-libs: private)
+        │                               ├── liblql-1.0.a (static, --exclude-libs: private; LQL for search)
         │                               ├── libtallow-suet-1.0.a + libtallow-rt-1.0.a (SUET=1; the runtime whole and exported)
         │                               ├── luajit-5.1 (LUA=1), libarchive (ARCHIVE=1), gdk-pixbuf-2.0 (PIXBUF=1), libffi, girepository-2.0 (SUET=1)
         │                               └── glib-2.0, gobject-2.0, gio-2.0, gmodule-2.0, json-glib-1.0,
@@ -183,16 +184,45 @@ For the same reason there is exactly one orm-glib: matrix-glib is built with =OR
 
 yaml-glib is an implementation detail of =LatticeConfig= (the comment-capturing parser and generator that make write-back possible). No yaml-glib type appears in the public API. It is linked statically with =-Wl,--exclude-libs,libyaml-glib-1.0.a=, so its symbols are not exported from liblattice: a consumer that links its own yaml-glib gets its own copy without clashes, and nothing outside can interpose on the parser.
 
+** Why liblql is private
+
+liblql (=deps/libre-query-language=, LQL) runs search queries. Like yaml-glib it is an implementation detail: it is linked into liblattice with =--exclude-libs=, no public header names an =Lql= type (=make layering-check= fails if one does, and if a frontend includes =lql.h= or calls =lql_*=), and frontends see only =LatticeQueryEngine=, =LatticeQueryResult= and =LatticeQueryPane=. Only its library is built (the =static= goal): its programs' dependencies are not needed.
+
 ** Submodules
 
 | Submodule | Pinned at | Built | Role |
 |-----------+-----------+-------+------|
-| =deps/matrix-glib= | =v0.3.4= | =make deps=, shared | protocol and E2EE |
+| =deps/matrix-glib= | =v0.11.0= | =make deps=, shared | protocol and E2EE |
 | =deps/orm-glib= | =v0.2.2= | by matrix-glib | SQLCipher store |
 | =deps/yaml-glib= | an untagged master commit | =make deps=, static | config parsing with comments |
+| =deps/libre-query-language= | =v0.24.0= | =make deps= (=static=), static | LQL: the search query language |
 | =deps/tallow= | =v0.37.0= | =make deps= (=SUET=1=), static: runtime and VM | Tallow plugins on suet |
 
 Dependencies are always built release with sanitizers off (=DEP_MAKEFLAGS=), even in a =DEBUG=1 ASAN=1= build of lattice. Pins change only deliberately; see [[file:../development/release.org][release.org]].
+
+* Search: the query layer
+
+#+begin_example
+sync / pagination / decryption           ← matrix-glib MatrixTimeline
+        │  matrix_client_index_event()
+        ▼
+event index (SQLCipher, per account)     ← matrix-glib MatrixStore: index_event / query_index
+        │  matrix_client_query_events(MatrixEventQuery)
+        ▼
+LatticeQueryContext (src/query/lattice-query-data.c): every signed-in account's rooms, members, index (or the demo)
+        │
+        ▼
+sources: messages, attachments, rooms, members   (src/query/lattice-query-sources.c; pushdown → MatrixEventQuery)
+        │
+        ▼
+LatticeQueryEngine (LqlEnvironment per run, limits)  → LatticeQueryResult (display cells, jump targets, chart)
+        │                                              ▲
+        ├── LatticeCommands: search-room / search-all → minibuffer candidates → ::open-event → lattice_app_reveal_event_async()
+        ├── LatticeQueryPane (shared state) → GTK dialog / terminal overlay
+        └── lattice --query (accounts opened read-only, no network)
+#+end_example
+
+The account side (=src/account/lattice-account.c=) turns indexing on from =search.*=, walks stored history once the first sync runs, backfills =search.backfill_days=, and rebuilds after a switch was turned off. The user documentation is [[file:../search/index.org][docs/search]].
 
 * Public API
 

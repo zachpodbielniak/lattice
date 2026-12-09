@@ -1,0 +1,62 @@
+#+title: Search: troubleshooting
+#+description: Why a search finds nothing or too little, why it is slow, and the common errors (unknown field, TRUE and NULL, the row cap, timeouts) with their fixes
+#+authors: Zach Podbielniak
+#+categories: lattice docs search
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* A message I know exists is not found
+
+1. *Was it ever on this device?* The index holds what this device has seen, plus stored history and what was backfilled. Scroll up in the room until the message shows, or run =M-x backfill-room= (30 days, or give a number), then search again. =search.backfill_days= does it for every room at start-up ([[file:indexing.org][indexing]]).
+2. *Is it encrypted and undecryptable?* A message that cannot be decrypted (the key never arrived) has no text to index. It gets its row when the key arrives. Check the room's "unable to decrypt" messages, and restore from key backup in Security & Privacy.
+3. *Is encrypted search off?* With =search.index_encrypted: false=, encrypted rooms are not searchable.
+4. *Did the words match?* Every word must occur. =-word= excludes. Text matching ignores case, but =contains(body, "Build")= in LQL does not, unless you pass =TRUE=:
+   #+begin_src lql :expect rows
+   messages | filter contains(body, "build", TRUE)
+   #+end_src
+5. *Was it cut short?* Quick search lists the newest 200 matches, and a query reads the newest =search.max_rows= messages. Narrow the search (a room, a sender, =since:=) or use the query pane.
+6. *Still missing?* =M-x reindex-room= rebuilds the room's index from the store.
+
+* "unknown field"
+
+The column does not exist at that point of the pipeline: a typo, or a column a source does not have (=rooms= has =name=, not =room=), or one a =fields= or =summarize= before it dropped. =describe= lists what is there:
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {room} | describe
+#+end_src
+
+* A condition matches nothing
+
+- *Lowercase =true=, =false= or =null=* are field names, not values, so they are NULL. Write =TRUE= and =FALSE=, and use =is_null(x)= / =is_not_null(x)= instead of comparing with NULL:
+  #+begin_src lql :expect rows
+  messages | filter is_not_null(reply_to)
+  #+end_src
+- *Comparisons with a missing value* are neither TRUE nor FALSE, so =filter mimetype != "image/png"= drops every text message. Add =or is_null(mimetype)= if you want them.
+- *=user()= or =room_id()= found nobody*: they return NULL. Try the user id or the exact room name, or check:
+  #+begin_src lql :expect rows
+  data {} | fields u = user("alice"), r = room_id("Lattice Dev")
+  #+end_src
+
+* "read only the newest N messages"
+
+A source reached =search.max_rows=. The answer covers only the newest messages, so counts and summaries are too low. Add a filter the index answers directly: a room (=room ==, =room_id ==), a sender, a time (=ts > ago(90d)=), a kind or a MIME type ([[file:sources.org][fast queries]]). Or raise =search.max_rows=.
+
+* A query is slow, or "time limit"
+
+- Put the filters the index answers *right after* the source. A =sort=, =fields= or =summarize= before them means every message is read first.
+- Prefer =contains(text, "x", TRUE)= to a regular expression when a word is enough: the index narrows =contains= before LQL checks it.
+- =lookup= runs its inner pipeline once. Filter that pipeline too.
+- =search.timeout_ms= (5 seconds) stops a query that runs longer. Raise it for big summaries over years of history.
+
+* The query pane says "the query draws no chart"
+
+That message comes from =lattice -q ... -f chart=. Only a result whose last stage is =chart= has a chart. End the query with =| chart bar, x: COLUMN, y: COLUMN=, and make sure =y= is a number column.
+
+* An error points at the wrong place
+
+liblql points at where it stopped understanding, which is often just after the real mistake: an unclosed quote or bracket, or a missing comma between =summarize= aggregates. Look left of the caret.
+
+#+begin_src lql :expect error
+messages | summarize n = count() total = sum(size)
+#+end_src

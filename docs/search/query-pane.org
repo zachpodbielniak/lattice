@@ -1,0 +1,106 @@
+#+title: The query pane
+#+description: Writing and running LQL in lattice: the GTK pane and the terminal pane, their keys, history, saved queries, completion, highlighting, charts, copying and jumping to results
+#+authors: Zach Podbielniak
+#+categories: lattice docs search
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+The query pane is where queries are written, run and read. It opens with =C-c q= (=SPC s q=, =g q= in vim, =M-x query=, =/query [LQL]=), with a saved query (=SPC s h=, =M-x saved-queries=), with a past one (=SPC s p=, =M-x query-history=), or when RET is pressed on a search whose rows are not messages.
+
+Both frontends draw the same state (=LatticeQueryPane= in liblattice). That state holds the text, whether a query runs, the result or the error, the selected row and the history. Typing words instead of LQL works too: they are a quick search ([[file:quick-search.org][quick search]]).
+
+* GTK
+
+#+caption: The query pane in GTK: the editor, the status line, the chart and the table
+[[file:../screenshots/gtk-query.png]]
+
+From top to bottom:
+
+- The *editor*: monospace and coloured as LQL while you type (commands and sources in bold, functions in italics, strings, numbers and durations in colour, errors underlined).
+- The *status line*: =7 rows · 2 ms=, "running… (C-g stops)", or the first line of an error.
+- The *error*, when there is one: liblql's message, with the query and a caret under the problem.
+- The *chart*, when the query ends in =chart=: bars of the first =y= column against =x=, labelled when there is room.
+- The *table*: one column per result column, resizable and reorderable. Long cells are cut and show in full as a tooltip.
+
+| Key                   | Where    | Does                                                         |
+|-----------------------+----------+--------------------------------------------------------------|
+| RET                   | editor   | runs the query                                               |
+| Shift+RET             | editor   | a new line in the query                                      |
+| Tab                   | editor   | completes what is at the cursor (commands, columns, functions) |
+| Alt+p / Alt+n         | editor   | the previous / next query in the history                     |
+| Ctrl+S                | editor   | saves the query under a name (=search.saved=)                |
+| Ctrl+G                | editor   | stops a running query                                        |
+| Down                  | editor   | moves to the table                                           |
+| RET, double click     | table    | jumps to the message (closes the pane)                       |
+| Ctrl+C, y             | table    | copies the row, tab-separated                                |
+| Esc                   | anywhere | closes the pane                                              |
+
+* The terminal
+
+#+begin_example
+   Query
+   messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar, x: sender_name, y: n_
+   8 rows · 1 ms
+
+   Alice Chen          │███████████████████████████████████████████████████████████████████████████ 10
+   Bob Martin          │██████████████████████████████████████ 5
+   CI Bot              │██████████████████████████████████████ 5
+   You                 │██████████████████████████████████████ 5
+   Carol Diaz          │██████████████████████████████ 4
+   Eve Novak           │███████████████████████ 3
+   Dana Kim            │███████████████ 2
+   @alice:lattice.demo │███████ 1
+
+   sender_name          n
+   Alice Chen           10
+   Bob Martin           5
+   ...
+   Enter run/jump · ↑↓ select · ^P/^N history · Tab complete · ^S save · ^G stop · Esc close
+#+end_example
+
+The same pane as an overlay. The query is one line, coloured as LQL, and its end shows when it is longer than the screen. The chart is drawn as text bars, and the table under it scrolls with the selection. The full capture is [[file:../screenshots/tui-query.txt][tui-query.txt]].
+
+| Key                 | Does                                                                         |
+|---------------------+------------------------------------------------------------------------------|
+| typing, Backspace   | edits the query                                                              |
+| Enter               | runs the query; when the table shows this very query's result, jumps to the selected message instead |
+| Up / Down, PgUp / PgDn | selects a row                                                             |
+| Ctrl+P / Ctrl+N (Alt+P / Alt+N) | the previous / next query in the history                         |
+| Tab                 | completes at the end of the query                                            |
+| Ctrl+S              | asks for a name, then saves (=search.saved=)                                 |
+| Ctrl+G              | stops a running query                                                        |
+| Esc                 | closes the pane                                                              |
+
+A jump opens the room with the message at the top of the timeline, marked with a bar in the margin until you scroll. End returns to the newest message.
+
+* History
+
+Every query that runs is remembered, newest first, up to 100. A query run again moves to the top. The history is kept in =$XDG_STATE_HOME/lattice/query-history= (0600, one query per line). =M-x query-history= lists it. Delete the file to forget it.
+
+* Saved queries
+
+=Ctrl+S= in the pane saves the query in =search.saved= in your config file, as =NAME = QUERY=. Your config's comments are kept, and an existing name is replaced. You can edit the list by hand too:
+
+#+begin_src yaml
+search:
+  saved:
+    - "photos from alice = attachments | filter sender == user(\"alice\") and kind == \"image\""
+    - "busiest rooms = messages | filter ts > ago(7d) | summarize n = count(), by: {room} | sort n DESC"
+#+end_src
+
+=SPC s h= (=M-x saved-queries=) lists them by name, with the query beside it. Choosing one opens the pane and runs it. The saved queries run here too:
+
+#+begin_src lql :expect rows
+attachments | filter sender == user("alice") and kind == "image"
+#+end_src
+
+#+begin_src lql :expect rows
+messages | filter ts > ago(7d) | summarize n = count(), by: {room} | sort n DESC
+#+end_src
+
+* Completion and highlighting
+
+Both come from liblql's assist API, run against lattice's own environment. Completion therefore knows lattice's sources, their columns (=sender_name= after =messages | filter sen=) and lattice's functions (=permalink=), along with every LQL command and function. Highlighting marks what liblql parses: an error is visible while you type, before the query runs.

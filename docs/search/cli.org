@@ -1,0 +1,128 @@
+#+title: The command line
+#+description: lattice -q: searching history from a shell, its output formats (text, csv, json, chart), how it opens accounts read-only, and using it from scripts, org-babel, cmacs and timers
+#+authors: Zach Podbielniak
+#+categories: lattice docs search cli
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+#+begin_src sh
+lattice -q QUERY [-f text|csv|json|chart] [--demo] [-c CONFIG]
+lattice --describe-query
+#+end_src
+
+=-q= (=--query=) runs one query, prints the result and exits. =QUERY= is LQL or quick-search words, the same as the minibuffer takes. =-f= (=--format=) chooses the output:
+
+| Format  | Output                                                                   |
+|---------+--------------------------------------------------------------------------|
+| =text=  | an aligned table (the default); a cut-short search says so on its last line |
+| =csv=   | RFC 4180 CSV with a header line                                          |
+| =json=  | an array of objects, one per row; numbers stay numbers, NULL is =null=   |
+| =chart= | the query's =chart= as text bars (the query must end in =chart=)         |
+
+=--describe-query= prints every source with its columns, and every command and function, as JSON.
+
+Errors go to standard error with the query and a caret under the problem, and the exit status is 1.
+
+* How it reads your accounts
+
+=lattice -q= never signs in and never syncs. For each account it reads the store key from your secret store (the keyring, or the passphrase file), opens the account's encrypted store and loads the rooms and the search index from it. It makes no network request at all. That makes it safe to run while lattice itself is open: the running app keeps syncing and indexing, and =-q= reads what is there.
+
+With the passphrase-file secret store, the store asks for its passphrase on the terminal as the app does. =--demo= reads the demo instead, with nothing on disk.
+
+* Examples
+
+Search from the shell, quick-search style:
+
+#+begin_src sh
+lattice -q 'from:alice has:image since:30d'
+#+end_src
+
+#+begin_src lql :expect rows
+from:alice has:image since:30d
+#+end_src
+
+Every link shared in a room, one per line:
+
+#+begin_src sh
+lattice -q 'messages | filter room == "Lattice Dev" | fields url = urls(body) | expand url | filter is_not_null(url) | dedup url' -f csv | tail -n +2
+#+end_src
+
+#+begin_src lql
+messages | filter room == "Lattice Dev" | fields url = urls(body) | expand url | filter is_not_null(url) | dedup url
+#+end_src
+
+Storage by attachment kind, as JSON for =yq=:
+
+#+begin_src sh
+lattice -q 'attachments | summarize bytes = sum(size), files = count(), by: {kind}' -f json | yq -P
+#+end_src
+
+#+begin_src lql :expect rows
+attachments | summarize bytes = sum(size), files = count(), by: {kind}
+#+end_src
+
+A chart in the terminal:
+
+#+begin_src sh
+lattice --demo -q 'messages | summarize n = count(), by: {room} | sort n DESC | chart hbar, x: room, y: n' -f chart
+#+end_src
+
+#+begin_example
+Lattice Dev   │███████████████████████████████████████████████████████ 16
+Alice Chen    │█████████████████████ 6
+Release notes │██████████████ 4
+Bob Martin    │██████████ 3
+Matrix HQ     │███████ 2
+Design sync   │███████ 2
+Weekend plans │███████ 2
+#+end_example
+
+The width follows =$COLUMNS= (80 if unset).
+
+* From org-babel and cmacs
+
+An org-babel block can run a query and keep the table in your notes. With =ob-shell=, =:results table= turns the CSV into an org table:
+
+#+begin_src org
+,#+begin_src sh :results table
+lattice -q 'attachments | filter ts > ago(7d) | fields ts, room, sender_name, filename' -f csv
+,#+end_src
+#+end_src
+
+From cmacs, =shell-command-to-string= gives the text, for example in a function that inserts this week's busiest rooms:
+
+#+begin_src emacs-lisp
+(defun my/lattice-busiest-rooms ()
+  "Insert this week's busiest lattice rooms."
+  (interactive)
+  (insert (shell-command-to-string
+           "lattice -q 'messages | filter ts > ago(7d) | summarize n = count(), by: {room} | sort n DESC | limit 5'")))
+#+end_src
+
+* On a timer
+
+A weekly summary, as a systemd user timer that writes into your notes inbox:
+
+#+begin_src ini
+# ~/.config/systemd/user/lattice-weekly.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'lattice -q "messages | filter ts > ago(7d) | summarize n = count(), by: {room} | sort n DESC" > %h/Documents/notes/00_inbox/lattice-week.txt'
+
+# ~/.config/systemd/user/lattice-weekly.timer
+[Timer]
+OnCalendar=Mon 08:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+#+end_src
+
+#+begin_src lql :expect rows
+messages | filter ts > ago(7d) | summarize n = count(), by: {room} | sort n DESC
+#+end_src
+
+The secret store must be reachable from the timer: the keyring is, in your login session, but a passphrase file needs a terminal.

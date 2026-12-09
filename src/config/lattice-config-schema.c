@@ -188,6 +188,26 @@ static const LatticeConfigOption schema[] = {
 	{ "keys.bindings", L, CM, "", NULL, 0, 0, "C-c t = next-theme",
 	  "One binding per item: SEQUENCE = COMMAND, optionally after normal: (only out of the composer). Keys are "
 	  "written as Emacs prints them (C-x, M-x, SPC, RET, C-S-p); none unbinds. M-x lists the commands." },
+	/* ── search ─────────────────────────────────────────────────────── */
+	{ "search", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Searching history with quick search and LQL queries (C-c s, C-c S, C-c q; see docs/search)." },
+	{ "search.enabled", B, NF, "true", NULL, 0, 0, NULL,
+	  "Keep a local index of messages so history can be searched across rooms. It lives in the account's "
+	  "encrypted store. Turning it off deletes the index." },
+	{ "search.index_encrypted", B, NF, "true", NULL, 0, 0, NULL,
+	  "Index the decrypted text of end-to-end encrypted messages too (only inside the encrypted store). "
+	  "Turning it off deletes those rows; encrypted rooms are then not searchable." },
+	{ "search.backfill_days", I, NF, "0", NULL, 0, 3650, NULL,
+	  "Fetch this many days of older history per room from the server at start-up, slowly, so search reaches "
+	  "further back than what this device has seen. 0 searches only what is already here." },
+	{ "search.max_rows", I, NF, "50000", NULL, 100, 1000000, NULL,
+	  "The most messages one query reads, newest first. A query reaching it says so; add a filter "
+	  "(a room, a sender, a time) to look further back." },
+	{ "search.timeout_ms", I, NF, "5000", NULL, 100, 600000, NULL,
+	  "How long one query may run before it stops with an error." },
+	{ "search.saved", L, CM, "", NULL, 0, 0, "photos from alice = attachments | filter sender == user(\"alice\") and kind == \"image\"",
+	  "Saved queries, one per item: NAME = QUERY. SPC s h and M-x saved-queries list them; C-c C-s in the "
+	  "query pane adds one." },
 	{ "plugins", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants." },
 	{ "plugins.enabled", B, RS, "true", NULL, 0, 0, NULL,

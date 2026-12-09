@@ -1,0 +1,185 @@
+----- after: C-c
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      00:07 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       02:22 │ Alice Chen  01:14
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 01:17 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plans   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Dana Kim: In! I'll brin…  │ CI Bot  01:44
+ People                     │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Alice Chen •        01:37 │
+  You: Voice message     5  │ Bob Martin  01:59
+                            │       🚀 ✓                                                                          AC BM
+  Bob Martin •    Yesterday │
+  Bob Martin: New phone, …  │ Carol Diaz  02:07
+ Rooms                      │       Two green builds in a row :lattice: :party: ✓
+  Matrix HQ           01:07 │ 02:08 📊 Which code name for the 0.7 release? ✓
+  Eve Novak: you were…  @1  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Design sync •       00:40 │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Eve Novak joined the ca…  │       6 votes · you voted  · /vote N
+ Low priority               │
+  Release notes   Yesterday │ Bob Martin  02:11
+  CI Bot: Release notes: …  │       📍 Meetup: Brandenburg Gate ✓
+                            │       52.51628° N, 13.37770° E
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
+                            │
+                            │ You  02:22
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
+                            │       ✗ not sent  R retry · X discard
+ C-c-
+ C-c send-message   C-k clear-message   C-a attach-file   C-r reply-last   C-e edit-last   C-t threads
+ C-m mark-all-read   C-i room-info   ' edit-in-editor   s search-room   S search-all   q query   f find-attachments
+----- after: q
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+
+   Query
+   _
+   RET runs · M-p/M-n history · C-c C-s saves · words or LQL
+
+▌  Words (from:alice in:room has:image since:7d -word), or LQL:
+▌    attachments | filter kind == "image" | sort size DESC
+     messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
+----- after: messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar, x: sender_name, y: n
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+
+   Query
+   messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar, x: sender_name, y: n_
+   RET runs · M-p/M-n history · C-c C-s saves · words or LQL
+
+▌  Words (from:alice in:room has:image since:7d -word), or LQL:
+▌    attachments | filter kind == "image" | sort size DESC
+     messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
+----- after: Enter
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+
+   Query
+   messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar, x: sender_name, y: n_
+   8 rows · 1 ms
+
+▌  Alice Chen          │███████████████████████████████████████████████████████████████████████████████████ 10
+▌  Bob Martin          │██████████████████████████████████████████ 5
+   CI Bot              │██████████████████████████████████████████ 5
+   You                 │██████████████████████████████████████████ 5
+   Carol Diaz          │█████████████████████████████████ 4
+   Eve Novak           │█████████████████████████ 3
+   Dana Kim            │█████████████████ 2
+   @alice:lattice.demo │████████ 1
+
+   sender_name          n
+   Alice Chen           10
+   Bob Martin           5
+   CI Bot               5
+   You                  5
+   Carol Diaz           4
+   Eve Novak            3
+   Dana Kim             2
+   @alice:lattice.demo  1
+
+
+
+
+
+
+
+
+
+   Enter run/jump · ↑↓ select · ^P/^N history · Tab complete · ^S save · ^G stop · Esc close
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help
+----- final
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+
+   Query
+   messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar, x: sender_name, y: n_
+   8 rows · 1 ms
+
+▌  Alice Chen          │███████████████████████████████████████████████████████████████████████████████████ 10
+▌  Bob Martin          │██████████████████████████████████████████ 5
+   CI Bot              │██████████████████████████████████████████ 5
+   You                 │██████████████████████████████████████████ 5
+   Carol Diaz          │█████████████████████████████████ 4
+   Eve Novak           │█████████████████████████ 3
+   Dana Kim            │█████████████████ 2
+   @alice:lattice.demo │████████ 1
+
+   sender_name          n
+   Alice Chen           10
+   Bob Martin           5
+   CI Bot               5
+   You                  5
+   Carol Diaz           4
+   Eve Novak            3
+   Dana Kim             2
+   @alice:lattice.demo  1
+
+
+
+
+
+
+
+
+
+   Enter run/jump · ↑↓ select · ^P/^N history · Tab complete · ^S save · ^G stop · Esc close
+
+ Demo account (@you:lattice.demo) │ Offline │ Lattice Dev │ System                                      NORMAL · ? help

@@ -22,11 +22,19 @@
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
  *   keyboard-quit      C-g: "Quit"
+ *   search-room        C-c s: search the open room as you type; RET jumps
+ *   search-all         C-c S: the same over every room
+ *   find-attachments   C-c f: the same, attachments only
+ *   query              C-c q: the query pane (::open-query)
+ *   saved-queries      SPC s h: a saved query (search.saved) in the pane
+ *   query-history      a past query in the pane
+ *   reindex-room       rebuild the open room's search index
+ *   backfill-room      fetch older history of the open room, then index
  *
  * The frontends register the rest (send-message, clear-message, scroll
  * keys, panes, preferences, quit, ...) with lattice_commands_register(),
- * and act on ::open-room, ::attach-file, ::focus-composer and
- * ::composer-text, which the library's commands emit for what only a
+ * and act on ::open-room, ::attach-file, ::focus-composer,
+ * ::composer-text, ::open-event and ::open-query, which the library's commands emit for what only a
  * frontend can do (show a room; put a file in the composer, where its
  * caption is typed; give the composer the keyboard; put a message being
  * edited in it).  A bound command no frontend
@@ -70,6 +78,8 @@ enum
 	SIGNAL_ATTACH_FILE,
 	SIGNAL_FOCUS_COMPOSER,
 	SIGNAL_COMPOSER_TEXT,
+	SIGNAL_OPEN_EVENT,
+	SIGNAL_OPEN_QUERY,
 	N_SIGNALS
 };
 
@@ -166,6 +176,32 @@ lattice_commands_class_init(
 	 */
 	signals[SIGNAL_COMPOSER_TEXT] = g_signal_new("composer-text", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                             NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::open-event:
+	 * @self: the registry
+	 * @room_id: the message's room
+	 * @event_id: the message
+	 * @ts_ms: when it was sent (ms), for lattice_app_reveal_event_async()
+	 *
+	 * A search result was chosen: the frontend shows the room, loads its
+	 * history back to the message (lattice_app_reveal_event_async()) and
+	 * scrolls to it, highlighted.
+	 */
+	signals[SIGNAL_OPEN_EVENT] = g_signal_new("open-event", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                          NULL, NULL, G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_INT64);
+
+	/**
+	 * LatticeCommands::open-query:
+	 * @self: the registry
+	 * @query: the query to show ("" for an empty pane)
+	 *
+	 * The frontend opens its query pane with @query, and runs it when it
+	 * is not empty (the query command, a saved or past query, RET on a
+	 * search that is not a list of messages).
+	 */
+	signals[SIGNAL_OPEN_QUERY] = g_signal_new("open-query", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                          NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -1049,6 +1085,535 @@ cmd_keyboard_quit(
 	say(self, "Quit");
 }
 
+/* ── search ──────────────────────────────────────────────────────────── */
+
+/* How long typing must pause before a search runs. */
+#define SEARCH_DEBOUNCE_MS (150)
+
+/*
+ * Search:
+ * One search prompt: what is typed is searched in the background (quick
+ * search, or LQL when it is a query), the newest run cancelling the one
+ * before; the results become the prompt's candidates as they arrive.
+ */
+typedef struct
+{
+	LatticeCommands *commands;     /* ref */
+	gchar           *room_id;      /* the room searched, or NULL for all */
+	gchar           *input;        /* the input the results are for */
+	gchar           *pending;      /* the input waiting for the debounce */
+	guint            debounce_id;
+	GCancellable    *cancel;
+	GPtrArray       *results;      /* LatticeCandidate* */
+} Search;
+
+static void
+search_free(
+	Search *search
+){
+	g_clear_handle_id(&search->debounce_id, g_source_remove);
+	if (search->cancel != NULL)
+		g_cancellable_cancel(search->cancel);
+	g_clear_object(&search->cancel);
+	g_clear_object(&search->commands);
+	g_free(search->room_id);
+	g_free(search->input);
+	g_free(search->pending);
+	g_ptr_array_unref(search->results);
+	g_free(search);
+}
+
+/* A candidate list holding one line that is not a result. */
+static GPtrArray *
+search_note(
+	const gchar *text
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+
+	g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, text, NULL, NULL));
+	return out;
+}
+
+/* A cell, or "" when the result has no such column. */
+static const gchar *
+result_cell(
+	LatticeQueryResult *result,
+	guint               row,
+	const gchar        *name
+){
+	gint column = lattice_query_result_find_column(result, name);
+	const gchar *cell = column >= 0 ? lattice_query_result_get_cell(result, row, (guint)column) : NULL;
+
+	return cell != NULL ? cell : "";
+}
+
+/*
+ * search_candidates:
+ *
+ * A result as candidates.  A row that is a message (it has room_id and
+ * event_id) reads "Sender: text" with "room · time" beside it, and jumps;
+ * any other row (a summary) shows its cells.
+ */
+static GPtrArray *
+search_candidates(
+	LatticeQueryResult *result
+){
+	GPtrArray *out;
+	guint n;
+	guint r;
+
+	out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	n = lattice_query_result_get_n_rows(result);
+	if (n == 0)
+	{
+		g_ptr_array_unref(out);
+		return search_note("No messages match");
+	}
+	for (r = 0; r < n; r++)
+	{
+		const gchar *room_id = lattice_query_result_get_row_room_id(result, r);
+		const gchar *event_id = lattice_query_result_get_row_event_id(result, r);
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *detail = NULL;
+		g_autofree gchar *value = NULL;
+
+		if (room_id != NULL && event_id != NULL)
+		{
+			const gchar *body = result_cell(result, r, "body");
+			const gchar *kind = result_cell(result, r, "kind");
+			gint ts = lattice_query_result_find_column(result, "ts");
+			gdouble seconds = 0;
+
+			if (ts >= 0)
+				lattice_query_result_get_number(result, r, (guint)ts, &seconds);
+			label = g_strdup_printf("%s: %s%s%s", result_cell(result, r, "sender_name"),
+			                        *kind != '\0' ? "[" : "", *kind != '\0' ? kind : "",
+			                        *kind != '\0' ? (*body != '\0' ? "] " : "]") : "");
+			if (*body != '\0')
+			{
+				gchar *full = g_strconcat(label, body, NULL);
+
+				g_free(label);
+				label = full;
+			}
+			detail = g_strdup_printf("%s \xc2\xb7 %s", result_cell(result, r, "room"), result_cell(result, r, "ts"));
+			value = g_strdup_printf("%s\n%s\n%" G_GINT64_FORMAT, room_id, event_id, (gint64)(seconds * 1000));
+			g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_MESSAGE, label, detail, value));
+		}
+		else
+		{
+			GString *line = g_string_new(NULL);
+			guint c;
+
+			for (c = 0; c < lattice_query_result_get_n_columns(result); c++)
+				g_string_append_printf(line, "%s%s", c > 0 ? "  " : "", lattice_query_result_get_cell(result, r, c));
+			g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, line->str, NULL, NULL));
+			g_string_free(line, TRUE);
+		}
+	}
+	if (lattice_query_result_get_warning(result) != NULL)
+		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, lattice_query_result_get_warning(result),
+		                                           NULL, NULL));
+	return out;
+}
+
+static void
+search_show(
+	Search    *search,
+	GPtrArray *candidates
+){
+	g_ptr_array_unref(search->results);
+	search->results = candidates;
+	lattice_minibuffer_refresh(search->commands->minibuffer);
+}
+
+static void
+on_search_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Search *search = user_data;
+	g_autoptr(LatticeQueryResult) answer = NULL;
+	g_autoptr(GError) error = NULL;
+
+	answer = lattice_query_engine_run_finish(LATTICE_QUERY_ENGINE(source), result, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return;   /* a newer search took over; @search may be gone */
+	if (answer == NULL)
+	{
+		/* the first line of the message: the rest points at a column */
+		g_auto(GStrv) lines = g_strsplit(error->message, "\n", 2);
+
+		search_show(search, search_note(lines[0]));
+		return;
+	}
+	search_show(search, search_candidates(answer));
+}
+
+/* The debounce passed: search what is typed now. */
+static gboolean
+on_search_debounce(
+	gpointer user_data
+){
+	Search *search = user_data;
+	LatticeApp *app = search->commands->app;
+	g_autofree gchar *query = NULL;
+	g_autoptr(GError) error = NULL;
+
+	search->debounce_id = 0;
+	g_free(search->input);
+	search->input = g_steal_pointer(&search->pending);
+	if (search->cancel != NULL)
+		g_cancellable_cancel(search->cancel);
+	g_clear_object(&search->cancel);
+	if (app == NULL)
+		return G_SOURCE_REMOVE;
+	if (search->input == NULL || *g_strstrip(search->input) == '\0')
+	{
+		search_show(search, search_note("Words, \"phrases\", from:alice in:room has:image since:7d -word, or LQL"));
+		return G_SOURCE_REMOVE;
+	}
+	query = lattice_query_quick_to_lql(search->input, search->room_id, &error);
+	if (query == NULL)
+	{
+		search_show(search, search_note(error->message));
+		return G_SOURCE_REMOVE;
+	}
+	search->cancel = g_cancellable_new();
+	/* the cancellable outlives @search's use: a cancelled run never
+	 * touches it (on_search_done returns first) */
+	lattice_query_engine_run_async(lattice_app_get_query_engine(app), query, search->cancel, on_search_done, search);
+	return G_SOURCE_REMOVE;
+}
+
+/* The prompt's completer: the latest results; a new input searches. */
+static GPtrArray *
+search_complete(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+){
+	Search *search = user_data;
+
+	/* results are already what the input asked for: show them all */
+	*query = g_strdup("");
+	if (g_strcmp0(input, search->input) != 0 && g_strcmp0(input, search->pending) != 0)
+	{
+		g_free(search->pending);
+		search->pending = g_strdup(input);
+		g_clear_handle_id(&search->debounce_id, g_source_remove);
+		search->debounce_id = g_timeout_add(SEARCH_DEBOUNCE_MS, on_search_debounce, search);
+	}
+	return g_ptr_array_ref(search->results);
+}
+
+/* The prompt finished: jump to a message, or open what was typed as a query. */
+static void
+on_search_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Search *search = user_data;
+	LatticeCommands *self = search->commands;
+	LatticeApp *app = self->app;
+	const gchar *typed = search->pending != NULL ? search->pending : search->input;
+
+	if (value == NULL)
+		return;
+	if (app != NULL && typed != NULL && *typed != '\0')
+		lattice_query_engine_add_history(lattice_app_get_query_engine(app), typed);
+	if (candidate != NULL && lattice_candidate_get_kind(candidate) == LATTICE_CANDIDATE_MESSAGE)
+	{
+		g_auto(GStrv) parts = g_strsplit(lattice_candidate_get_value(candidate), "\n", 3);
+
+		if (g_strv_length(parts) == 3)
+			g_signal_emit(self, signals[SIGNAL_OPEN_EVENT], 0, parts[0], parts[1],
+			              g_ascii_strtoll(parts[2], NULL, 10));
+		return;
+	}
+	/* a summary, or RET on a query: the query pane shows the whole result */
+	if (typed != NULL && *typed != '\0')
+	{
+		g_autofree gchar *query = lattice_query_quick_to_lql(typed, search->room_id, NULL);
+
+		g_signal_emit(self, signals[SIGNAL_OPEN_QUERY], 0, query != NULL ? query : typed);
+	}
+}
+
+/* Opens a search prompt over @room_id (NULL: every room). */
+static void
+search_prompt(
+	LatticeCommands *self,
+	const gchar     *prompt,
+	const gchar     *room_id,
+	const gchar     *initial
+){
+	Search *search;
+
+	if (self->app == NULL)
+		return;
+	search = g_new0(Search, 1);
+	search->commands = g_object_ref(self);
+	search->room_id = g_strdup(room_id);
+	search->results = search_note("Words, \"phrases\", from:alice in:room has:image since:7d -word, or LQL");
+	/* the completer and the done callback share @search: the done
+	 * callback's destroy frees it, as it runs last (the minibuffer lets go
+	 * of the completer's data before it answers) */
+	lattice_minibuffer_read(self->minibuffer, prompt, initial, NULL, search_complete, search, NULL, FALSE,
+	                        on_search_chosen, search, (GDestroyNotify)search_free);
+}
+
+static void
+cmd_search_room(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeRoom *room;
+	g_autofree gchar *prompt = NULL;
+
+	(void)user_data;
+	room = current_room(self, "search it");
+	if (room == NULL)
+		return;
+	prompt = g_strdup_printf("Search %s:", lattice_room_get_display_name(room));
+	search_prompt(self, prompt, self->room_id, argument);
+}
+
+static void
+cmd_search_all(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	search_prompt(self, "Search all rooms:", NULL, argument);
+}
+
+static void
+cmd_find_attachments(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autofree gchar *initial = NULL;
+
+	(void)user_data;
+	initial = g_strconcat("has:media ", argument != NULL ? argument : "", NULL);
+	search_prompt(self, "Find attachments:", NULL, initial);
+}
+
+static void
+cmd_query(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	g_signal_emit(self, signals[SIGNAL_OPEN_QUERY], 0, argument != NULL ? argument : "");
+}
+
+static void
+on_saved_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	(void)candidate;
+	if (value != NULL && *value != '\0')
+		g_signal_emit(user_data, signals[SIGNAL_OPEN_QUERY], 0, value);
+}
+
+/* saved-queries and query-history: pick one, the query pane runs it. */
+static void
+pick_query(
+	LatticeCommands *self,
+	gboolean         saved
+){
+	g_autoptr(GPtrArray) candidates = NULL;
+	LatticeQueryEngine *engine;
+	guint i;
+
+	if (self->app == NULL)
+		return;
+	engine = lattice_app_get_query_engine(self->app);
+	candidates = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	if (saved)
+	{
+		g_autoptr(GPtrArray) entries = lattice_query_engine_get_saved(engine);
+
+		for (i = 0; i < entries->len; i++)
+		{
+			LatticeQueryCompletion *entry = g_ptr_array_index(entries, i);
+
+			g_ptr_array_add(candidates,
+			                lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, lattice_query_completion_get_label(entry),
+			                                      lattice_query_completion_get_detail(entry),
+			                                      lattice_query_completion_get_insert_text(entry)));
+		}
+	}
+	else
+	{
+		g_auto(GStrv) history = lattice_query_engine_get_history(engine);
+
+		for (i = 0; history[i] != NULL; i++)
+			g_ptr_array_add(candidates, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, history[i], NULL, history[i]));
+	}
+	if (candidates->len == 0)
+	{
+		say(self, saved ? "No saved queries yet: C-c C-s in the query pane saves one (search.saved)"
+		                : "No queries yet");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, saved ? "Saved query:" : "Past query:", NULL, candidates, NULL, NULL,
+	                        NULL, TRUE, on_saved_chosen, g_object_ref(self), g_object_unref);
+}
+
+static void
+cmd_saved_queries(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	pick_query(self, TRUE);
+}
+
+static void
+cmd_query_history(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	pick_query(self, FALSE);
+}
+
+static void
+on_room_indexed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeCommands) self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	gint64 rows;
+
+	rows = lattice_app_index_room_finish(LATTICE_APP(source), result, &error);
+	if (rows < 0)
+		text = g_strdup_printf("Indexing failed: %s", error->message);
+	else
+		text = g_strdup_printf("Indexed %" G_GINT64_FORMAT " message%s of this room for search", rows,
+		                       rows == 1 ? "" : "s");
+	say(self, text);
+}
+
+/* reindex-room, and backfill-room [DAYS] (default 30). */
+static void
+index_room(
+	LatticeCommands *self,
+	guint            days
+){
+	if (current_room(self, days > 0 ? "fetch its history" : "index it") == NULL)
+		return;
+	say(self, days > 0 ? "Fetching older history for search\xe2\x80\xa6" : "Indexing this room for search\xe2\x80\xa6");
+	lattice_app_index_room_async(self->app, self->room_id, days, NULL, on_room_indexed, g_object_ref(self));
+}
+
+static void
+cmd_reindex_room(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	index_room(self, 0);
+}
+
+static void
+cmd_backfill_room(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	gint64 days;
+
+	(void)user_data;
+	days = argument != NULL && *argument != '\0' ? g_ascii_strtoll(argument, NULL, 10) : 30;
+	index_room(self, (guint)CLAMP(days, 1, 3650));
+}
+
+/* The slash command a search command stands for, run after the composer
+ * finished with the line (the minibuffer then takes the keyboard). */
+typedef struct
+{
+	LatticeCommands *self;
+	gchar           *line;
+} SlashLater;
+
+static gboolean
+run_slash_later(
+	gpointer data
+){
+	SlashLater *later = data;
+
+	lattice_commands_run(later->self, later->line);
+	g_object_unref(later->self);
+	g_free(later->line);
+	g_free(later);
+	return G_SOURCE_REMOVE;
+}
+
+/**
+ * lattice_commands_run_slash:
+ * @self: a #LatticeCommands
+ * @command: a slash command's name, without the slash
+ * @argument: (nullable): what followed it
+ *
+ * Runs the search slash commands as their key commands: `/search` is
+ * search-room, `/searchall` search-all, `/find` find-attachments and
+ * `/query` query, each with the argument as its starting text.  The
+ * frontends call it from their room-command handler.
+ *
+ * Returns: whether @command was one of them
+ */
+gboolean
+lattice_commands_run_slash(
+	LatticeCommands *self,
+	const gchar     *command,
+	const gchar     *argument
+){
+	static const struct
+	{
+		const gchar *slash;
+		const gchar *command;
+	} map[] = {
+		{ "search", "search-room" }, { "searchall", "search-all" }, { "find", "find-attachments" }, { "query", "query" },
+	};
+	SlashLater *later;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	for (i = 0; i < G_N_ELEMENTS(map); i++)
+	{
+		if (g_strcmp0(command, map[i].slash) != 0)
+			continue;
+		later = g_new0(SlashLater, 1);
+		later->self = g_object_ref(self);
+		later->line = argument != NULL && *argument != '\0' ? g_strconcat(map[i].command, " ", argument, NULL)
+		                                                    : g_strdup(map[i].command);
+		g_idle_add(run_slash_later, later);
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* ── the registry ────────────────────────────────────────────────────── */
 
 /**
@@ -1088,6 +1653,18 @@ lattice_commands_new(
 	                          NULL, NULL);
 	lattice_commands_register(self, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
+	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);
+	lattice_commands_register(self, "search-all", "Search the messages of every room", cmd_search_all, NULL, NULL);
+	lattice_commands_register(self, "find-attachments", "Find images, files, audio and video", cmd_find_attachments,
+	                          NULL, NULL);
+	lattice_commands_register(self, "query", "Open the query pane (LQL)", cmd_query, NULL, NULL);
+	lattice_commands_register(self, "saved-queries", "Run a saved query (search.saved)", cmd_saved_queries, NULL,
+	                          NULL);
+	lattice_commands_register(self, "query-history", "Run a past query again", cmd_query_history, NULL, NULL);
+	lattice_commands_register(self, "reindex-room", "Rebuild the open room's search index", cmd_reindex_room, NULL,
+	                          NULL);
+	lattice_commands_register(self, "backfill-room", "Fetch older history of the open room for search (days)",
+	                          cmd_backfill_room, NULL, NULL);
 	return self;
 }
 

@@ -104,6 +104,12 @@ LIB_SOURCES = \
 	src/account/lattice-moderation.c \
 	src/account/lattice-account-threads.c \
 	src/export/lattice-export.c \
+	src/query/lattice-query-result.c \
+	src/query/lattice-query-data.c \
+	src/query/lattice-query-sources.c \
+	src/query/lattice-query-engine.c \
+	src/query/lattice-query-reveal.c \
+	src/query/lattice-query-pane.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
 	src/bridge/lattice-event-convert.c \
@@ -191,6 +197,9 @@ PUBLIC_HEADERS = \
 	src/account/lattice-room-preview.h \
 	src/account/lattice-moderation.h \
 	src/export/lattice-export.h \
+	src/query/lattice-query-result.h \
+	src/query/lattice-query-engine.h \
+	src/query/lattice-query-pane.h \
 	src/call/lattice-call-device.h \
 	src/call/lattice-call-participant.h \
 	src/call/lattice-screen-cast.h \
@@ -263,7 +272,7 @@ check-deps:
 	@missing=""; for p in $(LIB_PKG_DEPS); do pkg-config --exists $$p || missing="$$missing $$p"; done; \
 	if [ -n "$$missing" ]; then echo "lattice: missing pkg-config packages:$$missing" >&2; \
 		echo "lattice: 'make list-deps' prints the distribution package names" >&2; exit 1; fi
-	@for d in $(YAML_GLIB_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)); do \
+	@for d in $(YAML_GLIB_DIR) $(LQL_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)); do \
 		test -f $$d/Makefile || { echo "lattice: $$d missing; run: git submodule update --init --recursive" >&2; exit 1; }; done
 
 # The dependency sub-makes always run (FORCE): they are incremental, so an
@@ -273,6 +282,9 @@ check-deps:
 # the cause.
 $(YAML_GLIB_LIB): FORCE
 	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) lib
+
+$(LQL_LIB): FORCE
+	$(MAKE) --no-print-directory -C $(LQL_DIR) $(LQL_MAKEFLAGS) static
 
 # One sub-make builds both libraries (the MatrixRTC one with CALLS=1, as
 # RTC=1); as a grouped target make looks at both files again afterwards.
@@ -315,21 +327,21 @@ $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
 
 .PHONY: deps  ## Build the vendored dependencies
-deps: $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB))
+deps: $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB))
 
 # ── liblattice ─────────────────────────────────────────────────────────
 $(LIB_STATIC): $(LIB_OBJECTS)
 	@rm -f $@
 	$(AR) rcs $@ $^
 
-# yaml-glib is linked in privately (--exclude-libs) so it never clashes
+# yaml-glib and liblql are linked in privately (--exclude-libs) so they never clash
 # with a consumer's own copy; matrix-glib stays a shared library so the
 # Matrix GTypes exist once per process.
-$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0 \
+$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LQL_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0 \
                $(if $(filter 1,$(CALLS)),$(OUTDIR)/libmatrix-glib-rtc-1.0.so.0) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB))
-	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -Wl,--exclude-libs,libyaml-glib-1.0.a \
-		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LIB_LDFLAGS)
+	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -Wl,--exclude-libs,libyaml-glib-1.0.a:liblql-1.0.a \
+		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LQL_LIB) $(LIB_LDFLAGS)
 	@ln -sf $(notdir $@) $(OUTDIR)/$(LIB_SONAME)
 	@ln -sf $(LIB_SONAME) $(OUTDIR)/$(LIB_BASENAME).so
 
@@ -342,7 +354,7 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # Self-contained: our libraries and deps/ from their static archives, only
 # system libraries shared (config.mk, "The binary is self-contained").
 # No rpath: nothing of ours is looked up at run time.
-$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(MATRIX_GLIB_A) \
+$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK)
 	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie \
@@ -371,7 +383,7 @@ $(GIR_FILE): $(LIB_SHARED) $(PUBLIC_HEADERS) $(LIB_SOURCES)
 		--include=GLib-2.0 --include=GObject-2.0 --include=Gio-2.0 \
 		--pkg=glib-2.0 --pkg=gobject-2.0 --pkg=gio-2.0 --pkg=gio-unix-2.0 \
 		--c-include=lattice.h -DLATTICE_COMPILATION -DLATTICE_SYSCONFDIR=\"$(SYSCONFDIR)\" \
-		-Isrc -I$(OUTDIR) -I$(YAML_GLIB_DIR)/src \
+		-Isrc -I$(OUTDIR) -I$(YAML_GLIB_DIR)/src -I$(LQL_DIR)/src -I$(LQL_OUT)/include \
 		--output=$@ $(PUBLIC_HEADERS) $(LIB_SOURCES)
 
 $(TYPELIB_FILE): $(GIR_FILE)
@@ -431,13 +443,17 @@ encoding-check:
 		close ARGV if eof; END { exit($$bad ? 1 : 0) }' $(ENCODING_CHECK_FILES) \
 		&& echo "encoding-check: no double-encoded UTF-8"
 
-.PHONY: layering-check  ## Fail if clients/ uses matrix-glib or src/ uses a toolkit
+.PHONY: layering-check  ## Fail if clients/ uses matrix-glib or liblql, or src/ uses a toolkit
 layering-check:
 	@bad=0; \
 	if grep -rnE '#include *[<"](matrix-glib|core/matrix-|crypto/matrix-)' clients/; then \
 		echo "layering-check: clients/ must include only <lattice.h> and its toolkit" >&2; bad=1; fi; \
 	if grep -rnE '\bmatrix_[a-z_]+ *\(' clients/; then \
 		echo "layering-check: clients/ must not call matrix_* directly; add it to liblattice" >&2; bad=1; fi; \
+	if grep -rnE '#include *[<"]lql[.-]|\blql_[a-z_]+ *\(' clients/; then \
+		echo "layering-check: clients/ must not use liblql; queries go through liblattice (src/query)" >&2; bad=1; fi; \
+	if grep -rnE '#include *[<"]lql[.-]' $(PUBLIC_HEADERS); then \
+		echo "layering-check: public headers must not expose liblql (it is linked privately)" >&2; bad=1; fi; \
 	if grep -rnE '#include *<(gtk|adwaita|ncurses|curses)' src/; then \
 		echo "layering-check: src/ (liblattice) must not include a toolkit header" >&2; bad=1; fi; \
 	if grep -rn 'LATTICE_COMPILATION' clients/; then \
@@ -564,6 +580,17 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT_PREFS_PAGE=plugins \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-plugins-grants.png $(BIN_TARGET) --demo
 	@rm -rf $(SHOT_CONFIG) $(SHOT_TMP)/.local/share/lattice/plugins
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_KEYS='C-c S h i k e' \
+		LATTICE_GUI_SMOKE_WAIT_MS=400 LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-search.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_KEYS='C-g' \
+		LATTICE_GUI_SMOKE_WAIT_MS=300 \
+		LATTICE_GUI_SMOKE_QUERY='messages | summarize n = count(), by: {room} | sort n DESC | chart bar, x: room, y: n' \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-query.png $(BIN_TARGET) --demo
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-c' --keys 'S' --text 'from:alice' docs/screenshots/tui-search.txt -- \
+		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-c' --keys 'q' \
+		--text 'messages | summarize n = count(), by: {sender_name} | sort n DESC | chart hbar, x: sender_name, y: n' \
+		--keys 'Enter' docs/screenshots/tui-query.txt -- env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape j j' docs/screenshots/tui-voice.txt -- \
 		env $(SHOT_ENV) $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'Escape V' docs/screenshots/tui-verification.txt -- \
@@ -689,6 +716,19 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'b' --text 'week' --expect 'Switch to room: week' --keys 'Enter' --expect 'Weekend plans' \
 		--keys 'Escape' --keys 'C-x' --keys 'C-z' --expect 'C-x C-z is undefined' \
 		$(SMOKE_TMP)/keys.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# search (ui.keymap doom): C-c S searches every room as it is typed;
+	# Enter jumps to the result (Alice's photo, in her room, marked); C-c q
+	# opens the query pane, which runs LQL and draws a chart as text bars
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-c' --keys 'S' --text 'hike' \
+		--expect 'Search all rooms: hike' --expect 'From the hike last weekend' \
+		--keys 'Enter' --expect 'found' --expect 'ridge-at-dusk.png' \
+		--keys 'C-c' --keys 'q' --expect 'Query' \
+		--text 'messages | summarize n = count(), by: {room} | sort n DESC | chart hbar, x: room, y: n' \
+		--keys 'Enter' --expect '7 rows' --expect 'Lattice Dev' --expect '█' \
+		$(SMOKE_TMP)/search.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui

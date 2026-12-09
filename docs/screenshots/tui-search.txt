@@ -1,0 +1,148 @@
+----- after: C-c
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      00:07 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       02:22 │ Alice Chen  01:14
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 01:17 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plans   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Dana Kim: In! I'll brin…  │ CI Bot  01:44
+ People                     │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Alice Chen •        01:37 │
+  You: Voice message     5  │ Bob Martin  01:59
+                            │       🚀 ✓                                                                          AC BM
+  Bob Martin •    Yesterday │
+  Bob Martin: New phone, …  │ Carol Diaz  02:07
+ Rooms                      │       Two green builds in a row :lattice: :party: ✓
+  Matrix HQ           01:07 │ 02:08 📊 Which code name for the 0.7 release? ✓
+  Eve Novak: you were…  @1  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Design sync •       00:40 │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Eve Novak joined the ca…  │       6 votes · you voted  · /vote N
+ Low priority               │
+  Release notes   Yesterday │ Bob Martin  02:11
+  CI Bot: Release notes: …  │       📍 Meetup: Brandenburg Gate ✓
+                            │       52.51628° N, 13.37770° E
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
+                            │
+                            │ You  02:22
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
+                            │       ✗ not sent  R retry · X discard
+ C-c-
+ C-c send-message   C-k clear-message   C-a attach-file   C-r reply-last   C-e edit-last   C-t threads
+ C-m mark-all-read   C-i room-info   ' edit-in-editor   s search-room   S search-all   q query   f find-attachments
+----- after: S
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      00:07 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       02:22 │ Alice Chen  01:14
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 01:17 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plans   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Dana Kim: In! I'll brin…  │ CI Bot  01:44
+ People                     │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Alice Chen •        01:37 │
+  You: Voice message     5  │ Bob Martin  01:59
+                            │       🚀 ✓                                                                          AC BM
+  Bob Martin •    Yesterday │
+  Bob Martin: New phone, …  │ Carol Diaz  02:07
+ Rooms                      │       Two green builds in a row :lattice: :party: ✓
+  Matrix HQ           01:07 │ 02:08 📊 Which code name for the 0.7 release? ✓
+  Eve Novak: you were…  @1  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Design sync •       00:40 │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Eve Novak joined the ca…  │       6 votes · you voted  · /vote N
+ Low priority               │
+  Release notes   Yesterday │ Bob Martin  02:11
+  CI Bot: Release notes: …  │       📍 Meetup: Brandenburg Gate ✓
+                            │       52.51628° N, 13.37770° E
+                            │       https://www.openstreetmap.org/?mlat=52.51628&mlon=13.37770#map=16/52.…
+                            │
+                            │ You  02:22
+                            │       Pushing the screenshots now. Carol Diaz (@carol:lattice.demo), did
+                            │       the CI runner come back?
+                            │       ✗ not sent  R retry · X discard
+ Words, "phrases", from:alice in:
+ Search all rooms:
+ RET accept   TAB complete   C-j/C-k move   M-RET as typed   C-g cancel
+----- after: from:alice
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      00:07 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       02:22 │ Alice Chen  01:14
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 01:17 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plans   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Dana Kim: In! I'll brin…  │ CI Bot  01:44
+ People                     │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Alice Chen •        01:37 │
+  You: Voice message     5  │ Bob Martin  01:59
+                            │       🚀 ✓                                                                          AC BM
+  Bob Martin •    Yesterday │
+  Bob Martin: New phone, …  │ Carol Diaz  02:07
+ Rooms                      │       Two green builds in a row :lattice: :party: ✓
+  Matrix HQ           01:07 │ 02:08 📊 Which code name for the 0.7 release? ✓
+  Eve Novak: you were…  @1  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Design sync •       00:40 │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Eve Novak joined the ca…  │       6 votes · you voted  · /vote N
+ Low priority               │
+ Alice Chen: [audio] Voice messag  Alice Chen · 2026-12-09 01:35:56
+ Alice Chen: [image] From the hik  Alice Chen · 2026-12-09 01:32:56
+ Alice Chen: No rush, whenever yo  Alice Chen · 2026-12-09 01:31:26
+ Alice Chen: Are you around for a  Alice Chen · 2026-12-09 01:29:56
+ Alice Chen: Release notes are in  Lattice Dev · 2026-12-09 01:17:56
+ Alice Chen: [file] lattice-0.2.0  Lattice Dev · 2026-12-09 01:14:56
+ Alice Chen: [image] timeline-red  Lattice Dev · 2026-12-09 00:22:29
+ Alice Chen: Ah, that is the focu  Lattice Dev · 2026-12-09 00:20:59
+ Alice Chen: Reviews welcome, esp  Lattice Dev · 2026-12-08 18:01
+ Alice Chen: Evening all! I pushe  Lattice Dev · 2026-12-08 18:00
+ Search all rooms: from:alice
+ RET accept   TAB complete   C-j/C-k move   M-RET as typed   C-g cancel
+----- final
+ lattice              demo  │ Lattice Dev — Building a library-first Matrix client · … ⚠ encrypted, unverified sessions
+ / filter rooms             │       Looks great 🎉 Alice Chen (@alice:lattice.demo) can you share the
+ Invites                    │       release tarball in #releases:lattice.demo? ✓
+  GTK Developers      00:07 │       ❤️ 1
+  Eve Novak invit…  invite  │       ↳ 2 replies · Dana Kim: @you:lattice.demo verified the tarball on my side, `sha256s
+ Favourites                 │
+▌ Lattice Dev •       02:22 │ Alice Chen  01:14
+▌ You: Pushing the scr…  2  │       [file: lattice-0.2.0.tar.xz 1.2 MB] ✓
+                            │ 01:17 Release notes are in docs/rendering/index.org 📄 (edited) ✓
+  Weekend plans   Yesterday │  ──────────────────────────────────── New messages ────────────────────────────────────
+  Dana Kim: In! I'll brin…  │ CI Bot  01:44
+ People                     │       ✅ Build #482 passed on main (3m 05s)                                            CD
+  Alice Chen •        01:37 │
+  You: Voice message     5  │ Bob Martin  01:59
+                            │       🚀 ✓                                                                          AC BM
+  Bob Martin •    Yesterday │
+  Bob Martin: New phone, …  │ Carol Diaz  02:07
+ Rooms                      │       Two green builds in a row :lattice: :party: ✓
+  Matrix HQ           01:07 │ 02:08 📊 Which code name for the 0.7 release? ✓
+  Eve Novak: you were…  @1  │        1. (•) ██████░░░░░░ Ironwood · 3 votes (50%)
+                            │        2. ( ) ██░░░░░░░░░░ Kestrel · 1 vote (17%)
+  Design sync •       00:40 │        3. ( ) ████░░░░░░░░ Lagoon · 2 votes (33%)
+  Eve Novak joined the ca…  │       6 votes · you voted  · /vote N
+ Low priority               │
+ Alice Chen: [audio] Voice messag  Alice Chen · 2026-12-09 01:35:56
+ Alice Chen: [image] From the hik  Alice Chen · 2026-12-09 01:32:56
+ Alice Chen: No rush, whenever yo  Alice Chen · 2026-12-09 01:31:26
+ Alice Chen: Are you around for a  Alice Chen · 2026-12-09 01:29:56
+ Alice Chen: Release notes are in  Lattice Dev · 2026-12-09 01:17:56
+ Alice Chen: [file] lattice-0.2.0  Lattice Dev · 2026-12-09 01:14:56
+ Alice Chen: [image] timeline-red  Lattice Dev · 2026-12-09 00:22:29
+ Alice Chen: Ah, that is the focu  Lattice Dev · 2026-12-09 00:20:59
+ Alice Chen: Reviews welcome, esp  Lattice Dev · 2026-12-08 18:01
+ Alice Chen: Evening all! I pushe  Lattice Dev · 2026-12-08 18:00
+ Search all rooms: from:alice
+ RET accept   TAB complete   C-j/C-k move   M-RET as typed   C-g cancel

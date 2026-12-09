@@ -4,7 +4,7 @@
 #+categories: lattice docs keys
 #+created: 2026-12-09T00:00:00-05:00
 #+updated: 2026-12-09T00:00:00-05:00
-#+version: 0.24.0
+#+version: 0.25.0
 
 * Overview
 
@@ -89,7 +89,11 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =C-c '= | edit-in-editor | write the message in =$EDITOR= (=composer.editor=); Ctrl+G did this before, and still does in the vim profile |
 | =C-h b= | describe-bindings | every key in force, fuzzy; choosing one runs it |
 | =M-w= | copy-selection | copy the selected text (Emacs's =kill-ring-save=); see Copying |
-| =C-g= | keyboard-quit | cancel: keys, a reply, an edit |
+| =C-g= | keyboard-quit | cancel: keys, a reply, an edit; a second =C-g= while "Quit" shows hides it at once |
+| =C-c s= | search-room | search the open room as you type; RET jumps to the message ([[file:../search/quick-search.org][quick search]]) |
+| =C-c S= | search-all | the same, over every room |
+| =C-c f= | find-attachments | the same, attachments only (starts with =has:media=) |
+| =C-c q= | query | the query pane: LQL, a table and a chart ([[file:../search/query-pane.org][query pane]]) |
 
 ** The doom leader (=SPC= in the normal state, =M-SPC= always)
 
@@ -106,6 +110,11 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =SPC f a= | attach-file | | =SPC r r= | mark-all-read |
 | =SPC o p= | preferences | | =SPC r t= | threads |
 | =SPC h b= | describe-bindings | | =SPC q q= | quit |
+| =SPC s s= | search-room | | =SPC s S= | search-all |
+| =SPC s f= | find-attachments | | =SPC s q= | query |
+| =SPC s h= | saved-queries | | =SPC s p= | query-history |
+
+The vim profile has no chords; it searches with =g /= (this room), =?= (every room) and =g q= (the query pane), in the normal state. =/= stays the room-list filter in every profile.
 
 ** Your own (=keys.bindings=)
 
@@ -161,7 +170,7 @@ File names match on the part after the last =/= of the input; directories come f
 
 * Commands
 
-The library carries out the commands it can do alone (=lattice_commands_new()= registers them): =execute-command=, =find-file=, =attach-file=, =switch-room=, =save=, =describe-bindings=, =next-theme=, =mark-all-read=, =reply-last=, =edit-last=, =keyboard-quit=. What only a frontend can do comes back as signals: =::open-room= (show the room), =::attach-file= (put the file in the composer), =::focus-composer=, =::composer-text= (a message to edit). Each frontend registers the rest with =lattice_commands_register()=: GTK registers =send-message=, =clear-message=, =focus-composer=, the =scroll-*= commands, =next-room=, =previous-room=, =search-rooms=, =room-info=, =room-settings=, =threads=, =split-right=, =split-below=, =close-pane=, =close-other-panes=, =other-pane=, =preferences=, =zoom-in=, =zoom-out=, =zoom-reset=, =quit=, =keyboard-quit= and =edit-in-editor=; the terminal those that make sense there. A bound command a frontend has not registered says so (=split-right is not available here=). =M-x name argument= passes an argument (=save chat=, =save attachment=).
+The library carries out the commands it can do alone (=lattice_commands_new()= registers them): =execute-command=, =find-file=, =attach-file=, =switch-room=, =save=, =describe-bindings=, =next-theme=, =mark-all-read=, =reply-last=, =edit-last=, =keyboard-quit=, and search's =search-room=, =search-all=, =find-attachments=, =query=, =saved-queries=, =query-history=, =reindex-room= and =backfill-room= ([[file:../search/index.org][search]]). What only a frontend can do comes back as signals: =::open-room= (show the room), =::attach-file= (put the file in the composer), =::focus-composer=, =::composer-text= (a message to edit), =::open-event= (show a search result in its room) and =::open-query= (open the query pane). =lattice_commands_run_slash()= runs =/search=, =/searchall=, =/find= and =/query= as their commands. Each frontend registers the rest with =lattice_commands_register()=: GTK registers =send-message=, =clear-message=, =focus-composer=, the =scroll-*= commands, =next-room=, =previous-room=, =search-rooms=, =room-info=, =room-settings=, =threads=, =split-right=, =split-below=, =close-pane=, =close-other-panes=, =other-pane=, =preferences=, =zoom-in=, =zoom-out=, =zoom-reset=, =quit=, =keyboard-quit= and =edit-in-editor=; the terminal those that make sense there. A bound command a frontend has not registered says so (=split-right is not available here=). =M-x name argument= passes an argument (=save chat=, =save attachment=).
 
 * Changes from before 0.24.0
 
@@ -172,9 +181,9 @@ The library carries out the commands it can do alone (=lattice_commands_new()= r
 * Tests
 
 - =test-keymap=: key names (modifiers, Shift folded into characters, named keys, bare modifiers), sequence checks, fuzzy matching (word starts, consecutive runs, orderless terms, UTF-8, invalid input), the doom profile (chords while typing, the leader only in the normal state, M-SPC, undefined sequences, C-g, which-key with prefix labels, where-is), emacs and vim, overrides and malformed lines.
-- =test-minibuffer=: prompts (ordering, the selection, required matches, M-RET, C-g), every editing key, pastes, file completion (directories first, hidden entries, descending with RET), the echo area; the commands on the demo: switch-room, M-x, find-file attaching a file (and refusing a missing one, and with no room), saving the chat (formats, the encrypted-room question, the overwrite question) and an attachment (written 0600).
-- =make gui-smoke=: =C-x= (the which-key list), =C-x b lat= (rooms matched), =C-x C-f= (the file prompt at =~/=), =SPC= out of the composer (the leader), =C-x b week RET= (the room switches), =C-x C-z= (undefined), =C-x b C-j C-j C-k= (the second candidate selected; Ctrl keys go through the window's shortcuts first, as real ones do), =y= and =M-w= on text selected in a message (the clipboard holds it); =C-c '= edits in a stand-in =$VISUAL=.
-- =make tui-smoke=: =C-x b C-j C-j C-k RET= opens the second room (Matrix HQ); =M-w= says how a terminal copies; =C-x= lists =C-f find-file= and =b switch-room=; =C-x b week RET= opens Weekend plans; =C-x C-z= is undefined.
+- =test-minibuffer=: prompts (ordering, the selection, required matches, M-RET, C-g, a second "Quit" clearing the message), every editing key, pastes, file completion (directories first, hidden entries, descending with RET), the echo area; the commands on the demo: switch-room, M-x, find-file attaching a file (and refusing a missing one, and with no room), saving the chat (formats, the encrypted-room question, the overwrite question) and an attachment (written 0600).
+- =make gui-smoke=: =C-x= (the which-key list), =C-x b lat= (rooms matched), =C-x C-f= (the file prompt at =~/=), =SPC= out of the composer (the leader), =C-x b week RET= (the room switches), =C-x C-z= (undefined), =C-x b C-j C-j C-k= (the second candidate selected; Ctrl keys go through the window's shortcuts first, as real ones do), =y= and =M-w= on text selected in a message (the clipboard holds it); =C-c '= edits in a stand-in =$VISUAL=; =C-c S hike= lists Alice's photo and RET opens her room; the query pane runs a chart query.
+- =make tui-smoke=: =C-x b C-j C-j C-k RET= opens the second room (Matrix HQ); =M-w= says how a terminal copies; =C-x= lists =C-f find-file= and =b switch-room=; =C-x b week RET= opens Weekend plans; =C-x C-z= is undefined; =C-c S hike= lists Alice's photo, Enter jumps to it, =C-c q= runs a chart query in the pane.
 
 * Ideas for later
 

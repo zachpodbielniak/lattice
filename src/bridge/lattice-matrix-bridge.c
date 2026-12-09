@@ -85,6 +85,7 @@ typedef struct
 	gint64                typing_sent_at;
 	guint                 typing_stop_id;
 	gboolean              paginating;
+	gboolean              members_loading;  /* the full member list was asked for */
 	gulong                items_id;
 	gulong                notify_id;
 	gulong                receipts_id;
@@ -97,6 +98,8 @@ typedef struct
 	gulong                call_ongoing_id;
 	gulong                call_ringing_id;
 } RoomBridge;
+
+static void load_all_members(RoomBridge *rb);
 
 struct _LatticeMatrixBridge
 {
@@ -2849,7 +2852,42 @@ lattice_matrix_bridge_open_room(
 		g_variant_dict_insert(&dict, "name", "s", name);
 		lattice_plugin_manager_dispatch(plugins, LATTICE_PLUGIN_HOOK_ROOM_OPENED, g_variant_dict_end(&dict));
 	}
+	load_all_members(rb);
 	lattice_matrix_bridge_mark_read(self, room_id);
+}
+
+/* The full member list arrived (or not: lazy members stay usable). */
+static void
+on_members_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+	gint added;
+
+	(void)user_data;
+	added = matrix_room_load_members_finish(MATRIX_ROOM(source), result, &error);
+	if (added < 0)
+		g_debug("Could not load the full member list: %s", error->message);
+}
+
+/*
+ * load_all_members:
+ *
+ * With lazy-loaded members a room knows only who spoke recently; the
+ * first time a room is opened this session, ask for everyone so
+ * @-mentions and the member list cover the whole room.  The members
+ * model follows by itself (on_members_changed()).
+ */
+static void
+load_all_members(
+	RoomBridge *rb
+){
+	if (rb->members_loading)
+		return;
+	rb->members_loading = TRUE;
+	matrix_room_load_members_async(rb->room, NULL, on_members_loaded, NULL);
 }
 
 /* A read marker on its way: what to forget if the server refuses it. */

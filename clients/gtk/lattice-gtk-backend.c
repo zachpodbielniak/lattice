@@ -568,6 +568,44 @@ smoke_clipboard_read(
  * what the minibuffer shows: its state, the prompt, the input, the
  * matches and the hints.
  */
+static gboolean smoke_keys_report(gpointer user_data);
+
+/* After LATTICE_GUI_SMOKE_WAIT_MS: more keys, the query pane, then the report. */
+static gboolean
+smoke_keys_after(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	const gchar *after = g_getenv("LATTICE_GUI_SMOKE_KEYS_AFTER");
+	const gchar *query = g_getenv("LATTICE_GUI_SMOKE_QUERY");
+	guint i;
+
+	if (after != NULL)
+	{
+		g_auto(GStrv) keys = g_strsplit(after, " ", -1);
+
+		for (i = 0; keys[i] != NULL; i++)
+			if (*keys[i] != '\0')
+				smoke_feed(self, keys[i], TRUE);
+	}
+	if (query != NULL)
+		lattice_gtk_query_open(self, query);
+	g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_WAIT_MS"), NULL, 10), smoke_keys_report, self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * smoke_keys_typed:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_KEYS="C-x" or "C-x C-f l a t", with
+ * LATTICE_GUI_SMOKE_TYPING=0 for the normal state, LATTICE_GUI_SMOKE_SELECT=N
+ * to select a message's first N characters first): the keys go through
+ * the same path as real ones (lattice_gtk_keys_feed_name()); it reports
+ * what the minibuffer shows: its state, the prompt, the input, the
+ * matches and the hints.  With LATTICE_GUI_SMOKE_WAIT_MS (a search, whose
+ * results come later) it waits, feeds LATTICE_GUI_SMOKE_KEYS_AFTER, opens
+ * the query pane with LATTICE_GUI_SMOKE_QUERY, waits again, then reports.
+ */
 static gboolean
 smoke_keys_typed(
 	gpointer user_data
@@ -575,9 +613,6 @@ smoke_keys_typed(
 	LatticeGtkBackend *self = user_data;
 	g_auto(GStrv) keys = g_strsplit(g_getenv("LATTICE_GUI_SMOKE_KEYS"), " ", -1);
 	gboolean typing = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TYPING"), "0") != 0;
-	LatticeMinibuffer *mb = self->minibuffer;
-	GPtrArray *hints;
-	g_autoptr(GString) first = g_string_new(NULL);
 	guint i;
 
 	if (typing && self->chat != NULL)
@@ -597,6 +632,25 @@ smoke_keys_typed(
 	for (i = 0; keys[i] != NULL; i++)
 		if (*keys[i] != '\0')
 			smoke_feed(self, keys[i], typing);
+	if (g_getenv("LATTICE_GUI_SMOKE_WAIT_MS") != NULL)
+	{
+		g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_WAIT_MS"), NULL, 10), smoke_keys_after, self);
+		return G_SOURCE_REMOVE;
+	}
+	return smoke_keys_report(self);
+}
+
+/* What the minibuffer (and the query pane) shows now. */
+static gboolean
+smoke_keys_report(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeMinibuffer *mb = self->minibuffer;
+	GPtrArray *hints;
+	g_autoptr(GString) first = g_string_new(NULL);
+	guint i;
+
 	hints = lattice_minibuffer_get_hints(mb);
 	for (i = 0; i < lattice_minibuffer_get_n_matches(mb) && i < 3; i++)
 		g_string_append_printf(first, "%s%s", i > 0 ? ", " : "",
@@ -613,6 +667,8 @@ smoke_keys_typed(
 	g_print("gui-smoke: minibuffer selected %d\n", (gint)lattice_minibuffer_get_selected(mb));
 	if (lattice_minibuffer_get_message(mb) != NULL)
 		g_print("gui-smoke: message \"%s\"\n", lattice_minibuffer_get_message(mb));
+	if (self->query_status != NULL)
+		g_print("gui-smoke: query pane \"%s\"\n", gtk_label_get_text(GTK_LABEL(self->query_status)));
 	if (g_getenv("LATTICE_GUI_SMOKE_SELECT") != NULL)
 		gdk_clipboard_read_text_async(gtk_widget_get_clipboard(self->window), NULL, smoke_clipboard_read, NULL);
 	return G_SOURCE_REMOVE;

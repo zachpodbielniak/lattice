@@ -11,7 +11,7 @@ Each signed-in =LatticeAccount= owns one =LatticeMatrixBridge= (=src/bridge/latt
 |-------------+---------+------|
 | =MatrixRoomList= (=MatrixClient::room-added= / =room-removed=) | =LatticeRoomListModel= (one =LatticeRoomData= per room) | always, for every room |
 | =MatrixTimeline= (a =GListModel= of =MatrixEvent=) | =LatticeTimelineModel= | made the first time a frontend asks for the room, then kept in step |
-| =matrix_room_get_members()= | a =GListStore= of =LatticeMember= | made on first use, spliced exactly |
+| =matrix_room_get_members()= | a =GListStore= of =LatticeMember= | made on first use, spliced exactly; the first time a room is opened in a session the full member list is fetched (=matrix_room_load_members_async()=, =/members=), so @-mentions offer everyone, not only who spoke since lazy loading (test: =/bridge/full-member-list=) |
 | =MatrixRoom= | =LatticeRoom= | on first use (settings, moderation) |
 | =MatrixRoom:typing-user-ids= | =lattice_account_get_typing_label()=, =LatticeAccount::typing-changed= | always |
 | =LatticeChatController::outgoing= / =discard= / =room-command= | matrix-glib sends, retries, cancels, room actions | for controllers attached to the account |

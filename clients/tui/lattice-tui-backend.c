@@ -376,6 +376,10 @@ on_room_command(
 		lattice_tui_sticker_command(LATTICE_TUI_BACKEND(user_data), argument);
 		return TRUE;
 	}
+	/* /search, /searchall, /find, /query: the search commands */
+	if (LATTICE_TUI_BACKEND(user_data)->commands != NULL &&
+	    lattice_commands_run_slash(LATTICE_TUI_BACKEND(user_data)->commands, command, argument))
+		return TRUE;
 	if (g_strcmp0(command, "directory") != 0)
 		return FALSE;
 	lattice_tui_directory_open(LATTICE_TUI_BACKEND(user_data), argument);
@@ -410,6 +414,9 @@ open_view(
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
 	g_clear_pointer(&self->room_id, g_free);
+	/* another room: no search result is marked any more */
+	g_clear_pointer(&self->jump_event_id, g_free);
+	self->jump_scrolled = FALSE;
 	g_clear_pointer(&self->thread_root, g_free);
 	g_clear_object(&self->completion_items);
 
@@ -1543,6 +1550,7 @@ lattice_tui_backend_finalize(
 	g_string_free(self->login_server, TRUE);
 	g_string_free(self->login_user, TRUE);
 	g_string_free(self->ov_edit, TRUE);
+	lattice_tui_query_free(self);
 	g_free(self->ov_status);
 	g_free(self->ov_confirm);
 	g_free(self->ov_pending_key);

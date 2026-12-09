@@ -105,7 +105,8 @@ typedef enum
 	TUI_OVERLAY_PLUGINS,           /* plugins and their grants (lattice-tui-plugins.c) */
 	TUI_OVERLAY_PUSHERS,           /* push gateways (lattice-tui-pushers.c) */
 	TUI_OVERLAY_MODERATION,        /* server ACL, restricted joins, upgrade (lattice-tui-moderation.c) */
-	TUI_OVERLAY_STICKERS           /* the sticker picker (lattice-tui-stickers.c) */
+	TUI_OVERLAY_STICKERS,          /* the sticker picker (lattice-tui-stickers.c) */
+	TUI_OVERLAY_QUERY              /* the query pane (lattice-tui-query.c) */
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -253,6 +254,14 @@ struct _LatticeTuiBackend
 	gchar                  *ov_pending_key;    /* settings: what y applies */
 	gchar                  *ov_pending_value;
 	LatticeAccount         *ov_pending_account; /* accounts: what y signs out */
+
+	/* search (lattice-tui-query.c) */
+	LatticeQueryPane       *query;         /* the query pane's state, or NULL */
+	gulong                  query_changed_id;
+	gchar                  *query_ran;     /* the text the shown result is for */
+	GString                *query_name;    /* "save as" being typed, or NULL */
+	gchar                  *jump_event_id; /* the search result marked in the timeline */
+	gboolean                jump_scrolled; /* it was scrolled to (the mark stays until a scroll) */
 
 	/* the login screen */
 	TuiLoginStep            login_step;
@@ -488,6 +497,39 @@ lattice_tui_field_key(
 void
 lattice_tui_wipe_string(
 	GString *text
+);
+
+/* lattice-tui-query.c: search results and the query pane */
+void
+lattice_tui_query_open(
+	LatticeTuiBackend *self,
+	const gchar       *query
+);
+
+void
+lattice_tui_query_jump(
+	LatticeTuiBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id,
+	gint64             ts_ms
+);
+
+void
+lattice_tui_query_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_query_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key,
+	gboolean           alt
+);
+
+void
+lattice_tui_query_free(
+	LatticeTuiBackend *self
 );
 
 /* lattice-tui-stickers.c: the sticker picker */

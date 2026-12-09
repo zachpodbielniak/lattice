@@ -1,0 +1,109 @@
+#+title: Quick search
+#+description: Searching as you type: words, phrases and prefixes (from:, in:, has:, type:, since:, before:, is:, -word), the keys in every profile, jumping to a result, and the LQL each search becomes
+#+authors: Zach Podbielniak
+#+categories: lattice docs search
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+Quick search is the search box: you type, and the newest 200 matching messages are listed under what you typed. Results come back about 150 ms after you stop typing, and each keystroke cancels the search before it. Each result reads =Sender: text= (with =[image]= and similar for attachments), with the room and the time beside it. RET opens the room at that message: lattice loads older history until the message is there, scrolls to it and highlights it. C-g closes the list.
+
+| Keys (doom, emacs) | Keys (doom leader) | Keys (vim) | Searches                          |
+|--------------------+--------------------+------------+-----------------------------------|
+| =C-c s=            | =SPC s s=          | =g /=      | the open room                     |
+| =C-c S=            | =SPC s S=          | =?=        | every room                        |
+| =C-c f=            | =SPC s f=          |            | attachments only (=has:media=)    |
+| =C-c q=            | =SPC s q=          | =g q=      | opens the [[file:query-pane.org][query pane]] instead |
+
+The slash commands do the same from the composer: =/search words= (this room), =/searchall words=, =/find words= (attachments) and =/query LQL=. The text after the command becomes the search's starting text.
+
+* Words and phrases
+
+Every word must occur in the message, ignoring case. A message's text for this purpose is its body (after the latest edit) and its attachment's file name.
+
+#+begin_src lql :expect rows
+build
+#+end_src
+
+Several words must all occur, in any order:
+
+#+begin_src lql :expect rows
+release notes
+#+end_src
+
+Quotes keep a phrase together:
+
+#+begin_src lql :expect rows
+"green builds"
+#+end_src
+
+A leading minus excludes a word:
+
+#+begin_src lql :expect rows
+build -feat
+#+end_src
+
+* Prefixes
+
+| Prefix                 | Meaning                                              | Becomes in LQL                             |
+|------------------------+------------------------------------------------------+--------------------------------------------|
+| =from:alice=           | sent by this person (user name, display name or id)  | =sender == user("alice")=                  |
+| =in:"Release notes"=   | in this room (name, part of a name, #alias or !id)   | =room_id == room_id("Release notes")=      |
+| =has:image=, =type:image= | an attachment of this kind: image, video, audio, file, sticker (plurals and photo/picture work) | =kind == "image"= |
+| =has:media=            | any attachment                                       | =has_media=                                |
+| =has:link=             | a link in the text                                   | =contains(body, "http", TRUE)=             |
+| =since:7d=             | newer than (m, h, d, w, y)                           | =ts >= ago(7d)=                            |
+| =before:2w=            | older than                                           | =ts < ago(14d)=                            |
+| =is:mine=              | sent by you                                          | =mine=                                     |
+| =is:edited=            | edited                                               | =edited=                                   |
+| =is:encrypted=         | sent end-to-end encrypted                            | =encrypted=                                |
+| =is:thread=            | in a thread                                          | =is_not_null(thread)=                      |
+| =-word=                | does not contain the word                            | =not contains(text, "word", TRUE)=         |
+
+Prefixes combine freely with words and each other:
+
+#+begin_src lql :expect rows
+from:alice has:image
+#+end_src
+
+#+begin_src lql :expect rows
+in:"Lattice Dev" from:carol
+#+end_src
+
+#+begin_src lql :expect rows
+has:file since:30d
+#+end_src
+
+#+begin_src lql :expect rows
+is:edited
+#+end_src
+
+A word with a colon that is not a prefix (=https://example.org=, =ratio:2=) is just a word. An unknown =has:=, =is:= or a malformed =since:= is an error that names what is accepted:
+
+#+begin_src lql :expect error
+has:pdf
+#+end_src
+
+* From quick search to LQL
+
+Quick search is LQL underneath. =from:alice has:image dusk= becomes:
+
+#+begin_src lql :expect rows
+messages | filter sender == user("alice") and kind == "image" and contains(text, "dusk", TRUE) | limit 200 | fields ts, room, sender_name, body, kind, room_id, event_id
+#+end_src
+
+=C-c s= in a room adds =room_id == "!the:room"= first. If what you type already is a query (it starts with a source, =messages=, =attachments=, =rooms= or =members=, followed by =|= or nothing, or with =fetch= or =data=), it runs as it is. A query that lists messages still jumps on RET:
+
+#+begin_src lql :expect rows
+attachments | filter size > 100000
+#+end_src
+
+A query whose rows are not messages (a summary) shows its rows as lines. RET then opens the [[file:query-pane.org][query pane]] with the query, where you can see the whole table and the chart.
+
+* Notes
+
+- The list holds the newest 200 matches. Narrow with words or prefixes to see older ones, or use the query pane, which has no such cap (=search.max_rows= still applies).
+- Search covers what lattice has indexed: every message this device has seen since the index existed, plus older stored history and whatever was backfilled ([[file:indexing.org][indexing]]).
+- Text matching is case-insensitive and Unicode-aware (=STRASSE= finds =Straße=).

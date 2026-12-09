@@ -64,6 +64,9 @@
 #define LATTICE_CLIENT_NAME "lattice"
 #define LATTICE_CLIENT_URI  "https://gitlab.com/zachpodbielniak/lattice"
 
+/* Pages of 100 events one room may backfill for search (search.backfill_days). */
+#define LATTICE_SEARCH_BACKFILL_MAX_PAGES (50)
+
 /**
  * LatticeAccount:
  *
@@ -106,6 +109,7 @@ struct _LatticeAccount
 	gulong                 invalidated_id;
 	gulong                 provider_id;
 	gulong                 progress_id;
+	GCancellable          *search_cancel; /* the history walk and backfill; NULL until the first sync */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccount, lattice_account, G_TYPE_OBJECT)
@@ -238,6 +242,11 @@ release_client(
 	{
 		lattice_notification_settings_unbind_internal(self->notification_settings);
 		g_clear_object(&self->notification_settings);
+	}
+	if (self->search_cancel != NULL)
+	{
+		g_cancellable_cancel(self->search_cancel);
+		g_clear_object(&self->search_cancel);
 	}
 	if (self->client != NULL)
 	{
@@ -740,6 +749,383 @@ on_versions(
 	g_object_unref(self);
 }
 
+/* ── search: the event index ───────────────────────────────────────── */
+
+/*
+ * apply_search_config:
+ *
+ * search.enabled and search.index_encrypted decide what the client's
+ * event index keeps.  matrix-glib purges when a switch turns off; an
+ * index left by an earlier run (with the switch on then) is purged here
+ * too, so "off" always means "nothing on disk".
+ */
+/* The store key saying the index was emptied by a switch turned off: the
+ * next start rebuilds every room (matrix-glib's "walked once" marks
+ * would otherwise skip them). */
+#define SEARCH_REBUILD_KEY "lattice.search.rebuild"
+
+static void start_search(LatticeAccount *self);
+
+static gboolean
+search_needs_rebuild(
+	LatticeAccount *self
+){
+	g_autofree gchar *mark = NULL;
+	MatrixStore *store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
+
+	mark = store != NULL ? matrix_store_get_value(store, SEARCH_REBUILD_KEY, NULL) : NULL;
+	return g_strcmp0(mark, "1") == 0;
+}
+
+/*
+ * apply_search_config:
+ *
+ * search.enabled and search.index_encrypted decide what the client's
+ * event index keeps.  Turning one off empties what it covered (here too,
+ * for an index left by an earlier run) and marks the store for a rebuild;
+ * turning it back on during a session rebuilds at once.
+ */
+static void
+apply_search_config(
+	LatticeAccount *self
+){
+	g_autoptr(GError) error = NULL;
+	MatrixStore *store;
+	gboolean enabled;
+	gboolean encrypted;
+	gint64 before;
+
+	enabled = cfg_bool(self, "search.enabled");
+	encrypted = enabled && cfg_bool(self, "search.index_encrypted");
+	store = matrix_client_get_store(self->client);
+	/* counted before the switches: matrix-glib purges when one turns off */
+	before = store != NULL ? matrix_store_count_index(store, NULL, NULL) : 0;
+	matrix_client_set_index_events(self->client, enabled);
+	matrix_client_set_index_encrypted(self->client, encrypted);
+	if (store != NULL && (!enabled || !encrypted))
+	{
+		if (!matrix_store_purge_index(store, NULL, enabled, &error) &&
+		    !g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_NOT_SUPPORTED))
+			g_warning("Could not clear the search index: %s", error->message);
+		g_clear_error(&error);
+		/* only when rows went: a switch left off does not rebuild on
+		 * every start */
+		if (before > matrix_store_count_index(store, NULL, NULL) &&
+		    !matrix_store_set_value(store, SEARCH_REBUILD_KEY, "1", &error))
+			g_debug("Could not mark the search index for a rebuild: %s", error->message);
+	}
+	if (!enabled)
+	{
+		if (self->search_cancel != NULL)
+			g_cancellable_cancel(self->search_cancel);
+		g_clear_object(&self->search_cancel);
+		return;
+	}
+	/* on again in a running session: start over (a rebuild if marked) */
+	if (encrypted == cfg_bool(self, "search.index_encrypted") && self->signed_in && search_needs_rebuild(self))
+	{
+		if (self->search_cancel != NULL)
+			g_cancellable_cancel(self->search_cancel);
+		g_clear_object(&self->search_cancel);
+		start_search(self);
+	}
+}
+
+typedef struct
+{
+	LatticeAccount *account;
+	GPtrArray      *room_ids;
+	guint           next;
+	gint64          since_ms;
+} SearchBackfill;
+
+static void
+search_backfill_free(
+	SearchBackfill *fill
+){
+	g_object_unref(fill->account);
+	g_ptr_array_unref(fill->room_ids);
+	g_free(fill);
+}
+
+static void search_backfill_next(SearchBackfill *fill);
+
+static void
+on_room_backfilled(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SearchBackfill *fill = user_data;
+	g_autoptr(GError) error = NULL;
+
+	matrix_client_backfill_room_finish(MATRIX_CLIENT(source), result, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		search_backfill_free(fill);
+		return;
+	}
+	if (error != NULL)
+		g_debug("Search backfill of a room failed: %s", error->message);
+	search_backfill_next(fill);
+}
+
+/* One room after the other, each rate-limited by matrix-glib. */
+static void
+search_backfill_next(
+	SearchBackfill *fill
+){
+	LatticeAccount *self = fill->account;
+
+	if (self->client == NULL || self->search_cancel == NULL || g_cancellable_is_cancelled(self->search_cancel) ||
+	    fill->next >= fill->room_ids->len)
+	{
+		search_backfill_free(fill);
+		return;
+	}
+	matrix_client_backfill_room_async(self->client, g_ptr_array_index(fill->room_ids, fill->next++), fill->since_ms,
+	                                  LATTICE_SEARCH_BACKFILL_MAX_PAGES, self->search_cancel, on_room_backfilled, fill);
+}
+
+static void
+on_history_indexed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeAccount) self = user_data;
+	g_autoptr(GError) error = NULL;
+	SearchBackfill *fill;
+	GListModel *rooms;
+	gint64 indexed;
+	gint days;
+	guint i;
+
+	indexed = matrix_client_index_history_finish(MATRIX_CLIENT(source), result, &error);
+	if (indexed < 0)
+	{
+		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			g_debug("Indexing stored history failed: %s", error->message);
+		return;
+	}
+	g_debug("Search: indexed %" G_GINT64_FORMAT " stored messages", indexed);
+	days = cfg_int(self, "search.backfill_days");
+	if (days <= 0 || self->client == NULL || self->search_cancel == NULL)
+		return;
+	fill = g_new0(SearchBackfill, 1);
+	fill->account = g_object_ref(self);
+	fill->room_ids = g_ptr_array_new_with_free_func(g_free);
+	fill->since_ms = g_get_real_time() / 1000 - (gint64)days * 24 * 3600 * 1000;
+	rooms = matrix_client_get_rooms(self->client);
+	for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+	{
+		g_autoptr(MatrixRoom) room = g_list_model_get_item(rooms, i);
+
+		if (matrix_room_get_membership(room) == MATRIX_MEMBERSHIP_JOIN)
+			g_ptr_array_add(fill->room_ids, g_strdup(matrix_room_get_room_id(room)));
+	}
+	search_backfill_next(fill);
+}
+
+/* Rebuilding every room, one after the other (after a switch was off). */
+typedef struct
+{
+	LatticeAccount *account;
+	GPtrArray      *room_ids;
+	guint           next;
+} SearchRebuild;
+
+static void search_rebuild_next(SearchRebuild *rebuild);
+
+static void
+on_room_rebuilt(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SearchRebuild *rebuild = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (matrix_client_index_history_finish(MATRIX_CLIENT(source), result, &error) < 0 &&
+	    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		g_object_unref(rebuild->account);
+		g_ptr_array_unref(rebuild->room_ids);
+		g_free(rebuild);
+		return;
+	}
+	search_rebuild_next(rebuild);
+}
+
+static void
+search_rebuild_next(
+	SearchRebuild *rebuild
+){
+	LatticeAccount *self = rebuild->account;
+
+	if (self->client == NULL || self->search_cancel == NULL || g_cancellable_is_cancelled(self->search_cancel))
+	{
+		g_object_unref(rebuild->account);
+		g_ptr_array_unref(rebuild->room_ids);
+		g_free(rebuild);
+		return;
+	}
+	if (rebuild->next >= rebuild->room_ids->len)
+	{
+		g_autoptr(GError) error = NULL;
+		GCancellable *cancel = g_object_ref(self->search_cancel);
+
+		/* every room rebuilt: the mark goes, then the normal walk (and
+		 * backfill) runs as on any start */
+		matrix_store_set_value(matrix_client_get_store(self->client), SEARCH_REBUILD_KEY, NULL, &error);
+		matrix_client_index_history_async(self->client, NULL, cancel, on_history_indexed, g_object_ref(self));
+		g_object_unref(cancel);
+		g_object_unref(rebuild->account);
+		g_ptr_array_unref(rebuild->room_ids);
+		g_free(rebuild);
+		return;
+	}
+	matrix_client_index_history_async(self->client, g_ptr_array_index(rebuild->room_ids, rebuild->next++),
+	                                  self->search_cancel, on_room_rebuilt, rebuild);
+}
+
+/*
+ * start_search:
+ *
+ * Once per sign-in, when the first sync is under way (rooms and the
+ * crypto machine are loaded): index the stored history no timeline has
+ * shown yet (every room again after a switch was off), then backfill
+ * search.backfill_days if asked.
+ */
+static void
+start_search(
+	LatticeAccount *self
+){
+	if (self->search_cancel != NULL || self->client == NULL || !cfg_bool(self, "search.enabled"))
+		return;
+	self->search_cancel = g_cancellable_new();
+	if (search_needs_rebuild(self))
+	{
+		SearchRebuild *rebuild = g_new0(SearchRebuild, 1);
+		GListModel *rooms = matrix_client_get_rooms(self->client);
+		guint i;
+
+		rebuild->account = g_object_ref(self);
+		rebuild->room_ids = g_ptr_array_new_with_free_func(g_free);
+		for (i = 0; i < g_list_model_get_n_items(rooms); i++)
+		{
+			g_autoptr(MatrixRoom) room = g_list_model_get_item(rooms, i);
+
+			g_ptr_array_add(rebuild->room_ids, g_strdup(matrix_room_get_room_id(room)));
+		}
+		search_rebuild_next(rebuild);
+		return;
+	}
+	matrix_client_index_history_async(self->client, NULL, self->search_cancel, on_history_indexed,
+	                                  g_object_ref(self));
+}
+
+/* ── search: one room ────────────────────────────────────────────────── */
+
+typedef struct
+{
+	gchar  *room_id;
+	gint64  since_ms;   /* 0: no backfill */
+} IndexRoom;
+
+static void
+index_room_free(
+	IndexRoom *job
+){
+	g_free(job->room_id);
+	g_free(job);
+}
+
+static void
+on_room_reindexed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	GError *error = NULL;
+	gint64 rows;
+
+	rows = matrix_client_index_history_finish(MATRIX_CLIENT(source), result, &error);
+	if (rows < 0)
+		g_task_return_error(task, error);
+	else
+		g_task_return_int(task, rows);
+}
+
+/* Backfill done (or failed: what came in is indexed anyway): rebuild. */
+static void
+on_room_backfilled_for_index(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	IndexRoom *job = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+
+	matrix_client_backfill_room_finish(MATRIX_CLIENT(source), result, &error);
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	matrix_client_index_history_async(MATRIX_CLIENT(source), job->room_id, g_task_get_cancellable(task),
+	                                  on_room_reindexed, g_object_ref(task));
+}
+
+/*
+ * lattice_account_index_room_async_internal:
+ *
+ * Rebuilds one room's search index from what is stored, after fetching
+ * @backfill_days of older history first when asked.
+ */
+void
+lattice_account_index_room_async_internal(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	guint                backfill_days,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	IndexRoom *job;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	if (self->client == NULL || !cfg_bool(self, "search.enabled"))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "Search is off (search.enabled)");
+		return;
+	}
+	job = g_new0(IndexRoom, 1);
+	job->room_id = g_strdup(room_id);
+	job->since_ms = backfill_days > 0 ? g_get_real_time() / 1000 - (gint64)backfill_days * 24 * 3600 * 1000 : 0;
+	g_task_set_task_data(task, job, (GDestroyNotify)index_room_free);
+	if (job->since_ms > 0)
+		matrix_client_backfill_room_async(self->client, room_id, job->since_ms, LATTICE_SEARCH_BACKFILL_MAX_PAGES,
+		                                  cancellable, on_room_backfilled_for_index, g_object_ref(task));
+	else
+		matrix_client_index_history_async(self->client, room_id, cancellable, on_room_reindexed,
+		                                  g_object_ref(task));
+}
+
+gint64
+lattice_account_index_room_finish_internal(
+	LatticeAccount *self,
+	GAsyncResult   *result,
+	GError        **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), -1);
+	return (gint64)g_task_propagate_int(G_TASK(result), error);
+}
+
 /*
  * lattice_account_apply_config_internal:
  *
@@ -794,6 +1180,7 @@ lattice_account_apply_config_internal(
 	apply_sync_timeout(self, provider);
 	matrix_media_manager_set_allow_url_previews(matrix_client_get_media_manager(self->client),
 	                                            cfg_bool(self, "security.url_previews"));
+	apply_search_config(self);
 	if (self->machine != NULL)
 	{
 		g_autoptr(MatrixCryptoPolicy) wanted = lattice_security_policy_from_config(account_config(self));
@@ -1039,6 +1426,7 @@ on_sync_state_changed(
 	}
 	else if (state == MATRIX_SYNC_STATE_SYNCING)
 	{
+		start_search(self);
 		set_error(self, NULL);
 		self->resync_failures = 0;
 		g_clear_handle_id(&self->resync_id, g_source_remove);
@@ -2002,6 +2390,105 @@ lattice_account_login_finish(
 	LatticeAccount  *self,
 	GAsyncResult    *result,
 	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/* ── opening read-only (lattice --query) ───────────────────────────────── */
+
+static void
+on_offline_session(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	LatticeAccount *self = g_task_get_source_object(task);
+	GError *error = NULL;
+
+	if (!matrix_client_restore_session_finish(MATRIX_CLIENT(source), result, &error) ||
+	    !matrix_client_load_from_store(self->client, &error))
+	{
+		release_client(self);
+		g_task_return_error(task, error);
+		return;
+	}
+	/* read the index as it is: nothing is purged or added offline */
+	matrix_client_set_index_events(self->client, TRUE);
+	matrix_client_set_index_encrypted(self->client, cfg_bool(self, "search.index_encrypted"));
+	self->bridge = lattice_matrix_bridge_new(self, self->client);
+	g_task_return_boolean(task, TRUE);
+}
+
+static void
+on_offline_key(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	LatticeAccount *self = g_task_get_source_object(task);
+	g_autoptr(GBytes) key = NULL;
+	GError *error = NULL;
+
+	key = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	if (key == NULL)
+	{
+		g_task_return_error(task, error != NULL ? error
+		                    : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "no stored session"));
+		return;
+	}
+	if (!open_store(self, key, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	self->client = matrix_client_new(self->http, MATRIX_SECRET_STORE(source), self->store);
+	matrix_client_restore_session_async(self->client, self->user_id, g_task_get_cancellable(task), on_offline_session,
+	                                    g_object_ref(task));
+}
+
+/*
+ * lattice_account_open_offline_async_internal:
+ *
+ * Opens the account's store read-only for `lattice --query`: the store
+ * key from the secret store, the session and the rooms from the store,
+ * and the room lists (the bridge).  Nothing goes over the network: no
+ * sync, no profile, no crypto, no requests; the account stays signed out.
+ */
+void
+lattice_account_open_offline_async_internal(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	MatrixSecretStore *secrets;
+	GError *error = NULL;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	secrets = self->manager != NULL ? lattice_account_manager_get_secret_store_internal(self->manager) : NULL;
+	if (secrets == NULL || self->client != NULL || self->user_id == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "the secret store is locked");
+		return;
+	}
+	if (!ensure_http(self, &error))
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	matrix_secret_store_lookup_async(secrets, self->user_id, LATTICE_SECRET_STORE_KEY, cancellable, on_offline_key,
+	                                 g_object_ref(task));
+}
+
+gboolean
+lattice_account_open_offline_finish_internal(
+	LatticeAccount *self,
+	GAsyncResult   *result,
+	GError        **error
 ){
 	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
 	return g_task_propagate_boolean(G_TASK(result), error);

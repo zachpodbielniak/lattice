@@ -224,6 +224,29 @@ Your own key bindings, over the profile ui.keymap chose.
   - Type: list of strings; default empty
   - Optional; example =C-c t = next-theme=
 
+* =search=
+
+Searching history with quick search and LQL queries (C-c s, C-c S, C-c q; see docs/search).
+
+- =search.enabled= :: Keep a local index of messages so history can be searched across rooms. It lives in the account's encrypted store. Turning it off deletes the index.
+  - Type: boolean; default =true=
+
+- =search.index_encrypted= :: Index the decrypted text of end-to-end encrypted messages too (only inside the encrypted store). Turning it off deletes those rows; encrypted rooms are then not searchable.
+  - Type: boolean; default =true=
+
+- =search.backfill_days= :: Fetch this many days of older history per room from the server at start-up, slowly, so search reaches further back than what this device has seen. 0 searches only what is already here.
+  - Type: integer 0..3650; default =0=
+
+- =search.max_rows= :: The most messages one query reads, newest first. A query reaching it says so; add a filter (a room, a sender, a time) to look further back.
+  - Type: integer 100..1000000; default =50000=
+
+- =search.timeout_ms= :: How long one query may run before it stops with an error.
+  - Type: integer 100..600000; default =5000=
+
+- =search.saved= :: Saved queries, one per item: NAME = QUERY. SPC s h and M-x saved-queries list them; C-c C-s in the query pane adds one.
+  - Type: list of strings; default empty
+  - Optional; example =photos from alice = attachments | filter sender == user("alice") and kind == "image"=
+
 * =plugins=
 
 Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants.

@@ -64,6 +64,13 @@ lattice_commands_run(
 	const gchar     *line
 );
 
+gboolean
+lattice_commands_run_slash(
+	LatticeCommands *self,
+	const gchar     *command,
+	const gchar     *argument
+);
+
 GPtrArray *
 lattice_commands_list(
 	LatticeCommands *self

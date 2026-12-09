@@ -369,7 +369,7 @@ EDITOR
 	# SPC out of the composer: the doom leader
 	keys_run LATTICE_GUI_SMOKE_KEYS='SPC' LATTICE_GUI_SMOKE_TYPING=0 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-leader.png")"
-	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 12 hints, sequence SPC'
+	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 13 hints, sequence SPC'
 	# C-x b week RET: the room switches
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b w e e k RET' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-switch.png")"
 	keys_expect 'gui-smoke: room !weekend:lattice.demo'
@@ -384,7 +384,20 @@ EDITOR
 	keys_run LATTICE_GUI_SMOKE_KEYS='M-w' LATTICE_GUI_SMOKE_TYPING=0 LATTICE_GUI_SMOKE_SELECT=3 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-copy.png")"
 	keys_expect 'gui-smoke: message "Copied 3 characters"'
-	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy: as expected'
+	# search: C-c S searches every room as it is typed (results come back
+	# from the query engine); RET on a result opens its room at the message
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-c S h i k e' LATTICE_GUI_SMOKE_WAIT_MS=400 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-search.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Search all rooms:", input "hike", 1 matches (Alice Chen: [image] From the hike'
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-c S h i k e' LATTICE_GUI_SMOKE_WAIT_MS=400 LATTICE_GUI_SMOKE_KEYS_AFTER='RET' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-search-jump.png")"
+	keys_expect 'gui-smoke: room !dm-alice:lattice.demo'
+	# the query pane runs LQL: a summary with a chart
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-g' LATTICE_GUI_SMOKE_WAIT_MS=300 \
+		LATTICE_GUI_SMOKE_QUERY='messages | summarize n = count(), by: {room} | sort n DESC | chart bar, x: room, y: n' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-query.png")"
+	keys_expect 'gui-smoke: query pane "7 rows'
+	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
 	# moves into fullscreen and back

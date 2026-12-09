@@ -43,6 +43,7 @@ struct _LatticeApp
 	LatticeRoomListModel    *rooms;     /* the demo's, or an empty list */
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
+	LatticeQueryEngine      *query;     /* lazy */
 	LatticeAccountManager   *accounts;
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
@@ -166,6 +167,7 @@ lattice_app_dispose(
 	g_clear_object(&self->accounts);
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
+	g_clear_object(&self->query);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->demo_security);
 	g_clear_object(&self->demo_notifications);
@@ -1401,6 +1403,31 @@ lattice_app_get_drafts(
 			g_warning("drafts: %s", error->message);
 	}
 	return self->drafts;
+}
+
+/**
+ * lattice_app_get_query_engine:
+ * @self: a #LatticeApp
+ *
+ * The search engine over this app's history (every signed-in account, or
+ * the demo), made on first use, with its query history in
+ * `$XDG_STATE_HOME/lattice/query-history`.
+ *
+ * Returns: (transfer none): the engine
+ */
+LatticeQueryEngine *
+lattice_app_get_query_engine(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->query == NULL)
+	{
+		g_autofree gchar *history = g_build_filename(g_get_user_state_dir(), "lattice", "query-history", NULL);
+
+		self->query = lattice_query_engine_new(self);
+		lattice_query_engine_set_history_file(self->query, history);
+	}
+	return self->query;
 }
 
 /* ── accounts ────────────────────────────────────────────────────────── */

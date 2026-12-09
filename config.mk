@@ -11,8 +11,8 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 24
-VERSION_MICRO = 3
+VERSION_MINOR = 25
+VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -96,6 +96,14 @@ DEP_MAKEFLAGS   = DEBUG=0 ASAN=0 UBSAN=0
 
 YAML_GLIB_DIR   = $(DEPS_DIR)/yaml-glib
 YAML_GLIB_LIB   = $(YAML_GLIB_DIR)/build/release/libyaml-glib-1.0.a
+
+# liblql (LQL, the query language behind search) needs only GLib; its own
+# programs' dependencies are not built (the `static` goal).  Linked into
+# liblattice privately, like yaml-glib.
+LQL_DIR         = $(DEPS_DIR)/libre-query-language
+LQL_OUT         = $(LQL_DIR)/build/release
+LQL_LIB         = $(LQL_OUT)/liblql-1.0.a
+LQL_MAKEFLAGS   = DEBUG=0 SANITIZE=0 GIR=0
 
 # matrix-glib links into its own shared library; it builds against our
 # deps/orm-glib so there is exactly one orm-glib in the tree.
@@ -306,7 +314,7 @@ MVZ_NATIVE_LIBS    = -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
 BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
-                     -Wl,--start-group $(LIB_STATIC) $(YAML_GLIB_LIB) \
+                     -Wl,--start-group $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
                      $(TALLOW_LINK) -Wl,--end-group
 BIN_SYSTEM_LIBS   := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null) \
@@ -334,6 +342,7 @@ GIT_SHA ?= unknown
 
 LIB_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS) $(OPT_CFLAGS) \
              -isystem $(YAML_GLIB_DIR)/src \
+             -isystem $(LQL_DIR)/src -isystem $(LQL_OUT)/include \
              -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT) \
              -DLATTICE_COMPILATION -DG_LOG_DOMAIN=\"Lattice\" \
              -DGLIB_VERSION_MIN_REQUIRED=GLIB_VERSION_2_80 \

@@ -1,0 +1,65 @@
+#+title: Search
+#+description: Searching your history in lattice: quick search as you type, LQL queries across every room, attachments by type and sender, the query pane, the command line, indexing and privacy
+#+authors: Zach Podbielniak
+#+categories: lattice docs search lql
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+lattice searches your message history on your own computer, across every room and every account, including end-to-end encrypted rooms. The homeserver never sees what you look for.
+
+There are two ways in, and they share one engine:
+
+- *Quick search*: type words, and the results appear as you type. =C-c s= searches the open room, =C-c S= every room, and =C-c f= only attachments. You can narrow with a few prefixes: =from:alice=, =in:"Release notes"=, =has:image=, =since:7d=, =-word=. Press RET on a result to open its room at that message.
+- *Queries*: =C-c q= opens the query pane, where you write [[https://gitlab.com/zachpodbielniak/libre-query-language][LQL]] (the libre query language). LQL is a pipeline: =messages | filter ... | summarize ... | chart=. It answers questions that a search box cannot, for example who posts most in a room, every PDF from last month, every link ever shared, or messages per hour as a chart.
+
+The same queries also run from a shell, with =lattice -q '...'= (see [[file:cli.org][the command line]]).
+
+#+caption: Quick search: C-c S, then "hike"; RET opens Alice's room at the photo
+[[file:../screenshots/gtk-search.png]]
+
+#+caption: The query pane: a summary drawn as a chart, with the table under it
+[[file:../screenshots/gtk-query.png]]
+
+* The five-minute tour
+
+1. Start the offline demo: =lattice --demo=. Everything in these pages runs on it.
+2. Press =C-c S= and type =hike=. One message matches: Alice's photo. Press RET, and lattice opens her room scrolled to the photo.
+3. Press =C-c S= again and type =from:alice has:image=. You get both images Alice sent, from two rooms.
+4. Press =C-c q= and type the following, then press RET:
+   #+begin_src lql :expect rows
+   messages | summarize n = count(), by: {room} | sort n DESC | chart bar, x: room, y: n
+   #+end_src
+   The pane draws a bar per room, with a table of the counts under it.
+5. Change =room= to =sender_name= in both places and press RET again. It now counts messages per person.
+6. Press =M-p= to bring the previous query back, then =Ctrl+S= to save it under a name. =SPC s h= lists your saved queries.
+
+* What you can search
+
+| Source        | One row per                    | Useful columns                                            |
+|---------------+--------------------------------+-----------------------------------------------------------|
+| =messages=    | message or sticker             | =ts=, =room=, =sender_name=, =body=, =kind=, =mimetype=   |
+| =attachments= | message with a file            | the same columns, plus =filename= and =size=              |
+| =rooms=       | room                           | =name=, =dm=, =encrypted=, =unread=, =last_activity=      |
+| =members=     | member of a room               | =room=, =user=, =name=, =power=, =membership=             |
+
+The complete column lists are in [[file:sources.org][Sources and columns]]. lattice also adds six functions to LQL: =me()=, =user(name)=, =room_id(name)=, =kind(mimetype)=, =permalink(room_id, event_id)= and =urls(text)= ([[file:functions.org][Functions]]).
+
+* Pages
+
+- [[file:quick-search.org][Quick search]]: words, phrases and prefixes, and what each one becomes in LQL. Also the keys, and jumping to a result.
+- [[file:lql-primer.org][LQL primer]]: the language from zero, taught with lattice's own data: pipelines, filters, fields, sorting, summaries, time, text, NULL and errors.
+- [[file:sources.org][Sources and columns]]: every column of =messages=, =attachments=, =rooms= and =members=, and which filters run fast.
+- [[file:functions.org][Functions]]: lattice's own functions, with their signatures and examples.
+- [[file:cookbook.org][Cookbook]]: more than 30 worked examples on the demo, covering attachments, people, rooms, content and charts.
+- [[file:query-pane.org][The query pane]]: GTK and the terminal, keys, history, saved queries, completion, charts and copying.
+- [[file:cli.org][The command line]]: =lattice -q=, its output formats, and how to use it from scripts, org-babel and cmacs.
+- [[file:indexing.org][Indexing]]: what is indexed and when, backfilling older history, rebuilding a room, and disk use.
+- [[file:privacy-security.org][Privacy and security]]: where the index lives, what a query can reach, and the limits.
+- [[file:troubleshooting.org][Troubleshooting]]: missing results, slow queries, and errors with their fixes.
+
+* How it works, in one paragraph
+
+matrix-glib keeps an /event index/ inside each account's encrypted store (SQLCipher). The index has one row per readable message, with the text after its latest edit. Rows are added as messages arrive, as you scroll back, and when an encrypted message is decrypted. A redaction removes its row ([[file:../../deps/matrix-glib/docs/storage/event-index.org][matrix-glib: the event index]]). liblattice's query engine ([[file:../architecture/index.org][architecture]]) runs LQL through liblql. It translates the filters it can into index lookups (/pushdown/) and lets LQL do the rest. A query can reach the four sources above and nothing else: no files, no programs, no network.

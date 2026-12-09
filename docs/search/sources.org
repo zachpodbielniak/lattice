@@ -1,0 +1,135 @@
+#+title: Sources and columns
+#+description: Every column of the messages, attachments, rooms and members sources, what each holds, and which filters the event index answers directly (pushdown) so queries stay fast
+#+authors: Zach Podbielniak
+#+categories: lattice docs search lql
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+A query starts with one of four sources (=src/query/lattice-query-sources.c=). Each works as =fetch NAME= or as a command of its own (=messages | ...=). Every source reads every account that is signed in (or the demo). A query never needs to know which account holds a room, though the =account= column says.
+
+=lattice --describe-query= prints every source with its columns, and every command and function, as JSON.
+
+* messages
+
+One row per message (=m.room.message=) or sticker (=m.sticker=) in the event index, newest first. Edits are not rows of their own: the row has the latest valid edit's text and =edited= is TRUE. Redacted messages are gone. Encrypted messages are rows once they are decrypted (and only while =search.index_encrypted= is on).
+
+| Column        | Type      | NULL when                 | What it holds                                                      |
+|---------------+-----------+---------------------------+--------------------------------------------------------------------|
+| =ts=          | timestamp | never                     | when it was sent (the server's time), shown in local time          |
+| =room=        | string    | never                     | the room's name (the room id when the room is gone)                |
+| =sender_name= | string    | never                     | the sender's display name in the room (the user id when unknown)   |
+| =body=        | string    | no text                   | the plain-text body, after the latest edit                         |
+| =kind=        | string    | a text message            | =image=, =video=, =audio=, =file= or =sticker=                     |
+| =mimetype=    | string    | no attachment, or unsaid  | the attachment's MIME type, e.g. =image/png=                       |
+| =filename=    | string    | no attachment             | the attachment's file name (the body when the sender gave none)    |
+| =size=        | int       | no attachment, or unsaid  | the attachment's size in bytes                                     |
+| =sender=      | string    | never                     | the sender's user id                                               |
+| =room_id=     | string    | never                     | the room's id                                                      |
+| =event_id=    | string    | never                     | the message's id                                                   |
+| =type=        | string    | never                     | =m.room.message= or =m.sticker=                                    |
+| =msgtype=     | string    | a sticker                 | =m.text=, =m.notice=, =m.emote=, =m.image=, =m.file=, =m.audio=, =m.video=, ... |
+| =text=        | string    | never                     | the body and the file name on two lines: search both at once       |
+| =has_media=   | boolean   | never                     | whether it carries an attachment                                   |
+| =url=         | string    | no attachment             | the attachment's =mxc://= address                                  |
+| =encrypted=   | boolean   | never                     | whether it was sent end-to-end encrypted                           |
+| =edited=      | boolean   | never                     | whether the text is an edit's                                      |
+| =mine=        | boolean   | never                     | whether you (the account that has it) sent it                      |
+| =thread=      | string    | not in a thread           | the thread root's event id                                         |
+| =reply_to=    | string    | not a reply               | the event id it replies to                                         |
+| =account=     | string    | never                     | the account (your user id) whose index has it                      |
+
+Every row that keeps =room_id= and =event_id= is a message the pane and the minibuffer can jump to.
+
+#+begin_src lql :expect rows
+messages | limit 3 | fields ts, room, sender_name, body, kind, edited, mine
+#+end_src
+
+* attachments
+
+Exactly =messages= restricted to =has_media=: images, files, audio, video and stickers. It has the same columns.
+
+#+begin_src lql :expect rows
+attachments | fields ts, room, sender_name, kind, mimetype, filename, size
+#+end_src
+
+=kind= comes from the message type (=m.image= is =image=, a sticker is =sticker=). When the type does not say, it comes from the MIME type: =image/...=, =video/...= or =audio/...=, anything else being =file=.
+
+* rooms
+
+One row per room of every account: chats and spaces, joined and invited.
+
+| Column          | Type      | What it holds                                        |
+|-----------------+-----------+------------------------------------------------------|
+| =name=          | string    | the room's name as the room list shows it            |
+| =room_id=       | string    | the room's id                                        |
+| =dm=            | boolean   | a direct chat                                        |
+| =encrypted=     | boolean   | end-to-end encrypted                                 |
+| =favourite=     | boolean   | tagged favourite                                     |
+| =low_priority=  | boolean   | tagged low priority                                  |
+| =invite=        | boolean   | an invitation not yet accepted                       |
+| =space=         | boolean   | a space, not a chat                                  |
+| =unread=        | int       | unread messages                                      |
+| =highlights=    | int       | unread mentions                                      |
+| =last_activity= | timestamp | the newest message's time (NULL if none)             |
+| =members=       | int       | members known to this device                         |
+| =spaces=        | array     | the ids of the spaces the room is in                 |
+| =account=       | string    | the account that has it                              |
+
+#+begin_src lql :expect rows
+rooms | filter not space | fields name, dm, encrypted, unread | sort unread DESC
+#+end_src
+
+* members
+
+One row per member of every room. Joined and invited members are always known. With lazy loading, members who never spoke are added when a room is opened (the full member list).
+
+| Column       | Type   | What it holds                                  |
+|--------------+--------+------------------------------------------------|
+| =room=       | string | the room's name                                |
+| =user=       | string | the member's user id                           |
+| =name=       | string | the member's display name                      |
+| =power=      | int    | the member's power level                       |
+| =membership= | string | =join=, =invite=, =leave=, =ban= or =knock=    |
+| =room_id=    | string | the room's id                                  |
+| =account=    | string | the account that has the room                  |
+
+#+begin_src lql :expect rows
+members | filter room == "Release notes"
+#+end_src
+
+* Fast queries: what the index answers (pushdown)
+
+A filter stage that comes /directly/ after =messages= or =attachments= is split into its =and= parts. Each part the event index can answer becomes part of the index lookup. The rest is checked by LQL on the rows the lookup returns. Both give the same answer, but the first reads only what matches:
+
+| Filter part                                                          | Answered by the index          |
+|----------------------------------------------------------------------+--------------------------------|
+| =room_id == "..."=, =room_id in [...]=                               | exactly                        |
+| =room == "Name"= (every room so named)                               | exactly                        |
+| =sender == "..."=, =sender == user("...")=, =sender in [...]=        | exactly                        |
+| =type ===, =msgtype ===, =kind === (and =in [...]=)                  | exactly                        |
+| =mimetype == "..."=, =starts_with(mimetype, "image/")=               | exactly                        |
+| =ts > / >= / < / <= TIME=, =between(ts, A, B)= (TIME: =ago()=, =now()=, a literal) | exactly           |
+| =has_media=, =has_media == TRUE=                                     | exactly                        |
+| =contains(body / text / filename, "...")= with or without =TRUE=     | a first cut; LQL checks again  |
+| anything else (=or=, =not=, regular expressions, computed fields)    | by LQL, after reading          |
+
+So this reads only Alice's images:
+
+#+begin_src lql :expect rows
+attachments | filter sender == user("alice") and kind == "image"
+#+end_src
+
+This one reads every attachment, because a =sort= stands between the source and the filter:
+
+#+begin_src lql :expect rows
+attachments | sort ts | filter sender == user("alice")
+#+end_src
+
+Two restrictions of the same field (=sender == "a" and sender == "b"=) push only the first, because the index ORs a list while the query ANDs the parts. A =limit= right after a fully answered filter is answered by the index too.
+
+A source reads at most =search.max_rows= messages (50,000 by default), newest first. A query that reached the cap says so ("read only the newest 50000 messages"). Add a filter the index answers (a room, a sender, a time) to reach further back, or raise the option.
+
+The source's =explain= hook (liblql's =lql_query_explain()=) describes the lookup: the rooms, senders, time bounds, MIME type, media-only flag, text and limit the index was asked for. lattice does not show it in a frontend yet. The tests check that pushed and unpushed filters give the same rows (=tests/test-query-engine.c=, =/query/pushdown-equivalence=).

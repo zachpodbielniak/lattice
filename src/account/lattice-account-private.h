@@ -142,6 +142,38 @@ lattice_account_new_internal(
 	const gchar           *user_id
 );
 
+G_GNUC_INTERNAL void
+lattice_account_index_room_async_internal(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	guint                backfill_days,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+G_GNUC_INTERNAL gint64
+lattice_account_index_room_finish_internal(
+	LatticeAccount *self,
+	GAsyncResult   *result,
+	GError        **error
+);
+
+G_GNUC_INTERNAL void
+lattice_account_open_offline_async_internal(
+	LatticeAccount      *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_account_open_offline_finish_internal(
+	LatticeAccount *self,
+	GAsyncResult   *result,
+	GError        **error
+);
+
 G_GNUC_INTERNAL MatrixClient *
 lattice_account_get_client_internal(
 	LatticeAccount *self

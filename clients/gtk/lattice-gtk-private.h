@@ -37,6 +37,7 @@
  *                           thread view with its own composer
  *   lattice-gtk-call.c      calls: header buttons, the call banner, the
  *                           in-call grid and controls, the incoming card
+ *   lattice-gtk-query.c     search: jumping to a result, the query pane
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -87,6 +88,7 @@ struct _LatticeGtkBackend
 	AdwOverlaySplitView *split;
 	/* keys and the minibuffer (lattice-gtk-keys.c) */
 	LatticeKeymap       *keymap;
+	GtkWidget           *query_status;  /* weak: the open query pane's status line */
 	LatticeMinibuffer   *minibuffer;
 	LatticeCommands     *commands;
 	GtkWidget           *mb_root;
@@ -1251,6 +1253,21 @@ void
 lattice_gtk_call_screenshot(
 	LatticeGtkBackend *self,
 	const gchar       *what
+);
+
+/* lattice-gtk-query.c */
+void
+lattice_gtk_query_jump(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id,
+	gint64             ts_ms
+);
+
+void
+lattice_gtk_query_open(
+	LatticeGtkBackend *self,
+	const gchar       *query
 );
 
 G_END_DECLS

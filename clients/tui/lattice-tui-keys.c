@@ -393,6 +393,29 @@ on_open_room(
 	lattice_tui_queue_redraw(self);
 }
 
+/* A search result chosen: its room, scrolled to it. */
+static void
+on_open_event(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	const gchar     *event_id,
+	gint64           ts_ms,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_tui_query_jump(user_data, room_id, event_id, ts_ms);
+}
+
+static void
+on_open_query(
+	LatticeCommands *commands,
+	const gchar     *query,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_tui_query_open(user_data, query);
+}
+
 static void
 on_attach_file(
 	LatticeCommands *commands,
@@ -543,6 +566,8 @@ lattice_tui_keys_init(
 	g_signal_connect(self->commands, "attach-file", G_CALLBACK(on_attach_file), self);
 	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);
 	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
+	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
+	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
 }
 
 /**

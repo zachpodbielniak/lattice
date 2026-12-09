@@ -12,6 +12,10 @@
 #include <lattice.h>
 #include <locale.h>
 #include <stdlib.h>
+#include <string.h>
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
 
 #include "clients.h"
 
@@ -24,6 +28,9 @@ static gboolean  opt_list_plugins = FALSE;
 static gboolean  opt_version = FALSE;
 static gboolean  opt_license = FALSE;
 static gboolean  opt_demo = FALSE;
+static gchar    *opt_query = NULL;
+static gchar    *opt_format = NULL;
+static gboolean  opt_describe = FALSE;
 
 static GOptionEntry entries[] = {
 	{ "backend", 'b', 0, G_OPTION_ARG_STRING, &opt_backend,
@@ -40,6 +47,13 @@ static GOptionEntry entries[] = {
 	  "Load plugins and list them with their state, grants and commands", NULL },
 	{ "demo", 0, 0, G_OPTION_ARG_NONE, &opt_demo,
 	  "Start the offline demo account (sample rooms; nothing leaves this computer)", NULL },
+	{ "query", 'q', 0, G_OPTION_ARG_STRING, &opt_query,
+	  "Search history with LQL (or quick-search words), print the result and exit; reads the local search "
+	  "index without signing in or syncing", "QUERY" },
+	{ "format", 'f', 0, G_OPTION_ARG_STRING, &opt_format,
+	  "How --query prints: text (default), csv, json or chart", "FORMAT" },
+	{ "describe-query", 0, 0, G_OPTION_ARG_NONE, &opt_describe,
+	  "List what --query can read (sources, columns) and its functions, and exit", NULL },
 	{ "version", 'V', 0, G_OPTION_ARG_NONE, &opt_version, "Print version information and exit", NULL },
 	{ "license", 0, 0, G_OPTION_ARG_NONE, &opt_license, "Print the license and exit", NULL },
 	{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
@@ -56,6 +70,12 @@ static const gchar description[] =
 	"  lattice --demo --backend tui          Try the terminal client on the offline demo account\n"
 	"  lattice --backend web                 Serve the browser frontend on 127.0.0.1 (prints a link)\n"
 	"  LATTICE_DEMO=1 lattice                The same demo, chosen from the environment\n"
+	"  lattice -q 'from:alice has:image since:30d'\n"
+	"                                        Search your history from the shell\n"
+	"  lattice -q 'attachments | summarize total = sum(size), by: {kind}' -f csv\n"
+	"                                        Storage by attachment kind, as CSV\n"
+	"  lattice --demo -q 'messages | summarize n = count(), by: {room} | chart hbar' -f chart\n"
+	"                                        A chart of the demo's busiest rooms\n"
 	"\n"
 	"Configuration is read from the first of: --config, $LATTICE_CONFIG,\n"
 	"~/.config/lattice/config.yaml, $XDG_CONFIG_DIRS/lattice/config.yaml,\n"
@@ -127,6 +147,223 @@ list_plugins(
 	for (i = 0; warnings[i] != NULL; i++)
 		g_printerr("lattice: plugins: %s\n", warnings[i]);
 	g_type_class_unref(states);
+	return EXIT_SUCCESS;
+}
+
+/* ── the passphrase on the terminal (lattice --query) ─────────────────── */
+
+/*
+ * LatticeCliPrompt:
+ *
+ * With the passphrase secret store, `lattice --query` asks for the
+ * passphrase on the controlling terminal (/dev/tty, echo off), never on
+ * the command line or from the environment.  It never creates a store.
+ */
+#define LATTICE_TYPE_CLI_PROMPT (lattice_cli_prompt_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeCliPrompt, lattice_cli_prompt, LATTICE, CLI_PROMPT, GObject)
+
+struct _LatticeCliPrompt
+{
+	GObject parent_instance;
+};
+
+static void lattice_cli_prompt_iface_init(LatticeSecretPromptInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(LatticeCliPrompt, lattice_cli_prompt, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(LATTICE_TYPE_SECRET_PROMPT, lattice_cli_prompt_iface_init))
+
+static void
+lattice_cli_prompt_class_init(
+	LatticeCliPromptClass *klass
+){
+	(void)klass;
+}
+
+static void
+lattice_cli_prompt_init(
+	LatticeCliPrompt *self
+){
+	(void)self;
+}
+
+/* Reads one line from the terminal without echo; NULL without a terminal. */
+static gchar *
+read_tty_secret(
+	const gchar *title
+){
+	struct termios old;
+	struct termios quiet;
+	gchar buffer[1024];
+	gsize len = 0;
+	gchar c;
+	gint fd;
+
+	fd = open("/dev/tty", O_RDWR | O_CLOEXEC);
+	if (fd < 0)
+		return NULL;
+	if (tcgetattr(fd, &old) != 0)
+	{
+		close(fd);
+		return NULL;
+	}
+	quiet = old;
+	quiet.c_lflag &= ~(tcflag_t)ECHO;
+	(void)!write(fd, title, strlen(title));
+	(void)!write(fd, ": ", 2);
+	tcsetattr(fd, TCSAFLUSH, &quiet);
+	while (len + 1 < sizeof(buffer) && read(fd, &c, 1) == 1 && c != '\n' && c != '\r')
+		buffer[len++] = c;
+	buffer[len] = '\0';
+	tcsetattr(fd, TCSAFLUSH, &old);
+	(void)!write(fd, "\n", 1);
+	close(fd);
+	{
+		gchar *secret = g_strdup(buffer);
+
+		/* the stack copy goes at once */
+		memset(buffer, 0, sizeof(buffer));
+		return secret;
+	}
+}
+
+static void
+prompt_ask_async(
+	LatticeSecretPrompt *prompt,
+	const gchar         *title,
+	const gchar         *detail,
+	gboolean             create,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(prompt, cancellable, callback, user_data);
+	gchar *secret;
+
+	(void)detail;
+	if (create)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+		                        "no accounts yet: start lattice once to sign in");
+		return;
+	}
+	secret = read_tty_secret(title);
+	if (secret == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the passphrase is asked on a terminal, and there is none");
+		return;
+	}
+	g_task_return_pointer(task, secret, (GDestroyNotify)lattice_secret_free);
+}
+
+static gchar *
+prompt_ask_finish(
+	LatticeSecretPrompt *prompt,
+	GAsyncResult        *result,
+	GError             **error
+){
+	(void)prompt;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+lattice_cli_prompt_iface_init(
+	LatticeSecretPromptInterface *iface
+){
+	iface->ask_passphrase_async = prompt_ask_async;
+	iface->ask_passphrase_finish = prompt_ask_finish;
+}
+
+/* Waits for the accounts to open read-only (lattice --query). */
+static void
+on_accounts_opened(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError **error = user_data;
+
+	if (!lattice_account_manager_load_finish(LATTICE_ACCOUNT_MANAGER(source), result, error) && *error == NULL)
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "could not open the accounts");
+	g_object_set_data(source, "lattice-cli-done", GINT_TO_POINTER(1));
+}
+
+/*
+ * run_query:
+ *
+ * `--query`: liblattice opens the accounts read-only (or the demo) and
+ * runs the query; this prints the result as asked.
+ */
+static int
+run_query(
+	LatticeApp *app,
+	gboolean    demo
+){
+	g_autoptr(LatticeQueryResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *query = NULL;
+	g_autofree gchar *out = NULL;
+	const gchar *format = opt_format != NULL ? opt_format : "text";
+
+	if (g_strcmp0(format, "text") != 0 && g_strcmp0(format, "csv") != 0 && g_strcmp0(format, "json") != 0 &&
+	    g_strcmp0(format, "chart") != 0)
+	{
+		g_printerr("lattice: --format is text, csv, json or chart\n");
+		return EXIT_FAILURE;
+	}
+	if (!demo)
+	{
+		LatticeAccountManager *manager = lattice_app_get_accounts(app);
+		g_autoptr(LatticeCliPrompt) prompt = g_object_new(LATTICE_TYPE_CLI_PROMPT, NULL);
+
+		lattice_account_manager_set_secret_prompt(manager, LATTICE_SECRET_PROMPT(prompt));
+		lattice_account_manager_set_offline(manager, TRUE);
+		lattice_account_manager_load_async(manager, NULL, on_accounts_opened, &error);
+		while (g_object_get_data(G_OBJECT(manager), "lattice-cli-done") == NULL)
+			g_main_context_iteration(NULL, TRUE);
+		if (error != NULL)
+		{
+			g_printerr("lattice: %s\n", error->message);
+			return EXIT_FAILURE;
+		}
+	}
+	if (opt_describe)
+	{
+		out = lattice_query_engine_describe(lattice_app_get_query_engine(app));
+		g_print("%s", out);
+		return EXIT_SUCCESS;
+	}
+	query = lattice_query_quick_to_lql(opt_query, NULL, &error);
+	if (query != NULL)
+		result = lattice_query_engine_run_sync(lattice_app_get_query_engine(app), query, NULL, &error);
+	if (result == NULL)
+	{
+		g_printerr("lattice: %s\n", error->message);
+		return EXIT_FAILURE;
+	}
+	if (g_strcmp0(format, "csv") == 0)
+		out = lattice_query_result_to_csv(result);
+	else if (g_strcmp0(format, "json") == 0)
+		out = lattice_query_result_to_json(result);
+	else if (g_strcmp0(format, "chart") == 0)
+	{
+		const gchar *columns = g_getenv("COLUMNS");
+
+		out = lattice_query_result_render_chart_text(result, columns != NULL ? (guint)atoi(columns) : 80, 0);
+		if (out == NULL)
+		{
+			g_printerr("lattice: the query draws no chart: end it with | chart bar (or hbar, line), x: COLUMN, "
+			           "y: COLUMN\n");
+			return EXIT_FAILURE;
+		}
+	}
+	else
+		out = lattice_query_result_to_text(result);
+	g_print("%s", out);
+	if (g_strcmp0(format, "json") == 0)
+		g_print("\n");
+	if (lattice_query_result_get_warning(result) != NULL && g_strcmp0(format, "text") != 0)
+		g_printerr("lattice: %s\n", lattice_query_result_get_warning(result));
 	return EXIT_SUCCESS;
 }
 
@@ -273,6 +510,12 @@ main(
 	/* the library decides (--demo or LATTICE_DEMO=1) and signs in */
 	if (lattice_app_wants_demo(app, opt_demo))
 		lattice_app_activate_demo(app);
+	if (opt_query != NULL || opt_describe)
+	{
+		if (opt_query == NULL)
+			opt_query = g_strdup("");
+		return run_query(app, lattice_app_get_demo(app));
+	}
 
 	backend = lattice_app_select_backend(app, opt_backend, &notice, &error);
 	if (backend == NULL)

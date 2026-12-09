@@ -51,6 +51,7 @@ struct _LatticeAccountManager
 	LatticePluginManager *plugins;
 	gulong                config_id;
 	gboolean              loading;
+	gboolean              offline;      /* load opens stores read-only (lattice --query) */
 	GHashTable           *oidc_clients;  /* issuer -> client id, lazy */
 	gboolean              content_locked;       /* the app lock is closed */
 	gchar                *passphrase_verifier;  /* PBKDF2 verifier, memory only */
@@ -83,7 +84,7 @@ on_config_changed(
 	(void)config;
 	self = LATTICE_ACCOUNT_MANAGER(user_data);
 	if (key == NULL || (!g_str_has_prefix(key, "matrix.") && !g_str_has_prefix(key, "security.") &&
-	                    !g_str_has_prefix(key, "media.")))
+	                    !g_str_has_prefix(key, "media.") && !g_str_has_prefix(key, "search.")))
 		return;
 	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(self->accounts)); i++)
 	{
@@ -1180,6 +1181,19 @@ on_account_restored(
 }
 
 static void
+on_account_opened_offline(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_account_open_offline_finish_internal(LATTICE_ACCOUNT(source), result, &error))
+		g_message("account not opened: %s", error->message);
+	load_step_done(G_TASK(user_data));
+}
+
+static void
 on_load_unlocked(
 	GObject      *source,
 	GAsyncResult *result,
@@ -1212,9 +1226,32 @@ on_load_unlocked(
 		if (lattice_account_get_signed_in(account))
 			continue;
 		load->pending++;
-		lattice_account_restore_async(account, g_task_get_cancellable(task), on_account_restored, task);
+		if (self->offline)
+			lattice_account_open_offline_async_internal(account, g_task_get_cancellable(task),
+			                                            on_account_opened_offline, task);
+		else
+			lattice_account_restore_async(account, g_task_get_cancellable(task), on_account_restored, task);
 	}
 	load_step_done(task);
+}
+
+/**
+ * lattice_account_manager_set_offline:
+ * @self: a #LatticeAccountManager
+ * @offline: whether lattice_account_manager_load_async() opens accounts
+ *   read-only
+ *
+ * Offline, loading opens each account's store and room lists without
+ * signing in: no sync, no network (`lattice --query` reads the search
+ * index this way while the app may be running elsewhere).
+ */
+void
+lattice_account_manager_set_offline(
+	LatticeAccountManager *self,
+	gboolean               offline
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	self->offline = offline != FALSE;
 }
 
 /**

@@ -1,0 +1,347 @@
+#+title: Cookbook
+#+description: More than 30 worked LQL queries on chat history, run on the demo: attachments by type, sender and size; people and activity; rooms; links, questions, edits and regular expressions; charts, trends and anomalies
+#+authors: Zach Podbielniak
+#+categories: lattice docs search lql cookbook
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* How to read this page
+
+Each recipe gives a question, the query that answers it, what it returns on =lattice --demo= and a line on how it works. Paste a query into the query pane (=C-c q=), or run it from a shell:
+
+#+begin_src sh
+lattice --demo -q 'attachments | summarize total = sum(size), by: {kind}'
+#+end_src
+
+The demo builds its history around the time you start it, so your times will differ from those shown here. The counts and names will match. Every query on this page is run by the test suite on the demo (=tests/test-docs-queries.c=), so none of them can quietly stop working.
+
+* Attachments
+
+** Every image Alice sent, anywhere
+
+#+begin_src lql :expect rows
+attachments | filter sender == user("alice") and kind == "image" | fields ts, room, filename, size
+#+end_src
+
+#+begin_example
+ts                   room         filename               size
+-------------------  -----------  ---------------------  ------
+2026-12-09 01:32:28  Alice Chen   ridge-at-dusk.png      412337
+2026-12-09 00:22:22  Lattice Dev  timeline-redesign.png  245760
+#+end_example
+
+Both conditions are answered by the index (sender and message type), so only Alice's images are read. The quick-search spelling is =from:alice has:image=.
+
+** Archives and PDFs, by name or type
+
+#+begin_src lql :expect rows
+attachments | filter ends_with(lower(filename), ".tar.xz") or mimetype == "application/pdf" | fields ts, room, sender_name, filename, size
+#+end_src
+
+#+begin_example
+ts                   room         sender_name  filename              size
+-------------------  -----------  -----------  --------------------  -------
+2026-12-09 01:14:42  Lattice Dev  Alice Chen   lattice-0.2.0.tar.xz  1234567
+#+end_example
+
+Senders do not always set a MIME type, so matching the file name too catches more. An =or= is checked by LQL, after reading.
+
+** What was shared in the last 30 days
+
+#+begin_src lql :expect rows
+attachments | filter ts > ago(30d) | fields ts, room, sender_name, kind, filename | sort ts DESC
+#+end_src
+
+#+begin_example
+ts                   room         sender_name  kind   filename
+-------------------  -----------  -----------  -----  ---------------------
+2026-12-09 01:36:57  Alice Chen   You          audio  Voice message
+2026-12-09 01:35:27  Alice Chen   Alice Chen   audio  Voice message
+2026-12-09 01:32:28  Alice Chen   Alice Chen   image  ridge-at-dusk.png
+2026-12-09 01:14:34  Lattice Dev  Alice Chen   file   lattice-0.2.0.tar.xz
+2026-12-09 00:22:22  Lattice Dev  Alice Chen   image  timeline-redesign.png
+#+end_example
+
+** The largest file in each room
+
+#+begin_src lql :expect rows
+attachments | summarize largest = max(size), files = count(), by: {room} | sort largest DESC
+#+end_src
+
+#+begin_example
+room         largest  files
+-----------  -------  -----
+Lattice Dev  1234567  2
+Alice Chen   412337   3
+#+end_example
+
+** Storage by kind of attachment
+
+#+begin_src lql :expect rows
+attachments | summarize total = sum(size), files = count(), by: {kind} | sort total DESC
+#+end_src
+
+#+begin_example
+kind   total    files
+-----  -------  -----
+file   1234567  1
+image  658097   2
+audio  96000    2
+#+end_example
+
+=size= is what the sender declared. Attachments without one count in =files= but not in =total=.
+
+** Voice messages
+
+#+begin_src lql :expect rows
+attachments | filter kind == "audio" | fields ts, room, sender_name, filename, size
+#+end_src
+
+** Attachments per direct chat, including chats without any
+
+#+begin_src lql :expect rows
+rooms | filter dm | fields name, room_id | lookup (attachments | summarize files = count(), by: {room_id}), on: room_id | fields name, files = coalesce(lookup_files, 0)
+#+end_src
+
+#+begin_example
+name        files
+----------  -----
+Alice Chen  3
+Bob Martin  0
+#+end_example
+
+=lookup= joins the per-room counts onto the room list. =coalesce= turns "no match" into 0.
+
+** Images as a list to download
+
+#+begin_src lql :expect rows
+attachments | filter kind == "image" | fields filename, url, link = permalink(room_id, event_id)
+#+end_src
+
+=url= is the =mxc://= address. The permalink opens the message in any Matrix client.
+
+* People
+
+** Who talks most in a room
+
+#+begin_src lql :expect rows
+messages | filter room == "Lattice Dev" | summarize n = count(), by: {sender_name} | sort n DESC
+#+end_src
+
+#+begin_example
+sender_name  n
+-----------  -
+Alice Chen   6
+Bob Martin   3
+Carol Diaz   2
+CI Bot       2
+You          2
+Dana Kim     1
+#+end_example
+
+** When someone is usually around
+
+#+begin_src lql :expect rows
+messages | filter sender == user("alice") | summarize n = count(), by: {hour = hour(ts)} | sort hour
+#+end_src
+
+=hour(ts)= is the hour in UTC (0 to 23): add your offset when you read it.
+
+** First and last message from someone
+
+#+begin_src lql :expect rows
+messages | filter sender == user("bob") | summarize first = min(ts), last = max(ts), n = count()
+#+end_src
+
+** Messages that mention me and that I never answered
+
+#+begin_src lql :expect rows
+messages | filter contains(body, me()) and not mine | lookup (messages | filter mine and is_not_null(reply_to) | fields event_id = reply_to, answered = TRUE), on: event_id | filter is_null(lookup_answered) | fields ts, room, sender_name, body
+#+end_src
+
+#+begin_example
+ts                   room       sender_name  body
+-------------------  ---------  -----------  -----------------------------------------------------------------------
+2026-12-09 01:07:13  Matrix HQ  Eve Novak    @you:lattice.demo you were asking about MSC4186, this thread is for you
+#+end_example
+
+The inner pipeline lists the messages you replied to. =lookup= marks those, and the last filter keeps the rest.
+
+** Messages to me (with "you" in them), not from me
+
+#+begin_src lql :expect rows
+messages | filter contains(text, "you", TRUE) and not mine | fields ts, room, sender_name, body
+#+end_src
+
+** Who writes the most words
+
+#+begin_src lql :expect rows
+messages | summarize words = sum(array_length(split(body, " "))), by: {sender_name} | sort words DESC
+#+end_src
+
+** Who replies the most
+
+#+begin_src lql :expect rows
+messages | filter is_not_null(reply_to) | summarize replies = count(), by: {sender_name} | sort replies DESC
+#+end_src
+
+** People in more than one room with you
+
+#+begin_src lql :expect rows
+members | summarize rooms = count(), by: {user} | filter rooms > 1 | sort rooms DESC
+#+end_src
+
+** Moderators of a room
+
+#+begin_src lql
+members | filter room == "Lattice Dev" and power >= 50 | fields name, user, power
+#+end_src
+
+* Rooms
+
+** The busiest rooms this week
+
+#+begin_src lql :expect rows
+messages | filter ts > ago(7d) | summarize n = count(), by: {room} | sort n DESC | limit 5
+#+end_src
+
+** Rooms waiting for you
+
+#+begin_src lql :expect rows
+rooms | filter unread > 0 | fields name, unread, highlights, last_activity | sort unread DESC
+#+end_src
+
+#+begin_example
+name         unread  highlights  last_activity
+-----------  ------  ----------  -------------------
+Matrix HQ    12      1           2026-12-09 01:07:07
+Alice Chen   5       0           2026-12-09 01:36:57
+Lattice Dev  2       0           2026-12-09 02:21:42
+#+end_example
+
+** Encrypted and plain rooms
+
+#+begin_src lql :expect rows
+rooms | filter not space | summarize rooms = count(), by: {encrypted}
+#+end_src
+
+** Rooms per space
+
+#+begin_src lql :expect rows
+rooms | filter not space | fields name, spaces | expand spaces | summarize rooms = count(), by: {spaces}
+#+end_src
+
+** Encrypted messages per room
+
+#+begin_src lql :expect rows
+messages | filter encrypted | summarize n = count(), by: {room}
+#+end_src
+
+* Content
+
+** Every link ever shared, once
+
+#+begin_src lql :expect rows
+messages | fields room, sender_name, url = urls(body) | expand url | filter is_not_null(url) | dedup url
+#+end_src
+
+#+begin_example
+room           sender_name  url
+-------------  -----------  -----------------------------------
+Release notes  CI Bot       https://lattice.demo/releases/0.2.0
+#+end_example
+
+** Messages with a word, case-sensitive
+
+#+begin_src lql :expect rows
+messages | filter contains(body, "Build") | fields ts, room, body
+#+end_src
+
+** Questions
+
+#+begin_src lql :expect rows
+messages | filter ends_with(trim(body), "?") | fields ts, room, sender_name, body
+#+end_src
+
+** Questions nobody answered in a thread or a reply
+
+#+begin_src lql
+messages | filter ends_with(trim(body), "?") | lookup (messages | filter is_not_null(reply_to) | fields event_id = reply_to, answered = TRUE), on: event_id | filter is_null(lookup_answered) | fields ts, room, sender_name, body
+#+end_src
+
+** Edited messages
+
+#+begin_src lql :expect rows
+messages | filter edited | fields ts, room, sender_name, body
+#+end_src
+
+** The message you half remember
+
+#+begin_src lql :expect rows
+messages | filter matches_regex(lower(body), "re(lease|lax)") | fields ts, room, body
+#+end_src
+
+Regular expressions find spelling variants and word stems that plain words miss.
+
+** Code, by the backticks around it
+
+#+begin_src lql :expect rows
+messages | filter contains(body, "`") | fields ts, room, sender_name, body
+#+end_src
+
+** Links to the messages of a search, for your notes
+
+#+begin_src lql :expect rows
+messages | filter contains(text, "release", TRUE) | fields ts, room, link = permalink(room_id, event_id)
+#+end_src
+
+From a shell, =-f csv= turns this into a table for an org file or a spreadsheet ([[file:cli.org][the command line]]).
+
+* Charts, trends and anomalies
+
+** Messages per hour, as a chart
+
+#+begin_src lql :expect rows
+messages | filter ts > ago(2d) | summarize n = count(), by: {hour = bin(ts, 1h)} | sort hour | chart bar, x: hour, y: n
+#+end_src
+
+** The people who write most, as horizontal bars
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {sender_name} | sort n DESC | limit 8 | chart hbar, x: sender_name, y: n
+#+end_src
+
+In the terminal pane (and with =-f chart=):
+
+#+begin_example
+Alice Chen          │███████████████████████████████████████████████████ 10
+Bob Martin          │██████████████████████████ 5
+CI Bot              │██████████████████████████ 5
+You                 │██████████████████████████ 5
+Carol Diaz          │█████████████████████ 4
+Eve Novak           │████████████████ 3
+Dana Kim            │██████████ 2
+#+end_example
+
+** A heat map of the week: day by hour
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {day = day_of_week(ts), hour = hour(ts)} | sort day, hour
+#+end_src
+
+** A daily trend without gaps
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {day = bin(ts, 1d)} | series day, step: 1d, fill: 0 | sort day
+#+end_src
+
+=series= adds the days with no messages as zeros, so a chart of a quiet week shows the quiet days instead of skipping them.
+
+** Unusual hours
+
+#+begin_src lql :expect rows
+messages | summarize n = count(), by: {hour = bin(ts, 1h)} | series hour, step: 1h, fill: 0 | anomalies n, time: hour | filter n_anomaly | fields hour, n, n_expected
+#+end_src
+
+=anomalies= scores each hour against what the series would predict and flags the outliers. On a real history, try it per room (=by: {room}=) to see when a room suddenly woke up.

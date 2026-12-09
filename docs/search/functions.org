@@ -1,0 +1,99 @@
+#+title: Functions
+#+description: lattice's own LQL functions: me(), user(), room_id(), kind(), permalink() and urls(), with signatures, NULL behaviour and examples
+#+authors: Zach Podbielniak
+#+categories: lattice docs search lql
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+Every LQL function is available in lattice: text, time, math, arrays, aggregates and windows. liblql documents them in =deps/libre-query-language/docs/functions/=. lattice adds six functions about chats. They are in the =lattice= category of =lattice --describe-query=, and the query pane completes them. All six take NULL to NULL.
+
+* me
+
+#+begin_src text
+me() -> String
+#+end_src
+
+Your user id: the active account's (with several accounts, the =mine= column says which account sent a message).
+
+#+begin_src lql :expect rows
+messages | filter sender == me() | summarize mine = count()
+#+end_src
+
+#+begin_src lql :expect rows
+messages | filter contains(body, me()) and not mine | fields ts, room, sender_name, body
+#+end_src
+
+* user
+
+#+begin_src text
+user(name: String) -> String
+#+end_src
+
+The user id of a person, from what you would call them. A user id (=@x:server=) is returned as it is. Otherwise lattice looks through the members of every room: first a member whose user name (=alice= of =@alice:server=) or display name equals the text, ignoring case, then the first whose display name contains it. If nobody matches, the result is NULL (and =sender == NULL= matches nothing).
+
+#+begin_src lql :expect rows
+data {} | fields a = user("alice"), b = user("Alice Chen"), c = user("@x:example.org"), d = user("nobody")
+#+end_src
+
+#+begin_src lql :expect rows
+messages | filter sender == user("carol") | fields ts, room, body
+#+end_src
+
+When two people share a display name, =user= picks one. Use the user name or the id to be sure.
+
+* room_id
+
+#+begin_src text
+room_id(name: String) -> String
+#+end_src
+
+The id of a room from its name: an id (=!x:server=) of a known room as it is, else the room whose name equals the text ignoring case (a leading =#= is ignored), else the first whose name contains it. NULL when none does.
+
+#+begin_src lql :expect rows
+messages | filter room_id == room_id("weekend") | fields ts, sender_name, body
+#+end_src
+
+The =room= column holds the exact name, so =room == "Weekend plans"= also works. =room_id()= forgives case and partial names.
+
+* kind
+
+#+begin_src text
+kind(mimetype: String) -> String
+#+end_src
+
+=image=, =video=, =audio= or =file= for a MIME type: the same rule that fills the =kind= column when the message type does not say.
+
+#+begin_src lql :expect rows
+data {m: "image/webp"}, {m: "application/pdf"}, {m: "audio/ogg"} | fields m, k = kind(m)
+#+end_src
+
+* permalink
+
+#+begin_src text
+permalink(room_id: String, event_id: String) -> String
+#+end_src
+
+A =https://matrix.to= link to a message, for sharing or for your notes. Both parts are percent-encoded.
+
+#+begin_src lql :expect rows
+messages | limit 3 | fields room, sender_name, link = permalink(room_id, event_id)
+#+end_src
+
+* urls
+
+#+begin_src text
+urls(text: String) -> Array
+#+end_src
+
+Every =http://= and =https://= link in a text, in order, with trailing punctuation (=.,;:!?)]}'*_=) taken off: at most 1024 per text. =expand= gives each link a row of its own.
+
+#+begin_src lql :expect rows
+data {t: "see https://a.org/x, and (http://b.org/y). ok"} | fields links = array_join(urls(t), " ")
+#+end_src
+
+#+begin_src lql :expect rows
+messages | fields room, sender_name, url = urls(body) | expand url | filter is_not_null(url) | dedup url
+#+end_src

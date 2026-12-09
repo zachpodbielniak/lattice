@@ -22,6 +22,9 @@ Options are parsed with GLib's =GOptionContext= in =clients/main.c=. Unknown opt
 | =--list-themes= | | List built-in and user themes as =nick label=, marking the active one with =(active)=. |
 | =--list-plugins= | | Discover and load the plugins (=plugins.*=), then list each as =id version runtime state granted=[...] requested=[...]= with the reason when it is disabled or failed, then the registered =/commands=; problems (invalid manifests, shadowed ids, bad grants) go to stderr. |
 | =--demo= | | Start the offline demo account: sample rooms and conversations, a pretend server; nothing leaves this computer. See [[file:../frontends/index.org][frontends]]. |
+| =-q=, =--query= | =QUERY= | Search your history with LQL or quick-search words, print the result and exit. Reads the local search index without signing in, syncing or touching the network (safe while lattice runs); a passphrase secret store asks on the terminal. See [[file:../search/cli.org][search from the command line]]. |
+| =-f=, =--format= | =FORMAT= | How =--query= prints: =text= (default), =csv=, =json= or =chart= (the query's =chart= as text bars). |
+| =--describe-query= | | Print what =--query= can read (sources and their columns, commands, functions) as JSON, and exit. |
 | =-V=, =--version= | | Print =lattice <version> (<git sha>)= and exit. The SHA carries =-UNSTAGED= when built from a dirty tree. |
 | =--license= | | Print the AGPL-3.0-or-later notice and exit. |
 | =-h=, =--help= | | Usage, options and examples. |
@@ -56,6 +59,8 @@ lattice -c ~/alt.yaml -b gtk               # another config file, GTK frontend
 lattice --generate-yaml-config > ~/.config/lattice/config.yaml
 LATTICE_BACKEND=tui lattice                # frontend from the environment
 lattice --demo --backend tui               # the terminal client on the offline demo account
+lattice -q 'from:alice has:image since:30d'   # search history from the shell
+lattice -q 'attachments | summarize bytes = sum(size), by: {kind}' -f csv
 lattice --list-backends
 lattice --list-themes
 #+end_src

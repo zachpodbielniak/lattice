@@ -23,7 +23,7 @@ $(BUILD_FLAGS_STAMP): FORCE
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
-$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(MATRIX_GLIB_SO)
+$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO)
 	$(CC) $(LIB_CFLAGS) -MMD -MP -c $< -o $@
 
 # Client objects: the public <lattice.h> and a toolkit, nothing else.
@@ -75,6 +75,7 @@ clean:
 .PHONY: clean-deps  ## Clean the vendored dependencies
 clean-deps:
 	-$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) clean >/dev/null 2>&1
+	-$(MAKE) --no-print-directory -C $(LQL_DIR) clean >/dev/null 2>&1
 	-$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) clean-all >/dev/null 2>&1
 	-$(MAKE) --no-print-directory -C $(TALLOW_DIR) clean >/dev/null 2>&1
 	-$(MAKE) --no-print-directory -C $(HTMX_GLIB_DIR) clean >/dev/null 2>&1

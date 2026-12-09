@@ -747,6 +747,9 @@ lattice_tui_timeline_draw(
 	gint first;
 	gint y;
 	gint pad;
+	gint jump_lines = -1;        /* the found message's lines, once laid out */
+	gint jump_from_bottom = 0;   /* its first line, counted from the bottom */
+	gboolean jump_mark = FALSE;
 
 	lattice_tui_fill(top, x, height, width, PAIR_VIEW);
 	lattice_tui_fill(top, x, 1, width, PAIR_HEADER);
@@ -829,12 +832,29 @@ lattice_tui_timeline_draw(
 		/* prepend the chunk, keeping its order */
 		for (j = chunk->len; j > 0; j--)
 			g_ptr_array_insert(lines, 0, g_ptr_array_index(chunk, j - 1));
-		if ((gint)lines->len >= body_h + self->scroll + 1)
+		/* a search result to show: lay out back to it, then scroll so
+		 * it is the top of the pane, marked (once) */
+		if (self->jump_event_id != NULL && jump_lines < 0 &&
+		    g_strcmp0(lattice_timeline_item_get_event_id(item), self->jump_event_id) == 0)
+		{
+			jump_lines = (gint)chunk->len;
+			jump_from_bottom = (gint)lines->len;
+		}
+		if ((gint)lines->len >= body_h + self->scroll + 1 &&
+		    (self->jump_event_id == NULL || self->jump_scrolled || jump_lines >= 0))
 		{
 			self->at_top = FALSE;
 			break;
 		}
 	}
+	if (jump_lines >= 0 && !self->jump_scrolled)
+	{
+		self->scroll = MAX(0, jump_from_bottom - body_h);
+		self->jump_scrolled = TRUE;
+		lattice_follow_user_scrolled(self->follow, 100000.0 - MAX(1, self->rows - 4) - self->scroll,
+		                             (gdouble)MAX(1, self->rows - 4), 100000.0);
+	}
+	jump_mark = jump_lines >= 0;
 
 	/* clamp scrolling at the top of the history */
 	if (self->scroll > MAX(0, (gint)lines->len - body_h))
@@ -853,6 +873,10 @@ lattice_tui_timeline_draw(
 		TuiLine *line = g_ptr_array_index(lines, i);
 
 		lattice_tui_draw_line(line, y, x + 1, width - 2);
+		/* the search result: a bar in the margin */
+		if (jump_mark && i >= (gint)lines->len - jump_from_bottom &&
+		    i < (gint)lines->len - jump_from_bottom + jump_lines)
+			lattice_tui_draw_text(y, x, 1, "\xe2\x96\x8c", A_BOLD, PAIR_ACCENT);
 		if (line->image_hash != NULL && y + line->image_rows <= top + height)
 		{
 			TuiImage *image = g_new0(TuiImage, 1);
@@ -897,6 +921,9 @@ lattice_tui_timeline_scroll(
 
 	if (self->timeline == NULL)
 		return;
+	/* the user scrolls: a search result's mark goes */
+	g_clear_pointer(&self->jump_event_id, g_free);
+	self->jump_scrolled = FALSE;
 	/* scrolled to the very top: ask for older history (back-pagination) */
 	if (lines > 0 && self->at_top)
 	{
@@ -920,6 +947,8 @@ lattice_tui_timeline_bottom(
 ){
 	if (self->follow != NULL)
 		lattice_follow_jump_to_bottom(self->follow);
+	g_clear_pointer(&self->jump_event_id, g_free);
+	self->jump_scrolled = FALSE;
 	self->scroll = 0;
 	lattice_tui_queue_redraw(self);
 }

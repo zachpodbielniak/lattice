@@ -172,7 +172,24 @@ Library side done; the frontend presentations remain.
 - [X] The web frontend's QR sign-in (this side shows the code; the library's flow, SVG rendering).
 - [X] =deps/htmx-glib= pinned to its release tag v1.0.0 (commit 728baca, the version its =config.mk= declares).
 
+* DONE Search (v0.25.0)
+
+- [X] matrix-glib 0.11.0: the event index (one row per readable message in the encrypted store, edits, redactions, late decryption), =MatrixEventQuery=, stored-history indexing, rate-limited backfill, the full member list (=/members=).
+- [X] LQL (liblql, =deps/libre-query-language=) in liblattice: the =messages=, =attachments=, =rooms= and =members= sources with pushdown, lattice's functions, limits, no file / program / network providers.
+- [X] Quick search as you type (=C-c s=, =C-c S=, =C-c f=, =/search=, =/find=), jumping to a result in its room (history loaded back to it).
+- [X] The query pane (=C-c q=) in GTK and the terminal: highlighting, completion, history, saved queries (=search.saved=), charts, copying.
+- [X] =lattice -q= (read-only, no network), =--format text|csv|json|chart=, =--describe-query=.
+- [X] Docs with 100+ examples checked by the test suite (=docs/search/=).
+
 * TODO Later
+
+- [ ] Search: saved queries as virtual rooms ("smart folders") in the room list.
+- [ ] Search: watches: a saved query that notifies on new matches (a keyword alert with real filters).
+- [ ] Search: an LQL filter on export (=lattice --export --query=).
+- [ ] Search: a plugin capability to run queries (=query:read=).
+- [ ] Search: the query pane in the web frontend.
+- [ ] Search: the server's =/search= as a source for rooms this device never synced.
+- [ ] Search: FTS5 in matrix-glib's event index for very large histories.
 
 - [X] Sliding sync (simplified sliding sync, MSC4186) through matrix-glib's provider selection.
 - [X] Ship themes under =data/themes/=: Dracula, Solarized Dark and Light, Tokyo Night (complete palettes), installed to =$(DATADIR)/lattice/themes= and found there, in =$XDG_DATA_DIRS/lattice/themes= and in an uninstalled tree (=lattice_theme_get_shipped_dirs()=); a user theme of the same name replaces one.

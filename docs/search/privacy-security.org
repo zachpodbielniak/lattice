@@ -1,0 +1,60 @@
+#+title: Search: privacy and security
+#+description: The threat model of search: where the index lives and what it holds, what a query can and cannot reach, the limits on every query, the command line, and what to turn off
+#+authors: Zach Podbielniak
+#+categories: lattice docs search security
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+Search is local: no query and no search term ever leaves your computer. Searching does not use the homeserver's =/search= API, which cannot see into encrypted rooms and which would tell the server what you look for. The cost is a second copy of your message text on disk, the index. This page says where that copy is, who can read it, and how a query is kept within its bounds. The general threat model is [[file:../security/threat-model.org][threat-model.org]].
+
+* The index
+
+- It lives *only* in the account's SQLCipher store, the same encrypted file (0600, in a 0700 directory) that already holds the history and the end-to-end encryption keys. Its key comes from your secret store (the keyring or the passphrase file). Without the key, the file shows no text: matrix-glib's tests check that a known string never appears in the file.
+- It holds the readable form of encrypted messages: their plaintext. That is the point of searching them. If you do not want even an encrypted second copy, set =search.index_encrypted: false= (the rows of encrypted messages are deleted at once), or =search.enabled: false= (everything is deleted).
+- Redacted messages lose their row, and deleted rows are overwritten (=secure_delete=). Leaving a room deletes its rows.
+- The query history (=$XDG_STATE_HOME/lattice/query-history=, 0600) holds the queries you ran, so it can contain search terms. Delete it to forget them. Saved queries are in your config file.
+
+* What a query can reach
+
+A query runs in an LQL environment that has liblql's built-in commands and functions, which only compute on rows, plus lattice's four sources and six functions. Nothing else is registered:
+
+- no files (liblql's =read= source and file providers are never added),
+- no programs (=exec=, =git= and command providers are never added),
+- no network,
+- no other account's data beyond the accounts this lattice has open, and no tokens or keys: the sources expose message fields, room lists and member lists, nothing more.
+
+The test suite checks that =read=, =fetch files=, =exec= and =git= fail (=tests/test-query-engine.c=, =/query/sandbox=). The code makes it hard to add a provider by accident: =make layering-check= keeps liblql out of the frontends and out of every public header, so only =src/query/= can register anything.
+
+Plugins cannot run queries in this release.
+
+* Limits on every query
+
+A query is text a person typed, so it is bounded like untrusted input:
+
+| Limit                       | Value                         | Why                                               |
+|-----------------------------+-------------------------------+---------------------------------------------------|
+| time                        | =search.timeout_ms= (5 s)     | a runaway query stops with an error               |
+| rows read from a source     | =search.max_rows= (50,000)    | memory; the result says when it was cut short     |
+| rows in any stage           | at least 1,000, else =max_rows= | the same, for joins and expansions              |
+| expression evaluations      | 50,000,000                    | CPU                                               |
+| bytes of strings and arrays | 64 MiB                        | memory                                            |
+| query length                | 16 KiB                        | parsing                                           |
+| regular expression length   | 1024 characters (liblql)      | catastrophic patterns                             |
+
+Queries run on the main loop in small steps and can be cancelled: a new keystroke in quick search cancels the search before it, and =Ctrl+G= stops the query pane. Sources check for cancellation every 256 rows.
+
+* The command line
+
+=lattice -q= opens the stores read-only, with no network. Its passphrase (for the passphrase-file secret store) is read from the terminal with echo off, never from the command line or the environment, so it cannot leak into the process list or the shell history. It never creates a secret store. Output goes to standard output: mind where you redirect it, since it is plaintext.
+
+* What to turn off, and when
+
+| You want                                                  | Set                                    |
+|-----------------------------------------------------------+----------------------------------------|
+| no second copy of encrypted messages                      | =search.index_encrypted: false=        |
+| no index at all                                           | =search.enabled: false=                |
+| no fetching of old history                                | =search.backfill_days: 0= (the default) |
+| no record of what you searched                            | delete =query-history= now and then    |

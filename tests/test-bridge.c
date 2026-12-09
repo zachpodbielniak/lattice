@@ -1556,6 +1556,134 @@ test_dm_avatar(void)
 	fixture_clear(&f);
 }
 
+/*
+ * Search reads the account's event index (matrix-glib, in its encrypted
+ * store): what the sync brought is searchable at once, edits searched by
+ * their new text, redacted messages gone, attachments by kind, every room
+ * at once; turning search off empties the index.
+ */
+static guint
+query_rows(
+	Fixture     *f,
+	const gchar *query
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQueryResult) result = NULL;
+
+	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(f->app), query, NULL, &error);
+	g_assert_no_error(error);
+	return lattice_query_result_get_n_rows(result);
+}
+
+static gchar *
+query_column(
+	Fixture     *f,
+	const gchar *query
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQueryResult) result = NULL;
+	GString *out = g_string_new(NULL);
+	guint r;
+
+	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(f->app), query, NULL, &error);
+	g_assert_no_error(error);
+	for (r = 0; r < lattice_query_result_get_n_rows(result); r++)
+		g_string_append_printf(out, "%s%s", r > 0 ? " " : "", lattice_query_result_get_cell(result, r, 0));
+	return g_string_free(out, FALSE);
+}
+
+static void
+test_search_index(void)
+{
+	Fixture f = { 0 };
+	g_autofree gchar *kinds = NULL;
+	g_autofree gchar *edited = NULL;
+	g_autofree gchar *rooms = NULL;
+	g_autofree gchar *names = NULL;
+
+	fixture_init(&f);
+	/* every message, sticker and attachment of the sync, in both rooms */
+	g_assert_cmpuint(query_rows(&f, "messages"), >=, 12);
+	g_assert_cmpuint(query_rows(&f, "messages | filter contains(text, \"hi alice\", TRUE)"), ==, 1);
+	rooms = query_column(&f, "messages | summarize n = count(), by: {room_id} | sort room_id | fields room_id");
+	g_assert_cmpstr(rooms, ==, "!dm:mock.test !main:mock.test");
+	/* attachments by kind */
+	kinds = query_column(&f, "attachments | sort kind | fields kind");
+	g_assert_cmpstr(kinds, ==, "audio file image sticker video");
+	g_assert_cmpuint(query_rows(&f, "attachments | filter kind == \"image\" and filename == \"cat.png\""), ==, 1);
+	/* an edit is searched by its new text; a redacted message is gone */
+	edited = query_column(&f, "messages | filter event_id == \"$t12\" | fields body");
+	g_assert_cmpstr(edited, ==, "edited text");
+	g_assert_cmpuint(query_rows(&f, "messages | filter contains(text, \"original\", TRUE)"), ==, 0);
+	g_assert_cmpuint(query_rows(&f, "messages | filter contains(text, \"secret\", TRUE)"), ==, 0);
+	/* names from the room lists and members */
+	names = query_column(&f, "messages | filter event_id == \"$t1\" | fields sender_name");
+	g_assert_cmpstr(names, ==, "Bob");
+	/* quick search over the account */
+	{
+		g_autofree gchar *query = lattice_query_quick_to_lql("from:bob has:file", NULL, NULL);
+
+		g_assert_cmpuint(query_rows(&f, query), ==, 1);
+	}
+
+	/* search off: the index is emptied, nothing is found */
+	g_assert_true(lattice_config_set_boolean(f.config, "search.enabled", FALSE, NULL));
+	th_spin(50);
+	g_assert_cmpuint(query_rows(&f, "messages"), ==, 0);
+	/* on again: the stored history is indexed again, every room */
+	g_assert_true(lattice_config_set_boolean(f.config, "search.enabled", TRUE, NULL));
+	TH_WAIT_UNTIL(query_rows(&f, "messages") >= 12);
+	g_assert_cmpuint(query_rows(&f, "messages | filter contains(text, \"hi alice\", TRUE)"), ==, 1);
+	g_assert_cmpuint(query_rows(&f, "messages | filter contains(text, \"secret\", TRUE)"), ==, 0);
+	fixture_clear(&f);
+}
+
+/*
+ * @-mentions want every member, not only those lazy loading brought:
+ * opening a room fetches the full member list once, and the members model
+ * (which mention completion reads) grows with it.
+ */
+static gboolean
+has_member(
+	GListModel  *members,
+	const gchar *user_id
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+
+		if (g_strcmp0(lattice_member_get_user_id(m), user_id) == 0)
+			return TRUE;
+	}
+	return FALSE;
+}
+
+static void
+test_full_member_list(void)
+{
+	Fixture f = { 0 };
+	GListModel *members;
+
+	fixture_init(&f);
+	f.th->members_body = g_strdup(
+		"{\"chunk\":[{\"type\":\"m.room.member\",\"state_key\":\"@quiet:mock.test\",\"event_id\":\"$q\","
+		"\"sender\":\"@quiet:mock.test\",\"origin_server_ts\":1,"
+		"\"content\":{\"membership\":\"join\",\"displayname\":\"Quiet Quinn\"}}]}");
+	members = lattice_app_get_members(f.app, MAIN_ROOM);
+	g_assert_false(has_member(members, "@quiet:mock.test"));
+
+	lattice_app_open_room(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(has_member(members, "@quiet:mock.test"));
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/rooms/" MAIN_ROOM "/members"), ==, 1);
+	/* once per room and session */
+	lattice_app_open_room(f.app, MAIN_ROOM);
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/rooms/" MAIN_ROOM "/members"), ==, 1);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int   argc,
@@ -1563,6 +1691,8 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/bridge/room-list", test_room_list);
+	g_test_add_func("/bridge/full-member-list", test_full_member_list);
+	g_test_add_func("/bridge/search-index", test_search_index);
 	g_test_add_func("/bridge/timeline-kinds", test_timeline_kinds);
 	g_test_add_func("/bridge/updates-propagate", test_updates_propagate);
 	g_test_add_func("/bridge/outgoing", test_outgoing);

@@ -1,0 +1,60 @@
+#+title: Indexing
+#+description: What lattice indexes for search and when: live messages, stored history, late decryption, edits and redactions, backfilling older history, rebuilding a room, turning search off, disk use
+#+authors: Zach Podbielniak
+#+categories: lattice docs search
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.25.0
+
+* Overview
+
+Search reads an /event index/: a table in each account's encrypted store with one row per readable message. matrix-glib keeps it ([[file:../../deps/matrix-glib/docs/storage/event-index.org][the event index]]). liblattice turns it on, feeds it the history you already have, and backfills older history when you ask.
+
+| Option                    | Default | What it does                                                                  |
+|---------------------------+---------+-------------------------------------------------------------------------------|
+| =search.enabled=          | =true=  | keep the index; =false= deletes it                                            |
+| =search.index_encrypted=  | =true=  | index decrypted messages too; =false= deletes their rows                      |
+| =search.backfill_days=    | =0=     | at start-up, fetch this many days of older history per room, slowly           |
+| =search.max_rows=         | =50000= | the most messages one query reads, newest first                               |
+| =search.timeout_ms=       | =5000=  | how long one query may run                                                    |
+| =search.saved=            | (none)  | saved queries, =NAME = QUERY=                                                 |
+
+All of them are in [[file:../configuration/options.org][options.org]] and the preferences dialog. Changes apply at once: no restart needed.
+
+* When rows are added
+
+- *As messages arrive*: every message of every sync batch, in every room.
+- *As you scroll back*: history read from the store or fetched from the server.
+- *When a message decrypts*: an encrypted message gets its row the moment its key is there, even if the key arrives days later (key backup, a key share).
+- *When something changes*: an edit replaces the row's text with the newest valid edit (by the same sender). A redaction removes the row. Leaving a room removes all its rows.
+- *At start-up*: once the first sync is under way, lattice walks the history already in the store for rooms it has not indexed yet. This covers messages stored before you had a lattice with search. Encrypted messages are decrypted with the keys this device holds. The walk runs on the main loop at low priority, 100 messages per step, so the window stays responsive. A room done once is not walked again.
+
+What lattice has not seen is not in the index. A device that joined a room recently has only the recent history. Backfill fetches more.
+
+* Backfilling older history
+
+=search.backfill_days: 30= makes lattice fetch up to 30 days of older history for every joined room at each start-up. Rooms are done one after the other, at most 50 pages of 100 events per room, with a half-second pause between pages so the homeserver never sees a burst. What is fetched lands in the store and in the index, exactly as if you had scrolled up.
+
+For one room, use the command instead (=M-x backfill-room=, with an optional number of days, 30 by default). The minibuffer says how many messages the room's index holds when it is done.
+
+* Rebuilding a room
+
+=M-x reindex-room= rebuilds the open room's index from the store: its rows are deleted, then the stored history is walked again. This is useful after keys arrived for old encrypted messages, or if something looks wrong.
+
+Turning =search.enabled= (or =search.index_encrypted=) off and on again rebuilds every room the same way. The store remembers that the index was emptied, so the rebuild happens even after a restart.
+
+* Turning search off
+
+=search.enabled: false= stops indexing and deletes every row at once (=secure_delete= overwrites them on disk). Search then finds nothing. =search.index_encrypted: false= keeps search for unencrypted rooms only and deletes the rows of encrypted messages.
+
+* Disk use
+
+A row holds the message's ids, sender, time, types, text, attachment name, type, size and address, plus a folded copy of the text for matching. That is roughly the size of the message's text plus 300 bytes. 100,000 messages take some tens of megabytes, inside the encrypted store you already have.
+
+* What the demo does
+
+=--demo= has no store and no index. Its sources match the demo's timelines with the same rules the index uses, so every example in these pages behaves on the demo as it would on a real account. =reindex-room= and =backfill-room= say there is nothing to do.
+
+#+begin_src lql :expect rows
+messages | summarize messages = count(), rooms = count_distinct(room_id)
+#+end_src
