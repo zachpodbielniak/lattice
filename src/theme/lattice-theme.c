@@ -179,6 +179,7 @@ static const gchar structure_css[] =
 	".lattice-file-card { background-color: @card_bg_color; border-radius: 12px; padding: 8px 12px;"
 	" border: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-file-card .lattice-file-name { font-weight: bold; }\n"
+	".lattice-media-caption { margin-top: 2px; }\n"
 	".lattice-poll-card, .lattice-location-card { background-color: @card_bg_color; border-radius: 12px;"
 	" padding: 10px 12px; border: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-poll-question { font-weight: bold; }\n"

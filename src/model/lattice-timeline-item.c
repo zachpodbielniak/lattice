@@ -211,6 +211,7 @@ struct _LatticeTimelineItem
 	guint                    media_width;
 	guint                    media_height;
 	gchar                   *media_blurhash;
+	gchar                   *media_filename;
 	gboolean                 encrypted;
 	LatticeVerification      verification;
 	gchar                   *verification_detail;
@@ -290,6 +291,7 @@ lattice_timeline_item_finalize(
 	g_free(self->media_mxc);
 	g_free(self->media_mimetype);
 	g_free(self->media_blurhash);
+	g_free(self->media_filename);
 	g_free(self->send_error);
 	g_free(self->verification_detail);
 	g_clear_object(&self->location);
@@ -748,6 +750,9 @@ lattice_timeline_item_load(
 	self->media_width = data->media_width;
 	self->media_height = data->media_height;
 	set_string(&self->media_blurhash, lattice_blurhash_is_valid(data->media_blurhash) ? data->media_blurhash : NULL);
+	g_clear_pointer(&self->media_filename, g_free);
+	if (data->media_filename != NULL)
+		self->media_filename = g_utf8_make_valid(data->media_filename, -1);  /* as the body: compared to it */
 	self->encrypted = data->encrypted;
 	self->verification = data->verification;
 	/* voice messages: the waveform was clamped when the data was made */
@@ -873,6 +878,7 @@ lattice_timeline_item_redact(
 	g_clear_pointer(&self->media_mxc, g_free);
 	g_clear_pointer(&self->media_mimetype, g_free);
 	g_clear_pointer(&self->media_blurhash, g_free);
+	g_clear_pointer(&self->media_filename, g_free);
 	g_clear_pointer(&self->waveform, g_free);
 	g_clear_object(&self->url_preview);
 	self->n_waveform = 0;
@@ -1454,6 +1460,56 @@ lattice_timeline_item_get_media_mxc(
 ){
 	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
 	return self->media_mxc;
+}
+
+/**
+ * lattice_timeline_item_get_media_filename:
+ * @self: a #LatticeTimelineItem
+ *
+ * The attachment's file name: its `filename`, else (an older client's
+ * event, which has none) the body, which then is the name.
+ *
+ * Returns: (transfer none) (nullable): the file name
+ */
+const gchar *
+lattice_timeline_item_get_media_filename(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->media_filename != NULL ? self->media_filename : self->body;
+}
+
+/**
+ * lattice_timeline_item_get_caption:
+ * @self: a #LatticeTimelineItem
+ *
+ * The caption of an image, file, audio or video (spec v1.10, "Media
+ * captions"): the body, when the event names its file and the body
+ * differs from that name.  lattice_timeline_item_get_markup() and
+ * lattice_timeline_item_get_rich_text() then render it (formatted when
+ * the sender formatted it).
+ *
+ * Returns: (transfer none) (nullable): the caption, or %NULL
+ */
+const gchar *
+lattice_timeline_item_get_caption(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	switch (self->kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+		break;
+	default:
+		return NULL;
+	}
+	if (self->media_filename == NULL || self->body == NULL || *self->body == '\0' ||
+	    strcmp(self->body, self->media_filename) == 0)
+		return NULL;
+	return self->body;
 }
 
 /**

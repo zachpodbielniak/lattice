@@ -48,6 +48,7 @@ typedef struct
 	gboolean        oidc;          /* publish OAuth 2.0 metadata */
 	gchar          *messages_body; /* /messages answer (back-pagination) */
 	guint           fail_sends;    /* answer this many sends with 403 */
+	guint           fail_read_markers; /* answer this many read markers with 403 */
 	GBytes         *last_upload;   /* the raw body of the last upload */
 	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
@@ -344,9 +345,16 @@ th_rooms_post_handler(
 	const MockRequest *request,
 	gpointer           user_data
 ){
+	ThServer *th;
+
 	(void)mock;
-	(void)user_data;
-	(void)request;
+	th = user_data;
+	if (th->fail_read_markers > 0 && g_str_has_suffix(request->path, "/read_markers"))
+	{
+		th->fail_read_markers--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"not now\"}");
+		return;
+	}
 	th_respond(msg, 200, "{}");
 }
 

@@ -192,6 +192,16 @@ lattice_timeline_item_get_media_blurhash(
 	LatticeTimelineItem *self
 );
 
+const gchar *
+lattice_timeline_item_get_media_filename(
+	LatticeTimelineItem *self
+);
+
+const gchar *
+lattice_timeline_item_get_caption(
+	LatticeTimelineItem *self
+);
+
 gboolean
 lattice_timeline_item_get_encrypted(
 	LatticeTimelineItem *self

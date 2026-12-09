@@ -185,6 +185,8 @@ struct _LatticeGtkChat
 	LatticeComposerCompletion *completion;
 	GtkWidget                 *chips;
 	GPtrArray                 *attachments;     /* local paths */
+	GPtrArray                 *pasted_dirs;     /* private dirs of pasted images: wiped with the chat */
+	gchar                     *room_placeholder; /* "Message <room>": the placeholder without attachments */
 	GtkTextView               *text;
 	GtkTextBuffer             *buffer;          /* ref: outlives the window for the last draft */
 	GObject                   *spelling;        /* SpellingTextBufferAdapter (LIBSPELLING), or NULL */
@@ -872,6 +874,25 @@ lattice_gtk_media_clear(
 GtkWidget *
 lattice_gtk_composer_new(
 	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_add_drop_target(
+	LatticeGtkChat *chat,
+	GtkWidget      *widget
+);
+
+void
+lattice_gtk_composer_attach_path(
+	LatticeGtkChat *chat,
+	const gchar    *path
+);
+
+gboolean
+lattice_gtk_composer_attach_texture(
+	LatticeGtkChat  *chat,
+	GdkTexture      *texture,
+	GError         **error
 );
 
 void

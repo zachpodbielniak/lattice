@@ -262,6 +262,7 @@ lattice_event_data_copy(
 	copy->media_mxc = g_strdup(data->media_mxc);
 	copy->media_mimetype = g_strdup(data->media_mimetype);
 	copy->media_blurhash = g_strdup(data->media_blurhash);
+	copy->media_filename = g_strdup(data->media_filename);
 	copy->verification_detail = g_strdup(data->verification_detail);
 	copy->geo_uri = g_strdup(data->geo_uri);
 	copy->mentions = g_strdupv(data->mentions);
@@ -297,6 +298,7 @@ lattice_event_data_free(
 	g_free(data->media_mxc);
 	g_free(data->media_mimetype);
 	g_free(data->media_blurhash);
+	g_free(data->media_filename);
 	g_free(data->verification_detail);
 	g_free(data->geo_uri);
 	g_strfreev(data->mentions);
@@ -442,6 +444,24 @@ lattice_event_data_set_media(
 	data->media_width = width;
 	data->media_height = height;
 	replace_string(&data->media_blurhash, blurhash);
+}
+
+/**
+ * lattice_event_data_set_media_filename:
+ * @data: event data
+ * @filename: (nullable): the attachment's file name (`filename`)
+ *
+ * Sets the file name of an image, file, audio or video.  When the body
+ * differs from it, the body is a caption (spec v1.10, "Media captions";
+ * lattice_timeline_item_get_caption()).
+ */
+void
+lattice_event_data_set_media_filename(
+	LatticeEventData *data,
+	const gchar      *filename
+){
+	g_return_if_fail(data != NULL);
+	replace_string(&data->media_filename, filename);
 }
 
 /**

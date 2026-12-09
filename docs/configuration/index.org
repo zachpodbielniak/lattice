@@ -46,7 +46,7 @@ Everything else is a warning, collected in =lattice_config_get_warnings()= and p
 - an unknown key at any depth: =unknown option "ui.colour" (kept, ignored)=. Unknown keys stay in the tree and are written back untouched; they may belong to a newer lattice;
 - a section that is not a mapping: its options use their defaults;
 - a list option that is not a sequence, or a scalar option that is not a single value;
-- a value that fails validation: =ui.chat_width must be between 360 and 4000, not 9; using the default "760"=.
+- a value that fails validation: =ui.chat_width must be between 360 and 4000, not 9; using the default "1200"=.
 
 Reads never fail. =lattice_config_get_string()=, =_get_int()=, =_get_boolean()= and =_get_string_list()= return the file's value when it is valid and the schema default otherwise, so a typo in one option cannot stop the client from starting. =lattice_config_is_set()= says whether the file sets a key itself (valid or not); the backend selection uses it.
 

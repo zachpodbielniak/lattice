@@ -418,6 +418,8 @@ fill_message(
 		                             (guint)MAX(matrix_media_info_get_width(info), 0),
 		                             (guint)MAX(matrix_media_info_get_height(info), 0),
 		                             matrix_media_info_get_blurhash(info));
+		/* with a filename that differs from it, the body is a caption */
+		lattice_event_data_set_media_filename(data, matrix_media_info_get_filename(info));
 	}
 	/* voice messages (MSC3245): matrix-glib validated and bounded the waveform */
 	if (matrix_message_event_is_voice(message))
@@ -768,7 +770,17 @@ lattice_convert_preview(
 		break;
 	}
 	if (what != NULL)
+	{
+		const gchar *caption = matrix_message_event_get_caption(MATRIX_MESSAGE_EVENT(effective));
+
+		/* a captioned attachment: what it is, then what was said with it */
+		if (caption != NULL)
+		{
+			line = lattice_convert_clean_line(caption, LATTICE_CONVERT_PREVIEW_MAX);
+			return g_strdup_printf("%s %s: %s", who, what, line);
+		}
 		return g_strdup_printf("%s %s", who, what);
+	}
 	line = lattice_convert_clean_line(matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)),
 	                                  LATTICE_CONVERT_PREVIEW_MAX);
 	if (matrix_message_event_get_msg_type(MATRIX_MESSAGE_EVENT(effective)) == MATRIX_MSG_TYPE_EMOTE)

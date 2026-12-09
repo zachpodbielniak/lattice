@@ -93,7 +93,7 @@ Ids from requests are validated (present, at most 512 bytes, UTF-8, no control c
 
 ** Media
 
-An image or sticker row shows a preview (=<img loading="lazy">= of =/media?...&thumb=1=, a server-side thumbnail of at most 360×270, its box sized from the event's dimensions so the timeline does not jump) inside a link to the original. A file, video or audio row is a link that downloads it. Both links open with =target="_blank"= and =rel="noopener noreferrer"=. A local echo (no event id yet) shows its label only.
+An image or sticker row shows a preview (=<img loading="lazy">= of =/media?...&thumb=1=, a server-side thumbnail of at most 360×270, its box sized from the event's dimensions so the timeline does not jump) inside a link to the original. A file, video or audio row is a link that downloads it. Both links open with =target="_blank"= and =rel="noopener noreferrer"=. A local echo (no event id yet) shows its label only. The label and the image's =alt= name the file (=lattice_timeline_item_get_media_filename()=); a caption (spec v1.10) follows under the media, rendered like a message body, and a download is named after the file, not the caption.
 
 Images inside a message's HTML (custom emoji, MSC2545, and the rare inline =<img>=) keep an =mxc://= source after the sanitizer, which no browser can load. The renderer rewrites each =src="mxc://..."= to =/media?room=...&event=...&inline=MXC=; the route serves it, as a 96×96 thumbnail, only if exactly that source is in that event's sanitized HTML. Emoji are drawn at text height (1.6em; 2.4em in an emoji-only message).
 

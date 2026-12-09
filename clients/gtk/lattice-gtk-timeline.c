@@ -272,6 +272,27 @@ on_media_pressed(
 }
 
 /*
+ * caption_label:
+ *
+ * The caption of an image, video, audio or file (spec v1.10): the
+ * sender's text as a message, formatted when they formatted it,
+ * wrapped under the media.  NULL when the item has none.
+ */
+static GtkWidget *
+caption_label(
+	LatticeTimelineItem *item
+){
+	GtkWidget *label;
+
+	if (lattice_timeline_item_get_caption(item) == NULL)
+		return NULL;
+	label = lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_caption(item));
+	gtk_widget_add_css_class(label, "lattice-media-caption");
+	gtk_widget_set_halign(label, GTK_ALIGN_START);
+	return label;
+}
+
+/*
  * media_block:
  *
  * An image, video or sticker: the BlurHash (or a flat card) at once, the
@@ -290,6 +311,7 @@ media_block(
 	GtkWidget *frame;
 	GtkWidget *picture;
 	GtkWidget *badge;
+	GtkWidget *label;
 	g_autoptr(GdkTexture) texture = NULL;
 	const gchar *hash;
 	gint w;
@@ -354,15 +376,21 @@ media_block(
 	gtk_overlay_add_overlay(GTK_OVERLAY(frame), badge);
 	gtk_box_append(GTK_BOX(box), frame);
 
-	if (!sticker && lattice_timeline_item_get_body(item) != NULL)
+	/* the caption when there is one (the name is then the tooltip), else
+	 * the file name, dim */
+	label = sticker ? NULL : caption_label(item);
+	if (label != NULL)
+		gtk_box_append(GTK_BOX(box), label);
+	else if (!sticker && lattice_timeline_item_get_media_filename(item) != NULL)
 	{
-		GtkWidget *name = caption(lattice_timeline_item_get_body(item), "lattice-meta");
+		GtkWidget *name = caption(lattice_timeline_item_get_media_filename(item), "lattice-meta");
 
 		gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
 		gtk_label_set_max_width_chars(GTK_LABEL(name), 40);
 		gtk_box_append(GTK_BOX(box), name);
 	}
-	gtk_widget_set_tooltip_text(frame, lattice_timeline_item_get_body(item));
+	gtk_widget_set_tooltip_text(frame, sticker ? lattice_timeline_item_get_body(item)
+	                                           : lattice_timeline_item_get_media_filename(item));
 	return box;
 }
 
@@ -421,8 +449,8 @@ file_card(
 
 	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 	gtk_widget_set_valign(text, GTK_ALIGN_CENTER);
-	name = caption(lattice_timeline_item_get_body(item) != NULL ? lattice_timeline_item_get_body(item) : "file",
-	               "lattice-file-name");
+	name = caption(lattice_timeline_item_get_media_filename(item) != NULL
+	               ? lattice_timeline_item_get_media_filename(item) : "file", "lattice-file-name");
 	gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
 	gtk_label_set_max_width_chars(GTK_LABEL(name), 36);
 	gtk_box_append(GTK_BOX(text), name);
@@ -449,7 +477,18 @@ file_card(
 		g_signal_connect(button, "clicked", G_CALLBACK(on_play_clicked), chat);
 		gtk_box_append(GTK_BOX(card), button);
 	}
-	return card;
+	/* a caption goes under the card */
+	{
+		GtkWidget *label = caption_label(item);
+		GtkWidget *box;
+
+		if (label == NULL)
+			return card;
+		box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+		gtk_box_append(GTK_BOX(box), card);
+		gtk_box_append(GTK_BOX(box), label);
+		return box;
+	}
 }
 
 /* The body of a text-like row: emote, notice, big emoji, deleted, undecryptable. */

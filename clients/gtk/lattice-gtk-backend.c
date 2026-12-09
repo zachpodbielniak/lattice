@@ -272,6 +272,45 @@ count_labels(
 	return n;
 }
 
+/* Counts the widgets under @widget that carry the CSS class @name. */
+static guint
+count_class(
+	GtkWidget   *widget,
+	const gchar *name
+){
+	GtkWidget *child;
+	guint n;
+
+	n = gtk_widget_has_css_class(widget, name) ? 1 : 0;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		n += count_class(child, name);
+	return n;
+}
+
+/*
+ * smoke_keys:
+ *
+ * The composer's capture-phase key controller, which real key presses
+ * reach first: the gui-smoke presses Ctrl+G through it.
+ */
+static GtkEventController *
+smoke_keys(
+	GtkWidget *text
+){
+	g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(text);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(controllers); i++)
+	{
+		g_autoptr(GtkEventController) controller = g_list_model_get_item(controllers, i);
+
+		if (GTK_IS_EVENT_CONTROLLER_KEY(controller) &&
+		    gtk_event_controller_get_propagation_phase(controller) == GTK_PHASE_CAPTURE)
+			return controller;
+	}
+	return NULL;
+}
+
 /*
  * smoke_send:
  *
@@ -294,6 +333,27 @@ smoke_send(
 	lattice_chat_controller_accept_unverified(self->chat->controller);
 	if (!lattice_chat_controller_send_text(self->chat->controller, "gui-smoke: a sent message", &feedback, &error))
 		g_print("gui-smoke: send failed: %s\n", error->message);
+
+	/* Ctrl+V with an image on the clipboard (a screenshot tool's copy):
+	 * the composer's own paste handler, as a key press reaches it */
+	{
+		static const guint8 pixels[4 * 4 * 4] = { 0x40, 0x80, 0xc0, 0xff };
+		g_autoptr(GBytes) bytes = g_bytes_new_static(pixels, sizeof pixels);
+		g_autoptr(GdkTexture) texture = gdk_memory_texture_new(4, 4, GDK_MEMORY_R8G8B8A8, bytes, 16);
+
+		gdk_clipboard_set_texture(gtk_widget_get_clipboard(GTK_WIDGET(self->chat->text)), texture);
+		g_signal_emit_by_name(self->chat->text, "paste-clipboard");
+	}
+	/* Ctrl+G: the draft to $VISUAL (the smoke's stand-in editor) and back */
+	{
+		GtkEventController *keys = smoke_keys(GTK_WIDGET(self->chat->text));
+		gboolean handled = FALSE;
+
+		lattice_gtk_composer_set_text(self->chat, "before the editor");
+		if (keys != NULL)
+			g_signal_emit_by_name(keys, "key-pressed", GDK_KEY_g, 0, GDK_CONTROL_MASK, &handled);
+		g_print("gui-smoke: Ctrl+G %s\n", handled ? "handled" : "not handled");
+	}
 }
 
 /* The room list's vertical adjustment, or NULL. */
@@ -387,10 +447,50 @@ send_report(
 	LatticeGtkBackend *self
 ){
 	rooms_report(self);
+	/* captions (spec v1.10) drawn under their media in the open room */
+	if (self->chat != NULL && self->chat->view != NULL)
+		g_print("gui-smoke: captions shown: %u\n", count_class(GTK_WIDGET(self->chat->view), "lattice-media-caption"));
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") != 0 || self->chat == NULL)
 		return;
+	/* the pasted image is an attachment, and the text is its caption */
+	{
+		const gchar *path = self->chat->attachments->len == 1 ? g_ptr_array_index(self->chat->attachments, 0) : NULL;
+
+		g_print("gui-smoke: pasted image attached: %s (%u attachment(s), placeholder \"%s\")\n",
+		        path != NULL && g_str_has_suffix(path, ".png") && g_file_test(path, G_FILE_TEST_IS_REGULAR)
+		        ? "yes" : "no", self->chat->attachments->len, gtk_label_get_text(GTK_LABEL(self->chat->placeholder)));
+	}
+	{
+		g_autofree gchar *text = NULL;
+		GtkTextIter start;
+		GtkTextIter end;
+
+		gtk_text_buffer_get_bounds(self->chat->buffer, &start, &end);
+		text = gtk_text_buffer_get_text(self->chat->buffer, &start, &end, FALSE);
+		g_print("gui-smoke: after Ctrl+G the composer reads: %s\n", text);
+	}
 	g_print("gui-smoke: after the echo, %u row(s) still read Sending\xe2\x80\xa6\n",
 	        count_labels(GTK_WIDGET(self->chat->view), "Sending\xe2\x80\xa6"));
+
+	/* the composer's placeholder for a very long room name must fit in
+	 * the composer: an overlay is never narrower than its minimum width */
+	{
+		g_autofree gchar *saved = g_strdup(gtk_label_get_text(GTK_LABEL(self->chat->placeholder)));
+		GtkWidget *overlay = gtk_widget_get_parent(self->chat->placeholder);
+		gboolean shown = gtk_widget_get_visible(self->chat->placeholder);
+		gint minimum = 0;
+
+		/* a hidden widget measures 0: measure it as it is when shown */
+		gtk_widget_set_visible(self->chat->placeholder, TRUE);
+		gtk_label_set_text(GTK_LABEL(self->chat->placeholder),
+		                   "Message A Room Whose Name Goes On And On \"With A Nickname\" "
+		                   "That Is Far Too Long For Any Composer To Show In One Line");
+		gtk_widget_measure(self->chat->placeholder, GTK_ORIENTATION_HORIZONTAL, -1, &minimum, NULL, NULL, NULL);
+		g_print("gui-smoke: a long room name fits the composer: %s (minimum %d, composer %d)\n",
+		        minimum <= gtk_widget_get_width(overlay) ? "yes" : "no", minimum, gtk_widget_get_width(overlay));
+		gtk_label_set_text(GTK_LABEL(self->chat->placeholder), saved);
+		gtk_widget_set_visible(self->chat->placeholder, shown);
+	}
 }
 
 /* LATTICE_SCREENSHOT_SCROLL=top: the transcript at its oldest loaded message. */

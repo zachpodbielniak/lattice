@@ -21,6 +21,15 @@
  * lattice_editor_edit_async() (GTK) spawns the editor and waits without
  * blocking; lattice_editor_edit_sync() (the terminal, after endwin())
  * runs it in the foreground on the same terminal.
+ *
+ * A graphical frontend has no terminal for a terminal editor (vi, nano,
+ * `emacsclient -nw`): such an editor fails at once.  The asynchronous
+ * path then runs it again inside a terminal
+ * (lattice_editor_get_terminal_argv(): composer.terminal, else
+ * $TERMINAL -e, else the first known terminal on PATH), as clawtilla's
+ * GTK client does.  Only a failure within
+ * LATTICE_EDITOR_TERMINAL_RETRY_US is retried: an editor the user worked
+ * in and then quit with an error has had its turn.
  */
 
 #include "lattice.h"
@@ -77,6 +86,102 @@ lattice_editor_get_argv(
 		return NULL;
 	}
 	return argv;
+}
+
+/*
+ * Terminals that wait for the program they run, with the arguments that
+ * come before it.  gnome-terminal returns at once unless told to wait;
+ * xdg-terminal-exec is last because whether it waits depends on the
+ * terminal it picks.
+ */
+static const struct
+{
+	const gchar *program;
+	const gchar *args[3];
+} known_terminals[] = {
+	{ "gst",               { "-e", NULL, NULL } },
+	{ "foot",              { NULL, NULL, NULL } },
+	{ "kitty",             { NULL, NULL, NULL } },
+	{ "alacritty",         { "-e", NULL, NULL } },
+	{ "wezterm",           { "start", "--", NULL } },
+	{ "gnome-terminal",    { "--wait", "--", NULL } },
+	{ "xterm",             { "-e", NULL, NULL } },
+	{ "xdg-terminal-exec", { NULL, NULL, NULL } },
+};
+
+/**
+ * lattice_editor_get_terminal_argv:
+ * @config: (nullable): the configuration (composer.terminal)
+ * @error: return location for a #GError
+ *
+ * The terminal to run a terminal editor in, as the argument vector that
+ * comes before the editor's own: composer.terminal (the command with the
+ * flag that precedes the program, e.g. `gst -e`), else $TERMINAL
+ * followed by `-e`, else the first of gst, foot, kitty, alacritty,
+ * wezterm, gnome-terminal, xterm and xdg-terminal-exec found on PATH.
+ * Parsed with g_shell_parse_argv(), never run through a shell.
+ * %LATTICE_ERROR_NOT_FOUND when there is none, %LATTICE_ERROR_CONFIG
+ * when composer.terminal cannot be parsed.
+ *
+ * Returns: (transfer full) (array zero-terminated=1) (nullable): the
+ *   terminal's argument vector
+ */
+gchar **
+lattice_editor_get_terminal_argv(
+	LatticeConfig  *config,
+	GError        **error
+){
+	g_autofree gchar *configured = NULL;
+	const gchar *env;
+	gchar **argv;
+	GPtrArray *out;
+	gint argc;
+	guint i;
+	guint j;
+
+	/* 1. composer.terminal, whole */
+	configured = (config != NULL) ? lattice_config_get_string(config, "composer.terminal") : NULL;
+	if (configured != NULL && *g_strstrip(configured) != '\0')
+	{
+		if (!g_utf8_validate(configured, -1, NULL) || !g_shell_parse_argv(configured, &argc, &argv, NULL))
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG, "composer.terminal cannot be read");
+			return NULL;
+		}
+		return argv;
+	}
+
+	/* 2. $TERMINAL -e */
+	env = g_getenv("TERMINAL");
+	if (env != NULL && *env != '\0' && g_utf8_validate(env, -1, NULL) &&
+	    g_shell_parse_argv(env, &argc, &argv, NULL))
+	{
+		out = g_ptr_array_new();
+		for (i = 0; argv[i] != NULL; i++)
+			g_ptr_array_add(out, argv[i]);
+		g_free(argv);
+		g_ptr_array_add(out, g_strdup("-e"));
+		g_ptr_array_add(out, NULL);
+		return (gchar **)g_ptr_array_free(out, FALSE);
+	}
+
+	/* 3. the first known terminal on PATH */
+	for (i = 0; i < G_N_ELEMENTS(known_terminals); i++)
+	{
+		gchar *found = g_find_program_in_path(known_terminals[i].program);
+
+		if (found == NULL)
+			continue;
+		out = g_ptr_array_new();
+		g_ptr_array_add(out, found);
+		for (j = 0; known_terminals[i].args[j] != NULL; j++)
+			g_ptr_array_add(out, g_strdup(known_terminals[i].args[j]));
+		g_ptr_array_add(out, NULL);
+		return (gchar **)g_ptr_array_free(out, FALSE);
+	}
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+	                    "no terminal to run the editor in: set composer.terminal or $TERMINAL");
+	return NULL;
 }
 
 /* ── the private draft file ──────────────────────────────────────────── */
@@ -271,6 +376,74 @@ lattice_editor_edit_sync(
 	return draft_read(draft, error);
 }
 
+/* One run of the editor for lattice_editor_edit_async(). */
+typedef struct
+{
+	Draft          *draft;
+	gchar         **argv;         /* the editor and the draft's path */
+	LatticeConfig  *config;       /* (nullable) for composer.terminal */
+	gboolean        in_terminal;  /* the second run, inside a terminal */
+	gint64          started;      /* monotonic, when this run started */
+} EditJob;
+
+static void
+edit_job_free(
+	EditJob *job
+){
+	draft_free(job->draft);
+	g_strfreev(job->argv);
+	g_clear_object(&job->config);
+	g_free(job);
+}
+
+static void on_editor_exited(GObject *source, GAsyncResult *result, gpointer user_data);
+
+/*
+ * edit_job_spawn:
+ *
+ * Starts the editor (inside the terminal on the second run) and waits for
+ * it without blocking.  Returns FALSE with @error when it cannot start.
+ */
+static gboolean
+edit_job_spawn(
+	GTask   *task,
+	GError **error
+){
+	EditJob *job;
+	g_autoptr(GSubprocess) process = NULL;
+	g_autoptr(GPtrArray) argv = NULL;
+	g_auto(GStrv) terminal = NULL;
+	guint i;
+
+	job = g_task_get_task_data(task);
+	argv = g_ptr_array_new();
+	if (job->in_terminal)
+	{
+		terminal = lattice_editor_get_terminal_argv(job->config, error);
+		if (terminal == NULL)
+			return FALSE;
+		for (i = 0; terminal[i] != NULL; i++)
+			g_ptr_array_add(argv, terminal[i]);
+	}
+	for (i = 0; job->argv[i] != NULL; i++)
+		g_ptr_array_add(argv, job->argv[i]);
+	g_ptr_array_add(argv, NULL);
+	process = g_subprocess_newv((const gchar * const *)argv->pdata, G_SUBPROCESS_FLAGS_NONE, error);
+	if (process == NULL)
+		return FALSE;
+	job->started = g_get_monotonic_time();
+	g_subprocess_wait_check_async(process, g_task_get_cancellable(task), on_editor_exited, g_object_ref(task));
+	return TRUE;
+}
+
+/*
+ * on_editor_exited:
+ *
+ * Success: the draft is read back.  A failure within
+ * LATTICE_EDITOR_TERMINAL_RETRY_US of a bare start: a terminal editor
+ * without a terminal, so the same editor runs again inside one.  Any
+ * other failure leaves the draft as it was.
+ */
 static void
 on_editor_exited(
 	GObject      *source,
@@ -278,19 +451,34 @@ on_editor_exited(
 	gpointer      user_data
 ){
 	g_autoptr(GTask) task = NULL;
-	Draft *draft;
+	EditJob *job;
 	GError *error;
 	gchar *text;
 
 	task = G_TASK(user_data);
-	draft = g_task_get_task_data(task);
+	job = g_task_get_task_data(task);
 	error = NULL;
 	if (!g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, NULL))
 	{
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the editor failed; the draft is unchanged");
+		if (!job->in_terminal && g_get_monotonic_time() - job->started < LATTICE_EDITOR_TERMINAL_RETRY_US &&
+		    !g_task_return_error_if_cancelled(task))
+		{
+			g_autoptr(GError) terminal_error = NULL;
+
+			job->in_terminal = TRUE;
+			if (edit_job_spawn(task, &terminal_error))
+				return;
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+			                        "the editor failed, and running it in a terminal did not work: %s",
+			                        terminal_error->message);
+			return;
+		}
+		if (!g_task_had_error(task))
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED,
+			                        "the editor failed; the draft is unchanged");
 		return;
 	}
-	text = draft_read(draft, &error);
+	text = draft_read(job->draft, &error);
 	if (text == NULL)
 		g_task_return_error(task, error);
 	else
@@ -299,15 +487,18 @@ on_editor_exited(
 
 /**
  * lattice_editor_edit_async:
- * @config: (nullable): the configuration (composer.editor)
+ * @config: (nullable): the configuration (composer.editor,
+ *   composer.terminal)
  * @text: (nullable): the draft so far
  * @cancellable: (nullable): a #GCancellable (the editor is not killed)
  * @callback: completed with lattice_editor_edit_finish()
  * @user_data: data for @callback
  *
  * Spawns the editor on a private copy of the draft and waits for it to
- * exit without blocking (the GTK frontend; a terminal editor needs to be
- * wrapped in a terminal by the command itself, e.g. `gst -e vim`).
+ * exit without blocking (the GTK frontend).  An editor that fails within
+ * LATTICE_EDITOR_TERMINAL_RETRY_US runs again inside a terminal
+ * (lattice_editor_get_terminal_argv()), which is how a terminal editor
+ * works from a graphical window.
  */
 void
 lattice_editor_edit_async(
@@ -317,10 +508,10 @@ lattice_editor_edit_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
-	GTask *task;
-	Draft *draft;
+	g_autoptr(GTask) task = NULL;
 	g_auto(GStrv) argv = NULL;
-	g_autoptr(GSubprocess) process = NULL;
+	EditJob *job;
+	Draft *draft;
 	GError *error;
 
 	task = g_task_new(NULL, cancellable, callback, user_data);
@@ -330,7 +521,6 @@ lattice_editor_edit_async(
 	if (argv == NULL)
 	{
 		g_task_return_error(task, error);
-		g_object_unref(task);
 		return;
 	}
 	g_clear_pointer(&argv, g_strfreev);
@@ -338,23 +528,20 @@ lattice_editor_edit_async(
 	if (draft == NULL)
 	{
 		g_task_return_error(task, error);
-		g_object_unref(task);
 		return;
 	}
-	g_task_set_task_data(task, draft, (GDestroyNotify)draft_free);
-	argv = command_for(config, draft, &error);
-	if (argv != NULL)
-		process = g_subprocess_newv((const gchar * const *)argv, G_SUBPROCESS_FLAGS_NONE, &error);
-	if (process == NULL)
+	job = g_new0(EditJob, 1);
+	job->draft = draft;
+	job->config = (config != NULL) ? g_object_ref(config) : NULL;
+	g_task_set_task_data(task, job, (GDestroyNotify)edit_job_free);
+	job->argv = command_for(config, draft, &error);
+	if (job->argv == NULL || !edit_job_spawn(task, &error))
 	{
 		g_autofree gchar *message = g_strdup(error != NULL ? error->message : "unknown error");
 
 		g_clear_error(&error);
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "cannot start the editor: %s", message);
-		g_object_unref(task);
-		return;
 	}
-	g_subprocess_wait_check_async(process, cancellable, on_editor_exited, task);
 }
 
 /**

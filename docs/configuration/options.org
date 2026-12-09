@@ -25,7 +25,7 @@ User interface settings shared by every backend.
   - Optional; example =JetBrains Mono 10=
 
 - =ui.chat_width= :: Maximum width of the message column in pixels (GTK); wider windows centre it.
-  - Type: integer 360..4000; default =760=
+  - Type: integer 360..4000; default =1200=
 
 - =ui.message_spacing= :: Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI).
   - Type: integer 0..64; default =12=
@@ -89,6 +89,10 @@ Message composer behaviour.
 - =composer.editor= :: External editor command for composing long messages (Ctrl+G). Empty uses $VISUAL, then $EDITOR.
   - Type: string; default =""=
   - Optional; example =emacsclient -t=
+
+- =composer.terminal= :: Terminal to run a terminal editor in when the editor fails at once without one (GTK, Ctrl+G): the command and the flag before the program. Empty uses $TERMINAL -e, else the first of gst, foot, kitty, alacritty, wezterm, gnome-terminal, xterm, xdg-terminal-exec found.
+  - Type: string; default =""=
+  - Optional; example =gst -e=
 
 * =notifications=
 

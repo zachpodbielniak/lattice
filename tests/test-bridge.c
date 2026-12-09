@@ -759,7 +759,64 @@ test_attachment_stripped(void)
 	g_assert_null(strstr(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" ENC_ROOM "/send/")->body,
 	                     "holiday"));
 	g_assert_null(lattice_chat_controller_get_last_failed(controller));
+
+	/* with a caption (spec v1.10): body the caption, filename the name,
+	 * the formatted caption; then the remote echo keeps the caption */
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(controller, path, "our *holiday*", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") == 2);
+	body = body_object(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/"),
+	                   parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "our *holiday*");
+	g_assert_cmpstr(json_object_get_string_member(body, "filename"), ==, "holiday.png");
+	g_assert_nonnull(strstr(json_object_get_string_member(body, "formatted_body"), "<em>holiday</em>"));
 	g_unlink(path);
+	fixture_clear(&f);
+}
+
+/*
+ * Received captions: an image whose body differs from its filename shows
+ * the caption (and the name as the file's), and the room list says what
+ * was sent with it; an image whose body is its name has none.
+ */
+static void
+test_caption_received(void)
+{
+	Fixture f = { 0 };
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	g_autofree gchar *preview = NULL;
+
+	fixture_init(&f);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"c1\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":"
+	             "{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$cap2\","
+	             "\"origin_server_ts\":9501,\"content\":{\"msgtype\":\"m.image\",\"body\":\"dog.jpg\","
+	             "\"filename\":\"dog.jpg\",\"url\":\"mxc://mock.test/dog\","
+	             "\"info\":{\"mimetype\":\"image/jpeg\",\"size\":10}}},"
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$cap1\","
+	             "\"origin_server_ts\":9502,\"content\":{\"msgtype\":\"m.image\",\"body\":\"look at this\","
+	             "\"filename\":\"cat.jpg\",\"format\":\"org.matrix.custom.html\","
+	             "\"formatted_body\":\"look at <b>this</b>\",\"url\":\"mxc://mock.test/cat\","
+	             "\"info\":{\"mimetype\":\"image/jpeg\",\"size\":10}}}]}}}}}");
+	TH_WAIT_UNTIL(lattice_timeline_model_lookup(timeline, "$cap1", NULL) != NULL);
+	item = lattice_timeline_model_lookup(timeline, "$cap1", NULL);
+	g_assert_cmpstr(lattice_timeline_item_get_caption(item), ==, "look at this");
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(item), ==, "cat.jpg");
+	/* the formatted caption: "this" in bold */
+	g_assert_nonnull(strstr(lattice_timeline_item_get_markup(item), "weight=\"bold\""));
+	g_assert_nonnull(strstr(lattice_timeline_item_get_markup(item), "this"));
+	item = lattice_timeline_model_lookup(timeline, "$cap2", NULL);
+	g_assert_null(lattice_timeline_item_get_caption(item));
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(item), ==, "dog.jpg");
+	/* the room list: what was sent, then what was said with it */
+	TH_WAIT_UNTIL(lattice_room_list_item_get_last_message(room_item(&f, MAIN_ROOM)) != NULL &&
+	              strstr(lattice_room_list_item_get_last_message(room_item(&f, MAIN_ROOM)), "look at this") != NULL);
+	preview = g_strdup(lattice_room_list_item_get_last_message(room_item(&f, MAIN_ROOM)));
+	g_assert_nonnull(strstr(preview, "sent an image: look at this"));
 	fixture_clear(&f);
 }
 
@@ -952,6 +1009,10 @@ test_receipts_and_typing(void)
 	g_assert_nonnull(strstr(request->body, "\"m.read\""));
 	g_assert_nonnull(strstr(request->body, "$t20"));
 	g_assert_cmpuint(f.notifier->withdrawn, >=, 1);
+	/* the server took it: the room's badge goes at once, not with the
+	 * next sync (none is served here) */
+	TH_WAIT_UNTIL(lattice_room_list_item_get_unread_count(room_item(&f, MAIN_ROOM)) == 0);
+	g_assert_cmpuint(lattice_room_list_item_get_highlight_count(room_item(&f, MAIN_ROOM)), ==, 0);
 	/* nothing new: nothing sent */
 	lattice_app_mark_read(f.app, MAIN_ROOM);
 	th_spin(50);
@@ -965,6 +1026,22 @@ test_receipts_and_typing(void)
 	request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers");
 	g_assert_nonnull(strstr(request->body, "m.read.private"));
 	g_assert_null(strstr(request->body, "\"m.read\""));
+
+	/* a refused marker (a 429 while marking every room) is sent again on
+	 * the next mark instead of counting as sent */
+	f.th->fail_read_markers = 1;
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"r3\",\"rooms\":{\"join\":{"
+	             LINK_MSG(MAIN_ROOM, "$unread1", "9400", "one more") "}}}");
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN) &&
+	              lattice_timeline_model_lookup(lattice_app_get_timeline(f.app, MAIN_ROOM), "$unread1", NULL) != NULL);
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") == 3);
+	TH_WAIT_UNTIL(f.th->fail_read_markers == 0);
+	th_spin(100);
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") == 4);
+	request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers");
+	g_assert_nonnull(strstr(request->body, "$unread1"));
 
 	/* typing: one notification while typing on, one "stopped" */
 	lattice_app_set_typing(f.app, MAIN_ROOM, TRUE);
@@ -1323,6 +1400,7 @@ main(
 	g_test_add_func("/bridge/failed-send", test_failed_send);
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
+	g_test_add_func("/bridge/caption-received", test_caption_received);
 	g_test_add_func("/bridge/voice-message", test_voice_message);
 	g_test_add_func("/bridge/url-preview", test_url_preview);
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);

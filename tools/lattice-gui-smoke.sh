@@ -182,10 +182,18 @@ main () {
 	# stays "Sending…" forever)
 	local send_out="${build}/gui-smoke-send.png"
 	local send_log="${build}/gui-smoke-send.log"
+	# the same run pastes an image (Ctrl+V) and edits the draft with
+	# Ctrl+G in a stand-in $VISUAL that appends ", edited"
+	local editor="${home}/smoke-editor.sh"
+	cat > "${editor}" << 'EDITOR'
+#!/bin/sh
+printf '%s, edited\n' "$(cat "$1")" > "$1"
+EDITOR
+	chmod 0700 "${editor}"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_SEND=1 \
-		LATTICE_SCREENSHOT="$(realpath -m "${send_out}")" \
+		VISUAL="${editor}" LATTICE_SCREENSHOT="$(realpath -m "${send_out}")" \
 		"${build}/lattice" --demo --backend gtk > "${send_log}" 2>&1 || { tail -20 "${send_log}" >&2; exit 1; }
 	if ! grep -q '^gui-smoke: after the echo, 0 row(s) still read Sending' "${send_log}"
 	then
@@ -194,7 +202,52 @@ main () {
 		exit 1
 	fi
 	grep '^gui-smoke: after the echo' "${send_log}"
-	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out})"
+	# a long room name in the composer's "Message <room>" placeholder is
+	# ellipsized inside the composer, not drawn past its end
+	if ! grep -q '^gui-smoke: a long room name fits the composer: yes' "${send_log}"
+	then
+		grep '^gui-smoke:' "${send_log}" >&2
+		echo 'gui-smoke: a long room name runs out of the composer' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: a long room name' "${send_log}"
+	# Ctrl+V of an image attaches it as a PNG, and the composer then asks
+	# for its caption
+	if ! grep -q '^gui-smoke: pasted image attached: yes (1 attachment(s), placeholder "Add a caption' "${send_log}"
+	then
+		grep '^gui-smoke:' "${send_log}" >&2
+		echo 'gui-smoke: a pasted image was not attached' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: pasted image' "${send_log}"
+	# Ctrl+G: the composer's key handler sends the draft to $VISUAL, and
+	# the edited text comes back
+	if ! grep -q '^gui-smoke: Ctrl+G handled' "${send_log}" ||
+		! grep -q '^gui-smoke: after Ctrl+G the composer reads: before the editor, edited$' "${send_log}"
+	then
+		grep '^gui-smoke:' "${send_log}" >&2
+		echo "gui-smoke: Ctrl+G did not edit the draft in \$VISUAL" >&2
+		exit 1
+	fi
+	grep '^gui-smoke: after Ctrl+G' "${send_log}"
+
+	# a captioned image (spec v1.10; the demo's photo in Alice's room)
+	# shows its caption under the picture
+	local caption_out="${build}/gui-smoke-caption.png"
+	local caption_log="${build}/gui-smoke-caption.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' LATTICE_SCREENSHOT="$(realpath -m "${caption_out}")" \
+		"${build}/lattice" --demo --backend gtk > "${caption_log}" 2>&1 || { tail -20 "${caption_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: captions shown: [1-9]' "${caption_log}"
+	then
+		grep '^gui-smoke:' "${caption_log}" >&2
+		echo 'gui-smoke: a captioned image shows no caption' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: captions shown' "${caption_log}"
+	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 
 main "$@"

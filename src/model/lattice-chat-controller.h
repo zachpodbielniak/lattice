@@ -171,6 +171,14 @@ lattice_chat_controller_discard(
 );
 
 gboolean
+lattice_chat_controller_send_attachment_with_caption(
+	LatticeChatController  *self,
+	const gchar            *path,
+	const gchar            *caption,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_send_attachment(
 	LatticeChatController  *self,
 	const gchar            *path,

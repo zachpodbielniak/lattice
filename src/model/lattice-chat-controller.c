@@ -1630,10 +1630,8 @@ lattice_chat_controller_discard(
  * @path: a local file
  * @error: return location for a #GError
  *
- * Queues a file for upload: an `m.image`, `m.video`, `m.audio` or
- * `m.file` local echo named after the file, and
- * #LatticeChatController::outgoing with @path.  Only regular files are
- * accepted.
+ * lattice_chat_controller_send_attachment_with_caption() without a
+ * caption.
  *
  * Returns: %TRUE if the file was queued
  */
@@ -1643,6 +1641,40 @@ lattice_chat_controller_send_attachment(
 	const gchar            *path,
 	GError                **error
 ){
+	return lattice_chat_controller_send_attachment_with_caption(self, path, NULL, error);
+}
+
+/**
+ * lattice_chat_controller_send_attachment_with_caption:
+ * @self: a #LatticeChatController
+ * @path: a local file
+ * @caption: (nullable): text to send with it, or %NULL (blank is none)
+ * @error: return location for a #GError
+ *
+ * Queues a file for upload: an `m.image`, `m.video`, `m.audio` or
+ * `m.file` local echo named after the file, and
+ * #LatticeChatController::outgoing with @path.  Only regular files are
+ * accepted.
+ *
+ * With a caption (spec v1.10, "Media captions") the event's body is the
+ * caption, rendered like a message (Markdown with pills and custom
+ * emoji when composer.markdown is on; the same size limit), and its
+ * `filename` the file's name.  Clients that know no captions show the
+ * caption where they would show the name.
+ *
+ * Returns: %TRUE if the file was queued
+ */
+gboolean
+lattice_chat_controller_send_attachment_with_caption(
+	LatticeChatController  *self,
+	const gchar            *path,
+	const gchar            *caption,
+	GError                **error
+){
+	g_autofree gchar *trimmed = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *formatted = NULL;
+	g_auto(GStrv) mentions = NULL;
 	g_autoptr(GFile) file = NULL;
 	g_autoptr(GFileInfo) info = NULL;
 	g_autoptr(LatticeEventData) data = NULL;
@@ -1658,6 +1690,17 @@ lattice_chat_controller_send_attachment(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
 		                    "Attachments cannot be sent into a thread yet");
 		return FALSE;
+	}
+	/* the caption: checked and rendered as a message would be */
+	trimmed = (caption != NULL) ? g_strstrip(g_strdup(caption)) : NULL;
+	if (trimmed != NULL && *trimmed == '\0')
+		g_clear_pointer(&trimmed, g_free);
+	if (trimmed != NULL)
+	{
+		if (!check_body(trimmed, error))
+			return FALSE;
+		render_mentions(self, trimmed, self->markdown, &body, &formatted, &mentions);
+		apply_custom_emoji(self, body, &formatted);
 	}
 
 	file = g_file_new_for_path(path);
@@ -1695,8 +1738,15 @@ lattice_chat_controller_send_attachment(
 
 	name = g_filename_display_basename(path);
 	data = own_event(self, kind);
-	lattice_event_data_set_body(data, name, NULL);
+	if (body != NULL && strcmp(body, name) != 0)
+	{
+		lattice_event_data_set_body(data, body, formatted);
+		lattice_event_data_set_mentions(data, (const gchar * const *)mentions);
+	}
+	else
+		lattice_event_data_set_body(data, name, NULL);
 	lattice_event_data_set_media(data, NULL, mime, (guint64)g_file_info_get_size(info), 0, 0, NULL);
+	lattice_event_data_set_media_filename(data, name);
 	return queue_message(self, data, path, error);
 }
 

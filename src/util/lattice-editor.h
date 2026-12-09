@@ -24,8 +24,24 @@ G_BEGIN_DECLS
  */
 #define LATTICE_EDITOR_MAX_TEXT (1024 * 1024)
 
+/**
+ * LATTICE_EDITOR_TERMINAL_RETRY_US:
+ *
+ * An editor that fails within this many microseconds of starting is run
+ * again inside a terminal by lattice_editor_edit_async(): that is what a
+ * terminal editor (vi, nano) does without one.  One that fails later
+ * was used, and is not.
+ */
+#define LATTICE_EDITOR_TERMINAL_RETRY_US (2 * G_USEC_PER_SEC)
+
 gchar **
 lattice_editor_get_argv(
+	LatticeConfig  *config,
+	GError        **error
+);
+
+gchar **
+lattice_editor_get_terminal_argv(
 	LatticeConfig  *config,
 	GError        **error
 );

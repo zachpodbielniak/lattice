@@ -908,7 +908,7 @@ handle_media(
 
 	job = g_new0(MediaJob, 1);
 	job->deferred = htmx_response_new_deferred();
-	job->filename = g_strdup(lattice_timeline_item_get_body(item));
+	job->filename = g_strdup(lattice_timeline_item_get_media_filename(item));
 	if (mxc == NULL)
 		return not_found();
 	lattice_app_download_media_async(self->app, mxc, thumb ? (size != 0 ? size : LATTICE_WEB_THUMB_WIDTH) : 0,

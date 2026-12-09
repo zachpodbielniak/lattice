@@ -254,6 +254,7 @@ body_segs(
 	{
 		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker" };
 		const gchar *what;
+		const gchar *name;
 		g_autofree gchar *size = NULL;
 		g_autofree gchar *text = NULL;
 
@@ -263,9 +264,16 @@ body_segs(
 		       (kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO) ? names[3] : names[4];
 		size = lattice_timeline_item_get_media_size(item) > 0
 		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : NULL;
-		text = g_strdup_printf("[%s: %s%s%s]", what, body != NULL ? body : "", size != NULL ? " " : "",
+		/* the file's name in the marker; a caption (spec v1.10) after it */
+		name = (kind == LATTICE_TIMELINE_ITEM_KIND_STICKER) ? body : lattice_timeline_item_get_media_filename(item);
+		text = g_strdup_printf("[%s: %s%s%s]", what, name != NULL ? name : "", size != NULL ? " " : "",
 		                       size != NULL ? size : "");
 		add_seg(segs, text, strlen(text), A_NORMAL, PAIR_ACCENT);
+		if (lattice_timeline_item_get_caption(item) != NULL)
+		{
+			add_text(segs, " ", A_NORMAL, PAIR_VIEW);
+			add_text(segs, lattice_timeline_item_get_caption(item), A_NORMAL, PAIR_VIEW);
+		}
 		return segs;
 	}
 	case LATTICE_TIMELINE_ITEM_KIND_REDACTED:

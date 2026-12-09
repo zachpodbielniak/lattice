@@ -591,6 +591,7 @@ typedef struct
 	LatticeVerification      verification;
 	gchar                   *media_mxc;
 	gchar                   *media_mimetype;
+	gchar                   *media_filename;  /* the attachment's name (the body may be a caption) */
 	guint64                  media_size;
 	gchar                   *raw_json;        /* JSON only: the event as received */
 	gchar                   *decrypted_json;  /* JSON only: the decrypted event */
@@ -608,6 +609,7 @@ export_record_free(
 	g_free(r->sender);
 	g_free(r->sender_name);
 	g_free(r->body);
+	g_free(r->media_filename);
 	g_free(r->formatted_body);
 	g_free(r->reply_to);
 	g_free(r->media_mxc);
@@ -1070,7 +1072,7 @@ render_org(
 		/* attachments: a file: link lattice named, or the mxc address */
 		if (r->media_mxc != NULL)
 		{
-			g_autofree gchar *label = org_inline(r->body != NULL ? r->body : "attachment");
+			g_autofree gchar *label = org_inline(r->media_filename != NULL ? r->media_filename : "attachment");
 			gchar *b;
 
 			/* a link description cannot hold brackets */
@@ -1202,19 +1204,19 @@ render_html(
 					g_string_append(out, "<img src=\"");
 					html_text(out, href, FALSE);
 					g_string_append(out, "\" alt=\"");
-					html_text(out, r->body, FALSE);
+					html_text(out, r->media_filename, FALSE);
 					g_string_append(out, "\"><br>");
 				}
 				g_string_append(out, "<a href=\"");
 				html_text(out, href, FALSE);
 				g_string_append(out, "\">");
-				html_text(out, r->body != NULL ? r->body : "attachment", FALSE);
+				html_text(out, r->media_filename != NULL ? r->media_filename : "attachment", FALSE);
 				g_string_append(out, "</a>");
 			}
 			else
 			{
 				g_string_append(out, "Attachment (not saved): ");
-				html_text(out, r->body != NULL ? r->body : "attachment", FALSE);
+				html_text(out, r->media_filename != NULL ? r->media_filename : "attachment", FALSE);
 				if (safe_mxc(r->media_mxc))
 				{
 					g_string_append(out, " <code>");
@@ -1269,6 +1271,12 @@ synthesize_event(
 	}
 	if (r->media_mxc != NULL)
 	{
+		/* a caption's file name (spec v1.10): the body alone was the name */
+		if (r->media_filename != NULL && g_strcmp0(r->media_filename, r->body) != 0)
+		{
+			json_builder_set_member_name(b, "filename");
+			json_builder_add_string_value(b, r->media_filename);
+		}
 		json_builder_set_member_name(b, "url");
 		json_builder_add_string_value(b, r->media_mxc);
 		json_builder_set_member_name(b, "info");
@@ -1443,7 +1451,7 @@ save_media(
 		r->media_error = g_strdup("too large");
 		return;
 	}
-	name = safe_file_name(index, r->body);
+	name = safe_file_name(index, r->media_filename);
 	full = g_build_filename(job->media_dir, name, NULL);
 	if (!lattice_file_write_atomic(full, data != NULL ? data : "", (gssize)len, 0600, &error))
 	{
@@ -1598,6 +1606,7 @@ collect(
 		r->timestamp_ms = ts;
 		r->kind = kind;
 		r->body = valid_dup(lattice_timeline_item_get_body(item));
+		r->media_filename = valid_dup(lattice_timeline_item_get_media_filename(item));
 		r->formatted_body = valid_dup(lattice_timeline_item_get_formatted_body(item));
 		r->reply_to = valid_dup(lattice_timeline_item_get_reply_to(item));
 		r->edited = lattice_timeline_item_get_edited(item);

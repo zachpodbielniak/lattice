@@ -23,7 +23,7 @@
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
 | =lattice-net.h= | =src/util/= | address checks for local listeners (the web frontend): =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()= (the DNS-rebinding guard), =lattice_net_format_origin()= |
-| =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=): =lattice_editor_get_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
+| =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=, =composer.terminal=): =lattice_editor_get_argv()=, =lattice_editor_get_terminal_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
 | =lattice-theme.h= | =src/theme/= | =LatticeTheme=, =LatticeThemeVariant= |
@@ -284,7 +284,8 @@ Pure parsing (=GInetAddress=); nothing resolves a name or opens a socket. Used b
 |----------+-------|
 | =lattice_editor_get_argv(config, error)= | transfer full: =composer.editor=, else =$VISUAL=, else =$EDITOR=, split with =g_shell_parse_argv()= (shell quoting, never a shell); =NOT_FOUND= when none is set, =CONFIG= when it cannot be parsed |
 | =lattice_editor_edit_sync(config, text, error)= | runs the editor in the foreground on the caller's terminal (the TUI calls =endwin()= first); the edited text, final newlines trimmed; =FAILED= when the editor cannot start or exits non-zero, =TOO_LARGE= past =LATTICE_EDITOR_MAX_TEXT= (1 MiB), =INVALID= for a non-UTF-8 or non-regular file, =NOT_FOUND= when the editor removed it |
-| =lattice_editor_edit_async(config, text, ...)= / =_finish(result, error)= | the same without blocking (=GSubprocess=; the GTK frontend) |
+| =lattice_editor_edit_async(config, text, ...)= / =_finish(result, error)= | the same without blocking (=GSubprocess=; the GTK frontend); an editor that fails within =LATTICE_EDITOR_TERMINAL_RETRY_US= (2 s) runs again inside a terminal |
+| =lattice_editor_get_terminal_argv(config, error)= | transfer full: the terminal for a terminal editor, before the editor's own arguments: =composer.terminal= (whole), else =$TERMINAL= + =-e=, else the first of gst (=-e=), foot, kitty, alacritty (=-e=), wezterm (=start --=), gnome-terminal (=--wait --=), xterm (=-e=), xdg-terminal-exec on =PATH=; =NOT_FOUND=, =CONFIG= |
 
 * lattice-log.h — logging
 
@@ -670,6 +671,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
 | =_discard(txn_id, error)= | removes an unsent (failed or queued) message and emits =discard=; =NOT_FOUND= for anything the server has |
 | =_send_attachment(path, error)= / =_send_sticker(sticker, error)= | local echo (=IMAGE=, =VIDEO=, =AUDIO=, =FILE=, =STICKER=) and =outgoing= with the file |
+| =_send_attachment_with_caption(path, caption, error)= | as =_send_attachment()=, with a caption (nullable; blank is none): the event's body is the caption, its =filename= the file's name; =INVALID= for a caption a message could not be |
 | =_set_reply_to(event_id)= / =_start_edit(event_id, text)= / =_start_edit_last(text)= / =_cancel()= | composer modes; =text= out, transfer full |
 | =_describe_mode()= | transfer full, nullable: the banner text |
 | =_can_reply(item)= / =_can_edit(item)= / =_can_redact(item)= | menu decisions |

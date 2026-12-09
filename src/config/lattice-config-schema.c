@@ -45,7 +45,7 @@ static const LatticeConfigOption schema[] = {
 	  "Interface font as a Pango description. Empty uses the desktop font." },
 	{ "ui.monospace_font", T, CM, "", NULL, 0, 0, "JetBrains Mono 10",
 	  "Font for code blocks and inline code. Empty uses the desktop monospace font." },
-	{ "ui.chat_width", I, NF, "760", NULL, 360, 4000, NULL,
+	{ "ui.chat_width", I, NF, "1200", NULL, 360, 4000, NULL,
 	  "Maximum width of the message column in pixels (GTK); wider windows centre it." },
 	{ "ui.message_spacing", I, NF, "12", NULL, 0, 64, NULL,
 	  "Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI)." },
@@ -89,6 +89,8 @@ static const LatticeConfigOption schema[] = {
 	  "Spell-check the composer where the backend supports it." },
 	{ "composer.editor", T, CM, "", NULL, 0, 0, "emacsclient -t",
 	  "External editor command for composing long messages (Ctrl+G). Empty uses $VISUAL, then $EDITOR." },
+	{ "composer.terminal", T, CM, "", NULL, 0, 0, "gst -e",
+	  "Terminal to run a terminal editor in when the editor fails at once without one (GTK, Ctrl+G): the command and the flag before the program. Empty uses $TERMINAL -e, else the first of gst, foot, kitty, alacritty, wezterm, gnome-terminal, xterm, xdg-terminal-exec found." },
 
 	/* ── notifications ──────────────────────────────────────────────── */
 	{ "notifications", S, NF, NULL, NULL, 0, 0, NULL,

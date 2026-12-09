@@ -516,7 +516,9 @@ message_body(
 	{
 		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker", "voice message" };
 		const gchar *what;
+		const gchar *name;
 		const gchar *event_id;
+		gboolean has_caption;
 		g_autofree gchar *size = NULL;
 		g_autofree gchar *label = NULL;
 		g_autofree gchar *full = NULL;
@@ -529,7 +531,11 @@ message_body(
 		       lattice_timeline_item_get_is_voice(item) ? names[5] : names[3];
 		size = lattice_timeline_item_get_media_size(item) > 0
 		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : NULL;
-		label = g_strdup_printf("[%s: %s%s%s]", what, text != NULL ? text : "", size != NULL ? " " : "",
+		/* the label names the file; a caption (spec v1.10) is the body,
+		 * rendered under it like a message */
+		name = (kind == LATTICE_TIMELINE_ITEM_KIND_STICKER) ? text : lattice_timeline_item_get_media_filename(item);
+		has_caption = (lattice_timeline_item_get_caption(item) != NULL);
+		label = g_strdup_printf("[%s: %s%s%s]", what, name != NULL ? name : "", size != NULL ? " " : "",
 		                        size != NULL ? size : "");
 		event_id = lattice_timeline_item_get_event_id(item);
 		/* a local echo has no event yet: the label only */
@@ -537,6 +543,8 @@ message_body(
 		    lattice_timeline_item_get_media_mxc(item) == NULL)
 		{
 			adopt(body, span("media", label));
+			if (has_caption)
+				break;
 			return body;
 		}
 		full = media_url(room_id, event_id, FALSE);
@@ -548,7 +556,7 @@ message_body(
 		if (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
 		{
 			g_autofree gchar *thumb = media_url(room_id, event_id, TRUE);
-			HtmxImg *img = htmx_img_new_with_src(thumb, text != NULL ? text : what);
+			HtmxImg *img = htmx_img_new_with_src(thumb, name != NULL ? name : what);
 			guint w = lattice_timeline_item_get_media_width(item);
 			guint h = lattice_timeline_item_get_media_height(item);
 
@@ -569,6 +577,8 @@ message_body(
 		else
 			dress(link, "media download", label);
 		adopt(body, link);
+		if (has_caption)
+			break;
 		return body;
 	}
 	case LATTICE_TIMELINE_ITEM_KIND_REDACTED:

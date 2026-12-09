@@ -243,7 +243,7 @@ lattice_gtk_media_view(
 	GtkWidget *save;
 	const gchar *name;
 
-	name = lattice_timeline_item_get_body(item);
+	name = lattice_timeline_item_get_media_filename(item);
 	dialog = adw_dialog_new();
 	adw_dialog_set_title(dialog, name != NULL ? name : "Image");
 	adw_dialog_set_content_width(dialog, 960);
@@ -354,7 +354,7 @@ lattice_gtk_media_save(
 
 	if (lattice_timeline_item_get_media_mxc(item) == NULL)
 		return;
-	body = lattice_timeline_item_get_body(item);
+	body = lattice_timeline_item_get_media_filename(item);
 	/* only the last path component, never a directory a stranger chose */
 	name = (body != NULL && *body != '\0') ? g_path_get_basename(body) : g_strdup("download");
 	if (g_strcmp0(name, ".") == 0 || g_strcmp0(name, "..") == 0 || g_strcmp0(name, "/") == 0)
@@ -445,8 +445,8 @@ lattice_gtk_media_play(
 		return;
 	audio = lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_AUDIO;
 	dialog = adw_dialog_new();
-	adw_dialog_set_title(dialog, lattice_timeline_item_get_body(item) != NULL ? lattice_timeline_item_get_body(item)
-	                                                                          : (audio ? "Audio" : "Video"));
+	adw_dialog_set_title(dialog, lattice_timeline_item_get_media_filename(item) != NULL
+	                     ? lattice_timeline_item_get_media_filename(item) : (audio ? "Audio" : "Video"));
 	adw_dialog_set_content_width(dialog, audio ? 420 : 800);
 	adw_dialog_set_content_height(dialog, audio ? 160 : 560);
 	view = adw_toolbar_view_new();

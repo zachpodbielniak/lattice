@@ -667,6 +667,49 @@ test_attachment(void)
 	g_assert_false(lattice_chat_controller_send_attachment(f.controller, "/nonexistent/x", &error));
 	g_clear_error(&error);
 	g_assert_cmpuint(f.sent->len, ==, 1);
+	g_assert_null(lattice_timeline_item_get_caption(item));
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(item), ==, "notes.txt");
+	fixture_clear(&f);
+}
+
+/*
+ * A caption (spec v1.10): the echo's body is the caption, rendered as a
+ * message (Markdown), its file name stays the name; blank or the name
+ * itself is no caption; a caption over the message limit is refused.
+ */
+static void
+test_attachment_caption(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "plan.txt", NULL);
+	g_autofree gchar *huge = NULL;
+	LatticeTimelineItem *item;
+
+	fixture_init(&f, NULL);
+	g_assert_true(g_file_set_contents(path, "the plan", -1, NULL));
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(f.controller, path, "  the **final** plan ",
+	                                                                  &error));
+	g_assert_no_error(error);
+	item = last_item(&f);
+	g_assert_cmpstr(lattice_timeline_item_get_caption(item), ==, "the **final** plan");
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(item), ==, "plan.txt");
+	g_assert_nonnull(strstr(lattice_timeline_item_get_formatted_body(item), "<strong>final</strong>"));
+	g_assert_cmpstr(last_sent(&f)->media_filename, ==, "plan.txt");
+	g_assert_cmpstr(last_sent(&f)->body, ==, "the **final** plan");
+
+	/* blank, or the file's own name: no caption */
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(f.controller, path, " \n ", &error));
+	g_assert_null(lattice_timeline_item_get_caption(last_item(&f)));
+	g_assert_cmpstr(lattice_timeline_item_get_body(last_item(&f)), ==, "plan.txt");
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(f.controller, path, "plan.txt", &error));
+	g_assert_null(lattice_timeline_item_get_caption(last_item(&f)));
+
+	/* too long: refused before anything is queued */
+	huge = g_strnfill(LATTICE_CHAT_MAX_MESSAGE_BYTES + 1, 'a');
+	g_assert_false(lattice_chat_controller_send_attachment_with_caption(f.controller, path, huge, &error));
+	g_assert_nonnull(error);
+	g_assert_cmpuint(f.sent->len, ==, 3);
 	fixture_clear(&f);
 }
 
@@ -710,6 +753,7 @@ main(
 	g_test_add_func("/chat-controller/react-command", test_react_command);
 	g_test_add_func("/chat-controller/retry", test_retry);
 	g_test_add_func("/chat-controller/attachment", test_attachment);
+	g_test_add_func("/chat-controller/attachment-caption", test_attachment_caption);
 	g_test_add_func("/chat-controller/text-helpers", test_text_helpers);
 	return g_test_run();
 }

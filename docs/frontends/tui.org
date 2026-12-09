@@ -96,7 +96,7 @@ The account label, the sync state (=lattice_sync_state_get_label()=) with the ac
   - replies are quoted above the body: "▎ Name: first line";
   - the body is the item's =LatticeRichText=: its plain text cut at the span boundaries, each span drawn with its style (bold and headings bold, italic, underline, code in the code colour, links underlined in the link colour (a link whose text is not its target already shows the target, from the library), mentions bold on the mention colour, quotes and lattice's own additions dim, spoilers as a blank reversed bar);
   - emotes are "* Name text" in italic, notices dim, deleted messages "(message deleted)", undecryptable ones "✗ unable to decrypt this message: reason";
-  - media are placeholders: "[image: name 245.8 kB]", "[file: …]", "[video: …]", "[sticker: …]";
+  - media are placeholders: "[image: name 245.8 kB]", "[file: …]", "[video: …]", "[sticker: …]", followed by the caption when the sender wrote one (spec v1.10: "[image: cat.jpg 10 B] look at this");
   - " (edited)", the encryption badge (" ✓", " ⚠ unverified session", …), " …sending" follow the body; a failed message gets "✗" and the library's reason (=LatticeTimelineItem:send-error=, for example the refusal to send into an encrypted room before end-to-end encryption exists) with "R retry · X discard";
   - reactions on one line, the own ones bracketed and highlighted: "[🎉 3]  😍 1";
   - "seen by …" under rows others have read (=ui.show_read_receipts=).

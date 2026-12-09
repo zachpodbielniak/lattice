@@ -1167,6 +1167,15 @@ on_thread_close(
 	lattice_gtk_threads_close(chat->backend);
 }
 
+/* A pasted image's private directory: wiped (zeros, then removed) and freed. */
+static void
+pasted_dir_free(
+	gpointer data
+){
+	lattice_file_wipe_dir(data);
+	g_free(data);
+}
+
 static LatticeGtkChat *
 chat_build(
 	LatticeGtkBackend *self,
@@ -1184,6 +1193,7 @@ chat_build(
 	chat = g_new0(LatticeGtkChat, 1);
 	chat->backend = self;
 	chat->attachments = g_ptr_array_new_with_free_func(g_free);
+	chat->pasted_dirs = g_ptr_array_new_with_free_func(pasted_dir_free);
 	chat->completion = lattice_composer_completion_new();
 	chat->completion_active = -1;
 
@@ -1315,6 +1325,8 @@ chat_build(
 	chat->invite_bar = lattice_gtk_invite_bar_new(chat);
 	gtk_box_append(GTK_BOX(room), chat->invite_bar);
 	gtk_box_append(GTK_BOX(room), lattice_gtk_composer_new(chat));
+	/* files and images dropped on the conversation become attachments */
+	lattice_gtk_composer_add_drop_target(chat, room);
 	gtk_stack_add_named(GTK_STACK(chat->stack), room, "room");
 	if (!thread)
 		gtk_stack_add_named(GTK_STACK(chat->stack), lattice_gtk_call_view_new(chat), "call");
@@ -1377,5 +1389,7 @@ lattice_gtk_chat_free(
 	g_clear_object(&chat->spelling);
 	g_clear_object(&chat->buffer);
 	g_ptr_array_unref(chat->attachments);
+	g_ptr_array_unref(chat->pasted_dirs);
+	g_free(chat->room_placeholder);
 	g_free(chat);
 }

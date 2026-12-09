@@ -291,6 +291,25 @@ on_banner_close(
 
 static void chips_rebuild(LatticeGtkChat *chat);
 
+/*
+ * placeholder_update:
+ *
+ * With one attachment the text sent with it is its caption (spec v1.10),
+ * and the placeholder says so; otherwise "Message <room>".
+ */
+static void
+placeholder_update(
+	LatticeGtkChat *chat
+){
+	if (chat->placeholder == NULL)
+		return;
+	if (chat->attachments->len == 1)
+		gtk_label_set_text(GTK_LABEL(chat->placeholder), "Add a caption\xe2\x80\xa6");
+	else
+		gtk_label_set_text(GTK_LABEL(chat->placeholder),
+		                   chat->room_placeholder != NULL ? chat->room_placeholder : "Message");
+}
+
 static void
 on_chip_remove(
 	GtkButton *button,
@@ -346,6 +365,7 @@ chips_rebuild(
 		gtk_flow_box_append(GTK_FLOW_BOX(chat->chips), chip);
 	}
 	gtk_widget_set_visible(chat->chips, chat->attachments->len > 0);
+	placeholder_update(chat);
 }
 
 static void
@@ -389,6 +409,235 @@ on_attach_clicked(
 	gtk_file_dialog_open_multiple(dialog, GTK_WINDOW(chat->backend->window), NULL, on_files_chosen, chat);
 }
 
+/*
+ * lattice_gtk_composer_attach_path:
+ *
+ * Adds a local file to the attachments (the chips), as the file dialog,
+ * a paste and a drop do.
+ */
+void
+lattice_gtk_composer_attach_path(
+	LatticeGtkChat *chat,
+	const gchar    *path
+){
+	if (path == NULL || *path == '\0')
+		return;
+	g_ptr_array_add(chat->attachments, g_strdup(path));
+	chips_rebuild(chat);
+}
+
+/*
+ * lattice_gtk_composer_attach_texture:
+ *
+ * A pasted or dropped image: written as PNG to a file of its own in a
+ * private directory (0700, made by lattice_file_make_private_dir(); the
+ * file 0600), then attached.  The upload reads the file later, and a
+ * retry may read it again, so the directory lives as long as the chat
+ * and is wiped with it (pasted_dirs).
+ */
+gboolean
+lattice_gtk_composer_attach_texture(
+	LatticeGtkChat  *chat,
+	GdkTexture      *texture,
+	GError         **error
+){
+	g_autoptr(GBytes) png = NULL;
+	g_autoptr(GDateTime) now = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *stamp = NULL;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *path = NULL;
+	gconstpointer bytes;
+	gsize size;
+
+	png = gdk_texture_save_to_png_bytes(texture);
+	if (png == NULL || g_bytes_get_size(png) == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the pasted image could not be read");
+		return FALSE;
+	}
+	dir = lattice_file_make_private_dir("lattice-paste", error);
+	if (dir == NULL)
+		return FALSE;
+	g_ptr_array_add(chat->pasted_dirs, g_strdup(dir));
+	now = g_date_time_new_now_local();
+	stamp = g_date_time_format(now, "%Y-%m-%d_%H-%M-%S");
+	name = g_strdup_printf("pasted-image_%s.png", stamp);
+	path = g_build_filename(dir, name, NULL);
+	bytes = g_bytes_get_data(png, &size);
+	if (!g_file_set_contents_full(path, bytes, (gssize)size, G_FILE_SET_CONTENTS_CONSISTENT, 0600, error))
+		return FALSE;
+	lattice_gtk_composer_attach_path(chat, path);
+	return TRUE;
+}
+
+/* Attaches the local files of a file list; returns how many. */
+static guint
+attach_files(
+	LatticeGtkChat *chat,
+	GSList         *files
+){
+	GSList *l;
+	guint n = 0;
+
+	for (l = files; l != NULL; l = l->next)
+	{
+		g_autofree gchar *path = g_file_get_path(G_FILE(l->data));
+
+		if (path != NULL && g_file_test(path, G_FILE_TEST_IS_REGULAR))
+		{
+			g_ptr_array_add(chat->attachments, g_steal_pointer(&path));
+			n++;
+		}
+	}
+	if (n > 0)
+		chips_rebuild(chat);
+	return n;
+}
+
+/* A paste that turned out to be no file and no image: the text, as GTK
+ * would have pasted it. */
+static void
+on_paste_text(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autofree gchar *text = NULL;
+	LatticeGtkChat *chat = user_data;
+
+	text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+	if (text != NULL && !chat->widgets_gone)
+		gtk_text_buffer_insert_at_cursor(chat->buffer, text, -1);
+}
+
+static void
+on_paste_files(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkChat *chat = user_data;
+	const GValue *value;
+
+	value = gdk_clipboard_read_value_finish(GDK_CLIPBOARD(source), result, NULL);
+	if (chat->widgets_gone)
+		return;
+	/* links (a browser's "Copy link" offers a URI list too) paste as text */
+	if (value == NULL || attach_files(chat, g_value_get_boxed(value)) == 0)
+		gdk_clipboard_read_text_async(GDK_CLIPBOARD(source), NULL, on_paste_text, chat);
+}
+
+static void
+on_paste_texture(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeGtkChat *chat = user_data;
+
+	texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), result, &error);
+	if (chat->widgets_gone)
+		return;
+	if (texture == NULL || !lattice_gtk_composer_attach_texture(chat, texture, &error))
+		lattice_gtk_toast(chat->backend, error != NULL ? error->message : "the pasted image could not be read");
+}
+
+/*
+ * on_paste_clipboard:
+ *
+ * Ctrl+V (and the context menu's Paste).  What the clipboard offers
+ * decides, in this order:
+ *   1. a file list (text/uri-list: a file manager's Copy): the files are
+ *      attached; a list without local files (a copied link) is text;
+ *   2. an image with no plain text beside it (a screenshot, a browser's
+ *      "Copy Image"): attached as a PNG (an office suite's copied text
+ *      also offers a picture of itself, and that is text);
+ *   3. anything else: GTK pastes the text.
+ */
+static void
+on_paste_clipboard(
+	GtkTextView *view,
+	gpointer     user_data
+){
+	LatticeGtkChat *chat = user_data;
+	GdkClipboard *clipboard;
+	GdkContentFormats *offered;
+	g_autoptr(GdkContentFormats) formats = NULL;
+	gboolean text;
+
+	clipboard = gtk_widget_get_clipboard(GTK_WIDGET(view));
+	offered = gdk_clipboard_get_formats(clipboard);
+	formats = gdk_content_formats_union_deserialize_gtypes(gdk_content_formats_ref(offered));
+	text = gdk_content_formats_contain_mime_type(offered, "text/plain") ||
+	       gdk_content_formats_contain_mime_type(offered, "text/plain;charset=utf-8") ||
+	       gdk_content_formats_contain_gtype(offered, G_TYPE_STRING);
+	if (gdk_content_formats_contain_mime_type(offered, "text/uri-list") &&
+	    gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST))
+	{
+		g_signal_stop_emission_by_name(view, "paste-clipboard");
+		gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, NULL, on_paste_files, chat);
+		return;
+	}
+	if (!text && gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE))
+	{
+		g_signal_stop_emission_by_name(view, "paste-clipboard");
+		gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture, chat);
+	}
+}
+
+/* Files or an image dropped on the conversation. */
+static gboolean
+on_drop(
+	GtkDropTarget *target,
+	const GValue  *value,
+	gdouble        x,
+	gdouble        y,
+	gpointer       user_data
+){
+	LatticeGtkChat *chat = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)target;
+	(void)x;
+	(void)y;
+	if (chat->room_id == NULL)
+		return FALSE;
+	if (G_VALUE_HOLDS(value, GDK_TYPE_FILE_LIST))
+		return attach_files(chat, g_value_get_boxed(value)) > 0;
+	if (G_VALUE_HOLDS(value, GDK_TYPE_TEXTURE))
+	{
+		if (lattice_gtk_composer_attach_texture(chat, g_value_get_object(value), &error))
+			return TRUE;
+		lattice_gtk_toast(chat->backend, error->message);
+	}
+	return FALSE;
+}
+
+/*
+ * lattice_gtk_composer_add_drop_target:
+ *
+ * Files (a file list) and images (a texture) dropped on @widget become
+ * attachments.
+ */
+void
+lattice_gtk_composer_add_drop_target(
+	LatticeGtkChat *chat,
+	GtkWidget      *widget
+){
+	GtkDropTarget *target;
+	GType types[2];
+
+	types[0] = GDK_TYPE_FILE_LIST;
+	types[1] = GDK_TYPE_TEXTURE;
+	target = gtk_drop_target_new(G_TYPE_INVALID, GDK_ACTION_COPY);
+	gtk_drop_target_set_gtypes(target, types, G_N_ELEMENTS(types));
+	g_signal_connect(target, "drop", G_CALLBACK(on_drop), chat);
+	gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(target));
+}
+
 /* ── sending ─────────────────────────────────────────────────────────── */
 
 /*
@@ -410,6 +659,43 @@ send_now(
 
 	if (chat->controller == NULL)
 		return;
+	/*
+	 * One attachment: what was typed is its caption (spec v1.10), one
+	 * event, unless it is a command.  Several: each file on its own, then
+	 * the text as a message.
+	 */
+	text = buffer_text(chat);
+	if (chat->attachments->len == 1 && text[0] != '/')
+	{
+		g_autoptr(GError) attach_error = NULL;
+		gboolean captioned = FALSE;
+
+		for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+		{
+			if (!g_unichar_isspace(g_utf8_get_char(p)))
+				captioned = TRUE;
+		}
+		if (!lattice_chat_controller_send_attachment_with_caption(chat->controller,
+		                                                          g_ptr_array_index(chat->attachments, 0),
+		                                                          captioned ? text : NULL, &attach_error))
+		{
+			if (g_error_matches(attach_error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+				lattice_gtk_unverified_confirm(chat, attach_error->message, lattice_gtk_composer_send);
+			else
+				lattice_gtk_toast(chat->backend, attach_error->message);
+			return;
+		}
+		g_ptr_array_set_size(chat->attachments, 0);
+		chips_rebuild(chat);
+		if (captioned)
+		{
+			completion_hide(chat);
+			lattice_gtk_composer_set_text(chat, "");
+			lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
+		}
+		return;
+	}
+	g_clear_pointer(&text, g_free);
 	for (i = 0; i < chat->attachments->len; i++)
 	{
 		g_autoptr(GError) attach_error = NULL;
@@ -898,7 +1184,9 @@ lattice_gtk_composer_bind(
 		placeholder = g_strdup("Reply in thread");
 	else
 		placeholder = g_strdup_printf("Message %s", title != NULL ? title : "");
-	gtk_label_set_text(GTK_LABEL(chat->placeholder), placeholder);
+	g_free(chat->room_placeholder);
+	chat->room_placeholder = g_steal_pointer(&placeholder);
+	placeholder_update(chat);
 
 	drafts = lattice_app_get_drafts(app);
 	chat->composer_bound = TRUE;
@@ -1076,6 +1364,8 @@ lattice_gtk_composer_new(
 	gtk_text_view_set_accepts_tab(chat->text, FALSE);
 	gtk_widget_set_hexpand(GTK_WIDGET(chat->text), TRUE);
 	g_signal_connect(chat->buffer, "changed", G_CALLBACK(on_buffer_changed), chat);
+	/* Ctrl+V of files or an image attaches them (on_paste_clipboard) */
+	g_signal_connect(chat->text, "paste-clipboard", G_CALLBACK(on_paste_clipboard), chat);
 	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_key_pressed), chat);
@@ -1102,6 +1392,12 @@ lattice_gtk_composer_new(
 	gtk_widget_set_halign(chat->placeholder, GTK_ALIGN_START);
 	gtk_widget_set_valign(chat->placeholder, GTK_ALIGN_CENTER);
 	gtk_widget_set_margin_start(chat->placeholder, 2);
+	/* one line, ellipsized: a GtkOverlay never makes an overlay narrower
+	 * than its minimum width, and an unellipsized label's minimum is the
+	 * whole "Message <room name>", which ran out of the box over the
+	 * emoji and sticker buttons for a long room name */
+	gtk_label_set_ellipsize(GTK_LABEL(chat->placeholder), PANGO_ELLIPSIZE_END);
+	gtk_label_set_single_line_mode(GTK_LABEL(chat->placeholder), TRUE);
 	gtk_widget_set_can_target(chat->placeholder, FALSE);
 	gtk_overlay_add_overlay(GTK_OVERLAY(overlay), chat->placeholder);
 

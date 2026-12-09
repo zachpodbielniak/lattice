@@ -117,6 +117,7 @@ add_hostile(
 	g_autoptr(LatticeEventData) a = NULL;
 	g_autoptr(LatticeEventData) b = NULL;
 	g_autoptr(LatticeEventData) c = NULL;
+	g_autoptr(LatticeEventData) d = NULL;
 
 	g_assert_nonnull(tl);
 	a = lattice_event_data_new("$hostile-1", "@mallory:evil.example", ts, LATTICE_TIMELINE_ITEM_KIND_TEXT);
@@ -136,6 +137,14 @@ add_hostile(
 	lattice_event_data_set_body(c, "../../../.bashrc [x]].png", NULL);
 	lattice_event_data_set_media(c, "mxc://lattice.demo/ridge-at-dusk", "image/png", 1234, 800, 500, NULL);
 	lattice_timeline_model_append_event(tl, c);
+
+	/* a captioned image (spec v1.10): the body is what was said, the
+	 * attachment keeps its own name */
+	d = lattice_event_data_new("$caption-1", "@alice:lattice.demo", ts + 3000, LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	lattice_event_data_set_body(d, "the ridge at dusk", NULL);
+	lattice_event_data_set_media(d, "mxc://lattice.demo/caption-photo", "image/png", 99, 10, 10, NULL);
+	lattice_event_data_set_media_filename(d, "photo.png");
+	lattice_timeline_model_append_event(tl, d);
 }
 
 /*
@@ -240,8 +249,12 @@ test_org(void)
 	g_assert_false(lattice_room_export_needs_confirmation(room));
 	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_ORG, path, NULL, &n, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(n, ==, 5);
+	g_assert_cmpuint(n, ==, 6);
 	text = read_file(path);
+
+	/* a caption is the message's text; the attachment keeps its name */
+	g_assert_nonnull(strstr(text, "the ridge at dusk"));
+	g_assert_nonnull(strstr(text, "- Attachment: photo.png =mxc://lattice.demo/caption-photo="));
 
 	/* the demo's own messages and the notes keywords */
 	g_assert_true(g_str_has_prefix(text, "#+title: Weekend plans\n"));
@@ -338,6 +351,7 @@ test_json(void)
 	guint n = 0;
 	guint i;
 	gboolean found = FALSE;
+	gboolean captioned = FALSE;
 
 	add_hostile(demo, PLAIN_ROOM, NOW_MS);
 	room = lattice_demo_source_get_room(demo, PLAIN_ROOM);
@@ -365,8 +379,16 @@ test_json(void)
 			g_assert_cmpstr(json_object_get_string_member(content, "msgtype"), ==, "m.text");
 			found = TRUE;
 		}
+		/* a caption keeps its file name, as the event had it */
+		if (g_strcmp0(json_object_get_string_member(ev, "event_id"), "$caption-1") == 0)
+		{
+			g_assert_cmpstr(json_object_get_string_member(content, "body"), ==, "the ridge at dusk");
+			g_assert_cmpstr(json_object_get_string_member(content, "filename"), ==, "photo.png");
+			captioned = TRUE;
+		}
 	}
 	g_assert_true(found);
+	g_assert_true(captioned);
 	g_assert_cmpuint(file_mode(path), ==, 0600);
 }
 
@@ -507,7 +529,7 @@ test_range_and_state(void)
 
 	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_JSON, path, options, &all, &error));
 	g_assert_no_error(error);
-	g_assert_cmpuint(all, ==, 6);
+	g_assert_cmpuint(all, ==, 7);
 
 	/* only the hostile messages (an hour after NOW_MS, three seconds) */
 	lattice_export_options_set_since(options, NOW_MS + 3600 * 1000);

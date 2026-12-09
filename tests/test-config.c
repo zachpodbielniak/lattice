@@ -45,7 +45,7 @@ test_defaults(void)
 	g_auto(GStrv) dirs = lattice_config_get_string_list(c, "plugins.dirs");
 
 	g_assert_cmpstr(backend, ==, "gtk4");
-	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 1200);
 	g_assert_true(lattice_config_get_boolean(c, "ui.show_avatars"));
 	g_assert_false(lattice_config_get_boolean(c, "notifications.show_content"));
 	g_assert_cmpuint(g_strv_length(dirs), ==, 0);
@@ -116,7 +116,7 @@ test_invalid_values_fall_back(void)
 	backend = lattice_config_get_string(c, "ui.backend");
 	theme = lattice_config_get_string(c, "ui.theme");
 	g_assert_cmpstr(backend, ==, "gtk4");
-	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 1200);
 	g_assert_false(lattice_config_get_boolean(c, "ui.compact"));
 	g_assert_true(lattice_config_get_boolean(c, "ui.show_avatars")); /* case-insensitive */
 	g_assert_cmpstr(theme, ==, "system");
@@ -156,7 +156,7 @@ test_malformed_files(void)
 	/* An empty file means "all defaults". */
 	c = lattice_config_new_from_file(p4, &error);
 	g_assert_no_error(error);
-	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 1200);
 	g_object_unref(c);
 
 	g_assert_null(lattice_config_new_from_file("/nonexistent/lattice.yaml", &error));
@@ -311,7 +311,7 @@ test_setter_validation(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
 	g_clear_error(&error);
 	/* Values unchanged after refused writes. */
-	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 760);
+	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 1200);
 	/* Enum alias "gtk" is accepted. */
 	g_assert_true(lattice_config_set_string(c, "ui.backend", "gtk", &error));
 }

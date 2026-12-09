@@ -16,11 +16,19 @@
  *     every file the editor left is gone afterwards
  *   - /editor/failures: a failing editor, one that leaves binary or an
  *     oversized file, or no file: errors, and nothing left on disk
+ *   - /editor/terminal-argv: composer.terminal, then $TERMINAL -e, then
+ *     a known terminal on PATH; none is an error
+ *   - /editor/terminal-fallback: an editor that fails at once without a
+ *     terminal (mode "tty") runs again inside one (a fake terminal that
+ *     sets FAKE_IN_TERMINAL) and the edit comes back; one that fails in
+ *     the terminal too is an error; no terminal at all is an error that
+ *     says so
  */
 
 #include <lattice.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static gchar *scratch;
 
@@ -43,7 +51,26 @@ fake_editor(void)
 		"  binary) printf 'bad\\377\\376' > \"$draft\" ;;\n"
 		"  huge) head -c 2000000 /dev/zero | tr '\\0' a > \"$draft\" ;;\n"
 		"  gone) rm -f \"$draft\" ;;\n"
+		"  tty) [ -n \"$FAKE_IN_TERMINAL\" ] || exit 1\n"
+		"       printf 'edited in a terminal: %s\\n' \"$(cat \"$draft\")\" > \"$draft\" ;;\n"
 		"esac\n";
+
+	g_assert_true(g_file_set_contents(path, script, -1, NULL));
+	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
+	return g_steal_pointer(&path);
+}
+
+/* A fake terminal: logs its arguments, drops -e, runs the rest inside
+ * "a terminal" (FAKE_IN_TERMINAL=1). */
+static gchar *
+fake_terminal(void)
+{
+	g_autofree gchar *path = g_build_filename(scratch, "fake terminal.sh", NULL);
+	const gchar *script =
+		"#!/bin/sh\n"
+		"echo \"$@\" >> \"$FAKE_TERMINAL_LOG\"\n"
+		"[ \"$1\" = \"-e\" ] && shift\n"
+		"FAKE_IN_TERMINAL=1 exec \"$@\"\n";
 
 	g_assert_true(g_file_set_contents(path, script, -1, NULL));
 	g_assert_cmpint(g_chmod(path, 0700), ==, 0);
@@ -206,6 +233,159 @@ test_failures(void)
 	}
 }
 
+static void
+test_terminal_argv(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autofree gchar *saved_path = g_strdup(g_getenv("PATH"));
+	g_autofree gchar *bin = g_build_filename(scratch, "bin", NULL);
+	g_autofree gchar *xterm = g_build_filename(bin, "xterm", NULL);
+	g_autofree gchar *gnome = g_build_filename(bin, "gnome-terminal", NULL);
+	g_auto(GStrv) argv = NULL;
+
+	/* nothing on PATH, nothing set */
+	g_assert_cmpint(g_mkdir_with_parents(bin, 0700), ==, 0);
+	g_setenv("PATH", bin, TRUE);
+	g_unsetenv("TERMINAL");
+	g_assert_null(lattice_editor_get_terminal_argv(config, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	g_clear_error(&error);
+
+	/* the first known terminal on PATH, with what it needs to wait */
+	g_assert_true(g_file_set_contents(xterm, "#!/bin/sh\n", -1, NULL));
+	g_assert_cmpint(g_chmod(xterm, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(gnome, "#!/bin/sh\n", -1, NULL));
+	g_assert_cmpint(g_chmod(gnome, 0700), ==, 0);
+	argv = lattice_editor_get_terminal_argv(config, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(argv[0], ==, gnome);
+	g_assert_cmpstr(argv[1], ==, "--wait");
+	g_assert_cmpstr(argv[2], ==, "--");
+	g_assert_null(argv[3]);
+	g_clear_pointer(&argv, g_strfreev);
+
+	/* $TERMINAL wins, with -e */
+	g_setenv("TERMINAL", "'my term' --class x", TRUE);
+	argv = lattice_editor_get_terminal_argv(config, &error);
+	g_assert_cmpstr(argv[0], ==, "my term");
+	g_assert_cmpstr(argv[1], ==, "--class");
+	g_assert_cmpstr(argv[2], ==, "x");
+	g_assert_cmpstr(argv[3], ==, "-e");
+	g_assert_null(argv[4]);
+	g_clear_pointer(&argv, g_strfreev);
+
+	/* composer.terminal wins, taken whole */
+	g_assert_true(lattice_config_set_string(config, "composer.terminal", "gst -e", &error));
+	argv = lattice_editor_get_terminal_argv(config, &error);
+	g_assert_cmpstr(argv[0], ==, "gst");
+	g_assert_cmpstr(argv[1], ==, "-e");
+	g_assert_null(argv[2]);
+	g_clear_pointer(&argv, g_strfreev);
+	g_assert_true(lattice_config_set_string(config, "composer.terminal", "gst 'unterminated", &error));
+	g_assert_null(lattice_editor_get_terminal_argv(config, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+
+	g_unsetenv("TERMINAL");
+	g_setenv("PATH", saved_path, TRUE);
+}
+
+static gchar *
+edit_async(
+	LatticeConfig  *config,
+	const gchar    *text,
+	GError        **error
+){
+	GAsyncResult *result = NULL;
+	gchar *out;
+
+	lattice_editor_edit_async(config, text, NULL, on_edited, &result);
+	while (result == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	out = lattice_editor_edit_finish(result, error);
+	g_object_unref(result);
+	return out;
+}
+
+static void
+test_terminal_fallback(void)
+{
+	g_autofree gchar *terminal = fake_terminal();
+	g_autofree gchar *quoted = g_shell_quote(terminal);
+	g_autofree gchar *terminal_log = g_build_filename(scratch, "terminal-log", NULL);
+	g_autofree gchar *saved_path = g_strdup(g_getenv("PATH"));
+	g_autofree gchar *empty = g_build_filename(scratch, "empty", NULL);
+	g_autofree gchar *logged = NULL;
+
+	g_setenv("FAKE_TERMINAL_LOG", terminal_log, TRUE);
+	g_unsetenv("TERMINAL");
+
+	/* a terminal editor: fails bare, works in the terminal */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeConfig) config = config_with("tty");
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(lattice_config_set_string(config, "composer.terminal", quoted, &error));
+		text = edit_async(config, "draft", &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(text, ==, "edited in a terminal: draft");
+		g_assert_true(g_file_get_contents(terminal_log, &logged, NULL, NULL));
+		g_assert_nonnull(strstr(logged, "tty"));
+		assert_cleaned();
+	}
+
+	/* $TERMINAL, with -e */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeConfig) config = config_with("tty");
+		g_autofree gchar *text = NULL;
+
+		g_setenv("TERMINAL", quoted, TRUE);
+		text = edit_async(config, "two", &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(text, ==, "edited in a terminal: two");
+		g_unsetenv("TERMINAL");
+	}
+
+	/* fails in the terminal too: an error, the draft is gone from disk */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeConfig) config = config_with("fail");
+
+		g_assert_true(lattice_config_set_string(config, "composer.terminal", quoted, &error));
+		g_assert_null(edit_async(config, "secret", &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+		assert_cleaned();
+	}
+
+	/* no terminal anywhere: an error that says so */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeConfig) config = config_with("tty");
+		const gchar *tools[] = { "stat", "dirname", "cat", "printf", NULL };
+		guint i;
+
+		/* a PATH with the fake editor's tools and no terminal */
+		g_assert_cmpint(g_mkdir_with_parents(empty, 0700), ==, 0);
+		for (i = 0; tools[i] != NULL; i++)
+		{
+			g_autofree gchar *found = g_find_program_in_path(tools[i]);
+			g_autofree gchar *link = g_build_filename(empty, tools[i], NULL);
+
+			g_assert_nonnull(found);
+			if (!g_file_test(link, G_FILE_TEST_EXISTS))
+				g_assert_cmpint(symlink(found, link), ==, 0);
+		}
+		g_setenv("PATH", empty, TRUE);
+		g_assert_null(edit_async(config, "x", &error));
+		g_setenv("PATH", saved_path, TRUE);
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+		g_assert_nonnull(strstr(error->message, "terminal"));
+		assert_cleaned();
+	}
+}
+
 int
 main(
 	int   argc,
@@ -222,6 +402,8 @@ main(
 	g_test_add_func("/editor/sync", test_sync);
 	g_test_add_func("/editor/async", test_async);
 	g_test_add_func("/editor/failures", test_failures);
+	g_test_add_func("/editor/terminal-argv", test_terminal_argv);
+	g_test_add_func("/editor/terminal-fallback", test_terminal_fallback);
 	status = g_test_run();
 	g_free(scratch);
 	return status;

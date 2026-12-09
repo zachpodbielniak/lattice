@@ -2595,6 +2595,33 @@ lattice_matrix_bridge_open_room(
 	lattice_matrix_bridge_mark_read(self, room_id);
 }
 
+/* A read marker on its way: what to forget if the server refuses it. */
+typedef struct
+{
+	GWeakRef  bridge;
+	gchar    *room_id;
+	gchar    *event_id;
+} MarkRead;
+
+static void
+mark_read_free(
+	MarkRead *mark
+){
+	g_weak_ref_clear(&mark->bridge);
+	g_free(mark->room_id);
+	g_free(mark->event_id);
+	g_free(mark);
+}
+
+/*
+ * on_marked_read:
+ *
+ * Accepted, matrix-glib has applied the receipt to the room (its
+ * receipts-changed and count notifications update the room list at
+ * once).  Refused (a 429 while "Mark all as read" sends one per room, a
+ * dropped connection), the room's last_read is forgotten so the next
+ * mark sends it again instead of thinking it already went out.
+ */
 static void
 on_marked_read(
 	GObject      *source,
@@ -2602,10 +2629,20 @@ on_marked_read(
 	gpointer      user_data
 ){
 	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeMatrixBridge) self = NULL;
+	MarkRead *mark;
+	RoomBridge *rb;
 
-	(void)user_data;
+	mark = user_data;
 	if (!matrix_room_set_fully_read_finish(MATRIX_ROOM(source), result, &error))
+	{
 		g_debug("read marker not sent: %s", error->message);
+		self = g_weak_ref_get(&mark->bridge);
+		rb = (self != NULL && !self->shut_down) ? lookup_room(self, mark->room_id) : NULL;
+		if (rb != NULL && g_strcmp0(rb->last_read, mark->event_id) == 0)
+			g_clear_pointer(&rb->last_read, g_free);
+	}
+	mark_read_free(mark);
 }
 
 /*
@@ -2625,6 +2662,7 @@ lattice_matrix_bridge_mark_read(
 	const gchar *event_id;
 	MatrixReceiptType type;
 	LatticeNotifier *notifier;
+	MarkRead *mark;
 	guint i;
 
 	rb = lookup_room(self, room_id);
@@ -2647,7 +2685,11 @@ lattice_matrix_bridge_mark_read(
 	rb->last_read = g_strdup(event_id);
 	type = config_bool(self, "security.send_read_receipts") ? MATRIX_RECEIPT_TYPE_READ
 	                                                        : MATRIX_RECEIPT_TYPE_READ_PRIVATE;
-	matrix_room_set_fully_read_async(rb->room, event_id, event_id, type, NULL, on_marked_read, NULL);
+	mark = g_new0(MarkRead, 1);
+	g_weak_ref_init(&mark->bridge, self);
+	mark->room_id = g_strdup(rb->room_id);
+	mark->event_id = g_strdup(event_id);
+	matrix_room_set_fully_read_async(rb->room, event_id, event_id, type, NULL, on_marked_read, mark);
 }
 
 static void
@@ -3223,7 +3265,14 @@ attach_send(
 			msgtype = MATRIX_MSG_TYPE_AUDIO;
 		else
 			msgtype = MATRIX_MSG_TYPE_FILE;
-		echo = matrix_room_send_media(rb->room, msgtype, body, info, &error);
+		/* a caption (the body differs from the file's name): body is the
+		 * caption, filename the name, formatted_body the rendered caption */
+		if (a->data->media_filename != NULL && a->upload->filename != NULL && a->data->body != NULL &&
+		    *a->data->body != '\0' && strcmp(a->data->body, a->data->media_filename) != 0)
+			echo = matrix_room_send_media_with_caption(rb->room, msgtype, info, a->data->body,
+			                                           a->data->formatted_body, &error);
+		else
+			echo = matrix_room_send_media(rb->room, msgtype, body, info, &error);
 	}
 	g_clear_pointer(&self->sending_txn, g_free);
 	if (echo == NULL)

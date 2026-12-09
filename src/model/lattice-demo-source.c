@@ -558,14 +558,15 @@ fill_rooms(
 	{
 		LatticeEventData *data;
 
+		/* a captioned image (spec v1.10): the body is the caption, the
+		 * file keeps its name */
 		data = message("$a-4", &user_alice, today + span * 62 / 100, LATTICE_TIMELINE_ITEM_KIND_IMAGE, NULL, TRUE);
-		lattice_event_data_set_body(data, "ridge-at-dusk.png", NULL);
+		lattice_event_data_set_body(data, "From the hike last weekend \xe2\x9b\xb0\xef\xb8\x8f", NULL);
 		lattice_event_data_set_media(data, "mxc://lattice.demo/ridge-at-dusk", "image/png", 412337, 1600, 1000,
 		                             DEMO_BLURHASH_B);
+		lattice_event_data_set_media_filename(data, "ridge-at-dusk.png");
 		post(tl, data);
 	}
-	post(tl, message("$a-5", &user_alice, today + span * 63 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	                 "From the hike last weekend \xe2\x9b\xb0\xef\xb8\x8f", TRUE));
 	/* voice messages (MSC3245) with made-up waveforms: one each way */
 	post(tl, demo_voice("$a-6", &user_alice, today + span * 64 / 100, 12000, 7));
 	post(tl, demo_voice("$a-7", &user_you, today + span * 65 / 100, 5000, 3));

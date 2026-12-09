@@ -236,6 +236,7 @@ struct _LatticeEventData
 	guint                     media_width;
 	guint                     media_height;
 	gchar                    *media_blurhash;
+	gchar                    *media_filename;
 	gboolean                  encrypted;
 	LatticeVerification       verification;
 	gchar                    *verification_detail;
@@ -313,6 +314,12 @@ lattice_event_data_set_media(
 	guint             width,
 	guint             height,
 	const gchar      *blurhash
+);
+
+void
+lattice_event_data_set_media_filename(
+	LatticeEventData *data,
+	const gchar      *filename
 );
 
 void
