@@ -935,7 +935,8 @@ on_editor_done(
 	g_free(job);
 }
 
-/* Ctrl+G: the draft goes to the external editor and comes back. */
+/* Ctrl+G (vim) or C-c ' (doom, emacs): the draft goes to the external
+ * editor and comes back. */
 static void
 edit_externally(
 	LatticeGtkChat *chat
@@ -951,6 +952,19 @@ edit_externally(
 	text = buffer_text(chat);
 	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), FALSE);
 	lattice_editor_edit_async(lattice_app_get_config(chat->backend->app), text, NULL, on_editor_done, job);
+}
+
+/**
+ * lattice_gtk_composer_edit_externally:
+ * @chat: the conversation
+ *
+ * The draft in the external editor (the edit-in-editor command).
+ */
+void
+lattice_gtk_composer_edit_externally(
+	LatticeGtkChat *chat
+){
+	edit_externally(chat);
 }
 
 /* ── the text view, spell-checked where libspelling is available ─────── */
@@ -1062,7 +1076,9 @@ on_key_pressed(
 		}
 	}
 
-	if (ctrl && (keyval == GDK_KEY_g || keyval == GDK_KEY_G))
+	/* C-g is keyboard-quit in doom and emacs (C-c ' edits there) */
+	if (ctrl && (keyval == GDK_KEY_g || keyval == GDK_KEY_G) &&
+	    lattice_keymap_get_profile(chat->backend->keymap) == LATTICE_KEYMAP_PROFILE_VIM)
 	{
 		edit_externally(chat);
 		return TRUE;

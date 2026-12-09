@@ -184,6 +184,18 @@ static const gchar structure_css[] =
 	".lattice-room-group-row { margin: 2px 6px 0 6px; padding: 2px 6px; min-height: 0; }\n"
 	".lattice-room-group-rows { padding-top: 2px; }\n"
 	".lattice-pane-active headerbar { box-shadow: inset 0 -2px @accent_bg_color; }\n"
+	/* the minibuffer (lattice-gtk-keys.c): matches, status line, hints */
+	/* floats over the window's bottom, a little see-through */
+	".lattice-minibuffer { border-top: 1px solid alpha(@accent_bg_color, 0.45);"
+	" box-shadow: 0 -6px 18px alpha(black, 0.25); }\n"
+	".lattice-minibuffer-list { background-color: alpha(@popover_bg_color, 0.92); padding: 6px 0; }\n"
+	".lattice-minibuffer-row { padding: 3px 14px; }\n"
+	".lattice-minibuffer-row.selected { background-color: alpha(@accent_bg_color, 0.30); }\n"
+	".lattice-minibuffer-row.selected .lattice-minibuffer-name { font-weight: bold; }\n"
+	".lattice-minibuffer-status { background-color: alpha(@headerbar_bg_color, 0.95); padding: 6px 14px;"
+	" font-family: monospace; }\n"
+	".lattice-minibuffer-hints { background-color: alpha(@window_bg_color, 0.92); padding: 5px 14px 7px 14px;"
+	" font-family: monospace; font-size: 0.92em; }\n"
 	".lattice-poll-card, .lattice-location-card { background-color: @card_bg_color; border-radius: 12px;"
 	" padding: 10px 12px; border: 1px solid alpha(currentColor, 0.08); }\n"
 	".lattice-poll-question { font-weight: bold; }\n"

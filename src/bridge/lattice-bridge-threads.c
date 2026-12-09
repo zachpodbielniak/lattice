@@ -593,7 +593,10 @@ lattice_bridge_threads_apply_echo(
 		lattice_timeline_model_remove_local_echo(e->view, txn);
 		break;
 	case MATRIX_SEND_STATE_SENT:
-		if (matrix_event_get_event_id(echo) != NULL)
+		/* not while the echo still has its "$local." id: the server's
+		 * copy is taking the row over (lattice-matrix-bridge.c,
+		 * apply_echo_state()) */
+		if (matrix_event_get_event_id(echo) != NULL && !g_str_has_prefix(matrix_event_get_event_id(echo), "$local."))
 		{
 			g_autoptr(LatticeEventData) data = lattice_convert_event(self->room, echo, TRUE);
 

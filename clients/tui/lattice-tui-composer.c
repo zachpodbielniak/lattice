@@ -302,6 +302,19 @@ send_line(
 	lattice_tui_timeline_bottom(self);
 }
 
+/**
+ * lattice_tui_composer_send:
+ * @self: the backend
+ *
+ * Sends the line (send-message: C-c C-c).
+ */
+void
+lattice_tui_composer_send(
+	LatticeTuiBackend *self
+){
+	send_line(self);
+}
+
 /*
  * lattice_tui_composer_key:
  *
@@ -336,6 +349,20 @@ edit_externally(
 	else
 		lattice_tui_composer_set_text(self, text);
 	lattice_tui_queue_redraw(self);
+}
+
+/**
+ * lattice_tui_composer_edit_externally:
+ * @self: the backend
+ *
+ * The draft in the external editor (edit-in-editor: C-c ' in doom and
+ * emacs, Ctrl+G in vim).
+ */
+void
+lattice_tui_composer_edit_externally(
+	LatticeTuiBackend *self
+){
+	edit_externally(self);
 }
 
 /* ── spell checking (composer.spellcheck) ──────────────────────────────── */

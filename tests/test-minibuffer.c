@@ -1,0 +1,514 @@
+/* test-minibuffer.c - prompts, completion, the echo area, and the commands
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * LatticeMinibuffer (editing keys, fuzzy narrowing and its order, RET,
+ * M-RET, C-g, required matches, pastes, file name completion, the echo
+ * area) and LatticeCommands against the offline demo: M-x, switch-room,
+ * find-file (a room by words, a file by path), save (the chat to a file,
+ * an attachment to a file), describe-bindings, unknown commands.
+ */
+
+#include <lattice.h>
+#include <glib/gstdio.h>
+#include <string.h>
+
+#define ALICE_ROOM "!dm-alice:lattice.demo"
+#define WEEKEND    "!weekend:lattice.demo"
+
+/* What a prompt answered. */
+typedef struct
+{
+	guint  calls;
+	gchar *value;
+	gint   kind;
+} Answer;
+
+static void
+on_done(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Answer *a = user_data;
+
+	a->calls++;
+	g_free(a->value);
+	a->value = g_strdup(value);
+	a->kind = candidate != NULL ? (gint)lattice_candidate_get_kind(candidate) : -1;
+}
+
+static void
+keys(
+	LatticeMinibuffer *mb,
+	const gchar       *sequence
+){
+	g_auto(GStrv) list = g_strsplit(sequence, " ", -1);
+	guint i;
+
+	for (i = 0; list[i] != NULL; i++)
+		g_assert_true(lattice_minibuffer_handle_key(mb, list[i]));
+}
+
+static void
+type(
+	LatticeMinibuffer *mb,
+	const gchar       *text
+){
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gchar one[8] = { 0 };
+
+		g_unichar_to_utf8(g_utf8_get_char(p), one);
+		g_assert_true(lattice_minibuffer_handle_key(mb, *p == ' ' ? "SPC" : one));
+	}
+}
+
+static GPtrArray *
+fruit(void)
+{
+	GPtrArray *c = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+
+	g_ptr_array_add(c, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Design sync", "a call is going on", "ds"));
+	g_ptr_array_add(c, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Lattice Dev", "Building lattice", "ld"));
+	g_ptr_array_add(c, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "dev", NULL, "dev"));
+	g_ptr_array_add(c, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Release notes", "devops log", "rn"));
+	return c;
+}
+
+static void
+test_prompt(void)
+{
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(GPtrArray) c = fruit();
+	Answer a = { 0 };
+
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_HIDDEN);
+	g_assert_false(lattice_minibuffer_handle_key(mb, "a"));
+	lattice_minibuffer_read(mb, "Pick:", NULL, c, NULL, NULL, NULL, TRUE, on_done, &a, NULL);
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(mb), ==, "Pick:");
+	/* nothing typed: everything, in order */
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 4);
+	g_assert_cmpstr(lattice_candidate_get_label(lattice_minibuffer_get_match(mb, 0)), ==, "Design sync");
+	g_assert_nonnull(lattice_minibuffer_get_hints(mb));
+
+	/* "dev": the exact label, then a word match, then a detail match */
+	type(mb, "dev");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 3);
+	g_assert_cmpstr(lattice_candidate_get_label(lattice_minibuffer_get_match(mb, 0)), ==, "dev");
+	g_assert_cmpstr(lattice_candidate_get_label(lattice_minibuffer_get_match(mb, 1)), ==, "Lattice Dev");
+	g_assert_cmpstr(lattice_candidate_get_label(lattice_minibuffer_get_match(mb, 2)), ==, "Release notes");
+	g_assert_cmpuint(lattice_minibuffer_get_match_positions(mb, 2, TRUE)->len, ==, 3);
+	g_assert_cmpuint(lattice_minibuffer_get_match_positions(mb, 1, FALSE)->len, ==, 3);
+
+	/* move and answer */
+	keys(mb, "C-j");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 1);
+	keys(mb, "C-k C-k");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 0);
+	keys(mb, "M-> C-p RET");
+	g_assert_cmpuint(a.calls, ==, 1);
+	g_assert_cmpstr(a.value, ==, "ld");
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_HIDDEN);
+
+	/* a required match: nothing matches, RET says so and stays */
+	lattice_minibuffer_read(mb, "Pick:", NULL, c, NULL, NULL, NULL, TRUE, on_done, &a, NULL);
+	type(mb, "zzz");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 0);
+	keys(mb, "RET");
+	g_assert_cmpuint(a.calls, ==, 1);
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "[No match]");
+	/* C-g cancels: the answer is NULL */
+	keys(mb, "C-g");
+	g_assert_cmpuint(a.calls, ==, 2);
+	g_assert_null(a.value);
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Quit");
+
+	/* not required: M-RET answers as typed */
+	lattice_minibuffer_read(mb, "Name:", "lat", c, NULL, NULL, NULL, FALSE, on_done, &a, NULL);
+	g_assert_cmpuint(lattice_minibuffer_get_cursor(mb), ==, 3);
+	keys(mb, "M-RET");
+	g_assert_cmpstr(a.value, ==, "lat");
+	g_assert_cmpint(a.kind, ==, -1);
+	g_free(a.value);
+}
+
+static void
+test_editing(void)
+{
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	Answer a = { 0 };
+
+	lattice_minibuffer_read(mb, "Edit:", "~/Documents/notes", NULL, NULL, NULL, NULL, FALSE, on_done, &a, NULL);
+	keys(mb, "C-w");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "~/Documents/");
+	keys(mb, "C-w");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "~/");
+	keys(mb, "C-a");
+	g_assert_cmpuint(lattice_minibuffer_get_cursor(mb), ==, 0);
+	type(mb, "x");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "x~/");
+	keys(mb, "C-d");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "x/");
+	keys(mb, "C-e DEL");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "x");
+	type(mb, "yz");
+	keys(mb, "Left C-K");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "xy");
+	keys(mb, "DEL");
+	/* a paste: newlines and controls become spaces; UTF-8 is characters */
+	lattice_minibuffer_insert(mb, "a\nb\t\xc3\xa9");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "xa b \xc3\xa9");
+	g_assert_cmpuint(lattice_minibuffer_get_cursor(mb), ==, 6);
+	keys(mb, "DEL");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "xa b ");
+	/* invalid UTF-8 is not pasted */
+	lattice_minibuffer_insert(mb, "\xff");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "xa b ");
+	/* C-y is the frontend's */
+	g_assert_false(lattice_minibuffer_handle_key(mb, "C-y"));
+	keys(mb, "C-u");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "");
+	keys(mb, "C-g");
+}
+
+static GPtrArray *
+files_completer(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+){
+	(void)user_data;
+	return lattice_minibuffer_complete_files(input, query);
+}
+
+static void
+test_files(void)
+{
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-mb-XXXXXX", NULL);
+	g_autofree gchar *sub = g_build_filename(dir, "docs", NULL);
+	g_autofree gchar *file = g_build_filename(dir, "dragon.png", NULL);
+	g_autofree gchar *hidden = g_build_filename(dir, ".secret", NULL);
+	g_autofree gchar *inner = g_build_filename(sub, "readme.org", NULL);
+	g_autofree gchar *input = g_strconcat(dir, "/", NULL);
+	g_autofree gchar *query = NULL;
+	g_autoptr(GPtrArray) list = NULL;
+	Answer a = { 0 };
+
+	g_assert_cmpint(g_mkdir(sub, 0700), ==, 0);
+	g_assert_true(g_file_set_contents(file, "x", 1, NULL));
+	g_assert_true(g_file_set_contents(hidden, "x", 1, NULL));
+	g_assert_true(g_file_set_contents(inner, "x", 1, NULL));
+
+	/* directories first, no hidden entries, values in the typed spelling */
+	list = lattice_minibuffer_complete_files(input, &query);
+	g_assert_cmpstr(query, ==, "");
+	g_assert_cmpuint(list->len, ==, 2);
+	g_assert_cmpint(lattice_candidate_get_kind(g_ptr_array_index(list, 0)), ==, LATTICE_CANDIDATE_DIRECTORY);
+	g_assert_cmpstr(lattice_candidate_get_label(g_ptr_array_index(list, 0)), ==, "docs/");
+	g_assert_true(g_str_has_suffix(lattice_candidate_get_value(g_ptr_array_index(list, 0)), "/docs/"));
+	g_clear_pointer(&list, g_ptr_array_unref);
+	g_clear_pointer(&query, g_free);
+	/* a leading dot shows the hidden ones only */
+	{
+		g_autofree gchar *dot = g_strconcat(dir, "/.", NULL);
+
+		list = lattice_minibuffer_complete_files(dot, &query);
+		g_assert_cmpuint(list->len, ==, 1);
+		g_assert_cmpstr(lattice_candidate_get_label(g_ptr_array_index(list, 0)), ==, ".secret");
+	}
+
+	/* in a prompt: narrow, descend with RET, answer with the file */
+	lattice_minibuffer_read(mb, "File:", input, NULL, files_completer, NULL, NULL, FALSE, on_done, &a, NULL);
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 2);
+	type(mb, "dc");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 1);
+	keys(mb, "RET");
+	g_assert_cmpuint(a.calls, ==, 0);
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(mb), "/docs/"));
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 1);
+	keys(mb, "RET");
+	g_assert_cmpuint(a.calls, ==, 1);
+	g_assert_true(g_str_has_suffix(a.value, "/docs/readme.org"));
+	g_assert_cmpint(a.kind, ==, LATTICE_CANDIDATE_FILE);
+	g_free(a.value);
+
+	g_remove(inner);
+	g_rmdir(sub);
+	g_remove(file);
+	g_remove(hidden);
+	g_rmdir(dir);
+}
+
+static void
+test_echo(void)
+{
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(GPtrArray) hints = NULL;
+	guint changes = 0;
+
+	g_signal_connect_swapped(mb, "changed", G_CALLBACK(g_atomic_int_inc), &changes);
+	g_assert_cmpint(lattice_keymap_feed(map, "C-x", TRUE, NULL), ==, LATTICE_KEY_RESULT_PENDING);
+	hints = lattice_keymap_get_continuations(map, TRUE);
+	lattice_minibuffer_echo(mb, lattice_keymap_get_pending(map), hints);
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_ECHO);
+	g_assert_cmpstr(lattice_minibuffer_get_sequence(mb), ==, "C-x");
+	g_assert_cmpuint(lattice_minibuffer_get_hints(mb)->len, ==, hints->len);
+	lattice_minibuffer_echo(mb, NULL, NULL);
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_HIDDEN);
+	lattice_minibuffer_message(mb, "C-x C-z is undefined");
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_MESSAGE);
+	g_assert_cmpuint(changes, >=, 3);
+}
+
+/* ── the commands, on the demo ───────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeApp        *app;
+	LatticeMinibuffer *mb;
+	LatticeKeymap     *map;
+	LatticeCommands   *cmds;
+	gchar             *opened;
+	gchar             *attached;
+} Fixture;
+
+static void
+on_open_room(
+	LatticeCommands *cmds,
+	const gchar     *room_id,
+	gpointer         user_data
+){
+	Fixture *f = user_data;
+
+	(void)cmds;
+	g_free(f->opened);
+	f->opened = g_strdup(room_id);
+}
+
+static void
+on_attach_file(
+	LatticeCommands *cmds,
+	const gchar     *path,
+	gpointer         user_data
+){
+	Fixture *f = user_data;
+
+	(void)cmds;
+	g_free(f->attached);
+	f->attached = g_strdup(path);
+}
+
+static void
+fixture_setup(
+	Fixture *f
+){
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+
+	f->app = lattice_app_new(config);
+	lattice_app_activate_demo(f->app);
+	f->mb = lattice_minibuffer_new();
+	f->map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	f->cmds = lattice_commands_new(f->app, f->mb, f->map);
+	g_signal_connect(f->cmds, "open-room", G_CALLBACK(on_open_room), f);
+	g_signal_connect(f->cmds, "attach-file", G_CALLBACK(on_attach_file), f);
+}
+
+static void
+fixture_teardown(
+	Fixture *f
+){
+	g_clear_object(&f->cmds);
+	g_clear_object(&f->map);
+	g_clear_object(&f->mb);
+	g_clear_object(&f->app);
+	g_free(f->opened);
+	g_free(f->attached);
+}
+
+/* Spins the main loop until the minibuffer reports "Wrote ..." (the
+ * file is complete then), 5 s at most. */
+static gboolean
+wait_for_written(
+	LatticeMinibuffer *mb,
+	const gchar       *path
+){
+	gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+	while (!g_str_has_prefix(lattice_minibuffer_get_message(mb) != NULL ? lattice_minibuffer_get_message(mb) : "",
+	                         "Wrote") && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	return g_file_test(path, G_FILE_TEST_EXISTS);
+}
+
+static void
+test_rooms(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GPtrArray) rooms = NULL;
+	gint i;
+
+	fixture_setup(&f);
+	lattice_commands_set_room_id(f.cmds, ALICE_ROOM);
+	rooms = lattice_commands_room_candidates(f.cmds);
+	g_assert_cmpuint(rooms->len, >, 3);
+	/* the room shown is last */
+	g_assert_cmpstr(lattice_candidate_get_value(g_ptr_array_index(rooms, rooms->len - 1)), ==, ALICE_ROOM);
+
+	/* switch-room: words narrow, RET opens */
+	g_assert_true(lattice_commands_run(f.cmds, "switch-room"));
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	type(f.mb, "weekend");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(f.opened, ==, WEEKEND);
+
+	/* find-file is files only (rooms are C-x b): it starts at ~/ */
+	g_assert_true(lattice_commands_run(f.cmds, "find-file"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Find file:");
+	g_assert_cmpstr(lattice_minibuffer_get_input(f.mb), ==, "~/");
+	keys(f.mb, "C-g");
+
+	/* M-x: the commands with their keys; choosing one runs it */
+	g_assert_true(lattice_commands_run(f.cmds, "execute-command"));
+	for (i = 0; i < (gint)lattice_minibuffer_get_n_matches(f.mb); i++)
+	{
+		const LatticeCandidate *c = lattice_minibuffer_get_match(f.mb, (guint)i);
+
+		if (g_strcmp0(lattice_candidate_get_label(c), "find-file") == 0)
+			g_assert_nonnull(strstr(lattice_candidate_get_detail(c), "(C-x C-f)"));
+	}
+	type(f.mb, "switch-room");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Switch to room:");
+	keys(f.mb, "C-g");
+
+	/* an unknown command says so */
+	g_assert_false(lattice_commands_run(f.cmds, "split-right"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "split-right is not available here");
+
+	/* describe-bindings lists the keys */
+	g_assert_true(lattice_commands_run(f.cmds, "describe-bindings"));
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), >, 20);
+	keys(f.mb, "C-g");
+	fixture_teardown(&f);
+}
+
+static void
+test_find_file_attaches(void)
+{
+	Fixture f = { 0 };
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-attach-XXXXXX", NULL);
+	g_autofree gchar *file = g_build_filename(dir, "photo.png", NULL);
+
+	fixture_setup(&f);
+	g_assert_true(g_file_set_contents(file, "png", 3, NULL));
+	/* no room: it says so */
+	g_assert_true(lattice_commands_run(f.cmds, "attach-file"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Open a room to attach a file");
+	g_assert_cmpint(lattice_minibuffer_get_state(f.mb), !=, LATTICE_MINIBUFFER_PROMPT);
+
+	lattice_commands_set_room_id(f.cmds, WEEKEND);
+	g_assert_true(lattice_commands_run(f.cmds, "find-file"));
+	keys(f.mb, "C-u");
+	lattice_minibuffer_insert(f.mb, dir);
+	type(f.mb, "/ph");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(f.attached, ==, file);
+	/* a missing file is refused */
+	g_clear_pointer(&f.attached, g_free);
+	g_assert_true(lattice_commands_run(f.cmds, "find-file /nonexistent/x.png"));
+	keys(f.mb, "M-RET");
+	g_assert_null(f.attached);
+	g_assert_nonnull(strstr(lattice_minibuffer_get_message(f.mb), "No such file"));
+	g_remove(file);
+	g_rmdir(dir);
+	fixture_teardown(&f);
+}
+
+static void
+test_save(void)
+{
+	Fixture f = { 0 };
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-save-XXXXXX", NULL);
+	g_autofree gchar *chat = g_build_filename(dir, "alice.org", NULL);
+	g_autofree gchar *image = g_build_filename(dir, "ridge.png", NULL);
+	g_autofree gchar *contents = NULL;
+
+	fixture_setup(&f);
+	lattice_commands_set_room_id(f.cmds, ALICE_ROOM);
+
+	/* the chat: Chat history, org, the file; the encrypted room asks */
+	g_assert_true(lattice_commands_run(f.cmds, "save"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save:");
+	type(f.mb, "chat");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save the chat as:");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save the chat to:");
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(f.mb), ".org"));
+	keys(f.mb, "C-u");
+	lattice_minibuffer_insert(f.mb, chat);
+	keys(f.mb, "M-RET");
+	g_assert_nonnull(strstr(lattice_minibuffer_get_prompt(f.mb), "encrypted"));
+	type(f.mb, "yes");
+	keys(f.mb, "RET");
+	g_assert_true(wait_for_written(f.mb, chat));
+	g_assert_true(g_file_get_contents(chat, &contents, NULL, NULL));
+	g_assert_nonnull(strstr(contents, "#+title"));
+
+	/* again: it exists, overwrite is asked; no keeps it */
+	g_assert_true(lattice_commands_run(f.cmds, "save chat"));
+	keys(f.mb, "RET C-u");
+	lattice_minibuffer_insert(f.mb, chat);
+	keys(f.mb, "M-RET");
+	g_assert_nonnull(strstr(lattice_minibuffer_get_prompt(f.mb), "overwrite"));
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Not done");
+
+	/* an attachment: the newest first, then where */
+	g_assert_true(lattice_commands_run(f.cmds, "save attachment"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save attachment:");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), >=, 1);
+	type(f.mb, "ridge");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Save the attachment to:");
+	g_assert_true(g_str_has_suffix(lattice_minibuffer_get_input(f.mb), ".png"));
+	keys(f.mb, "C-u");
+	lattice_minibuffer_insert(f.mb, image);
+	keys(f.mb, "M-RET");
+	g_assert_true(wait_for_written(f.mb, image));
+	{
+		GStatBuf st;
+
+		g_assert_cmpint(g_stat(image, &st), ==, 0);
+		g_assert_cmpint(st.st_size, >, 0);
+		/* private: the owner only */
+		g_assert_cmpint(st.st_mode & 0077, ==, 0);
+	}
+	g_remove(chat);
+	g_remove(image);
+	g_rmdir(dir);
+	fixture_teardown(&f);
+}
+
+int
+main(
+	int    argc,
+	char **argv
+){
+	g_test_init(&argc, &argv, NULL);
+	g_test_add_func("/minibuffer/prompt", test_prompt);
+	g_test_add_func("/minibuffer/editing", test_editing);
+	g_test_add_func("/minibuffer/files", test_files);
+	g_test_add_func("/minibuffer/echo", test_echo);
+	g_test_add_func("/commands/rooms", test_rooms);
+	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);
+	g_test_add_func("/commands/save", test_save);
+	return g_test_run();
+}

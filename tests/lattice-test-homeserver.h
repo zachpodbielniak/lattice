@@ -53,6 +53,8 @@ typedef struct
 	gchar          *versions_body; /* /versions answer, or NULL for the default */
 	guint           uploads;
 	gchar          *expired_token; /* sync with this token answers a soft logout */
+	gboolean        hold_sends;    /* keep the next send's answer back (th_release_send()) */
+	SoupServerMessage *held_send;  /* that send, paused */
 } ThServer;
 
 /* Spins the default context until @cond holds, failing after TH_WAIT_US. */
@@ -335,6 +337,25 @@ th_rooms_put_handler(
 	}
 	body = g_strdup_printf("{\"event_id\":\"$sent%u\"}", ++th->next_event);
 	th_respond(msg, 200, body);
+	/* the answer waits (a slow network) while the test pushes the
+	 * server's copy through sync first */
+	if (th->hold_sends && strstr(request->path, "/send/") != NULL)
+	{
+		th->hold_sends = FALSE;
+		soup_server_message_pause(msg);
+		th->held_send = g_object_ref(msg);
+	}
+}
+
+/* Lets a send held by hold_sends answer. */
+G_GNUC_UNUSED static void
+th_release_send(
+	ThServer *th
+){
+	if (th->held_send == NULL)
+		return;
+	soup_server_message_unpause(th->held_send);
+	g_clear_object(&th->held_send);
 }
 
 /* POST /rooms/...: read markers, leave, invite, kick, ban, receipts. */
@@ -544,6 +565,7 @@ th_server_free(
 			g_clear_object(&q->pending);
 		}
 	}
+	th_release_send(th);
 	th_spin(20);
 	mock_homeserver_free(th->mock);
 	g_hash_table_unref(th->sync);

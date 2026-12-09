@@ -183,7 +183,7 @@ main () {
 	local send_out="${build}/gui-smoke-send.png"
 	local send_log="${build}/gui-smoke-send.log"
 	# the same run pastes an image (Ctrl+V) and edits the draft with
-	# Ctrl+G in a stand-in $VISUAL that appends ", edited"
+	# C-c ' (Ctrl+G in the vim profile) in a stand-in $VISUAL that appends ", edited"
 	local editor="${home}/smoke-editor.sh"
 	cat > "${editor}" << 'EDITOR'
 #!/bin/sh
@@ -220,16 +220,16 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: pasted image' "${send_log}"
-	# Ctrl+G: the composer's key handler sends the draft to $VISUAL, and
+	# C-c ': the keymap sends the draft to $VISUAL (edit-in-editor), and
 	# the edited text comes back
-	if ! grep -q '^gui-smoke: Ctrl+G handled' "${send_log}" ||
-		! grep -q '^gui-smoke: after Ctrl+G the composer reads: before the editor, edited$' "${send_log}"
+	if ! grep -q "^gui-smoke: C-c ' handled" "${send_log}" ||
+		! grep -q "^gui-smoke: after C-c ' the composer reads: before the editor, edited$" "${send_log}"
 	then
 		grep '^gui-smoke:' "${send_log}" >&2
-		echo "gui-smoke: Ctrl+G did not edit the draft in \$VISUAL" >&2
+		echo "gui-smoke: C-c ' did not edit the draft in \$VISUAL" >&2
 		exit 1
 	fi
-	grep '^gui-smoke: after Ctrl+G' "${send_log}"
+	grep "^gui-smoke: after C-c '" "${send_log}"
 
 	# a captioned image (spec v1.10; the demo's photo in Alice's room)
 	# shows its caption under the picture
@@ -336,6 +336,43 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: window buttons' "${focus_log}"
+
+	# keys (ui.keymap doom): typed through the window's key path
+	local keys_log="${build}/gui-smoke-keys.log"
+	keys_run () {
+		tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+			XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+			XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 "$@" \
+			"${build}/lattice" --demo --backend gtk > "${keys_log}" 2>&1 || { tail -20 "${keys_log}" >&2; exit 1; }
+	}
+	keys_expect () {
+		if ! grep -qF "${1}" "${keys_log}"
+		then
+			grep '^gui-smoke:' "${keys_log}" >&2
+			echo "gui-smoke: keys: expected: ${1}" >&2
+			exit 1
+		fi
+	}
+	# C-x: the which-key list
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-which.png")"
+	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 14 hints, sequence C-x'
+	# C-x b lat: rooms by fuzzy match
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b l a t' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-rooms.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Switch to room:", input "lat", 2 matches (Lattice Dev, Release notes)'
+	# C-x C-f: file names, from the home directory
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-f' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-find.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Find file:", input "~/"'
+	# SPC out of the composer: the doom leader
+	keys_run LATTICE_GUI_SMOKE_KEYS='SPC' LATTICE_GUI_SMOKE_TYPING=0 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-leader.png")"
+	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 12 hints, sequence SPC'
+	# C-x b week RET: the room switches
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b w e e k RET' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-switch.png")"
+	keys_expect 'gui-smoke: room !weekend:lattice.demo'
+	# C-x C-z: undefined, said so
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x C-z' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-undefined.png")"
+	keys_expect 'gui-smoke: minibuffer message'
+	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
 	# moves into fullscreen and back

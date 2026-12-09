@@ -193,7 +193,13 @@ struct _LatticeTuiBackend
 	GMainLoop              *loop;
 	gchar                  *status;        /* transient status message */
 	gboolean                help;
-	gboolean                vi;            /* ui.tui.keymap */
+	gboolean                vi;            /* modal: ui.keymap doom or vim */
+	/* keys and the minibuffer (lattice-tui-keys.c) */
+	LatticeKeymap          *keymap;
+	LatticeMinibuffer      *minibuffer;
+	LatticeCommands        *commands;
+	gulong                  mb_changed_id;
+	gboolean                quit_requested;
 	gboolean                mouse;
 	TuiMode                 mode;
 	guint                   redraw_id;
@@ -832,6 +838,36 @@ lattice_tui_timeline_bottom(
 	LatticeTuiBackend *self
 );
 
+/* lattice-tui-keys.c: key sequences, M-x, the minibuffer */
+void
+lattice_tui_keys_init(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_keys_free(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_keys_handle(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key,
+	gboolean           alt
+);
+
+gboolean
+lattice_tui_keys_feed_name(
+	LatticeTuiBackend *self,
+	const gchar       *key
+);
+
+void
+lattice_tui_minibuffer_draw(
+	LatticeTuiBackend *self
+);
+
 /* lattice-tui-composer.c */
 gint
 lattice_tui_composer_draw(
@@ -860,6 +896,16 @@ lattice_tui_composer_key(
 	wint_t             ch,
 	gboolean           function_key,
 	gboolean           alt
+);
+
+void
+lattice_tui_composer_send(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_composer_edit_externally(
+	LatticeTuiBackend *self
 );
 
 void

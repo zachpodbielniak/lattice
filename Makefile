@@ -31,6 +31,10 @@ LIB_SOURCES = \
 	src/util/lattice-editor.c \
 	src/util/lattice-net.c \
 	src/util/lattice-desktop.c \
+	src/keys/lattice-key.c \
+	src/keys/lattice-keymap.c \
+	src/keys/lattice-minibuffer.c \
+	src/keys/lattice-commands.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
@@ -122,6 +126,10 @@ PUBLIC_HEADERS = \
 	src/util/lattice-editor.h \
 	src/util/lattice-net.h \
 	src/util/lattice-desktop.h \
+	src/keys/lattice-key.h \
+	src/keys/lattice-keymap.h \
+	src/keys/lattice-minibuffer.h \
+	src/keys/lattice-commands.h \
 	src/config/lattice-config-schema.h \
 	src/config/lattice-config.h \
 	src/theme/lattice-theme.h \
@@ -669,6 +677,15 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		LATTICE_TUI_CALL_RING=1 $(abspath $(BIN_TARGET)) --demo --backend tui
+	# keys (ui.keymap doom): C-x lists what follows; C-x b, a few letters
+	# and RET switch rooms; C-x C-z is undefined
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-x' --expect 'C-f find-file' --expect 'b switch-room' \
+		--keys 'b' --text 'week' --expect 'Switch to room: week' --keys 'Enter' --expect 'Weekend plans' \
+		--keys 'Escape' --keys 'C-x' --keys 'C-z' --expect 'C-x C-z is undefined' \
+		$(SMOKE_TMP)/keys.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
 	# an incoming verification request opens its prompt at once (keys are
 	# ignored for half a second, so F12 then a lands on the second key)
 	tools/lattice-tui-capture.sh --size 120x36 --expect 'wants to verify you' \

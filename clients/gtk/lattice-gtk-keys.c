@@ -1,0 +1,958 @@
+/* lattice-gtk-keys.c - key sequences, M-x and the minibuffer in GTK
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * The library does the work (lattice-keymap.c, lattice-minibuffer.c,
+ * lattice-commands.c); this file gives it keys and draws it:
+ *
+ *   - a capture-phase key controller on the window turns every key into
+ *     its canonical name (lattice_key_name()) and hands it to the open
+ *     prompt, else to the keymap with whether the user is typing (a text
+ *     widget has the keyboard).  A half-typed sequence shows the which-key
+ *     list; a completed one runs its command;
+ *   - doom and vim are modal: Escape in the composer (when it had nothing
+ *     of its own to cancel) gives the keyboard to the transcript, the
+ *     normal state, where j / k scroll, g g / G go to the top / bottom,
+ *     J / K switch rooms, i / a / o go back to the composer, and in doom
+ *     SPC is the leader;
+ *   - the GTK commands (send-message, clear-message, scrolling, panes,
+ *     preferences, ...) are registered here; the library's own emit
+ *     ::open-room, ::attach-file, ::focus-composer and ::composer-text,
+ *     carried out here;
+ *   - the minibuffer at the bottom of the window, three rows as gsurf
+ *     draws it: the matches (at most MB_ROWS, the matched characters in
+ *     the error colour and bold), the status line (the prompt and the
+ *     input with a caret, the keys half typed, or a message) and the hint
+ *     line (key / what it does pairs).  Hidden when it has nothing.
+ *
+ * Keys are left alone while a dialog is open (it has its own).
+ */
+
+#include "lattice-gtk-private.h"
+
+#include <string.h>
+
+#define MB_ROWS (12)
+
+static void apply_profile(LatticeGtkBackend *self);
+
+/* ── drawing the minibuffer ──────────────────────────────────────────── */
+
+/* A theme colour, or @fallback. */
+static const gchar *
+color(
+	LatticeGtkBackend *self,
+	const gchar       *name,
+	const gchar       *fallback
+){
+	const gchar *c = self->app != NULL ? lattice_theme_get_color(lattice_app_get_theme(self->app), name) : NULL;
+
+	return c != NULL ? c : fallback;
+}
+
+/* @text as markup, the characters at @positions highlighted. */
+static void
+append_highlighted(
+	GString     *out,
+	const gchar *text,
+	GArray      *positions,
+	const gchar *highlight
+){
+	const gchar *p;
+	guint i = 0;
+	guint next = 0;
+
+	for (p = text; p != NULL && *p != '\0'; p = g_utf8_next_char(p), i++)
+	{
+		g_autofree gchar *one = g_markup_escape_text(p, g_utf8_next_char(p) - p);
+		gboolean hit = positions != NULL && next < positions->len && g_array_index(positions, guint, next) == i;
+
+		if (hit)
+		{
+			g_string_append_printf(out, "<span foreground=\"%s\" weight=\"bold\">%s</span>", highlight, one);
+			next++;
+		}
+		else
+			g_string_append(out, one);
+	}
+}
+
+static void
+clear_box(
+	GtkWidget *box
+){
+	GtkWidget *child;
+
+	while ((child = gtk_widget_get_first_child(box)) != NULL)
+		gtk_box_remove(GTK_BOX(box), child);
+}
+
+/* The matches, around the selection. */
+static void
+draw_list(
+	LatticeGtkBackend *self
+){
+	LatticeMinibuffer *mb = self->minibuffer;
+	guint n = lattice_minibuffer_get_n_matches(mb);
+	guint first = lattice_minibuffer_get_first_visible(mb, MB_ROWS);
+	gint selected = lattice_minibuffer_get_selected(mb);
+	const gchar *hl = color(self, "error_color", "#e01b24");
+	guint i;
+
+	clear_box(self->mb_list);
+	gtk_widget_set_visible(self->mb_list, lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT && n > 0);
+	for (i = first; i < n && i < first + MB_ROWS; i++)
+	{
+		const LatticeCandidate *c = lattice_minibuffer_get_match(mb, i);
+		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+		GtkWidget *label = gtk_label_new(NULL);
+		g_autoptr(GString) markup = g_string_new(NULL);
+		LatticeCandidateKind kind = lattice_candidate_get_kind(c);
+
+		gtk_widget_add_css_class(row, "lattice-minibuffer-row");
+		if ((gint)i == selected)
+			gtk_widget_add_css_class(row, "selected");
+		if (kind == LATTICE_CANDIDATE_DIRECTORY || kind == LATTICE_CANDIDATE_ROOM)
+			gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name(kind == LATTICE_CANDIDATE_ROOM
+			                                                           ? "user-available-symbolic"
+			                                                           : "folder-symbolic"));
+		append_highlighted(markup, lattice_candidate_get_label(c), lattice_minibuffer_get_match_positions(mb, i, FALSE),
+		                   hl);
+		gtk_label_set_markup(GTK_LABEL(label), markup->str);
+		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_label_set_width_chars(GTK_LABEL(label), lattice_candidate_get_detail(c) != NULL ? 32 : -1);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
+		gtk_widget_add_css_class(label, "lattice-minibuffer-name");
+		gtk_box_append(GTK_BOX(row), label);
+		if (lattice_candidate_get_detail(c) != NULL)
+		{
+			GtkWidget *detail = gtk_label_new(NULL);
+			g_autoptr(GString) dm = g_string_new(NULL);
+
+			append_highlighted(dm, lattice_candidate_get_detail(c), lattice_minibuffer_get_match_positions(mb, i, TRUE),
+			                   hl);
+			gtk_label_set_markup(GTK_LABEL(detail), dm->str);
+			gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
+			gtk_label_set_ellipsize(GTK_LABEL(detail), PANGO_ELLIPSIZE_END);
+			gtk_widget_set_hexpand(detail, TRUE);
+			gtk_widget_add_css_class(detail, "dim-label");
+			gtk_box_append(GTK_BOX(row), detail);
+		}
+		gtk_box_append(GTK_BOX(self->mb_list), row);
+	}
+}
+
+/* The status line: the prompt and input, the keys so far, or a message. */
+static void
+draw_status(
+	LatticeGtkBackend *self
+){
+	LatticeMinibuffer *mb = self->minibuffer;
+	g_autoptr(GString) markup = g_string_new(NULL);
+	const gchar *accent = color(self, "accent_color", "#3584e4");
+	const gchar *message = lattice_minibuffer_get_message(mb);
+
+	switch (lattice_minibuffer_get_state(mb))
+	{
+	case LATTICE_MINIBUFFER_PROMPT:
+	{
+		g_autofree gchar *prompt = g_markup_escape_text(lattice_minibuffer_get_prompt(mb), -1);
+		const gchar *input = lattice_minibuffer_get_input(mb);
+		const gchar *at = g_utf8_offset_to_pointer(input, lattice_minibuffer_get_cursor(mb));
+		g_autofree gchar *before = g_markup_escape_text(input, at - input);
+		g_autofree gchar *after = g_markup_escape_text(at, -1);
+
+		g_string_append_printf(markup, "<span foreground=\"%s\" weight=\"bold\">%s</span> %s"
+		                       "<span foreground=\"%s\">\xe2\x96\x8f</span>%s", accent, prompt, before, accent, after);
+		if (message != NULL)
+		{
+			g_autofree gchar *m = g_markup_escape_text(message, -1);
+
+			g_string_append_printf(markup, "   <span alpha=\"60%%\">[%s]</span>", m);
+		}
+		break;
+	}
+	case LATTICE_MINIBUFFER_ECHO:
+	{
+		g_autofree gchar *seq = g_markup_escape_text(lattice_minibuffer_get_sequence(mb), -1);
+
+		g_string_append_printf(markup, "<span foreground=\"%s\" weight=\"bold\">%s-</span>", accent, seq);
+		break;
+	}
+	case LATTICE_MINIBUFFER_MESSAGE:
+	{
+		g_autofree gchar *m = g_markup_escape_text(message, -1);
+
+		g_string_append(markup, m);
+		break;
+	}
+	case LATTICE_MINIBUFFER_HIDDEN:
+	default:
+		break;
+	}
+	gtk_label_set_markup(GTK_LABEL(self->mb_status), markup->str);
+}
+
+/* The hint line: key / what it does, the key in the accent colour. */
+static void
+draw_hints(
+	LatticeGtkBackend *self
+){
+	GPtrArray *hints = lattice_minibuffer_get_hints(self->minibuffer);
+	g_autoptr(GString) markup = g_string_new(NULL);
+	const gchar *accent = color(self, "accent_color", "#3584e4");
+	const gchar *prefix = color(self, "lattice_link", "#1c71d8");
+	guint i;
+
+	for (i = 0; hints != NULL && i < hints->len; i++)
+	{
+		LatticeKeyHint *h = g_ptr_array_index(hints, i);
+		g_autofree gchar *key = g_markup_escape_text(lattice_key_hint_get_key(h), -1);
+		g_autofree gchar *what = g_markup_escape_text(lattice_key_hint_get_description(h) != NULL
+		                                              ? lattice_key_hint_get_description(h) : "", -1);
+
+		/* a no-break space keeps each pair on one line */
+		g_string_append_printf(markup, "%s<span foreground=\"%s\" weight=\"bold\">%s</span>\xc2\xa0", i > 0 ? "    " : "",
+		                       accent, key);
+		if (lattice_key_hint_get_is_prefix(h))
+			g_string_append_printf(markup, "<span foreground=\"%s\">%s</span>", prefix, what);
+		else
+			g_string_append_printf(markup, "<span alpha=\"70%%\">%s</span>", what);
+	}
+	gtk_label_set_markup(GTK_LABEL(self->mb_hints), markup->str);
+	gtk_widget_set_visible(self->mb_hints, markup->len > 0);
+}
+
+static void
+on_minibuffer_changed(
+	LatticeMinibuffer *mb,
+	gpointer           user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->mb_root == NULL)
+		return;
+	gtk_widget_set_visible(self->mb_root, lattice_minibuffer_get_state(mb) != LATTICE_MINIBUFFER_HIDDEN);
+	draw_list(self);
+	draw_status(self);
+	draw_hints(self);
+}
+
+/* ── keys ────────────────────────────────────────────────────────────── */
+
+/* A GDK key's canonical name, or NULL (a bare modifier). */
+static gchar *
+gdk_key_name(
+	guint           keyval,
+	GdkModifierType state
+){
+	gunichar ch = gdk_keyval_to_unicode(keyval);
+	LatticeKeyModifiers mods = LATTICE_KEY_NONE;
+
+	if (state & GDK_CONTROL_MASK)
+		mods |= LATTICE_KEY_CTRL;
+	if (state & GDK_ALT_MASK)
+		mods |= LATTICE_KEY_ALT;
+	if (state & GDK_SHIFT_MASK)
+		mods |= LATTICE_KEY_SHIFT;
+	if (state & GDK_SUPER_MASK)
+		mods |= LATTICE_KEY_SUPER;
+	/* Return, Tab, BackSpace and Escape map to control codes: by name */
+	if (ch < 0x20 || ch == 0x7f)
+		ch = 0;
+	return lattice_key_name(ch, gdk_keyval_name(keyval), mods);
+}
+
+/* Whether a text widget has the keyboard (the composer, a search entry). */
+static gboolean
+is_typing(
+	LatticeGtkBackend *self
+){
+	GtkWidget *focus = self->window != NULL ? gtk_root_get_focus(GTK_ROOT(self->window)) : NULL;
+
+	return focus != NULL && (GTK_IS_TEXT_VIEW(focus) || GTK_IS_TEXT(focus) || GTK_IS_EDITABLE(focus));
+}
+
+static void
+on_clipboard_text(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+
+	if (text != NULL && self->minibuffer != NULL)
+		lattice_minibuffer_insert(self->minibuffer, text);
+	g_object_unref(self);
+}
+
+/* Runs a command against the focused pane's room. */
+static void
+run_command(
+	LatticeGtkBackend *self,
+	const gchar       *command
+){
+	lattice_commands_set_room_id(self->commands, self->chat != NULL ? self->chat->room_id : NULL);
+	lattice_commands_run(self->commands, command);
+}
+
+/**
+ * lattice_gtk_keys_feed_name:
+ * @self: the backend
+ * @key: a key's canonical name
+ * @typing: whether a text widget has the keyboard
+ *
+ * One key through the prompt, then the keymap (also what make
+ * gui-smoke types with).
+ *
+ * Returns: whether the key was taken
+ */
+gboolean
+lattice_gtk_keys_feed_name(
+	LatticeGtkBackend *self,
+	const gchar       *key,
+	gboolean           typing
+){
+	g_autofree gchar *command = NULL;
+
+	if (key == NULL || self->minibuffer == NULL)
+		return FALSE;
+	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
+	{
+		if (strcmp(key, "C-y") == 0)
+		{
+			gdk_clipboard_read_text_async(gtk_widget_get_clipboard(self->window), NULL, on_clipboard_text,
+			                              g_object_ref(self));
+			return TRUE;
+		}
+		return lattice_minibuffer_handle_key(self->minibuffer, key);
+	}
+	switch (lattice_keymap_feed(self->keymap, key, typing, &command))
+	{
+	case LATTICE_KEY_RESULT_PENDING:
+	{
+		g_autoptr(GPtrArray) hints = lattice_keymap_get_continuations(self->keymap, typing);
+
+		lattice_minibuffer_echo(self->minibuffer, lattice_keymap_get_pending(self->keymap), hints);
+		return TRUE;
+	}
+	case LATTICE_KEY_RESULT_COMMAND:
+		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
+		run_command(self, command);
+		return TRUE;
+	case LATTICE_KEY_RESULT_QUIT:
+		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
+		lattice_minibuffer_message(self->minibuffer, "Quit");
+		return TRUE;
+	case LATTICE_KEY_RESULT_UNDEFINED:
+	{
+		g_autofree gchar *text = g_strdup_printf("%s is undefined", command);
+
+		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
+		lattice_minibuffer_message(self->minibuffer, text);
+		return TRUE;
+	}
+	case LATTICE_KEY_RESULT_PASS:
+	default:
+		return FALSE;
+	}
+}
+
+static gboolean
+on_key_pressed(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *key = NULL;
+
+	(void)controller;
+	(void)keycode;
+	/* a dialog has its own keys (the viewer, preferences, ...) */
+	if (adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) != NULL)
+		return FALSE;
+	key = gdk_key_name(keyval, state & (GDK_CONTROL_MASK | GDK_ALT_MASK | GDK_SHIFT_MASK | GDK_SUPER_MASK));
+	return lattice_gtk_keys_feed_name(self, key, is_typing(self));
+}
+
+/*
+ * on_key_bubbled:
+ *
+ * Escape that nobody took (the composer had no reply, edit or
+ * completion to cancel): in doom and vim, the normal state: the
+ * transcript gets the keyboard.
+ */
+static gboolean
+on_key_bubbled(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)controller;
+	(void)keycode;
+	if (keyval != GDK_KEY_Escape || (state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) != 0 || self->chat == NULL ||
+	    lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS || !is_typing(self))
+		return FALSE;
+	gtk_widget_grab_focus(GTK_WIDGET(self->chat->view));
+	lattice_minibuffer_message(self->minibuffer, "-- NORMAL --");
+	return TRUE;
+}
+
+/* ── the GTK commands ────────────────────────────────────────────────── */
+
+/* The focused pane's transcript scrolled by @pages of its height
+ * (negative: up). */
+static void
+scroll_by(
+	LatticeGtkBackend *self,
+	gdouble            pages
+){
+	GtkAdjustment *adj;
+
+	if (self->chat == NULL)
+		return;
+	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + pages * gtk_adjustment_get_page_size(adj));
+}
+
+static void
+cmd_scroll(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = g_object_get_data(G_OBJECT(commands), "lattice-backend");
+	const gchar *how = user_data;
+
+	(void)argument;
+	if (self == NULL || self->chat == NULL)
+		return;
+	if (strcmp(how, "down") == 0)
+		scroll_by(self, 0.15);
+	else if (strcmp(how, "up") == 0)
+		scroll_by(self, -0.15);
+	else if (strcmp(how, "half-down") == 0)
+		scroll_by(self, 0.5);
+	else if (strcmp(how, "half-up") == 0)
+		scroll_by(self, -0.5);
+	else if (strcmp(how, "top") == 0)
+		gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller)), 0.0);
+	else
+		lattice_gtk_chat_scroll_to_bottom(self->chat);
+}
+
+/* A command that activates an application action ("app.preferences"). */
+static void
+cmd_action(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = g_object_get_data(G_OBJECT(commands), "lattice-backend");
+	const gchar *action = user_data;
+
+	(void)argument;
+	if (self == NULL)
+		return;
+	if (g_str_has_prefix(action, "app."))
+		g_action_group_activate_action(G_ACTION_GROUP(self->adw_app), action + 4, NULL);
+	else
+		gtk_widget_activate_action(self->window, action, NULL);
+}
+
+#define BACKEND(commands) ((LatticeGtkBackend *)g_object_get_data(G_OBJECT(commands), "lattice-backend"))
+
+static void
+cmd_send(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL && self->chat != NULL)
+		lattice_gtk_composer_send(self->chat);
+}
+
+static void
+cmd_clear(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self == NULL || self->chat == NULL)
+		return;
+	lattice_gtk_composer_set_text(self->chat, "");
+	lattice_minibuffer_message(self->minibuffer, "Cleared");
+}
+
+static void
+cmd_focus_composer(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL && self->chat != NULL)
+		lattice_gtk_composer_focus(self->chat);
+}
+
+static void
+cmd_room_step(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	if (self != NULL)
+		lattice_gtk_sidebar_move(self, GPOINTER_TO_INT(user_data));
+}
+
+static void
+cmd_search_rooms(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL)
+		lattice_gtk_sidebar_focus_search(self);
+}
+
+static void
+cmd_room_settings(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL && self->chat != NULL && self->chat->room_id != NULL)
+		lattice_gtk_room_settings_show(self, self->chat->room_id);
+	else if (self != NULL)
+		lattice_minibuffer_message(self->minibuffer, "Open a room first");
+}
+
+static void
+cmd_threads(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL)
+		lattice_gtk_threads_toggle(self);
+}
+
+static void
+cmd_close_others(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+	g_autoptr(GPtrArray) others = NULL;
+	guint i;
+
+	(void)argument;
+	(void)user_data;
+	if (self == NULL || self->panes == NULL)
+		return;
+	others = g_ptr_array_new();
+	for (i = 0; i < self->panes->len; i++)
+		if (g_ptr_array_index(self->panes, i) != self->chat)
+			g_ptr_array_add(others, g_ptr_array_index(self->panes, i));
+	for (i = 0; i < others->len; i++)
+		lattice_gtk_tiles_close(self, g_ptr_array_index(others, i));
+}
+
+/* split-right / split-below: a room beside the focused one. */
+typedef struct
+{
+	LatticeGtkBackend *self;
+	gchar             *layout;
+} Split;
+
+static void
+split_free(
+	gpointer p
+){
+	Split *s = p;
+
+	g_object_unref(s->self);
+	g_free(s->layout);
+	g_free(s);
+}
+
+static void
+on_split_room(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Split *s = user_data;
+
+	if (value == NULL || candidate == NULL)
+		return;
+	g_action_group_activate_action(G_ACTION_GROUP(s->self->adw_app), "tile-layout", g_variant_new_string(s->layout));
+	lattice_gtk_tiles_open(s->self, value, s->self->chat);
+}
+
+static void
+cmd_split(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+	g_autoptr(GPtrArray) rooms = NULL;
+	Split *s;
+
+	(void)argument;
+	if (self == NULL)
+		return;
+	rooms = lattice_commands_room_candidates(commands);
+	s = g_new0(Split, 1);
+	s->self = g_object_ref(self);
+	s->layout = g_strdup(user_data);
+	lattice_minibuffer_read(self->minibuffer, strcmp(user_data, "rows") == 0 ? "Room below:" : "Room beside:", NULL,
+	                        rooms, NULL, NULL, NULL, TRUE, on_split_room, s, split_free);
+}
+
+static void
+cmd_edit_in_editor(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL && self->chat != NULL && self->chat->room_id != NULL)
+		lattice_gtk_composer_edit_externally(self->chat);
+}
+
+static void
+cmd_keyboard_quit(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self == NULL)
+		return;
+	lattice_keymap_reset(self->keymap);
+	if (self->chat != NULL)
+		lattice_gtk_composer_cancel(self->chat);
+	lattice_minibuffer_message(self->minibuffer, "Quit");
+}
+
+/* ── the library's requests ──────────────────────────────────────────── */
+
+static gboolean
+focus_composer_idle(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (self->chat != NULL && self->chat->room_id != NULL)
+		lattice_gtk_composer_focus(self->chat);
+	g_object_unref(self);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_open_room(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)commands;
+	/* a room in another pane: focus that pane; else open it here */
+	if (lattice_gtk_tiles_find(self, room_id) != NULL)
+		lattice_gtk_tiles_focus(self, lattice_gtk_tiles_find(self, room_id));
+	else
+		lattice_gtk_sidebar_select_room(self, room_id);
+	g_idle_add(focus_composer_idle, g_object_ref(self));
+}
+
+static void
+on_attach_file(
+	LatticeCommands *commands,
+	const gchar     *path,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)commands;
+	if (self->chat == NULL)
+		return;
+	lattice_gtk_composer_attach_path(self->chat, path);
+	lattice_gtk_composer_focus(self->chat);
+}
+
+static void
+on_focus_composer(
+	LatticeCommands *commands,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)commands;
+	if (self->chat != NULL)
+		lattice_gtk_composer_focus(self->chat);
+}
+
+static void
+on_composer_text(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)commands;
+	if (self->chat == NULL)
+		return;
+	lattice_gtk_composer_set_text(self->chat, text);
+	lattice_gtk_composer_focus(self->chat);
+}
+
+/* ── set up ──────────────────────────────────────────────────────────── */
+
+/* The normal state's keys (doom and vim): out of the composer. */
+static void
+bind_normal_keys(
+	LatticeGtkBackend *self
+){
+	static const struct
+	{
+		const gchar *keys;
+		const gchar *command;
+	} normal[] = {
+		{ "j", "scroll-down" },        { "k", "scroll-up" },             { "C-d", "scroll-half-down" },
+		{ "C-u", "scroll-half-up" },   { "g g", "scroll-top" },          { "G", "scroll-bottom" },
+		{ "i", "focus-composer" },     { "a", "focus-composer" },        { "o", "focus-composer" },
+		{ "J", "next-room" },          { "K", "previous-room" },         { "r", "reply-last" },
+		{ "e", "edit-last" },          { "/", "search-rooms" },
+	};
+	gsize i;
+
+	if (lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS)
+		return;
+	for (i = 0; i < G_N_ELEMENTS(normal); i++)
+		lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_NORMAL, normal[i].keys, normal[i].command, NULL);
+}
+
+/* The user's keys.bindings, over everything. */
+static void
+bind_user_keys(
+	LatticeGtkBackend *self
+){
+	g_auto(GStrv) lines = lattice_config_get_string_list(lattice_app_get_config(self->app), "keys.bindings");
+	guint i;
+
+	for (i = 0; lines != NULL && lines[i] != NULL; i++)
+	{
+		g_autoptr(GError) error = NULL;
+
+		if (!lattice_keymap_bind_from_string(self->keymap, lines[i], &error))
+			g_warning("keys.bindings: %s", error->message);
+	}
+}
+
+/* The profile (ui.keymap), the frontend's keys, the user's keys. */
+static void
+apply_profile(
+	LatticeGtkBackend *self
+){
+	g_autofree gchar *profile = lattice_config_get_string(lattice_app_get_config(self->app), "ui.keymap");
+	g_autoptr(LatticeKeymap) fresh = lattice_keymap_new(lattice_keymap_profile_from_string(profile));
+	LatticeKeymap *old = self->keymap;
+
+	/* a new keymap: the frontend's normal keys depend on the profile */
+	self->keymap = g_steal_pointer(&fresh);
+	bind_normal_keys(self);
+	bind_user_keys(self);
+	if (old != NULL)
+		g_object_unref(old);
+}
+
+static void
+on_keymap_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)config;
+	(void)key;
+	lattice_gtk_keys_free(self);
+	(void)lattice_gtk_keys_init(self);
+}
+
+static void
+register_gtk_commands(
+	LatticeGtkBackend *self
+){
+	LatticeCommands *c = self->commands;
+
+	g_object_set_data(G_OBJECT(c), "lattice-backend", self);
+	lattice_commands_register(c, "send-message", "Send what is in the composer", cmd_send, NULL, NULL);
+	lattice_commands_register(c, "clear-message", "Clear the composer", cmd_clear, NULL, NULL);
+	lattice_commands_register(c, "focus-composer", "Write: the composer takes the keyboard", cmd_focus_composer, NULL,
+	                          NULL);
+	lattice_commands_register(c, "scroll-down", "Scroll the transcript down a little", cmd_scroll, "down", NULL);
+	lattice_commands_register(c, "scroll-up", "Scroll the transcript up a little", cmd_scroll, "up", NULL);
+	lattice_commands_register(c, "scroll-half-down", "Scroll down half a page", cmd_scroll, "half-down", NULL);
+	lattice_commands_register(c, "scroll-half-up", "Scroll up half a page", cmd_scroll, "half-up", NULL);
+	lattice_commands_register(c, "scroll-top", "Scroll to the oldest message loaded", cmd_scroll, "top", NULL);
+	lattice_commands_register(c, "scroll-bottom", "Scroll to the newest message", cmd_scroll, "bottom", NULL);
+	lattice_commands_register(c, "next-room", "The next room in the list", cmd_room_step, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "previous-room", "The previous room in the list", cmd_room_step,
+	                          GINT_TO_POINTER(-1), NULL);
+	lattice_commands_register(c, "search-rooms", "Search the room list", cmd_search_rooms, NULL, NULL);
+	lattice_commands_register(c, "room-info", "The room's settings and members", cmd_room_settings, NULL, NULL);
+	lattice_commands_register(c, "room-settings", "The room's settings and members", cmd_room_settings, NULL, NULL);
+	lattice_commands_register(c, "threads", "Show or hide the threads pane", cmd_threads, NULL, NULL);
+	lattice_commands_register(c, "split-right", "Open a room beside this one", cmd_split, "columns", NULL);
+	lattice_commands_register(c, "split-below", "Open a room below this one", cmd_split, "rows", NULL);
+	lattice_commands_register(c, "close-pane", "Close this pane", cmd_action, "app.pane-close", NULL);
+	lattice_commands_register(c, "close-other-panes", "Close every other pane", cmd_close_others, NULL, NULL);
+	lattice_commands_register(c, "other-pane", "The next pane", cmd_action, "app.pane-next", NULL);
+	lattice_commands_register(c, "preferences", "Preferences", cmd_action, "app.preferences", NULL);
+	lattice_commands_register(c, "zoom-in", "Zoom in", cmd_action, "app.zoom-in", NULL);
+	lattice_commands_register(c, "zoom-out", "Zoom out", cmd_action, "app.zoom-out", NULL);
+	lattice_commands_register(c, "zoom-reset", "Zoom to 100 %", cmd_action, "app.zoom-reset", NULL);
+	lattice_commands_register(c, "quit", "Close lattice", cmd_action, "window.close", NULL);
+	lattice_commands_register(c, "keyboard-quit", "Cancel: keys, a reply, an edit", cmd_keyboard_quit, NULL, NULL);
+	lattice_commands_register(c, "edit-in-editor", "Write the message in $EDITOR (composer.editor)",
+	                          cmd_edit_in_editor, NULL, NULL);
+}
+
+/* The minibuffer's widgets (the window's bottom rows). */
+static GtkWidget *
+build_widgets(
+	LatticeGtkBackend *self
+){
+	self->mb_root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(self->mb_root, "lattice-minibuffer");
+	gtk_widget_set_name(self->mb_root, "lattice-minibuffer");
+	self->mb_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(self->mb_list, "lattice-minibuffer-list");
+	self->mb_status = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(self->mb_status), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(self->mb_status), PANGO_ELLIPSIZE_START);
+	gtk_widget_add_css_class(self->mb_status, "lattice-minibuffer-status");
+	self->mb_hints = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(self->mb_hints), 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(self->mb_hints), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(self->mb_hints), PANGO_WRAP_WORD);
+	gtk_widget_add_css_class(self->mb_hints, "lattice-minibuffer-hints");
+	gtk_box_append(GTK_BOX(self->mb_root), self->mb_list);
+	gtk_box_append(GTK_BOX(self->mb_root), self->mb_status);
+	gtk_box_append(GTK_BOX(self->mb_root), self->mb_hints);
+	gtk_widget_set_visible(self->mb_root, FALSE);
+	return self->mb_root;
+}
+
+/**
+ * lattice_gtk_keys_init:
+ * @self: the backend
+ *
+ * The keymap (ui.keymap, keys.bindings), the minibuffer and the commands;
+ * the window's key controllers (once).  Called again when ui.keymap or
+ * keys.bindings change.
+ *
+ * Returns: (transfer none): the minibuffer's widget, to pack at the
+ *   bottom of the window (the first time; afterwards the same widget)
+ */
+GtkWidget *
+lattice_gtk_keys_init(
+	LatticeGtkBackend *self
+){
+	gboolean first = self->mb_root == NULL;
+
+	if (first)
+	{
+		GtkEventController *capture = gtk_event_controller_key_new();
+		GtkEventController *bubble = gtk_event_controller_key_new();
+
+		build_widgets(self);
+		gtk_event_controller_set_propagation_phase(capture, GTK_PHASE_CAPTURE);
+		g_signal_connect(capture, "key-pressed", G_CALLBACK(on_key_pressed), self);
+		gtk_widget_add_controller(self->window, capture);
+		g_signal_connect(bubble, "key-pressed", G_CALLBACK(on_key_bubbled), self);
+		gtk_widget_add_controller(self->window, bubble);
+		g_signal_connect_object(lattice_app_get_config(self->app), "changed::ui.keymap",
+		                        G_CALLBACK(on_keymap_changed), self, 0);
+		g_signal_connect_object(lattice_app_get_config(self->app), "changed::keys.bindings",
+		                        G_CALLBACK(on_keymap_changed), self, 0);
+	}
+	apply_profile(self);
+	if (self->minibuffer == NULL)
+	{
+		self->minibuffer = lattice_minibuffer_new();
+		self->mb_changed_id = g_signal_connect(self->minibuffer, "changed", G_CALLBACK(on_minibuffer_changed), self);
+	}
+	self->commands = lattice_commands_new(self->app, self->minibuffer, self->keymap);
+	register_gtk_commands(self);
+	g_signal_connect(self->commands, "open-room", G_CALLBACK(on_open_room), self);
+	g_signal_connect(self->commands, "attach-file", G_CALLBACK(on_attach_file), self);
+	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);
+	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
+	return self->mb_root;
+}
+
+/**
+ * lattice_gtk_keys_free:
+ * @self: the backend
+ *
+ * Lets go of the commands and the keymap (the minibuffer and its widgets
+ * stay with the window).
+ */
+void
+lattice_gtk_keys_free(
+	LatticeGtkBackend *self
+){
+	if (self->commands != NULL)
+		g_signal_handlers_disconnect_by_data(self->commands, self);
+	g_clear_object(&self->commands);
+	g_clear_object(&self->keymap);
+}

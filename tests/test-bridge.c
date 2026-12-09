@@ -514,6 +514,46 @@ test_outgoing(void)
 	g_assert_cmpint(lattice_timeline_item_get_send_state(event_item(timeline, sent_id)), ==,
 	                LATTICE_SEND_STATE_SENT);
 
+	/* the server's copy (with the transaction) before the send's answer:
+	 * still one row.  matrix-glib marks its echo sent while the echo
+	 * still has its "$local." id; that once made the row take that id, so
+	 * the server's copy arrived as a second row */
+	{
+		g_autofree gchar *early = NULL;
+		g_autofree gchar *early_id = NULL;
+		const MockRequest *held;
+		guint n = 0;
+		guint i;
+
+		f.th->hold_sends = TRUE;
+		g_assert_true(lattice_chat_controller_send_text(controller, "\xf0\x9f\x98\x82", NULL, &error));
+		TH_WAIT_UNTIL(f.th->held_send != NULL);
+		held = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/");
+		early_id = g_strdup_printf("$sent%u", f.th->next_event);
+		early = g_strdup_printf("{\"next_batch\":\"s10\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{"
+		                        "\"events\":[{\"type\":\"m.room.message\",\"sender\":\"" TH_ALICE "\","
+		                        "\"event_id\":\"%s\",\"origin_server_ts\":9100,"
+		                        "\"unsigned\":{\"transaction_id\":\"%s\"},"
+		                        "\"content\":{\"msgtype\":\"m.text\",\"body\":\"\xf0\x9f\x98\x82\"}}]}}}}}",
+		                        early_id, txn_of(held));
+		th_push_sync(f.th, TH_ALICE_TOKEN, early);
+		TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN) && event_item(timeline, early_id) != NULL);
+		th_release_send(f.th);
+		th_spin(200);
+		for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+		{
+			g_autoptr(LatticeTimelineItem) row = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+			if (g_strcmp0(lattice_timeline_item_get_body(row), "\xf0\x9f\x98\x82") == 0)
+				n++;
+		}
+		g_assert_cmpuint(n, ==, 1);
+		g_assert_cmpint(lattice_timeline_item_get_send_state(event_item(timeline, early_id)), ==,
+		                LATTICE_SEND_STATE_SENT);
+	}
+	/* the sends below count from here (one PUT more than before) */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") - 1;
+
 	/* /me */
 	g_assert_true(lattice_chat_controller_send_text(controller, "/me waves back", NULL, &error));
 	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.room.message/") ==

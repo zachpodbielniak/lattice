@@ -325,30 +325,6 @@ widest_receipt_slot(
 }
 
 /*
- * smoke_keys:
- *
- * The composer's capture-phase key controller, which real key presses
- * reach first: the gui-smoke presses Ctrl+G through it.
- */
-static GtkEventController *
-smoke_keys(
-	GtkWidget *text
-){
-	g_autoptr(GListModel) controllers = gtk_widget_observe_controllers(text);
-	guint i;
-
-	for (i = 0; i < g_list_model_get_n_items(controllers); i++)
-	{
-		g_autoptr(GtkEventController) controller = g_list_model_get_item(controllers, i);
-
-		if (GTK_IS_EVENT_CONTROLLER_KEY(controller) &&
-		    gtk_event_controller_get_propagation_phase(controller) == GTK_PHASE_CAPTURE)
-			return controller;
-	}
-	return NULL;
-}
-
-/*
  * smoke_send:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1, --demo, headless): sends a
@@ -381,15 +357,15 @@ smoke_send(
 		gdk_clipboard_set_texture(gtk_widget_get_clipboard(GTK_WIDGET(self->chat->text)), texture);
 		g_signal_emit_by_name(self->chat->text, "paste-clipboard");
 	}
-	/* Ctrl+G: the draft to $VISUAL (the smoke's stand-in editor) and back */
+	/* C-c ' (doom): the draft to $VISUAL (the smoke's stand-in editor)
+	 * and back, typed through the window's key path */
 	{
-		GtkEventController *keys = smoke_keys(GTK_WIDGET(self->chat->text));
-		gboolean handled = FALSE;
+		gboolean handled;
 
 		lattice_gtk_composer_set_text(self->chat, "before the editor");
-		if (keys != NULL)
-			g_signal_emit_by_name(keys, "key-pressed", GDK_KEY_g, 0, GDK_CONTROL_MASK, &handled);
-		g_print("gui-smoke: Ctrl+G %s\n", handled ? "handled" : "not handled");
+		lattice_gtk_composer_focus(self->chat);
+		handled = lattice_gtk_keys_feed_name(self, "C-c", TRUE) && lattice_gtk_keys_feed_name(self, "'", TRUE);
+		g_print("gui-smoke: C-c ' %s\n", handled ? "handled" : "not handled");
 	}
 }
 
@@ -525,6 +501,48 @@ collect_class_texts(
 		g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", gtk_button_get_label(GTK_BUTTON(widget)));
 	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
 		collect_class_texts(child, name, out);
+}
+
+/*
+ * smoke_keys_typed:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_KEYS="C-x" or "C-x C-f l a t", with
+ * LATTICE_GUI_SMOKE_TYPING=0 for the normal state): the keys go through
+ * the same path as real ones (lattice_gtk_keys_feed_name()); it reports
+ * what the minibuffer shows: its state, the prompt, the input, the
+ * matches and the hints.
+ */
+static gboolean
+smoke_keys_typed(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_auto(GStrv) keys = g_strsplit(g_getenv("LATTICE_GUI_SMOKE_KEYS"), " ", -1);
+	gboolean typing = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TYPING"), "0") != 0;
+	LatticeMinibuffer *mb = self->minibuffer;
+	GPtrArray *hints;
+	g_autoptr(GString) first = g_string_new(NULL);
+	guint i;
+
+	if (typing && self->chat != NULL)
+		lattice_gtk_composer_focus(self->chat);
+	for (i = 0; keys[i] != NULL; i++)
+		if (*keys[i] != '\0')
+			lattice_gtk_keys_feed_name(self, keys[i], typing);
+	hints = lattice_minibuffer_get_hints(mb);
+	for (i = 0; i < lattice_minibuffer_get_n_matches(mb) && i < 3; i++)
+		g_string_append_printf(first, "%s%s", i > 0 ? ", " : "",
+		                       lattice_candidate_get_label(lattice_minibuffer_get_match(mb, i)));
+	g_print("gui-smoke: room %s\n", self->chat != NULL && self->chat->room_id != NULL ? self->chat->room_id : "-");
+	g_print("gui-smoke: minibuffer %s, prompt \"%s\", input \"%s\", %u matches (%s), %u hints, sequence %s\n",
+	        lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT ? "prompt"
+	        : lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_ECHO ? "echo"
+	        : lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_MESSAGE ? "message" : "hidden",
+	        lattice_minibuffer_get_prompt(mb) != NULL ? lattice_minibuffer_get_prompt(mb) : "",
+	        lattice_minibuffer_get_input(mb), lattice_minibuffer_get_n_matches(mb), first->str,
+	        hints != NULL ? hints->len : 0u,
+	        lattice_minibuffer_get_sequence(mb) != NULL ? lattice_minibuffer_get_sequence(mb) : "-");
+	return G_SOURCE_REMOVE;
 }
 
 /*
@@ -970,7 +988,7 @@ send_report(
 
 		gtk_text_buffer_get_bounds(self->chat->buffer, &start, &end);
 		text = gtk_text_buffer_get_text(self->chat->buffer, &start, &end, FALSE);
-		g_print("gui-smoke: after Ctrl+G the composer reads: %s\n", text);
+		g_print("gui-smoke: after C-c ' the composer reads: %s\n", text);
 	}
 	g_print("gui-smoke: after the echo, %u row(s) still read Sending\xe2\x80\xa6\n",
 	        count_labels(GTK_WIDGET(self->chat->view), "Sending\xe2\x80\xa6"));
@@ -1346,8 +1364,18 @@ on_activate(
 		adw_toast_overlay_set_child(self->toasts, overlay);
 	}
 	/* the app lock's page sits beside everything else */
-	adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window),
-	                                   lattice_gtk_lock_wrap(self, GTK_WIDGET(self->toasts)));
+	{
+		/* the minibuffer floats over the bottom of the window, as
+		 * Emacs's completion does (lattice-gtk-keys.c) */
+		GtkWidget *over = gtk_overlay_new();
+		GtkWidget *mb = lattice_gtk_keys_init(self);
+
+		gtk_overlay_set_child(GTK_OVERLAY(over), GTK_WIDGET(self->toasts));
+		gtk_widget_set_valign(mb, GTK_ALIGN_END);
+		gtk_widget_set_halign(mb, GTK_ALIGN_FILL);
+		gtk_overlay_add_overlay(GTK_OVERLAY(over), mb);
+		adw_application_window_set_content(ADW_APPLICATION_WINDOW(self->window), lattice_gtk_lock_wrap(self, over));
+	}
 
 	/*
 	 * Breakpoints (the last one added that matches wins, so narrowest last):
@@ -1472,6 +1500,8 @@ on_activate(
 			g_timeout_add(300, smoke_focus, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PLAYER"), "1") == 0)
 			g_timeout_add(300, smoke_player, self);
+		else if (g_getenv("LATTICE_GUI_SMOKE_KEYS") != NULL)
+			g_timeout_add(400, smoke_keys_typed, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
 		{
 			/* Ctrl+= twice, through the actions the keys are bound to */
@@ -1559,6 +1589,15 @@ gtk_backend_run(
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;
 	lattice_gtk_threads_free(self);
+	/* keys and the minibuffer go before the panes they act on */
+	lattice_gtk_keys_free(self);
+	if (self->minibuffer != NULL)
+	{
+		g_clear_signal_handler(&self->mb_changed_id, self->minibuffer);
+		lattice_minibuffer_cancel(self->minibuffer);
+		g_clear_object(&self->minibuffer);
+	}
+	self->mb_root = NULL;
 	/* the other panes first, then the focused one */
 	lattice_gtk_tiles_free(self);
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);

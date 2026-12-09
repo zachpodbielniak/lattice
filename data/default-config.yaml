@@ -47,6 +47,10 @@ ui:
   # type: integer 50..300, default: 100
   zoom: 100
 
+  # The style of keys (GTK and terminal): doom is vim navigation out of the composer with Emacs chords everywhere (C-x C-f, C-x b, C-x C-s, M-x, C-c C-c) and a SPC leader; emacs is the chords without modes; vim is navigation only. Half-typed chords list what may follow at the bottom of the window.
+  # one of: doom|emacs|vim, default: doom
+  keymap: doom
+
   # How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: copying gives them back.
   # type: integer 1..16, default: 4
   tab_width: 4
@@ -102,7 +106,7 @@ ui:
   # Terminal backend settings.
   tui:
 
-    # Key bindings for navigation and the composer.
+    # Replaced by ui.keymap (the terminal is modal for doom and vim, always typing for emacs); still read when ui.keymap is not in the file.
     # one of: vi|emacs, default: vi
     keymap: vi
 
@@ -266,6 +270,15 @@ media:
   # Downscale large images before upload (the original can still be sent as a file).
   # type: boolean, default: true
   compress_images: true
+
+# ────────────────────────────────────────────────────────────────────
+# Your own key bindings, over the profile ui.keymap chose.
+keys:
+
+  # One binding per item: SEQUENCE = COMMAND, optionally after normal: (only out of the composer). Keys are written as Emacs prints them (C-x, M-x, SPC, RET, C-S-p); none unbinds. M-x lists the commands.
+  # type: list of strings, default: empty
+  # bindings:
+  #   - "C-c t = next-theme"
 
 # ────────────────────────────────────────────────────────────────────
 # Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants.

@@ -33,6 +33,10 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 
 An =AdwApplicationWindow= holding an =AdwOverlaySplitView=: the spaces rail and the room list as the sidebar (300 to 400 px) and the conversation as the content. Below 720 sp an =AdwBreakpoint= collapses the split view; the room list then slides over the conversation and a "Rooms" button appears in the conversation's header.
 
+** Keys, M-x and the minibuffer (=lattice-gtk-keys.c=)
+
+A capture-phase key controller on the window gives every key (as =lattice_key_name()= names it) to the open prompt, else to the keymap, with whether a text widget has the keyboard; keys are left alone while a dialog is open. Escape that nobody else took (the composer had nothing to cancel) moves to the normal state in doom and vim: the transcript gets the keyboard. The minibuffer floats over the bottom of the window (a =GtkOverlay= over the window's content, =valign= end), 12 match rows, in the theme's colours a little see-through (=.lattice-minibuffer=, =-list=, =-row=, =-status=, =-hints=). =ui.keymap= and =keys.bindings= apply at once. Everything else is in [[file:../keys/index.org][keys]].
+
 ** Window buttons on tiling window managers (=ui.window_buttons=)
 
 Under a tiling window manager the window draws no minimize, maximize or close buttons: the window manager places and closes windows from the keyboard, and buttons that minimize into nothing and maximize into the tile the window already fills are clutter there. =ui.window_buttons= is =auto= (the default), =show= or =hide=; Preferences has it, and a change applies at once.

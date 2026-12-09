@@ -517,8 +517,13 @@ apply_echo_state(
 		lattice_timeline_model_remove_local_echo(rb->timeline, txn);
 		break;
 	case MATRIX_SEND_STATE_SENT:
-		/* the echo now has its event id: it becomes the real row */
-		if (matrix_event_get_event_id(echo) != NULL)
+		/* the echo now has its event id: it becomes the real row.  Not
+		 * while it still has its "$local." id: that is matrix-glib
+		 * handing the row to the server's copy (it came through sync
+		 * before the send's answer), which takes the row over by its
+		 * transaction id right after; giving the row the local id first
+		 * made the server's copy a second row */
+		if (matrix_event_get_event_id(echo) != NULL && !g_str_has_prefix(matrix_event_get_event_id(echo), "$local."))
 		{
 			g_autoptr(LatticeEventData) data = lattice_convert_event(rb->room, echo, TRUE);
 

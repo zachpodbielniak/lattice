@@ -85,6 +85,15 @@ struct _LatticeGtkBackend
 	GtkWidget           *window;
 	AdwToastOverlay     *toasts;
 	AdwOverlaySplitView *split;
+	/* keys and the minibuffer (lattice-gtk-keys.c) */
+	LatticeKeymap       *keymap;
+	LatticeMinibuffer   *minibuffer;
+	LatticeCommands     *commands;
+	GtkWidget           *mb_root;
+	GtkWidget           *mb_list;
+	GtkWidget           *mb_status;
+	GtkWidget           *mb_hints;
+	gulong               mb_changed_id;
 	GtkCssProvider      *structure_css;
 	GtkCssProvider      *palette_css;
 	GtkCssProvider      *user_css;
@@ -584,6 +593,24 @@ void
 lattice_gtk_tiles_drop_gone(
 	LatticeGtkBackend    *self,
 	LatticeRoomListModel *rooms
+);
+
+/* lattice-gtk-keys.c: key sequences, M-x, the minibuffer */
+GtkWidget *
+lattice_gtk_keys_init(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_keys_free(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_keys_feed_name(
+	LatticeGtkBackend *self,
+	const gchar       *key,
+	gboolean           typing
 );
 
 void
@@ -1114,6 +1141,11 @@ void
 lattice_gtk_composer_set_text(
 	LatticeGtkChat *chat,
 	const gchar    *text
+);
+
+void
+lattice_gtk_composer_edit_externally(
+	LatticeGtkChat *chat
 );
 
 void

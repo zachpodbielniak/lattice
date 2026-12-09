@@ -734,6 +734,9 @@ draw(
 	}
 	else
 		curs_set(0);
+	/* the minibuffer over the bottom rows (it places the cursor in a prompt) */
+	if (self->overlay == TUI_OVERLAY_NONE && !self->help)
+		lattice_tui_minibuffer_draw(self);
 	refresh();
 	lattice_tui_images_flush(self);
 }
@@ -1005,8 +1008,6 @@ handle_key(
 		self->help = FALSE;
 		return TRUE;
 	}
-	if (!function_key && ch == 3) /* Ctrl+C in raw mode */
-		return FALSE;
 	if (function_key && ch == KEY_RESIZE)
 		return TRUE;
 	/* the app lock: every key restarts its clock; locked, it takes them all */
@@ -1015,6 +1016,14 @@ handle_key(
 	/* a voice message being recorded or previewed has the keys */
 	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_voice_key(self, ch, function_key))
 		return TRUE;
+	/* key sequences and the minibuffer (lattice-tui-keys.c): C-x C-f,
+	 * M-x, C-c C-c, the SPC leader; an open prompt takes every key */
+	if (!(function_key && ch == KEY_MOUSE) && self->overlay == TUI_OVERLAY_NONE &&
+	    self->mode != TUI_MODE_FILTER && lattice_tui_keys_handle(self, ch, function_key, alt))
+		return !self->quit_requested;
+	/* Ctrl+C quits where it is not a prefix (the vim profile) */
+	if (!function_key && ch == 3)
+		return FALSE;
 	if (self->overlay != TUI_OVERLAY_NONE)
 	{
 		if (!(function_key && ch == KEY_MOUSE))
@@ -1376,8 +1385,10 @@ tui_run(
 	self = LATTICE_TUI_BACKEND(backend);
 	self->app = app;
 	config = lattice_app_get_config(app);
-	keymap = lattice_config_get_string(config, "ui.tui.keymap");
-	self->vi = g_strcmp0(keymap, "emacs") != 0;
+	/* keys: ui.keymap (lattice-tui-keys.c) sets self->vi: modal for doom
+	 * and vim */
+	(void)keymap;
+	lattice_tui_keys_init(self);
 	self->mode = self->vi ? TUI_MODE_NORMAL : TUI_MODE_INSERT;
 	self->mouse = lattice_config_get_boolean(config, "ui.tui.mouse");
 	images = lattice_config_get_string(config, "ui.tui.images");
@@ -1466,6 +1477,7 @@ tui_run(
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
 	lattice_tui_voice_shutdown(self);
+	lattice_tui_keys_free(self);
 	endwin();
 	if (saved_stderr >= 0)
 	{

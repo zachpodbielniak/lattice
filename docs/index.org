@@ -27,6 +27,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
 - [[file:rendering/index.org][Rendering]] — Markdown out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
 - [[file:models/index.org][View-models]] — the timeline and room list models, run grouping, follow, composer completion, drafts; exact =items-changed=.
   - [[file:models/polls-location.org][polls-location.org]] — polls (=LatticePoll=), locations and live location (=LatticeLocation=, =LatticeLiveLocation=): decisions, sources, sends, privacy.
+- [[file:keys/index.org][Keys, M-x and the minibuffer]] — key sequences (=C-x C-f=, =C-x b=, =C-x C-s=, =C-c C-c=, =M-x=), the doom, emacs and vim profiles, which-key, the fuzzy minibuffer, the commands, your own bindings.
 - [[file:themes/index.org][Themes]] — built-in palettes, colour names, user themes, =style.css=, the terminal colour mapping.
 - [[file:backends/index.org][Backends]] — the =LatticeBackend= contract, selection precedence and fallback, writing a new backend.
 - [[file:frontends/index.org][Frontends]] — what both frontends take from liblattice, and the offline demo.

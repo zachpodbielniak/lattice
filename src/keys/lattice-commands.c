@@ -1,0 +1,1286 @@
+/* lattice-commands.c - named commands: M-x, find-file, switch-room, save
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Every key binding (lattice-keymap.c) names a command; this is where
+ * names become actions.  The library registers the commands it can carry
+ * out by itself through the minibuffer (lattice-minibuffer.c):
+ *
+ *   execute-command    M-x: every command, with its keys; runs the one chosen
+ *   find-file          C-x C-f: file names, from "~/"; the file chosen is
+ *                      attached to the room (rooms are switch-room's: C-x b)
+ *   attach-file        C-c C-a: the same
+ *   switch-room        C-x b: the rooms, most recent first
+ *   save               C-x C-s: what to save: the chat history (then the
+ *                      format and the file; an encrypted room asks first,
+ *                      the export being plaintext) or an attachment (the
+ *                      room's newest first, then where)
+ *   describe-bindings  C-h b: every key in force; runs the one chosen
+ *   next-theme         the next theme (saved, comments kept)
+ *   mark-all-read      every room read
+ *   reply-last         reply to the newest message from someone else
+ *   edit-last          edit your newest editable message
+ *   keyboard-quit      C-g: "Quit"
+ *
+ * The frontends register the rest (send-message, clear-message, scroll
+ * keys, panes, preferences, quit, ...) with lattice_commands_register(),
+ * and act on ::open-room, ::attach-file, ::focus-composer and
+ * ::composer-text, which the library's commands emit for what only a
+ * frontend can do (show a room; put a file in the composer, where its
+ * caption is typed; give the composer the keyboard; put a message being
+ * edited in it).  A bound command no frontend
+ * registered says so in the minibuffer.
+ *
+ * The room the commands act on (attach to, export, save from) is the one
+ * the frontend shows: lattice_commands_set_room_id().
+ */
+
+#include "lattice.h"
+
+#include <string.h>
+
+#define MAX_ATTACHMENTS (200)
+
+typedef struct
+{
+	gchar              *name;
+	gchar              *description;
+	LatticeCommandFunc  func;
+	gpointer            data;
+	GDestroyNotify      destroy;
+} Command;
+
+struct _LatticeCommands
+{
+	GObject            parent_instance;
+
+	LatticeApp        *app;          /* weak */
+	LatticeMinibuffer *minibuffer;   /* ref */
+	LatticeKeymap     *keymap;       /* ref */
+	GHashTable        *commands;     /* name -> Command* */
+	gchar             *room_id;
+};
+
+G_DEFINE_FINAL_TYPE(LatticeCommands, lattice_commands, G_TYPE_OBJECT)
+
+enum
+{
+	SIGNAL_OPEN_ROOM,
+	SIGNAL_ATTACH_FILE,
+	SIGNAL_FOCUS_COMPOSER,
+	SIGNAL_COMPOSER_TEXT,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
+
+static void
+command_free(
+	gpointer data
+){
+	Command *c = data;
+
+	if (c->destroy != NULL && c->data != NULL)
+		c->destroy(c->data);
+	g_free(c->name);
+	g_free(c->description);
+	g_free(c);
+}
+
+static void
+lattice_commands_dispose(
+	GObject *object
+){
+	LatticeCommands *self = LATTICE_COMMANDS(object);
+
+	if (self->app != NULL)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(self->app), (gpointer *)&self->app);
+		self->app = NULL;
+	}
+	if (self->commands != NULL)
+		g_hash_table_remove_all(self->commands);
+	g_clear_object(&self->minibuffer);
+	g_clear_object(&self->keymap);
+	G_OBJECT_CLASS(lattice_commands_parent_class)->dispose(object);
+}
+
+static void
+lattice_commands_finalize(
+	GObject *object
+){
+	LatticeCommands *self = LATTICE_COMMANDS(object);
+
+	g_hash_table_unref(self->commands);
+	g_free(self->room_id);
+	G_OBJECT_CLASS(lattice_commands_parent_class)->finalize(object);
+}
+
+static void
+lattice_commands_class_init(
+	LatticeCommandsClass *klass
+){
+	GObjectClass *object_class = G_OBJECT_CLASS(klass);
+
+	object_class->dispose = lattice_commands_dispose;
+	object_class->finalize = lattice_commands_finalize;
+
+	/**
+	 * LatticeCommands::open-room:
+	 * @self: the registry
+	 * @room_id: the room chosen (switch-room, find-file)
+	 *
+	 * The frontend shows the room.
+	 */
+	signals[SIGNAL_OPEN_ROOM] = g_signal_new("open-room", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                         NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::attach-file:
+	 * @self: the registry
+	 * @path: an existing regular file, the home directory expanded
+	 *
+	 * The frontend attaches the file to the open room's composer (where
+	 * the caption is typed and the message sent).
+	 */
+	signals[SIGNAL_ATTACH_FILE] = g_signal_new("attach-file", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                           NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::focus-composer:
+	 * @self: the registry
+	 *
+	 * The open room's composer takes the keyboard (a reply was started).
+	 */
+	signals[SIGNAL_FOCUS_COMPOSER] = g_signal_new("focus-composer", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                              NULL, NULL, NULL, G_TYPE_NONE, 0);
+
+	/**
+	 * LatticeCommands::composer-text:
+	 * @self: the registry
+	 * @text: the text
+	 *
+	 * The open room's composer shows @text and takes the keyboard (a
+	 * message being edited: edit-last).
+	 */
+	signals[SIGNAL_COMPOSER_TEXT] = g_signal_new("composer-text", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                             NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+}
+
+static void
+lattice_commands_init(
+	LatticeCommands *self
+){
+	self->commands = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, command_free);
+}
+
+/* ── helpers ─────────────────────────────────────────────────────────── */
+
+static void
+say(
+	LatticeCommands *self,
+	const gchar     *text
+){
+	lattice_minibuffer_message(self->minibuffer, text);
+}
+
+/* @path with a leading "~/" expanded. */
+static gchar *
+expand_home(
+	const gchar *path
+){
+	if (g_str_has_prefix(path, "~/"))
+		return g_build_filename(g_get_home_dir(), path + 2, NULL);
+	if (strcmp(path, "~") == 0)
+		return g_strdup(g_get_home_dir());
+	return g_strdup(path);
+}
+
+/* @path with the home directory written as "~" (shown, offered). */
+static gchar *
+abbreviate_home(
+	const gchar *path
+){
+	const gchar *home = g_get_home_dir();
+	gsize n = strlen(home);
+
+	if (n > 1 && g_str_has_prefix(path, home) && (path[n] == '/' || path[n] == '\0'))
+		return g_strconcat("~", path + n, NULL);
+	return g_strdup(path);
+}
+
+/* The room the commands act on, or NULL with a message. */
+static LatticeRoom *
+current_room(
+	LatticeCommands *self,
+	const gchar     *doing
+){
+	LatticeRoom *room = (self->app != NULL && self->room_id != NULL) ? lattice_app_get_room(self->app, self->room_id)
+	                                                                 : NULL;
+
+	if (room == NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("Open a room to %s", doing);
+
+		say(self, text);
+	}
+	return room;
+}
+
+/* A yes / no question; @yes runs with @data on yes. */
+typedef struct
+{
+	LatticeCommands *self;
+	void           (*yes)(gpointer data);
+	gpointer         data;
+	GDestroyNotify   destroy;
+} Question;
+
+static void
+question_free(
+	gpointer p
+){
+	Question *q = p;
+
+	if (q->destroy != NULL && q->data != NULL)
+		q->destroy(q->data);
+	g_object_unref(q->self);
+	g_free(q);
+}
+
+static void
+on_answer(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Question *q = user_data;
+
+	(void)candidate;
+	if (g_strcmp0(value, "yes") == 0)
+		q->yes(q->data);
+	else if (value != NULL)
+		say(q->self, "Not done");
+}
+
+static void
+ask_yes_no(
+	LatticeCommands *self,
+	const gchar     *question,
+	void           (*yes)(gpointer data),
+	gpointer         data,
+	GDestroyNotify   destroy
+){
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	Question *q = g_new0(Question, 1);
+
+	q->self = g_object_ref(self);
+	q->yes = yes;
+	q->data = data;
+	q->destroy = destroy;
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "no", NULL, "no"));
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "yes", NULL, "yes"));
+	lattice_minibuffer_read(self->minibuffer, question, NULL, choices, NULL, NULL, NULL, TRUE, on_answer, q,
+	                        question_free);
+}
+
+/* ── rooms ───────────────────────────────────────────────────────────── */
+
+static gint
+compare_rooms(
+	gconstpointer a,
+	gconstpointer b
+){
+	LatticeRoomListItem *x = *(LatticeRoomListItem * const *)a;
+	LatticeRoomListItem *y = *(LatticeRoomListItem * const *)b;
+	gint64 tx = lattice_room_list_item_get_last_activity(x);
+	gint64 ty = lattice_room_list_item_get_last_activity(y);
+
+	return tx > ty ? -1 : (tx < ty ? 1 : 0);
+}
+
+/**
+ * lattice_commands_room_candidates:
+ * @self: a #LatticeCommands
+ *
+ * The rooms as candidates: most recent activity first, the room shown
+ * now last; the detail is the unread count and the last message.
+ *
+ * Returns: (transfer full) (element-type LatticeCandidate): the rooms
+ */
+GPtrArray *
+lattice_commands_room_candidates(
+	LatticeCommands *self
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_object_unref);
+	LatticeRoomListModel *rooms;
+	LatticeCandidate *current = NULL;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), out);
+	rooms = self->app != NULL ? lattice_app_get_rooms(self->app) : NULL;
+	for (i = 0; rooms != NULL && i < g_list_model_get_n_items(G_LIST_MODEL(rooms)); i++)
+	{
+		g_autoptr(GObject) item = g_list_model_get_item(G_LIST_MODEL(rooms), i);
+
+		if (LATTICE_IS_ROOM_LIST_ITEM(item))
+			g_ptr_array_add(items, g_steal_pointer(&item));
+	}
+	g_ptr_array_sort(items, compare_rooms);
+	for (i = 0; i < items->len; i++)
+	{
+		LatticeRoomListItem *item = g_ptr_array_index(items, i);
+		const gchar *last = lattice_room_list_item_get_last_message(item);
+		guint unread = lattice_room_list_item_get_unread_count(item);
+		g_autofree gchar *detail = NULL;
+		LatticeCandidate *c;
+
+		if (unread > 0)
+			detail = g_strdup_printf("%u unread \xc2\xb7 %s", unread, last != NULL ? last : "");
+		else
+			detail = g_strdup(last);
+		c = lattice_candidate_new(LATTICE_CANDIDATE_ROOM, lattice_room_list_item_get_name(item), detail,
+		                          lattice_room_list_item_get_room_id(item));
+		if (g_strcmp0(lattice_room_list_item_get_room_id(item), self->room_id) == 0)
+			current = c;
+		else
+			g_ptr_array_add(out, c);
+	}
+	if (current != NULL)
+		g_ptr_array_add(out, current);
+	return out;
+}
+
+static void
+on_room_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+
+	if (value != NULL && candidate != NULL && lattice_candidate_get_kind(candidate) == LATTICE_CANDIDATE_ROOM)
+		g_signal_emit(self, signals[SIGNAL_OPEN_ROOM], 0, value);
+}
+
+static void
+cmd_switch_room(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) rooms = lattice_commands_room_candidates(self);
+
+	(void)user_data;
+	lattice_minibuffer_read(self->minibuffer, "Switch to room:", argument, rooms, NULL, NULL, NULL, TRUE,
+	                        on_room_chosen, g_object_ref(self), g_object_unref);
+}
+
+/* ── files ───────────────────────────────────────────────────────────── */
+
+/* Emits ::attach-file for @typed (a path as typed), or says why not. */
+static void
+attach(
+	LatticeCommands *self,
+	const gchar     *typed
+){
+	g_autofree gchar *path = expand_home(typed);
+
+	if (current_room(self, "attach a file") == NULL)
+		return;
+	if (!g_file_test(path, G_FILE_TEST_IS_REGULAR))
+	{
+		g_autofree gchar *text = g_strdup_printf("No such file: %s", typed);
+
+		say(self, text);
+		return;
+	}
+	g_signal_emit(self, signals[SIGNAL_ATTACH_FILE], 0, path);
+}
+
+static GPtrArray *
+complete_files(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+){
+	(void)user_data;
+	return lattice_minibuffer_complete_files(input, query);
+}
+
+static void
+cmd_find_file(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+);
+
+static void
+on_attach_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	(void)candidate;
+	if (value != NULL && *value != '\0')
+		attach(user_data, value);
+}
+
+/* find-file and attach-file: file names from "~/"; the file chosen is
+ * attached to the room. */
+static void
+cmd_find_file(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	if (current_room(self, "attach a file") == NULL)
+		return;
+	lattice_minibuffer_read(self->minibuffer, "Find file:", argument != NULL ? argument : "~/", NULL,
+	                        complete_files, NULL, NULL, FALSE, on_attach_chosen, g_object_ref(self), g_object_unref);
+}
+
+/* ── save: the chat ──────────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeCommands     *self;
+	gchar               *room_id;
+	LatticeExportFormat  format;
+	gchar               *path;       /* expanded */
+	gboolean             confirmed;
+} SaveChat;
+
+static void
+save_chat_free(
+	gpointer p
+){
+	SaveChat *s = p;
+
+	g_object_unref(s->self);
+	g_free(s->room_id);
+	g_free(s->path);
+	g_free(s);
+}
+
+static void
+on_chat_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SaveChat *s = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *shown = abbreviate_home(s->path);
+	g_autofree gchar *text = NULL;
+	guint n = 0;
+
+	if (lattice_room_export_finish(LATTICE_ROOM(source), result, &n, &error))
+		text = g_strdup_printf("Wrote %s (%u events)", shown, n);
+	else
+		text = g_strdup_printf("Could not save the chat: %s", error->message);
+	say(s->self, text);
+	save_chat_free(s);
+}
+
+/* Writes the export (every question answered). */
+static void
+save_chat_run(
+	gpointer data
+){
+	SaveChat *s = data;
+	SaveChat *run;
+	LatticeRoom *room = s->self->app != NULL ? lattice_app_get_room(s->self->app, s->room_id) : NULL;
+	g_autoptr(LatticeExportOptions) options = lattice_export_options_new();
+
+	if (room == NULL)
+	{
+		say(s->self, "The room is gone");
+		return;
+	}
+	lattice_export_options_set_confirmed(options, s->confirmed);
+	run = g_new0(SaveChat, 1);
+	run->self = g_object_ref(s->self);
+	run->room_id = g_strdup(s->room_id);
+	run->format = s->format;
+	run->path = g_strdup(s->path);
+	say(s->self, "Saving the chat\xe2\x80\xa6");
+	lattice_room_export_async(room, s->format, s->path, options, NULL, on_chat_written, run);
+}
+
+/* The overwrite question answered (or not needed): the encrypted one. */
+static void
+save_chat_confirm_encryption(
+	gpointer data
+){
+	SaveChat *s = data;
+	LatticeRoom *room = s->self->app != NULL ? lattice_app_get_room(s->self->app, s->room_id) : NULL;
+	SaveChat *copy;
+
+	if (room == NULL || !lattice_room_export_needs_confirmation(room))
+	{
+		save_chat_run(s);
+		return;
+	}
+	copy = g_new0(SaveChat, 1);
+	copy->self = g_object_ref(s->self);
+	copy->room_id = g_strdup(s->room_id);
+	copy->format = s->format;
+	copy->path = g_strdup(s->path);
+	copy->confirmed = TRUE;
+	ask_yes_no(s->self, "The room is end-to-end encrypted: the file is not. Save the plaintext?", save_chat_run, copy,
+	           save_chat_free);
+}
+
+static void
+on_chat_path(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	SaveChat *s = user_data;
+	SaveChat *next;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0')
+		return;
+	next = g_new0(SaveChat, 1);
+	next->self = g_object_ref(s->self);
+	next->room_id = g_strdup(s->room_id);
+	next->format = s->format;
+	next->path = expand_home(value);
+	if (g_file_test(next->path, G_FILE_TEST_IS_DIR))
+	{
+		say(s->self, "That is a directory: name a file");
+		save_chat_free(next);
+		return;
+	}
+	if (g_file_test(next->path, G_FILE_TEST_EXISTS))
+	{
+		g_autofree gchar *question = g_strdup_printf("%s exists; overwrite it?", value);
+
+		ask_yes_no(s->self, question, save_chat_confirm_encryption, next, save_chat_free);
+		return;
+	}
+	save_chat_confirm_encryption(next);
+	save_chat_free(next);
+}
+
+static void
+on_chat_format(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	SaveChat *s = user_data;
+	SaveChat *next;
+	LatticeRoom *room;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *initial = NULL;
+	g_autofree gchar *dir = NULL;
+	const gchar *documents;
+
+	(void)candidate;
+	if (value == NULL)
+		return;
+	room = s->self->app != NULL ? lattice_app_get_room(s->self->app, s->room_id) : NULL;
+	if (room == NULL)
+		return;
+	next = g_new0(SaveChat, 1);
+	next->self = g_object_ref(s->self);
+	next->room_id = g_strdup(s->room_id);
+	if (!lattice_export_format_from_string(value, &next->format))
+		next->format = LATTICE_EXPORT_FORMAT_ORG;
+	name = lattice_room_export_suggest_filename(room, next->format);
+	documents = g_get_user_special_dir(G_USER_DIRECTORY_DOCUMENTS);
+	dir = abbreviate_home(documents != NULL ? documents : g_get_home_dir());
+	initial = g_build_filename(dir, name, NULL);
+	lattice_minibuffer_read(s->self->minibuffer, "Save the chat to:", initial, NULL, complete_files, NULL, NULL,
+	                        FALSE, on_chat_path, next, save_chat_free);
+}
+
+static void
+save_chat(
+	LatticeCommands *self
+){
+	g_autoptr(GPtrArray) formats = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	SaveChat *s;
+
+	if (current_room(self, "save its chat") == NULL)
+		return;
+	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "org",
+	                                               "an org-mode document: a heading per day", "org"));
+	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "html",
+	                                               "one self-contained web page", "html"));
+	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "json",
+	                                               "the Matrix events as received", "json"));
+	s = g_new0(SaveChat, 1);
+	s->self = g_object_ref(self);
+	s->room_id = g_strdup(self->room_id);
+	lattice_minibuffer_read(self->minibuffer, "Save the chat as:", NULL, formats, NULL, NULL, NULL, TRUE,
+	                        on_chat_format, s, save_chat_free);
+}
+
+/* ── save: an attachment ─────────────────────────────────────────────── */
+
+typedef struct
+{
+	LatticeCommands *self;
+	gchar           *mxc;
+	gchar           *path;    /* expanded */
+} SaveMedia;
+
+static void
+save_media_free(
+	gpointer p
+){
+	SaveMedia *s = p;
+
+	g_object_unref(s->self);
+	g_free(s->mxc);
+	g_free(s->path);
+	g_free(s);
+}
+
+static void
+on_media_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SaveMedia *s = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *shown = abbreviate_home(s->path);
+	g_autofree gchar *text = NULL;
+
+	if (g_file_replace_contents_finish(G_FILE(source), result, NULL, &error))
+		text = g_strdup_printf("Wrote %s", shown);
+	else
+		text = g_strdup_printf("Could not save %s: %s", shown, error->message);
+	say(s->self, text);
+	save_media_free(s);
+}
+
+static void
+on_media_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	SaveMedia *s = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	g_autoptr(GFile) file = NULL;
+
+	if (bytes == NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("Could not download it: %s", error->message);
+
+		say(s->self, text);
+		save_media_free(s);
+		return;
+	}
+	file = g_file_new_for_path(s->path);
+	g_file_replace_contents_bytes_async(file, bytes, NULL, FALSE, G_FILE_CREATE_PRIVATE | G_FILE_CREATE_REPLACE_DESTINATION,
+	                                    NULL, on_media_written, s);
+}
+
+static void
+save_media_run(
+	gpointer data
+){
+	SaveMedia *s = data;
+	SaveMedia *run;
+
+	if (s->self->app == NULL)
+		return;
+	run = g_new0(SaveMedia, 1);
+	run->self = g_object_ref(s->self);
+	run->mxc = g_strdup(s->mxc);
+	run->path = g_strdup(s->path);
+	say(s->self, "Downloading\xe2\x80\xa6");
+	lattice_app_download_media_async(s->self->app, s->mxc, 0, 0, NULL, on_media_downloaded, run);
+}
+
+static void
+on_media_path(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	SaveMedia *s = user_data;
+	SaveMedia *next;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0')
+		return;
+	next = g_new0(SaveMedia, 1);
+	next->self = g_object_ref(s->self);
+	next->mxc = g_strdup(s->mxc);
+	next->path = expand_home(value);
+	if (g_file_test(next->path, G_FILE_TEST_IS_DIR))
+	{
+		say(s->self, "That is a directory: name a file");
+		save_media_free(next);
+		return;
+	}
+	if (g_file_test(next->path, G_FILE_TEST_EXISTS))
+	{
+		g_autofree gchar *question = g_strdup_printf("%s exists; overwrite it?", value);
+
+		ask_yes_no(s->self, question, save_media_run, next, save_media_free);
+		return;
+	}
+	save_media_run(next);
+	save_media_free(next);
+}
+
+/* A file name safe to write: no directory parts, no leading dot. */
+static gchar *
+safe_name(
+	const gchar *name
+){
+	g_autofree gchar *base = g_path_get_basename(name != NULL && *name != '\0' ? name : "attachment");
+	gchar *p;
+
+	for (p = base; *p != '\0'; p++)
+		if (*p == '/' || *p == '\\' || (guchar)*p < 0x20)
+			*p = '_';
+	if (base[0] == '.' || base[0] == '\0')
+		return g_strconcat("attachment", base, NULL);
+	return g_steal_pointer(&base);
+}
+
+static void
+on_media_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	SaveMedia *s;
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *dir = NULL;
+	g_autofree gchar *initial = NULL;
+	const gchar *downloads;
+
+	if (value == NULL || candidate == NULL)
+		return;
+	s = g_new0(SaveMedia, 1);
+	s->self = g_object_ref(self);
+	s->mxc = g_strdup(value);
+	name = safe_name(lattice_candidate_get_label(candidate));
+	downloads = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+	dir = abbreviate_home(downloads != NULL ? downloads : g_get_home_dir());
+	initial = g_build_filename(dir, name, NULL);
+	lattice_minibuffer_read(self->minibuffer, "Save the attachment to:", initial, NULL, complete_files, NULL, NULL,
+	                        FALSE, on_media_path, s, save_media_free);
+}
+
+/* The room's attachments, newest first. */
+static GPtrArray *
+attachment_candidates(
+	LatticeCommands *self
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	GListModel *timeline = (self->app != NULL && self->room_id != NULL)
+	                       ? G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id)) : NULL;
+	guint n;
+	guint i;
+
+	n = timeline != NULL ? g_list_model_get_n_items(timeline) : 0;
+	for (i = n; i > 0 && out->len < MAX_ATTACHMENTS; i--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(timeline, i - 1);
+		LatticeTimelineItemKind kind;
+		const gchar *mxc;
+		const gchar *name;
+		g_autofree gchar *when = NULL;
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *detail = NULL;
+
+		kind = lattice_timeline_item_get_kind(item);
+		if (kind != LATTICE_TIMELINE_ITEM_KIND_IMAGE && kind != LATTICE_TIMELINE_ITEM_KIND_FILE &&
+		    kind != LATTICE_TIMELINE_ITEM_KIND_VIDEO && kind != LATTICE_TIMELINE_ITEM_KIND_AUDIO &&
+		    kind != LATTICE_TIMELINE_ITEM_KIND_STICKER)
+			continue;
+		mxc = lattice_timeline_item_get_media_mxc(item);
+		if (mxc == NULL)
+			continue;
+		name = lattice_timeline_item_get_media_filename(item);
+		if (name == NULL || *name == '\0')
+			name = lattice_timeline_item_get_body(item);
+		when = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), LATTICE_TIME_FORMAT_24H);
+		size = lattice_timeline_item_get_media_size(item) > 0
+		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : g_strdup("");
+		detail = g_strdup_printf("%s \xc2\xb7 %s %s", lattice_timeline_item_get_sender_name(item), when, size);
+		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_FILE, name != NULL ? name : "attachment",
+		                                           g_strstrip(detail), mxc));
+	}
+	return out;
+}
+
+static void
+save_attachment(
+	LatticeCommands *self
+){
+	g_autoptr(GPtrArray) files = NULL;
+
+	if (current_room(self, "save an attachment") == NULL)
+		return;
+	files = attachment_candidates(self);
+	if (files->len == 0)
+	{
+		say(self, "No attachments in this room (loaded so far)");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Save attachment:", NULL, files, NULL, NULL, NULL, TRUE,
+	                        on_media_chosen, g_object_ref(self), g_object_unref);
+}
+
+static void
+on_save_what(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	(void)candidate;
+	if (g_strcmp0(value, "chat") == 0)
+		save_chat(user_data);
+	else if (g_strcmp0(value, "attachment") == 0)
+		save_attachment(user_data);
+}
+
+static void
+cmd_save(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) what = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+
+	(void)user_data;
+	if (current_room(self, "save from it") == NULL)
+		return;
+	if (g_strcmp0(argument, "chat") == 0 || g_strcmp0(argument, "attachment") == 0)
+	{
+		on_save_what(argument, NULL, self);
+		return;
+	}
+	g_ptr_array_add(what, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Chat history",
+	                                            "this room's messages: org, HTML or JSON", "chat"));
+	g_ptr_array_add(what, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Attachment",
+	                                            "a file, image or video from this room, newest first", "attachment"));
+	lattice_minibuffer_read(self->minibuffer, "Save:", NULL, what, NULL, NULL, NULL, TRUE, on_save_what,
+	                        g_object_ref(self), g_object_unref);
+}
+
+/* ── M-x and help ────────────────────────────────────────────────────── */
+
+static void
+on_command_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	(void)candidate;
+	if (value != NULL && *value != '\0')
+		lattice_commands_run(user_data, value);
+}
+
+static void
+cmd_execute(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) list = lattice_commands_list(self);
+
+	(void)user_data;
+	lattice_minibuffer_read(self->minibuffer, "M-x", argument, list, NULL, NULL, NULL, FALSE, on_command_chosen,
+	                        g_object_ref(self), g_object_unref);
+}
+
+static void
+cmd_describe_bindings(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) all = lattice_keymap_list_bindings(self->keymap);
+	g_autoptr(GPtrArray) list = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	guint i;
+
+	(void)argument;
+	(void)user_data;
+	for (i = 0; i < all->len; i++)
+	{
+		LatticeKeyHint *h = g_ptr_array_index(all, i);
+
+		g_ptr_array_add(list, lattice_candidate_new(LATTICE_CANDIDATE_COMMAND, lattice_key_hint_get_key(h),
+		                                            lattice_key_hint_get_description(h),
+		                                            lattice_key_hint_get_description(h)));
+	}
+	lattice_minibuffer_read(self->minibuffer, "Keys:", NULL, list, NULL, NULL, NULL, TRUE, on_command_chosen,
+	                        g_object_ref(self), g_object_unref);
+}
+
+static void
+cmd_next_theme(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GListModel) themes = NULL;
+	g_autoptr(LatticeTheme) chosen = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	const gchar *current;
+	guint n;
+	guint i;
+	guint next = 0;
+
+	(void)argument;
+	(void)user_data;
+	if (self->app == NULL)
+		return;
+	themes = lattice_app_list_themes(self->app);
+	n = g_list_model_get_n_items(themes);
+	if (n == 0)
+		return;
+	current = lattice_theme_get_nick(lattice_app_get_theme(self->app));
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeTheme) t = g_list_model_get_item(themes, i);
+
+		if (g_strcmp0(lattice_theme_get_nick(t), current) == 0)
+			next = (i + 1) % n;
+	}
+	chosen = g_list_model_get_item(themes, next);
+	if (lattice_app_set_theme(self->app, lattice_theme_get_nick(chosen), &error))
+		text = g_strdup_printf("Theme: %s", lattice_theme_get_label(chosen));
+	else
+		text = g_strdup(error->message);
+	say(self, text);
+}
+
+static void
+cmd_mark_all_read(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autofree gchar *text = NULL;
+	guint n;
+
+	(void)argument;
+	(void)user_data;
+	if (self->app == NULL)
+		return;
+	n = lattice_app_mark_all_read(self->app, NULL);
+	text = n == 1 ? g_strdup("1 room marked read") : g_strdup_printf("%u rooms marked read", n);
+	say(self, text);
+}
+
+static void
+cmd_reply_last(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeChatController *controller;
+	GListModel *list;
+	guint n;
+
+	(void)argument;
+	(void)user_data;
+	if (current_room(self, "reply") == NULL)
+		return;
+	controller = lattice_app_get_chat_controller(self->app, self->room_id);
+	list = G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id));
+	for (n = (controller != NULL && list != NULL) ? g_list_model_get_n_items(list) : 0; n > 0; n--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(list, n - 1);
+
+		if (!lattice_timeline_item_get_is_own(item) && lattice_chat_controller_can_reply(controller, item))
+		{
+			lattice_chat_controller_set_reply_to(controller, lattice_timeline_item_get_event_id(item));
+			g_signal_emit(self, signals[SIGNAL_FOCUS_COMPOSER], 0);
+			return;
+		}
+	}
+	say(self, "Nothing to reply to");
+}
+
+static void
+cmd_edit_last(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeChatController *controller;
+	g_autofree gchar *text = NULL;
+
+	(void)argument;
+	(void)user_data;
+	if (current_room(self, "edit a message") == NULL)
+		return;
+	controller = lattice_app_get_chat_controller(self->app, self->room_id);
+	if (controller == NULL || !lattice_chat_controller_start_edit_last(controller, &text))
+	{
+		say(self, "No message of yours to edit");
+		return;
+	}
+	g_signal_emit(self, signals[SIGNAL_COMPOSER_TEXT], 0, text != NULL ? text : "");
+}
+
+static void
+cmd_keyboard_quit(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	lattice_keymap_reset(self->keymap);
+	say(self, "Quit");
+}
+
+/* ── the registry ────────────────────────────────────────────────────── */
+
+/**
+ * lattice_commands_new:
+ * @app: the application (weak)
+ * @minibuffer: the window's minibuffer
+ * @keymap: the keymap (describe-bindings, M-x's keys)
+ *
+ * Returns: (transfer full): a registry with the library's commands
+ */
+LatticeCommands *
+lattice_commands_new(
+	LatticeApp        *app,
+	LatticeMinibuffer *minibuffer,
+	LatticeKeymap     *keymap
+){
+	LatticeCommands *self;
+
+	g_return_val_if_fail(LATTICE_IS_MINIBUFFER(minibuffer), NULL);
+	g_return_val_if_fail(LATTICE_IS_KEYMAP(keymap), NULL);
+	self = g_object_new(LATTICE_TYPE_COMMANDS, NULL);
+	self->app = app;
+	if (app != NULL)
+		g_object_add_weak_pointer(G_OBJECT(app), (gpointer *)&self->app);
+	self->minibuffer = g_object_ref(minibuffer);
+	self->keymap = g_object_ref(keymap);
+	lattice_commands_register(self, "execute-command", "Run a command by name (M-x)", cmd_execute, NULL, NULL);
+	lattice_commands_register(self, "find-file", "Attach a file to the open room", cmd_find_file, NULL, NULL);
+	lattice_commands_register(self, "attach-file", "Attach a file to the open room", cmd_find_file, NULL, NULL);
+	lattice_commands_register(self, "switch-room", "Switch to another room", cmd_switch_room, NULL, NULL);
+	lattice_commands_register(self, "save", "Save the chat history or an attachment", cmd_save, NULL, NULL);
+	lattice_commands_register(self, "describe-bindings", "List every key and what it does", cmd_describe_bindings,
+	                          NULL, NULL);
+	lattice_commands_register(self, "next-theme", "Switch to the next theme", cmd_next_theme, NULL, NULL);
+	lattice_commands_register(self, "mark-all-read", "Mark every room read", cmd_mark_all_read, NULL, NULL);
+	lattice_commands_register(self, "reply-last", "Reply to the newest message from someone else", cmd_reply_last,
+	                          NULL, NULL);
+	lattice_commands_register(self, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
+	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
+	return self;
+}
+
+/**
+ * lattice_commands_register:
+ * @self: a #LatticeCommands
+ * @name: the command's name ("send-message"); one already registered
+ *   is replaced
+ * @description: what it does, for M-x
+ * @func: (scope notified) (closure user_data): runs it
+ * @user_data: (nullable): for @func
+ * @destroy: (nullable): frees @user_data
+ */
+void
+lattice_commands_register(
+	LatticeCommands    *self,
+	const gchar        *name,
+	const gchar        *description,
+	LatticeCommandFunc  func,
+	gpointer            user_data,
+	GDestroyNotify      destroy
+){
+	Command *c;
+
+	g_return_if_fail(LATTICE_IS_COMMANDS(self));
+	g_return_if_fail(name != NULL && func != NULL);
+	c = g_new0(Command, 1);
+	c->name = g_strdup(name);
+	c->description = g_strdup(description != NULL ? description : "");
+	c->func = func;
+	c->data = user_data;
+	c->destroy = destroy;
+	g_hash_table_replace(self->commands, c->name, c);
+}
+
+/**
+ * lattice_commands_has:
+ * @self: a #LatticeCommands
+ * @name: a command's name
+ *
+ * Returns: whether @name is registered
+ */
+gboolean
+lattice_commands_has(
+	LatticeCommands *self,
+	const gchar     *name
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	return name != NULL && g_hash_table_contains(self->commands, name);
+}
+
+/**
+ * lattice_commands_run:
+ * @self: a #LatticeCommands
+ * @line: a command's name, optionally followed by a space and its
+ *   argument ("switch-room", "save chat")
+ *
+ * Runs the command; an unknown one says so in the minibuffer.
+ *
+ * Returns: whether a command ran
+ */
+gboolean
+lattice_commands_run(
+	LatticeCommands *self,
+	const gchar     *line
+){
+	g_autofree gchar *name = NULL;
+	const gchar *argument = NULL;
+	const gchar *space;
+	Command *c;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	if (line == NULL)
+		return FALSE;
+	while (*line == ' ')
+		line++;
+	space = strchr(line, ' ');
+	name = space != NULL ? g_strndup(line, (gsize)(space - line)) : g_strdup(line);
+	if (space != NULL)
+	{
+		argument = space + 1;
+		while (*argument == ' ')
+			argument++;
+		if (*argument == '\0')
+			argument = NULL;
+	}
+	c = g_hash_table_lookup(self->commands, name);
+	if (c == NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("%s is not available here", name);
+
+		say(self, text);
+		return FALSE;
+	}
+	c->func(self, argument, c->data);
+	return TRUE;
+}
+
+static gint
+compare_candidates(
+	gconstpointer a,
+	gconstpointer b
+){
+	return g_strcmp0(lattice_candidate_get_label(*(LatticeCandidate * const *)a),
+	                 lattice_candidate_get_label(*(LatticeCandidate * const *)b));
+}
+
+/**
+ * lattice_commands_list:
+ * @self: a #LatticeCommands
+ *
+ * Every command for M-x: the label its name, the detail its description
+ * and the keys that run it ("Attach a file ... (C-x C-f)").
+ *
+ * Returns: (transfer full) (element-type LatticeCandidate): the
+ *   commands, by name
+ */
+GPtrArray *
+lattice_commands_list(
+	LatticeCommands *self
+){
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	GHashTableIter iter;
+	gpointer value;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), out);
+	g_hash_table_iter_init(&iter, self->commands);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		Command *c = value;
+		g_autofree gchar *keys = lattice_keymap_where_is(self->keymap, c->name);
+		g_autofree gchar *detail = keys != NULL ? g_strdup_printf("%s (%s)", c->description, keys)
+		                                        : g_strdup(c->description);
+
+		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_COMMAND, c->name, detail, c->name));
+	}
+	g_ptr_array_sort(out, compare_candidates);
+	return out;
+}
+
+/**
+ * lattice_commands_set_room_id:
+ * @self: a #LatticeCommands
+ * @room_id: (nullable): the room the frontend shows
+ */
+void
+lattice_commands_set_room_id(
+	LatticeCommands *self,
+	const gchar     *room_id
+){
+	g_return_if_fail(LATTICE_IS_COMMANDS(self));
+	g_free(self->room_id);
+	self->room_id = g_strdup(room_id);
+}
+
+/**
+ * lattice_commands_get_room_id:
+ * @self: a #LatticeCommands
+ *
+ * Returns: (nullable): the room the commands act on
+ */
+const gchar *
+lattice_commands_get_room_id(
+	LatticeCommands *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
+	return self->room_id;
+}
+
+/**
+ * lattice_commands_get_minibuffer:
+ * @self: a #LatticeCommands
+ *
+ * Returns: (transfer none): the minibuffer
+ */
+LatticeMinibuffer *
+lattice_commands_get_minibuffer(
+	LatticeCommands *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
+	return self->minibuffer;
+}
+
+/**
+ * lattice_commands_get_keymap:
+ * @self: a #LatticeCommands
+ *
+ * Returns: (transfer none): the keymap
+ */
+LatticeKeymap *
+lattice_commands_get_keymap(
+	LatticeCommands *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
+	return self->keymap;
+}

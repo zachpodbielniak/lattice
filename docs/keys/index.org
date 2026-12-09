@@ -1,0 +1,172 @@
+#+title: Keys, M-x and the minibuffer
+#+description: Key sequences (C-x C-f, C-x b, C-x C-s, C-c C-c, M-x), the doom, emacs and vim profiles, which-key, the fuzzy minibuffer, the commands, your own bindings, and how GTK and the terminal draw it
+#+authors: Zach Podbielniak
+#+categories: lattice docs keys
+#+created: 2026-12-09T00:00:00-05:00
+#+updated: 2026-12-09T00:00:00-05:00
+#+version: 0.24.0
+
+* Overview
+
+Since 0.24.0 lattice binds key *sequences*, as Emacs (and gsurf) do: =C-x C-f= is Ctrl+x then Ctrl+f, =SPC b b= is Space, b, b. While a sequence is half typed the *minibuffer* at the bottom of the window shows the keys so far and, under them, every key that may follow and what it does (which-key). Commands that ask for something ask there, with fuzzy completion: =C-x C-f= for a file to attach, =C-x b= for a room, =C-x C-s= for what to save, =M-x= for any command by name.
+
+It works in the GTK and terminal frontends (the web frontend has its own keys). Everything but the drawing lives in liblattice, toolkit-free and tested headless:
+
+| Part | Where | What it does |
+|------+-------+--------------|
+| key names | =src/keys/lattice-key.c= | a key as Emacs prints it (=C-x=, =M-RET=, =SPC=, =G=, =S-TAB=); orderless fuzzy matching |
+| the keymap | =src/keys/lattice-keymap.c= (=LatticeKeymap=) | profiles, sequences, which-key, your bindings |
+| the minibuffer | =src/keys/lattice-minibuffer.c= (=LatticeMinibuffer=) | prompts, input editing, candidates narrowed as you type, the echo area, messages |
+| the commands | =src/keys/lattice-commands.c= (=LatticeCommands=) | the names keys run; M-x; the commands the library carries out itself |
+| GTK | =clients/gtk/lattice-gtk-keys.c= | the window's keys, normal mode, its commands, the minibuffer over the window's bottom |
+| terminal | =clients/tui/lattice-tui-keys.c= | the terminal's keys, its commands, the minibuffer over the bottom rows |
+
+* Profiles (=ui.keymap=)
+
+| Profile | Style |
+|---------+-------|
+| ~doom~ (default) | Doom Emacs: vim navigation out of the composer (the normal state), Emacs chords everywhere (=C-x=, =C-c=, =C-h=, =M-x=), and =SPC= as a leader in the normal state (=M-SPC= while typing) |
+| ~emacs~ | GNU Emacs: the chords, no modes: always typing |
+| ~vim~ | navigation only: no chords, no leader; Ctrl+C quits the terminal, Ctrl+G edits in =$EDITOR= |
+
+The terminal used =ui.tui.keymap= (=vi= or =emacs=) before; when =ui.keymap= is not in the config file the terminal still reads it (=emacs= is the emacs profile, anything else doom).
+
+** Typing and the normal state
+
+"Typing" means a text widget has the keyboard: the composer, the room search (GTK), insert mode or the filter (terminal), or always in the emacs profile. While typing, a key without Ctrl, Alt or Super never starts a sequence: it is text. Chords (=C-x=, =M-x=, =C-c=) start sequences everywhere.
+
+In doom and vim, Escape leaves the composer for the normal state (in GTK only when the composer had no reply, edit or completion of its own to cancel first; the minibuffer says =-- NORMAL --=), where single keys work:
+
+| Key | GTK | Terminal |
+|-----+-----+----------|
+| =j= / =k= | scroll the transcript | next / previous room (as before) |
+| =C-d= / =C-u= | half a page down / up | half a page |
+| =g g= / =G= | the oldest loaded / the newest | Home / End |
+| =J= / =K= | next / previous room | |
+| =i=, =a=, =o= | back to the composer | insert mode |
+| =r=, =e= | reply to the newest message / edit your last | the same |
+| =/= | search the rooms | filter the rooms |
+| =SPC= | the leader (doom) | the leader (doom) |
+
+The terminal keeps every key it had (=I=, =A=, =S=, =T=, ...); the keymap takes only what it binds.
+
+* Sequences and which-key
+
+The first key of a longer binding is a /prefix/: lattice waits for the next key and shows =C-x-= on the minibuffer's status line and every key that may follow on its hint line, the key in the accent colour, what it does after it, a prefix's label (=+room=, =+file=) in the link colour. Then:
+
+- a key that completes a sequence runs its command and the echo area closes;
+- a key that continues it waits again, with the new list;
+- =C-g= cancels (=Quit=);
+- a key that continues nothing ends it: =C-x C-z is undefined=, nothing runs.
+
+There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or an overlay (terminal) is open: they have their own keys.
+
+* The bindings
+
+** Everywhere (doom and emacs)
+
+| Keys | Command | What it does |
+|------+---------+--------------|
+| =M-x= | execute-command | every command by name, fuzzy, each with its keys |
+| =C-x C-f= | find-file | a file name from =~/=, completed; the file is attached to the room (GTK: to the composer, where its caption is typed; the terminal sends it) |
+| =C-x b=, =C-x C-b= | switch-room | the rooms, most recent first (the one shown last), with their unread count and last message |
+| =C-x C-s=, =C-x C-w= | save | what to save: *Chat history* (then the format: org, html or json; then the file, =~/Documents/<room>-<date>.<ext>= offered; an encrypted room asks first, the file being plaintext) or an *Attachment* (the room's, newest first, with sender, time and size; then the file, =~/Downloads/<name>= offered). An existing file asks before it is overwritten; files are written private (0600) |
+| =C-x k=, =C-x 0= | close-pane | close this pane (GTK tiles) |
+| =C-x 1= | close-other-panes | |
+| =C-x 2= / =C-x 3= | split-below / split-right | pick a room to open below / beside (GTK) |
+| =C-x o= | other-pane | the next pane |
+| =C-x <= / =C-x >= | previous-room / next-room | |
+| =C-x C-c= | quit | close lattice |
+| =C-c C-c= | send-message | send what is in the composer |
+| =C-c C-k= | clear-message | clear the composer |
+| =C-c C-a= | attach-file | as find-file |
+| =C-c C-r= | reply-last | reply to the newest message from someone else |
+| =C-c C-e= | edit-last | edit your newest message |
+| =C-c C-t= | threads | the threads pane |
+| =C-c C-m= | mark-all-read | every room read |
+| =C-c C-i= | room-info | the room's settings and members |
+| =C-c '= | edit-in-editor | write the message in =$EDITOR= (=composer.editor=); Ctrl+G did this before, and still does in the vim profile |
+| =C-h b= | describe-bindings | every key in force, fuzzy; choosing one runs it |
+| =C-g= | keyboard-quit | cancel: keys, a reply, an edit |
+
+** The doom leader (=SPC= in the normal state, =M-SPC= always)
+
+| Keys | Command | | Keys | Command |
+|------+---------+-+------+---------|
+| =SPC .= | find-file | | =SPC w v= | split-right |
+| =SPC ,= / =SPC SPC= | switch-room | | =SPC w s= | split-below |
+| =SPC := | execute-command | | =SPC w d= | close-pane |
+| =SPC b b= | switch-room | | =SPC w w= | other-pane |
+| =SPC b k= | close-pane | | =SPC w o= | close-other-panes |
+| =SPC b n= / =SPC b p= | next-room / previous-room | | =SPC t t= | next-theme |
+| =SPC b s=, =SPC f s= | save | | =SPC t z= | zoom-reset |
+| =SPC f f= | find-file | | =SPC r i=, =SPC r s= | room-info, room-settings |
+| =SPC f a= | attach-file | | =SPC r r= | mark-all-read |
+| =SPC o p= | preferences | | =SPC r t= | threads |
+| =SPC h b= | describe-bindings | | =SPC q q= | quit |
+
+** Your own (=keys.bindings=)
+
+One binding per list item, =SEQUENCE = COMMAND=, optionally after =normal:= (only out of the composer). =none= unbinds (the profile's too). They go over the profile and the frontend's keys, and a change applies at once (GTK).
+
+#+begin_src yaml
+keys:
+  bindings:
+    - "C-c t = next-theme"
+    - "normal: g r = mark-all-read"
+    - "C-x C-c = none"
+#+end_src
+
+Keys are written as Emacs prints them: modifiers =C-= (Ctrl), =M-= (Alt), =s-= (Super) in that order; a character carries Shift in itself (=G=, =C-P=, =:=); named keys =SPC=, =TAB=, =RET=, =ESC=, =DEL=, and =Left=, =Up=, =Home=, =Page_Down=, =Delete=, =F5= (Shift on them is =S-=: =S-TAB=). M-x lists the command names.
+
+* The minibuffer
+
+Three parts, from the top: the matches (at most 12 in GTK, 10 in the terminal, around the selection), the status line (the prompt and the input with a caret, the keys half typed, or a message) and the hint line. In GTK it floats over the bottom of the window, in the theme's colours and a little see-through; in the terminal it covers the bottom rows. It shows only while it has something.
+
+** Keys in a prompt
+
+| Keys | What they do |
+|------+--------------|
+| printable keys, =SPC= | type |
+| =DEL=, =Delete= / =C-d= | delete before / under the cursor |
+| =Left= / =C-b=, =Right= / =C-f=, =Home= / =C-a=, =End= / =C-e= | move |
+| =C-K= (Ctrl+Shift+k) | delete to the end |
+| =C-u= | clear |
+| =C-w=, =M-DEL= | delete a word (a path component counts) |
+| =C-y= | paste the clipboard (GTK; newlines become spaces) |
+| =TAB= | complete: the selected candidate (a directory: into it) |
+| =C-j= / =C-n= / =Down=, =C-k= / =C-p= / =Up= | the next / previous candidate (as Doom's vertico) |
+| =Page_Down= / =C-v=, =Page_Up= / =M-v=, =M-<=, =M->= | ten down / up, the first / last |
+| =RET= | the selected candidate (a directory: into it), else the input |
+| =M-RET= | the input as typed (a new file name) |
+| =C-g=, =ESC= | cancel (=Quit=) |
+
+** Matching
+
+Fuzzy and orderless, as fzf with Emacs's orderless style: the input is split on spaces into terms; a candidate matches when each term's characters occur in order (ignoring case, anything between them) in its name, or in its detail (at half weight), terms in any order. A character at the start of a word, or right after the previous match, scores more; skipped characters cost a little. The best first: a name equal to the input, then names starting with it, then names matching, then matches through the detail; within each by score, the shorter name, the original order. Nothing typed keeps the original order. The matched characters are drawn bold in the error colour (GTK) or bold and underlined (terminal).
+
+File names match on the part after the last =/= of the input; directories come first; hidden entries only once that part starts with =.=; =~= is the home directory and values keep your spelling (=~/Documents/=).
+
+* Commands
+
+The library carries out the commands it can do alone (=lattice_commands_new()= registers them): =execute-command=, =find-file=, =attach-file=, =switch-room=, =save=, =describe-bindings=, =next-theme=, =mark-all-read=, =reply-last=, =edit-last=, =keyboard-quit=. What only a frontend can do comes back as signals: =::open-room= (show the room), =::attach-file= (put the file in the composer), =::focus-composer=, =::composer-text= (a message to edit). Each frontend registers the rest with =lattice_commands_register()=: GTK registers =send-message=, =clear-message=, =focus-composer=, the =scroll-*= commands, =next-room=, =previous-room=, =search-rooms=, =room-info=, =room-settings=, =threads=, =split-right=, =split-below=, =close-pane=, =close-other-panes=, =other-pane=, =preferences=, =zoom-in=, =zoom-out=, =zoom-reset=, =quit=, =keyboard-quit= and =edit-in-editor=; the terminal those that make sense there. A bound command a frontend has not registered says so (=split-right is not available here=). =M-x name argument= passes an argument (=save chat=, =save attachment=).
+
+* Changes from before 0.24.0
+
+- In doom and emacs, Ctrl+C is a prefix (=C-c C-c= sends): the terminal quits with =C-x C-c= (or =q= in its normal state, as before). The vim profile keeps Ctrl+C.
+- In doom and emacs, Ctrl+G is =keyboard-quit=; the external editor moved to =C-c '=. The vim profile keeps Ctrl+G for the editor.
+- In GTK, Ctrl+X and Ctrl+C no longer cut and copy in the composer in doom and emacs (they start sequences); the right-click menu still does, and Ctrl+V pastes.
+
+* Tests
+
+- =test-keymap=: key names (modifiers, Shift folded into characters, named keys, bare modifiers), sequence checks, fuzzy matching (word starts, consecutive runs, orderless terms, UTF-8, invalid input), the doom profile (chords while typing, the leader only in the normal state, M-SPC, undefined sequences, C-g, which-key with prefix labels, where-is), emacs and vim, overrides and malformed lines.
+- =test-minibuffer=: prompts (ordering, the selection, required matches, M-RET, C-g), every editing key, pastes, file completion (directories first, hidden entries, descending with RET), the echo area; the commands on the demo: switch-room, M-x, find-file attaching a file (and refusing a missing one, and with no room), saving the chat (formats, the encrypted-room question, the overwrite question) and an attachment (written 0600).
+- =make gui-smoke=: =C-x= (the which-key list), =C-x b lat= (rooms matched), =C-x C-f= (the file prompt at =~/=), =SPC= out of the composer (the leader), =C-x b week RET= (the room switches), =C-x C-z= (undefined); =C-c '= edits in a stand-in =$VISUAL=.
+- =make tui-smoke=: =C-x= lists =C-f find-file= and =b switch-room=; =C-x b week RET= opens Weekend plans; =C-x C-z= is undefined.
+
+* Ideas for later
+
+- =:= commands for vim and doom (=:q=, =:e=, =:w=) through the same minibuffer.
+- =C-x C-r= recent files; =C-s= search the transcript (isearch); =M-w= / =C-y= copy and yank in the composer as Emacs's kill ring.
+- =C-x r m= / =C-x r b= room bookmarks; =SPC s s= search messages; =C-h k= describe a key; =C-h f= describe a command.
+- A delay before which-key shows (=which_key_delay=).
