@@ -12,7 +12,8 @@
 # display) with LATTICE_GUI_SMOKE=1: the frontend signs in as the mock's
 # alice with password, keeps the session in memory, waits for the room
 # list, saves <build dir>/gui-smoke.png and exits.  Fails unless it
-# printed "gui-smoke: signed in" and the PNG exists.
+# printed "gui-smoke: signed in", the welcome page no longer offers to
+# sign in ("gui-smoke: welcome offers sign-in: no"), and the PNG exists.
 #
 # Then the call view: the offline demo (no network, no devices) joins its
 # call with video (LATTICE_SCREENSHOT_CALL=video) and saves
@@ -100,6 +101,12 @@ main () {
 	then
 		tail -20 "${log}" >&2
 		echo 'gui-smoke: the frontend did not reach the room list' >&2
+		exit 1
+	fi
+	if ! grep -q '^gui-smoke: welcome offers sign-in: no' "${log}"
+	then
+		grep '^gui-smoke: welcome' "${log}" >&2
+		echo 'gui-smoke: signed in, but the welcome page still asks to sign in' >&2
 		exit 1
 	fi
 	if [[ ! -s "${out}" ]]

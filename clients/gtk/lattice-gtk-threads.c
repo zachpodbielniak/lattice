@@ -306,6 +306,11 @@ lattice_gtk_threads_wrap(
 	adw_overlay_split_view_set_max_sidebar_width(threads->split, 420);
 	adw_overlay_split_view_set_sidebar_width_fraction(threads->split, 0.4);
 	adw_overlay_split_view_set_show_sidebar(threads->split, FALSE);
+	/* only the user opens or closes the pane: unpinned, the split view shows
+	 * its sidebar by itself whenever it stops being collapsed (a window that
+	 * starts narrow and grows, or a scaled display around the breakpoint),
+	 * and the pane was open on start */
+	adw_overlay_split_view_set_pin_sidebar(threads->split, TRUE);
 	return GTK_WIDGET(threads->split);
 }
 

@@ -1043,40 +1043,72 @@ on_try_demo(
 	lattice_gtk_sidebar_select_first(chat->backend);
 }
 
+/*
+ * lattice_gtk_chat_update_welcome:
+ *
+ * The page shown while no room is open, by the app's state: with a
+ * signed-in account (or the demo) it says to pick a room and offers no
+ * sign-in; without one it offers "Sign in" and the offline demo.  Runs
+ * again whenever the active account or the rooms change: the page is
+ * built before the stored accounts are loaded, and used to keep its
+ * first state (asking a signed-in user to sign in).
+ */
+void
+lattice_gtk_chat_update_welcome(
+	LatticeGtkChat *chat
+){
+	LatticeAccount *account;
+	LatticeTheme *theme;
+	g_autofree gchar *desc = NULL;
+	g_autofree gchar *label = NULL;
+
+	if (chat == NULL || chat->welcome == NULL || !ADW_IS_STATUS_PAGE(chat->welcome) || chat->welcome_actions == NULL)
+		return;
+	theme = lattice_app_get_theme(chat->backend->app);
+	account = lattice_app_get_demo(chat->backend->app) ? NULL : lattice_app_get_active_account(chat->backend->app);
+	if (lattice_app_get_demo(chat->backend->app))
+		desc = g_strdup("Pick a room on the left.\nThis is the offline demo: nothing leaves this computer.");
+	else if (account != NULL)
+	{
+		label = lattice_account_get_label(account);
+		desc = g_strdup_printf("Pick a room on the left.\nSigned in as %s \xc2\xb7 lattice %s", label,
+		                       lattice_get_version());
+	}
+	else
+		desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s \xc2\xb7 lattice %s",
+		                       lattice_theme_get_label(theme), lattice_get_version());
+	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), desc);
+	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL);
+}
+
 static GtkWidget *
 build_welcome(
 	LatticeGtkChat *chat
 ){
 	GtkWidget *status;
 	GtkWidget *box;
+	GtkWidget *actions;
 	GtkWidget *note;
 	GtkWidget *button;
-	LatticeTheme *theme;
-	g_autofree gchar *desc = NULL;
 
-	theme = lattice_app_get_theme(chat->backend->app);
-	if (lattice_app_get_demo(chat->backend->app))
-		desc = g_strdup("Pick a room on the left.\nThis is the offline demo: nothing leaves this computer.");
-	else
-		desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s \xc2\xb7 lattice %s",
-		                       lattice_theme_get_label(theme), lattice_get_version());
 	status = adw_status_page_new();
 	adw_status_page_set_icon_name(ADW_STATUS_PAGE(status), "user-available-symbolic");
 	adw_status_page_set_title(ADW_STATUS_PAGE(status), "Welcome to lattice");
-	adw_status_page_set_description(ADW_STATUS_PAGE(status), desc);
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
 	gtk_widget_set_halign(box, GTK_ALIGN_CENTER);
-	if (!lattice_app_get_demo(chat->backend->app))
+	actions = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+	gtk_box_append(GTK_BOX(box), actions);
+	chat->welcome_actions = actions;
 	{
 		button = gtk_button_new_with_label("Sign in");
 		gtk_widget_add_css_class(button, "pill");
 		gtk_widget_add_css_class(button, "suggested-action");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_sign_in), chat);
-		gtk_box_append(GTK_BOX(box), button);
+		gtk_box_append(GTK_BOX(actions), button);
 		button = gtk_button_new_with_label("Try the offline demo");
 		gtk_widget_add_css_class(button, "pill");
 		g_signal_connect(button, "clicked", G_CALLBACK(on_try_demo), chat);
-		gtk_box_append(GTK_BOX(box), button);
+		gtk_box_append(GTK_BOX(actions), button);
 	}
 	note = gtk_label_new("Your keys never leave this device unencrypted.");
 	gtk_widget_add_css_class(note, "lattice-time");
@@ -1220,7 +1252,10 @@ chat_build(
 		adw_status_page_set_title(ADW_STATUS_PAGE(chat->welcome), "No thread");
 	}
 	else
+	{
 		chat->welcome = build_welcome(chat);
+		lattice_gtk_chat_update_welcome(chat);
+	}
 	gtk_stack_add_named(GTK_STACK(chat->stack), chat->welcome, "empty");
 
 	/* the transcript */

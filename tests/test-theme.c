@@ -287,6 +287,66 @@ test_shipped(void)
 	g_assert_cmpuint(shipped, >=, 4);
 }
 
+/*
+ * Every palette also defines the colours libadwaita uses for a nested
+ * ("secondary") sidebar and for an unfocused window, following its own
+ * sidebar and header bar: the threads pane is a sidebar inside another
+ * split view and showed libadwaita's grey in a themed window.  A theme's
+ * own value wins; the system theme gives GTK no CSS at all.
+ */
+static void
+test_derived_colors(void)
+{
+	static const gchar * const pairs[][2] = {
+		{ "secondary_sidebar_bg_color", "sidebar_bg_color" },
+		{ "secondary_sidebar_fg_color", "sidebar_fg_color" },
+		{ "secondary_sidebar_backdrop_color", "sidebar_bg_color" },
+		{ "sidebar_backdrop_color", "sidebar_bg_color" },
+		{ "headerbar_backdrop_color", "headerbar_bg_color" },
+	};
+	g_autofree gchar *dir = g_build_filename(LATTICE_SRCDIR, "data", "themes", NULL);
+	g_autoptr(GListModel) all = lattice_theme_list(NULL);
+	g_autoptr(LatticeTheme) own = NULL;
+	guint i;
+	guint j;
+
+	for (i = 0; i < g_list_model_get_n_items(all); i++)
+	{
+		g_autoptr(LatticeTheme) theme = g_list_model_get_item(all, i);
+
+		if (lattice_theme_get_variant(theme) == LATTICE_THEME_VARIANT_SYSTEM)
+		{
+			/* colours for the TUI, but no CSS for GTK: libadwaita's own stay */
+			g_assert_null(strstr(lattice_theme_get_css(theme), "secondary_sidebar"));
+			continue;
+		}
+		for (j = 0; j < G_N_ELEMENTS(pairs); j++)
+		{
+			g_assert_nonnull(lattice_theme_get_color(theme, pairs[j][0]));
+			g_assert_cmpstr(lattice_theme_get_color(theme, pairs[j][0]), ==,
+			                lattice_theme_get_color(theme, pairs[j][1]));
+			/* and GTK sees it */
+			g_assert_nonnull(strstr(lattice_theme_get_css(theme), pairs[j][0]));
+		}
+	}
+	/* a shipped theme read from its file, too */
+	{
+		g_autofree gchar *path = g_build_filename(dir, "dracula.css", NULL);
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeTheme) dracula = lattice_theme_new_from_file(path, &error);
+
+		g_assert_no_error(error);
+		g_assert_cmpstr(lattice_theme_get_color(dracula, "secondary_sidebar_bg_color"), ==,
+		                lattice_theme_get_color(dracula, "sidebar_bg_color"));
+	}
+	/* a theme's own value is kept */
+	own = lattice_theme_new_from_css("own", "Own", LATTICE_THEME_VARIANT_DARK,
+	                                 "@define-color sidebar_bg_color #101010;\n"
+	                                 "@define-color secondary_sidebar_bg_color #202020;\n");
+	g_assert_cmpstr(lattice_theme_get_color(own, "secondary_sidebar_bg_color"), ==, "#202020");
+	g_assert_cmpstr(lattice_theme_get_color(own, "sidebar_backdrop_color"), ==, "#101010");
+}
+
 int
 main(
 	int   argc,
@@ -300,5 +360,6 @@ main(
 	g_test_add_func("/theme/font-css", test_font_css);
 	g_test_add_func("/theme/web-css", test_web_css);
 	g_test_add_func("/theme/shipped", test_shipped);
+	g_test_add_func("/theme/derived-colors", test_derived_colors);
 	return g_test_run();
 }

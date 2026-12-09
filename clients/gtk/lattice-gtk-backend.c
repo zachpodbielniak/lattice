@@ -509,6 +509,10 @@ smoke_tick(
 			g_print("gui-smoke: signed in as %s, %u rooms\n",
 			        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
 			g_print("gui-smoke: connection %s\n", lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));
+			/* signed in: the page for "no room open" must not ask to sign in */
+			g_print("gui-smoke: welcome offers sign-in: %s\n",
+			        self->chat->welcome_actions != NULL && gtk_widget_get_visible(self->chat->welcome_actions)
+			        ? "yes" : "no");
 			screenshot_tick(self);
 			return G_SOURCE_REMOVE;
 		}

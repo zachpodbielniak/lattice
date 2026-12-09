@@ -52,6 +52,14 @@ A complete palette defines every name returned by =lattice_theme_get_required_co
 | =lattice_mention_bg= | mention highlight |
 | =lattice_dim_fg= | timestamps, day dividers, secondary text |
 
+lattice also defines, for every theme that sets the colour on the right but not the one on the left, the colours libadwaita uses for a sidebar nested in another split view (the threads pane) and for an unfocused window, with the same value (=add_derived_colors()= in =lattice-theme.c=; a theme's own value wins; "system" gives GTK no CSS at all). Without them those parts showed libadwaita's grey in a themed window. Test: =/theme/derived-colors=.
+
+| Derived | From |
+|---------+------|
+| =secondary_sidebar_bg_color=, =secondary_sidebar_backdrop_color=, =sidebar_backdrop_color= | =sidebar_bg_color= |
+| =secondary_sidebar_fg_color= | =sidebar_fg_color= |
+| =headerbar_backdrop_color= | =headerbar_bg_color= |
+
 =lattice_theme_get_missing_colors()= lists the required names a theme does not define. libadwaita has more colour tokens than this list; anything not defined keeps libadwaita's value in GTK.
 
 * Structural CSS

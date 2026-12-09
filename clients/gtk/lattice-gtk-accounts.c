@@ -359,6 +359,7 @@ on_rooms_changed(
 	lattice_gtk_media_clear(self);
 	lattice_gtk_sidebar_bind(self);
 	lattice_gtk_accounts_refresh(self);
+	lattice_gtk_chat_update_welcome(self->chat);
 }
 
 static void

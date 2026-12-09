@@ -140,6 +140,7 @@ struct _LatticeGtkChat
 	GtkWidget                 *root;            /* AdwToolbarView */
 	GtkWidget                 *stack;           /* "empty" | "room" */
 	GtkWidget                 *welcome;
+	GtkWidget                 *welcome_actions; /* "Sign in", "Try the offline demo": without an account */
 	AdwWindowTitle            *title;
 	GtkWidget                 *encrypted_icon;
 	LatticeRoomListItem       *room_item;       /* ref: the open room's list item (shield) */
@@ -660,6 +661,11 @@ lattice_gtk_threads_open(
 void
 lattice_gtk_threads_screenshot(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_chat_update_welcome(
+	LatticeGtkChat *chat
 );
 
 GObject *

@@ -462,6 +462,58 @@ parse_colors(
 	}
 }
 
+/*
+ * Colours libadwaita uses that most palettes do not name, each with the
+ * colour it should follow.  Without them a palette's look stops at
+ * libadwaita's defaults: a sidebar nested in another split view (the
+ * threads pane) uses the "secondary" sidebar colours, and an unfocused
+ * window the backdrop ones, so they showed libadwaita's grey inside a
+ * themed window.
+ */
+static const gchar * const derived_colors[][2] = {
+	{ "secondary_sidebar_bg_color", "sidebar_bg_color" },
+	{ "secondary_sidebar_fg_color", "sidebar_fg_color" },
+	{ "secondary_sidebar_backdrop_color", "sidebar_bg_color" },
+	{ "sidebar_backdrop_color", "sidebar_bg_color" },
+	{ "headerbar_backdrop_color", "headerbar_bg_color" },
+};
+
+/*
+ * add_derived_colors:
+ *
+ * Appends each derived colour the CSS lacks, with its source's value,
+ * when the source is defined (a "system" theme defines nothing and gets
+ * nothing: libadwaita's own colours stay consistent).
+ */
+static void
+add_derived_colors(
+	LatticeTheme *self
+){
+	GString *extra;
+	guint i;
+
+	extra = g_string_new(NULL);
+	for (i = 0; i < G_N_ELEMENTS(derived_colors); i++)
+	{
+		const gchar *source;
+
+		if (g_hash_table_contains(self->colors, derived_colors[i][0]))
+			continue;
+		source = g_hash_table_lookup(self->colors, derived_colors[i][1]);
+		if (source != NULL)
+			g_string_append_printf(extra, "@define-color %s %s;\n", derived_colors[i][0], source);
+	}
+	if (extra->len > 0)
+	{
+		gchar *css = g_strconcat(self->css, "\n/* derived (lattice) */\n", extra->str, NULL);
+
+		g_free(self->css);
+		self->css = css;
+		parse_colors(self);
+	}
+	g_string_free(extra, TRUE);
+}
+
 /**
  * lattice_theme_new_from_css:
  * @nick: identifier as used in `ui.theme`
@@ -489,6 +541,7 @@ lattice_theme_new_from_css(
 	self->variant = variant;
 	self->css = g_strdup(css);
 	parse_colors(self);
+	add_derived_colors(self);
 	return self;
 }
 
