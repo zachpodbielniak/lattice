@@ -273,6 +273,24 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: receipt column width' "${receipts_log}"
+	# a floating desktop (the headless mutter): the window keeps its buttons
+	if ! grep -q '^gui-smoke: window buttons shown' "${receipts_log}"
+	then
+		grep '^gui-smoke:' "${receipts_log}" >&2
+		echo 'gui-smoke: the window lost its buttons on a floating desktop' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: window buttons' "${receipts_log}"
+	# ui.tab_width 4: a message's tab stop is four spaces of the code font
+	local stops
+	stops="$(sed -n 's/^gui-smoke: tab stop \([0-9]*\) px, four code spaces \([0-9]*\) px$/\1 \2/p' "${receipts_log}")"
+	if [[ -z "${stops}" ]] || (( ${stops% *} == 0 || ${stops% *} != ${stops#* } ))
+	then
+		grep '^gui-smoke:' "${receipts_log}" >&2
+		echo 'gui-smoke: tabs in messages do not stop every four columns' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: tab stop' "${receipts_log}"
 
 	# the image viewer: the original opens fitted, zooms 4x (and can be
 	# panned then), fits again
@@ -300,6 +318,7 @@ EDITOR
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_FOCUS=1 \
+		GOWL_SOCKET=/nonexistent/gowl-smoke.sock \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-focus.png")" \
 		"${build}/lattice" --demo --backend gtk > "${focus_log}" 2>&1 || { tail -20 "${focus_log}" >&2; exit 1; }
 	if ! grep -qE '^gui-smoke: room chosen: !weekend:lattice.demo, composer focused: yes' "${focus_log}"
@@ -309,6 +328,14 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: room chosen' "${focus_log}"
+	# that run claims a gowl session (GOWL_SOCKET): the buttons go
+	if ! grep -q '^gui-smoke: window buttons hidden (decoration layout ":")$' "${focus_log}"
+	then
+		grep '^gui-smoke:' "${focus_log}" >&2
+		echo 'gui-smoke: the window kept its buttons under a tiling window manager' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: window buttons' "${focus_log}"
 
 	# the video player: a fullscreen button, volume control, the stream
 	# moves into fullscreen and back

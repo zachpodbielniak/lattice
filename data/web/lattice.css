@@ -229,7 +229,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .hue-6 { color: color-mix(in srgb, hsl(265 60% 62%) 80%, var(--view-fg-color)); }
 .hue-7 { color: color-mix(in srgb, hsl(320 60% 58%) 80%, var(--view-fg-color)); }
 
-.body { overflow-wrap: anywhere; }
+/* tabs advance ui.tab_width columns (theme.css sets the variable) */
+.body { overflow-wrap: anywhere; tab-size: var(--lattice-tab-width, 4); }
 .body .content p { margin: 0.1rem 0; }
 .body .content pre, .body .content code {
 	background: var(--card-bg-color);

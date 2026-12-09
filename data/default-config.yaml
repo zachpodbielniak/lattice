@@ -47,6 +47,14 @@ ui:
   # type: integer 50..300, default: 100
   zoom: 100
 
+  # How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: copying gives them back.
+  # type: integer 1..16, default: 4
+  tab_width: 4
+
+  # The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager (gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the keyboard, and shows them everywhere else; show and hide say so outright.
+  # one of: auto|show|hide, default: auto
+  window_buttons: auto
+
   # How rooms opened side by side are tiled (GTK): columns, rows, a grid, or one main pane with the rest stacked beside it (Ctrl+Alt+L for the next).
   # one of: columns|rows|grid|main, default: columns
   tile_layout: columns

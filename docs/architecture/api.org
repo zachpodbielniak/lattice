@@ -23,6 +23,7 @@
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-log.h= | =src/core/= | =lattice_log_setup()= (logging.level, logging.file), =lattice_log_level_enabled()=, =lattice_log_write()=, =lattice_log_format_line()=, =lattice_log_set_stderr()=, =lattice_log_shutdown()= |
 | =lattice-net.h= | =src/util/= | address checks for local listeners (the web frontend): =lattice_net_address_is_loopback()=, =_is_wildcard()=, =lattice_net_host_is_allowed()= (the DNS-rebinding guard), =lattice_net_format_origin()= |
+| =lattice-desktop.h= | =src/util/= | the desktop session: =lattice_desktop_tiling_window_manager()= (which tiling window manager runs, from the compositors' sockets and the desktop names), =LatticeWindowButtons=, =lattice_window_buttons_from_string()=, =lattice_window_buttons_shown()= (=ui.window_buttons=) |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=, =composer.terminal=): =lattice_editor_get_argv()=, =lattice_editor_get_terminal_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
@@ -264,6 +265,10 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 | =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 | =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
+
+* lattice-desktop.h — the desktop session
+
+Toolkit-free: it reads an environment (the process's own, or one passed in as a NULL-terminated =KEY=VALUE= list, which is how =test-desktop= tests it). =lattice_desktop_tiling_window_manager(envp)= names the tiling window manager the session runs under, or returns =NULL=: the compositors' IPC variables first (=GOWL_SOCKET=, =SWAYSOCK=, =HYPRLAND_INSTANCE_SIGNATURE=, =NIRI_SOCKET=, =I3SOCK=), then the names in =XDG_CURRENT_DESKTOP=, =XDG_SESSION_DESKTOP= and =DESKTOP_SESSION= against window managers that tile by default. =lattice_window_buttons_shown(buttons, envp)= resolves =ui.window_buttons= (=LatticeWindowButtons=: =AUTO=, =SHOW=, =HIDE=; =lattice_window_buttons_from_string()=): =AUTO= hides the window's buttons under a tiling window manager. The GTK frontend applies it (see [[file:../frontends/gtk.org][gtk.org]]).
 
 * lattice-net.h — address checks for local listeners
 

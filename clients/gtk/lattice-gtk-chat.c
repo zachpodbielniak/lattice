@@ -774,6 +774,7 @@ read_options(
 	chat->compact = lattice_config_get_boolean(config, "ui.compact");
 	chat->show_avatars = lattice_config_get_boolean(config, "ui.show_avatars");
 	chat->show_receipts = lattice_config_get_boolean(config, "ui.show_read_receipts");
+	lattice_gtk_timeline_set_tab_width((gint)lattice_config_get_int(config, "ui.tab_width"));
 	format = lattice_config_get_string(config, "ui.time_format");
 	chat->time_format = lattice_time_format_from_string(format);
 	apply_width(chat);

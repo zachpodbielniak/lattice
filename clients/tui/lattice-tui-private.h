@@ -724,6 +724,11 @@ lattice_tui_line_add_right(
 	gshort       pair
 );
 
+void
+lattice_tui_set_tab_width(
+	gint columns
+);
+
 gint
 lattice_tui_text_width(
 	const gchar *text

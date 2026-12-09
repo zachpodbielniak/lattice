@@ -75,6 +75,55 @@ markup_parses(
  * text should the markup ever fail to parse (a label that cannot parse
  * shows nothing at all).
  */
+/* ui.tab_width, as the transcript draws with it (read_options() sets it). */
+static gint tab_columns = 4;
+
+/**
+ * lattice_gtk_timeline_set_tab_width:
+ * @columns: ui.tab_width (1..16)
+ *
+ * How many columns of the code font a tab advances in message text.
+ */
+void
+lattice_gtk_timeline_set_tab_width(
+	gint columns
+){
+	tab_columns = CLAMP(columns, 1, 16);
+}
+
+/*
+ * apply_tabs:
+ *
+ * Tab stops every tab_columns columns of the code font, measured in
+ * @label's own Pango context (so the zoom and the display's resolution
+ * count).  Pango's default is 8 spaces; code blocks read better at 4.
+ * The text keeps its tab characters (copying gives them back).  Two
+ * stops: Pango repeats the last interval after them.
+ */
+static void
+apply_tabs(
+	GtkWidget *label
+){
+	g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(label, NULL);
+	const gchar *mono = lattice_render_style_get_monospace(lattice_render_style_get_default());
+	PangoFontDescription *desc = pango_font_description_from_string(mono != NULL ? mono : "monospace");
+	g_autofree gchar *spaces = g_strnfill((gsize)tab_columns, ' ');
+	PangoTabArray *tabs;
+	gint width = 0;
+
+	if (pango_font_description_get_family(desc) == NULL)
+		pango_font_description_set_family(desc, "monospace");
+	pango_layout_set_font_description(layout, desc);
+	pango_font_description_free(desc);
+	pango_layout_set_text(layout, spaces, -1);
+	pango_layout_get_pixel_size(layout, &width, NULL);
+	if (width <= 0)
+		return;
+	tabs = pango_tab_array_new_with_positions(2, TRUE, PANGO_TAB_LEFT, width, PANGO_TAB_LEFT, width * 2);
+	gtk_label_set_tabs(GTK_LABEL(label), tabs);
+	pango_tab_array_free(tabs);
+}
+
 GtkWidget *
 lattice_gtk_markup_label(
 	const gchar *markup,
@@ -93,6 +142,7 @@ lattice_gtk_markup_label(
 	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
 	gtk_widget_set_halign(label, GTK_ALIGN_START);
 	gtk_widget_add_css_class(label, "lattice-body");
+	apply_tabs(label);
 	return label;
 }
 

@@ -15,6 +15,23 @@
 
 #include <string.h>
 
+/* ui.tab_width: the columns a tab takes (lattice_tui_set_tab_width()). */
+static gint tab_columns = 4;
+
+/**
+ * lattice_tui_set_tab_width:
+ * @columns: ui.tab_width (1..16)
+ *
+ * A tab is drawn as this many spaces: code indented with tabs lines up
+ * as it would at tab stops of @columns (the terminal's own are 8).
+ */
+void
+lattice_tui_set_tab_width(
+	gint columns
+){
+	tab_columns = CLAMP(columns, 1, 16);
+}
+
 /* The columns @c takes; -1 for something never to draw. */
 static gint
 char_width(
@@ -23,7 +40,7 @@ char_width(
 	gint w;
 
 	if (c == '\t')
-		return 1;
+		return tab_columns;
 	w = wcwidth((wchar_t)c);
 	return w;
 }
@@ -207,13 +224,23 @@ lattice_tui_draw_text(
 			continue;
 		if (used + w > max_cols)
 			break;
-		buf[n++] = (c == '\t') ? L' ' : (wchar_t)c;
-		used += w;
-		if (n == G_N_ELEMENTS(buf))
+		/* a tab is w spaces (lattice_tui_set_tab_width()); anything
+		 * else is itself */
 		{
-			addnwstr(buf, n);
-			n = 0;
+			gint k;
+			gint count = (c == '\t') ? w : 1;
+
+			for (k = 0; k < count; k++)
+			{
+				buf[n++] = (c == '\t') ? L' ' : (wchar_t)c;
+				if (n == G_N_ELEMENTS(buf))
+				{
+					addnwstr(buf, n);
+					n = 0;
+				}
+			}
 		}
+		used += w;
 	}
 	if (n > 0)
 		addnwstr(buf, n);

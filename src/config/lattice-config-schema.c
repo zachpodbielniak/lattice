@@ -51,6 +51,13 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.zoom", I, NF, "100", NULL, 50, 300, NULL,
 	  "Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages "
 	  "(Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100)." },
+	{ "ui.tab_width", I, NF, "4", NULL, 1, 16, NULL,
+	  "How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: "
+	  "copying gives them back." },
+	{ "ui.window_buttons", E, NF, "auto", "auto|show|hide", 0, 0, NULL,
+	  "The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager "
+	  "(gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the "
+	  "keyboard, and shows them everywhere else; show and hide say so outright." },
 	{ "ui.tile_layout", E, NF, "columns", "columns|rows|grid|main", 0, 0, NULL,
 	  "How rooms opened side by side are tiled (GTK): columns, rows, a grid, or one main pane with the rest "
 	  "stacked beside it (Ctrl+Alt+L for the next)." },

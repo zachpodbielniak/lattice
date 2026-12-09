@@ -144,6 +144,9 @@ main () {
 	then
 		fail 'the page contains the access token'
 	fi
+	# ui.tab_width reaches the page: theme.css sets it, lattice.css reads it
+	http -b "${scratch}/jar.txt" -o "${scratch}/theme.css" "${origin}/theme.css"
+	grep -q -- '--lattice-tab-width: 4;' "${scratch}/theme.css" || fail 'theme.css does not carry ui.tab_width'
 	csrf="$(sed -n 's/.*X-CSRF-Token&quot;:&quot;\([0-9a-f]*\)&quot;.*/\1/p' "${scratch}/page.html")"
 	[[ -n "${csrf}" ]] || fail 'no CSRF token in the page'
 

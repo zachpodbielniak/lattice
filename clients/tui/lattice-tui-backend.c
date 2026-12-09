@@ -433,6 +433,7 @@ open_view(
 	format = lattice_config_get_string(config, "ui.time_format");
 	self->time_format = lattice_time_format_from_string(format);
 	self->show_receipts = lattice_config_get_boolean(config, "ui.show_read_receipts");
+	lattice_tui_set_tab_width((gint)lattice_config_get_int(config, "ui.tab_width"));
 
 	self->room_id = g_strdup(room_id);
 	self->thread_root = g_strdup(root_id);

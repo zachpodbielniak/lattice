@@ -23,6 +23,7 @@
 #include "core/lattice-log.h"
 #include "util/lattice-editor.h"
 #include "util/lattice-net.h"
+#include "util/lattice-desktop.h"
 #include "theme/lattice-theme.h"
 #include "backend/lattice-backend.h"
 #include "backend/lattice-backend-registry.h"

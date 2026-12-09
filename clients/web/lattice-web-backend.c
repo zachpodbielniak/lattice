@@ -722,6 +722,15 @@ handle_theme(
 	font = lattice_config_get_string(config, "ui.font");
 	mono = lattice_config_get_string(config, "ui.monospace_font");
 	css = lattice_theme_get_web_css(lattice_app_get_theme(self->app), font, mono);
+	{
+		/* ui.tab_width, read by lattice.css's tab-size (an integer
+		 * from the schema's 1..16, never text from elsewhere) */
+		gchar *with_tabs = g_strdup_printf("%s\n:root { --lattice-tab-width: %d; }\n", css,
+		                                   (gint)CLAMP(lattice_config_get_int(config, "ui.tab_width"), 1, 16));
+
+		g_free(css);
+		css = with_tabs;
+	}
 	response = htmx_response_new_with_content(css);
 	htmx_response_set_content_type(response, "text/css; charset=utf-8");
 	g_free(css);

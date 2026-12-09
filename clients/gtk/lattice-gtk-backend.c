@@ -630,6 +630,45 @@ smoke_focus(
 }
 
 /*
+ * apply_window_buttons:
+ *
+ * ui.window_buttons on this display: whether header bars draw minimize,
+ * maximize and close (lattice_window_buttons_shown(): auto hides them
+ * under a tiling window manager).  Through `gtk-decoration-layout`, as
+ * clawtilla's GTK client does: every header bar's window controls read
+ * it (the panes', dialogs', the preferences'), so one write reaches all,
+ * and it is the setting a tiling user would have put in settings.ini by
+ * hand.  ":" draws nothing on either side.  Shown is a reset, not a
+ * write: the desktop's own layout (GNOME's "appmenu:close", a
+ * left-handed one) applies then.
+ */
+static void
+apply_window_buttons(
+	LatticeGtkBackend *self
+){
+	GtkSettings *settings = gtk_settings_get_default();
+	g_autofree gchar *value = lattice_config_get_string(lattice_app_get_config(self->app), "ui.window_buttons");
+
+	if (settings == NULL)
+		return;
+	if (lattice_window_buttons_shown(lattice_window_buttons_from_string(value), NULL))
+		gtk_settings_reset_property(settings, "gtk-decoration-layout");
+	else
+		g_object_set(settings, "gtk-decoration-layout", ":", NULL);
+}
+
+static void
+on_window_buttons_changed(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	(void)config;
+	(void)key;
+	apply_window_buttons(user_data);
+}
+
+/*
  * smoke_viewer:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_VIEWER=1, --demo, Alice's room): the
@@ -878,6 +917,34 @@ send_report(
 	if (self->chat != NULL && self->chat->view != NULL)
 	{
 		g_print("gui-smoke: captions shown: %u\n", count_class(GTK_WIDGET(self->chat->view), "lattice-media-caption"));
+		{
+			g_autofree gchar *layout = NULL;
+
+			/* ui.window_buttons, as GTK reads it */
+			g_object_get(gtk_settings_get_default(), "gtk-decoration-layout", &layout, NULL);
+			g_print("gui-smoke: window buttons %s (decoration layout \"%s\")\n",
+			        g_strcmp0(layout, ":") == 0 ? "hidden" : "shown", layout != NULL ? layout : "");
+		}
+		{
+			/* ui.tab_width: a message label's first tab stop, against
+			 * four spaces of the code font */
+			GtkWidget *label = g_object_ref_sink(lattice_gtk_markup_label("<tt>a\tb</tt>", NULL));
+			PangoTabArray *tabs = gtk_label_get_tabs(GTK_LABEL(label));
+			g_autoptr(PangoLayout) layout = gtk_widget_create_pango_layout(label, "    ");
+			PangoFontDescription *desc = pango_font_description_from_string("monospace");
+			gint stop = 0;
+			gint four = 0;
+
+			pango_layout_set_font_description(layout, desc);
+			pango_font_description_free(desc);
+			pango_layout_get_pixel_size(layout, &four, NULL);
+			if (tabs != NULL)
+				pango_tab_array_get_tab(tabs, 0, NULL, &stop);
+			g_print("gui-smoke: tab stop %d px, four code spaces %d px\n", stop, four);
+			if (tabs != NULL)
+				pango_tab_array_free(tabs);
+			g_object_unref(label);
+		}
 		g_print("gui-smoke: receipt avatars: %u\n",
 		        count_class(GTK_WIDGET(self->chat->view), "lattice-receipt-avatar"));
 		/* the receipts column keeps its own width: when it expanded it
@@ -1245,6 +1312,9 @@ on_activate(
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "window.close", quit_accels);
 	/* Ctrl+= / Ctrl+- / Ctrl+0 (lattice-gtk-zoom.c) */
 	lattice_gtk_zoom_init(self);
+	apply_window_buttons(self);
+	g_signal_connect_object(lattice_app_get_config(self->app), "changed::ui.window_buttons",
+	                        G_CALLBACK(on_window_buttons_changed), self, 0);
 
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
 	gtk_window_set_title(GTK_WINDOW(self->window), "lattice");
@@ -1321,6 +1391,7 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.show_avatars", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_read_receipts", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.time_format", G_CALLBACK(on_appearance_changed), self, 0);
+	g_signal_connect_object(config, "changed::ui.tab_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_typing", G_CALLBACK(on_appearance_changed), self, 0);
 
 	/* accounts: notifier, passphrase prompt, the account list (not in the demo) */

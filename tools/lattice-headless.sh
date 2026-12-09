@@ -95,8 +95,15 @@ main () {
 		</busconfig>
 	EOF
 
+	# The headless display is mutter, a floating window manager: the
+	# developer's own session (a tiling compositor's socket, its desktop
+	# names) must not leak in and change what lattice draws (window
+	# buttons, ui.window_buttons auto).  A run that wants a tiling session
+	# passes GOWL_SOCKET or the like with its command.
 	env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
 		-u XDG_SESSION_TYPE -u GNOME_SETUP_DISPLAY \
+		-u GOWL_SOCKET -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u I3SOCK \
+		XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome DESKTOP_SESSION=gnome \
 		XDG_RUNTIME_DIR="${LATTICE_HEADLESS_RUNTIME}" \
 		timeout --kill-after=5 120 \
 		dbus-run-session --config-file="${bus_config}" -- \

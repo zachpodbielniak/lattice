@@ -30,6 +30,12 @@ User interface settings shared by every backend.
 - =ui.zoom= :: Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages (Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100).
   - Type: integer 50..300; default =100=
 
+- =ui.tab_width= :: How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: copying gives them back.
+  - Type: integer 1..16; default =4=
+
+- =ui.window_buttons= :: The window's minimize, maximize and close buttons (GTK): auto hides them under a tiling window manager (gowl, cmacs --gowl, sway, Hyprland, niri, river, i3, ...), which places and closes windows from the keyboard, and shows them everywhere else; show and hide say so outright.
+  - One of =auto|show|hide=; default =auto=
+
 - =ui.tile_layout= :: How rooms opened side by side are tiled (GTK): columns, rows, a grid, or one main pane with the rest stacked beside it (Ctrl+Alt+L for the next).
   - One of =columns|rows|grid|main=; default =columns=
 

@@ -893,6 +893,11 @@ lattice_gtk_row_unfollow(
 	GtkWidget *row
 );
 
+void
+lattice_gtk_timeline_set_tab_width(
+	gint columns
+);
+
 GtkWidget *
 lattice_gtk_markup_label(
 	const gchar *markup,
