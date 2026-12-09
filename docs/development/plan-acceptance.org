@@ -1,0 +1,67 @@
+#+title: Plan acceptance record
+#+description: Every item of the original build plan for lattice and matrix-glib, with the code that implements it and the evidence that verifies it
+#+authors: Zach Podbielniak
+#+categories: development release
+#+created: 2026-12-08T18:00:00-05:00
+#+updated: 2026-12-08T18:00:00-05:00
+#+version: 1
+
+* What this is
+
+The original plan (lattice + matrix-glib) listed an execution order, the design of both libraries, the docs, and a verification section. This file checks each item against the code and against evidence from the release runs of 2026-12-08 (lattice v0.20.10, matrix-glib v0.10.6): the release gate (=make clean all=, =make tests=, the checks, the smoke and click-through runs, the integration test against a real Synapse, the library-only, no-web and no-calls builds, ASAN/UBSAN), and live runs against real servers.
+
+Totals of those runs: lattice 364 test cases passed, 0 failed (46 test programs, also under ASAN/UBSAN); matrix-glib 325 passed, 0 failed (34 test programs, also under ASAN/UBSAN and with =RTC=0=). Zero compiler and GIR scanner warnings in both.
+
+* Execution order
+
+| # | Plan item | Implemented in | Evidence |
+|---+-----------+----------------+----------|
+| 1 | Host prep: packages for the image | =tools/lattice-install-deps.sh=, =make list-deps= | =make install-deps= run in fresh =fedora:45=, =debian:trixie=, =ubuntu:24.04=, =archlinux= containers: every listed package installed, every pkg-config module found (=docs/development/building.org=) |
+| 2 | orm-glib SQLCipher (keyed open, =cipher_memory_security=) | =deps/orm-glib/src/driver/sqlite/orm-sqlite-driver.c= | =/sqlcipher/raw-key-roundtrip=, =/sqlcipher/wrong-key=, =/sqlcipher/no-key-refused=, =/sqlcipher/passphrase=, =/sqlcipher/bad-arguments=, =/sqlcipher/codec-active=; a real account's =store.db= on disk is not plaintext SQLite |
+| 3 | matrix-glib scaffold (three-file Make, vodozemac shim, GIR, tests, docs, AGENTS.md, README.org, roadmap, LICENSE) | =deps/matrix-glib/= | its gate: build, tests, =docs-check=, =GIR=1 gir= with =--warn-error=, all at 0 warnings |
+| 4 | lattice scaffold (submodules, install-deps, genconfig, backend registry, =--backend=, =--generate-yaml-config=, themes, docs) | =clients/main.c=, =src/config/=, =src/backend/=, =src/theme/=, =tools/lattice-genconfig.c= | =/schema/no-drift=, =/schema/defaults-valid=; =--generate-yaml-config= output byte-identical to =data/default-config.yaml=; =/backend/*= (5); =/theme/*= (7); =check-submodules= clean |
+| 5 | matrix-glib M1: http, errors, discovery, password/SSO/OIDC login, UIA, sync v2, rooms/timeline, send queue, store, secrets, media | =deps/matrix-glib/src/{http,auth,sync,rooms,events,store,secret,media}/= | =/http/*= (17: rate limit and backoff, body cap, token handling, loopback-only http), =/auth/*= (17: login flows, UIA, session validation), =/sync/*= (17: backoff, soft logout, OIDC refresh), =/room/*= (8: pagination and gaps, encryption sticky), =/send/*= (15), =/store/*= (5), =/secret/*= (4), =/media/*= (20: encrypted files, tampering, size limits) |
+| 6 | matrix-glib M2 (E2EE): provider, machine, cross-signing, SSSS, backup, SAS/QR verification | =deps/matrix-glib/src/crypto/{vodozemac,native}/=, =src/e2ee/= | =/crypto/*= (31, both providers), =/e2ee/*= (62: Megolm end to end, replay, rotation, forwarded keys, backup restore incl. malformed/oversized, dehydrated devices, one-time key top-up across restarts), =/qr/*= (10) |
+| 7 | lattice M3: GTK and TUI chat, composer, media, reactions/replies/edits/threads, settings write-back, verification UI | =clients/gtk/=, =clients/tui/=, =src/model/=, =src/security/= | =/timeline/*= (14), =/chat-controller/*= (14), =/completion/*= (6), =/drafts/*= (4), =/media/*= (8), =/config/*= (12 incl. comments kept on save), =/e2ee/*= (17), =/threads/*= (5), =/polls/*= (8); =make gui-smoke= (GTK signs in to a mock homeserver; call view; picture-in-picture; a sent message), =make gui-drive= (GTK clicked through over AT-SPI: send, vote, threads, room switch, room settings: 13/13), =make tui-smoke=; GTK signed in to the real local Synapse headless and received live messages; screenshots of verification, threads and reactions in =docs/screenshots/= |
+| 8 | lattice M4: Lua and suet plugins, sticker packs | =src/plugin/=, =src/sticker/= | =/plugin/*= (35: sandbox escapes, instruction/step and memory limits, error isolation, capabilities, manifest symlink escape), =/sticker/*= (14: invalid images, MSC2545 malformed, probe) |
+| 9 | Later phases (roadmap): sliding sync, spaces, polls, location, push rules, moderation, dehydrated devices, QR login, export, native crypto provider, MatrixRTC calls | =roadmap.org= (every item checked) | =/sync/*= sliding-sync tests, =/spaces/*= (8), =/polls/*=, =/export/*= (7), =/qr/*= (12), =/rtc/*= (59) and =/calls/*= (11); calls verified live against LiveKit v1.13.11 and Element Call v0.30.1 in both directions, screen sharing both ways, six joins in a row (=docs/calls/index.org=, "Interoperability") |
+
+* Library first
+
+| Rule | Evidence |
+|------+----------|
+| All logic in =liblattice=; =clients/= presentation only | =make layering-check= (no matrix-glib headers or =matrix_*= calls in =clients/=; no GTK or ncurses in =src/=) passes in every gate |
+| A =GTK=0 TUI=0= build links without a toolkit | gate step =lib-only= (=make GTK=0 TUI=0 clean lib=) |
+| GIR for both libraries | =make gir= with =--warn-error=, =make gi-check= (Python GI smoke) |
+
+* Verification section of the plan
+
+| Plan criterion | Evidence |
+|----------------+----------|
+| Zero-warning build and tests, both repositories; ASAN/UBSAN | both gates, every step at 0 warnings |
+| GTK=0 build | =lib-only= |
+| GIR =--warn-error=, typelib smoke | =gir=, =gi-check= |
+| Config precedence, comment-preserving write-back, malformed YAML, unknown keys, hash guard, drift | =/config/search-order=, =/config/set-preserves-comments=, =/config/new-key-gets-doc=, =/config/malformed-files=, =/config/save-conflict=, =/config/save-permissions=, =/schema/no-drift= |
+| Backend precedence and no-display fallback | =/backend/precedence=, =/backend/fallback-only-for-default=, =/backend/explicit-only= |
+| Theme palettes complete, bad user themes | =/theme/builtins-complete=, =/theme/user-themes=, =/theme/color-parsing= |
+| Sanitizer and markdown adversarial input | =/sanitizer/*= (19), =/markdown/*= (7) |
+| Mock homeserver: login/UIA/OIDC PKCE, sync gaps, 429 backoff, oversized and malformed bodies | =/auth/uia/*=, =/sync/soft-logout-oidc=, =/room/pagination=, =/http/rate-limit=, =/http/backoff=, =/http/body-cap=, =/media/download/too-large= |
+| Crypto vectors (attachments, SSSS, backup), downgrade refusal, replay, forwarded-key rejection | =/media/encrypted-file/*=, =/crypto/pk/backup=, =/room/encryption-sticky=, =/e2ee/megolm/replay=, =/e2ee/keys/request-and-forward= |
+| Plugins: escapes, limits, panic isolation, capability denial | =/plugin/lua/*=, =/plugin/suet/*= |
+| Stickers: malformed packs, oversize images | =/sticker/pack/invalid-images=, =/sticker/msc2545/malformed= |
+| Integration against a real Synapse | =make test-integration= in every gate |
+| Manual: =--generate-yaml-config= matches =data/default-config.yaml= | byte-identical |
+| Manual: TUI and GTK sign in to the local Synapse | TUI as erin (calls with Element Call), GTK as gus headless (151 rooms, online, live messages) |
+
+* Docs and project files
+
+| Item | Where |
+|------+-------|
+| =docs/= in org, subfolders, an index per folder | lattice: 18 folders; matrix-glib: 18 folders; =make docs-check= passes in both |
+| AGENTS.md (security first, version and tag policy, library-first rules) | both repositories |
+| README.org, LICENSE (AGPLv3) | both repositories |
+| Version and annotated tag on every landing that changes the build | =git tag= in both repositories (lattice up to v0.20.10, matrix-glib up to v0.10.6) |
+
+* Not covered here
+
+- Running the GTK client by hand on the developer's live display: deliberately not done (the GUI runs only under =tools/lattice-headless.sh=); =make gui-drive= drives it over AT-SPI headless instead.

@@ -9,6 +9,7 @@ Read [[file:../../AGENTS.md][AGENTS.md]] first: it holds the hard rules (securit
 - [[file:testing.org][testing.org]] — the hermetic sandbox, the four test binaries and what they cover, how to add tests.
 - [[file:integration.org][integration.org]] — =make test-integration=: the opt-in E2EE run against a throwaway Synapse in rootless podman (image pin, isolation, running, debugging, cleanup).
 - [[file:release.org][release.org]] — version numbers, the release gate, tagging, submodule pins.
+- [[file:plan-acceptance.org][plan-acceptance.org]] — every item of the original build plan, with the code that implements it and the tests or live runs that verify it (as of lattice v0.20.10, matrix-glib v0.10.6).
 - [[file:screenshots.org][screenshots.org]] — rendering =docs/screenshots/*.png= on a private headless display.
 - [[file:ci.org][ci.org]] — continuous integration on Forgejo and GitLab: the Fedora container image (=ci/Containerfile=), the jobs (=ci/lattice-ci.sh=), the opt-in integration job and its runner requirements.
 
