@@ -247,6 +247,41 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: captions shown' "${caption_log}"
+
+	# a signed-in start: an empty list, nothing selected, then rooms
+	# arriving in batches and moving as a first sync lists them; nobody
+	# scrolled, so the list must still show its top (it used to follow
+	# the first room it showed, often to the bottom)
+	local start_log="${build}/gui-smoke-rooms-start.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1000x630 LATTICE_GUI_SMOKE_ROOMS=start \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-rooms-start.png")" \
+		"${build}/lattice" --demo --backend gtk > "${start_log}" 2>&1 || { tail -20 "${start_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: after rooms streamed in, the room list is scrolled to 0 of [1-9]' "${start_log}"
+	then
+		grep '^gui-smoke:' "${start_log}" >&2
+		echo 'gui-smoke: rooms arriving moved the room list away from its top' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: after rooms streamed in' "${start_log}"
+
+	# groups: a group of the user's ("Work", Matrix HQ in it) gets its
+	# header in its place, and a room's menu offers every other group
+	local groups_log="${build}/gui-smoke-groups.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x900 LATTICE_GUI_SMOKE_GROUPS=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-groups.png")" \
+		"${build}/lattice" --demo --backend gtk > "${groups_log}" 2>&1 || { tail -20 "${groups_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: group headers: Invites, Favourites, People, Work, Rooms, Low priority$' "${groups_log}" ||
+		! grep -q "^gui-smoke: Matrix HQ's menu moves it to: Favourites, Low priority, No group, New group" "${groups_log}"
+	then
+		grep '^gui-smoke:' "${groups_log}" >&2
+		echo 'gui-smoke: the room list does not show its groups as it should' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (group headers|Matrix HQ)' "${groups_log}"
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 

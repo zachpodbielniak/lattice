@@ -1040,7 +1040,9 @@ on_try_demo(
 	chat = user_data;
 	lattice_app_activate_demo(chat->backend->app);
 	gtk_widget_set_visible(GTK_WIDGET(button), FALSE);
-	lattice_gtk_sidebar_select_first(chat->backend);
+	/* the showcase room (invitations sort first, and are no showcase) */
+	if (!lattice_gtk_sidebar_select_room(chat->backend, LATTICE_DEMO_ROOM_ID))
+		lattice_gtk_sidebar_select_first(chat->backend);
 }
 
 /*

@@ -4,14 +4,15 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Every room the account is in, as a GListModel of LatticeRoomListItem
- * in the order both frontends draw it:
- *
- *   1. favourites,
- *   2. ordinary rooms,
- *   3. low priority,
- *
- * each by latest activity (newest first), then by name and id so the
- * order is total and stable.  Filters (a kind, a space, search text that
+ * in the order both frontends draw it: by group, in the user's order of
+ * groups (lattice-room-group.c: invitations first, then by default
+ * Favourites, People, the user's own groups, Rooms, Low priority), and
+ * within a group by latest activity (newest first), then by name and id
+ * so the order is total and stable.  A room's group comes from its tags
+ * (the earliest in the order among m.favourite, m.lowpriority and u.*;
+ * without tags, its favourite and low-priority flags), else People for a
+ * direct chat and Rooms for the rest.  The frontends draw a header where
+ * a group starts (lattice_room_list_model_get_section()).  Filters (a kind, a space, search text that
  * matches the name, alias or id case-insensitively) narrow what is
  * shown.  Each change is reported with one exact items-changed (see
  * lattice-list-diff-private.h): a room whose activity moves it up
@@ -34,7 +35,18 @@ struct _LatticeRoomListModel
 	gchar             *filter_text; /* case-folded */
 	LatticeRoomFilter  filter;
 	gchar             *space;
+	GStrv              order;   /* the user's group order (normalized, no invites) */
+	GPtrArray         *groups;  /* gchar*: invites, the order, and u.* tags rooms have that it lacks */
+	GHashTable        *group_index; /* group id (in groups) -> index + 1 */
 };
+
+enum
+{
+	SIGNAL_GROUPS_CHANGED,
+	N_SIGNALS
+};
+
+static guint signals[N_SIGNALS];
 
 static void lattice_room_list_model_list_init(GListModelInterface *iface);
 
@@ -119,6 +131,9 @@ lattice_room_list_model_finalize(
 	g_hash_table_unref(self->dirty);
 	g_free(self->filter_text);
 	g_free(self->space);
+	g_strfreev(self->order);
+	g_hash_table_unref(self->group_index);
+	g_ptr_array_unref(self->groups);
 	G_OBJECT_CLASS(lattice_room_list_model_parent_class)->finalize(object);
 }
 
@@ -127,6 +142,16 @@ lattice_room_list_model_class_init(
 	LatticeRoomListModelClass *klass
 ){
 	G_OBJECT_CLASS(klass)->finalize = lattice_room_list_model_finalize;
+	/**
+	 * LatticeRoomListModel::groups-changed:
+	 * @self: the model
+	 *
+	 * The groups changed: their order, or a group of the user's appeared
+	 * or went (lattice_room_list_model_list_groups()).  The rooms that
+	 * moved are reported by items-changed as usual.
+	 */
+	signals[SIGNAL_GROUPS_CHANGED] = g_signal_new("groups-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                              0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -137,39 +162,161 @@ lattice_room_list_model_init(
 	self->items = g_ptr_array_new_with_free_func(g_object_unref);
 	self->dirty = g_hash_table_new(g_direct_hash, g_direct_equal);
 	self->filter = LATTICE_ROOM_FILTER_ALL;
+	self->order = lattice_room_group_normalize_order(NULL);
+	self->groups = g_ptr_array_new_with_free_func(g_free);
+	self->group_index = g_hash_table_new(g_str_hash, g_str_equal);
 }
 
 /* ── ordering and filtering ──────────────────────────────────────────── */
 
+/* The index of group @id in the current groups, or G_MAXINT. */
 static gint
-tier(
-	LatticeRoomListItem *item
+index_of_group(
+	LatticeRoomListModel *self,
+	const gchar          *id
 ){
-	LatticeRoomFlags flags;
+	gpointer value = g_hash_table_lookup(self->group_index, id);
 
-	flags = lattice_room_list_item_get_flags(item);
-	if (flags & LATTICE_ROOM_FLAGS_FAVOURITE)
-		return 0;
-	if (flags & LATTICE_ROOM_FLAGS_LOW_PRIORITY)
-		return 2;
-	return 1;
+	return value != NULL ? GPOINTER_TO_INT(value) - 1 : G_MAXINT;
+}
+
+/*
+ * group_of:
+ *
+ * The group @item is drawn in: invitations; else the earliest group in
+ * the order among the room's tags that are groups (without tags, its
+ * favourite and low-priority flags); else People for a direct chat and
+ * Rooms for the rest.  The id is owned by the model's groups or static.
+ */
+static const gchar *
+group_of(
+	LatticeRoomListModel *self,
+	LatticeRoomListItem  *item
+){
+	const gchar * const *tags = lattice_room_list_item_get_tags(item);
+	LatticeRoomFlags flags = lattice_room_list_item_get_flags(item);
+	const gchar *best = NULL;
+	gint best_index = G_MAXINT;
+	guint i;
+
+	if (flags & LATTICE_ROOM_FLAGS_INVITE)
+		return LATTICE_ROOM_GROUP_INVITES;
+	for (i = 0; tags != NULL && tags[i] != NULL; i++)
+	{
+		gint at;
+
+		if (lattice_room_group_kind_for_id(tags[i]) == LATTICE_ROOM_GROUP_KIND_ROOMS ||
+		    strcmp(tags[i], LATTICE_ROOM_GROUP_PEOPLE) == 0 || !lattice_room_group_id_is_valid(tags[i]))
+			continue;
+		at = index_of_group(self, tags[i]);
+		if (best == NULL || at < best_index)
+		{
+			best = (at != G_MAXINT) ? g_ptr_array_index(self->groups, at) : NULL;
+			best_index = at;
+		}
+	}
+	if (best != NULL)
+		return best;
+	if (tags == NULL && (flags & LATTICE_ROOM_FLAGS_FAVOURITE))
+		return LATTICE_ROOM_GROUP_FAVOURITES;
+	if (tags == NULL && (flags & LATTICE_ROOM_FLAGS_LOW_PRIORITY))
+		return LATTICE_ROOM_GROUP_LOW_PRIORITY;
+	return (flags & LATTICE_ROOM_FLAGS_DM) ? LATTICE_ROOM_GROUP_PEOPLE : LATTICE_ROOM_GROUP_ROOMS;
+}
+
+/* g_ptr_array_sort() on strings */
+static gint
+compare_strings(
+	gconstpointer a,
+	gconstpointer b
+){
+	return strcmp(*(const gchar * const *)a, *(const gchar * const *)b);
+}
+
+/*
+ * update_groups:
+ *
+ * The groups the list draws, in order: invitations, the user's order,
+ * and, before Rooms, the u.* tags rooms carry that the order lacks (a
+ * group made on another device before its order arrived), by name.
+ * Returns whether they changed.
+ */
+static gboolean
+update_groups(
+	LatticeRoomListModel *self
+){
+	g_autoptr(GPtrArray) next = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) extra = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GHashTable) known = g_hash_table_new(g_str_hash, g_str_equal);
+	GHashTableIter it;
+	gpointer value;
+	gboolean changed;
+	guint i;
+
+	for (i = 0; self->order[i] != NULL; i++)
+		g_hash_table_add(known, self->order[i]);
+	g_hash_table_iter_init(&it, self->rooms);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		const gchar * const *tags = lattice_room_list_item_get_tags(value);
+		guint j;
+
+		for (j = 0; tags != NULL && tags[j] != NULL; j++)
+			if (lattice_room_group_kind_for_id(tags[j]) == LATTICE_ROOM_GROUP_KIND_CUSTOM &&
+			    lattice_room_group_id_is_valid(tags[j]) && !g_hash_table_contains(known, tags[j]) &&
+			    extra->len < LATTICE_ROOM_GROUP_MAX_GROUPS)
+			{
+				g_ptr_array_add(extra, g_strdup(tags[j]));
+				g_hash_table_add(known, g_ptr_array_index(extra, extra->len - 1));
+			}
+	}
+	g_ptr_array_sort(extra, compare_strings);
+	g_ptr_array_add(next, g_strdup(LATTICE_ROOM_GROUP_INVITES));
+	for (i = 0; self->order[i] != NULL; i++)
+	{
+		if (strcmp(self->order[i], LATTICE_ROOM_GROUP_ROOMS) == 0)
+		{
+			guint j;
+
+			for (j = 0; j < extra->len; j++)
+				g_ptr_array_add(next, g_strdup(g_ptr_array_index(extra, j)));
+		}
+		g_ptr_array_add(next, g_strdup(self->order[i]));
+	}
+	changed = next->len != self->groups->len;
+	for (i = 0; !changed && i < next->len; i++)
+		changed = strcmp(g_ptr_array_index(next, i), g_ptr_array_index(self->groups, i)) != 0;
+	if (!changed)
+		return FALSE;
+	g_hash_table_remove_all(self->group_index);
+	g_ptr_array_unref(self->groups);
+	self->groups = g_steal_pointer(&next);
+	for (i = 0; i < self->groups->len; i++)
+		g_hash_table_insert(self->group_index, g_ptr_array_index(self->groups, i), GINT_TO_POINTER((gint)i + 1));
+	return TRUE;
 }
 
 static gint
 compare_rooms(
 	gconstpointer pa,
-	gconstpointer pb
+	gconstpointer pb,
+	gpointer      user_data
 ){
+	LatticeRoomListModel *self = user_data;
 	LatticeRoomListItem *a;
 	LatticeRoomListItem *b;
 	gint64 ta;
 	gint64 tb;
+	gint ga;
+	gint gb;
 	gint c;
 
 	a = *(LatticeRoomListItem * const *)pa;
 	b = *(LatticeRoomListItem * const *)pb;
-	if (tier(a) != tier(b))
-		return tier(a) - tier(b);
+	ga = index_of_group(self, group_of(self, a));
+	gb = index_of_group(self, group_of(self, b));
+	if (ga != gb)
+		return (ga < gb) ? -1 : 1;
 	ta = lattice_room_list_item_get_last_activity(a);
 	tb = lattice_room_list_item_get_last_activity(b);
 	if (ta != tb)
@@ -274,7 +421,9 @@ rebuild(
 	GPtrArray *next;
 	GHashTableIter it;
 	gpointer value;
+	gboolean groups_changed;
 
+	groups_changed = update_groups(self);
 	next = g_ptr_array_new_with_free_func(g_object_unref);
 	g_hash_table_iter_init(&it, self->rooms);
 	while (g_hash_table_iter_next(&it, NULL, &value))
@@ -282,9 +431,11 @@ rebuild(
 		if (matches(self, value))
 			g_ptr_array_add(next, g_object_ref(value));
 	}
-	g_ptr_array_sort(next, compare_rooms);
+	g_ptr_array_sort_with_data(next, compare_rooms, self);
 	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty);
 	g_hash_table_remove_all(self->dirty);
+	if (groups_changed)
+		g_signal_emit(self, signals[SIGNAL_GROUPS_CHANGED], 0);
 }
 
 /* ── public API ──────────────────────────────────────────────────────── */
@@ -707,4 +858,148 @@ lattice_room_list_model_list_rooms(
 	for (i = 0; i < found->len; i++)
 		g_list_store_append(store, found->pdata[i]);
 	return G_LIST_MODEL(store);
+}
+
+/* ── groups ──────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_room_list_model_set_group_order:
+ * @self: a #LatticeRoomListModel
+ * @order: (array zero-terminated=1) (nullable): group ids in the order
+ *   the user wants (untrusted: lattice_room_group_normalize_order())
+ *
+ * Sets the order of the groups and re-sorts the list.
+ */
+void
+lattice_room_list_model_set_group_order(
+	LatticeRoomListModel *self,
+	const gchar * const  *order
+){
+	gchar **next;
+
+	g_return_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self));
+	next = lattice_room_group_normalize_order(order);
+	if (g_strv_equal((const gchar * const *)next, (const gchar * const *)self->order))
+	{
+		g_strfreev(next);
+		return;
+	}
+	g_strfreev(self->order);
+	self->order = next;
+	rebuild(self);
+}
+
+/**
+ * lattice_room_list_model_get_group_order:
+ * @self: a #LatticeRoomListModel
+ *
+ * Returns: (transfer none) (array zero-terminated=1): the order of the
+ *   groups (normalized; invitations, always first, are not in it)
+ */
+const gchar * const *
+lattice_room_list_model_get_group_order(
+	LatticeRoomListModel *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	return (const gchar * const *)self->order;
+}
+
+/**
+ * lattice_room_list_model_list_groups:
+ * @self: a #LatticeRoomListModel
+ *
+ * Every group a room can be moved to, in the list's order: the order,
+ * and the user's groups rooms carry that it lacks.  Invitations are not
+ * one (an invitation is accepted or declined, not moved).
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeRoomGroup
+ */
+GListModel *
+lattice_room_list_model_list_groups(
+	LatticeRoomListModel *self
+){
+	GListStore *store;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	store = g_list_store_new(LATTICE_TYPE_ROOM_GROUP);
+	for (i = 0; i < self->groups->len; i++)
+	{
+		const gchar *id = g_ptr_array_index(self->groups, i);
+		g_autoptr(LatticeRoomGroup) group = NULL;
+
+		if (strcmp(id, LATTICE_ROOM_GROUP_INVITES) == 0)
+			continue;
+		group = lattice_room_group_new(id);
+		g_list_store_append(store, group);
+	}
+	return G_LIST_MODEL(store);
+}
+
+/**
+ * lattice_room_list_model_get_group_id:
+ * @self: a #LatticeRoomListModel
+ * @room_id: a room id
+ *
+ * Returns: (transfer none) (nullable): the id of the group the room is
+ *   drawn in, or %NULL for a room the list does not know
+ */
+const gchar *
+lattice_room_list_model_get_group_id(
+	LatticeRoomListModel *self,
+	const gchar          *room_id
+){
+	LatticeRoomListItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	item = lattice_room_list_model_lookup(self, room_id);
+	return item != NULL ? group_of(self, item) : NULL;
+}
+
+/**
+ * lattice_room_list_model_get_section:
+ * @self: a #LatticeRoomListModel
+ * @position: a position in the list
+ * @out_start: (out) (optional): the first position of its group
+ * @out_end: (out) (optional): the position after its group's last
+ *
+ * The group the row at @position belongs to, and where the group starts
+ * and ends in the list as shown: where a frontend draws its header (GTK
+ * through #GtkSectionModel).  Past the end, both are the length.
+ *
+ * Returns: (transfer none) (nullable): the group's id, or %NULL past the
+ *   end
+ */
+const gchar *
+lattice_room_list_model_get_section(
+	LatticeRoomListModel *self,
+	guint                 position,
+	guint                *out_start,
+	guint                *out_end
+){
+	const gchar *group;
+	guint start;
+	guint end;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	if (position >= self->items->len)
+	{
+		if (out_start != NULL)
+			*out_start = self->items->len;
+		if (out_end != NULL)
+			*out_end = self->items->len;
+		return NULL;
+	}
+	group = group_of(self, g_ptr_array_index(self->items, position));
+	start = position;
+	while (start > 0 && g_strcmp0(group_of(self, g_ptr_array_index(self->items, start - 1)), group) == 0)
+		start--;
+	end = position + 1;
+	while (end < self->items->len && g_strcmp0(group_of(self, g_ptr_array_index(self->items, end)), group) == 0)
+		end++;
+	if (out_start != NULL)
+		*out_start = start;
+	if (out_end != NULL)
+		*out_end = end;
+	return group;
 }

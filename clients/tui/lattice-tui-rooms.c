@@ -9,7 +9,9 @@
  *   ▌You: Pushing the s…  (2)
  *
  * bold names while unread, mention counts in the error colour, "invite"
- * for invitations.  The model orders and filters (the "/" filter calls
+ * for invitations.  The blank line before the first room of a group names
+ * the group ("Favourites", "People", the user's own; the library's
+ * lattice_room_list_model_get_section()), so headers cost no rows.  The model orders and filters (the "/" filter calls
  * lattice_room_list_model_set_filter_text()); this file only scrolls the
  * selection into view.
  */
@@ -161,7 +163,17 @@ lattice_tui_rooms_draw(
 	for (i = self->room_top; i < (gint)n && y + ROOM_ROWS <= height; i++)
 	{
 		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(list, (guint)i);
+		guint start = 0;
+		const gchar *group = lattice_room_list_model_get_section(self->rooms, (guint)i, &start, NULL);
 
+		/* a group starts here: its name on the blank line above */
+		if (group != NULL && start == (guint)i)
+		{
+			g_autofree gchar *name = lattice_room_group_name_for_id(group);
+			g_autofree gchar *line = g_strdup_printf(" %s", name);
+
+			lattice_tui_draw_text(y - 1, 0, width, line, A_BOLD, PAIR_SIDEBAR_DIM);
+		}
 		draw_room(self, room, y, width, i == self->room_sel);
 		y += ROOM_ROWS + 1;
 	}
@@ -225,4 +237,27 @@ lattice_tui_rooms_click(
 	self->room_sel = index;
 	lattice_tui_rooms_open_selected(self);
 	return TRUE;
+}
+
+/*
+ * lattice_tui_rooms_first_openable:
+ *
+ * The position of the first room that is no invitation (invitations sort
+ * first, and opening one at start-up is no welcome), else 0.
+ */
+gint
+lattice_tui_rooms_first_openable(
+	LatticeTuiBackend *self
+){
+	GListModel *list = G_LIST_MODEL(self->rooms);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(list, i);
+
+		if (!(lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE))
+			return (gint)i;
+	}
+	return 0;
 }

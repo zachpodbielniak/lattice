@@ -47,6 +47,27 @@ lattice_chat_controller_run_end_poll_command_internal(
 	GError                **error
 );
 
+/*
+ * LatticeChatCommandHook:
+ *
+ * Runs a command the controller hands on (/group, /ungroup, /groups):
+ * TRUE when done (with optional feedback), FALSE with an error.
+ */
+typedef gboolean (*LatticeChatCommandHook)(LatticeChatController  *controller,
+                                           const gchar            *name,
+                                           const gchar            *args,
+                                           gchar                 **feedback,
+                                           GError                **error,
+                                           gpointer                data);
+
+G_GNUC_INTERNAL void
+lattice_chat_controller_set_command_hook_internal(
+	LatticeChatController  *self,
+	LatticeChatCommandHook  hook,
+	gpointer                data,
+	GDestroyNotify          destroy
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_CHAT_ACTIONS_PRIVATE_H */

@@ -305,7 +305,19 @@ lattice_web_render_rooms(
 	for (i = 0; i < n; i++)
 	{
 		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(rooms, i);
+		guint start = 0;
+		const gchar *group = lattice_room_list_model_get_section(self->rooms, i, &start, NULL);
 
+		/* a group starts here: its name as a heading row (not a link) */
+		if (group != NULL && start == i)
+		{
+			g_autofree gchar *name = lattice_room_group_name_for_id(group);
+			HtmxLi *heading = htmx_li_new();
+
+			dress(heading, "room-group", name);
+			htmx_element_set_attribute(HTMX_ELEMENT(heading), "role", "presentation");
+			adopt(list, heading);
+		}
 		adopt(list, room_row(room, room_id));
 	}
 	if (n == 0)

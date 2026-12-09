@@ -97,6 +97,7 @@ read_menu_show(
 ){
 	GtkWidget *popover;
 	GtkWidget *button;
+	GtkWidget *box;
 	gint mode = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(anchor), "lattice-read-menu"));
 	GdkRectangle at = { (gint)x, (gint)y, 1, 1 };
 
@@ -106,11 +107,18 @@ read_menu_show(
 	gtk_popover_set_has_arrow(GTK_POPOVER(popover), FALSE);
 	gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
 	gtk_widget_add_css_class(popover, "menu");
+	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	button = gtk_button_new_with_label(mode == READ_MENU_ROOM ? "Mark as read" : "Mark all as read");
 	gtk_widget_add_css_class(button, "flat");
+	if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(button))))
+		gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), 0.0f);
 	g_object_set_data(G_OBJECT(button), "lattice-anchor", anchor);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_read_menu_activate), self);
-	gtk_popover_set_child(GTK_POPOVER(popover), button);
+	gtk_box_append(GTK_BOX(box), button);
+	/* a room's menu also moves it between groups (lattice-gtk-room-groups.c) */
+	if (mode == READ_MENU_ROOM)
+		lattice_gtk_room_groups_fill_room_menu(self, box, g_object_get_data(G_OBJECT(anchor), "lattice-room-id"));
+	gtk_popover_set_child(GTK_POPOVER(popover), box);
 	gtk_widget_set_parent(popover, anchor);
 	g_signal_connect(popover, "closed", G_CALLBACK(on_read_menu_closed), NULL);
 	gtk_popover_popup(GTK_POPOVER(popover));
@@ -411,6 +419,156 @@ on_rooms_changed(
  *
  * Alt+Up / Alt+Down: the previous or next room.
  */
+/* ── keeping the list at its top ─────────────────────────────────────── */
+
+/*
+ * A GtkListView keeps the first row it shows in place when rows are
+ * inserted above it.  On a signed-in start the list is empty and nothing
+ * is selected; then the first sync lists rooms in batches, newer ones
+ * above older ones, and rooms move up as messages arrive, so the view
+ * followed whichever room it showed first and ended anywhere, often at
+ * the bottom.  So: while the list shows its top, it stays there, until
+ * the user scrolls it.  What the user does (wheel or touchpad, the
+ * scrollbar, keys in the list, picking a room) decides whether it is at
+ * its top; any other change of position while it is, is the anchor
+ * moving, and is undone.  make gui-smoke checks it
+ * (LATTICE_GUI_SMOKE_ROOMS=start).
+ */
+#define ROOMS_USER_WINDOW_US (G_USEC_PER_SEC * 3 / 2)
+
+static void
+rooms_user_input(
+	LatticeGtkBackend *self
+){
+	self->rooms_user_time = g_get_monotonic_time();
+}
+
+static gboolean
+rooms_back_to_top(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkAdjustment *adj;
+
+	self->rooms_top_id = 0;
+	adj = gtk_scrollable_get_vadjustment(GTK_SCROLLABLE(self->room_view));
+	if (self->rooms_at_top && adj != NULL && gtk_adjustment_get_value(adj) > 0.0)
+		gtk_adjustment_set_value(adj, 0.0);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_rooms_scrolled(
+	GtkAdjustment *adj,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	if (g_get_monotonic_time() - self->rooms_user_time < ROOMS_USER_WINDOW_US)
+		self->rooms_at_top = gtk_adjustment_get_value(adj) < 1.0;
+	else if (self->rooms_at_top && gtk_adjustment_get_value(adj) > 0.0 && self->rooms_top_id == 0)
+		self->rooms_top_id = g_idle_add(rooms_back_to_top, self);
+}
+
+static gboolean
+on_rooms_wheel(
+	GtkEventControllerScroll *controller,
+	gdouble                   dx,
+	gdouble                   dy,
+	gpointer                  user_data
+){
+	(void)controller;
+	(void)dx;
+	(void)dy;
+	rooms_user_input(user_data);
+	return FALSE;
+}
+
+static void
+on_rooms_pressed(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	(void)gesture;
+	(void)n_press;
+	(void)x;
+	(void)y;
+	rooms_user_input(user_data);
+}
+
+static gboolean
+on_rooms_key(
+	GtkEventControllerKey *controller,
+	guint                  keyval,
+	guint                  keycode,
+	GdkModifierType        state,
+	gpointer               user_data
+){
+	(void)controller;
+	(void)keyval;
+	(void)keycode;
+	(void)state;
+	rooms_user_input(user_data);
+	return FALSE;
+}
+
+/*
+ * lattice_gtk_sidebar_user_scrolled:
+ *
+ * A scroll of the list the user asked for (the gui-smoke's stand-in for
+ * the wheel): the list is then where it was put.
+ */
+void
+lattice_gtk_sidebar_user_scrolled(
+	LatticeGtkBackend *self
+){
+	rooms_user_input(self);
+}
+
+/* The user's input on the list and its scrollbar, and the position. */
+static void
+rooms_follow_user(
+	LatticeGtkBackend *self,
+	GtkWidget         *scroller
+){
+	GtkEventController *wheel;
+	GtkEventController *keys;
+	GtkGesture *press;
+	GtkGesture *bar_press;
+	GtkGesture *bar_drag;
+
+	self->rooms_at_top = TRUE;
+	wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_KINETIC);
+	gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
+	g_signal_connect(wheel, "scroll", G_CALLBACK(on_rooms_wheel), self);
+	g_signal_connect_swapped(wheel, "decelerate", G_CALLBACK(rooms_user_input), self);
+	gtk_widget_add_controller(scroller, wheel);
+	keys = gtk_event_controller_key_new();
+	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
+	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_rooms_key), self);
+	gtk_widget_add_controller(scroller, keys);
+	press = gtk_gesture_click_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(press), GTK_PHASE_CAPTURE);
+	g_signal_connect(press, "pressed", G_CALLBACK(on_rooms_pressed), self);
+	gtk_widget_add_controller(scroller, GTK_EVENT_CONTROLLER(press));
+	/* the scrollbar: pressed, and dragged (each move counts) */
+	bar_press = gtk_gesture_click_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(bar_press), GTK_PHASE_CAPTURE);
+	g_signal_connect(bar_press, "pressed", G_CALLBACK(on_rooms_pressed), self);
+	gtk_widget_add_controller(gtk_scrolled_window_get_vscrollbar(GTK_SCROLLED_WINDOW(scroller)),
+	                          GTK_EVENT_CONTROLLER(bar_press));
+	bar_drag = gtk_gesture_drag_new();
+	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(bar_drag), GTK_PHASE_CAPTURE);
+	g_signal_connect_swapped(bar_drag, "drag-update", G_CALLBACK(rooms_user_input), self);
+	gtk_widget_add_controller(gtk_scrolled_window_get_vscrollbar(GTK_SCROLLED_WINDOW(scroller)),
+	                          GTK_EVENT_CONTROLLER(bar_drag));
+	g_signal_connect(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(scroller)), "value-changed",
+	                 G_CALLBACK(on_rooms_scrolled), self);
+}
+
 void
 lattice_gtk_sidebar_move(
 	LatticeGtkBackend *self,
@@ -428,6 +586,7 @@ lattice_gtk_sidebar_move(
 		next = 0;
 	else
 		next = CLAMP((gint)current + delta, 0, (gint)n - 1);
+	rooms_user_input(self);
 	gtk_single_selection_set_selected(self->room_selection, (guint)next);
 	gtk_list_view_scroll_to(self->room_view, (guint)next, GTK_LIST_SCROLL_NONE, NULL);
 }
@@ -456,6 +615,7 @@ lattice_gtk_sidebar_select_room(
 
 		if (g_strcmp0(lattice_room_list_item_get_room_id(room), room_id) == 0)
 		{
+			rooms_user_input(self);
 			gtk_single_selection_set_selected(self->room_selection, i);
 			gtk_list_view_scroll_to(self->room_view, i, GTK_LIST_SCROLL_NONE, NULL);
 			return TRUE;
@@ -568,7 +728,10 @@ lattice_gtk_sidebar_bind(
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	g_clear_object(&self->rooms);
 	self->rooms = g_object_ref(rooms);
-	gtk_single_selection_set_model(self->room_selection, G_LIST_MODEL(rooms));
+	/* the same rooms as a GtkSectionModel: a header over each group */
+	g_clear_object(&self->room_sections);
+	self->room_sections = lattice_gtk_room_sections_new(rooms);
+	gtk_single_selection_set_model(self->room_selection, self->room_sections);
 	gtk_single_selection_set_selected(self->room_selection, GTK_INVALID_LIST_POSITION);
 	self->rooms_changed_id = g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
@@ -660,9 +823,16 @@ lattice_gtk_sidebar_new(
 	self->room_view = GTK_LIST_VIEW(gtk_list_view_new(g_object_ref(GTK_SELECTION_MODEL(self->room_selection)),
 	                                                  g_object_ref(factory)));
 	gtk_widget_add_css_class(GTK_WIDGET(self->room_view), "navigation-sidebar");
+	{
+		/* the groups' headers (lattice-gtk-room-groups.c) */
+		g_autoptr(GtkListItemFactory) headers = lattice_gtk_room_groups_header_factory(self);
+
+		gtk_list_view_set_header_factory(self->room_view, headers);
+	}
 	scroller = gtk_scrolled_window_new();
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(self->room_view));
+	rooms_follow_user(self, scroller);
 	gtk_stack_add_named(GTK_STACK(self->room_stack), scroller, "rooms");
 	gtk_box_append(GTK_BOX(box), self->room_stack);
 	gtk_widget_set_hexpand(box, TRUE);

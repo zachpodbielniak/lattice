@@ -394,6 +394,7 @@ rooms_scroll_then_move(
 	n = (rooms != NULL) ? g_list_model_get_n_items(rooms) : 0;
 	if (adj == NULL || n < 2)
 		return G_SOURCE_REMOVE;
+	lattice_gtk_sidebar_user_scrolled(self);
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
 	g_object_set_data(G_OBJECT(self->window), "lattice-smoke-rooms-before",
 	                  GINT_TO_POINTER((gint)gtk_adjustment_get_value(adj)));
@@ -410,12 +411,133 @@ rooms_scroll_then_move(
 	return G_SOURCE_REMOVE;
 }
 
+/*
+ * rooms_stream_in:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_ROOMS=start): rooms arriving the way
+ * a first sync lists them, a batch at a time, each newer than the last
+ * (so each lands above the ones already shown).  Nobody scrolled, so the
+ * list must still show its top: rooms_report() prints where it is.
+ */
+static gboolean
+rooms_stream_in(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = LATTICE_GTK_BACKEND(user_data);
+	gint batch = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(self->window), "lattice-smoke-batch"));
+	gint64 now = g_get_real_time() / 1000;
+	gint i;
+
+	/* a signed-in start: an empty list, nothing selected */
+	if (batch == 0)
+	{
+		g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+
+		for (i = 0; i < (gint)g_list_model_get_n_items(G_LIST_MODEL(self->rooms)); i++)
+		{
+			g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->rooms), (guint)i);
+
+			g_ptr_array_add(ids, g_strdup(lattice_room_list_item_get_room_id(room)));
+		}
+		lattice_gtk_chat_open_room(self->chat, NULL);
+		gtk_single_selection_set_selected(self->room_selection, GTK_INVALID_LIST_POSITION);
+		for (i = 0; i < (gint)ids->len; i++)
+			lattice_room_list_model_remove_room(self->rooms, g_ptr_array_index(ids, i));
+	}
+	/* a batch: new rooms with activity anywhere in the last weeks, and
+	 * rooms already listed getting newer messages (they move up) */
+	for (i = 0; i < 12; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!smoke-%d-%d:lattice.demo", batch, i);
+		g_autofree gchar *name = g_strdup_printf("Streamed room %d.%d", batch, i);
+		g_autoptr(LatticeRoomData) data = lattice_room_data_new(id, name);
+
+		lattice_room_data_set_activity(data, now - (gint64)g_random_int_range(0, 30 * 24 * 3600) * 1000,
+		                               "arrived in a sync");
+		lattice_room_list_model_update_room(self->rooms, data);
+	}
+	for (i = 0; batch > 0 && i < 4; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!smoke-%d-%d:lattice.demo", g_random_int_range(0, batch),
+		                                       g_random_int_range(0, 12));
+		LatticeRoomListItem *room = lattice_room_list_model_lookup(self->rooms, id);
+		g_autoptr(LatticeRoomData) data = NULL;
+
+		if (room == NULL)
+			continue;
+		data = lattice_room_data_new(id, lattice_room_list_item_get_name(room));
+		lattice_room_data_set_activity(data, now + batch * 10 + i, "a new message");
+		lattice_room_list_model_update_room(self->rooms, data);
+	}
+	g_object_set_data(G_OBJECT(self->window), "lattice-smoke-batch", GINT_TO_POINTER(batch + 1));
+	return batch + 1 < 10 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
+/* The texts of the labels with CSS class @name under @widget, in order. */
+static void
+collect_class_texts(
+	GtkWidget   *widget,
+	const gchar *name,
+	GString     *out
+){
+	GtkWidget *child;
+
+	if (GTK_IS_LABEL(widget) && gtk_widget_has_css_class(widget, name) && gtk_widget_get_mapped(widget))
+		g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", gtk_label_get_text(GTK_LABEL(widget)));
+	if (GTK_IS_BUTTON(widget) && g_strcmp0(name, "button") == 0)
+		g_string_append_printf(out, "%s%s", out->len > 0 ? ", " : "", gtk_button_get_label(GTK_BUTTON(widget)));
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		collect_class_texts(child, name, out);
+}
+
+/*
+ * smoke_groups:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_GROUPS=1, --demo): Matrix HQ goes to a
+ * new group of the user's, "Work", as the room menu's New group… does
+ * (lattice_app_add_room_group(), lattice_app_set_room_group()).
+ */
+static void
+smoke_groups(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *id = lattice_app_add_room_group(self->app, "Work", &error);
+
+	if (id == NULL || !lattice_app_set_room_group(self->app, "!hq:matrix.org", id, &error))
+		g_print("gui-smoke: making a group failed: %s\n", error != NULL ? error->message : "?");
+}
+
 static void
 rooms_report(
 	LatticeGtkBackend *self
 ){
 	GtkAdjustment *adj;
 
+	/* the headers the list draws, and what a room's menu offers */
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
+	{
+		GString *headers = g_string_new(NULL);
+		GString *menu = g_string_new(NULL);
+		GtkWidget *box = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_VERTICAL, 0));
+
+		collect_class_texts(GTK_WIDGET(self->room_view), "lattice-room-group-header", headers);
+		lattice_gtk_room_groups_fill_room_menu(self, box, "!hq:matrix.org");
+		collect_class_texts(box, "button", menu);
+		g_print("gui-smoke: group headers: %s\n", headers->str);
+		g_print("gui-smoke: Matrix HQ's menu moves it to: %s\n", menu->str);
+		g_string_free(headers, TRUE);
+		g_string_free(menu, TRUE);
+		g_object_unref(box);
+	}
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "start") == 0)
+	{
+		adj = rooms_adjustment(self);
+		g_print("gui-smoke: after rooms streamed in, the room list is scrolled to %.0f of %.0f\n",
+		        adj != NULL ? gtk_adjustment_get_value(adj) : -1.0,
+		        adj != NULL ? gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj) : -1.0);
+		return;
+	}
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") != 0)
 		return;
 	adj = rooms_adjustment(self);
@@ -892,9 +1014,14 @@ on_activate(
 	if (lattice_app_get_demo(self->app))
 	{
 		/* screenshots may pick the room (LATTICE_SCREENSHOT_ROOM=<room id>) */
-		if (g_getenv("LATTICE_SCREENSHOT") == NULL || g_getenv("LATTICE_SCREENSHOT_ROOM") == NULL ||
-		    !lattice_gtk_sidebar_select_room(self, g_getenv("LATTICE_SCREENSHOT_ROOM")))
+		/* the showcase, by id: invitations sort first and are no showcase */
+		if ((g_getenv("LATTICE_SCREENSHOT") == NULL || g_getenv("LATTICE_SCREENSHOT_ROOM") == NULL ||
+		     !lattice_gtk_sidebar_select_room(self, g_getenv("LATTICE_SCREENSHOT_ROOM"))) &&
+		    !lattice_gtk_sidebar_select_room(self, LATTICE_DEMO_ROOM_ID))
 			lattice_gtk_sidebar_select_first(self);
+		/* a choice made at start-up, not the user scrolling the list: it
+		 * stays at its top while rooms arrive (lattice-gtk-sidebar.c) */
+		self->rooms_user_time = 0;
 	}
 	gtk_window_present(GTK_WINDOW(self->window));
 	if (lattice_app_get_demo(self->app))
@@ -944,6 +1071,10 @@ on_activate(
 			smoke_send(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") == 0)
 			g_timeout_add(400, rooms_scroll_then_move, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "start") == 0)
+			g_timeout_add(100, rooms_stream_in, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_GROUPS"), "1") == 0)
+			smoke_groups(self);
 		/* a call needs a moment more: connecting, then the first frames */
 		g_timeout_add(g_getenv("LATTICE_SCREENSHOT_CALL") != NULL ? 2500 : 1500, screenshot_tick, self);
 	}
@@ -1028,6 +1159,8 @@ gtk_backend_run(
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	self->rooms_changed_id = 0;
+	g_clear_handle_id(&self->rooms_top_id, g_source_remove);
+	g_clear_object(&self->room_sections);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->room_selection);
 	g_clear_object(&self->adw_app);

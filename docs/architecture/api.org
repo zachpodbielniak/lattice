@@ -574,6 +574,11 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 | =_lookup(room_id)= | transfer none, nullable, shown or not |
 | =_set_filter(filter)= / =_set_space(space_id)= / =_set_filter_text(text)= and their getters | combined |
 | =_get_n_rooms()= / =_get_total_unread()= | filters ignored |
+| =_set_group_order(ids)= / =_get_group_order()= | the order of the groups (normalized; transfer none) |
+| =_list_groups()= | transfer full: =GListModel= of =LatticeRoomGroup= (=id=, =name=, =kind=), invitations excluded |
+| =_get_group_id(room_id)= / =_get_section(position, &start, &end)= | a room's group; a row's group and its range as shown; =::groups-changed= |
+| =lattice_room_group_id_is_valid()=, =_kind_for_id()=, =_name_for_id()=, =_id_for_name(name, error)=, =_normalize_order(ids)= | the rules (=lattice-room-group.h=; =LATTICE_ROOM_GROUP_*= ids, =LATTICE_ROOM_GROUPS_EVENT=) |
+| =lattice_app_set_room_group()=, =_add_room_group()=, =_move_room_group()=, =_rename_room_group()=, =_remove_room_group()= | see [[file:../models/index.org][models]], "Room groups"; =lattice_account_set_room_tag()= and =_set_room_group_order()= underneath |
 
 * lattice-member.h — LatticeMember
 

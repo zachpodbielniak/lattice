@@ -15,6 +15,8 @@
  */
 
 #include "lattice.h"
+#include "core/lattice-app-groups-private.h"
+#include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
 #include "call/lattice-call-private.h"
 
@@ -763,6 +765,19 @@ lattice_app_get_demo(
 	return self->demo != NULL;
 }
 
+/*
+ * lattice_app_get_demo_source_internal:
+ *
+ * The offline demo's source, or NULL (lattice-app-groups.c).
+ */
+LatticeDemoSource *
+lattice_app_get_demo_source_internal(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	return self->demo;
+}
+
 /**
  * lattice_app_get_sync_state:
  * @self: a #LatticeApp
@@ -1082,6 +1097,8 @@ lattice_app_get_chat_controller(
 		return NULL;
 	controller = lattice_chat_controller_new(room_id, timeline, self->config, lattice_app_get_plugins(self));
 	lattice_chat_controller_set_members(controller, lattice_app_get_members(self, room_id));
+	/* /group, /ungroup, /groups (lattice-app-groups.c) */
+	lattice_chat_controller_set_command_hook_internal(controller, lattice_app_run_group_command_internal, self, NULL);
 	if (self->demo != NULL)
 		lattice_demo_source_attach(self->demo, controller);
 	else if (account != NULL)

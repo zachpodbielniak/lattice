@@ -108,6 +108,20 @@ lattice_matrix_bridge_mark_read(
 );
 
 G_GNUC_INTERNAL void
+lattice_matrix_bridge_set_room_tag(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *tag,
+	gboolean             add
+);
+
+G_GNUC_INTERNAL void
+lattice_matrix_bridge_set_group_order(
+	LatticeMatrixBridge *self,
+	const gchar * const *order
+);
+
+G_GNUC_INTERNAL void
 lattice_matrix_bridge_set_typing(
 	LatticeMatrixBridge *self,
 	const gchar         *room_id,

@@ -1269,6 +1269,38 @@ lattice_demo_source_mark_read(
 }
 
 /**
+ * lattice_demo_source_set_room_tags:
+ * @self: a #LatticeDemoSource
+ * @room_id: a room id
+ * @tags: (array zero-terminated=1) (nullable): the room's tags now
+ *
+ * The demo's stand-in for m.tag: the room's tags (its group) change in
+ * memory, and with them its favourite and low-priority flags.
+ */
+void
+lattice_demo_source_set_room_tags(
+	LatticeDemoSource   *self,
+	const gchar         *room_id,
+	const gchar * const *tags
+){
+	LatticeRoomData *data;
+	LatticeRoomFlags flags;
+
+	g_return_if_fail(LATTICE_IS_DEMO_SOURCE(self));
+	data = (room_id != NULL) ? g_hash_table_lookup(self->room_data, room_id) : NULL;
+	if (data == NULL)
+		return;
+	lattice_room_data_set_tags(data, tags != NULL ? tags : (const gchar * const []){ NULL });
+	flags = data->flags & ~(LATTICE_ROOM_FLAGS_FAVOURITE | LATTICE_ROOM_FLAGS_LOW_PRIORITY);
+	if (tags != NULL && g_strv_contains(tags, LATTICE_ROOM_GROUP_FAVOURITES))
+		flags |= LATTICE_ROOM_FLAGS_FAVOURITE;
+	if (tags != NULL && g_strv_contains(tags, LATTICE_ROOM_GROUP_LOW_PRIORITY))
+		flags |= LATTICE_ROOM_FLAGS_LOW_PRIORITY;
+	lattice_room_data_set_flags(data, flags);
+	lattice_room_list_model_update_room(self->rooms, data);
+}
+
+/**
  * lattice_demo_source_mark_thread_read:
  * @self: a #LatticeDemoSource
  * @room_id: a room id

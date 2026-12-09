@@ -141,6 +141,36 @@ lattice_room_list_model_get_space_unread(
 	const gchar          *space_id
 );
 
+void
+lattice_room_list_model_set_group_order(
+	LatticeRoomListModel *self,
+	const gchar * const  *order
+);
+
+const gchar * const *
+lattice_room_list_model_get_group_order(
+	LatticeRoomListModel *self
+);
+
+GListModel *
+lattice_room_list_model_list_groups(
+	LatticeRoomListModel *self
+);
+
+const gchar *
+lattice_room_list_model_get_group_id(
+	LatticeRoomListModel *self,
+	const gchar          *room_id
+);
+
+const gchar *
+lattice_room_list_model_get_section(
+	LatticeRoomListModel *self,
+	guint                 position,
+	guint                *out_start,
+	guint                *out_end
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ROOM_LIST_MODEL_H */

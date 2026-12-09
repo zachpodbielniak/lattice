@@ -56,7 +56,11 @@ test_rooms(void)
 	guint i;
 
 	g_assert_cmpuint(lattice_room_list_model_get_n_rooms(rooms), >=, 6);
+	/* invitations first (their own group), then the showcase, a favourite */
 	first = g_list_model_get_item(G_LIST_MODEL(rooms), 0);
+	g_assert_cmpstr(lattice_room_list_item_get_room_id(first), ==, "!gtk:lattice.demo");
+	g_clear_object(&first);
+	first = g_list_model_get_item(G_LIST_MODEL(rooms), 1);
 	g_assert_cmpstr(lattice_room_list_item_get_room_id(first), ==, LATTICE_DEMO_ROOM_ID);
 	g_assert_true((lattice_room_list_item_get_flags(first) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
 	g_assert_cmpuint(lattice_room_list_item_get_unread_count(first), ==, 2);

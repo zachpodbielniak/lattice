@@ -781,6 +781,11 @@ lattice_tui_rooms_move(
 	gint               delta
 );
 
+gint
+lattice_tui_rooms_first_openable(
+	LatticeTuiBackend *self
+);
+
 void
 lattice_tui_rooms_open_selected(
 	LatticeTuiBackend *self

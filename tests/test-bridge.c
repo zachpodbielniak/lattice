@@ -777,6 +777,55 @@ test_attachment_stripped(void)
 }
 
 /*
+ * Room groups on an account: moving a room puts the new group's tag on
+ * and takes the favourite off (it is in one group), stores the order of
+ * the groups as account data, and the room moves as soon as the server
+ * accepts (no sync is served here).  An order arriving by sync re-sorts
+ * the list; junk in it is dropped.
+ */
+#define TAGS_PATH "/_matrix/client/v3/user/" TH_ALICE "/rooms/" MAIN_ROOM "/tags/"
+#define GROUPS_PATH "/_matrix/client/v3/user/" TH_ALICE "/account_data/org.lattice.room_groups"
+
+static void
+test_room_groups(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeRoomListModel *rooms;
+	const MockRequest *request;
+
+	fixture_init(&f);
+	rooms = lattice_app_get_rooms(f.app);
+	g_assert_cmpstr(lattice_room_list_model_get_group_id(rooms, MAIN_ROOM), ==, "m.favourite");
+
+	g_assert_true(lattice_app_set_room_group(f.app, MAIN_ROOM, "u.Work", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", TAGS_PATH "u.Work") == 1);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "DELETE", TAGS_PATH "m.favourite") == 1);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", GROUPS_PATH) == 1);
+	request = th_last_prefix(f.th, "PUT", GROUPS_PATH);
+	g_assert_nonnull(strstr(request->body, "\"u.Work\""));
+	g_assert_nonnull(strstr(request->body, "\"order\""));
+	TH_WAIT_UNTIL(g_strcmp0(lattice_room_list_model_get_group_id(rooms, MAIN_ROOM), "u.Work") == 0);
+
+	/* the order from another device: Work first; junk is dropped */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"g1\",\"account_data\":{\"events\":[{\"type\":"
+	             "\"org.lattice.room_groups\",\"content\":{\"order\":[\"u.Work\",42,\"bogus\",\"m.favourite\","
+	             "\"people\",\"rooms\",\"m.lowpriority\"]}}]}}");
+	TH_WAIT_UNTIL(g_strcmp0(lattice_room_list_model_get_group_order(rooms)[0], "u.Work") == 0);
+	g_assert_false(g_strv_contains(lattice_room_list_model_get_group_order(rooms), "bogus"));
+	g_assert_true(g_strv_contains(lattice_room_list_model_get_group_order(rooms), "m.favourite"));
+	{
+		g_autoptr(LatticeRoomListItem) first = g_list_model_get_item(G_LIST_MODEL(rooms), 0);
+
+		/* invitations first, then Work */
+		g_assert_true(lattice_room_list_item_get_flags(first) & LATTICE_ROOM_FLAGS_INVITE ||
+		              g_strcmp0(lattice_room_list_item_get_room_id(first), MAIN_ROOM) == 0);
+	}
+	fixture_clear(&f);
+}
+
+/*
  * Received captions: an image whose body differs from its filename shows
  * the caption (and the name as the file's), and the room list says what
  * was sent with it; an image whose body is its name has none.
@@ -1401,6 +1450,7 @@ main(
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
 	g_test_add_func("/bridge/caption-received", test_caption_received);
+	g_test_add_func("/bridge/room-groups", test_room_groups);
 	g_test_add_func("/bridge/voice-message", test_voice_message);
 	g_test_add_func("/bridge/url-preview", test_url_preview);
 	g_test_add_func("/bridge/receipts-and-typing", test_receipts_and_typing);

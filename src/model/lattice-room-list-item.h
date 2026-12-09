@@ -72,6 +72,8 @@ typedef struct _LatticeRoomData LatticeRoomData;
  * @highlight_count: unread highlights (mentions)
  * @flags: #LatticeRoomFlags
  * @spaces: (array zero-terminated=1) (nullable): the spaces the room is in
+ * @tags: (array zero-terminated=1) (nullable): the room's tags (`m.tag`):
+ *   `m.favourite`, `m.lowpriority` and `u.*` decide its group
  *
  * One room as the room list model takes it: plain data, filled by the
  * matrix-glib bridge.
@@ -89,6 +91,7 @@ struct _LatticeRoomData
 	guint             highlight_count;
 	LatticeRoomFlags  flags;
 	gchar           **spaces;
+	gchar           **tags;
 };
 
 GType
@@ -148,6 +151,12 @@ void
 lattice_room_data_set_spaces(
 	LatticeRoomData     *data,
 	const gchar * const *spaces
+);
+
+void
+lattice_room_data_set_tags(
+	LatticeRoomData     *data,
+	const gchar * const *tags
 );
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeRoomData, lattice_room_data_free)
@@ -210,6 +219,11 @@ lattice_room_list_item_get_flags(
 
 const gchar * const *
 lattice_room_list_item_get_spaces(
+	LatticeRoomListItem *self
+);
+
+const gchar * const *
+lattice_room_list_item_get_tags(
 	LatticeRoomListItem *self
 );
 

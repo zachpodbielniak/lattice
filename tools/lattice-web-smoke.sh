@@ -137,6 +137,9 @@ main () {
 	http -o /dev/null -c "${scratch}/jar.txt" "${link}"
 	http -b "${scratch}/jar.txt" -o "${scratch}/page.html" "${origin}/"
 	grep -q 'Lattice Dev' "${scratch}/page.html" || fail 'the page does not list the demo rooms'
+	# the list is drawn in groups, each under its heading
+	grep -q 'class="room-group"[^>]*>Favourites<' "${scratch}/page.html" ||
+		fail 'the room list has no group headings'
 	if grep -q "${link##*token=}" "${scratch}/page.html"
 	then
 		fail 'the page contains the access token'

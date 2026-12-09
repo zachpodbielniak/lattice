@@ -61,6 +61,9 @@ struct _LatticeChatController
 	guint64               upload_limit;        /* the server's m.upload.size, 0 unknown */
 	gboolean              compress_images;     /* media.compress_images: images may shrink */
 	GListModel           *members;             /* LatticeMember: names for pills, or NULL */
+	LatticeChatCommandHook command_hook;       /* /group, /ungroup, /groups: the app's (lattice-app-groups.c) */
+	gpointer              command_hook_data;
+	GDestroyNotify        command_hook_destroy;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeChatController, lattice_chat_controller, G_TYPE_OBJECT)
@@ -108,7 +111,8 @@ typedef enum
 	BUILTIN_LOCATION,  /* /location: lattice-chat-actions.c */
 	BUILTIN_VOTE,      /* /vote: lattice-chat-actions.c */
 	BUILTIN_END_POLL,  /* /endpoll: lattice-chat-actions.c */
-	BUILTIN_REACT      /* /react: the reply target, else the newest message of someone else */
+	BUILTIN_REACT,     /* /react: the reply target, else the newest message of someone else */
+	BUILTIN_HOOK       /* /group, /ungroup, /groups: the app's command hook */
 } Builtin;
 
 static const struct
@@ -156,6 +160,9 @@ static const struct
 	{ "vote", BUILTIN_VOTE, "Vote in the newest poll: /vote N (the answer's number)" },
 	{ "endpoll", BUILTIN_END_POLL, "End the newest poll you started (or moderate)" },
 	{ "location", BUILTIN_LOCATION, "Share a location: /location lat,lon [description] | live MINUTES | update lat,lon | stop" },
+	{ "group", BUILTIN_HOOK, "Move this room to a group: /group name (a new name makes the group; no name: where it is)" },
+	{ "ungroup", BUILTIN_HOOK, "Take this room out of its group (back to People or Rooms)" },
+	{ "groups", BUILTIN_HOOK, "The room list's groups: /groups [up|down name | rename old = new | delete name]" },
 	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
 	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
 	{ "call", BUILTIN_ROOM, "Start or join this room's voice call" },
@@ -181,6 +188,7 @@ lattice_chat_controller_dispose(
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->custom_emoji);
 	g_clear_object(&self->members);
+	lattice_chat_controller_set_command_hook_internal(self, NULL, NULL, NULL);
 	G_OBJECT_CLASS(lattice_chat_controller_parent_class)->dispose(object);
 }
 
@@ -1319,6 +1327,18 @@ lattice_chat_controller_send_text(
 				*feedback = g_strdup_printf("/%s: working on it", name);
 			return TRUE;
 		}
+		case BUILTIN_HOOK:
+			if (self->command_hook == NULL)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "/%s is not available here", name);
+				return FALSE;
+			}
+			if (!g_utf8_validate(args, -1, NULL) || strlen(args) > 4096)
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid argument");
+				return FALSE;
+			}
+			return self->command_hook(self, name, args, feedback, error, self->command_hook_data);
 		case BUILTIN_POLL:
 			return lattice_chat_controller_run_poll_command_internal(self, args, feedback, error);
 		case BUILTIN_LOCATION:
@@ -2254,4 +2274,27 @@ lattice_chat_controller_set_thread_root(
 	g_free(self->thread_root);
 	self->thread_root = g_strdup(root_id);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_THREAD_ROOT]);
+}
+
+/*
+ * lattice_chat_controller_set_command_hook_internal:
+ *
+ * Who runs /group, /ungroup and /groups for this room: the app, which
+ * knows the room list and the account (lattice-app-groups.c).  The hook
+ * gets the command's name and argument and answers as a built-in does
+ * (TRUE with optional feedback, or FALSE with an error).
+ */
+void
+lattice_chat_controller_set_command_hook_internal(
+	LatticeChatController  *self,
+	LatticeChatCommandHook  hook,
+	gpointer                data,
+	GDestroyNotify          destroy
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	if (self->command_hook_destroy != NULL)
+		self->command_hook_destroy(self->command_hook_data);
+	self->command_hook = hook;
+	self->command_hook_data = data;
+	self->command_hook_destroy = destroy;
 }

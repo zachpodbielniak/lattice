@@ -183,6 +183,10 @@ The sync bridge decides; the frontend's =LatticeNotifier= shows. The decision is
 
 The title is the sender's name, plus "in <room>" outside direct chats (plain text, one line, control characters stripped). The body is the message text only with =notifications.show_content= on, and never for content that is still encrypted; a decrypted message may show its text when the option allows it. The sound plays when =notifications.sound= is on *and* the rule that matched has a =sound= tweak (=LatticeNotification:sound=). =lattice_account_mark_read()= withdraws a room's notifications.
 
+** Room groups
+
+The room list's groups are the account's: a room's group is a tag on it (=m.favourite=, =m.lowpriority= or the user's own =u.<name>=, room account data =m.tag=) and the order of the groups is global account data, =org.lattice.room_groups=, so every device of the account draws the same list, and other clients see the favourites and low-priority rooms too. Moving a room or reordering changes the list as soon as the server accepts (matrix-glib 0.10.9 applies its own tag and account-data writes at once); a refusal is =LatticeAccount::action-failed= ("/group: ..."). See [[file:../models/index.org][models]], "Room groups".
+
 ** Unread counts
 
 The room list's =unread_count= and =highlight_count= are the server's numbers for unencrypted rooms. For encrypted rooms they are computed locally with the same push rules after decryption (=matrix_room_compute_unread_counts()=, from the user's read receipt; over the whole loaded window when the receipt is older), and recomputed when receipts, the timeline or the push rules change.

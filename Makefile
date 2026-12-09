@@ -26,6 +26,7 @@ LIB_SOURCES = \
 	src/core/lattice-version.c \
 	src/core/lattice-log.c \
 	src/core/lattice-app.c \
+	src/core/lattice-app-groups.c \
 	src/util/lattice-file.c \
 	src/util/lattice-editor.c \
 	src/util/lattice-net.c \
@@ -61,6 +62,7 @@ LIB_SOURCES = \
 	src/model/lattice-timeline-model.c \
 	src/model/lattice-composer-completion.c \
 	src/model/lattice-draft-store.c \
+	src/model/lattice-room-group.c \
 	src/model/lattice-room-list-item.c \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
@@ -147,6 +149,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-timeline-model.h \
 	src/model/lattice-composer-completion.h \
 	src/model/lattice-draft-store.h \
+	src/model/lattice-room-group.h \
 	src/model/lattice-room-list-item.h \
 	src/model/lattice-room-list-model.h \
 	src/model/lattice-member.h \
@@ -641,6 +644,8 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'Escape V' --expect 'they match' --expect 'Horse' \
 		--keys 'Escape Escape i' --text '/export org ~/smoke-export.org' --keys 'Enter' \
 		--expect 'Export an encrypted room' --keys 'y' --expect 'events written' \
+		--expect ' Favourites' --expect ' People' --expect ' Low priority' \
+		--keys 'Escape Escape i' --text '/group Work' --keys 'Enter' --expect 'Moved to Work' --expect ' Work' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \

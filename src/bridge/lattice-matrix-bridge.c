@@ -1870,6 +1870,13 @@ room_bridge_update_list(
 	lattice_room_data_set_flags(data, flags);
 	spaces = spaces_of(self, rb);
 	lattice_room_data_set_spaces(data, (const gchar * const *)spaces);
+	/* its tags decide its group (m.favourite, m.lowpriority, u.*) */
+	{
+		g_auto(GStrv) tags = matrix_room_get_tags(rb->room);
+
+		lattice_room_data_set_tags(data, tags != NULL ? (const gchar * const *)tags
+		                                              : (const gchar * const []){ NULL });
+	}
 	lattice_room_list_model_update_room(self->rooms, data);
 }
 
@@ -2186,6 +2193,41 @@ on_push_rules_changed(
 	update_all_rooms(LATTICE_MATRIX_BRIDGE(user_data));
 }
 
+/*
+ * apply_group_order:
+ *
+ * The order of the room list's groups, from the account
+ * (org.lattice.room_groups: {"order": ["m.favourite", "people", ...]}).
+ * Untrusted: only strings are taken, at most LATTICE_ROOM_GROUP_MAX_GROUPS
+ * of them, and the model keeps only ids that are groups
+ * (lattice_room_group_normalize_order()).  None stored: the default.
+ */
+static void
+apply_group_order(
+	LatticeMatrixBridge *self
+){
+	JsonObject *content;
+	JsonArray *order;
+	g_autoptr(GPtrArray) ids = g_ptr_array_new();
+	guint i;
+
+	if (self->client == NULL || self->rooms == NULL)
+		return;
+	content = matrix_client_get_account_data(self->client, LATTICE_ROOM_GROUPS_EVENT);
+	order = (content != NULL && json_object_has_member(content, "order") &&
+	         JSON_NODE_HOLDS_ARRAY(json_object_get_member(content, "order")))
+	        ? json_object_get_array_member(content, "order") : NULL;
+	for (i = 0; order != NULL && i < json_array_get_length(order) && ids->len < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
+	{
+		JsonNode *node = json_array_get_element(order, i);
+
+		if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+			g_ptr_array_add(ids, (gpointer)json_node_get_string(node));
+	}
+	g_ptr_array_add(ids, NULL);
+	lattice_room_list_model_set_group_order(self->rooms, (const gchar * const *)ids->pdata);
+}
+
 static void
 on_account_data_changed(
 	MatrixClient *client,
@@ -2195,6 +2237,8 @@ on_account_data_changed(
 	(void)client;
 	if (g_strcmp0(event_type, "m.direct") == 0)
 		update_all_rooms(LATTICE_MATRIX_BRIDGE(user_data));
+	else if (g_strcmp0(event_type, LATTICE_ROOM_GROUPS_EVENT) == 0)
+		apply_group_order(LATTICE_MATRIX_BRIDGE(user_data));
 }
 
 /* ui.show_hidden_events changes which rows exist: rebuild open timelines. */
@@ -2308,6 +2352,8 @@ lattice_matrix_bridge_new(
 	self->devices_id = g_signal_connect(self->security, "devices-changed", G_CALLBACK(on_trust_changed), self);
 	self->identity_id = g_signal_connect(self->security, "identity-changed", G_CALLBACK(on_identity_changed),
 	                                     self);
+	/* the stored order of the groups first, so rooms sort into it */
+	apply_group_order(self);
 	rooms = matrix_client_get_rooms(client);
 	n = g_list_model_get_n_items(rooms);
 	for (i = 0; i < n; i++)
@@ -3744,6 +3790,8 @@ room_command_done(
 	}
 
 ROOM_COMMAND_DONE(leave)
+ROOM_COMMAND_DONE(set_tag)
+ROOM_COMMAND_DONE(remove_tag)
 ROOM_COMMAND_DONE(invite)
 ROOM_COMMAND_DONE(kick)
 ROOM_COMMAND_DONE(ban)
@@ -3968,6 +4016,75 @@ on_room_command(
 		}
 	}
 	return TRUE;
+}
+
+/* ── room groups ─────────────────────────────────────────────────────── */
+
+/*
+ * lattice_matrix_bridge_set_room_tag:
+ *
+ * One tag of a room on or off (its group in the list).  matrix-glib
+ * applies an accepted change at once, so the room moves without waiting
+ * for sync; a refusal is reported as "/group: ...".
+ */
+void
+lattice_matrix_bridge_set_room_tag(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *tag,
+	gboolean             add
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+
+	if (rb == NULL || tag == NULL)
+		return;
+	if (add)
+		matrix_room_set_tag_async(rb->room, tag, -1.0, NULL, on_room_command_done_set_tag,
+		                          command_data_new(self, "group"));
+	else
+		matrix_room_remove_tag_async(rb->room, tag, NULL, on_room_command_done_remove_tag,
+		                             command_data_new(self, "group"));
+}
+
+static void
+on_group_order_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError *error = NULL;
+	gboolean ok = matrix_client_set_account_data_finish(MATRIX_CLIENT(source), result, &error);
+
+	room_command_done(user_data, ok, error);
+}
+
+/*
+ * lattice_matrix_bridge_set_group_order:
+ *
+ * The order of the groups, shown at once (the model) and stored with the
+ * account (org.lattice.room_groups) for every device of it.
+ */
+void
+lattice_matrix_bridge_set_group_order(
+	LatticeMatrixBridge *self,
+	const gchar * const *order
+){
+	g_autoptr(JsonObject) content = json_object_new();
+	JsonArray *array = json_array_new();
+	guint i;
+
+	if (self->rooms != NULL)
+		lattice_room_list_model_set_group_order(self->rooms, order);
+	if (self->client == NULL)
+	{
+		json_array_unref(array);
+		return;
+	}
+	for (i = 0; order != NULL && order[i] != NULL && i < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
+		json_array_add_string_element(array, order[i]);
+	json_object_set_array_member(content, "order", array);
+	matrix_client_set_account_data_async(self->client, LATTICE_ROOM_GROUPS_EVENT, content, NULL,
+	                                     on_group_order_saved, command_data_new(self, "groups"));
 }
 
 /* ── media download ──────────────────────────────────────────────────── */

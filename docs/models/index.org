@@ -83,9 +83,33 @@ The raw, untrusted =formatted_body= never leaves the model: it is sanitized when
 A sorted, filtered =GListModel= of =LatticeRoomListItem=.
 
 - *Input.* =update_room(data)= adds a room or updates it in place (nothing is reported if nothing visible changed); =remove_room(room_id)=; =lookup(room_id)= finds a room whether shown or filtered out; =get_n_rooms()=; =get_total_unread()= sums notifications over every room for a badge.
-- *Order.* Favourites, then ordinary rooms, then low priority; within each, latest activity first; ties by case-folded collation of the name, then by room id, so the order is total and stable.
+- *Order.* By group, in the user's order of groups, then latest activity first; ties by case-folded collation of the name, then by room id, so the order is total and stable. The groups (=lattice-room-group.h=, =LatticeRoomGroup=):
+  | Id | Name | Which rooms |
+  |----+------+-------------|
+  | =invites= | Invites | invitations; always first, never moved or reordered |
+  | =m.favourite= | Favourites | the spec's tag, so other clients agree |
+  | =people= | People | direct chats in no other group |
+  | =u.<name>= | the name | the user's own groups: custom tags (spec 11.25), on every device of the account |
+  | =rooms= | Rooms | every other room in no other group |
+  | =m.lowpriority= | Low priority | the spec's tag |
+  A room's group is its tag that is a group and comes earliest in the order (=LatticeRoomData:tags=, =lattice_room_list_item_get_tags()=); a room without tags falls back to its =FAVOURITE= / =LOW_PRIORITY= flags. The default order is Favourites, People, Rooms, Low priority; a new group of the user's goes before Rooms, and a =u.*= tag a room carries that the order lacks (made on another device) still gets its place there. The order is account data of lattice's own, =org.lattice.room_groups= (={"order": [...]}=), read and written by the sync bridge; from the network it is untrusted: =lattice_room_group_normalize_order()= keeps only group ids, once, at most 64, and puts back a missing built-in where the default has it.
+- *Groups.* =set_group_order(ids)= / =get_group_order()=; =list_groups()= (a =GListModel= of =LatticeRoomGroup=, every group a room can go to, invitations not); =get_group_id(room_id)=; =get_section(position, &start, &end)= returns the group of a row and where its group starts and ends as shown (where a frontend draws a header); =::groups-changed= when the order changes or a group appears or goes.
 - *Filters* (combined): =set_filter()= with =LatticeRoomFilter= — =ALL= (every room that is not a space), =DMS=, =GROUPS=, =UNREAD=, =FAVOURITES=, =INVITES=, =SPACES=; =set_space(space_id)= keeps rooms whose =spaces= list contains it; =set_filter_text(text)= keeps rooms whose name, alias or id contains the case-folded text.
 - *Items.* Properties =room-id=, =name= (falls back to the alias, then the id), =canonical-alias=, =avatar-mxc=, =topic=, =last-message=, =last-activity=, =unread-count=, =highlight-count=, =flags= (=LatticeRoomFlags=: =DM=, =FAVOURITE=, =LOW_PRIORITY=, =INVITE=, =ENCRYPTED=, =SPACE=), and the booleans =is-dm=, =is-favourite=, =is-invite=, =is-encrypted= for binding; =lattice_room_list_item_in_space()=. Every string from the homeserver is control- and bidi-stripped and length-capped; it is plain text and must be escaped for markup.
+
+* Room groups (lattice-room-group.h, lattice-app-groups.c)
+
+=LatticeApp= moves rooms between groups and orders the groups, for the demo (in memory, =lattice_demo_source_set_room_tags()=) and for an account (the tags with =lattice_account_set_room_tag()=, the order with =lattice_account_set_room_group_order()=; matrix-glib from 0.10.9 applies what the server accepted at once, so the list changes without waiting for sync). The order shows in the list at once either way.
+
+| Call | What it does |
+|------+--------------|
+| =lattice_app_set_room_group(room_id, group_id)= | the group's tag on, every other group tag off (one group per room); =NULL=, =people= or =rooms= take it out of its group; a group of the user's not yet in the order joins it; =NOT_FOUND= for a room the list lacks, =INVALID= for an invitation or an id that is no group |
+| =lattice_app_add_room_group(name)= | the id (=u.<name>=, trimmed; a built-in's name gives the built-in), placed before Rooms; =INVALID= for a blank name, control characters, more than 64 characters, or past 64 groups |
+| =lattice_app_move_room_group(group_id, delta)= | one place earlier (-1) or later (1); at an end it stays |
+| =lattice_app_rename_room_group(group_id, name)= | the user's groups only: its rooms get the new tag in place of the old, the order keeps its place; the new id |
+| =lattice_app_remove_room_group(group_id)= | the user's groups only: the tag comes off its rooms (back to People or Rooms) and it leaves the order |
+
+Tests: =/room-groups/rules=, =/room-groups/model=, =/room-groups/app=, =/room-groups/commands= (=tests/test-room-groups.c=), =/bridge/room-groups= (the tag and account-data requests, the move without a sync, an order arriving by sync).
 
 * LatticeFollow (lattice-follow.h)
 
@@ -156,6 +180,7 @@ What the composer's actions do in one room; both frontends hand it their text an
 | =_redact(event_id, reason)= | a =REDACTION= of an own message (=can_redact=) |
 | =_retry(txn_id)= | the failed echo back to =SENDING= and out again with the same transaction id, so the server cannot store it twice |
 | =_send_attachment(path)= | a regular file's =IMAGE= / =VIDEO= / =AUDIO= / =FILE= echo (name, MIME type, size) and =outgoing= with the path |
+| =/group [name]=, =/ungroup=, =/groups [up NAME / down NAME / rename OLD = NEW / delete NAME]= | the app's (=lattice-app-groups.c=, the controller's command hook): where the room is and the groups; move it (a new name makes the group; a group's name in any case or its id); back to People or Rooms; reorder, rename, delete. Feedback is what changed ("Moved to Work", "Groups: Favourites, People, Work, Rooms, Low priority"); bad names and built-ins that cannot be renamed are errors |
 | =_send_attachment_with_caption(path, caption)= | the same with a caption (spec v1.10): the echo's body is the caption, rendered like a message (Markdown, pills, custom emoji; the message size limit), and =media_filename= the file's name; a blank caption, or one that is the file's name, is none. The bridge sends it with =matrix_room_send_media_with_caption()= |
 | =_discard(txn_id)= | an unsent message leaves the timeline; =discard= tells the sync bridge to drop it from its queue |
 | =/join= =/leave= =/invite= =/kick= =/ban= =/unban= =/topic= =/nick= =/createroom= =/dm= =/directory= | =room-command(command, argument)=: the sync bridge runs them (failures as =LatticeAccount::action-failed=), the frontend draws =/directory=; without an account they fail with =NOT_SUPPORTED= |

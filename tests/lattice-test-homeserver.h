@@ -478,6 +478,7 @@ th_server_new(
 	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/user/*", 200, "{\"filter_id\":\"f1\"}",
 	                             NULL, NULL);
 	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
+	mock_homeserver_add_response(th->mock, "DELETE", "/_matrix/client/v3/user/*", 200, "{}", NULL, NULL);
 	mock_homeserver_add_response(th->mock, "GET", "/_matrix/client/v3/profile/*", 200,
 	                             "{\"displayname\":\"Alice Liddell\"}", NULL, NULL);
 	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/profile/*", 200, "{}", NULL, NULL);

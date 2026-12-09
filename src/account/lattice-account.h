@@ -275,6 +275,20 @@ lattice_account_mark_read(
 );
 
 void
+lattice_account_set_room_tag(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	const gchar    *tag,
+	gboolean        add
+);
+
+void
+lattice_account_set_room_group_order(
+	LatticeAccount      *self,
+	const gchar * const *order
+);
+
+void
 lattice_account_set_typing(
 	LatticeAccount *self,
 	const gchar    *room_id,

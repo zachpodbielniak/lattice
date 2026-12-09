@@ -165,11 +165,11 @@ test_filters(void)
 	spy_init(&spy, G_LIST_MODEL(m));
 
 	/* spaces are not rooms in the default view */
-	assert_order(m, "!fav !dm !grp !inv !child");
+	assert_order(m, "!inv !fav !dm !grp !child");
 	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_DMS);
 	assert_order(m, "!dm");
 	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_GROUPS);
-	assert_order(m, "!fav !grp !inv !child");
+	assert_order(m, "!inv !fav !grp !child");
 	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_UNREAD);
 	assert_order(m, "!fav !dm");
 	lattice_room_list_model_set_filter(m, LATTICE_ROOM_FILTER_FAVOURITES);
@@ -197,7 +197,7 @@ test_filters(void)
 	assert_order(m, "");
 	lattice_room_list_model_set_filter_text(m, "");
 	g_assert_null(lattice_room_list_model_get_filter_text(m));
-	assert_order(m, "!fav !dm !grp !inv !child");
+	assert_order(m, "!inv !fav !dm !grp !child");
 	spy_check(&spy);
 
 	/* an update that moves a room out of the filter removes its row */

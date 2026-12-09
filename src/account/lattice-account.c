@@ -2856,6 +2856,48 @@ lattice_account_mark_read(
 }
 
 /**
+ * lattice_account_set_room_tag:
+ * @self: a #LatticeAccount
+ * @room_id: a room
+ * @tag: a tag (`m.favourite`, `m.lowpriority`, `u.*`)
+ * @add: %TRUE to add it, %FALSE to remove it
+ *
+ * Changes one of the room's tags (its group in the list) on the server.
+ * matrix-glib applies an accepted change at once; a refusal comes back
+ * as #LatticeAccount::action-failed.
+ */
+void
+lattice_account_set_room_tag(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	const gchar    *tag,
+	gboolean        add
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_set_room_tag(self->bridge, room_id, tag, add);
+}
+
+/**
+ * lattice_account_set_room_group_order:
+ * @self: a #LatticeAccount
+ * @order: (array zero-terminated=1): the order of the room list's groups
+ *
+ * Stores the order of the groups with the account (account data
+ * `org.lattice.room_groups`), so every device of it draws the same list.
+ * A refusal comes back as #LatticeAccount::action-failed.
+ */
+void
+lattice_account_set_room_group_order(
+	LatticeAccount      *self,
+	const gchar * const *order
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_set_group_order(self->bridge, order);
+}
+
+/**
  * lattice_account_set_typing:
  * @self: a #LatticeAccount
  * @room_id: a room

@@ -326,7 +326,7 @@ lattice_tui_rebind_rooms(
 		lattice_tui_open_room(self, NULL);
 	if (self->room_id == NULL && g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
 	{
-		self->room_sel = 0;
+		self->room_sel = lattice_tui_rooms_first_openable(self);
 		lattice_tui_rooms_open_selected(self);
 	}
 	lattice_tui_queue_redraw(self);
@@ -1426,10 +1426,10 @@ tui_run(
 	apply_theme(self);
 	theme_id = g_signal_connect(app, "notify::theme", G_CALLBACK(on_theme_notify), self);
 
-	/* with an account, open its first room */
+	/* with an account, open its first room (not an invitation) */
 	if (g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
 	{
-		self->room_sel = 0;
+		self->room_sel = lattice_tui_rooms_first_openable(self);
 		lattice_tui_rooms_open_selected(self);
 	}
 	if (!self->vi)

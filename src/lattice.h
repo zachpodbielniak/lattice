@@ -53,6 +53,7 @@
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-composer-completion.h"
 #include "model/lattice-draft-store.h"
+#include "model/lattice-room-group.h"
 #include "model/lattice-room-list-item.h"
 #include "model/lattice-room-list-model.h"
 #include "model/lattice-member.h"

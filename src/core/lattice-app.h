@@ -383,6 +383,44 @@ lattice_app_run_account_command_finish(
 	GError       **error
 );
 
+gchar *
+lattice_app_add_room_group(
+	LatticeApp   *self,
+	const gchar  *name,
+	GError      **error
+);
+
+gboolean
+lattice_app_set_room_group(
+	LatticeApp   *self,
+	const gchar  *room_id,
+	const gchar  *group_id,
+	GError      **error
+);
+
+gboolean
+lattice_app_move_room_group(
+	LatticeApp   *self,
+	const gchar  *group_id,
+	gint          delta,
+	GError      **error
+);
+
+gchar *
+lattice_app_rename_room_group(
+	LatticeApp   *self,
+	const gchar  *group_id,
+	const gchar  *name,
+	GError      **error
+);
+
+gboolean
+lattice_app_remove_room_group(
+	LatticeApp   *self,
+	const gchar  *group_id,
+	GError      **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_APP_H */

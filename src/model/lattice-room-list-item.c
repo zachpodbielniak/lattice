@@ -92,6 +92,7 @@ lattice_room_data_copy(
 	copy->topic = g_strdup(data->topic);
 	copy->last_message = g_strdup(data->last_message);
 	copy->spaces = g_strdupv(data->spaces);
+	copy->tags = g_strdupv(data->tags);
 	return copy;
 }
 
@@ -114,6 +115,7 @@ lattice_room_data_free(
 	g_free(data->topic);
 	g_free(data->last_message);
 	g_strfreev(data->spaces);
+	g_strfreev(data->tags);
 	g_free(data);
 }
 
@@ -235,6 +237,23 @@ lattice_room_data_set_spaces(
 	data->spaces = g_strdupv((gchar **)spaces);
 }
 
+/**
+ * lattice_room_data_set_tags:
+ * @data: room data
+ * @tags: (array zero-terminated=1) (nullable): the room's tags
+ *
+ * Sets the room's tags (`m.tag`), which decide its group in the list.
+ */
+void
+lattice_room_data_set_tags(
+	LatticeRoomData     *data,
+	const gchar * const *tags
+){
+	g_return_if_fail(data != NULL);
+	g_strfreev(data->tags);
+	data->tags = g_strdupv((gchar **)tags);
+}
+
 /* ── LatticeRoomListItem ─────────────────────────────────────────────── */
 
 /**
@@ -259,6 +278,7 @@ struct _LatticeRoomListItem
 	guint             highlight_count;
 	LatticeRoomFlags  flags;
 	GStrv             spaces;
+	GStrv             tags;
 	gchar            *search_key;
 	gchar            *sort_name;
 };
@@ -301,6 +321,7 @@ lattice_room_list_item_finalize(
 	g_free(self->topic);
 	g_free(self->last_message);
 	g_strfreev(self->spaces);
+	g_strfreev(self->tags);
 	g_free(self->search_key);
 	g_free(self->sort_name);
 	G_OBJECT_CLASS(lattice_room_list_item_parent_class)->finalize(object);
@@ -558,12 +579,14 @@ lattice_room_list_item_update(
 	self->unread_count = data->unread_count;
 	self->highlight_count = data->highlight_count;
 	self->flags = data->flags;
-	if (!strv_equal_nullable(self->spaces, data->spaces))
+	if (!strv_equal_nullable(self->spaces, data->spaces) || !strv_equal_nullable(self->tags, data->tags))
 		changed = TRUE;
 	if (!changed)
 		return FALSE;
 	g_strfreev(self->spaces);
 	self->spaces = g_strdupv(data->spaces);
+	g_strfreev(self->tags);
+	self->tags = g_strdupv(data->tags);
 
 	/* keys for sorting and filtering, case-folded once per update */
 	folded_name = g_utf8_casefold(self->name, -1);
@@ -773,6 +796,22 @@ lattice_room_list_item_get_spaces(
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
 	return (const gchar * const *)self->spaces;
+}
+
+/**
+ * lattice_room_list_item_get_tags:
+ * @self: a #LatticeRoomListItem
+ *
+ * Returns: (transfer none) (nullable) (array zero-terminated=1): the
+ *   room's tags (`m.tag`); its group is the model's
+ *   (lattice_room_list_model_get_group_id())
+ */
+const gchar * const *
+lattice_room_list_item_get_tags(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
+	return (const gchar * const *)self->tags;
 }
 
 /**

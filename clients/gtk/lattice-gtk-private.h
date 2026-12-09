@@ -94,6 +94,10 @@ struct _LatticeGtkBackend
 	GtkWidget           *room_stack;
 	GtkWidget           *room_search;
 	GtkListView         *room_view;
+	GListModel                *room_sections;   /* the rooms as a GtkSectionModel (group headers) */
+	gboolean                   rooms_at_top;    /* the list shows its top: rooms arriving keep it there */
+	gint64                     rooms_user_time; /* monotonic: the user's last scroll, key or pick in the list */
+	guint                      rooms_top_id;    /* idle putting the list back at its top */
 	GtkSingleSelection  *room_selection;
 	gulong               rooms_changed_id;
 	LatticeRoomListModel *rooms;       /* the one room_selection wraps */
@@ -465,6 +469,28 @@ lattice_gtk_sidebar_move(
 
 void
 lattice_gtk_sidebar_focus_search(
+	LatticeGtkBackend *self
+);
+
+GListModel *
+lattice_gtk_room_sections_new(
+	LatticeRoomListModel *rooms
+);
+
+GtkListItemFactory *
+lattice_gtk_room_groups_header_factory(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_groups_fill_room_menu(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *room_id
+);
+
+void
+lattice_gtk_sidebar_user_scrolled(
 	LatticeGtkBackend *self
 );
 

@@ -148,6 +148,13 @@ lattice_demo_source_mark_read(
 );
 
 void
+lattice_demo_source_set_room_tags(
+	LatticeDemoSource   *self,
+	const gchar         *room_id,
+	const gchar * const *tags
+);
+
+void
 lattice_demo_source_mark_thread_read(
 	LatticeDemoSource *self,
 	const gchar       *room_id,
