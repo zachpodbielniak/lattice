@@ -77,7 +77,7 @@ make GTK=0 TUI=0 lib # liblattice only, no toolkit at all
 make DEBUG=1         # build/debug/ with -O0 -g3 -DLATTICE_DEBUG
 #+end_src
 
-Output goes to =build/release/= (or =build/debug/=): =liblattice-1.0.a=, =liblattice-1.0.so.0.0.1= with its =.so.0= and =.so= links, =libmatrix-glib-1.0.so.0= (copied beside it), =lattice-1.0.pc=, =Lattice-1.0.gir=, =Lattice-1.0.typelib=, the =lattice= binary and =lattice-genconfig=. The binary and library find each other and matrix-glib through =$ORIGIN= rpaths, so =./build/release/lattice= runs from the tree without installing. See [[file:../development/building.org][building.org]] for every target and option.
+Output goes to =build/release/= (or =build/debug/=): =liblattice-1.0.a=, =liblattice-1.0.so.0.0.1= with its =.so.0= and =.so= links, =libmatrix-glib-1.0.so.0= (copied beside it), =lattice-1.0.pc=, =Lattice-1.0.gir=, =Lattice-1.0.typelib=, the =lattice= binary and =lattice-genconfig=. The =lattice= binary is self-contained: liblattice and everything built from =deps/= are linked in statically, only system libraries are shared, so =./build/release/lattice= runs from the tree, and a copy of it runs from anywhere (=cp build/release/lattice ~/bin/=). The shared libraries are for other programs and GI. See [[file:../development/building.org][building.org]] for every target and option.
 
 * Installing
 

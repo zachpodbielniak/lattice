@@ -12,7 +12,7 @@
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
 VERSION_MINOR = 23
-VERSION_MICRO = 0
+VERSION_MICRO = 1
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -270,6 +270,47 @@ LIB_SONAME   = $(LIB_BASENAME).so.$(VERSION_MAJOR)
 LIB_SHARED   = $(OUTDIR)/$(LIB_BASENAME).so.$(VERSION)
 PC_FILE      = $(OUTDIR)/lattice-$(API_VERSION).pc
 BIN_TARGET   = $(OUTDIR)/lattice
+
+# ── The binary is self-contained ───────────────────────────────────────
+#
+# `lattice` carries our own code and everything built from deps/: it is
+# linked from the static archives (liblattice, yaml-glib, matrix-glib and
+# its MatrixRTC library, orm-glib, the vodozemac shim, the Tallow
+# runtime), so a copy of build/release/lattice runs from anywhere (~/bin)
+# with nothing beside it.  Only system libraries stay shared.
+# liblattice.so and libmatrix-glib-1.0.so are still built and installed,
+# for other programs, GI and the tests; the binary needs neither.
+#
+# One copy of each library in the process, as the shared build had: the
+# archives replace the .so files, never sit beside them, so every GType
+# registers once.  A group, because the archives call each other both
+# ways (liblattice -> matrix-glib -> orm-glib, the shim -> matrix-glib's
+# callbacks).
+#
+# sqlcipher comes first among the system libraries: libsoup and GTK pull
+# in the plain libsqlite3, and whichever is loaded first binds the
+# sqlite3_* symbols.  With plain SQLite first, SQLCipher's allocator is
+# never initialised and opening the encrypted store crashes.
+#
+# suet resolves the Tallow runtime's functions with g_module_open(NULL):
+# with SUET=1 the binary exports its symbols (--export-dynamic) and
+# carries the whole runtime archive (TALLOW_LINK).  Suet plugins run with
+# GI restricted, so none can load liblattice.so as a second copy.
+ORM_GLIB_DIR       = $(DEPS_DIR)/orm-glib
+ORM_GLIB_API       = $(shell sed -n 's/^VERSION_MAJOR *:= *//p' $(ORM_GLIB_DIR)/config.mk 2>/dev/null).$(shell sed -n 's/^VERSION_MINOR *:= *//p' $(ORM_GLIB_DIR)/config.mk 2>/dev/null)
+ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
+MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
+MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
+MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/release/libmvz.a
+MVZ_NATIVE_LIBS    = -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
+MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
+BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
+BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
+                     -Wl,--start-group $(LIB_STATIC) $(YAML_GLIB_LIB) \
+                     $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
+                     $(TALLOW_LINK) -Wl,--end-group
+BIN_SYSTEM_LIBS   := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null) \
+                     $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null))
 GENCONFIG    = $(OUTDIR)/lattice-genconfig
 
 # ── Introspection ──────────────────────────────────────────────────────

@@ -268,7 +268,7 @@ $(YAML_GLIB_LIB): FORCE
 # With the RTC library only a prerequisite-only target, make kept the time
 # it saw before the sub-make, and a change to matrix-glib's RTC code alone
 # was neither copied here nor linked (an old call library ran).
-$(MATRIX_GLIB_SO) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_SO)) &: FORCE
+$(MATRIX_GLIB_SO) $(MATRIX_GLIB_A) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_SO) $(MATRIX_GLIB_RTC_A)) &: FORCE
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
 
 # The Tallow runtime and the suet VM archives (SUET=1 only), always built
@@ -328,14 +328,15 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 
 # ── the binary ─────────────────────────────────────────────────────────
 #
-# libmatrix-glib is a direct dependency right after liblattice so that its
-# SQLCipher is loaded (and binds the sqlite3_* symbols) before the plain
-# libsqlite3 that libsoup and GTK pull in: with the order reversed,
-# SQLCipher's own allocator is never initialised and opening the
-# encrypted store crashes.
-$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_SHARED) $(WEB_LINK)
-	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie -Wl,-rpath,'$$ORIGIN' \
-		-Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(CLIENT_LIBS)
+# Self-contained: our libraries and deps/ from their static archives, only
+# system libraries shared (config.mk, "The binary is self-contained").
+# No rpath: nothing of ours is looked up at run time.
+$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(MATRIX_GLIB_A) \
+               $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
+               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK)
+	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie \
+		$(BIN_STATIC_LIBS) $(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(CLIENT_LIBS) \
+		$(MVZ_NATIVE_LIBS) -lm
 
 # ── generated config files ─────────────────────────────────────────────
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \

@@ -89,6 +89,7 @@ enum
 	SIGNAL_DISCARD,
 	SIGNAL_ROOM_COMMAND,
 	SIGNAL_CHECK_TRUST,
+	SIGNAL_UNVERIFIED_ACCEPTED,
 	SIGNAL_POLL,
 	SIGNAL_LOCATION,
 	N_SIGNALS
@@ -409,6 +410,20 @@ lattice_chat_controller_class_init(
 	 */
 	signals[SIGNAL_CHECK_TRUST] = g_signal_new("check-trust", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                           NULL, NULL, NULL, G_TYPE_NONE, 0);
+
+	/**
+	 * LatticeChatController::unverified-accepted:
+	 * @self: the controller
+	 * @key: the accepted sessions, as the sync bridge described them to
+	 *   lattice_chat_controller_set_unverified()
+	 *
+	 * The user chose "send anyway" (lattice_chat_controller_accept_unverified()):
+	 * the sync bridge remembers these sessions for the account, so they
+	 * do not ask again after a restart.  A session not in @key still asks.
+	 */
+	signals[SIGNAL_UNVERIFIED_ACCEPTED] = g_signal_new("unverified-accepted", G_TYPE_FROM_CLASS(klass),
+	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+	                                                   G_TYPE_STRING);
 
 	/**
 	 * LatticeChatController::poll:
@@ -2223,8 +2238,10 @@ lattice_chat_controller_get_unverified(
  * @self: a #LatticeChatController
  *
  * The user chose "send anyway": the room's current unverified sessions
- * are accepted for this controller's lifetime.  A session that appears
- * later asks again.  Send the message again afterwards.
+ * are accepted, here at once and, through ::unverified-accepted, by the
+ * sync bridge for the account (they do not ask again after a restart).
+ * A session that appears later asks again.  Send the message again
+ * afterwards.
  */
 void
 lattice_chat_controller_accept_unverified(
@@ -2235,6 +2252,7 @@ lattice_chat_controller_accept_unverified(
 		return;
 	g_free(self->accepted_key);
 	self->accepted_key = g_strdup(self->unverified_key);
+	g_signal_emit(self, signals[SIGNAL_UNVERIFIED_ACCEPTED], 0, self->accepted_key);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_UNVERIFIED]);
 }
 

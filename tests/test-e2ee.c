@@ -355,6 +355,81 @@ test_lifecycle(void)
 
 /* ── sending, receiving, policy and the gate ─────────────────────────── */
 
+/* Signs @p's account in again from its data directory, as a restart does. */
+static void
+party_restart(
+	Party         *p,
+	LatticeConfig *config
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+
+	lattice_account_manager_stop_all(p->manager);
+	g_clear_object(&p->account);
+	g_clear_object(&p->manager);
+	p->manager = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(p->manager, p->dir);
+	g_assert_true(lattice_account_manager_set_secret_store(p->manager, p->secrets, &error));
+	lattice_account_manager_set_secret_prompt(p->manager, LATTICE_SECRET_PROMPT(p->prompt));
+	lattice_account_manager_load_async(p->manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(p->manager, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	p->account = g_object_ref(lattice_account_manager_get_active(p->manager));
+	p->security = lattice_account_get_security(p->account);
+}
+
+/*
+ * "Send anyway" is remembered for the account: after a restart the same
+ * sessions do not ask again.  (A session is remembered by user, device
+ * and ed25519 key, so any other session still asks.)
+ */
+static void
+test_send_anyway_remembered(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(LatticeChatController) after = NULL;
+	g_autoptr(GError) error = NULL;
+	Party *alice;
+	Party *bob;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+
+	/* asked once, accepted */
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_false(lattice_chat_controller_send_text(controller, "first", NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_true(lattice_chat_controller_send_text(controller, "first", NULL, &error));
+	g_assert_no_error(error);
+	g_clear_object(&controller);
+
+	/* a restart: the same sessions send without asking */
+	party_restart(alice, config);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	after = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(after, "after a restart", NULL, &error));
+	g_assert_no_error(error);
+	g_assert_null(lattice_chat_controller_get_unverified(after));
+
+	g_clear_object(&after);
+	party_free(bob);
+	party_free(alice);
+	e2_server_free(server);
+}
+
 static void
 test_send_receive_policy(void)
 {
@@ -1880,6 +1955,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/e2ee/lifecycle", test_lifecycle);
 	g_test_add_func("/e2ee/send-receive-policy", test_send_receive_policy);
+	g_test_add_func("/e2ee/send-anyway-remembered", test_send_anyway_remembered);
 	g_test_add_func("/e2ee/manual-trust", test_manual_trust);
 	g_test_add_func("/e2ee/late-key-rerender", test_late_key_rerender);
 	g_test_add_func("/e2ee/sas", test_sas);

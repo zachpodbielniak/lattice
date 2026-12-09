@@ -88,10 +88,10 @@ Under =build/release/= (or =build/debug/=):
 |------+------|
 | =liblattice-1.0.a= | static library |
 | =liblattice-1.0.so.0.0.1=, =liblattice-1.0.so.0=, =liblattice-1.0.so= | shared library (soname =liblattice-1.0.so.0=, =-rpath '$ORIGIN'=) |
-| =libmatrix-glib-1.0.so.0= | copied from =deps/matrix-glib/build/release/= so =$ORIGIN= finds it |
+| =libmatrix-glib-1.0.so.0= | copied from =deps/matrix-glib/build/release/= so =$ORIGIN= finds it (for liblattice; the binary does not need it) |
 | =lattice-1.0.pc= | pkg-config file from =lattice.pc.in= |
 | =Lattice-1.0.gir=, =Lattice-1.0.typelib= | introspection data (=GIR=1=) |
-| =lattice= | the binary (=-rpath '$ORIGIN'=) |
+| =lattice= | the binary: self-contained (liblattice and deps/ statically linked, only system libraries shared, no rpath) |
 | =lattice-genconfig= | build tool for =make config-files= |
 | =lattice-version-generated.h= | version macros from =config.mk= and the git SHA |
 | =lattice-default-config.h= | =data/default-config.yaml= as a C string |

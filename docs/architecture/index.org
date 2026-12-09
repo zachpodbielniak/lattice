@@ -157,7 +157,7 @@ The account layer (=src/account/=) and the bridge are described in [[file:../acc
 * Dependency graph
 
 #+begin_example
-lattice (binary) ── liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.0 (shared, $ORIGIN)
+liblattice-1.0.so ──┬── libmatrix-glib-1.0.so.0 (shared, $ORIGIN)
         │                               │        ├── orm-glib (static inside matrix-glib; built from lattice's deps/orm-glib)
         │                               │        └── vodozemac shim (static inside matrix-glib)
         │                               ├── libyaml-glib-1.0.a (static, --exclude-libs: private)
@@ -174,6 +174,8 @@ deps/tallow ── built for the Tallow plugin runtime (suet), SUET=1
 ** Why matrix-glib is a shared library
 
 GObject types are registered by name in a per-process table. If matrix-glib were linked statically into liblattice and a program also loaded matrix-glib itself (directly, or through another library, or through GI), =MatrixOlmAccount= and friends would be registered twice and the second registration fails. Keeping matrix-glib a shared library (=libmatrix-glib-1.0.so.0=, linked with =-l:libmatrix-glib-1.0.so.0=, copied next to liblattice and found through =-rpath '$ORIGIN'=) means one copy of every Matrix type per process. It is installed beside liblattice by =make install=.
+
+The =lattice= binary is different: it is self-contained. It links our code and everything built from =deps/= from their static archives (=liblattice-1.0.a=, yaml-glib, =libmatrix-glib-1.0.a= and its MatrixRTC archive, orm-glib, the vodozemac shim, the Tallow runtime), in one =--start-group= since they call each other both ways, so a copy of =build/release/lattice= runs from anywhere (=~/bin=) with nothing beside it; only system libraries stay shared. The archives replace the shared libraries rather than sitting beside them, so the process still holds one copy of every GType, and suet plugins run with GI restricted, so none can pull =liblattice-1.0.so= in as a second copy. SQLCipher comes first among the system libraries, so it binds the =sqlite3_*= symbols before the plain libsqlite3 that libsoup and GTK bring. With =SUET=1= the binary exports its symbols (=--export-dynamic=), because suet finds the Tallow runtime's functions with =g_module_open(NULL)=. =config.mk= ("The binary is self-contained") has the details.
 
 For the same reason there is exactly one orm-glib: matrix-glib is built with =ORM_GLIB_DIR= pointing at lattice's =deps/orm-glib= (and =GIR=0=; lattice publishes only =Lattice-1.0=).
 

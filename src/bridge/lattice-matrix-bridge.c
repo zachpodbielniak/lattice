@@ -125,6 +125,7 @@ struct _LatticeMatrixBridge
 	gulong                config_id;
 	LatticeSecurityCenter *security;       /* ref */
 	GHashTable           *trust_cache;     /* user id -> LatticeTrustLevel + 1 */
+	GHashTable           *accepted;        /* "user|device|ed25519" sessions "send anyway" took, or NULL until read */
 	gulong                devices_id;
 	gulong                identity_id;
 	MatrixSyncProvider   *provider;        /* ref: whose ::synced we follow */
@@ -144,6 +145,7 @@ static void maybe_preview(RoomBridge *rb, const LatticeEventData *data);
 static void on_controller_gone(gpointer data, GObject *where);
 static LatticeTrustLevel user_trust(LatticeMatrixBridge *self, const gchar *user_id);
 static LatticeTrustLevel room_trust(RoomBridge *rb);
+static GHashTable *accepted_sessions(LatticeMatrixBridge *self);
 static void on_check_trust(LatticeChatController *controller, gpointer user_data);
 static void on_outgoing(LatticeChatController *controller, LatticeEventData *data, const gchar *local_path,
                         gpointer user_data);
@@ -1545,14 +1547,21 @@ unverified_sessions(
 		for (j = 0; devices != NULL && j < g_list_model_get_n_items(devices); j++)
 		{
 			g_autoptr(MatrixDevice) device = g_list_model_get_item(devices, j);
+			g_autofree gchar *session = NULL;
 
 			if (matrix_device_is_verified(device) || matrix_device_is_blocked(device))
 				continue;
 			if (g_strcmp0(ids->pdata[i], own_user_id(self)) == 0 &&
 			    g_strcmp0(matrix_device_get_device_id(device), matrix_crypto_machine_get_device_id(machine)) == 0)
 				continue;
-			g_ptr_array_add(parts, g_strconcat((const gchar *)ids->pdata[i], "|",
-			                                   matrix_device_get_device_id(device), NULL));
+			/* the session by its key too: a device id that comes back
+			 * with another key is another session, and asks again */
+			session = g_strconcat((const gchar *)ids->pdata[i], "|", matrix_device_get_device_id(device), "|",
+			                      matrix_device_get_ed25519_key(device) != NULL
+			                      ? matrix_device_get_ed25519_key(device) : "", NULL);
+			if (g_hash_table_contains(accepted_sessions(self), session))
+				continue;
+			g_ptr_array_add(parts, g_steal_pointer(&session));
 			mine++;
 		}
 		if (mine == 0)
@@ -1579,6 +1588,106 @@ unverified_sessions(
 	                               ? "%u session in this room is not verified: %s. Send anyway, or verify first?"
 	                               : "%u sessions in this room are not verified: %s. Send anyway, or verify first?",
 	                               sessions, who->str);
+}
+
+/* The account's store key for the sessions "send anyway" accepted. */
+#define ACCEPTED_SESSIONS_KEY "lattice.accepted_sessions"
+#define MAX_ACCEPTED_SESSIONS (10000)
+
+/*
+ * accepted_sessions:
+ *
+ * The sessions the user accepted with "send anyway", "user|device|ed25519"
+ * strings, read once from the account's store (encrypted at rest, beside
+ * the rest of the account's state).  A file of our own would let anyone
+ * who can write to it silence the warning; the store is the account's.
+ * Without a store (a test client), memory only.
+ *
+ * Returns: (transfer none): the set
+ */
+static GHashTable *
+accepted_sessions(
+	LatticeMatrixBridge *self
+){
+	MatrixStore *store;
+	g_autofree gchar *json = NULL;
+	g_autoptr(JsonNode) root = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	if (self->accepted != NULL)
+		return self->accepted;
+	self->accepted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
+	if (store == NULL)
+		return self->accepted;
+	json = matrix_store_get_value(store, ACCEPTED_SESSIONS_KEY, &error);
+	if (json == NULL)
+	{
+		if (error != NULL)
+			g_warning("Could not read the accepted sessions: %s", error->message);
+		return self->accepted;
+	}
+	root = json_from_string(json, NULL);
+	if (root == NULL || !JSON_NODE_HOLDS_ARRAY(root))
+		return self->accepted;
+	for (i = 0; i < json_array_get_length(json_node_get_array(root)) && i < MAX_ACCEPTED_SESSIONS; i++)
+	{
+		JsonNode *item = json_array_get_element(json_node_get_array(root), i);
+		const gchar *session = JSON_NODE_HOLDS_VALUE(item) ? json_node_get_string(item) : NULL;
+
+		/* "user|device|key", no separators inside the parts */
+		if (session != NULL && strlen(session) < 1024 && g_utf8_validate(session, -1, NULL) &&
+		    strchr(session, ',') == NULL)
+			g_hash_table_add(self->accepted, g_strdup(session));
+	}
+	return self->accepted;
+}
+
+/*
+ * on_unverified_accepted:
+ *
+ * LatticeChatController::unverified-accepted: the sessions in @key (the
+ * "," joined list unverified_sessions() made) no longer ask, now and
+ * after a restart.  Stored at once.
+ */
+static void
+on_unverified_accepted(
+	LatticeChatController *controller,
+	const gchar           *key,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+	GHashTable *set = accepted_sessions(self);
+	g_auto(GStrv) sessions = NULL;
+	g_autoptr(JsonArray) array = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autofree gchar *json = NULL;
+	g_autoptr(GError) error = NULL;
+	GHashTableIter iter;
+	gpointer session;
+	MatrixStore *store;
+	guint i;
+
+	(void)controller;
+	if (key == NULL || *key == '\0')
+		return;
+	sessions = g_strsplit(key, ",", -1);
+	for (i = 0; sessions[i] != NULL; i++)
+		if (*sessions[i] != '\0' && g_hash_table_size(set) < MAX_ACCEPTED_SESSIONS)
+			g_hash_table_add(set, g_strdup(sessions[i]));
+	store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
+	if (store == NULL)
+		return;
+	array = json_array_new();
+	g_hash_table_iter_init(&iter, set);
+	while (g_hash_table_iter_next(&iter, &session, NULL))
+		json_array_add_string_element(array, session);
+	node = json_node_new(JSON_NODE_ARRAY);
+	json_node_set_array(node, array);
+	json = json_to_string(node, FALSE);
+	if (!matrix_store_set_value(store, ACCEPTED_SESSIONS_KEY, json, &error))
+		g_warning("Could not store the accepted sessions: %s", error != NULL ? error->message : "unknown error");
 }
 
 /* LatticeChatController::check-trust: refresh the gate for its room. */
@@ -2302,6 +2411,7 @@ lattice_matrix_bridge_finalize(
 	g_hash_table_unref(self->preview_waiting);
 	g_ptr_array_unref(self->controllers);
 	g_hash_table_unref(self->trust_cache);
+	g_clear_pointer(&self->accepted, g_hash_table_unref);
 	g_free(self->sending_txn);
 	g_clear_object(&self->provider);
 	g_clear_object(&self->rooms);
@@ -2615,6 +2725,7 @@ lattice_matrix_bridge_attach_controller(
 	g_signal_connect(controller, "discard", G_CALLBACK(on_discard), self);
 	g_signal_connect(controller, "room-command", G_CALLBACK(on_room_command), self);
 	g_signal_connect(controller, "check-trust", G_CALLBACK(on_check_trust), self);
+	g_signal_connect(controller, "unverified-accepted", G_CALLBACK(on_unverified_accepted), self);
 	g_signal_connect(controller, "poll", G_CALLBACK(on_poll_action), self);
 	g_signal_connect(controller, "location", G_CALLBACK(on_location_action), self);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
