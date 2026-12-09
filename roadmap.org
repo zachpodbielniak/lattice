@@ -156,7 +156,7 @@ Library side done; the frontend presentations remain.
 - [X] Switching a running call's microphone and camera (matrix-glib 0.10.0 swaps the source in the live track: same track and key, nothing renegotiated).
 - [X] A call against a real LiveKit SFU and Element Call: lattice ↔ Element Call v0.30.1 over LiveKit v1.13.11, frame-encrypted audio and video in both directions (=docs/calls/index.org=, "Interoperability"); media keys follow =security.share_keys_with= (matrix-glib v0.10.2); remote tracks no longer stop the subscriber transport (matrix-glib v0.10.3); screen sharing both ways, the publisher offer's SSRCs, NACK and keyframe requests (matrix-glib v0.10.4).
 - [X] Receiver bandwidth estimation for LiveKit: =goog-remb= answered and a loss-based REMB sent with every RTCP (matrix-glib v0.10.5); LiveKit then reports the allocation for us as optimal.
-- [ ] Element Call → lattice with a camera and a screen share at once: the video waits for a keyframe that LiveKit reports forwarding and does not start; and in some joins Element Call's media key never arrives (=docs/calls/index.org=, "Limitations").
+- [X] Element Call → lattice with a camera and a screen share at once (matrix-glib v0.10.6): PLIs that LiveKit acts on (GStreamer sent FIR or nothing), NACK answered on the receive side, and the media key exchange listening from the membership on (a key that came before the SFU token was dropped); six joins in a row played both, with the key each time.
 
 * DONE The web frontend
 
