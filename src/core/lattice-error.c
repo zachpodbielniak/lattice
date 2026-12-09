@@ -23,6 +23,7 @@ static const GEnumValue error_values[] = {
 	{ LATTICE_ERROR_NEEDS_CONFIRMATION, "LATTICE_ERROR_NEEDS_CONFIRMATION", "needs-confirmation" },
 	{ LATTICE_ERROR_TOO_LARGE, "LATTICE_ERROR_TOO_LARGE", "too-large" },
 	{ LATTICE_ERROR_QUERY, "LATTICE_ERROR_QUERY", "query" },
+	{ LATTICE_ERROR_NO_MEDIA, "LATTICE_ERROR_NO_MEDIA", "no-media" },
 	{ 0, NULL, NULL }
 };
 

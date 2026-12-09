@@ -322,6 +322,13 @@ test_resolve(void)
 	g_assert_cmpstr(r.error->message, ==, "[youtube] abc: Video unavailable");
 	g_clear_error(&r.error);
 
+	/* a post with no video is not a failure: nothing to play */
+	resolve(app, "https://x.com/someone/status/novideo", &r);
+	g_assert_null(r.info);
+	g_assert_error(r.error, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA);
+	g_assert_cmpstr(r.error->message, ==, "this post has no video");
+	g_clear_error(&r.error);
+
 	/* not installed */
 	g_assert_true(lattice_config_set_string(config, "media.video.ytdlp", "/nonexistent/yt-dlp", &error));
 	resolve(app, "https://youtube.com/watch?v=other", &r);

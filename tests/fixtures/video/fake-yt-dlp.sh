@@ -6,7 +6,8 @@
 #
 # Usage: fake-yt-dlp.sh FIXTURE-DIR [yt-dlp arguments...]
 # Checks what lattice passes (--ignore-config, the URL last after "--"),
-# then answers by the URL: ...fail -> an error, ...slow -> never, else
+# then answers by the URL: ...fail -> an error, ...novideo -> a post
+# without a video, ...slow -> never, else
 # FIXTURE-DIR/youtube.json.
 
 fake_main () {
@@ -33,6 +34,10 @@ fake_main () {
 		*fail*)
 			echo 'WARNING: something' >&2
 			echo 'ERROR: [youtube] abc: Video unavailable' >&2
+			exit 1
+			;;
+		*novideo*)
+			echo "ERROR: [twitter] 123: No video could be found in this tweet" >&2
 			exit 1
 			;;
 		*slow*)

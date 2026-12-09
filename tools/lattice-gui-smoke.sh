@@ -492,21 +492,26 @@ EDITOR
 	grep -E '^gui-smoke: (panes|after closing)' "${tiles_log}"
 
 	# a video link in the chat: the demo's test stream plays inline and its
-	# frames reach the picture (yt-dlp is not run in the demo)
+	# frames reach the picture (yt-dlp is not run in the demo); a second
+	# later another quality is picked in the bar, which keeps playing
+	# without the bar being rebuilt (rebuilding it from inside its own
+	# drop-down's click destroyed the popover under GTK: a crash)
 	local video_log="${build}/gui-smoke-video.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_VIDEO=1 \
+		LATTICE_GUI_SMOKE_VIDEO_QUALITY=1 LATTICE_SCREENSHOT_WAIT_MS=4000 \
 		LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo' \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-video.png")" \
 		"${build}/lattice" --demo --backend gtk > "${video_log}" 2>&1 || { tail -20 "${video_log}" >&2; exit 1; }
-	if ! grep -q '^gui-smoke: at the screenshot, videos 1, playing 1, frames yes$' "${video_log}"
+	if ! grep -q '^gui-smoke: quality picked: 360p$' "${video_log}" ||
+		! grep -q '^gui-smoke: at the screenshot, videos 1, playing 1, frames yes, bar kept yes$' "${video_log}"
 	then
 		grep '^gui-smoke:' "${video_log}" >&2
 		echo 'gui-smoke: a video link does not play in the chat' >&2
 		exit 1
 	fi
-	grep '^gui-smoke: at the screenshot' "${video_log}"
+	grep -E '^gui-smoke: (quality picked|at the screenshot)' "${video_log}"
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 

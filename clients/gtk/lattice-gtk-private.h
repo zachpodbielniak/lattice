@@ -1033,6 +1033,11 @@ lattice_gtk_video_play_first(
 );
 
 gchar *
+lattice_gtk_video_switch_quality(
+	LatticeGtkBackend *self
+);
+
+gchar *
 lattice_gtk_video_describe(
 	LatticeGtkBackend *self
 );

@@ -1321,8 +1321,15 @@ on_communicated(
 	if (!g_subprocess_get_successful(G_SUBPROCESS(source)) || out == NULL || g_bytes_get_size(out) == 0)
 	{
 		g_autofree gchar *why = ytdlp_error(err);
+		g_autofree gchar *folded = g_utf8_casefold(why, -1);
 
-		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", why);
+		/* a post on a video site that is only text or pictures (most of
+		 * X): not a failure, just nothing to play */
+		if (strstr(folded, "no video") != NULL || strstr(folded, "no media") != NULL ||
+		    strstr(folded, "does not contain a video") != NULL)
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA, "this post has no video");
+		else
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", why);
 		return;
 	}
 	if (g_bytes_get_size(out) > LATTICE_VIDEO_MAX_JSON_BYTES)
@@ -1450,6 +1457,10 @@ lattice_video_resolve_async(
  * lattice_video_resolve_finish:
  * @result: the #GAsyncResult
  * @error: return location for a #GError
+ *
+ * %LATTICE_ERROR_NO_MEDIA ("this post has no video") when the page is
+ * on a video site but carries no video (a text post on X); anything else
+ * that goes wrong is %LATTICE_ERROR_FAILED with yt-dlp's reason.
  *
  * Returns: (transfer full) (nullable): the description
  */

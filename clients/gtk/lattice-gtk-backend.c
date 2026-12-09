@@ -1221,6 +1221,22 @@ screenshot_scroll_top(
  * the layout has been allocated.
  */
 /* the screenshot of a video playing in the chat: the first card plays */
+/* a second later: another quality, picked in the bar */
+static gboolean
+screenshot_video_quality(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *picked = lattice_gtk_video_switch_quality(self);
+	static guint tries;
+
+	/* not playing yet (a real link is still being looked up): again */
+	if (picked == NULL && ++tries < 60)
+		return G_SOURCE_CONTINUE;
+	g_print("gui-smoke: quality picked: %s\n", picked != NULL ? picked : "(none)");
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean
 screenshot_video(
 	gpointer user_data
@@ -1231,6 +1247,8 @@ screenshot_video(
 	lattice_gtk_video_play_first(self);
 	state = lattice_gtk_video_describe(self);
 	g_print("gui-smoke: %s\n", state);
+	if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_QUALITY") != NULL)
+		g_timeout_add(500, screenshot_video_quality, self);
 	return G_SOURCE_REMOVE;
 }
 

@@ -46,6 +46,8 @@ G_BEGIN_DECLS
  *   for uploads (refused before anything is uploaded)
  * @LATTICE_ERROR_QUERY: a search query is not valid LQL, or failed while
  *   running (a limit, a timeout); the message points at the place
+ * @LATTICE_ERROR_NO_MEDIA: a page holds nothing to play (a post on a
+ *   video site that is only text or pictures)
  *
  * Error codes for %LATTICE_ERROR.  New codes are only ever appended.
  */
@@ -64,7 +66,8 @@ typedef enum
 	LATTICE_ERROR_INVALID,
 	LATTICE_ERROR_NEEDS_CONFIRMATION,
 	LATTICE_ERROR_TOO_LARGE,
-	LATTICE_ERROR_QUERY
+	LATTICE_ERROR_QUERY,
+	LATTICE_ERROR_NO_MEDIA
 } LatticeError;
 
 GQuark

@@ -1017,20 +1017,23 @@ on_built(
  */
 static Playback *
 playback_new(
-	VideoSession       *session,
-	LatticeVideoFormat *format,
-	gdouble             volume,
-	gboolean            muted,
-	const gchar        *proxy,
-	gint64              start,
-	gboolean            play
+	VideoSession          *session,
+	LatticeVideoPaintable *paintable,
+	LatticeVideoFormat    *format,
+	gdouble                volume,
+	gboolean               muted,
+	const gchar           *proxy,
+	gint64                 start,
+	gboolean               play
 ){
 	Playback *pb = g_new0(Playback, 1);
 
 	g_atomic_ref_count_init(&pb->ref);
 	g_mutex_init(&pb->lock);
 	pb->session = session;
-	pb->paintable = g_object_new(LATTICE_TYPE_VIDEO_PAINTABLE, NULL);
+	/* the session's picture: a new quality draws where the old one did,
+	 * so no widget is rebuilt (and the last frame stays until the next) */
+	pb->paintable = g_object_ref(paintable);
 	pb->levels = g_hash_table_new_full(g_direct_hash, g_direct_equal, gst_object_unref, NULL);
 	pb->cancel = g_cancellable_new();
 	pb->video_uri = g_strdup(lattice_video_format_get_video_uri(format));
@@ -1127,7 +1130,8 @@ typedef enum
 	SESSION_IDLE,
 	SESSION_RESOLVING,
 	SESSION_READY,
-	SESSION_FAILED
+	SESSION_FAILED,
+	SESSION_NO_VIDEO    /* the post has none (a text post on X) */
 } SessionState;
 
 typedef enum
@@ -1148,6 +1152,7 @@ struct _VideoSession
 	gboolean            encrypted_room;
 	SessionState        state;
 	LatticeVideoInfo   *info;
+	LatticeVideoPaintable *paintable; /* the picture every playback draws into */
 	LatticeVideoFormat *format;
 	gchar              *error;
 	GdkTexture         *thumbnail;
@@ -1213,6 +1218,7 @@ session_unref(
 	g_clear_object(&s->format);
 	g_free(s->error);
 	g_clear_object(&s->thumbnail);
+	g_clear_object(&s->paintable);
 	g_ptr_array_unref(s->controls);
 	g_free(s);
 }
@@ -1254,6 +1260,7 @@ session_for(
 	s->site = lattice_video_link_site_name(url);
 	s->encrypted_room = encrypted;
 	s->controls = g_ptr_array_new();
+	s->paintable = g_object_new(LATTICE_TYPE_VIDEO_PAINTABLE, NULL);
 	g_hash_table_insert(self->video_sessions, s->key, s);
 	return s;
 }
@@ -1364,13 +1371,16 @@ start_playback(
 #ifdef LATTICE_HAVE_GST
 	g_autofree gchar *proxy = lattice_config_get_string(session_config(s), "matrix.proxy");
 	gdouble volume = lattice_config_get_int(session_config(s), "media.video.volume") / 100.0;
+	gboolean muted = FALSE;
 
 	if (s->playback != NULL)
 	{
+		volume = s->playback->volume;
+		muted = s->playback->muted;
 		playback_stop(s->playback);
 		playback_unref(s->playback);
 	}
-	s->playback = playback_new(s, s->format, volume, FALSE, proxy, start, TRUE);
+	s->playback = playback_new(s, s->paintable, s->format, volume, muted, proxy, start, TRUE);
 #else
 	(void)start;
 	g_free(s->error);
@@ -1383,7 +1393,7 @@ static GdkPaintable *
 session_paintable(
 	VideoSession *s
 ){
-	return s->playback != NULL ? GDK_PAINTABLE(s->playback->paintable) : NULL;
+	return GDK_PAINTABLE(s->paintable);
 }
 
 /* the window it plays in on its own */
@@ -1652,7 +1662,12 @@ on_resolved(
 	g_clear_object(&s->cancellable);
 	if (info == NULL)
 	{
-		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NO_MEDIA))
+		{
+			s->state = SESSION_NO_VIDEO;
+			card_fill(s);
+		}
+		else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		{
 			s->state = SESSION_FAILED;
 			g_free(s->error);
@@ -1895,24 +1910,80 @@ on_quality_selected(
 	if (s->playback != NULL && !playing)
 		s->playback->playing = FALSE;
 #endif
-	/* every picture shows the new stream */
-	if (s->popout != NULL)
-	{
-		GtkWidget *w = g_steal_pointer(&s->popout);
+	/* nothing is rebuilt: this runs inside the drop-down's own click
+	 * (its popover still handling the event), and every picture already
+	 * shows the session's paintable, which the new stream draws into */
+	session_changed(s);
+}
 
-		gtk_window_destroy(GTK_WINDOW(w));
-		show_in(s, WHERE_POPOUT);
-	}
-	else if (s->fullscreen != NULL)
-	{
-		GtkWidget *w = g_steal_pointer(&s->fullscreen);
+/*
+ * Later:
+ * A change of where the video plays (or its stop) asked for from inside
+ * an event of a widget it destroys (a bar button, a key or a double
+ * click in the fullscreen or pop-out window): run once the event is
+ * handled, never under it.
+ */
+typedef enum
+{
+	LATER_SHOW,
+	LATER_LEAVE_FULLSCREEN,
+	LATER_STOP
+} LaterKind;
 
-		s->where = s->before_fullscreen;
-		gtk_window_destroy(GTK_WINDOW(w));
-		show_in(s, WHERE_FULLSCREEN);
+typedef struct
+{
+	VideoSession *session;
+	LaterKind     kind;
+	Where         where;
+} Later;
+
+static void session_stop(VideoSession *s);
+static void leave_fullscreen(VideoSession *s);
+
+static void
+later_free(
+	gpointer data
+){
+	Later *l = data;
+
+	session_unref(l->session);
+	g_free(l);
+}
+
+static gboolean
+later_run(
+	gpointer data
+){
+	Later *l = data;
+
+	switch (l->kind)
+	{
+	case LATER_SHOW:
+		show_in(l->session, l->where);
+		break;
+	case LATER_LEAVE_FULLSCREEN:
+		if (l->session->fullscreen != NULL)
+			leave_fullscreen(l->session);
+		break;
+	case LATER_STOP:
+		session_stop(l->session);
+		break;
 	}
-	else
-		card_fill(s);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+later(
+	VideoSession *s,
+	LaterKind     kind,
+	Where         where
+){
+	Later *l = g_new0(Later, 1);
+
+	l->session = session_ref(s);
+	l->kind = kind;
+	l->where = where;
+	g_idle_add_full(G_PRIORITY_HIGH_IDLE, later_run, l, later_free);
 }
 
 static void
@@ -1923,7 +1994,7 @@ on_popout_clicked(
 	Controls *c = user_data;
 
 	(void)button;
-	show_in(c->session, c->session->where == WHERE_POPOUT ? WHERE_INLINE : WHERE_POPOUT);
+	later(c->session, LATER_SHOW, c->session->where == WHERE_POPOUT ? WHERE_INLINE : WHERE_POPOUT);
 }
 
 static void
@@ -1932,7 +2003,7 @@ on_fullscreen_clicked(
 	gpointer   user_data
 ){
 	(void)button;
-	show_in(((Controls *)user_data)->session, WHERE_FULLSCREEN);
+	later(((Controls *)user_data)->session, LATER_SHOW, WHERE_FULLSCREEN);
 }
 
 static void
@@ -1950,7 +2021,7 @@ on_stop_clicked(
 	gpointer   user_data
 ){
 	(void)button;
-	session_stop(((Controls *)user_data)->session);
+	later(((Controls *)user_data)->session, LATER_STOP, WHERE_NONE);
 }
 
 static GtkWidget *
@@ -2095,13 +2166,13 @@ on_video_key(
 	case GDK_KEY_Escape:
 		if (s->fullscreen != NULL)
 		{
-			leave_fullscreen(s);
+			later(s, LATER_LEAVE_FULLSCREEN, WHERE_NONE);
 			return TRUE;
 		}
 		return FALSE;
 	case GDK_KEY_f:
 	case GDK_KEY_F:
-		show_in(s, WHERE_FULLSCREEN);
+		later(s, LATER_SHOW, WHERE_FULLSCREEN);
 		return TRUE;
 	case GDK_KEY_o:
 	case GDK_KEY_O:
@@ -2150,7 +2221,7 @@ on_picture_pressed(
 	(void)x;
 	(void)y;
 	if (n == 2)
-		show_in(s, WHERE_FULLSCREEN);
+		later(s, LATER_SHOW, WHERE_FULLSCREEN);
 #ifdef LATTICE_HAVE_GST
 	else if (n == 1 && s->playback != NULL)
 		playback_set_playing(s->playback, !s->playback->playing);
@@ -2233,6 +2304,8 @@ card_heading(
 	}
 	else if (s->state == SESSION_FAILED)
 		line = g_strdup(s->error != NULL ? s->error : "it could not be played");
+	else if (s->state == SESSION_NO_VIDEO)
+		line = g_strdup("No video in this post");
 	else
 		line = g_strdup(s->url);
 	if (line != NULL && *line != '\0')
@@ -2266,6 +2339,9 @@ card_fill(
 	while ((child = gtk_widget_get_first_child(card)) != NULL)
 		gtk_box_remove(GTK_BOX(card), child);
 	gtk_box_append(GTK_BOX(card), card_heading(s));
+	/* nothing to play: the heading says so, no player under it */
+	if (s->state == SESSION_NO_VIDEO)
+		return;
 
 	/* playing here: the picture and the bar */
 	if (s->playback != NULL && s->where == WHERE_INLINE)
@@ -2449,6 +2525,52 @@ lattice_gtk_video_play_first(
 	return FALSE;
 }
 
+/* make gui-smoke: the drop-down a quality was picked from */
+static GtkWidget *smoke_quality_dropdown;
+
+/*
+ * lattice_gtk_video_switch_quality:
+ *
+ * For make gui-smoke: picks another quality in the first playing video's
+ * bar, through its drop-down (the path a click takes).
+ *
+ * Returns: (transfer full): what was picked, or %NULL
+ */
+gchar *
+lattice_gtk_video_switch_quality(
+	LatticeGtkBackend *self
+){
+	GHashTableIter it;
+	gpointer value;
+
+	if (self->video_sessions == NULL)
+		return NULL;
+	g_hash_table_iter_init(&it, self->video_sessions);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		VideoSession *s = value;
+		Controls *c;
+		guint now;
+		guint to;
+		g_autoptr(LatticeVideoFormat) format = NULL;
+
+		/* only once it plays (a real link is looked up first) */
+		if (s->playback == NULL || s->info == NULL || s->controls->len == 0 || !s->playback->prerolled)
+			continue;
+		c = g_ptr_array_index(s->controls, 0);
+		now = gtk_drop_down_get_selected(GTK_DROP_DOWN(c->quality));
+		to = now + 1 < g_list_model_get_n_items(lattice_video_info_get_formats(s->info)) ? now + 1 : 0;
+		if (smoke_quality_dropdown != NULL)
+			g_object_remove_weak_pointer(G_OBJECT(smoke_quality_dropdown), (gpointer *)&smoke_quality_dropdown);
+		smoke_quality_dropdown = c->quality;
+		g_object_add_weak_pointer(G_OBJECT(smoke_quality_dropdown), (gpointer *)&smoke_quality_dropdown);
+		gtk_drop_down_set_selected(GTK_DROP_DOWN(c->quality), to);
+		format = g_list_model_get_item(lattice_video_info_get_formats(s->info), to);
+		return g_strdup(lattice_video_format_get_label(format));
+	}
+	return NULL;
+}
+
 /*
  * lattice_gtk_video_describe:
  *
@@ -2475,7 +2597,7 @@ lattice_gtk_video_describe(
 			n++;
 			if (s->playback != NULL && s->playback->playing)
 				playing++;
-			if (s->playback != NULL && s->playback->paintable->texture != NULL)
+			if (s->playback != NULL && s->paintable->texture != NULL)
 				frames = TRUE;
 			/* with LATTICE_VIDEO_DEMO_URL: where a real stream got to */
 			if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL && s->playback != NULL)
@@ -2489,5 +2611,9 @@ lattice_gtk_video_describe(
 				                       s->error != NULL ? s->error : "none");
 		}
 	}
+	if (smoke_quality_dropdown != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_QUALITY") != NULL)
+		g_string_append_printf(detail, ", bar kept %s",
+		                       smoke_quality_dropdown != NULL && gtk_widget_get_root(smoke_quality_dropdown) != NULL
+		                       ? "yes" : "no");
 	return g_strdup_printf("videos %u, playing %u, frames %s%s", n, playing, frames ? "yes" : "no", detail->str);
 }
