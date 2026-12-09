@@ -44,6 +44,7 @@ typedef struct
 	gboolean           popped;      /* moved into a window: closing does not pause */
 	gboolean           pop_when_loaded;
 	gboolean           external_when_loaded;
+	gboolean           closed;      /* the dialog went: nothing more to switch */
 } Player;
 
 static void
@@ -146,6 +147,73 @@ toggle_fullscreen(
 		enter_fullscreen(p);
 }
 
+/*
+ * PlayerLater:
+ * Fullscreen in or out, or the pop-out, asked for from inside an event
+ * of a window that it destroys (a key or a double click in the
+ * fullscreen window, the dialog's own buttons): done once the event is
+ * handled, never under it (GTK would go on handling it on a freed
+ * surface).  It holds the dialog, which owns the player.
+ */
+typedef enum
+{
+	PLAYER_LATER_TOGGLE_FULLSCREEN,
+	PLAYER_LATER_LEAVE_FULLSCREEN,
+	PLAYER_LATER_POP_OUT
+} PlayerLaterKind;
+
+typedef struct
+{
+	AdwDialog       *dialog;
+	PlayerLaterKind  kind;
+} PlayerLater;
+
+static void
+player_later_free(
+	gpointer data
+){
+	PlayerLater *l = data;
+
+	g_object_unref(l->dialog);
+	g_free(l);
+}
+
+static gboolean
+player_later_run(
+	gpointer data
+){
+	PlayerLater *l = data;
+	Player *p = g_object_get_data(G_OBJECT(l->dialog), "lattice-player");
+
+	if (p == NULL || p->closed)
+		return G_SOURCE_REMOVE;
+	switch (l->kind)
+	{
+	case PLAYER_LATER_TOGGLE_FULLSCREEN:
+		toggle_fullscreen(p);
+		break;
+	case PLAYER_LATER_LEAVE_FULLSCREEN:
+		leave_fullscreen(p);
+		break;
+	case PLAYER_LATER_POP_OUT:
+		pop_out(p);
+		break;
+	}
+	return G_SOURCE_REMOVE;
+}
+
+static void
+player_later(
+	Player          *p,
+	PlayerLaterKind  kind
+){
+	PlayerLater *l = g_new0(PlayerLater, 1);
+
+	l->dialog = g_object_ref(p->dialog);
+	l->kind = kind;
+	g_idle_add_full(G_PRIORITY_DEFAULT, player_later_run, l, player_later_free);
+}
+
 /* ── keys and clicks ─────────────────────────────────────────────────── */
 
 /* Seeks by @delta_us, within the stream. */
@@ -184,12 +252,12 @@ on_key(
 	case GDK_KEY_f:
 	case GDK_KEY_F:
 	case GDK_KEY_F11:
-		toggle_fullscreen(p);
+		player_later(p, PLAYER_LATER_TOGGLE_FULLSCREEN);
 		return TRUE;
 	case GDK_KEY_Escape:
 		if (p->fullscreen == NULL)
 			return FALSE;   /* the dialog closes */
-		leave_fullscreen(p);
+		player_later(p, PLAYER_LATER_LEAVE_FULLSCREEN);
 		return TRUE;
 	case GDK_KEY_space:
 	case GDK_KEY_k:
@@ -233,7 +301,7 @@ on_click(
 	(void)x;
 	(void)y;
 	if (n_press == 2)
-		toggle_fullscreen(user_data);
+		player_later(user_data, PLAYER_LATER_TOGGLE_FULLSCREEN);
 }
 
 /* The keys on @widget, the double click on @picture_area. */
@@ -264,7 +332,7 @@ on_fullscreen_clicked(
 	gpointer   user_data
 ){
 	(void)button;
-	toggle_fullscreen(user_data);
+	player_later(user_data, PLAYER_LATER_TOGGLE_FULLSCREEN);
 }
 
 /* The dialog goes: a fullscreen window with it, and the player. */
@@ -276,6 +344,7 @@ on_dialog_closed(
 	Player *p = user_data;
 
 	(void)dialog;
+	p->closed = TRUE;
 	if (p->fullscreen != NULL)
 	{
 		GtkWidget *window = g_steal_pointer(&p->fullscreen);
@@ -404,7 +473,7 @@ on_popout_clicked(
 	gpointer   user_data
 ){
 	(void)button;
-	pop_out(user_data);
+	player_later(user_data, PLAYER_LATER_POP_OUT);
 }
 
 /* ── the external player ─────────────────────────────────────────────── */
@@ -722,7 +791,8 @@ lattice_gtk_player_play_stream(
  * lattice_gtk_player_fullscreen:
  * @dialog: a dialog from lattice_gtk_player_open()
  *
- * What the fullscreen button does.
+ * What the fullscreen button does: in or out of fullscreen, once the
+ * main loop is idle (never under the event that asked).
  */
 void
 lattice_gtk_player_fullscreen(
@@ -731,7 +801,7 @@ lattice_gtk_player_fullscreen(
 	Player *p = g_object_get_data(G_OBJECT(dialog), "lattice-player");
 
 	if (p != NULL)
-		toggle_fullscreen(p);
+		player_later(p, PLAYER_LATER_TOGGLE_FULLSCREEN);
 }
 
 /**

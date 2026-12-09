@@ -24,7 +24,7 @@ A message that links a video on a site lattice knows gets a player under it, so 
 
 A link to a post that has no video (most posts on X are text or pictures) is looked up like any other; the card then shrinks to "No video in this post", with no player (=LATTICE_ERROR_NO_MEDIA= from =lattice_video_resolve_finish()=).
 
-Changing the quality never rebuilds the player: every playback of a video draws into the same picture, so the new stream takes over where the old one was shown (the last frame stays until the first new one), in the chat, its own window or fullscreen. Pop-out, fullscreen and stop asked for from the player's own buttons, keys or a double click take effect once that click or key has been handled.
+Changing the quality never rebuilds the player: every playback of a video draws into the same picture, so the new stream takes over where the old one was shown (the last frame stays until the first new one), in the chat, its own window or fullscreen. Pop-out, fullscreen and stop asked for from the player's own buttons, keys or a double click take effect once that click or key has been handled. The same holds for video messages: fullscreen in and out (F, F11, Escape, a double click, the button) and the pop-out are done after the key or click, never while the window it came from is still handling it.
 
 A video playing in the chat pauses when its message scrolls away (the transcript reuses rows); one in its own window or fullscreen keeps playing. Closing the window brings it back into the chat, paused.
 

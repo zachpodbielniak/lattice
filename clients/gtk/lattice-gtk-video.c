@@ -1983,7 +1983,7 @@ later(
 	l->session = session_ref(s);
 	l->kind = kind;
 	l->where = where;
-	g_idle_add_full(G_PRIORITY_HIGH_IDLE, later_run, l, later_free);
+	g_idle_add_full(G_PRIORITY_DEFAULT, later_run, l, later_free);
 }
 
 static void

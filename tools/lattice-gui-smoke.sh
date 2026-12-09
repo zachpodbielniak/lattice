@@ -400,11 +400,13 @@ EDITOR
 	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
-	# moves into fullscreen and back
+	# moves into fullscreen and back (each switch runs after the event that
+	# asked for it, so the screenshot waits for all three steps)
 	local player_log="${build}/gui-smoke-player.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_PLAYER=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=3000 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-player.png")" \
 		"${build}/lattice" --demo --backend gtk > "${player_log}" 2>&1 || { tail -20 "${player_log}" >&2; exit 1; }
 	if ! grep -q '^gui-smoke: player opened: fullscreen button yes, in fullscreen no, stream in dialog, volume control yes$' "${player_log}" ||
