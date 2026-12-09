@@ -223,7 +223,7 @@ test_discovery(void)
 	g_assert_true(lattice_config_set_string_list(config, "plugins.disabled", disabled, NULL));
 	manager = lattice_plugin_manager_new(config);
 	lattice_plugin_manager_set_search_path(manager, path);
-	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
 
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_plugin_manager_get_plugins(manager)), ==, 2);
 	dup = expect_state(manager, "dup", lua_loaded_state());

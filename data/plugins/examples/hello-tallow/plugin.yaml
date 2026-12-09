@@ -3,7 +3,7 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Grant it with:  plugins: { grants: ["hello-tallow:commands"] }
+# Turn it on in Preferences > Plugins (or /plugins) and accept "Add /commands".
 id: "hello-tallow"
 name: "Hello (Tallow)"
 version: "1.0.0"

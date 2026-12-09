@@ -57,7 +57,20 @@ extern fn veto(reason: str) = "lattice_tlw_veto";
 extern fn set_timer(name: str, seconds: i64, repeat: bool) = "lattice_tlw_set_timer";
 extern fn cancel_timer(name: str) = "lattice_tlw_cancel_timer";
 
-/* an https:// GET through the user's proxy; capability `network` and the
+/* an https:// GET or POST through the user's proxy, only to a site the
+ * manifest's network: list holds; capability `network` and the
  * http_response hook: on_http_response(ev) gets ev.name = the returned id,
- * ev.args = the HTTP status ("0" when it failed), ev.body = the text */
+ * ev.args = the HTTP status ("0" when it failed), ev.body = the text.
+ * content_type "" means application/json. */
 extern fn http_get(url: str) -> own str = "lattice_tlw_http_get";
+extern fn http_post(url: str, body: str, content_type: str) -> own str = "lattice_tlw_http_post";
+
+/* files inside the manifest's files: entries (write needs access: write);
+ * capability `files` and the file_result hook.  Done off the main loop:
+ * on_file_result(ev) gets ev.name = the returned id, ev.args = "ok" or
+ * "error", ev.body = the content, the listing (one name per line, folders
+ * ending in "/") or what went wrong. */
+extern fn file_read(path: str) -> own str = "lattice_tlw_file_read";
+extern fn file_write(path: str, text: str) -> own str = "lattice_tlw_file_write";
+extern fn file_append(path: str, text: str) -> own str = "lattice_tlw_file_append";
+extern fn file_list(path: str) -> own str = "lattice_tlw_file_list";

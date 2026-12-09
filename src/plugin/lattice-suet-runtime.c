@@ -333,6 +333,64 @@ host_http_get(
 	return TRUE;
 }
 
+/* A request id as the call's result. */
+static gboolean
+return_id(
+	gchar   *id,
+	GValue  *result
+){
+	if (id == NULL)
+		return FALSE;
+	if (result != NULL)
+	{
+		g_value_init(result, G_TYPE_STRING);
+		g_value_take_string(result, id);
+	}
+	else
+		g_free(id);
+	return TRUE;
+}
+
+static gboolean
+host_http_post(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	return return_id(lattice_plugin_host_http_post(self->plugin, arg_string(args, n_args, 0),
+	                                               arg_string(args, n_args, 1), arg_string(args, n_args, 2), error),
+	                 result);
+}
+
+#define FILE_HOST(fn, op, text)                                                                     \
+	static gboolean                                                                                 \
+	fn(                                                                                             \
+		TallowSuet    *vm,                                                                          \
+		const GValue  *args,                                                                        \
+		guint          n_args,                                                                      \
+		GValue        *result,                                                                      \
+		gpointer       user_data,                                                                   \
+		GError       **error                                                                        \
+	){                                                                                              \
+		LatticeSuetRuntime *self = user_data;                                                       \
+                                                                                                    \
+		(void)vm;                                                                                   \
+		return return_id(lattice_plugin_host_file(self->plugin, op, arg_string(args, n_args, 0),     \
+		                                          (text) ? arg_string(args, n_args, 1) : NULL, error), \
+		                 result);                                                                   \
+	}
+
+FILE_HOST(host_file_read, "read", FALSE)
+FILE_HOST(host_file_write, "write", TRUE)
+FILE_HOST(host_file_append, "append", TRUE)
+FILE_HOST(host_file_list, "list", FALSE)
+
 static const struct
 {
 	const gchar        *symbol;
@@ -350,6 +408,11 @@ static const struct
 	{ "lattice_tlw_set_timer", host_set_timer },
 	{ "lattice_tlw_cancel_timer", host_cancel_timer },
 	{ "lattice_tlw_http_get", host_http_get },
+	{ "lattice_tlw_http_post", host_http_post },
+	{ "lattice_tlw_file_read", host_file_read },
+	{ "lattice_tlw_file_write", host_file_write },
+	{ "lattice_tlw_file_append", host_file_append },
+	{ "lattice_tlw_file_list", host_file_list },
 };
 
 /* print()/printerr() from a plugin go to lattice's log, never to stdout */
@@ -546,7 +609,7 @@ suet_runtime_load(
 	}
 
 	/* every declared hook's function and signature, checked before any event */
-	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_HTTP_RESPONSE; hook++)
+	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_LAST; hook++)
 	{
 		if (lattice_plugin_has_hook(plugin, (LatticePluginHook)hook) &&
 		    !check_hook_signature(self, (LatticePluginHook)hook, error))

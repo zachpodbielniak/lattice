@@ -2,28 +2,45 @@
 #+description: Sandboxed Lua (LuaJIT) and Tallow (suet) plugins for lattice: manifest, host API, capabilities, limits, hooks and failure isolation
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
-#+updated: 2026-12-07
+#+updated: 2026-12-09
 
-*Status: implemented (M4) in liblattice.* Discovery, manifests, both runtimes, the host API, capabilities, hooks, commands and failure isolation are in the library and covered by =test-plugin-manifest=, =test-plugin-lua= and =test-plugin-suet=. The frontends do not yet route the composer through =before_send= or offer a grant dialog; =lattice --list-plugins= shows what loads. The sync layer (M1) is what will connect the outbound signals to the homeserver.
+*Status: implemented in liblattice, with consent UI in GTK (Preferences > Plugins) and the terminal (=/plugins=).* Plugins are *opt-in*: an installed plugin does nothing until you turn it on and accept everything it asks for. Discovery, manifests, both runtimes, the host API, capabilities (scoped ones for files and network), hooks, commands and failure isolation are covered by =test-plugin-manifest=, =test-plugin-lua=, =test-plugin-suet= and =test-plugin-permissions=.
 
 * Goals
 
 - Let users automate and extend lattice (reminders, auto-replies, custom commands, filters, formatting) without forking it.
 - Treat every plugin as untrusted code: a plugin from the internet must not be able to read keys or tokens, exfiltrate messages it was not granted, hang the client or exhaust its memory.
 - Same plugin, both frontends: plugins talk to liblattice (=LatticePluginManager=), never to a toolkit.
+- Nothing without consent: a plugin is off until the user turns it on, after seeing every permission it asks for, and the folders and sites of the ones that reach outside lattice. What a plugin was not allowed is refused at the call, not merely discouraged.
 
 * Quick start
 
-#+begin_example
-~/.local/share/lattice/plugins/
-└── hello-lua/
-    ├── plugin.yaml
-    └── main.lua
-#+end_example
+Seven example plugins are installed with lattice (=$(DATADIR)/lattice/plugins/=, from =data/plugins/examples/=). All of them are off.
+
+1. Open Preferences > Plugins (GTK) or type =/plugins= (terminal).
+2. Turn one on. A dialog lists everything it asks for, for example for =org-capture=:
+   #+begin_example
+   Turn on "Org capture"?
+   /capture text adds a TODO heading to ~/Documents/notes/00_inbox/lattice.org.
+
+   It will be able to:
+   • Add /commands to the composer
+   • Use these files and folders on this computer
+         read and write /home/you/Documents/notes/00_inbox
+   • Show notifications
+
+   Nothing else: anything it tries outside this is refused.
+   #+end_example
+3. "Turn on and allow" (terminal: =y=) turns it on and grants exactly that; the plugins reload at once. Type =/capture buy butter=.
+
+Turning a plugin off takes every permission back: turning it on again asks again. Inside a plugin's row, one permission can be taken back (and given again, with the same question).
+
+The same in the configuration file, for scripted setups (the plugins page writes these for you; the =files= and =network= grants carry a fingerprint the page computes, see [[*Capabilities][Capabilities]]):
 
 #+begin_src yaml
-# ~/.config/lattice/config.yaml
 plugins:
+  enable:
+    - "hello-lua"
   grants:
     - "hello-lua:commands"
 #+end_src
@@ -31,10 +48,25 @@ plugins:
 #+begin_src sh
 lattice --list-plugins
 # hello-lua            1.0.0      lua     loaded    granted=[commands] requested=[commands]
+# org-capture          1.0.0      lua     disabled  granted=[] requested=[commands,files,notify]
+#     not turned on (Preferences, Plugins; or plugins.enable)
+#     files: read and write /home/you/Documents/notes/00_inbox
 # /hello               Say hello: /hello [name]
 #+end_src
 
-Three examples ship in =data/plugins/examples/=: =hello-lua= (a =/hello= command), =hello-tallow= (=/hello-tallow=, the same in Tallow) and =shout= (a =before_send= hook that sends =!shout text= as =TEXT=). Point =plugins.dirs= at that directory to try them.
+** The shipped examples
+
+| Plugin | Runtime | Asks for | Does |
+|--------+---------+----------+------|
+| =hello-lua= | Lua | =commands= | =/hello [name]= greets |
+| =hello-tallow= | Tallow | =commands= | =/hello-tallow [name]=, the same in Tallow |
+| =shout= | Lua | =read_messages= | =!shout text= is sent as =TEXT= (a =before_send= hook) |
+| =reminder= | Lua | =commands=, =notify=, =storage= | =/remind 10m stretch=: a notification later (timers) |
+| =org-capture= | Lua | =commands=, =files= (write =~/Documents/notes/00_inbox=), =notify= | =/capture text= appends a =* TODO= heading to =lattice.org= in your org inbox |
+| =gitlab-issue= | Lua | =commands=, =network= (=https://gitlab.com=), =notify= | =/issue group/project#12=: the issue's title and state from the GitLab API |
+| =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it |
+
+Read them in =data/plugins/examples/=: each is short and commented, and each shows one part of the API.
 
 * Runtimes
 
@@ -76,7 +108,13 @@ Plugins are directories, searched in order:
 2. =$XDG_DATA_HOME/lattice/plugins/= (usually =~/.local/share/lattice/plugins/=);
 3. the system directory, =$(DATADIR)/lattice/plugins/=.
 
-Within a directory, subdirectories are visited in name order (hidden ones skipped). The first plugin with a given id wins; later ones are reported as shadowed. Plugins listed in =plugins.disabled= are listed with state =disabled= and never loaded; =plugins.enabled: false= loads none. =lattice_plugin_manager_set_search_path()= replaces the whole path (tests, portable installs).
+Within a directory, subdirectories are visited in name order (hidden ones skipped). The first plugin with a given id wins; later ones are reported as shadowed. =lattice_plugin_manager_set_search_path()= replaces the whole path (tests, portable installs).
+
+Every plugin found is *listed*; a plugin is *loaded* only when it is turned on:
+
+- =plugins.enable= lists the ids the user turned on (=lattice_plugin_manager_set_enabled()=, =lattice_plugin_manager_approve()=; the plugins page). A plugin not listed has state =disabled= with the reason "not turned on". Installing a plugin, from any directory, never runs it.
+- =plugins.disabled= keeps a plugin off even when it is in =plugins.enable= (turning it on from the plugins page takes it out).
+- =plugins.enabled: false= lists and loads nothing.
 
 * Manifest
 
@@ -96,6 +134,11 @@ capabilities:                  # what it asks for; asking grants nothing
 hooks:                         # the hooks it handles; only these are called
   - "command"
   - "message_received"
+files:                         # with the files capability: what it may reach
+  - path: "~/Documents/notes/00_inbox"
+    access: "write"            # read (the default) or write (includes read)
+network:                       # with the network capability: the sites
+  - "https://gitlab.com"
 #+end_src
 
 | Rule | Why |
@@ -108,20 +151,15 @@ hooks:                         # the hooks it handles; only these are called
 | =entry= has no =..=, =.= or empty component, is not absolute and does not start with =~=; after resolving every symlink (=realpath=) it must lie inside the plugin directory and be a regular file | path traversal and symlink escapes |
 | The entry script is at most 1 MiB and (Lua) text, not bytecode | |
 | =capabilities= are known names, each at most once | |
-| =hooks= are known names (=message_received=, =before_send=, =command=, =room_opened=, =timer=; dashes accepted) | |
+| =hooks= are known names (=message_received=, =before_send=, =command=, =room_opened=, =timer=, =http_response=, =file_result=; dashes accepted) | |
+| =files= and the =files= capability come together; so do =network= and =network= | a capability that reaches outside lattice always says where |
+| =files=: at most 16 entries, each =path= (absolute, or starting with =~/=; no =.= or =..= component; never =/=) and =access= (=read= or =write=); no other key | what the consent dialog shows is what is checked |
+| =network=: at most 16 origins, each =https://host= or =https://host:port= (no path, query or credentials); the host is compared in lower case | |
 | A declared hook must have its function: checked at load, not at the first event | |
 
 * Capabilities
 
-Deny by default. A plugin holds a capability only when its manifest requests it *and* =plugins.grants= lists =plugin-id:capability=:
-
-#+begin_src yaml
-plugins:
-  grants:
-    - "reminder:read_messages"
-    - "reminder:send_messages"
-    - "reminder:commands"
-#+end_src
+Deny by default. A plugin holds a capability only when its manifest requests it *and* =plugins.grants= gives it, and only while the plugin is turned on. The frontends write the grants after the consent dialog (=lattice_plugin_manager_approve()= for everything a plugin asks for, =lattice_plugin_manager_set_granted()= for one); turning a plugin off removes all of its grants.
 
 | Capability | Allows |
 |------------+--------|
@@ -129,12 +167,22 @@ plugins:
 | =send_messages= | =lattice.send_message()=: send as the user (at most 5 messages per call) |
 | =notify= | =lattice.notify()=: a notification, subject to =notifications.*= |
 | =storage= | =lattice.storage_get/set/delete()=: a private key-value store |
-| =network= | reserved; no host function uses it yet |
 | =commands= | =lattice.register_command()= and the =command= hook |
+| =network= | =lattice.http_get()= and =http_post()= to the sites in the manifest's =network:= list, and the =http_response= hook |
+| =files= | =lattice.file_read/write/append/list()= inside the folders in the manifest's =files:= list (writing only where =access: write=), and the =file_result= hook |
+
+** Scoped capabilities: files and network
+
+=files= and =network= reach outside lattice, so their manifest lists say exactly where, the consent dialog shows those folders and sites (=lattice_plugin_get_capability_scope()=), and every call is checked against them:
+
+- A URL whose origin is not in =network:= is refused (=LATTICE_ERROR_DENIED=), granted or not; redirects are never followed (one could leave the approved sites).
+- A path outside every =files:= entry, or a write where the entry says =read=, is refused; symlinks are resolved first, so a link from inside to outside is refused too. Lattice's own folders (its configuration, data, state and cache directories, the plugin directories, the system data directory) are refused even inside an approved folder: a plugin can never edit its own grants, another plugin, or the store.
+
+Their grant records a fingerprint of the list (=lattice_plugin_get_capability_digest()=, the first 16 hex digits of a SHA-256): =org-capture:files@3f2a…=. When a new version of the plugin lists more (or other) folders or sites, the fingerprint no longer matches: the plugin loads without the capability, =lattice_plugin_manager_get_unapproved()= names it, the plugins page says "asks for more than you approved" and offers Review. A grant without a fingerprint (=org-capture:files= written by hand) does not count.
 
 A grant for a capability the manifest did not request grants nothing (and is a warning); malformed grants are warnings. A host function called without its capability raises an error the plugin may catch (Lua =pcall=); left uncaught it fails the call with =LATTICE_ERROR_DENIED=. That is a refusal, not a crash: the plugin stays loaded.
 
-What no plugin ever gets, whatever it is granted: access tokens, passwords, device or room keys, recovery keys, the store or its key, the config file (=lattice.config_get()= reads =ui.*= options only), other plugins' storage, the filesystem, processes, environment variables, FFI, GIR.
+What no plugin ever gets, whatever it is granted: access tokens, passwords, device or room keys, recovery keys, the store or its key, the config file (=lattice.config_get()= reads =ui.*= options only), other plugins' storage, files outside its approved folders, lattice's own folders, processes, environment variables, FFI, GIR.
 
 * Host API
 
@@ -153,9 +201,16 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =veto(reason)= | none | inside =on_before_send= only: stop the send |
 | =set_timer(name, seconds, repeat)= | none (the manifest must declare =timer=) | =on_timer(ev)= with =ev.name= after =seconds= (1 to 86400), once or every =seconds=; the same name replaces the timer; at most 16 per plugin; gone when the plugin is unloaded, disabled or fails |
 | =cancel_timer(name)= | none | stops a timer (nothing when there is none) |
-| =http_get(url)= | =network= (and the =http_response= hook) | an =https://= GET (no credentials in the URL, redirects not followed) through =matrix.proxy= (a proxy that cannot be used gives no network at all, never a direct connection); at most 4 in flight per plugin; returns the request id; the answer arrives in =on_http_response(ev)=: =ev.name= the id, =ev.args= the HTTP status (="0"= when the request failed), =ev.body= the text, cut to 64 KiB |
+| =http_get(url)= | =network= (and the =http_response= hook) | an =https://= GET to a site in the manifest's =network:= list (no credentials in the URL, redirects not followed) through =matrix.proxy= (a proxy that cannot be used gives no network at all, never a direct connection); at most 4 in flight per plugin; returns the request id; the answer arrives in =on_http_response(ev)=: =ev.name= the id, =ev.args= the HTTP status (="0"= when the request failed), =ev.body= the text, cut to 64 KiB |
+| =http_post(url, body, content_type)= | =network= (and =http_response=) | the same as a POST; =body= at most 64 KiB, =content_type= (no line breaks) defaults to =application/json= (Lua: optional; Tallow: =""=) |
+| =file_read(path)= | =files= (and the =file_result= hook) | reads a UTF-8 text file of at most 1 MiB; returns an id; =on_file_result(ev)=: =ev.name= the id, =ev.args= ="ok"= or ="error"=, =ev.body= the content or what went wrong |
+| =file_write(path, text)= | =files=, an =access: write= entry | replaces the file: a temporary file renamed over it (a reader never sees half of it; a symlink at the name is replaced, not followed), mode =0600=; at most 1 MiB; the folder must exist |
+| =file_append(path, text)= | =files=, an =access: write= entry | appends (created =0600= when missing; never through a symlink), synced to disk before =ok= |
+| =file_list(path)= | =files= | the names in a folder, one per line, sorted, folders ending in =/=, at most 1000 |
 
 Storage is one JSON object per plugin in =$XDG_DATA_HOME/lattice/plugin-data/<id>.json=, written atomically, mode =0600= in a =0700= directory, at most 256 KiB (=LATTICE_PLUGIN_STORAGE_MAX_BYTES=). A write that would exceed the cap is refused (=LATTICE_ERROR_IO=) and the old file kept; a corrupt file is an error, never silently replaced.
+
+File and network calls never block lattice: they return an id at once, run elsewhere (the file calls on a worker thread, the requests in libsoup) and answer through a hook. Paths are given as =~/...= or absolute, without =.= or =..= components; at most 4 file calls in flight per plugin. A file call checks its path on the worker thread, resolving symlinks (=realpath=), and opens the last component with =O_NOFOLLOW=.
 
 Outbound effects (messages, notifications) are queued while the plugin runs and emitted after its call returned, so a signal handler can never re-enter a plugin mid-call.
 
@@ -170,9 +225,10 @@ A plugin declares the hooks it handles in its manifest and defines one function 
 | =command= | =on_command(ev)= | the user typed a =/command= the plugin registered (=lattice_plugin_manager_run_command()=) | =commands= | text shown to the user (never sent) |
 | =room_opened= | =on_room_opened(ev)= | a frontend opened a room | none | ignored |
 | =timer= | =on_timer(ev)= | a timer the plugin set fires (or the host dispatches one) | none | ignored |
-| =http_response= | =on_http_response(ev)= | a =lattice.http_get()= answered | =network= | ignored |
+| =http_response= | =on_http_response(ev)= | a =lattice.http_get()= or =http_post()= answered | =network= | ignored |
+| =file_result= | =on_file_result(ev)= | a =lattice.file_*()= call finished | =files= | ignored |
 
-The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's name), =room_id=, =sender=, =event_id=, =body=, =command=, =args= (the command line after the name), =name= (a timer's name).
+The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's name), =room_id=, =sender=, =event_id=, =body=, =command=, =args= (the command line after the name; a request's status; a file call's ="ok"= or ="error"=), =name= (a timer's name; a request's or file call's id).
 
 - *Lua* gets a table converted from the =GVariant= (strings, numbers, booleans; nested dictionaries and arrays as tables, at most 16 levels).
 - *Tallow* gets the host module's =Event= struct: every field above, always present, =""= when unused. Every hook has the signature =fn on_<hook>(ev: Event) -> own ?str=, checked at load.
@@ -244,6 +300,43 @@ fn on_before_send(ev: Event) -> own ?str {
 
 A Tallow plugin must define =plugin_register()= (it may be empty): loading a Tallow program runs nothing, so this is where it registers.
 
+** Files and network (Lua)
+
+#+begin_src yaml
+capabilities: ["commands", "files", "network", "notify"]
+hooks: ["command", "file_result", "http_response"]
+files:
+  - path: "~/Documents/notes/00_inbox"
+    access: "write"
+network:
+  - "https://gitlab.com"
+#+end_src
+
+#+begin_src lua
+lattice.register_command("save", "Save a GitLab issue title to the inbox: /save group/project#12")
+
+local titles = {}
+
+function on_command(ev)
+	local project, n = string.match(ev.args, "^([%w%-%._/]+)#(%d+)$")
+	if project == nil then return "Usage: /save group/project#12" end
+	local url = "https://gitlab.com/api/v4/projects/" .. string.gsub(project, "/", "%%2F") .. "/issues/" .. n
+	titles[lattice.http_get(url)] = project .. "#" .. n
+	return "fetching..."
+end
+
+function on_http_response(ev)
+	local which = titles[ev.name]
+	local title = string.match(ev.body, '"title":"(.-)","') or "?"
+	-- refused (an error) if the path were outside ~/Documents/notes/00_inbox
+	lattice.file_append("~/Documents/notes/00_inbox/issues.org", "* " .. which .. " " .. title .. "\n")
+end
+
+function on_file_result(ev)
+	if ev.args ~= "ok" then lattice.notify("save failed", ev.body) end
+end
+#+end_src
+
 * Failure isolation
 
 | What happens | Error | Consequence |
@@ -270,7 +363,14 @@ The log line for a failed plugin names the plugin and the hook only: the reason 
 
 * Consent
 
-Preferences > Plugins (GTK) and =/plugins= (terminal) list every plugin with the capabilities its manifest requests and whether =plugins.grants= grants each; granting asks for consent with what the capability allows (=lattice_plugin_capability_describe()=), the library edits =plugins.grants= (=lattice_plugin_manager_set_granted()=, other entries kept), the frontend saves, and =lattice_plugin_manager_reload()= applies it.
+Preferences > Plugins (GTK) and =/plugins= (terminal) list every installed plugin:
+
+- Its switch (GTK: the expander's switch; terminal: Enter on the plugin's line) turns it on only after the consent dialog: the description, each permission (=lattice_plugin_capability_describe()=) and, for =files= and =network=, every folder and site. "Turn on and allow" (=y=) calls =lattice_plugin_manager_approve()=.
+- Turned off (the switch; =d= in the terminal), it is unloaded and every grant it had is removed (=lattice_plugin_manager_set_enabled()=).
+- Inside, a switch per permission: taking one back needs no question; giving it again asks, with the folders or sites.
+- A plugin that is on but now asks for more than was approved (a new permission, or files and network grants whose fingerprint no longer matches) says so; Review shows the dialog again.
+
+The frontend saves the configuration and reloads the plugins at once (=lattice_plugin_manager_reload()=); the library does the deciding.
 
 * Not yet
 

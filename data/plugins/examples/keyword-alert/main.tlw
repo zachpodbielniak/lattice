@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - keyword-alert: a notification when a message mentions a word
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * /alert word keeps the word in the plugin's storage; on_message_received
+ * looks for it in every message, ignoring case.  It returns none: a
+ * message_received hook only watches.
+ */
+import lattice;
+
+fn plugin_register() {
+	register_command("alert", "Notify me when a message mentions a word: /alert word (/alert alone: off)");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	if ev.args == "" {
+		storage_delete("word");
+		return some "Keyword alert off.".dup();
+	}
+	storage_set("word", ev.args.lower());
+	return some "I'll tell you when someone says \"${ev.args}\".".dup();
+}
+
+fn on_message_received(ev: Event) -> own ?str {
+	match storage_get("word") {
+		some word => {
+			if ev.body.lower().contains(word) {
+				notify("${ev.sender} mentioned ${word}", ev.body);
+			}
+		}
+		none => {}
+	}
+	return none;
+}

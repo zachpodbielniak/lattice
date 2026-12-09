@@ -138,6 +138,20 @@ list_plugins(
 		        granted_text, requested_text);
 		if (lattice_plugin_get_state_reason(p) != NULL)
 			g_print("    %s\n", lattice_plugin_get_state_reason(p));
+		/* what files and network reach, as the consent dialog shows it */
+		{
+			static const gchar *scoped[] = { "files", "network" };
+			guint k;
+
+			for (k = 0; k < G_N_ELEMENTS(scoped); k++)
+			{
+				g_auto(GStrv) scope = lattice_plugin_get_capability_scope(p, scoped[k]);
+				guint j;
+
+				for (j = 0; scope != NULL && scope[j] != NULL; j++)
+					g_print("    %s: %s\n", scoped[k], scope[j]);
+			}
+		}
 	}
 	commands = lattice_plugin_manager_list_commands(manager);
 	for (i = 0; commands[i] != NULL; i++)

@@ -1,0 +1,21 @@
+# keyword-alert - a notification when a message mentions your word (Tallow)
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# read_messages lets it see every message you receive, decrypted: the
+# permission dialog says so.  The word is kept in its private storage.
+id: "keyword-alert"
+name: "Keyword alert"
+version: "1.0.0"
+description: "/alert word: a notification whenever a message mentions it (any case). /alert alone turns it off."
+runtime: "tallow"
+entry: "main.tlw"
+capabilities:
+  - "commands"
+  - "read_messages"
+  - "notify"
+  - "storage"
+hooks:
+  - "command"
+  - "message_received"

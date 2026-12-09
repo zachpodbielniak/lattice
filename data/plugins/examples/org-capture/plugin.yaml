@@ -1,0 +1,24 @@
+# org-capture - /capture text appends an org entry to your notes inbox
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Shows the files capability: it may write in ~/Documents/notes/00_inbox
+# and nowhere else.  Turn it on in Preferences > Plugins (or /plugins):
+# the dialog shows that folder before you accept.
+id: "org-capture"
+name: "Org capture"
+version: "1.0.0"
+description: "/capture text adds a TODO heading to ~/Documents/notes/00_inbox/lattice.org."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "commands"
+  - "files"
+  - "notify"
+hooks:
+  - "command"
+  - "file_result"
+files:
+  - path: "~/Documents/notes/00_inbox"
+    access: "write"

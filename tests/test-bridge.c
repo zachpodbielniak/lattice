@@ -17,6 +17,7 @@
 
 #define _GNU_SOURCE
 #include "lattice-test-homeserver.h"
+#include "plugin-test-util.h"
 
 #include <glib/gstdio.h>
 
@@ -1333,7 +1334,7 @@ test_plugin_hooks(void)
 	search[0] = root;
 	search[1] = NULL;
 	lattice_plugin_manager_set_search_path(plugins, search);
-	lattice_plugin_manager_load_all(plugins);
+	test_turn_on_all(plugins);
 	g_signal_connect(f.app, "plugin-notification", G_CALLBACK(on_plugin_notification), seen);
 
 	/* room_opened: the room id and name, nothing else */

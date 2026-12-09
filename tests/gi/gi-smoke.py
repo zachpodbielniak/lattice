@@ -51,11 +51,19 @@ print("search:", [s.get_shortcode() for s in hits])
 print("json:", pack.to_msc2545_json())
 
 # the shipped example plugins, loaded and run from a binding
+# Plugins are opt-in: discovered, off, until approved (what the consent
+# dialog does), which turns them on and grants what they ask for.
 c2 = Lattice.Config.new()
-c2.set_string_list("plugins.grants", ["hello-lua:commands", "hello-tallow:commands"])
 m = Lattice.PluginManager.new(c2)
 m.set_search_path(["data/plugins/examples"])
 m.load_all()
+assert all(p.get_state().value_nick == "disabled" for p in m.get_plugins())
+assert m.lookup("gitlab-issue").get_capability_scope("network") == ["https://gitlab.com"]
+assert m.get_unapproved(m.lookup("hello-lua")) == ["commands"]
+for pid in ("hello-lua", "hello-tallow"):
+    assert m.approve(m.lookup(pid))
+m.reload()
+assert m.is_enabled("hello-lua") and not m.is_enabled("shout")
 print("examples:", [(p.get_id(), p.get_state().value_nick) for p in m.get_plugins()])
 print("commands:", m.list_commands(), "->", m.run_command("!r:example.org", "/hello gi"))
 # M3 rendering and view-models through the typelib: returned GListModels

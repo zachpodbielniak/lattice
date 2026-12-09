@@ -310,24 +310,29 @@ search:
   #   - "photos from alice = attachments | filter sender == user(\"alice\") and kind == \"image\""
 
 # ────────────────────────────────────────────────────────────────────
-# Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants.
+# Lua (LuaJIT) and Tallow (suet) plugins. Plugins are opt-in: an installed plugin does nothing until you turn it on (Preferences, Plugins; or /plugins) and accept what it asks for. They run sandboxed with only the capabilities in plugins.grants.
 plugins:
 
-  # Load plugins at start-up.
+  # Allow plugins at all. Off: none load, whatever plugins.enable says.
   # type: boolean, default: true
   enabled: true
+
+  # Plugin ids you turned on. Nothing is on by default; the plugins page adds an id here after you accept its permissions.
+  # type: list of strings, default: empty
+  # enable:
+  #   - "hello-lua"
 
   # Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory.
   # type: list of strings, default: empty
   # dirs:
   #   - "~/src/my-lattice-plugins"
 
-  # Plugin ids never to load.
+  # Plugin ids never to load, even when listed in plugins.enable.
   # type: list of strings, default: empty
   # disabled:
   #   - "example-plugin"
 
-  # Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands. Nothing is granted by default.
+  # Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands, files. network and files reach only the sites and paths the plugin's manifest lists; their grant records a fingerprint of that list (`id:files@0123456789abcdef`), so a plugin that later asks for more loses the capability until you approve again. Use the plugins page rather than writing these by hand. Nothing is granted by default.
   # type: list of strings, default: empty
   # grants:
   #   - "reminder:send_messages"

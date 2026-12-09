@@ -3,8 +3,8 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# before_send carries what you typed, so it needs read_messages:
-#   plugins: { grants: ["shout:read_messages"] }
+# before_send carries what you typed, so it needs read_messages: turn it
+# on in Preferences > Plugins (or /plugins) and accept that.
 id: "shout"
 name: "Shout"
 version: "1.0.0"

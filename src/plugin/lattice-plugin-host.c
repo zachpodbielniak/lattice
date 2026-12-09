@@ -77,8 +77,9 @@ require_capability(
 	if (lattice_plugin_has_capability(plugin, capability))
 		return TRUE;
 	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
-	            "plugin %s: lattice.%s needs the \"%s\" capability (grant it with plugins.grants: \"%s:%s\")",
-	            lattice_plugin_get_id(plugin), function, capability, lattice_plugin_get_id(plugin), capability);
+	            "plugin %s: lattice.%s needs the \"%s\" permission, which you have not approved "
+	            "(Preferences, Plugins; or /plugins)",
+	            lattice_plugin_get_id(plugin), function, capability);
 	return FALSE;
 }
 
@@ -338,7 +339,76 @@ lattice_plugin_host_http_get(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
 		return NULL;
 	}
-	return lattice_plugin_manager_http_get_internal(manager, plugin, url, error);
+	return lattice_plugin_manager_http_request_internal(manager, plugin, "GET", url, NULL, NULL, error);
+}
+
+/*
+ * lattice_plugin_host_http_post:
+ *
+ * lattice.http_post(url, body, content_type) with the `network`
+ * capability: an https:// POST to a site the manifest lists; returns the
+ * request id the answer (on_http_response) carries.
+ */
+gchar *
+lattice_plugin_host_http_post(
+	LatticePlugin  *plugin,
+	const gchar    *url,
+	const gchar    *body,
+	const gchar    *content_type,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "network", "http_post", error))
+		return NULL;
+	if (!check_text("lattice.http_post: url", url, 2048, FALSE, error))
+		return NULL;
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+		return NULL;
+	}
+	return lattice_plugin_manager_http_request_internal(manager, plugin, "POST", url, body != NULL ? body : "",
+	                                                    content_type != NULL && *content_type != '\0' ? content_type
+	                                                                                                : NULL,
+	                                                    error);
+}
+
+/* ── files ───────────────────────────────────────────────────────────── */
+
+/*
+ * lattice_plugin_host_file:
+ * @op: "read", "write", "append" or "list"
+ *
+ * lattice.file_read(path), file_write(path, text), file_append(path,
+ * text), file_list(path) with the `files` capability; done off the main
+ * loop, the result arriving as on_file_result(ev); returns its id.
+ */
+gchar *
+lattice_plugin_host_file(
+	LatticePlugin  *plugin,
+	const gchar    *op,
+	const gchar    *path,
+	const gchar    *text,
+	GError        **error
+){
+	LatticePluginManager *manager;
+	g_autofree gchar *function = g_strconcat("file_", op, NULL);
+
+	if (!require_capability(plugin, "files", function, error))
+		return NULL;
+	if (!check_text("lattice.file: path", path, 1024, FALSE, error))
+		return NULL;
+	if (text != NULL && !check_text("lattice.file: text", text, LATTICE_PLUGIN_FILE_MAX_BYTES, TRUE, error))
+		return NULL;
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+		return NULL;
+	}
+	return lattice_plugin_manager_file_internal(manager, plugin, op, path, text, error);
 }
 
 /* ── storage ─────────────────────────────────────────────────────────── */

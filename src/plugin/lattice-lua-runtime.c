@@ -380,6 +380,80 @@ api_http_get(
 }
 
 static int
+push_request_id(
+	lua_State *L,
+	gchar     *id
+){
+	/* copy into Lua first, then free: pushstring may raise on memory */
+	lua_pushlstring(L, id, strlen(id));
+	g_free(id);
+	return 1;
+}
+
+static int
+api_http_post(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	gchar *id;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = lattice_plugin_host_http_post(self->plugin, luaL_checkstring(L, 1), luaL_optstring(L, 2, ""),
+	                                   luaL_optstring(L, 3, NULL), &error);
+	if (id == NULL)
+		return raise_host_error(L, self, error);
+	return push_request_id(L, id);
+}
+
+/* lattice.file_read/list(path), file_write/append(path, text) */
+static int
+api_file(
+	lua_State   *L,
+	const gchar *op,
+	gboolean     with_text
+){
+	LatticeLuaRuntime *self;
+	gchar *id;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = lattice_plugin_host_file(self->plugin, op, luaL_checkstring(L, 1), with_text ? luaL_checkstring(L, 2) : NULL,
+	                              &error);
+	if (id == NULL)
+		return raise_host_error(L, self, error);
+	return push_request_id(L, id);
+}
+
+static int
+api_file_read(
+	lua_State *L
+){
+	return api_file(L, "read", FALSE);
+}
+
+static int
+api_file_write(
+	lua_State *L
+){
+	return api_file(L, "write", TRUE);
+}
+
+static int
+api_file_append(
+	lua_State *L
+){
+	return api_file(L, "append", TRUE);
+}
+
+static int
+api_file_list(
+	lua_State *L
+){
+	return api_file(L, "list", FALSE);
+}
+
+static int
 api_storage_get(
 	lua_State *L
 ){
@@ -642,6 +716,11 @@ open_api(
 		{ "set_timer", api_set_timer },
 		{ "cancel_timer", api_cancel_timer },
 		{ "http_get", api_http_get },
+		{ "http_post", api_http_post },
+		{ "file_read", api_file_read },
+		{ "file_write", api_file_write },
+		{ "file_append", api_file_append },
+		{ "file_list", api_file_list },
 		{ NULL, NULL }
 	};
 	guint i;
@@ -918,7 +997,7 @@ lua_runtime_load(
 	}
 
 	/* every declared hook needs its function, checked now, not at the first event */
-	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_HTTP_RESPONSE; hook++)
+	for (hook = LATTICE_PLUGIN_HOOK_MESSAGE_RECEIVED; hook <= LATTICE_PLUGIN_HOOK_LAST; hook++)
 	{
 		const gchar *function = lattice_plugin_hook_get_function((LatticePluginHook)hook);
 

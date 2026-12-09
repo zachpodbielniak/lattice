@@ -340,7 +340,7 @@ test_capabilities(void)
 	g_signal_connect(app, "plugin-send-message", G_CALLBACK(on_send), sent);
 	g_signal_connect(app, "plugin-notification", G_CALLBACK(on_notification), notes);
 	lattice_plugin_manager_set_search_path(manager, path);
-	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
 
 	/* `commands` not granted: the registration itself fails the load */
 	expect_state(manager, "nocmd", LATTICE_PLUGIN_STATE_FAILED);
@@ -821,13 +821,18 @@ test_timers_and_network(void)
 	                                   "  if ev.name == 'again' then fired = fired + 1 end\n"
 	                                   "  lattice.notify('timer', ev.name .. ':' .. fired)\n"
 	                                   "end\n");
-	g_autofree gchar *b = write_plugin(root, "fetcher", "lua", "[\"commands\", \"notify\", \"network\"]",
+	g_autofree gchar *b = write_plugin_extra(root, "fetcher", "lua", "[\"commands\", \"notify\", \"network\"]",
 	                                   "[\"command\", \"http_response\"]",
+	                                   "network: [\"https://example.org\"]\n",
 	                                   "lattice.register_command('fetch', 'x')\n"
 	                                   "lattice.register_command('plain', 'x')\n"
+	                                   "lattice.register_command('other', 'x')\n"
+	                                   "lattice.register_command('post', 'x')\n"
 	                                   "function on_command(ev)\n"
 	                                   "  if ev.command == 'fetch' then return lattice.http_get('https://example.org/x') end\n"
 	                                   "  if ev.command == 'plain' then return lattice.http_get('http://example.org/') end\n"
+	                                   "  if ev.command == 'other' then return lattice.http_get('https://example.com/') end\n"
+	                                   "  if ev.command == 'post' then return lattice.http_post('https://example.org/api', '{}') end\n"
 	                                   "end\n"
 	                                   "function on_http_response(ev)\n"
 	                                   "  lattice.notify('http', ev.name .. ' ' .. ev.args)\n"
@@ -848,7 +853,7 @@ test_timers_and_network(void)
 	g_assert_true(lattice_config_set_string(config, "matrix.proxy", "http://127.0.0.1:1", NULL));
 	manager = lattice_plugin_manager_new(config);
 	lattice_plugin_manager_set_search_path(manager, path);
-	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
 	g_signal_connect(manager, "notification", G_CALLBACK(on_manager_notify), notes);
 
 	/* timers: the one-shot fires once, the repeating one until cancelled */
@@ -884,6 +889,15 @@ test_timers_and_network(void)
 	g_assert_null(out);
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
 	g_clear_error(&error);
+	/* a site the manifest does not list: denied, granted or not */
+	out = run_command(manager, "/other", &error);
+	g_assert_null(out);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	out = run_command(manager, "/post", &error);
+	g_assert_no_error(error);
+	g_assert_true(g_str_has_prefix(out, "req-"));
+	g_clear_pointer(&out, g_free);
 	out = run_command(manager, "/fetch", &error);
 	g_assert_no_error(error);
 	g_assert_true(g_str_has_prefix(out, "req-"));

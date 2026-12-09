@@ -62,12 +62,13 @@ write_file(
  * Returns the directory (free it).
  */
 G_GNUC_UNUSED static gchar *
-write_plugin(
+write_plugin_extra(
 	const gchar *root,
 	const gchar *id,
 	const gchar *runtime,
 	const gchar *capabilities,
 	const gchar *hooks,
+	const gchar *extra,
 	const gchar *source
 ){
 	gchar *dir;
@@ -77,11 +78,57 @@ write_plugin(
 	entry = g_strcmp0(runtime, "tallow") == 0 ? "main.tlw" : "main.lua";
 	dir = g_build_filename(root, id, NULL);
 	manifest = g_strdup_printf("id: \"%s\"\nversion: \"1.0.0\"\nruntime: \"%s\"\nentry: \"%s\"\n"
-	                           "capabilities: %s\nhooks: %s\n", id, runtime, entry, capabilities, hooks);
+	                           "capabilities: %s\nhooks: %s\n%s", id, runtime, entry, capabilities, hooks,
+	                           extra != NULL ? extra : "");
 	write_file(dir, "plugin.yaml", manifest);
 	write_file(dir, entry, source);
 	g_free(manifest);
 	return dir;
+}
+
+/* A plugin whose manifest declares nothing beyond capabilities and hooks. */
+G_GNUC_UNUSED static gchar *
+write_plugin(
+	const gchar *root,
+	const gchar *id,
+	const gchar *runtime,
+	const gchar *capabilities,
+	const gchar *hooks,
+	const gchar *source
+){
+	return write_plugin_extra(root, id, runtime, capabilities, hooks, NULL, source);
+}
+
+/*
+ * test_turn_on_all:
+ *
+ * Plugins are opt-in: turns on every plugin @manager discovered
+ * (plugins.enable), then loads them again.  The tests that are about
+ * something else use it; the opt-in itself has tests of its own.
+ */
+G_GNUC_UNUSED static void
+test_turn_on_all(
+	LatticePluginManager *manager
+){
+	GListModel *list = lattice_plugin_manager_get_plugins(manager);
+	g_autoptr(GPtrArray) ids = g_ptr_array_new_with_free_func(g_free);
+	GError *error = NULL;
+	guint i;
+
+	if (list == NULL || g_list_model_get_n_items(list) == 0)
+		lattice_plugin_manager_load_all(manager);
+	list = lattice_plugin_manager_get_plugins(manager);
+	for (i = 0; i < g_list_model_get_n_items(list); i++)
+	{
+		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(list, i);
+
+		g_ptr_array_add(ids, g_strdup(lattice_plugin_get_id(plugin)));
+	}
+	g_ptr_array_add(ids, NULL);
+	g_assert_true(lattice_config_set_string_list(lattice_plugin_manager_get_config(manager), "plugins.enable",
+	                                             (const gchar * const *)ids->pdata, &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_load_all(manager);
 }
 
 /*
@@ -116,6 +163,7 @@ test_manager(
 	path[1] = NULL;
 	lattice_plugin_manager_set_search_path(manager, path);
 	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
 	return manager;
 }
 

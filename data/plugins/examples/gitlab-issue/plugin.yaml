@@ -1,0 +1,22 @@
+# gitlab-issue - /issue group/project#12 shows the issue's title and state
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Shows the network capability: it may reach https://gitlab.com and no
+# other site (a request anywhere else is refused, redirects included).
+id: "gitlab-issue"
+name: "GitLab issue"
+version: "1.0.0"
+description: "/issue group/project#12 looks the issue up on gitlab.com and shows its title and state."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "commands"
+  - "network"
+  - "notify"
+hooks:
+  - "command"
+  - "http_response"
+network:
+  - "https://gitlab.com"

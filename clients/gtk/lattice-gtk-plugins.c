@@ -3,58 +3,157 @@
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * Presentation only: every plugin with the capabilities its manifest
- * requests, each a switch saying whether plugins.grants grants it.
- * Turning one on is consent: the dialog names the plugin and says what
- * the capability lets it do (lattice_plugin_capability_describe()), and
- * nothing is written before "Allow".  Turning one off needs no question.
- * The library edits plugins.grants (lattice_plugin_manager_set_granted(),
- * other entries kept) and the frontend saves; grants take effect when
- * the plugins load again ("Reload plugins").
+ * Presentation only.  Plugins are opt-in: every installed plugin is an
+ * expander whose switch turns it on, and turning it on is consent.  The
+ * dialog lists everything the plugin asks for (each capability's
+ * description from lattice_plugin_capability_describe() and, for files
+ * and network, the exact folders and sites from
+ * lattice_plugin_get_capability_scope()), and nothing is written before
+ * "Turn on".  Then lattice_plugin_manager_approve() turns it on and
+ * grants exactly that; turning it off (lattice_plugin_manager_set_enabled())
+ * also takes every grant back.  Inside, a switch per capability takes one
+ * back (or, with the same question, gives it again).  A plugin that is on
+ * but now asks for more than was approved says so and offers "Review".
+ * The frontend saves the configuration and reloads the plugins at once.
  */
 
 #include "lattice-gtk-private.h"
 
+/* ── consent ─────────────────────────────────────────────────────────── */
+
+/*
+ * consent_text:
+ *
+ * What @plugin may do once allowed @capabilities (all it requests when
+ * NULL), one paragraph per capability, the folders and sites listed.
+ */
+static gchar *
+consent_text(
+	LatticePlugin       *plugin,
+	const gchar * const *capabilities
+){
+	g_auto(GStrv) requested = NULL;
+	g_autoptr(GString) text = g_string_new(NULL);
+	const gchar * const *list;
+	guint i;
+
+	if (capabilities == NULL)
+	{
+		requested = lattice_plugin_get_requested_capabilities(plugin);
+		list = (const gchar * const *)requested;
+	}
+	else
+		list = capabilities;
+	if (lattice_plugin_get_description(plugin) != NULL && *lattice_plugin_get_description(plugin) != '\0')
+		g_string_append_printf(text, "%s\n\n", lattice_plugin_get_description(plugin));
+	if (list == NULL || list[0] == NULL)
+	{
+		g_string_append(text, "It asks for nothing: it can only run its own code, sandboxed.");
+		return g_string_free(g_steal_pointer(&text), FALSE);
+	}
+	g_string_append(text, "It will be able to:\n");
+	for (i = 0; list[i] != NULL; i++)
+	{
+		g_auto(GStrv) scope = lattice_plugin_get_capability_scope(plugin, list[i]);
+		guint j;
+
+		g_string_append_printf(text, "\n\xe2\x80\xa2 %s", lattice_plugin_capability_describe(list[i]));
+		for (j = 0; scope != NULL && scope[j] != NULL; j++)
+			g_string_append_printf(text, "\n      %s", scope[j]);
+	}
+	g_string_append(text, "\n\nNothing else: anything it tries outside this is refused.");
+	return g_string_free(g_steal_pointer(&text), FALSE);
+}
+
+/* The page, rebuilt after every change (states and grants moved). */
 typedef struct
 {
 	LatticeGtkBackend *self;
-	gchar             *plugin;
-	gchar             *capability;
-	GtkWidget         *row;       /* the switch row, ref */
-	gboolean           quiet;     /* reverting: ignore the notify */
-} GrantRow;
+	GtkWidget         *group;   /* weak */
+	GPtrArray         *rows;    /* the rows added to the group */
+} Page;
 
+static void populate(Page *page);
+
+/* reference counted: the group, a pending redraw and an open question
+ * each hold one, so none outlives the others' use of it */
 static void
-grant_row_free(
+page_clear(
 	gpointer data
 ){
-	GrantRow *g = data;
+	Page *page = data;
 
-	g_free(g->plugin);
-	g_free(g->capability);
-	g_free(g);
+	if (page->group != NULL)
+		g_object_remove_weak_pointer(G_OBJECT(page->group), (gpointer *)&page->group);
+	g_ptr_array_unref(page->rows);
 }
 
-/* Writes the grant and saves; a failure reverts the switch. */
 static void
-apply_grant(
-	GrantRow *g,
-	gboolean  granted
+page_unref(
+	gpointer data
+){
+	g_rc_box_release_full(data, page_clear);
+}
+
+static gboolean
+repopulate_idle(
+	gpointer user_data
+){
+	Page *page = user_data;
+
+	if (page->group != NULL)
+		populate(page);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+repopulate_later(
+	Page *page
+){
+	g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, repopulate_idle, g_rc_box_acquire(page), page_unref);
+}
+
+/* Saves, loads the plugins again with the change, and redraws the page
+ * (from an idle: never inside the handler of a row it removes). */
+static void
+commit(
+	Page        *page,
+	const gchar *done
 ){
 	g_autoptr(GError) error = NULL;
-	LatticeApp *app = g->self->app;
+	LatticeApp *app = page->self->app;
 
-	if (!lattice_plugin_manager_set_granted(lattice_app_get_plugins(app), g->plugin, g->capability, granted, &error) ||
-	    !lattice_config_save(lattice_app_get_config(app), &error))
-	{
-		lattice_gtk_toast(g->self, error->message);
-		g->quiet = TRUE;
-		adw_switch_row_set_active(ADW_SWITCH_ROW(g->row), !granted);
-		g->quiet = FALSE;
-		return;
-	}
-	lattice_gtk_toast(g->self, granted ? "Granted; reload the plugins to apply it"
-	                                   : "Taken back; reload the plugins to apply it");
+	if (!lattice_config_save(lattice_app_get_config(app), &error))
+		lattice_gtk_toast(page->self, error->message);
+	else if (done != NULL)
+		lattice_gtk_toast(page->self, done);
+	lattice_plugin_manager_reload(lattice_app_get_plugins(app));
+	repopulate_later(page);
+}
+
+/* One question: what is asked, and what happens on yes. */
+typedef enum
+{
+	ASK_TURN_ON,      /* turn on and grant everything */
+	ASK_GRANT         /* grant one capability of a plugin that is on */
+} AskKind;
+
+typedef struct
+{
+	Page    *page;
+	AskKind  kind;
+	gchar   *plugin;
+	gchar   *capability;
+} Ask;
+
+static void
+ask_free(
+	Ask *ask
+){
+	page_unref(ask->page);
+	g_free(ask->plugin);
+	g_free(ask->capability);
+	g_free(ask);
 }
 
 static void
@@ -63,44 +162,152 @@ on_consent(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	GrantRow *g = user_data;
+	Ask *ask = user_data;
+	LatticePluginManager *manager = lattice_app_get_plugins(ask->page->self->app);
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, ask->plugin);
+	g_autoptr(GError) error = NULL;
+	gboolean ok;
 
-	if (g_strcmp0(response, "allow") == 0)
+	if (g_strcmp0(response, "allow") != 0 || plugin == NULL)
 	{
-		apply_grant(g, TRUE);
+		/* the switch goes back to how it was */
+		repopulate_later(ask->page);
+		ask_free(ask);
 		return;
 	}
-	g->quiet = TRUE;
-	adw_switch_row_set_active(ADW_SWITCH_ROW(g->row), FALSE);
-	g->quiet = FALSE;
+	if (ask->kind == ASK_TURN_ON)
+		ok = lattice_plugin_manager_approve(manager, plugin, &error);
+	else
+		ok = lattice_plugin_manager_set_granted(manager, ask->plugin, ask->capability, TRUE, &error);
+	if (!ok)
+	{
+		lattice_gtk_toast(ask->page->self, error->message);
+		repopulate_later(ask->page);
+	}
+	else
+		commit(ask->page, ask->kind == ASK_TURN_ON ? "Plugin turned on" : "Allowed");
+	ask_free(ask);
 }
 
+/* Asks before anything is granted; @capability NULL: turning it on. */
+static void
+ask_consent(
+	Page          *page,
+	LatticePlugin *plugin,
+	const gchar   *capability,
+	GtkWidget     *parent
+){
+	const gchar *one[2] = { capability, NULL };
+	g_autofree gchar *heading = NULL;
+	g_autofree gchar *body = NULL;
+	AdwDialog *dialog;
+	Ask *ask;
+
+	ask = g_new0(Ask, 1);
+	ask->page = g_rc_box_acquire(page);
+	ask->kind = capability == NULL ? ASK_TURN_ON : ASK_GRANT;
+	ask->plugin = g_strdup(lattice_plugin_get_id(plugin));
+	ask->capability = g_strdup(capability);
+	heading = capability == NULL
+	          ? g_strdup_printf("Turn on \xe2\x80\x9c%s\xe2\x80\x9d?", lattice_plugin_get_name(plugin))
+	          : g_strdup_printf("Allow \xe2\x80\x9c%s\xe2\x80\x9d to do this?", lattice_plugin_get_name(plugin));
+	body = consent_text(plugin, capability == NULL ? NULL : one);
+	dialog = adw_alert_dialog_new(heading, body);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Cancel", "allow",
+	                               capability == NULL ? "Turn on and allow" : "Allow", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "allow", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_signal_connect(dialog, "response", G_CALLBACK(on_consent), ask);
+	adw_dialog_present(dialog, parent);
+}
+
+/* ── the rows ────────────────────────────────────────────────────────── */
+
+/* What one row acts on. */
+typedef struct
+{
+	Page  *page;
+	gchar *plugin;
+	gchar *capability;   /* NULL: the plugin's on/off switch */
+} RowData;
+
+static void
+row_data_free(
+	gpointer data
+){
+	RowData *d = data;
+
+	g_free(d->plugin);
+	g_free(d->capability);
+	g_free(d);
+}
+
+/* The expander's switch: on asks first; off takes everything back. */
+static void
+on_enable_toggled(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	RowData *d = user_data;
+	LatticePluginManager *manager = lattice_app_get_plugins(d->page->self->app);
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, d->plugin);
+	g_autoptr(GError) error = NULL;
+
+	if (plugin == NULL)
+		return;
+	if (adw_expander_row_get_enable_expansion(ADW_EXPANDER_ROW(object)))
+	{
+		ask_consent(d->page, plugin, NULL, GTK_WIDGET(object));
+		return;
+	}
+	if (!lattice_plugin_manager_set_enabled(manager, d->plugin, FALSE, &error))
+	{
+		lattice_gtk_toast(d->page->self, error->message);
+		return;
+	}
+	commit(d->page, "Plugin turned off; its permissions were taken back");
+}
+
+/* A capability's switch: on asks first (as turning on does); off takes
+ * it back at once. */
 static void
 on_grant_toggled(
 	GObject    *object,
 	GParamSpec *pspec,
 	gpointer    user_data
 ){
-	GrantRow *g = user_data;
-	g_autofree gchar *heading = NULL;
-	AdwDialog *dialog;
+	RowData *d = user_data;
+	LatticePluginManager *manager = lattice_app_get_plugins(d->page->self->app);
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, d->plugin);
+	g_autoptr(GError) error = NULL;
 
-	if (g->quiet)
+	if (plugin == NULL)
 		return;
-	if (!adw_switch_row_get_active(ADW_SWITCH_ROW(object)))
+	if (adw_switch_row_get_active(ADW_SWITCH_ROW(object)))
 	{
-		apply_grant(g, FALSE);
+		ask_consent(d->page, plugin, d->capability, GTK_WIDGET(object));
 		return;
 	}
-	/* granting is consent: ask, naming the plugin and what it gets */
-	heading = g_strdup_printf("Allow \xe2\x80\x9c%s\xe2\x80\x9d to %s?", g->plugin, g->capability);
-	dialog = adw_alert_dialog_new(heading, lattice_plugin_capability_describe(g->capability));
-	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "Don't allow", "allow", "Allow", NULL);
-	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "allow", ADW_RESPONSE_DESTRUCTIVE);
-	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
-	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
-	g_signal_connect(dialog, "response", G_CALLBACK(on_consent), g);
-	adw_dialog_present(dialog, g->row);
+	if (!lattice_plugin_manager_set_granted(manager, d->plugin, d->capability, FALSE, &error))
+	{
+		lattice_gtk_toast(d->page->self, error->message);
+		return;
+	}
+	commit(d->page, "Taken back");
+}
+
+static void
+on_review_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	RowData *d = user_data;
+	LatticePlugin *plugin = lattice_plugin_manager_lookup(lattice_app_get_plugins(d->page->self->app), d->plugin);
+
+	if (plugin != NULL)
+		ask_consent(d->page, plugin, NULL, GTK_WIDGET(button));
 }
 
 static void
@@ -108,121 +315,195 @@ on_reload_clicked(
 	GtkButton *button,
 	gpointer   user_data
 ){
-	LatticeGtkBackend *self = user_data;
+	Page *page = user_data;
 
-	lattice_plugin_manager_reload(lattice_app_get_plugins(self->app));
-	lattice_gtk_toast(self, "Plugins reloaded");
+	commit(page, "Plugins reloaded");
 }
 
-/* "Loaded", "Failed: …": the plugin's state for its row. */
+/* "On", "Off", "Failed: …": the plugin's state for its row. */
 static gchar *
 state_line(
-	LatticePlugin *plugin
+	LatticePluginManager *manager,
+	LatticePlugin        *plugin,
+	gboolean              unapproved
 ){
 	const gchar *reason = lattice_plugin_get_state_reason(plugin);
 
+	if (!lattice_plugin_manager_is_enabled(manager, lattice_plugin_get_id(plugin)))
+		return g_strdup("Off");
+	if (unapproved)
+		return g_strdup("On \xc2\xb7 asks for access you have not approved");
 	switch (lattice_plugin_get_state(plugin))
 	{
 	case LATTICE_PLUGIN_STATE_LOADED:
-		return g_strdup("Loaded");
-	case LATTICE_PLUGIN_STATE_DISABLED:
-		return g_strdup("Disabled");
+		return g_strdup("On");
 	case LATTICE_PLUGIN_STATE_FAILED:
 		return g_strdup_printf("Failed: %s", reason != NULL ? reason : "unknown");
+	case LATTICE_PLUGIN_STATE_DISABLED:
 	case LATTICE_PLUGIN_STATE_UNLOADED:
 	default:
-		return g_strdup("Not loaded");
+		return g_strdup("On (not loaded yet)");
 	}
 }
 
-/*
- * lattice_gtk_plugins_group_new:
- *
- * The "Installed plugins" group: one expander per plugin, a switch per
- * requested capability, and "Reload plugins".
- */
-GtkWidget *
-lattice_gtk_plugins_group_new(
-	LatticeGtkBackend *self
+static void
+add_row(
+	Page      *page,
+	GtkWidget *row
 ){
-	GtkWidget *group;
-	GtkWidget *reload;
-	LatticePluginManager *manager;
-	GListModel *plugins;
+	adw_preferences_group_add(ADW_PREFERENCES_GROUP(page->group), row);
+	g_ptr_array_add(page->rows, row);
+}
+
+/* One plugin: an expander whose switch turns it on. */
+static GtkWidget *
+plugin_row(
+	Page          *page,
+	LatticePlugin *plugin
+){
+	LatticePluginManager *manager = lattice_app_get_plugins(page->self->app);
+	g_auto(GStrv) requested = lattice_plugin_get_requested_capabilities(plugin);
+	g_auto(GStrv) unapproved = lattice_plugin_manager_get_unapproved(manager, plugin);
+	gboolean enabled = lattice_plugin_manager_is_enabled(manager, lattice_plugin_get_id(plugin));
+	gboolean waiting = enabled && unapproved != NULL && unapproved[0] != NULL;
+	g_autofree gchar *state = state_line(manager, plugin, waiting);
+	g_autofree gchar *subtitle = NULL;
+	GtkWidget *expander;
+	RowData *d;
+	guint j;
+
+	expander = adw_expander_row_new();
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(expander), FALSE);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(expander), lattice_plugin_get_name(plugin));
+	subtitle = g_strdup_printf("%s \xc2\xb7 %s \xc2\xb7 %s", lattice_plugin_get_id(plugin),
+	                           lattice_plugin_get_runtime(plugin), state);
+	adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(expander), subtitle);
+	adw_expander_row_set_show_enable_switch(ADW_EXPANDER_ROW(expander), TRUE);
+	adw_expander_row_set_enable_expansion(ADW_EXPANDER_ROW(expander), enabled);
+	d = g_new0(RowData, 1);
+	d->page = page;
+	d->plugin = g_strdup(lattice_plugin_get_id(plugin));
+	g_object_set_data_full(G_OBJECT(expander), "lattice-plugin", d, row_data_free);
+	g_signal_connect(expander, "notify::enable-expansion", G_CALLBACK(on_enable_toggled), d);
+
+	/* what it is */
+	if (lattice_plugin_get_description(plugin) != NULL && *lattice_plugin_get_description(plugin) != '\0')
+	{
+		GtkWidget *row = adw_action_row_new();
+
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), lattice_plugin_get_description(plugin));
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), lattice_plugin_get_version(plugin));
+		adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
+	}
+	if (waiting)
+	{
+		GtkWidget *row = adw_action_row_new();
+		GtkWidget *review = gtk_button_new_with_label("Review");
+		RowData *rd = g_new0(RowData, 1);
+
+		rd->page = page;
+		rd->plugin = g_strdup(lattice_plugin_get_id(plugin));
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "It now asks for more than you approved");
+		gtk_widget_set_valign(review, GTK_ALIGN_CENTER);
+		gtk_widget_add_css_class(review, "suggested-action");
+		g_object_set_data_full(G_OBJECT(review), "lattice-plugin", rd, row_data_free);
+		g_signal_connect(review, "clicked", G_CALLBACK(on_review_clicked), rd);
+		adw_action_row_add_suffix(ADW_ACTION_ROW(row), review);
+		adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
+		adw_expander_row_set_expanded(ADW_EXPANDER_ROW(expander), TRUE);
+	}
+
+	/* what it may do: one switch each, the folders and sites shown */
+	for (j = 0; requested != NULL && requested[j] != NULL; j++)
+	{
+		g_auto(GStrv) scope = lattice_plugin_get_capability_scope(plugin, requested[j]);
+		g_autofree gchar *line = NULL;
+		GtkWidget *row = adw_switch_row_new();
+		RowData *rd = g_new0(RowData, 1);
+
+		rd->page = page;
+		rd->plugin = g_strdup(lattice_plugin_get_id(plugin));
+		rd->capability = g_strdup(requested[j]);
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), lattice_plugin_capability_describe(requested[j]));
+		line = scope != NULL && scope[0] != NULL ? g_strjoinv("\n", scope) : g_strdup(requested[j]);
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), line);
+		adw_switch_row_set_active(ADW_SWITCH_ROW(row),
+		                          lattice_plugin_manager_is_granted(manager, rd->plugin, rd->capability));
+		g_object_set_data_full(G_OBJECT(row), "lattice-grant", rd, row_data_free);
+		g_signal_connect(row, "notify::active", G_CALLBACK(on_grant_toggled), rd);
+		adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
+	}
+	if (requested == NULL || requested[0] == NULL)
+	{
+		GtkWidget *row = adw_action_row_new();
+
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Asks for nothing");
+		adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
+	}
+	return expander;
+}
+
+/* (Re)fills the group from the plugins as they are now. */
+static void
+populate(
+	Page *page
+){
+	LatticePluginManager *manager = lattice_app_get_plugins(page->self->app);
+	GListModel *plugins = lattice_plugin_manager_get_plugins(manager);
 	guint i;
 
-	group = adw_preferences_group_new();
-	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Installed plugins");
-	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group),
-	                                      "Plugins run sandboxed and get only what you allow here. Changes apply "
-	                                      "when the plugins are reloaded.");
-	reload = gtk_button_new_with_label("Reload plugins");
-	gtk_widget_add_css_class(reload, "flat");
-	gtk_widget_set_valign(reload, GTK_ALIGN_CENTER);
-	g_signal_connect(reload, "clicked", G_CALLBACK(on_reload_clicked), self);
-	adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(group), reload);
-
-	manager = lattice_app_get_plugins(self->app);
-	plugins = lattice_plugin_manager_get_plugins(manager);
+	for (i = 0; i < page->rows->len; i++)
+		adw_preferences_group_remove(ADW_PREFERENCES_GROUP(page->group), g_ptr_array_index(page->rows, i));
+	g_ptr_array_set_size(page->rows, 0);
 	if (plugins == NULL || g_list_model_get_n_items(plugins) == 0)
 	{
 		GtkWidget *row = adw_action_row_new();
 
 		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "No plugins installed");
 		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Put plugins in ~/.local/share/lattice/plugins");
-		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
-		return group;
+		add_row(page, row);
+		return;
 	}
 	for (i = 0; i < g_list_model_get_n_items(plugins); i++)
 	{
 		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(plugins, i);
-		g_auto(GStrv) requested = lattice_plugin_get_requested_capabilities(plugin);
-		g_autofree gchar *subtitle = NULL;
-		g_autofree gchar *state = state_line(plugin);
-		GtkWidget *expander;
-		guint j;
 
-		expander = adw_expander_row_new();
-		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(expander), FALSE);
-		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(expander), lattice_plugin_get_name(plugin) != NULL
-		                                                            ? lattice_plugin_get_name(plugin)
-		                                                            : lattice_plugin_get_id(plugin));
-		subtitle = g_strdup_printf("%s \xc2\xb7 %s \xc2\xb7 %s", lattice_plugin_get_id(plugin),
-		                           lattice_plugin_get_runtime(plugin), state);
-		adw_expander_row_set_subtitle(ADW_EXPANDER_ROW(expander), subtitle);
-		for (j = 0; requested != NULL && requested[j] != NULL; j++)
-		{
-			GtkWidget *row = adw_switch_row_new();
-			GrantRow *g = g_new0(GrantRow, 1);
-
-			g->self = self;
-			g->plugin = g_strdup(lattice_plugin_get_id(plugin));
-			g->capability = g_strdup(requested[j]);
-			g->row = row;
-			adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
-			adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), requested[j]);
-			adw_action_row_set_subtitle(ADW_ACTION_ROW(row), lattice_plugin_capability_describe(requested[j]));
-			adw_switch_row_set_active(ADW_SWITCH_ROW(row),
-			                          lattice_plugin_manager_is_granted(manager, g->plugin, g->capability));
-			g_object_set_data_full(G_OBJECT(row), "lattice-grant", g, grant_row_free);
-			g_signal_connect(row, "notify::active", G_CALLBACK(on_grant_toggled), g);
-			adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
-		}
-		if (requested == NULL || requested[0] == NULL)
-		{
-			GtkWidget *row = adw_action_row_new();
-
-			adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Requests nothing");
-			adw_expander_row_add_row(ADW_EXPANDER_ROW(expander), row);
-		}
-		/* plugins asking for something not granted are opened, for consent */
-		for (j = 0; requested != NULL && requested[j] != NULL; j++)
-			if (!lattice_plugin_manager_is_granted(manager, lattice_plugin_get_id(plugin), requested[j]))
-			{
-				adw_expander_row_set_expanded(ADW_EXPANDER_ROW(expander), TRUE);
-				break;
-			}
-		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), expander);
+		add_row(page, plugin_row(page, plugin));
 	}
-	return group;
+}
+
+/*
+ * lattice_gtk_plugins_group_new:
+ *
+ * The "Plugins" group: one expander per installed plugin (its switch
+ * turns it on, after the consent dialog), a switch per capability inside,
+ * and "Reload plugins".
+ */
+GtkWidget *
+lattice_gtk_plugins_group_new(
+	LatticeGtkBackend *self
+){
+	GtkWidget *reload;
+	Page *page;
+
+	page = g_rc_box_new0(Page);
+	page->self = self;
+	page->rows = g_ptr_array_new();
+	page->group = adw_preferences_group_new();
+	g_object_add_weak_pointer(G_OBJECT(page->group), (gpointer *)&page->group);
+	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(page->group), "Installed plugins");
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(page->group),
+	                                      "Plugins are off until you turn them on and accept what they ask for. "
+	                                      "They run sandboxed: anything they were not allowed is refused.");
+	reload = gtk_button_new_with_label("Reload plugins");
+	gtk_widget_add_css_class(reload, "flat");
+	gtk_widget_set_valign(reload, GTK_ALIGN_CENTER);
+	g_signal_connect(reload, "clicked", G_CALLBACK(on_reload_clicked), page);
+	adw_preferences_group_set_header_suffix(ADW_PREFERENCES_GROUP(page->group), reload);
+	/* the page lives as long as the group */
+	g_object_set_data_full(G_OBJECT(page->group), "lattice-plugins-page", page, page_unref);
+	populate(page);
+	return page->group;
 }

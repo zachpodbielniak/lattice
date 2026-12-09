@@ -32,6 +32,11 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include <glib/gstdio.h>
 #include <libsoup/soup.h>
 
 /* a registered /command */
@@ -137,6 +142,7 @@ typedef struct
 	gchar                *plugin;
 	gchar                *id;
 	gchar                *url;
+	gboolean              file;      /* a lattice.file_*() call, not a request */
 	GCancellable         *cancellable;
 } PluginRequest;
 
@@ -579,6 +585,46 @@ call_plugin(
 /* ── loading ─────────────────────────────────────────────────────────── */
 
 /*
+ * grant_capability:
+ *
+ * The capability of one grant ("network" of "network@0123456789abcdef"),
+ * or NULL when the fingerprint is malformed.
+ */
+static gchar *
+grant_capability(
+	const gchar *grant
+){
+	const gchar *at = strchr(grant, '@');
+	guint i;
+
+	if (at == NULL)
+		return g_strdup(grant);
+	if (strlen(at + 1) != 16)
+		return NULL;
+	for (i = 1; i <= 16; i++)
+		if (!g_ascii_isxdigit(at[i]))
+			return NULL;
+	return g_strndup(grant, at - grant);
+}
+
+/*
+ * grant_text:
+ *
+ * What plugins.grants holds for @plugin's @capability: the capability,
+ * and for a scoped one (files, network) the fingerprint of what the
+ * manifest says it reaches.
+ */
+static gchar *
+grant_text(
+	LatticePlugin *plugin,
+	const gchar   *capability
+){
+	g_autofree gchar *digest = plugin != NULL ? lattice_plugin_get_capability_digest(plugin, capability) : NULL;
+
+	return digest != NULL ? g_strdup_printf("%s@%s", capability, digest) : g_strdup(capability);
+}
+
+/*
  * parse_grants:
  *
  * plugins.grants as id -> GPtrArray of capabilities; malformed entries
@@ -597,10 +643,12 @@ parse_grants(
 	for (i = 0; entries != NULL && entries[i] != NULL; i++)
 	{
 		g_auto(GStrv) parts = g_strsplit(entries[i], ":", 2);
+		g_autofree gchar *cap = NULL;
 		GPtrArray *caps;
 
-		if (g_strv_length(parts) != 2 || !lattice_plugin_validate_id(parts[0], NULL) ||
-		    !lattice_plugin_capability_is_known(parts[1]))
+		if (g_strv_length(parts) == 2)
+			cap = grant_capability(parts[1]);
+		if (cap == NULL || !lattice_plugin_validate_id(parts[0], NULL) || !lattice_plugin_capability_is_known(cap))
 		{
 			add_warning(self, "plugins.grants: ignoring \"%s\" (expected plugin-id:capability)", entries[i]);
 			continue;
@@ -639,13 +687,26 @@ apply_grants(
 	builder = g_strv_builder_new();
 	for (i = 0; given != NULL && i < given->len; i++)
 	{
-		const gchar *cap = g_ptr_array_index(given, i);
+		const gchar *grant = g_ptr_array_index(given, i);
+		g_autofree gchar *cap = grant_capability(grant);
+		g_autofree gchar *want = NULL;
 
-		if (g_strv_contains((const gchar * const *)requested, cap))
-			g_strv_builder_add(builder, cap);
-		else
+		if (!g_strv_contains((const gchar * const *)requested, cap))
+		{
 			add_warning(self, "plugins.grants: %s does not request \"%s\"; not granted",
 			            lattice_plugin_get_id(plugin), cap);
+			continue;
+		}
+		/* a scoped grant holds only for what the user saw: the files or
+		 * origins it reaches now must be the ones approved */
+		want = grant_text(plugin, cap);
+		if (strcmp(grant, want) != 0)
+		{
+			add_warning(self, "plugins.grants: %s now asks for different %s access; not granted until approved again",
+			            lattice_plugin_get_id(plugin), cap);
+			continue;
+		}
+		g_strv_builder_add(builder, cap);
 	}
 	granted = g_strv_builder_end(builder);
 	g_strv_builder_unref(builder);
@@ -761,9 +822,10 @@ load_one(
  * lattice_plugin_manager_load_all:
  * @self: a #LatticePluginManager
  *
- * Unloads everything, then discovers and loads every plugin on the search
- * path, honouring `plugins.enabled`, `plugins.disabled` and
- * `plugins.grants`.  Never fails as a whole: each plugin's outcome is its
+ * Unloads everything, then discovers every plugin on the search path and
+ * loads those the user turned on (`plugins.enable`, not in
+ * `plugins.disabled`), each with the capabilities `plugins.grants` gives
+ * it.  `plugins.enabled` FALSE loads (and lists) nothing.  Never fails as a whole: each plugin's outcome is its
  * state, and problems found on the way are in
  * lattice_plugin_manager_get_warnings().
  */
@@ -774,6 +836,7 @@ lattice_plugin_manager_load_all(
 	g_autoptr(GPtrArray) found = NULL;
 	g_autoptr(GHashTable) grants = NULL;
 	g_auto(GStrv) disabled = NULL;
+	g_auto(GStrv) enabled = NULL;
 	guint i;
 
 	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
@@ -788,6 +851,7 @@ lattice_plugin_manager_load_all(
 	discover(self, found);
 	grants = parse_grants(self);
 	disabled = lattice_config_get_string_list(self->config, "plugins.disabled");
+	enabled = lattice_config_get_string_list(self->config, "plugins.enable");
 
 	for (i = 0; i < found->len; i++)
 	{
@@ -798,6 +862,14 @@ lattice_plugin_manager_load_all(
 		if (disabled != NULL && g_strv_contains((const gchar * const *)disabled, lattice_plugin_get_id(plugin)))
 		{
 			lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED, "listed in plugins.disabled");
+			continue;
+		}
+		/* opt-in: a plugin found on disk does nothing until the user
+		 * turned it on (and saw what it asks for) */
+		if (enabled == NULL || !g_strv_contains((const gchar * const *)enabled, lattice_plugin_get_id(plugin)))
+		{
+			lattice_plugin_set_state(plugin, LATTICE_PLUGIN_STATE_DISABLED,
+			                         "not turned on (Preferences, Plugins; or plugins.enable)");
 			continue;
 		}
 		apply_grants(self, plugin, grants);
@@ -968,10 +1040,46 @@ lattice_plugin_capability_describe(
 	if (g_strcmp0(capability, "storage") == 0)
 		return "Keep its own small data store";
 	if (g_strcmp0(capability, "network") == 0)
-		return "Fetch https:// pages through your proxy";
+		return "Connect to these sites over https, through your proxy";
 	if (g_strcmp0(capability, "commands") == 0)
 		return "Add /commands to the composer";
+	if (g_strcmp0(capability, "files") == 0)
+		return "Use these files and folders on this computer";
 	return "";
+}
+
+/* The discovered plugin @id, or NULL. */
+static LatticePlugin *
+find_plugin(
+	LatticePluginManager *self,
+	const gchar          *id
+){
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->plugins));
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticePlugin) plugin = g_list_model_get_item(G_LIST_MODEL(self->plugins), i);
+
+		if (g_strcmp0(lattice_plugin_get_id(plugin), id) == 0)
+			return plugin;   /* the list keeps it alive */
+	}
+	return NULL;
+}
+
+/* Whether @grant (an entry of plugins.grants) is for @id's @capability. */
+static gboolean
+grant_is_for(
+	const gchar *grant,
+	const gchar *id,
+	const gchar *capability
+){
+	gsize id_len = strlen(id);
+	gsize cap_len = strlen(capability);
+
+	return strncmp(grant, id, id_len) == 0 && grant[id_len] == ':' &&
+	       strncmp(grant + id_len + 1, capability, cap_len) == 0 &&
+	       (grant[id_len + 1 + cap_len] == '\0' || grant[id_len + 1 + cap_len] == '@');
 }
 
 /**
@@ -980,9 +1088,11 @@ lattice_plugin_capability_describe(
  * @id: a plugin id
  * @capability: a capability name
  *
- * Whether `plugins.grants` lists @id:@capability now (a change takes
- * effect when the plugins are loaded again; lattice_plugin_get_granted_capabilities()
- * is what the loaded plugin holds).
+ * Whether `plugins.grants` gives @id @capability now: for a scoped
+ * capability (files, network), approved for exactly what the plugin's
+ * manifest reaches now.  A change takes effect when the plugins are
+ * loaded again; lattice_plugin_get_granted_capabilities() is what the
+ * loaded plugin holds.
  *
  * Returns: %TRUE when the grant is in the configuration
  */
@@ -993,13 +1103,15 @@ lattice_plugin_manager_is_granted(
 	const gchar          *capability
 ){
 	g_auto(GStrv) grants = NULL;
+	g_autofree gchar *want = NULL;
 	g_autofree gchar *entry = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
 	if (id == NULL || capability == NULL)
 		return FALSE;
 	grants = lattice_config_get_string_list(self->config, "plugins.grants");
-	entry = g_strdup_printf("%s:%s", id, capability);
+	want = grant_text(find_plugin(self, id), capability);
+	entry = g_strdup_printf("%s:%s", id, want);
 	return grants != NULL && g_strv_contains((const gchar * const *)grants, entry);
 }
 
@@ -1011,14 +1123,16 @@ lattice_plugin_manager_is_granted(
  * @granted: grant it, or take it back
  * @error: return location for a #GError
  *
- * Adds or removes `@id:@capability` in `plugins.grants`; every other
- * entry (unknown ones included) is kept as it is.  A grant is a loosening:
- * the frontend asks the user first (both frontends show the
- * capability's description).  Only capabilities the plugin's manifest
- * requests are granted when the plugins load again
- * (lattice_plugin_manager_reload()); nothing changes for a running plugin.
- * The caller saves the configuration.  %LATTICE_ERROR_INVALID for a bad
- * id or an unknown capability.
+ * Adds or removes the grant of @capability to @id in `plugins.grants`;
+ * every other entry (unknown ones included) is kept as it is.  A scoped
+ * capability (files, network) is granted for what the discovered
+ * plugin's manifest reaches now (`id:files@fingerprint`): the frontend
+ * shows those paths or sites and asks the user first.  Only capabilities
+ * the manifest requests are granted when the plugins load again
+ * (lattice_plugin_manager_reload()); nothing changes for a running
+ * plugin.  The caller saves the configuration.  %LATTICE_ERROR_INVALID
+ * for a bad id, an unknown capability, or a scoped grant for a plugin
+ * that was not discovered.
  *
  * Returns: %TRUE on success
  */
@@ -1031,8 +1145,11 @@ lattice_plugin_manager_set_granted(
 	GError               **error
 ){
 	g_auto(GStrv) grants = NULL;
+	g_autofree gchar *want = NULL;
 	g_autofree gchar *entry = NULL;
 	g_autoptr(GPtrArray) out = NULL;
+	LatticePlugin *plugin;
+	gboolean changed = FALSE;
 	gboolean present = FALSE;
 	guint i;
 
@@ -1042,25 +1159,220 @@ lattice_plugin_manager_set_granted(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "unknown plugin or capability");
 		return FALSE;
 	}
-	entry = g_strdup_printf("%s:%s", id, capability);
+	plugin = find_plugin(self, id);
+	if (granted && plugin == NULL && (strcmp(capability, "files") == 0 || strcmp(capability, "network") == 0))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "%s is not installed: what %s would reach is unknown", id, capability);
+		return FALSE;
+	}
+	want = grant_text(plugin, capability);
+	entry = g_strdup_printf("%s:%s", id, want);
 	grants = lattice_config_get_string_list(self->config, "plugins.grants");
 	out = g_ptr_array_new();
 	for (i = 0; grants != NULL && grants[i] != NULL; i++)
 	{
-		if (strcmp(grants[i], entry) == 0)
+		if (grant_is_for(grants[i], id, capability))
 		{
-			present = TRUE;
-			if (!granted)
-				continue;
+			/* the current grant stays; an outdated or revoked one goes */
+			if (granted && strcmp(grants[i], entry) == 0 && !present)
+			{
+				present = TRUE;
+				g_ptr_array_add(out, grants[i]);
+			}
+			else
+				changed = TRUE;
+			continue;
 		}
 		g_ptr_array_add(out, grants[i]);
 	}
 	if (granted && !present)
+	{
 		g_ptr_array_add(out, entry);
-	if (granted == present)
+		changed = TRUE;
+	}
+	if (!changed)
 		return TRUE;
 	g_ptr_array_add(out, NULL);
 	return lattice_config_set_string_list(self->config, "plugins.grants", (const gchar * const *)out->pdata, error);
+}
+
+/**
+ * lattice_plugin_manager_is_enabled:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id
+ *
+ * Whether the user turned @id on (`plugins.enable`, and not listed in
+ * `plugins.disabled`).  Plugins are opt-in: one that was only installed
+ * never loads.
+ *
+ * Returns: %TRUE when it is turned on
+ */
+gboolean
+lattice_plugin_manager_is_enabled(
+	LatticePluginManager *self,
+	const gchar          *id
+){
+	g_auto(GStrv) enabled = NULL;
+	g_auto(GStrv) disabled = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	if (id == NULL)
+		return FALSE;
+	enabled = lattice_config_get_string_list(self->config, "plugins.enable");
+	disabled = lattice_config_get_string_list(self->config, "plugins.disabled");
+	return enabled != NULL && g_strv_contains((const gchar * const *)enabled, id) &&
+	       (disabled == NULL || !g_strv_contains((const gchar * const *)disabled, id));
+}
+
+/* @list without @id, and with it when @add. */
+static gboolean
+edit_id_list(
+	LatticePluginManager  *self,
+	const gchar           *key,
+	const gchar           *id,
+	gboolean               add,
+	GError               **error
+){
+	g_auto(GStrv) list = lattice_config_get_string_list(self->config, key);
+	g_autoptr(GPtrArray) out = g_ptr_array_new();
+	gboolean present = FALSE;
+	guint i;
+
+	for (i = 0; list != NULL && list[i] != NULL; i++)
+	{
+		if (strcmp(list[i], id) == 0)
+		{
+			present = TRUE;
+			if (!add)
+				continue;
+		}
+		g_ptr_array_add(out, list[i]);
+	}
+	if (add == present)
+		return TRUE;
+	if (add)
+		g_ptr_array_add(out, (gpointer)id);
+	g_ptr_array_add(out, NULL);
+	return lattice_config_set_string_list(self->config, key, (const gchar * const *)out->pdata, error);
+}
+
+/**
+ * lattice_plugin_manager_set_enabled:
+ * @self: a #LatticePluginManager
+ * @id: a plugin id (valid, see lattice_plugin_validate_id())
+ * @enabled: turn it on, or off
+ * @error: return location for a #GError
+ *
+ * Turns a plugin on (into `plugins.enable`, out of `plugins.disabled`)
+ * or off.  Turning it off also takes back every capability it was
+ * granted, so turning it on again asks again.  Turning it on grants
+ * nothing: lattice_plugin_manager_approve() does both after the user
+ * accepted.  Takes effect when the plugins load again; the caller saves
+ * the configuration.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_plugin_manager_set_enabled(
+	LatticePluginManager  *self,
+	const gchar           *id,
+	gboolean               enabled,
+	GError               **error
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	if (!lattice_plugin_validate_id(id, NULL))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a plugin id");
+		return FALSE;
+	}
+	if (enabled)
+		return edit_id_list(self, "plugins.disabled", id, FALSE, error) &&
+		       edit_id_list(self, "plugins.enable", id, TRUE, error);
+	if (!edit_id_list(self, "plugins.enable", id, FALSE, error))
+		return FALSE;
+	{
+		g_auto(GStrv) grants = lattice_config_get_string_list(self->config, "plugins.grants");
+		g_autoptr(GPtrArray) out = g_ptr_array_new();
+		g_autofree gchar *prefix = g_strconcat(id, ":", NULL);
+		guint i;
+
+		for (i = 0; grants != NULL && grants[i] != NULL; i++)
+			if (!g_str_has_prefix(grants[i], prefix))
+				g_ptr_array_add(out, grants[i]);
+		if (grants == NULL || out->len == g_strv_length(grants))
+			return TRUE;
+		g_ptr_array_add(out, NULL);
+		return lattice_config_set_string_list(self->config, "plugins.grants", (const gchar * const *)out->pdata,
+		                                      error);
+	}
+}
+
+/**
+ * lattice_plugin_manager_approve:
+ * @self: a #LatticePluginManager
+ * @plugin: a discovered plugin
+ * @error: return location for a #GError
+ *
+ * What a frontend calls once the user saw everything @plugin asks for
+ * (each capability's description and, for files and network, the paths
+ * and sites from lattice_plugin_get_capability_scope()) and accepted:
+ * turns it on and grants every capability it requests, for exactly what
+ * it reaches now.  Takes effect when the plugins load again; the caller
+ * saves the configuration.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_plugin_manager_approve(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	GError               **error
+){
+	g_auto(GStrv) requested = NULL;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(plugin), FALSE);
+	requested = lattice_plugin_get_requested_capabilities(plugin);
+	for (i = 0; requested != NULL && requested[i] != NULL; i++)
+		if (!lattice_plugin_manager_set_granted(self, lattice_plugin_get_id(plugin), requested[i], TRUE, error))
+			return FALSE;
+	return lattice_plugin_manager_set_enabled(self, lattice_plugin_get_id(plugin), TRUE, error);
+}
+
+/**
+ * lattice_plugin_manager_get_unapproved:
+ * @self: a #LatticePluginManager
+ * @plugin: a discovered plugin
+ *
+ * The capabilities @plugin requests that `plugins.grants` does not give
+ * it as it is now: never granted, or (files, network) approved for other
+ * paths or sites than its manifest declares now.  A frontend shows a
+ * turned-on plugin with any as waiting for approval.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): the capabilities
+ */
+gchar **
+lattice_plugin_manager_get_unapproved(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin
+){
+	g_auto(GStrv) requested = NULL;
+	GStrvBuilder *builder;
+	gchar **out;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), NULL);
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(plugin), NULL);
+	requested = lattice_plugin_get_requested_capabilities(plugin);
+	builder = g_strv_builder_new();
+	for (i = 0; requested != NULL && requested[i] != NULL; i++)
+		if (!lattice_plugin_manager_is_granted(self, lattice_plugin_get_id(plugin), requested[i]))
+			g_strv_builder_add(builder, requested[i]);
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
 }
 
 /**
@@ -1105,6 +1417,8 @@ hook_allowed(
 		return lattice_plugin_has_capability(plugin, "commands");
 	case LATTICE_PLUGIN_HOOK_HTTP_RESPONSE:
 		return lattice_plugin_has_capability(plugin, "network");
+	case LATTICE_PLUGIN_HOOK_FILE_RESULT:
+		return lattice_plugin_has_capability(plugin, "files");
 	case LATTICE_PLUGIN_HOOK_ROOM_OPENED:
 	case LATTICE_PLUGIN_HOOK_TIMER:
 	default:
@@ -1699,73 +2013,542 @@ plugin_session(
 	return self->http;
 }
 
+/* Requests (or, @file, file calls) @plugin has in flight. */
+static guint
+count_inflight(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	gboolean              file
+){
+	GHashTableIter iter;
+	gpointer value;
+	guint n = 0;
+
+	g_hash_table_iter_init(&iter, self->requests);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (((PluginRequest *)value)->file == file &&
+		    g_strcmp0(((PluginRequest *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
+			n++;
+	return n;
+}
+
+/* A new in-flight entry for @plugin; its id is what the result carries. */
+static PluginRequest *
+add_request(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *what,
+	gboolean              file
+){
+	PluginRequest *r = g_new0(PluginRequest, 1);
+
+	r->manager = self;
+	r->plugin = g_strdup(lattice_plugin_get_id(plugin));
+	r->id = g_strdup_printf("%s-%u", file ? "file" : "req", ++self->next_request);
+	r->url = g_strdup(what);
+	r->file = file;
+	r->cancellable = g_cancellable_new();
+	g_hash_table_replace(self->requests, g_strdup(r->id), r);
+	return r;
+}
+
 /*
- * lattice_plugin_manager_http_get_internal:
+ * lattice_plugin_manager_http_request_internal:
+ * @method: "GET" or "POST"
+ * @body: (nullable): the POST body (at most LATTICE_PLUGIN_HTTP_MAX_BYTES)
+ * @content_type: (nullable): its type (application/json when NULL)
  *
- * lattice.http_get(url): a GET of an https:// URL (no credentials in it)
- * through matrix.proxy, at most LATTICE_PLUGIN_HTTP_MAX_INFLIGHT per
- * plugin, redirects not followed, the body cut to
- * LATTICE_PLUGIN_HTTP_MAX_BYTES; the answer arrives as on_http_response(ev)
- * (ev.name the returned id, ev.args the HTTP status or "0" for a failure,
- * ev.body the text).  The capability is checked by the host function.
+ * lattice.http_get(url) / lattice.http_post(url, body, type): a request
+ * to an https:// URL (no credentials in it) whose origin the manifest's
+ * network: list holds, through matrix.proxy, at most
+ * LATTICE_PLUGIN_HTTP_MAX_INFLIGHT per plugin, redirects not followed
+ * (a redirect could leave the approved sites), the answer's body cut to
+ * LATTICE_PLUGIN_HTTP_MAX_BYTES; the answer arrives as
+ * on_http_response(ev) (ev.name the returned id, ev.args the HTTP status
+ * or "0" for a failure, ev.body the text).  The capability is checked by
+ * the host function.
  */
 gchar *
-lattice_plugin_manager_http_get_internal(
+lattice_plugin_manager_http_request_internal(
 	LatticePluginManager  *self,
 	LatticePlugin         *plugin,
+	const gchar           *method,
 	const gchar           *url,
+	const gchar           *body,
+	const gchar           *content_type,
 	GError               **error
 ){
 	g_autoptr(GUri) uri = NULL;
+	const gchar *function = strcmp(method, "POST") == 0 ? "http_post" : "http_get";
 	SoupSession *session;
 	PluginRequest *r;
 	Fetch *f;
-	GHashTableIter iter;
-	gpointer value;
-	guint inflight = 0;
 
 	if (!lattice_plugin_has_hook(plugin, LATTICE_PLUGIN_HOOK_HTTP_RESPONSE))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
-		            "plugin %s: lattice.http_get needs the http_response hook in the manifest",
-		            lattice_plugin_get_id(plugin));
+		            "plugin %s: lattice.%s needs the http_response hook in the manifest",
+		            lattice_plugin_get_id(plugin), function);
 		return NULL;
 	}
 	uri = (url != NULL && strlen(url) <= 2048) ? g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL) : NULL;
 	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_host(uri) == NULL ||
 	    *g_uri_get_host(uri) == '\0' || g_uri_get_userinfo(uri) != NULL)
 	{
-		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
-		                    "lattice.http_get: an https:// URL without credentials");
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: an https:// URL without credentials",
+		            function);
 		return NULL;
 	}
-	g_hash_table_iter_init(&iter, self->requests);
-	while (g_hash_table_iter_next(&iter, NULL, &value))
-		if (g_strcmp0(((PluginRequest *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
-			inflight++;
-	if (inflight >= LATTICE_PLUGIN_HTTP_MAX_INFLIGHT)
+	/* only the sites the user approved */
+	if (!lattice_plugin_network_allows_internal(plugin, url))
 	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.http_get: at most %d requests at a time",
-		            LATTICE_PLUGIN_HTTP_MAX_INFLIGHT);
+		g_autofree gchar *origin = lattice_plugin_origin_from_url(url, FALSE);
+
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "plugin %s: lattice.%s: %s is not in the manifest's network: list", lattice_plugin_get_id(plugin),
+		            function, origin != NULL ? origin : "the site");
+		return NULL;
+	}
+	if (body != NULL && strlen(body) > LATTICE_PLUGIN_HTTP_MAX_BYTES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: the body is over %d bytes", function,
+		            LATTICE_PLUGIN_HTTP_MAX_BYTES);
+		return NULL;
+	}
+	if (content_type != NULL &&
+	    (strlen(content_type) > 128 || strpbrk(content_type, "\r\n") != NULL || *content_type == '\0'))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: not a content type", function);
+		return NULL;
+	}
+	if (count_inflight(self, plugin, FALSE) >= LATTICE_PLUGIN_HTTP_MAX_INFLIGHT)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.%s: at most %d requests at a time",
+		            function, LATTICE_PLUGIN_HTTP_MAX_INFLIGHT);
 		return NULL;
 	}
 	session = plugin_session(self, error);
 	if (session == NULL)
 		return NULL;
 
-	r = g_new0(PluginRequest, 1);
-	r->manager = self;
-	r->plugin = g_strdup(lattice_plugin_get_id(plugin));
-	r->id = g_strdup_printf("req-%u", ++self->next_request);
-	r->url = g_strdup(url);
-	r->cancellable = g_cancellable_new();
-	g_hash_table_replace(self->requests, g_strdup(r->id), r);
-
+	r = add_request(self, plugin, url, FALSE);
 	f = g_new0(Fetch, 1);
 	f->self = g_object_ref(self);
 	f->id = g_strdup(r->id);
-	f->message = soup_message_new_from_uri("GET", uri);
+	f->message = soup_message_new_from_uri(method, uri);
 	soup_message_add_flags(f->message, SOUP_MESSAGE_NO_REDIRECT);
+	if (body != NULL)
+	{
+		g_autoptr(GBytes) bytes = g_bytes_new(body, strlen(body));
+
+		soup_message_set_request_body_from_bytes(f->message, content_type != NULL ? content_type : "application/json",
+		                                         bytes);
+	}
 	soup_session_send_async(session, f->message, G_PRIORITY_DEFAULT, r->cancellable, on_fetch_sent, f);
+	return g_strdup(r->id);
+}
+
+/* ── files ───────────────────────────────────────────────────────────── */
+
+typedef enum
+{
+	FILE_READ,
+	FILE_WRITE,
+	FILE_APPEND,
+	FILE_LIST
+} FileOp;
+
+/* One lattice.file_*() call, done on a worker thread. */
+typedef struct
+{
+	FileOp      op;
+	gchar      *path;       /* absolute, normalized (lexically) */
+	gchar      *text;       /* FILE_WRITE, FILE_APPEND */
+	GPtrArray  *scopes;     /* LatticePluginFileScope* (copies) */
+	GStrv       protected;  /* lattice's own directories: never reachable */
+} FileJob;
+
+typedef struct
+{
+	LatticePluginManager *self;   /* ref */
+	gchar                *id;
+} FileCall;
+
+static void
+file_scope_copy_free(
+	gpointer data
+){
+	LatticePluginFileScope *scope = data;
+
+	g_free(scope->path);
+	g_free(scope);
+}
+
+static void
+file_job_free(
+	gpointer data
+){
+	FileJob *job = data;
+
+	g_free(job->path);
+	g_free(job->text);
+	g_clear_pointer(&job->scopes, g_ptr_array_unref);
+	g_strfreev(job->protected);
+	g_free(job);
+}
+
+/* @path is @root or below it (both resolved). */
+static gboolean
+path_is_under(
+	const gchar *path,
+	const gchar *root
+){
+	gsize len = strlen(root);
+
+	if (strcmp(root, "/") == 0)
+		return TRUE;
+	return strncmp(path, root, len) == 0 && (path[len] == '\0' || path[len] == '/');
+}
+
+/*
+ * resolve_for_job:
+ *
+ * The file a job may use, symlinks resolved: for a read or a listing the
+ * path itself; for a write the (existing) directory it is in plus the
+ * name.  It must be inside a files: scope that allows the access, and
+ * outside lattice's own directories.  On the worker thread.
+ */
+static gchar *
+resolve_for_job(
+	FileJob  *job,
+	GError  **error
+){
+	g_autofree gchar *real = NULL;
+	gboolean write = job->op == FILE_WRITE || job->op == FILE_APPEND;
+	guint i;
+
+	if (write)
+	{
+		g_autofree gchar *dir = g_path_get_dirname(job->path);
+		g_autofree gchar *name = g_path_get_basename(job->path);
+		g_autofree gchar *real_dir = realpath(dir, NULL);
+
+		if (real_dir == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the folder of %s does not exist", job->path);
+			return NULL;
+		}
+		real = g_build_filename(real_dir, name, NULL);
+	}
+	else
+	{
+		real = realpath(job->path, NULL);
+		if (real == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "%s does not exist", job->path);
+			return NULL;
+		}
+	}
+	for (i = 0; job->protected != NULL && job->protected[i] != NULL; i++)
+	{
+		g_autofree gchar *root = realpath(job->protected[i], NULL);
+
+		if (root != NULL && path_is_under(real, root))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+			            "%s is lattice's own (its settings, data or plugins): never reachable by a plugin", job->path);
+			return NULL;
+		}
+	}
+	for (i = 0; i < job->scopes->len; i++)
+	{
+		LatticePluginFileScope *scope = g_ptr_array_index(job->scopes, i);
+		g_autofree gchar *root = realpath(scope->path, NULL);
+
+		if (root != NULL && path_is_under(real, root) && (!write || scope->write))
+			return g_steal_pointer(&real);
+	}
+	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "%s is outside the folders this plugin may %s",
+	            job->path, write ? "write" : "read");
+	return NULL;
+}
+
+static gint
+compare_names(
+	gconstpointer a,
+	gconstpointer b
+){
+	return g_strcmp0(*(const gchar * const *)a, *(const gchar * const *)b);
+}
+
+/* The worker: one file call; the result is the text for ev.body. */
+static void
+run_file_job(
+	GTask        *task,
+	gpointer      source_object,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	FileJob *job = task_data;
+	g_autofree gchar *real = NULL;
+	GError *error = NULL;
+	gint fd;
+
+	real = resolve_for_job(job, &error);
+	if (real == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	switch (job->op)
+	{
+	case FILE_READ:
+	{
+		struct stat st;
+		gchar *data;
+		gssize got;
+		gsize total = 0;
+
+		/* the last component is never followed: a symlink swapped in
+		 * after the check is refused */
+		fd = g_open(real, O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0);
+		if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+		{
+			if (fd >= 0)
+				close(fd);
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is not a readable file",
+			                        job->path);
+			return;
+		}
+		if (st.st_size > LATTICE_PLUGIN_FILE_MAX_BYTES)
+		{
+			close(fd);
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is over %d bytes", job->path,
+			                        LATTICE_PLUGIN_FILE_MAX_BYTES);
+			return;
+		}
+		data = g_malloc((gsize)st.st_size + 1);
+		while (total < (gsize)st.st_size && (got = read(fd, data + total, (gsize)st.st_size - total)) > 0)
+			total += (gsize)got;
+		close(fd);
+		data[total] = '\0';
+		if (!g_utf8_validate(data, (gssize)total, NULL))
+		{
+			g_free(data);
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s is not UTF-8 text", job->path);
+			return;
+		}
+		g_task_return_pointer(task, data, g_free);
+		return;
+	}
+	case FILE_WRITE:
+		/* a temporary file renamed over the name: a reader never sees
+		 * half of it, and a symlink at the name is replaced, not followed */
+		if (!lattice_file_write_atomic(real, job->text, -1, 0600, &error))
+		{
+			g_task_return_error(task, error);
+			return;
+		}
+		g_task_return_pointer(task, g_strdup(""), g_free);
+		return;
+	case FILE_APPEND:
+	{
+		gsize len = strlen(job->text);
+		gsize done = 0;
+		gssize wrote;
+
+		fd = g_open(real, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (fd < 0)
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s: %s", job->path,
+			                        g_strerror(errno));
+			return;
+		}
+		while (done < len && (wrote = write(fd, job->text + done, len - done)) > 0)
+			done += (gsize)wrote;
+		if (done < len || fsync(fd) != 0)
+		{
+			close(fd);
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s: the append failed", job->path);
+			return;
+		}
+		close(fd);
+		g_task_return_pointer(task, g_strdup(""), g_free);
+		return;
+	}
+	case FILE_LIST:
+	default:
+	{
+		g_autoptr(GDir) dir = g_dir_open(real, 0, &error);
+		g_autoptr(GPtrArray) names = NULL;
+		const gchar *name;
+
+		if (dir == NULL)
+		{
+			g_task_return_error(task, error);
+			return;
+		}
+		names = g_ptr_array_new_with_free_func(g_free);
+		while ((name = g_dir_read_name(dir)) != NULL && names->len < LATTICE_PLUGIN_FILE_MAX_ENTRIES)
+		{
+			g_autofree gchar *full = g_build_filename(real, name, NULL);
+
+			if (!g_utf8_validate(name, -1, NULL))
+				continue;
+			g_ptr_array_add(names, g_file_test(full, G_FILE_TEST_IS_DIR) ? g_strconcat(name, "/", NULL)
+			                                                              : g_strdup(name));
+		}
+		g_ptr_array_sort(names, compare_names);
+		g_ptr_array_add(names, NULL);
+		g_task_return_pointer(task, g_strjoinv("\n", (gchar **)names->pdata), g_free);
+		return;
+	}
+	}
+}
+
+/* Hands a file call's result to the plugin: ev.name the id, ev.args
+ * "ok" or "error", ev.body the text (the content, the listing, or what
+ * went wrong). */
+static void
+on_file_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	FileCall *call = user_data;
+	LatticePluginManager *self = call->self;
+	PluginRequest *r = g_hash_table_lookup(self->requests, call->id);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *plugin = NULL;
+	g_autoptr(GError) error = NULL;
+	GVariantDict dict;
+
+	text = g_task_propagate_pointer(G_TASK(result), &error);
+	if (r != NULL)
+	{
+		plugin = g_strdup(r->plugin);
+		g_hash_table_remove(self->requests, call->id);
+		g_variant_dict_init(&dict, NULL);
+		g_variant_dict_insert(&dict, "name", "s", call->id);
+		g_variant_dict_insert(&dict, "args", "s", error == NULL ? "ok" : "error");
+		g_variant_dict_insert(&dict, "body", "s", error == NULL ? text : error->message);
+		if (self->depth == 0)
+			(void)deliver(self, plugin, LATTICE_PLUGIN_HOOK_FILE_RESULT, g_variant_dict_end(&dict));
+		else
+			g_variant_dict_clear(&dict);
+	}
+	g_object_unref(call->self);
+	g_free(call->id);
+	g_free(call);
+}
+
+/* lattice's own directories, which no files: scope ever reaches. */
+static GStrv
+protected_dirs(
+	LatticePluginManager *self
+){
+	GStrvBuilder *builder = g_strv_builder_new();
+	g_auto(GStrv) path = lattice_plugin_manager_get_search_path(self);
+	GStrv out;
+	guint i;
+
+	g_strv_builder_take(builder, g_build_filename(g_get_user_config_dir(), "lattice", NULL));
+	g_strv_builder_take(builder, g_build_filename(g_get_user_data_dir(), "lattice", NULL));
+	g_strv_builder_take(builder, g_build_filename(g_get_user_state_dir(), "lattice", NULL));
+	g_strv_builder_take(builder, g_build_filename(g_get_user_cache_dir(), "lattice", NULL));
+	g_strv_builder_add(builder, LATTICE_DATADIR);
+	if (self->config != NULL && lattice_config_get_path(self->config) != NULL)
+		g_strv_builder_take(builder, g_path_get_dirname(lattice_config_get_path(self->config)));
+	for (i = 0; path != NULL && path[i] != NULL; i++)
+		g_strv_builder_add(builder, path[i]);
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/*
+ * lattice_plugin_manager_file_internal:
+ * @op: "read", "write", "append" or "list"
+ * @text: (nullable): what to write or append (at most
+ *   LATTICE_PLUGIN_FILE_MAX_BYTES)
+ *
+ * lattice.file_read(path), file_write(path, text), file_append(path,
+ * text), file_list(path): done on a worker thread (never the main loop),
+ * the result arriving as on_file_result(ev).  The path ("~/..." or
+ * absolute, no "." or "..") must resolve inside a files: entry of the
+ * manifest that allows the access, and outside lattice's own
+ * directories; at most LATTICE_PLUGIN_FILE_MAX_INFLIGHT per plugin.  The
+ * capability is checked by the host function.
+ *
+ * Returns: the id the result carries, or %NULL
+ */
+gchar *
+lattice_plugin_manager_file_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *op,
+	const gchar           *path,
+	const gchar           *text,
+	GError               **error
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GError) local = NULL;
+	GPtrArray *scopes;
+	PluginRequest *r;
+	FileJob *job;
+	FileCall *call;
+	guint i;
+
+	if (!lattice_plugin_has_hook(plugin, LATTICE_PLUGIN_HOOK_FILE_RESULT))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "plugin %s: lattice.file_%s needs the file_result hook in the manifest",
+		            lattice_plugin_get_id(plugin), op);
+		return NULL;
+	}
+	if (text != NULL && strlen(text) > LATTICE_PLUGIN_FILE_MAX_BYTES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.file_%s: over %d bytes", op,
+		            LATTICE_PLUGIN_FILE_MAX_BYTES);
+		return NULL;
+	}
+	if (count_inflight(self, plugin, TRUE) >= LATTICE_PLUGIN_FILE_MAX_INFLIGHT)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.file_%s: at most %d at a time", op,
+		            LATTICE_PLUGIN_FILE_MAX_INFLIGHT);
+		return NULL;
+	}
+
+	job = g_new0(FileJob, 1);
+	job->op = strcmp(op, "read") == 0 ? FILE_READ : strcmp(op, "write") == 0 ? FILE_WRITE
+	        : strcmp(op, "append") == 0 ? FILE_APPEND : FILE_LIST;
+	job->path = lattice_plugin_normalize_path_internal(path, &local);
+	if (job->path == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.file_%s: %s", op, local->message);
+		file_job_free(job);
+		return NULL;
+	}
+	job->text = g_strdup(text != NULL ? text : "");
+	job->scopes = g_ptr_array_new_with_free_func(file_scope_copy_free);
+	scopes = lattice_plugin_get_file_scopes_internal(plugin);
+	for (i = 0; scopes != NULL && i < scopes->len; i++)
+	{
+		LatticePluginFileScope *scope = g_ptr_array_index(scopes, i);
+		LatticePluginFileScope *copy = g_new0(LatticePluginFileScope, 1);
+
+		copy->path = g_strdup(scope->path);
+		copy->write = scope->write;
+		g_ptr_array_add(job->scopes, copy);
+	}
+	job->protected = protected_dirs(self);
+
+	r = add_request(self, plugin, job->path, TRUE);
+	call = g_new0(FileCall, 1);
+	call->self = g_object_ref(self);
+	call->id = g_strdup(r->id);
+	task = g_task_new(NULL, r->cancellable, on_file_done, call);
+	g_task_set_task_data(task, job, file_job_free);
+	g_task_run_in_thread(task, run_file_job);
 	return g_strdup(r->id);
 }

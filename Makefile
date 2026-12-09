@@ -575,7 +575,7 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT_ROOM='!releases:lattice.demo' \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-url-preview.png $(BIN_TARGET) --demo
 	@mkdir -p $(SHOT_TMP)/.local/share/lattice/plugins && cp -r data/plugins/examples/. $(SHOT_TMP)/.local/share/lattice/plugins/
-	@printf 'plugins:\n  grants:\n    - "hello-lua:commands"\n' > $(SHOT_CONFIG)
+	@printf 'plugins:\n  enable:\n    - "hello-lua"\n    - "org-capture"\n  grants:\n    - "hello-lua:commands"\n' > $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT_PREFS_PAGE=plugins \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-plugins-grants.png $(BIN_TARGET) --demo
@@ -836,6 +836,8 @@ endif
 	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
 	install -d $(DESTDIR)$(DATADIR)/lattice/themes
 	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
+	# the example plugins: installed, never on until the user turns one on
+	cd data/plugins/examples && find . -type f -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/plugins/{} \;
 ifeq ($(SUET),1)
 	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
 endif

@@ -53,6 +53,7 @@ static const GEnumValue hook_values[] = {
 	{ LATTICE_PLUGIN_HOOK_ROOM_OPENED, "LATTICE_PLUGIN_HOOK_ROOM_OPENED", "room-opened" },
 	{ LATTICE_PLUGIN_HOOK_TIMER, "LATTICE_PLUGIN_HOOK_TIMER", "timer" },
 	{ LATTICE_PLUGIN_HOOK_HTTP_RESPONSE, "LATTICE_PLUGIN_HOOK_HTTP_RESPONSE", "http-response" },
+	{ LATTICE_PLUGIN_HOOK_FILE_RESULT, "LATTICE_PLUGIN_HOOK_FILE_RESULT", "file-result" },
 	{ 0, NULL, NULL }
 };
 
@@ -84,6 +85,7 @@ static const struct
 	{ "room_opened", "on_room_opened" },
 	{ "timer", "on_timer" },
 	{ "http_response", "on_http_response" },
+	{ "file_result", "on_file_result" },
 };
 
 /**
@@ -148,7 +150,7 @@ lattice_plugin_hook_from_string(
 }
 
 static const gchar * const known_capabilities[] = {
-	"read_messages", "send_messages", "notify", "storage", "network", "commands", NULL
+	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", NULL
 };
 
 /**
@@ -156,7 +158,8 @@ static const gchar * const known_capabilities[] = {
  * @capability: a capability name
  *
  * The capabilities are `read_messages`, `send_messages`, `notify`,
- * `storage`, `network` and `commands`.
+ * `storage`, `network`, `commands` and `files`.  `network` and `files`
+ * are scoped: the manifest lists the origins and paths they reach.
  *
  * Returns: %TRUE if @capability is one lattice knows
  */
@@ -188,6 +191,8 @@ struct _LatticePlugin
 	gchar                *entry_path; /* resolved, inside dir */
 	GStrv                 requested;
 	GStrv                 granted;
+	GPtrArray            *file_scopes;     /* LatticePluginFileScope*: the manifest's files: */
+	GStrv                 network_origins; /* the manifest's network: ("https://host[:port]") */
 	guint                 hooks;      /* bit per LatticePluginHook */
 
 	LatticePluginState    state;
@@ -255,6 +260,8 @@ lattice_plugin_finalize(
 	g_free(self->entry_path);
 	g_strfreev(self->requested);
 	g_strfreev(self->granted);
+	g_clear_pointer(&self->file_scopes, g_ptr_array_unref);
+	g_strfreev(self->network_origins);
 	g_free(self->reason);
 	g_free(self->veto_reason);
 	g_ptr_array_unref(self->commands);
@@ -525,8 +532,236 @@ manifest_list(
 }
 
 static const gchar * const manifest_keys[] = {
-	"id", "name", "version", "description", "runtime", "entry", "capabilities", "hooks", NULL
+	"id", "name", "version", "description", "runtime", "entry", "capabilities", "hooks", "files", "network", NULL
 };
+
+static void
+file_scope_free(
+	gpointer data
+){
+	LatticePluginFileScope *scope = data;
+
+	g_free(scope->path);
+	g_free(scope);
+}
+
+/*
+ * lattice_plugin_normalize_path_internal:
+ *
+ * A path as a manifest's files: entry or a plugin's file call gives it ("~/notes" or "/srv/x") made
+ * absolute ("~" is the home directory), with no "." or ".." component,
+ * no repeated or trailing "/", and never "/" itself.  Lexical only: the
+ * file system is looked at when a plugin uses the path (off the main
+ * loop), where symlinks are resolved.
+ */
+gchar *
+lattice_plugin_normalize_path_internal(
+	const gchar  *path,
+	GError      **error
+){
+	g_autofree gchar *expanded = NULL;
+	g_auto(GStrv) parts = NULL;
+	g_autoptr(GString) out = NULL;
+	guint i;
+
+	if (strcmp(path, "~") == 0)
+		expanded = g_strdup(g_get_home_dir());
+	else if (g_str_has_prefix(path, "~/"))
+		expanded = g_build_filename(g_get_home_dir(), path + 2, NULL);
+	else if (path[0] == '/')
+		expanded = g_strdup(path);
+	else
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "\"%s\" must be absolute or start with ~/", path);
+		return NULL;
+	}
+	parts = g_strsplit(expanded, "/", -1);
+	out = g_string_new(NULL);
+	for (i = 0; parts[i] != NULL; i++)
+	{
+		if (*parts[i] == '\0')
+			continue;
+		if (strcmp(parts[i], ".") == 0 || strcmp(parts[i], "..") == 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "\"%s\" may not contain . or ..", path);
+			return NULL;
+		}
+		g_string_append_c(out, '/');
+		g_string_append(out, parts[i]);
+	}
+	if (out->len == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the whole file system (/) is never reachable");
+		return NULL;
+	}
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}
+
+/*
+ * manifest_files:
+ *
+ * files: a list of { path: ..., access: read|write } (write includes
+ * read), at most 16.
+ */
+static gboolean
+manifest_files(
+	LatticePlugin  *self,
+	YamlMapping    *map,
+	GError        **error
+){
+	YamlNode *node;
+	YamlSequence *seq;
+	guint i;
+
+	self->file_scopes = g_ptr_array_new_with_free_func(file_scope_free);
+	node = yaml_mapping_get_member(map, "files");
+	if (node == NULL || yaml_node_get_node_type(node) == YAML_NODE_NULL)
+		return TRUE;
+	if (yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: \"files\" must be a list");
+		return FALSE;
+	}
+	seq = yaml_node_get_sequence(node);
+	if (yaml_sequence_get_length(seq) > LATTICE_PLUGIN_MAX_SCOPES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: at most %d files: entries",
+		            LATTICE_PLUGIN_MAX_SCOPES);
+		return FALSE;
+	}
+	for (i = 0; i < yaml_sequence_get_length(seq); i++)
+	{
+		YamlNode *item = yaml_sequence_get_element(seq, i);
+		g_autofree gchar *path = NULL;
+		g_autofree gchar *access = NULL;
+		LatticePluginFileScope *scope;
+		YamlMapping *entry;
+		guint k;
+
+		if (item == NULL || yaml_node_get_node_type(item) != YAML_NODE_MAPPING)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			                    "manifest: each files: entry is { path: ..., access: read|write }");
+			return FALSE;
+		}
+		entry = yaml_node_get_mapping(item);
+		for (k = 0; k < yaml_mapping_get_size(entry); k++)
+		{
+			const gchar *key = yaml_mapping_get_key(entry, k);
+
+			if (g_strcmp0(key, "path") != 0 && g_strcmp0(key, "access") != 0)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: files: unknown key \"%s\"",
+				            key != NULL ? key : "");
+				return FALSE;
+			}
+		}
+		if (!manifest_string(entry, "path", TRUE, 1024, &path, error) ||
+		    !manifest_string(entry, "access", FALSE, 16, &access, error))
+			return FALSE;
+		if (access != NULL && strcmp(access, "read") != 0 && strcmp(access, "write") != 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: files: access is read or write, not \"%s\"", access);
+			return FALSE;
+		}
+		scope = g_new0(LatticePluginFileScope, 1);
+		{
+			g_autoptr(GError) local = NULL;
+
+			scope->path = lattice_plugin_normalize_path_internal(path, &local);
+			if (scope->path == NULL)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: files: %s", local->message);
+				file_scope_free(scope);
+				return FALSE;
+			}
+		}
+		scope->write = access != NULL && strcmp(access, "write") == 0;
+		g_ptr_array_add(self->file_scopes, scope);
+	}
+	return TRUE;
+}
+
+/*
+ * manifest_network:
+ *
+ * network: the origins the plugin may reach, each "https://host" or
+ * "https://host:port" (no path, query or credentials), at most 16.
+ */
+static gboolean
+manifest_network(
+	LatticePlugin  *self,
+	YamlMapping    *map,
+	GError        **error
+){
+	g_autoptr(GPtrArray) list = g_ptr_array_new_with_free_func(g_free);
+	GStrvBuilder *builder;
+	guint i;
+
+	if (!manifest_list(map, "network", list, error))
+		return FALSE;
+	if (list->len > LATTICE_PLUGIN_MAX_SCOPES)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: at most %d network: origins",
+		            LATTICE_PLUGIN_MAX_SCOPES);
+		return FALSE;
+	}
+	builder = g_strv_builder_new();
+	for (i = 0; i < list->len; i++)
+	{
+		g_autofree gchar *origin = lattice_plugin_origin_from_url(g_ptr_array_index(list, i), TRUE);
+
+		if (origin == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: network: \"%s\" is not https://host[:port]",
+			            (const gchar *)g_ptr_array_index(list, i));
+			g_strv_builder_unref(builder);
+			return FALSE;
+		}
+		g_strv_builder_add(builder, origin);
+	}
+	self->network_origins = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return TRUE;
+}
+
+/*
+ * lattice_plugin_origin_from_url:
+ * @url: a URL
+ * @bare: the URL must be an origin alone (a manifest entry), with no
+ *   path but "/", no query or fragment
+ *
+ * The origin of an https:// URL without credentials: "https://host" or
+ * "https://host:port", the host in lower case.
+ *
+ * Returns: (transfer full) (nullable): the origin, or %NULL
+ */
+gchar *
+lattice_plugin_origin_from_url(
+	const gchar *url,
+	gboolean     bare
+){
+	g_autoptr(GUri) uri = NULL;
+	g_autofree gchar *host = NULL;
+	const gchar *path;
+
+	if (url == NULL || strlen(url) > 2048)
+		return NULL;
+	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_host(uri) == NULL ||
+	    *g_uri_get_host(uri) == '\0' || g_uri_get_userinfo(uri) != NULL)
+		return NULL;
+	path = g_uri_get_path(uri);
+	if (bare && ((path != NULL && *path != '\0' && strcmp(path, "/") != 0) || g_uri_get_query(uri) != NULL ||
+	             g_uri_get_fragment(uri) != NULL))
+		return NULL;
+	host = g_ascii_strdown(g_uri_get_host(uri), -1);
+	if (g_uri_get_port(uri) > 0 && g_uri_get_port(uri) != 443)
+		return g_strdup_printf("https://%s:%d", host, g_uri_get_port(uri));
+	return g_strdup_printf("https://%s", host);
+}
 
 /*
  * parse_manifest:
@@ -625,6 +860,25 @@ parse_manifest(
 	}
 	g_ptr_array_add(caps, NULL);
 	self->requested = (GStrv)g_ptr_array_free(g_steal_pointer(&caps), FALSE);
+
+	/* scoped capabilities: what they reach is declared, and declared
+	 * only with the capability */
+	if (!manifest_files(self, map, error) || !manifest_network(self, map, error))
+		return FALSE;
+	if (g_strv_contains((const gchar * const *)self->requested, "files") != (self->file_scopes->len > 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the files capability needs a files: list (and a files: list the capability)");
+		return FALSE;
+	}
+	if (g_strv_contains((const gchar * const *)self->requested, "network") !=
+	    (g_strv_length(self->network_origins) > 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the network capability needs a network: list of origins "
+		                    "(and a network: list the capability)");
+		return FALSE;
+	}
 
 	/* hooks: only the declared ones are ever called */
 	hooks = g_ptr_array_new_with_free_func(g_free);
@@ -914,6 +1168,117 @@ lattice_plugin_has_capability(
 	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), FALSE);
 	return capability != NULL && self->granted != NULL &&
 	       g_strv_contains((const gchar * const *)self->granted, capability);
+}
+
+/* The scope lines of @capability; @display shortens paths under the home
+ * directory to "~/..." (the fingerprint uses the absolute form). */
+static gchar **
+scope_lines(
+	LatticePlugin *self,
+	const gchar   *capability,
+	gboolean       display
+){
+	const gchar *home = g_get_home_dir();
+	GStrvBuilder *builder;
+	gchar **out;
+	guint i;
+
+	if (g_strcmp0(capability, "network") == 0)
+		return g_strdupv(self->network_origins);
+	if (g_strcmp0(capability, "files") != 0)
+		return NULL;
+	builder = g_strv_builder_new();
+	for (i = 0; self->file_scopes != NULL && i < self->file_scopes->len; i++)
+	{
+		LatticePluginFileScope *scope = g_ptr_array_index(self->file_scopes, i);
+		const gchar *path = scope->path;
+		g_autofree gchar *shown = NULL;
+		gsize home_len = home != NULL ? strlen(home) : 0;
+
+		if (display && home_len > 1 && strncmp(path, home, home_len) == 0 &&
+		    (path[home_len] == '/' || path[home_len] == '\0'))
+			shown = g_strconcat("~", path + home_len, NULL);
+		g_strv_builder_take(builder, g_strdup_printf("%s %s", scope->write ? "read and write" : "read",
+		                                             shown != NULL ? shown : path));
+	}
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/**
+ * lattice_plugin_get_capability_scope:
+ * @self: a #LatticePlugin
+ * @capability: a capability name
+ *
+ * What a scoped capability reaches, as the manifest declares it, one
+ * line each, for the consent dialog: for `files`, "read PATH" or "read
+ * and write PATH" (paths under the home directory as "~/..."); for
+ * `network`, the origins.  %NULL for the other capabilities (they reach
+ * nothing beyond their description).
+ *
+ * Returns: (transfer full) (nullable) (array zero-terminated=1): the lines
+ */
+gchar **
+lattice_plugin_get_capability_scope(
+	LatticePlugin *self,
+	const gchar   *capability
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	return scope_lines(self, capability, TRUE);
+}
+
+/**
+ * lattice_plugin_get_capability_digest:
+ * @self: a #LatticePlugin
+ * @capability: a capability name
+ *
+ * A short fingerprint (16 hex digits of a SHA-256) of what a scoped
+ * capability reaches.  A grant of `files` or `network` records it
+ * (`id:files@digest` in plugins.grants), so a plugin whose new version
+ * reaches further than what the user approved loses the capability until
+ * they approve again.  %NULL for unscoped capabilities.
+ *
+ * Returns: (transfer full) (nullable): the fingerprint
+ */
+gchar *
+lattice_plugin_get_capability_digest(
+	LatticePlugin *self,
+	const gchar   *capability
+){
+	g_auto(GStrv) scope = NULL;
+	g_autofree gchar *text = NULL;
+	gchar *sum;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	/* absolute paths: the same "~/x" elsewhere is another folder */
+	scope = scope_lines(self, capability, FALSE);
+	if (scope == NULL)
+		return NULL;
+	text = g_strjoinv("\n", scope);
+	sum = g_compute_checksum_for_string(G_CHECKSUM_SHA256, text, -1);
+	sum[16] = '\0';
+	return sum;
+}
+
+/* The files: scopes (LatticePluginFileScope*), for the host functions. */
+GPtrArray *
+lattice_plugin_get_file_scopes_internal(
+	LatticePlugin *self
+){
+	return self->file_scopes;
+}
+
+/* Whether the manifest's network: list holds @url's origin. */
+gboolean
+lattice_plugin_network_allows_internal(
+	LatticePlugin *self,
+	const gchar   *url
+){
+	g_autofree gchar *origin = lattice_plugin_origin_from_url(url, FALSE);
+
+	return origin != NULL && self->network_origins != NULL &&
+	       g_strv_contains((const gchar * const *)self->network_origins, origin);
 }
 
 /**

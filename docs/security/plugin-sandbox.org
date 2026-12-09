@@ -2,6 +2,7 @@
 #+description: How lattice confines Lua and Tallow plugins and validates sticker packs: sandboxes, budgets, capabilities, path and archive checks, and the tests that pin them
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
+#+updated: 2026-12-09
 
 Plugins are code the user installed from somewhere else; sticker packs are files a stranger made. Both are treated as hostile. This page lists every confinement and the test that pins it; the user-facing description is [[file:../plugins/index.org][plugins]] and [[file:../stickers/index.org][stickers]].
 
@@ -9,9 +10,11 @@ Plugins are code the user installed from somewhere else; sticker packs are files
 
 ** What a plugin can reach
 
-Only the host API (=lattice.*=), and each call is checked against the plugin's grants in one place (=src/plugin/lattice-plugin-host.c=) for both runtimes. Capabilities are deny-by-default: granted only when =plugins.grants= lists =id:capability= *and* the manifest requested it. Message content reaches a plugin only through =message_received= and =before_send=, which are delivered only with =read_messages=.
+Nothing, until the user turns the plugin on: an installed plugin is discovered and listed but never loaded unless its id is in =plugins.enable= (written by the plugins page after the consent dialog). Then only the host API (=lattice.*=), and each call is checked against the plugin's grants in one place (=src/plugin/lattice-plugin-host.c=) for both runtimes. Capabilities are deny-by-default: granted only when =plugins.grants= gives =id:capability= *and* the manifest requested it; turning a plugin off removes all of its grants. Message content reaches a plugin only through =message_received= and =before_send=, which are delivered only with =read_messages=.
 
-Never reachable, whatever is granted: tokens, passwords, keys, the store or its key, the config file (=config_get= reads =ui.*= only), other plugins' storage (one file per validated id), the filesystem, processes, the environment, FFI, GIR.
+=files= and =network= reach outside lattice, so they are scoped: the manifest lists the folders (with =read= or =write=) and the https origins, the consent dialog shows them, and the grant records a fingerprint of the list (=id:files@<16 hex digits of a SHA-256>=). A plugin whose new version lists more or other folders or sites loses the capability until the user approves again; a grant without the fingerprint does not count.
+
+Never reachable, whatever is granted: tokens, passwords, keys, the store or its key, the config file (=config_get= reads =ui.*= only), other plugins' storage (one file per validated id), any file outside the approved folders, lattice's own folders (configuration, data, state, cache, plugin directories, the system data directory) even inside an approved folder, any site outside the approved origins, processes, the environment, FFI, GIR.
 
 ** LuaJIT
 
@@ -46,6 +49,18 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | =entry= relative, no =..= / =.= / =~=, resolved through symlinks inside the plugin directory | =/plugin/manifest/path-traversal=, =symlink-escape= |
 | the manifest itself a regular file inside the directory | =/plugin/manifest/manifest-symlink= |
 
+** Opt-in, files and network
+
+| Rule | Test |
+|------+------|
+| a discovered plugin is not loaded until it is in =plugins.enable=; =plugins.disabled= wins; turning it on alone grants nothing; turning it off removes its grants | =/plugin/permissions/opt-in= |
+| =files= / =network= and their lists come together; paths absolute or =~/=, no =.= / =..=, never =/=; access =read= or =write=; origins =https://host[:port]= without path, query or credentials; at most 16 each | =/plugin/permissions/manifest-scopes= |
+| a scoped grant holds only for the list it was approved for; a grant without the fingerprint does not count; approving again replaces it | =/plugin/permissions/scope-change= |
+| a URL outside =network:= is =LATTICE_ERROR_DENIED=, granted or not; http:// refused; redirects not followed; through =matrix.proxy=, failing closed | =/plugin/lua/timers-and-network= |
+| file calls: inside an approved folder only, write only where =access: write=; symlinks resolved (=realpath=) before the check, the last component opened =O_NOFOLLOW=; =..= refused before anything starts; lattice's own folders refused inside an approved one; UTF-8 text only, 1 MiB cap; writes atomic (temporary file renamed), new files =0600=; appends synced | =/plugin/permissions/files= |
+| file calls run on a worker thread and answer through =file_result=; the main loop never waits for the disk | =/plugin/permissions/files= |
+| the shipped examples load only after approval and work: a reminder, an org capture into =~/Documents/notes/00_inbox=, a GitLab lookup through the (closed) proxy, a Tallow keyword alert | =/plugin/permissions/examples= |
+
 ** Effects and isolation
 
 | Rule | Test |
@@ -76,5 +91,6 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 
 - LuaJIT and suet are large C code bases; a memory-safety bug in either is a sandbox escape. Both are built with the project's hardening flags (suet from the pinned =deps/tallow=), and lattice links the system LuaJIT.
 - The instruction and step budgets count VM instructions, not time spent inside one C library call: a pathological Lua pattern (=string.find= with heavy backtracking over a long subject) or a huge =string.rep= runs in C and is bounded only by the memory limit and its own algorithm. A wall-clock watchdog would need the plugin call off the main thread; it is future work. Host calls are short and bounded by their own input caps.
-- A plugin granted =read_messages= and =send_messages= can forward what it reads to any room the user is in. Grants are per plugin and explicit; the grant UI (planned) must say so.
+- A plugin granted =read_messages= and =send_messages= can forward what it reads to any room the user is in; one granted =read_messages= and =network= (or =files=) can send it to an approved site (or write it to an approved folder). Grants are per plugin and explicit, and the consent dialog lists each, with the sites and folders.
+- File calls resolve a path, check it, then open it: a *different local process* that swaps a folder inside an approved one for a symlink between the check and the open could redirect a call (the last component is never followed; a plugin itself cannot create symlinks). =openat2(RESOLVE_BENEATH)= from the approved folder would close this; it is future work.
 - =lattice.log= lets a plugin with =read_messages= write message content into the info log; info is off unless =G_MESSAGES_DEBUG= or =logging.level: info= asks for it.

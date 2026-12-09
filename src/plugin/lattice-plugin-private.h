@@ -203,8 +203,66 @@ lattice_plugin_host_http_get(
 );
 
 G_GNUC_INTERNAL gchar *
+lattice_plugin_host_http_post(
+	LatticePlugin  *plugin,
+	const gchar    *url,
+	const gchar    *body,
+	const gchar    *content_type,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_file(
+	LatticePlugin  *plugin,
+	const gchar    *op,
+	const gchar    *path,
+	const gchar    *text,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gchar *
 lattice_plugin_host_storage_path(
 	LatticePlugin *plugin
+);
+
+/* ── scoped capabilities (lattice-plugin.c) ──────────────────────────── */
+
+/* the most files: or network: entries a manifest may declare */
+#define LATTICE_PLUGIN_MAX_SCOPES (16)
+
+/*
+ * LatticePluginFileScope:
+ * One files: entry: an absolute, normalized path (not yet resolved:
+ * symlinks are resolved when a plugin uses it, off the main loop) and
+ * whether it may be written.
+ */
+typedef struct
+{
+	gchar    *path;
+	gboolean  write;
+} LatticePluginFileScope;
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_normalize_path_internal(
+	const gchar  *path,
+	GError      **error
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_origin_from_url(
+	const gchar *url,
+	gboolean     bare
+);
+
+G_GNUC_INTERNAL GPtrArray *
+lattice_plugin_get_file_scopes_internal(
+	LatticePlugin *self
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_network_allows_internal(
+	LatticePlugin *self,
+	const gchar   *url
 );
 
 /* ── manager internals (lattice-plugin-manager.c) ───────────────────── */
@@ -233,10 +291,29 @@ lattice_plugin_manager_cancel_timer_internal(
 );
 
 G_GNUC_INTERNAL gchar *
-lattice_plugin_manager_http_get_internal(
+lattice_plugin_manager_http_request_internal(
 	LatticePluginManager  *self,
 	LatticePlugin         *plugin,
+	const gchar           *method,
 	const gchar           *url,
+	const gchar           *body,
+	const gchar           *content_type,
+	GError               **error
+);
+
+/* lattice.file_*(): bytes read or written, calls in flight per plugin,
+ * names a listing returns */
+#define LATTICE_PLUGIN_FILE_MAX_BYTES (1024 * 1024)
+#define LATTICE_PLUGIN_FILE_MAX_INFLIGHT (4)
+#define LATTICE_PLUGIN_FILE_MAX_ENTRIES (1000)
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_manager_file_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *op,
+	const gchar           *path,
+	const gchar           *text,
 	GError               **error
 );
 

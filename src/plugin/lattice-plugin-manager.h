@@ -158,6 +158,33 @@ lattice_plugin_manager_set_granted(
 	GError               **error
 );
 
+gboolean
+lattice_plugin_manager_is_enabled(
+	LatticePluginManager *self,
+	const gchar          *id
+);
+
+gboolean
+lattice_plugin_manager_set_enabled(
+	LatticePluginManager  *self,
+	const gchar           *id,
+	gboolean               enabled,
+	GError               **error
+);
+
+gboolean
+lattice_plugin_manager_approve(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	GError               **error
+);
+
+gchar **
+lattice_plugin_manager_get_unapproved(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin
+);
+
 void
 lattice_plugin_manager_reload(
 	LatticePluginManager *self

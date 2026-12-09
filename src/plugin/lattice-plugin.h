@@ -70,8 +70,10 @@ lattice_plugin_state_get_type(void) G_GNUC_CONST;
  *   registered (needs `commands`); may return text to show
  * @LATTICE_PLUGIN_HOOK_ROOM_OPENED: a frontend opened a room
  * @LATTICE_PLUGIN_HOOK_TIMER: a timer fired
- * @LATTICE_PLUGIN_HOOK_HTTP_RESPONSE: a lattice.http_get() answered
- *   (needs the `network` capability)
+ * @LATTICE_PLUGIN_HOOK_HTTP_RESPONSE: a lattice.http_get() or http_post()
+ *   answered (needs the `network` capability)
+ * @LATTICE_PLUGIN_HOOK_FILE_RESULT: a lattice.file_*() call finished
+ *   (needs the `files` capability)
  *
  * The typed hooks a plugin can declare in its manifest.  Each is a
  * function `on_<name>(event)` in the plugin.  New values are only ever
@@ -84,8 +86,12 @@ typedef enum
 	LATTICE_PLUGIN_HOOK_COMMAND,
 	LATTICE_PLUGIN_HOOK_ROOM_OPENED,
 	LATTICE_PLUGIN_HOOK_TIMER,
-	LATTICE_PLUGIN_HOOK_HTTP_RESPONSE
+	LATTICE_PLUGIN_HOOK_HTTP_RESPONSE,
+	LATTICE_PLUGIN_HOOK_FILE_RESULT
 } LatticePluginHook;
+
+/* the last hook, for loops over all of them */
+#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_FILE_RESULT
 
 GType
 lattice_plugin_hook_get_type(void) G_GNUC_CONST;
@@ -185,6 +191,18 @@ lattice_plugin_get_granted_capabilities(
 
 gboolean
 lattice_plugin_has_capability(
+	LatticePlugin *self,
+	const gchar   *capability
+);
+
+gchar **
+lattice_plugin_get_capability_scope(
+	LatticePlugin *self,
+	const gchar   *capability
+);
+
+gchar *
+lattice_plugin_get_capability_digest(
 	LatticePlugin *self,
 	const gchar   *capability
 );

@@ -173,7 +173,7 @@ test_step_limit(void)
 	path[0] = root;
 	path[1] = NULL;
 	lattice_plugin_manager_set_search_path(manager, path);
-	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
 
 	out = run_command(manager, "/spin", &error);
 	g_assert_null(out);
@@ -219,7 +219,7 @@ test_memory_limit(void)
 	path[0] = root;
 	path[1] = NULL;
 	lattice_plugin_manager_set_search_path(manager, path);
-	lattice_plugin_manager_load_all(manager);
+	test_turn_on_all(manager);
 
 	out = run_command(manager, "/grow", &error);
 	g_assert_null(out);

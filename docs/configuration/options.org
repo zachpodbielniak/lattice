@@ -249,21 +249,25 @@ Searching history with quick search and LQL queries (C-c s, C-c S, C-c q; see do
 
 * =plugins=
 
-Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants.
+Lua (LuaJIT) and Tallow (suet) plugins. Plugins are opt-in: an installed plugin does nothing until you turn it on (Preferences, Plugins; or /plugins) and accept what it asks for. They run sandboxed with only the capabilities in plugins.grants.
 
-- =plugins.enabled= :: Load plugins at start-up.
+- =plugins.enabled= :: Allow plugins at all. Off: none load, whatever plugins.enable says.
   - Type: boolean; default =true=
   - Takes effect after a restart
+
+- =plugins.enable= :: Plugin ids you turned on. Nothing is on by default; the plugins page adds an id here after you accept its permissions.
+  - Type: list of strings; default empty
+  - Optional; example =hello-lua=
 
 - =plugins.dirs= :: Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory.
   - Type: list of strings; default empty
   - Optional; example =~/src/my-lattice-plugins=
 
-- =plugins.disabled= :: Plugin ids never to load.
+- =plugins.disabled= :: Plugin ids never to load, even when listed in plugins.enable.
   - Type: list of strings; default empty
   - Optional; example =example-plugin=
 
-- =plugins.grants= :: Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands. Nothing is granted by default.
+- =plugins.grants= :: Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands, files. network and files reach only the sites and paths the plugin's manifest lists; their grant records a fingerprint of that list (`id:files@0123456789abcdef`), so a plugin that later asks for more loses the capability until you approve again. Use the plugins page rather than writing these by hand. Nothing is granted by default.
   - Type: list of strings; default empty
   - Optional; example =reminder:send_messages=
 

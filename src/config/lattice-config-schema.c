@@ -209,15 +209,24 @@ static const LatticeConfigOption schema[] = {
 	  "Saved queries, one per item: NAME = QUERY. SPC s h and M-x saved-queries list them; C-c C-s in the "
 	  "query pane adds one." },
 	{ "plugins", S, NF, NULL, NULL, 0, 0, NULL,
-	  "Lua (LuaJIT) and Tallow (suet) plugins. Plugins run sandboxed and only get the capabilities granted in plugins.grants." },
+	  "Lua (LuaJIT) and Tallow (suet) plugins. Plugins are opt-in: an installed plugin does nothing until you turn it on "
+	  "(Preferences, Plugins; or /plugins) and accept what it asks for. They run sandboxed with only the capabilities in "
+	  "plugins.grants." },
 	{ "plugins.enabled", B, RS, "true", NULL, 0, 0, NULL,
-	  "Load plugins at start-up." },
+	  "Allow plugins at all. Off: none load, whatever plugins.enable says." },
+	{ "plugins.enable", L, CM, "", NULL, 0, 0, "hello-lua",
+	  "Plugin ids you turned on. Nothing is on by default; the plugins page adds an id here after you accept its "
+	  "permissions." },
 	{ "plugins.dirs", L, CM, "", NULL, 0, 0, "~/src/my-lattice-plugins",
 	  "Extra directories searched for plugins, before ~/.local/share/lattice/plugins and the system directory." },
 	{ "plugins.disabled", L, CM, "", NULL, 0, 0, "example-plugin",
-	  "Plugin ids never to load." },
+	  "Plugin ids never to load, even when listed in plugins.enable." },
 	{ "plugins.grants", L, CM, "", NULL, 0, 0, "reminder:send_messages",
-	  "Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, storage, network, commands. Nothing is granted by default." },
+	  "Capabilities granted to plugins as `plugin-id:capability`. Capabilities: read_messages, send_messages, notify, "
+	  "storage, network, commands, files. network and files reach only the sites and paths the plugin's manifest lists; "
+	  "their grant records a fingerprint of that list (`id:files@0123456789abcdef`), so a plugin that later asks for "
+	  "more loses the capability until you approve again. Use the plugins page rather than writing these by hand. "
+	  "Nothing is granted by default." },
 	{ "plugins.lua_max_instructions", I, NF, "10000000", NULL, 10000, 1000000000, NULL,
 	  "Instruction budget per Lua plugin call before it is aborted." },
 	{ "plugins.lua_max_memory_mb", I, NF, "64", NULL, 1, 4096, NULL,
