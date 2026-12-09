@@ -987,6 +987,8 @@ test_recovery(void)
 	Party *alice;
 	Party *alice2;
 	gboolean ok;
+	guint signatures;
+	GListModel *devices;
 	static const gchar *const only_alice[] = { TH_ALICE, NULL };
 
 	server = e2_server_new();
@@ -1034,10 +1036,35 @@ test_recovery(void)
 	g_clear_error(&error);
 
 	/* the recovery key: cross-signing back, backup restored, history readable */
+	signatures = th_count_prefix(server->th, "POST", "/_matrix/client/v3/keys/signatures/upload");
 	RUN_OP(alice2->security, lattice_security_center_unlock_async(alice2->security, key, FALSE, NULL, op_done, &r_),
 	       ok, &error);
 	g_assert_no_error(error);
 	g_assert_true(ok);
+	/* ... and the unlock signs this session (matrix-glib #273: it did not,
+	 * so every other client saw it unverified and withheld room keys):
+	 * the first session sees it verified through cross-signing */
+	TH_WAIT_UNTIL(th_count_prefix(server->th, "POST", "/_matrix/client/v3/keys/signatures/upload") > signatures);
+	{
+		gboolean seen = FALSE;
+		guint i;
+
+		RUN_OP(alice->security, lattice_security_center_refresh_async(alice->security, NULL, op_done, &r_), ok,
+		       &error);
+		g_assert_no_error(error);
+		devices = lattice_security_center_get_devices(alice->security, NULL);
+		for (i = 0; i < g_list_model_get_n_items(devices); i++)
+		{
+			g_autoptr(LatticeDevice) d = g_list_model_get_item(devices, i);
+
+			if (g_strcmp0(lattice_device_get_device_id(d), "ALICE2") != 0)
+				continue;
+			g_assert_true(lattice_device_get_verified(d));
+			g_assert_false(lattice_device_get_locally_verified(d));
+			seen = TRUE;
+		}
+		g_assert_true(seen);
+	}
 	lattice_secret_free(g_steal_pointer(&key));
 	g_assert_cmpint(lattice_security_center_get_cross_signing(alice2->security), ==, LATTICE_CROSS_SIGNING_TRUSTED);
 	g_assert_true(lattice_security_center_get_has_cross_signing_keys(alice2->security));
