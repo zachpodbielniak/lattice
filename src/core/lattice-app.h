@@ -415,6 +415,14 @@ lattice_app_rename_room_group(
 );
 
 gboolean
+lattice_app_set_room_group_collapsed(
+	LatticeApp   *self,
+	const gchar  *group_id,
+	gboolean      collapsed,
+	GError      **error
+);
+
+gboolean
 lattice_app_remove_room_group(
 	LatticeApp   *self,
 	const gchar  *group_id,

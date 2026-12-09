@@ -2196,8 +2196,9 @@ on_push_rules_changed(
 /*
  * apply_group_order:
  *
- * The order of the room list's groups, from the account
- * (org.lattice.room_groups: {"order": ["m.favourite", "people", ...]}).
+ * The order of the room list's groups and the collapsed ones, from the
+ * account (org.lattice.room_groups: {"order": ["m.favourite", "people",
+ * ...], "collapsed": ["m.lowpriority"]}).
  * Untrusted: only strings are taken, at most LATTICE_ROOM_GROUP_MAX_GROUPS
  * of them, and the model keeps only ids that are groups
  * (lattice_room_group_normalize_order()).  None stored: the default.
@@ -2226,6 +2227,21 @@ apply_group_order(
 	}
 	g_ptr_array_add(ids, NULL);
 	lattice_room_list_model_set_group_order(self->rooms, (const gchar * const *)ids->pdata);
+
+	/* the collapsed groups, the same way */
+	g_ptr_array_set_size(ids, 0);
+	order = (content != NULL && json_object_has_member(content, "collapsed") &&
+	         JSON_NODE_HOLDS_ARRAY(json_object_get_member(content, "collapsed")))
+	        ? json_object_get_array_member(content, "collapsed") : NULL;
+	for (i = 0; order != NULL && i < json_array_get_length(order) && ids->len < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
+	{
+		JsonNode *node = json_array_get_element(order, i);
+
+		if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+			g_ptr_array_add(ids, (gpointer)json_node_get_string(node));
+	}
+	g_ptr_array_add(ids, NULL);
+	lattice_room_list_model_set_collapsed_groups(self->rooms, (const gchar * const *)ids->pdata);
 }
 
 static void
@@ -4058,6 +4074,30 @@ on_group_order_saved(
 	room_command_done(user_data, ok, error);
 }
 
+/* Stores the list's groups as the model has them: the order and the
+ * collapsed ones, one event (org.lattice.room_groups). */
+static void
+save_groups(
+	LatticeMatrixBridge *self
+){
+	g_autoptr(JsonObject) content = json_object_new();
+	JsonArray *order = json_array_new();
+	JsonArray *collapsed = json_array_new();
+	const gchar * const *ids;
+	guint i;
+
+	ids = lattice_room_list_model_get_group_order(self->rooms);
+	for (i = 0; ids[i] != NULL && i < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
+		json_array_add_string_element(order, ids[i]);
+	ids = lattice_room_list_model_get_collapsed_groups(self->rooms);
+	for (i = 0; ids[i] != NULL && i < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
+		json_array_add_string_element(collapsed, ids[i]);
+	json_object_set_array_member(content, "order", order);
+	json_object_set_array_member(content, "collapsed", collapsed);
+	matrix_client_set_account_data_async(self->client, LATTICE_ROOM_GROUPS_EVENT, content, NULL,
+	                                     on_group_order_saved, command_data_new(self, "groups"));
+}
+
 /*
  * lattice_matrix_bridge_set_group_order:
  *
@@ -4069,22 +4109,28 @@ lattice_matrix_bridge_set_group_order(
 	LatticeMatrixBridge *self,
 	const gchar * const *order
 ){
-	g_autoptr(JsonObject) content = json_object_new();
-	JsonArray *array = json_array_new();
-	guint i;
-
-	if (self->rooms != NULL)
-		lattice_room_list_model_set_group_order(self->rooms, order);
-	if (self->client == NULL)
-	{
-		json_array_unref(array);
+	if (self->rooms == NULL)
 		return;
-	}
-	for (i = 0; order != NULL && order[i] != NULL && i < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
-		json_array_add_string_element(array, order[i]);
-	json_object_set_array_member(content, "order", array);
-	matrix_client_set_account_data_async(self->client, LATTICE_ROOM_GROUPS_EVENT, content, NULL,
-	                                     on_group_order_saved, command_data_new(self, "groups"));
+	lattice_room_list_model_set_group_order(self->rooms, order);
+	if (self->client != NULL)
+		save_groups(self);
+}
+
+/*
+ * lattice_matrix_bridge_set_collapsed_groups:
+ *
+ * The collapsed groups, shown at once and stored with the order.
+ */
+void
+lattice_matrix_bridge_set_collapsed_groups(
+	LatticeMatrixBridge *self,
+	const gchar * const *collapsed
+){
+	if (self->rooms == NULL)
+		return;
+	lattice_room_list_model_set_collapsed_groups(self->rooms, collapsed);
+	if (self->client != NULL)
+		save_groups(self);
 }
 
 /* ── media download ──────────────────────────────────────────────────── */

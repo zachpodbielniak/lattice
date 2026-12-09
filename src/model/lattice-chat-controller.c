@@ -162,7 +162,7 @@ static const struct
 	{ "location", BUILTIN_LOCATION, "Share a location: /location lat,lon [description] | live MINUTES | update lat,lon | stop" },
 	{ "group", BUILTIN_HOOK, "Move this room to a group: /group name (a new name makes the group; no name: where it is)" },
 	{ "ungroup", BUILTIN_HOOK, "Take this room out of its group (back to People or Rooms)" },
-	{ "groups", BUILTIN_HOOK, "The room list's groups: /groups [up|down name | rename old = new | delete name]" },
+	{ "groups", BUILTIN_HOOK, "The room list's groups: /groups [up|down name | collapse|expand name | rename old = new | delete name]" },
 	{ "directory", BUILTIN_ROOM, "Browse public rooms: /directory [search]" },
 	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
 	{ "call", BUILTIN_ROOM, "Start or join this room's voice call" },

@@ -163,6 +163,43 @@ lattice_room_list_model_get_group_id(
 	const gchar          *room_id
 );
 
+void
+lattice_room_list_model_set_collapsed_groups(
+	LatticeRoomListModel *self,
+	const gchar * const  *ids
+);
+
+const gchar * const *
+lattice_room_list_model_get_collapsed_groups(
+	LatticeRoomListModel *self
+);
+
+gboolean
+lattice_room_list_model_get_group_collapsed(
+	LatticeRoomListModel *self,
+	const gchar          *group_id
+);
+
+gboolean
+lattice_room_list_model_get_group_folded(
+	LatticeRoomListModel *self,
+	const gchar          *group_id
+);
+
+gboolean
+lattice_room_list_model_get_group_summary(
+	LatticeRoomListModel *self,
+	const gchar          *group_id,
+	guint                *out_rooms,
+	guint                *out_unread,
+	guint                *out_highlights
+);
+
+GListModel *
+lattice_room_list_model_list_present_groups(
+	LatticeRoomListModel *self
+);
+
 const gchar *
 lattice_room_list_model_get_section(
 	LatticeRoomListModel *self,

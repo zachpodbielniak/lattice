@@ -183,6 +183,70 @@ action_button(
 	return button;
 }
 
+/*
+ * group_headings:
+ *
+ * The room list's group headings between the shown group @after (NULL:
+ * from the start) and @upto (the next shown group, last; NULL: to the
+ * end): every collapsed group with rooms in between ("▸ People · 2"),
+ * then @upto's own ("▾ Work").  Each is a button that collapses or
+ * expands its group (POST /groups/toggle) and redraws the list.
+ */
+static void
+group_headings(
+	LatticeWebBackend *self,
+	HtmxUl            *list,
+	const gchar       *after,
+	const gchar       *upto,
+	const gchar       *room_id
+){
+	g_autoptr(GListModel) present = NULL;
+	gboolean on = (after == NULL);
+	guint i;
+
+	if (self->rooms == NULL)
+		return;
+	present = lattice_room_list_model_list_present_groups(self->rooms);
+	for (i = 0; i < g_list_model_get_n_items(present); i++)
+	{
+		g_autoptr(LatticeRoomGroup) group = g_list_model_get_item(present, i);
+		const gchar *id = lattice_room_group_get_id(group);
+		gboolean folded;
+		g_autofree gchar *label = NULL;
+		g_autofree gchar *vals = NULL;
+		HtmxLi *heading;
+		guint rooms_n = 0;
+		guint unread = 0;
+
+		if (!on)
+		{
+			on = g_strcmp0(id, after) == 0;
+			continue;
+		}
+		folded = lattice_room_list_model_get_group_folded(self->rooms, id);
+		if (g_strcmp0(id, upto) != 0 && !folded)
+			continue;
+		if (folded)
+		{
+			lattice_room_list_model_get_group_summary(self->rooms, id, &rooms_n, &unread, NULL);
+			label = unread > 0
+			        ? g_strdup_printf("\xe2\x96\xb8 %s \xc2\xb7 %u \xc2\xb7 %u unread", lattice_room_group_get_name(group),
+			                          rooms_n, unread)
+			        : g_strdup_printf("\xe2\x96\xb8 %s \xc2\xb7 %u", lattice_room_group_get_name(group), rooms_n);
+		}
+		else
+			label = g_strdup_printf("\xe2\x96\xbe %s", lattice_room_group_get_name(group));
+		vals = vals_json(room_id != NULL ? room_id : "", NULL, id);
+		heading = htmx_li_new();
+		dress(heading, folded ? "room-group folded" : "room-group", NULL);
+		adopt(heading, action_button(label, "group-toggle", "/groups/toggle", vals, "#rooms",
+		                             folded ? "Expand this group" : "Collapse this group"));
+		adopt(list, heading);
+		if (g_strcmp0(id, upto) == 0)
+			break;
+	}
+}
+
 /* A hidden _csrf field for a plain (non-htmx) form. */
 static HtmxInput *
 csrf_field(
@@ -308,19 +372,36 @@ lattice_web_render_rooms(
 		guint start = 0;
 		const gchar *group = lattice_room_list_model_get_section(self->rooms, i, &start, NULL);
 
-		/* a group starts here: its name as a heading row (not a link) */
+		/* a group starts here: the collapsed groups since the one above,
+		 * then its own heading */
 		if (group != NULL && start == i)
 		{
-			g_autofree gchar *name = lattice_room_group_name_for_id(group);
-			HtmxLi *heading = htmx_li_new();
+			const gchar *above = NULL;
 
-			dress(heading, "room-group", name);
-			htmx_element_set_attribute(HTMX_ELEMENT(heading), "role", "presentation");
-			adopt(list, heading);
+			if (i > 0)
+			{
+				g_autoptr(LatticeRoomListItem) prev = g_list_model_get_item(rooms, i - 1);
+
+				above = lattice_room_list_model_get_group_id(self->rooms, lattice_room_list_item_get_room_id(prev));
+			}
+			group_headings(self, list, above, group, room_id);
 		}
 		adopt(list, room_row(room, room_id));
 	}
-	if (n == 0)
+	/* the collapsed groups after the last room (or all of them) */
+	if (self->rooms != NULL)
+	{
+		const gchar *last = NULL;
+
+		if (n > 0)
+		{
+			g_autoptr(LatticeRoomListItem) tail = g_list_model_get_item(rooms, n - 1);
+
+			last = lattice_room_list_model_get_group_id(self->rooms, lattice_room_list_item_get_room_id(tail));
+		}
+		group_headings(self, list, last, NULL, room_id);
+	}
+	if (n == 0 && (self->rooms == NULL || lattice_room_list_model_get_n_rooms(self->rooms) == 0))
 		adopt(list, dress(htmx_li_new(), "empty", "No rooms yet"));
 	adopt(nav, list);
 

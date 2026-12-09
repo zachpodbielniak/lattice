@@ -175,6 +175,37 @@ handle_rooms(
 	return lattice_web_html(lattice_web_render_rooms(self, request_room(self, request), FALSE));
 }
 
+/*
+ * handle_group_toggle:
+ *
+ * POST /groups/toggle (key: a group, room: the open room): collapses or
+ * expands the group (lattice_app_set_room_group_collapsed(), stored with
+ * the account) and answers with the room list.
+ */
+static HtmxResponse *
+handle_group_toggle(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self;
+	HtmxResponse *gate;
+	const gchar *group;
+	LatticeRoomListModel *rooms;
+
+	(void)params;
+	self = LATTICE_WEB_BACKEND(user_data);
+	if ((gate = gated(self)) != NULL)
+		return gate;
+	group = param(request, "key");
+	rooms = lattice_app_get_rooms(self->app);
+	if (group == NULL || rooms == NULL || !lattice_room_group_id_is_valid(group))
+		return not_found();
+	lattice_app_set_room_group_collapsed(self->app, group, !lattice_room_list_model_get_group_collapsed(rooms, group),
+	                                     NULL);
+	return lattice_web_html(lattice_web_render_rooms(self, request_room(self, request), FALSE));
+}
+
 /* GET /chat: one room's pane, and the room list's selection with it. */
 static HtmxResponse *
 handle_chat(
@@ -1993,6 +2024,7 @@ lattice_web_routes_register(
 	HtmxRouter        *router
 ){
 	htmx_router_get(router, "/rooms", handle_rooms, self);
+	htmx_router_post(router, "/groups/toggle", handle_group_toggle, self);
 	htmx_router_get(router, "/chat", handle_chat, self);
 	htmx_router_get(router, "/timeline", handle_timeline, self);
 	htmx_router_get(router, "/media", handle_media, self);

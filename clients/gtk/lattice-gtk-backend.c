@@ -506,6 +506,14 @@ smoke_groups(
 
 	if (id == NULL || !lattice_app_set_room_group(self->app, "!hq:matrix.org", id, &error))
 		g_print("gui-smoke: making a group failed: %s\n", error != NULL ? error->message : "?");
+	/* collapsing: People (stacked over the next header), Low priority
+	 * (last: the footer) */
+	lattice_app_set_room_group_collapsed(self->app, LATTICE_ROOM_GROUP_PEOPLE, TRUE, NULL);
+	lattice_app_set_room_group_collapsed(self->app, LATTICE_ROOM_GROUP_LOW_PRIORITY, TRUE, NULL);
+	/* dropping, as a drag ends: Design sync on Favourites moves; Weekend
+	 * plans (no direct chat) on People is refused */
+	lattice_gtk_room_groups_drop(self, LATTICE_DEMO_CALL_ROOM_ID, LATTICE_ROOM_GROUP_FAVOURITES);
+	lattice_gtk_room_groups_drop(self, "!weekend:lattice.demo", LATTICE_ROOM_GROUP_PEOPLE);
 }
 
 static void
@@ -526,6 +534,25 @@ rooms_report(
 		collect_class_texts(box, "button", menu);
 		g_print("gui-smoke: group headers: %s\n", headers->str);
 		g_print("gui-smoke: Matrix HQ's menu moves it to: %s\n", menu->str);
+		{
+			GString *footer = g_string_new(NULL);
+			LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+			gboolean alice = FALSE;
+			guint i;
+
+			collect_class_texts(self->group_footer, "lattice-room-group-header", footer);
+			for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(rooms)); i++)
+			{
+				g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(rooms), i);
+
+				alice |= g_strcmp0(lattice_room_list_item_get_room_id(room), "!dm-alice:lattice.demo") == 0;
+			}
+			g_print("gui-smoke: footer: %s; Alice listed: %s\n", footer->str, alice ? "yes" : "no");
+			g_print("gui-smoke: after the drops, Design sync is in %s and Weekend plans in %s\n",
+			        lattice_room_list_model_get_group_id(rooms, LATTICE_DEMO_CALL_ROOM_ID),
+			        lattice_room_list_model_get_group_id(rooms, "!weekend:lattice.demo"));
+			g_string_free(footer, TRUE);
+		}
 		g_string_free(headers, TRUE);
 		g_string_free(menu, TRUE);
 		g_object_unref(box);
@@ -1160,6 +1187,11 @@ gtk_backend_run(
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	self->rooms_changed_id = 0;
 	g_clear_handle_id(&self->rooms_top_id, g_source_remove);
+	if (self->rooms != NULL && self->groups_changed_id != 0)
+		g_signal_handler_disconnect(self->rooms, self->groups_changed_id);
+	self->groups_changed_id = 0;
+	g_clear_pointer(&self->group_headers, g_ptr_array_unref);
+	self->group_footer = NULL;
 	g_clear_object(&self->room_sections);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->room_selection);

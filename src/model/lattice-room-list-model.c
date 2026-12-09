@@ -12,7 +12,15 @@
  * (the earliest in the order among m.favourite, m.lowpriority and u.*;
  * without tags, its favourite and low-priority flags), else People for a
  * direct chat and Rooms for the rest.  The frontends draw a header where
- * a group starts (lattice_room_list_model_get_section()).  Filters (a kind, a space, search text that
+ * a group starts (lattice_room_list_model_get_section()).
+ *
+ * A group can be collapsed (lattice_room_list_model_set_collapsed_groups()):
+ * its rooms leave the list, except while a search is typed, and the group
+ * is summed up instead (lattice_room_list_model_get_group_summary(): how
+ * many rooms, unread, mentions) for the frontend to draw it as one row.
+ * The groups that have rooms, collapsed or not, are
+ * lattice_room_list_model_list_present_groups(); ::groups-changed tells
+ * when they or a collapsed group's sums change.  Filters (a kind, a space, search text that
  * matches the name, alias or id case-insensitively) narrow what is
  * shown.  Each change is reported with one exact items-changed (see
  * lattice-list-diff-private.h): a room whose activity moves it up
@@ -38,6 +46,10 @@ struct _LatticeRoomListModel
 	GStrv              order;   /* the user's group order (normalized, no invites) */
 	GPtrArray         *groups;  /* gchar*: invites, the order, and u.* tags rooms have that it lacks */
 	GHashTable        *group_index; /* group id (in groups) -> index + 1 */
+	GStrv              collapsed;   /* collapsed group ids, sorted */
+	GHashTable        *summaries;   /* present group id -> guint[3]: rooms, unread, highlights */
+	GPtrArray         *present;     /* gchar*: the groups with rooms (filters, not collapse), in order */
+	gchar             *signature;   /* what the headers show, to tell when it changed */
 };
 
 enum
@@ -132,6 +144,10 @@ lattice_room_list_model_finalize(
 	g_free(self->filter_text);
 	g_free(self->space);
 	g_strfreev(self->order);
+	g_strfreev(self->collapsed);
+	g_hash_table_unref(self->summaries);
+	g_ptr_array_unref(self->present);
+	g_free(self->signature);
 	g_hash_table_unref(self->group_index);
 	g_ptr_array_unref(self->groups);
 	G_OBJECT_CLASS(lattice_room_list_model_parent_class)->finalize(object);
@@ -165,6 +181,9 @@ lattice_room_list_model_init(
 	self->order = lattice_room_group_normalize_order(NULL);
 	self->groups = g_ptr_array_new_with_free_func(g_free);
 	self->group_index = g_hash_table_new(g_str_hash, g_str_equal);
+	self->collapsed = g_new0(gchar *, 1);
+	self->summaries = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	self->present = g_ptr_array_new_with_free_func(g_free);
 }
 
 /* ── ordering and filtering ──────────────────────────────────────────── */
@@ -422,15 +441,62 @@ rebuild(
 	GHashTableIter it;
 	gpointer value;
 	gboolean groups_changed;
+	gboolean folding;
+	GString *signature;
+	guint i;
 
 	groups_changed = update_groups(self);
+	/* collapsing folds rooms away unless a search is typed */
+	folding = self->filter_text == NULL && self->collapsed[0] != NULL;
+	g_hash_table_remove_all(self->summaries);
 	next = g_ptr_array_new_with_free_func(g_object_unref);
 	g_hash_table_iter_init(&it, self->rooms);
 	while (g_hash_table_iter_next(&it, NULL, &value))
 	{
-		if (matches(self, value))
-			g_ptr_array_add(next, g_object_ref(value));
+		const gchar *group;
+		guint *sums;
+
+		if (!matches(self, value))
+			continue;
+		group = group_of(self, value);
+		sums = g_hash_table_lookup(self->summaries, group);
+		if (sums == NULL)
+		{
+			sums = g_new0(guint, 3);
+			g_hash_table_insert(self->summaries, g_strdup(group), sums);
+		}
+		sums[0]++;
+		if (lattice_room_list_item_get_unread_count(value) > 0 || lattice_room_list_item_get_highlight_count(value) > 0)
+			sums[1]++;
+		sums[2] += lattice_room_list_item_get_highlight_count(value);
+		if (folding && g_strv_contains((const gchar * const *)self->collapsed, group))
+			continue;
+		g_ptr_array_add(next, g_object_ref(value));
 	}
+	/* the groups with rooms, in order, and what their headers show */
+	g_ptr_array_set_size(self->present, 0);
+	signature = g_string_new(NULL);
+	for (i = 0; i < self->groups->len; i++)
+	{
+		const gchar *id = g_ptr_array_index(self->groups, i);
+		guint *sums = g_hash_table_lookup(self->summaries, id);
+
+		if (sums == NULL)
+			continue;
+		g_ptr_array_add(self->present, g_strdup(id));
+		if (folding && g_strv_contains((const gchar * const *)self->collapsed, id))
+			g_string_append_printf(signature, "%s:%u:%u:%u|", id, sums[0], sums[1], sums[2]);
+		else
+			g_string_append_printf(signature, "%s|", id);
+	}
+	if (g_strcmp0(signature->str, self->signature) != 0)
+	{
+		g_free(self->signature);
+		self->signature = g_string_free(signature, FALSE);
+		groups_changed = TRUE;
+	}
+	else
+		g_string_free(signature, TRUE);
 	g_ptr_array_sort_with_data(next, compare_rooms, self);
 	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty);
 	g_hash_table_remove_all(self->dirty);
@@ -1002,4 +1068,158 @@ lattice_room_list_model_get_section(
 	if (out_end != NULL)
 		*out_end = end;
 	return group;
+}
+
+/* ── collapsing ──────────────────────────────────────────────────────── */
+
+/**
+ * lattice_room_list_model_set_collapsed_groups:
+ * @self: a #LatticeRoomListModel
+ * @ids: (array zero-terminated=1) (nullable): the groups to collapse
+ *   (untrusted: ids that are no group are dropped, at most
+ *   %LATTICE_ROOM_GROUP_MAX_GROUPS kept)
+ *
+ * Collapses these groups and expands every other: a collapsed group's
+ * rooms leave the list (unless a search is typed) and the group is
+ * summed up instead (lattice_room_list_model_get_group_summary()).
+ */
+void
+lattice_room_list_model_set_collapsed_groups(
+	LatticeRoomListModel *self,
+	const gchar * const  *ids
+){
+	g_autoptr(GPtrArray) kept = g_ptr_array_new_with_free_func(g_free);
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self));
+	for (i = 0; ids != NULL && ids[i] != NULL && kept->len < LATTICE_ROOM_GROUP_MAX_GROUPS; i++)
+	{
+		guint j;
+		gboolean seen = FALSE;
+
+		if (!lattice_room_group_id_is_valid(ids[i]))
+			continue;
+		for (j = 0; j < kept->len && !seen; j++)
+			seen = strcmp(g_ptr_array_index(kept, j), ids[i]) == 0;
+		if (!seen)
+			g_ptr_array_add(kept, g_strdup(ids[i]));
+	}
+	g_ptr_array_sort(kept, compare_strings);
+	g_ptr_array_add(kept, NULL);
+	if (g_strv_equal((const gchar * const *)kept->pdata, (const gchar * const *)self->collapsed))
+		return;
+	g_strfreev(self->collapsed);
+	self->collapsed = (gchar **)g_ptr_array_steal(kept, NULL);
+	rebuild(self);
+}
+
+/**
+ * lattice_room_list_model_get_collapsed_groups:
+ * @self: a #LatticeRoomListModel
+ *
+ * Returns: (transfer none) (array zero-terminated=1): the collapsed
+ *   groups, sorted
+ */
+const gchar * const *
+lattice_room_list_model_get_collapsed_groups(
+	LatticeRoomListModel *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	return (const gchar * const *)self->collapsed;
+}
+
+/**
+ * lattice_room_list_model_get_group_collapsed:
+ * @self: a #LatticeRoomListModel
+ * @group_id: a group
+ *
+ * Returns: whether @group_id is collapsed (its rooms folded away when no
+ *   search is typed)
+ */
+gboolean
+lattice_room_list_model_get_group_collapsed(
+	LatticeRoomListModel *self,
+	const gchar          *group_id
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
+	return group_id != NULL && g_strv_contains((const gchar * const *)self->collapsed, group_id);
+}
+
+/**
+ * lattice_room_list_model_get_group_folded:
+ * @self: a #LatticeRoomListModel
+ * @group_id: a group
+ *
+ * Returns: whether @group_id's rooms are folded away right now: it is
+ *   collapsed and no search is typed
+ */
+gboolean
+lattice_room_list_model_get_group_folded(
+	LatticeRoomListModel *self,
+	const gchar          *group_id
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
+	return self->filter_text == NULL && lattice_room_list_model_get_group_collapsed(self, group_id);
+}
+
+/**
+ * lattice_room_list_model_get_group_summary:
+ * @self: a #LatticeRoomListModel
+ * @group_id: a group
+ * @out_rooms: (out) (optional): its rooms (that the filters show)
+ * @out_unread: (out) (optional): how many of them have something unread
+ * @out_highlights: (out) (optional): mentions over all of them
+ *
+ * What a collapsed group's row says.  Collapse does not count: these are
+ * the rooms the group has whether folded or not.
+ *
+ * Returns: whether the group has any room
+ */
+gboolean
+lattice_room_list_model_get_group_summary(
+	LatticeRoomListModel *self,
+	const gchar          *group_id,
+	guint                *out_rooms,
+	guint                *out_unread,
+	guint                *out_highlights
+){
+	guint *sums;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
+	sums = (group_id != NULL) ? g_hash_table_lookup(self->summaries, group_id) : NULL;
+	if (out_rooms != NULL)
+		*out_rooms = sums != NULL ? sums[0] : 0;
+	if (out_unread != NULL)
+		*out_unread = sums != NULL ? sums[1] : 0;
+	if (out_highlights != NULL)
+		*out_highlights = sums != NULL ? sums[2] : 0;
+	return sums != NULL;
+}
+
+/**
+ * lattice_room_list_model_list_present_groups:
+ * @self: a #LatticeRoomListModel
+ *
+ * The groups that have rooms (the filters apply, collapse does not), in
+ * the list's order, invitations included: what a frontend draws, as
+ * headers over rooms or as collapsed rows.
+ *
+ * Returns: (transfer full): a #GListModel of #LatticeRoomGroup
+ */
+GListModel *
+lattice_room_list_model_list_present_groups(
+	LatticeRoomListModel *self
+){
+	GListStore *store;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), NULL);
+	store = g_list_store_new(LATTICE_TYPE_ROOM_GROUP);
+	for (i = 0; i < self->present->len; i++)
+	{
+		g_autoptr(LatticeRoomGroup) group = lattice_room_group_new(g_ptr_array_index(self->present, i));
+
+		g_list_store_append(store, group);
+	}
+	return G_LIST_MODEL(store);
 }

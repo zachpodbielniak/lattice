@@ -49,7 +49,7 @@ The frontend is compiled into the =lattice= binary when =WEB=1= (auto-detected: 
 
 | Need | Library | Web |
 |------+---------+-----|
-| the room list | =LatticeRoomListModel= (order, groups, unread and highlight counts, flags) | =<nav id="rooms">=, a heading row (=<li class="room-group" role="presentation">=) where a group starts (=lattice_room_list_model_get_section()=), a bold badge per room (highlights in the destructive colour); the composer's =/group= commands move rooms |
+| the room list | =LatticeRoomListModel= (order, groups, unread and highlight counts, flags) | =<nav id="rooms">=, a heading row per group (=<li class="room-group">= with a button, "▾ Favourites"; a collapsed group "▸ People · 2 · 1 unread" in the place its rooms would be, before the next shown group or after the last), whose click posts =/groups/toggle= and redraws the list, a bold badge per room (highlights in the destructive colour); the composer's =/group= commands move rooms |
 | a room's rows | =LatticeTimelineModel= / =LatticeTimelineItem= (run starts, day dividers, the unread marker, edits, reactions, replies, send state, trust) | the newest 200 rows as an =<ol>=; a header on the first row of a run, the time in the gutter of the others |
 | message text | =lattice_rich_text_get_html()=: the allowlist sanitizer's output | inserted as the message body; nothing else is ever inserted raw |
 | what Send does | =LatticeChatController= (=send_text()=, =set_reply_to()=, =start_edit()=, =toggle_reaction()=, =cancel()=, =describe_mode()=, =can_reply()=, =can_edit()=) | the composer form, the reply/edit banner, the row actions |
@@ -68,6 +68,7 @@ One document (=GET /=) with two panes: the sidebar (room list, status line with 
 | =GET /?room=ID= | the whole page with that room open | (a navigation) |
 | =GET /chat?room=ID= | the chat pane, and the room list out of band (the selection follows) | =#chat= |
 | =GET /rooms?room=ID= | the room list | =#rooms= |
+| =POST /groups/toggle= (=key=: a group, =room=) | collapses or expands the group (=lattice_app_set_room_group_collapsed()=); answers with the room list; not a group: 404 | =#rooms= |
 | =GET /timeline?room=ID= | the rows | =#timeline= |
 | =POST /send= (=room=, =body=) | the composer (empty, or keeping the text with the refusal), and the timeline out of band | =#composer= |
 | =POST /reply=, =/edit=, =/cancel= (=room=, =event=; the composer text rides along) | the composer in its new mode | =#composer= |

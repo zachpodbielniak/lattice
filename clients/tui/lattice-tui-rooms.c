@@ -11,7 +11,10 @@
  * bold names while unread, mention counts in the error colour, "invite"
  * for invitations.  The blank line before the first room of a group names
  * the group ("Favourites", "People", the user's own; the library's
- * lattice_room_list_model_get_section()), so headers cost no rows.  The model orders and filters (the "/" filter calls
+ * lattice_room_list_model_get_section()), so headers cost no rows.  A
+ * collapsed group has no rooms in the list: it is named on the same line
+ * before the next shown group, "▸ People 2 · Work", or, after the last
+ * room, on the line under it (/groups collapse|expand name).  The model orders and filters (the "/" filter calls
  * lattice_room_list_model_set_filter_text()); this file only scrolls the
  * selection into view.
  */
@@ -19,6 +22,57 @@
 #include "lattice-tui-private.h"
 
 #define ROOM_ROWS (2)
+
+/*
+ * group_line:
+ *
+ * " ▸ People 2 · ▸ Rooms 5 · Work": the collapsed groups after @after (a
+ * shown group, NULL from the start) up to @upto (the next shown group,
+ * last; NULL to the end).  NULL when there is nothing to say.
+ */
+static gchar *
+group_line(
+	LatticeTuiBackend *self,
+	const gchar       *after,
+	const gchar       *upto
+){
+	g_autoptr(GListModel) present = lattice_room_list_model_list_present_groups(self->rooms);
+	GString *out = g_string_new(NULL);
+	gboolean on = (after == NULL);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(present); i++)
+	{
+		g_autoptr(LatticeRoomGroup) group = g_list_model_get_item(present, i);
+		const gchar *id = lattice_room_group_get_id(group);
+		guint n = 0;
+
+		if (!on)
+		{
+			on = g_strcmp0(id, after) == 0;
+			continue;
+		}
+		if (g_strcmp0(id, upto) == 0)
+			break;
+		if (!lattice_room_list_model_get_group_folded(self->rooms, id))
+			continue;
+		lattice_room_list_model_get_group_summary(self->rooms, id, &n, NULL, NULL);
+		g_string_append_printf(out, "%s\xe2\x96\xb8 %s %u", out->len > 0 ? " \xc2\xb7 " : " ",
+		                       lattice_room_group_get_name(group), n);
+	}
+	if (upto != NULL)
+	{
+		g_autofree gchar *name = lattice_room_group_name_for_id(upto);
+
+		g_string_append_printf(out, "%s%s", out->len > 0 ? " \xc2\xb7 " : " ", name);
+	}
+	if (out->len == 0)
+	{
+		g_string_free(out, TRUE);
+		return NULL;
+	}
+	return g_string_free(out, FALSE);
+}
 
 static void
 draw_room(
@@ -142,6 +196,14 @@ lattice_tui_rooms_draw(
 	n = g_list_model_get_n_items(list);
 	if (n == 0)
 	{
+		g_autofree gchar *folded = group_line(self, NULL, NULL);
+
+		/* every group with rooms is collapsed: say which */
+		if (folded != NULL)
+		{
+			lattice_tui_draw_text(3, 0, width, folded, A_BOLD, PAIR_SIDEBAR_DIM);
+			return;
+		}
 		lattice_tui_draw_text(3, 1, width - 2,
 		                      lattice_room_list_model_get_n_rooms(self->rooms) > 0 ? "No match" : "No rooms yet",
 		                      A_NORMAL, PAIR_SIDEBAR_DIM);
@@ -166,16 +228,32 @@ lattice_tui_rooms_draw(
 		guint start = 0;
 		const gchar *group = lattice_room_list_model_get_section(self->rooms, (guint)i, &start, NULL);
 
-		/* a group starts here: its name on the blank line above */
+		/* a group starts here: its name on the blank line above, after the
+		 * collapsed groups between it and the group above */
 		if (group != NULL && start == (guint)i)
 		{
-			g_autofree gchar *name = lattice_room_group_name_for_id(group);
-			g_autofree gchar *line = g_strdup_printf(" %s", name);
+			const gchar *above = NULL;
+			g_autofree gchar *line = NULL;
 
+			if (i > 0)
+			{
+				g_autoptr(LatticeRoomListItem) prev = g_list_model_get_item(list, (guint)i - 1);
+
+				above = lattice_room_list_model_get_group_id(self->rooms, lattice_room_list_item_get_room_id(prev));
+			}
+			line = group_line(self, above, group);
 			lattice_tui_draw_text(y - 1, 0, width, line, A_BOLD, PAIR_SIDEBAR_DIM);
 		}
 		draw_room(self, room, y, width, i == self->room_sel);
 		y += ROOM_ROWS + 1;
+		/* after the last room: the collapsed groups that follow it */
+		if (i == (gint)n - 1 && y - 1 < height)
+		{
+			g_autofree gchar *line = group_line(self, group, NULL);
+
+			if (line != NULL)
+				lattice_tui_draw_text(y - 1, 0, width, line, A_BOLD, PAIR_SIDEBAR_DIM);
+		}
 	}
 }
 

@@ -16,6 +16,11 @@
  *     order (up, down, ends), rename and delete
  *   - /room-groups/commands: /group, /ungroup, /groups through the chat
  *     controller, with their feedback and errors
+ *   - /room-groups/collapse: a collapsed group's rooms leave the list and
+ *     are summed up (rooms, unread, mentions), a search unfolds them, a
+ *     change in a folded room signals, junk ids are dropped; on the demo
+ *     through the app and /groups collapse|expand; People and Rooms
+ *     refuse the wrong kind of room
  */
 
 #include <lattice.h>
@@ -56,6 +61,24 @@ add(
 	if (tags != NULL)
 		lattice_room_data_set_tags(data, tags);
 	lattice_room_list_model_update_room(model, data);
+}
+
+/* Whether @room_id is a row of the list (not folded away, not filtered). */
+static gboolean
+shown(
+	LatticeRoomListModel *model,
+	const gchar          *room_id
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(model)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(G_LIST_MODEL(model), i);
+
+		if (g_strcmp0(lattice_room_list_item_get_room_id(item), room_id) == 0)
+			return TRUE;
+	}
+	return FALSE;
 }
 
 static void
@@ -303,6 +326,100 @@ test_commands(void)
 	g_clear_error(&error);
 }
 
+static void
+test_collapse(void)
+{
+	g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
+	g_autoptr(GListModel) present = NULL;
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+	g_autofree gchar *rows = NULL;
+	const gchar *work[] = { "u.Work", NULL };
+	const gchar *none[] = { NULL };
+	const gchar *fold[] = { "u.Work", "junk", "u.Work", NULL };
+	guint rooms_n = 0;
+	guint unread = 0;
+	guint highlights = 0;
+	guint changed = 0;
+	LatticeChatController *controller;
+	LatticeRoomListModel *demo_rooms;
+
+	add(model, "!w1", 30, LATTICE_ROOM_FLAGS_NONE, work);
+	add(model, "!w2", 20, LATTICE_ROOM_FLAGS_NONE, work);
+	add(model, "!plain", 10, LATTICE_ROOM_FLAGS_NONE, none);
+	g_signal_connect(model, "groups-changed", G_CALLBACK(on_groups_changed), &changed);
+	lattice_room_list_model_set_collapsed_groups(model, fold);
+	g_assert_cmpuint(g_strv_length((gchar **)lattice_room_list_model_get_collapsed_groups(model)), ==, 1);
+	g_assert_true(lattice_room_list_model_get_group_collapsed(model, "u.Work"));
+	g_assert_true(lattice_room_list_model_get_group_folded(model, "u.Work"));
+	rows = describe_rows(model);
+	g_assert_cmpstr(rows, ==, "rooms:!plain");
+	g_assert_cmpuint(changed, >=, 1);
+	g_assert_true(lattice_room_list_model_get_group_summary(model, "u.Work", &rooms_n, &unread, &highlights));
+	g_assert_cmpuint(rooms_n, ==, 2);
+	g_assert_cmpuint(unread, ==, 0);
+	present = lattice_room_list_model_list_present_groups(model);
+	g_assert_cmpuint(g_list_model_get_n_items(present), ==, 2);  /* Work (folded) and Rooms */
+	g_assert_false(lattice_room_list_model_get_group_summary(model, "people", NULL, NULL, NULL));
+
+	/* a mention in a folded room: the sums change, and the header hears */
+	changed = 0;
+	{
+		g_autoptr(LatticeRoomData) data = lattice_room_data_new("!w2", "!w2");
+
+		lattice_room_data_set_activity(data, 20, NULL);
+		lattice_room_data_set_tags(data, work);
+		lattice_room_data_set_counts(data, 3, 1);
+		lattice_room_list_model_update_room(model, data);
+	}
+	g_assert_cmpuint(changed, ==, 1);
+	lattice_room_list_model_get_group_summary(model, "u.Work", &rooms_n, &unread, &highlights);
+	g_assert_cmpuint(unread, ==, 1);
+	g_assert_cmpuint(highlights, ==, 1);
+
+	/* a search unfolds, clearing it folds again */
+	lattice_room_list_model_set_filter_text(model, "!w");
+	g_assert_false(lattice_room_list_model_get_group_folded(model, "u.Work"));
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(model)), ==, 2);
+	lattice_room_list_model_set_filter_text(model, NULL);
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(model)), ==, 1);
+
+	/* the app on the demo, and the commands */
+	lattice_app_activate_demo(app);
+	demo_rooms = lattice_app_get_rooms(app);
+	g_assert_true(lattice_app_set_room_group_collapsed(app, "m.lowpriority", TRUE, &error));
+	g_assert_no_error(error);
+	g_assert_false(shown(demo_rooms, "!releases:lattice.demo"));
+	g_assert_nonnull(lattice_room_list_model_lookup(demo_rooms, "!releases:lattice.demo"));
+	g_assert_true(lattice_app_set_room_group_collapsed(app, "m.lowpriority", FALSE, &error));
+	g_assert_true(shown(demo_rooms, "!releases:lattice.demo"));
+	g_assert_false(lattice_app_set_room_group_collapsed(app, "nonsense", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	controller = lattice_app_get_chat_controller(app, "!hq:matrix.org");
+	g_assert_true(lattice_chat_controller_send_text(controller, "/groups collapse people", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(feedback, "People (collapsed)"));
+	g_assert_false(shown(demo_rooms, "!dm-alice:lattice.demo"));
+	g_clear_pointer(&feedback, g_free);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/groups expand People", &feedback, &error));
+	g_assert_true(shown(demo_rooms, "!dm-alice:lattice.demo"));
+
+	/* People and Rooms take only their kind (a drop on the wrong one) */
+	g_assert_false(lattice_app_set_room_group(app, "!hq:matrix.org", "people", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_app_set_room_group(app, "!dm-alice:lattice.demo", "rooms", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	/* the right kind: out of its group, back where it belongs */
+	g_assert_true(lattice_app_set_room_group(app, "!weekend:lattice.demo", "rooms", &error));
+	g_assert_cmpstr(lattice_room_list_model_get_group_id(demo_rooms, "!weekend:lattice.demo"), ==, "rooms");
+}
+
 int
 main(
 	int   argc,
@@ -313,5 +430,6 @@ main(
 	g_test_add_func("/room-groups/model", test_model);
 	g_test_add_func("/room-groups/app", test_app);
 	g_test_add_func("/room-groups/commands", test_commands);
+	g_test_add_func("/room-groups/collapse", test_collapse);
 	return g_test_run();
 }

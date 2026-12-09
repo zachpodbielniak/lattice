@@ -24,6 +24,10 @@
  *   /groups up NAME      one place earlier (down: later)
  *   /groups rename OLD = NEW
  *   /groups delete NAME  its rooms go back to People or Rooms
+ *   /groups collapse NAME, /groups expand NAME
+ *
+ * A collapsed group's rooms fold into one row (lattice_room_list_model_set_collapsed_groups());
+ * which groups are collapsed is stored with the order.
  */
 
 #include "lattice.h"
@@ -276,6 +280,22 @@ lattice_app_set_room_group(
 		return FALSE;
 	}
 	add = (group_id != NULL && is_group_tag(group_id)) ? group_id : NULL;
+	/* People and Rooms are where a room in no group is, by its kind: a
+	 * room dropped on the wrong one is told so */
+	if (g_strcmp0(group_id, LATTICE_ROOM_GROUP_PEOPLE) == 0 &&
+	    !(lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_DM))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "People holds direct chats; this room goes to Rooms when it is in no group");
+		return FALSE;
+	}
+	if (g_strcmp0(group_id, LATTICE_ROOM_GROUP_ROOMS) == 0 &&
+	    (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_DM))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "A direct chat goes to People when it is in no group");
+		return FALSE;
+	}
 	if (group_id != NULL && g_strcmp0(group_id, LATTICE_ROOM_GROUP_INVITES) == 0)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Rooms cannot be put with the invitations");
@@ -526,6 +546,58 @@ lattice_app_remove_room_group(
 	return TRUE;
 }
 
+/**
+ * lattice_app_set_room_group_collapsed:
+ * @self: a #LatticeApp
+ * @group_id: a group (lattice_room_group_id_is_valid())
+ * @collapsed: %TRUE to fold its rooms into one row
+ * @error: return location for a #GError
+ *
+ * Collapses or expands a group of the room list.  Shown at once; stored
+ * with the account (the demo keeps it in memory).  %LATTICE_ERROR_INVALID
+ * for an id that is no group.
+ *
+ * Returns: %TRUE when done
+ */
+gboolean
+lattice_app_set_room_group_collapsed(
+	LatticeApp   *self,
+	const gchar  *group_id,
+	gboolean      collapsed,
+	GError      **error
+){
+	LatticeRoomListModel *rooms;
+	LatticeAccount *account;
+	const gchar * const *now;
+	g_autoptr(GPtrArray) next = g_ptr_array_new();
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	rooms = rooms_or_error(self, error);
+	if (rooms == NULL)
+		return FALSE;
+	if (!lattice_room_group_id_is_valid(group_id))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "That is not a group");
+		return FALSE;
+	}
+	if (lattice_room_list_model_get_group_collapsed(rooms, group_id) == !!collapsed)
+		return TRUE;
+	now = lattice_room_list_model_get_collapsed_groups(rooms);
+	for (i = 0; now[i] != NULL; i++)
+		if (strcmp(now[i], group_id) != 0)
+			g_ptr_array_add(next, (gpointer)now[i]);
+	if (collapsed)
+		g_ptr_array_add(next, (gpointer)group_id);
+	g_ptr_array_add(next, NULL);
+	account = lattice_app_get_active_account(self);
+	if (lattice_app_get_demo_source_internal(self) == NULL && account != NULL)
+		lattice_account_set_room_groups_collapsed(account, (const gchar * const *)next->pdata);
+	else
+		lattice_room_list_model_set_collapsed_groups(rooms, (const gchar * const *)next->pdata);
+	return TRUE;
+}
+
 /* ── the composer commands ───────────────────────────────────────────── */
 
 /*
@@ -570,7 +642,9 @@ describe_groups(
 	{
 		g_autoptr(LatticeRoomGroup) group = g_list_model_get_item(groups, i);
 
-		g_string_append_printf(out, "%s%s", i > 0 ? ", " : "", lattice_room_group_get_name(group));
+		g_string_append_printf(out, "%s%s%s", i > 0 ? ", " : "", lattice_room_group_get_name(group),
+		                       lattice_room_list_model_get_group_collapsed(rooms, lattice_room_group_get_id(group))
+		                       ? " (collapsed)" : "");
 	}
 	return g_string_free(out, FALSE);
 }
@@ -664,6 +738,14 @@ lattice_app_run_group_command_internal(
 			if (renamed == NULL)
 				return FALSE;
 		}
+		else if (strcmp(words[0], "collapse") == 0 || strcmp(words[0], "expand") == 0)
+		{
+			g_autofree gchar *id = find_group(rooms, rest, error);
+
+			if (id == NULL ||
+			    !lattice_app_set_room_group_collapsed(self, id, strcmp(words[0], "collapse") == 0, error))
+				return FALSE;
+		}
 		else if (strcmp(words[0], "delete") == 0)
 		{
 			g_autofree gchar *id = find_group(rooms, rest, error);
@@ -674,7 +756,7 @@ lattice_app_run_group_command_internal(
 		else
 		{
 			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
-			                    "/groups [up|down name | rename old = new | delete name]");
+			                    "/groups [up|down name | collapse|expand name | rename old = new | delete name]");
 			return FALSE;
 		}
 		{

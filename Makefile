@@ -646,6 +646,8 @@ tui-smoke: $(BIN_TARGET)
 		--expect 'Export an encrypted room' --keys 'y' --expect 'events written' \
 		--expect ' Favourites' --expect ' People' --expect ' Low priority' \
 		--keys 'Escape Escape i' --text '/group Work' --keys 'Enter' --expect 'Moved to Work' --expect ' Work' \
+		--keys 'Escape Escape i' --text '/groups collapse low priority' --keys 'Enter' \
+		--expect '▸ Low priority 1' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \

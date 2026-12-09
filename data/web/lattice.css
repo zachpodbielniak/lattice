@@ -78,7 +78,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .rooms-holder { flex: 1; min-height: 0; overflow-y: auto; }
 
 .rooms ul { list-style: none; margin: 0; padding: 0.3rem; }
-.room-group { margin: 0.7rem 0.6rem 0.2rem; font-size: 0.78rem; font-weight: 700; opacity: 0.65; text-transform: none; }
+.room-group { margin: 0.5rem 0.3rem 0.1rem; }
+.room-group .group-toggle { all: unset; cursor: pointer; display: block; width: 100%; padding: 0.15rem 0.3rem; font-size: 0.78rem; font-weight: 700; opacity: 0.65; border-radius: 0.3rem; }
+.room-group .group-toggle:hover, .room-group .group-toggle:focus-visible { opacity: 1; background: color-mix(in srgb, currentColor 8%, transparent); }
 
 .room a {
 	display: grid;

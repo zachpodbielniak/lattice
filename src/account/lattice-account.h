@@ -283,6 +283,12 @@ lattice_account_set_room_tag(
 );
 
 void
+lattice_account_set_room_groups_collapsed(
+	LatticeAccount      *self,
+	const gchar * const *collapsed
+);
+
+void
 lattice_account_set_room_group_order(
 	LatticeAccount      *self,
 	const gchar * const *order

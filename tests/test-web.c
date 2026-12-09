@@ -1146,6 +1146,43 @@ test_logout(void)
 	g_clear_pointer(&server.csrf, g_free);
 }
 
+/*
+ * The room list in groups: a heading per group ("▾ Favourites"); POST
+ * /groups/toggle collapses one (its rooms leave the list, its heading
+ * says how many it holds) and expands it again; a group that is not one
+ * is a 404, and without the CSRF token it is refused.
+ */
+static void
+test_room_groups(void)
+{
+	g_autoptr(Reply) list = request("GET", "/rooms", NULL, TRUE, NULL);
+	g_autofree gchar *form = pair("key", "m.lowpriority");
+
+	g_assert_cmpuint(list->status, ==, 200);
+	g_assert_nonnull(strstr(list->body, "\xe2\x96\xbe Favourites"));
+	g_assert_nonnull(strstr(list->body, "Release notes"));
+	{
+		g_autoptr(Reply) folded = post_csrf("/groups/toggle", form);
+
+		g_assert_cmpuint(folded->status, ==, 200);
+		g_assert_nonnull(strstr(folded->body, "\xe2\x96\xb8 Low priority \xc2\xb7 1"));
+		g_assert_null(strstr(folded->body, "Release notes"));
+	}
+	{
+		g_autoptr(Reply) open = post_csrf("/groups/toggle", form);
+
+		g_assert_nonnull(strstr(open->body, "\xe2\x96\xbe Low priority"));
+		g_assert_nonnull(strstr(open->body, "Release notes"));
+	}
+	{
+		g_autoptr(Reply) junk = post_csrf("/groups/toggle", "key=%3Cscript%3E");
+		g_autoptr(Reply) no_token = request("POST", "/groups/toggle", form, TRUE, NULL);
+
+		g_assert_cmpuint(junk->status, ==, 404);
+		g_assert_cmpuint(no_token->status, ==, 403);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -1173,6 +1210,7 @@ main(
 	g_test_add_func("/web/threads", test_threads);
 	g_test_add_func("/web/completion", test_completion);
 	g_test_add_func("/web/room-settings", test_room_settings);
+	g_test_add_func("/web/room-groups", test_room_groups);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();

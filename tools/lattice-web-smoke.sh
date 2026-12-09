@@ -138,7 +138,7 @@ main () {
 	http -b "${scratch}/jar.txt" -o "${scratch}/page.html" "${origin}/"
 	grep -q 'Lattice Dev' "${scratch}/page.html" || fail 'the page does not list the demo rooms'
 	# the list is drawn in groups, each under its heading
-	grep -q 'class="room-group"[^>]*>Favourites<' "${scratch}/page.html" ||
+	grep -q 'class="room-group".*Favourites</button>' "${scratch}/page.html" ||
 		fail 'the room list has no group headings'
 	if grep -q "${link##*token=}" "${scratch}/page.html"
 	then

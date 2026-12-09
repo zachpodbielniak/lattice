@@ -239,6 +239,8 @@ on_setup(
 	g_object_set_data_full(G_OBJECT(r->row), "lattice-room-row", r, g_free);
 	/* right-click: "Mark as read" (the room id is set when bound) */
 	lattice_gtk_add_read_menu(user_data, r->row, FALSE);
+	/* drag it to another group, or drop a room on it (its group) */
+	lattice_gtk_room_groups_add_row_dnd(user_data, r->row);
 	gtk_list_item_set_child(GTK_LIST_ITEM(object), r->row);
 }
 
@@ -608,6 +610,14 @@ lattice_gtk_sidebar_select_room(
 
 	if (room_id == NULL || self->room_selection == NULL)
 		return FALSE;
+	/* a room in a collapsed group: the group opens first */
+	if (self->rooms != NULL && lattice_room_list_model_lookup(self->rooms, room_id) != NULL)
+	{
+		const gchar *group = lattice_room_list_model_get_group_id(self->rooms, room_id);
+
+		if (lattice_room_list_model_get_group_folded(self->rooms, group))
+			lattice_app_set_room_group_collapsed(self->app, group, FALSE, NULL);
+	}
 	model = G_LIST_MODEL(self->room_selection);
 	for (i = 0; i < g_list_model_get_n_items(model); i++)
 	{
@@ -726,6 +736,9 @@ lattice_gtk_sidebar_bind(
 	rooms = lattice_app_get_rooms(self->app);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
+	if (self->rooms != NULL && self->groups_changed_id != 0)
+		g_signal_handler_disconnect(self->rooms, self->groups_changed_id);
+	self->groups_changed_id = 0;
 	g_clear_object(&self->rooms);
 	self->rooms = g_object_ref(rooms);
 	/* the same rooms as a GtkSectionModel: a header over each group */
@@ -734,6 +747,10 @@ lattice_gtk_sidebar_bind(
 	gtk_single_selection_set_model(self->room_selection, self->room_sections);
 	gtk_single_selection_set_selected(self->room_selection, GTK_INVALID_LIST_POSITION);
 	self->rooms_changed_id = g_signal_connect_after(rooms, "items-changed", G_CALLBACK(on_rooms_changed), self);
+	/* collapsed, expanded, reordered: the group rows and the footer */
+	self->groups_changed_id = g_signal_connect_swapped(rooms, "groups-changed",
+	                                                   G_CALLBACK(lattice_gtk_room_groups_refresh), self);
+	lattice_gtk_room_groups_refresh(self);
 	gtk_stack_set_visible_child_name(GTK_STACK(self->room_stack),
 	                                 lattice_room_list_model_get_n_rooms(rooms) > 0 ? "rooms" : "empty");
 	(void)account;
@@ -833,7 +850,18 @@ lattice_gtk_sidebar_new(
 	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), GTK_WIDGET(self->room_view));
 	rooms_follow_user(self, scroller);
-	gtk_stack_add_named(GTK_STACK(self->room_stack), scroller, "rooms");
+	{
+		/* the list, then the collapsed groups after its last shown group */
+		GtkWidget *column = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+		gtk_widget_set_vexpand(scroller, TRUE);
+		gtk_box_append(GTK_BOX(column), scroller);
+		self->group_footer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+		gtk_widget_add_css_class(self->group_footer, "lattice-room-group-rows");
+		gtk_widget_set_visible(self->group_footer, FALSE);
+		gtk_box_append(GTK_BOX(column), self->group_footer);
+		gtk_stack_add_named(GTK_STACK(self->room_stack), column, "rooms");
+	}
 	gtk_box_append(GTK_BOX(box), self->room_stack);
 	gtk_widget_set_hexpand(box, TRUE);
 	{

@@ -2898,6 +2898,25 @@ lattice_account_set_room_group_order(
 }
 
 /**
+ * lattice_account_set_room_groups_collapsed:
+ * @self: a #LatticeAccount
+ * @collapsed: (array zero-terminated=1): the groups to show collapsed
+ *
+ * Stores which of the room list's groups are collapsed with the account
+ * (with their order, account data `org.lattice.room_groups`).  A refusal
+ * comes back as #LatticeAccount::action-failed.
+ */
+void
+lattice_account_set_room_groups_collapsed(
+	LatticeAccount      *self,
+	const gchar * const *collapsed
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_set_collapsed_groups(self->bridge, collapsed);
+}
+
+/**
  * lattice_account_set_typing:
  * @self: a #LatticeAccount
  * @room_id: a room

@@ -10,10 +10,20 @@
  *   - LatticeGtkRoomSections: the room list as a GtkSectionModel, a thin
  *     pass-through over LatticeRoomListModel (the library has no GTK), so
  *     the list view draws a header over each group;
- *   - the headers: the group's name; right-click (or a long press) for
- *     Move up, Move down, and Rename… and Delete… on the user's groups;
+ *   - group rows: each group as a row with an arrow and its name; a click
+ *     collapses or expands it (lattice_app_set_room_group_collapsed()), a
+ *     collapsed one shows how many rooms it holds and a badge for the
+ *     unread; right-click (or a long press) for Collapse/Expand, Move up,
+ *     Move down, and Rename… and Delete… on the user's groups.  A GtkListView
+ *     draws a header only over a section that has rows, so a collapsed
+ *     group's row is stacked over the next shown group's header, and the
+ *     collapsed groups after the last shown one go in a footer under the
+ *     list;
  *   - "Move to" in a room's right-click menu: every group but its own, No
- *     group, New group….
+ *     group, New group…;
+ *   - dragging: a room row drags (as its LatticeRoomListItem, inside the
+ *     window) onto a group row or onto a room of another group, and moves
+ *     there.
  *
  * Every change goes through the library (lattice_app_set_room_group() and
  * friends), which tags the room on the server and stores the order with
@@ -488,7 +498,25 @@ on_group_delete(
 	delete_dialog(user_data, id);
 }
 
-/* A header's menu: up, down, and rename/delete for the user's groups. */
+static void
+on_group_toggle_menu(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	const gchar *id = g_object_get_data(G_OBJECT(button), "lattice-group-id");
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+
+	popdown_from(GTK_WIDGET(button));
+	if (rooms != NULL &&
+	    !lattice_app_set_room_group_collapsed(self->app, id, !lattice_room_list_model_get_group_collapsed(rooms, id),
+	                                          &error))
+		lattice_gtk_toast(self, error->message);
+}
+
+/* A group's menu: collapse or expand, up, down, and rename/delete for the
+ * user's groups (invitations: collapse or expand only). */
 static void
 header_menu_show(
 	LatticeGtkBackend *self,
@@ -497,6 +525,7 @@ header_menu_show(
 	gdouble            y
 ){
 	const gchar *id = g_object_get_data(G_OBJECT(header), "lattice-group-id");
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
 	const gchar * const *order;
 	GtkWidget *box;
 	GtkWidget *button;
@@ -504,22 +533,29 @@ header_menu_show(
 	gint at = -1;
 	guint i;
 
-	if (id == NULL || g_strcmp0(id, LATTICE_ROOM_GROUP_INVITES) == 0 || lattice_app_get_rooms(self->app) == NULL)
+	if (id == NULL || rooms == NULL)
 		return;
-	order = lattice_room_list_model_get_group_order(lattice_app_get_rooms(self->app));
-	n = g_strv_length((gchar **)order);
-	for (i = 0; i < n; i++)
-		if (g_strcmp0(order[i], id) == 0)
-			at = (gint)i;
 	box = menu_at(header, x, y);
-	button = menu_item(box, "Move up", G_CALLBACK(on_group_up_down), self);
-	gtk_widget_set_sensitive(button, at != 0);
+	button = menu_item(box, lattice_room_list_model_get_group_collapsed(rooms, id) ? "Expand" : "Collapse",
+	                   G_CALLBACK(on_group_toggle_menu), self);
 	g_object_set_data_full(G_OBJECT(button), "lattice-group-id", g_strdup(id), g_free);
-	g_object_set_data(G_OBJECT(button), "lattice-delta", GINT_TO_POINTER(-1));
-	button = menu_item(box, "Move down", G_CALLBACK(on_group_up_down), self);
-	gtk_widget_set_sensitive(button, at < 0 || at + 1 < (gint)n);
-	g_object_set_data_full(G_OBJECT(button), "lattice-group-id", g_strdup(id), g_free);
-	g_object_set_data(G_OBJECT(button), "lattice-delta", GINT_TO_POINTER(1));
+	if (g_strcmp0(id, LATTICE_ROOM_GROUP_INVITES) != 0)
+	{
+		order = lattice_room_list_model_get_group_order(rooms);
+		n = g_strv_length((gchar **)order);
+		for (i = 0; i < n; i++)
+			if (g_strcmp0(order[i], id) == 0)
+				at = (gint)i;
+		gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+		button = menu_item(box, "Move up", G_CALLBACK(on_group_up_down), self);
+		gtk_widget_set_sensitive(button, at != 0);
+		g_object_set_data_full(G_OBJECT(button), "lattice-group-id", g_strdup(id), g_free);
+		g_object_set_data(G_OBJECT(button), "lattice-delta", GINT_TO_POINTER(-1));
+		button = menu_item(box, "Move down", G_CALLBACK(on_group_up_down), self);
+		gtk_widget_set_sensitive(button, at < 0 || at + 1 < (gint)n);
+		g_object_set_data_full(G_OBJECT(button), "lattice-group-id", g_strdup(id), g_free);
+		g_object_set_data(G_OBJECT(button), "lattice-delta", GINT_TO_POINTER(1));
+	}
 	if (lattice_room_group_kind_for_id(id) == LATTICE_ROOM_GROUP_KIND_CUSTOM)
 	{
 		gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
@@ -555,32 +591,335 @@ on_header_long_press(
 	header_menu_show(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture)), x, y);
 }
 
+/* ── dragging rooms between groups ───────────────────────────────────── */
+
+/*
+ * lattice_gtk_room_groups_drop:
+ *
+ * A room dropped on a group (a header, a collapsed group, a room of the
+ * group): moved there through the library.  Dropping on People or Rooms
+ * takes it out of its group; the library refuses the wrong kind (a room
+ * on People, a direct chat on Rooms) with a message.
+ *
+ * Returns: whether the room moved
+ */
+gboolean
+lattice_gtk_room_groups_drop(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *group_id
+){
+	g_autoptr(GError) error = NULL;
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+
+	if (room_id == NULL || group_id == NULL || rooms == NULL ||
+	    g_strcmp0(lattice_room_list_model_get_group_id(rooms, room_id), group_id) == 0)
+		return FALSE;
+	if (g_strcmp0(group_id, LATTICE_ROOM_GROUP_INVITES) == 0)
+	{
+		lattice_gtk_toast(self, "Rooms cannot be put with the invitations");
+		return FALSE;
+	}
+	if (!lattice_app_set_room_group(self->app, room_id, group_id, &error))
+	{
+		lattice_gtk_toast(self, error->message);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* A room on a group's row: the group is the row's "lattice-group-id". */
+static gboolean
+on_group_drop(
+	GtkDropTarget *target,
+	const GValue  *value,
+	gdouble        x,
+	gdouble        y,
+	gpointer       user_data
+){
+	GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(target));
+	LatticeRoomListItem *item = g_value_get_object(value);
+
+	(void)x;
+	(void)y;
+	return item != NULL &&
+	       lattice_gtk_room_groups_drop(user_data, lattice_room_list_item_get_room_id(item),
+	                                    g_object_get_data(G_OBJECT(widget), "lattice-group-id"));
+}
+
+/* A room on a room: into the target room's group. */
+static gboolean
+on_room_drop(
+	GtkDropTarget *target,
+	const GValue  *value,
+	gdouble        x,
+	gdouble        y,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *widget = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(target));
+	LatticeRoomListItem *item = g_value_get_object(value);
+	const gchar *onto = g_object_get_data(G_OBJECT(widget), "lattice-room-id");
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+
+	(void)x;
+	(void)y;
+	if (item == NULL || onto == NULL || rooms == NULL ||
+	    g_strcmp0(onto, lattice_room_list_item_get_room_id(item)) == 0)
+		return FALSE;
+	return lattice_gtk_room_groups_drop(self, lattice_room_list_item_get_room_id(item),
+	                                    lattice_room_list_model_get_group_id(rooms, onto));
+}
+
+/* Rooms (a LatticeRoomListItem, a drag inside the window) drop on @widget. */
+static void
+add_room_drop(
+	LatticeGtkBackend *self,
+	GtkWidget         *widget,
+	GCallback          callback
+){
+	GtkDropTarget *target = gtk_drop_target_new(LATTICE_TYPE_ROOM_LIST_ITEM, GDK_ACTION_MOVE);
+
+	g_signal_connect(target, "drop", callback, self);
+	gtk_widget_add_controller(widget, GTK_EVENT_CONTROLLER(target));
+}
+
+static GdkContentProvider *
+on_drag_prepare(
+	GtkDragSource *source,
+	gdouble        x,
+	gdouble        y,
+	gpointer       user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+	const gchar *room_id = g_object_get_data(G_OBJECT(row), "lattice-room-id");
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+	LatticeRoomListItem *item = (rooms != NULL) ? lattice_room_list_model_lookup(rooms, room_id) : NULL;
+
+	(void)x;
+	(void)y;
+	/* invitations are accepted or declined, not moved */
+	if (item == NULL || (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_INVITE))
+		return NULL;
+	return gdk_content_provider_new_typed(LATTICE_TYPE_ROOM_LIST_ITEM, item);
+}
+
+static void
+on_drag_begin(
+	GtkDragSource *source,
+	GdkDrag       *drag,
+	gpointer       user_data
+){
+	GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(source));
+	g_autoptr(GdkPaintable) icon = gtk_widget_paintable_new(row);
+
+	(void)drag;
+	(void)user_data;
+	gtk_drag_source_set_icon(source, icon, gtk_widget_get_width(row) / 2, gtk_widget_get_height(row) / 2);
+}
+
+/**
+ * lattice_gtk_room_groups_add_row_dnd:
+ * @self: the backend
+ * @row: a room row (its "lattice-room-id" set when bound)
+ *
+ * The row can be dragged to another group, and a room dropped on it goes
+ * to its group.
+ */
+void
+lattice_gtk_room_groups_add_row_dnd(
+	LatticeGtkBackend *self,
+	GtkWidget         *row
+){
+	GtkDragSource *source = gtk_drag_source_new();
+
+	gtk_drag_source_set_actions(source, GDK_ACTION_MOVE);
+	g_signal_connect(source, "prepare", G_CALLBACK(on_drag_prepare), self);
+	g_signal_connect(source, "drag-begin", G_CALLBACK(on_drag_begin), self);
+	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(source));
+	add_room_drop(self, row, G_CALLBACK(on_room_drop));
+}
+
+/* ── group rows: headers, collapsed groups, the footer ───────────────── */
+
+static void
+on_group_row_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	const gchar *id = g_object_get_data(G_OBJECT(button), "lattice-group-id");
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+
+	if (rooms != NULL &&
+	    !lattice_app_set_room_group_collapsed(self->app, id, !lattice_room_list_model_get_group_collapsed(rooms, id),
+	                                          &error))
+		lattice_gtk_toast(self, error->message);
+}
+
+/*
+ * group_row:
+ *
+ * One group as a row: an arrow (down when open, right when collapsed),
+ * the name and, collapsed, how many rooms it holds and a badge for those
+ * with something unread (red with a mention).  A click collapses or
+ * expands; right-click is the group's menu; a room dropped on it moves
+ * there.
+ */
+static GtkWidget *
+group_row(
+	LatticeGtkBackend *self,
+	const gchar       *id
+){
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+	gboolean folded = rooms != NULL && lattice_room_list_model_get_group_folded(rooms, id);
+	GtkWidget *button = gtk_button_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	GtkWidget *label;
+	GtkGesture *click = gtk_gesture_click_new();
+	GtkGesture *press = gtk_gesture_long_press_new();
+	g_autofree gchar *name = lattice_room_group_name_for_id(id);
+	g_autofree gchar *tooltip = NULL;
+
+	gtk_widget_add_css_class(button, "flat");
+	gtk_widget_add_css_class(button, "lattice-room-group-row");
+	gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(folded ? "pan-end-symbolic" : "pan-down-symbolic"));
+	label = gtk_label_new(name);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+	gtk_widget_set_hexpand(label, TRUE);
+	gtk_widget_add_css_class(label, "lattice-room-group-header");
+	gtk_widget_add_css_class(label, "caption-heading");
+	gtk_box_append(GTK_BOX(box), label);
+	if (folded)
+	{
+		guint n = 0;
+		guint unread = 0;
+		guint highlights = 0;
+		g_autofree gchar *count = NULL;
+
+		lattice_room_list_model_get_group_summary(rooms, id, &n, &unread, &highlights);
+		count = g_strdup_printf("%u", n);
+		label = gtk_label_new(count);
+		gtk_widget_add_css_class(label, "dim-label");
+		gtk_widget_add_css_class(label, "caption");
+		gtk_box_append(GTK_BOX(box), label);
+		if (unread > 0)
+		{
+			g_autofree gchar *badge = g_strdup_printf("%u", unread);
+
+			label = gtk_label_new(badge);
+			gtk_widget_add_css_class(label, "lattice-unread-badge");
+			if (highlights > 0)
+				gtk_widget_add_css_class(label, "highlight");
+			gtk_box_append(GTK_BOX(box), label);
+		}
+		tooltip = g_strdup_printf("%s: %u room%s, collapsed. Click to expand", name, n, n == 1 ? "" : "s");
+	}
+	else
+		tooltip = g_strdup_printf("%s. Click to collapse; right-click for more", name);
+	gtk_button_set_child(GTK_BUTTON(button), box);
+	gtk_widget_set_tooltip_text(button, tooltip);
+	gtk_accessible_update_state(GTK_ACCESSIBLE(button), GTK_ACCESSIBLE_STATE_EXPANDED, !folded, -1);
+	g_object_set_data_full(G_OBJECT(button), "lattice-group-id", g_strdup(id), g_free);
+	g_signal_connect(button, "clicked", G_CALLBACK(on_group_row_clicked), self);
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
+	g_signal_connect(click, "pressed", G_CALLBACK(on_header_click), self);
+	gtk_widget_add_controller(button, GTK_EVENT_CONTROLLER(click));
+	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
+	g_signal_connect(press, "pressed", G_CALLBACK(on_header_long_press), self);
+	gtk_widget_add_controller(button, GTK_EVENT_CONTROLLER(press));
+	add_room_drop(self, button, G_CALLBACK(on_group_drop));
+	return button;
+}
+
+/*
+ * fill_rows:
+ *
+ * The group rows that go in one place: the folded groups after @after
+ * (a shown group, or NULL: from the start) up to @upto (the next shown
+ * group, drawn last; NULL: to the end, for the footer).
+ */
+static void
+fill_rows(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *after,
+	const gchar       *upto
+){
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+	g_autoptr(GListModel) present = NULL;
+	GtkWidget *child;
+	gboolean on = (after == NULL);
+	guint i;
+
+	while ((child = gtk_widget_get_first_child(box)) != NULL)
+		gtk_box_remove(GTK_BOX(box), child);
+	if (rooms == NULL)
+		return;
+	present = lattice_room_list_model_list_present_groups(rooms);
+	for (i = 0; i < g_list_model_get_n_items(present); i++)
+	{
+		g_autoptr(LatticeRoomGroup) group = g_list_model_get_item(present, i);
+		const gchar *id = lattice_room_group_get_id(group);
+
+		if (!on)
+		{
+			on = g_strcmp0(id, after) == 0;
+			continue;
+		}
+		if (g_strcmp0(id, upto) == 0)
+			break;
+		if (lattice_room_list_model_get_group_folded(rooms, id))
+			gtk_box_append(GTK_BOX(box), group_row(self, id));
+	}
+	if (upto != NULL)
+		gtk_box_append(GTK_BOX(box), group_row(self, upto));
+}
+
+/* A header: the folded groups since the shown group above, then its own. */
+static void
+header_fill(
+	LatticeGtkBackend *self,
+	GtkListHeader     *header
+){
+	GtkWidget *box = gtk_list_header_get_child(header);
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+	LatticeRoomListItem *item = gtk_list_header_get_item(header);
+	const gchar *id = NULL;
+	const gchar *above = NULL;
+	guint start = gtk_list_header_get_start(header);
+
+	if (item != NULL && rooms != NULL)
+		id = lattice_room_list_model_get_group_id(rooms, lattice_room_list_item_get_room_id(item));
+	if (rooms != NULL && start > 0 && start != GTK_INVALID_LIST_POSITION)
+	{
+		g_autoptr(LatticeRoomListItem) prev = g_list_model_get_item(G_LIST_MODEL(rooms), start - 1);
+
+		if (prev != NULL)
+			above = lattice_room_list_model_get_group_id(rooms, lattice_room_list_item_get_room_id(prev));
+	}
+	if (id == NULL)
+		return;
+	fill_rows(self, box, above, id);
+}
+
 static void
 on_header_setup(
 	GtkSignalListItemFactory *factory,
 	GObject                  *object,
 	gpointer                  user_data
 ){
-	GtkWidget *label = gtk_label_new(NULL);
-	GtkGesture *click = gtk_gesture_click_new();
-	GtkGesture *press = gtk_gesture_long_press_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 
 	(void)factory;
-	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-	gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
-	gtk_widget_add_css_class(label, "lattice-room-group-header");
-	gtk_widget_add_css_class(label, "caption-heading");
-	gtk_widget_add_css_class(label, "dim-label");
-	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_SECONDARY);
-	g_signal_connect(click, "pressed", G_CALLBACK(on_header_click), user_data);
-	gtk_widget_add_controller(label, GTK_EVENT_CONTROLLER(click));
-	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
-	g_signal_connect(press, "pressed", G_CALLBACK(on_header_long_press), user_data);
-	gtk_widget_add_controller(label, GTK_EVENT_CONTROLLER(press));
-	gtk_list_header_set_child(GTK_LIST_HEADER(object), label);
+	(void)user_data;
+	gtk_widget_add_css_class(box, "lattice-room-group-rows");
+	gtk_list_header_set_child(GTK_LIST_HEADER(object), box);
 }
 
-/* A header names the group of the first room under it. */
 static void
 on_header_bind(
 	GtkSignalListItemFactory *factory,
@@ -588,20 +927,59 @@ on_header_bind(
 	gpointer                  user_data
 ){
 	LatticeGtkBackend *self = user_data;
-	GtkWidget *label = gtk_list_header_get_child(GTK_LIST_HEADER(object));
-	LatticeRoomListItem *item = gtk_list_header_get_item(GTK_LIST_HEADER(object));
-	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
-	const gchar *id = NULL;
-	g_autofree gchar *name = NULL;
 
 	(void)factory;
-	if (item != NULL && rooms != NULL)
-		id = lattice_room_list_model_get_group_id(rooms, lattice_room_list_item_get_room_id(item));
-	name = lattice_room_group_name_for_id(id);
-	gtk_label_set_text(GTK_LABEL(label), name);
-	g_object_set_data_full(G_OBJECT(label), "lattice-group-id", g_strdup(id), g_free);
-	gtk_widget_set_tooltip_text(label, id != NULL && g_strcmp0(id, LATTICE_ROOM_GROUP_INVITES) != 0
-	                                   ? "Right-click to move, rename or delete the group" : NULL);
+	if (self->group_headers == NULL)
+		self->group_headers = g_ptr_array_new();
+	g_ptr_array_add(self->group_headers, object);
+	header_fill(self, GTK_LIST_HEADER(object));
+}
+
+static void
+on_header_unbind(
+	GtkSignalListItemFactory *factory,
+	GObject                  *object,
+	gpointer                  user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)factory;
+	if (self->group_headers != NULL)
+		g_ptr_array_remove(self->group_headers, object);
+}
+
+/**
+ * lattice_gtk_room_groups_refresh:
+ * @self: the backend
+ *
+ * The groups changed (collapsed, expanded, reordered, a folded group's
+ * counts): every bound header and the footer are filled again (a header
+ * whose rows did not move is not rebound by the list view).
+ */
+void
+lattice_gtk_room_groups_refresh(
+	LatticeGtkBackend *self
+){
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(self->app);
+	guint n;
+	guint i;
+
+	for (i = 0; self->group_headers != NULL && i < self->group_headers->len; i++)
+		header_fill(self, g_ptr_array_index(self->group_headers, i));
+	if (self->group_footer == NULL)
+		return;
+	/* the footer: folded groups after the last shown room's group */
+	n = (rooms != NULL) ? g_list_model_get_n_items(G_LIST_MODEL(rooms)) : 0;
+	if (n > 0)
+	{
+		g_autoptr(LatticeRoomListItem) last = g_list_model_get_item(G_LIST_MODEL(rooms), n - 1);
+
+		fill_rows(self, self->group_footer,
+		          lattice_room_list_model_get_group_id(rooms, lattice_room_list_item_get_room_id(last)), NULL);
+	}
+	else
+		fill_rows(self, self->group_footer, NULL, NULL);
+	gtk_widget_set_visible(self->group_footer, gtk_widget_get_first_child(self->group_footer) != NULL);
 }
 
 /**
@@ -618,5 +996,6 @@ lattice_gtk_room_groups_header_factory(
 
 	g_signal_connect(factory, "setup", G_CALLBACK(on_header_setup), self);
 	g_signal_connect(factory, "bind", G_CALLBACK(on_header_bind), self);
+	g_signal_connect(factory, "unbind", G_CALLBACK(on_header_unbind), self);
 	return factory;
 }

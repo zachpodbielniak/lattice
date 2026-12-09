@@ -116,6 +116,12 @@ lattice_matrix_bridge_set_room_tag(
 );
 
 G_GNUC_INTERNAL void
+lattice_matrix_bridge_set_collapsed_groups(
+	LatticeMatrixBridge *self,
+	const gchar * const *collapsed
+);
+
+G_GNUC_INTERNAL void
 lattice_matrix_bridge_set_group_order(
 	LatticeMatrixBridge *self,
 	const gchar * const *order

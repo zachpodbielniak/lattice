@@ -95,6 +95,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *room_search;
 	GtkListView         *room_view;
 	GListModel                *room_sections;   /* the rooms as a GtkSectionModel (group headers) */
+	GPtrArray                 *group_headers;   /* GtkListHeader: the bound group headers, refilled on change */
+	GtkWidget                 *group_footer;    /* collapsed groups after the last shown one */
+	gulong                     groups_changed_id; /* LatticeRoomListModel::groups-changed */
 	gboolean                   rooms_at_top;    /* the list shows its top: rooms arriving keep it there */
 	gint64                     rooms_user_time; /* monotonic: the user's last scroll, key or pick in the list */
 	guint                      rooms_top_id;    /* idle putting the list back at its top */
@@ -480,6 +483,24 @@ lattice_gtk_room_sections_new(
 GtkListItemFactory *
 lattice_gtk_room_groups_header_factory(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_groups_refresh(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_groups_add_row_dnd(
+	LatticeGtkBackend *self,
+	GtkWidget         *row
+);
+
+gboolean
+lattice_gtk_room_groups_drop(
+	LatticeGtkBackend *self,
+	const gchar       *room_id,
+	const gchar       *group_id
 );
 
 void

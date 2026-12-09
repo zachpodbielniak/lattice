@@ -815,6 +815,18 @@ test_room_groups(void)
 	TH_WAIT_UNTIL(g_strcmp0(lattice_room_list_model_get_group_order(rooms)[0], "u.Work") == 0);
 	g_assert_false(g_strv_contains(lattice_room_list_model_get_group_order(rooms), "bogus"));
 	g_assert_true(g_strv_contains(lattice_room_list_model_get_group_order(rooms), "m.favourite"));
+
+	/* collapsing is stored with the order, and read back from a sync */
+	g_assert_true(lattice_app_set_room_group_collapsed(f.app, "u.Work", TRUE, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", GROUPS_PATH) == 2);
+	request = th_last_prefix(f.th, "PUT", GROUPS_PATH);
+	g_assert_nonnull(strstr(request->body, "\"collapsed\":[\"u.Work\"]"));
+	g_assert_true(lattice_room_list_model_get_group_folded(rooms, "u.Work"));
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"g2\",\"account_data\":{\"events\":[{\"type\":"
+	             "\"org.lattice.room_groups\",\"content\":{\"order\":[\"u.Work\"],\"collapsed\":[\"people\",7]}}]}}");
+	TH_WAIT_UNTIL(lattice_room_list_model_get_group_collapsed(rooms, "people"));
+	g_assert_false(lattice_room_list_model_get_group_collapsed(rooms, "u.Work"));
 	{
 		g_autoptr(LatticeRoomListItem) first = g_list_model_get_item(G_LIST_MODEL(rooms), 0);
 

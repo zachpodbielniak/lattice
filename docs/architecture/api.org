@@ -577,8 +577,10 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 | =_set_group_order(ids)= / =_get_group_order()= | the order of the groups (normalized; transfer none) |
 | =_list_groups()= | transfer full: =GListModel= of =LatticeRoomGroup= (=id=, =name=, =kind=), invitations excluded |
 | =_get_group_id(room_id)= / =_get_section(position, &start, &end)= | a room's group; a row's group and its range as shown; =::groups-changed= |
+| =_set_collapsed_groups(ids)= / =_get_collapsed_groups()= / =_get_group_collapsed(id)= / =_get_group_folded(id)= | collapsing (folded: collapsed and no search typed) |
+| =_get_group_summary(id, &rooms, &unread, &highlights)= / =_list_present_groups()= | a collapsed group's row; the groups that have rooms (invitations included) |
 | =lattice_room_group_id_is_valid()=, =_kind_for_id()=, =_name_for_id()=, =_id_for_name(name, error)=, =_normalize_order(ids)= | the rules (=lattice-room-group.h=; =LATTICE_ROOM_GROUP_*= ids, =LATTICE_ROOM_GROUPS_EVENT=) |
-| =lattice_app_set_room_group()=, =_add_room_group()=, =_move_room_group()=, =_rename_room_group()=, =_remove_room_group()= | see [[file:../models/index.org][models]], "Room groups"; =lattice_account_set_room_tag()= and =_set_room_group_order()= underneath |
+| =lattice_app_set_room_group()=, =_add_room_group()=, =_move_room_group()=, =_rename_room_group()=, =_remove_room_group()=, =_set_room_group_collapsed()= | see [[file:../models/index.org][models]], "Room groups"; =lattice_account_set_room_tag()= and =_set_room_group_order()= underneath |
 
 * lattice-member.h — LatticeMember
 
