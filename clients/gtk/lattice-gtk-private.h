@@ -53,6 +53,11 @@ G_BEGIN_DECLS
 #define LATTICE_GTK_AVATAR      (36)
 #define LATTICE_GTK_MAX_PANES   (6)
 #define LATTICE_GTK_GUTTER      (LATTICE_GTK_AVATAR + 12)
+/* read receipts on the right of a row: avatar size, how many, the
+ * column's width (three avatars and a "+N") */
+#define LATTICE_GTK_RECEIPT_AVATAR  (16)
+#define LATTICE_GTK_RECEIPT_AVATARS (3)
+#define LATTICE_GTK_RECEIPT_COLUMN  (80)
 #define LATTICE_GTK_ROW_MARGIN  (16)
 #define LATTICE_GTK_RUN_SPACING (14)
 #define LATTICE_GTK_MSG_SPACING (3)
@@ -847,6 +852,12 @@ lattice_gtk_chat_react_picker(
 	GtkWidget      *anchor,
 	gdouble         x,
 	gdouble         y
+);
+
+const gchar *
+lattice_gtk_chat_member_avatar(
+	LatticeGtkChat *chat,
+	const gchar    *user_id
 );
 
 const gchar *

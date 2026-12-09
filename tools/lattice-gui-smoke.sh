@@ -248,6 +248,22 @@ EDITOR
 	fi
 	grep '^gui-smoke: captions shown' "${caption_log}"
 
+	# read receipts: the showcase's readers as small avatars on the right
+	# of the newest message each has read
+	local receipts_log="${build}/gui-smoke-receipts.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-receipts.png")" \
+		"${build}/lattice" --demo --backend gtk > "${receipts_log}" 2>&1 || { tail -20 "${receipts_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: receipt avatars: [1-9]' "${receipts_log}"
+	then
+		grep '^gui-smoke:' "${receipts_log}" >&2
+		echo 'gui-smoke: the showcase shows no read receipt avatars' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: receipt avatars' "${receipts_log}"
+
 	# a signed-in start: an empty list, nothing selected, then rooms
 	# arriving in batches and moving as a first sync lists them; nobody
 	# scrolled, so the list must still show its top (it used to follow

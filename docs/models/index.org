@@ -207,7 +207,7 @@ A POLL row carries a live =LatticePoll= (=lattice_timeline_item_get_poll()=, reg
 
 * LatticeMember (lattice-member.h)
 
-A room member: =user-id=, =display-name= (control-stripped, capped, the user id when empty), =avatar-mxc=. The completion's =set_members()= takes a =GListModel= of them; the frontends use them for "Seen by" names.
+A room member: =user-id=, =display-name= (control-stripped, capped, the user id when empty), =avatar-mxc=. The completion's =set_members()= takes a =GListModel= of them; the frontends use them for read-receipt names and avatars.
 
 * LatticeDemoSource (lattice-demo-source.h)
 

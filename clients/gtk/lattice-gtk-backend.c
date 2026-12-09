@@ -661,9 +661,14 @@ send_report(
 	LatticeGtkBackend *self
 ){
 	rooms_report(self);
-	/* captions (spec v1.10) drawn under their media in the open room */
+	/* captions (spec v1.10) drawn under their media in the open room,
+	 * and the read receipts' avatars on the right of the rows */
 	if (self->chat != NULL && self->chat->view != NULL)
+	{
 		g_print("gui-smoke: captions shown: %u\n", count_class(GTK_WIDGET(self->chat->view), "lattice-media-caption"));
+		g_print("gui-smoke: receipt avatars: %u\n",
+		        count_class(GTK_WIDGET(self->chat->view), "lattice-receipt-avatar"));
+	}
 	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") != 0 || self->chat == NULL)
 		return;
 	/* the pasted image is an attachment, and the text is its caption */

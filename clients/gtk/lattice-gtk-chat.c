@@ -341,7 +341,7 @@ on_room_command(
 /*
  * lattice_gtk_chat_member_name:
  *
- * A user's display name in the open room, for "Seen by"; the user id
+ * A user's display name in the open room, for the read receipts; the user id
  * when the room does not list them.
  */
 const gchar *
@@ -363,6 +363,34 @@ lattice_gtk_chat_member_name(
 			return lattice_member_get_display_name(m); /* the list keeps it */
 	}
 	return user_id;
+}
+
+/**
+ * lattice_gtk_chat_member_avatar:
+ *
+ * A user's avatar (an mxc URI) in the open room, for the read receipts
+ * on the right of a row; %NULL without one or when the room does not
+ * list them (the avatar shows initials).
+ */
+const gchar *
+lattice_gtk_chat_member_avatar(
+	LatticeGtkChat *chat,
+	const gchar    *user_id
+){
+	GListModel *members;
+	guint i;
+
+	members = lattice_app_get_members(chat->backend->app, chat->room_id);
+	if (members == NULL)
+		return NULL;
+	for (i = 0; i < g_list_model_get_n_items(members); i++)
+	{
+		g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+
+		if (g_strcmp0(lattice_member_get_user_id(m), user_id) == 0)
+			return lattice_member_get_avatar_mxc(m); /* the list keeps it */
+	}
+	return NULL;
 }
 
 /* ── the message menu ────────────────────────────────────────────────── */

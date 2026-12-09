@@ -877,7 +877,6 @@ meta_line(
 ){
 	GtkWidget *line;
 	gboolean any;
-	const gchar * const *read_by;
 	LatticeVerification trust;
 
 	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -950,29 +949,6 @@ meta_line(
 	case LATTICE_SEND_STATE_SENT:
 	default:
 		break;
-	}
-
-	read_by = lattice_timeline_item_get_read_by(item);
-	if (chat->show_receipts && read_by != NULL && read_by[0] != NULL)
-	{
-		g_autoptr(GString) text = g_string_new("Seen by ");
-		guint total;
-		guint shown;
-		guint i;
-
-		/* "A", "A and B", "A, B and C", "A, B, C and 4 more" */
-		total = g_strv_length((gchar **)read_by);
-		shown = (total > 3) ? 3 : total;
-		for (i = 0; i < shown; i++)
-		{
-			if (i > 0)
-				g_string_append(text, (i == shown - 1 && total == shown) ? " and " : ", ");
-			g_string_append(text, lattice_gtk_chat_member_name(chat, read_by[i]));
-		}
-		if (total > shown)
-			g_string_append_printf(text, " and %u more", total - shown);
-		gtk_box_append(GTK_BOX(line), caption(text->str, "lattice-meta"));
-		any = TRUE;
 	}
 
 	if (!any)
@@ -1281,6 +1257,131 @@ build_compact(
 	gtk_box_append(GTK_BOX(row), line);
 }
 
+/*
+ * seen_by_text:
+ *
+ * "Seen by A", "A and B", "A, B and C", "A, B, C and 4 more": the
+ * receipts column's tooltip and accessible label.
+ */
+static gchar *
+seen_by_text(
+	LatticeGtkChat      *chat,
+	const gchar * const *read_by
+){
+	GString *text = g_string_new("Seen by ");
+	guint total;
+	guint shown;
+	guint i;
+
+	total = g_strv_length((gchar **)read_by);
+	shown = (total > 3) ? 3 : total;
+	for (i = 0; i < shown; i++)
+	{
+		if (i > 0)
+			g_string_append(text, (i == shown - 1 && total == shown) ? " and " : ", ");
+		g_string_append(text, lattice_gtk_chat_member_name(chat, read_by[i]));
+	}
+	if (total > shown)
+		g_string_append_printf(text, " and %u more", total - shown);
+	return g_string_free(text, FALSE);
+}
+
+/*
+ * receipts_column:
+ *
+ * The right edge of a row (ui.show_read_receipts): small avatars of the
+ * people whose newest read receipt is this event (=read-by=; the model
+ * moves each person down to the newest event they read), at most
+ * LATTICE_GTK_RECEIPT_AVATARS, then "+N", the names in the tooltip.  The
+ * column keeps its width on every row, empty or not, so the messages do
+ * not shift as the receipts move down.  NULL with receipts off.
+ */
+static GtkWidget *
+receipts_column(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	GtkWidget *column;
+	const gchar * const *read_by;
+	guint total;
+	guint i;
+
+	if (!chat->show_receipts)
+		return NULL;
+	column = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+	gtk_widget_add_css_class(column, "lattice-receipts");
+	gtk_widget_set_size_request(column, lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_RECEIPT_COLUMN), -1);
+	gtk_widget_set_halign(column, GTK_ALIGN_END);
+	gtk_widget_set_valign(column, GTK_ALIGN_END);
+	gtk_widget_set_margin_start(column, 6);
+	gtk_widget_set_margin_bottom(column, 2);
+	read_by = lattice_timeline_item_get_read_by(item);
+	if (read_by == NULL || read_by[0] == NULL)
+		return column;
+
+	total = g_strv_length((gchar **)read_by);
+	{
+		GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		g_autofree gchar *tip = seen_by_text(chat, read_by);
+
+		/* the avatars sit at the right end of the column */
+		gtk_widget_set_hexpand(spacer, TRUE);
+		gtk_box_append(GTK_BOX(column), spacer);
+		gtk_widget_set_tooltip_text(column, tip);
+		gtk_accessible_update_property(GTK_ACCESSIBLE(column), GTK_ACCESSIBLE_PROPERTY_LABEL, tip, -1);
+	}
+	for (i = 0; i < total && i < LATTICE_GTK_RECEIPT_AVATARS; i++)
+	{
+		GtkWidget *avatar = adw_avatar_new(lattice_gtk_zoom_px(chat->backend, LATTICE_GTK_RECEIPT_AVATAR),
+		                                   lattice_gtk_chat_member_name(chat, read_by[i]), TRUE);
+
+		if (chat->show_avatars)
+			lattice_gtk_media_load_avatar(chat->backend, avatar, lattice_gtk_chat_member_avatar(chat, read_by[i]));
+		gtk_widget_set_valign(avatar, GTK_ALIGN_END);
+		gtk_widget_add_css_class(avatar, "lattice-receipt-avatar");
+		gtk_box_append(GTK_BOX(column), avatar);
+	}
+	if (total > LATTICE_GTK_RECEIPT_AVATARS)
+	{
+		g_autofree gchar *more = g_strdup_printf("+%u", total - LATTICE_GTK_RECEIPT_AVATARS);
+
+		gtk_box_append(GTK_BOX(column), caption(more, "lattice-meta"));
+	}
+	return column;
+}
+
+/*
+ * with_receipts:
+ *
+ * Builds a row's content into a column of its own and puts the receipts
+ * column beside it, on the right (receipts_column()); with receipts off
+ * the content goes into @row as it always did.
+ */
+static void
+with_receipts(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row,
+	void               (*build)(LatticeGtkChat *chat, LatticeTimelineItem *item, GtkWidget *row)
+){
+	GtkWidget *receipts = receipts_column(chat, item);
+	GtkWidget *line;
+	GtkWidget *content;
+
+	if (receipts == NULL)
+	{
+		build(chat, item, row);
+		return;
+	}
+	line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_set_hexpand(content, TRUE);
+	build(chat, item, content);
+	gtk_box_append(GTK_BOX(line), content);
+	gtk_box_append(GTK_BOX(line), receipts);
+	gtk_box_append(GTK_BOX(row), line);
+}
+
 /* A state change ("Alice changed the topic"): one centred line. */
 static void
 build_state(
@@ -1296,6 +1397,17 @@ build_state(
 	gtk_widget_set_margin_top(label, 6);
 	gtk_widget_set_margin_bottom(label, 6);
 	gtk_box_append(GTK_BOX(row), label);
+}
+
+/* build_state() in the shape with_receipts() takes. */
+static void
+build_state_row(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	GtkWidget           *row
+){
+	(void)chat;
+	build_state(item, row);
 }
 
 static void
@@ -1576,7 +1688,7 @@ on_bind(
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_STATE:
 	case LATTICE_TIMELINE_ITEM_KIND_CALL:
-		build_state(item, row);
+		with_receipts(chat, item, row, build_state_row);
 		return;
 	case LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING:
 		build_warning(chat, item, row);
@@ -1587,15 +1699,16 @@ on_bind(
 
 	run_start = lattice_timeline_item_get_run_start(item);
 	gtk_widget_set_margin_top(row, run_start ? LATTICE_GTK_RUN_SPACING : LATTICE_GTK_MSG_SPACING);
+	/* the receipts column on the right of each (receipts_column()) */
 	if (chat->compact)
 	{
 		gtk_widget_set_margin_top(row, run_start ? 6 : 1);
-		build_compact(chat, item, row);
+		with_receipts(chat, item, row, build_compact);
 	}
 	else if (lattice_timeline_item_get_is_own(item))
-		build_own(chat, item, row);
+		with_receipts(chat, item, row, build_own);
 	else
-		build_other(chat, item, row);
+		with_receipts(chat, item, row, build_other);
 }
 
 static void
