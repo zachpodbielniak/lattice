@@ -101,6 +101,12 @@ lattice_text_activity_label(
 	LatticeTimeFormat  format
 );
 
+gchar *
+lattice_text_relative_label(
+	gint64 timestamp_s,
+	gint64 now_s
+);
+
 guint
 lattice_text_sender_hue(
 	const gchar *user_id

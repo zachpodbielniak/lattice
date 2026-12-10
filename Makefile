@@ -551,6 +551,10 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-login.png $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x860 LATTICE_SCREENSHOT_ROOM_SETTINGS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-settings.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_DASHBOARD=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-dashboard.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_ROOM_INFO=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-info.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT_PREFS_PAGE=security \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-all.png $(BIN_TARGET)
@@ -576,7 +580,7 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT_SPACE='!space-lattice:lattice.demo' LATTICE_SCREENSHOT_SPACE_BROWSE=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-space-browser.png $(BIN_TARGET) --demo
-	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_THREADS=1 \
+	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_THREADS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-threads.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_SCROLL=top \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-reactions.png $(BIN_TARGET) --demo

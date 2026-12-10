@@ -645,6 +645,9 @@ cmd_focus_composer(
 
 	(void)argument;
 	(void)user_data;
+	/* on the dashboard, a (i, o) adds a widget */
+	if (self != NULL && lattice_gtk_dashboard_key(self, "add"))
+		return;
 	/* the composer of the pane the keys act on (the thread's, in one) */
 	if (self != NULL && lattice_gtk_cursor_pane(self) != NULL)
 		lattice_gtk_composer_focus(lattice_gtk_cursor_pane(self));
@@ -691,6 +694,78 @@ cmd_room_settings(
 		lattice_gtk_room_settings_show(self, self->chat->room_id);
 	else if (self != NULL)
 		lattice_minibuffer_message(self->minibuffer, "Open a room first");
+}
+
+static void
+cmd_room_info(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	(void)user_data;
+	if (self != NULL && self->chat != NULL && self->chat->room_id != NULL)
+		lattice_gtk_room_info_toggle(self);
+	else if (self != NULL)
+		lattice_minibuffer_message(self->minibuffer, "Open a room first");
+}
+
+/* the room info's entries by name: room-people, room-files, ... */
+static void
+cmd_room_entry(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+
+	(void)argument;
+	if (self == NULL || self->chat == NULL || self->chat->room_id == NULL)
+	{
+		if (self != NULL)
+			lattice_minibuffer_message(self->minibuffer, "Open a room first");
+		return;
+	}
+	lattice_gtk_room_info_show(self);
+	lattice_gtk_room_info_activate(self, (LatticeRoomSidebarEntryKind)GPOINTER_TO_INT(user_data));
+}
+
+static void
+cmd_dashboard(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+	const gchar *what = user_data;
+
+	(void)argument;
+	if (self == NULL)
+		return;
+	if (strcmp(what, "home") == 0)
+		lattice_gtk_show_home(self);
+	else if (strcmp(what, "add") == 0)
+		/* in a room: its sidebar; else the dashboard */
+		lattice_gtk_widget_add_show(self, self->chat != NULL ? self->chat->room_id : NULL);
+	else if (strcmp(what, "refresh") == 0)
+		lattice_gtk_dashboard_refresh_all(self);
+	else if (strcmp(what, "edit") == 0)
+	{
+		lattice_gtk_show_home(self);
+		lattice_gtk_dashboard_toggle_edit(self);
+	}
+	else if (strcmp(what, "next") == 0)
+	{
+		lattice_gtk_show_home(self);
+		lattice_gtk_dashboard_next(self);
+	}
+	else if (strcmp(what, "reset") == 0)
+	{
+		lattice_dashboard_reset(lattice_app_get_dashboard(self->app));
+		lattice_minibuffer_message(self->minibuffer, "The dashboards are back to the default");
+	}
 }
 
 static void
@@ -833,6 +908,11 @@ cmd_select(
 
 	if (self == NULL)
 		return;
+	/* on the dashboard the same keys move between widgets */
+	if (lattice_gtk_dashboard_key(self, strcmp(how, "next") == 0 ? "down" : strcmp(how, "previous") == 0 ? "up"
+	                                    : strcmp(how, "thread-enter") == 0 ? "right"
+	                                    : strcmp(how, "thread-leave") == 0 ? "left" : how))
+		return;
 	if (strcmp(how, "next") == 0)
 		lattice_gtk_cursor_move(self, count);
 	else if (strcmp(how, "previous") == 0)
@@ -869,6 +949,13 @@ cmd_on_message(
 
 	(void)argument;
 	if (self == NULL)
+		return;
+	/* on the dashboard: RET and e its settings, r refresh, d d remove */
+	if ((strcmp(action, "menu") == 0 || strcmp(action, "edit") == 0) && lattice_gtk_dashboard_key(self, "settings"))
+		return;
+	if (strcmp(action, "reply") == 0 && lattice_gtk_dashboard_key(self, "refresh"))
+		return;
+	if (strcmp(action, "remove") == 0 && lattice_gtk_dashboard_key(self, "remove"))
 		return;
 	if (strcmp(action, "copy-markdown") == 0 && copy_selection(self) > 0)
 	{
@@ -1217,7 +1304,28 @@ register_gtk_commands(
 	lattice_commands_register(c, "previous-room", "The previous room in the list", cmd_room_step,
 	                          GINT_TO_POINTER(-1), NULL);
 	lattice_commands_register(c, "search-rooms", "Search the room list", cmd_search_rooms, NULL, NULL);
-	lattice_commands_register(c, "room-info", "The room's settings and members", cmd_room_settings, NULL, NULL);
+	lattice_commands_register(c, "room-info", "Show or hide the room info pane (members, pins, files, widgets)",
+	                          cmd_room_info, NULL, NULL);
+	lattice_commands_register(c, "room-people", "The room's members (room info)", cmd_room_entry,
+	                          GINT_TO_POINTER(LATTICE_ROOM_SIDEBAR_ENTRY_PEOPLE), NULL);
+	lattice_commands_register(c, "room-files", "The files sent to the room (room info)", cmd_room_entry,
+	                          GINT_TO_POINTER(LATTICE_ROOM_SIDEBAR_ENTRY_FILES), NULL);
+	lattice_commands_register(c, "room-polls", "The room's polls (room info)", cmd_room_entry,
+	                          GINT_TO_POINTER(LATTICE_ROOM_SIDEBAR_ENTRY_POLLS), NULL);
+	lattice_commands_register(c, "room-extensions", "The room's widgets (room info)", cmd_room_entry,
+	                          GINT_TO_POINTER(LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS), NULL);
+	lattice_commands_register(c, "copy-room-link", "Copy a matrix.to link to the room", cmd_room_entry,
+	                          GINT_TO_POINTER(LATTICE_ROOM_SIDEBAR_ENTRY_COPY_LINK), NULL);
+	lattice_commands_register(c, "dashboard", "Home: the dashboard", cmd_dashboard, "home", NULL);
+	lattice_commands_register(c, "widget-add", "Add a widget (to this room's sidebar, or the dashboard)",
+	                          cmd_dashboard, "add", NULL);
+	lattice_commands_register(c, "widget-refresh", "Refresh every widget on the dashboard", cmd_dashboard,
+	                          "refresh", NULL);
+	lattice_commands_register(c, "dashboard-edit", "Arrange the dashboard (drag widgets)", cmd_dashboard, "edit",
+	                          NULL);
+	lattice_commands_register(c, "dashboard-next", "The next dashboard", cmd_dashboard, "next", NULL);
+	lattice_commands_register(c, "dashboard-reset", "Go back to the default dashboards and sidebar widgets",
+	                          cmd_dashboard, "reset", NULL);
 	lattice_commands_register(c, "room-settings", "The room's settings and members", cmd_room_settings, NULL, NULL);
 	lattice_commands_register(c, "threads", "Show or hide the threads pane", cmd_threads, NULL, NULL);
 	lattice_commands_register(c, "split-right", "Open a room beside this one", cmd_split, "columns", NULL);

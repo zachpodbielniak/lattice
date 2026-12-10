@@ -85,6 +85,9 @@ static const LatticeConfigOption schema[] = {
 	  "Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message." },
 	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enable interface animations (GTK)." },
+	{ "ui.start_page", E, NF, "dashboard", "dashboard|first-room", 0, 0, NULL,
+	  "What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or "
+	  "`first-room` (the first room of the list)." },
 	{ "ui.tui", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Terminal backend settings." },
 	{ "ui.tui.keymap", E, NF, "vi", "vi|emacs", 0, 0, NULL,
@@ -96,6 +99,9 @@ static const LatticeConfigOption schema[] = {
 	  "Enable mouse selection and scrolling." },
 	{ "ui.tui.room_list_width", I, NF, "28", NULL, 12, 80, NULL,
 	  "Width of the room list pane in columns." },
+	{ "ui.tui.room_info_width", I, NF, "36", NULL, 24, 80, NULL,
+	  "Width of the room info column (I) in columns. A terminal narrower than the room list, this column and 40 "
+	  "columns of conversation shows the room info full screen instead." },
 
 	/* ── composer ───────────────────────────────────────────────────── */
 	{ "composer", S, NF, NULL, NULL, 0, 0, NULL,

@@ -181,6 +181,18 @@ Library side done; the frontend presentations remain.
 - [X] =lattice -q= (read-only, no network), =--format text|csv|json|chart=, =--describe-query=.
 - [X] Docs with 100+ examples checked by the test suite (=docs/search/=).
 
+* TODO Widgets, the dashboard and the room info sidebar
+
+- [X] The library: =LatticeWidgetData= (strict JSON, caps), =LatticeWidgetType=, =LatticeWidgetProvider=, =LatticeWidgetInstance= (refresh only while visible), =LatticeWidgetRegistry=.
+- [X] =LatticeDashboard=: boards on a grid, room sidebar widgets, synced in the =org.lattice.dashboard= account data.
+- [X] =LatticeRoomSidebar=, room permalinks, LQL =here()=.
+- [X] Built-in widgets: LQL queries and saved queries, inbox, mentions, invites, stats, calls, files, polls, =m.widget= room widgets.
+- [X] Plugin widgets: the =widgets= capability, the =widget= / =widget_action= hooks, =widget_update=, =feed_parse=; forge, reminder and feed plugins.
+- [X] GTK: the room info pane, the dashboard (edit, drag, keys), Pin to dashboard.
+- [ ] The terminal: a room info column and the dashboard.
+- [ ] The web frontend.
+- [ ] Private forge projects (tokens through the secret store).
+
 * TODO Later
 
 - [ ] Search: saved queries as virtual rooms ("smart folders") in the room list.

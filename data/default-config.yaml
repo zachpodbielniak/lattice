@@ -103,6 +103,10 @@ ui:
   # type: boolean, default: true
   animations: true
 
+  # What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
+  # one of: dashboard|first-room, default: dashboard
+  start_page: dashboard
+
   # Terminal backend settings.
   tui:
 
@@ -121,6 +125,10 @@ ui:
     # Width of the room list pane in columns.
     # type: integer 12..80, default: 28
     room_list_width: 28
+
+    # Width of the room info column (I) in columns. A terminal narrower than the room list, this column and 40 columns of conversation shows the room info full screen instead.
+    # type: integer 24..80, default: 36
+    room_info_width: 36
 
 # ────────────────────────────────────────────────────────────────────
 # Message composer behaviour.

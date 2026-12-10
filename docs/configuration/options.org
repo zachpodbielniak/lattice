@@ -72,6 +72,9 @@ User interface settings shared by every backend.
 - =ui.animations= :: Enable interface animations (GTK).
   - Type: boolean; default =true=
 
+- =ui.start_page= :: What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
+  - One of =dashboard|first-room=; default =dashboard=
+
 ** =ui.tui=
 
 Terminal backend settings.
@@ -87,6 +90,9 @@ Terminal backend settings.
 
 - =ui.tui.room_list_width= :: Width of the room list pane in columns.
   - Type: integer 12..80; default =28=
+
+- =ui.tui.room_info_width= :: Width of the room info column (I) in columns. A terminal narrower than the room list, this column and 40 columns of conversation shows the room info full screen instead.
+  - Type: integer 24..80; default =36=
 
 * =composer=
 

@@ -77,6 +77,12 @@ Files, Polls and Extensions are widgets made for the room (=lattice_room_sidebar
 
 Under the entries the sidebar shows the room's widgets: those for every room, then the room's own (=lattice_room_sidebar_get_widgets()=, the dashboard's =lattice_dashboard_get_room_widgets()=). They refresh only while the sidebar is open. See [[file:dashboard.org][dashboard.org]] for adding them and how they are stored.
 
+* In GTK
+
+=lattice-gtk-room-info.c= draws the sidebar in the end pane of the chat's split view, the same pane that holds threads. The header's "Room info" button (=dialog-information-symbolic=, the rightmost) and the =room-info= command toggle it; opening a thread from it keeps a back button to the room info. The root page holds the avatar, the name, the badges (an =AdwWrapBox=, so they wrap in a narrow pane), the topic, a Favourite switch, the entries and the widgets with an Add button. People, Pinned, Files, Polls and Extensions open as pages of an =AdwNavigationView=; Threads opens the threads list; Invite and Leave ask in a dialog; Copy link puts =lattice_permalink_for_room()= on the clipboard; Export chat and Settings open their dialogs (Export left the header for this). The pages are commands too: =room-people=, =room-files=, =room-polls=, =room-extensions=, =copy-room-link=.
+
+[[file:../screenshots/gtk-room-info.png]]
+
 * API
 
 | Function | Notes |

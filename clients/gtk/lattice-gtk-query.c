@@ -317,7 +317,7 @@ show_result(
 	}
 }
 
-/* Bars of the chart's first y column against x (any chart kind). */
+/* The query's chart, drawn like a chart widget (lattice-gtk-chart.c). */
 static void
 draw_chart(
 	GtkDrawingArea *area,
@@ -327,56 +327,29 @@ draw_chart(
 	gpointer        user_data
 ){
 	QueryView *view = user_data;
-	LatticeQueryResult *r = view->shown;
-	const gchar * const *ys;
-	gint x;
-	gint y;
-	guint n;
-	guint i;
-	gdouble max = 0;
-	gdouble bar;
-	GdkRGBA colour;
+	g_autoptr(LatticeWidgetData) data = NULL;
 
-	(void)area;
-	if (r == NULL || (ys = lattice_query_result_get_chart_y(r)) == NULL || ys[0] == NULL)
+	if (view->shown == NULL || lattice_query_result_get_chart_kind(view->shown) == NULL)
 		return;
-	y = lattice_query_result_find_column(r, ys[0]);
-	x = lattice_query_result_get_chart_x(r) != NULL ? lattice_query_result_find_column(r, lattice_query_result_get_chart_x(r))
-	                                                : -1;
-	n = MIN(lattice_query_result_get_n_rows(r), 200);
-	if (y < 0 || n == 0)
-		return;
-	for (i = 0; i < n; i++)
-	{
-		gdouble v;
+	data = lattice_widget_data_new_from_query_result(view->shown, "chart");
+	lattice_gtk_chart_draw(GTK_WIDGET(area), cr, width, height, data);
+}
 
-		if (lattice_query_result_get_number(r, i, (guint)y, &v))
-			max = MAX(max, v);
-	}
-	if (max <= 0)
-		return;
-	gtk_widget_get_color(GTK_WIDGET(area), &colour);
-	bar = (gdouble)(width - 8) / n;
-	for (i = 0; i < n; i++)
-	{
-		gdouble v = 0;
-		gdouble h;
+/* "Pin to dashboard": the query as an lql.query widget */
+static void
+on_pin_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	QueryView *view = user_data;
+	g_autoptr(GError) error = NULL;
 
-		lattice_query_result_get_number(r, i, (guint)y, &v);
-		h = (v / max) * (height - 24);
-		cairo_set_source_rgba(cr, 0.21, 0.52, 0.89, 0.85);
-		cairo_rectangle(cr, 4 + i * bar + 1, height - 16 - h, MAX(bar - 2, 1), h);
-		cairo_fill(cr);
-		/* a label under every bar that fits one */
-		if (x >= 0 && bar >= 40)
-		{
-			const gchar *label = lattice_query_result_get_cell(r, i, (guint)x);
-
-			cairo_set_source_rgba(cr, colour.red, colour.green, colour.blue, 0.8);
-			cairo_move_to(cr, 4 + i * bar + 2, height - 4);
-			cairo_show_text(cr, label != NULL ? label : "");
-		}
-	}
+	(void)button;
+	if (lattice_dashboard_pin_query(lattice_app_get_dashboard(view->backend->app), lattice_query_pane_get_text(view->pane),
+	                                NULL, &error) == NULL)
+		lattice_gtk_toast(view->backend, error->message);
+	else
+		lattice_gtk_toast(view->backend, "Pinned to the dashboard");
 }
 
 /* The pane's state into the widgets. */
@@ -702,6 +675,14 @@ lattice_gtk_query_open(
 	gtk_widget_add_css_class(run, "suggested-action");
 	g_signal_connect_swapped(run, "clicked", G_CALLBACK(lattice_query_pane_run), view->pane);
 	adw_header_bar_pack_start(ADW_HEADER_BAR(header), run);
+	{
+		/* the query as a widget on the active dashboard */
+		GtkWidget *pin = gtk_button_new_with_label("Pin to dashboard");
+
+		gtk_widget_set_tooltip_text(pin, "Pin this query to the dashboard");
+		g_signal_connect(pin, "clicked", G_CALLBACK(on_pin_clicked), view);
+		adw_header_bar_pack_end(ADW_HEADER_BAR(header), pin);
+	}
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), box);
 	adw_dialog_set_child(view->dialog, toolbar);

@@ -542,6 +542,36 @@ test_from_query(void)
 	g_assert_cmpuint(lattice_widget_data_get_n_labels(bars), ==, lattice_query_result_get_n_rows(chart));
 }
 
+static void
+test_relative_label(void)
+{
+	static const struct
+	{
+		gint64       delta;
+		const gchar *label;
+	} cases[] = {
+		{ 0, "now" }, { 59, "now" }, { 300, "5 min ago" }, { -300, "in 5 min" }, { 7200, "2 h ago" },
+		{ -7200, "in 2 h" }, { 90000, "yesterday" }, { -90000, "tomorrow" }, { 4 * 86400, "4 days ago" },
+		{ -4 * 86400, "in 4 days" },
+	};
+	gint64 now = 1796896800;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autofree gchar *label = lattice_text_relative_label(now - cases[i].delta, now);
+
+		g_assert_cmpstr(label, ==, cases[i].label);
+	}
+	/* a month back: the date */
+	{
+		g_autofree gchar *label = lattice_text_relative_label(now - 40 * 86400, now);
+
+		g_assert_nonnull(strchr(label, ' '));
+		g_assert_null(strstr(label, "ago"));
+	}
+}
+
 int
 main(
 	int    argc,
@@ -556,5 +586,6 @@ main(
 	g_test_add_func("/widget/data/render-text", test_render_text);
 	g_test_add_func("/widget/data/from-query", test_from_query);
 	g_test_add_func("/widget/type/fields", test_type_and_fields);
+	g_test_add_func("/widget/relative-label", test_relative_label);
 	return g_test_run();
 }

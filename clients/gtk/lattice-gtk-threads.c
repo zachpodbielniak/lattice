@@ -6,6 +6,7 @@
  * The conversation sits in an AdwOverlaySplitView whose sidebar (at the
  * end) is the threads pane: a stack with
  *
+ *   "info"    the room info sidebar (lattice-gtk-room-info.c);
  *   "list"    the open room's threads (lattice_app_get_threads(), a
  *             GListModel of LatticeThread, newest activity first) in a
  *             GtkListView: who started it, the root's first line, the
@@ -191,6 +192,16 @@ on_list_close(
 	lattice_gtk_threads_close(((LatticeGtkThreads *)user_data)->backend);
 }
 
+/* the list's back button: to the room info */
+static void
+on_list_back(
+	GtkButton *button,
+	gpointer   user_data
+){
+	(void)button;
+	lattice_gtk_room_info_show(((LatticeGtkThreads *)user_data)->backend);
+}
+
 /* The list's model: the room's threads, or nothing. */
 static void
 bind_list(
@@ -263,6 +274,13 @@ lattice_gtk_threads_wrap(
 	gtk_widget_set_tooltip_text(close, "Close threads");
 	g_signal_connect(close, "clicked", G_CALLBACK(on_list_close), threads);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), close);
+	{
+		GtkWidget *back = gtk_button_new_from_icon_name("go-previous-symbolic");
+
+		gtk_widget_set_tooltip_text(back, "Room info");
+		g_signal_connect(back, "clicked", G_CALLBACK(on_list_back), threads);
+		adw_header_bar_pack_start(ADW_HEADER_BAR(header), back);
+	}
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(threads->list_page), header);
 
 	factory = gtk_signal_list_item_factory_new();
@@ -293,6 +311,7 @@ lattice_gtk_threads_wrap(
 
 	threads->stack = gtk_stack_new();
 	gtk_stack_set_transition_type(GTK_STACK(threads->stack), GTK_STACK_TRANSITION_TYPE_SLIDE_LEFT_RIGHT);
+	gtk_stack_add_named(GTK_STACK(threads->stack), lattice_gtk_room_info_new(self), "info");
 	gtk_stack_add_named(GTK_STACK(threads->stack), threads->list_page, "list");
 	gtk_stack_add_named(GTK_STACK(threads->stack), threads->thread_chat->root, "thread");
 	gtk_stack_set_visible_child_name(GTK_STACK(threads->stack), "list");
@@ -325,6 +344,7 @@ lattice_gtk_threads_free(
 	if (threads == NULL)
 		return;
 	self->threads = NULL;
+	lattice_gtk_room_info_free(self);
 	lattice_gtk_chat_free(threads->thread_chat);
 	g_free(threads->room_id);
 	g_free(threads);
@@ -348,8 +368,11 @@ lattice_gtk_threads_room_changed(
 		return;
 	g_free(threads->room_id);
 	threads->room_id = g_strdup(room_id);
+	lattice_gtk_room_info_room_changed(self, room_id);
 	bind_list(threads);
-	lattice_gtk_threads_show_list(self);
+	/* the page the pane was on stays (room info follows the room) */
+	if (g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(threads->stack)), "info") != 0)
+		lattice_gtk_threads_show_list(self);
 	if (room_id == NULL)
 		adw_overlay_split_view_set_show_sidebar(threads->split, FALSE);
 }
@@ -379,7 +402,8 @@ lattice_gtk_threads_toggle(
 	threads = self->threads;
 	if (threads == NULL)
 		return;
-	show = !adw_overlay_split_view_get_show_sidebar(threads->split);
+	show = !adw_overlay_split_view_get_show_sidebar(threads->split) ||
+	       g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(threads->stack)), "info") == 0;
 	if (show)
 	{
 		lattice_app_refresh_threads(self->app, threads->room_id);
@@ -506,4 +530,48 @@ lattice_gtk_threads_follow_pane(
 	LatticeGtkBackend *self
 ){
 	lattice_gtk_threads_room_changed(self, self->chat != NULL ? self->chat->room_id : NULL);
+}
+
+/*
+ * lattice_gtk_room_info_show:
+ *
+ * The pane on its room info page.
+ */
+void
+lattice_gtk_room_info_show(
+	LatticeGtkBackend *self
+){
+	if (self->threads == NULL)
+		return;
+	gtk_stack_set_visible_child_name(GTK_STACK(self->threads->stack), "info");
+	adw_overlay_split_view_set_show_sidebar(self->threads->split, TRUE);
+}
+
+/*
+ * lattice_gtk_room_info_showing:
+ *
+ * Returns: whether the pane is open on the room info
+ */
+gboolean
+lattice_gtk_room_info_showing(
+	LatticeGtkBackend *self
+){
+	return self->threads != NULL && adw_overlay_split_view_get_show_sidebar(self->threads->split) &&
+	       g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(self->threads->stack)), "info") == 0;
+}
+
+/*
+ * lattice_gtk_room_info_toggle:
+ *
+ * The header's room info button: open the pane on the room info, or
+ * close it when that is what it shows.
+ */
+void
+lattice_gtk_room_info_toggle(
+	LatticeGtkBackend *self
+){
+	if (lattice_gtk_room_info_showing(self))
+		lattice_gtk_threads_close(self);
+	else
+		lattice_gtk_room_info_show(self);
 }

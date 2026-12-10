@@ -263,6 +263,19 @@ static const gchar structure_css[] =
 	".lattice-qr { background-color: white; border-radius: 8px; padding: 12px; }\n"
 	".lattice-jump-pill { border-radius: 999px; padding: 6px 14px; box-shadow: 0 2px 8px alpha(black, 0.25); }\n"
 
+	/* widgets: cards on the dashboard and in the room info sidebar */
+	".lattice-widget-card { padding: 10px 12px; }\n"
+	".lattice-widget-card .lattice-widget-header { min-height: 28px; }\n"
+	".lattice-widget-card.lattice-widget-cursor { outline: 2px solid @accent_color; outline-offset: -2px; }\n"
+	".lattice-widget-stat { font-size: 32px; font-weight: 800; font-feature-settings: \"tnum\"; }\n"
+	".lattice-widget-badge { color: @accent_color; border: 1px solid alpha(@accent_color, 0.5); border-radius: 999px;"
+	" padding: 0 7px; font-size: smaller; font-weight: bold; }\n"
+	".lattice-widget-list, .lattice-widget-list row { background: none; }\n"
+	".lattice-widget-list row { border-radius: 6px; }\n"
+	".lattice-room-badge { color: @accent_color; background-color: alpha(@accent_color, 0.12); border-radius: 999px;"
+	" padding: 3px 10px; font-size: smaller; font-weight: bold; }\n"
+	".lattice-room-info row.error { color: @destructive_color; }\n"
+
 	/* the room list */
 	".lattice-unread-badge { background-color: @accent_bg_color; color: @accent_fg_color;"
 	" border-radius: 999px; padding: 0 7px; min-height: 18px; font-size: smaller; font-weight: bold; }\n"

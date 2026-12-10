@@ -127,10 +127,11 @@ Settings are checked once more by the widget's type when it binds (=lattice_widg
 | Value | Start page |
 |-------+------------|
 | =dashboard= (default) | the active dashboard |
-| =last-room= | the room that was open last |
 | =first-room= | the first room of the list |
 
-The demo and the smoke tests open a room on their own as before.
+=make gui-smoke=, =make tui-smoke= and =make screenshots= still open a room on their own (=LATTICE_SCREENSHOT_DASHBOARD=1= keeps the dashboard for its screenshot); =lattice --demo= starts on the dashboard like a signed-in account. The dashboard comes back whenever no room is open: the Home button at the top of the room list (GTK), the =dashboard= command (doom =SPC d d=, emacs =C-c d=, vim =g d=), or closing the last room.
+
+[[file:../screenshots/gtk-dashboard.png]]
 
 * Editing
 
@@ -147,6 +148,25 @@ Both frontends edit through the same functions:
 | move, resize, remove | =lattice_dashboard_board_move()=, =_resize()=, =_remove()= |
 | a widget's settings, title, refresh | =lattice_widget_instance_set_config()=, =_set_title()=, =_set_refresh()= |
 | reset | =lattice_dashboard_reset()= |
+
+** In GTK
+
+The dashboard's bar holds the dashboard switcher (a drop-down), "Add widget", the edit toggle (=dashboard-edit=) and a menu: new dashboard, rename, columns (2 to 6), reset, remove. Each card has its own menu: refresh, settings, size (width and height), move (left, right, up, down) and remove. In edit mode a card can be dragged onto another cell; the drop calls =lattice_dashboard_board_move()=, which packs the grid again so nothing overlaps.
+
+** Keys (doom and vim, the normal state)
+
+On the dashboard the message keys act on cards (=lattice-gtk-keys.c=):
+
+| Key | Action |
+|-----+--------|
+| =h= / =j= / =k= / =l= | the card to the left, below, above, to the right (=lattice_dashboard_board_find_neighbour()=) |
+| =g g= / =G= | the first, the last card |
+| =RET=, =e= | the card's settings |
+| =r= | refresh the card |
+| =d d= | remove the card |
+| =a=, =i= | add a widget |
+
+Commands for every profile: =dashboard=, =widget-add=, =widget-refresh=, =dashboard-edit=, =dashboard-next=, =dashboard-reset=; their bindings are in [[file:../keys/index.org][keys]].
 
 * API
 

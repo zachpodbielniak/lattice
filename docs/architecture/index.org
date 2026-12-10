@@ -239,6 +239,8 @@ Nothing of search reads or writes the disk on the main loop, and the main loop n
 | executing the whole LQL pipeline              | the run's own thread (=g_task_run_in_thread=)                    |
 | the event index query (=messages=)            | the index thread, asked through the main loop, answered there     |
 | member lists, display names, =user()=         | copied on the main loop when the run asks, cached for the run   |
+| an LQL widget's refresh (=lql.query=, =lql.saved=) | the same run thread (=lattice_query_engine_run_in_room_async=); the card only marks itself loading |
+| matrix and plugin widgets                     | main loop, from models already in memory; a plugin fetches through its own async =http_request= |
 
 The run's thread asks the main loop through =g_main_context_invoke= and waits on a condition variable, looking at the run's cancellable every 50 ms. A cancelled run marks the pending call abandoned and goes on; the main-loop side takes the call's lock, sees the mark and touches nothing (the context may already be freed). The context keeps only weak references (=GWeakRef=) to the app and the clients, so the run's thread never drops the last reference of a main-loop object. =lattice_query_engine_run_sync()= (the command line, tests) runs the same thread and iterates the caller's main context while it waits.
 
