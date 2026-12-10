@@ -2484,9 +2484,14 @@ lattice_dashboard_load_json(
 	if (sidebar == NULL)
 		fill_default_sidebar(self);
 	active = obj_string(root, "active");
-	g_free(self->active);
-	self->active = g_strdup(lattice_dashboard_lookup_board(self, active) != NULL
-	                        ? active : lattice_dashboard_get_active(self)->id);
+	{
+		/* the new value first: lattice_dashboard_get_active() reads the old one */
+		gchar *chosen = g_strdup(lattice_dashboard_lookup_board(self, active) != NULL
+		                         ? active : lattice_dashboard_get_active(self)->id);
+
+		g_free(self->active);
+		self->active = chosen;
+	}
 	rebuild_room_lists(self);
 	self->quiet--;
 	self->dirty = FALSE;
