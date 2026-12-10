@@ -1093,7 +1093,11 @@ lattice_gtk_chat_hover_row(
 		toolbar_fill(chat, item);
 	}
 	toolbar_set_row(chat, row);
-	/* shown first: GTK measures a hidden widget as nothing */
+	/* shown first (GTK measures a hidden widget as nothing), and without
+	 * the margins that place it: a measurement includes them, so the
+	 * last placement would count in its size and push it ever higher */
+	gtk_widget_set_margin_start(chat->msg_toolbar, 0);
+	gtk_widget_set_margin_top(chat->msg_toolbar, 0);
 	gtk_widget_set_visible(chat->msg_toolbar, TRUE);
 	gtk_widget_measure(chat->msg_toolbar, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &width, NULL, NULL);
 	gtk_widget_measure(chat->msg_toolbar, GTK_ORIENTATION_VERTICAL, width, NULL, &height, NULL, NULL);

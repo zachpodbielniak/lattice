@@ -542,6 +542,24 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: (toolbar|menu|copied|pin)' "${actions_log}"
 
+	# the toolbar sits on the row hovered: every message in view, top to
+	# bottom (a measurement once counted the last placement's margin, and
+	# each lower row's toolbar landed higher up)
+	local place_log="${build}/gui-smoke-toolbar-place.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_TOOLBAR_PLACE=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=1500 LATTICE_SCREENSHOT_ROOM='!lattice-dev:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-toolbar-place.png")" \
+		"${build}/lattice" --demo --backend gtk > "${place_log}" 2>&1 || { tail -20 "${place_log}" >&2; exit 1; }
+	if grep -q ': OFF$' "${place_log}" || ! grep -qE '^gui-smoke: toolbar on its row: ([3-9]|[1-9][0-9]) of \1$' "${place_log}"
+	then
+		grep '^gui-smoke:' "${place_log}" >&2
+		echo 'gui-smoke: the toolbar is not on the message hovered' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: toolbar on its row' "${place_log}"
+
 	# pinned messages: the showcase's banner shows the newest of its two
 	# pins; a click jumps there and shows the next; the list has both
 	local pinned_log="${build}/gui-smoke-pinned.log"

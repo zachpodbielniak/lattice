@@ -58,6 +58,7 @@
 #endif
 
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 #include "../clients.h"
@@ -1297,6 +1298,55 @@ smoke_pinned(
 	}
 }
 
+static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
+
+/*
+ * smoke_toolbar_place:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_TOOLBAR_PLACE=1, --demo): every
+ * message row in view is hovered in turn; the toolbar must sit on that
+ * row's top edge ("toolbar on row: yes" for each).
+ */
+static gboolean
+smoke_toolbar_place(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	guint i;
+	guint good = 0;
+	guint tried = 0;
+
+	if (self->chat == NULL)
+		return G_SOURCE_REMOVE;
+	smoke_find_rows(GTK_WIDGET(self->chat->view), rows);
+	for (i = 0; i < rows->len; i++)
+	{
+		GtkWidget *row = g_ptr_array_index(rows, i);
+		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(row), "lattice-item");
+		graphene_rect_t r;
+		graphene_rect_t t;
+		gboolean on;
+
+		if (!gtk_widget_get_mapped(row) || lattice_timeline_item_is_virtual(item) ||
+		    lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_STATE ||
+		    !gtk_widget_compute_bounds(row, self->chat->overlay, &r) || r.origin.y < 0 ||
+		    r.origin.y + r.size.height > gtk_widget_get_height(self->chat->overlay))
+			continue;
+		lattice_gtk_message_toolbar_clear(self->chat);
+		lattice_gtk_chat_hover_row(self->chat, row);
+		/* where it was put (its margins: the overlay lays it out later) */
+		t.origin.y = (gfloat)gtk_widget_get_margin_top(self->chat->msg_toolbar);
+		on = fabsf(t.origin.y - MAX(2.0f, r.origin.y - 19.0f)) < 20.0f;
+		tried++;
+		good += on ? 1 : 0;
+		g_print("gui-smoke: row %s at y %.0f..%.0f, toolbar at y %.0f: %s\n", lattice_timeline_item_get_event_id(item),
+		        r.origin.y, r.origin.y + r.size.height, t.origin.y, on ? "on it" : "OFF");
+	}
+	g_print("gui-smoke: toolbar on its row: %u of %u\n", good, tried);
+	return G_SOURCE_REMOVE;
+}
+
 /* ── make gui-smoke: a message's actions ─────────────────────────────── */
 
 /* every transcript row under @w (rows carry their item) */
@@ -2041,6 +2091,8 @@ on_activate(
 			g_timeout_add(400, smoke_message_actions, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PINNED"), "1") == 0)
 			g_timeout_add(600, smoke_pinned, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
+			g_timeout_add(800, smoke_toolbar_place, self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_KEYS") != NULL)
 			g_timeout_add(400, smoke_keys_typed, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)
