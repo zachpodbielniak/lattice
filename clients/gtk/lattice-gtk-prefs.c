@@ -760,6 +760,17 @@ choice_label(
 	return value;
 }
 
+/* a model's label: a cloud model says it leaves the computer */
+static gchar *
+choice_text(
+	const LatticeConfigOption *opt,
+	const gchar               *value
+){
+	if (g_str_has_suffix(opt->key, ".model") && lattice_ai_model_is_cloud(value))
+		return g_strdup_printf("%s (remote)", value);
+	return g_strdup(choice_label(opt, value));
+}
+
 /* puts @values in @row's drop-down, @current selected (added when missing) */
 static void
 dynamic_set_values(
@@ -787,7 +798,9 @@ dynamic_set_values(
 		g_ptr_array_add(all, g_strdup(current != NULL ? current : ""));
 	for (i = 0; i < all->len; i++)
 	{
-		gtk_string_list_append(labels, choice_label(opt, g_ptr_array_index(all, i)));
+		g_autofree gchar *text = choice_text(opt, g_ptr_array_index(all, i));
+
+		gtk_string_list_append(labels, text);
 		if (g_strcmp0(g_ptr_array_index(all, i), current != NULL ? current : "") == 0)
 			selected = i;
 	}

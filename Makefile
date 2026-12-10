@@ -266,6 +266,7 @@ TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c),$(
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
 INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse
+AI_SMOKE_BIN    = $(OUTDIR)/tools/lattice-ai-smoke
 TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
 
 .DEFAULT_GOAL := all
@@ -889,6 +890,11 @@ web-smoke: $(BIN_TARGET) $(if $(filter 1,$(WEBKIT)),$(WEB_SHOT))
 # the network to pull the pinned image (SYNAPSE_IMAGE in the script).
 # Skips (exit 77) without podman.  INTEGRATION_ARGS=--dry-run prints the
 # podman commands instead of running them.  See docs/development/integration.org.
+.PHONY: ai-smoke  ## The AI features against a real local Ollama (opt-in; needs AI=1; skips without one)
+ai-smoke: $(LIB_SHARED) $(AI_SMOKE_BIN)
+	@ulimit -v 16000000 2>/dev/null; $(AI_SMOKE_BIN); rc=$$?; \
+	if [ $$rc -eq 77 ]; then echo "ai-smoke: skipped"; exit 0; fi; exit $$rc
+
 .PHONY: test-integration  ## Run the E2EE integration test against a real Synapse in rootless podman (opt-in, pulls an image)
 test-integration: $(LIB_SHARED) $(INTEGRATION_BIN)
 	tools/lattice-integration.sh $(INTEGRATION_ARGS) $(OUTDIR)

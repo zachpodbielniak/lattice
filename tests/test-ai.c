@@ -517,6 +517,57 @@ test_confirmation_for_change(
 	g_assert_null(lattice_ai_confirmation_for_change(f->config, "ui.theme", "dark"));
 }
 
+
+static void
+test_cloud_models(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiConfirmation) local = NULL;
+	g_autoptr(LatticeAiConfirmation) cloud = NULL;
+
+	g_assert_true(lattice_ai_model_is_cloud("kimi-k3:cloud"));
+	g_assert_true(lattice_ai_model_is_cloud("gemma4:31b-cloud"));
+	g_assert_true(lattice_ai_model_is_cloud("GLM-5.2:Cloud"));
+	g_assert_false(lattice_ai_model_is_cloud("gemma4:31b"));
+	g_assert_false(lattice_ai_model_is_cloud("cloudy-model:7b"));
+	g_assert_false(lattice_ai_model_is_cloud(""));
+	g_assert_false(lattice_ai_model_is_cloud(NULL));
+
+	/* the local server, a local model: nothing to ask in an unencrypted room */
+	set_string(f, "ai.unencrypted.model", "gemma4:e4b");
+	local = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE);
+	g_assert_null(local);
+	g_assert_false(lattice_ai_is_remote(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE));
+
+	/* the same server, a cloud model: remote, asked about, its own destination */
+	set_string(f, "ai.unencrypted.model", "kimi-k3:cloud");
+	g_assert_true(lattice_ai_is_remote(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE));
+	cloud = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE);
+	g_assert_nonnull(cloud);
+	g_assert_true(lattice_ai_confirmation_get_remote(cloud));
+	g_assert_cmpstr(lattice_ai_confirmation_get_record(cloud), ==,
+	                "unencrypted:ollama@http://localhost:11434#kimi-k3:cloud");
+	g_assert_nonnull(strstr(lattice_ai_confirmation_get_body(cloud, 0), "Ollama's cloud"));
+
+	/* and in an encrypted room it is the two-step, loud confirmation */
+	set_string(f, "ai.encrypted.model", "gemma4:31b-cloud");
+	{
+		g_autoptr(LatticeAiConfirmation) enc = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE);
+
+		g_assert_cmpuint(lattice_ai_confirmation_get_n_steps(enc), ==, 2);
+	}
+	/* a choice of model in Settings brings it on too */
+	set_string(f, "ai.unencrypted.model", "gemma4:e4b");
+	{
+		g_autoptr(LatticeAiConfirmation) change =
+			lattice_ai_confirmation_for_change(f->config, "ai.unencrypted.model", "glm-5.2:cloud");
+
+		g_assert_nonnull(change);
+		g_assert_true(lattice_ai_confirmation_get_remote(change));
+	}
+}
+
 /* ── the gate ────────────────────────────────────────────────────────── */
 
 static void
@@ -1691,6 +1742,7 @@ main(
 #define ADD(path, fn) g_test_add(path, Fixture, NULL, fixture_init, fn, fixture_clear)
 	ADD("/ai/confirmation/levels", test_confirmation_levels);
 	ADD("/ai/confirmation/for-change", test_confirmation_for_change);
+	ADD("/ai/confirmation/cloud-models", test_cloud_models);
 	ADD("/ai/gate/matrix", test_gate_matrix);
 	ADD("/ai/gate/no-backend", test_gate_no_backend);
 	ADD("/ai/gate/encrypted-room-refused", test_encrypted_room_refused);

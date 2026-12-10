@@ -119,6 +119,11 @@ lattice_ai_url_is_loopback(
 	const gchar *url
 );
 
+gboolean
+lattice_ai_model_is_cloud(
+	const gchar *model
+);
+
 /* ── LatticeAiConfirmation ───────────────────────────────────────────── */
 
 typedef struct _LatticeAiConfirmation LatticeAiConfirmation;

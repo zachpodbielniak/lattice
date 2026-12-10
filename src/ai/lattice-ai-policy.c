@@ -423,11 +423,34 @@ lattice_ai_profile_free(
 }
 
 /**
+ * lattice_ai_model_is_cloud:
+ * @model: (nullable): an Ollama model name
+ *
+ * Whether @model is one of Ollama's cloud models ("kimi-k3:cloud",
+ * "gemma4:31b-cloud"): the local server sends their prompts on to
+ * ollama.com, so they are remote even on a loopback address.
+ *
+ * Returns: %TRUE for a cloud model
+ */
+gboolean
+lattice_ai_model_is_cloud(
+	const gchar *model
+){
+	g_autofree gchar *lower = NULL;
+
+	if (model == NULL || *model == '\0')
+		return FALSE;
+	lower = g_ascii_strdown(model, -1);
+	return g_str_has_suffix(lower, ":cloud") || g_str_has_suffix(lower, "-cloud");
+}
+
+/**
  * lattice_ai_profile_is_local: (skip)
  *
  * Whether nothing @profile is sent leaves the computer: Ollama or an
- * OpenAI-compatible server, at a loopback address.  Hosted APIs and
- * Claude Code (which sends to Anthropic) are remote.
+ * OpenAI-compatible server, at a loopback address, and not one of
+ * Ollama's cloud models (which the local server forwards to ollama.com).
+ * Hosted APIs and Claude Code (which sends to Anthropic) are remote.
  */
 gboolean
 lattice_ai_profile_is_local(
@@ -437,6 +460,8 @@ lattice_ai_profile_is_local(
 		return FALSE;
 	if (g_strcmp0(profile->provider, "ollama") != 0 &&
 	    g_strcmp0(profile->provider, "openai-compatible") != 0)
+		return FALSE;
+	if (lattice_ai_model_is_cloud(profile->model))
 		return FALSE;
 	return lattice_ai_url_is_loopback(profile->base_url);
 }
@@ -452,6 +477,11 @@ gchar *
 lattice_ai_profile_fingerprint(
 	const LatticeAiProfile *profile
 ){
+	/* a cloud model is a destination of its own: agreeing to the local
+	 * server does not agree to what it forwards to ollama.com */
+	if (lattice_ai_model_is_cloud(profile->model))
+		return g_strdup_printf("%s@%s#%s", profile->provider, profile->base_url != NULL ? profile->base_url : "",
+		                       profile->model);
 	if (profile->base_url != NULL)
 		return g_strdup_printf("%s@%s", profile->provider, profile->base_url);
 	return g_strdup(profile->provider);
@@ -720,7 +750,10 @@ confirmation_build(
 	self->remote = remote;
 	self->record = lattice_ai_record_for(encrypted, profile);
 
-	if (profile->base_url != NULL && *profile->base_url != '\0')
+	if (lattice_ai_model_is_cloud(profile->model))
+		where = g_strdup_printf("Ollama's cloud (the model %s, through %s)", profile->model,
+		                        profile->base_url != NULL ? profile->base_url : "Ollama");
+	else if (profile->base_url != NULL && *profile->base_url != '\0')
 		where = g_strdup_printf("%s at %s", who, profile->base_url);
 	else
 		where = g_strdup(who);

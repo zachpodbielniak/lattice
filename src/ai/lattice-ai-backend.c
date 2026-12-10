@@ -512,7 +512,7 @@ lattice_ai_backend_is_local(
 	if (iface->is_local != NULL)
 		return iface->is_local(self, call);
 	return (g_strcmp0(call->provider, "ollama") == 0 || g_strcmp0(call->provider, "openai-compatible") == 0) &&
-	       lattice_ai_url_is_loopback(call->base_url);
+	       !lattice_ai_model_is_cloud(call->model) && lattice_ai_url_is_loopback(call->base_url);
 }
 
 /**

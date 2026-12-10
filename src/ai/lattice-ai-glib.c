@@ -298,6 +298,7 @@ backend_is_local(
 
 	/* both have to agree: ai-glib's answer and lattice's own reading of the URL */
 	return provider != NULL && ai_provider_is_local(AI_PROVIDER(provider)) &&
+	       !lattice_ai_model_is_cloud(lattice_ai_call_get_model(call)) &&
 	       lattice_ai_url_is_loopback(lattice_ai_call_get_base_url(call));
 }
 
