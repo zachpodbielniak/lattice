@@ -1462,6 +1462,7 @@ lattice_gtk_keys_init(
 	}
 	self->commands = lattice_commands_new(self->app, self->minibuffer, self->keymap);
 	register_gtk_commands(self);
+	lattice_gtk_ai_connect(self);
 	g_signal_connect(self->commands, "open-room", G_CALLBACK(on_open_room), self);
 	g_signal_connect(self->commands, "attach-file", G_CALLBACK(on_attach_file), self);
 	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);

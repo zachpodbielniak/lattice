@@ -35,6 +35,8 @@ typedef struct
 {
 	LatticeGtkBackend *self;
 	gboolean           quiet;
+	GPtrArray         *dynamic;   /* the rows whose choices come from the model (ai.*.model, *.effort) */
+	GCancellable      *cancellable;
 } Prefs;
 
 /* A page per top-level section: its title and icon. */
@@ -52,6 +54,7 @@ static const struct
 	{ "media", "Media", "image-x-generic-symbolic" },
 	{ "plugins", "Plugins", "application-x-addon-symbolic" },
 	{ "stickers", "Stickers", "face-smile-symbolic" },
+	{ "ai", "AI", "starred-symbolic" },
 	{ "logging", "Logging", "utilities-terminal-symbolic" },
 };
 
@@ -61,6 +64,8 @@ prefs_config(
 ){
 	return lattice_app_get_config(prefs->self->app);
 }
+
+static void dynamic_refresh_all(Prefs *prefs);
 
 static void
 save_or_toast(
@@ -111,10 +116,15 @@ write_value(
 		return FALSE;
 	}
 	save_or_toast(prefs);
+	/* a provider, server or model changed: the model and effort lists follow */
+	if (g_str_has_prefix(opt->key, "ai.") && !g_str_has_suffix(opt->key, ".effort"))
+		dynamic_refresh_all(prefs);
 	return TRUE;
 }
 
 static void font_parts(Prefs *prefs, const gchar *key, gchar **family, gint *size);
+static void ask_ai_change(Prefs *prefs, GtkWidget *row, const LatticeConfigOption *opt, const gchar *value,
+                          LatticeAiConfirmation *confirmation);
 static void font_row_update(Prefs *prefs, GtkWidget *row);
 static void revert_row(Prefs *prefs, GtkWidget *row);
 
@@ -176,6 +186,18 @@ request_write(
 
 	if (prefs->quiet)
 		return;
+	/* an AI destination or switch that brings on a confirmation (once, or
+	 * twice for encrypted rooms and a remote model) is asked about first */
+	{
+		LatticeAiConfirmation *ai = lattice_ai_confirmation_for_change(prefs_config(prefs), opt->key, value);
+
+		if (ai != NULL)
+		{
+			ask_ai_change(prefs, row, opt, value, ai);
+			lattice_ai_confirmation_unref(ai);
+			return;
+		}
+	}
 	if (!lattice_config_needs_confirmation(prefs_config(prefs), opt->key, value))
 	{
 		if (!write_value(prefs, opt, value))
@@ -713,6 +735,313 @@ font_row(
  * The row for one option, filled from the stored value, its handler
  * connected after filling (nothing is written while building).
  */
+/* ── AI: model and effort drop-downs, confirmations, keys ────────────── */
+
+/*
+ * A dynamic row (LATTICE_CONFIG_FLAG_DYNAMIC: ai.*.model, ai.*.effort) is
+ * a drop-down whose choices the library lists at run time
+ * (lattice_ai_list_choices_async()): the provider's models, the levels
+ * the model takes.  Never free text.  Until the list arrives, and when it
+ * cannot be had (the server does not answer, a build without AI), it
+ * holds the current value only and says why below the title.  A refresh
+ * button asks again.
+ */
+
+/* what a model value looks like in the list */
+static const gchar *
+choice_label(
+	const LatticeConfigOption *opt,
+	const gchar               *value
+){
+	if (value == NULL || *value == '\0')
+		return "Default";
+	if (g_str_has_suffix(opt->key, ".effort") && g_strcmp0(value, "default") == 0)
+		return "Default";
+	return value;
+}
+
+/* puts @values in @row's drop-down, @current selected (added when missing) */
+static void
+dynamic_set_values(
+	Prefs       *prefs,
+	GtkWidget   *row,
+	GStrv        values
+){
+	const LatticeConfigOption *opt = row_option(row);
+	g_autofree gchar *current = lattice_config_get_string(prefs_config(prefs), opt->key);
+	g_autoptr(GPtrArray) all = g_ptr_array_new_with_free_func(g_free);
+	GtkStringList *labels = gtk_string_list_new(NULL);
+	guint selected = 0;
+	guint i;
+
+	/* a model row always offers the provider's default first */
+	if (g_str_has_suffix(opt->key, ".model"))
+		g_ptr_array_add(all, g_strdup(""));
+	for (i = 0; values != NULL && values[i] != NULL; i++)
+		if (!(g_str_has_suffix(opt->key, ".model") && *values[i] == '\0'))
+			g_ptr_array_add(all, g_strdup(values[i]));
+	for (i = 0; i < all->len; i++)
+		if (g_strcmp0(g_ptr_array_index(all, i), current != NULL ? current : "") == 0)
+			break;
+	if (i == all->len)
+		g_ptr_array_add(all, g_strdup(current != NULL ? current : ""));
+	for (i = 0; i < all->len; i++)
+	{
+		gtk_string_list_append(labels, choice_label(opt, g_ptr_array_index(all, i)));
+		if (g_strcmp0(g_ptr_array_index(all, i), current != NULL ? current : "") == 0)
+			selected = i;
+	}
+	g_ptr_array_add(all, NULL);
+	g_object_set_data_full(G_OBJECT(row), "lattice-values", g_ptr_array_free(g_steal_pointer(&all), FALSE),
+	                       (GDestroyNotify)g_strfreev);
+	prefs->quiet = TRUE;
+	adw_combo_row_set_model(ADW_COMBO_ROW(row), G_LIST_MODEL(labels));
+	adw_combo_row_set_selected(ADW_COMBO_ROW(row), selected);
+	prefs->quiet = FALSE;
+	g_object_unref(labels);
+}
+
+static void
+on_dynamic_choices(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	GtkWidget *row = data;
+	Prefs *prefs = g_object_get_data(G_OBJECT(row), "lattice-prefs");
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) values = lattice_ai_list_choices_finish(LATTICE_AI(source), result, &error);
+	g_autofree gchar *summary = NULL;
+
+	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) || prefs == NULL)
+	{
+		g_object_unref(row);
+		return;
+	}
+	summary = lattice_config_option_get_summary(row_option(row));
+	if (values == NULL)
+	{
+		g_autofree gchar *why = g_strdup_printf("%s \xe2\x80\x94 %s (the current value is kept)", summary,
+		                                        error->message);
+
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), why);
+		dynamic_set_values(prefs, row, NULL);
+	}
+	else
+	{
+		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), summary);
+		dynamic_set_values(prefs, row, values);
+	}
+	g_object_unref(row);
+}
+
+static void
+dynamic_refresh(
+	Prefs     *prefs,
+	GtkWidget *row
+){
+	lattice_ai_list_choices_async(lattice_app_get_ai(prefs->self->app), row_option(row)->key, prefs->cancellable,
+	                              on_dynamic_choices, g_object_ref(row));
+}
+
+static void
+dynamic_refresh_all(
+	Prefs *prefs
+){
+	guint i;
+
+	for (i = 0; prefs->dynamic != NULL && i < prefs->dynamic->len; i++)
+		dynamic_refresh(prefs, g_ptr_array_index(prefs->dynamic, i));
+}
+
+static void
+on_dynamic_selected(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GStrv values = g_object_get_data(object, "lattice-values");
+	guint selected = adw_combo_row_get_selected(ADW_COMBO_ROW(object));
+
+	(void)pspec;
+	if (values == NULL || selected >= g_strv_length(values))
+		return;
+	request_write(user_data, GTK_WIDGET(object), row_option(GTK_WIDGET(object)), values[selected]);
+}
+
+static void
+on_dynamic_refresh_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	GtkWidget *row = user_data;
+	Prefs *prefs = g_object_get_data(G_OBJECT(row), "lattice-prefs");
+
+	(void)button;
+	if (prefs != NULL)
+		dynamic_refresh(prefs, row);
+}
+
+static GtkWidget *
+dynamic_row(
+	Prefs                     *prefs,
+	const LatticeConfigOption *opt
+){
+	GtkWidget *row = adw_combo_row_new();
+	GtkWidget *refresh = gtk_button_new_from_icon_name("view-refresh-symbolic");
+	g_autofree gchar *title = lattice_config_option_get_title(opt);
+	g_autofree gchar *subtitle = row_subtitle(opt);
+
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
+	g_object_set_data(G_OBJECT(row), "lattice-option", (gpointer)opt);
+	g_object_set_data(G_OBJECT(row), "lattice-prefs", prefs);
+	gtk_widget_set_valign(refresh, GTK_ALIGN_CENTER);
+	gtk_widget_add_css_class(refresh, "flat");
+	gtk_widget_set_tooltip_text(refresh, "Ask the provider again");
+	g_signal_connect(refresh, "clicked", G_CALLBACK(on_dynamic_refresh_clicked), row);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), refresh);
+	dynamic_set_values(prefs, row, NULL);
+	g_signal_connect(row, "notify::selected", G_CALLBACK(on_dynamic_selected), prefs);
+	if (prefs->dynamic == NULL)
+		prefs->dynamic = g_ptr_array_new();
+	g_ptr_array_add(prefs->dynamic, row);
+	dynamic_refresh(prefs, row);
+	return row;
+}
+
+/* a change an AI confirmation is about */
+typedef struct
+{
+	Prefs                     *prefs;
+	GtkWidget                 *row;
+	const LatticeConfigOption *opt;
+	gchar                     *value;
+	LatticeAiConfirmation     *confirmation;
+} AiChange;
+
+static void
+on_ai_change_answered(
+	gboolean accepted,
+	gpointer data
+){
+	AiChange *c = data;
+
+	if (accepted)
+	{
+		lattice_ai_confirmation_accept(c->confirmation, prefs_config(c->prefs));
+		if (!write_value(c->prefs, c->opt, c->value))
+			revert_row(c->prefs, c->row);
+	}
+	else
+		revert_row(c->prefs, c->row);
+	lattice_ai_confirmation_unref(c->confirmation);
+	g_object_unref(c->row);
+	g_free(c->value);
+	g_free(c);
+}
+
+static void
+ask_ai_change(
+	Prefs                     *prefs,
+	GtkWidget                 *row,
+	const LatticeConfigOption *opt,
+	const gchar               *value,
+	LatticeAiConfirmation     *confirmation
+){
+	AiChange *c = g_new0(AiChange, 1);
+
+	c->prefs = prefs;
+	c->row = g_object_ref(row);
+	c->opt = opt;
+	c->value = g_strdup(value);
+	c->confirmation = lattice_ai_confirmation_ref(confirmation);
+	lattice_gtk_ai_confirm_change(prefs->self, row, confirmation, on_ai_change_answered, c);
+}
+
+typedef struct
+{
+	Prefs *prefs;
+	gchar *provider;
+} KeySave;
+
+static void
+on_key_saved(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	KeySave *k = data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_ai_set_api_key_finish(LATTICE_AI(source), result, &error))
+		lattice_gtk_toast(k->prefs->self, error->message);
+	else
+		lattice_gtk_toast(k->prefs->self, "Saved in lattice's secret store");
+	g_free(k->provider);
+	g_free(k);
+}
+
+static void
+on_key_apply(
+	AdwEntryRow *row,
+	gpointer     user_data
+){
+	Prefs *prefs = user_data;
+	KeySave *k = g_new0(KeySave, 1);
+	gchar *text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(row)));
+
+	k->prefs = prefs;
+	k->provider = g_strdup(g_object_get_data(G_OBJECT(row), "lattice-provider"));
+	lattice_ai_set_api_key_async(lattice_app_get_ai(prefs->self->app), k->provider, text, NULL, on_key_saved, k);
+	/* the field is emptied: the key lives only in the secret store */
+	explicit_bzero(text, strlen(text));
+	g_free(text);
+	gtk_editable_set_text(GTK_EDITABLE(row), "");
+}
+
+/* the API keys of the hosted providers, kept in the secret store */
+static AdwPreferencesGroup *
+ai_keys_group(
+	Prefs *prefs
+){
+	static const gchar *const providers[] = { "claude", "openai", "gemini", "grok" };
+	static const gchar *const titles[] = { "Claude (Anthropic) API key", "OpenAI API key", "Gemini (Google) API key",
+	                                       "Grok (xAI) API key" };
+	AdwPreferencesGroup *group = ADW_PREFERENCES_GROUP(adw_preferences_group_new());
+	guint i;
+
+	adw_preferences_group_set_title(group, "API keys");
+	adw_preferences_group_set_description(group, "Kept in lattice's secret store, never in the config. Paste one and "
+	                                             "press Enter to save it; apply an empty field to forget it. Ollama "
+	                                             "and Claude Code need none.");
+	for (i = 0; i < G_N_ELEMENTS(providers); i++)
+	{
+		GtkWidget *row = adw_password_entry_row_new();
+
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), titles[i]);
+		adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(row), TRUE);
+		g_object_set_data(G_OBJECT(row), "lattice-provider", (gpointer)providers[i]);
+		g_signal_connect(row, "apply", G_CALLBACK(on_key_apply), prefs);
+		adw_preferences_group_add(group, row);
+	}
+	return group;
+}
+
+static void
+prefs_free(
+	gpointer data
+){
+	Prefs *prefs = data;
+
+	if (prefs->cancellable != NULL)
+		g_cancellable_cancel(prefs->cancellable);
+	g_clear_object(&prefs->cancellable);
+	g_clear_pointer(&prefs->dynamic, g_ptr_array_unref);
+	g_free(prefs);
+}
+
 static GtkWidget *
 option_row(
 	Prefs                     *prefs,
@@ -727,6 +1056,8 @@ option_row(
 		return theme_row(prefs);
 	if (g_strcmp0(opt->key, "ui.font") == 0 || g_strcmp0(opt->key, "ui.monospace_font") == 0)
 		return font_row(prefs, opt);
+	if ((opt->flags & LATTICE_CONFIG_FLAG_DYNAMIC) != 0)
+		return dynamic_row(prefs, opt);
 	config = prefs_config(prefs);
 	title = lattice_config_option_get_title(opt);
 	subtitle = row_subtitle(opt);
@@ -837,6 +1168,7 @@ lattice_gtk_prefs_new(
 	AdwPreferencesPage *current_page;
 	AdwPreferencesPage *notifications_page;
 	AdwPreferencesPage *security_page;
+	AdwPreferencesPage *ai_page;
 	AdwPreferencesGroup *group;
 	Prefs *prefs;
 	guint i;
@@ -845,10 +1177,17 @@ lattice_gtk_prefs_new(
 	dialog = ADW_PREFERENCES_DIALOG(adw_preferences_dialog_new());
 	prefs = g_new0(Prefs, 1);
 	prefs->self = self;
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-prefs", prefs, g_free);
+	prefs->cancellable = g_cancellable_new();
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-prefs", prefs, prefs_free);
+	/* wide enough for every page's button at the bottom to show its
+	 * whole name, and tall: an AdwDialog cannot be dragged larger, so it
+	 * starts large and shrinks itself to a smaller window */
+	adw_dialog_set_content_width(ADW_DIALOG(dialog), 1040);
+	adw_dialog_set_content_height(ADW_DIALOG(dialog), 900);
 	current_page = NULL;
 	notifications_page = NULL;
 	security_page = NULL;
+	ai_page = NULL;
 	group = NULL;
 	n = lattice_config_schema_get_n_options();
 	for (i = 0; i < n; i++)
@@ -875,6 +1214,8 @@ lattice_gtk_prefs_new(
 					notifications_page = current_page;
 				else if (g_strcmp0(opt->key, "security") == 0)
 					security_page = current_page;
+				else if (g_strcmp0(opt->key, "ai") == 0)
+					ai_page = current_page;
 				else if (g_strcmp0(opt->key, "plugins") == 0)
 				{
 					/* each plugin's requested capabilities, as consent switches, first */
@@ -909,6 +1250,9 @@ lattice_gtk_prefs_new(
 	/* the account's ignore list, below the security.* options */
 	if (security_page != NULL)
 		adw_preferences_page_add(security_page, ADW_PREFERENCES_GROUP(lattice_gtk_ignored_group_new(self)));
+	/* the hosted providers' keys, below the ai.* options */
+	if (ai_page != NULL)
+		adw_preferences_page_add(ai_page, ai_keys_group(prefs));
 	if (page != NULL)
 		adw_preferences_dialog_set_visible_page_name(dialog, page);
 	return ADW_DIALOG(dialog);

@@ -1792,3 +1792,17 @@ lattice_gtk_composer_new(
 	adw_clamp_set_child(ADW_CLAMP(chat->composer_clamp), outer);
 	return chat->composer_clamp;
 }
+
+/**
+ * lattice_gtk_composer_get_text:
+ * @chat: a pane
+ *
+ * Returns: (transfer full): the composer's text (ai-rephrase works on it)
+ */
+gchar *
+lattice_gtk_composer_get_text(
+	LatticeGtkChat *chat
+){
+	g_return_val_if_fail(chat != NULL, NULL);
+	return buffer_text(chat);
+}
