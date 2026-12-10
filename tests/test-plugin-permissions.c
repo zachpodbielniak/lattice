@@ -676,7 +676,7 @@ test_settings_manifest(void)
 		const gchar *extra;
 		const gchar *why;
 	} cases[] = {
-		{ "s-type", "[]", "settings:\n  - key: \"a\"\n    type: \"slider\"\n    label: \"A\"\n", "text, choice or toggle" },
+		{ "s-type", "[]", "settings:\n  - key: \"a\"\n    type: \"slider\"\n    label: \"A\"\n", "text, choice, toggle or secret" },
 		{ "s-key", "[]", "settings:\n  - key: \"Bad-Key\"\n    type: \"text\"\n    label: \"A\"\n", "[a-z0-9_]" },
 		{ "s-twice", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
 		  "  - key: \"a\"\n    type: \"text\"\n    label: \"B\"\n", "twice" },
@@ -694,6 +694,21 @@ test_settings_manifest(void)
 		  "network" },
 		{ "s-baddefault-origin", "[\"network\"]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
 		  "    origin: true\n    default: \"http://x\"\n", "default" },
+		/* secrets: for: an origin setting, shared like it; no forbidden header */
+		{ "s-secret-nofor", "[]", "settings:\n  - key: \"t\"\n    type: \"secret\"\n    label: \"T\"\n", "for:" },
+		{ "s-secret-notorigin", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
+		  "  - key: \"t\"\n    type: \"secret\"\n    label: \"T\"\n    for: \"a\"\n", "must name an origin" },
+		{ "s-secret-header", "[\"network\"]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
+		  "    origin: true\n  - key: \"t\"\n    type: \"secret\"\n    label: \"T\"\n    for: \"a\"\n"
+		  "    header: \"Cookie\"\n", "cannot be used" },
+		{ "s-header-text", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
+		  "    header: \"X-Key\"\n", "belong to a secret" },
+		{ "s-shared-nosuite", "[]", "settings:\n  - key: \"a\"\n    type: \"text\"\n    label: \"A\"\n"
+		  "    shared: true\n", "suite:" },
+		{ "s-secret-shared-mismatch", "[\"network\"]", "suite: \"x-suite\"\nsettings:\n  - key: \"a\"\n"
+		  "    type: \"text\"\n    label: \"A\"\n    origin: true\n  - key: \"t\"\n    type: \"secret\"\n"
+		  "    label: \"T\"\n    for: \"a\"\n    shared: true\n", "shared like it" },
+		{ "s-modules-lua", "[]", "modules: [\"lib/x.tlw\"]\n", "Tallow's" },
 	};
 	guint i;
 
