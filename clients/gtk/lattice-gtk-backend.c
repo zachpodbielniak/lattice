@@ -1260,6 +1260,231 @@ screenshot_video_seek(
 	return G_SOURCE_REMOVE;
 }
 
+/* ── make gui-smoke: a message's actions ─────────────────────────────── */
+
+/* every transcript row under @w (rows carry their item) */
+static void
+smoke_find_rows(
+	GtkWidget *w,
+	GPtrArray *out
+){
+	GtkWidget *child;
+
+	if (g_object_get_data(G_OBJECT(w), "lattice-item") != NULL)
+		g_ptr_array_add(out, w);
+	for (child = gtk_widget_get_first_child(w); child != NULL; child = gtk_widget_get_next_sibling(child))
+		smoke_find_rows(child, out);
+}
+
+/* the newest row of your own sent text message, or NULL */
+static GtkWidget *
+smoke_own_row(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	gint i;
+
+	smoke_find_rows(GTK_WIDGET(self->chat->view), rows);
+	for (i = (gint)rows->len - 1; i >= 0; i--)
+	{
+		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(g_ptr_array_index(rows, i)), "lattice-item");
+		const gchar *id = lattice_timeline_item_get_event_id(item);
+
+		if (lattice_timeline_item_get_is_own(item) && lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_TEXT &&
+		    id != NULL && id[0] == '$')
+			return g_ptr_array_index(rows, i);
+	}
+	return NULL;
+}
+
+/* the newest sent message wholly in view, or NULL */
+static GtkWidget *
+smoke_visible_row(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	gint height = gtk_widget_get_height(self->chat->overlay);
+	gint i;
+
+	smoke_find_rows(GTK_WIDGET(self->chat->view), rows);
+	for (i = (gint)rows->len - 1; i >= 0; i--)
+	{
+		GtkWidget *row = g_ptr_array_index(rows, i);
+		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(row), "lattice-item");
+		const gchar *id = lattice_timeline_item_get_event_id(item);
+		graphene_rect_t b;
+
+		if (id != NULL && id[0] == '$' && !lattice_timeline_item_is_virtual(item) &&
+		    lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_TEXT &&
+		    gtk_widget_compute_bounds(row, self->chat->overlay, &b) && b.origin.y >= 40 &&
+		    b.origin.y + b.size.height <= height)
+			return row;
+	}
+	return NULL;
+}
+
+/* a popover as it draws, to a PNG beside the screenshot */
+static void
+smoke_save_popover(
+	GtkWidget   *popover,
+	const gchar *suffix
+){
+	const gchar *shot = g_getenv("LATTICE_SCREENSHOT");
+	g_autofree gchar *base = NULL;
+	g_autofree gchar *path = NULL;
+	g_autoptr(GdkPaintable) paintable = NULL;
+	g_autoptr(GskRenderNode) node = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	GtkSnapshot *snapshot;
+	GskRenderer *renderer;
+	gint w = gtk_widget_get_width(popover);
+	gint h = gtk_widget_get_height(popover);
+
+	if (shot == NULL || w <= 0 || h <= 0)
+		return;
+	base = g_str_has_suffix(shot, ".png") ? g_strndup(shot, strlen(shot) - 4) : g_strdup(shot);
+	path = g_strdup_printf("%s-%s.png", base, suffix);
+	paintable = gtk_widget_paintable_new(popover);
+	snapshot = gtk_snapshot_new();
+	gdk_paintable_snapshot(paintable, snapshot, w, h);
+	node = gtk_snapshot_free_to_node(snapshot);
+	renderer = gtk_native_get_renderer(GTK_NATIVE(popover));
+	if (node == NULL || renderer == NULL)
+		return;
+	texture = gsk_renderer_render_texture(renderer, node, &GRAPHENE_RECT_INIT(0, 0, w, h));
+	if (gdk_texture_save_to_png(texture, path))
+		g_print("gui-smoke: saved %s\n", path);
+}
+
+static void
+on_smoke_clipboard(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autofree gchar *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
+	g_autofree gchar *shown = NULL;
+	g_auto(GStrv) lines = NULL;
+
+	(void)user_data;
+	lines = g_strsplit(text != NULL ? text : "", "\n", -1);
+	shown = g_strjoinv("\\n", lines);
+	g_print("gui-smoke: copied as %s: %s\n", (const gchar *)user_data, shown);
+}
+
+/*
+ * smoke_message_actions:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_MESSAGE_ACTIONS=1, --demo): your own
+ * newest message is highlighted the way the pointer does (the toolbar
+ * shows its buttons); its right-click menu lists every action and its
+ * "Copy text as" page; Markdown and org reach the clipboard; Pin pins it
+ * (the menu then offers Unpin).  The menus are saved beside the
+ * screenshot.  One step per timeout.
+ */
+static gboolean
+smoke_message_actions(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static guint step;
+	static guint tries;
+	static gboolean started;
+	static GtkWidget *menu;
+	GtkWidget *row = self->chat != NULL ? smoke_own_row(self) : NULL;
+	LatticeTimelineItem *item = row != NULL ? g_object_get_data(G_OBJECT(row), "lattice-item") : NULL;
+	g_autofree gchar *state = NULL;
+
+	if (row == NULL)
+	{
+		if (step++ < 20)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: no message of your own to act on\n");
+		return G_SOURCE_REMOVE;
+	}
+	/* the message in view first (a pointer only reaches what shows) */
+	if (!started)
+	{
+		guint position = 0;
+
+		if (!gtk_widget_get_mapped(row) && tries++ < 20)
+		{
+			if (self->chat->timeline != NULL &&
+			    lattice_timeline_model_lookup(self->chat->timeline, lattice_timeline_item_get_event_id(item),
+			                                  &position) != NULL)
+				gtk_list_view_scroll_to(self->chat->view, position, GTK_LIST_SCROLL_NONE, NULL);
+			return G_SOURCE_CONTINUE;
+		}
+		started = TRUE;
+		step = 0;
+	}
+	switch (step++)
+	{
+	case 0:
+	default:
+		lattice_gtk_chat_hover_row(self->chat, row);
+		state = lattice_gtk_message_toolbar_describe(self->chat);
+		g_print("gui-smoke: toolbar %s\n", state);
+		menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
+		return G_SOURCE_CONTINUE;
+	case 1:
+		state = lattice_gtk_message_menu_describe(menu);
+		g_print("gui-smoke: menu: %s\n", state);
+		smoke_save_popover(menu, "menu");
+		lattice_gtk_message_menu_activate(menu, "copy-page");
+		return G_SOURCE_CONTINUE;
+	case 2:
+		smoke_save_popover(menu, "menu-copy");
+		lattice_gtk_message_menu_activate(menu, "copy-markdown");
+		gdk_clipboard_read_text_async(gtk_widget_get_clipboard(self->window), NULL, on_smoke_clipboard,
+		                              (gpointer)"Markdown");
+		return G_SOURCE_CONTINUE;
+	case 3:
+		menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
+		lattice_gtk_message_menu_activate(menu, "copy-org");
+		gdk_clipboard_read_text_async(gtk_widget_get_clipboard(self->window), NULL, on_smoke_clipboard, (gpointer)"org");
+		return G_SOURCE_CONTINUE;
+	case 4:
+		menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
+		g_print("gui-smoke: pin offered: %s\n", lattice_gtk_message_menu_activate(menu, "pin") ? "yes" : "no");
+		return G_SOURCE_CONTINUE;
+	case 5:
+		menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
+		state = lattice_gtk_message_menu_describe(menu);
+		g_print("gui-smoke: after pinning, the menu: %s\n", state);
+		gtk_popover_popdown(GTK_POPOVER(menu));
+		return G_SOURCE_CONTINUE;
+	case 6:
+		/* the toolbar again (Unpin now) */
+		lattice_gtk_message_toolbar_clear(self->chat);
+		lattice_gtk_chat_hover_row(self->chat, row);
+		state = lattice_gtk_message_toolbar_describe(self->chat);
+		g_print("gui-smoke: toolbar after pinning %s\n", state);
+		return G_SOURCE_CONTINUE;
+	case 7:
+		/* for the screenshot: a message in view, highlighted; with
+		 * LATTICE_GUI_SMOKE_MESSAGE_DIALOG, one of its dialogs open
+		 * (forward, share, remove) */
+		lattice_gtk_message_toolbar_clear(self->chat);
+		if (smoke_visible_row(self) != NULL)
+		{
+			const gchar *dialog = g_getenv("LATTICE_GUI_SMOKE_MESSAGE_DIALOG");
+			/* Remove: your own message (others' need a moderator) */
+			GtkWidget *visible = g_strcmp0(dialog, "remove") == 0 ? row : smoke_visible_row(self);
+
+			lattice_gtk_chat_hover_row(self->chat, visible);
+			if (dialog != NULL)
+			{
+				menu = lattice_gtk_chat_show_menu(self->chat, g_object_get_data(G_OBJECT(visible), "lattice-item"),
+				                                  visible, 60, 10);
+				g_print("gui-smoke: dialog %s opened: %s\n", dialog,
+				        lattice_gtk_message_menu_activate(menu, dialog) ? "yes" : "no");
+			}
+		}
+		return G_SOURCE_REMOVE;
+	}
+}
+
 /* a second later: another quality, picked in the bar */
 static gboolean
 screenshot_video_quality(
@@ -1775,6 +2000,8 @@ on_activate(
 			g_timeout_add(300, smoke_focus, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PLAYER"), "1") == 0)
 			g_timeout_add(300, smoke_player, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_MESSAGE_ACTIONS"), "1") == 0)
+			g_timeout_add(400, smoke_message_actions, self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_KEYS") != NULL)
 			g_timeout_add(400, smoke_keys_typed, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)

@@ -57,6 +57,7 @@ LIB_SOURCES = \
 	src/render/lattice-blurhash.c \
 	src/render/lattice-emoji.c \
 	src/render/lattice-location.c \
+	src/render/lattice-message-format.c \
 	src/render/lattice-spell.c \
 	src/render/lattice-emoji-table.c \
 	src/model/lattice-list-diff.c \
@@ -160,6 +161,7 @@ PUBLIC_HEADERS = \
 	src/render/lattice-blurhash.h \
 	src/render/lattice-emoji.h \
 	src/render/lattice-location.h \
+	src/render/lattice-message-format.h \
 	src/render/lattice-spell.h \
 	src/model/lattice-chat-run.h \
 	src/model/lattice-follow.h \

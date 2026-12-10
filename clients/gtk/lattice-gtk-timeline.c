@@ -1149,6 +1149,27 @@ on_row_long_press(
 		lattice_gtk_chat_show_menu(chat, item, row, x, y);
 }
 
+/* the pointer on a row: its message is highlighted, the toolbar over it */
+static void
+on_row_enter(
+	GtkEventControllerMotion *motion,
+	gdouble                   x,
+	gdouble                   y,
+	gpointer                  user_data
+){
+	(void)x;
+	(void)y;
+	lattice_gtk_chat_hover_row(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(motion)));
+}
+
+static void
+on_row_leave(
+	GtkEventControllerMotion *motion,
+	gpointer                  user_data
+){
+	lattice_gtk_chat_leave_row(user_data, gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(motion)));
+}
+
 /* ── layouts ─────────────────────────────────────────────────────────── */
 
 /*
@@ -1624,6 +1645,14 @@ on_setup(
 	gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(press), TRUE);
 	g_signal_connect(press, "pressed", G_CALLBACK(on_row_long_press), user_data);
 	gtk_widget_add_controller(row, GTK_EVENT_CONTROLLER(press));
+	{
+		GtkEventController *motion = gtk_event_controller_motion_new();
+
+		g_signal_connect(motion, "enter", G_CALLBACK(on_row_enter), user_data);
+		g_signal_connect(motion, "leave", G_CALLBACK(on_row_leave), user_data);
+		gtk_widget_add_controller(row, motion);
+		g_object_set_data(G_OBJECT(row), "lattice-motion", motion);
+	}
 	gtk_list_item_set_child(list_item, row);
 }
 

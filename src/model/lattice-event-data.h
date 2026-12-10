@@ -209,6 +209,10 @@ typedef struct _LatticeEventData LatticeEventData;
  * @waveform: (nullable) (array length=n_waveform): voice messages: the
  *   waveform, samples 0..1024
  * @n_waveform: samples in @waveform (at most 1024)
+ * @forward_room_id: (nullable): outgoing: a forward of a message from
+ *   this room (#LatticeEventData:forward_event_id); the backend sends
+ *   that event's content again
+ * @forward_event_id: (nullable): outgoing: the forwarded message
  *
  * One event as the timeline model takes it: plain data with no
  * matrix-glib type in it, so the model is testable on its own.  The
@@ -246,6 +250,8 @@ struct _LatticeEventData
 	gint64                    audio_duration_ms;
 	guint16                  *waveform;
 	guint                     n_waveform;
+	gchar                    *forward_room_id;
+	gchar                    *forward_event_id;
 };
 
 GType
@@ -353,6 +359,13 @@ void
 lattice_event_data_set_geo_uri(
 	LatticeEventData *data,
 	const gchar      *geo_uri
+);
+
+void
+lattice_event_data_set_forward(
+	LatticeEventData *data,
+	const gchar      *room_id,
+	const gchar      *event_id
 );
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeEventData, lattice_event_data_free)

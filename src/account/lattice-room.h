@@ -86,6 +86,8 @@ lattice_history_visibility_get_type(void) G_GNUC_CONST;
  *   this space (`m.space.child`)
  * @LATTICE_ROOM_PERMISSION_UPGRADE: upgrade the room (`m.room.tombstone`)
  * @LATTICE_ROOM_PERMISSION_SET_SERVER_ACL: change the server ACL
+ * @LATTICE_ROOM_PERMISSION_PIN: pin and unpin messages
+ *   (`m.room.pinned_events`)
  *
  * What the signed-in user may do in a room, per its power levels.  The
  * server has the final say.  Append-only.
@@ -107,7 +109,8 @@ typedef enum
 	LATTICE_ROOM_PERMISSION_SEND_MESSAGE,
 	LATTICE_ROOM_PERMISSION_MANAGE_SPACE,
 	LATTICE_ROOM_PERMISSION_UPGRADE,
-	LATTICE_ROOM_PERMISSION_SET_SERVER_ACL
+	LATTICE_ROOM_PERMISSION_SET_SERVER_ACL,
+	LATTICE_ROOM_PERMISSION_PIN
 } LatticeRoomPermission;
 
 GType
@@ -396,6 +399,37 @@ lattice_public_room_get_member_count(
 gboolean
 lattice_public_room_get_world_readable(
 	LatticePublicRoom *self
+);
+
+/* ── pinned messages ─────────────────────────────────────────────────── */
+
+/**
+ * LATTICE_ROOM_PINNED_MAX:
+ *
+ * The most messages lattice keeps pinned in a room; pinning one more
+ * unpins the oldest.
+ */
+#define LATTICE_ROOM_PINNED_MAX (100)
+
+gchar **
+lattice_room_get_pinned_events(
+	LatticeRoom *self
+);
+
+gboolean
+lattice_room_is_pinned(
+	LatticeRoom *self,
+	const gchar *event_id
+);
+
+void
+lattice_room_set_pinned_async(
+	LatticeRoom         *self,
+	const gchar         *event_id,
+	gboolean             pinned,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
 );
 
 G_END_DECLS

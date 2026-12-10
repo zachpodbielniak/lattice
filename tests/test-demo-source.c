@@ -260,6 +260,81 @@ test_app(void)
 	g_assert_true(lattice_app_get_drafts(app) == lattice_app_get_drafts(app));
 }
 
+static void
+on_room_changed(
+	LatticeRoom *room,
+	gpointer     user_data
+){
+	(void)room;
+	(*(guint *)user_data)++;
+}
+
+static void
+on_pin_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GError **error = user_data;
+
+	if (!lattice_room_action_finish(LATTICE_ROOM(source), result, error) && *error == NULL)
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "failed");
+}
+
+static void
+pin(
+	LatticeRoom *room,
+	const gchar *event_id,
+	gboolean     pinned
+){
+	g_autoptr(GError) error = NULL;
+
+	lattice_room_set_pinned_async(room, event_id, pinned, NULL, on_pin_done, &error);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	g_assert_no_error(error);
+}
+
+/* the demo's rooms keep pins themselves: pinned, unpinned, at most
+ * LATTICE_ROOM_PINNED_MAX (the oldest goes), a change told */
+static void
+test_pins(void)
+{
+	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
+	LatticeRoom *room = lattice_demo_source_get_room(demo, LATTICE_DEMO_ROOM_ID);
+	g_auto(GStrv) pins = NULL;
+	guint changes = 0;
+	guint i;
+
+	g_assert_nonnull(room);
+	g_assert_true(lattice_room_can(room, LATTICE_ROOM_PERMISSION_PIN));
+	g_signal_connect(room, "changed", G_CALLBACK(on_room_changed), &changes);
+	g_assert_false(lattice_room_is_pinned(room, "$a"));
+	pin(room, "$a", TRUE);
+	pin(room, "$b", TRUE);
+	pin(room, "$a", TRUE);  /* again: moved last, not twice */
+	pins = lattice_room_get_pinned_events(room);
+	g_assert_cmpuint(g_strv_length(pins), ==, 2);
+	g_assert_cmpstr(pins[0], ==, "$b");
+	g_assert_cmpstr(pins[1], ==, "$a");
+	g_assert_cmpuint(changes, ==, 3);
+	pin(room, "$b", FALSE);
+	g_assert_false(lattice_room_is_pinned(room, "$b"));
+	g_assert_true(lattice_room_is_pinned(room, "$a"));
+	for (i = 0; i < LATTICE_ROOM_PINNED_MAX + 5; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("$m%u", i);
+
+		pin(room, id, TRUE);
+	}
+	g_clear_pointer(&pins, g_strfreev);
+	pins = lattice_room_get_pinned_events(room);
+	g_assert_cmpuint(g_strv_length(pins), ==, LATTICE_ROOM_PINNED_MAX);
+	g_assert_false(lattice_room_is_pinned(room, "$a"));
+	g_assert_true(lattice_room_is_pinned(room, "$m104"));
+	g_signal_handlers_disconnect_by_func(room, on_room_changed, &changes);
+}
+
 int
 main(
 	int   argc,
@@ -269,6 +344,7 @@ main(
 	g_test_add_func("/demo/rooms", test_rooms);
 	g_test_add_func("/demo/showcase", test_showcase);
 	g_test_add_func("/demo/server", test_server);
+	g_test_add_func("/demo/pins", test_pins);
 	g_test_add_func("/demo/app", test_app);
 	return g_test_run();
 }

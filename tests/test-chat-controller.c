@@ -811,6 +811,83 @@ test_text_helpers(void)
 	g_assert_cmpuint(lattice_text_sender_hue(NULL), ==, 0);
 }
 
+/* forwarding: the outgoing event names the original (the backend sends
+ * its content), the echo shows its text and media; an encrypted message
+ * goes into a room that is not encrypted only once confirmed; what is
+ * not a message (or not sent yet) is not forwarded; a thread is not a
+ * destination */
+static void
+test_forward(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeTimelineModel) source = lattice_timeline_model_new(ME);
+	g_autoptr(LatticeEventData) secret = lattice_event_data_new("$secret", "@alice:test", 1000,
+	                                                            LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	g_autoptr(LatticeEventData) state = lattice_event_data_new("$state", "@alice:test", 1000,
+	                                                           LATTICE_TIMELINE_ITEM_KIND_STATE);
+	g_autoptr(LatticeEventData) plain = lattice_event_data_new("$plain", "@alice:test", 1000,
+	                                                           LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineItem *item;
+	LatticeEventData *data;
+
+	fixture_init(&f, NULL);
+	lattice_event_data_set_body(secret, "cat.png", NULL);
+	lattice_event_data_set_media(secret, "mxc://test/cat", "image/png", 1234, 64, 48, NULL);
+	lattice_event_data_set_encryption(secret, TRUE, LATTICE_VERIFICATION_NONE);
+	lattice_timeline_model_append_event(source, secret);
+	lattice_event_data_set_body(plain, "hello *there*", "hello <em>there</em>");
+	lattice_timeline_model_append_event(source, plain);
+	lattice_event_data_set_body(state, "Alice changed the topic", NULL);
+	lattice_timeline_model_append_event(source, state);
+
+	/* plain text: the event names the original; the echo shows it */
+	item = lattice_timeline_model_lookup(source, "$plain", NULL);
+	g_assert_true(lattice_chat_controller_can_forward(f.controller, item));
+	g_assert_true(lattice_chat_controller_forward(f.controller, item, "!src:test", FALSE, &error));
+	g_assert_no_error(error);
+	data = last_sent(&f);
+	g_assert_cmpstr(data->forward_room_id, ==, "!src:test");
+	g_assert_cmpstr(data->forward_event_id, ==, "$plain");
+	g_assert_null(data->reply_to);
+	g_assert_cmpstr(data->formatted_body, ==, "hello <em>there</em>");
+	g_assert_cmpstr(lattice_timeline_item_get_body(last_item(&f)), ==, "hello *there*");
+	g_assert_true(lattice_timeline_item_get_is_own(last_item(&f)));
+
+	/* encrypted, into a room that is not: asked first */
+	item = lattice_timeline_model_lookup(source, "$secret", NULL);
+	g_assert_false(lattice_chat_controller_forward(f.controller, item, "!src:test", FALSE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_cmpuint(f.sent->len, ==, 1);
+	g_assert_true(lattice_chat_controller_forward(f.controller, item, "!src:test", TRUE, &error));
+	data = last_sent(&f);
+	g_assert_cmpint(data->kind, ==, LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	g_assert_cmpstr(data->media_mxc, ==, "mxc://test/cat");
+	/* into an encrypted room: no question */
+	lattice_chat_controller_set_encrypted(f.controller, TRUE);
+	g_assert_true(lattice_chat_controller_forward(f.controller, item, "!src:test", FALSE, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(f.sent->len, ==, 3);
+
+	/* a state change is not a message */
+	item = lattice_timeline_model_lookup(source, "$state", NULL);
+	g_assert_false(lattice_chat_controller_can_forward(f.controller, item));
+	g_assert_false(lattice_chat_controller_forward(f.controller, item, "!src:test", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	g_clear_error(&error);
+	/* a message still being sent (a local echo) is not either */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "pending", NULL, &error));
+	g_assert_false(lattice_chat_controller_can_forward(f.controller, last_item(&f)));
+
+	/* a thread is not a destination */
+	lattice_chat_controller_set_thread_root(f.controller, "$root");
+	item = lattice_timeline_model_lookup(source, "$plain", NULL);
+	g_assert_false(lattice_chat_controller_forward(f.controller, item, "!src:test", TRUE, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int   argc,
@@ -829,6 +906,7 @@ main(
 	g_test_add_func("/chat-controller/reactions-and-redaction", test_reactions_and_redaction);
 	g_test_add_func("/chat-controller/react-command", test_react_command);
 	g_test_add_func("/chat-controller/retry", test_retry);
+	g_test_add_func("/chat-controller/forward", test_forward);
 	g_test_add_func("/chat-controller/attachment", test_attachment);
 	g_test_add_func("/chat-controller/attachment-async", test_attachment_async);
 	g_test_add_func("/chat-controller/attachment-caption", test_attachment_caption);

@@ -517,6 +517,31 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: (before play|quality picked|at the screenshot)' "${video_log}"
 
+	# a message's actions: your own message highlighted shows the toolbar
+	# (react, reply, thread, edit, pin, options); its right-click menu has
+	# every action and the "Copy text as" page; Markdown and org reach the
+	# clipboard; Pin pins it (Unpin then, in the menu and the toolbar)
+	local actions_log="${build}/gui-smoke-message-actions.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_MESSAGE_ACTIONS=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=6000 LATTICE_SCREENSHOT_ROOM='!lattice-dev:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-message-actions.png")" \
+		"${build}/lattice" --demo --backend gtk > "${actions_log}" 2>&1 || { tail -20 "${actions_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: toolbar shown: react, reply, thread, edit, pin, options$' "${actions_log}" ||
+		! grep -q '^gui-smoke: menu: react, reply, thread, edit, pin, forward, share, copy-page, source, remove, main-page, copy-plain, copy-markdown, copy-org$' "${actions_log}" ||
+		! grep -qF 'gui-smoke: copied as Markdown: Looks great' "${actions_log}" ||
+		! grep -qF '[Alice Chen](https://matrix.to/#/@alice:lattice.demo)' "${actions_log}" ||
+		! grep -qF '[[https://matrix.to/#/@alice:lattice.demo][Alice Chen]]' "${actions_log}" ||
+		! grep -q '^gui-smoke: pin offered: yes$' "${actions_log}" ||
+		! grep -q '^gui-smoke: toolbar after pinning shown: react, reply, thread, edit, unpin, options$' "${actions_log}"
+	then
+		grep '^gui-smoke:' "${actions_log}" >&2
+		echo 'gui-smoke: a message'"'"'s toolbar or menu is not as it should be' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (toolbar|menu|copied|pin)' "${actions_log}"
+
 	# the position slider: a jump forward (60 s) and one back (20 s) land
 	# there, and the picture goes with the sound (the last frame shown is
 	# from where the sound is, not where the video was before the jump)

@@ -89,6 +89,7 @@ lattice_room_permission_get_type(void)
 		{ LATTICE_ROOM_PERMISSION_MANAGE_SPACE, "LATTICE_ROOM_PERMISSION_MANAGE_SPACE", "manage-space" },
 		{ LATTICE_ROOM_PERMISSION_UPGRADE, "LATTICE_ROOM_PERMISSION_UPGRADE", "upgrade" },
 		{ LATTICE_ROOM_PERMISSION_SET_SERVER_ACL, "LATTICE_ROOM_PERMISSION_SET_SERVER_ACL", "set-server-acl" },
+		{ LATTICE_ROOM_PERMISSION_PIN, "LATTICE_ROOM_PERMISSION_PIN", "pin" },
 		{ 0, NULL, NULL }
 	};
 
@@ -147,6 +148,7 @@ struct _LatticeRoom
 	gchar          *off_topic;
 	LatticeRoomFlags off_flags;
 	LatticeTimelineModel *off_timeline;  /* ref: what an export reads */
+	GStrv           off_pinned;          /* the demo's pins (kept here) */
 	LatticeDemoSource    *off_demo;      /* weak: the demo's media */
 };
 
@@ -215,6 +217,7 @@ lattice_room_finalize(
 	g_free(self->off_name);
 	g_free(self->off_alias);
 	g_free(self->off_topic);
+	g_strfreev(self->off_pinned);
 	g_free(self->display_name);
 	G_OBJECT_CLASS(lattice_room_parent_class)->finalize(object);
 }
@@ -882,6 +885,9 @@ lattice_room_can(
 		break;
 	case LATTICE_ROOM_PERMISSION_SET_SERVER_ACL:
 		state_type = "m.room.server_acl";
+		break;
+	case LATTICE_ROOM_PERMISSION_PIN:
+		state_type = "m.room.pinned_events";
 		break;
 	default:
 		return FALSE;
@@ -1719,4 +1725,131 @@ lattice_public_room_get_world_readable(
 ){
 	g_return_val_if_fail(LATTICE_IS_PUBLIC_ROOM(self), FALSE);
 	return self->world_readable;
+}
+
+/* ── pinned messages ─────────────────────────────────────────────────── */
+
+/**
+ * lattice_room_get_pinned_events:
+ * @self: a #LatticeRoom
+ *
+ * The room's pinned messages (`m.room.pinned_events`), oldest first.
+ *
+ * Returns: (transfer full) (array zero-terminated=1): their event ids
+ */
+gchar **
+lattice_room_get_pinned_events(
+	LatticeRoom *self
+){
+	gchar **pins;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM(self), NULL);
+	if (self->room == NULL)
+		return self->off_pinned != NULL ? g_strdupv(self->off_pinned) : g_new0(gchar *, 1);
+	pins = matrix_room_get_pinned_events(self->room);
+	return pins != NULL ? pins : g_new0(gchar *, 1);
+}
+
+/**
+ * lattice_room_is_pinned:
+ * @self: a #LatticeRoom
+ * @event_id: (nullable): a message
+ *
+ * Returns: whether @event_id is pinned in the room
+ */
+gboolean
+lattice_room_is_pinned(
+	LatticeRoom *self,
+	const gchar *event_id
+){
+	g_auto(GStrv) pins = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM(self), FALSE);
+	if (event_id == NULL)
+		return FALSE;
+	pins = lattice_room_get_pinned_events(self);
+	return g_strv_contains((const gchar * const *)pins, event_id);
+}
+
+/* the pinned list with @event_id added (last; the oldest dropped past
+ * LATTICE_ROOM_PINNED_MAX) or removed */
+static GStrv
+pins_with(
+	const gchar * const *pins,
+	const gchar         *event_id,
+	gboolean             pinned
+){
+	GStrvBuilder *builder = g_strv_builder_new();
+	GStrv out;
+	guint n = pins != NULL ? g_strv_length((gchar **)pins) : 0;
+	guint skip = 0;
+	guint i;
+
+	if (pinned && n + 1 > LATTICE_ROOM_PINNED_MAX)
+		skip = n + 1 - LATTICE_ROOM_PINNED_MAX;
+	for (i = 0; i < n; i++)
+		if (strcmp(pins[i], event_id) != 0 && (i >= skip || !pinned))
+			g_strv_builder_add(builder, pins[i]);
+	if (pinned)
+		g_strv_builder_add(builder, event_id);
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/**
+ * lattice_room_set_pinned_async: (finish-func action_finish)
+ * @self: a #LatticeRoom
+ * @event_id: a message of the room (an event id)
+ * @pinned: pin it (%TRUE) or unpin it
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_room_action_finish()
+ * @user_data: data for @callback
+ *
+ * Pins or unpins a message (`m.room.pinned_events`; needs
+ * %LATTICE_ROOM_PERMISSION_PIN).  At most %LATTICE_ROOM_PINNED_MAX stay
+ * pinned: pinning one more unpins the oldest.  In the offline demo the
+ * pins are kept by the room itself (#LatticeRoom::changed tells).
+ */
+void
+lattice_room_set_pinned_async(
+	LatticeRoom         *self,
+	const gchar         *event_id,
+	gboolean             pinned,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_auto(GStrv) pins = NULL;
+	g_auto(GStrv) next = NULL;
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ROOM(self));
+	g_return_if_fail(event_id != NULL);
+	if (!g_str_has_prefix(event_id, "$") || strlen(event_id) > 255 || !g_utf8_validate(event_id, -1, NULL))
+	{
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_room_action_finish);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "only a sent message can be pinned");
+		g_object_unref(task);
+		return;
+	}
+	pins = lattice_room_get_pinned_events(self);
+	next = pins_with((const gchar * const *)pins, event_id, pinned);
+	if (self->room == NULL)
+	{
+		/* the demo: kept here */
+		task = g_task_new(self, cancellable, callback, user_data);
+		g_task_set_source_tag(task, lattice_room_action_finish);
+		g_strfreev(self->off_pinned);
+		self->off_pinned = g_steal_pointer(&next);
+		g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+		g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+		return;
+	}
+	task = action_task(self, cancellable, callback, user_data, matrix_room_set_pinned_events_finish);
+	if (task == NULL)
+		return;
+	matrix_room_set_pinned_events_async(self->room, (const gchar * const *)next, cancellable, on_action_done, task);
 }

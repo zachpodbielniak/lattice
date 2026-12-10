@@ -58,6 +58,7 @@
 | =lattice-url-preview.h= | =src/model/= | =LatticeUrlPreview= (security.url_previews), =lattice_url_preview_find_link()= |
 | =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
 | =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
+| =lattice-message-format.h= | =src/render/= | =LatticeCopyFormat=; =lattice_message_copy_text()= (plain, Markdown, org), =lattice_html_to_markdown()=, =lattice_html_to_org()=, =lattice_permalink_for_event()= (matrix.to) |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
 | =lattice-follow.h= | =src/model/= | =LatticeFollow= |
@@ -695,6 +696,14 @@ On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =dem
 | =lattice_spell_checker_suggest(word)= | at most =LATTICE_SPELL_MAX_SUGGESTIONS= (8) |
 | =lattice_spell_checker_ignore_word(word)= | for this checker's life only: nothing is written to the personal word list |
 
+* lattice-message-format.h — "Copy text as" and permalinks
+
+| Function | Notes |
+|----------+-------|
+| =lattice_message_copy_text(body, formatted_body, format)= | transfer full: =PLAIN= the body without a reply's quoted fallback; =MARKDOWN= / =ORG= written from the sanitized formatted body (a plain body: Markdown escaped, org kept off column 0) |
+| =lattice_html_to_markdown(html)= / =lattice_html_to_org(html)= | transfer full; =html= is sanitized (=lattice_html_sanitize()=): emphasis, code and code blocks with their language, headings, quotes, nested and numbered lists, links (mentions included), rules, tables |
+| =lattice_permalink_for_event(room_id, event_id, user_ids)= | transfer full, nullable (ids that are not a room's and an event's): =https://matrix.to/#/!room/$event?via=...=, at most three distinct servers |
+
 * lattice-location.h — LatticeLocation and LatticeLiveLocation
 
 =LatticeLocation= (final, immutable): =lattice_location_new(lat, lon, uncertainty, description, error)=, =_new_from_geo_uri(uri, description, error)= (matrix-glib's strict parser), =_parse_coordinates(text, description, error)= ("lat,lon", "lat lon" or a =geo:= URI; range-checked; =LATTICE_ERROR_INVALID=); getters =latitude=, =longitude=, =uncertainty= (-1 when unknown), =description= (cleaned); =dup_geo_uri()=, =dup_map_url()= (OpenStreetMap, https; never fetched by lattice), =format_coordinates()=, =describe()=. =lattice_timeline_item_get_location()= is a LOCATION row's (only for a valid URI); =lattice_event_data_set_geo_uri()= / =LatticeEventData:geo_uri= carry it. =lattice_event_data_set_mentions()= (=mentions=: outgoing =m.mentions.user_ids=) and =lattice_event_data_set_voice()= (=voice=, =audio_duration_ms=, =waveform= / =n_waveform=) are the newest fields.
@@ -710,6 +719,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =lattice_chat_controller_new(room_id, timeline, config, plugins)= | transfer full; =config= and =plugins= nullable |
 | =_send_text(text, feedback, error)= | =TRUE=: consumed (sent, edited or a command ran); =feedback= transfer full, nullable; errors: =INVALID= (empty, whitespace, invalid UTF-8, over =LATTICE_CHAT_MAX_MESSAGE_BYTES=), =NOT_FOUND= (unknown command), =DENIED= (plugin veto), a plugin command's error |
 | =_edit(event_id, text, error)= / =_toggle_reaction(event_id, key, error)= / =_redact(event_id, reason, error)= / =_retry(txn_id, error)= | intents through =outgoing= |
+| =_can_forward(item)= / =_forward(item, from_room_id, confirmed, error)= | a forward into this room through =outgoing= (=LatticeEventData:forward_room_id= / =forward_event_id=; the backend sends the original content); =NEEDS_CONFIRMATION= for an encrypted message into a room that is not encrypted |
 | =_discard(txn_id, error)= | removes an unsent (failed or queued) message and emits =discard=; =NOT_FOUND= for anything the server has |
 | =_send_attachment(path, error)= / =_send_sticker(sticker, error)= | local echo (=IMAGE=, =VIDEO=, =AUDIO=, =FILE=, =STICKER=) and =outgoing= with the file |
 | =_send_attachment_with_caption(path, caption, error)= | as =_send_attachment()=, with a caption (nullable; blank is none): the event's body is the caption, its =filename= the file's name; =INVALID= for a caption a message could not be |
@@ -810,6 +820,7 @@ Final, read-only: what =lattice_account_manager_probe_async()= found. =_get_base
 | =_get_members()= | transfer none: =GListModel= of =LatticeMember= with membership and power level |
 | =_can(permission)= | =LatticeRoomPermission=: =SET_NAME=, =SET_TOPIC=, =SET_AVATAR=, =ENABLE_ENCRYPTION= (never in an encrypted room), =SET_JOIN_RULE=, =SET_HISTORY_VISIBILITY=, =SET_GUEST_ACCESS=, =SET_POWER_LEVELS=, =INVITE=, =KICK=, =BAN=, =REDACT_OTHERS=, =SEND_MESSAGE=, =MANAGE_SPACE= (=m.space.child=, spaces only), =UPGRADE= (=m.room.tombstone=), =SET_SERVER_ACL= (power levels; the server decides) |
 | =_set_name_async=, =_set_topic_async=, =_set_avatar_async(path)=, =_enable_encryption_async= (irreversible), =_set_join_rule_async= (public, invite, knock), =_set_history_visibility_async=, =_set_guest_access_async=, =_set_power_level_async(user, level)=, =_invite_async=, =_kick_async(user, reason)=, =_ban_async(user, reason)=, =_unban_async=, =_leave_async=, =_forget_async=, =_accept_invite_async=, =_decline_invite_async= | all complete with =lattice_room_action_finish()= (GI: =finish-func=); an offline (demo) room fails with =LATTICE_ERROR_NOT_SUPPORTED= |
+| =_get_pinned_events()= (transfer full) / =_is_pinned(event_id)= / =_set_pinned_async(event_id, pinned)= | =m.room.pinned_events=, oldest first; at most =LATTICE_ROOM_PINNED_MAX= (100: pinning one more unpins the oldest); =LATTICE_ROOM_PERMISSION_PIN=; an offline (demo) room keeps its pins itself and says so with =::changed= |
 
 =LatticePublicRoom= (final, read-only) is a directory entry: =_get_room_id()=, =_get_name()=, =_get_topic()= (one clean line each), =_get_canonical_alias()= and =_get_avatar_mxc()= (validated or =NULL=), =_get_member_count()=, =_get_world_readable()=.
 

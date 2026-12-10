@@ -1417,6 +1417,99 @@ on_action_failed(
 	g_ptr_array_add(user_data, g_strdup(message));
 }
 
+/* forwarding: the original content again (an image's url kept, a
+ * reply's relation and quoted fallback gone, mentioning nobody), into
+ * another room; pinning: m.room.pinned_events with the message added,
+ * then without it */
+static void
+test_forward_and_pin(void)
+{
+	Fixture f = { 0 };
+	LatticeTimelineModel *main_timeline;
+	LatticeChatController *dm;
+	g_autoptr(JsonParser) parser = json_parser_new();
+	g_autoptr(GError) error = NULL;
+	const MockRequest *put;
+	JsonObject *body;
+	GAsyncResult *result;
+	LatticeRoom *room;
+	guint puts;
+
+	fixture_init(&f);
+	main_timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	dm = lattice_app_get_chat_controller(f.app, DM_ROOM);
+
+	/* an image */
+	g_assert_true(lattice_chat_controller_can_forward(dm, event_item(main_timeline, "$t4")));
+	g_assert_false(lattice_chat_controller_can_forward(dm, NULL));
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/");
+	g_assert_true(lattice_chat_controller_forward(dm, event_item(main_timeline, "$t4"), MAIN_ROOM, FALSE, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/") == puts + 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/");
+	body = body_object(put, parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "msgtype"), ==, "m.image");
+	g_assert_cmpstr(json_object_get_string_member(body, "url"), ==, "mxc://mock.test/cat");
+	g_assert_false(json_object_has_member(body, "m.relates_to"));
+	g_assert_cmpuint(json_object_get_size(json_object_get_object_member(body, "m.mentions")), ==, 0);
+
+	/* a reply: forwarded without its relation and its quoted fallback */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"sf1\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$fwd1\","
+	             "\"origin_server_ts\":9100,\"content\":{\"msgtype\":\"m.text\","
+	             "\"body\":\"> <" TH_ALICE "> hi\\n\\nmy answer\",\"format\":\"org.matrix.custom.html\","
+	             "\"formatted_body\":\"<mx-reply><blockquote>hi</blockquote></mx-reply>my <b>answer</b>\","
+	             "\"m.mentions\":{\"user_ids\":[\"" TH_ALICE "\"]},"
+	             "\"m.relates_to\":{\"m.in_reply_to\":{\"event_id\":\"$t1\"}}}}]}}}}}");
+	TH_WAIT_UNTIL(event_item(main_timeline, "$fwd1") != NULL);
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/");
+	g_assert_true(lattice_chat_controller_forward(dm, event_item(main_timeline, "$fwd1"), MAIN_ROOM, FALSE, &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/") == puts + 1);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM "/send/m.room.message/");
+	body = body_object(put, parser);
+	g_assert_cmpstr(json_object_get_string_member(body, "body"), ==, "my answer");
+	g_assert_cmpstr(json_object_get_string_member(body, "formatted_body"), ==, "my <b>answer</b>");
+	g_assert_false(json_object_has_member(body, "m.relates_to"));
+	g_assert_cmpuint(json_object_get_size(json_object_get_object_member(body, "m.mentions")), ==, 0);
+
+	/* pinning, then unpinning */
+	room = lattice_app_get_room(f.app, MAIN_ROOM);
+	result = NULL;
+	lattice_room_set_pinned_async(room, "$t1", TRUE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_action_finish(room, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/state/m.room.pinned_events");
+	g_assert_nonnull(put);
+	body = body_object(put, parser);
+	g_assert_cmpuint(json_array_get_length(json_object_get_array_member(body, "pinned")), ==, 1);
+	g_assert_cmpstr(json_array_get_string_element(json_object_get_array_member(body, "pinned"), 0), ==, "$t1");
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"sf2\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.pinned_events\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\","
+	             "\"event_id\":\"$pin1\",\"origin_server_ts\":9200,\"content\":{\"pinned\":[\"$t1\"]}}]}}}}}");
+	TH_WAIT_UNTIL(lattice_room_is_pinned(room, "$t1"));
+	result = NULL;
+	lattice_room_set_pinned_async(room, "$t1", FALSE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_room_action_finish(room, result, &error));
+	g_object_unref(result);
+	put = th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/state/m.room.pinned_events");
+	body = body_object(put, parser);
+	g_assert_cmpuint(json_array_get_length(json_object_get_array_member(body, "pinned")), ==, 0);
+	/* only a sent message's id */
+	result = NULL;
+	lattice_room_set_pinned_async(room, "not-an-event", TRUE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_room_action_finish(room, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_object_unref(result);
+	fixture_clear(&f);
+}
+
 static void
 test_room_actions(void)
 {
@@ -1709,6 +1802,7 @@ main(
 	g_test_add_func("/bridge/plugin-hooks", test_plugin_hooks);
 	g_test_add_func("/bridge/load-older", test_load_older);
 	g_test_add_func("/bridge/room-actions", test_room_actions);
+	g_test_add_func("/bridge/forward-and-pin", test_forward_and_pin);
 	g_test_add_func("/bridge/dm-avatar", test_dm_avatar);
 	return g_test_run();
 }

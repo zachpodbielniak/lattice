@@ -2249,6 +2249,125 @@ lattice_chat_controller_send_sticker(
 }
 
 /**
+ * lattice_chat_controller_can_forward:
+ * @self: a #LatticeChatController (any room's)
+ * @item: (nullable): a timeline row
+ *
+ * Whether the row is a message that can be forwarded to another room:
+ * text, a notice, an emote, an image, a file, a video, an audio clip, a
+ * sticker or a location, on the server (it has an event id) and not
+ * deleted.  Polls, state, calls and undecryptable messages cannot.
+ *
+ * Returns: %TRUE if it can be forwarded
+ */
+gboolean
+lattice_chat_controller_can_forward(
+	LatticeChatController *self,
+	LatticeTimelineItem   *item
+){
+	const gchar *event_id;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	if (item == NULL)
+		return FALSE;
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (event_id == NULL || g_str_has_prefix(event_id, "~") || g_str_has_prefix(event_id, "$local."))
+		return FALSE;
+	switch (lattice_timeline_item_get_kind(item))
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_TEXT:
+	case LATTICE_TIMELINE_ITEM_KIND_NOTICE:
+	case LATTICE_TIMELINE_ITEM_KIND_EMOTE:
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
+	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
+		return TRUE;
+	default:
+		return FALSE;
+	}
+}
+
+/**
+ * lattice_chat_controller_forward:
+ * @self: the controller of the room to forward into
+ * @item: the message (lattice_chat_controller_can_forward())
+ * @from_room_id: the room @item is in
+ * @confirmed: the user agreed to forward an encrypted message into a room
+ *   that is not encrypted
+ * @error: return location for a #GError
+ *
+ * Forwards @item into this controller's room: a new message from the
+ * user with the original's content (its text, its attachment with its
+ * key when encrypted), without its reply, thread or edit relations.  The
+ * local echo shows at once; the backend sends the original content.
+ *
+ * An encrypted message is not forwarded into a room that is not
+ * encrypted unless @confirmed: its text, and an attachment's decryption
+ * key, would be readable by that room's server.  Without @confirmed the
+ * call fails with %LATTICE_ERROR_NEEDS_CONFIRMATION, the message saying
+ * why.
+ *
+ * Returns: %TRUE if the forward was queued
+ */
+gboolean
+lattice_chat_controller_forward(
+	LatticeChatController  *self,
+	LatticeTimelineItem    *item,
+	const gchar            *from_room_id,
+	gboolean                confirmed,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+	LatticeTimelineItemKind kind;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(item), FALSE);
+	g_return_val_if_fail(from_room_id != NULL, FALSE);
+	if (!lattice_chat_controller_can_forward(self, item))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "that message cannot be forwarded");
+		return FALSE;
+	}
+	if (self->thread_root != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "forward to the room, not a thread");
+		return FALSE;
+	}
+	if (lattice_timeline_item_get_encrypted(item) && !self->encrypted && !confirmed)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+		                    "This room is not encrypted: the forwarded message (and an attachment's key) "
+		                    "will be readable by its server.");
+		return FALSE;
+	}
+	kind = lattice_timeline_item_get_kind(item);
+	data = own_event(self, kind);
+	/* the echo shows what is forwarded; the backend sends the original */
+	lattice_event_data_set_body(data, lattice_timeline_item_get_body(item), lattice_timeline_item_get_formatted_body(item));
+	if (lattice_timeline_item_get_media_mxc(item) != NULL)
+	{
+		lattice_event_data_set_media(data, lattice_timeline_item_get_media_mxc(item),
+		                             lattice_timeline_item_get_media_mimetype(item),
+		                             lattice_timeline_item_get_media_size(item),
+		                             lattice_timeline_item_get_media_width(item),
+		                             lattice_timeline_item_get_media_height(item),
+		                             lattice_timeline_item_get_media_blurhash(item));
+		lattice_event_data_set_media_filename(data, lattice_timeline_item_get_media_filename(item));
+	}
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_LOCATION && lattice_timeline_item_get_location(item) != NULL)
+	{
+		g_autofree gchar *geo = lattice_location_dup_geo_uri(lattice_timeline_item_get_location(item));
+
+		lattice_event_data_set_geo_uri(data, geo);
+	}
+	lattice_event_data_set_forward(data, from_room_id, lattice_timeline_item_get_event_id(item));
+	return queue_message(self, data, NULL, error);
+}
+
+/**
  * lattice_chat_controller_can_reply:
  * @self: a #LatticeChatController
  * @item: (nullable): a timeline row

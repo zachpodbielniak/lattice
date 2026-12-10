@@ -3471,6 +3471,130 @@ send_message(
 	}
 }
 
+/* ── forwarding ──────────────────────────────────────────────────────── */
+
+/* @body without a reply's quoted fallback ("> <@alice:x> ..." lines, then
+ * a blank line) */
+static gchar *
+strip_reply_body(
+	const gchar *body
+){
+	const gchar *p = body;
+
+	if (body == NULL || !g_str_has_prefix(body, "> <"))
+		return g_strdup(body);
+	while (*p == '>')
+	{
+		const gchar *end = strchr(p, '\n');
+
+		if (end == NULL)
+			return g_strdup("");
+		p = end + 1;
+	}
+	if (*p == '\n')
+		p++;
+	return g_strdup(p);
+}
+
+/* @html without a reply's <mx-reply>...</mx-reply> fallback */
+static gchar *
+strip_reply_html(
+	const gchar *html
+){
+	const gchar *end;
+
+	if (html == NULL || !g_str_has_prefix(html, "<mx-reply>"))
+		return g_strdup(html);
+	end = strstr(html, "</mx-reply>");
+	return g_strdup(end != NULL ? end + strlen("</mx-reply>") : html);
+}
+
+/*
+ * send_forward:
+ *
+ * A forward (LatticeEventData:forward_event_id): the original event's
+ * content as it shows now (its latest edit; decrypted, with an encrypted
+ * attachment's key), sent again into @rb's room without its relations
+ * (no reply, thread or edit), without a reply's quoted fallback, and
+ * mentioning nobody (a forward pings no one).
+ */
+static void
+send_forward(
+	RoomBridge       *rb,
+	LatticeEventData *data
+){
+	LatticeMatrixBridge *self = rb->bridge;
+	RoomBridge *from = lookup_room(self, data->forward_room_id);
+	MatrixEvent *original = NULL;
+	g_autoptr(MatrixEvent) echo = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(JsonObject) content = NULL;
+	g_autoptr(GList) members = NULL;
+	JsonObject *source;
+	JsonObject *relates;
+	const gchar *type;
+	gboolean was_reply;
+	GList *l;
+
+	if (from != NULL && from->mtimeline != NULL)
+		original = matrix_timeline_lookup_event(from->mtimeline, data->forward_event_id);
+	if (original != NULL && MATRIX_IS_ENCRYPTED_EVENT(original))
+		original = matrix_encrypted_event_get_decrypted(MATRIX_ENCRYPTED_EVENT(original));
+	type = original != NULL ? matrix_event_get_event_type(original) : NULL;
+	if (g_strcmp0(type, "m.room.message") != 0 && g_strcmp0(type, "m.sticker") != 0)
+	{
+		error = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
+		                            "the message to forward is not loaded (or cannot be forwarded)");
+		fail_echo(rb, data->txn_id, error);
+		return;
+	}
+	source = matrix_event_get_effective_content(original);
+	relates = json_object_has_member(matrix_event_get_content(original), "m.relates_to")
+	          ? json_object_get_object_member(matrix_event_get_content(original), "m.relates_to") : NULL;
+	was_reply = relates != NULL && json_object_has_member(relates, "m.in_reply_to");
+	content = json_object_new();
+	members = json_object_get_members(source);
+	for (l = members; l != NULL; l = l->next)
+	{
+		const gchar *name = l->data;
+
+		if (strcmp(name, "m.relates_to") == 0 || strcmp(name, "m.new_content") == 0 || strcmp(name, "m.mentions") == 0)
+			continue;
+		if (was_reply && strcmp(name, "body") == 0 && JSON_NODE_HOLDS_VALUE(json_object_get_member(source, name)))
+		{
+			g_autofree gchar *body = strip_reply_body(json_object_get_string_member(source, name));
+
+			json_object_set_string_member(content, name, body != NULL ? body : "");
+			continue;
+		}
+		if (was_reply && strcmp(name, "formatted_body") == 0 && JSON_NODE_HOLDS_VALUE(json_object_get_member(source, name)))
+		{
+			g_autofree gchar *html = strip_reply_html(json_object_get_string_member(source, name));
+
+			json_object_set_string_member(content, name, html != NULL ? html : "");
+			continue;
+		}
+		json_object_set_member(content, name, json_node_copy(json_object_get_member(source, name)));
+	}
+	json_object_set_object_member(content, "m.mentions", json_object_new());
+
+	g_free(self->sending_txn);
+	self->sending_txn = g_strdup(data->txn_id);
+	echo = matrix_room_send_event(rb->room, type, content, &error);
+	g_clear_pointer(&self->sending_txn, g_free);
+	if (echo == NULL)
+	{
+		fail_echo(rb, data->txn_id, error);
+		return;
+	}
+	if (matrix_event_get_transaction_id(echo) != NULL &&
+	    !g_hash_table_contains(self->txn_map, matrix_event_get_transaction_id(echo)))
+	{
+		g_hash_table_insert(self->txn_map, g_strdup(matrix_event_get_transaction_id(echo)), g_strdup(data->txn_id));
+		g_hash_table_replace(self->echoes, g_strdup(data->txn_id), g_object_ref(echo));
+	}
+}
+
 /* ── attachments ─────────────────────────────────────────────────────── */
 
 typedef struct
@@ -3959,7 +4083,9 @@ on_outgoing(
 			return;
 		}
 	}
-	if (local_path != NULL)
+	if (data->forward_event_id != NULL)
+		send_forward(rb, data);
+	else if (local_path != NULL)
 		send_attachment(rb, data, local_path);
 	else
 		send_message(rb, data);

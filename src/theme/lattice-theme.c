@@ -134,6 +134,16 @@ static const gchar structure_css[] =
 
 	/* message bubbles (own messages; every message in compact mode has none) */
 	".lattice-video-card { padding: 8px 10px; }\n"
+	/* the toolbar over the highlighted message, and the highlight */
+	".lattice-message-toolbar { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 10px;"
+	" padding: 2px; box-shadow: 0 1px 4px alpha(black, 0.22), 0 0 0 1px alpha(@window_fg_color, 0.10); }\n"
+	".lattice-message-toolbar button { min-width: 30px; min-height: 30px; padding: 3px; border-radius: 8px; }\n"
+	".lattice-message-toolbar button.lattice-pinned { color: @accent_color; }\n"
+	".lattice-row-hovered { background-color: alpha(@window_fg_color, 0.05); border-radius: 10px; }\n"
+	".lattice-message-menu .lattice-menu-item { padding: 6px 10px; }\n"
+	".lattice-message-menu .lattice-menu-destructive { color: @error_color; }\n"
+	".lattice-message-menu .lattice-menu-back { font-weight: bold; }\n"
+	".lattice-share-qr { background-color: white; border-radius: 8px; padding: 8px; }\n"
 	".lattice-video-card > overlay, .lattice-video-card aspectframe { border-radius: 8px; }\n"
 	".lattice-video-placeholder { background-color: alpha(currentColor, 0.08); border-radius: 8px; }\n"
 	".lattice-video-picture { background-color: black; }\n"

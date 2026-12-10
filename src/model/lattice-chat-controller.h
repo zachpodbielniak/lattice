@@ -232,6 +232,21 @@ lattice_chat_controller_send_sticker(
 );
 
 gboolean
+lattice_chat_controller_can_forward(
+	LatticeChatController *self,
+	LatticeTimelineItem   *item
+);
+
+gboolean
+lattice_chat_controller_forward(
+	LatticeChatController  *self,
+	LatticeTimelineItem    *item,
+	const gchar            *from_room_id,
+	gboolean                confirmed,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_can_reply(
 	LatticeChatController *self,
 	LatticeTimelineItem   *item

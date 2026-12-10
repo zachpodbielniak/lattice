@@ -194,6 +194,12 @@ struct _LatticeGtkChat
 	GtkListView               *view;
 	GtkWidget                 *pill;
 	GtkWidget                 *pill_label;
+	GtkWidget                 *msg_toolbar;     /* over the highlighted message (one per conversation) */
+	GtkEventController        *toolbar_motion;
+	LatticeTimelineItem       *toolbar_item;    /* ref: the message it acts on */
+	GtkWidget                 *toolbar_row;     /* weak: the highlighted row */
+	guint                      toolbar_hide_id;
+	guint                      toolbar_menus;   /* its menus open: it stays */
 
 	gchar                     *room_id;
 	LatticeTimelineModel      *timeline;        /* ref */
@@ -880,7 +886,54 @@ lattice_gtk_chat_scroll_to_bottom(
 	LatticeGtkChat *chat
 );
 
+GtkWidget *
+lattice_gtk_chat_popover_at(
+	LatticeGtkChat *chat,
+	GtkWidget      *anchor,
+	gdouble         x,
+	gdouble         y,
+	GtkWidget      *child
+);
+
 void
+lattice_gtk_message_toolbar_init(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_message_toolbar_clear(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_hover_row(
+	LatticeGtkChat *chat,
+	GtkWidget      *row
+);
+
+void
+lattice_gtk_chat_leave_row(
+	LatticeGtkChat *chat,
+	GtkWidget      *row
+);
+
+gchar *
+lattice_gtk_message_toolbar_describe(
+	LatticeGtkChat *chat
+);
+
+gchar *
+lattice_gtk_message_menu_describe(
+	GtkWidget *popover
+);
+
+gboolean
+lattice_gtk_message_menu_activate(
+	GtkWidget   *popover,
+	const gchar *action
+);
+
+GtkWidget *
 lattice_gtk_chat_show_menu(
 	LatticeGtkChat      *chat,
 	LatticeTimelineItem *item,

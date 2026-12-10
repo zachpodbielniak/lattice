@@ -265,6 +265,8 @@ lattice_event_data_copy(
 	copy->media_filename = g_strdup(data->media_filename);
 	copy->verification_detail = g_strdup(data->verification_detail);
 	copy->geo_uri = g_strdup(data->geo_uri);
+	copy->forward_room_id = g_strdup(data->forward_room_id);
+	copy->forward_event_id = g_strdup(data->forward_event_id);
 	copy->mentions = g_strdupv(data->mentions);
 	copy->waveform = (data->waveform != NULL && data->n_waveform > 0)
 	                 ? g_memdup2(data->waveform, sizeof(guint16) * data->n_waveform) : NULL;
@@ -301,6 +303,8 @@ lattice_event_data_free(
 	g_free(data->media_filename);
 	g_free(data->verification_detail);
 	g_free(data->geo_uri);
+	g_free(data->forward_room_id);
+	g_free(data->forward_event_id);
 	g_strfreev(data->mentions);
 	g_free(data->waveform);
 	g_free(data);
@@ -567,4 +571,25 @@ lattice_event_data_set_geo_uri(
 ){
 	g_return_if_fail(data != NULL);
 	replace_string(&data->geo_uri, geo_uri);
+}
+
+/**
+ * lattice_event_data_set_forward:
+ * @data: event data (an outgoing message)
+ * @room_id: the room the forwarded message is in
+ * @event_id: the forwarded message
+ *
+ * Makes @data a forward: the backend sends the original event's content
+ * again (its attachment, encrypted or not, included), without its
+ * relations; @data's own body and media are the local echo's.
+ */
+void
+lattice_event_data_set_forward(
+	LatticeEventData *data,
+	const gchar      *room_id,
+	const gchar      *event_id
+){
+	g_return_if_fail(data != NULL);
+	replace_string(&data->forward_room_id, room_id);
+	replace_string(&data->forward_event_id, event_id);
 }

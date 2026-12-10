@@ -206,7 +206,7 @@ Marking a room read (opening it, reading to the end, "Mark all as read") sends t
 
 * Room management
 
-=LatticeRoom= (=lattice_app_get_room()=) exposes the details a settings page shows and every action: name, topic, avatar (uploaded with metadata stripped), encryption (irreversible: the frontend warns first), join rule, history visibility, guest access, power levels, invite, kick, ban, unban, leave, forget, accept and decline invitations. =lattice_room_can()= answers from the power levels. The account creates rooms and direct chats, joins by id or alias and browses the public directory; the profile is set with =lattice_account_set_display_name_async()= and =_set_avatar_async()=.
+=LatticeRoom= (=lattice_app_get_room()=) exposes the details a settings page shows and every action (pinned messages too: =lattice_room_get_pinned_events()=, =_is_pinned()=, =_set_pinned_async()=): name, topic, avatar (uploaded with metadata stripped), encryption (irreversible: the frontend warns first), join rule, history visibility, guest access, power levels, invite, kick, ban, unban, leave, forget, accept and decline invitations. =lattice_room_can()= answers from the power levels. The account creates rooms and direct chats, joins by id or alias and browses the public directory; the profile is set with =lattice_account_set_display_name_async()= and =_set_avatar_async()=.
 
 The same operations are slash commands in every composer (=LatticeChatController::room-command=): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/createspace=, =/dm= run through the bridge; =/directory [search]= opens the frontend's directory.
 
