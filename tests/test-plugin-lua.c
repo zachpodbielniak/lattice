@@ -1068,6 +1068,55 @@ test_timers_and_network(void)
 	}
 }
 
+/* lattice.json_get / json_count / uri_escape / local_time compute
+ * without a capability; lattice.show needs `commands` */
+static void
+on_lua_show(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *title,
+	const gchar          *text,
+	gpointer              user_data
+){
+	(void)manager;
+	(void)plugin_id;
+	*(gchar **)user_data = g_strdup_printf("%s|%s", title, text);
+}
+
+static void
+test_helpers(void)
+{
+	g_autofree gchar *root = test_plugin_root("lua-helpers");
+	g_autofree gchar *dir = write_plugin(root, "helpers", "lua", "[\"commands\"]", "[\"command\"]",
+		"lattice.register_command(\"h\", \"helpers\")\n"
+		"function on_command(ev)\n"
+		"  local doc = '{\"records\":[{\"id\":7,\"name\":\"A\\\\\"b\",\"ok\":true,\"n\":null}],\"total\":1}'\n"
+		"  if ev.args == 'show' then lattice.show('Title', 'line one\\nline\\ttwo\\1') return nil end\n"
+		"  return table.concat({ lattice.json_get(doc, 'records.0.id'), lattice.json_get(doc, 'records.0.name'),\n"
+		"    lattice.json_get(doc, 'records.0.ok'), tostring(lattice.json_get(doc, 'records.0.n')),\n"
+		"    tostring(lattice.json_get(doc, 'records.9.id')), tostring(lattice.json_count(doc, 'records')),\n"
+		"    tostring(lattice.json_count(doc, 'total')), tostring(lattice.json_get('not json', '')),\n"
+		"    lattice.uri_escape('a b/c&d'), tostring(#lattice.local_time()) }, ',')\n"
+		"end\n");
+	const gchar *grants[] = { "helpers:commands", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *shown = NULL;
+	g_autofree gchar *none = NULL;
+
+	expect_state(manager, "helpers", LATTICE_PLUGIN_STATE_LOADED);
+	out = run_command(manager, "/h", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "7,A\"b,true,nil,nil,1,-1,nil,a%20b%2Fc%26d,16");
+	g_signal_connect(manager, "show", G_CALLBACK(on_lua_show), &shown);
+	none = run_command(manager, "/h show", &error);
+	g_assert_no_error(error);
+	/* lines and tabs kept, other control characters gone */
+	g_assert_cmpstr(shown, ==, "Title|line one\nline\ttwo");
+	(void)dir;
+}
+
 int
 main(
 	int   argc,
@@ -1095,5 +1144,6 @@ main(
 	g_test_add_func("/plugin/lua/runtime-factory", test_runtime_factory);
 	g_test_add_func("/plugin/lua/grant-changes", test_grant_changes);
 	g_test_add_func("/plugin/lua/timers-and-network", test_timers_and_network);
+	g_test_add_func("/plugin/lua/helpers", test_helpers);
 	return g_test_run();
 }

@@ -441,7 +441,13 @@ test_plugin_chain(void)
 	/* and completion offers them beside the built-ins */
 	lattice_chat_controller_update_completion(f.controller, completion);
 	items = lattice_composer_completion_complete(completion, "/ec", -1, 0);
-	g_assert_cmpuint(g_list_model_get_n_items(items), ==, 1);
+	g_assert_cmpuint(g_list_model_get_n_items(items), >=, 1);
+	/* the command it starts comes first; fuzzy matches follow */
+	{
+		g_autoptr(LatticeCompletionItem) first = g_list_model_get_item(items, 0);
+
+		g_assert_cmpstr(lattice_completion_item_get_label(first), ==, "/echo");
+	}
 	fixture_clear(&f);
 }
 

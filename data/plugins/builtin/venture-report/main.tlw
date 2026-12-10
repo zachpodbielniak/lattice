@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-report: short report summaries
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-pnl [PERIOD]           profit and loss (pnl): revenue, expenses, profit
+ *   /venture-mrr                    MRR and ARR, customers, ARPA (mrr)
+ *   /venture-cash [PERIOD]          balances by account and currency (account_balances)
+ *   /venture-report NAME [PERIOD]   any report VENTURE has, by its name
+ *
+ * PERIOD as VENTURE takes it: today, this_week, this_month (the
+ * default), last_month, this_quarter, this_year, ytd, last_30_days,
+ * 2026-01-01..2026-03-31.  One figure per currency, as VENTURE gives them.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-pnl", "Profit and loss: /venture-pnl [PERIOD] [@entity]");
+	register_command("venture-mrr", "MRR and ARR: /venture-mrr [@entity]");
+	register_command("venture-cash", "Balances by account: /venture-cash [PERIOD] [@entity]");
+	register_command("venture-report", "Any report: /venture-report NAME [PERIOD] [@entity]");
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	let ws = V.words(args);
+	var name = "".dup();
+	var period = "this_month".dup();
+
+	if command == "venture-report" {
+		if ws.len() == 0 {
+			return "Usage: /venture-report NAME [PERIOD] (e.g. receivables, income_statement, holdings)".dup();
+		}
+		name = ws[0].dup();
+		if ws.len() > 1 {
+			period = ws[1].dup();
+		}
+	} else {
+		if command == "venture-pnl" {
+			name = "pnl".dup();
+		}
+		if command == "venture-mrr" {
+			name = "mrr".dup();
+		}
+		if command == "venture-cash" {
+			name = "account_balances".dup();
+		}
+		if ws.len() > 0 {
+			period = ws[0].dup();
+		}
+	}
+	let n = uri_escape(name);
+	let q = uri_escape(period);
+	return V.get("/reports/${n}", "period=${q}", org, "report\n${name}");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an entity looked up by name: the command again, with its id */
+fn resumed(state: str, status: str, body: str) {
+	let again = V.resume_org(state, status, body);
+
+	if again == "" {
+		return;
+	}
+	let command = V.line(again, 0);
+	let args = V.line(again, 1);
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				show("/${command}", said);
+			}
+		}
+		none => {}
+	}
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let name = V.line(state, 1);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		resumed(state, ev.args, ev.body);
+		return none;
+	}
+	if kind != "report" {
+		return none;
+	}
+	if p != "" {
+		show("VENTURE report ${name}", p);
+		return none;
+	}
+	show("VENTURE report ${name}", V.report_text(ev.body, 40));
+	return none;
+}

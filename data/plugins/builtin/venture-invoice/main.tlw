@@ -1,0 +1,191 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-invoice: an invoice, what a customer owes, a reminder
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-invoice INV-2026-014   by number (or ID): its status and dates,
+ *                                   and what is still open on it (the
+ *                                   open_invoices report: an invoice
+ *                                   carries no balance of its own)
+ *   /venture-owes Bellhaven         a customer (company, by ID or name):
+ *                                   the customer_statement report
+ *   /venture-remind INV-2026-014    sends the customer a reminder today
+ *                                   (POST /invoice/ID/actions/remind),
+ *                                   proposed for approval unless that is off
+ *
+ * @entity picks another entity, as everywhere.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-invoice", "An invoice by number or ID: /venture-invoice INV-12 [@entity]");
+	register_command("venture-owes", "What a customer owes: /venture-owes CUSTOMER (ID or name) [@entity]");
+	register_command("venture-remind", "Remind the customer of an invoice: /venture-remind NUMBER|ID [@entity]");
+}
+
+/* the invoice: by ID (GET /invoice/ID) or by number (GET /invoice?number=) */
+fn invoice(given: str, org: str, state: str) -> own str {
+	if V.is_number(given) {
+		return V.get("/invoice/${given}", "", org, "one\n${state}");
+	}
+	let q = uri_escape(given);
+	return V.get("/invoice", "number=${q}&limit=1", org, "many\n${state}");
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	let given = args.trim().replace("_", " ");
+
+	if given == "" {
+		return "Which one? /${command} NUMBER, ID or name".dup();
+	}
+	if command == "venture-owes" {
+		return V.find("company", given, org, "owes\n${org}\n${given}");
+	}
+	if command == "venture-remind" {
+		return invoice(given, org, "remind\n${org}\n${given}");
+	}
+	return invoice(given, org, "show\n${org}\n${given}");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an invoice's record from a find answer ("" with a message shown) */
+fn the_invoice(how: str, body: str, given: str, title: str) -> own str {
+	if how == "one" {
+		return body.dup();
+	}
+	if json_count(body, "records") <= 0 {
+		show(title, "No invoice numbered ${given}");
+		return "".dup();
+	}
+	return json_get(body, "records.0") ?? "".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		let again = V.resume_org(state, ev.args, ev.body);
+		if again != "" {
+			let command = V.line(again, 0);
+			let args = V.line(again, 1);
+			match V.org_now(args) {
+				some org => {
+					let said = go(command, V.rest(args), org);
+					if said != "" {
+						show("/${command}", said);
+					}
+				}
+				none => {}
+			}
+		}
+		return none;
+	}
+	let step = V.line(state, 1);
+	let org = V.line(state, 2);
+	let given = V.line(state, 3);
+	if kind == "one" || kind == "many" {
+		let title = "/venture-${step}";
+		if p != "" {
+			show(title, p);
+			return none;
+		}
+		if step == "owes" {
+			let company = V.found(kind, ev.body, "name", given, "customer");
+			if company == "" {
+				show(title, V.why());
+				return none;
+			}
+			let id = V.s(company, "id");
+			let name = V.s(company, "name");
+			V.get("/reports/customer_statement", "customer_id=${id}&period=all", org, "statement\n${name}");
+			return none;
+		}
+		let inv = the_invoice(kind, ev.body, given, title);
+		if inv == "" {
+			return none;
+		}
+		let id = V.s(inv, "id");
+		if step == "remind" {
+			let number = V.s(inv, "number");
+			V.post("/invoice/${id}/actions/remind", "{}", V.staged(), "reminded\n${number}");
+			return none;
+		}
+		/* what is open on it: the open_invoices report's row */
+		let number = V.s(inv, "number");
+		let status = V.s(inv, "status");
+		let issued = V.s(inv, "issued_at");
+		let due = V.s(inv, "due_at");
+		let company = V.s(inv, "company_id");
+		V.get("/reports/open_invoices", "period=all", org,
+		      "open\n${id}\n${number}\n${status}\n${issued}\n${due}\n${company}");
+		return none;
+	}
+	if kind == "open" {
+		let id = V.line(state, 1);
+		let number = V.line(state, 2);
+		let status = V.line(state, 3);
+		let issued = V.line(state, 4);
+		let due = V.line(state, 5);
+		let company = V.line(state, 6);
+		var out: [str] = [];
+		out.push("Invoice ${number} (#${id}): ${status}".dup());
+		out.push("Issued ${issued}, due ${due}; customer #${company}".dup());
+		if p == "" {
+			let rows = json_count(ev.body, "rows");
+			var open = "nothing (paid, void or still a draft)".dup();
+			for r in 0..rows {
+				if V.s(ev.body, "rows.${r}.id") == id {
+					let balance = V.s(ev.body, "rows.${r}.open_balance_formatted");
+					let customer = V.s(ev.body, "rows.${r}.customer_name");
+					open = "${balance} (${customer})".dup();
+				}
+			}
+			out.push("Open: ${open}".dup());
+		}
+		show("/venture-invoice ${number}", out.join("\n"));
+		return none;
+	}
+	if kind == "statement" {
+		let name = V.line(state, 1);
+		if p != "" {
+			show("/venture-owes", p);
+			return none;
+		}
+		show("/venture-owes ${name}", V.report_text(ev.body, 20));
+		return none;
+	}
+	if kind == "reminded" {
+		let number = V.line(state, 1);
+		if p != "" {
+			show("/venture-remind", "${number}: ${p}");
+			return none;
+		}
+		let note = V.staged_note(ev.body);
+		if note != "" {
+			show("/venture-remind", "Reminder for ${number}: ${note}");
+		} else {
+			show("/venture-remind", "Reminder for ${number} sent".dup());
+		}
+	}
+	return none;
+}

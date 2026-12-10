@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-core: is VENTURE there, and who am I to it
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * /venture-status asks the server's health (GET /health: its version,
+ * database, staged writes) and who the token is (GET /whoami: the user,
+ * the role, the entities it is a member of); /venture-help lists every
+ * venture command.  The settings shared by the suite (server, API token,
+ * default entity and venture, approval) live here too, like in every
+ * venture plugin: set once, every one has them.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-status", "Is VENTURE there, which version, who the token is: /venture-status");
+	register_command("venture-help", "Every /venture-* command: /venture-help");
+}
+
+/* the commands of the suite, for /venture-help */
+fn help_text() -> own str {
+	var out: [str] = [];
+
+	out.push("Entities: @ID or @name (@Bellhaven_Books for a space) in any command; else the default entity.".dup());
+	out.push("".dup());
+	out.push("/venture-status                    is VENTURE there, who the token is".dup());
+	out.push("/venture-entities                  the entities the token reaches (ID, name)".dup());
+	out.push("/venture-expense AMOUNT WHAT [vendor:NAME]      record an expense".dup());
+	out.push("/venture-sale AMOUNT WHAT [venture:NAME]        record a sale".dup());
+	out.push("/venture-approvals                 what waits for approval".dup());
+	out.push("/venture-approve ID / /venture-reject ID [why]  decide one".dup());
+	out.push("/venture-invoice NUMBER|ID         an invoice and what is open on it".dup());
+	out.push("/venture-owes CUSTOMER             what a customer owes (ID or name)".dup());
+	out.push("/venture-remind NUMBER|ID          remind the customer of an invoice".dup());
+	out.push("/venture-who NAME|EMAIL|ID         a contact or company".dup());
+	out.push("/venture-deal NAME|ID              a deal".dup());
+	out.push("/venture-logcall CONTACT | subject [| minutes [| outcome]]   log a call".dup());
+	out.push("/venture-ticket ID                 a ticket; /venture-ticket-new Title [| description]".dup());
+	out.push("/venture-tickets                   the open tickets".dup());
+	out.push("/venture-pnl [PERIOD]  /venture-mrr  /venture-cash [PERIOD]  /venture-report NAME [PERIOD]".dup());
+	out.push("/venture-agenda [today|week]       the calendar".dup());
+	out.push("/venture-inbox                     what VENTURE told you; /venture-inbox-read marks it read".dup());
+	out.push("/venture-alerts                    market alert hits".dup());
+	out.push("/venture-factory  /venture-release ID      the software factory".dup());
+	out.push("/venture-digest                    the morning digest, now".dup());
+	out.push("".dup());
+	out.push("PERIOD: today, this_week, this_month, last_month, this_quarter, this_year, ytd, last_30_days, 2026-01-01..2026-03-31".dup());
+	return out.join("\n");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	if ev.command == "venture-help" {
+		show("VENTURE commands", help_text());
+		return none;
+	}
+	let sent = V.get("/health", "", "", "health");
+	if sent != "" {
+		return some sent;
+	}
+	return some "Asking VENTURE...".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "health" {
+		if p != "" {
+			show("VENTURE", p);
+			return none;
+		}
+		let version = V.s(ev.body, "version");
+		let database = V.s(ev.body, "database");
+		let staged = V.s(ev.body, "staged_writes");
+		let sent = V.get("/whoami", "", "", "whoami\n${version}\n${database}\n${staged}");
+		if sent != "" {
+			show("VENTURE", sent);
+		}
+		return none;
+	}
+	if kind == "whoami" {
+		var out: [str] = [];
+		let server = V.opt("server");
+		let version = V.line(state, 1);
+		out.push("Server:   ${server} (VENTURE ${version})".dup());
+		let database = V.line(state, 2);
+		out.push("Database: ${database}".dup());
+		let staged = V.line(state, 3);
+		out.push("Staged writes: ${staged}".dup());
+		if p != "" {
+			out.push(p.dup());
+			show("VENTURE", out.join("\n"));
+			return none;
+		}
+		let user = V.s(ev.body, "user.username");
+		let role = V.s(ev.body, "role");
+		out.push("Token:    ${user} (${role})".dup());
+		let n = json_count(ev.body, "memberships");
+		for i in 0..n {
+			let id = V.s(ev.body, "memberships.${i}.organization_id");
+			let name = V.s(ev.body, "memberships.${i}.organization");
+			let r = V.s(ev.body, "memberships.${i}.role");
+			out.push("  entity ${id}  ${name}  (${r})".dup());
+		}
+		let entity = V.opt("entity");
+		if entity != "" {
+			out.push("Default entity: ${entity}".dup());
+		}
+		show("VENTURE", out.join("\n"));
+	}
+	return none;
+}

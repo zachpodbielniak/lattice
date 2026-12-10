@@ -1,0 +1,140 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-approvals: what waits for approval, and deciding it
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * VENTURE can hold a write (from the API with ?stage=1, from MCP, from
+ * its assistant, from these plugins) until a person approves it.
+ *
+ *   /venture-approvals            the writes waiting (GET /confirmations)
+ *   /venture-approve ID           do it (POST /confirmations/ID/approve)
+ *   /venture-reject ID [reason]   drop it, saying why
+ *
+ * Every few minutes (the poll setting) it looks for new ones and says so
+ * in a notification; the first look only notes what is there already.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-approvals", "What waits for approval in VENTURE");
+	register_command("venture-approve", "Approve a waiting write: /venture-approve ID");
+	register_command("venture-reject", "Reject a waiting write: /venture-reject ID [reason]");
+	let every = V.poll_seconds();
+	if every > 0 {
+		set_timer("poll", every, true);
+	}
+}
+
+fn on_command(ev: Event) -> own ?str {
+	let ws = V.words(ev.args);
+
+	if ev.command == "venture-approvals" {
+		let sent = V.get("/confirmations", "", "", "list");
+		if sent != "" {
+			return some sent;
+		}
+		return some "Asking VENTURE...".dup();
+	}
+	if ws.len() == 0 {
+		return some "Which one? /${ev.command} ID (/venture-approvals lists them)".dup();
+	}
+	let id = uri_escape(ws[0]);
+	if ev.command == "venture-approve" {
+		let sent = V.post("/confirmations/${id}/approve", "{}", false, "decided\napproved\n${id}");
+		if sent != "" {
+			return some sent;
+		}
+		return some "Approving ${id}...".dup();
+	}
+	var reason: [str] = [];
+	for i, w in ws {
+		if i > 0 {
+			reason.push(w.dup());
+		}
+	}
+	let why = V.j(reason.join(" "));
+	let sent = V.post("/confirmations/${id}/reject", "{\"reason\": ${why}}", false, "decided\nrejected\n${id}");
+	if sent != "" {
+		return some sent;
+	}
+	return some "Rejecting ${id}...".dup();
+}
+
+fn on_timer(ev: Event) -> own ?str {
+	if V.api_root() != "" {
+		V.get("/confirmations", "", "", "poll");
+	}
+	return none;
+}
+
+/* one waiting write as a line */
+fn describe(body: str, i: i64) -> own str {
+	let id = V.s(body, "${i}.id");
+	let summary = V.s(body, "${i}.summary");
+	let who = V.s(body, "${i}.origin.name");
+	let when = V.s(body, "${i}.created_at");
+
+	return "${id}  ${summary}  (${who}, ${when})".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "list" {
+		if p != "" {
+			show("VENTURE approvals", p);
+			return none;
+		}
+		var out: [str] = [];
+		let n = json_count(ev.body, "");
+		for i in 0..n {
+			out.push(describe(ev.body, i));
+		}
+		if n <= 0 {
+			out.push("Nothing waits for approval.".dup());
+		} else {
+			out.push("".dup());
+			out.push("/venture-approve ID does one; /venture-reject ID [reason] drops it.".dup());
+		}
+		show("VENTURE approvals (${n})", out.join("\n"));
+		return none;
+	}
+	if kind == "decided" {
+		let what = V.line(state, 1);
+		let id = V.line(state, 2);
+		if p != "" {
+			show("VENTURE approvals", "${id}: ${p}");
+			return none;
+		}
+		let record_type = V.s(ev.body, "record.type");
+		let record_id = V.s(ev.body, "record.id");
+		if record_type != "" {
+			show("VENTURE approvals", "${id} ${what}: wrote ${record_type} #${record_id}".dup());
+		} else {
+			show("VENTURE approvals", "${id} ${what}".dup());
+		}
+		return none;
+	}
+	if kind == "poll" && p == "" {
+		/* new ones since the last look; the first look only takes note */
+		let first = storage_get("seen") == none;
+		var seen = storage_get("seen") ?? "".dup();
+		let n = json_count(ev.body, "");
+		var now: [str] = [];
+		for i in 0..n {
+			let id = V.s(ev.body, "${i}.id");
+			now.push(id.dup());
+			if !first && !seen.contains("|${id}|") {
+				notify("VENTURE: waiting for approval", describe(ev.body, i));
+			}
+		}
+		let joined = now.join("|");
+		seen = "|${joined}|".dup();
+		storage_set("seen", seen);
+	}
+	return none;
+}

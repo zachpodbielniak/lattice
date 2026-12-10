@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-crm: contacts, companies, deals, calls
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-who Ana Silva            a contact by name, e-mail or ID; when
+ *                                     no contact matches, a company
+ *   /venture-deal Bellhaven reprint   a deal by name or ID: stage, value
+ *   /venture-logcall Ana Silva | Talked about the reprint | 15 | reached
+ *                                     a call logged on a contact (minutes
+ *                                     and outcome optional: reached,
+ *                                     voicemail, no_answer, callback,
+ *                                     missed), proposed for approval
+ *                                     unless that is off
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-who", "A contact or company by name, e-mail or ID: /venture-who NAME [@entity]");
+	register_command("venture-deal", "A deal by name or ID: /venture-deal NAME|ID [@entity]");
+	register_command("venture-logcall",
+	                 "Log a call: /venture-logcall CONTACT | subject [| minutes [| outcome]] [@entity]");
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	if command == "venture-logcall" {
+		let f = V.fields(args);
+		let who = V.at(f, 0);
+		let subject = V.at(f, 1);
+		if who == "" || subject == "" {
+			return "Usage: /venture-logcall CONTACT | subject [| minutes [| outcome]]".dup();
+		}
+		return V.find("contact", who, org, "call\n${org}\n${args}\n${who}");
+	}
+	let given = args.trim();
+	if given == "" {
+		return "Which one? /${command} NAME or ID".dup();
+	}
+	if command == "venture-deal" {
+		return V.find("deal", given, org, "deal\n${org}\n${given}\n${given}");
+	}
+	if given.contains("@") && !V.is_number(given) {
+		let q = uri_escape(given);
+		return V.get("/contact", "email=${q}&limit=5", org, "many\ncontact\n${org}\n${given}\n${given}");
+	}
+	return V.find("contact", given, org, "contact\n${org}\n${given}\n${given}");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* a contact or a company as lines */
+fn person(record: str, what: str) -> own str {
+	var out: [str] = [];
+	let id = V.s(record, "id");
+	let name = V.s(record, "name");
+	let email = V.s(record, "email");
+	let phone = V.s(record, "phone");
+
+	out.push("${name} (${what} #${id})".dup());
+	if email != "" {
+		out.push("  e-mail: ${email}".dup());
+	}
+	if phone != "" {
+		out.push("  phone:  ${phone}".dup());
+	}
+	let role = V.s(record, "role");
+	if role != "" {
+		out.push("  role:   ${role}".dup());
+	}
+	let company = V.s(record, "company_id");
+	if company != "" {
+		out.push("  company #${company}".dup());
+	}
+	if V.s(record, "customer") == "true" {
+		out.push("  a customer".dup());
+	}
+	if V.s(record, "supplier") == "true" {
+		out.push("  a supplier".dup());
+	}
+	return out.join("\n");
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		let again = V.resume_org(state, ev.args, ev.body);
+		if again != "" {
+			let command = V.line(again, 0);
+			let args = V.line(again, 1);
+			match V.org_now(args) {
+				some org => {
+					let said = go(command, V.rest(args), org);
+					if said != "" {
+						show("/${command}", said);
+					}
+				}
+				none => {}
+			}
+		}
+		return none;
+	}
+	let step = V.line(state, 1);
+	let org = V.line(state, 2);
+	let rest = V.line(state, 3);
+	let given = V.line(state, 4);
+	if p != "" && !(kind == "many" && step == "contact") {
+		show("VENTURE", p);
+		return none;
+	}
+	if step == "contact" {
+		if kind == "many" && json_count(ev.body, "records") <= 0 {
+			/* no contact: a company of that name */
+			V.find("company", given, org, "company\n${org}\n${given}\n${given}");
+			return none;
+		}
+		let c = V.found(kind, ev.body, "name", given, "contact");
+		if c == "" {
+			show("/venture-who", V.why());
+			return none;
+		}
+		show("/venture-who", person(c, "contact"));
+		return none;
+	}
+	if step == "company" {
+		let c = V.found(kind, ev.body, "name", given, "contact or company");
+		if c == "" {
+			show("/venture-who", V.why());
+			return none;
+		}
+		show("/venture-who", person(c, "company"));
+		return none;
+	}
+	if step == "deal" {
+		let d = V.found(kind, ev.body, "name", given, "deal");
+		if d == "" {
+			show("/venture-deal", V.why());
+			return none;
+		}
+		let name = V.s(d, "name");
+		let id = V.s(d, "id");
+		let stage = V.s(d, "stage");
+		let value = V.money(d, "value");
+		let probability = V.s(d, "probability");
+		let close = V.s(d, "expected_close_at");
+		let company = V.s(d, "company_id");
+		show("/venture-deal",
+		     "${name} (deal #${id})\n  stage: ${stage}\n  value: ${value}\n  probability: ${probability}\n  expected to close: ${close}\n  company #${company}");
+		return none;
+	}
+	if step == "call" {
+		let c = V.found(kind, ev.body, "name", given, "contact");
+		if c == "" {
+			show("/venture-logcall", V.why());
+			return none;
+		}
+		let id = V.s(c, "id");
+		let name = V.s(c, "name");
+		let f = V.fields(rest);
+		let subject = V.j(V.at(f, 1));
+		let minutes = V.at(f, 2).parse_i64() ?? 0;
+		var outcome = V.at(f, 3);
+		if outcome == "" {
+			outcome = "reached".dup();
+		}
+		let seconds = minutes * 60;
+		let when = V.now_iso();
+		let body = "{\"subject\": ${subject}, \"call_direction\": \"outbound\", \"call_duration\": ${seconds}, \"call_occurred_at\": \"${when}\", \"call_outcome\": \"${outcome}\"}";
+		V.post("/contact/${id}/actions/log_call", body, V.staged(), "logged\n${name}");
+		return none;
+	}
+	if kind == "logged" {
+		let name = V.line(state, 1);
+		let note = V.staged_note(ev.body);
+		if note != "" {
+			show("/venture-logcall", "Call with ${name}: ${note}");
+		} else {
+			show("/venture-logcall", "Call with ${name} logged".dup());
+		}
+	}
+	return none;
+}

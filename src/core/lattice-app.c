@@ -76,6 +76,7 @@ enum
 {
 	SIGNAL_PLUGIN_SEND_MESSAGE,
 	SIGNAL_PLUGIN_NOTIFICATION,
+	SIGNAL_PLUGIN_SHOW,
 	SIGNAL_ROOMS_CHANGED,
 	SIGNAL_INCOMING_CALL,
 	N_SIGNALS
@@ -514,6 +515,19 @@ lattice_app_class_init(
 	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 3,
 	                                                   G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
 	/**
+	 * LatticeApp::plugin-show:
+	 * @self: the app
+	 * @plugin_id: the plugin (it holds `commands`)
+	 * @title: one line of plain text
+	 * @text: plain text, several lines
+	 *
+	 * A plugin answers a command with more than a line (lattice.show()):
+	 * frontends show @text to read and select until it is closed.
+	 */
+	signals[SIGNAL_PLUGIN_SHOW] = g_signal_new("plugin-show", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                           NULL, NULL, G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING,
+	                                           G_TYPE_STRING);
+	/**
 	 * LatticeApp::rooms-changed:
 	 * @self: the app
 	 *
@@ -737,6 +751,23 @@ on_plugin_notification(
 	g_signal_emit(self, signals[SIGNAL_PLUGIN_NOTIFICATION], 0, plugin_id, title, body);
 }
 
+static void
+on_plugin_show(
+	LatticePluginManager *manager,
+	const gchar          *plugin_id,
+	const gchar          *title,
+	const gchar          *text,
+	gpointer              user_data
+){
+	LatticeApp *self = LATTICE_APP(user_data);
+
+	(void)manager;
+	/* behind a closed app lock nothing is shown */
+	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
+		return;
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_SHOW], 0, plugin_id, title, text);
+}
+
 /**
  * lattice_app_get_plugins:
  * @self: a #LatticeApp
@@ -759,6 +790,7 @@ lattice_app_get_plugins(
 		self->plugins = lattice_plugin_manager_new(self->config);
 		g_signal_connect(self->plugins, "send-message", G_CALLBACK(on_plugin_send_message), self);
 		g_signal_connect(self->plugins, "notification", G_CALLBACK(on_plugin_notification), self);
+		g_signal_connect(self->plugins, "show", G_CALLBACK(on_plugin_show), self);
 		lattice_account_manager_set_plugins(self->accounts, self->plugins);
 	}
 	return self->plugins;

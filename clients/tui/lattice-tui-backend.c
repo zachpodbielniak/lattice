@@ -1377,6 +1377,20 @@ on_quit_signal(
 	return G_SOURCE_CONTINUE;
 }
 
+/* a plugin's answer of more than a line (lattice.show()): the reader */
+static void
+on_plugin_show(
+	LatticeApp  *app,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *text,
+	gpointer     user_data
+){
+	(void)app;
+	(void)plugin_id;
+	lattice_tui_reader_open(user_data, title, text);
+}
+
 static void
 on_theme_notify(
 	GObject    *object,
@@ -1485,6 +1499,7 @@ tui_run(
 	guint winch_id;
 	guint term_id;
 	gulong theme_id;
+	gulong show_id;
 	GLogFunc log_handler;
 	gint saved_stderr;
 
@@ -1550,6 +1565,7 @@ tui_run(
 		mousemask(BUTTON1_CLICKED | BUTTON1_PRESSED | BUTTON4_PRESSED | BUTTON5_PRESSED, NULL);
 	apply_theme(self);
 	theme_id = g_signal_connect(app, "notify::theme", G_CALLBACK(on_theme_notify), self);
+	show_id = g_signal_connect(app, "plugin-show", G_CALLBACK(on_plugin_show), self);
 
 	/* with an account, open its first room (not an invitation) */
 	if (g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
@@ -1601,6 +1617,7 @@ tui_run(
 	lattice_log_set_stderr(TRUE);
 
 	g_signal_handler_disconnect(app, theme_id);
+	g_signal_handler_disconnect(app, show_id);
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	g_signal_handlers_disconnect_by_func(lattice_app_get_plugins(app), lattice_tui_queue_redraw, self);
 	g_signal_handlers_disconnect_by_func(lattice_app_get_stickers(app), lattice_tui_queue_redraw, self);

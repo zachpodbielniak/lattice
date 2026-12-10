@@ -32,6 +32,7 @@
 
 #include "lattice.h"
 #include "plugin/lattice-plugin-private.h"
+#include "matrix-glib.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -60,12 +61,19 @@ command_entry_free(
 }
 
 /* an effect queued while a plugin runs */
+typedef enum
+{
+	EFFECT_SEND,
+	EFFECT_NOTIFY,
+	EFFECT_SHOW
+} EffectKind;
+
 typedef struct
 {
-	gboolean  is_notify;
-	gchar    *plugin_id;
-	gchar    *a;             /* room id or title */
-	gchar    *b;             /* text or body */
+	EffectKind  kind;
+	gchar      *plugin_id;
+	gchar      *a;           /* room id or title */
+	gchar      *b;           /* text or body */
 } PendingEffect;
 
 static void
@@ -300,6 +308,12 @@ struct _LatticePluginManager
 	guint           next_request;
 	StorageWriter  *storage;      /* plugin storage files, written off the main loop */
 	guint           generation;   /* bumped by every (un)load: stale async loads stop */
+
+	/* secret settings (credentials): where they are kept, and the ones
+	 * read already ("owner:key@origin" -> the value, wiped when dropped) */
+	LatticePluginSecretStoreFunc secret_store;
+	gpointer        secret_store_data;
+	GHashTable     *secrets;
 };
 
 G_DEFINE_FINAL_TYPE(LatticePluginManager, lattice_plugin_manager, G_TYPE_OBJECT)
@@ -310,10 +324,50 @@ enum
 	SIGNAL_NOTIFY,
 	SIGNAL_PLUGIN_FAILED,
 	SIGNAL_LOADED,
+	SIGNAL_SHOW,
 	N_SIGNALS
 };
 
 static guint signals[N_SIGNALS];
+
+/* a credential's memory: wiped before it is freed */
+static void
+secret_free(
+	gpointer data
+){
+	gchar *secret = data;
+
+	if (secret != NULL)
+		explicit_bzero(secret, strlen(secret));
+	g_free(secret);
+}
+
+/* The secret store's name of @plugin's secret @key for @origin: the
+ * owner (the suite, or the plugin), the key and the site it is for.  A
+ * token saved for one server is never sent to another. */
+static gchar *
+secret_name(
+	LatticePlugin *plugin,
+	const gchar   *key,
+	const gchar   *origin
+){
+	g_autofree gchar *owner = lattice_plugin_get_secret_owner_internal(plugin, key);
+
+	return owner != NULL && origin != NULL ? g_strdup_printf("%s:%s@%s", owner, key, origin) : NULL;
+}
+
+/* the account name lattice's plugin secrets are kept under */
+#define SECRET_ACCOUNT "lattice-plugins"
+
+static MatrixSecretStore *
+secret_store(
+	LatticePluginManager *self
+){
+	GObject *store = self->secret_store != NULL ? self->secret_store(self->secret_store_data) : NULL;
+
+	return store != NULL && MATRIX_IS_SECRET_STORE(store) ? MATRIX_SECRET_STORE(store) : NULL;
+}
+
 
 /* ── timers and network requests (data) ──────────────────────────────── */
 
@@ -429,6 +483,7 @@ lattice_plugin_manager_finalize(
 	g_hash_table_unref(self->commands);
 	g_hash_table_unref(self->timers);
 	g_hash_table_unref(self->requests);
+	g_hash_table_unref(self->secrets);
 	g_ptr_array_unref(self->warnings);
 	g_ptr_array_unref(self->pending);
 	g_strfreev(self->search_path);
@@ -493,6 +548,20 @@ lattice_plugin_manager_class_init(
 	 */
 	signals[SIGNAL_LOADED] = g_signal_new("loaded", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                      0, NULL, NULL, NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticePluginManager::show:
+	 * @self: the manager
+	 * @plugin_id: the plugin
+	 * @title: what it is (one line)
+	 * @text: the text: several lines, plain (control characters other
+	 *   than line breaks and tabs removed)
+	 *
+	 * A plugin answers a command with more than a line (a list, a
+	 * report): the frontend shows @text to read and select, until it is
+	 * closed (lattice.show()).
+	 */
+	signals[SIGNAL_SHOW] = g_signal_new("show", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
+	                                    G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -505,6 +574,7 @@ lattice_plugin_manager_init(
 	self->pending = g_ptr_array_new_with_free_func(pending_effect_free);
 	self->timers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_timer_free);
 	self->requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_request_free);
+	self->secrets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, secret_free);
 	self->storage = storage_writer_new();
 }
 
@@ -682,8 +752,10 @@ flush_effects(
 	{
 		PendingEffect *e = g_ptr_array_index(effects, i);
 
-		if (e->is_notify)
+		if (e->kind == EFFECT_NOTIFY)
 			g_signal_emit(self, signals[SIGNAL_NOTIFY], 0, e->plugin_id, e->a, e->b);
+		else if (e->kind == EFFECT_SHOW)
+			g_signal_emit(self, signals[SIGNAL_SHOW], 0, e->plugin_id, e->a, e->b);
 		else
 			g_signal_emit(self, signals[SIGNAL_SEND_MESSAGE], 0, e->plugin_id, e->a, e->b);
 	}
@@ -692,7 +764,7 @@ flush_effects(
 static void
 queue_effect(
 	LatticePluginManager *self,
-	gboolean              is_notify,
+	EffectKind            kind,
 	LatticePlugin        *plugin,
 	const gchar          *a,
 	const gchar          *b
@@ -700,7 +772,7 @@ queue_effect(
 	PendingEffect *effect;
 
 	effect = g_new0(PendingEffect, 1);
-	effect->is_notify = is_notify;
+	effect->kind = kind;
 	effect->plugin_id = g_strdup(lattice_plugin_get_id(plugin));
 	effect->a = g_strdup(a);
 	effect->b = g_strdup(b);
@@ -715,7 +787,7 @@ lattice_plugin_manager_emit_send_message(
 	const gchar          *room_id,
 	const gchar          *text
 ){
-	queue_effect(self, FALSE, plugin, room_id, text);
+	queue_effect(self, EFFECT_SEND, plugin, room_id, text);
 }
 
 void
@@ -725,7 +797,17 @@ lattice_plugin_manager_emit_notify(
 	const gchar          *title,
 	const gchar          *body
 ){
-	queue_effect(self, TRUE, plugin, title, body);
+	queue_effect(self, EFFECT_NOTIFY, plugin, title, body);
+}
+
+void
+lattice_plugin_manager_emit_show(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *title,
+	const gchar          *text
+){
+	queue_effect(self, EFFECT_SHOW, plugin, title, text);
 }
 
 /* ── commands ────────────────────────────────────────────────────────── */
@@ -1335,10 +1417,11 @@ load_discover(
 /*
  * apply_settings:
  *
- * @plugin's values from plugins.settings (`id:key=value`), each checked
- * against its manifest; one that does not fit is a warning and the
- * default stays.  Before the grants: a site in a setting is part of the
- * network scope the grant was approved for.
+ * @plugin's values from plugins.settings (`id:key=value`; a shared
+ * setting's as `suite:key=value`, the same for every plugin of the
+ * suite), each checked against its manifest; one that does not fit is a
+ * warning and the default stays.  Before the grants: a site in a setting
+ * is part of the network scope the grant was approved for.
  */
 static void
 apply_settings(
@@ -1347,27 +1430,38 @@ apply_settings(
 ){
 	g_auto(GStrv) entries = lattice_config_get_string_list(self->config, "plugins.settings");
 	const gchar *id = lattice_plugin_get_id(plugin);
-	gsize id_len = strlen(id);
+	const gchar *suite = lattice_plugin_get_suite(plugin);
 	guint i;
 
 	lattice_plugin_clear_settings_internal(plugin);
 	for (i = 0; entries != NULL && entries[i] != NULL; i++)
 	{
 		const gchar *entry = entries[i];
+		const gchar *colon = strchr(entry, ':');
 		const gchar *eq;
+		g_autofree gchar *owner = NULL;
 		g_autofree gchar *key = NULL;
 		g_autofree gchar *norm = NULL;
 		g_autoptr(GError) error = NULL;
+		gboolean mine;
 
-		if (strncmp(entry, id, id_len) != 0 || entry[id_len] != ':')
+		if (colon == NULL)
 			continue;
-		eq = strchr(entry + id_len + 1, '=');
+		owner = g_strndup(entry, (gsize)(colon - entry));
+		mine = strcmp(owner, id) == 0;
+		if (!mine && g_strcmp0(owner, suite) != 0)
+			continue;
+		eq = strchr(colon + 1, '=');
 		if (eq == NULL)
 		{
 			add_warning(self, "plugins.settings: ignoring \"%s\" (expected plugin-id:key=value)", entry);
 			continue;
 		}
-		key = g_strndup(entry + id_len + 1, (gsize)(eq - entry - id_len - 1));
+		key = g_strndup(colon + 1, (gsize)(eq - colon - 1));
+		/* the plugin's own entries for its own settings, the suite's for
+		 * the shared ones */
+		if (mine == lattice_plugin_get_setting_shared(plugin, key))
+			continue;
 		if (!lattice_plugin_check_setting(plugin, key, eq + 1, &norm, &error))
 		{
 			add_warning(self, "plugins.settings: %s: %s; the default is used", id, error->message);
@@ -1418,14 +1512,27 @@ lattice_plugin_manager_set_setting(
 	}
 	if (value != NULL && !lattice_plugin_check_setting(plugin, key, value, &norm, error))
 		return FALSE;
+	/* another site: the credentials saved for the old one do not go there */
+	if (lattice_plugin_get_setting_is_origin(plugin, key) &&
+	    g_strcmp0(norm != NULL && *norm != '\0' ? norm : NULL, lattice_plugin_get_setting(plugin, key)) != 0)
+	{
+		g_auto(GStrv) secrets = lattice_plugin_get_secrets_for_internal(plugin, key);
+		guint k;
+
+		for (k = 0; secrets[k] != NULL; k++)
+			if (!lattice_plugin_manager_set_setting(self, plugin_id, secrets[k], NULL, error))
+				return FALSE;
+	}
 	if (value == NULL && !lattice_plugin_has_setting(plugin, key))
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "%s has no setting \"%s\"", plugin_id,
 		            key != NULL ? key : "");
 		return FALSE;
 	}
-	/* every other entry kept, this one replaced (or dropped) */
-	prefix = g_strdup_printf("%s:%s=", plugin_id, key);
+	/* every other entry kept, this one replaced (or dropped); a shared
+	 * setting is kept once, under the suite */
+	prefix = g_strdup_printf("%s:%s=", lattice_plugin_get_setting_shared(plugin, key)
+	                                   ? lattice_plugin_get_suite(plugin) : plugin_id, key);
 	entries = lattice_config_get_string_list(self->config, "plugins.settings");
 	next = g_ptr_array_new_with_free_func(g_free);
 	for (i = 0; entries != NULL && entries[i] != NULL; i++)
@@ -1436,8 +1543,225 @@ lattice_plugin_manager_set_setting(
 	g_ptr_array_add(next, NULL);
 	if (!lattice_config_set_string_list(self->config, "plugins.settings", (const gchar * const *)next->pdata, error))
 		return FALSE;
-	lattice_plugin_set_setting_internal(plugin, key, norm);
+	if (!lattice_plugin_get_setting_shared(plugin, key))
+		lattice_plugin_set_setting_internal(plugin, key, norm);
+	else
+	{
+		/* every plugin of the suite has it at once */
+		guint n = g_list_model_get_n_items(G_LIST_MODEL(self->plugins));
+
+		for (i = 0; i < n; i++)
+		{
+			g_autoptr(LatticePlugin) other = g_list_model_get_item(G_LIST_MODEL(self->plugins), i);
+
+			if (g_strcmp0(lattice_plugin_get_suite(other), lattice_plugin_get_suite(plugin)) == 0 &&
+			    lattice_plugin_get_setting_shared(other, key))
+				lattice_plugin_set_setting_internal(other, key, norm);
+		}
+	}
 	return TRUE;
+}
+
+/*
+ * lattice_plugin_manager_set_secret_store_func_internal:
+ *
+ * Where secret settings are kept: @func answers the secret store (a
+ * MatrixSecretStore) now, or NULL while it is locked.  The account
+ * manager sets it; NULL forgets it.
+ */
+void
+lattice_plugin_manager_set_secret_store_func_internal(
+	LatticePluginManager          *self,
+	LatticePluginSecretStoreFunc   func,
+	gpointer                       user_data
+){
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	self->secret_store = func;
+	self->secret_store_data = user_data;
+	if (func == NULL)
+		g_hash_table_remove_all(self->secrets);
+}
+
+typedef struct
+{
+	gchar *plugin_id;
+	gchar *key;
+	gchar *name;    /* the secret store's name */
+	gchar *value;   /* NULL: forget it */
+} SecretJob;
+
+static void
+secret_job_free(
+	gpointer data
+){
+	SecretJob *job = data;
+
+	g_free(job->plugin_id);
+	g_free(job->key);
+	g_free(job->name);
+	secret_free(job->value);
+	g_free(job);
+}
+
+static void
+on_secret_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	LatticePluginManager *self = g_task_get_source_object(task);
+	SecretJob *job = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	gboolean ok = job->value != NULL ? matrix_secret_store_store_finish(MATRIX_SECRET_STORE(source), result, &error)
+	                                 : matrix_secret_store_clear_finish(MATRIX_SECRET_STORE(source), result, &error);
+
+	if (!ok)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_IO, "could not keep the secret: %s",
+		                        error->message);
+		g_object_unref(task);
+		return;
+	}
+	/* the configuration only says whether there is one */
+	if (job->value != NULL)
+		g_hash_table_replace(self->secrets, g_strdup(job->name), g_strdup(job->value));
+	else
+		g_hash_table_remove(self->secrets, job->name);
+	if (!lattice_plugin_manager_set_setting(self, job->plugin_id, job->key,
+	                                        job->value != NULL ? LATTICE_PLUGIN_SECRET_SAVED : NULL, &error))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+/**
+ * lattice_plugin_manager_set_secret_async:
+ * @self: a #LatticePluginManager
+ * @plugin_id: a discovered plugin
+ * @key: one of its secret settings
+ * @value: (nullable): the credential (an API token); %NULL forgets it
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called when it is kept
+ * @user_data: data for @callback
+ *
+ * Keeps @value in lattice's secret store (the keyring, or the passphrase
+ * store), never in the configuration, which only notes that one is
+ * saved (LATTICE_PLUGIN_SECRET_SAVED).  It is bound to the site its
+ * origin setting holds now: lattice sends it, as the setting's header,
+ * on the plugin's requests to that site only, and never to another one
+ * that setting is changed to.  The plugin never reads it.  A shared
+ * secret is the whole suite's.  The caller saves the configuration.
+ */
+void
+lattice_plugin_manager_set_secret_async(
+	LatticePluginManager *self,
+	const gchar          *plugin_id,
+	const gchar          *key,
+	const gchar          *value,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+){
+	GTask *task;
+	LatticePlugin *plugin;
+	MatrixSecretStore *store;
+	SecretJob *job;
+	g_auto(GStrv) keys = NULL;
+	const gchar *origin = NULL;
+	const gchar *p;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_PLUGIN_MANAGER(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_plugin_manager_set_secret_async);
+	plugin = lattice_plugin_manager_lookup(self, plugin_id);
+	if (plugin == NULL || key == NULL || lattice_plugin_get_setting_type(plugin, key) != LATTICE_PLUGIN_SETTING_SECRET)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "%s has no secret setting \"%s\"",
+		                        plugin_id != NULL ? plugin_id : "", key != NULL ? key : "");
+		g_object_unref(task);
+		return;
+	}
+	/* the site it goes with: the origin setting it is for, set already */
+	keys = lattice_plugin_get_setting_keys(plugin);
+	for (i = 0; keys[i] != NULL && origin == NULL; i++)
+	{
+		g_auto(GStrv) secrets = lattice_plugin_get_secrets_for_internal(plugin, keys[i]);
+
+		if (g_strv_contains((const gchar * const *)secrets, key))
+			origin = lattice_plugin_get_setting(plugin, keys[i]);
+	}
+	if (origin == NULL || *origin == '\0')
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                        "set the server's address first: the token is kept for that site");
+		g_object_unref(task);
+		return;
+	}
+	if (value != NULL)
+	{
+		if (*value == '\0' || strlen(value) > LATTICE_PLUGIN_SECRET_MAX_BYTES || !g_utf8_validate(value, -1, NULL))
+		{
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a token is 1 to %d bytes of text",
+			                        LATTICE_PLUGIN_SECRET_MAX_BYTES);
+			g_object_unref(task);
+			return;
+		}
+		/* it goes into a header: no line breaks or other control characters */
+		for (p = value; *p != '\0'; p++)
+			if ((guchar)*p < 0x20 || (guchar)*p == 0x7f)
+			{
+				g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+				                        "a token is one line, without control characters");
+				g_object_unref(task);
+				return;
+			}
+	}
+	store = secret_store(self);
+	if (store == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                        "lattice's secret store is locked: unlock lattice first");
+		g_object_unref(task);
+		return;
+	}
+	job = g_new0(SecretJob, 1);
+	job->plugin_id = g_strdup(plugin_id);
+	job->key = g_strdup(key);
+	job->name = secret_name(plugin, key, origin);
+	job->value = g_strdup(value);
+	g_task_set_task_data(task, job, secret_job_free);
+	if (value != NULL)
+	{
+		g_autoptr(GBytes) bytes = g_bytes_new(value, strlen(value));
+
+		matrix_secret_store_store_async(store, SECRET_ACCOUNT, job->name, bytes, cancellable, on_secret_written, task);
+	}
+	else
+		matrix_secret_store_clear_async(store, SECRET_ACCOUNT, job->name, cancellable, on_secret_written, task);
+}
+
+/**
+ * lattice_plugin_manager_set_secret_finish:
+ * @self: a #LatticePluginManager
+ * @result: the result
+ * @error: return location for a #GError
+ *
+ * Returns: whether the secret was kept (or forgotten)
+ */
+gboolean
+lattice_plugin_manager_set_secret_finish(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 /*
@@ -2794,6 +3118,10 @@ typedef struct
 	guint8               *buffer;
 	gsize                 got;
 	gchar                *error;
+	gchar                *origin;   /* with a credential: the site, its secret's name, the header */
+	gchar                *secret;
+	gchar                *header;
+	gchar                *scheme;
 } Fetch;
 
 static void
@@ -2806,6 +3134,10 @@ fetch_free(
 	g_clear_object(&f->stream);
 	g_free(f->buffer);
 	g_free(f->error);
+	g_free(f->origin);
+	g_free(f->secret);
+	g_free(f->header);
+	g_free(f->scheme);
 	g_free(f);
 }
 
@@ -2883,6 +3215,112 @@ on_fetch_sent(
 	                              r->cancellable, on_fetch_read, f);
 }
 
+/* ── credentials (secret settings) ───────────────────────────────────── */
+
+/* "<scheme> <value>" (the value alone without a scheme) on the request */
+static void
+fetch_add_secret(
+	Fetch       *f,
+	const gchar *value
+){
+	g_autofree gchar *line = *f->scheme != '\0' ? g_strdup_printf("%s %s", f->scheme, value) : g_strdup(value);
+
+	soup_message_headers_replace(soup_message_get_request_headers(f->message), f->header, line);
+	explicit_bzero(line, strlen(line));
+}
+
+static gboolean
+fetch_fail_later(
+	gpointer data
+){
+	fetch_deliver(data);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+fetch_send(
+	Fetch          *f,
+	PluginRequest  *r
+){
+	soup_session_send_async(f->self->http, f->message, G_PRIORITY_DEFAULT, r->cancellable, on_fetch_sent, f);
+}
+
+static void
+on_secret_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Fetch *f = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GBytes) bytes = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	PluginRequest *r = g_hash_table_lookup(f->self->requests, f->id);
+	gsize size = 0;
+	const gchar *data = bytes != NULL ? g_bytes_get_data(bytes, &size) : NULL;
+	gchar *value;
+
+	if (r == NULL || data == NULL || size == 0 || size > LATTICE_PLUGIN_SECRET_MAX_BYTES)
+	{
+		f->error = g_strdup_printf("no token saved for %s: set it in the plugin's settings", f->origin);
+		fetch_deliver(f);
+		return;
+	}
+	value = g_strndup(data, size);
+	fetch_add_secret(f, value);
+	g_hash_table_replace(f->self->secrets, g_strdup(f->secret), value);
+	fetch_send(f, r);
+}
+
+/*
+ * fetch_start:
+ *
+ * Sends @f's request, with the credential its site gets when one of the
+ * plugin's secret settings is for that site and saved: from memory once
+ * read, else from the secret store first (off the main loop, as the
+ * store works).  A store that is locked (the passphrase not given yet)
+ * fails the request, saying so; it never goes out without the header
+ * the plugin was promised.
+ */
+static void
+fetch_start(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *url,
+	Fetch                *f,
+	PluginRequest        *r
+){
+	const gchar *header = NULL;
+	const gchar *scheme = NULL;
+	const gchar *key = lattice_plugin_secret_for_url_internal(plugin, url, &header, &scheme);
+	const gchar *cached;
+	MatrixSecretStore *store;
+
+	if (key == NULL)
+	{
+		fetch_send(f, r);
+		return;
+	}
+	f->origin = lattice_plugin_origin_from_url(url, FALSE);
+	f->secret = secret_name(plugin, key, f->origin);
+	f->header = g_strdup(header);
+	f->scheme = g_strdup(scheme);
+	cached = g_hash_table_lookup(self->secrets, f->secret);
+	if (cached != NULL)
+	{
+		fetch_add_secret(f, cached);
+		fetch_send(f, r);
+		return;
+	}
+	store = secret_store(self);
+	if (store == NULL)
+	{
+		f->error = g_strdup("the token is in lattice's secret store, which is locked: unlock lattice first");
+		g_idle_add(fetch_fail_later, f);
+		return;
+	}
+	matrix_secret_store_lookup_async(store, SECRET_ACCOUNT, f->secret, r->cancellable, on_secret_read, f);
+}
+
 /* The plugins' session: matrix.proxy (fail closed), no redirects, a timeout. */
 static SoupSession *
 plugin_session(
@@ -2905,7 +3343,9 @@ plugin_session(
 	                                           "user-agent", "lattice-plugin", NULL);
 	if (proxy != NULL && *proxy != '\0')
 	{
-		g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(proxy, NULL);
+		/* a server on this computer is reached directly, never through the proxy */
+		static gchar *loopback[] = { "localhost", "*.localhost", "127.0.0.0/8", "::1", NULL };
+		g_autoptr(GProxyResolver) resolver = g_simple_proxy_resolver_new(proxy, loopback);
 
 		soup_session_set_proxy_resolver(self->http, resolver);
 	}
@@ -2978,6 +3418,7 @@ lattice_plugin_manager_http_request_internal(
 	GError               **error
 ){
 	g_autoptr(GUri) uri = NULL;
+	g_autofree gchar *checked = NULL;
 	const gchar *function = strcmp(method, "POST") == 0 ? "http_post" : "http_get";
 	SoupSession *session;
 	PluginRequest *r;
@@ -2991,11 +3432,13 @@ lattice_plugin_manager_http_request_internal(
 		return NULL;
 	}
 	uri = (url != NULL && strlen(url) <= 2048) ? g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL) : NULL;
-	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_host(uri) == NULL ||
-	    *g_uri_get_host(uri) == '\0' || g_uri_get_userinfo(uri) != NULL)
+	checked = uri != NULL ? lattice_plugin_origin_from_url(url, FALSE) : NULL;
+	/* https, or http to this computer only (lattice_plugin_origin_from_url()) */
+	if (uri == NULL || g_uri_get_host(uri) == NULL || *g_uri_get_host(uri) == '\0' ||
+	    g_uri_get_userinfo(uri) != NULL || checked == NULL)
 	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: an https:// URL without credentials",
-		            function);
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "lattice.%s: an https:// URL (http:// only to this computer), without credentials", function);
 		return NULL;
 	}
 	/* only the sites the user approved */
@@ -3043,7 +3486,8 @@ lattice_plugin_manager_http_request_internal(
 		soup_message_set_request_body_from_bytes(f->message, content_type != NULL ? content_type : "application/json",
 		                                         bytes);
 	}
-	soup_session_send_async(session, f->message, G_PRIORITY_DEFAULT, r->cancellable, on_fetch_sent, f);
+	soup_message_headers_replace(soup_message_get_request_headers(f->message), "Accept", "application/json");
+	fetch_start(self, plugin, url, f, r);
 	return g_strdup(r->id);
 }
 

@@ -197,7 +197,8 @@ test_commands(void)
 	const gchar *descs[] = { "Show the weather", "Wave", NULL };
 	LatticeCompletionItem *item;
 
-	g_assert_cmpuint(g_list_model_get_n_items(sh), ==, 1);
+	/* the name that starts with it first (fuzzy ones after) */
+	g_assert_cmpuint(g_list_model_get_n_items(sh), >=, 1);
 	item = g_list_model_get_item(sh, 0);
 	g_assert_cmpstr(lattice_completion_item_get_replacement(item), ==, "/shrug");
 	g_assert_nonnull(lattice_completion_item_get_detail(item));
@@ -211,6 +212,30 @@ test_commands(void)
 	g_assert_cmpuint(g_list_model_get_n_items(custom), ==, 2);
 	g_assert_cmpstr(label_at(custom, 0), ==, "/weather");
 	lattice_composer_completion_set_commands(c, NULL, NULL);
+
+	/* fuzzy: /tick finds venture-tickets and venture-ticket (inside the
+	 * name), the closer one first; a prefix still comes before them */
+	{
+		const gchar *suite[] = { "venture-ticket", "venture-tickets", "tickle", "venture-invoice", NULL };
+		const gchar *helps[] = { "One ticket", "Open tickets", "Tickle", "An invoice", NULL };
+		g_autoptr(GListModel) tick = NULL;
+		g_autoptr(GListModel) vinv = NULL;
+		g_autoptr(GListModel) nothing = NULL;
+		guint k;
+		gboolean found = FALSE;
+
+		lattice_composer_completion_set_commands(c, suite, helps);
+		tick = lattice_composer_completion_complete(c, "/tick", -1, 0);
+		g_assert_cmpstr(label_at(tick, 0), ==, "/tickle");
+		for (k = 0; k < g_list_model_get_n_items(tick); k++)
+			found = found || g_strcmp0(label_at(tick, k), "/venture-tickets") == 0;
+		g_assert_true(found);
+		vinv = lattice_composer_completion_complete(c, "/vinv", -1, 0);
+		g_assert_cmpstr(label_at(vinv, 0), ==, "/venture-invoice");
+		nothing = lattice_composer_completion_complete(c, "/zzz", -1, 0);
+		g_assert_cmpuint(g_list_model_get_n_items(nothing), ==, 0);
+		lattice_composer_completion_set_commands(c, NULL, NULL);
+	}
 }
 
 static void

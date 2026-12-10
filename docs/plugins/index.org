@@ -67,6 +67,7 @@ lattice --list-plugins
 | =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise) |
 | =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own) |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it |
+| =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest; see [[file:venture.org][venture.org]] |
 
 They live in =data/plugins/builtin/=: each is short and commented, so they double as a reference for writing your own. =hello-lua= and =hello-tallow= are the smallest possible plugins: turn one on to check that plugins (and that runtime) work. The three issue plugins show settings: each has a host you fill in (there is no default site), a drop-down for how much to show and a check box for labels; the host is the only site the plugin can reach, and it is part of what you approve.
 
@@ -169,6 +170,27 @@ settings:                      # optional: what the user sets on the plugins pag
     default: "false"           # a toggle defaults to false
 #+end_src
 
+A plugin of a /suite/ (several plugins that share a server and its token, like the venture plugins) adds:
+
+#+begin_src yaml
+suite: "venture"               # [a-z0-9-]{1,64}, not the plugin's own id
+modules:                       # Tallow only: modules it imports beside its entry
+  - "venture-lib/venture.tlw"  # relative to the folder the plugin's directory is in
+settings:
+  - key: "server"
+    type: "text"
+    label: "VENTURE server"
+    origin: true
+    shared: true               # set once for every plugin of the suite
+  - key: "token"
+    type: "secret"             # a credential: never in the configuration, never given to the plugin
+    label: "API token"
+    for: "server"              # the origin setting whose site gets it (shared like it)
+    header: "Authorization"    # optional, the default
+    scheme: "Bearer"           # optional, the default; "" sends the value alone
+    shared: true
+#+end_src
+
 | Rule | Why |
 |------+-----|
 | The manifest is at most 64 KiB, UTF-8 without NUL, a mapping, and itself a regular file inside the directory | untrusted input; no symlink out |
@@ -185,6 +207,9 @@ settings:                      # optional: what the user sets on the plugins pag
 | =network=: at most 16 origins, each =https://host= or =https://host:port= (no path, query or credentials); the host is compared in lower case | |
 | =network= may come with no =network:= list when a setting has =origin: true= (the user names the site) | the site is still declared, by the user, and approved |
 | =settings=: at most 16, each a mapping with only the keys shown; a =choice= has 2 to 16 =choices= (1 to 128 bytes each) and only a choice has them; =placeholder= and =origin= are for =text= only; a =default= must be a valid value | the page draws exactly what the manifest says |
+| =suite= is like an id and not the plugin's own | its shared settings are kept under it |
+| =shared= needs =suite=; a =secret= needs =for= (an origin setting of the same plugin, shared exactly when the secret is) and has no =default=; =header= is letters, digits and dashes and never one that changes what the request is (=Host=, =Cookie=, =Content-Length=, =Content-Type=, =Transfer-Encoding=, =Connection=, =Upgrade=, =Proxy-Authorization=, =TE=, =Trailer=, =Expect=); =scheme= letters, digits and dashes; =for=, =header= and =scheme= only on a secret | a credential goes to one site, in one header, as declared |
+| =modules=: Tallow only, at most 8, each =NAME.tlw= (=NAME= =[a-z_][a-z0-9_]*=, never =lattice=), relative to the folder the plugin's directory is in, no =..=, inside it after =realpath=, existing; read like the entry (1 MiB of text) and imported as =import NAME;= | a suite's plugins share one library without copies; it stays among the installed plugins |
 | A declared hook must have its function: checked at load, not at the first event | |
 
 * Settings
@@ -198,7 +223,20 @@ A manifest may declare settings: values the user sets on the plugins page, each 
 | =plugins.settings= | the values, =plugin-id:key=value=; the pages write it, and lattice checks every value against the manifest when the plugins load (a value that no longer fits is a warning and the default is used) |
 | =lattice_plugin_manager_set_setting()= | the library call behind both pages: checked (=lattice_plugin_check_setting()=), kept, and the caller saves and reloads |
 
-A text setting with =origin: true= names a site: its value must be =https://host= or =https://host:port= (a trailing =/= is dropped, the host is put in lower case), and that site joins the plugin's =network= scope. This is how a plugin reaches a host only the user knows (their own GitLab, a GitHub Enterprise server, a Forgejo instance) without asking for the whole internet: the site is in the consent dialog like a manifest's =network:= entry, it is part of the grant's fingerprint, and changing it takes the =network= permission away until the user approves the new site (both pages ask at once). Until it is set, the dialog says so and the plugin reaches nothing.
+A text setting with =origin: true= names a site: its value must be =https://host= or =https://host:port=, or =http://host:port= for a server on this computer only (=localhost=, a name under =.localhost=, =127.0.0.0/8=, =::1=: nothing sent there crosses a network); a trailing =/= is dropped, the host is put in lower case; and that site joins the plugin's =network= scope. This is how a plugin reaches a host only the user knows (their own GitLab, a GitHub Enterprise server, a Forgejo instance) without asking for the whole internet: the site is in the consent dialog like a manifest's =network:= entry, it is part of the grant's fingerprint, and changing it takes the =network= permission away until the user approves the new site (both pages ask at once). Until it is set, the dialog says so and the plugin reaches nothing.
+
+** Shared settings (suites)
+
+A plugin with =suite: NAME= may mark settings =shared: true=: they are kept once, as =NAME:key=value= in =plugins.settings=, and every plugin of the suite reads the same value (=lattice_plugin_get_setting_shared()=, =lattice_plugin_get_suite()=). Setting one on any of them sets it for all (=lattice_plugin_manager_set_setting()=). A suite name lives beside plugin ids in =plugins.settings=: no plugin should be named like a suite.
+
+** Secret settings (credentials)
+
+A =secret= setting holds a credential, such as an API token, that a plugin's requests need but the plugin must never read:
+
+- It is kept in lattice's secret store (=security.secret_backend=: the keyring, or the passphrase store), never in the configuration; =plugins.settings= only says =key=saved= (=LATTICE_PLUGIN_SECRET_SAVED=), and =lattice.setting()= reads that word, not the value.
+- It is bound to the site its =for= setting holds when it is saved: the secret store's name is the owner (the suite or the plugin), the key and that origin. Lattice adds it to the plugin's requests (=lattice.http_get= / =http_post=) to that site only, as =HEADER: SCHEME VALUE=; never to another site, and never to the same setting's next site: changing the server takes the "saved" mark away, and a token for the new one must be saved.
+- It is read from the store on the first request that needs it (off the main loop, as the store works), then held in memory (wiped when dropped). While the passphrase store is locked, such a request fails with "unlock lattice first" instead of going out without it.
+- =lattice_plugin_manager_set_secret_async()= saves it (=NULL= forgets it); GTK shows a password row ("saved; type a new one to replace it, or apply empty to forget"), the terminal a line typed as dots. The text typed is wiped from the widget at once.
 
 * Capabilities
 
@@ -245,12 +283,17 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =veto(reason)= | none | inside =on_before_send= only: stop the send |
 | =set_timer(name, seconds, repeat)= | none (the manifest must declare =timer=) | =on_timer(ev)= with =ev.name= after =seconds= (1 to 86400), once or every =seconds=; the same name replaces the timer; at most 16 per plugin; gone when the plugin is unloaded, disabled or fails |
 | =cancel_timer(name)= | none | stops a timer (nothing when there is none) |
-| =http_get(url)= | =network= (and the =http_response= hook) | an =https://= GET to a site in the manifest's =network:= list (no credentials in the URL, redirects not followed) through =matrix.proxy= (a proxy that cannot be used gives no network at all, never a direct connection); at most 4 in flight per plugin; returns the request id; the answer arrives in =on_http_response(ev)=: =ev.name= the id, =ev.args= the HTTP status (="0"= when the request failed), =ev.body= the text, cut to 64 KiB |
+| =http_get(url)= | =network= (and the =http_response= hook) | an =https://= (or =http://= to this computer) GET to a site in the manifest's =network:= list (no credentials in the URL, redirects not followed) through =matrix.proxy= (never for this computer) (a proxy that cannot be used gives no network at all, never a direct connection); at most 4 in flight per plugin; returns the request id; the answer arrives in =on_http_response(ev)=: =ev.name= the id, =ev.args= the HTTP status (="0"= when the request failed), =ev.body= the text, cut to 64 KiB |
 | =http_post(url, body, content_type)= | =network= (and =http_response=) | the same as a POST; =body= at most 64 KiB, =content_type= (no line breaks) defaults to =application/json= (Lua: optional; Tallow: =""=) |
 | =file_read(path)= | =files= (and the =file_result= hook) | reads a UTF-8 text file of at most 1 MiB; returns an id; =on_file_result(ev)=: =ev.name= the id, =ev.args= ="ok"= or ="error"=, =ev.body= the content or what went wrong |
 | =file_write(path, text)= | =files=, an =access: write= entry | replaces the file: a temporary file renamed over it (a reader never sees half of it; a symlink at the name is replaced, not followed), mode =0600=; at most 1 MiB; the folder must exist |
 | =file_append(path, text)= | =files=, an =access: write= entry | appends (created =0600= when missing; never through a symlink), synced to disk before =ok= |
 | =file_list(path)= | =files= | the names in a folder, one per line, sorted, folders ending in =/=, at most 1000 |
+| =show(title, text)= | =commands= | a command's answer of more than a line (a list, a report): the frontend shows it to read and select until closed (GTK a dialog, the terminal its reader); lines and tabs kept, other control characters removed, at most 64 KiB; =LatticePluginManager::show=, =LatticeApp::plugin-show= |
+| =json_get(text, path)= | none | the value at =path= of the JSON =text= (="records.0.name"=: members by name, array elements by number; =""= the whole document) as text: a string as it is, a number as digits, =true= / =false=, an object or array as compact JSON; =nil= / =none= for null, a missing value or text that is not JSON. The last document parsed is kept, so reading many values from one answer parses it once |
+| =json_count(text, path)= | none | how many elements (members) the array (object) at =path= has; -1 when there is none |
+| =uri_escape(text)= | none | =text= for a URL path segment or query value: everything but letters, digits and =-._~= percent-encoded |
+| =local_time()= | none | the local date and time, ="YYYY-MM-DD HH:MM"= (Tallow has no clock of its own in the sandbox) |
 
 Storage is one JSON object per plugin in =$XDG_DATA_HOME/lattice/plugin-data/<id>.json=, written atomically, mode =0600= in a =0700= directory, at most 256 KiB (=LATTICE_PLUGIN_STORAGE_MAX_BYTES=). A write that would exceed the cap is refused (=LATTICE_ERROR_IO=) and the old file kept; a corrupt file is an error, never silently replaced.
 

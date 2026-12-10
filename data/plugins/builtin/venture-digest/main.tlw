@@ -1,0 +1,218 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-digest: the morning digest
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * /venture-digest (and once a day at the time set) gathers, one request
+ * after another:
+ *
+ *   1. overdue invoices (the open_invoices report, due before today)
+ *   2. open tickets (how many)
+ *   3. writes waiting for approval (how many)
+ *   4. balances by account (account_balances, this month)
+ *   5. today's calendar
+ *
+ * and shows it, or posts it to the room set (as you), with a
+ * notification when it came from the timer.  The default entity, or
+ * @entity on the command.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-digest", "The VENTURE digest, now: /venture-digest [@entity]");
+	if V.opt("time") != "" {
+		set_timer("clock", 60, true);
+	}
+}
+
+/* step 1; the rest follow from on_http_response */
+fn go(command: str, args: str, org: str) -> own str {
+	storage_set("digest", "");
+	return V.get("/reports/open_invoices", "period=all", org, "step\n1\n${org}\n${command}");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an entity looked up by name: the command again, with its id */
+fn resumed(state: str, status: str, body: str) {
+	let again = V.resume_org(state, status, body);
+
+	if again == "" {
+		return;
+	}
+	let command = V.line(again, 0);
+	let args = V.line(again, 1);
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				show("/${command}", said);
+			}
+		}
+		none => {}
+	}
+}
+
+fn on_timer(ev: Event) -> own ?str {
+	let now = local_time();
+	let clock = now[11..16];
+	let day = V.today();
+	let sent = storage_get("sent") ?? "".dup();
+
+	if clock == V.opt("time") && sent != day {
+		storage_set("sent", day);
+		match begin("venture-digest-timer", "") {
+			some said => {
+				if said != "Asking VENTURE..." {
+					notify("VENTURE digest", said);
+				}
+			}
+			none => {}
+		}
+	}
+	return none;
+}
+
+/* a line added to the digest being gathered */
+fn add(text: str) {
+	let so_far = storage_get("digest") ?? "".dup();
+
+	if so_far == "" {
+		storage_set("digest", text);
+	} else {
+		storage_set("digest", "${so_far}\n${text}");
+	}
+}
+
+/* the digest, gathered: shown or posted */
+fn deliver(command: str) {
+	let text = storage_get("digest") ?? "".dup();
+	let room = V.opt("room");
+	let day = V.today();
+
+	if room != "" {
+		send_message(room, "VENTURE digest, ${day}\n${text}");
+	} else {
+		show("VENTURE digest, ${day}", text);
+	}
+	if command == "venture-digest-timer" {
+		notify("VENTURE digest", "The digest for ${day} is ready");
+	}
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		resumed(state, ev.args, ev.body);
+		return none;
+	}
+	if kind != "step" {
+		return none;
+	}
+	let step = V.line(state, 1).parse_i64() ?? 0;
+	let org = V.line(state, 2);
+	let command = V.line(state, 3);
+	let next = "step\n${step + 1}\n${org}\n${command}";
+	if step == 1 {
+		if p != "" {
+			add("Invoices: ${p}");
+		} else {
+			let day = V.today();
+			var overdue: [str] = [];
+			let rows = json_count(ev.body, "rows");
+			for r in 0..rows {
+				let due = V.s(ev.body, "rows.${r}.due_at");
+				if due != "" && due < day {
+					let number = V.s(ev.body, "rows.${r}.number");
+					let who = V.s(ev.body, "rows.${r}.customer_name");
+					let open = V.s(ev.body, "rows.${r}.open_balance_formatted");
+					overdue.push("  ${number}  ${who}  ${open}  (due ${due})".dup());
+				}
+			}
+			let count = overdue.len();
+			add("Overdue invoices: ${count}");
+			for o in overdue {
+				add(o);
+			}
+		}
+		V.get("/ticket", "status__not_in=done,cancelled&limit=1", org, next);
+		return none;
+	}
+	if step == 2 {
+		if p != "" {
+			add("Tickets: ${p}");
+		} else {
+			let total = V.s(ev.body, "total");
+			add("Open tickets: ${total}");
+		}
+		V.get("/confirmations", "", "", next);
+		return none;
+	}
+	if step == 3 {
+		if p != "" {
+			add("Approvals: ${p}");
+		} else {
+			let n = json_count(ev.body, "");
+			add("Waiting for approval: ${n}");
+		}
+		V.get("/reports/account_balances", "period=this_month", org, next);
+		return none;
+	}
+	if step == 4 {
+		if p != "" {
+			add("Balances: ${p}");
+		} else {
+			add("Balances:");
+			let rows = json_count(ev.body, "rows");
+			for r in 0..rows {
+				if r >= 8 {
+					break;
+				}
+				let name = V.pad(V.s(ev.body, "rows.${r}.name"), 24);
+				var closing = V.s(ev.body, "rows.${r}.closing_formatted");
+				if closing == "" {
+					closing = V.s(ev.body, "rows.${r}.closing");
+				}
+				add("  ${name} ${closing}");
+			}
+		}
+		let day = V.today();
+		V.get("/calendar", "view=day&date=${day}", org, next);
+		return none;
+	}
+	if step == 5 {
+		if p != "" {
+			add("Today: ${p}");
+		} else {
+			let n = json_count(ev.body, "items");
+			add("Today: ${n} on the calendar");
+			for i in 0..n {
+				let what = V.s(ev.body, "items.${i}.title");
+				add("  ${what}");
+			}
+		}
+		deliver(command);
+	}
+	return none;
+}

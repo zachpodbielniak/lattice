@@ -184,6 +184,41 @@ lattice_plugin_host_notify(
 );
 
 G_GNUC_INTERNAL gboolean
+lattice_plugin_host_show(
+	LatticePlugin  *plugin,
+	const gchar    *title,
+	const gchar    *text,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_json_get(
+	LatticePlugin  *plugin,
+	const gchar    *text,
+	const gchar    *path,
+	gchar         **value,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gint64
+lattice_plugin_host_json_count(
+	LatticePlugin *plugin,
+	const gchar   *text,
+	const gchar   *path
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_local_time(
+	LatticePlugin *plugin
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_uri_escape(
+	LatticePlugin *plugin,
+	const gchar   *text
+);
+
+G_GNUC_INTERNAL gboolean
 lattice_plugin_host_storage_get(
 	LatticePlugin  *plugin,
 	const gchar    *key,
@@ -411,6 +446,55 @@ G_GNUC_INTERNAL gchar *
 lattice_plugin_sanitize_text(
 	const gchar *text,
 	gsize        max_bytes
+);
+
+gboolean
+lattice_plugin_host_is_loopback(
+	const gchar *host
+);
+
+gchar *
+lattice_plugin_get_secret_owner_internal(
+	LatticePlugin *self,
+	const gchar   *key
+);
+
+const gchar *
+lattice_plugin_secret_for_url_internal(
+	LatticePlugin  *self,
+	const gchar    *url,
+	const gchar   **header,
+	const gchar   **scheme
+);
+
+/* where secret settings are kept: the account manager's store (a
+ * MatrixSecretStore), or NULL while it is locked */
+typedef GObject *(*LatticePluginSecretStoreFunc)(gpointer user_data);
+
+void
+lattice_plugin_manager_set_secret_store_func_internal(
+	LatticePluginManager          *self,
+	LatticePluginSecretStoreFunc   func,
+	gpointer                       user_data
+);
+
+gchar **
+lattice_plugin_get_secrets_for_internal(
+	LatticePlugin *self,
+	const gchar   *origin_key
+);
+
+void
+lattice_plugin_manager_emit_show(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *title,
+	const gchar          *text
+);
+
+const gchar * const *
+lattice_plugin_get_modules_internal(
+	LatticePlugin *self
 );
 
 G_END_DECLS

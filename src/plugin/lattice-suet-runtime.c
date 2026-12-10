@@ -411,6 +411,119 @@ FILE_HOST(host_file_write, "write", TRUE)
 FILE_HOST(host_file_append, "append", TRUE)
 FILE_HOST(host_file_list, "list", FALSE)
 
+static gboolean
+host_show(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	(void)result;
+	return lattice_plugin_host_show(self->plugin, arg_string(args, n_args, 0), arg_string(args, n_args, 1), error);
+}
+
+static gboolean
+host_json_get(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gchar *value = NULL;
+
+	(void)vm;
+	if (!lattice_plugin_host_json_get(self->plugin, arg_string(args, n_args, 0), arg_string(args, n_args, 1), &value,
+	                                  error))
+		return FALSE;
+	if (result != NULL)
+		set_optional_string(result, value);
+	else
+		g_free(value);
+	return TRUE;
+}
+
+static gboolean
+host_json_count(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gint64 n;
+
+	(void)vm;
+	(void)error;
+	n = lattice_plugin_host_json_count(self->plugin, arg_string(args, n_args, 0), arg_string(args, n_args, 1));
+	if (result != NULL)
+	{
+		g_value_init(result, G_TYPE_INT64);
+		g_value_set_int64(result, n);
+	}
+	return TRUE;
+}
+
+static gboolean
+host_uri_escape(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gchar *escaped;
+
+	(void)vm;
+	(void)error;
+	escaped = lattice_plugin_host_uri_escape(self->plugin, arg_string(args, n_args, 0));
+	if (result != NULL)
+	{
+		g_value_init(result, G_TYPE_STRING);
+		g_value_take_string(result, escaped);
+	}
+	else
+		g_free(escaped);
+	return TRUE;
+}
+
+static gboolean
+host_local_time(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gchar *now = lattice_plugin_host_local_time(self->plugin);
+
+	(void)vm;
+	(void)args;
+	(void)n_args;
+	(void)error;
+	if (result != NULL)
+	{
+		g_value_init(result, G_TYPE_STRING);
+		g_value_take_string(result, now);
+	}
+	else
+		g_free(now);
+	return TRUE;
+}
+
 static const struct
 {
 	const gchar        *symbol;
@@ -434,6 +547,11 @@ static const struct
 	{ "lattice_tlw_file_write", host_file_write },
 	{ "lattice_tlw_file_append", host_file_append },
 	{ "lattice_tlw_file_list", host_file_list },
+	{ "lattice_tlw_show", host_show },
+	{ "lattice_tlw_json_get", host_json_get },
+	{ "lattice_tlw_json_count", host_json_count },
+	{ "lattice_tlw_uri_escape", host_uri_escape },
+	{ "lattice_tlw_local_time", host_local_time },
 };
 
 /* print()/printerr() from a plugin go to lattice's log, never to stdout */
@@ -620,6 +738,29 @@ suet_runtime_prepare(
 	tallow_suet_set_max_memory(self->vm, self->max_memory);
 	tallow_suet_set_max_depth(self->vm, SUET_MAX_DEPTH);
 	tallow_suet_add_module_source(self->vm, "lattice", lattice_tallow_host_source);
+	/* the modules: the manifest lists (a suite's shared library), read here
+	 * like the entry: size-capped text */
+	{
+		const gchar * const *modules = lattice_plugin_get_modules_internal(plugin);
+
+		for (i = 0; modules != NULL && modules[i] != NULL; i++)
+		{
+			g_autofree gchar *text = NULL;
+			g_autofree gchar *base = g_path_get_basename(modules[i]);
+			gsize size = 0;
+
+			if (!g_file_get_contents(modules[i], &text, &size, &local) || size > LATTICE_PLUGIN_ENTRY_MAX_BYTES ||
+			    memchr(text, '\0', size) != NULL || !g_utf8_validate(text, (gssize)size, NULL))
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "%s: module %s cannot be read as text", id,
+				            base);
+				suet_runtime_unload(runtime);
+				return FALSE;
+			}
+			base[strlen(base) - 4] = '\0';
+			tallow_suet_add_module_source(self->vm, base, text);
+		}
+	}
 	for (i = 0; i < G_N_ELEMENTS(host_functions); i++)
 		tallow_suet_add_host_function(self->vm, host_functions[i].symbol, host_functions[i].func, self, NULL);
 	g_signal_connect(self->vm, "output", G_CALLBACK(on_output), self);

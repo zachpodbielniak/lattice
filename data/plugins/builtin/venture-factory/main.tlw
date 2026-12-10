@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-factory: the software factory
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-factory      what to do next (GET /factory/actions), most urgent first
+ *   /venture-release ID   a release's readiness (GET /releases/ID/readiness):
+ *                         its checks, passed, warned or failed
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-factory", "The software factory: what to do next [@entity]");
+	register_command("venture-release", "A release's readiness: /venture-release ID [@entity]");
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	if command == "venture-release" {
+		let id = args.trim();
+		if !V.is_number(id) {
+			return "Which release? /venture-release ID".dup();
+		}
+		return V.get("/releases/${id}/readiness", "", org, "release\n${id}");
+	}
+	return V.get("/factory/actions", "", org, "actions");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an entity looked up by name: the command again, with its id */
+fn resumed(state: str, status: str, body: str) {
+	let again = V.resume_org(state, status, body);
+
+	if again == "" {
+		return;
+	}
+	let command = V.line(again, 0);
+	let args = V.line(again, 1);
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				show("/${command}", said);
+			}
+		}
+		none => {}
+	}
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		resumed(state, ev.args, ev.body);
+		return none;
+	}
+	if p != "" {
+		show("VENTURE factory", p);
+		return none;
+	}
+	var out: [str] = [];
+	if kind == "actions" {
+		let n = json_count(ev.body, "");
+		for i in 0..n {
+			let priority = V.pad(V.s(ev.body, "${i}.priority"), 7);
+			let title = V.s(ev.body, "${i}.title");
+			let detail = V.s(ev.body, "${i}.detail");
+			out.push("${priority} ${title}".dup());
+			if detail != "" {
+				out.push("        ${detail}".dup());
+			}
+		}
+		if n <= 0 {
+			out.push("Nothing to do.".dup());
+		}
+		show("VENTURE factory: next", out.join("\n"));
+		return none;
+	}
+	if kind == "release" {
+		let number = V.s(ev.body, "number");
+		let ready = V.s(ev.body, "ready");
+		let passed = V.s(ev.body, "passed");
+		let warnings = V.s(ev.body, "warnings");
+		let blockers = V.s(ev.body, "blockers");
+		var verdict = "not ready".dup();
+		if ready == "true" {
+			verdict = "ready".dup();
+		}
+		out.push("Release ${number}: ${verdict} (passed ${passed}, warnings ${warnings}, blockers ${blockers})".dup());
+		let n = json_count(ev.body, "checks");
+		for i in 0..n {
+			let st = V.pad(V.s(ev.body, "checks.${i}.state"), 5);
+			let label = V.s(ev.body, "checks.${i}.label");
+			let detail = V.s(ev.body, "checks.${i}.detail");
+			out.push("  ${st} ${label}: ${detail}".dup());
+		}
+		show("VENTURE release ${number}", out.join("\n"));
+	}
+	return none;
+}

@@ -1,0 +1,495 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * venture.tlw - what every venture-* plugin shares (import venture as V;)
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * The venture-* plugins talk to a VENTURE server's REST API (/api/v1).
+ * They are one suite: the server's address, its API token (kept by
+ * lattice in the secret store and sent by lattice itself, never seen
+ * here), the default entity and venture are set once for all of them.
+ *
+ * Entities (VENTURE's organizations, the businesses a token can reach)
+ * are given by ID or by name: `@12`, `@Bellhaven` (an underscore for a
+ * space: `@Bellhaven_Books`), anywhere in a command; without one the
+ * suite's default entity, without that the token's own default.  A name
+ * is looked up once (GET /organization?search=) and remembered.  Records
+ * (customers, invoices, tickets, deals) are given by ID or by name too:
+ * find() asks for them the same way.
+ *
+ * A request's answer comes back later in on_http_response: what it was
+ * for is kept under its id (remember() / take()) as lines: the kind,
+ * then whatever the plugin needs to carry on.  Nothing here blocks.
+ */
+module venture;
+
+import lattice;
+
+/* ── settings ─────────────────────────────────────────────────────────── */
+
+/* a setting's value, "" when not set */
+fn opt(key: str) -> own str {
+	match setting(key) {
+		some v => return v.dup(),
+		none => return "".dup(),
+	}
+}
+
+/* the API's root: "https://venture.example/api/v1"; "" when the server is not set */
+fn api_root() -> own str {
+	let server = opt("server");
+
+	if server == "" {
+		return "".dup();
+	}
+	return "${server}/api/v1".dup();
+}
+
+/* whether writes are proposed for approval (?stage=1): on unless switched off */
+fn staged() -> bool {
+	return opt("stage") != "false";
+}
+
+/* what to say when the server is not set */
+fn no_server() -> own str {
+	return "VENTURE's address is not set: Preferences, Plugins, any venture plugin, VENTURE server (then the API token)".dup();
+}
+
+/* ── words of a command ───────────────────────────────────────────────── */
+
+/* the words of @args, empty ones dropped */
+fn words(args: str) -> own [str] {
+	var out: [str] = [];
+	let parts = args.trim().split(" ");
+
+	for w in parts {
+		if w.len() > 0 {
+			out.push(w.dup());
+		}
+	}
+	return out;
+}
+
+/* @args without its @entity word */
+fn rest(args: str) -> own str {
+	var out: [str] = [];
+	let ws = words(args);
+
+	for w in ws {
+		if !(w.starts_with("@") && w.len() > 1) {
+			out.push(w.dup());
+		}
+	}
+	return out.join(" ");
+}
+
+/* the @entity of @args (underscores read as spaces), else the default
+ * entity setting, else "" (the token's own default) */
+fn entity_of(args: str) -> own str {
+	let ws = words(args);
+
+	for w in ws {
+		if w.starts_with("@") && w.len() > 1 {
+			return w[1..].replace("_", " ");
+		}
+	}
+	return opt("entity");
+}
+
+/* whether @s is all digits */
+fn is_number(s: str) -> bool {
+	if s.len() == 0 {
+		return false;
+	}
+	return s.parse_i64() != none;
+}
+
+/* the "|"-separated fields of @text, trimmed */
+fn fields(text: str) -> own [str] {
+	var out: [str] = [];
+	let parts = text.split("|");
+
+	for p in parts {
+		out.push(p.trim());
+	}
+	return out;
+}
+
+/* field @i of @xs, "" past the end */
+fn at(xs: [str], i: i64) -> own str {
+	if i < xs.len() {
+		return xs[i].dup();
+	}
+	return "".dup();
+}
+
+/* ── requests and what they were for ──────────────────────────────────── */
+
+/* keeps @state (lines: the kind first) for request @id */
+fn remember(id: str, state: str) {
+	storage_set("req:${id}", state);
+}
+
+/* what request @id was for (and forgets it); "" when nothing */
+fn take(id: str) -> own str {
+	match storage_get("req:${id}") {
+		some s => {
+			storage_delete("req:${id}");
+			return s.dup();
+		}
+		none => return "".dup(),
+	}
+}
+
+/* line @i of a remembered state */
+fn line(state: str, i: i64) -> own str {
+	let parts = state.split("\n");
+
+	return at(parts, i);
+}
+
+/* "&organization_id=N" for a resolved entity id, "" for the default */
+fn org_query(org: str) -> own str {
+	if org == "" {
+		return "".dup();
+	}
+	return "&organization_id=${org}".dup();
+}
+
+/*
+ * get:
+ *
+ * GET @path?@query (no leading "?") for entity @org, the answer to be
+ * handled as @state.  Returns "" when it went out, else what to say.
+ */
+fn get(path: str, query: str, org: str, state: str) -> own str {
+	let root = api_root();
+
+	if root == "" {
+		return no_server();
+	}
+	let q = org_query(org);
+	let id = http_get("${root}${path}?${query}${q}");
+	remember(id, state);
+	return "".dup();
+}
+
+/* POST @body (JSON) to @path, staged when the suite says so */
+fn post(path: str, body: str, stage: bool, state: str) -> own str {
+	let root = api_root();
+
+	if root == "" {
+		return no_server();
+	}
+	var url = "${root}${path}".dup();
+	if stage {
+		url = "${url}?stage=1".dup();
+	}
+	let id = http_post(url, body, "");
+	remember(id, state);
+	return "".dup();
+}
+
+/* ── answers ──────────────────────────────────────────────────────────── */
+
+/* why a request failed, in words; "" when it did not (2xx) */
+fn problem(status: str, body: str) -> own str {
+	if status.starts_with("2") {
+		return "".dup();
+	}
+	if status == "0" {
+		return "VENTURE did not answer: ${body}".dup();
+	}
+	if status == "401" {
+		return "VENTURE refused the token (401): check the API token in the plugin's settings".dup();
+	}
+	let message = json_get(body, "message") ?? "";
+	if message != "" {
+		return "VENTURE said (${status}): ${message}".dup();
+	}
+	return "VENTURE answered ${status}".dup();
+}
+
+/* a JSON string member as text, "" when missing */
+fn s(body: str, path: str) -> own str {
+	return json_get(body, path) ?? "".dup();
+}
+
+/* a money value at @path: its .formatted ("12.50 USD"), else the raw value */
+fn money(body: str, path: str) -> own str {
+	match json_get(body, "${path}.formatted") {
+		some f => return f.dup(),
+		none => return s(body, path),
+	}
+}
+
+/* @text cut or padded to @width bytes (a table column) */
+fn pad(text: str, width: i64) -> own str {
+	if text.len() > width {
+		if width > 1 {
+			return "${text[0..width - 1]}~".dup();
+		}
+		return text[0..width];
+	}
+	let spaces = " ".repeat(width - text.len());
+	return "${text}${spaces}".dup();
+}
+
+/* "(staged: awaiting approval as ID)" or "" for a write's answer */
+fn staged_note(body: str) -> own str {
+	let id = s(body, "confirmation.id");
+
+	if id == "" {
+		return "".dup();
+	}
+	return "Proposed, not done yet: it waits for approval as ${id} (/venture-approve ${id})".dup();
+}
+
+/* ── entities ─────────────────────────────────────────────────────────── */
+
+/*
+ * org_now:
+ *
+ * The entity of @args as an id now: "" for the default, the number
+ * given, or a name looked up before.  none when a name must be looked
+ * up first (lookup_org()).
+ */
+fn org_now(args: str) -> own ?str {
+	let entity = entity_of(args);
+
+	if entity == "" || is_number(entity) {
+		return some entity;
+	}
+	return storage_get("entity:${entity.lower()}");
+}
+
+/*
+ * lookup_org:
+ *
+ * Asks VENTURE for the entity named in @args; the answer resumes
+ * @command with @args (resume_org() then, in on_http_response).  Returns
+ * what to say meanwhile.
+ */
+fn lookup_org(command: str, args: str) -> own str {
+	let entity = entity_of(args);
+	let name = uri_escape(entity);
+	let sent = get("/organization", "search=${name}&limit=50", "", "entity\n${command}\n${args}\n${entity}");
+
+	if sent != "" {
+		return sent;
+	}
+	return "Looking up the entity \"${entity}\"...".dup();
+}
+
+/*
+ * pick:
+ *
+ * From a list answer ({records: [...]}), the record named @name: the one
+ * whose @field is @name (any case), else the only one; "" with @why set
+ * when there is none or more than one.  The id as text.
+ */
+fn pick(body: str, field: str, name: str, what: str) -> own str {
+	let n = json_count(body, "records");
+	var found = "".dup();
+	var listed: [str] = [];
+
+	for i in 0..n {
+		let candidate = s(body, "records.${i}.${field}");
+		let id = s(body, "records.${i}.id");
+		if candidate.lower() == name.lower() {
+			return id;
+		}
+		if i == 0 {
+			found = id.dup();
+		}
+		listed.push("${id} ${candidate}".dup());
+	}
+	if n == 1 {
+		return found;
+	}
+	if n <= 0 {
+		storage_set("why", "No ${what} called \"${name}\"");
+		return "".dup();
+	}
+	let names = listed.join(", ");
+	storage_set("why", "\"${name}\" could be more than one ${what}: ${names}. Use the ID");
+	return "".dup();
+}
+
+/* why pick() found nothing */
+fn why() -> own str {
+	return storage_get("why") ?? "".dup();
+}
+
+/*
+ * resume_org:
+ *
+ * An entity lookup answered (@state from take()): the id remembered for
+ * the name; returns the command and its arguments to run again as
+ * "command\nargs", or "" with what went wrong shown.
+ */
+fn resume_org(state: str, status: str, body: str) -> own str {
+	let command = line(state, 1);
+	let args = line(state, 2);
+	let name = line(state, 3);
+	let p = problem(status, body);
+
+	if p != "" {
+		show("/${command}", p);
+		return "".dup();
+	}
+	let id = pick(body, "name", name, "entity");
+	if id == "" {
+		let w = why();
+		show("/${command}", "${w} (/venture-entities lists them)");
+		return "".dup();
+	}
+	storage_set("entity:${name.lower()}", id);
+	return "${command}\n${args}".dup();
+}
+
+/* ── records by ID or name ────────────────────────────────────────────── */
+
+/*
+ * find:
+ *
+ * A @type record given by ID or name (@field, searched with search=), as
+ * the next step @state: an ID asks GET /type/ID, a name GET
+ * /type?search=; handle the answer with found().
+ */
+fn find(type_name: str, given: str, org: str, state: str) -> own str {
+	if is_number(given) {
+		return get("/${type_name}/${given}", "", org, "one\n${state}");
+	}
+	let q = uri_escape(given);
+	return get("/${type_name}", "search=${q}&limit=20", org, "many\n${state}");
+}
+
+/*
+ * found:
+ *
+ * The answer to find() (@how "one" or "many"): the record's JSON, or ""
+ * with @why set.  For "many", the one named @given in @field.
+ */
+fn found(how: str, body: str, field: str, given: str, what: str) -> own str {
+	if how == "one" {
+		return body.dup();
+	}
+	let id = pick(body, field, given, what);
+	if id == "" {
+		return "".dup();
+	}
+	let n = json_count(body, "records");
+	for i in 0..n {
+		if s(body, "records.${i}.id") == id {
+			return json_get(body, "records.${i}") ?? "".dup();
+		}
+	}
+	return "".dup();
+}
+
+/* ── writing JSON, dates, polling ─────────────────────────────────────── */
+
+/* @text as a JSON string, quotes included */
+fn j(text: str) -> own str {
+	let a = text.replace("\\", "\\\\");
+	let b = a.replace("\"", "\\\"");
+	let c = b.replace("\n", "\\n");
+	let d = c.replace("\t", "\\t");
+	return "\"${d}\"".dup();
+}
+
+/* ", \"organization_id\": N" for a write to entity @org; "" for the default */
+fn org_member(org: str) -> own str {
+	if org == "" {
+		return "".dup();
+	}
+	return ", \"organization_id\": ${org}".dup();
+}
+
+/* today, YYYY-MM-DD (local) */
+fn today() -> own str {
+	let now = local_time();
+
+	return now[0..10];
+}
+
+/* now as an ISO date and time, YYYY-MM-DDTHH:MM:00 (local) */
+fn now_iso() -> own str {
+	let now = local_time();
+	let day = now[0..10];
+	let clock = now[11..16];
+
+	return "${day}T${clock}:00".dup();
+}
+
+/* the poll_minutes choice in seconds; 0 for never */
+fn poll_seconds() -> i64 {
+	let choice = opt("poll_minutes");
+
+	if choice == "every 5 minutes" {
+		return 300;
+	}
+	if choice == "every 15 minutes" {
+		return 900;
+	}
+	if choice == "every hour" {
+		return 3600;
+	}
+	return 0;
+}
+
+/*
+ * report_text:
+ *
+ * A report's answer ({title, period, metrics, columns, rows}) as text:
+ * the title and period, each metric as "label: value", then the rows as
+ * a table of its columns (money as formatted), at most @max_rows.
+ */
+fn report_text(body: str, max_rows: i64) -> own str {
+	var out: [str] = [];
+	let title = s(body, "title");
+	let period = s(body, "period.label");
+	let metrics = json_count(body, "metrics");
+	let columns = json_count(body, "columns");
+	let rows = json_count(body, "rows");
+
+	out.push("${title} (${period})".dup());
+	for i in 0..metrics {
+		let label = s(body, "metrics.${i}.label");
+		var value = s(body, "metrics.${i}.formatted");
+		if value == "" {
+			value = s(body, "metrics.${i}.value");
+		}
+		out.push("  ${label}: ${value}".dup());
+	}
+	if rows > 0 && columns > 0 {
+		out.push("".dup());
+		var head = "".dup();
+		for c in 0..columns {
+			let label = s(body, "columns.${c}.label");
+			let cell = pad(label, 18);
+			head = "${head}${cell} ".dup();
+		}
+		out.push(head.trim());
+		for r in 0..rows {
+			if r >= max_rows {
+				let more = rows - max_rows;
+				out.push("... and ${more} more".dup());
+				break;
+			}
+			var row = "".dup();
+			for c in 0..columns {
+				let key = s(body, "columns.${c}.key");
+				var value = s(body, "rows.${r}.${key}_formatted");
+				if value == "" {
+					value = s(body, "rows.${r}.${key}");
+				}
+				let cell = pad(value, 18);
+				row = "${row}${cell} ".dup();
+			}
+			out.push(row.trim());
+		}
+	}
+	return out.join("\n");
+}

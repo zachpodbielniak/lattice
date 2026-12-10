@@ -51,6 +51,7 @@ static const GEnumValue setting_type_values[] = {
 	{ LATTICE_PLUGIN_SETTING_TEXT, "LATTICE_PLUGIN_SETTING_TEXT", "text" },
 	{ LATTICE_PLUGIN_SETTING_CHOICE, "LATTICE_PLUGIN_SETTING_CHOICE", "choice" },
 	{ LATTICE_PLUGIN_SETTING_TOGGLE, "LATTICE_PLUGIN_SETTING_TOGGLE", "toggle" },
+	{ LATTICE_PLUGIN_SETTING_SECRET, "LATTICE_PLUGIN_SETTING_SECRET", "secret" },
 	{ 0, NULL, NULL }
 };
 
@@ -211,6 +212,8 @@ struct _LatticePlugin
 	gchar                *version;
 	gchar                *description;
 	gchar                *runtime_name;
+	gchar                *suite;      /* (nullable) the suite its shared settings belong to */
+	GStrv                 modules;    /* Tallow: extra modules (resolved paths) it imports */
 	gchar                *dir;        /* resolved (realpath) */
 	gchar                *entry_path; /* resolved, inside dir */
 	GStrv                 requested;
@@ -288,6 +291,8 @@ lattice_plugin_finalize(
 	g_free(self->version);
 	g_free(self->description);
 	g_free(self->runtime_name);
+	g_free(self->suite);
+	g_strfreev(self->modules);
 	g_free(self->dir);
 	g_free(self->entry_path);
 	g_strfreev(self->requested);
@@ -569,7 +574,7 @@ manifest_list(
 
 static const gchar * const manifest_keys[] = {
 	"id", "name", "version", "description", "runtime", "entry", "capabilities", "hooks", "files", "network",
-	"settings", NULL
+	"settings", "suite", "modules", NULL
 };
 
 /* ── settings ────────────────────────────────────────────────────────── */
@@ -585,6 +590,10 @@ typedef struct
 	gchar                    *def;          /* (nullable) the default value */
 	GStrv                     choices;      /* CHOICE: the values offered */
 	gboolean                  origin;       /* TEXT: the value is a site the plugin reaches */
+	gboolean                  shared;       /* stored once for the plugin's suite */
+	gchar                    *for_key;      /* SECRET: the origin setting whose site gets it */
+	gchar                    *header;       /* SECRET: the request header (Authorization) */
+	gchar                    *scheme;       /* SECRET: before the value in it ("Bearer"; "" none) */
 } PluginSetting;
 
 static void
@@ -599,11 +608,15 @@ plugin_setting_free(
 	g_free(s->placeholder);
 	g_free(s->def);
 	g_strfreev(s->choices);
+	g_free(s->for_key);
+	g_free(s->header);
+	g_free(s->scheme);
 	g_free(s);
 }
 
 static const gchar * const setting_keys[] = {
-	"key", "type", "label", "description", "placeholder", "default", "choices", "origin", NULL
+	"key", "type", "label", "description", "placeholder", "default", "choices", "origin", "shared", "for",
+	"header", "scheme", NULL
 };
 
 static PluginSetting *
@@ -667,6 +680,15 @@ check_value(
 			return FALSE;
 		}
 		break;
+	case LATTICE_PLUGIN_SETTING_SECRET:
+		/* the configuration only says whether one is saved */
+		if (*value != '\0' && strcmp(value, LATTICE_PLUGIN_SECRET_SAVED) != 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			            "%s is a secret: lattice_plugin_manager_set_secret_async() keeps it", s->key);
+			return FALSE;
+		}
+		break;
 	case LATTICE_PLUGIN_SETTING_CHOICE:
 		if (s->choices == NULL || !g_strv_contains((const gchar * const *)s->choices, value))
 		{
@@ -701,7 +723,8 @@ check_value(
 			if (origin == NULL)
 			{
 				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
-				            "%s must be a site as https://host (no path, no user name)", s->key);
+				            "%s must be a site as https://host, or http://localhost:port for one on this "
+				            "computer (no path, no user name)", s->key);
 				return FALSE;
 			}
 			if (normalized != NULL)
@@ -734,6 +757,80 @@ setting_string(
 		return TRUE;
 	g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: %s", where, local->message);
 	return FALSE;
+}
+
+/* a header name: letters, digits and dashes, not one that would change
+ * what the request is (its host, length, cookies, connection) */
+static gboolean
+header_name_ok(
+	const gchar *name
+){
+	static const gchar * const refused[] = {
+		"host", "content-length", "content-type", "transfer-encoding", "connection", "cookie", "upgrade",
+		"proxy-authorization", "te", "trailer", "expect", NULL
+	};
+	g_autofree gchar *lower = NULL;
+	const gchar *p;
+
+	if (name == NULL || *name == '\0' || strlen(name) > 64)
+		return FALSE;
+	for (p = name; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-')
+			return FALSE;
+	lower = g_ascii_strdown(name, -1);
+	return !g_strv_contains(refused, lower);
+}
+
+/*
+ * setting_secret_ok:
+ *
+ * A secret setting's own members: `for` (required: an origin setting's
+ * key, checked once every setting is read), `header` (Authorization by
+ * default) and `scheme` (Bearer by default; "" sends the value alone);
+ * no default and no choices.  Other types may not have them.
+ */
+static gboolean
+setting_secret_ok(
+	PluginSetting  *s,
+	const gchar    *where,
+	GError        **error
+){
+	const gchar *p;
+
+	if (s->type != LATTICE_PLUGIN_SETTING_SECRET)
+	{
+		if (s->for_key != NULL || s->header != NULL || s->scheme != NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: for, header and scheme belong to a secret", where);
+			return FALSE;
+		}
+		return TRUE;
+	}
+	if (s->for_key == NULL || s->def != NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		            "manifest: settings: %s: a secret needs for: (its site's setting) and has no default", where);
+		return FALSE;
+	}
+	if (s->header == NULL)
+		s->header = g_strdup("Authorization");
+	if (s->scheme == NULL)
+		s->scheme = g_strdup("Bearer");
+	if (!header_name_ok(s->header))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: header \"%s\" cannot be used",
+		            where, s->header);
+		return FALSE;
+	}
+	for (p = s->scheme; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-')
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: scheme is letters, digits and dashes", where);
+			return FALSE;
+		}
+	return TRUE;
 }
 
 /*
@@ -779,6 +876,7 @@ manifest_settings(
 		PluginSetting *s;
 		g_autofree gchar *type = NULL;
 		g_autofree gchar *origin = NULL;
+		g_autofree gchar *shared = NULL;
 		g_autofree gchar *where = g_strdup_printf("entry %u", i + 1);
 		g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func(g_free);
 		guint k;
@@ -824,6 +922,10 @@ manifest_settings(
 		    !setting_string(entry, "placeholder", FALSE, 256, &s->placeholder, where, error) ||
 		    !setting_string(entry, "default", FALSE, LATTICE_PLUGIN_SETTING_MAX_BYTES, &s->def, where, error) ||
 		    !setting_string(entry, "origin", FALSE, 8, &origin, where, error) ||
+		    !setting_string(entry, "shared", FALSE, 8, &shared, where, error) ||
+		    !setting_string(entry, "for", FALSE, 32, &s->for_key, where, error) ||
+		    !setting_string(entry, "header", FALSE, 64, &s->header, where, error) ||
+		    !setting_string(entry, "scheme", FALSE, 32, &s->scheme, where, error) ||
 		    !manifest_list(entry, "choices", choices, error))
 			return FALSE;
 		if (strcmp(type, "text") == 0)
@@ -832,12 +934,23 @@ manifest_settings(
 			s->type = LATTICE_PLUGIN_SETTING_CHOICE;
 		else if (strcmp(type, "toggle") == 0)
 			s->type = LATTICE_PLUGIN_SETTING_TOGGLE;
+		else if (strcmp(type, "secret") == 0)
+			s->type = LATTICE_PLUGIN_SETTING_SECRET;
 		else
 		{
 			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
-			            "manifest: settings: %s: type \"%s\" (text, choice or toggle)", where, type);
+			            "manifest: settings: %s: type \"%s\" (text, choice, toggle or secret)", where, type);
 			return FALSE;
 		}
+		if (shared != NULL && strcmp(shared, "true") != 0 && strcmp(shared, "false") != 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: shared is true or false",
+			            where);
+			return FALSE;
+		}
+		s->shared = g_strcmp0(shared, "true") == 0;
+		if (!setting_secret_ok(s, where, error))
+			return FALSE;
 		if (origin != NULL && strcmp(origin, "true") != 0 && strcmp(origin, "false") != 0)
 		{
 			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: settings: %s: origin is true or false",
@@ -1190,17 +1303,155 @@ lattice_plugin_origin_from_url(
 	if (url == NULL || strlen(url) > 2048)
 		return NULL;
 	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
-	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_host(uri) == NULL ||
-	    *g_uri_get_host(uri) == '\0' || g_uri_get_userinfo(uri) != NULL)
+	if (uri == NULL || g_uri_get_host(uri) == NULL || *g_uri_get_host(uri) == '\0' ||
+	    g_uri_get_userinfo(uri) != NULL)
+		return NULL;
+	host = g_ascii_strdown(g_uri_get_host(uri), -1);
+	/* https anywhere; plain http only to this computer (a local server:
+	 * nothing it is sent crosses a network) */
+	if (g_strcmp0(g_uri_get_scheme(uri), "http") == 0)
+	{
+		if (!lattice_plugin_host_is_loopback(host))
+			return NULL;
+	}
+	else if (g_strcmp0(g_uri_get_scheme(uri), "https") != 0)
 		return NULL;
 	path = g_uri_get_path(uri);
 	if (bare && ((path != NULL && *path != '\0' && strcmp(path, "/") != 0) || g_uri_get_query(uri) != NULL ||
 	             g_uri_get_fragment(uri) != NULL))
 		return NULL;
-	host = g_ascii_strdown(g_uri_get_host(uri), -1);
+	if (g_strcmp0(g_uri_get_scheme(uri), "http") == 0)
+		return g_uri_get_port(uri) > 0 && g_uri_get_port(uri) != 80
+		       ? g_strdup_printf("http://%s:%d", host, g_uri_get_port(uri))
+		       : g_strdup_printf("http://%s", host);
 	if (g_uri_get_port(uri) > 0 && g_uri_get_port(uri) != 443)
 		return g_strdup_printf("https://%s:%d", host, g_uri_get_port(uri));
 	return g_strdup_printf("https://%s", host);
+}
+
+/*
+ * settings_links_ok:
+ *
+ * What the settings say about each other and the suite: a shared setting
+ * needs the plugin's suite:; a secret is `for` an origin setting of the
+ * same plugin, shared exactly when that one is (so one token goes with
+ * one site, for one plugin or for the whole suite).
+ */
+static gboolean
+settings_links_ok(
+	LatticePlugin  *self,
+	GError        **error
+){
+	guint i;
+
+	for (i = 0; i < self->settings->len; i++)
+	{
+		PluginSetting *s = g_ptr_array_index(self->settings, i);
+		PluginSetting *site;
+
+		if (s->shared && self->suite == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: shared needs the manifest's suite:", s->key);
+			return FALSE;
+		}
+		if (s->type != LATTICE_PLUGIN_SETTING_SECRET)
+			continue;
+		site = find_setting(self, s->for_key);
+		if (site == NULL || !site->origin || site->shared != s->shared)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: for: must name an origin setting, shared like it", s->key);
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/*
+ * lattice_plugin_host_is_loopback:
+ *
+ * Whether @host (lower case, as GUri gives it) is this computer: localhost
+ * (or a name under .localhost), 127.0.0.0/8 or ::1.  Only these may be
+ * reached over plain http.
+ */
+gboolean
+lattice_plugin_host_is_loopback(
+	const gchar *host
+){
+	g_autoptr(GInetAddress) address = NULL;
+
+	if (host == NULL)
+		return FALSE;
+	if (strcmp(host, "localhost") == 0 || g_str_has_suffix(host, ".localhost"))
+		return TRUE;
+	address = g_inet_address_new_from_string(host);
+	return address != NULL && g_inet_address_get_is_loopback(address);
+}
+
+/*
+ * manifest_modules:
+ *
+ * The manifest's modules: (Tallow only): at most 8 `.tlw` files a plugin
+ * imports beside its entry, as `import NAME;` (the file's name without
+ * `.tlw`: [a-z_][a-z0-9_]*, never `lattice`).  Each path is relative to
+ * the folder the plugin's directory is in (where a suite keeps its shared
+ * library: "venture-lib/venture.tlw"), must stay inside it (no `..`, no
+ * absolute path, symlinks resolved) and exist.
+ */
+static gboolean
+manifest_modules(
+	LatticePlugin  *self,
+	YamlMapping    *map,
+	const gchar    *real_dir,
+	GError        **error
+){
+	g_autoptr(GPtrArray) list = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) resolved = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *parent = g_path_get_dirname(real_dir);
+	guint i;
+
+	if (!manifest_list(map, "modules", list, error))
+		return FALSE;
+	if (list->len > 0 && strcmp(self->runtime_name, "tallow") != 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: modules: are Tallow's");
+		return FALSE;
+	}
+	if (list->len > 8)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: at most 8 modules");
+		return FALSE;
+	}
+	for (i = 0; i < list->len; i++)
+	{
+		const gchar *path = g_ptr_array_index(list, i);
+		g_autofree gchar *base = g_path_get_basename(path);
+		g_autoptr(GError) local = NULL;
+		gchar *full;
+		const gchar *p;
+		gboolean name_ok = g_str_has_suffix(base, ".tlw") && strlen(base) > 4 &&
+		                   (g_ascii_islower(base[0]) || base[0] == '_');
+
+		for (p = base; name_ok && p < base + strlen(base) - 4; p++)
+			name_ok = g_ascii_islower(*p) || g_ascii_isdigit(*p) || *p == '_';
+		if (!name_ok || strcmp(base, "lattice.tlw") == 0)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: modules: \"%s\" must be NAME.tlw with NAME [a-z_][a-z0-9_]* (not lattice)", path);
+			return FALSE;
+		}
+		full = lattice_path_resolve_inside(parent, path, &local);
+		if (full == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: modules: %s", local->message);
+			return FALSE;
+		}
+		g_ptr_array_add(resolved, full);
+	}
+	g_ptr_array_add(resolved, NULL);
+	self->modules = (GStrv)g_ptr_array_free(g_steal_pointer(&resolved), FALSE);
+	return TRUE;
 }
 
 /*
@@ -1243,6 +1494,15 @@ parse_manifest(
 	    !manifest_string(map, "runtime", TRUE, 16, &self->runtime_name, error) ||
 	    !manifest_string(map, "entry", TRUE, 255, &entry, error))
 		return FALSE;
+	/* a suite: plugins that share settings (one server, one token) */
+	if (!manifest_string(map, "suite", FALSE, 32, &self->suite, error))
+		return FALSE;
+	if (self->suite != NULL && (!lattice_plugin_validate_id(self->suite, NULL) || strcmp(self->suite, self->id) == 0))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		            "manifest: suite \"%s\" must look like a plugin id and differ from this plugin's", self->suite);
+		return FALSE;
+	}
 	if (self->name == NULL)
 		self->name = g_strdup(self->id);
 	if (self->version == NULL)
@@ -1273,6 +1533,8 @@ parse_manifest(
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: entry \"%s\" is not a file", entry);
 		return FALSE;
 	}
+	if (!manifest_modules(self, map, real_dir, error))
+		return FALSE;
 
 	/* requested capabilities: known names only, no duplicates */
 	caps = g_ptr_array_new_with_free_func(g_free);
@@ -1304,7 +1566,7 @@ parse_manifest(
 	/* scoped capabilities: what they reach is declared, and declared
 	 * only with the capability */
 	if (!manifest_files(self, map, error) || !manifest_network(self, map, error) ||
-	    !manifest_settings(self, map, error))
+	    !manifest_settings(self, map, error) || !settings_links_ok(self, error))
 		return FALSE;
 	if (g_strv_contains((const gchar * const *)self->requested, "files") != (self->file_scopes->len > 0))
 	{
@@ -1900,6 +2162,128 @@ lattice_plugin_get_setting_is_origin(
 	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), FALSE);
 	s = find_setting(self, key);
 	return s != NULL && s->origin;
+}
+
+/**
+ * lattice_plugin_get_suite:
+ * @self: a #LatticePlugin
+ *
+ * The suite the manifest names: plugins that share their `shared`
+ * settings (one server address, one token), stored once under the
+ * suite's name in plugins.settings.
+ *
+ * Returns: (transfer none) (nullable): the suite, or %NULL
+ */
+const gchar *
+lattice_plugin_get_suite(
+	LatticePlugin *self
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	return self->suite;
+}
+
+/**
+ * lattice_plugin_get_setting_shared:
+ * @self: a #LatticePlugin
+ * @key: a setting key
+ *
+ * Returns: whether @key is shared by the plugin's suite (set once for
+ *   all of its plugins)
+ */
+gboolean
+lattice_plugin_get_setting_shared(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), FALSE);
+	s = find_setting(self, key);
+	return s != NULL && s->shared;
+}
+
+/*
+ * lattice_plugin_get_secret_owner_internal:
+ *
+ * Where @key's secret is kept: "suite:<suite>" for a shared one, else
+ * "plugin:<id>" (the secret store's name is that, ":" and the key).
+ */
+gchar *
+lattice_plugin_get_secret_owner_internal(
+	LatticePlugin *self,
+	const gchar   *key
+){
+	PluginSetting *s = find_setting(self, key);
+
+	if (s == NULL || s->type != LATTICE_PLUGIN_SETTING_SECRET)
+		return NULL;
+	return s->shared ? g_strdup_printf("suite:%s", self->suite) : g_strdup_printf("plugin:%s", self->id);
+}
+
+/* the secret settings that are `for` the origin setting @origin_key */
+gchar **
+lattice_plugin_get_secrets_for_internal(
+	LatticePlugin *self,
+	const gchar   *origin_key
+){
+	GStrvBuilder *builder = g_strv_builder_new();
+	gchar **out;
+	guint i;
+
+	for (i = 0; self->settings != NULL && i < self->settings->len; i++)
+	{
+		PluginSetting *s = g_ptr_array_index(self->settings, i);
+
+		if (s->type == LATTICE_PLUGIN_SETTING_SECRET && g_strcmp0(s->for_key, origin_key) == 0)
+			g_strv_builder_add(builder, s->key);
+	}
+	out = g_strv_builder_end(builder);
+	g_strv_builder_unref(builder);
+	return out;
+}
+
+/* the modules: the Tallow runtime adds (resolved paths) */
+const gchar * const *
+lattice_plugin_get_modules_internal(
+	LatticePlugin *self
+){
+	return (const gchar * const *)self->modules;
+}
+
+/*
+ * lattice_plugin_secret_for_url_internal:
+ *
+ * The secret setting that goes with a request to @url: the first whose
+ * `for` origin setting holds @url's origin now (and is saved).  @header
+ * and @scheme get its header and scheme.  NULL when none does: the
+ * request goes without.
+ */
+const gchar *
+lattice_plugin_secret_for_url_internal(
+	LatticePlugin  *self,
+	const gchar    *url,
+	const gchar   **header,
+	const gchar   **scheme
+){
+	g_autofree gchar *origin = lattice_plugin_origin_from_url(url, FALSE);
+	guint i;
+
+	for (i = 0; origin != NULL && self->settings != NULL && i < self->settings->len; i++)
+	{
+		PluginSetting *s = g_ptr_array_index(self->settings, i);
+		const gchar *site;
+
+		if (s->type != LATTICE_PLUGIN_SETTING_SECRET ||
+		    g_strcmp0(lattice_plugin_get_setting(self, s->key), LATTICE_PLUGIN_SECRET_SAVED) != 0)
+			continue;
+		site = lattice_plugin_get_setting(self, s->for_key);
+		if (site == NULL || g_strcmp0(site, origin) != 0)
+			continue;
+		*header = s->header;
+		*scheme = s->scheme;
+		return s->key;
+	}
+	return NULL;
 }
 
 /**

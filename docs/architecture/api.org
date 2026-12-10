@@ -180,7 +180,7 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 
 =LatticeSyncState= (=SIGNED_OUT=, =OFFLINE=, =CONNECTING=, =SYNCING=, =ONLINE=; append-only) and =lattice_sync_state_get_label(state)= ("Offline", "Online", …) for status lines.
 
-Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), emitted for plugin messages, which the app then sends from the account that has the room (=lattice_account_send_text()=); =plugin-notification= (=plugin_id=, =title=, =body=). Both are re-emitted from the plugin manager after the plugin's call returned. =rooms-changed= (no arguments): =lattice_app_get_rooms()= returns a different list now (demo, sign-in or out, another active account).
+Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), emitted for plugin messages, which the app then sends from the account that has the room (=lattice_account_send_text()=); =plugin-notification= (=plugin_id=, =title=, =body=); =plugin-show= (=plugin_id=, =title=, =text=: a plugin's answer to read, not emitted behind a closed app lock). All are re-emitted from the plugin manager after the plugin's call returned. =rooms-changed= (no arguments): =lattice_app_get_rooms()= returns a different list now (demo, sign-in or out, another active account).
 
 * lattice-config-schema.h — the option schema
 
@@ -362,6 +362,9 @@ Final =GObject=, made by the manager (or =lattice_plugin_new_from_dir()= alone, 
 | =lattice_plugin_has_capability(self, capability)= / =lattice_plugin_has_hook(self, hook)= | |
 | =lattice_plugin_hook_to_string(hook)= / =lattice_plugin_hook_from_string(name, hook)= / =lattice_plugin_hook_get_function(hook)= | manifest names (=before_send=) and functions (=on_before_send=) |
 | =lattice_plugin_capability_is_known(capability)= | |
+| =lattice_plugin_get_suite(self)= / =lattice_plugin_get_setting_shared(self, key)= | the suite (transfer none, nullable) and whether a setting is the suite's (set once for all its plugins) |
+
+=LatticePluginSettingType= adds =SECRET= (append-only): a credential kept in the secret store, never in the configuration (which holds =LATTICE_PLUGIN_SECRET_SAVED=, ="saved"=), never given to the plugin, sent by lattice as a header to its =for= setting's site only; at most =LATTICE_PLUGIN_SECRET_MAX_BYTES= (4096).
 
 * lattice-plugin-runtime.h — LatticePluginRuntime
 
@@ -385,7 +388,7 @@ Final =GObject= implementing =LatticePluginRuntime=. =lattice_suet_runtime_new(m
 
 * lattice-plugin-manager.h — LatticePluginManager
 
-Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =plugin-failed= (=LatticePlugin=). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
+Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =show= (=plugin_id=, =title=, =text=: a command's answer of several lines, =lattice.show()=), =plugin-failed= (=LatticePlugin=). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
 
 | Function | Notes |
 |----------+-------|
@@ -401,6 +404,7 @@ Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =noti
 | =lattice_plugin_manager_run_before_send(self, room_id, text, out_text, veto_reason)= | =FALSE= when vetoed; outs transfer full, nullable |
 | =lattice_plugin_manager_is_command(self, line)= / =_run_command(self, room_id, line, output, error)= | =LATTICE_ERROR_NOT_FOUND= for an unknown command |
 | =lattice_plugin_manager_list_commands(self)= / =_get_command_description(self, name)= | sorted strv (transfer full) / transfer none |
+| =lattice_plugin_manager_set_secret_async(self, plugin_id, key, value, cancellable, callback, user_data)= / =_finish()= | a secret setting kept in the secret store (=value= =NULL= forgets it), bound to its =for= setting's site; the configuration notes it is saved; the caller saves the configuration |
 
 * lattice-sticker.h — LatticeSticker
 

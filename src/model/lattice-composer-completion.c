@@ -662,6 +662,27 @@ rank(
 	return -1;
 }
 
+/* a command that matched what was typed fuzzily, and how well */
+typedef struct
+{
+	guint index;
+	gint  score;
+} CommandMatch;
+
+/* best first; equal scores keep the commands' order */
+static gint
+compare_command_match(
+	gconstpointer a,
+	gconstpointer b
+){
+	const CommandMatch *x = a;
+	const CommandMatch *y = b;
+
+	if (x->score != y->score)
+		return x->score > y->score ? -1 : 1;
+	return x->index < y->index ? -1 : (x->index > y->index ? 1 : 0);
+}
+
 static void
 add_ranked(
 	GPtrArray             *buckets[3],
@@ -818,16 +839,38 @@ lattice_composer_completion_complete(
 
 	if (kind == LATTICE_COMPLETION_KIND_COMMAND)
 	{
+		g_autoptr(GArray) fuzzy = g_array_new(FALSE, FALSE, sizeof(CommandMatch));
+		guint n_desc = g_strv_length(self->descriptions);
+
+		/* the names that start with what was typed first, in their order;
+		 * then the fuzzy ones, best first: /tick finds /venture-tickets */
 		for (i = 0; self->commands[i] != NULL; i++)
 		{
-			g_autofree gchar *rep = NULL;
-			const gchar *desc;
+			const gchar *desc = (i < n_desc) ? self->descriptions[i] : NULL;
+			gint score = 0;
 
-			if (!g_str_has_prefix(self->commands[i], query))
-				continue;
-			rep = g_strconcat("/", self->commands[i], NULL);
-			desc = (i < g_strv_length(self->descriptions)) ? self->descriptions[i] : NULL;
-			g_ptr_array_add(buckets[0], lattice_completion_item_new(kind, rep, desc, rep));
+			if (g_str_has_prefix(self->commands[i], query))
+			{
+				g_autofree gchar *rep = g_strconcat("/", self->commands[i], NULL);
+
+				g_ptr_array_add(buckets[0], lattice_completion_item_new(kind, rep, desc, rep));
+			}
+			else if (*query != '\0' && lattice_fuzzy_match(query, self->commands[i], &score, NULL))
+			{
+				CommandMatch m = { i, score };
+
+				g_array_append_val(fuzzy, m);
+			}
+		}
+		g_array_sort(fuzzy, compare_command_match);
+		for (i = 0; i < fuzzy->len; i++)
+		{
+			const CommandMatch *m = &g_array_index(fuzzy, CommandMatch, i);
+			g_autofree gchar *rep = g_strconcat("/", self->commands[m->index], NULL);
+
+			g_ptr_array_add(buckets[1], lattice_completion_item_new(kind, rep, m->index < n_desc
+			                                                                    ? self->descriptions[m->index] : NULL,
+			                                                        rep));
 		}
 	}
 	else if (kind == LATTICE_COMPLETION_KIND_MENTION && self->members != NULL)

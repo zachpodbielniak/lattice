@@ -1,0 +1,125 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-inbox: what VENTURE told you
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-inbox        the unread notifications (mentions, watched
+ *                         records, sweeps): GET /inbox
+ *   /venture-inbox-read   marks them all read (POST /inbox/read)
+ *
+ * Every few minutes (the poll setting) new ones become lattice
+ * notifications; the first look only notes what is there.  VENTURE
+ * keeps an inbox for a person: a token minted for no user has none.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-inbox", "What VENTURE told you (unread)");
+	register_command("venture-inbox-read", "Mark VENTURE's inbox read");
+	let every = V.poll_seconds();
+	if every > 0 {
+		set_timer("poll", every, true);
+	}
+}
+
+fn on_command(ev: Event) -> own ?str {
+	var sent = "".dup();
+
+	if ev.command == "venture-inbox-read" {
+		sent = V.post("/inbox/read", "{\"all\": true}", false, "read");
+	} else {
+		sent = V.get("/inbox", "limit=30", "", "list");
+	}
+	if sent != "" {
+		return some sent;
+	}
+	return some "Asking VENTURE...".dup();
+}
+
+fn on_timer(ev: Event) -> own ?str {
+	if V.api_root() != "" {
+		V.get("/inbox", "limit=20", "", "poll");
+	}
+	return none;
+}
+
+/* one notification as a line */
+fn item(body: str, i: i64) -> own str {
+	let when = V.s(body, "notifications.${i}.occurred_at");
+	let title = V.s(body, "notifications.${i}.title");
+	let target = V.s(body, "notifications.${i}.target_label");
+	var on = "".dup();
+
+	if target != "" {
+		on = " (${target})".dup();
+	}
+	return "${when}  ${title}${on}".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "read" {
+		if p != "" {
+			show("VENTURE inbox", p);
+		} else {
+			show("VENTURE inbox", "Marked read.".dup());
+		}
+		return none;
+	}
+	if kind == "list" {
+		if p != "" {
+			if ev.args == "404" {
+				show("VENTURE inbox", "This token belongs to no person, so it has no inbox (mint one for your account).".dup());
+			} else {
+				show("VENTURE inbox", p);
+			}
+			return none;
+		}
+		var out: [str] = [];
+		let unread = V.s(ev.body, "unread");
+		let n = json_count(ev.body, "notifications");
+		for i in 0..n {
+			out.push(item(ev.body, i));
+			let text = V.s(ev.body, "notifications.${i}.body");
+			if text != "" {
+				out.push("    ${text}".dup());
+			}
+		}
+		if n <= 0 {
+			out.push("Nothing unread.".dup());
+		}
+		show("VENTURE inbox (${unread} unread)", out.join("\n"));
+		return none;
+	}
+	if kind == "poll" && p == "" {
+		/* the ones newer than the last seen; the first look only takes note */
+		let first = storage_get("last") == none;
+		var last: i64 = -1;
+		match storage_get("last") {
+			some t => {
+				last = t.parse_i64() ?? -1;
+			}
+			none => {}
+		}
+		var newest = last;
+		let n = json_count(ev.body, "notifications");
+		for i in 0..n {
+			let id = V.s(ev.body, "notifications.${i}.id").parse_i64() ?? -1;
+			if id > newest {
+				newest = id;
+			}
+			if !first && id > last {
+				let title = V.s(ev.body, "notifications.${i}.title");
+				let text = V.s(ev.body, "notifications.${i}.body");
+				notify("VENTURE: ${title}", text);
+			}
+		}
+		storage_set("last", "${newest}");
+	}
+	return none;
+}

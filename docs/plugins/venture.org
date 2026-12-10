@@ -1,0 +1,96 @@
+#+title: The VENTURE plugins
+#+description: Thirteen Tallow plugins that bring a VENTURE server (ERP and CRM) into the chat: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest
+#+authors: Zach Podbielniak
+#+categories: lattice plugins venture
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 1.0.0
+
+* What they are
+
+VENTURE is an ERP and CRM in one, for one person (or a small team) running several ventures. The =venture-*= plugins, shipped with lattice in =data/plugins/builtin/= and off until you turn them on, talk to its REST API (=/api/v1=) from the chat: every command is =/venture-...=, the answers show in a dialog (GTK) or the reader (terminal), and writes are proposed for approval unless you switch that off.
+
+They are one /suite/ (=suite: venture=): the server's address, its API token, the default entity and venture and the approval switch are set once, on any of them, and every one has them. They share one Tallow library, =venture-lib/venture.tlw= (=modules:=), for requests, entities and formatting.
+
+* Setting up
+
+1. Preferences > Plugins (or =/plugins= in the terminal): open any venture plugin's settings.
+2. *VENTURE server*: =https://venture.example=, or =http://127.0.0.1:8747= for one on this computer (plain http is allowed to this computer only).
+3. *API token*: a VENTURE token (=vk_...=, minted at =/account/tokens= on the server). It goes to lattice's secret store, not the configuration, and lattice sends it, as =Authorization: Bearer ...=, to that server only; the plugins never see it. Change the server and the token is not sent to the new one: save it again.
+4. Optionally *Default entity* (by ID or name), *Default venture* (for sales) and *Propose changes for approval* (on by default).
+5. Turn on the plugins you want; each asks for its own permissions (the server, its storage, and for some notifications or posting to a room).
+6. =/venture-status= checks it all: the server's version and who the token is.
+
+* Commands
+
+| Plugin | Command | What it does | VENTURE route |
+|--------+---------+--------------+---------------|
+| venture-core | =/venture-status= | the server's version, database, staged writes; who the token is and its entities | =GET /health=, =GET /whoami= |
+| | =/venture-help= | every venture command | |
+| venture-entities | =/venture-entities= | the entities the token reaches: ID, name, the token's default and yours marked | =GET /organization= |
+| venture-capture | =/venture-expense AMOUNT [CUR] WHAT [vendor:NAME]= | records an expense, dated today | =POST /expense= |
+| | =/venture-sale AMOUNT [CUR] WHAT [venture:NAME] [buyer:NAME]= | records a sale for a venture (by ID or name; else the default venture) | =GET /venture=, =POST /sale= |
+| venture-approvals | =/venture-approvals= | the writes waiting for approval | =GET /confirmations= |
+| | =/venture-approve ID=, =/venture-reject ID [reason]= | decides one | =POST /confirmations/ID/approve= or =reject= |
+| venture-invoice | =/venture-invoice NUMBER\vert{}ID= | an invoice: status, dates, customer, what is still open on it | =GET /invoice=, =GET /reports/open_invoices= |
+| | =/venture-owes CUSTOMER= | a customer's statement (company by ID or name) | =GET /company=, =GET /reports/customer_statement= |
+| | =/venture-remind NUMBER\vert{}ID= | a reminder to the customer, today | =POST /invoice/ID/actions/remind= |
+| venture-crm | =/venture-who NAME\vert{}EMAIL\vert{}ID= | a contact (or, when none matches, a company) | =GET /contact=, =GET /company= |
+| | =/venture-deal NAME\vert{}ID= | a deal: stage, value, probability, expected close | =GET /deal= |
+| | =/venture-logcall CONTACT \vert{} subject [\vert{} minutes [\vert{} outcome]]= | logs a call on a contact (outcome: reached, voicemail, no_answer, callback, missed) | =POST /contact/ID/actions/log_call= |
+| venture-ticket | =/venture-ticket ID= | a ticket | =GET /ticket/ID= |
+| | =/venture-ticket-new Title [\vert{} description]= | opens one | =POST /ticket= |
+| | =/venture-tickets= | the open tickets (not done or cancelled) | =GET /ticket?status__not_in=done,cancelled= |
+| venture-report | =/venture-pnl [PERIOD]= | profit and loss | =GET /reports/pnl= |
+| | =/venture-mrr= | MRR, ARR, customers, ARPA | =GET /reports/mrr= |
+| | =/venture-cash [PERIOD]= | balances by account and currency | =GET /reports/account_balances= |
+| | =/venture-report NAME [PERIOD]= | any report by name | =GET /reports/NAME= |
+| venture-agenda | =/venture-agenda [today\vert{}week]= | the calendar over every dated record | =GET /calendar= |
+| venture-inbox | =/venture-inbox=, =/venture-inbox-read= | what VENTURE told you; marks it read | =GET /inbox=, =POST /inbox/read= |
+| venture-alerts | =/venture-alerts= | the latest market and deal alert hits | =GET /market/alerts= |
+| venture-factory | =/venture-factory=, =/venture-release ID= | what to do next; a release's readiness | =GET /factory/actions=, =GET /releases/ID/readiness= |
+| venture-digest | =/venture-digest= | overdue invoices, open tickets, approvals waiting, balances, today's calendar | five requests, one after another |
+
+PERIOD is VENTURE's: =today=, =this_week=, =this_month= (the default), =last_month=, =this_quarter=, =this_year=, =ytd=, =last_30_days=, =2026-01-01..2026-03-31=. Typing =/tick=, =/vinv= or any part of a name finds the command: slash commands complete fuzzily.
+
+* Entities and records: by ID or by name
+
+VENTURE keeps every record in an /entity/ (an organization: a business, a household). A command acts on:
+
+- =@ID= or =@name= anywhere in it: =/venture-pnl last_month @3=, =/venture-tickets @Copper_Kettle= (an underscore for a space);
+- else the *Default entity* setting (ID or name);
+- else the token's own default entity.
+
+A name is looked up once (=GET /organization?search=NAME=) and remembered: an exact name (any case) wins, else the only match; when several match, the command says which, with their IDs. =/venture-entities= lists them all.
+
+Records are given the same way: an invoice by number or ID, a customer, contact, deal or venture by name or ID (=search== on the server, an exact name first), a ticket or release by ID (VENTURE gives them no number).
+
+* Writes and approval
+
+Expenses, sales, calls, tickets and reminders are proposed (=?stage=1=) while *Propose changes for approval* is on: VENTURE answers with a confirmation ID and nothing is done until it is approved, with =/venture-approve ID= or on the server. The plugins say so ("Proposed, not done yet: it waits for approval as ..."), never "done". Switch it off and they are recorded at once. Approving and rejecting are never themselves proposed.
+
+* In the background
+
+| Plugin | Setting | What it does |
+|--------+---------+--------------|
+| venture-approvals | Check for new approvals (5, 15 minutes, an hour, never) | a notification for each new write waiting |
+| venture-inbox | Check the inbox | a notification for each new inbox item |
+| venture-alerts | Check for alert hits; Post hits to a room | each new hit as a notification, or a message to the room (sent as you) |
+| venture-digest | Send it at (HH:MM); Post it to a room | the digest once a day at that time, shown or posted, and a notification |
+
+The first look of each only notes what is there; later ones report what is new. They use the default entity.
+
+* Security
+
+- The token is a =secret= setting: in the secret store, never in =config.yaml=, never readable by the plugins (=lattice.setting("token")= reads only ="saved"=), sent only to the server it was saved for, as a header lattice adds itself. Plain http is allowed only to this computer.
+- Each plugin is approved on its own: its permissions and the server it may reach. Posting to a room (alerts, digest) is the =send_messages= permission.
+- Every request has a 64 KiB answer limit and the plugins' step and memory budgets; the plugins run in the Tallow sandbox (no files, processes or network of their own).
+- What VENTURE refuses is said as VENTURE says it ("VENTURE said (422): ..."); a 401 says to check the token.
+
+* Writing more
+
+A venture plugin is a directory in =data/plugins/builtin/= with a =plugin.yaml= (=suite: venture=, =modules: ["venture-lib/venture.tlw"]=, the shared settings block) and a =main.tlw= that =import venture as V;=. The library's helpers: =V.get= / =V.post= (a request whose answer comes back to =on_http_response= with what it was for), =V.org_now= / =V.lookup_org= / =V.resume_org= (entities), =V.find= / =V.found= (records by ID or name), =V.problem= (an error in words), =V.money=, =V.pad=, =V.report_text=, =V.j= (a JSON string). See [[file:index.org][plugins]] for the manifest and the host API.
+
+* Testing
+
+=tests/test-venture-plugins.c= runs the whole suite against a mock VENTURE on 127.0.0.1: the token as a Bearer header and never in the configuration, entities by ID and by name (looked up once; a name two entities share), records by ID or name, every command's request and answer, approval on and off, polling, and the token never going to another server.

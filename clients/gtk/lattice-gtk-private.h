@@ -1240,6 +1240,14 @@ lattice_gtk_player_open_external(
 	const gchar       *filename
 );
 
+/* lattice-gtk-keys.c */
+void
+lattice_gtk_show_text(
+	LatticeGtkBackend *self,
+	const gchar       *title,
+	const gchar       *text
+);
+
 /* lattice-gtk-cursor.c */
 LatticeGtkChat *
 lattice_gtk_cursor_pane(

@@ -234,6 +234,24 @@ lattice_plugin_manager_reload(
 	LatticePluginManager *self
 );
 
+void
+lattice_plugin_manager_set_secret_async(
+	LatticePluginManager *self,
+	const gchar          *plugin_id,
+	const gchar          *key,
+	const gchar          *value,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+);
+
+gboolean
+lattice_plugin_manager_set_secret_finish(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_PLUGIN_MANAGER_H */

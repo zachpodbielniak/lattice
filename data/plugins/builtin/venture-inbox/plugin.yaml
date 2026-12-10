@@ -1,0 +1,64 @@
+# venture-inbox - What VENTURE told you (mentions, watched records): /venture-inbox, /venture-inbox-read; a notification for new ones.
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# One of the venture suite (suite: venture): the server, its API token
+# and the defaults are shared settings, set once for every venture
+# plugin.  The token is kept in lattice's secret store and sent by
+# lattice only to that server; this plugin never sees it.  Its shared
+# code is ../venture-lib/venture.tlw.
+id: "venture-inbox"
+name: "VENTURE inbox"
+version: "1.0.0"
+description: "What VENTURE told you (mentions, watched records): /venture-inbox, /venture-inbox-read; a notification for new ones."
+runtime: "tallow"
+entry: "main.tlw"
+suite: "venture"
+modules:
+  - "venture-lib/venture.tlw"
+capabilities:
+  - "commands"
+  - "network"
+  - "storage"
+  - "notify"
+hooks:
+  - "command"
+  - "http_response"
+  - "timer"
+settings:
+  - key: "server"
+    type: "text"
+    label: "VENTURE server"
+    description: "The server's address: https://venture.example, or http://127.0.0.1:8747 for one on this computer. Shared by every venture plugin."
+    placeholder: "http://127.0.0.1:8747"
+    origin: true
+    shared: true
+  - key: "token"
+    type: "secret"
+    label: "API token"
+    description: "A VENTURE API token (vk_...). Kept in lattice's secret store and sent only to the server above; the plugins never see it. Shared by every venture plugin."
+    for: "server"
+    shared: true
+  - key: "entity"
+    type: "text"
+    label: "Default entity"
+    description: "The entity (organization) commands act on, by ID or name; empty: the token's own default. A command picks another with @ID or @name."
+    shared: true
+  - key: "venture"
+    type: "text"
+    label: "Default venture"
+    description: "The venture a sale is recorded for, by ID or name (/venture-sale ... venture:NAME picks another)."
+    shared: true
+  - key: "stage"
+    type: "toggle"
+    label: "Propose changes for approval"
+    description: "On: records, reminders and removals are proposed (staged) and wait for /venture-approve; off: they are done at once."
+    default: "true"
+    shared: true
+  - key: "poll_minutes"
+    type: "choice"
+    label: "Check the inbox"
+    description: "How often to look for new inbox items (a notification for each)."
+    choices: ["never", "every 5 minutes", "every 15 minutes", "every hour"]
+    default: "every 15 minutes"
