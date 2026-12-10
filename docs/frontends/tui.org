@@ -46,7 +46,7 @@ The capture is [[file:../screenshots/tui-login.txt][tui-login.txt]], from =latti
 - Link previews (=security.url_previews=, unencrypted rooms only): three lines under the message (site, title in bold, description), cut to the width.
 - Pills: mentions in the composer line are drawn in the mention colours while typing; sent messages carry the display name and =m.mentions=; incoming mentions use the mention pair.
 - Spelling (=composer.spellcheck=, =SPELL=1=): misspelled words on the composer line are underlined (the library's =LatticeSpellChecker=, the locale's dictionary, else en_US); =Alt+$= offers suggestions for the word at the cursor in the status line (=1=-=9= replaces, =i= accepts it for the session).
-- Ctrl+G suspends curses (=endwin()=), runs the external editor in the foreground with the draft (=lattice_editor_edit_sync()=) and resumes with the edited text.
+- Ctrl+G suspends curses (=endwin()=), runs the external editor in the foreground with the draft (=lattice_editor_edit_sync()=) and resumes with the edited text; the draft is a =.org=, =.md= or =.txt= file after the composer's format (=composer.syntax=, =composer.markdown=), so the editor opens it in that mode.
 - =/lock= locks, =/lockpin= sets the app-lock PIN (typed twice, masked); when locked the whole screen is the lock page with one masked field and nothing else is drawn.
 - =/plugins=: every plugin with its requested capabilities and =[x]= grants; Enter grants (after a y/n consent question with what it allows) or takes back; =r= reloads.
 - =/pushers=: the push gateways; =a= adds one (URL, then key), =d= removes.

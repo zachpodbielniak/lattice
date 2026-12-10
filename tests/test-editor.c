@@ -23,6 +23,9 @@
  *     sets FAKE_IN_TERMINAL) and the edit comes back; one that fails in
  *     the terminal too is an error; no terminal at all is an error that
  *     says so
+ *   - /editor/draft-name: the draft is draft.org when the composer writes
+ *     org, draft.md for Markdown, draft.txt when formatting is off, so the
+ *     editor opens it in the right mode
  */
 
 #include <lattice.h>
@@ -51,6 +54,7 @@ fake_editor(void)
 		"  binary) printf 'bad\\377\\376' > \"$draft\" ;;\n"
 		"  huge) head -c 2000000 /dev/zero | tr '\\0' a > \"$draft\" ;;\n"
 		"  gone) rm -f \"$draft\" ;;\n"
+		"  name) basename \"$draft\" > \"$draft\" ;;\n"
 		"  tty) [ -n \"$FAKE_IN_TERMINAL\" ] || exit 1\n"
 		"       printf 'edited in a terminal: %s\\n' \"$(cat \"$draft\")\" > \"$draft\" ;;\n"
 		"esac\n";
@@ -390,6 +394,43 @@ test_terminal_fallback(void)
 	}
 }
 
+/* The extension follows composer.markdown and composer.syntax; the
+ * editor gets that file (its edit is the file's own name). */
+static void
+test_draft_name(void)
+{
+	static const struct
+	{
+		const gchar *markdown;
+		const gchar *syntax;
+		const gchar *name;
+	} cases[] = {
+		{ "true", "markdown", "draft.md" },
+		{ "true", "org", "draft.org" },
+		{ "false", "markdown", "draft.txt" },
+		{ "false", "org", "draft.txt" },
+	};
+	guint i;
+
+	g_assert_cmpstr(lattice_editor_get_draft_name(NULL), ==, "draft.md");
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(LatticeConfig) config = config_with("name");
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *text = NULL;
+
+		g_assert_true(lattice_config_set_boolean(config, "composer.markdown", g_str_equal(cases[i].markdown, "true"),
+		                                         &error));
+		g_assert_true(lattice_config_set_string(config, "composer.syntax", cases[i].syntax, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(lattice_editor_get_draft_name(config), ==, cases[i].name);
+		text = lattice_editor_edit_sync(config, "x", &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(text, ==, cases[i].name);
+		assert_cleaned();
+	}
+}
+
 int
 main(
 	int   argc,
@@ -408,6 +449,7 @@ main(
 	g_test_add_func("/editor/failures", test_failures);
 	g_test_add_func("/editor/terminal-argv", test_terminal_argv);
 	g_test_add_func("/editor/terminal-fallback", test_terminal_fallback);
+	g_test_add_func("/editor/draft-name", test_draft_name);
 	status = g_test_run();
 	g_free(scratch);
 	return status;
