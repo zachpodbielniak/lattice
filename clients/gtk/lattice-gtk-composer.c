@@ -594,8 +594,9 @@ on_pasted(
 		attach_check_free(check);
 		return;
 	}
-	/* the directory lives as long as the chat (pasted_dirs) */
-	g_ptr_array_add(check->chat->pasted_dirs, dir);
+	/* the directory lives as long as the frontend (backend->pasted_dirs):
+	 * the pane may close while the upload still reads the file */
+	lattice_gtk_keep_pasted_dir(check->chat->backend, dir);
 	lattice_gtk_composer_attach_path(check->chat, job->path);
 	attach_check_free(check);
 }
@@ -607,8 +608,9 @@ on_pasted(
  * and written to a file of its own in a private directory (0700, made by
  * lattice_file_make_private_dir(); the file 0600) on a worker thread, then
  * attached.  The upload reads the file later, and a retry may read it
- * again, so the directory lives as long as the chat and is wiped with it
- * (pasted_dirs).
+ * again, so the directory lives as long as the frontend, not the pane it
+ * was pasted in (lattice_gtk_keep_pasted_dir()), and is wiped when the
+ * frontend closes.
  */
 gboolean
 lattice_gtk_composer_attach_texture(

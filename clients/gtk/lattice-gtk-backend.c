@@ -1162,6 +1162,36 @@ rooms_report(
 	}
 }
 
+/* A pasted image's private directory: wiped (zeros, then removed) on the
+ * I/O thread, and freed. */
+static void
+pasted_dir_free(
+	gpointer data
+){
+	lattice_file_wipe_dir_async(data, NULL, NULL, NULL);
+	g_free(data);
+}
+
+/*
+ * lattice_gtk_keep_pasted_dir:
+ * @self: the backend
+ * @dir: (transfer full): a pasted image's private directory
+ *
+ * Keeps @dir until the frontend closes.  It used to go with the pane the
+ * image was pasted in, and closing a thread or a split pane right after
+ * sending wiped (zeroed) the file while its upload still read it: the
+ * image went out blank.
+ */
+void
+lattice_gtk_keep_pasted_dir(
+	LatticeGtkBackend *self,
+	gchar             *dir
+){
+	if (self->pasted_dirs == NULL)
+		self->pasted_dirs = g_ptr_array_new_with_free_func(pasted_dir_free);
+	g_ptr_array_add(self->pasted_dirs, dir);
+}
+
 static void
 send_report(
 	LatticeGtkBackend *self
@@ -1249,6 +1279,77 @@ send_report(
 		gtk_label_set_text(GTK_LABEL(self->chat->placeholder), saved);
 		gtk_widget_set_visible(self->chat->placeholder, shown);
 	}
+}
+
+/*
+ * make gui-smoke (LATTICE_GUI_SMOKE_SEND=1), after the screenshot: the pane
+ * an image was pasted in closes (another room opened beside it first, as
+ * the last pane never closes) and the pasted file must still be there,
+ * whole, once the I/O thread has run what the close queued.  It used to be
+ * wiped with its pane while its upload could still be reading it.
+ */
+static gboolean
+paste_outlives_pane_report(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *before = NULL;
+	g_autofree gchar *after = NULL;
+	gsize before_len = 0;
+	gsize after_len = 0;
+	LatticeGtkChat *pasted_in;
+	LatticeGtkChat *other = NULL;
+	gboolean whole;
+	guint i;
+
+	pasted_in = self->chat;
+	path = g_strdup(g_ptr_array_index(pasted_in->attachments, 0));
+	/* test-only and at exit: reading a small file here blocks nothing */
+	if (!g_file_get_contents(path, &before, &before_len, NULL))
+	{
+		g_print("gui-smoke: a paste outlives its pane: untested (the pasted file is unreadable)\n");
+		g_application_quit(G_APPLICATION(self->adw_app));
+		return G_SOURCE_REMOVE;
+	}
+	for (i = 0; other == NULL && i < g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)); i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->room_selection), i);
+		const gchar *id = lattice_room_list_item_get_room_id(room);
+
+		if (id != NULL && lattice_gtk_tiles_find(self, id) == NULL)
+			other = lattice_gtk_tiles_open(self, id, pasted_in);
+	}
+	if (other == NULL || other == pasted_in)
+	{
+		g_print("gui-smoke: a paste outlives its pane: untested (no second pane)\n");
+		g_application_quit(G_APPLICATION(self->adw_app));
+		return G_SOURCE_REMOVE;
+	}
+	lattice_gtk_tiles_close(self, pasted_in);
+	/* whatever the close queued on the I/O thread (a wipe) has run */
+	lattice_io_flush();
+	whole = g_file_get_contents(path, &after, &after_len, NULL) && after_len == before_len &&
+	        memcmp(before, after, before_len) == 0;
+	g_print("gui-smoke: a paste outlives its pane: %s (%" G_GSIZE_FORMAT " bytes before, %" G_GSIZE_FORMAT " after)\n",
+	        whole ? "yes" : "no", before_len, after_len);
+	g_application_quit(G_APPLICATION(self->adw_app));
+	return G_SOURCE_REMOVE;
+}
+
+/* FALSE (nothing started) unless this is the send run with one pasted
+ * attachment; then the window widens for a second pane, and the check
+ * runs once it is laid out, and quits */
+static gboolean
+paste_outlives_pane_start(
+	LatticeGtkBackend *self
+){
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") != 0 || self->chat == NULL ||
+	    self->chat->attachments->len != 1 || self->room_selection == NULL || self->window == NULL)
+		return FALSE;
+	gtk_window_set_default_size(GTK_WINDOW(self->window), 2400, 900);
+	g_timeout_add(500, paste_outlives_pane_report, self);
+	return TRUE;
 }
 
 /* LATTICE_SCREENSHOT_SCROLL=top: the transcript at its oldest loaded message. */
@@ -1816,6 +1917,9 @@ screenshot_tick(
 		if (!gdk_texture_save_to_png(texture, path))
 			g_printerr("lattice: could not write %s\n", path);
 	}
+	/* the send run checks a paste outlives its pane, then quits */
+	if (paste_outlives_pane_start(self))
+		return G_SOURCE_REMOVE;
 	g_application_quit(G_APPLICATION(self->adw_app));
 	return G_SOURCE_REMOVE;
 }
@@ -2434,6 +2538,9 @@ gtk_backend_run(
 	/* the other panes first, then the focused one */
 	lattice_gtk_tiles_free(self);
 	g_clear_pointer(&self->chat, lattice_gtk_chat_free);
+	/* the panes are gone: the pasted images go too (wiped on the I/O
+	 * thread, which main() flushes before exiting) */
+	g_clear_pointer(&self->pasted_dirs, g_ptr_array_unref);
 	if (self->rooms != NULL && self->rooms_changed_id != 0)
 		g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	self->rooms_changed_id = 0;
