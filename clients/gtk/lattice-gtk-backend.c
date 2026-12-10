@@ -166,6 +166,20 @@ on_theme_notify(
 	apply_theme(LATTICE_GTK_BACKEND(user_data));
 }
 
+/* a plugin's answer of more than a line (lattice.show()) */
+static void
+on_plugin_show(
+	LatticeApp  *app,
+	const gchar *plugin_id,
+	const gchar *title,
+	const gchar *text,
+	gpointer     user_data
+){
+	(void)app;
+	(void)plugin_id;
+	lattice_gtk_show_text(user_data, title, text);
+}
+
 static void
 install_css(
 	LatticeGtkBackend *self
@@ -185,6 +199,7 @@ install_css(
 	                                           GTK_STYLE_PROVIDER_PRIORITY_USER);
 	apply_theme(self);
 	g_signal_connect_object(self->app, "notify::theme", G_CALLBACK(on_theme_notify), self, 0);
+	g_signal_connect_object(self->app, "plugin-show", G_CALLBACK(on_plugin_show), self, 0);
 }
 
 /* ── toasts and errors ───────────────────────────────────────────────── */

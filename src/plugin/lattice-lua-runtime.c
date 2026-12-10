@@ -718,6 +718,78 @@ open_sandbox(
 	lua_pop(L, 2);
 }
 
+static int
+api_show(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	const char *title = luaL_checkstring(L, 1);
+	const char *text = luaL_checkstring(L, 2);
+	GError *error = NULL;
+
+	if (!lattice_plugin_host_show(self->plugin, title, text, &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
+static int
+api_json_get(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	const char *text = luaL_checkstring(L, 1);
+	const char *path = luaL_optstring(L, 2, "");
+	gchar *value = NULL;
+	GError *error = NULL;
+
+	if (!lattice_plugin_host_json_get(self->plugin, text, path, &value, &error))
+		return raise_host_error(L, self, error);
+	if (value == NULL)
+	{
+		lua_pushnil(L);
+		return 1;
+	}
+	lua_pushlstring(L, value, strlen(value));
+	g_free(value);
+	return 1;
+}
+
+static int
+api_json_count(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	const char *text = luaL_checkstring(L, 1);
+	const char *path = luaL_optstring(L, 2, "");
+
+	lua_pushnumber(L, (lua_Number)lattice_plugin_host_json_count(self->plugin, text, path));
+	return 1;
+}
+
+static int
+api_local_time(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	gchar *now = lattice_plugin_host_local_time(self->plugin);
+
+	lua_pushlstring(L, now, strlen(now));
+	g_free(now);
+	return 1;
+}
+
+static int
+api_uri_escape(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	gchar *escaped = lattice_plugin_host_uri_escape(self->plugin, luaL_checkstring(L, 1));
+
+	lua_pushlstring(L, escaped, strlen(escaped));
+	g_free(escaped);
+	return 1;
+}
+
 /*
  * open_api:
  *
@@ -747,6 +819,11 @@ open_api(
 		{ "file_write", api_file_write },
 		{ "file_append", api_file_append },
 		{ "file_list", api_file_list },
+		{ "show", api_show },
+		{ "json_get", api_json_get },
+		{ "json_count", api_json_count },
+		{ "uri_escape", api_uri_escape },
+		{ "local_time", api_local_time },
 		{ NULL, NULL }
 	};
 	guint i;

@@ -78,3 +78,23 @@ extern fn file_read(path: str) -> own str = "lattice_tlw_file_read";
 extern fn file_write(path: str, text: str) -> own str = "lattice_tlw_file_write";
 extern fn file_append(path: str, text: str) -> own str = "lattice_tlw_file_append";
 extern fn file_list(path: str) -> own str = "lattice_tlw_file_list";
+
+/* a command's answer of more than a line (a list, a report), shown to
+ * read and select until closed; capability `commands` */
+extern fn show(title: str, text: str) = "lattice_tlw_show";
+
+/* the value at `path` ("records.0.name": members by name, array
+ * elements by number; "" the whole document) of the JSON `text`, as
+ * text (a string as it is, numbers as digits, true / false, objects and
+ * arrays as JSON); none for null, missing or not JSON.  No capability. */
+extern fn json_get(text: str, path: str) -> own ?str = "lattice_tlw_json_get";
+
+/* how many elements (members) the array (object) at `path` has; -1 when
+ * there is none.  No capability. */
+extern fn json_count(text: str, path: str) -> i64 = "lattice_tlw_json_count";
+
+/* `text` for a URL: everything but letters, digits and -._~ escaped */
+extern fn uri_escape(text: str) -> own str = "lattice_tlw_uri_escape";
+
+/* the local date and time now, "YYYY-MM-DD HH:MM"; no capability */
+extern fn local_time() -> own str = "lattice_tlw_local_time";

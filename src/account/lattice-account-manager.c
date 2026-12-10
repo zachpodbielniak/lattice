@@ -25,6 +25,7 @@
 
 #include "lattice.h"
 #include "account/lattice-account-private.h"
+#include "plugin/lattice-plugin-private.h"
 
 #include <string.h>
 #include <yaml-glib.h>
@@ -111,6 +112,8 @@ lattice_account_manager_dispose(
 	g_clear_object(&self->secrets);
 	g_clear_object(&self->prompt);
 	g_clear_object(&self->notifier);
+	if (self->plugins != NULL)
+		lattice_plugin_manager_set_secret_store_func_internal(self->plugins, NULL, NULL);
 	g_clear_object(&self->plugins);
 	g_clear_object(&self->config);
 	G_OBJECT_CLASS(lattice_account_manager_parent_class)->dispose(object);
@@ -282,6 +285,16 @@ lattice_account_manager_get_data_dir(
 	return self->data_dir;
 }
 
+/* the store plugins' secret settings use: the accounts' own, opened when
+ * that needs nothing from the user; NULL while a passphrase store is
+ * locked */
+static GObject *
+plugin_secret_store(
+	gpointer user_data
+){
+	return (GObject *)lattice_account_manager_open_secret_store_internal(user_data);
+}
+
 /**
  * lattice_account_manager_set_plugins:
  * @self: a #LatticeAccountManager
@@ -295,7 +308,12 @@ lattice_account_manager_set_plugins(
 	LatticePluginManager  *plugins
 ){
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
+	if (self->plugins != NULL)
+		lattice_plugin_manager_set_secret_store_func_internal(self->plugins, NULL, NULL);
 	g_set_object(&self->plugins, plugins);
+	/* plugins' secret settings (API tokens) live in the same store */
+	if (plugins != NULL)
+		lattice_plugin_manager_set_secret_store_func_internal(plugins, plugin_secret_store, self);
 }
 
 LatticePluginManager *

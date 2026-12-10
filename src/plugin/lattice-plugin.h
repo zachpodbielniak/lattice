@@ -64,6 +64,10 @@ lattice_plugin_state_get_type(void) G_GNUC_CONST;
  * @LATTICE_PLUGIN_SETTING_TEXT: a line of text (a text box)
  * @LATTICE_PLUGIN_SETTING_CHOICE: one of the manifest's choices (a drop-down)
  * @LATTICE_PLUGIN_SETTING_TOGGLE: on or off, "true" or "false" (a check box)
+ * @LATTICE_PLUGIN_SETTING_SECRET: a credential (a password box): kept in
+ *   the secret store, never in the configuration and never given to the
+ *   plugin; lattice sends it itself, as a request header, to the site of
+ *   the origin setting it is `for` (lattice_plugin_manager_set_secret_async())
  *
  * What kind of value a plugin setting holds, and so which widget edits
  * it.  New values are only ever appended.
@@ -72,7 +76,8 @@ typedef enum
 {
 	LATTICE_PLUGIN_SETTING_TEXT,
 	LATTICE_PLUGIN_SETTING_CHOICE,
-	LATTICE_PLUGIN_SETTING_TOGGLE
+	LATTICE_PLUGIN_SETTING_TOGGLE,
+	LATTICE_PLUGIN_SETTING_SECRET
 } LatticePluginSettingType;
 
 GType
@@ -90,6 +95,19 @@ lattice_plugin_setting_type_get_type(void) G_GNUC_CONST;
  * The longest value a text setting takes, in bytes.
  */
 #define LATTICE_PLUGIN_SETTING_MAX_BYTES (512)
+
+/**
+ * LATTICE_PLUGIN_SECRET_SAVED:
+ * What the configuration holds for a secret setting that has a value in
+ * the secret store (the value itself never is in the configuration).
+ */
+#define LATTICE_PLUGIN_SECRET_SAVED "saved"
+
+/**
+ * LATTICE_PLUGIN_SECRET_MAX_BYTES:
+ * The longest credential a secret setting takes, in bytes.
+ */
+#define LATTICE_PLUGIN_SECRET_MAX_BYTES (4096)
 
 /**
  * LatticePluginHook:
@@ -316,6 +334,17 @@ lattice_plugin_has_hook(
 gchar **
 lattice_plugin_get_commands(
 	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_get_suite(
+	LatticePlugin *self
+);
+
+gboolean
+lattice_plugin_get_setting_shared(
+	LatticePlugin *self,
+	const gchar   *key
 );
 
 G_END_DECLS

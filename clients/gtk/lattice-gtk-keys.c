@@ -1013,20 +1013,22 @@ on_copy_text(
 		gdk_clipboard_set_text(gtk_widget_get_clipboard(self->window), text);
 }
 
-/* message-actions (M-x): View source, Share: the text, selectable */
-static void
-on_show_text(
-	LatticeCommands *commands,
-	const gchar     *title,
-	const gchar     *text,
-	gpointer         user_data
+/*
+ * lattice_gtk_show_text:
+ *
+ * @text to read and select, in a dialog titled @title: View source,
+ * Share (message-actions), a plugin's answer (lattice.show()).
+ */
+void
+lattice_gtk_show_text(
+	LatticeGtkBackend *self,
+	const gchar       *title,
+	const gchar       *text
 ){
-	LatticeGtkBackend *self = user_data;
 	AdwDialog *dialog;
 	GtkWidget *scroller;
 	GtkWidget *label;
 
-	(void)commands;
 	if (self->window == NULL)
 		return;
 	label = gtk_label_new(text);
@@ -1045,6 +1047,18 @@ on_show_text(
 	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
 	adw_dialog_set_content_width(dialog, 600);
 	adw_dialog_present(dialog, self->window);
+}
+
+/* message-actions (M-x): View source, Share */
+static void
+on_show_text(
+	LatticeCommands *commands,
+	const gchar     *title,
+	const gchar     *text,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_gtk_show_text(user_data, title, text);
 }
 
 /* message-actions (M-x): Reply in thread */

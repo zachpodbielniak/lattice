@@ -159,6 +159,10 @@ setting_value_text(
 
 	switch (lattice_plugin_get_setting_type(plugin, key))
 	{
+	case LATTICE_PLUGIN_SETTING_SECRET:
+		/* never shown: only whether one is saved */
+		return g_strdup(g_strcmp0(value, LATTICE_PLUGIN_SECRET_SAVED) == 0
+		                ? "(saved; Enter types a new one, empty forgets it)" : "(not set; Enter to type it)");
 	case LATTICE_PLUGIN_SETTING_TOGGLE:
 		return g_strdup(g_strcmp0(value, "true") == 0 ? "[x]" : "[ ]");
 	case LATTICE_PLUGIN_SETTING_CHOICE:
@@ -174,6 +178,22 @@ setting_value_text(
 
 /* A setting's new value: kept, then saved and reloaded; a new site the
  * plugin may not reach yet is asked about first.  FALSE: refused. */
+static void commit(LatticeTuiBackend *self, gboolean ok, GError *error, const gchar *done);
+
+/* a token kept in (or forgotten from) the secret store */
+static void
+on_secret_kept(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeTuiBackend) self = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean ok = lattice_plugin_manager_set_secret_finish(LATTICE_PLUGIN_MANAGER(source), result, &error);
+
+	commit(self, ok, error, "Saved (the token is in the secret store, not the configuration)");
+}
+
 static void
 apply_setting(
 	LatticeTuiBackend *self,
@@ -283,7 +303,19 @@ lattice_tui_plugins_draw(
 
 			if (plugin == NULL)
 				break;
-			value = editing ? g_strdup_printf("%s_", self->ov_edit->str) : setting_value_text(plugin, row->setting);
+			/* a secret being typed is drawn as dots */
+			if (editing && lattice_plugin_get_setting_type(plugin, row->setting) == LATTICE_PLUGIN_SETTING_SECRET)
+			{
+				GString *dots = g_string_new(NULL);
+				glong k;
+
+				for (k = 0; k < g_utf8_strlen(self->ov_edit->str, -1); k++)
+					g_string_append(dots, "\xe2\x80\xa2");
+				g_string_append_c(dots, '_');
+				value = g_string_free(dots, FALSE);
+			}
+			else
+				value = editing ? g_strdup_printf("%s_", self->ov_edit->str) : setting_value_text(plugin, row->setting);
 			lattice_tui_fill(line, x + 1, 1, w - 2, pair);
 			lattice_tui_draw_text(line, x + 8, 28, label, sel ? A_BOLD : A_NORMAL, pair);
 			lattice_tui_draw_text(line, x + 37, w - 39, value, A_NORMAL,
@@ -404,7 +436,17 @@ lattice_tui_plugins_key(
 		else if ((function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n')))
 		{
 			self->ov_editing = FALSE;
-			if (row != NULL && row->kind == ROW_SETTING)
+			if (row != NULL && row->kind == ROW_SETTING && plugin != NULL &&
+			    lattice_plugin_get_setting_type(plugin, row->setting) == LATTICE_PLUGIN_SETTING_SECRET)
+			{
+				/* to the secret store; the typed text is wiped from the editor */
+				lattice_plugin_manager_set_secret_async(manager_of(self), row->plugin, row->setting,
+				                                        self->ov_edit->len > 0 ? self->ov_edit->str : NULL, NULL,
+				                                        on_secret_kept, g_object_ref(self));
+				explicit_bzero(self->ov_edit->str, self->ov_edit->len);
+				g_string_truncate(self->ov_edit, 0);
+			}
+			else if (row != NULL && row->kind == ROW_SETTING)
 				apply_setting(self, row, self->ov_edit->len > 0 ? self->ov_edit->str : NULL);
 		}
 		else
@@ -483,6 +525,11 @@ lattice_tui_plugins_key(
 		case LATTICE_PLUGIN_SETTING_TEXT:
 		default:
 			g_string_assign(self->ov_edit, value != NULL ? value : "");
+			self->ov_editing = TRUE;
+			break;
+		case LATTICE_PLUGIN_SETTING_SECRET:
+			/* typed fresh, never shown */
+			g_string_truncate(self->ov_edit, 0);
 			self->ov_editing = TRUE;
 			break;
 		}

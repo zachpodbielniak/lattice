@@ -343,6 +343,40 @@ on_setting_switched(
 	              GTK_WIDGET(object));
 }
 
+/* a token kept (or forgotten): saved, the plugins loaded again */
+static void
+on_secret_kept(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Page *page = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_plugin_manager_set_secret_finish(LATTICE_PLUGIN_MANAGER(source), result, &error))
+		lattice_gtk_toast(page->self, error->message);
+	else if (page->group != NULL)
+		commit(page, "Saved (the token is in the secret store, not the configuration)");
+	page_unref(page);
+}
+
+/* a token box: applied, kept in the secret store (empty: forgotten); the
+ * box is emptied at once, the value never stays in a widget */
+static void
+on_secret_applied(
+	AdwEntryRow *row,
+	gpointer     user_data
+){
+	RowData *d = user_data;
+	LatticePluginManager *manager = lattice_app_get_plugins(d->page->self->app);
+	g_autofree gchar *text = g_strdup(gtk_editable_get_text(GTK_EDITABLE(row)));
+
+	gtk_editable_set_text(GTK_EDITABLE(row), "");
+	lattice_plugin_manager_set_secret_async(manager, d->plugin, d->setting, *text != '\0' ? text : NULL, NULL,
+	                                        on_secret_kept, g_rc_box_acquire(d->page));
+	explicit_bzero(text, strlen(text));
+}
+
 /* One setting as the widget its type asks for. */
 static GtkWidget *
 setting_row(
@@ -362,6 +396,24 @@ setting_row(
 	d->setting = g_strdup(key);
 	switch (lattice_plugin_get_setting_type(plugin, key))
 	{
+	case LATTICE_PLUGIN_SETTING_SECRET:
+	{
+		/* never shown: only whether one is saved */
+		gboolean saved = g_strcmp0(value, LATTICE_PLUGIN_SECRET_SAVED) == 0;
+		g_autofree gchar *title = g_strdup_printf("%s (%s)", label,
+		                                          saved ? "saved; type a new one to replace it, or apply empty to forget"
+		                                                : "not set");
+
+		row = adw_password_entry_row_new();
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), title);
+		adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(row), TRUE);
+		gtk_widget_add_css_class(row, "lattice-plugin-secret");
+		if (about != NULL)
+			gtk_widget_set_tooltip_text(row, about);
+		g_signal_connect(row, "apply", G_CALLBACK(on_secret_applied), d);
+		break;
+	}
 	case LATTICE_PLUGIN_SETTING_TOGGLE:
 		row = adw_switch_row_new();
 		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);

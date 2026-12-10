@@ -268,6 +268,220 @@ lattice_plugin_host_notify(
 	return TRUE;
 }
 
+/* ── show: text to read ──────────────────────────────────────────────── */
+
+/* @text kept to lines: line breaks and tabs stay, other control
+ * characters go, at most @max_bytes */
+static gchar *
+sanitize_lines(
+	const gchar *text,
+	gsize        max_bytes
+){
+	g_autofree gchar *valid = g_utf8_make_valid(text != NULL ? text : "", -1);
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+		gsize n = (gsize)(g_utf8_next_char(p) - p);
+
+		if (out->len + n > max_bytes)
+			break;
+		if (c == '\n' || c == '\t')
+			g_string_append_c(out, (gchar)c);
+		else if (!g_unichar_iscntrl(c))
+			g_string_append_len(out, p, (gssize)n);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
+ * lattice.show(title, text): a command's answer of more than a line (a
+ * list, a report), shown to read and select until closed.  Capability
+ * `commands` (what the user asked for answers them).  Title one line, at
+ * most LATTICE_PLUGIN_DESCRIPTION_MAX bytes; text at most 64 KiB, lines
+ * kept.
+ */
+gboolean
+lattice_plugin_host_show(
+	LatticePlugin  *plugin,
+	const gchar    *title,
+	const gchar    *text,
+	GError        **error
+){
+	g_autofree gchar *clean_title = NULL;
+	g_autofree gchar *clean_text = NULL;
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "commands", "show", error))
+		return FALSE;
+	if (!check_text("lattice.show: title", title, LATTICE_PLUGIN_DESCRIPTION_MAX, FALSE, error) ||
+	    !check_text("lattice.show: text", text, LATTICE_PLUGIN_HTTP_MAX_BYTES, TRUE, error))
+		return FALSE;
+	clean_title = lattice_plugin_sanitize_text(title, LATTICE_PLUGIN_DESCRIPTION_MAX);
+	clean_text = sanitize_lines(text, LATTICE_PLUGIN_HTTP_MAX_BYTES);
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager != NULL)
+		lattice_plugin_manager_emit_show(manager, plugin, clean_title, clean_text);
+	return TRUE;
+}
+
+/*
+ * lattice.local_time(): the local date and time now, "YYYY-MM-DD HH:MM"
+ * (what Lua's os.date gives a Lua plugin; Tallow has no clock of its own
+ * in the sandbox).  No capability.
+ */
+gchar *
+lattice_plugin_host_local_time(
+	LatticePlugin *plugin
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+
+	(void)plugin;
+	return g_date_time_format(now, "%Y-%m-%d %H:%M");
+}
+
+/* ── JSON and URLs (no capability: they only compute) ────────────────── */
+
+/* the last document parsed: a plugin reading many values from one answer
+ * parses it once (the plugins run on the main loop only) */
+static gchar *json_last_text;
+static JsonParser *json_last_parser;
+
+/* @text's root, parsed (or the last one again); NULL when it is not JSON */
+static JsonNode *
+json_root(
+	const gchar *text
+){
+	g_autoptr(JsonParser) parser = NULL;
+
+	if (text == NULL || strlen(text) > LATTICE_PLUGIN_HTTP_MAX_BYTES * 16)
+		return NULL;
+	if (json_last_text != NULL && strcmp(json_last_text, text) == 0)
+		return json_last_parser != NULL ? json_parser_get_root(json_last_parser) : NULL;
+	g_free(json_last_text);
+	g_clear_object(&json_last_parser);
+	json_last_text = g_strdup(text);
+	parser = json_parser_new_immutable();
+	if (!json_parser_load_from_data(parser, text, -1, NULL) || json_parser_get_root(parser) == NULL)
+		return NULL;
+	json_last_parser = g_steal_pointer(&parser);
+	return json_parser_get_root(json_last_parser);
+}
+
+/* @path ("records.0.name": members by name, array elements by number;
+ * "" the whole document) from @root; NULL when there is none */
+static JsonNode *
+json_walk(
+	JsonNode    *root,
+	const gchar *path
+){
+	g_auto(GStrv) parts = NULL;
+	JsonNode *node = root;
+	guint i;
+
+	if (root == NULL || path == NULL || *path == '\0')
+		return root;
+	parts = g_strsplit(path, ".", 64);
+	for (i = 0; node != NULL && parts[i] != NULL; i++)
+	{
+		if (JSON_NODE_HOLDS_OBJECT(node))
+			node = json_object_get_member(json_node_get_object(node), parts[i]);
+		else if (JSON_NODE_HOLDS_ARRAY(node))
+		{
+			JsonArray *array = json_node_get_array(node);
+			gchar *end = NULL;
+			guint64 index = g_ascii_strtoull(parts[i], &end, 10);
+
+			if (*parts[i] == '\0' || end == NULL || *end != '\0' || index >= json_array_get_length(array))
+				return NULL;
+			node = json_array_get_element(array, (guint)index);
+		}
+		else
+			return NULL;
+	}
+	return node;
+}
+
+/*
+ * lattice.json_get(text, path): the value at @path in the JSON @text as
+ * text: a string as it is, a number as digits, true / false, an object
+ * or array as compact JSON; none for null, a missing value or text that
+ * is not JSON.  No capability.
+ */
+gboolean
+lattice_plugin_host_json_get(
+	LatticePlugin  *plugin,
+	const gchar    *text,
+	const gchar    *path,
+	gchar         **value,
+	GError        **error
+){
+	JsonNode *node;
+
+	(void)plugin;
+	(void)error;
+	*value = NULL;
+	node = json_walk(json_root(text), path);
+	if (node == NULL || JSON_NODE_HOLDS_NULL(node))
+		return TRUE;
+	if (JSON_NODE_HOLDS_VALUE(node))
+	{
+		GType type = json_node_get_value_type(node);
+
+		if (type == G_TYPE_STRING)
+			*value = g_strdup(json_node_get_string(node));
+		else if (type == G_TYPE_BOOLEAN)
+			*value = g_strdup(json_node_get_boolean(node) ? "true" : "false");
+		else if (type == G_TYPE_INT64)
+			*value = g_strdup_printf("%" G_GINT64_FORMAT, json_node_get_int(node));
+		else
+		{
+			gchar buffer[G_ASCII_DTOSTR_BUF_SIZE];
+
+			*value = g_strdup(g_ascii_dtostr(buffer, sizeof buffer, json_node_get_double(node)));
+		}
+		return TRUE;
+	}
+	*value = json_to_string(node, FALSE);
+	return TRUE;
+}
+
+/*
+ * lattice.json_count(text, path): how many elements the array (members
+ * the object) at @path has; -1 when there is none there.  No capability.
+ */
+gint64
+lattice_plugin_host_json_count(
+	LatticePlugin *plugin,
+	const gchar   *text,
+	const gchar   *path
+){
+	JsonNode *node;
+
+	(void)plugin;
+	node = json_walk(json_root(text), path);
+	if (node != NULL && JSON_NODE_HOLDS_ARRAY(node))
+		return (gint64)json_array_get_length(json_node_get_array(node));
+	if (node != NULL && JSON_NODE_HOLDS_OBJECT(node))
+		return (gint64)json_object_get_size(json_node_get_object(node));
+	return -1;
+}
+
+/*
+ * lattice.uri_escape(text): @text for a URL's path segment or query
+ * value: everything but letters, digits and -._~ percent-encoded.
+ */
+gchar *
+lattice_plugin_host_uri_escape(
+	LatticePlugin *plugin,
+	const gchar   *text
+){
+	(void)plugin;
+	return g_uri_escape_string(text != NULL ? text : "", NULL, FALSE);
+}
+
 /* ── timers ──────────────────────────────────────────────────────────── */
 
 /*
