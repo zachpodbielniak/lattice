@@ -95,6 +95,12 @@ struct _LatticeGtkBackend
 {
 	LatticeBackend       parent_instance;
 
+	/* private dirs of pasted images (lattice-paste-*): kept until the
+	 * frontend closes, so no pane closing under a send can wipe a file
+	 * its upload (or a retry) still reads; wiped at teardown, and main()
+	 * flushes the I/O thread before exiting */
+	GPtrArray           *pasted_dirs;
+
 	LatticeApp          *app;          /* borrowed for the duration of run() */
 	AdwApplication      *adw_app;
 	GtkWidget           *window;
@@ -248,7 +254,6 @@ struct _LatticeGtkChat
 	LatticeComposerCompletion *completion;
 	GtkWidget                 *chips;
 	GPtrArray                 *attachments;     /* local paths */
-	GPtrArray                 *pasted_dirs;     /* private dirs of pasted images: wiped with the chat */
 	gchar                     *room_placeholder; /* "Message <room>": the placeholder without attachments */
 	GtkTextView               *text;
 	GtkTextBuffer             *buffer;          /* ref: outlives the window for the last draft */
@@ -1400,6 +1405,12 @@ void
 lattice_gtk_composer_attach_path(
 	LatticeGtkChat *chat,
 	const gchar    *path
+);
+
+void
+lattice_gtk_keep_pasted_dir(
+	LatticeGtkBackend *self,
+	gchar             *dir
 );
 
 gboolean

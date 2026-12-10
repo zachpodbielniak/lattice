@@ -190,7 +190,9 @@ main () {
 printf '%s, edited\n' "$(cat "$1")" > "$1"
 EDITOR
 	chmod 0700 "${editor}"
-	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+	# (a monitor wider than the 1100x720 screenshot: after it, the window
+	# widens to open a second pane for the paste check)
+	tools/lattice-headless.sh --size 2600x900 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_SEND=1 \
 		VISUAL="${editor}" LATTICE_SCREENSHOT="$(realpath -m "${send_out}")" \
@@ -220,6 +222,15 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: pasted image' "${send_log}"
+	# closing the pane an image was pasted in leaves the file whole: its
+	# upload (or a retry) may still be reading it
+	if ! grep -q '^gui-smoke: a paste outlives its pane: yes' "${send_log}"
+	then
+		grep '^gui-smoke:' "${send_log}" >&2
+		echo 'gui-smoke: closing a pane wiped the image pasted in it' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: a paste outlives its pane' "${send_log}"
 	# C-c ': the keymap sends the draft to $VISUAL (edit-in-editor), and
 	# the edited text comes back
 	if ! grep -q "^gui-smoke: C-c ' handled" "${send_log}" ||
