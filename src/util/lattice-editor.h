@@ -40,6 +40,11 @@ lattice_editor_get_argv(
 	GError        **error
 );
 
+const gchar *
+lattice_editor_get_draft_name(
+	LatticeConfig *config
+);
+
 gchar **
 lattice_editor_get_terminal_argv(
 	LatticeConfig  *config,
