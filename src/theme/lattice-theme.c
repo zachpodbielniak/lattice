@@ -146,6 +146,9 @@ static const gchar structure_css[] =
 	".lattice-message-toolbar button { min-width: 30px; min-height: 30px; padding: 3px; border-radius: 8px; }\n"
 	".lattice-message-toolbar button.lattice-pinned { color: @accent_color; }\n"
 	".lattice-row-hovered { background-color: alpha(@window_fg_color, 0.05); border-radius: 10px; }\n"
+	/* the normal state's message cursor (j / k): the accent, so it reads in every theme */
+	".lattice-row-cursor { background-color: alpha(@accent_bg_color, 0.14); border-radius: 10px;"
+	" box-shadow: inset 3px 0 0 0 @accent_bg_color; }\n"
 	".lattice-message-menu .lattice-menu-item { padding: 6px 10px; }\n"
 	".lattice-message-menu .lattice-menu-destructive { color: @error_color; }\n"
 	".lattice-message-menu .lattice-menu-back { font-weight: bold; }\n"

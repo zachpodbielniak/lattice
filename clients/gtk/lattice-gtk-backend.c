@@ -642,7 +642,7 @@ smoke_keys_after(
 
 		for (i = 0; keys[i] != NULL; i++)
 			if (*keys[i] != '\0')
-				smoke_feed(self, keys[i], TRUE);
+				smoke_feed(self, keys[i], g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TYPING"), "0") != 0);
 	}
 	if (query != NULL)
 		lattice_gtk_query_open(self, query);
@@ -712,6 +712,30 @@ smoke_keys_report(
 		g_string_append_printf(first, "%s%s", i > 0 ? ", " : "",
 		                       lattice_candidate_get_label(lattice_minibuffer_get_match(mb, i)));
 	g_print("gui-smoke: room %s\n", self->chat != NULL && self->chat->room_id != NULL ? self->chat->room_id : "-");
+	if (self->chat != NULL && self->chat->scroller != NULL)
+	{
+		GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+
+		g_print("gui-smoke: transcript scrolled to %.0f of %.0f\n", gtk_adjustment_get_value(adj),
+		        gtk_adjustment_get_upper(adj) - gtk_adjustment_get_page_size(adj));
+	}
+	{
+		LatticeTimelineItem *selected = lattice_gtk_cursor_item(self);
+		LatticeGtkChat *pane = lattice_gtk_cursor_pane(self);
+		GtkWidget *row = pane != NULL ? lattice_gtk_cursor_row(pane) : NULL;
+
+		g_print("gui-smoke: selected %s in the %s, row %s\n",
+		        selected != NULL ? lattice_timeline_item_get_event_id(selected) : "nothing",
+		        self->cursor_in_thread ? "thread" : "room",
+		        row == NULL ? "not shown" : gtk_widget_has_css_class(row, "lattice-row-cursor") ? "marked" : "unmarked");
+		if (pane != NULL && pane->controller != NULL)
+			g_print("gui-smoke: replying to %s, editing %s, menu %s\n",
+			        lattice_chat_controller_get_reply_to(pane->controller) != NULL
+			        ? lattice_chat_controller_get_reply_to(pane->controller) : "nothing",
+			        lattice_chat_controller_get_editing(pane->controller) != NULL
+			        ? lattice_chat_controller_get_editing(pane->controller) : "nothing",
+			        pane->menu != NULL && gtk_widget_get_visible(pane->menu) ? "open" : "closed");
+	}
 	g_print("gui-smoke: minibuffer %s, prompt \"%s\", input \"%s\", %u matches (%s), %u hints, sequence %s\n",
 	        lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT ? "prompt"
 	        : lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_ECHO ? "echo"

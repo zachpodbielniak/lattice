@@ -1806,6 +1806,7 @@ on_bind(
 	clear_box(row);
 	g_object_set_data_full(G_OBJECT(row), "lattice-item", g_object_ref(item), g_object_unref);
 	lattice_gtk_row_follow(list_item, row, item, on_bind, chat);
+	lattice_gtk_cursor_bind(chat, row, item);
 
 	/* margins reset: a recycled row may have been any kind */
 	gtk_widget_set_margin_start(row, LATTICE_GTK_ROW_MARGIN);
@@ -1868,6 +1869,7 @@ on_unbind(
 	{
 		clear_box(row);
 		lattice_gtk_row_unfollow(row);
+		gtk_widget_remove_css_class(row, "lattice-row-cursor");
 		g_object_set_data(G_OBJECT(row), "lattice-item", NULL);
 	}
 }

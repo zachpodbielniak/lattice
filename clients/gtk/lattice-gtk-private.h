@@ -135,6 +135,8 @@ struct _LatticeGtkBackend
 	/* conversation */
 	LatticeGtkChat      *chat;
 	struct _LatticeGtkThreads *threads;    /* the threads pane (lattice-gtk-threads.c) */
+	gboolean             cursor_in_thread;  /* the normal state's keys act on the thread (l) */
+	guint                key_count;         /* a count typed before a key in the normal state (5k) */
 
 	/* end-to-end encryption and media */
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
@@ -247,6 +249,14 @@ struct _LatticeGtkChat
 	gboolean                   suppress_completion;
 
 	GtkWidget                 *menu;            /* the open message menu, weak */
+
+	/* the normal state's message cursor and smooth scrolling (lattice-gtk-cursor.c) */
+	gchar                     *cursor_id;       /* the selected message's event (or transaction) id */
+	guint                      cursor_toolbar_id;
+	guint                      smooth_tick_id;
+	gdouble                    smooth_target;   /* where the glide is going */
+	gdouble                    smooth_set;      /* what it set last (to see the user scroll) */
+	gint64                     smooth_last;     /* the last frame's time */
 
 	/* threads */
 	gchar                     *thread_root;     /* this pane shows a thread, or NULL */
@@ -1214,6 +1224,85 @@ lattice_gtk_player_open_external(
 	LatticeGtkBackend *self,
 	GBytes            *bytes,
 	const gchar       *filename
+);
+
+/* lattice-gtk-cursor.c */
+LatticeGtkChat *
+lattice_gtk_cursor_pane(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_cursor_move(
+	LatticeGtkBackend *self,
+	gint               count
+);
+
+void
+lattice_gtk_cursor_ends(
+	LatticeGtkBackend *self,
+	gboolean           newest
+);
+
+void
+lattice_gtk_cursor_clear(
+	LatticeGtkChat *chat
+);
+
+LatticeTimelineItem *
+lattice_gtk_cursor_item(
+	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_cursor_row(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_cursor_refresh(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_cursor_bind(
+	LatticeGtkChat      *chat,
+	GtkWidget           *row,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_cursor_enter_thread(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_cursor_leave_thread(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_chat_smooth_scroll(
+	LatticeGtkChat *chat,
+	gdouble         pixels
+);
+
+void
+lattice_gtk_chat_smooth_stop(
+	LatticeGtkChat *chat
+);
+
+LatticeGtkChat *
+lattice_gtk_threads_get_chat(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_message_action(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	const gchar         *action,
+	GtkWidget           *anchor
 );
 
 /* lattice-gtk-audio.c */

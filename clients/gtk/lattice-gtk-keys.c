@@ -396,6 +396,18 @@ lattice_gtk_keys_feed_name(
 			return TRUE;
 		}
 	}
+	/* a count before a key in the normal state: 5k, 12 C-e */
+	if (!typing && lattice_keymap_get_pending(self->keymap) == NULL &&
+	    lattice_keymap_get_profile(self->keymap) != LATTICE_KEYMAP_PROFILE_EMACS && key[0] >= '0' &&
+	    key[0] <= '9' && key[1] == '\0' && (key[0] != '0' || self->key_count > 0))
+	{
+		g_autofree gchar *shown = NULL;
+
+		self->key_count = MIN(self->key_count * 10 + (guint)(key[0] - '0'), 9999u);
+		shown = g_strdup_printf("%u", self->key_count);
+		lattice_minibuffer_echo(self->minibuffer, shown, NULL);
+		return TRUE;
+	}
 	switch (lattice_keymap_feed(self->keymap, key, typing, &command))
 	{
 	case LATTICE_KEY_RESULT_PENDING:
@@ -406,15 +418,30 @@ lattice_gtk_keys_feed_name(
 		return TRUE;
 	}
 	case LATTICE_KEY_RESULT_COMMAND:
+	{
+		guint count = self->key_count;
+
+		self->key_count = 0;
 		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
-		run_command(self, command);
+		/* the motions take the count; other commands ignore it */
+		if (count > 1 && (g_str_has_prefix(command, "select-") || g_str_has_prefix(command, "scroll-")))
+		{
+			g_autofree gchar *counted = g_strdup_printf("%s %u", command, count);
+
+			run_command(self, counted);
+		}
+		else
+			run_command(self, command);
 		return TRUE;
+	}
 	case LATTICE_KEY_RESULT_QUIT:
+		self->key_count = 0;
 		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
 		lattice_minibuffer_message(self->minibuffer, "Quit");
 		return TRUE;
 	case LATTICE_KEY_RESULT_UNDEFINED:
 	{
+		self->key_count = 0;
 		g_autofree gchar *text = g_strdup_printf("%s is undefined", command);
 
 		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
@@ -423,6 +450,7 @@ lattice_gtk_keys_feed_name(
 	}
 	case LATTICE_KEY_RESULT_PASS:
 	default:
+		self->key_count = 0;
 		return FALSE;
 	}
 }
@@ -491,25 +519,25 @@ scroll_by(
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + pages * gtk_adjustment_get_page_size(adj));
 }
 
-/* @lines lines of the transcript's text (negative: up): vim's C-e / C-y */
+/* @lines lines of the transcript's text (negative: up), gliding: vim's
+ * C-e / C-y, a line and a half at a time */
 static void
 scroll_lines(
 	LatticeGtkBackend *self,
-	gint               lines
+	gdouble            lines
 ){
-	GtkAdjustment *adj;
+	LatticeGtkChat *chat = lattice_gtk_cursor_pane(self);
 	PangoFontMetrics *metrics;
 	gdouble height;
 
-	if (self->chat == NULL)
+	if (chat == NULL)
 		return;
-	metrics = pango_context_get_metrics(gtk_widget_get_pango_context(self->chat->scroller), NULL, NULL);
+	metrics = pango_context_get_metrics(gtk_widget_get_pango_context(chat->scroller), NULL, NULL);
 	height = (gdouble)pango_font_metrics_get_height(metrics) / PANGO_SCALE;
 	pango_font_metrics_unref(metrics);
 	if (height < 8.0)
 		height = 20.0;
-	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
-	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + (gdouble)lines * height);
+	lattice_gtk_chat_smooth_scroll(chat, lines * height);
 }
 
 static void
@@ -520,22 +548,23 @@ cmd_scroll(
 ){
 	LatticeGtkBackend *self = g_object_get_data(G_OBJECT(commands), "lattice-backend");
 	const gchar *how = user_data;
+	/* a count (5 C-e) repeats it */
+	gdouble count = argument != NULL ? CLAMP(g_ascii_strtod(argument, NULL), 1.0, 9999.0) : 1.0;
 
-	(void)argument;
 	if (self == NULL || self->chat == NULL)
 		return;
 	if (strcmp(how, "down") == 0)
-		scroll_by(self, 0.15);
+		scroll_by(self, 0.15 * count);
 	else if (strcmp(how, "up") == 0)
-		scroll_by(self, -0.15);
+		scroll_by(self, -0.15 * count);
 	else if (strcmp(how, "line-down") == 0)
-		scroll_lines(self, 1);
+		scroll_lines(self, 1.5 * count);
 	else if (strcmp(how, "line-up") == 0)
-		scroll_lines(self, -1);
+		scroll_lines(self, -1.5 * count);
 	else if (strcmp(how, "half-down") == 0)
-		scroll_by(self, 0.5);
+		scroll_by(self, 0.5 * count);
 	else if (strcmp(how, "half-up") == 0)
-		scroll_by(self, -0.5);
+		scroll_by(self, -0.5 * count);
 	else if (strcmp(how, "top") == 0)
 		gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller)), 0.0);
 	else
@@ -776,6 +805,124 @@ cmd_copy_selection(
 	lattice_minibuffer_message(self->minibuffer, text);
 }
 
+/* select-next / select-previous [COUNT] (j / k), select-first / select-last
+ * (g g / G), select-none (Escape), thread-enter / thread-leave (l / h) */
+static void
+cmd_select(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+	const gchar *how = user_data;
+	gint count = argument != NULL ? (gint)CLAMP(g_ascii_strtoll(argument, NULL, 10), 1, 9999) : 1;
+
+	if (self == NULL)
+		return;
+	if (strcmp(how, "next") == 0)
+		lattice_gtk_cursor_move(self, count);
+	else if (strcmp(how, "previous") == 0)
+		lattice_gtk_cursor_move(self, -count);
+	else if (strcmp(how, "first") == 0)
+		lattice_gtk_cursor_ends(self, FALSE);
+	else if (strcmp(how, "last") == 0)
+		lattice_gtk_cursor_ends(self, TRUE);
+	else if (strcmp(how, "none") == 0)
+		lattice_gtk_cursor_clear(lattice_gtk_cursor_pane(self));
+	else if (strcmp(how, "thread-enter") == 0)
+		lattice_gtk_cursor_enter_thread(self);
+	else if (strcmp(how, "thread-leave") == 0)
+		lattice_gtk_cursor_leave_thread(self);
+}
+
+/*
+ * message-reply, message-edit, ... : the message menu's entry on the
+ * selected message (j / k).  Without one, reply and edit act on the
+ * newest message as before (reply-last, edit-last); copy copies the
+ * selected text, if any, before the message.
+ */
+static void
+cmd_on_message(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = BACKEND(commands);
+	const gchar *action = user_data;
+	LatticeGtkChat *chat;
+	LatticeTimelineItem *item;
+	LatticeRoom *room;
+
+	(void)argument;
+	if (self == NULL)
+		return;
+	if (strcmp(action, "copy-markdown") == 0 && copy_selection(self) > 0)
+	{
+		lattice_minibuffer_message(self->minibuffer, "Copied the selected text");
+		return;
+	}
+	chat = lattice_gtk_cursor_pane(self);
+	item = lattice_gtk_cursor_item(self);
+	if (item == NULL)
+	{
+		if (strcmp(action, "reply") == 0)
+			run_command(self, "reply-last");
+		else if (strcmp(action, "edit") == 0)
+			run_command(self, "edit-last");
+		else
+			lattice_minibuffer_message(self->minibuffer, "Select a message first (j / k)");
+		return;
+	}
+	if (strcmp(action, "menu") == 0)
+	{
+		GtkWidget *row = lattice_gtk_cursor_row(chat);
+		GtkWidget *menu = lattice_gtk_chat_show_menu(chat, item, row != NULL ? row : chat->overlay, 48.0, 8.0);
+
+		/* kept (weakly) while it is open */
+		if (chat->menu != NULL)
+			g_object_remove_weak_pointer(G_OBJECT(chat->menu), (gpointer *)&chat->menu);
+		chat->menu = menu;
+		if (menu != NULL)
+			g_object_add_weak_pointer(G_OBJECT(menu), (gpointer *)&chat->menu);
+		return;
+	}
+	if (strcmp(action, "link") == 0)
+	{
+		const gchar *users[3] = { lattice_timeline_item_get_sender_id(item),
+		                          lattice_app_get_own_user_id(self->app), NULL };
+		g_autofree gchar *link = lattice_permalink_for_event(chat->room_id, lattice_timeline_item_get_event_id(item),
+		                                                     (const gchar * const *)users);
+
+		if (link == NULL)
+		{
+			lattice_minibuffer_message(self->minibuffer, "This message has no link yet");
+			return;
+		}
+		gdk_clipboard_set_text(gtk_widget_get_clipboard(self->window), link);
+		lattice_minibuffer_message(self->minibuffer, "Copied the link");
+		return;
+	}
+	if (strcmp(action, "pin") == 0)
+	{
+		room = lattice_app_get_room(self->app, chat->room_id);
+		if (room != NULL && lattice_room_is_pinned(room, lattice_timeline_item_get_event_id(item)))
+			action = "unpin";
+	}
+	if (strcmp(action, "edit") == 0 &&
+	    (chat->controller == NULL || !lattice_chat_controller_can_edit(chat->controller, item)))
+	{
+		lattice_minibuffer_message(self->minibuffer, "Only your own messages can be edited");
+		return;
+	}
+	if (strcmp(action, "remove") == 0 &&
+	    (chat->controller == NULL || !lattice_chat_controller_can_redact(chat->controller, item)))
+	{
+		lattice_minibuffer_message(self->minibuffer, "You cannot remove this message");
+		return;
+	}
+	lattice_gtk_message_action(chat, item, action, lattice_gtk_cursor_row(chat));
+}
+
 static void
 cmd_keyboard_quit(
 	LatticeCommands *commands,
@@ -962,12 +1109,20 @@ bind_normal_keys(
 		const gchar *keys;
 		const gchar *command;
 	} normal[] = {
-		{ "j", "scroll-down" },        { "k", "scroll-up" },             { "C-d", "scroll-half-down" },
-		{ "C-u", "scroll-half-up" },   { "g g", "scroll-top" },          { "G", "scroll-bottom" },
+		/* moving: the message cursor (lattice-gtk-cursor.c), counts allowed (5k) */
+		{ "j", "select-next" },        { "k", "select-previous" },       { "g g", "select-first" },
+		{ "G", "select-last" },        { "ESC", "select-none" },      { "l", "thread-enter" },
+		{ "h", "thread-leave" },
+		{ "C-d", "scroll-half-down" }, { "C-u", "scroll-half-up" },
 		{ "C-e", "scroll-line-down" }, { "C-y", "scroll-line-up" },
+		/* on the selected message */
+		{ "r", "message-reply" },      { "t", "message-thread" },        { "e", "message-edit" },
+		{ "+", "message-react" },      { "p", "message-pin" },           { "f", "message-forward" },
+		{ "s", "message-share" },      { "y", "message-copy" },          { "Y", "message-copy-link" },
+		{ "v", "message-source" },     { "d d", "message-remove" },      { "RET", "message-menu" },
+		/* elsewhere */
 		{ "i", "focus-composer" },     { "a", "focus-composer" },        { "o", "focus-composer" },
-		{ "J", "next-room" },          { "K", "previous-room" },         { "r", "reply-last" },
-		{ "e", "edit-last" },          { "/", "search-rooms" },          { "y", "copy-selection" },
+		{ "J", "next-room" },          { "K", "previous-room" },         { "/", "search-rooms" },
 	};
 	gsize i;
 
@@ -1066,6 +1221,42 @@ register_gtk_commands(
 	                          cmd_edit_in_editor, NULL, NULL);
 	lattice_commands_register(c, "copy-selection", "Copy the selected text to the clipboard",
 	                          cmd_copy_selection, NULL, NULL);
+	lattice_commands_register(c, "select-next", "Select the next message (j; 5j: five)", cmd_select, "next", NULL);
+	lattice_commands_register(c, "select-previous", "Select the previous message (k; 5k: five)", cmd_select,
+	                          "previous", NULL);
+	lattice_commands_register(c, "select-first", "Select the oldest message loaded (g g)", cmd_select, "first", NULL);
+	lattice_commands_register(c, "select-last", "Select the newest message, at the bottom (G)", cmd_select, "last",
+	                          NULL);
+	lattice_commands_register(c, "select-none", "No message selected", cmd_select, "none", NULL);
+	lattice_commands_register(c, "thread-enter", "Into the selected message's thread (l)", cmd_select,
+	                          "thread-enter", NULL);
+	lattice_commands_register(c, "thread-leave", "Out of the thread, back to the room (h)", cmd_select,
+	                          "thread-leave", NULL);
+	lattice_commands_register(c, "message-reply", "Reply to the selected message (else the newest)", cmd_on_message,
+	                          "reply", NULL);
+	lattice_commands_register(c, "message-thread", "Reply in the selected message's thread", cmd_on_message,
+	                          "thread", NULL);
+	lattice_commands_register(c, "message-edit", "Edit the selected message (yours; else your newest)",
+	                          cmd_on_message, "edit", NULL);
+	lattice_commands_register(c, "message-react", "React to the selected message", cmd_on_message, "react", NULL);
+	lattice_commands_register(c, "message-pin", "Pin or unpin the selected message", cmd_on_message, "pin", NULL);
+	lattice_commands_register(c, "message-forward", "Forward the selected message", cmd_on_message, "forward",
+	                          NULL);
+	lattice_commands_register(c, "message-share", "Share the selected message (link, QR code)", cmd_on_message,
+	                          "share", NULL);
+	lattice_commands_register(c, "message-copy", "Copy the selected message as Markdown (or the selected text)",
+	                          cmd_on_message, "copy-markdown", NULL);
+	lattice_commands_register(c, "message-copy-plain", "Copy the selected message as plain text", cmd_on_message,
+	                          "copy-plain", NULL);
+	lattice_commands_register(c, "message-copy-org", "Copy the selected message as org", cmd_on_message, "copy-org",
+	                          NULL);
+	lattice_commands_register(c, "message-copy-link", "Copy a link to the selected message", cmd_on_message, "link",
+	                          NULL);
+	lattice_commands_register(c, "message-source", "The selected message's source", cmd_on_message, "source", NULL);
+	lattice_commands_register(c, "message-remove", "Remove the selected message (with a reason)", cmd_on_message,
+	                          "remove", NULL);
+	lattice_commands_register(c, "message-menu", "Every action on the selected message (RET)", cmd_on_message,
+	                          "menu", NULL);
 }
 
 /* The minibuffer's widgets (the window's bottom rows). */

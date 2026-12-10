@@ -271,6 +271,8 @@ The conversation sits in an =AdwOverlaySplitView= whose end sidebar is the threa
 
 The main menu's "Keyboard Shortcuts" lists them.
 
+In doom and vim, Escape leaves the composer for the normal state, where =j= / =k= select messages (counts: =5k=), =g g= / =G= go to the ends, =l= / =h= go into and out of a thread, and single keys act on the selection: =r= reply, =t= thread, =e= edit, =+= react, =p= pin, =f= forward, =s= share, =y= copy as Markdown, =Y= copy the link, =v= source, =d d= remove, =RET= the menu (=lattice-gtk-cursor.c=; every action is the message menu's, =lattice_gtk_message_action()=). =C-e= / =C-y= glide a line and a half. The full table is in [[file:../keys/index.org][keys]].
+
 * Preferences
 
 =Ctrl+,= opens an =AdwPreferencesDialog= built from the schema (=lattice_config_schema_get_n_options()=, =lattice_config_schema_get_option()=), so every option the config file has is editable:

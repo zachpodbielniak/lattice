@@ -39,16 +39,28 @@ In doom and vim, Escape leaves the composer for the normal state (in GTK only wh
 
 | Key | GTK | Terminal |
 |-----+-----+----------|
-| =j= / =k= | scroll the transcript | next / previous room (as before) |
+| =j= / =k= | select the next / previous message (=select-next= / =select-previous=; a count: =5k= five up) | next / previous room (as before) |
+| =g g= / =G= | select the oldest loaded / the newest, at the bottom (=select-first= / =select-last=) | Home / End |
+| =l= / =h= | into the selected message's thread (the pane; =j= / =k= move in it) / out of it, the root selected (=thread-enter= / =thread-leave=) | |
+| =ESC= | nothing selected (=select-none=) | |
 | =C-d= / =C-u= | half a page down / up | half a page |
-| =C-e= / =C-y= | one line down / up (=scroll-line-down= / =scroll-line-up=, as in vim and Evil) | one line |
-| =g g= / =G= | the oldest loaded / the newest | Home / End |
+| =C-e= / =C-y= | a line and a half down / up, gliding (=scroll-line-down= / =scroll-line-up=; a count: =5 C-e=) | one line |
+| =r= | reply to the selected message (none selected: the newest, =reply-last=) | reply to the newest |
+| =e= | edit the selected message, yours (none: your last, =edit-last=) | edit your last |
+| =t= | reply in the selected message's thread | |
+| =+= | react to it (the emoji chooser) | |
+| =p= | pin it, or unpin it | |
+| =f= / =s= | forward it / share it (link, QR code) | |
+| =y= / =Y= | copy it as Markdown, the whole message (selected text first, when there is some) / copy its matrix.to link | (=y= accepts an invite there; see Copying) |
+| =v= | its source | |
+| =d d= | remove it (a reason, then Remove) | |
+| =RET= | its menu: every action | |
 | =J= / =K= | next / previous room | |
 | =i=, =a=, =o= | back to the composer | insert mode |
-| =r=, =e= | reply to the newest message / edit your last | the same |
 | =/= | search the rooms | filter the rooms |
 | =SPC= | the leader (doom) | the leader (doom) |
-| =y= | copy the selected text (=copy-selection=) | (=y= accepts an invite there; see Copying) |
+
+In GTK the selection is a message, drawn with an accent bar and the message toolbar over it ([[file:../screenshots/gtk-cursor.png][gtk-cursor.png]], in a thread [[file:../screenshots/gtk-cursor-thread.png][gtk-cursor-thread.png]]). The first =j= or =k= selects the message you are reading (the lowest on screen); day dividers, joins and other state changes are skipped. A count is digits before the key (=5k=, =12j=, =3 C-y=); it applies to the motions and the scrolls. Each pane, and the thread, keeps its own selection; switching rooms clears it. =C-e= / =C-y= glide (eased, about 130 ms; a held key keeps it moving; the wheel or a drag takes over at once), and jump instead when the desktop turns animations off.
 
 The terminal keeps every key it had (=I=, =A=, =S=, =T=, ...); the keymap takes only what it binds.
 

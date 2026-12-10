@@ -388,6 +388,25 @@ lattice_gtk_threads_toggle(
 	adw_overlay_split_view_set_show_sidebar(threads->split, show);
 }
 
+/*
+ * lattice_gtk_threads_get_chat:
+ *
+ * Returns: (transfer none) (nullable): the thread the pane shows, while
+ *   it shows one
+ */
+LatticeGtkChat *
+lattice_gtk_threads_get_chat(
+	LatticeGtkBackend *self
+){
+	LatticeGtkThreads *threads = self->threads;
+
+	if (threads == NULL || !adw_overlay_split_view_get_show_sidebar(threads->split) ||
+	    g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(threads->stack)), "thread") != 0 ||
+	    threads->thread_chat->thread_root == NULL)
+		return NULL;
+	return threads->thread_chat;
+}
+
 void
 lattice_gtk_threads_close(
 	LatticeGtkBackend *self

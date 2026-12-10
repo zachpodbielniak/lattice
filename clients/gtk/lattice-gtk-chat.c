@@ -621,6 +621,8 @@ close_room(
 	LatticeGtkChat *chat
 ){
 	chat->toolbar_menus = 0;
+	lattice_gtk_cursor_clear(chat);
+	lattice_gtk_chat_smooth_stop(chat);
 	lattice_gtk_message_toolbar_clear(chat);
 	lattice_gtk_composer_unbind(chat);
 	if (chat->timeline != NULL && chat->items_changed_id != 0)

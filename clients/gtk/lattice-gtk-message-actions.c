@@ -598,6 +598,25 @@ message_action(
 		ask_remove(chat, item);
 }
 
+/*
+ * lattice_gtk_message_action:
+ *
+ * What the message menu's entry @action does on @item ("reply",
+ * "thread", "react", "edit", "pin", "unpin", "forward", "share",
+ * "copy-plain", "copy-markdown", "copy-org", "source", "report",
+ * "retry", "remove"): for the normal state's keys.  @anchor: where the
+ * emoji chooser points (NULL: the transcript).
+ */
+void
+lattice_gtk_message_action(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item,
+	const gchar         *action,
+	GtkWidget           *anchor
+){
+	message_action(chat, item, action, anchor);
+}
+
 /* ── menus ───────────────────────────────────────────────────────────── */
 
 typedef struct

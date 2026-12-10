@@ -384,6 +384,58 @@ EDITOR
 	keys_run LATTICE_GUI_SMOKE_KEYS='M-w' LATTICE_GUI_SMOKE_TYPING=0 LATTICE_GUI_SMOKE_SELECT=3 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-copy.png")"
 	keys_expect 'gui-smoke: message "Copied 3 characters"'
+	# the normal state's message cursor: from the oldest 5j is five down,
+	# from the newest 5k five up; g g the oldest (the transcript scrolls
+	# there), G back to the bottom; l into a thread, j in it, h back out
+	# (the root selected); r replies to the selection, e edits your own,
+	# RET opens its menu; 3 C-y glides up a little, as three C-y do
+	local cursor_keys=(LATTICE_GUI_SMOKE_TYPING=0 LATTICE_GUI_SMOKE_WAIT_MS=700 LATTICE_SCREENSHOT_WAIT_MS=4000)
+	cursor_run () {
+		keys_run "${cursor_keys[@]}" LATTICE_GUI_SMOKE_KEYS="${1}" LATTICE_SCREENSHOT_ROOM='!lattice-dev:lattice.demo' \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-cursor-${2}.png")" "${@:3}"
+	}
+	cursor_run 'g g 5 j' count
+	keys_expect "gui-smoke: selected \$dev-06 in the room, row marked"
+	cursor_run 'G 5 k' count-up
+	keys_expect "gui-smoke: selected \$dev-14 in the room, row marked"
+	cursor_run 'k g g' first
+	keys_expect "gui-smoke: selected \$dev-01 in the room, row marked"
+	if grep -q 'gui-smoke: transcript scrolled to \([0-9]*\) of \1$' "${keys_log}"
+	then
+		grep '^gui-smoke:' "${keys_log}" >&2
+		echo 'gui-smoke: g g did not scroll up to the oldest message' >&2
+		exit 1
+	fi
+	cursor_run 'g g G' last
+	keys_expect 'in the room, row marked'
+	if ! grep -q 'gui-smoke: transcript scrolled to \([0-9]*\) of \1$' "${keys_log}"
+	then
+		grep '^gui-smoke:' "${keys_log}" >&2
+		echo 'gui-smoke: G did not go back to the bottom' >&2
+		exit 1
+	fi
+	cursor_run 'g g j l j j' thread
+	keys_expect "gui-smoke: selected \$thr-02 in the thread, row marked"
+	cursor_run 'g g j l j h' back
+	keys_expect "gui-smoke: selected \$dev-02 in the room, row marked"
+	cursor_run 'g g j r' reply
+	keys_expect "gui-smoke: replying to \$dev-02, editing nothing"
+	cursor_run 'g g j j j e' edit
+	keys_expect "gui-smoke: replying to nothing, editing \$dev-04"
+	cursor_run 'g g j' menu LATTICE_GUI_SMOKE_KEYS_AFTER='RET'
+	keys_expect "gui-smoke: selected \$dev-02 in the room, row marked"
+	keys_expect 'menu open'
+	local glide_one glide_three
+	cursor_run 'C-y C-y C-y' glide
+	glide_one="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of [0-9]*$/\1/p' "${keys_log}")"
+	cursor_run '3 C-y' glide-count
+	glide_three="$(sed -n 's/^gui-smoke: transcript scrolled to \([0-9]*\) of \([0-9]*\)$/\1 \2/p' "${keys_log}")"
+	if [[ -z "${glide_one}" || "${glide_three%% *}" != "${glide_one}" || "${glide_three%% *}" -ge "${glide_three##* }" ]]
+	then
+		echo "gui-smoke: C-y glided to ${glide_one}, 3 C-y to ${glide_three}: not the same, or not up" >&2
+		exit 1
+	fi
+	echo 'gui-smoke: message cursor: k, 5k, g g, G, l j h, r, e, RET, C-y and 3 C-y: as expected'
 	# search: C-c S searches every room as it is typed (results come back
 	# from the query engine); RET on a result opens its room at the message
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-c S h i k e' LATTICE_GUI_SMOKE_WAIT_MS=400 \
