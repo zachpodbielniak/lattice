@@ -480,7 +480,8 @@ on_key_pressed(
  *
  * Escape that nobody took (the composer had no reply, edit or
  * completion to cancel): in doom and vim, the normal state: the
- * transcript gets the keyboard.
+ * transcript of the composer's own pane gets the keyboard (the thread's,
+ * from the thread's composer: j / k then move in the thread).
  */
 static gboolean
 on_key_bubbled(
@@ -497,7 +498,19 @@ on_key_bubbled(
 	if (keyval != GDK_KEY_Escape || (state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) != 0 || self->chat == NULL ||
 	    lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS || !is_typing(self))
 		return FALSE;
-	gtk_widget_grab_focus(GTK_WIDGET(self->chat->view));
+	{
+		GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(self->window));
+		LatticeGtkChat *thread = lattice_gtk_threads_get_chat(self);
+		LatticeGtkChat *pane;
+
+		self->cursor_in_thread = thread != NULL && focus != NULL && gtk_widget_is_ancestor(focus, thread->root);
+		pane = self->cursor_in_thread ? thread : self->chat;
+		/* the transcript takes the keyboard; failing that (it cannot be
+		 * focused now), nothing keeps it: never the composer */
+		gtk_widget_set_focusable(GTK_WIDGET(pane->view), TRUE);
+		if (!gtk_widget_grab_focus(GTK_WIDGET(pane->view)))
+			gtk_root_set_focus(GTK_ROOT(self->window), NULL);
+	}
 	lattice_minibuffer_message(self->minibuffer, "-- NORMAL --");
 	return TRUE;
 }
@@ -632,8 +645,9 @@ cmd_focus_composer(
 
 	(void)argument;
 	(void)user_data;
-	if (self != NULL && self->chat != NULL)
-		lattice_gtk_composer_focus(self->chat);
+	/* the composer of the pane the keys act on (the thread's, in one) */
+	if (self != NULL && lattice_gtk_cursor_pane(self) != NULL)
+		lattice_gtk_composer_focus(lattice_gtk_cursor_pane(self));
 }
 
 static void

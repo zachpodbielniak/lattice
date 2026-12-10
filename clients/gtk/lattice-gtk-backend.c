@@ -728,6 +728,19 @@ smoke_keys_report(
 		        selected != NULL ? lattice_timeline_item_get_event_id(selected) : "nothing",
 		        self->cursor_in_thread ? "thread" : "room",
 		        row == NULL ? "not shown" : gtk_widget_has_css_class(row, "lattice-row-cursor") ? "marked" : "unmarked");
+		if (pane != NULL && pane->buffer != NULL)
+		{
+			GtkTextIter a;
+			GtkTextIter b;
+			g_autofree gchar *typed = NULL;
+			GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(self->window));
+
+			gtk_text_buffer_get_bounds(pane->buffer, &a, &b);
+			typed = gtk_text_buffer_get_text(pane->buffer, &a, &b, FALSE);
+			g_print("gui-smoke: composer \"%s\", keyboard in %s\n", typed,
+			        focus == NULL ? "nothing" : GTK_IS_TEXT_VIEW(focus) ? "a composer"
+			        : focus == GTK_WIDGET(pane->view) ? "the transcript" : G_OBJECT_TYPE_NAME(focus));
+		}
 		if (pane != NULL && pane->controller != NULL)
 			g_print("gui-smoke: replying to %s, editing %s, menu %s\n",
 			        lattice_chat_controller_get_reply_to(pane->controller) != NULL
@@ -2144,6 +2157,10 @@ on_activate(
 			g_timeout_add(600, smoke_pinned, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
 			g_timeout_add(800, smoke_toolbar_place, self);
+		else if (g_getenv("LATTICE_GUI_SMOKE_REPORT_MS") != NULL)
+			/* real keys come from outside (the compositor): report later */
+			g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_REPORT_MS"), NULL, 10),
+			              smoke_keys_report, self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_KEYS") != NULL)
 			g_timeout_add(400, smoke_keys_typed, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)

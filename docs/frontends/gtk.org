@@ -271,7 +271,7 @@ The conversation sits in an =AdwOverlaySplitView= whose end sidebar is the threa
 
 The main menu's "Keyboard Shortcuts" lists them.
 
-In doom and vim, Escape leaves the composer for the normal state, where =j= / =k= select messages (counts: =5k=), =g g= / =G= go to the ends, =l= / =h= go into and out of a thread, and single keys act on the selection: =r= reply, =t= thread, =e= edit, =+= react, =p= pin, =f= forward, =s= share, =y= copy as Markdown, =Y= copy the link, =v= source, =d d= remove, =RET= the menu (=lattice-gtk-cursor.c=; every action is the message menu's, =lattice_gtk_message_action()=). =C-e= / =C-y= glide a line and a half. The full table is in [[file:../keys/index.org][keys]].
+In doom and vim, Escape leaves the composer for the normal state, in the composer's own pane (from the thread's composer, the thread: =j= / =k= move there), where =j= / =k= select messages (counts: =5k=), =g g= / =G= go to the ends, =l= / =h= go into and out of a thread, and single keys act on the selection: =r= reply, =t= thread, =e= edit, =+= react, =p= pin, =f= forward, =s= share, =y= copy as Markdown, =Y= copy the link, =v= source, =d d= remove, =RET= the menu (=lattice-gtk-cursor.c=; every action is the message menu's, =lattice_gtk_message_action()=). =C-e= / =C-y= glide a line and a half. The full table is in [[file:../keys/index.org][keys]].
 
 * Preferences
 
@@ -313,6 +313,10 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 - avatars: senders, rooms in the sidebar, members (=adw_avatar_set_custom_image()=);
 - files and audio: Save as… (=GtkFileDialog=, the message's base name as the suggestion, written =G_FILE_CREATE_PRIVATE=), audio and video play through =GtkMediaFile= from memory (GStreamer when GTK has it); audio in its card, video in the player dialog.
 - *M-x message-actions* (=C-c m=, doom =SPC r m=, vim =g m=) does from the keyboard what the message toolbar and menu do; GTK puts the copies on the clipboard and shows View source and Share in a dialog.
+
+* Real keys in the smoke test
+
+Most of =make gui-smoke= feeds key names straight to the keymap (=LATTICE_GUI_SMOKE_KEYS=), which skips GTK's event controllers. =tests/gi/real-keys.py= types real keystrokes instead, through the headless mutter's =org.gnome.Mutter.RemoteDesktop= API (one bus connection: the session is tied to it), and =LATTICE_GUI_SMOKE_REPORT_MS= prints what the window then holds (the selection, the composer's text, which widget has the keyboard). The step checks Escape in a thread's composer, in a window narrow enough that the thread pane covers the room: 0.35.0 gave the keyboard to the covered room's transcript, the grab failed and the composer kept typing. Needs python3-gobject; skipped without.
 
 * Screenshots
 

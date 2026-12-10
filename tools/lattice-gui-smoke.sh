@@ -436,6 +436,25 @@ EDITOR
 		exit 1
 	fi
 	echo 'gui-smoke: message cursor: k, 5k, g g, G, l j h, r, e, RET, C-y and 3 C-y: as expected'
+	# real keys, through GTK's controllers (tests/gi/real-keys.py): in a
+	# window narrow enough that the thread pane covers the room, Escape
+	# in the thread's composer is the normal state in the thread: j
+	# selects there and types nothing (0.35.0 typed on into the composer)
+	if python3 -I -c "import gi; gi.require_version('Gio', '2.0')" > /dev/null 2>&1
+	then
+		tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+			XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+			XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=800x700 LATTICE_GUI_SMOKE_REPORT_MS=14000 \
+			LATTICE_SCREENSHOT_WAIT_MS=16000 LATTICE_SCREENSHOT_ROOM='!lattice-dev:lattice.demo' \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-real-keys.png")" \
+			python3 -I tests/gi/real-keys.py 'Escape Escape g g j t a b c Escape j k' -- \
+			"${build}/lattice" --demo --backend gtk > "${keys_log}" 2>&1 || { tail -20 "${keys_log}" >&2; exit 1; }
+		keys_expect 'in the thread, row marked'
+		keys_expect 'gui-smoke: composer "abc", keyboard in the transcript'
+		echo 'gui-smoke: real keys: Escape in a thread composer, then j / k in the thread: as expected'
+	else
+		echo 'gui-smoke: real keys skipped (needs python3-gobject)'
+	fi
 	# search: C-c S searches every room as it is typed (results come back
 	# from the query engine); RET on a result opens its room at the message
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-c S h i k e' LATTICE_GUI_SMOKE_WAIT_MS=400 \
