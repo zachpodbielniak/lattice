@@ -46,7 +46,7 @@ In the terminal there is no picture: a message with a video link shows "▶ YouT
 | =media.video.quality= | =720p= | the quality a video starts at: the highest at or below it, =best=, or =audio= |
 | =media.video.volume= | =80= | the starting volume, in percent (the slider changes it) |
 | =media.video.ytdlp= | =yt-dlp= | the yt-dlp command (a program, a path, or a command with arguments) |
-| =media.video.external_player= | =auto= | =auto= (the first found of mpv, Celluloid, Haruna, Clapper, VLC), one of them, or =custom= |
+| =media.video.external_player= | =auto= | =auto= (the first found of mpv, Celluloid, Haruna, Clapper, VLC), one of them, or =custom=; mpv is always started with =--force-window=yes=, so an audio file gets a window (and its controls) too |
 | =media.video.external_command= | (none) | with =custom=: the command, =%u= being the link or file (=mpv --force-window=immediate %u=) |
 | =media.video.sites= | the sites above | hosts whose links get a player (a host matches itself and its subdomains) |
 

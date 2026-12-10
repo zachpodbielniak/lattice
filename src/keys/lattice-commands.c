@@ -1781,7 +1781,33 @@ msg_ask_free(
 	g_free(a);
 }
 
-/* the message now, or NULL with a message */
+/* a reply in one of the room's threads (a thread view shows it, the
+ * room's timeline only summarizes it) */
+static LatticeTimelineItem *
+thread_item(
+	LatticeApp  *app,
+	const gchar *room_id,
+	const gchar *event_id
+){
+	GListModel *threads = lattice_app_get_threads(app, room_id);
+	guint i;
+
+	for (i = 0; threads != NULL && i < g_list_model_get_n_items(threads); i++)
+	{
+		g_autoptr(LatticeThread) thread = g_list_model_get_item(threads, i);
+		LatticeTimelineModel *timeline = lattice_app_get_thread_timeline(app, room_id,
+		                                                                 lattice_thread_get_root_id(thread));
+		LatticeTimelineItem *item = timeline != NULL ? lattice_timeline_model_lookup(timeline, event_id, NULL)
+		                                             : NULL;
+
+		if (item != NULL)
+			return item;
+	}
+	return NULL;
+}
+
+/* the message now (in the room, or in one of its threads), or NULL
+ * with a message */
 static LatticeTimelineItem *
 msg_item(
 	const MsgAsk *a
@@ -1790,6 +1816,9 @@ msg_item(
 	                                                      : NULL;
 	LatticeTimelineItem *item = timeline != NULL ? lattice_timeline_model_lookup(timeline, a->event_id, NULL)
 	                                             : NULL;
+
+	if (item == NULL && a->self->app != NULL && a->event_id != NULL)
+		item = thread_item(a->self->app, a->room_id, a->event_id);
 
 	if (item == NULL || lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
 	{
@@ -2189,18 +2218,26 @@ on_message_action(
 		else
 			say(a->self, "That message cannot be edited");
 	}
-	else if (strcmp(value, "pin") == 0 || strcmp(value, "unpin") == 0)
+	else if (strcmp(value, "pin") == 0 || strcmp(value, "unpin") == 0 || strcmp(value, "toggle-pin") == 0)
 	{
 		LatticeRoom *room = lattice_app_get_room(a->self->app, a->room_id);
 		PinSaid *said;
 
 		if (room == NULL)
 			return;
+		if (!lattice_room_can(room, LATTICE_ROOM_PERMISSION_PIN))
+		{
+			say(a->self, "You cannot pin messages in this room");
+			return;
+		}
 		said = g_new0(PinSaid, 1);
 		said->self = g_object_ref(a->self);
-		said->pinned = strcmp(value, "pin") == 0;
+		said->pinned = strcmp(value, "toggle-pin") == 0 ? !lattice_room_is_pinned(room, a->event_id)
+		                                                : strcmp(value, "pin") == 0;
 		lattice_room_set_pinned_async(room, a->event_id, said->pinned, NULL, on_pin_set, said);
 	}
+	else if (strcmp(value, "forward") == 0 && (c == NULL || !lattice_chat_controller_can_forward(c, item)))
+		say(a->self, "This message cannot be forwarded");
 	else if (strcmp(value, "forward") == 0)
 	{
 		g_autoptr(GPtrArray) rooms = lattice_commands_room_candidates(a->self);
@@ -2250,6 +2287,8 @@ on_message_action(
 		lattice_minibuffer_read(a->self->minibuffer, "Report: the reason (optional):", NULL, NULL, NULL, NULL, NULL,
 		                        FALSE, on_report_reason, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
 		                        msg_ask_free);
+	else if (strcmp(value, "remove") == 0 && (c == NULL || !lattice_chat_controller_can_redact(c, item)))
+		say(a->self, "You cannot remove this message");
 	else if (strcmp(value, "remove") == 0)
 		lattice_minibuffer_read(a->self->minibuffer, "Remove: the reason (optional):", NULL, NULL, NULL, NULL, NULL,
 		                        FALSE, on_remove_reason, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
@@ -2293,7 +2332,9 @@ on_message_chosen(
 		ask_message_action(a->self, a->room_id, value);
 }
 
-/* M-x message-actions [EVENT-ID] */
+/* M-x message-actions [EVENT-ID [ACTION]]: ACTION is one of the values
+ * message_action_choices() offers ("react", "copy-markdown", ...), or
+ * "toggle-pin" */
 static void
 cmd_message_actions(
 	LatticeCommands *self,
@@ -2307,7 +2348,23 @@ cmd_message_actions(
 		return;
 	if (argument != NULL && argument[0] == '$')
 	{
-		ask_message_action(self, self->room_id, argument);
+		const gchar *space = strchr(argument, ' ');
+
+		if (space == NULL)
+		{
+			ask_message_action(self, self->room_id, argument);
+			return;
+		}
+		/* "$event ACTION": that action at once (the terminal's keys) */
+		{
+			g_autofree gchar *event_id = g_strndup(argument, (gsize)(space - argument));
+			MsgAsk *a = msg_ask_new(self, self->room_id, event_id, NULL);
+
+			while (*space == ' ')
+				space++;
+			on_message_action(space, NULL, a);
+			msg_ask_free(a);
+		}
 		return;
 	}
 	choices = recent_message_choices(self, 50);

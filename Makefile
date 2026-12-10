@@ -707,6 +707,9 @@ tui-smoke: $(BIN_TARGET)
 		--expect 'Message source' --expect 'event_id:  $$dev-02' --keys 'Escape' \
 		--keys 'M-x' --text 'message-actions' --keys 'Enter' --text 'Reviews welcome' --keys 'Enter' \
 		--text 'Copy as org' --keys 'Enter' --expect 'Copied as org' \
+		--keys 'Escape Escape g g j' --expect '┃18:01 Reviews welcome' --keys 'l' --expect 'thread: j / k move' \
+		--keys 'j h' --expect '┃18:01 Reviews welcome' --keys 'y' --expect 'Copied as Markdown' \
+		--keys 'r' --expect 'Replying to Alice Chen: Reviews welcome' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \

@@ -943,6 +943,20 @@ test_message_actions(void)
 		g_assert_true(gone == NULL || lattice_timeline_item_get_kind(gone) == LATTICE_TIMELINE_ITEM_KIND_REDACTED);
 	}
 
+	/* "$event ACTION" does it at once (the terminal's keys): toggle-pin both ways */
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $dev-02 copy-plain"));
+	g_assert_cmpstr(k.copied, ==, "Reviews welcome, especially on the `items-changed` diffing.");
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $dev-02 toggle-pin"));
+	wait_message(f.mb, "Pinned");
+	g_assert_true(lattice_room_is_pinned(room, "$dev-02"));
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $dev-02 toggle-pin"));
+	wait_message(f.mb, "Unpinned");
+	g_assert_false(lattice_room_is_pinned(room, "$dev-02"));
+	/* a reply inside a thread (not in the room's timeline) is found too */
+	g_assert_nonnull(lattice_app_get_thread_timeline(f.app, LATTICE_DEMO_ROOM_ID, "$dev-02"));
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $thr-02 source"));
+	g_assert_nonnull(strstr(k.shown_text, "event_id:  $thr-02"));
+
 	/* an event id as the argument skips the first question; one not here says so */
 	g_assert_true(lattice_commands_run(f.cmds, "message-actions $dev-02"));
 	g_assert_true(offers(f.mb, "copy-plain"));

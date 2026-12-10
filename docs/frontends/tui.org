@@ -136,21 +136,24 @@ Since 0.24.0 the terminal follows =ui.keymap= (=ui.tui.keymap= when =ui.keymap= 
 
 | Mode | Key | Action |
 |------+-----+--------|
-| normal | =j= / =k=, Down / Up | next / previous room (opens it) |
-| normal | =i=, =a=, Enter | insert mode (write) |
+| normal | =j= / =k= | select the next / previous message (=5k=: five up); the first press selects the lowest on screen (=lattice-tui-cursor.c=) |
+| normal | =g g= / =G= | the oldest message loaded / the newest, at the bottom |
+| normal | =l= / =h= | into the selected message's thread (the thread view; =j= / =k= in it) / back to the room, the thread's first message selected |
+| normal | =r= =t= =e= =+= =p= =f= =s= =y= =Y= =v= =d d= Enter | on the selection: reply, reply in thread, edit (yours), react, pin / unpin, forward, share, copy as Markdown, copy the link, source, remove, every action (liblattice's =message-actions $event ACTION=) |
+| normal | =J= / =K=, Down / Up | next / previous room (opens it) |
+| normal | =i=, =a=; Enter with nothing selected | insert mode (write) |
 | normal | =/= | filter rooms: type, Enter opens the first match, Esc clears |
 | normal | PgUp / PgDn, Ctrl+U / Ctrl+D, Ctrl+Y / Ctrl+E | scroll (half a page; Ctrl+Y / Ctrl+E one line, as in vim); =G= or End: newest; Home: oldest loaded |
-| normal | =e= | edit your last message |
-| normal | =r= | reply to the newest message from someone else |
+| normal | =e= / =r= with nothing selected | edit your last message / reply to the newest from someone else |
 | normal | =R= | retry the newest failed message |
 | normal | =X= | discard the newest failed message (=lattice_chat_controller_discard()=) |
-| normal | =y= / =n= | accept / decline the open invitation |
+| normal | =y= / =n= | in an invited room: accept / decline the invitation (=y= elsewhere copies the selection) |
 | normal | =I= | room info and members |
 | normal | =A= | accounts: switch, add, sign out |
 | normal | =S= | settings (every option) |
 | normal | =P= | spaces: switcher, space browser (=b=) |
-| normal | Esc | leave reply or edit mode |
-| normal | =t= | next theme (saved to the config, comments kept) |
+| normal | Esc | clear the selection; with none, leave reply or edit mode (in a thread: back to the room) |
+| normal | =c= | next theme (saved to the config, comments kept; =t= replies in a thread now) |
 | normal | =?= | help; =q= quits |
 | insert | Enter | send (=LatticeChatController=); Alt+Enter: line break |
 | insert | Tab, Up, Down, Enter | completion: accept, move |

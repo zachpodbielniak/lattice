@@ -224,6 +224,23 @@ uri_ok(
 	return TRUE;
 }
 
+/*
+ * player_options:
+ *
+ * A known player's own options.  mpv: --force-window=yes, so an audio
+ * file opens a window too (with its controls, closed like any window)
+ * instead of playing headless in the background with no way to stop it
+ * but the terminal it has not got.  Harmless for a video.
+ */
+static void
+player_options(
+	LatticeExternalPlayer *self,
+	GStrvBuilder          *builder
+){
+	if (g_strcmp0(self->id, "mpv") == 0)
+		g_strv_builder_add(builder, "--force-window=yes");
+}
+
 /**
  * lattice_external_player_build_argv:
  * @self: a #LatticeExternalPlayer
@@ -277,6 +294,7 @@ lattice_external_player_build_argv(
 		if (local)
 			g_strv_builder_add(builder, "--file-forwarding");
 		g_strv_builder_add(builder, self->flatpak);
+		player_options(self, builder);
 		if (self->dashdash)
 			g_strv_builder_add(builder, "--");
 		if (local)
@@ -287,6 +305,7 @@ lattice_external_player_build_argv(
 	case LATTICE_EXTERNAL_PLAYER_PATH:
 	default:
 		g_strv_builder_add(builder, self->program);
+		player_options(self, builder);
 		if (self->dashdash)
 			g_strv_builder_add(builder, "--");
 		g_strv_builder_add(builder, uri);

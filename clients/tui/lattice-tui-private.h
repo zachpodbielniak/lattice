@@ -269,6 +269,10 @@ struct _LatticeTuiBackend
 	gchar                  *query_ran;     /* the text the shown result is for */
 	GString                *query_name;    /* "save as" being typed, or NULL */
 	gchar                  *jump_event_id; /* the search result marked in the timeline */
+	gchar                  *cursor_id;     /* the normal mode's selected message (lattice-tui-cursor.c) */
+	gboolean                cursor_reveal; /* the next draw scrolls it on screen */
+	gchar                  *cursor_start;  /* the lowest message on screen, where j / k start */
+	guint                   key_count;     /* a count typed before a key in normal mode (5k) */
 	gboolean                jump_scrolled; /* it was scrolled to (the mark stays until a scroll) */
 
 	/* the login screen */
@@ -460,6 +464,66 @@ lattice_tui_threads_open(
 
 void
 lattice_tui_threads_draw(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-cursor.c */
+const gchar *
+lattice_tui_cursor_key(
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_tui_cursor_selectable(
+	LatticeTimelineItem *item
+);
+
+void
+lattice_tui_cursor_move(
+	LatticeTuiBackend *self,
+	gint               count
+);
+
+void
+lattice_tui_cursor_ends(
+	LatticeTuiBackend *self,
+	gboolean           newest
+);
+
+void
+lattice_tui_cursor_clear(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_cursor_register(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_cursor_bind_keys(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-backend.c: what the normal mode's keys did before */
+gboolean
+lattice_tui_answer_invite(
+	LatticeTuiBackend *self,
+	gboolean           accept
+);
+
+gboolean
+lattice_tui_cancel_mode(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_reply_newest(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_edit_last(
 	LatticeTuiBackend *self
 );
 

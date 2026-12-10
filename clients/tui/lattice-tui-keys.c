@@ -120,6 +120,17 @@ lattice_tui_keys_feed_name(
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 		return lattice_minibuffer_handle_key(self->minibuffer, key);
 	typing = !self->vi || self->mode != TUI_MODE_NORMAL;
+	/* a count before a key in normal mode: 5k, 3 C-y */
+	if (!typing && lattice_keymap_get_pending(self->keymap) == NULL && key[0] >= '0' && key[0] <= '9' &&
+	    key[1] == '\0' && (key[0] != '0' || self->key_count > 0))
+	{
+		g_autofree gchar *shown = NULL;
+
+		self->key_count = MIN(self->key_count * 10 + (guint)(key[0] - '0'), 9999u);
+		shown = g_strdup_printf("%u", self->key_count);
+		lattice_minibuffer_echo(self->minibuffer, shown, NULL);
+		return TRUE;
+	}
 	switch (lattice_keymap_feed(self->keymap, key, typing, &command))
 	{
 	case LATTICE_KEY_RESULT_PENDING:
@@ -130,10 +141,24 @@ lattice_tui_keys_feed_name(
 		return TRUE;
 	}
 	case LATTICE_KEY_RESULT_COMMAND:
+	{
+		guint count = self->key_count;
+
+		self->key_count = 0;
 		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
-		run_command(self, command);
+		/* the motions and the scrolls take the count */
+		if (count > 1 && (g_str_has_prefix(command, "select-") || g_str_has_prefix(command, "scroll-")))
+		{
+			g_autofree gchar *counted = g_strdup_printf("%s %u", command, count);
+
+			run_command(self, counted);
+		}
+		else
+			run_command(self, command);
 		return TRUE;
+	}
 	case LATTICE_KEY_RESULT_QUIT:
+		self->key_count = 0;
 		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
 		lattice_minibuffer_message(self->minibuffer, "Quit");
 		return TRUE;
@@ -141,12 +166,14 @@ lattice_tui_keys_feed_name(
 	{
 		g_autofree gchar *text = g_strdup_printf("%s is undefined", command);
 
+		self->key_count = 0;
 		lattice_minibuffer_echo(self->minibuffer, NULL, NULL);
 		lattice_minibuffer_message(self->minibuffer, text);
 		return TRUE;
 	}
 	case LATTICE_KEY_RESULT_PASS:
 	default:
+		self->key_count = 0;
 		return FALSE;
 	}
 }
@@ -236,17 +263,18 @@ cmd_scroll(
 	LatticeTuiBackend *self = BACKEND(commands);
 	gint page;
 
-	(void)argument;
+	gint count = argument != NULL ? (gint)CLAMP(g_ascii_strtoll(argument, NULL, 10), 1, 9999) : 1;
+
 	if (self == NULL)
 		return;
 	page = MAX(1, self->rows - 6);
 	switch (GPOINTER_TO_INT(user_data))
 	{
-	case 1:  lattice_tui_timeline_scroll(self, page / 2); break;
-	case -1: lattice_tui_timeline_scroll(self, -page / 2); break;
+	case 1:  lattice_tui_timeline_scroll(self, count * page / 2); break;
+	case -1: lattice_tui_timeline_scroll(self, -count * page / 2); break;
 	case 2:  lattice_tui_timeline_scroll(self, 1 << 20); break;
-	case 3:  lattice_tui_timeline_scroll(self, 1); break;
-	case -3: lattice_tui_timeline_scroll(self, -1); break;
+	case 3:  lattice_tui_timeline_scroll(self, count); break;
+	case -3: lattice_tui_timeline_scroll(self, -count); break;
 	default: lattice_tui_timeline_bottom(self); break;
 	}
 }
@@ -602,6 +630,7 @@ lattice_tui_keys_init(
 
 	self->keymap = lattice_keymap_new(choose_profile(self));
 	self->vi = lattice_keymap_get_profile(self->keymap) != LATTICE_KEYMAP_PROFILE_EMACS;
+	lattice_tui_cursor_bind_keys(self);
 	lines = lattice_config_get_string_list(lattice_app_get_config(self->app), "keys.bindings");
 	for (i = 0; lines != NULL && lines[i] != NULL; i++)
 	{
@@ -618,6 +647,7 @@ lattice_tui_keys_init(
 	self->mb_changed_id = g_signal_connect(self->minibuffer, "changed", G_CALLBACK(on_minibuffer_changed), self);
 	self->commands = lattice_commands_new(self->app, self->minibuffer, self->keymap);
 	register_commands(self);
+	lattice_tui_cursor_register(self);
 	g_signal_connect(self->commands, "open-room", G_CALLBACK(on_open_room), self);
 	g_signal_connect(self->commands, "attach-file", G_CALLBACK(on_attach_file), self);
 	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);

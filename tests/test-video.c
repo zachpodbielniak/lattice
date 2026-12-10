@@ -399,7 +399,7 @@ test_players_detect(void)
 	g_assert_cmpuint(g_list_model_get_n_items(none), ==, 0);
 }
 
-/* the commands: mpv with "--", a Flatpak with --user / --system and file
+/* the commands: mpv with a window forced and "--", a Flatpak with --user / --system and file
  * forwarding for a local file, a custom command with %u */
 static void
 test_players_argv(void)
@@ -421,10 +421,12 @@ test_players_argv(void)
 
 	argv = lattice_external_player_build_argv(player_at(found, 0), "https://youtube.com/watch?v=a", &error);
 	g_assert_no_error(error);
-	g_assert_cmpuint(g_strv_length(argv), ==, 3);
+	g_assert_cmpuint(g_strv_length(argv), ==, 4);
 	g_assert_cmpstr(argv[0], ==, mpv);
-	g_assert_cmpstr(argv[1], ==, "--");
-	g_assert_cmpstr(argv[2], ==, "https://youtube.com/watch?v=a");
+	/* a window even for audio: closed like any window */
+	g_assert_cmpstr(argv[1], ==, "--force-window=yes");
+	g_assert_cmpstr(argv[2], ==, "--");
+	g_assert_cmpstr(argv[3], ==, "https://youtube.com/watch?v=a");
 	g_clear_pointer(&argv, g_strfreev);
 
 	argv = lattice_external_player_build_argv(player_at(found, 1), "https://cdn.example/v.mp4", &error);

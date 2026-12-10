@@ -497,6 +497,10 @@ open_view(
 	g_clear_pointer(&self->room_id, g_free);
 	/* another room: no search result is marked any more */
 	g_clear_pointer(&self->jump_event_id, g_free);
+	/* a selection is the transcript's: another one starts with none */
+	g_clear_pointer(&self->cursor_id, g_free);
+	g_clear_pointer(&self->cursor_start, g_free);
+	self->cursor_reveal = FALSE;
 	self->jump_scrolled = FALSE;
 	g_clear_pointer(&self->thread_root, g_free);
 	g_clear_object(&self->completion_items);
@@ -598,12 +602,17 @@ lattice_tui_open_thread(
 
 static const gchar *const help_vi[] = {
 	"Normal mode",
-	"  j / k, Down / Up    next / previous room",
-	"  i, a, Enter         write a message (insert mode)",
+	"  j / k               select the next / previous message (5k: five up)",
+	"  g g / G             the oldest loaded / the newest",
+	"  l / h               into the selected message's thread / back out",
+	"  on the selection    r reply  t thread  e edit  + react  p pin  f forward",
+	"                      s share  y copy (Markdown)  Y link  v source  d d remove",
+	"                      Enter every action;  Esc: nothing selected",
+	"  J / K, Down / Up    next / previous room",
+	"  i, a                write a message (insert mode; Enter too, nothing selected)",
 	"  /                   filter rooms (Enter opens, Esc clears)",
 	"  PgUp / PgDn, ^U ^D  scroll the timeline; G or End: newest",
-	"  e                   edit your last message",
-	"  r                   reply to the newest message",
+	"  e / r               nothing selected: edit your last / reply to the newest",
 	"  R / X               retry / discard the last message that failed",
 	"  Esc                 cancel reply or edit",
 	"  y / n               accept / decline the open invitation",
@@ -616,7 +625,7 @@ static const gchar *const help_vi[] = {
 	"  T                   threads of this room (Enter opens; Esc in a thread: back)",
 	"  P                   spaces: filter the room list, browse a space (b), join",
 	"  message badges: \xe2\x9c\x93 verified  \xe2\x9a\xa0 not confirmed  \xe2\x9c\x97 undecryptable",
-	"  t                   next theme (saved)",
+	"  c                   next theme (saved)",
 	"  ?                   this help;  q quit",
 	"Commands: /join /leave /invite /kick /ban /unban /topic /nick",
 	"  /createroom /createspace [+] name /dm /directory [search] /notify all|mentions|mute /lock /lockpin",
@@ -944,8 +953,8 @@ on_invite_answered(
  * y / n on an open invitation.  Returns FALSE when the open room is not
  * an invitation (the key means something else then).
  */
-static gboolean
-answer_invite(
+gboolean
+lattice_tui_answer_invite(
 	LatticeTuiBackend *self,
 	gboolean           accept
 ){
@@ -988,8 +997,8 @@ composer_key(
 }
 
 /* Reply to the newest message from someone else. */
-static void
-reply_newest(
+void
+lattice_tui_reply_newest(
 	LatticeTuiBackend *self
 ){
 	GListModel *list;
@@ -1012,8 +1021,8 @@ reply_newest(
 	}
 }
 
-static void
-edit_last(
+void
+lattice_tui_edit_last(
 	LatticeTuiBackend *self
 ){
 	g_autofree gchar *text = NULL;
@@ -1028,8 +1037,8 @@ edit_last(
 }
 
 /* Escape: close completion, leave reply or edit (an edit's text goes). */
-static gboolean
-cancel_mode(
+gboolean
+lattice_tui_cancel_mode(
 	LatticeTuiBackend *self
 ){
 	gboolean editing;
@@ -1193,13 +1202,13 @@ handle_key(
 			case 'p': lattice_tui_rooms_move(self, -1); return TRUE;
 			case '/': self->mode = TUI_MODE_FILTER; return TRUE;
 			case '>': lattice_tui_timeline_bottom(self); return TRUE;
-			case 'r': reply_newest(self); return TRUE;
+			case 'r': lattice_tui_reply_newest(self); return TRUE;
 			case 'R': retry_failed(self); return TRUE;
 			case 't': next_theme(self); return TRUE;
-			case 'e': edit_last(self); return TRUE;
+			case 'e': lattice_tui_edit_last(self); return TRUE;
 			case 'd': discard_failed(self); return TRUE;
-			case 'y': answer_invite(self, TRUE); return TRUE;
-			case 'k': answer_invite(self, FALSE); return TRUE;
+			case 'y': lattice_tui_answer_invite(self, TRUE); return TRUE;
+			case 'k': lattice_tui_answer_invite(self, FALSE); return TRUE;
 			case 'i': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); return TRUE;
 			case 'a': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); return TRUE;
 			case 's': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); return TRUE;
@@ -1213,7 +1222,7 @@ handle_key(
 		}
 		if (!function_key && !alt && ch == 27)
 		{
-			if (!cancel_mode(self))
+			if (!lattice_tui_cancel_mode(self))
 				composer_key(self, ch, FALSE, FALSE);
 			return TRUE;
 		}
@@ -1268,18 +1277,18 @@ handle_key(
 		break;
 	case '/': self->mode = TUI_MODE_FILTER; break;
 	case '?': self->help = TRUE; break;
-	case 't': next_theme(self); break;
+	case 'c': next_theme(self); break;            /* t: reply in a thread now */
 	case 'G': lattice_tui_timeline_bottom(self); break;
 	case 4: lattice_tui_timeline_scroll(self, -page / 2); break;  /* Ctrl+D */
 	case 21: lattice_tui_timeline_scroll(self, page / 2); break;  /* Ctrl+U */
 	case 5: lattice_tui_timeline_scroll(self, -1); break;         /* Ctrl+E: a line toward the newest */
 	case 25: lattice_tui_timeline_scroll(self, 1); break;         /* Ctrl+Y: a line toward the oldest */
-	case 'e': edit_last(self); break;
-	case 'r': reply_newest(self); break;
+	case 'e': lattice_tui_edit_last(self); break;
+	case 'r': lattice_tui_reply_newest(self); break;
 	case 'R': retry_failed(self); break;
 	case 'X': discard_failed(self); break;
-	case 'y': answer_invite(self, TRUE); break;
-	case 'n': answer_invite(self, FALSE); break;
+	case 'y': lattice_tui_answer_invite(self, TRUE); break;
+	case 'n': lattice_tui_answer_invite(self, FALSE); break;
 	case 'I': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); break;
 	case 'A': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); break;
 	case 'S': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); break;
@@ -1288,7 +1297,7 @@ handle_key(
 	case 'N': lattice_tui_notifications_open(self); break;
 	case 'T': lattice_tui_threads_open(self); break;
 	case 'P': lattice_tui_spaces_open(self); break;
-	case 27: cancel_mode(self); break;
+	case 27: lattice_tui_cancel_mode(self); break;
 	default: break;
 	}
 	return TRUE;
@@ -1655,6 +1664,8 @@ lattice_tui_backend_finalize(
 	lattice_tui_query_free(self);
 	g_free(self->reader_title);
 	g_free(self->reader_text);
+	g_free(self->cursor_id);
+	g_free(self->cursor_start);
 	g_free(self->ov_status);
 	g_free(self->ov_confirm);
 	g_free(self->ov_pending_key);

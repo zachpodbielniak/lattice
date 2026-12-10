@@ -790,6 +790,10 @@ lattice_tui_timeline_draw(
 	gint header_rows;            /* the header, and the pinned line under it */
 	gint jump_from_bottom = 0;   /* its first line, counted from the bottom */
 	gboolean jump_mark = FALSE;
+	gint cursor_lines = -1;      /* the selected message's lines (lattice-tui-cursor.c) */
+	gint cursor_from_bottom = 0;
+	g_autoptr(GPtrArray) shown = g_ptr_array_new_with_free_func(g_free);  /* "key", for j / k's start */
+	g_autoptr(GArray) shown_at = g_array_new(FALSE, FALSE, sizeof(gint));   /* from bottom, lines: pairs */
 
 	lattice_tui_fill(top, x, height, width, PAIR_VIEW);
 	lattice_tui_fill(top, x, 1, width, PAIR_HEADER);
@@ -904,8 +908,23 @@ lattice_tui_timeline_draw(
 			jump_lines = (gint)chunk->len;
 			jump_from_bottom = (gint)lines->len;
 		}
+		/* the selection, and every message a selection can start from */
+		if (lattice_tui_cursor_selectable(item) && chunk->len > 0)
+		{
+			gint at[2] = { (gint)lines->len, (gint)chunk->len };
+
+			if (self->cursor_id != NULL && cursor_lines < 0 &&
+			    g_strcmp0(lattice_tui_cursor_key(item), self->cursor_id) == 0)
+			{
+				cursor_lines = (gint)chunk->len;
+				cursor_from_bottom = (gint)lines->len;
+			}
+			g_ptr_array_add(shown, g_strdup(lattice_tui_cursor_key(item)));
+			g_array_append_vals(shown_at, at, 2);
+		}
 		if ((gint)lines->len >= body_h + self->scroll + 1 &&
-		    (self->jump_event_id == NULL || self->jump_scrolled || jump_lines >= 0))
+		    (self->jump_event_id == NULL || self->jump_scrolled || jump_lines >= 0) &&
+		    (self->cursor_id == NULL || !self->cursor_reveal || cursor_lines >= 0))
 		{
 			self->at_top = FALSE;
 			break;
@@ -920,6 +939,33 @@ lattice_tui_timeline_draw(
 	}
 	jump_mark = jump_lines >= 0;
 
+	/* the selection just moved: scrolled the least that shows it whole
+	 * (its top, if it is taller than the pane) */
+	if (self->cursor_reveal)
+	{
+		self->cursor_reveal = FALSE;
+		if (cursor_lines >= 0)
+		{
+			gint len = (gint)lines->len;
+			gint top_i = len - cursor_from_bottom;
+			gint bottom_i = top_i + cursor_lines - 1;
+			gint first_now = len - body_h - self->scroll;
+			gint scroll = self->scroll;
+
+			if (top_i < first_now || cursor_lines > body_h)
+				scroll = len - body_h - top_i;
+			else if (bottom_i >= first_now + body_h)
+				scroll = len - bottom_i - 1;
+			scroll = MAX(0, scroll);
+			if (scroll != self->scroll)
+			{
+				self->scroll = scroll;
+				lattice_follow_user_scrolled(self->follow, 100000.0 - MAX(1, self->rows - 4) - self->scroll,
+				                             (gdouble)MAX(1, self->rows - 4), 100000.0);
+			}
+		}
+	}
+
 	/* clamp scrolling at the top of the history */
 	if (self->scroll > MAX(0, (gint)lines->len - body_h))
 		self->scroll = MAX(0, (gint)lines->len - body_h);
@@ -929,6 +975,21 @@ lattice_tui_timeline_draw(
 	{
 		pad = -first;   /* a short history sits at the bottom, like a chat */
 		first = 0;
+	}
+
+	/* where j / k start with nothing selected: the lowest message on screen */
+	{
+		guint m;
+
+		g_clear_pointer(&self->cursor_start, g_free);
+		for (m = 0; m < shown->len && self->cursor_start == NULL; m++)
+		{
+			gint from_bottom = g_array_index(shown_at, gint, m * 2);
+			gint top_i = (gint)lines->len - from_bottom;
+
+			if (top_i >= first && top_i < first + body_h - pad)
+				self->cursor_start = g_strdup(g_ptr_array_index(shown, m));
+		}
 	}
 
 	y = top + header_rows + pad;
@@ -941,6 +1002,10 @@ lattice_tui_timeline_draw(
 		if (jump_mark && i >= (gint)lines->len - jump_from_bottom &&
 		    i < (gint)lines->len - jump_from_bottom + jump_lines)
 			lattice_tui_draw_text(y, x, 1, "\xe2\x96\x8c", A_BOLD, PAIR_ACCENT);
+		/* the selection: a heavy bar beside its lines */
+		if (cursor_lines >= 0 && i >= (gint)lines->len - cursor_from_bottom &&
+		    i < (gint)lines->len - cursor_from_bottom + cursor_lines)
+			lattice_tui_draw_text(y, x, 1, "\xe2\x94\x83", A_BOLD, PAIR_ACCENT);
 		if (line->image_hash != NULL && y + line->image_rows <= top + height)
 		{
 			TuiImage *image = g_new0(TuiImage, 1);
