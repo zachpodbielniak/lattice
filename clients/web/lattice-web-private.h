@@ -87,7 +87,8 @@ struct _LatticeWebBackend
 
 	gchar           *token;            /* the per-launch access token (wiped) */
 	gchar           *listen;           /* web.listen */
-	gchar           *origin;           /* http://127.0.0.1:PORT */
+	gchar           *host_name;        /* loopback: this run's private NAME.localhost; else NULL */
+	gchar           *origin;           /* http://NAME.localhost:PORT (or the address, off loopback) */
 	guint            port;             /* the bound port */
 	gsize            max_body;         /* web.max_request_kb, bytes */
 	gint64           session_seconds;  /* web.session_hours */

@@ -3244,6 +3244,7 @@ on_timer_fired(
 	LatticePluginManager *self = t->manager;
 	g_autofree gchar *key = g_strdup_printf("%s\n%s", t->plugin, t->name);
 	g_autofree gchar *plugin = g_strdup(t->plugin);
+	gboolean repeat = t->repeat;
 	GVariantDict dict;
 
 	/* a plugin call runs (re-entrancy): try again in a second */
@@ -3251,14 +3252,27 @@ on_timer_fired(
 		return G_SOURCE_CONTINUE;
 	g_variant_dict_init(&dict, NULL);
 	g_variant_dict_insert(&dict, "name", "s", t->name);
-	if (!t->repeat)
+	if (!repeat)
 	{
 		/* one-shot: gone before the call, which may set it again */
 		t->source = 0;
 		g_hash_table_remove(self->timers, key);
 	}
+	/*
+	 * @t is not read past this line.  The one-shot above is already
+	 * freed, and the hook may cancel or replace a repeating timer, which
+	 * frees it too.  A timer the plugin sets inside the hook can be given
+	 * the very address the old one had, so comparing the table's entry
+	 * with @t proves nothing: it once kept this source alive beside the
+	 * new timer's own, and that second source outlived the timer it
+	 * pointed at.
+	 */
 	(void)deliver(self, plugin, LATTICE_PLUGIN_HOOK_TIMER, g_variant_dict_end(&dict));
-	return (g_hash_table_lookup(self->timers, key) == t && t->repeat) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+	/* a one-shot never fires again; a repeating one until its timer was
+	 * freed, which removes (destroys) this very source */
+	if (!repeat)
+		return G_SOURCE_REMOVE;
+	return g_source_is_destroyed(g_main_current_source()) ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
 }
 
 /*

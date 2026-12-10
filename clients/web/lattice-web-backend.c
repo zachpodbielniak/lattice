@@ -14,7 +14,11 @@
  *   2. security headers on every answer, streams included: a strict
  *      Content-Security-Policy (no inline script or style, nothing from
  *      another origin), nosniff, no referrer, no framing, no caching;
- *   3. the Host check against DNS rebinding (lattice_net_host_is_allowed());
+ *   3. the Host check: on loopback the listener answers only to this
+ *      run's private name (lattice_net_new_private_host(),
+ *      lattice_net_host_is_name()), so its cookie is no other port's and
+ *      DNS rebinding finds nothing; off loopback,
+ *      lattice_net_host_is_allowed();
  *   4. authentication: a per-launch access token from the kernel
  *      (htmx_secret_new_hex()), printed to the terminal and never put in
  *      a page.  GET /login?token=... or the token form trades it for a
@@ -807,7 +811,7 @@ origin_is_ours(
 	origin = soup_message_headers_get_one(headers, "Origin");
 	if (origin == NULL)
 		return TRUE;
-	/* the Host already passed the rebinding check: Origin must name it */
+	/* the Host already passed the check above: Origin must name it */
 	host = soup_message_headers_get_one(headers, "Host");
 	host_origin = g_strconcat("http://", host != NULL ? host : "", NULL);
 	return g_strcmp0(origin, host_origin) == 0 || g_strcmp0(origin, self->origin) == 0;
@@ -848,11 +852,20 @@ guard_middleware(
 	method = soup_server_message_get_method(msg);
 	path = htmx_request_get_path(request);
 
-	/* DNS rebinding: the Host must name this listener */
+	/*
+	 * The Host must name this listener.  On loopback that is this run's
+	 * private name and nothing else (not 127.0.0.1, not localhost): the
+	 * session cookie then belongs to a host no other port of this
+	 * computer shares and nobody else can name.  It is the DNS-rebinding
+	 * guard too.  Off loopback, the address the user confirmed.
+	 */
 	host = soup_message_headers_get_one(soup_server_message_get_request_headers(msg), "Host");
-	if (!lattice_net_host_is_allowed(host, self->listen, self->port))
+	if (self->host_name != NULL ? !lattice_net_host_is_name(host, self->host_name, self->port)
+	                            : !lattice_net_host_is_allowed(host, self->listen, self->port))
 	{
-		htmx_context_set_response(context, plain_status(421, "unknown host"));
+		htmx_context_set_response(context, plain_status(421, self->host_name != NULL
+			? "unknown host: open the link lattice printed in its terminal"
+			: "unknown host"));
 		return;
 	}
 
@@ -1210,7 +1223,21 @@ web_run(
 	}
 	self->port = bound_port(self->server);
 	g_free(self->origin);
-	self->origin = lattice_net_format_origin(self->listen, self->port);
+	g_clear_pointer(&self->host_name, g_free);
+	if (lattice_net_address_is_loopback(self->listen))
+	{
+		/* a name of this run's own: see lattice_net_new_private_host() */
+		self->host_name = lattice_net_new_private_host(&error);
+		if (self->host_name == NULL)
+		{
+			g_printerr("lattice: web: no random bytes for the address: %s\n", error->message);
+			web_shutdown(self);
+			return 1;
+		}
+		self->origin = g_strdup_printf("http://%s:%u", self->host_name, self->port);
+	}
+	else
+		self->origin = lattice_net_format_origin(self->listen, self->port);
 
 	/* the library's side: plugins, the room list, accounts */
 	lattice_plugin_manager_load_all_async(lattice_app_get_plugins(app), NULL, NULL, NULL);
@@ -1263,6 +1290,7 @@ lattice_web_backend_finalize(
 	g_hash_table_unref(self->dirty);
 	g_hash_table_unref(self->expiry);
 	g_free(self->listen);
+	g_free(self->host_name);
 	g_free(self->origin);
 	g_free(self->status);
 	g_free(self->pass_title);

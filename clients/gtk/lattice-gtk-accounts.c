@@ -641,7 +641,8 @@ lattice_gtk_profile_dialog(
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), adw_header_bar_new());
 	page = adw_preferences_page_new();
 	group = adw_preferences_group_new();
-	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), lattice_account_get_user_id(account));
+	/* the user id as the homeserver gave it: text, never markup */
+	lattice_gtk_group_set_title_plain(group, lattice_account_get_user_id(account));
 	name = adw_entry_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(name), "Display name");
 	gtk_editable_set_text(GTK_EDITABLE(name), lattice_account_get_display_name(account));

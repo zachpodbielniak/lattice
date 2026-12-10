@@ -42,6 +42,51 @@ close_dialogs(
 }
 
 /*
+ * lattice_gtk_is_locked:
+ *
+ * Whether the app lock is closed.  Everything that could act or show
+ * something past the lock page asks this first: the lock page covers the
+ * window's content, it does not unregister a shortcut.
+ */
+gboolean
+lattice_gtk_is_locked(
+	LatticeGtkBackend *self
+){
+	LatticeAppLock *lock;
+
+	lock = (self != NULL && self->app != NULL) ? lattice_app_get_app_lock(self->app) : NULL;
+	return lock != NULL && lattice_app_lock_get_locked(lock);
+}
+
+/*
+ * set_actions_enabled:
+ *
+ * The application's actions (Preferences and its Ctrl+, , Security,
+ * Shortcuts, About) off while locked and on again after: Preferences over
+ * the lock page showed the account's settings and let the lock itself be
+ * switched off.
+ */
+static void
+set_actions_enabled(
+	LatticeGtkBackend *self,
+	gboolean           enabled
+){
+	g_auto(GStrv) names = NULL;
+	guint i;
+
+	if (self->adw_app == NULL)
+		return;
+	names = g_action_group_list_actions(G_ACTION_GROUP(self->adw_app));
+	for (i = 0; names != NULL && names[i] != NULL; i++)
+	{
+		GAction *action = g_action_map_lookup_action(G_ACTION_MAP(self->adw_app), names[i]);
+
+		if (action != NULL && G_IS_SIMPLE_ACTION(action))
+			g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
+	}
+}
+
+/*
  * show_locked:
  *
  * The lock page, or the app again.  The page says what unlocks it (the
@@ -56,6 +101,7 @@ show_locked(
 
 	if (self->lock_stack == NULL)
 		return;
+	set_actions_enabled(self, !locked);
 	if (locked)
 	{
 		lock = lattice_app_get_app_lock(self->app);

@@ -19,6 +19,7 @@
  */
 
 #include "lattice.h"
+#include "matrix-glib.h"
 
 #include <string.h>
 
@@ -226,4 +227,68 @@ lattice_net_format_origin(
 	if (strchr(shown, ':') != NULL)
 		return g_strdup_printf("http://[%s]:%u", shown, port);
 	return g_strdup_printf("http://%s:%u", shown, port);
+}
+
+/**
+ * lattice_net_new_private_host:
+ * @error: return location for an error
+ *
+ * A host name only this run knows: 32 hexadecimal digits from the
+ * kernel's random source, then `.localhost` (which browsers and resolvers
+ * answer with the loopback address, RFC 6761).
+ *
+ * A loopback listener that is reached through a browser serves under such
+ * a name instead of `127.0.0.1`.  A browser keeps cookies by host name and
+ * not by port, and counts every port of a host as the same site: a session
+ * cookie set for `127.0.0.1` goes, SameSite or not, to whatever else
+ * listens on another port of `127.0.0.1` as soon as the user follows a
+ * link there, and another user of the computer can run that listener.
+ * Nobody else can name this host, so its cookie goes nowhere else.
+ *
+ * Returns: (transfer full) (nullable): the name, or %NULL with @error set
+ *   when the kernel gives no random bytes
+ */
+gchar *
+lattice_net_new_private_host(
+	GError **error
+){
+	guint8 random[16];
+	GString *name;
+	guint i;
+
+	if (!matrix_secure_random(random, sizeof random, error))
+		return NULL;
+	name = g_string_sized_new(sizeof random * 2 + 16);
+	for (i = 0; i < sizeof random; i++)
+		g_string_append_printf(name, "%02x", random[i]);
+	g_string_append(name, ".localhost");
+	return g_string_free(name, FALSE);
+}
+
+/**
+ * lattice_net_host_is_name:
+ * @host: (nullable): the request's `Host` header value
+ * @name: the one host name the listener answers to (see
+ *   lattice_net_new_private_host())
+ * @port: the port it is bound to
+ *
+ * The `Host` check of a listener that serves under one private name:
+ * @host must be exactly @name (ASCII case ignored) with exactly @port.
+ * An address, `localhost`, any other name, and a missing, malformed or
+ * overlong header are refused, which is the DNS-rebinding guard as well.
+ *
+ * Returns: %TRUE when the request may be served
+ */
+gboolean
+lattice_net_host_is_name(
+	const gchar *host,
+	const gchar *name,
+	guint        port
+){
+	g_autofree gchar *asked = NULL;
+	guint asked_port;
+
+	if (name == NULL || *name == '\0' || port == 0 || !split_host(host, &asked, &asked_port))
+		return FALSE;
+	return asked_port == port && g_ascii_strcasecmp(asked, name) == 0;
 }

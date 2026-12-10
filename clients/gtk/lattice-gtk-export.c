@@ -223,7 +223,9 @@ lattice_gtk_export_show(
 
 	page = adw_preferences_page_new();
 	group = adw_preferences_group_new();
-	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), lattice_room_get_display_name(room));
+	/* a group's title is Pango markup: the room's name (the other person's
+	 * display name, in a direct chat) is text, so it is escaped */
+	lattice_gtk_group_set_title_plain(group, lattice_room_get_display_name(room));
 	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group),
 	                                      "Writes the history loaded in this client to one file, readable by "
 	                                      "the owner only.");

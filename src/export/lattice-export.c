@@ -708,7 +708,13 @@ one_line(
  * one_line(), then a zero-width space inside every opener org would act
  * on: links "[[", their ends "]]", macros "{{{", targets "<<", inline
  * source/call blocks "src_" / "call_", and a leading "#+" or ":" (keyword,
- * drawer).  Nothing is removed, so the text still reads the same.
+ * drawer).  The two link forms that need no brackets are broken too: an
+ * angle link "<type:path>" (after its "<", when a letter follows) and the
+ * plain links whose following runs something, "shell:" and "elisp:"
+ * (before the colon, so org no longer reads a link type there).  A sender
+ * named `<elisp:(...)>` would otherwise put a link that evaluates code
+ * into every heading of theirs.  Nothing is removed, so the text still
+ * reads the same.
  */
 static gchar *
 org_inline(
@@ -724,9 +730,15 @@ org_inline(
 		g_string_append(out, ORG_ZWSP);
 	for (p = line; *p != '\0'; p++)
 	{
+		/* "shell:" -> "shell<ZWSP>:" (and "elisp:"), whatever precedes it */
+		if (p[0] == ':' && out->len >= 5 &&
+		    (g_ascii_strncasecmp(out->str + out->len - 5, "shell", 5) == 0 ||
+		     g_ascii_strncasecmp(out->str + out->len - 5, "elisp", 5) == 0))
+			g_string_append(out, ORG_ZWSP);
 		g_string_append_c(out, *p);
 		if ((p[0] == '[' && p[1] == '[') || (p[0] == ']' && p[1] == ']') || (p[0] == '{' && p[1] == '{') ||
-		    (p[0] == '<' && p[1] == '<') || (p[0] == '@' && p[1] == '@'))
+		    (p[0] == '<' && p[1] == '<') || (p[0] == '@' && p[1] == '@') ||
+		    (p[0] == '<' && g_ascii_isalpha(p[1])))
 			g_string_append(out, ORG_ZWSP);
 		else if ((strncmp(p, "src", 3) == 0 && p[3] == '_') || (strncmp(p, "call", 4) == 0 && p[4] == '_'))
 		{

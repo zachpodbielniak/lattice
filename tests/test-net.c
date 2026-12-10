@@ -85,6 +85,66 @@ test_host_network(void)
 	g_assert_false(lattice_net_host_is_allowed("10.1.2.3:8766", "0.0.0.0", 8765));
 }
 
+/*
+ * A loopback listener's private name: new at every call, 128 bits of
+ * hexadecimal under .localhost, and the only Host its check accepts.  The
+ * addresses and `localhost` are refused: a cookie for them would go to
+ * every other port of this computer.
+ */
+static void
+test_private_host(void)
+{
+	static const gchar *const bad_shapes[] = {
+		"127.0.0.1:8765", "localhost:8765", "[::1]:8765", "evil.example:8765", "x.localhost:8765", "", NULL
+	};
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *a = lattice_net_new_private_host(&error);
+	g_autofree gchar *b = lattice_net_new_private_host(&error);
+	g_autofree gchar *right = NULL;
+	g_autofree gchar *upper = NULL;
+	g_autofree gchar *upper_host = NULL;
+	g_autofree gchar *other_port = NULL;
+	g_autofree gchar *no_port = NULL;
+	g_autofree gchar *sub = NULL;
+	g_autofree gchar *suffixed = NULL;
+	g_autofree gchar *userinfo = NULL;
+	g_autofree gchar *other = NULL;
+	guint i;
+
+	g_assert_no_error(error);
+	g_assert_nonnull(a);
+	g_assert_nonnull(b);
+	g_assert_cmpstr(a, !=, b);
+	g_assert_cmpuint(strlen(a), ==, 32 + strlen(".localhost"));
+	g_assert_true(g_str_has_suffix(a, ".localhost"));
+	for (i = 0; i < 32; i++)
+		g_assert_true(g_ascii_isdigit(a[i]) || (a[i] >= 'a' && a[i] <= 'f'));
+
+	right = g_strdup_printf("%s:8765", a);
+	upper = g_ascii_strup(a, -1);
+	upper_host = g_strdup_printf("%s:8765", upper);
+	other_port = g_strdup_printf("%s:8766", a);
+	no_port = g_strdup(a);
+	sub = g_strdup_printf("www.%s:8765", a);
+	suffixed = g_strdup_printf("%s.evil.example:8765", a);
+	userinfo = g_strdup_printf("%s@127.0.0.1:8765", a);
+	other = g_strdup_printf("%s:8765", b);
+	g_assert_true(lattice_net_host_is_name(right, a, 8765));
+	g_assert_true(lattice_net_host_is_name(upper_host, a, 8765));
+	g_assert_false(lattice_net_host_is_name(other_port, a, 8765));
+	g_assert_false(lattice_net_host_is_name(no_port, a, 8765));
+	g_assert_false(lattice_net_host_is_name(sub, a, 8765));
+	g_assert_false(lattice_net_host_is_name(suffixed, a, 8765));
+	g_assert_false(lattice_net_host_is_name(userinfo, a, 8765));
+	g_assert_false(lattice_net_host_is_name(other, a, 8765));
+	for (i = 0; bad_shapes[i] != NULL; i++)
+		g_assert_false(lattice_net_host_is_name(bad_shapes[i], a, 8765));
+	g_assert_false(lattice_net_host_is_name(NULL, a, 8765));
+	g_assert_false(lattice_net_host_is_name(right, NULL, 8765));
+	g_assert_false(lattice_net_host_is_name(right, "", 8765));
+	g_assert_false(lattice_net_host_is_name(right, a, 0));
+}
+
 static void
 test_origin(void)
 {
@@ -110,6 +170,7 @@ main(
 	g_test_add_func("/net/loopback", test_loopback);
 	g_test_add_func("/net/host-loopback", test_host_loopback);
 	g_test_add_func("/net/host-network", test_host_network);
+	g_test_add_func("/net/private-host", test_private_host);
 	g_test_add_func("/net/origin", test_origin);
 	return g_test_run();
 }

@@ -222,6 +222,43 @@ lattice_gtk_toast(
 	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(escaped));
 }
 
+/*
+ * lattice_gtk_group_set_title_plain:
+ *
+ * A preferences group's title is Pango markup and the widget has no
+ * switch for that, so text that did not come from lattice's own source (a
+ * room or display name, a user id, a plugin's name) is escaped here: a
+ * name of `<a href="...">` stays those characters instead of becoming a
+ * link, and "Tom & Jerry" no longer leaves the title empty.
+ */
+void
+lattice_gtk_group_set_title_plain(
+	GtkWidget   *group,
+	const gchar *text
+){
+	g_autofree gchar *escaped = NULL;
+
+	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), escaped);
+}
+
+/*
+ * lattice_gtk_group_set_description_plain:
+ *
+ * The same for a group's description (also markup, also without a
+ * switch).
+ */
+void
+lattice_gtk_group_set_description_plain(
+	GtkWidget   *group,
+	const gchar *text
+){
+	g_autofree gchar *escaped = NULL;
+
+	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+	adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), escaped);
+}
+
 static void
 on_config_saved(
 	GObject      *source,

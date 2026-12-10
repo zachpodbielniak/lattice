@@ -7,7 +7,7 @@ The app lock hides lattice after it has been idle, like a screen lock for one pr
 
 * The idle clock
 
-Frontends call =lattice_app_lock_report_activity()= on every input event (GTK: a capture-phase =GtkEventControllerLegacy= on the window for keys, clicks, scrolls and touches; the terminal: every key). The library re-arms one GLib timer to the deadline (at least every 30 seconds) and locks when the idle time ran out. =lattice_app_lock_check_idle(now)= is the same decision for a given monotonic time (tests use it with times in the future). =lattice_app_lock_lock()= locks at once (GTK "App lock…" → "Lock now", =/lock= in both composers). Activity never opens a closed lock; turning the option off does.
+Frontends call =lattice_app_lock_report_activity()= on every input event (GTK: a capture-phase =GtkEventControllerLegacy= on the window for keys, clicks, scrolls and touches; the terminal: every key). The library re-arms one GLib timer to the deadline (at least every 30 seconds) and locks when the idle time ran out. =lattice_app_lock_check_idle(now)= is the same decision for a given monotonic time (tests use it with times in the future). =lattice_app_lock_lock()= locks at once (GTK "App lock…" → "Lock now", =/lock= in both composers). Activity never opens a closed lock, and neither does turning the option off: =security.app_lock= is an ordinary preference written without a confirmation, so a closed lock stays closed until =lattice_app_lock_unlock_async()= is given the PIN or passphrase (turning it off only stops the lock from engaging again).
 
 * What unlocks it
 

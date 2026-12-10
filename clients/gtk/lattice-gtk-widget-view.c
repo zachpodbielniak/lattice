@@ -809,7 +809,11 @@ on_settings_save(
 	    !lattice_widget_instance_set_refresh(s->widget, (guint)adw_spin_row_get_value(ADW_SPIN_ROW(s->refresh)),
 	                                         &error))
 	{
-		adw_toast_overlay_add_toast(s->toasts, adw_toast_new(error->message));
+		AdwToast *toast = adw_toast_new(error->message);
+
+		/* an error's text is never markup */
+		adw_toast_set_use_markup(toast, FALSE);
+		adw_toast_overlay_add_toast(s->toasts, toast);
 		return;
 	}
 	adw_dialog_close(s->dialog);
@@ -949,7 +953,7 @@ lattice_gtk_widget_settings_show(
 
 		adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(fields), "Settings");
 		if (lattice_widget_type_get_description(type) != NULL)
-			adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(fields), lattice_widget_type_get_description(type));
+			lattice_gtk_group_set_description_plain(fields, lattice_widget_type_get_description(type));
 		for (i = 0; i < lattice_widget_type_get_n_fields(type); i++)
 			g_ptr_array_add(s->rows, field_row(s, lattice_widget_type_get_field(type, i), fields));
 		adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(fields));
@@ -1082,7 +1086,8 @@ lattice_gtk_widget_add_show(
 		{
 			source = lattice_widget_type_get_source(type);
 			group = adw_preferences_group_new();
-			adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), source != NULL ? source : "Other");
+			/* a plugin's name is text, never markup */
+			lattice_gtk_group_set_title_plain(group, source != NULL ? source : "Other");
 			adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 		}
 		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);

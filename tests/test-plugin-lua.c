@@ -1068,6 +1068,84 @@ test_timers_and_network(void)
 	}
 }
 
+/*
+ * A one-shot timer set again from inside its own on_timer, this time
+ * repeating.  The one-shot is freed before the hook runs, and the new
+ * timer may be given the address it had: the old source then looked like
+ * the new timer's and kept firing beside it, and went on firing into
+ * freed memory once the timer was cancelled.  So: one fire a period, never
+ * two at once, and none after the cancel.
+ */
+static void
+test_timer_rearmed_in_hook(void)
+{
+	g_autofree gchar *root = test_plugin_root("rearm");
+	/* several timers at once: each freed one-shot is a chance for the
+	 * timer set in its hook to be given the same address */
+	g_autofree gchar *a = write_plugin(root, "rearm", "lua", "[\"commands\", \"notify\"]",
+	                                   "[\"command\", \"timer\"]",
+	                                   "lattice.register_command('go', 'x')\n"
+	                                   "lattice.register_command('stop', 'x')\n"
+	                                   "local n = {}\n"
+	                                   "function on_command(ev)\n"
+	                                   "  for i = 1, 8 do\n"
+	                                   "    if ev.command == 'go' then lattice.set_timer('x' .. i, 1) end\n"
+	                                   "    if ev.command == 'stop' then lattice.cancel_timer('x' .. i) end\n"
+	                                   "  end\n"
+	                                   "  return ev.command\n"
+	                                   "end\n"
+	                                   "function on_timer(ev)\n"
+	                                   "  n[ev.name] = (n[ev.name] or 0) + 1\n"
+	                                   "  lattice.notify('timer', ev.name .. ':' .. n[ev.name])\n"
+	                                   "  if n[ev.name] == 1 then lattice.set_timer(ev.name, 1, true) end\n"
+	                                   "end\n");
+	const gchar *grants[] = { "rearm:commands", "rearm:notify", NULL };
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(GPtrArray) notes = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	const gchar *path[] = { root, NULL };
+	guint i;
+
+	g_assert_true(lattice_config_set_string_list(config, "plugins.grants", grants, NULL));
+	manager = lattice_plugin_manager_new(config);
+	lattice_plugin_manager_set_search_path(manager, path);
+	test_turn_on_all(manager);
+	g_signal_connect(manager, "notification", G_CALLBACK(on_manager_notify), notes);
+
+	out = run_command(manager, "/go", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "go");
+	g_clear_pointer(&out, g_free);
+	for (i = 1; i <= 8; i++)
+	{
+		g_autofree gchar *first = g_strdup_printf("rearm|timer|x%u:1", i);
+		g_autofree gchar *second = g_strdup_printf("rearm|timer|x%u:2", i);
+
+		g_assert_true(wait_for(notes, first, 5));
+		g_assert_true(wait_for(notes, second, 5));
+	}
+	/* everything that was due with the second fires has run: a second
+	 * source on a timer would have fired with them */
+	for (i = 0; i < 200; i++)
+		g_main_context_iteration(NULL, FALSE);
+	for (i = 1; i <= 8; i++)
+	{
+		g_autofree gchar *third = g_strdup_printf("rearm|timer|x%u:3", i);
+
+		g_assert_false(wait_for(notes, third, 0));
+	}
+	g_assert_true(wait_for(notes, "rearm|timer|x1:3", 5));
+
+	/* cancelled: nothing fires any more (and nothing reads a freed timer) */
+	out = run_command(manager, "/stop", &error);
+	g_assert_no_error(error);
+	g_clear_pointer(&out, g_free);
+	g_ptr_array_set_size(notes, 0);
+	g_assert_false(wait_for(notes, "rearm|timer|", 3));
+}
+
 /* lattice.json_get / json_count / uri_escape / local_time compute
  * without a capability; lattice.show needs `commands` */
 static void
@@ -1144,6 +1222,7 @@ main(
 	g_test_add_func("/plugin/lua/runtime-factory", test_runtime_factory);
 	g_test_add_func("/plugin/lua/grant-changes", test_grant_changes);
 	g_test_add_func("/plugin/lua/timers-and-network", test_timers_and_network);
+	g_test_add_func("/plugin/lua/timer-rearmed-in-hook", test_timer_rearmed_in_hook);
 	g_test_add_func("/plugin/lua/helpers", test_helpers);
 	return g_test_run();
 }
