@@ -94,6 +94,22 @@ lattice_notification_set_sound(
 	gboolean             sound
 );
 
+const gchar *
+lattice_notification_get_mark(
+	LatticeNotification *self
+);
+
+void
+lattice_notification_set_triage_text(
+	LatticeNotification *self,
+	const gchar         *text
+);
+
+const gchar *
+lattice_notification_get_triage_text(
+	LatticeNotification *self
+);
+
 #define LATTICE_TYPE_NOTIFIER (lattice_notifier_get_type ())
 
 G_DECLARE_INTERFACE(LatticeNotifier, lattice_notifier, LATTICE, NOTIFIER, GObject)

@@ -97,6 +97,11 @@ void   lattice_ai_transcribe_async(LatticeConfig *config, const gchar *path, con
                                    gpointer user_data);
 gchar *lattice_ai_transcribe_finish(GAsyncResult *result, GError **error);
 
+/* ── LatticeAi internals ─────────────────────────────────────────────── */
+
+LatticeConfig   *lattice_ai_get_config_internal(LatticeAi *self);
+LatticeNotifier *lattice_ai_triage_notifier_new_internal(LatticeAi *ai, LatticeNotifier *wrapped);
+
 G_END_DECLS
 
 #endif /* LATTICE_AI_PRIVATE_H */

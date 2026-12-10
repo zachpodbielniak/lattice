@@ -1275,6 +1275,406 @@ test_media_errors(
 	g_assert_cmpuint(f->fake->calls->len, ==, 0);
 }
 
+
+/* ── commands ────────────────────────────────────────────────────────── */
+
+static void
+mb_keys(
+	LatticeMinibuffer *mb,
+	const gchar       *sequence
+){
+	g_auto(GStrv) list = g_strsplit(sequence, " ", -1);
+	guint i;
+
+	for (i = 0; list[i] != NULL; i++)
+		g_assert_true(lattice_minibuffer_handle_key(mb, list[i]));
+}
+
+static void
+mb_type(
+	LatticeMinibuffer *mb,
+	const gchar       *text
+){
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gchar one[8] = { 0 };
+
+		g_unichar_to_utf8(g_utf8_get_char(p), one);
+		g_assert_true(lattice_minibuffer_handle_key(mb, *p == ' ' ? "SPC" : one));
+	}
+}
+
+static gboolean
+mb_offers(
+	LatticeMinibuffer *mb,
+	const gchar       *value
+){
+	guint i;
+
+	for (i = 0; i < lattice_minibuffer_get_n_matches(mb); i++)
+		if (g_strcmp0(lattice_candidate_get_value(lattice_minibuffer_get_match(mb, i)), value) == 0)
+			return TRUE;
+	return FALSE;
+}
+
+typedef struct
+{
+	LatticeAiResult       *result;
+	LatticeAiConfirmation *confirm;
+	gchar                 *query;
+	gboolean               handle_confirm;
+} Sink;
+
+static gboolean
+on_ai_result(
+	LatticeCommands *cmds,
+	LatticeAiResult *result,
+	gpointer         data
+){
+	Sink *k = data;
+
+	g_clear_pointer(&k->result, lattice_ai_result_unref);
+	k->result = lattice_ai_result_ref(result);
+	return TRUE;
+}
+
+static gboolean
+on_ai_confirm(
+	LatticeCommands       *cmds,
+	LatticeAiConfirmation *confirmation,
+	gpointer               data
+){
+	Sink *k = data;
+
+	if (!k->handle_confirm)
+		return FALSE;
+	g_clear_pointer(&k->confirm, lattice_ai_confirmation_unref);
+	k->confirm = lattice_ai_confirmation_ref(confirmation);
+	return TRUE;
+}
+
+static void
+on_open_query(
+	LatticeCommands *cmds,
+	const gchar     *query,
+	gpointer         data
+){
+	Sink *k = data;
+
+	g_free(k->query);
+	k->query = g_strdup(query);
+}
+
+static void
+sink_clear(
+	Sink *k
+){
+	g_clear_pointer(&k->result, lattice_ai_result_unref);
+	g_clear_pointer(&k->confirm, lattice_ai_confirmation_unref);
+	g_clear_pointer(&k->query, g_free);
+}
+
+static void
+spin_until_result(
+	Sink *k
+){
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	while (k->result == NULL && k->query == NULL && k->confirm == NULL && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+static void
+test_commands(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeCommands) cmds = lattice_commands_new(f->app, mb, map);
+	Sink k = { 0 };
+
+	g_signal_connect(cmds, "ai-result", G_CALLBACK(on_ai_result), &k);
+	g_signal_connect(cmds, "ai-confirm", G_CALLBACK(on_ai_confirm), &k);
+	g_signal_connect(cmds, "open-query", G_CALLBACK(on_open_query), &k);
+	g_assert_true(lattice_commands_has(cmds, "ai-summarize"));
+	g_assert_true(lattice_commands_has(cmds, "ai-catch-up"));
+
+	/* message actions: AI items in an unencrypted room, none in an encrypted one */
+	lattice_commands_set_room_id(cmds, DEMO_RELEASES);
+	g_assert_true(lattice_commands_run(cmds, "message-actions"));
+	mb_keys(mb, "RET");
+	g_assert_true(mb_offers(mb, "ai-summarize"));
+	g_assert_true(mb_offers(mb, "ai-action-items"));
+	g_assert_false(mb_offers(mb, "ai-describe-image"));
+	lattice_minibuffer_cancel(mb);
+
+	lattice_commands_set_room_id(cmds, DEMO_DEV);
+	g_assert_true(lattice_commands_run(cmds, "message-actions"));
+	mb_type(mb, "timeline-redesign");
+	mb_keys(mb, "RET");
+	g_assert_false(mb_offers(mb, "ai-summarize"));
+	g_assert_false(mb_offers(mb, "ai-describe-image"));
+	lattice_minibuffer_cancel(mb);
+
+	/* allowed there too: the image gets Describe image */
+	set_bool(f, "ai.features.describe_image.encrypted", TRUE);
+	g_assert_true(lattice_commands_run(cmds, "message-actions"));
+	mb_type(mb, "timeline-redesign");
+	mb_keys(mb, "RET");
+	g_assert_true(mb_offers(mb, "ai-describe-image"));
+	lattice_minibuffer_cancel(mb);
+
+	/* AI off: no AI items at all */
+	set_bool(f, "ai.enabled", FALSE);
+	g_assert_true(lattice_commands_run(cmds, "message-actions"));
+	mb_type(mb, "timeline-redesign");
+	mb_keys(mb, "RET");
+	g_assert_false(mb_offers(mb, "ai-describe-image"));
+	lattice_minibuffer_cancel(mb);
+	set_bool(f, "ai.enabled", TRUE);
+
+	/* a run in an encrypted room asks first; declining sends nothing */
+	set_bool(f, "ai.features.summarize.encrypted", TRUE);
+	k.handle_confirm = TRUE;
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $dev-01"));
+	spin_until_result(&k);
+	g_assert_nonnull(k.confirm);
+	g_assert_null(k.result);
+	lattice_commands_ai_answer(cmds, FALSE);
+	g_assert_cmpuint(f->fake->calls->len, ==, 0);
+	g_assert_null(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE) );
+	g_assert_nonnull(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE));
+	sink_clear(&k);
+
+	/* accepting records it and runs the request */
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $dev-01"));
+	spin_until_result(&k);
+	g_assert_nonnull(k.confirm);
+	g_clear_pointer(&k.confirm, lattice_ai_confirmation_unref);
+	lattice_commands_ai_answer(cmds, TRUE);
+	spin_until_result(&k);
+	g_assert_nonnull(k.result);
+	g_assert_cmpuint(f->fake->calls->len, ==, 1);
+	g_assert_null(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE));
+	sink_clear(&k);
+
+	/* without a frontend dialog the minibuffer asks; Cancel is first */
+	k.handle_confirm = FALSE;
+	set_bool(f, "ai.features.action_items.unencrypted", TRUE);
+	set_string(f, "ai.unencrypted.provider", "grok");
+	g_assert_true(lattice_commands_run(cmds, "ai-catch-up"));
+	while (lattice_minibuffer_get_state(mb) != LATTICE_MINIBUFFER_PROMPT)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(mb), ==, "Send messages to Grok (xAI)?");
+	g_assert_cmpstr(lattice_candidate_get_value(lattice_minibuffer_get_match(mb, 0)), ==, "cancel");
+	mb_keys(mb, "RET");
+	g_assert_cmpuint(f->fake->calls->len, ==, 1);
+	set_string(f, "ai.unencrypted.provider", "ollama");
+
+	/* ask history ends in the query pane, never run */
+	g_free(f->fake->reply);
+	f->fake->reply = g_strdup("rooms | filter unread > 0");
+	g_assert_true(lattice_commands_run(cmds, "ai-ask which rooms are unread"));
+	spin_until_result(&k);
+	g_assert_cmpstr(k.query, ==, "rooms | filter unread > 0");
+	sink_clear(&k);
+
+	/* rephrase: a tone, then the answer for the frontend to offer */
+	lattice_commands_set_room_id(cmds, DEMO_RELEASES);
+	lattice_commands_ai_rephrase(cmds, "pls review");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(mb), ==, "Rephrase:");
+	g_assert_true(mb_offers(mb, "shorter"));
+	mb_type(mb, "Formal");
+	mb_keys(mb, "RET");
+	spin_until_result(&k);
+	g_assert_nonnull(k.result);
+	g_assert_cmpint(lattice_ai_result_get_feature(k.result), ==, LATTICE_AI_FEATURE_REPHRASE);
+	g_assert_nonnull(strstr(lattice_ai_call_get_system_prompt(last_call(f->fake)), "more formal"));
+	sink_clear(&k);
+}
+
+static void
+test_parse_since(void)
+{
+	gint64 now = 1765000000000LL;
+	gint64 since = 0;
+
+	g_assert_true(lattice_commands_ai_parse_since("90m", now, &since));
+	g_assert_cmpint(since, ==, now - 90LL * 60 * 1000);
+	g_assert_true(lattice_commands_ai_parse_since(" 3h ", now, &since));
+	g_assert_cmpint(since, ==, now - 3LL * 3600 * 1000);
+	g_assert_true(lattice_commands_ai_parse_since("2d", now, &since));
+	g_assert_true(lattice_commands_ai_parse_since("1w", now, &since));
+	g_assert_cmpint(since, ==, now - 7LL * 24 * 3600 * 1000);
+	g_assert_true(lattice_commands_ai_parse_since("2025-11-01 09:30", now, &since));
+	g_assert_true(lattice_commands_ai_parse_since("2025-11-01", now, &since));
+	g_assert_false(lattice_commands_ai_parse_since("2099-01-01", now, &since));
+	g_assert_false(lattice_commands_ai_parse_since("3x", now, &since));
+	g_assert_false(lattice_commands_ai_parse_since("-3h", now, &since));
+	g_assert_false(lattice_commands_ai_parse_since("soon", now, &since));
+	g_assert_false(lattice_commands_ai_parse_since(NULL, now, &since));
+}
+
+static void
+test_keys(void)
+{
+	LatticeKeymapProfile profiles[] = { LATTICE_KEYMAP_PROFILE_DOOM, LATTICE_KEYMAP_PROFILE_EMACS,
+	                                    LATTICE_KEYMAP_PROFILE_VIM };
+	const gchar *commands[] = { "ai-summarize", "ai-summarize-range", "ai-catch-up", "ai-rephrase", "ai-ask",
+	                            "ai-action-items", "ai-media-summary", "ai-describe-image", "ai-call-notes" };
+	guint p;
+	guint i;
+
+	/* every AI command has a key in every profile */
+	for (p = 0; p < G_N_ELEMENTS(profiles); p++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(profiles[p]);
+
+		for (i = 0; i < G_N_ELEMENTS(commands); i++)
+		{
+			g_autofree gchar *where = lattice_keymap_where_is(map, commands[i]);
+
+			if (where == NULL)
+				g_error("%s has no key in profile %u", commands[i], p);
+		}
+	}
+	{
+		g_autoptr(LatticeKeymap) emacs = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_EMACS);
+		g_autofree gchar *where = lattice_keymap_where_is(emacs, "ai-catch-up");
+
+		g_assert_cmpstr(where, ==, "C-c a m");
+	}
+}
+
+/* ── triage of notifications ─────────────────────────────────────────── */
+
+#define FAKE_TYPE_NOTIFIER (fake_notifier_get_type())
+G_DECLARE_FINAL_TYPE(FakeNotifier, fake_notifier, FAKE, NOTIFIER, GObject)
+
+struct _FakeNotifier
+{
+	GObject    parent_instance;
+	GPtrArray *shown;   /* LatticeNotification */
+};
+
+static void fake_notifier_iface_init(LatticeNotifierInterface *iface);
+
+G_DEFINE_TYPE_WITH_CODE(FakeNotifier, fake_notifier, G_TYPE_OBJECT,
+                        G_IMPLEMENT_INTERFACE(LATTICE_TYPE_NOTIFIER, fake_notifier_iface_init))
+
+static gboolean
+fake_notifier_show(
+	LatticeNotifier      *notifier,
+	LatticeNotification  *notification,
+	GError              **error
+){
+	g_ptr_array_add(FAKE_NOTIFIER(notifier)->shown, g_object_ref(notification));
+	return TRUE;
+}
+
+static void
+fake_notifier_iface_init(
+	LatticeNotifierInterface *iface
+){
+	iface->show = fake_notifier_show;
+}
+
+static void
+fake_notifier_finalize(
+	GObject *object
+){
+	g_ptr_array_unref(FAKE_NOTIFIER(object)->shown);
+	G_OBJECT_CLASS(fake_notifier_parent_class)->finalize(object);
+}
+
+static void
+fake_notifier_class_init(
+	FakeNotifierClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = fake_notifier_finalize;
+}
+
+static void
+fake_notifier_init(
+	FakeNotifier *self
+){
+	self->shown = g_ptr_array_new_with_free_func(g_object_unref);
+}
+
+static LatticeNotification *
+notification_in(
+	const gchar *room_id,
+	const gchar *text
+){
+	LatticeNotification *n = lattice_notification_new("@you:lattice.demo", room_id, "$n1", "Alice in Release notes",
+	                                                  NULL, LATTICE_NOTIFICATION_REASON_MESSAGE);
+
+	lattice_notification_set_triage_text(n, text);
+	return n;
+}
+
+static void
+wait_shown(
+	FakeNotifier *notifier,
+	guint         n
+){
+	gint64 deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+
+	while (notifier->shown->len < n && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(notifier->shown->len, ==, n);
+}
+
+static void
+test_triage_notifications(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(FakeNotifier) frontend = g_object_new(FAKE_TYPE_NOTIFIER, NULL);
+	LatticeNotifier *notifier;
+	g_autoptr(LatticeNotification) a = notification_in(DEMO_RELEASES, "Can you send the slides?");
+	g_autoptr(LatticeNotification) b = notification_in(DEMO_RELEASES, "Can you send the slides?");
+	g_autoptr(LatticeNotification) c = notification_in(DEMO_DEV, "Can you send the slides?");
+	g_autoptr(LatticeNotification) d = notification_in(DEMO_RELEASES, "FREE CRYPTO click here");
+	g_autoptr(GError) error = NULL;
+
+	lattice_app_set_notifier(f->app, LATTICE_NOTIFIER(frontend));
+	notifier = lattice_account_manager_get_notifier(lattice_app_get_accounts(f->app));
+
+	/* triage off (the default): passed on at once, untouched */
+	g_assert_true(lattice_notifier_show(notifier, a, &error));
+	g_assert_cmpuint(frontend->shown->len, ==, 1);
+	g_assert_null(lattice_notification_get_mark(a));
+	g_assert_cmpuint(f->fake->decisions, ==, 0);
+
+	/* on for unencrypted rooms: marked before it is shown */
+	set_bool(f, "ai.features.triage.unencrypted", TRUE);
+	f->fake->p_reply = 0.9;
+	f->fake->p_spam = 0.02;
+	g_assert_true(lattice_notifier_show(notifier, b, &error));
+	wait_shown(frontend, 2);
+	g_assert_cmpstr(lattice_notification_get_mark(b), ==, "reply");
+	g_assert_true(g_str_has_prefix(lattice_notification_get_title(b), "\xe2\x86\xa9 "));
+
+	/* an encrypted room is not triaged while only unencrypted is allowed */
+	g_assert_true(lattice_notifier_show(notifier, c, &error));
+	g_assert_cmpuint(frontend->shown->len, ==, 3);
+	g_assert_null(lattice_notification_get_mark(c));
+
+	/* spam */
+	f->fake->p_reply = 0.05;
+	f->fake->p_spam = 0.95;
+	g_assert_true(lattice_notifier_show(notifier, d, &error));
+	wait_shown(frontend, 4);
+	g_assert_cmpstr(lattice_notification_get_mark(d), ==, "spam");
+	g_assert_true(g_str_has_prefix(lattice_notification_get_title(d), "\xe2\x9a\xa0 spam? "));
+
+	lattice_app_set_notifier(f->app, NULL);
+}
+
 int
 main(
 	int   argc,
@@ -1286,6 +1686,8 @@ main(
 
 	g_test_add_func("/ai/feature-keys", test_feature_keys);
 	g_test_add_func("/ai/loopback", test_loopback);
+	g_test_add_func("/ai/parse-since", test_parse_since);
+	g_test_add_func("/ai/keys", test_keys);
 #define ADD(path, fn) g_test_add(path, Fixture, NULL, fixture_init, fn, fixture_clear)
 	ADD("/ai/confirmation/levels", test_confirmation_levels);
 	ADD("/ai/confirmation/for-change", test_confirmation_for_change);
@@ -1310,6 +1712,8 @@ main(
 	ADD("/ai/media/emacsctl", test_media_emacsctl);
 	ADD("/ai/media/whisper", test_media_whisper);
 	ADD("/ai/media/errors", test_media_errors);
+	ADD("/ai/commands", test_commands);
+	ADD("/ai/triage/notifications", test_triage_notifications);
 #undef ADD
 	return g_test_run();
 }

@@ -2671,3 +2671,13 @@ lattice_ai_run_finish(
 	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
+
+/**
+ * lattice_ai_get_config_internal: (skip)
+ */
+LatticeConfig *
+lattice_ai_get_config_internal(
+	LatticeAi *self
+){
+	return self->config;
+}

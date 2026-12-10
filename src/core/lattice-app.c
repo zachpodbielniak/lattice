@@ -15,6 +15,7 @@
  */
 
 #include "lattice.h"
+#include "ai/lattice-ai-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
@@ -1853,8 +1854,14 @@ lattice_app_set_notifier(
 	LatticeApp      *self,
 	LatticeNotifier *notifier
 ){
+	g_autoptr(LatticeNotifier) triage = NULL;
+
 	g_return_if_fail(LATTICE_IS_APP(self));
-	lattice_account_manager_set_notifier(self->accounts, notifier);
+	/* AI triage sits in front of the frontend's notifier; it passes
+	 * everything on untouched unless ai.features.triage is on */
+	if (notifier != NULL)
+		triage = lattice_ai_triage_notifier_new_internal(lattice_app_get_ai(self), notifier);
+	lattice_account_manager_set_notifier(self->accounts, triage);
 }
 
 /**

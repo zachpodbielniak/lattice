@@ -37,6 +37,7 @@ LIB_SOURCES = \
 	src/keys/lattice-keymap.c \
 	src/keys/lattice-minibuffer.c \
 	src/keys/lattice-commands.c \
+	src/keys/lattice-commands-ai.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
@@ -123,6 +124,7 @@ LIB_SOURCES = \
 	src/ai/lattice-ai-backend.c \
 	src/ai/lattice-ai-glib.c \
 	src/ai/lattice-ai.c \
+	src/ai/lattice-ai-triage.c \
 	src/widget/lattice-widget-action.c \
 	src/widget/lattice-widget-data.c \
 	src/widget/lattice-widget-type.c \
