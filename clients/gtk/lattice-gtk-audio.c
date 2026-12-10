@@ -601,7 +601,6 @@ lattice_gtk_audio_card(
 	gtk_widget_add_css_class(card, "lattice-file-card");
 	gtk_widget_add_css_class(card, "lattice-audio-card");
 	gtk_widget_set_halign(card, GTK_ALIGN_START);
-	gtk_widget_set_size_request(card, AUDIO_CARD_WIDTH, -1);
 	gtk_widget_set_focusable(card, TRUE);
 	bar = bar_new(s, card, TRUE);
 
@@ -659,7 +658,8 @@ lattice_gtk_audio_card(
 
 	s->card = card;
 	bar_refresh(bar);
-	return card;
+	/* 420 wide when there is room, narrower in a narrow pane */
+	return lattice_gtk_size_bin_new(card, MIN(AUDIO_CARD_WIDTH, 260), AUDIO_CARD_WIDTH, 0.0);
 }
 
 /**

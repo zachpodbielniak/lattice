@@ -2259,7 +2259,11 @@ controls_new(
 	Controls *c = g_new0(Controls, 1);
 	GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	GtkWidget *bar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-	GtkWidget *spacer;
+	/* play and the time on the left, the rest on the right; in a narrow
+	 * pane the rest wraps onto lines of its own (no minimum the panes
+	 * beside it must make room for) */
+	GtkWidget *row = adw_wrap_box_new();
+	GtkWidget *right = adw_wrap_box_new();
 	GtkWidget *popover;
 	GtkWidget *vbox;
 	GtkStringList *labels;
@@ -2282,7 +2286,14 @@ controls_new(
 	gtk_widget_set_tooltip_text(c->scale, "Position (Left / Right: 10 s)");
 	g_signal_connect(c->scale, "change-value", G_CALLBACK(on_scale_changed), c);
 	gtk_box_append(GTK_BOX(root), c->scale);
-	gtk_box_append(GTK_BOX(root), bar);
+	adw_wrap_box_set_justify(ADW_WRAP_BOX(row), ADW_JUSTIFY_SPREAD);
+	/* one line is the last line: spread it too (the rest at the right end) */
+	adw_wrap_box_set_justify_last_line(ADW_WRAP_BOX(row), TRUE);
+	adw_wrap_box_set_line_spacing(ADW_WRAP_BOX(row), 2);
+	adw_wrap_box_append(ADW_WRAP_BOX(row), bar);
+	adw_wrap_box_append(ADW_WRAP_BOX(row), right);
+	adw_wrap_box_set_child_spacing(ADW_WRAP_BOX(right), 4);
+	gtk_box_append(GTK_BOX(root), row);
 
 	c->play = icon_button("media-playback-start-symbolic", "Play (Space)", G_CALLBACK(on_play_clicked), c);
 	gtk_box_append(GTK_BOX(bar), c->play);
@@ -2294,9 +2305,6 @@ controls_new(
 	gtk_spinner_start(GTK_SPINNER(c->spinner));
 	gtk_widget_set_visible(c->spinner, FALSE);
 	gtk_box_append(GTK_BOX(bar), c->spinner);
-	spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-	gtk_widget_set_hexpand(spacer, TRUE);
-	gtk_box_append(GTK_BOX(bar), spacer);
 
 	/* the volume: a slider in a popover */
 	c->volume_button = gtk_menu_button_new();
@@ -2318,7 +2326,7 @@ controls_new(
 	gtk_box_append(GTK_BOX(vbox), c->volume);
 	gtk_popover_set_child(GTK_POPOVER(popover), vbox);
 	gtk_menu_button_set_popover(GTK_MENU_BUTTON(c->volume_button), popover);
-	gtk_box_append(GTK_BOX(bar), c->volume_button);
+	adw_wrap_box_append(ADW_WRAP_BOX(right), c->volume_button);
 
 	/* the quality: the labels liblattice made ("1080p60 (Full HD)") */
 	labels = gtk_string_list_new(NULL);
@@ -2340,12 +2348,12 @@ controls_new(
 			gtk_drop_down_set_selected(GTK_DROP_DOWN(c->quality), i);
 	}
 	g_signal_connect(c->quality, "notify::selected", G_CALLBACK(on_quality_selected), c);
-	gtk_box_append(GTK_BOX(bar), c->quality);
+	adw_wrap_box_append(ADW_WRAP_BOX(right), c->quality);
 
-	gtk_box_append(GTK_BOX(bar), icon_button(s->where == WHERE_POPOUT ? "view-restore-symbolic" : "window-new-symbolic",
+	adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button(s->where == WHERE_POPOUT ? "view-restore-symbolic" : "window-new-symbolic",
 	                                         s->where == WHERE_POPOUT ? "Back into the chat" : "Pop out (P)",
 	                                         G_CALLBACK(on_popout_clicked), c));
-	gtk_box_append(GTK_BOX(bar), icon_button(s->where == WHERE_FULLSCREEN ? "view-restore-symbolic"
+	adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button(s->where == WHERE_FULLSCREEN ? "view-restore-symbolic"
 	                                                                       : "view-fullscreen-symbolic",
 	                                         "Fullscreen (F, double click)", G_CALLBACK(on_fullscreen_clicked), c));
 	if (player != NULL)
@@ -2353,12 +2361,12 @@ controls_new(
 		g_autofree gchar *name = lattice_external_player_describe(player);
 		g_autofree gchar *tip = g_strdup_printf("Open in %s (O)", name);
 
-		gtk_box_append(GTK_BOX(bar), icon_button("video-display-symbolic", tip, G_CALLBACK(on_external_clicked), c));
+		adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("video-display-symbolic", tip, G_CALLBACK(on_external_clicked), c));
 	}
-	gtk_box_append(GTK_BOX(bar), icon_button("folder-download-symbolic", "Download (C-x C-s)",
+	adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("folder-download-symbolic", "Download (C-x C-s)",
 	                                         G_CALLBACK(on_download_clicked), c));
 	if (!in_window)
-		gtk_box_append(GTK_BOX(bar), icon_button("media-playback-stop-symbolic", "Stop",
+		adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("media-playback-stop-symbolic", "Stop",
 		                                         G_CALLBACK(on_stop_clicked), c));
 	controls_refresh(c);
 	return root;
@@ -2549,6 +2557,16 @@ card_heading(
 }
 
 /* The card's contents, for the state the video is in now. */
+/* the picture's place: 480 x 270 when there is room, narrower (16:9
+ * still) in a narrow pane, never a minimum the panes must make room for */
+static GtkWidget *
+video_bin(
+	GtkWidget *child
+){
+	return lattice_gtk_size_bin_new(child, LATTICE_GTK_MEDIA_MIN_W, VIDEO_CARD_WIDTH,
+	                                (gdouble)VIDEO_CARD_HEIGHT / VIDEO_CARD_WIDTH);
+}
+
 static void
 card_fill(
 	VideoSession *s
@@ -2571,9 +2589,8 @@ card_fill(
 	if (s->playback != NULL && s->where == WHERE_INLINE)
 	{
 		frame = gtk_aspect_frame_new(0.5, 0.5, 16.0 / 9.0, FALSE);
-		gtk_widget_set_size_request(frame, VIDEO_CARD_WIDTH, VIDEO_CARD_HEIGHT);
 		gtk_aspect_frame_set_child(GTK_ASPECT_FRAME(frame), video_picture(s));
-		gtk_box_append(GTK_BOX(card), frame);
+		gtk_box_append(GTK_BOX(card), video_bin(frame));
 		gtk_box_append(GTK_BOX(card), controls_new(s, FALSE));
 		return;
 	}
@@ -2609,7 +2626,6 @@ card_fill(
 			gtk_widget_add_css_class(base, "lattice-video-placeholder");
 		}
 		frame = gtk_aspect_frame_new(0.5, 0.5, 16.0 / 9.0, FALSE);
-		gtk_widget_set_size_request(frame, VIDEO_CARD_WIDTH, VIDEO_CARD_HEIGHT);
 		gtk_aspect_frame_set_child(GTK_ASPECT_FRAME(frame), base);
 		gtk_overlay_set_child(GTK_OVERLAY(overlay), frame);
 		gtk_widget_add_css_class(big, "circular");
@@ -2622,22 +2638,23 @@ card_fill(
 		gtk_widget_set_tooltip_text(big, busy ? "Looking the video up\xe2\x80\xa6" : "Play");
 		g_signal_connect(big, "clicked", G_CALLBACK(on_card_play), s);
 		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), big);
-		gtk_box_append(GTK_BOX(card), overlay);
+		gtk_box_append(GTK_BOX(card), video_bin(overlay));
 	}
 	{
-		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		/* the buttons wrap onto a second line in a narrow pane */
+		GtkWidget *row = adw_wrap_box_new();
 
-		gtk_box_append(GTK_BOX(row), card_button(s, "media-playback-start-symbolic", "Play here", "inline"));
-		gtk_box_append(GTK_BOX(row), card_button(s, "window-new-symbolic", "Pop out", "popout"));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "media-playback-start-symbolic", "Play here", "inline"));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "window-new-symbolic", "Pop out", "popout"));
 		player = lattice_gtk_video_player(s->backend, NULL);
 		if (player != NULL)
 		{
 			g_autofree gchar *name = lattice_external_player_describe(player);
 			g_autofree gchar *label = g_strdup_printf("Open in %s", name);
 
-			gtk_box_append(GTK_BOX(row), card_button(s, "video-display-symbolic", label, "external"));
+			adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "video-display-symbolic", label, "external"));
 		}
-		gtk_box_append(GTK_BOX(row), card_button(s, "folder-download-symbolic", "Download", "download"));
+		adw_wrap_box_append(ADW_WRAP_BOX(row), card_button(s, "folder-download-symbolic", "Download", "download"));
 		gtk_box_append(GTK_BOX(card), row);
 	}
 }

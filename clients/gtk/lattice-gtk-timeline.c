@@ -413,8 +413,6 @@ media_block(
 	frame = gtk_overlay_new();
 	gtk_widget_add_css_class(frame, "lattice-media");
 	gtk_widget_set_overflow(frame, GTK_OVERFLOW_HIDDEN);
-	gtk_widget_set_size_request(frame, w, h);
-	gtk_widget_set_halign(frame, GTK_ALIGN_START);
 
 	hash = lattice_timeline_item_get_media_blurhash(item);
 	if (hash != NULL)
@@ -423,7 +421,6 @@ media_block(
 	picture = gtk_picture_new_for_paintable(texture != NULL ? GDK_PAINTABLE(texture) : NULL);
 	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
 	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-	gtk_widget_set_size_request(picture, w, h);
 	gtk_overlay_set_child(GTK_OVERLAY(frame), picture);
 	/* the real image, through the library's authenticated (and decrypted) media path */
 	if (lattice_timeline_item_get_media_mxc(item) != NULL &&
@@ -463,7 +460,14 @@ media_block(
 	gtk_widget_set_margin_start(badge, 8);
 	gtk_widget_set_margin_bottom(badge, 8);
 	gtk_overlay_add_overlay(GTK_OVERLAY(frame), badge);
-	gtk_box_append(GTK_BOX(box), frame);
+	/* w x h when there is room, narrower (the same shape) when the pane
+	 * is: never a minimum the panes beside it must make room for */
+	{
+		GtkWidget *bin = lattice_gtk_size_bin_new(frame, MIN(w, LATTICE_GTK_MEDIA_MIN_W), w, (gdouble)h / MAX(w, 1));
+
+		gtk_widget_set_halign(bin, GTK_ALIGN_START);
+		gtk_box_append(GTK_BOX(box), bin);
+	}
 
 	/* the caption when there is one (the name is then the tooltip), else
 	 * the file name, dim */

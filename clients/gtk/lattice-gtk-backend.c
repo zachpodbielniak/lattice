@@ -1362,6 +1362,84 @@ smoke_audio(
 
 static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
 
+/* @widget's minimum width (0 when hidden) */
+static gint
+smoke_min_width(
+	GtkWidget *widget
+){
+	gint min = 0;
+
+	if (!gtk_widget_get_visible(widget))
+		return 0;
+	gtk_widget_measure(widget, GTK_ORIENTATION_HORIZONTAL, -1, &min, NULL, NULL, NULL);
+	return min;
+}
+
+/* the chain of widest children under @widget: what holds its width up */
+static void
+smoke_width_chain(
+	GtkWidget *widget,
+	guint      depth
+){
+	GtkWidget *child;
+	GtkWidget *widest = NULL;
+	gint widest_min = -1;
+	g_autofree gchar *classes = NULL;
+	g_auto(GStrv) list = gtk_widget_get_css_classes(widget);
+
+	classes = g_strjoinv(".", list);
+	g_print("gui-smoke: width %*s%s%s%s min %d\n", (gint)depth * 2, "", G_OBJECT_TYPE_NAME(widget),
+	        classes[0] != '\0' ? "." : "", classes, smoke_min_width(widget));
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		gint min = smoke_min_width(child);
+
+		if (min > widest_min)
+		{
+			widest_min = min;
+			widest = child;
+		}
+	}
+	if (widest != NULL && depth < 60 && widest_min > 0)
+		smoke_width_chain(widest, depth + 1);
+}
+
+/*
+ * smoke_widths:
+ *
+ * LATTICE_GUI_SMOKE_WIDTHS=1 (headless): the window's panes and their
+ * minimum widths, then the chain of widest children under the window's
+ * content: which widget makes a layout need more than the screen.
+ */
+static gboolean
+smoke_widths(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeGtkChat *thread = lattice_gtk_threads_get_chat(self);
+
+	{
+		GtkWidget *content = adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window));
+		gint min_h = 0;
+
+		gtk_widget_measure(content, GTK_ORIENTATION_VERTICAL, -1, &min_h, NULL, NULL, NULL);
+		g_print("gui-smoke: heights: window %d, content min %d\n", gtk_widget_get_height(self->window), min_h);
+	}
+	g_print("gui-smoke: widths: window %d, content min %d, room list min %d, chat min %d, thread min %d\n",
+	        gtk_widget_get_width(self->window),
+	        smoke_min_width(adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window))),
+	        smoke_min_width(adw_overlay_split_view_get_sidebar(self->split)),
+	        self->chat != NULL ? smoke_min_width(self->chat->root) : -1,
+	        thread != NULL ? smoke_min_width(thread->root) : -1);
+	smoke_width_chain(adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window)), 0);
+	if (thread != NULL)
+	{
+		g_print("gui-smoke: width (the thread)\n");
+		smoke_width_chain(thread->root, 0);
+	}
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * smoke_toolbar_place:
  *
@@ -2099,6 +2177,9 @@ on_activate(
 	}
 	else if (g_getenv("LATTICE_SCREENSHOT") != NULL)
 	{
+		/* with any of the screenshots below: the widths, once it is open */
+		if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_WIDTHS"), "1") == 0)
+			g_timeout_add(2000, smoke_widths, self);
 		if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_PREFS"), "1") == 0)
 			lattice_gtk_show_preferences(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_LOGIN"), "1") == 0)

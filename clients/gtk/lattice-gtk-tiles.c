@@ -27,6 +27,8 @@
 
 #include "lattice-gtk-private.h"
 
+#include <math.h>
+
 static const gchar * const layouts[] = { "columns", "rows", "grid", "main", NULL };
 
 /* The configured layout, one of layouts[]. */
@@ -60,8 +62,11 @@ paned(
 	gtk_paned_set_wide_handle(GTK_PANED(p), TRUE);
 	gtk_paned_set_start_child(GTK_PANED(p), a);
 	gtk_paned_set_end_child(GTK_PANED(p), b);
-	gtk_paned_set_shrink_start_child(GTK_PANED(p), FALSE);
-	gtk_paned_set_shrink_end_child(GTK_PANED(p), FALSE);
+	/* a pane may go below its minimum (it is cut off): panes side by side
+	 * never make the window wider than the screen when it is made
+	 * smaller (opening one more checks it fits: pane_fits()) */
+	gtk_paned_set_shrink_start_child(GTK_PANED(p), TRUE);
+	gtk_paned_set_shrink_end_child(GTK_PANED(p), TRUE);
 	gtk_widget_add_css_class(p, "lattice-tiles-split");
 	return p;
 }
@@ -374,6 +379,51 @@ on_pane_close(
  * Makes @chat a pane: its close button, and the click and focus that
  * focus it.
  */
+/*
+ * pane_fits:
+ *
+ * Whether @n panes fit the window in the current layout, each at the
+ * focused pane's minimum size, beside everything else (the room list,
+ * the threads pane): opening one more must not ask for more than the
+ * screen (a 1280 x 720 one has room for two side by side).
+ */
+static gboolean
+pane_fits(
+	LatticeGtkBackend *self,
+	guint              n
+){
+	const gchar *layout = current_layout(self);
+	GtkWidget *content = adw_application_window_get_content(ADW_APPLICATION_WINDOW(self->window));
+	guint cols = n;
+	guint rows = 1;
+	gint pane_w = 0;
+	gint pane_h = 0;
+	gint all_w = 0;
+	gint all_h = 0;
+	gint tiles_w = 0;
+	gint tiles_h = 0;
+
+	if (self->chat == NULL || content == NULL || n <= 1)
+		return TRUE;
+	if (g_strcmp0(layout, "rows") == 0)
+		cols = 1, rows = n;
+	else if (g_strcmp0(layout, "grid") == 0)
+	{
+		cols = (guint)ceil(sqrt((gdouble)n));
+		rows = (n + cols - 1) / cols;
+	}
+	else if (g_strcmp0(layout, "main") == 0)
+		cols = 2, rows = n - 1;
+	gtk_widget_measure(self->chat->root, GTK_ORIENTATION_HORIZONTAL, -1, &pane_w, NULL, NULL, NULL);
+	gtk_widget_measure(self->chat->root, GTK_ORIENTATION_VERTICAL, -1, &pane_h, NULL, NULL, NULL);
+	gtk_widget_measure(content, GTK_ORIENTATION_HORIZONTAL, -1, &all_w, NULL, NULL, NULL);
+	gtk_widget_measure(content, GTK_ORIENTATION_VERTICAL, -1, &all_h, NULL, NULL, NULL);
+	gtk_widget_measure(self->tiles, GTK_ORIENTATION_HORIZONTAL, -1, &tiles_w, NULL, NULL, NULL);
+	gtk_widget_measure(self->tiles, GTK_ORIENTATION_VERTICAL, -1, &tiles_h, NULL, NULL, NULL);
+	return all_w - tiles_w + (gint)cols * pane_w <= gtk_widget_get_width(self->window) &&
+	       all_h - tiles_h + (gint)rows * pane_h <= gtk_widget_get_height(self->window);
+}
+
 static void
 adopt_pane(
 	LatticeGtkBackend *self,
@@ -426,9 +476,11 @@ lattice_gtk_tiles_open(
 		lattice_gtk_sidebar_follow_open_room(self);
 		return self->chat;
 	}
-	if (self->panes->len >= LATTICE_GTK_MAX_PANES)
+	if (self->panes->len >= LATTICE_GTK_MAX_PANES || !pane_fits(self, self->panes->len + 1))
 	{
-		lattice_gtk_toast(self, "That is as many panes as fit; the room opens here");
+		lattice_gtk_toast(self, self->panes->len >= LATTICE_GTK_MAX_PANES
+		                        ? "That is as many panes as fit; the room opens here"
+		                        : "No room for another pane at this window size; the room opens here");
 		lattice_gtk_chat_open_room(self->chat, room_id);
 		lattice_gtk_sidebar_follow_open_room(self);
 		return self->chat;

@@ -69,10 +69,24 @@ G_BEGIN_DECLS
 
 /* The largest a media placeholder is drawn. */
 #define LATTICE_GTK_MEDIA_MAX_W (340)
+/* the narrowest an image, a video or an audio card goes in a narrow pane
+ * (lattice-gtk-size-bin.c) */
+#define LATTICE_GTK_MEDIA_MIN_W (160)
 #define LATTICE_GTK_MEDIA_MAX_H (240)
 
 typedef struct _LatticeGtkChat LatticeGtkChat;
 typedef struct _LatticeGtkCallView LatticeGtkCallView;
+
+#define LATTICE_TYPE_GTK_SIZE_BIN (lattice_gtk_size_bin_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeGtkSizeBin, lattice_gtk_size_bin, LATTICE, GTK_SIZE_BIN, GtkWidget)
+
+GtkWidget *
+lattice_gtk_size_bin_new(
+	GtkWidget *child,
+	gint       min_width,
+	gint       natural_width,
+	gdouble    ratio
+);
 
 #define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE, GTK_BACKEND, LatticeBackend)

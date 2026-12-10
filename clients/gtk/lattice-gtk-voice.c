@@ -95,7 +95,10 @@ wave_area(
 		wave->n = n;
 	}
 	area = gtk_drawing_area_new();
-	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 200);
+	/* no width of its own: it fills what it is given (a drawing area's
+	 * content width is its minimum, and the recording bar's would make
+	 * every pane with a composer that much wider) */
+	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), 0);
 	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), 28);
 	gtk_widget_set_hexpand(area, TRUE);
 	gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
@@ -277,8 +280,8 @@ lattice_gtk_voice_card(
 	samples = lattice_timeline_item_get_waveform(item, &n);
 	card->wave = wave_area(samples, n);
 	gtk_widget_set_hexpand(card->wave, FALSE);
-	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(card->wave), 240);
-	gtk_box_append(GTK_BOX(box), card->wave);
+	/* 240 wide when there is room, down to 80 in a narrow pane */
+	gtk_box_append(GTK_BOX(box), lattice_gtk_size_bin_new(card->wave, 80, 240, 0.0));
 
 	time = lattice_voice_format_duration(lattice_timeline_item_get_audio_duration(item));
 	card->time = gtk_label_new(time);

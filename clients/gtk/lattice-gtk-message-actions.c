@@ -996,6 +996,9 @@ lattice_gtk_message_toolbar_init(
 	LatticeGtkChat *chat
 ){
 	chat->msg_toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+	/* weak: a closed pane's widgets go before its chat, whose clean-up
+	 * then finds NULL here, not a destroyed toolbar */
+	g_object_add_weak_pointer(G_OBJECT(chat->msg_toolbar), (gpointer *)&chat->msg_toolbar);
 	gtk_widget_add_css_class(chat->msg_toolbar, "lattice-message-toolbar");
 	gtk_widget_set_halign(chat->msg_toolbar, GTK_ALIGN_START);
 	gtk_widget_set_valign(chat->msg_toolbar, GTK_ALIGN_START);

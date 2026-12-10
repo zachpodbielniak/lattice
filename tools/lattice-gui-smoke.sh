@@ -548,11 +548,12 @@ EDITOR
 
 	# tiles: Alice and Matrix HQ open beside the showcase, Alice again only
 	# takes the focus, the grid puts the window's buttons on the top-right
-	# pane, closing Matrix HQ keeps the focus on Alice
+	# pane, closing Matrix HQ keeps the focus on Alice (a 1920x1080
+	# screen: three panes fit side by side)
 	local tiles_log="${build}/gui-smoke-tiles.log"
-	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+	tools/lattice-headless.sh --size 1920x1080 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
-		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_TILES=1 \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1920x1080 LATTICE_GUI_SMOKE_TILES=1 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-tiles.png")" \
 		"${build}/lattice" --demo --backend gtk > "${tiles_log}" 2>&1 || { tail -20 "${tiles_log}" >&2; exit 1; }
 	if ! grep -q '^gui-smoke: panes !lattice-dev:lattice.demo, \*!dm-alice:lattice.demo, !hq:matrix.org; window buttons on pane 1$' "${tiles_log}" ||
@@ -563,6 +564,23 @@ EDITOR
 		exit 1
 	fi
 	grep -E '^gui-smoke: (panes|after closing)' "${tiles_log}"
+	# the same on a 1280x720 screen: only the panes that fit open in the
+	# layout (a room that does not fit opens in the focused pane), and
+	# closing one is clean (0.35.1 touched the closed pane's toolbar after
+	# its widgets were gone: a Gtk-CRITICAL)
+	tools/lattice-headless.sh --size 1280x720 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x720 LATTICE_GUI_SMOKE_TILES=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-tiles-720p.png")" \
+		"${build}/lattice" --demo --backend gtk > "${tiles_log}" 2>&1 || { tail -20 "${tiles_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: after closing one, panes ' "${tiles_log}" ||
+		grep -E 'exceeds|Gtk-WARNING|Adwaita-WARNING|Gtk-CRITICAL' "${tiles_log}" >&2
+	then
+		grep '^gui-smoke:' "${tiles_log}" >&2
+		echo 'gui-smoke: rooms side by side on 1280x720: a size warning or a critical' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: panes' "${tiles_log}" | sed 's/^gui-smoke: /gui-smoke: 1280x720: /'
 
 	# a video link in the chat: its thumbnail shows before Play (the demo's
 	# colour bars, no network); the demo's test stream plays inline and its
@@ -654,6 +672,37 @@ EDITOR
 		exit 1
 	fi
 	grep '^gui-smoke: audio' "${audio_log}"
+
+	# a 1280x720 screen: nothing asks for more than it has.  The threads
+	# pane beside a room with a video card (0.35.1: "GtkStack exceeds
+	# AdwApplicationWindow width: requested 1379 px, 1280 px available"),
+	# a video playing in a thread's room, rooms side by side; with 125 %
+	# text too.  Any size warning from GTK or Adwaita fails it.
+	local small_log="${build}/gui-smoke-720p.log"
+	local small
+	for small in \
+		"LATTICE_GUI_SMOKE_KEYS=SPC r t|LATTICE_GUI_SMOKE_TYPING=0|LATTICE_SCREENSHOT_ROOM=!weekend:lattice.demo" \
+		"LATTICE_SCREENSHOT_THREADS=1|LATTICE_GUI_SMOKE_WIDTHS=1" \
+		"LATTICE_SCREENSHOT_VIDEO=1" \
+		"LATTICE_GUI_SMOKE_TILES=1" \
+		"LATTICE_SCREENSHOT_THREADS=1|GDK_DPI_SCALE=1.25"
+	do
+		local small_env=()
+
+		IFS='|' read -r -a small_env <<< "${small}"
+		tools/lattice-headless.sh --size 1280x720 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+			XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+			XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x720 LATTICE_SCREENSHOT_WAIT_MS=3500 \
+			"${small_env[@]}" LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-720p.png")" \
+			"${build}/lattice" --demo --backend gtk > "${small_log}" 2>&1 || { tail -20 "${small_log}" >&2; exit 1; }
+		if grep -E 'exceeds|Gtk-WARNING|Adwaita-WARNING|Gtk-CRITICAL' "${small_log}" >&2
+		then
+			echo "gui-smoke: 1280x720 (${small}): GTK or Adwaita warned about sizes" >&2
+			exit 1
+		fi
+	done
+	grep '^gui-smoke: widths:' "${small_log}" || true
+	echo 'gui-smoke: 1280x720: threads beside a video room, a playing video, panes side by side, 125 % text: no size warnings'
 
 	# pinned messages: the showcase's banner shows the newest of its two
 	# pins; a click jumps there and shows the next; the list has both

@@ -50,11 +50,11 @@ Under a tiling window manager the window draws no minimize, maximize or close bu
 
 The conversation area holds one or more panes, each a whole chat (=LatticeGtkChat=: header, transcript, composer), tiled in the layout =ui.tile_layout= names: =columns= (side by side, the default), =rows= (one above another), =grid= (as square as it goes: rows of ⌈√n⌉ columns) or =main= (one large pane, 60 %, the rest stacked beside it).
 
-- *Opening*: drag a room from the room list onto the conversation area (it opens after the pane it is dropped on: a =GtkDropTarget= for =LatticeRoomListItem= on the area), or "Open in new pane" in the room's right-click menu. A room open already gets the focus instead; a pane with nothing open takes the room; past six panes the room opens in the focused pane, with a toast.
+- *Opening*: drag a room from the room list onto the conversation area (it opens after the pane it is dropped on: a =GtkDropTarget= for =LatticeRoomListItem= on the area), or "Open in new pane" in the room's right-click menu. A room open already gets the focus instead; a pane with nothing open takes the room; past six panes, or when one more pane would not fit the window in the layout (each at the focused pane's minimum size, beside the room list and the threads pane: a 1280 px screen has room for two columns), the room opens in the focused pane, with a toast.
 - *Focus*: the focused pane is the backend's =self->chat=, so the room list (which selects its room), the threads pane (which follows its room), the keyboard and every action act on it. A click or keyboard focus in a pane focuses it; the focused pane's header has an accent line under it (=.lattice-pane-active=). Ctrl+Alt+Right / Left move the focus.
 - *Closing*: each pane gets a close button once there are two; Ctrl+Shift+W closes the focused one. Its draft is saved; the last pane never closes. A room that leaves the list (left, forgotten, another account) closes its pane.
 - *Window buttons*: only the top-left pane keeps the window's start buttons and only the top-right one its end buttons, so the window has one set; the first pane carries the room-list button of a narrow window.
-- *Splits* are =GtkPaned= with wide handles: they can be dragged; a new pane or layout shares the space evenly again.
+- *Splits* are =GtkPaned= with wide handles: they can be dragged; a new pane or layout shares the space evenly again. A pane may be dragged (or the window made) smaller than its minimum: it is cut off rather than making the window wider than the screen.
 - *Layouts* are in the main menu (Layout: Columns, Rows, Grid, Main and stack, Close pane; the stateful action =app.tile-layout=), and Ctrl+Alt+L goes to the next one. Saved in =ui.tile_layout=; open panes are not remembered across starts.
 - Everything that applied to "the" chat applies to every pane: appearance and zoom redraw all of them, the welcome page follows the account in each, a room on screen in any pane does not notify, calls act on the pane that shows the call's room (and bring it to the front when joined).
 - =make gui-smoke= opens two rooms beside the showcase, opens one again (only the focus moves), switches to the grid (the window's buttons on the top-right pane) and closes a pane (the focus stays where it was). A real pointer drag is not simulated.
@@ -313,6 +313,16 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 - avatars: senders, rooms in the sidebar, members (=adw_avatar_set_custom_image()=);
 - files and audio: Save as… (=GtkFileDialog=, the message's base name as the suggestion, written =G_FILE_CREATE_PRIVATE=), audio and video play through =GtkMediaFile= from memory (GStreamer when GTK has it); audio in its card, video in the player dialog.
 - *M-x message-actions* (=C-c m=, doom =SPC r m=, vim =g m=) does from the keyboard what the message toolbar and menu do; GTK puts the copies on the clipboard and shows View source and Share in a dialog.
+
+* Small screens (1280 x 720 and less)
+
+Widths add up across what sits side by side: the space rail and room list (300 sp), the conversation, the threads pane (300 to 420 sp, 40 %). Nothing in a message may insist on its own width there:
+
+- images, stickers and uploaded videos, video link cards (480 x 270) and voice waveforms (240) sit in a =LatticeGtkSizeBin= (=lattice-gtk-size-bin.c=): that width when there is room, down to 160 (80 for a waveform) in a narrow pane, the height following the width (the same shape); audio cards (420) likewise, down to 260;
+- a video card's buttons, and a playing video's control bar (play and the time on the left; volume, quality, pop out, fullscreen, player, download, stop on the right) wrap onto another line (=AdwWrapBox=) instead of widening the card;
+- the composer's recording waveform fills what it is given.
+
+What is left is the conversation header's buttons (about 390 px) and the composer's (about 320 in a thread). With a thread open beside a room, the window needs about 1050 px at 100 % text; under 1100 sp the threads pane slides over the conversation, under 720 sp the room list too. =make gui-smoke= runs on a 1280 x 720 screen (threads beside the room with a video card, a playing video, panes side by side, 125 % text) and fails on any size warning from GTK or Adwaita ("GtkStack exceeds AdwApplicationWindow width", which 0.35.1 gave there); =LATTICE_GUI_SMOKE_WIDTHS=1= prints each pane's minimum width and the chain of widgets that holds it up.
 
 * Real keys in the smoke test
 
