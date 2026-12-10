@@ -2294,7 +2294,7 @@ lattice_plugin_capability_describe(
 	if (g_strcmp0(capability, "read_messages") == 0)
 		return "Read the messages you receive and send (decrypted)";
 	if (g_strcmp0(capability, "send_messages") == 0)
-		return "Send messages as you";
+		return "Send messages as you, and change the ones you send";
 	if (g_strcmp0(capability, "notify") == 0)
 		return "Show notifications";
 	if (g_strcmp0(capability, "storage") == 0)
@@ -2781,9 +2781,11 @@ lattice_plugin_manager_dispatch(
  *
  * Runs the `before_send` chain: each loaded plugin with the hook and
  * `read_messages`, in load order, sees the text as the previous one left
- * it and may return replacement text.  Any veto (lattice.veto(), or
- * `return false` in Lua) stops the chain and the send.  A failing plugin
- * is isolated and skipped; the chain continues.
+ * it.  Any veto (lattice.veto(), or `return false` in Lua) stops the
+ * chain and the send.  Replacement text is taken only from a plugin that
+ * also holds `send_messages` (rewriting what the user sends is sending
+ * as them); from any other it is ignored.  A failing plugin is isolated
+ * and skipped; the chain continues.
  *
  * Returns: %TRUE if the message may be sent (as @out_text)
  */
@@ -2848,8 +2850,17 @@ lattice_plugin_manager_run_before_send(
 				                               reason != NULL && *reason != '\0' ? reason : "vetoed");
 			return FALSE;
 		}
-		/* a replacement must be sendable text; anything else is ignored */
-		if (replacement != NULL && *replacement != '\0' && strlen(replacement) <= LATTICE_PLUGIN_TEXT_MAX)
+		/*
+		 * A replacement changes what leaves as the user: that is sending
+		 * as them, not reading, so it counts only from a plugin that
+		 * also holds `send_messages`.  With `read_messages` alone the
+		 * plugin sees the text and may veto it, and whatever it returns
+		 * is ignored: "Read" in the consent dialog must not mean a
+		 * plugin can put words (or the messages it read elsewhere) into
+		 * what the user sends.  It must be sendable text too.
+		 */
+		if (replacement != NULL && *replacement != '\0' && strlen(replacement) <= LATTICE_PLUGIN_TEXT_MAX &&
+		    lattice_plugin_has_capability(plugin, "send_messages"))
 		{
 			g_free(current);
 			current = g_strdup(replacement);

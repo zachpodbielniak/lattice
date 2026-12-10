@@ -372,12 +372,12 @@ test_before_send(void)
 	g_autoptr(LatticePluginManager) manager = NULL;
 	g_autofree gchar *text = NULL;
 	g_autofree gchar *reason = NULL;
-	const gchar *grants[] = { "filter:read_messages", NULL };
+	const gchar *grants[] = { "filter:read_messages", "filter:send_messages", NULL };
 
 	if (!have_suet())
 		return;
 	root = test_plugin_root("suet-send");
-	a = write_plugin(root, "filter", "tallow", "[\"read_messages\"]", "[\"before_send\"]",
+	a = write_plugin(root, "filter", "tallow", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"import lattice;\n"
 		"fn plugin_register() {}\n"
 		"fn on_before_send(ev: Event) -> own ?str {\n"

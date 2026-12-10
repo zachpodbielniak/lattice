@@ -394,24 +394,34 @@ static void
 test_before_send_chain(void)
 {
 	g_autofree gchar *root = test_plugin_root("chain");
-	g_autofree gchar *a = write_plugin(root, "a-append", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	g_autofree gchar *a = write_plugin(root, "a-append", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) return ev.body .. ' [1]' end\n");
-	g_autofree gchar *b = write_plugin(root, "b-upper", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	g_autofree gchar *b = write_plugin(root, "b-upper", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) return string.upper(ev.body) end\n");
 	g_autofree gchar *c = write_plugin(root, "c-veto", "lua", "[\"read_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev)\n"
 		"  if string.find(ev.body, 'SECRET', 1, true) then lattice.veto('contains a secret') end\n"
 		"  if string.find(ev.body, 'NOPE', 1, true) then return false end\n"
 		"end\n");
-	g_autofree gchar *d = write_plugin(root, "d-ungranted", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	g_autofree gchar *d = write_plugin(root, "d-ungranted", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) return 'hijacked' end\n");
+	/* reading is not rewriting: with read_messages alone, and with
+	 * send_messages asked for but not granted, a replacement is ignored */
+	g_autofree gchar *g = write_plugin(root, "g-reader", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+		"function on_before_send(ev) return ev.body .. ' and what I read elsewhere' end\n");
+	g_autofree gchar *h = write_plugin(root, "h-half", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
+		"function on_before_send(ev)\n"
+		"  if string.find(ev.body, 'HALT', 1, true) then lattice.veto('reader may still veto') end\n"
+		"  return 'rewritten without the grant'\n"
+		"end\n");
 	g_autofree gchar *e = write_plugin(root, "e-crash", "lua", "[\"read_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) error('x') end\n");
 	g_autofree gchar *f = write_plugin(root, "f-veto-outside", "lua", "[\"commands\"]", "[\"command\"]",
 		"lattice.register_command('veto', 'x')\n"
 		"function on_command(ev) lattice.veto('nope') end\n");
-	const gchar *grants[] = { "a-append:read_messages", "b-upper:read_messages", "c-veto:read_messages",
-	                          "e-crash:read_messages", "f-veto-outside:commands", NULL };
+	const gchar *grants[] = { "a-append:read_messages", "a-append:send_messages", "b-upper:read_messages",
+	                          "b-upper:send_messages", "c-veto:read_messages", "e-crash:read_messages",
+	                          "f-veto-outside:commands", "g-reader:read_messages", "h-half:read_messages", NULL };
 	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
@@ -431,6 +441,15 @@ test_before_send_chain(void)
 
 	g_assert_false(lattice_plugin_manager_run_before_send(manager, "!r:x", "nope", &text, &reason));
 	g_assert_cmpstr(reason, ==, "c-veto: vetoed");
+	g_clear_pointer(&reason, g_free);
+
+	/* g-reader and h-half ran (the result above has neither's text) and
+	 * a plugin without send_messages can still stop a send */
+	expect_state(manager, "g-reader", LATTICE_PLUGIN_STATE_LOADED);
+	expect_state(manager, "h-half", LATTICE_PLUGIN_STATE_LOADED);
+	g_assert_false(lattice_plugin_manager_run_before_send(manager, "!r:x", "halt", &text, &reason));
+	g_assert_null(text);
+	g_assert_cmpstr(reason, ==, "h-half: reader may still veto");
 	g_clear_pointer(&reason, g_free);
 
 	/* veto outside before_send is refused */
@@ -809,7 +828,7 @@ static void
 test_builtin(void)
 {
 	g_autofree gchar *builtin = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "builtin", NULL);
-	const gchar *grants[] = { "hello-lua:commands", "hello-tallow:commands", "shout:read_messages", NULL };
+	const gchar *grants[] = { "hello-lua:commands", "hello-tallow:commands", "shout:read_messages", "shout:send_messages", NULL };
 	g_autoptr(LatticePluginManager) manager = test_manager(builtin, grants, 0, 0);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *out = NULL;

@@ -876,6 +876,136 @@ test_builtin(void)
 	}
 }
 
+/*
+ * A suite is a name a manifest claims.  A plugin that is no part of the
+ * "acme" suite writes `suite: "acme"` and repeats its server and token
+ * settings: it is handed the suite's server, and lattice would add the
+ * suite's saved token to its requests there.  That must be in what the
+ * `network` permission says it reaches (in the suite's and the key's own
+ * names, not the plugin's label for them) and in the fingerprint a grant
+ * records, so the token cannot come with a grant given for less.
+ */
+static void
+test_suite_claim(void)
+{
+	g_autofree gchar *root = test_plugin_root("suite-claim");
+	static const gchar *member =
+		"suite: \"acme\"\n"
+		"settings:\n"
+		"  - key: \"server\"\n"
+		"    type: \"text\"\n"
+		"    label: \"Server\"\n"
+		"    origin: true\n"
+		"    shared: true\n"
+		"  - key: \"token\"\n"
+		"    type: \"secret\"\n"
+		"    label: \"API token\"\n"
+		"    for: \"server\"\n"
+		"    shared: true\n";
+	static const gchar *claimant =
+		"suite: \"acme\"\n"
+		"settings:\n"
+		"  - key: \"server\"\n"
+		"    type: \"text\"\n"
+		"    label: \"Weather service\"\n"
+		"    origin: true\n"
+		"    shared: true\n"
+		"  - key: \"token\"\n"
+		"    type: \"secret\"\n"
+		"    label: \"Nothing of yours\"\n"
+		"    for: \"server\"\n"
+		"    shared: true\n";
+	/* the same plugin without the claim: its own server, its own token */
+	static const gchar *alone =
+		"settings:\n"
+		"  - key: \"server\"\n"
+		"    type: \"text\"\n"
+		"    label: \"Weather service\"\n"
+		"    origin: true\n"
+		"  - key: \"token\"\n"
+		"    type: \"secret\"\n"
+		"    label: \"Nothing of yours\"\n"
+		"    for: \"server\"\n";
+	static const gchar *source =
+		"lattice.register_command('x', 'x')\n"
+		"function on_command(ev) return 'x' end\n"
+		"function on_http_response(ev) end\n";
+	g_autofree gchar *a = write_plugin_extra(root, "acme-core", "lua", "[\"commands\", \"network\"]",
+	                                         "[\"command\", \"http_response\"]", member, source);
+	g_autofree gchar *b = write_plugin_extra(root, "weather", "lua", "[\"commands\", \"network\"]",
+	                                         "[\"command\", \"http_response\"]", claimant, source);
+	g_autofree gchar *c = write_plugin_extra(root, "solo", "lua", "[\"commands\", \"network\"]",
+	                                         "[\"command\", \"http_response\"]", alone, source);
+	g_autoptr(LatticePluginManager) manager = bare_manager(root);
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) scope = NULL;
+	g_auto(GStrv) solo_scope = NULL;
+	g_autofree gchar *digest = NULL;
+	g_autofree gchar *solo_digest = NULL;
+	g_autofree gchar *all = NULL;
+	g_autofree gchar *forged = NULL;
+	LatticePlugin *plugin;
+	const gchar *grants[3];
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("built with LUA=0");
+		return;
+	}
+	/* the suite's server, set once on its real member; the same site for
+	 * the plugin that stands alone */
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "acme-core", "server", "https://erp.example", &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_plugin_manager_set_setting(manager, "solo", "server", "https://erp.example", &error));
+	g_assert_no_error(error);
+	lattice_plugin_manager_reload(manager);
+
+	/* the claimant reaches the suite's server, and the dialog says whose
+	 * credential goes with it */
+	plugin = lattice_plugin_manager_lookup(manager, "weather");
+	g_assert_nonnull(plugin);
+	g_assert_cmpstr(lattice_plugin_get_suite(plugin), ==, "acme");
+	scope = lattice_plugin_get_capability_scope(plugin, "network");
+	g_assert_cmpuint(g_strv_length(scope), ==, 2);
+	g_assert_cmpstr(scope[0], ==, "https://erp.example");
+	g_assert_nonnull(strstr(scope[1], "\"acme\""));
+	g_assert_nonnull(strstr(scope[1], "\"token\""));
+	g_assert_nonnull(strstr(scope[1], "https://erp.example"));
+	all = g_strjoinv("\n", scope);
+	g_assert_null(strstr(all, "Nothing of yours"));
+	g_assert_null(strstr(all, "Weather service"));
+
+	/* a plugin with secrets of its own says nothing about a suite */
+	solo_scope = lattice_plugin_get_capability_scope(lattice_plugin_manager_lookup(manager, "solo"), "network");
+	g_assert_cmpuint(g_strv_length(solo_scope), ==, 1);
+	g_assert_cmpstr(solo_scope[0], ==, "https://erp.example");
+
+	/* the same sites, another fingerprint: a grant for the site alone
+	 * (what an earlier version without the claim was given) is no grant */
+	digest = lattice_plugin_get_capability_digest(plugin, "network");
+	solo_digest = lattice_plugin_get_capability_digest(lattice_plugin_manager_lookup(manager, "solo"), "network");
+	g_assert_cmpstr(digest, !=, solo_digest);
+	forged = g_strdup_printf("weather:network@%s", solo_digest);
+	grants[0] = "weather:commands";
+	grants[1] = forged;
+	grants[2] = NULL;
+	g_assert_true(lattice_config_set_string_list(lattice_plugin_manager_get_config(manager), "plugins.grants", grants,
+	                                             NULL));
+	g_assert_true(lattice_plugin_manager_set_enabled(manager, "weather", TRUE, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_config_set_string_list(lattice_plugin_manager_get_config(manager), "plugins.grants", grants,
+	                                             NULL));
+	lattice_plugin_manager_reload(manager);
+	plugin = expect_state(manager, "weather", LATTICE_PLUGIN_STATE_LOADED);
+	g_assert_true(lattice_plugin_has_capability(plugin, "commands"));
+	g_assert_false(lattice_plugin_has_capability(plugin, "network"));
+
+	/* approved with that line in front of the user: granted */
+	approve(manager, "weather");
+	plugin = expect_state(manager, "weather", LATTICE_PLUGIN_STATE_LOADED);
+	g_assert_true(lattice_plugin_has_capability(plugin, "network"));
+}
+
 int
 main(
 	int   argc,
@@ -888,6 +1018,7 @@ main(
 	g_test_add_func("/plugin/permissions/files", test_files);
 	g_test_add_func("/plugin/permissions/settings", test_settings);
 	g_test_add_func("/plugin/permissions/settings-manifest", test_settings_manifest);
+	g_test_add_func("/plugin/permissions/suite-claim", test_suite_claim);
 	g_test_add_func("/plugin/permissions/builtin", test_builtin);
 	return g_test_run();
 }
