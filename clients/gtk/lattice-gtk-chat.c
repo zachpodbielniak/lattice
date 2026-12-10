@@ -647,7 +647,6 @@ close_room(
 	{
 		lattice_gtk_live_bar_bind(chat, NULL);
 		gtk_widget_set_visible(chat->details_button, FALSE);
-		gtk_widget_set_visible(chat->export_button, FALSE);
 		if (chat->threads_button != NULL)
 			gtk_widget_set_visible(chat->threads_button, FALSE);
 	}
@@ -696,9 +695,12 @@ lattice_gtk_chat_open_room(
 		if (chat->widgets_gone)
 			return;
 		gtk_stack_set_visible_child_name(GTK_STACK(chat->stack), "empty");
-		adw_window_title_set_title(chat->title, "lattice");
+		adw_window_title_set_title(chat->title, chat->thread_root == NULL && chat->home_bin != NULL &&
+		                                        adw_bin_get_child(ADW_BIN(chat->home_bin)) != NULL ? "Home" : "lattice");
 		adw_window_title_set_subtitle(chat->title, "");
 		gtk_widget_set_visible(chat->encrypted_icon, FALSE);
+		if (chat->info_button != NULL)
+			gtk_widget_set_visible(chat->info_button, FALSE);
 		return;
 	}
 
@@ -715,7 +717,8 @@ lattice_gtk_chat_open_room(
 	chat->topic_line = g_strdup(topic != NULL ? topic : "");
 	lattice_gtk_chat_update_subtitle(chat);
 	gtk_widget_set_visible(chat->details_button, lattice_app_get_room(app, room_id) != NULL);
-	gtk_widget_set_visible(chat->export_button, lattice_app_get_room(app, room_id) != NULL);
+	if (chat->info_button != NULL)
+		gtk_widget_set_visible(chat->info_button, TRUE);
 	if (chat->threads_button != NULL)
 		gtk_widget_set_visible(chat->threads_button, lattice_app_get_threads(app, room_id) != NULL);
 	if (g_object_get_data(G_OBJECT(chat->controller), "lattice-gtk-hooked") == NULL)
@@ -867,19 +870,6 @@ on_details_clicked(
 		lattice_gtk_room_settings_show(chat->backend, chat->room_id);
 }
 
-static void
-on_export_clicked(
-	GtkButton *button,
-	gpointer   user_data
-){
-	LatticeGtkChat *chat;
-
-	(void)button;
-	chat = user_data;
-	if (chat->room_id != NULL)
-		lattice_gtk_export_show(chat->backend, chat->room_id);
-}
-
 /* "Try the offline demo": the library signs in to the demo account. */
 static void
 on_try_demo(
@@ -932,6 +922,11 @@ lattice_gtk_chat_update_welcome(
 		                       lattice_theme_get_label(theme), lattice_get_version());
 	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), desc);
 	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL);
+	/* with an account (or the demo), the dashboard where this pane holds it */
+	if (chat->home_stack != NULL)
+		gtk_stack_set_visible_child_name(GTK_STACK(chat->home_stack),
+		                                 (lattice_app_get_demo(chat->backend->app) || account != NULL) &&
+		                                 adw_bin_get_child(ADW_BIN(chat->home_bin)) != NULL ? "home" : "welcome");
 }
 
 static GtkWidget *
@@ -981,6 +976,19 @@ on_root_destroy(
 	(void)widget;
 	chat = user_data;
 	chat->widgets_gone = TRUE;
+}
+
+/* The header's room info button opens or closes the room info pane. */
+static void
+on_info_clicked(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)button;
+	chat = user_data;
+	lattice_gtk_room_info_toggle(chat->backend);
 }
 
 /* The header's threads button opens or closes the threads pane. */
@@ -1066,16 +1074,20 @@ chat_build(
 	gtk_widget_add_css_class(chat->encrypted_icon, "lattice-encrypted-badge");
 	gtk_widget_set_tooltip_text(chat->encrypted_icon, "End-to-end encrypted");
 	gtk_widget_set_visible(chat->encrypted_icon, FALSE);
+	if (!thread)
+	{
+		/* the room info pane (lattice-gtk-room-info.c), rightmost */
+		chat->info_button = gtk_button_new_from_icon_name("dialog-information-symbolic");
+		gtk_widget_set_tooltip_text(chat->info_button, "Room info");
+		gtk_widget_set_visible(chat->info_button, FALSE);
+		g_signal_connect(chat->info_button, "clicked", G_CALLBACK(on_info_clicked), chat);
+		adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->info_button);
+	}
 	chat->details_button = gtk_button_new_from_icon_name("emblem-system-symbolic");
 	gtk_widget_set_tooltip_text(chat->details_button, "Room settings");
 	gtk_widget_set_visible(chat->details_button, FALSE);
 	g_signal_connect(chat->details_button, "clicked", G_CALLBACK(on_details_clicked), chat);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->details_button);
-	chat->export_button = gtk_button_new_from_icon_name("document-save-as-symbolic");
-	gtk_widget_set_tooltip_text(chat->export_button, "Export chat\xe2\x80\xa6");
-	gtk_widget_set_visible(chat->export_button, FALSE);
-	g_signal_connect(chat->export_button, "clicked", G_CALLBACK(on_export_clicked), chat);
-	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->export_button);
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), chat->encrypted_icon);
 	if (thread)
 	{
@@ -1126,9 +1138,14 @@ chat_build(
 	else
 	{
 		chat->welcome = build_welcome(chat);
+		/* the empty page: the dashboard when this pane holds it, else the welcome */
+		chat->home_bin = adw_bin_new();
+		chat->home_stack = gtk_stack_new();
+		gtk_stack_add_named(GTK_STACK(chat->home_stack), chat->welcome, "welcome");
+		gtk_stack_add_named(GTK_STACK(chat->home_stack), chat->home_bin, "home");
 		lattice_gtk_chat_update_welcome(chat);
 	}
-	gtk_stack_add_named(GTK_STACK(chat->stack), chat->welcome, "empty");
+	gtk_stack_add_named(GTK_STACK(chat->stack), chat->home_stack != NULL ? chat->home_stack : chat->welcome, "empty");
 
 	/* the transcript */
 	factory = lattice_gtk_timeline_factory_new(chat);

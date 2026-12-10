@@ -98,3 +98,15 @@ extern fn uri_escape(text: str) -> own str = "lattice_tlw_uri_escape";
 
 /* the local date and time now, "YYYY-MM-DD HH:MM"; no capability */
 extern fn local_time() -> own str = "lattice_tlw_local_time";
+
+/* a widget's data later, as JSON (on_widget returned none, typically from
+ * on_http_response); capability `widgets`.  on_widget(ev): ev.name = the
+ * widget id, ev.args = the placed widget's id, ev.room_id = its room ("" on
+ * a dashboard), ev.body = its settings as a JSON object; return the data as
+ * JSON, or none to send it later.  on_widget_action(ev): ev.command = the
+ * action id, ev.body = its payload. */
+extern fn widget_update(instance: str, json: str) = "lattice_tlw_widget_update";
+
+/* an RSS or Atom document as JSON: {"title", "truncated", "items":
+ * [{"title", "link", "time", "summary"}]}; no capability */
+extern fn feed_parse(text: str) -> own str = "lattice_tlw_feed_parse";

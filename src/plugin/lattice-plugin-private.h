@@ -289,6 +289,21 @@ lattice_plugin_host_file(
 	GError        **error
 );
 
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_widget_update(
+	LatticePlugin  *plugin,
+	const gchar    *instance_id,
+	const gchar    *json,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_feed_parse(
+	LatticePlugin  *plugin,
+	const gchar    *text,
+	GError        **error
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_plugin_host_storage_path(
 	LatticePlugin *plugin
@@ -364,6 +379,15 @@ lattice_plugin_manager_cancel_timer_internal(
 	LatticePluginManager *self,
 	LatticePlugin        *plugin,
 	const gchar          *name
+);
+
+/* lattice.widget_update(): a widget's data later, emitted after the call */
+G_GNUC_INTERNAL void
+lattice_plugin_manager_emit_widget_update_internal(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *instance_id,
+	const gchar          *json
 );
 
 G_GNUC_INTERNAL gchar *

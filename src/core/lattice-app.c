@@ -19,6 +19,7 @@
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
 #include "call/lattice-call-private.h"
+#include "widget/lattice-widget-private.h"
 #include "model/lattice-timeline-item-private.h"
 
 #include <string.h>
@@ -49,6 +50,7 @@ struct _LatticeApp
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
 	LatticeQueryEngine      *query;     /* lazy */
+	LatticeWidgetRegistry   *widgets;   /* lazy */
 	LatticeAccountManager   *accounts;
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
@@ -298,6 +300,7 @@ lattice_app_dispose(
 	g_clear_object(&self->accounts);
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
+	g_clear_object(&self->widgets);
 	g_clear_object(&self->query);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->demo_security);
@@ -1639,6 +1642,39 @@ lattice_app_get_query_engine(
 		lattice_query_engine_set_history_file(self->query, history);
 	}
 	return self->query;
+}
+
+/**
+ * lattice_app_get_widget_registry:
+ * @self: a #LatticeApp
+ *
+ * Every widget type this app can place (dashboards, room sidebars), made
+ * on first use with the built-in providers: LQL queries, the Matrix
+ * models, and the plugins that are on and granted `widgets`.
+ *
+ * Returns: (transfer none): the registry
+ */
+LatticeWidgetRegistry *
+lattice_app_get_widget_registry(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->widgets == NULL)
+	{
+		g_autoptr(LatticeWidgetProvider) lql = NULL;
+		g_autoptr(LatticeWidgetProvider) matrix = NULL;
+		g_autoptr(LatticeWidgetProvider) plugins = NULL;
+
+		/* built-ins first: a plugin never shadows one of their types */
+		self->widgets = lattice_widget_registry_new();
+		lql = lattice_widget_lql_provider_new_internal(self);
+		matrix = lattice_widget_matrix_provider_new_internal(self);
+		lattice_widget_registry_add_provider(self->widgets, lql);
+		lattice_widget_registry_add_provider(self->widgets, matrix);
+		plugins = lattice_widget_plugin_provider_new_internal(self);
+		lattice_widget_registry_add_provider(self->widgets, plugins);
+	}
+	return self->widgets;
 }
 
 /* ── accounts ────────────────────────────────────────────────────────── */

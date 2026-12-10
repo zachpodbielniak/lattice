@@ -16,6 +16,16 @@ capabilities:
   - "commands"
   - "notify"
   - "storage"
+  - "widgets"
 hooks:
   - "command"
   - "timer"
+  - "widget"
+widgets:
+  - id: "upcoming"
+    name: "Upcoming reminders"
+    description: "The /remind reminders still waiting, soonest first; live."
+    icon: "alarm-symbolic"
+    contexts: ["dashboard"]
+    refresh: "0"
+    size: "1x2"

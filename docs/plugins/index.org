@@ -61,11 +61,12 @@ lattice --list-plugins
 | =hello-lua= | Lua | =commands= | =/hello [name]= greets |
 | =hello-tallow= | Tallow | =commands= | =/hello-tallow [name]=, the same in Tallow |
 | =shout= | Lua | =read_messages= | =!shout text= is sent as =TEXT= (a =before_send= hook) |
-| =reminder= | Lua | =commands=, =notify=, =storage= | =/remind 10m stretch=: a notification later (timers) |
+| =reminder= | Lua | =commands=, =notify=, =storage=, =widgets= | =/remind 10m stretch=: a notification later (timers); the "Upcoming reminders" widget, live |
 | =org-capture= | Lua | =commands=, =files= (write =~/Documents/notes/00_inbox=), =notify= | =/capture text= appends a =* TODO= heading to =lattice.org= in your org inbox |
-| =glab-issue= | Lua | =commands=, =network= (the GitLab host you set), =notify= | =/glab group/project#12=: a GitLab issue (gitlab.com or your own) |
-| =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise) |
-| =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own) |
+| =glab-issue= | Lua | =commands=, =network= (the GitLab host you set), =notify=, =widgets= | =/glab group/project#12=: a GitLab issue (gitlab.com or your own); widgets: a public project's issues, merge requests, pipelines |
+| =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify=, =widgets= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise); widgets: a public repository's issues, pull requests, workflow runs |
+| =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify=, =widgets= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own); widgets: a public repository's issues and pull requests |
+| =feed= | Lua | =network= (the feed sites you set), =widgets= | widgets: the headlines of an RSS or Atom feed on one of up to four sites you name |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it |
 | =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest; see [[file:venture.org][venture.org]] |
 
@@ -201,7 +202,8 @@ settings:
 | =entry= has no =..=, =.= or empty component, is not absolute and does not start with =~=; after resolving every symlink (=realpath=) it must lie inside the plugin directory and be a regular file | path traversal and symlink escapes |
 | The entry script is at most 1 MiB and (Lua) text, not bytecode | |
 | =capabilities= are known names, each at most once | |
-| =hooks= are known names (=message_received=, =before_send=, =command=, =room_opened=, =timer=, =http_response=, =file_result=; dashes accepted) | |
+| =hooks= are known names (=message_received=, =before_send=, =command=, =room_opened=, =timer=, =http_response=, =file_result=, =widget=, =widget_action=; dashes accepted) | |
+| =widgets=, the =widgets= capability and the =widget= hook come together (=widget_action= needs =widgets= too); at most 8 widgets, each with the keys in [[file:../widgets/plugin-widgets.org][plugin-widgets.org]] only | a widget is declared, consented to and checked like everything else |
 | =files= and the =files= capability come together; so do =network= and =network= | a capability that reaches outside lattice always says where |
 | =files=: at most 16 entries, each =path= (absolute, or starting with =~/=; no =.= or =..= component; never =/=) and =access= (=read= or =write=); no other key | what the consent dialog shows is what is checked |
 | =network=: at most 16 origins, each =https://host= or =https://host:port= (no path, query or credentials); the host is compared in lower case | |
@@ -251,6 +253,7 @@ Deny by default. A plugin holds a capability only when its manifest requests it 
 | =commands= | =lattice.register_command()= and the =command= hook |
 | =network= | =lattice.http_get()= and =http_post()= to the sites in the manifest's =network:= list and in its =origin= settings, and the =http_response= hook |
 | =files= | =lattice.file_read/write/append/list()= inside the folders in the manifest's =files:= list (writing only where =access: write=), and the =file_result= hook |
+| =widgets= | the widgets in the manifest's =widgets:= list on dashboards and in room sidebars: the =widget= and =widget_action= hooks and =lattice.widget_update()=; data is plain text, links are confirmed by the user, no commands (see [[file:../widgets/plugin-widgets.org][plugin-widgets.org]]) |
 
 ** Scoped capabilities: files and network
 
@@ -294,12 +297,15 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =json_count(text, path)= | none | how many elements (members) the array (object) at =path= has; -1 when there is none |
 | =uri_escape(text)= | none | =text= for a URL path segment or query value: everything but letters, digits and =-._~= percent-encoded |
 | =local_time()= | none | the local date and time, ="YYYY-MM-DD HH:MM"= (Tallow has no clock of its own in the sandbox) |
+| =widget_update(instance, data)= | =widgets= | a widget's data: Lua a table (sent as JSON) or JSON text; Tallow JSON text. For one of this plugin's widgets only (another's is ignored); checked like any widget data |
+| =json_decode(text)= | none | Lua only: JSON text (at most 256 KiB, nested at most 16 deep) as a table, or =nil= and a reason |
+| =feed_parse(text)= | none | an RSS or Atom document as ={title, truncated, items = {{title, link, time, summary}}}= (Lua a table, Tallow JSON text); at most 512 KiB, a cut feed gives its complete items (=lattice_feed_parse()=) |
 
 Storage is one JSON object per plugin in =$XDG_DATA_HOME/lattice/plugin-data/<id>.json=, written atomically, mode =0600= in a =0700= directory, at most 256 KiB (=LATTICE_PLUGIN_STORAGE_MAX_BYTES=). A write that would exceed the cap is refused (=LATTICE_ERROR_IO=) and the old file kept; a corrupt file is an error, never silently replaced.
 
 File and network calls never block lattice: they return an id at once, run elsewhere (the file calls on a worker thread, the requests in libsoup) and answer through a hook. Paths are given as =~/...= or absolute, without =.= or =..= components; at most 4 file calls in flight per plugin. A file call checks its path on the worker thread, resolving symlinks (=realpath=), and opens the last component with =O_NOFOLLOW=.
 
-Outbound effects (messages, notifications) are queued while the plugin runs and emitted after its call returned, so a signal handler can never re-enter a plugin mid-call.
+Outbound effects (messages, notifications, widget data) are queued while the plugin runs and emitted after its call returned, so a signal handler can never re-enter a plugin mid-call.
 
 * Hooks
 
@@ -314,6 +320,8 @@ A plugin declares the hooks it handles in its manifest and defines one function 
 | =timer= | =on_timer(ev)= | a timer the plugin set fires (or the host dispatches one) | none | ignored |
 | =http_response= | =on_http_response(ev)= | a =lattice.http_get()= or =http_post()= answered | =network= | ignored |
 | =file_result= | =on_file_result(ev)= | a =lattice.file_*()= call finished | =files= | ignored |
+| =widget= | =on_widget(ev)= | one of the plugin's widgets is drawn: =ev.name= the widget id, =ev.args= the placed widget's id, =ev.room_id= its room (=""= on a dashboard), =ev.body= its settings as JSON (Lua also =ev.config=, a table) | =widgets= | the data as JSON text, or nothing and =lattice.widget_update()= later (within 60 s) |
+| =widget_action= | =on_widget_action(ev)= | the user activated a plugin action of one of its widgets: =ev.command= the action id, =ev.body= its payload | =widgets= | ignored |
 
 The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's name), =room_id=, =sender=, =event_id=, =body=, =command=, =args= (the command line after the name; a request's status; a file call's ="ok"= or ="error"=), =name= (a timer's name; a request's or file call's id).
 

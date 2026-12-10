@@ -375,6 +375,31 @@ on_rooms_changed(
 }
 
 /*
+ * apply_start_page:
+ *
+ * Once, when the first room list arrives: ui.start_page first-room opens
+ * its first room (not an invitation); the default, dashboard, leaves the
+ * dashboard up (lattice-tui-dashboard.c).
+ */
+static void
+apply_start_page(
+	LatticeTuiBackend *self
+){
+	g_autofree gchar *start = NULL;
+
+	if (self->started || self->room_id != NULL || self->rooms == NULL ||
+	    g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) == 0)
+		return;
+	self->started = TRUE;
+	start = lattice_config_get_string(lattice_app_get_config(self->app), "ui.start_page");
+	if (g_strcmp0(start, "first-room") == 0)
+	{
+		self->room_sel = lattice_tui_rooms_first_openable(self);
+		lattice_tui_rooms_open_selected(self);
+	}
+}
+
+/*
  * lattice_tui_rebind_rooms:
  *
  * LatticeApp::rooms-changed: another account (or none) is active; follow
@@ -400,11 +425,7 @@ lattice_tui_rebind_rooms(
 	}
 	if (self->room_id != NULL && lattice_room_list_model_lookup(self->rooms, self->room_id) == NULL)
 		lattice_tui_open_room(self, NULL);
-	if (self->room_id == NULL && g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
-	{
-		self->room_sel = lattice_tui_rooms_first_openable(self);
-		lattice_tui_rooms_open_selected(self);
-	}
+	apply_start_page(self);
 	lattice_tui_queue_redraw(self);
 }
 
@@ -695,7 +716,7 @@ draw_help(
 /* ── drawing ─────────────────────────────────────────────────────────── */
 
 static void
-draw(
+draw_frame(
 	LatticeTuiBackend *self
 ){
 	LatticeConfig *config;
@@ -703,6 +724,7 @@ draw(
 	gint side_w;
 	gint main_x;
 	gint main_w;
+	gint info_w;
 	gint composer_h;
 	gint cursor_col;
 	gint row;
@@ -726,6 +748,9 @@ draw(
 		side_w = self->cols / 2;
 	main_x = side_w + 1;
 	main_w = self->cols - main_x;
+	info_w = lattice_tui_room_info_width(self);
+	if (info_w > 0)
+		main_w -= info_w + 1;
 
 	/* the app lock hides everything (lattice-tui-lock.c) */
 	if (lattice_tui_lock_draw(self))
@@ -742,6 +767,14 @@ draw(
 	setcchar(&bar, L"\x2502", A_NORMAL, PAIR_DIM, NULL);
 	for (row = 0; row < self->rows - 1; row++)
 		mvadd_wch(row, side_w, &bar);
+
+	/* the room info column at the right edge (lattice-tui-dashboard.c) */
+	if (info_w > 0)
+	{
+		for (row = 0; row < self->rows - 1; row++)
+			mvadd_wch(row, main_x + main_w, &bar);
+		lattice_tui_room_info_draw(self, main_x + main_w + 1, info_w, self->rows - 1);
+	}
 
 	/* the call line (lattice-tui-call.c), the conversation and the composer */
 	composer_h = lattice_tui_composer_height(self);
@@ -768,7 +801,10 @@ draw(
 			for (i = 0; i < (guint)top; i++)
 				lattice_tui_draw_line(g_ptr_array_index(wrapped, i), (gint)i, main_x + 1, main_w - 2);
 		}
-		lattice_tui_timeline_draw(self, top, main_x, main_w, self->rows - 1 - composer_h - 1 - top);
+		if (lattice_tui_dashboard_shown(self))
+			lattice_tui_dashboard_draw(self, top, main_x, main_w, self->rows - 1 - composer_h - 1 - top);
+		else
+			lattice_tui_timeline_draw(self, top, main_x, main_w, self->rows - 1 - composer_h - 1 - top);
 	}
 	lattice_tui_fill(self->rows - 1 - composer_h - 1, main_x, 1, main_w, PAIR_VIEW);
 	room = (self->room_id != NULL) ? lattice_room_list_model_lookup(self->rooms, self->room_id) : NULL;
@@ -1094,6 +1130,21 @@ filter_key(
 	self->room_sel = 0;
 }
 
+/*
+ * draw:
+ *
+ * One frame; the widgets it drew refresh, the others rest
+ * (lattice_tui_widgets_frame_end()).
+ */
+static void
+draw(
+	LatticeTuiBackend *self
+){
+	lattice_tui_widgets_frame_begin(self);
+	draw_frame(self);
+	lattice_tui_widgets_frame_end(self);
+}
+
 /* ── keys ────────────────────────────────────────────────────────────── */
 
 /*
@@ -1123,6 +1174,13 @@ handle_key(
 		return TRUE;
 	/* a voice message being recorded or previewed has the keys */
 	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_voice_key(self, ch, function_key))
+		return TRUE;
+	/* the room info column while it has the keys, then the dashboard's
+	 * own keys (lattice-tui-dashboard.c) */
+	if (!(function_key && ch == KEY_MOUSE) && self->overlay == TUI_OVERLAY_NONE && self->info_focus &&
+	    lattice_tui_room_info_width(self) > 0 && lattice_tui_room_info_key(self, ch, function_key))
+		return TRUE;
+	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_dashboard_key(self, ch, function_key))
 		return TRUE;
 	/* key sequences and the minibuffer (lattice-tui-keys.c): C-x C-f,
 	 * M-x, C-c C-c, the SPC leader; an open prompt takes every key */
@@ -1209,7 +1267,7 @@ handle_key(
 			case 'd': discard_failed(self); return TRUE;
 			case 'y': lattice_tui_answer_invite(self, TRUE); return TRUE;
 			case 'k': lattice_tui_answer_invite(self, FALSE); return TRUE;
-			case 'i': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); return TRUE;
+			case 'i': lattice_tui_room_info_toggle(self); return TRUE;
 			case 'a': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); return TRUE;
 			case 's': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); return TRUE;
 			case 'E': lattice_tui_security_open(self); return TRUE;
@@ -1289,7 +1347,7 @@ handle_key(
 	case 'X': discard_failed(self); break;
 	case 'y': lattice_tui_answer_invite(self, TRUE); break;
 	case 'n': lattice_tui_answer_invite(self, FALSE); break;
-	case 'I': lattice_tui_overlay_open(self, TUI_OVERLAY_ROOM_INFO); break;
+	case 'I': lattice_tui_room_info_toggle(self); break;
 	case 'A': lattice_tui_overlay_open(self, TUI_OVERLAY_ACCOUNTS); break;
 	case 'S': lattice_tui_overlay_open(self, TUI_OVERLAY_SETTINGS); break;
 	case 'E': lattice_tui_security_open(self); break;
@@ -1512,6 +1570,7 @@ tui_run(
 	/* keys: ui.keymap (lattice-tui-keys.c) sets self->vi: modal for doom
 	 * and vim */
 	(void)keymap;
+	lattice_tui_dashboard_init(self);
 	lattice_tui_keys_init(self);
 	self->mode = self->vi ? TUI_MODE_NORMAL : TUI_MODE_INSERT;
 	self->mouse = lattice_config_get_boolean(config, "ui.tui.mouse");
@@ -1567,12 +1626,8 @@ tui_run(
 	theme_id = g_signal_connect(app, "notify::theme", G_CALLBACK(on_theme_notify), self);
 	show_id = g_signal_connect(app, "plugin-show", G_CALLBACK(on_plugin_show), self);
 
-	/* with an account, open its first room (not an invitation) */
-	if (g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
-	{
-		self->room_sel = lattice_tui_rooms_first_openable(self);
-		lattice_tui_rooms_open_selected(self);
-	}
+	/* the start page: the dashboard, or the first room (not an invitation) */
+	apply_start_page(self);
 	if (!self->vi)
 		self->mode = TUI_MODE_INSERT;
 
@@ -1606,6 +1661,7 @@ tui_run(
 	lattice_tui_composer_save_draft(self);
 	lattice_tui_images_clear(self);
 	lattice_tui_voice_shutdown(self);
+	lattice_tui_dashboard_free(self);
 	lattice_tui_keys_free(self);
 	endwin();
 	if (saved_stderr >= 0)

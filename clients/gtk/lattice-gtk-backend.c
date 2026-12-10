@@ -2031,6 +2031,52 @@ screenshot_size(
 	}
 }
 
+/*
+ * wants_first_room:
+ *
+ * Whether the window starts on a room rather than the dashboard:
+ * ui.start_page first-room, or a screenshot or smoke run (they show a
+ * room) unless it asks for the dashboard (LATTICE_SCREENSHOT_DASHBOARD).
+ */
+static gboolean
+wants_first_room(
+	LatticeGtkBackend *self
+){
+	g_autofree gchar *start = lattice_config_get_string(lattice_app_get_config(self->app), "ui.start_page");
+
+	if (g_getenv("LATTICE_SCREENSHOT_DASHBOARD") != NULL)
+		return FALSE;
+	return g_strcmp0(start, "first-room") == 0 || self->smoke || g_getenv("LATTICE_SCREENSHOT") != NULL;
+}
+
+/* ui.start_page first-room with an account: the first room once there is one (up to a minute) */
+static gboolean
+first_room_tick(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static guint ticks = 0;
+
+	if (self->chat == NULL || self->chat->room_id != NULL || ++ticks > 240)
+		return G_SOURCE_REMOVE;
+	if (lattice_app_get_rooms(self->app) != NULL &&
+	    g_list_model_get_n_items(G_LIST_MODEL(lattice_app_get_rooms(self->app))) > 0)
+	{
+		lattice_gtk_sidebar_select_first(self);
+		return G_SOURCE_REMOVE;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+/* LATTICE_SCREENSHOT_ROOM_INFO=1: the room info pane, after the first layout */
+static gboolean
+screenshot_room_info(
+	gpointer user_data
+){
+	lattice_gtk_room_info_show(user_data);
+	return G_SOURCE_REMOVE;
+}
+
 static void
 on_activate(
 	GApplication *application,
@@ -2162,13 +2208,27 @@ on_activate(
 	g_signal_connect_object(config, "changed::ui.tab_width", G_CALLBACK(on_appearance_changed), self, 0);
 	g_signal_connect_object(config, "changed::ui.show_typing", G_CALLBACK(on_appearance_changed), self, 0);
 
+	/* the home screen, held by the main pane (lattice-gtk-dashboard.c) */
+	lattice_gtk_dashboard_new(self);
+	lattice_gtk_dashboard_attach(self, self->chat->home_bin);
+
 	/* accounts: notifier, passphrase prompt, the account list (not in the demo) */
 	lattice_gtk_accounts_start(self);
 	lattice_gtk_security_follow(self);
 	lattice_gtk_sidebar_bind(self);
 	lattice_gtk_accounts_refresh(self);
-	/* with an account, open the first room (the demo's showcase) */
-	if (lattice_app_get_demo(self->app))
+	lattice_gtk_chat_update_welcome(self->chat);
+	/* the start page (ui.start_page): the dashboard, or the first room
+	 * (the demo's showcase); screenshots and smoke runs open a room unless
+	 * they ask for the dashboard */
+	if (!lattice_app_get_demo(self->app) && !self->smoke && g_getenv("LATTICE_SCREENSHOT") == NULL)
+	{
+		g_autofree gchar *start = lattice_config_get_string(lattice_app_get_config(self->app), "ui.start_page");
+
+		if (g_strcmp0(start, "first-room") == 0)
+			g_timeout_add(250, first_room_tick, self);
+	}
+	if (lattice_app_get_demo(self->app) && wants_first_room(self))
 	{
 		/* screenshots may pick the room (LATTICE_SCREENSHOT_ROOM=<room id>) */
 		/* the showcase, by id: invitations sort first and are no showcase */
@@ -2181,8 +2241,10 @@ on_activate(
 		self->rooms_user_time = 0;
 	}
 	gtk_window_present(GTK_WINDOW(self->window));
-	if (lattice_app_get_demo(self->app))
+	if (lattice_app_get_demo(self->app) && self->chat->room_id != NULL)
 		lattice_gtk_composer_focus(self->chat);
+	else if (self->chat->room_id == NULL)
+		adw_window_title_set_title(self->chat->title, "Home");
 
 	if (self->smoke)
 	{
@@ -2223,6 +2285,8 @@ on_activate(
 			lattice_gtk_link_device_show(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_THREADS"), "1") == 0 && self->chat->room_id != NULL)
 			lattice_gtk_threads_screenshot(self);
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_ROOM_INFO"), "1") == 0 && self->chat->room_id != NULL)
+			g_timeout_add(300, screenshot_room_info, self);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0)
@@ -2357,6 +2421,7 @@ gtk_backend_run(
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;
 	lattice_gtk_threads_free(self);
+	lattice_gtk_dashboard_free(self);
 	/* keys and the minibuffer go before the panes they act on */
 	lattice_gtk_keys_free(self);
 	if (self->minibuffer != NULL)

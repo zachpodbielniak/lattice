@@ -278,6 +278,55 @@ test_profiles_and_overrides(void)
 	g_assert_cmpint(lattice_keymap_profile_from_string("anything"), ==, LATTICE_KEYMAP_PROFILE_DOOM);
 }
 
+/*
+ * test_dashboard_keys:
+ *
+ * The dashboard's and the room info's commands are bound in every
+ * profile: doom's SPC d leader and SPC r w, emacs's C-c d and C-c w,
+ * vim's g d and g i (the normal state only: g while typing is text).
+ */
+static void
+test_dashboard_keys(void)
+{
+	static const struct
+	{
+		LatticeKeymapProfile  profile;
+		const gchar          *keys;
+		gboolean              typing;
+		const gchar          *command;
+	} cases[] = {
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC d d", FALSE, "dashboard" },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC d a", FALSE, "widget-add" },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC d e", FALSE, "dashboard-edit" },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC d n", FALSE, "dashboard-next" },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC d r", FALSE, "widget-refresh" },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "SPC r w", FALSE, "widget-add" },
+		{ LATTICE_KEYMAP_PROFILE_DOOM, "M-SPC d d", TRUE, "dashboard" },
+		{ LATTICE_KEYMAP_PROFILE_EMACS, "C-c d", TRUE, "dashboard" },
+		{ LATTICE_KEYMAP_PROFILE_EMACS, "C-c w", TRUE, "widget-add" },
+		{ LATTICE_KEYMAP_PROFILE_VIM, "g d", FALSE, "dashboard" },
+		{ LATTICE_KEYMAP_PROFILE_VIM, "g i", FALSE, "room-info" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(cases); i++)
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(cases[i].profile);
+		g_autofree gchar *command = NULL;
+
+		g_assert_cmpint(feed_all(map, cases[i].keys, cases[i].typing, &command), ==, LATTICE_KEY_RESULT_COMMAND);
+		g_assert_cmpstr(command, ==, cases[i].command);
+	}
+
+	/* vim: g d is no binding while typing */
+	{
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_VIM);
+		g_autofree gchar *command = NULL;
+
+		g_assert_cmpint(feed_one(map, "g", TRUE, &command), ==, LATTICE_KEY_RESULT_PASS);
+	}
+}
+
 int
 main(
 	int    argc,
@@ -288,5 +337,6 @@ main(
 	g_test_add_func("/keys/fuzzy", test_fuzzy);
 	g_test_add_func("/keys/doom", test_doom);
 	g_test_add_func("/keys/profiles-and-overrides", test_profiles_and_overrides);
+	g_test_add_func("/keys/dashboard", test_dashboard_keys);
 	return g_test_run();
 }

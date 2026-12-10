@@ -278,6 +278,8 @@ static const struct
 	{ "s s", "search-room" },      { "s S", "search-all" },      { "s q", "query" },
 	{ "s f", "find-attachments" }, { "s h", "saved-queries" },   { "s p", "query-history" },
 	{ "o v", "open-video" },       { "r p", "pinned-messages" }, { "r m", "message-actions" },
+	{ "r w", "widget-add" },       { "d d", "dashboard" },       { "d a", "widget-add" },
+	{ "d e", "dashboard-edit" },   { "d n", "dashboard-next" },  { "d r", "widget-refresh" },
 	{ "q q", "quit" },
 };
 
@@ -287,7 +289,7 @@ static const struct
 	const gchar *label;
 } doom_leader_labels[] = {
 	{ "b", "+room" }, { "f", "+file" }, { "w", "+window" }, { "t", "+toggle" }, { "r", "+room-info" },
-	{ "o", "+open" }, { "h", "+help" }, { "q", "+quit" }, { "s", "+search" },
+	{ "o", "+open" }, { "h", "+help" }, { "q", "+quit" }, { "s", "+search" }, { "d", "+dashboard" },
 };
 
 /* Emacs's chords: doom and emacs. */
@@ -307,7 +309,7 @@ static const struct
 	{ "C-h b", "describe-bindings" }, { "C-g", "keyboard-quit" },   { "M-w", "copy-selection" },
 	{ "C-c s", "search-room" },       { "C-c S", "search-all" },      { "C-c q", "query" },
 	{ "C-c f", "find-attachments" },  { "C-c v", "open-video" },    { "C-c p", "pinned-messages" },
-	{ "C-c m", "message-actions" },
+	{ "C-c m", "message-actions" },   { "C-c d", "dashboard" },     { "C-c w", "widget-add" },
 };
 
 static const struct
@@ -337,6 +339,8 @@ load_profile(
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g v", "open-video");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g p", "pinned-messages");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g m", "message-actions");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g d", "dashboard");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g i", "room-info");
 		return;
 	}
 	for (i = 0; i < G_N_ELEMENTS(emacs_chords); i++)

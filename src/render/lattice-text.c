@@ -599,3 +599,45 @@ lattice_text_sender_hue(
 	}
 	return hash % LATTICE_TEXT_SENDER_HUES;
 }
+
+/**
+ * lattice_text_relative_label:
+ * @timestamp_s: a time, in seconds since 1970
+ * @now_s: now, in seconds since 1970
+ *
+ * A short relative time for widget rows: "now", "5 min ago", "3 h ago",
+ * "yesterday", "4 days ago", then the date ("12 Mar", "12 Mar 2025"); in
+ * the future "in 5 min", "in 3 h", "tomorrow", "in 4 days".
+ *
+ * Returns: (transfer full): the label
+ */
+gchar *
+lattice_text_relative_label(
+	gint64 timestamp_s,
+	gint64 now_s
+){
+	gint64 d = now_s - timestamp_s;
+	gboolean future = d < 0;
+	gint64 a = future ? -d : d;
+
+	if (a < 60)
+		return g_strdup("now");
+	if (a < 3600)
+		return g_strdup_printf(future ? "in %" G_GINT64_FORMAT " min" : "%" G_GINT64_FORMAT " min ago", a / 60);
+	if (a < 86400)
+		return g_strdup_printf(future ? "in %" G_GINT64_FORMAT " h" : "%" G_GINT64_FORMAT " h ago", a / 3600);
+	if (a < 2 * 86400)
+		return g_strdup(future ? "tomorrow" : "yesterday");
+	if (a < 7 * 86400)
+		return g_strdup_printf(future ? "in %" G_GINT64_FORMAT " days" : "%" G_GINT64_FORMAT " days ago", a / 86400);
+	{
+		g_autoptr(GDateTime) when = g_date_time_new_from_unix_local(timestamp_s);
+		g_autoptr(GDateTime) now = g_date_time_new_from_unix_local(now_s);
+
+		if (when == NULL || now == NULL)
+			return g_strdup("");
+		if (g_date_time_get_year(when) == g_date_time_get_year(now))
+			return g_date_time_format(when, "%-d %b");
+		return g_date_time_format(when, "%-d %b %Y");
+	}
+}

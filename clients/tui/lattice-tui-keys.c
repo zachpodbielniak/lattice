@@ -582,9 +582,7 @@ register_commands(
 	lattice_commands_register(c, "previous-room", "The previous room in the list", cmd_room_step,
 	                          GINT_TO_POINTER(-1), NULL);
 	lattice_commands_register(c, "search-rooms", "Filter the room list", cmd_search_rooms, NULL, NULL);
-	lattice_commands_register(c, "room-info", "Room info and members", cmd_overlay,
-	                          GINT_TO_POINTER(TUI_OVERLAY_ROOM_INFO), NULL);
-	lattice_commands_register(c, "room-settings", "Room info and members", cmd_overlay,
+	lattice_commands_register(c, "room-settings", "The room's details and members", cmd_overlay,
 	                          GINT_TO_POINTER(TUI_OVERLAY_ROOM_INFO), NULL);
 	lattice_commands_register(c, "preferences", "Settings (every option)", cmd_overlay,
 	                          GINT_TO_POINTER(TUI_OVERLAY_SETTINGS), NULL);
@@ -593,6 +591,8 @@ register_commands(
 	                          NULL, NULL);
 	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
 	lattice_commands_register(c, "keyboard-quit", "Cancel: keys, a reply, an edit", cmd_keyboard_quit, NULL, NULL);
+	/* the dashboard, widgets and the room info column (lattice-tui-dashboard.c) */
+	lattice_tui_dashboard_register(self);
 }
 
 /* ── set up ──────────────────────────────────────────────────────────── */

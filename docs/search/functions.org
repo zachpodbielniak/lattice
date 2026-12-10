@@ -58,6 +58,18 @@ messages | filter room_id == room_id("weekend") | fields ts, sender_name, body
 
 The =room= column holds the exact name, so =room == "Weekend plans"= also works. =room_id()= forgives case and partial names.
 
+* here
+
+#+begin_src text
+here() -> String
+#+end_src
+
+The room a room sidebar widget is showing, as its id. A widget in a room's info sidebar runs its query for that room, so =filter room_id == here()= keeps that room's history (and reaches the index directly, like any room filter). Anywhere else (the query pane, a dashboard, =lattice -q=) =here()= is NULL, and =room_id == here()= matches nothing. See [[file:../widgets/built-in.org][built-in widgets]].
+
+#+begin_src lql
+messages | filter room_id == here() | summarize n = count(), by: {sender_name} | sort n DESC | limit 5
+#+end_src
+
 * kind
 
 #+begin_src text

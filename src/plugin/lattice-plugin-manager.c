@@ -65,7 +65,8 @@ typedef enum
 {
 	EFFECT_SEND,
 	EFFECT_NOTIFY,
-	EFFECT_SHOW
+	EFFECT_SHOW,
+	EFFECT_WIDGET      /* a widget's data (a: instance id, b: JSON) */
 } EffectKind;
 
 typedef struct
@@ -325,6 +326,7 @@ enum
 	SIGNAL_PLUGIN_FAILED,
 	SIGNAL_LOADED,
 	SIGNAL_SHOW,
+	SIGNAL_WIDGET_UPDATE,
 	N_SIGNALS
 };
 
@@ -562,6 +564,21 @@ lattice_plugin_manager_class_init(
 	 */
 	signals[SIGNAL_SHOW] = g_signal_new("show", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL,
 	                                    G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+	/**
+	 * LatticePluginManager::widget-update:
+	 * @self: the manager
+	 * @plugin_id: the plugin
+	 * @instance_id: the placed widget the data is for
+	 * @json: the widget's data as JSON, not checked yet (the widget
+	 *   provider reads it with lattice_widget_data_new_from_json())
+	 *
+	 * A plugin holding `widgets` sent a widget's data later
+	 * (lattice.widget_update(), after an http_response).  Emitted after
+	 * the plugin's call returned.
+	 */
+	signals[SIGNAL_WIDGET_UPDATE] = g_signal_new("widget-update", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                             0, NULL, NULL, NULL, G_TYPE_NONE, 3,
+	                                             G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -752,7 +769,9 @@ flush_effects(
 	{
 		PendingEffect *e = g_ptr_array_index(effects, i);
 
-		if (e->kind == EFFECT_NOTIFY)
+		if (e->kind == EFFECT_WIDGET)
+			g_signal_emit(self, signals[SIGNAL_WIDGET_UPDATE], 0, e->plugin_id, e->a, e->b);
+		else if (e->kind == EFFECT_NOTIFY)
 			g_signal_emit(self, signals[SIGNAL_NOTIFY], 0, e->plugin_id, e->a, e->b);
 		else if (e->kind == EFFECT_SHOW)
 			g_signal_emit(self, signals[SIGNAL_SHOW], 0, e->plugin_id, e->a, e->b);
@@ -776,6 +795,24 @@ queue_effect(
 	effect->plugin_id = g_strdup(lattice_plugin_get_id(plugin));
 	effect->a = g_strdup(a);
 	effect->b = g_strdup(b);
+	g_ptr_array_add(self->pending, effect);
+	flush_effects(self);
+}
+
+void
+lattice_plugin_manager_emit_widget_update_internal(
+	LatticePluginManager *self,
+	LatticePlugin        *plugin,
+	const gchar          *instance_id,
+	const gchar          *json
+){
+	PendingEffect *effect;
+
+	effect = g_new0(PendingEffect, 1);
+	effect->kind = EFFECT_WIDGET;
+	effect->plugin_id = g_strdup(lattice_plugin_get_id(plugin));
+	effect->a = g_strdup(instance_id);
+	effect->b = g_strdup(json);
 	g_ptr_array_add(self->pending, effect);
 	flush_effects(self);
 }
@@ -2268,6 +2305,8 @@ lattice_plugin_capability_describe(
 		return "Add /commands to the composer";
 	if (g_strcmp0(capability, "files") == 0)
 		return "Use these files and folders on this computer";
+	if (g_strcmp0(capability, "widgets") == 0)
+		return "Show widgets on your dashboards and in room sidebars (plain text, links you confirm)";
 	return "";
 }
 
@@ -2642,6 +2681,9 @@ hook_allowed(
 		return lattice_plugin_has_capability(plugin, "network");
 	case LATTICE_PLUGIN_HOOK_FILE_RESULT:
 		return lattice_plugin_has_capability(plugin, "files");
+	case LATTICE_PLUGIN_HOOK_WIDGET:
+	case LATTICE_PLUGIN_HOOK_WIDGET_ACTION:
+		return lattice_plugin_has_capability(plugin, "widgets");
 	case LATTICE_PLUGIN_HOOK_ROOM_OPENED:
 	case LATTICE_PLUGIN_HOOK_TIMER:
 	default:
@@ -2931,6 +2973,186 @@ lattice_plugin_manager_run_command(
 	if (output != NULL && result != NULL && g_variant_lookup(result, "text", "&s", &text))
 		*output = g_strdup(text);
 	return TRUE;
+}
+
+/*
+ * widget_payload:
+ *
+ * The payload of the widget hooks.  The Event fields every runtime has
+ * (name: the widget id, args: the instance id, room_id, command: the
+ * action id, body: the settings as JSON or the action's payload) and,
+ * for Lua, the settings again as a table (config).
+ */
+static GVariant *
+widget_payload(
+	const gchar *hook,
+	const gchar *widget_id,
+	const gchar *instance_id,
+	const gchar *room_id,
+	const gchar *command,
+	const gchar *body,
+	GHashTable  *config
+){
+	GVariantDict dict;
+	GVariantBuilder table;
+
+	g_variant_builder_init(&table, G_VARIANT_TYPE("a{ss}"));
+	if (config != NULL)
+	{
+		g_autoptr(GList) keys = g_hash_table_get_keys(config);
+		GList *l;
+
+		keys = g_list_sort(keys, (GCompareFunc)strcmp);
+		for (l = keys; l != NULL; l = l->next)
+			g_variant_builder_add(&table, "{ss}", (const gchar *)l->data,
+			                      (const gchar *)g_hash_table_lookup(config, l->data));
+	}
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert_value(&dict, "hook", g_variant_new_string(hook));
+	g_variant_dict_insert_value(&dict, "name", g_variant_new_string(widget_id));
+	g_variant_dict_insert_value(&dict, "args", g_variant_new_string(instance_id));
+	g_variant_dict_insert_value(&dict, "room_id", g_variant_new_string(room_id != NULL ? room_id : ""));
+	g_variant_dict_insert_value(&dict, "command", g_variant_new_string(command != NULL ? command : ""));
+	g_variant_dict_insert_value(&dict, "body", g_variant_new_string(body != NULL ? body : ""));
+	g_variant_dict_insert_value(&dict, "config", g_variant_builder_end(&table));
+	return g_variant_ref_sink(g_variant_dict_end(&dict));
+}
+
+/* the settings as a JSON object of strings */
+static gchar *
+config_json(
+	GHashTable *config
+){
+	g_autoptr(JsonBuilder) builder = json_builder_new();
+	g_autoptr(JsonNode) root = NULL;
+	g_autoptr(GList) keys = config != NULL ? g_hash_table_get_keys(config) : NULL;
+	GList *l;
+
+	keys = g_list_sort(keys, (GCompareFunc)strcmp);
+	json_builder_begin_object(builder);
+	for (l = keys; l != NULL; l = l->next)
+	{
+		json_builder_set_member_name(builder, l->data);
+		json_builder_add_string_value(builder, g_hash_table_lookup(config, l->data));
+	}
+	json_builder_end_object(builder);
+	root = json_builder_get_root(builder);
+	return json_to_string(root, FALSE);
+}
+
+/* the loaded plugin @plugin_id that may receive @hook, or an error */
+static LatticePlugin *
+widget_plugin(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	LatticePluginHook      hook,
+	GError               **error
+){
+	LatticePlugin *plugin = plugin_id != NULL ? lattice_plugin_manager_lookup(self, plugin_id) : NULL;
+
+	if (plugin == NULL || !hook_allowed(plugin, hook))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "plugin %s is not on, or may not draw widgets",
+		            plugin_id != NULL ? plugin_id : "");
+		return NULL;
+	}
+	if (self->depth > 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "a plugin is running; try again");
+		return NULL;
+	}
+	return plugin;
+}
+
+/**
+ * lattice_plugin_manager_render_widget:
+ * @self: a #LatticePluginManager
+ * @plugin_id: the plugin that declares the widget
+ * @widget_id: the manifest's widget id
+ * @instance_id: the placed widget
+ * @room_id: (nullable): its room (a room sidebar widget)
+ * @config: (nullable) (element-type utf8 utf8): its settings
+ * @json: (out) (optional) (transfer full) (nullable): the data the hook
+ *   returned, as JSON (not checked here), or %NULL when it will send it
+ *   later with lattice.widget_update() (#LatticePluginManager::widget-update)
+ * @error: return location for a #GError, or %NULL
+ *
+ * Calls the plugin's `widget` hook (needs `widgets`).  A plugin that is
+ * off, not granted, or without the widget is %LATTICE_ERROR_NOT_FOUND; a
+ * plugin that fails is %LATTICE_ERROR_PLUGIN (and is unloaded).
+ *
+ * Returns: %TRUE if the hook ran
+ */
+gboolean
+lattice_plugin_manager_render_widget(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	const gchar           *widget_id,
+	const gchar           *instance_id,
+	const gchar           *room_id,
+	GHashTable            *config,
+	gchar                **json,
+	GError               **error
+){
+	g_autoptr(GVariant) payload = NULL;
+	g_autoptr(GVariant) result = NULL;
+	g_autofree gchar *body = NULL;
+	LatticePlugin *plugin;
+	const gchar *text = NULL;
+
+	if (json != NULL)
+		*json = NULL;
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	g_return_val_if_fail(widget_id != NULL && instance_id != NULL, FALSE);
+	plugin = widget_plugin(self, plugin_id, LATTICE_PLUGIN_HOOK_WIDGET, error);
+	if (plugin == NULL)
+		return FALSE;
+	body = config_json(config);
+	payload = widget_payload("widget", widget_id, instance_id, room_id, NULL, body, config);
+	if (!call_plugin(self, plugin, LATTICE_PLUGIN_HOOK_WIDGET, payload, &result, NULL, NULL, error))
+		return FALSE;
+	if (json != NULL && result != NULL && g_variant_lookup(result, "text", "&s", &text))
+		*json = g_strdup(text);
+	return TRUE;
+}
+
+/**
+ * lattice_plugin_manager_run_widget_action:
+ * @self: a #LatticePluginManager
+ * @plugin_id: the plugin that drew the widget
+ * @widget_id: the manifest's widget id
+ * @instance_id: the placed widget
+ * @room_id: (nullable): its room
+ * @action_id: the action's id (from the widget's data)
+ * @payload: (nullable): the action's payload
+ * @error: return location for a #GError, or %NULL
+ *
+ * Calls the plugin's `widget_action` hook (needs `widgets` and the hook);
+ * errors as lattice_plugin_manager_render_widget().
+ *
+ * Returns: %TRUE if the hook ran
+ */
+gboolean
+lattice_plugin_manager_run_widget_action(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	const gchar           *widget_id,
+	const gchar           *instance_id,
+	const gchar           *room_id,
+	const gchar           *action_id,
+	const gchar           *payload,
+	GError               **error
+){
+	g_autoptr(GVariant) event = NULL;
+	LatticePlugin *plugin;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN_MANAGER(self), FALSE);
+	g_return_val_if_fail(widget_id != NULL && instance_id != NULL && action_id != NULL, FALSE);
+	plugin = widget_plugin(self, plugin_id, LATTICE_PLUGIN_HOOK_WIDGET_ACTION, error);
+	if (plugin == NULL)
+		return FALSE;
+	event = widget_payload("widget_action", widget_id, instance_id, room_id, action_id, payload, NULL);
+	return call_plugin(self, plugin, LATTICE_PLUGIN_HOOK_WIDGET_ACTION, event, NULL, NULL, NULL, error);
 }
 
 /* qsort comparator over an array of strings */

@@ -32,6 +32,7 @@ LIB_SOURCES = \
 	src/util/lattice-editor.c \
 	src/util/lattice-net.c \
 	src/util/lattice-desktop.c \
+	src/util/lattice-feed.c \
 	src/keys/lattice-key.c \
 	src/keys/lattice-keymap.c \
 	src/keys/lattice-minibuffer.c \
@@ -116,6 +117,17 @@ LIB_SOURCES = \
 	src/query/lattice-query-engine.c \
 	src/query/lattice-query-reveal.c \
 	src/query/lattice-query-pane.c \
+	src/widget/lattice-widget-action.c \
+	src/widget/lattice-widget-data.c \
+	src/widget/lattice-widget-type.c \
+	src/widget/lattice-widget-provider.c \
+	src/widget/lattice-widget-instance.c \
+	src/widget/lattice-widget-registry.c \
+	src/widget/lattice-dashboard.c \
+	src/widget/lattice-widget-lql.c \
+	src/widget/lattice-widget-matrix.c \
+	src/widget/lattice-widget-plugin.c \
+	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
 	src/bridge/lattice-event-convert.c \
@@ -139,6 +151,7 @@ PUBLIC_HEADERS = \
 	src/util/lattice-editor.h \
 	src/util/lattice-net.h \
 	src/util/lattice-desktop.h \
+	src/util/lattice-feed.h \
 	src/keys/lattice-key.h \
 	src/keys/lattice-keymap.h \
 	src/keys/lattice-minibuffer.h \
@@ -212,6 +225,14 @@ PUBLIC_HEADERS = \
 	src/query/lattice-query-result.h \
 	src/query/lattice-query-engine.h \
 	src/query/lattice-query-pane.h \
+	src/widget/lattice-widget-action.h \
+	src/widget/lattice-widget-data.h \
+	src/widget/lattice-widget-type.h \
+	src/widget/lattice-widget-instance.h \
+	src/widget/lattice-widget-provider.h \
+	src/widget/lattice-widget-registry.h \
+	src/widget/lattice-dashboard.h \
+	src/model/lattice-room-sidebar.h \
 	src/call/lattice-call-device.h \
 	src/call/lattice-call-participant.h \
 	src/call/lattice-screen-cast.h \
@@ -532,6 +553,10 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-login.png $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x860 LATTICE_SCREENSHOT_ROOM_SETTINGS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-settings.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_DASHBOARD=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-dashboard.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_ROOM_INFO=1 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-info.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT_PREFS_PAGE=security \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-all.png $(BIN_TARGET)
@@ -557,7 +582,7 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT_SPACE='!space-lattice:lattice.demo' LATTICE_SCREENSHOT_SPACE_BROWSE=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-space-browser.png $(BIN_TARGET) --demo
-	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_THREADS=1 \
+	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_THREADS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-threads.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_SCROLL=top \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-reactions.png $(BIN_TARGET) --demo
@@ -686,9 +711,24 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
-	@rm -rf $(SMOKE_TMP) && mkdir -p $(SMOKE_TMP)/.config
+	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config
+	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)/.config/lattice/config.yaml
+	# the dashboard (the default start page): its cards, a card's rows
+	# (RET), the add list (a); a room's info column (I): its entries and
+	# widgets, Files (f); M-x dashboard goes home
+	tools/lattice-tui-capture.sh --size 140x40 --expect 'Unread rooms' --expect 'At a glance' \
+		--expect 'Messages this week' --keys 'Enter' --expect 'matrix.inbox' --keys 'Escape' \
+		--keys 'a' --expect 'Add a widget to the dashboard' --expect 'lql.query' --keys 'Escape' \
+		--keys 'J' --keys 'I' --expect 'Favourite' --expect 'Leave room' --expect 'Who talks here' \
+		--keys 'f' --expect 'matrix.files' --keys 'Escape' --keys 'I I' \
+		--keys 'M-x' --text 'dashboard' --keys 'Enter' --expect '⌂ Home  1/1' \
+		$(SMOKE_TMP)-dash/capture.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP))-dash XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))-dash/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))-dash/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))-dash/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# every run below starts in the first room (ui.start_page first-room)
 	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
-		--keys 'Escape S NPage NPage NPage NPage' --keys 'q I' --keys 'Escape i' --text '/directory' --keys 'Enter Enter' \
+		--keys 'Escape S NPage NPage NPage NPage' --keys 'q I p' --keys 'Escape I I i' --text '/directory' --keys 'Enter Enter' \
 		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
 		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \

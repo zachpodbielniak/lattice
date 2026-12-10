@@ -916,6 +916,14 @@ lattice_gtk_sidebar_new(
 	gtk_widget_set_tooltip_text(menu_button, "Main menu");
 	adw_header_bar_pack_end(ADW_HEADER_BAR(header), menu_button);
 	adw_header_bar_pack_start(ADW_HEADER_BAR(header), lattice_gtk_account_button_new(self));
+	{
+		/* Home: the dashboard (lattice-gtk-dashboard.c) */
+		GtkWidget *home = gtk_button_new_from_icon_name("go-home-symbolic");
+
+		gtk_widget_set_tooltip_text(home, "Home");
+		g_signal_connect_swapped(home, "clicked", G_CALLBACK(lattice_gtk_show_home), self);
+		adw_header_bar_pack_start(ADW_HEADER_BAR(header), home);
+	}
 	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(toolbar), header);
 	/* the first sync's progress: a thin bar under the header, hidden
 	 * unless a first sync loads (lattice_gtk_sidebar_update_status()) */
@@ -1031,4 +1039,27 @@ lattice_gtk_sidebar_follow_open_room(
 		}
 	}
 	g_signal_handlers_unblock_by_func(self->room_selection, on_selected, self);
+}
+
+/*
+ * lattice_gtk_show_home:
+ *
+ * The dashboard: no room selected, the focused pane shows the home page
+ * (and holds the dashboard), the room info pane closes.
+ */
+void
+lattice_gtk_show_home(
+	LatticeGtkBackend *self
+){
+	if (self->chat == NULL)
+		return;
+	gtk_single_selection_set_selected(self->room_selection, GTK_INVALID_LIST_POSITION);
+	lattice_gtk_chat_open_room(self->chat, NULL);
+	if (self->chat->home_bin != NULL)
+		lattice_gtk_dashboard_attach(self, self->chat->home_bin);
+	lattice_gtk_chat_update_welcome(self->chat);
+	lattice_gtk_threads_room_changed(self, NULL);
+	adw_window_title_set_title(self->chat->title, "Home");
+	if (adw_overlay_split_view_get_collapsed(self->split))
+		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);
 }

@@ -524,6 +524,44 @@ host_local_time(
 	return TRUE;
 }
 
+static gboolean
+host_widget_update(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+
+	(void)vm;
+	(void)result;
+	return lattice_plugin_host_widget_update(self->plugin, arg_string(args, n_args, 0), arg_string(args, n_args, 1),
+	                                         error);
+}
+
+static gboolean
+host_feed_parse(
+	TallowSuet    *vm,
+	const GValue  *args,
+	guint          n_args,
+	GValue        *result,
+	gpointer       user_data,
+	GError       **error
+){
+	LatticeSuetRuntime *self = user_data;
+	gchar *json;
+
+	(void)vm;
+	json = lattice_plugin_host_feed_parse(self->plugin, arg_string(args, n_args, 0), error);
+	if (json == NULL)
+		return FALSE;
+	g_value_init(result, G_TYPE_STRING);
+	g_value_take_string(result, json);
+	return TRUE;
+}
+
 static const struct
 {
 	const gchar        *symbol;
@@ -552,6 +590,8 @@ static const struct
 	{ "lattice_tlw_json_count", host_json_count },
 	{ "lattice_tlw_uri_escape", host_uri_escape },
 	{ "lattice_tlw_local_time", host_local_time },
+	{ "lattice_tlw_widget_update", host_widget_update },
+	{ "lattice_tlw_feed_parse", host_feed_parse },
 };
 
 /* print()/printerr() from a plugin go to lattice's log, never to stdout */

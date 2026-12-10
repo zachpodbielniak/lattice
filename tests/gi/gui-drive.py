@@ -77,11 +77,34 @@ def press(node: Atspi.Accessible) -> bool:
     return Atspi.Action.do_action(node, 0)
 
 
+def inside(node: Atspi.Accessible, name: str) -> bool:
+    """Whether an ancestor of @node is named @name."""
+    parent: Optional[Atspi.Accessible] = node.get_parent()
+    while parent is not None:
+        if (parent.get_name() or "") == name:
+            return True
+        parent = parent.get_parent()
+    return False
+
+
 def open_room(app: Atspi.Accessible, title: str) -> bool:
-    """Selects the room-list row titled @title."""
+    """Selects the room-list row titled @title (not a dashboard widget's row
+    with the same title)."""
     for role, _name, node in nodes(app):
-        if role == "list item" and any(r == "label" and n == title for r, n, _ in nodes(node)):
-            return Atspi.Selection.select_child(node.get_parent(), node.get_index_in_parent())
+        if role == "list item" and any(r == "label" and n == title for r, n, _ in nodes(node)) \
+                and not inside(node, "Dashboard"):
+            try:
+                # the list's section headers are children too: count rows only
+                parent: Atspi.Accessible = node.get_parent()
+                position: int = 0
+                for i in range(node.get_index_in_parent()):
+                    sibling: Optional[Atspi.Accessible] = parent.get_child_at_index(i)
+                    if sibling is not None and sibling.get_role_name() == "list item":
+                        position += 1
+                if Atspi.Selection.select_child(parent, position):
+                    return True
+            except Exception:
+                pass
     return False
 
 
@@ -138,6 +161,44 @@ class Drive(object):
         self.check("Weekend plans selected in the room list", open_room(self.app, "Weekend plans"))
         self.check("Weekend plans opened (its last message shows)", shows(self.app, "In! I'll bring snacks", 8.0))
 
+    def dashboard(self) -> None:
+        """lattice opens on the dashboard: its widgets show, and a widget can be added."""
+        self.check("the dashboard shows at start (Unread rooms)", shows(self.app, "Unread rooms", 10.0))
+        self.check("the dashboard's chart widget shows", shows(self.app, "Messages this week"))
+        add: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Add widget")
+        if not self.check("add widget button found", add is not None):
+            return
+        press(add)
+        # the dialog's Add buttons are named after their rows
+        lql: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s in ("Add LQL query", "LQL query"))
+        if not self.check("the Add widget dialog lists LQL query", lql is not None):
+            return
+        press(lql)
+        save: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Save")
+        if not self.check("the new widget's settings opened", save is not None):
+            return
+        press(save)
+        time.sleep(1.0)
+        self.check("the added LQL widget shows on the dashboard",
+                   find(self.app, "label", lambda s: s == "LQL query") is not None)
+
+    def open_showcase(self) -> None:
+        """Selecting the showcase room leaves the dashboard for the room."""
+        self.check("Lattice Dev selected in the room list", open_room(self.app, "Lattice Dev"))
+        self.check("Lattice Dev opened (its poll shows)", shows(self.app, "Which code name", 8.0))
+
+    def room_info(self) -> None:
+        """The header's Room info button opens the pane with its entries, badges and widgets, and closes it."""
+        button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Room info")
+        if not self.check("room info button found", button is not None):
+            return
+        press(button)
+        self.check("the room info pane shows its entries (Pinned messages)", shows(self.app, "Pinned messages"))
+        self.check("the room info pane shows the encryption badge", shows(self.app, "Encrypted"))
+        self.check("the room info pane lists People", shows(self.app, "People"))
+        self.check("the room info pane shows the room's sidebar widget", shows(self.app, "Who talks here"))
+        press(button)
+
     def room_settings(self) -> None:
         """The header's Room settings button opens the dialog."""
         button: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Room settings")
@@ -154,9 +215,12 @@ def main() -> int:
         return 1
     time.sleep(2)
     drive: Drive = Drive(app)
+    drive.dashboard()
+    drive.open_showcase()
     drive.send_message()
     drive.vote()
     drive.threads()
+    drive.room_info()
     drive.switch_room()
     drive.room_settings()
     print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)

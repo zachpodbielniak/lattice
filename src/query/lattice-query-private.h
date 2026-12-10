@@ -164,6 +164,7 @@ typedef struct
 	LatticeQueryContext *context;    /* owned; NULL: no data */
 	guint                max_rows;
 	gboolean             truncated;
+	gchar               *here;       /* owned; the room here() names, or NULL */
 } LatticeQueryRun;
 
 G_GNUC_INTERNAL LatticeQueryRun *

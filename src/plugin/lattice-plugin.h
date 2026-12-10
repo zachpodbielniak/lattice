@@ -96,6 +96,12 @@ lattice_plugin_setting_type_get_type(void) G_GNUC_CONST;
  */
 #define LATTICE_PLUGIN_SETTING_MAX_BYTES (512)
 
+/* the most widgets one plugin declares */
+#define LATTICE_PLUGIN_MAX_WIDGETS (8)
+
+/* the shortest refresh interval of a plugin's widget, in seconds */
+#define LATTICE_PLUGIN_WIDGET_MIN_REFRESH (60)
+
 /**
  * LATTICE_PLUGIN_SECRET_SAVED:
  * What the configuration holds for a secret setting that has a value in
@@ -123,6 +129,11 @@ lattice_plugin_setting_type_get_type(void) G_GNUC_CONST;
  * @LATTICE_PLUGIN_HOOK_HTTP_RESPONSE: a lattice.http_get() or http_post()
  *   answered (needs the `network` capability)
  * @LATTICE_PLUGIN_HOOK_FILE_RESULT: a lattice.file_*() call finished
+ * @LATTICE_PLUGIN_HOOK_WIDGET: one of the plugin's widgets is drawn (needs
+ *   `widgets`); the hook returns the widget's data as JSON, or nothing and
+ *   calls lattice.widget_update() later
+ * @LATTICE_PLUGIN_HOOK_WIDGET_ACTION: the user activated a plugin action
+ *   in one of the plugin's widgets (needs `widgets`)
  *   (needs the `files` capability)
  *
  * The typed hooks a plugin can declare in its manifest.  Each is a
@@ -137,11 +148,13 @@ typedef enum
 	LATTICE_PLUGIN_HOOK_ROOM_OPENED,
 	LATTICE_PLUGIN_HOOK_TIMER,
 	LATTICE_PLUGIN_HOOK_HTTP_RESPONSE,
-	LATTICE_PLUGIN_HOOK_FILE_RESULT
+	LATTICE_PLUGIN_HOOK_FILE_RESULT,
+	LATTICE_PLUGIN_HOOK_WIDGET,
+	LATTICE_PLUGIN_HOOK_WIDGET_ACTION
 } LatticePluginHook;
 
 /* the last hook, for loops over all of them */
-#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_FILE_RESULT
+#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_WIDGET_ACTION
 
 GType
 lattice_plugin_hook_get_type(void) G_GNUC_CONST;
@@ -345,6 +358,17 @@ gboolean
 lattice_plugin_get_setting_shared(
 	LatticePlugin *self,
 	const gchar   *key
+);
+
+GPtrArray *
+lattice_plugin_get_widget_types(
+	LatticePlugin *self
+);
+
+const gchar *
+lattice_plugin_widget_type_to_widget_id(
+	LatticePlugin *self,
+	const gchar   *type_id
 );
 
 G_END_DECLS

@@ -112,10 +112,14 @@ static gpointer
 log_thread(
 	gpointer data
 ){
-	(void)data;
+	/* the queue it serves comes as its argument: the thread starts before
+	 * queue() publishes log_queue, so reading the global here could see
+	 * NULL (a crash at start-up, now and then) */
+	GAsyncQueue *jobs = data;
+
 	for (;;)
 	{
-		LogJob *job = g_async_queue_pop(log_queue);
+		LogJob *job = g_async_queue_pop(jobs);
 		GError *error = NULL;
 		gint dropped;
 
@@ -171,7 +175,7 @@ queue(void)
 		GAsyncQueue *made = g_async_queue_new();
 		GThread *thread;
 
-		thread = g_thread_new("lattice-log", log_thread, NULL);
+		thread = g_thread_new("lattice-log", log_thread, made);
 		g_thread_unref(thread);
 		g_once_init_leave_pointer(&log_queue, made);
 	}

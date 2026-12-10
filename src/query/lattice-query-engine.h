@@ -158,6 +158,23 @@ lattice_query_engine_run_async(
 	gpointer             user_data
 );
 
+void
+lattice_query_engine_run_in_room_async(
+	LatticeQueryEngine  *self,
+	const gchar         *query,
+	const gchar         *room_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+LatticeQueryResult *
+lattice_query_engine_run_in_room_finish(
+	LatticeQueryEngine *self,
+	GAsyncResult       *result,
+	GError            **error
+);
+
 LatticeQueryResult *
 lattice_query_engine_run_finish(
 	LatticeQueryEngine *self,

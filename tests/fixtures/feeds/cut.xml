@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- an RSS 2.0 feed: CDATA, HTML in descriptions, entities, dates, a namespace -->
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Lattice &amp; friends</title>
+    <link>https://lattice.example/</link>
+    <description>News</description>
+    <item>
+      <title>Older &lt;release&gt;</title>
+      <link>https://lattice.example/older</link>
+      <pubDate>Mon, 09 Dec 2026 08:00:00 GMT</pubDate>
+      <description>&lt;p&gt;Plain   &lt;b&gt;text&lt;/b&gt; &amp;amp; more&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title><![CDATA[Newest: <dashboards> arrive]]></title>
+      <link>https://lattice.example/newest</link>
+      <pubDate>Tue, 10 Dec 2026 10:00:00 +0100</pubDate>
+      <content:encoded><![CDATA[<p>Widgets, <i>everywhere</i>.</p>]]></content:encoded>
+    </item>
+    <item>
+      <title>A dangerous link</ti

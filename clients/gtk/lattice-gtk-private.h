@@ -149,6 +149,8 @@ struct _LatticeGtkBackend
 	/* conversation */
 	LatticeGtkChat      *chat;
 	struct _LatticeGtkThreads *threads;    /* the threads pane (lattice-gtk-threads.c) */
+	struct _LatticeGtkRoomInfo *room_info; /* the room info pane (lattice-gtk-room-info.c) */
+	struct _LatticeGtkDashboard *dashboard; /* the home screen (lattice-gtk-dashboard.c) */
 	gboolean             cursor_in_thread;  /* the normal state's keys act on the thread (l) */
 	guint                key_count;         /* a count typed before a key in the normal state (5k) */
 
@@ -201,7 +203,6 @@ struct _LatticeGtkChat
 	LatticeRoomListItem       *room_item;       /* ref: the open room's list item (shield) */
 	gulong                     room_flags_id;
 	GtkWidget                 *details_button;
-	GtkWidget                 *export_button;   /* "Export chat…" */
 	GtkWidget                 *invite_bar;      /* Accept / Decline */
 	gchar                     *topic_line;      /* the header subtitle without typing */
 	GtkWidget                 *sidebar_button;
@@ -275,6 +276,9 @@ struct _LatticeGtkChat
 	/* threads */
 	gchar                     *thread_root;     /* this pane shows a thread, or NULL */
 	GtkWidget                 *threads_button;  /* the main chat's "Threads" toggle */
+	GtkWidget                 *info_button;     /* the main chat's "Room info" toggle */
+	GtkWidget                 *home_stack;      /* the empty page: "welcome" | "home" */
+	GtkWidget                 *home_bin;        /* AdwBin: the dashboard, when this pane holds it */
 
 	/* polls and locations (lattice-gtk-poll.c) */
 	GtkWidget                 *live_bar;        /* running live-location shares */
@@ -1552,5 +1556,153 @@ lattice_gtk_query_open(
 );
 
 G_END_DECLS
+
+
+/* lattice-gtk-chart.c: charts of widget data */
+void
+lattice_gtk_chart_draw(
+	GtkWidget         *widget,
+	cairo_t           *cr,
+	gint               width,
+	gint               height,
+	LatticeWidgetData *data
+);
+
+GtkWidget *
+lattice_gtk_chart_new(
+	LatticeWidgetData *data
+);
+
+/* lattice-gtk-widget-view.c: widget cards, settings, "Add widget" */
+typedef enum
+{
+	LATTICE_GTK_WIDGET_PLACE_DASHBOARD,
+	LATTICE_GTK_WIDGET_PLACE_SIDEBAR,
+	LATTICE_GTK_WIDGET_PLACE_PAGE
+} LatticeGtkWidgetPlace;
+
+GtkWidget *
+lattice_gtk_widget_card_new(
+	LatticeGtkBackend     *self,
+	LatticeWidgetInstance *widget,
+	LatticeGtkWidgetPlace  place,
+	const gchar           *room_id
+);
+
+LatticeWidgetInstance *
+lattice_gtk_widget_card_get_widget(
+	GtkWidget *card
+);
+
+void
+lattice_gtk_widget_activate(
+	LatticeGtkBackend     *self,
+	LatticeWidgetInstance *widget,
+	LatticeWidgetAction   *action
+);
+
+void
+lattice_gtk_widget_settings_show(
+	LatticeGtkBackend     *self,
+	LatticeWidgetInstance *widget
+);
+
+void
+lattice_gtk_widget_add_show(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+/* lattice-gtk-dashboard.c: the home screen */
+typedef struct _LatticeGtkDashboard LatticeGtkDashboard;
+
+void
+lattice_gtk_dashboard_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_dashboard_attach(
+	LatticeGtkBackend *self,
+	GtkWidget         *bin
+);
+
+void
+lattice_gtk_dashboard_free(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_dashboard_key(
+	LatticeGtkBackend *self,
+	const gchar       *how
+);
+
+void
+lattice_gtk_dashboard_refresh_all(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_dashboard_toggle_edit(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_dashboard_next(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_show_home(
+	LatticeGtkBackend *self
+);
+
+/* lattice-gtk-room-info.c: the room info sidebar */
+typedef struct _LatticeGtkRoomInfo LatticeGtkRoomInfo;
+
+GtkWidget *
+lattice_gtk_room_info_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_info_room_changed(
+	LatticeGtkBackend *self,
+	const gchar       *room_id
+);
+
+void
+lattice_gtk_room_info_free(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_info_activate(
+	LatticeGtkBackend           *self,
+	LatticeRoomSidebarEntryKind  kind
+);
+
+gint
+lattice_gtk_room_info_entry_for_key(
+	LatticeGtkBackend *self,
+	const gchar       *key
+);
+
+/* lattice-gtk-threads.c: the end pane holds the room info too */
+void
+lattice_gtk_room_info_toggle(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_room_info_show(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_room_info_showing(
+	LatticeGtkBackend *self
+);
 
 #endif /* LATTICE_GTK_PRIVATE_H */

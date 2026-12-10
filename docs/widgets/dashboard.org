@@ -1,0 +1,195 @@
+#+title: Dashboards
+#+description: The lattice dashboard: the home screen made of widgets, several dashboards, the grid, editing, keys, and how the layout is stored with the account (org.lattice.dashboard) and checked when read
+#+authors: Zach Podbielniak
+#+categories: lattice docs widgets dashboard
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.36.0
+
+* Overview
+
+The dashboard is lattice's home screen: a grid of [[file:index.org][widgets]] that lattice opens to (=ui.start_page=, see [[*Opening][Opening]]) and that you can go back to at any time. You can keep up to 16 dashboards ("Home", "Work", "On call", ...) and switch between them; one is active. Each dashboard is a grid of 1 to 12 columns, and each widget takes a block of cells.
+
+The layout (every dashboard, every widget, and the room sidebar widgets) is stored with your account, so every device signed in to it shows the same dashboards. The offline demo keeps its layout in memory.
+
+* The default layout
+
+Until you change anything, lattice shows (and does not store) this layout:
+
+| Widget | Type | Place (column, row, width × height) |
+|--------+------+--------------------------------------|
+| Unread rooms | =matrix.inbox= | 0, 0, 2 × 2 |
+| Mentions | =matrix.mentions= | 2, 0, 2 × 1 |
+| Invites | =matrix.invites= | 2, 1, 1 × 1 |
+| At a glance | =matrix.stats= | 3, 1, 1 × 1 |
+| Messages this week | =lql.query= (a bar chart per day) | 0, 2, 4 × 2 |
+| Recent files | =matrix.files= | 0, 4, 4 × 2 |
+
+and, in every room's sidebar, "Who talks here": the five most active senders of the room as a bar chart (an =lql.query= widget using =here()=).
+
+=lattice_dashboard_reset()= (the =dashboard-reset= command) goes back to it.
+
+* The grid
+
+- Widgets never overlap. After every load, add, move and resize, the dashboard is *packed*: in reading order, with the widget you just moved or resized first, each widget is narrowed to the grid, kept inside its columns, and moved down until its cells are free. Moving a widget onto another pushes the other one down.
+- A new widget takes its type's default size and goes to the first free place that fits, top to bottom, left to right.
+- Fewer columns narrow the widgets that no longer fit.
+- Rows grow as needed (at most 1024).
+- Keyboard movement between widgets (h, j, k, l) goes to the nearest widget whose centre lies in that direction; being nearer along the direction counts more than being off to the side (=lattice_dashboard_board_find_neighbour()=).
+
+* Room sidebar widgets
+
+The room info sidebar (see [[file:room-sidebar.org][room-sidebar.org]]) shows widgets too, each given that room:
+
+- widgets *for every room* (stored once, shown in every room's sidebar; changing one in one room changes it everywhere);
+- widgets *for one room*, after those.
+
+=lattice_dashboard_get_room_widgets(room_id)= returns the list for a room, kept up to date; its widgets keep their data between calls. =lattice_dashboard_add_room_widget()= takes =every_room= to choose; =lattice_dashboard_remove_room_widget()= removes one (one for every room leaves every room).
+
+* Storage
+
+** Where
+
+| Situation | Where the layout lives |
+|-----------+------------------------|
+| signed in | account data, event type =org.lattice.dashboard= (=LATTICE_DASHBOARD_EVENT=), on the homeserver, for every device of the account |
+| the offline demo, no account | memory |
+
+When the active account changes, the dashboards follow it: its stored layout, or the default while it has none.
+
+** When
+
+- An edit (add, remove, move, resize, rename, settings, title, refresh interval, the active dashboard) is written *half a second after the last edit*, so dragging a widget is one write.
+- The default layout is never written by itself: only an edit stores it.
+- A layout that arrives from another device replaces this one, unless an edit of ours is still waiting to be written: then ours is written over it (the last writer wins).
+- Our own write, coming back from the homeserver, is recognised and not read again.
+- Widgets that stay across a reload (same id, same type) are the same objects: their data stays on screen while they refresh.
+- A layout too large to store (over 60 KiB, mostly long queries) is not written; =LatticeDashboard::save-failed= says so and frontends show it.
+
+** Format
+
+#+begin_src json :check dashboard
+{"version": 1,
+ "active": "home",
+ "dashboards": [
+   {"id": "home", "name": "Home", "columns": 4,
+    "widgets": [
+      {"id": "inbox", "type": "matrix.inbox", "col": 0, "row": 0, "w": 2, "h": 2, "config": {}},
+      {"id": "w1a2b3c4d5e6f7a8b", "type": "lql.query", "title": "Messages this week", "refresh": 600,
+       "col": 0, "row": 2, "w": 4, "h": 2,
+       "config": {"display": "chart",
+                  "query": "messages | filter ts > ago(7d) | summarize n = count(), by: {day = bin(ts, 1d)} | sort day | chart bar, x: day, y: n"}}]}],
+ "room_sidebar": {
+   "all": [{"id": "talkers", "type": "lql.query", "title": "Who talks here", "config": {"query": "...", "display": "chart"}}],
+   "rooms": {"!room:example.org": [{"id": "w0011223344556677", "type": "plugin.feed.headlines", "config": {"feed": "https://example.org/feed.xml"}}]}}}
+#+end_src
+
+| Member | Meaning |
+|--------+---------|
+| =version= | the format; this lattice writes and reads 1 |
+| =active= | the id of the dashboard the home screen shows |
+| =dashboards[].id= | =[a-z0-9_-]=, 1 to 32 bytes, unique |
+| =dashboards[].name= | one line, at most 64 bytes |
+| =dashboards[].columns= | 1 to 12 (default 4) |
+| =widgets[].id= | =[A-Za-z0-9_-]=, 1 to 64 bytes, unique on its dashboard |
+| =widgets[].type= | a widget type id (=[a-z0-9._-]=, with a namespace) |
+| =widgets[].title= | optional, the user's title, one line, at most 128 bytes |
+| =widgets[].refresh= | optional, seconds (0: by hand only); missing: the type's default |
+| =col=, =row=, =w=, =h= | the place: column and row from 0, width and height 1 to 12 |
+| =config= | the settings: keys =[a-z0-9_]= (at most 32 bytes), string values (at most 4096 bytes), at most 16 |
+| =room_sidebar.all= | widgets for every room (no place: the sidebar is a column) |
+| =room_sidebar.rooms= | widgets for one room, by room id |
+
+** Reading a stored layout
+
+The stored layout is untrusted: another client of the account wrote it, and the homeserver could change it. Reading it:
+
+| Problem | What happens |
+|---------+--------------|
+| over 60 KiB, not UTF-8, nested more than 8 deep, not JSON, not an object | not read (=LATTICE_ERROR_INVALID=); the layout on screen stays |
+| a newer =version= | not read (=LATTICE_ERROR_NOT_SUPPORTED=); and this device *never writes over it* until the account changes, so a newer lattice's layout is not destroyed |
+| a dashboard or widget with a bad or duplicate id, a widget with a bad type id, an entry that is not an object | that entry is skipped; the rest is read |
+| a room id that is not one, a room with an empty list | skipped |
+| a setting that is not a string, a bad key, too long | that setting is dropped |
+| columns, sizes or places out of range | the default (4 columns, 1 × 1, 0) |
+| more than 16 dashboards, 64 widgets on one, 16 sidebar widgets, 256 rooms | the rest is cut |
+| overlapping widgets | the dashboard is packed |
+| a widget whose type is not known here (a plugin not installed or off on this device) | kept as =UNAVAILABLE=, with its settings as read, and written back unchanged |
+| no usable dashboard | the default dashboard |
+| no =room_sidebar= | the default sidebar widget |
+
+Settings are checked once more by the widget's type when it binds (=lattice_widget_type_check_config()=): a value that fails falls back to the default.
+
+* Opening
+
+=ui.start_page= decides what lattice shows at start:
+
+| Value | Start page |
+|-------+------------|
+| =dashboard= (default) | the active dashboard |
+| =first-room= | the first room of the list |
+
+=make gui-smoke=, =make tui-smoke= and =make screenshots= still open a room on their own (=LATTICE_SCREENSHOT_DASHBOARD=1= keeps the dashboard for its screenshot); =lattice --demo= starts on the dashboard like a signed-in account. The dashboard comes back whenever no room is open: the Home button at the top of the room list (GTK), the =dashboard= command (doom =SPC d d=, emacs =C-c d=, vim =g d=), or closing the last room.
+
+[[file:../screenshots/gtk-dashboard.png]]
+
+* Editing
+
+Both frontends edit through the same functions:
+
+| Action | Function |
+|--------+----------|
+| add a dashboard | =lattice_dashboard_add_board(name)= |
+| rename it | =lattice_dashboard_board_rename(name)= |
+| remove it (not the last) | =lattice_dashboard_remove_board(id)= |
+| switch | =lattice_dashboard_set_active(id)= |
+| change its columns | =lattice_dashboard_board_set_columns(n)= |
+| add a widget | =lattice_dashboard_add_widget(board, type, config)= |
+| move, resize, remove | =lattice_dashboard_board_move()=, =_resize()=, =_remove()= |
+| a widget's settings, title, refresh | =lattice_widget_instance_set_config()=, =_set_title()=, =_set_refresh()= |
+| reset | =lattice_dashboard_reset()= |
+
+** In GTK
+
+The dashboard's bar holds the dashboard switcher (a drop-down), "Add widget", the edit toggle (=dashboard-edit=) and a menu: new dashboard, rename, columns (2 to 6), reset, remove. Each card has its own menu: refresh, settings, size (width and height), move (left, right, up, down) and remove. In edit mode a card can be dragged onto another cell; the drop calls =lattice_dashboard_board_move()=, which packs the grid again so nothing overlaps.
+
+** In the terminal
+
+The dashboard takes the conversation's place while no room is open: box-drawn cards on the board's grid (stacked when the terminal is narrow), drawn with =lattice_widget_data_render_text()=. Enter opens a card in the widget overlay (its rows, Enter on one acts), =e= its settings, =a= adds; =m= starts moving: =h= =j= =k= =l= move the card a cell, =<= =>= =+= =-= size it, Esc ends. Boards are managed by command: =dashboard-next=, =dashboard-new NAME=, =dashboard-rename NAME=, =dashboard-columns N=, =dashboard-remove=, =dashboard-reset=. Details: [[file:../frontends/tui.org][tui.org]].
+
+** Keys (doom and vim, the normal state)
+
+On the dashboard the message keys act on cards (=lattice-gtk-keys.c=):
+
+| Key | Action |
+|-----+--------|
+| =h= / =j= / =k= / =l= | the card to the left, below, above, to the right (=lattice_dashboard_board_find_neighbour()=) |
+| =g g= / =G= | the first, the last card |
+| =RET=, =e= | the card's settings |
+| =r= | refresh the card |
+| =d d= | remove the card |
+| =a=, =i= | add a widget |
+
+Commands for every profile: =dashboard=, =widget-add=, =widget-refresh=, =dashboard-edit=, =dashboard-next=, =dashboard-reset=; their bindings are in [[file:../keys/index.org][keys]].
+
+* API
+
+| Function | Notes |
+|----------+-------|
+| =lattice_app_get_dashboard(app)= | transfer none; follows the active account |
+| =lattice_dashboard_new(registry)= | transfer full; in memory, the default layout |
+| =_get_boards()= | a =GListModel= of =LatticeDashboardBoard=, never empty |
+| =_get_active()= / =_set_active(id)= / =_lookup_board(id)= | |
+| =_add_board(name, error)= / =_remove_board(id, error)= | names and caps checked; the last dashboard stays |
+| =_add_widget(board, type_id, config, error)= | creates and places a widget |
+| =_get_room_widgets(room_id)= | a =GListModel= of =LatticeWidgetInstance= for that room, kept up to date |
+| =_add_room_widget(room_id, every_room, type_id, config, error)= / =_remove_room_widget(room_id, widget_id)= / =_is_every_room_widget(widget)= | |
+| =_load_json(json, error)= / =_to_json()= | the stored format, checked as above |
+| =_reset()= | the default layout |
+| =_get_synced()= / =_get_dirty()= | stored with an account; an edit not stored yet |
+| =::changed=, =::room-widgets-changed(room_id)=, =::save-failed(message)= | |
+| =lattice_dashboard_board_get_id()=, =_get_name()=, =_rename()=, =_get_columns()=, =_set_columns()=, =_get_widgets()=, =_lookup()=, =_get_n_rows()=, =_add()=, =_remove()=, =_move()=, =_resize()=, =_find_neighbour()=, =::changed= | one dashboard |
+
+* Tests
+
+=tests/test-dashboard.c=: the default layout and an exact JSON round trip; dashboards (names, ids, caps, the last one, the active one); the grid (first free place, moves and resizes pushing others, never an overlap, narrowing, neighbours, caps, refused widgets); stored layouts from strangers (every refusal leaves the layout unchanged, junk skipped, unknown types kept and written back); reloading keeps widget objects and their data and is not an edit; room sidebar widgets (every room, one room, an edit seen in every room, removing, caps, bad input); and, against the mock homeserver, the layout following the account, one write after quick edits, nothing written for the default, a layout from another device replacing ours, our own echo ignored, and a newer format never written over.

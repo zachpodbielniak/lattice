@@ -98,7 +98,9 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =C-c C-e= | edit-last | edit your newest message |
 | =C-c C-t= | threads | the threads pane |
 | =C-c C-m= | mark-all-read | every room read |
-| =C-c C-i= | room-info | the room's settings and members |
+| =C-c C-i= | room-info | show or hide the room info pane ([[file:../widgets/room-sidebar.org][room sidebar]]) |
+| =C-c d= | dashboard | the dashboard ([[file:../widgets/dashboard.org][dashboard]]) |
+| =C-c w= | widget-add | add a widget: to the dashboard, or to the open room's sidebar |
 | =C-c '= | edit-in-editor | write the message in =$EDITOR= (=composer.editor=); Ctrl+G did this before, and still does in the vim profile |
 | =C-h b= | describe-bindings | every key in force, fuzzy; choosing one runs it |
 | =M-w= | copy-selection | copy the selected text (Emacs's =kill-ring-save=); see Copying |
@@ -129,8 +131,11 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =SPC s s= | search-room | | =SPC s S= | search-all |
 | =SPC s f= | find-attachments | | =SPC s q= | query |
 | =SPC s h= | saved-queries | | =SPC s p= | query-history |
+| =SPC d d= | dashboard | | =SPC d a= | widget-add |
+| =SPC d e= | dashboard-edit | | =SPC d n= | dashboard-next |
+| =SPC d r= | widget-refresh | | =SPC r w= | widget-add (the room's sidebar) |
 
-The vim profile has no chords; it searches with =g /= (this room), =?= (every room) and =g q= (the query pane), in the normal state. =/= stays the room-list filter in every profile.
+The vim profile has no chords; it searches with =g /= (this room), =?= (every room) and =g q= (the query pane), opens the dashboard with =g d= and the room info with =g i=, in the normal state. On the dashboard the normal-state keys move between cards and act on them ([[file:../widgets/dashboard.org::*Keys (doom and vim, the normal state)][dashboard keys]]). =/= stays the room-list filter in every profile.
 
 ** Your own (=keys.bindings=)
 
@@ -186,7 +191,7 @@ File names match on the part after the last =/= of the input; directories come f
 
 * Commands
 
-The library carries out the commands it can do alone (=lattice_commands_new()= registers them): =execute-command=, =find-file=, =attach-file=, =switch-room=, =save=, =describe-bindings=, =next-theme=, =mark-all-read=, =reply-last=, =edit-last=, =keyboard-quit=, =open-video= ([[file:../media/video.org][videos]]), =message-actions=, =pinned-messages=, =pin-message=, =unpin-message=, and search's =search-room=, =search-all=, =find-attachments=, =query=, =saved-queries=, =query-history=, =reindex-room= and =backfill-room= ([[file:../search/index.org][search]]). What only a frontend can do comes back as signals: =::open-room= (show the room), =::attach-file= (put the file in the composer), =::focus-composer=, =::composer-text= (a message to edit), =::open-event= (show a search result in its room) and =::open-query= (open the query pane). =lattice_commands_run_slash()= runs =/search=, =/searchall=, =/find= and =/query= as their commands. Each frontend registers the rest with =lattice_commands_register()=: GTK registers =send-message=, =clear-message=, =focus-composer=, the =scroll-*= commands, =next-room=, =previous-room=, =search-rooms=, =room-info=, =room-settings=, =threads=, =split-right=, =split-below=, =close-pane=, =close-other-panes=, =other-pane=, =preferences=, =zoom-in=, =zoom-out=, =zoom-reset=, =quit=, =keyboard-quit= and =edit-in-editor=; the terminal those that make sense there. A bound command a frontend has not registered says so (=split-right is not available here=). =M-x name argument= passes an argument (=save chat=, =save attachment=, =save video=: a video linked in the room, downloaded with yt-dlp).
+The library carries out the commands it can do alone (=lattice_commands_new()= registers them): =execute-command=, =find-file=, =attach-file=, =switch-room=, =save=, =describe-bindings=, =next-theme=, =mark-all-read=, =reply-last=, =edit-last=, =keyboard-quit=, =open-video= ([[file:../media/video.org][videos]]), =message-actions=, =pinned-messages=, =pin-message=, =unpin-message=, and search's =search-room=, =search-all=, =find-attachments=, =query=, =saved-queries=, =query-history=, =reindex-room= and =backfill-room= ([[file:../search/index.org][search]]). What only a frontend can do comes back as signals: =::open-room= (show the room), =::attach-file= (put the file in the composer), =::focus-composer=, =::composer-text= (a message to edit), =::open-event= (show a search result in its room) and =::open-query= (open the query pane). =lattice_commands_run_slash()= runs =/search=, =/searchall=, =/find= and =/query= as their commands. Each frontend registers the rest with =lattice_commands_register()=: GTK registers =send-message=, =clear-message=, =focus-composer=, the =scroll-*= commands, =next-room=, =previous-room=, =search-rooms=, =room-info= (toggles the room info pane), =room-people=, =room-files=, =room-polls=, =room-extensions=, =copy-room-link=, =room-settings=, =threads=, =dashboard=, =widget-add=, =widget-refresh=, =dashboard-edit=, =dashboard-next=, =dashboard-reset=, =split-right=, =split-below=, =close-pane=, =close-other-panes=, =other-pane=, =preferences=, =zoom-in=, =zoom-out=, =zoom-reset=, =quit=, =keyboard-quit= and =edit-in-editor=; the terminal those that make sense there, the same dashboard and room info commands among them (=lattice-tui-dashboard.c=), plus =dashboard-new=, =dashboard-rename=, =dashboard-columns= and =dashboard-remove=, which take an argument (=M-x dashboard-new Work=). A bound command a frontend has not registered says so (=split-right is not available here=). =M-x name argument= passes an argument (=save chat=, =save attachment=, =save video=: a video linked in the room, downloaded with yt-dlp).
 
 * Changes from before 0.24.0
 

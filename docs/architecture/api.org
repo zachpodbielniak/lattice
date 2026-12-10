@@ -31,9 +31,18 @@
 | =lattice-keymap.h= | =src/keys/= | =LatticeKeymap=: profiles (=LatticeKeymapProfile=), states, bindings, =lattice_keymap_feed()= (=LatticeKeyResult=), which-key (=lattice_keymap_get_continuations()=, =LatticeKeyHint=), =lattice_keymap_bind_from_string()=, =lattice_keymap_where_is()= |
 | =lattice-minibuffer.h= | =src/keys/= | =LatticeMinibuffer=: prompts (=lattice_minibuffer_read()=, =LatticeCandidate=, =LatticeCompleter=), =lattice_minibuffer_handle_key()=, the echo area, messages, the getters renderers draw from, =lattice_minibuffer_complete_files()= |
 | =lattice-commands.h= | =src/keys/= | =LatticeCommands=: the command registry (=lattice_commands_register()=, =_run()=, =_run_slash()=, =_list()=), the library's own commands (search included), =::open-room=, =::attach-file=, =::focus-composer=, =::composer-text=, =::open-event=, =::open-query=, =::copy-text= (the clipboard), =::show-text= (a text to read: View source, Share), =::open-thread= (message-actions) |
-| =lattice-query-engine.h= | =src/query/= | =LatticeQueryEngine= (=lattice_app_get_query_engine()=, =_run_async()=, =_run_sync()=, =_check()=, =_complete()=, =_highlight()=, =_describe()=, the history, saved queries), =LatticeQueryCompletion=, =LatticeQuerySpan=, =lattice_query_quick_to_lql()=, =lattice_query_is_lql()=, =lattice_app_reveal_event_async()=, =lattice_app_index_room_async()=; see [[file:../search/index.org][search]] |
+| =lattice-query-engine.h= | =src/query/= | =LatticeQueryEngine= (=lattice_app_get_query_engine()=, =_run_async()=, =_run_in_room_async()= (=here()= is the room), =_run_sync()=, =_check()=, =_complete()=, =_highlight()=, =_describe()=, the history, saved queries), =LatticeQueryCompletion=, =LatticeQuerySpan=, =lattice_query_quick_to_lql()=, =lattice_query_is_lql()=, =lattice_app_reveal_event_async()=, =lattice_app_index_room_async()=; see [[file:../search/index.org][search]] |
 | =lattice-query-result.h= | =src/query/= | =LatticeQueryResult=: columns, display cells, numbers, NULLs, the jump target of a row, the warning, the chart, text / CSV / JSON output, text bars |
 | =lattice-query-pane.h= | =src/query/= | =LatticeQueryPane=: the query pane's state (text, run, result or error, selection, history, save), =LatticeQueryPaneState= |
+| =lattice-feed.h= | =src/util/= | =lattice_feed_parse()= (RSS 2.0, RSS 1.0, Atom as plain JSON; cut feeds give their complete items), =lattice_feed_parse_date()=; the plugins' =feed_parse= |
+| =lattice-widget-action.h= | =src/widget/= | =LatticeWidgetAction=: what activating a widget row does (open a room, a message, a confirmed link, a command for built-ins, a plugin action); =lattice_widget_expand_matrix_url()= (room widget URL templates); see [[file:../widgets/index.org][widgets]] |
+| =lattice-widget-data.h= | =src/widget/= | =LatticeWidgetData=, =LatticeWidgetItem=, =LatticeWidgetDataKind=: a widget's content as text, stat, list, table, chart, progress, key/value, links, empty or error; strict JSON reading for plugins, search results, terminal text |
+| =lattice-widget-type.h= | =src/widget/= | =LatticeWidgetType=, =LatticeWidgetField=, =LatticeWidgetContext=, =LatticeWidgetFieldType=: a kind of widget, where it may go, its refresh, size and typed settings |
+| =lattice-widget-instance.h= | =src/widget/= | =LatticeWidgetInstance=, =LatticeWidgetState=: a placed widget (settings, title, refresh, state, data, visibility, grid place, actions) |
+| =lattice-widget-provider.h= | =src/widget/= | =LatticeWidgetProvider=: the interface of a widget source (LQL, Matrix, plugins), =::types-changed=, =::invalidated= (live data: visible widgets redraw) |
+| =lattice-widget-registry.h= | =src/widget/= | =LatticeWidgetRegistry=: every widget type (=lattice_app_get_widget_registry()=), lookups, =_create_instance()= |
+| =lattice-dashboard.h= | =src/widget/= | =LatticeDashboard=, =LatticeDashboardBoard=: dashboards (=lattice_app_get_dashboard()=, =_pin_query()=), their grids (add, move, resize, never overlapping), room sidebar widgets (every room, one room), the layout as account data (=org.lattice.dashboard=), =_load_json()= / =_to_json()=; see [[file:../widgets/dashboard.org][dashboard]] |
+| =lattice-room-sidebar.h= | =src/model/= | =LatticeRoomSidebar=, =LatticeRoomSidebarEntry=, =LatticeRoomSidebarEntryKind=: the room info sidebar's header, badges, Favourite switch, entries with counts and sensitivity, widgets, page widgets; see [[file:../widgets/room-sidebar.org][room sidebar]] |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=, =composer.terminal=): =lattice_editor_get_argv()=, =lattice_editor_get_terminal_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
@@ -59,7 +68,7 @@
 | =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
 | =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
 | =lattice-org.h= | =src/render/= | =LatticeComposerSyntax=, =lattice_composer_syntax_from_string()= / =_to_string()=, =lattice_org_render()=, =lattice_org_render_mentions()= (pills), =lattice_org_to_html()=, =LATTICE_ORG_MAX_DEPTH= |
-| =lattice-message-format.h= | =src/render/= | =LatticeCopyFormat=; =lattice_message_copy_text()= (plain, Markdown, org), =lattice_html_to_markdown()=, =lattice_html_to_org()=, =lattice_permalink_for_event()= (matrix.to) |
+| =lattice-message-format.h= | =src/render/= | =LatticeCopyFormat=; =lattice_message_copy_text()= (plain, Markdown, org), =lattice_html_to_markdown()=, =lattice_html_to_org()=, =lattice_permalink_for_event()=, =lattice_permalink_for_room()= (matrix.to) |
 | =lattice-pinned-messages.h= | =src/model/= | =LatticePinnedMessages=: a room's pinned messages as rows, newest first (fetched when not loaded), =lattice_pinned_messages_describe()= |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
@@ -360,6 +369,7 @@ Final =GObject=, made by the manager (or =lattice_plugin_new_from_dir()= alone, 
 | =lattice_plugin_get_id= / =_get_name= / =_get_version= / =_get_description= / =_get_runtime= / =_get_dir= / =_get_entry_path= | transfer none |
 | =lattice_plugin_get_state(self)= / =lattice_plugin_get_state_reason(self)= | the reason is nullable, transfer none |
 | =lattice_plugin_get_requested_capabilities(self)= / =_get_granted_capabilities(self)= / =_get_commands(self)= | transfer full strv |
+| =lattice_plugin_get_widget_types(self)= / =lattice_plugin_widget_type_to_widget_id(self, type_id)= | the manifest's =widgets:= as =LatticeWidgetType= (=plugin.<id>.<widget>=), transfer container; =LATTICE_PLUGIN_MAX_WIDGETS= (8), =LATTICE_PLUGIN_WIDGET_MIN_REFRESH= (60 s) |
 | =lattice_plugin_has_capability(self, capability)= / =lattice_plugin_has_hook(self, hook)= | |
 | =lattice_plugin_hook_to_string(hook)= / =lattice_plugin_hook_from_string(name, hook)= / =lattice_plugin_hook_get_function(hook)= | manifest names (=before_send=) and functions (=on_before_send=) |
 | =lattice_plugin_capability_is_known(capability)= | |
@@ -389,7 +399,7 @@ Final =GObject= implementing =LatticePluginRuntime=. =lattice_suet_runtime_new(m
 
 * lattice-plugin-manager.h — LatticePluginManager
 
-Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =show= (=plugin_id=, =title=, =text=: a command's answer of several lines, =lattice.show()=), =plugin-failed= (=LatticePlugin=). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
+Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =show= (=plugin_id=, =title=, =text=: a command's answer of several lines, =lattice.show()=), =plugin-failed= (=LatticePlugin=), =widget-update= (=plugin_id=, =instance_id=, =json=: =lattice.widget_update()=, unchecked). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
 
 | Function | Notes |
 |----------+-------|
@@ -404,6 +414,7 @@ Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =noti
 | =lattice_plugin_manager_dispatch(self, hook, payload)= | =payload= =a{sv}= (floating sunk); returns how many plugins handled it |
 | =lattice_plugin_manager_run_before_send(self, room_id, text, out_text, veto_reason)= | =FALSE= when vetoed; outs transfer full, nullable |
 | =lattice_plugin_manager_is_command(self, line)= / =_run_command(self, room_id, line, output, error)= | =LATTICE_ERROR_NOT_FOUND= for an unknown command |
+| =lattice_plugin_manager_render_widget(self, plugin_id, widget_id, instance_id, room_id, config, json, error)= / =_run_widget_action(self, plugin_id, widget_id, instance_id, room_id, action_id, payload, error)= | the =widget= and =widget_action= hooks (=widgets= capability); =json= is the hook's answer (=NULL=: later, through =::widget-update=); =LATTICE_ERROR_NOT_FOUND= for a plugin that is off, not granted or without the hook |
 | =lattice_plugin_manager_list_commands(self)= / =_get_command_description(self, name)= | sorted strv (transfer full) / transfer none |
 | =lattice_plugin_manager_set_secret_async(self, plugin_id, key, value, cancellable, callback, user_data)= / =_finish()= | a secret setting kept in the secret store (=value= =NULL= forgets it), bound to its =for= setting's site; the configuration notes it is saved; the caller saves the configuration |
 
@@ -725,6 +736,7 @@ On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =dem
 | =lattice_message_copy_text(body, formatted_body, format)= | transfer full: =PLAIN= the body without a reply's quoted fallback; =MARKDOWN= / =ORG= written from the sanitized formatted body (a plain body: Markdown escaped, org kept off column 0) |
 | =lattice_html_to_markdown(html)= / =lattice_html_to_org(html)= | transfer full; =html= is sanitized (=lattice_html_sanitize()=): emphasis, code and code blocks with their language, headings, quotes, nested and numbered lists, links (mentions included), rules, tables |
 | =lattice_permalink_for_event(room_id, event_id, user_ids)= | transfer full, nullable (ids that are not a room's and an event's): =https://matrix.to/#/!room/$event?via=...=, at most three distinct servers |
+| =lattice_permalink_for_room(room_id, alias, user_ids)= | transfer full, nullable (an id that is not a room's): by a valid canonical alias =https://matrix.to/#/#alias:server= (no routing needed), else =https://matrix.to/#/!room?via=...= with the same routing hints; the room info sidebar's Copy link |
 
 * lattice-pinned-messages.h — LatticePinnedMessages
 

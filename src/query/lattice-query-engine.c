@@ -421,6 +421,7 @@ static RunData *
 prepare_run(
 	LatticeQueryEngine *self,
 	const gchar        *query,
+	const gchar        *here,
 	gboolean            with_data,
 	GCancellable       *cancellable,
 	GError            **error
@@ -434,6 +435,7 @@ prepare_run(
 	data->started = g_get_monotonic_time();
 	context = with_data && self->app != NULL ? lattice_query_context_new_internal(self->app, cancellable) : NULL;
 	data->run = lattice_query_run_new_internal(context, (guint)config_int(self, "search.max_rows", 50000));
+	data->run->here = g_strdup(here);
 	data->environment = new_environment(self, data->run);
 	data->prepared = lql_environment_prepare(data->environment, query, NULL, &local);
 	if (data->prepared == NULL)
@@ -501,6 +503,32 @@ lattice_query_engine_run_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
+	lattice_query_engine_run_in_room_async(self, query, NULL, cancellable, callback, user_data);
+}
+
+/**
+ * lattice_query_engine_run_in_room_async:
+ * @self: a #LatticeQueryEngine
+ * @query: LQL text, e.g. `messages | filter room_id == here() | limit 20`
+ * @room_id: (nullable): the room `here()` names (a room sidebar widget's)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called with the result; finish with
+ *   lattice_query_engine_run_in_room_finish()
+ * @user_data: data for @callback
+ *
+ * lattice_query_engine_run_async() for a room: the query's `here()` is
+ * @room_id (and NULL without one), so `filter room_id == here()` keeps
+ * one room's history and reaches the index directly.
+ */
+void
+lattice_query_engine_run_in_room_async(
+	LatticeQueryEngine  *self,
+	const gchar         *query,
+	const gchar         *room_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
 	g_autoptr(GTask) task = NULL;
 	GError *error = NULL;
 	RunData *data;
@@ -510,7 +538,7 @@ lattice_query_engine_run_async(
 
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_query_engine_run_async);
-	data = prepare_run(self, query, TRUE, cancellable, &error);
+	data = prepare_run(self, query, room_id, TRUE, cancellable, &error);
 	if (data == NULL)
 	{
 		g_task_return_error(task, error);
@@ -518,6 +546,26 @@ lattice_query_engine_run_async(
 	}
 	g_task_set_task_data(task, data, (GDestroyNotify)run_data_free);
 	g_task_run_in_thread(task, execute_in_thread);
+}
+
+/**
+ * lattice_query_engine_run_in_room_finish:
+ * @self: a #LatticeQueryEngine
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * The same as lattice_query_engine_run_finish() (either finishes either
+ * run).
+ *
+ * Returns: (transfer full) (nullable): the result
+ */
+LatticeQueryResult *
+lattice_query_engine_run_in_room_finish(
+	LatticeQueryEngine *self,
+	GAsyncResult       *result,
+	GError            **error
+){
+	return lattice_query_engine_run_finish(self, result, error);
 }
 
 /**
@@ -611,7 +659,7 @@ lattice_query_engine_check(
 
 	g_return_val_if_fail(LATTICE_IS_QUERY_ENGINE(self), FALSE);
 	g_return_val_if_fail(query != NULL, FALSE);
-	data = prepare_run(self, query, FALSE, NULL, error);
+	data = prepare_run(self, query, NULL, FALSE, NULL, error);
 	if (data == NULL)
 		return FALSE;
 	run_data_free(data);
