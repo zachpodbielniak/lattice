@@ -387,3 +387,109 @@ fn found(how: str, body: str, field: str, given: str, what: str) -> own str {
 	}
 	return "".dup();
 }
+
+/* ── writing JSON, dates, polling ─────────────────────────────────────── */
+
+/* @text as a JSON string, quotes included */
+fn j(text: str) -> own str {
+	let a = text.replace("\\", "\\\\");
+	let b = a.replace("\"", "\\\"");
+	let c = b.replace("\n", "\\n");
+	let d = c.replace("\t", "\\t");
+	return "\"${d}\"".dup();
+}
+
+/* ", \"organization_id\": N" for a write to entity @org; "" for the default */
+fn org_member(org: str) -> own str {
+	if org == "" {
+		return "".dup();
+	}
+	return ", \"organization_id\": ${org}".dup();
+}
+
+/* today, YYYY-MM-DD (local) */
+fn today() -> own str {
+	let now = local_time();
+
+	return now[0..10];
+}
+
+/* now as an ISO date and time, YYYY-MM-DDTHH:MM:00 (local) */
+fn now_iso() -> own str {
+	let now = local_time();
+	let day = now[0..10];
+	let clock = now[11..16];
+
+	return "${day}T${clock}:00".dup();
+}
+
+/* the poll_minutes choice in seconds; 0 for never */
+fn poll_seconds() -> i64 {
+	let choice = opt("poll_minutes");
+
+	if choice == "every 5 minutes" {
+		return 300;
+	}
+	if choice == "every 15 minutes" {
+		return 900;
+	}
+	if choice == "every hour" {
+		return 3600;
+	}
+	return 0;
+}
+
+/*
+ * report_text:
+ *
+ * A report's answer ({title, period, metrics, columns, rows}) as text:
+ * the title and period, each metric as "label: value", then the rows as
+ * a table of its columns (money as formatted), at most @max_rows.
+ */
+fn report_text(body: str, max_rows: i64) -> own str {
+	var out: [str] = [];
+	let title = s(body, "title");
+	let period = s(body, "period.label");
+	let metrics = json_count(body, "metrics");
+	let columns = json_count(body, "columns");
+	let rows = json_count(body, "rows");
+
+	out.push("${title} (${period})".dup());
+	for i in 0..metrics {
+		let label = s(body, "metrics.${i}.label");
+		var value = s(body, "metrics.${i}.formatted");
+		if value == "" {
+			value = s(body, "metrics.${i}.value");
+		}
+		out.push("  ${label}: ${value}".dup());
+	}
+	if rows > 0 && columns > 0 {
+		out.push("".dup());
+		var head = "".dup();
+		for c in 0..columns {
+			let label = s(body, "columns.${c}.label");
+			let cell = pad(label, 18);
+			head = "${head}${cell} ".dup();
+		}
+		out.push(head.trim());
+		for r in 0..rows {
+			if r >= max_rows {
+				let more = rows - max_rows;
+				out.push("... and ${more} more".dup());
+				break;
+			}
+			var row = "".dup();
+			for c in 0..columns {
+				let key = s(body, "columns.${c}.key");
+				var value = s(body, "rows.${r}.${key}_formatted");
+				if value == "" {
+					value = s(body, "rows.${r}.${key}");
+				}
+				let cell = pad(value, 18);
+				row = "${row}${cell} ".dup();
+			}
+			out.push(row.trim());
+		}
+	}
+	return out.join("\n");
+}

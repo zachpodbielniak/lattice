@@ -1,0 +1,209 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-capture: an expense or a sale from the chat
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-expense 12.50 Hosting for the shop vendor:Hosting_Co
+ *   /venture-expense 40 EUR Train tickets @Copper_Kettle
+ *   /venture-sale 25 Signed copy venture:Bellhaven buyer:Ana_Silva
+ *
+ * The amount first (and a currency code after it, else the entity's own
+ * currency), then what it was for; vendor:, venture: and buyer: words
+ * (underscores for spaces) and @entity anywhere.  A sale needs a venture:
+ * the venture: word or the default venture setting, by ID or name.
+ * Dated today.  Proposed for approval (POST ?stage=1) unless the suite's
+ * approval setting is off: then recorded at once.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-expense", "Record an expense: /venture-expense AMOUNT [CUR] WHAT [vendor:NAME] [@entity]");
+	register_command("venture-sale", "Record a sale: /venture-sale AMOUNT [CUR] WHAT [venture:NAME] [buyer:NAME] [@entity]");
+}
+
+/* the value of a key:value word in @args ("" when none; _ for spaces) */
+fn tagged(args: str, key: str) -> own str {
+	let ws = V.words(args);
+
+	for w in ws {
+		if w.starts_with("${key}:") {
+			return w[key.len() + 1..].replace("_", " ");
+		}
+	}
+	return "".dup();
+}
+
+/* the amount ("12.50 USD"), the rest the description: words of @args
+ * that are not key:value words */
+fn amount_of(args: str) -> own str {
+	let ws = V.words(args);
+
+	if ws.len() == 0 {
+		return "".dup();
+	}
+	if ws.len() > 1 && ws[1].len() == 3 && ws[1].upper() == ws[1] {
+		let a = ws[0].dup();
+		let c = ws[1].dup();
+		return "${a} ${c}".dup();
+	}
+	return ws[0].dup();
+}
+
+fn description_of(args: str) -> own str {
+	let ws = V.words(args);
+	var out: [str] = [];
+	var skip: i64 = 1;
+
+	if ws.len() > 1 && ws[1].len() == 3 && ws[1].upper() == ws[1] {
+		skip = 2;
+	}
+	for i, w in ws {
+		if i >= skip && !w.contains(":") {
+			out.push(w.dup());
+		}
+	}
+	return out.join(" ");
+}
+
+fn usage(command: str) -> own str {
+	if command == "venture-sale" {
+		return "Usage: /venture-sale AMOUNT [CUR] WHAT [venture:NAME] [buyer:NAME] [@entity]".dup();
+	}
+	return "Usage: /venture-expense AMOUNT [CUR] WHAT [vendor:NAME] [@entity]".dup();
+}
+
+/* the expense, or the sale once its venture is known */
+fn go(command: str, args: str, org: str) -> own str {
+	let amount = amount_of(args);
+	let what = description_of(args);
+
+	if amount == "" || what == "" {
+		return usage(command);
+	}
+	if command == "venture-expense" {
+		let vendor = tagged(args, "vendor");
+		var extra = "".dup();
+		if vendor != "" {
+			let v = V.j(vendor);
+			extra = ", \"vendor\": ${v}".dup();
+		}
+		let d = V.j(what);
+		let a = V.j(amount);
+		let day = V.today();
+		let o = V.org_member(org);
+		let body = "{\"description\": ${d}, \"amount\": ${a}, \"occurred_at\": \"${day}\"${extra}${o}}";
+		return V.post("/expense", body, V.staged(), "write\nexpense\n${what}");
+	}
+	var venture = tagged(args, "venture");
+	if venture == "" {
+		venture = V.opt("venture");
+	}
+	if venture == "" {
+		return "Which venture? Add venture:NAME, or set the default venture (Preferences, Plugins)".dup();
+	}
+	return V.find("venture", venture, org, "sale\n${org}\n${args}\n${venture}");
+}
+
+/* the sale, its venture found (@state: one|many, sale, org, args, venture) */
+fn post_sale(state: str, venture_json: str) -> own str {
+	let org = V.line(state, 2);
+	let args = V.line(state, 3);
+	let venture_id = V.s(venture_json, "id");
+	let amount = amount_of(args);
+	let what = description_of(args);
+	let buyer = tagged(args, "buyer");
+	var extra = "".dup();
+
+	if buyer != "" {
+		let b = V.j(buyer);
+		extra = ", \"buyer_name\": ${b}".dup();
+	}
+	let n = V.j(what);
+	let a = V.j(amount);
+	let day = V.today();
+	let o = V.org_member(org);
+	let body = "{\"venture_id\": ${venture_id}, \"gross\": ${a}, \"notes\": ${n}, \"occurred_at\": \"${day}\"${extra}${o}}";
+	return V.post("/sale", body, V.staged(), "write\nsale\n${what}");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		let again = V.resume_org(state, ev.args, ev.body);
+		if again != "" {
+			let command = V.line(again, 0);
+			let args = V.line(again, 1);
+			match V.org_now(args) {
+				some org => {
+					let said = go(command, V.rest(args), org);
+					if said != "" {
+						show("/${command}", said);
+					}
+				}
+				none => {}
+			}
+		}
+		return none;
+	}
+	if kind == "one" || kind == "many" {
+		/* the sale's venture */
+		if p != "" {
+			show("/venture-sale", p);
+			return none;
+		}
+		let given = V.line(state, 4);
+		let venture = V.found(kind, ev.body, "name", given, "venture");
+		if venture == "" {
+			show("/venture-sale", V.why());
+			return none;
+		}
+		let said = post_sale(state, venture);
+		if said != "" {
+			show("/venture-sale", said);
+		}
+		return none;
+	}
+	if kind == "write" {
+		let what = V.line(state, 1);
+		let label = V.line(state, 2);
+		if p != "" {
+			show("/venture-${what}", p);
+			return none;
+		}
+		let note = V.staged_note(ev.body);
+		if note != "" {
+			show("/venture-${what}", "${label}: ${note}");
+			return none;
+		}
+		let id = V.s(ev.body, "id");
+		var money = V.money(ev.body, "amount");
+		if what == "sale" {
+			money = V.money(ev.body, "gross");
+		}
+		show("/venture-${what}", "Recorded ${what} #${id}: ${label}, ${money}");
+	}
+	return none;
+}

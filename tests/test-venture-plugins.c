@@ -241,7 +241,7 @@ fixture_setup(
 			g_error("%s did not load: %s", lattice_plugin_get_id(plugin), lattice_plugin_get_state_reason(plugin));
 	}
 	/* the token once, in the secret store */
-	lattice_plugin_manager_set_secret_async(f->plugins, "venture-core", "token", "vk_test_secret", NULL, on_secret_set,
+	lattice_plugin_manager_set_secret_async(f->plugins, "venture-capture", "token", "vk_test_secret", NULL, on_secret_set,
 	                                        &done);
 	spin_until(&done);
 	lattice_plugin_manager_load_all(f->plugins);

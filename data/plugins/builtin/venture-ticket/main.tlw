@@ -1,0 +1,155 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-ticket: support tickets
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /venture-ticket 42                 one ticket (tickets have IDs, no numbers)
+ *   /venture-ticket-new Printer jammed | It eats every third page
+ *                                      a new ticket (title, then a
+ *                                      description), proposed for approval
+ *                                      unless that is off
+ *   /venture-tickets                   the open ones (not done or cancelled)
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-ticket", "A ticket by ID: /venture-ticket ID [@entity]");
+	register_command("venture-ticket-new", "Open a ticket: /venture-ticket-new Title [| description] [@entity]");
+	register_command("venture-tickets", "The open tickets: /venture-tickets [@entity]");
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	if command == "venture-tickets" {
+		return V.get("/ticket", "status__not_in=done,cancelled&order=-updated_at&limit=50", org, "list");
+	}
+	if command == "venture-ticket-new" {
+		let f = V.fields(args);
+		let title = V.at(f, 0);
+		if title == "" {
+			return "Usage: /venture-ticket-new Title [| description]".dup();
+		}
+		let t = V.j(title);
+		let d = V.j(V.at(f, 1));
+		let o = V.org_member(org);
+		return V.post("/ticket", "{\"title\": ${t}, \"description\": ${d}${o}}", V.staged(), "created");
+	}
+	let id = args.trim();
+	if !V.is_number(id) {
+		return "Which one? /venture-ticket ID (/venture-tickets lists them)".dup();
+	}
+	return V.get("/ticket/${id}", "", org, "one");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an entity looked up by name: the command again, with its id */
+fn resumed(state: str, status: str, body: str) {
+	let again = V.resume_org(state, status, body);
+
+	if again == "" {
+		return;
+	}
+	let command = V.line(again, 0);
+	let args = V.line(again, 1);
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				show("/${command}", said);
+			}
+		}
+		none => {}
+	}
+}
+
+/* one ticket as a line of a list */
+fn row(body: str, path: str) -> own str {
+	let id = V.pad(V.s(body, "${path}id"), 6);
+	let status = V.pad(V.s(body, "${path}status"), 12);
+	let priority = V.pad(V.s(body, "${path}priority"), 7);
+	let title = V.s(body, "${path}title");
+
+	return "${id} ${status} ${priority} ${title}".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		resumed(state, ev.args, ev.body);
+		return none;
+	}
+	if p != "" {
+		show("VENTURE tickets", p);
+		return none;
+	}
+	if kind == "list" {
+		var out: [str] = [];
+		let n = json_count(ev.body, "records");
+		let total = V.s(ev.body, "total");
+		out.push("ID     Status       Prio    Title".dup());
+		for i in 0..n {
+			out.push(row(ev.body, "records.${i}."));
+		}
+		if n <= 0 {
+			out.push("No open tickets.".dup());
+		}
+		show("Open tickets (${total})", out.join("\n"));
+		return none;
+	}
+	if kind == "one" {
+		var out: [str] = [];
+		let id = V.s(ev.body, "id");
+		let title = V.s(ev.body, "title");
+		out.push("${title} (ticket #${id})".dup());
+		let status = V.s(ev.body, "status");
+		let priority = V.s(ev.body, "priority");
+		out.push("  status: ${status}, priority: ${priority}".dup());
+		let assignee = V.s(ev.body, "assignee");
+		if assignee != "" {
+			out.push("  assigned to ${assignee}".dup());
+		}
+		let due = V.s(ev.body, "due_at");
+		if due != "" {
+			out.push("  due ${due}".dup());
+		}
+		let description = V.s(ev.body, "description");
+		if description != "" {
+			out.push("".dup());
+			out.push(description.dup());
+		}
+		show("Ticket #${id}", out.join("\n"));
+		return none;
+	}
+	if kind == "created" {
+		let note = V.staged_note(ev.body);
+		if note != "" {
+			show("/venture-ticket-new", "New ticket: ${note}");
+			return none;
+		}
+		let id = V.s(ev.body, "id");
+		let title = V.s(ev.body, "title");
+		show("/venture-ticket-new", "Ticket #${id} opened: ${title}");
+	}
+	return none;
+}

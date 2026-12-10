@@ -1,0 +1,65 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-entities: the entities your token reaches
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * /venture-entities lists VENTURE's organizations the token may read
+ * (GET /organization: never scoped to one), with their IDs and names,
+ * the token's own default and the suite's default entity marked.  Any
+ * venture command then takes one by ID or name: @3, @Copper_Kettle.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-entities", "The entities (organizations) your VENTURE token reaches, IDs and names");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	let sent = V.get("/organization", "limit=200&order=id", "", "list");
+
+	if sent != "" {
+		return some sent;
+	}
+	return some "Asking VENTURE...".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let p = V.problem(ev.args, ev.body);
+	let chosen = V.opt("entity");
+	var out: [str] = [];
+
+	if V.line(state, 0) != "list" {
+		return none;
+	}
+	if p != "" {
+		show("VENTURE entities", p);
+		return none;
+	}
+	let n = json_count(ev.body, "records");
+	let id_head = V.pad("ID", 6);
+	out.push("${id_head} Name".dup());
+	for i in 0..n {
+		let id = V.s(ev.body, "records.${i}.id");
+		let name = V.s(ev.body, "records.${i}.name");
+		var notes = "".dup();
+		if V.s(ev.body, "records.${i}.is_default") == "true" {
+			notes = "  (the token's default)".dup();
+		}
+		if chosen != "" && (chosen == id || chosen.lower() == name.lower()) {
+			notes = "${notes}  (your default entity)".dup();
+		}
+		let cell = V.pad(id, 6);
+		out.push("${cell} ${name}${notes}".dup());
+	}
+	if n == 0 {
+		out.push("(none: this token reaches no entity)".dup());
+	}
+	out.push("".dup());
+	out.push("Use one in any venture command: @ID or @name (@Copper_Kettle for \"Copper Kettle\").".dup());
+	out.push("Your default entity is a setting: Preferences, Plugins, any venture plugin, Default entity.".dup());
+	show("VENTURE entities (${n})", out.join("\n"));
+	return none;
+}

@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-alerts: market and deal alert hits
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * /venture-alerts lists the latest hits of VENTURE's alert rules (GET
+ * /market/alerts).  Every few minutes (the poll setting) the hits newer
+ * than the last one seen (GET /alert_hit?id__gt=) become notifications,
+ * or messages in a room you set (sent as you: send_messages); the first
+ * look only notes where the hits are.
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-alerts", "The latest alert hits: /venture-alerts [@entity]");
+	let every = V.poll_seconds();
+	if every > 0 {
+		set_timer("poll", every, true);
+	}
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	return V.get("/market/alerts", "count=20", org, "list");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an entity looked up by name: the command again, with its id */
+fn resumed(state: str, status: str, body: str) {
+	let again = V.resume_org(state, status, body);
+
+	if again == "" {
+		return;
+	}
+	let command = V.line(again, 0);
+	let args = V.line(again, 1);
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				show("/${command}", said);
+			}
+		}
+		none => {}
+	}
+}
+
+fn on_timer(ev: Event) -> own ?str {
+	if V.api_root() == "" {
+		return none;
+	}
+	match storage_get("last") {
+		some last => V.get("/alert_hit", "id__gt=${last}&order=id&limit=50", "", "poll"),
+		none => V.get("/alert_hit", "order=-id&limit=1", "", "start"),
+	};
+	return none;
+}
+
+/* one hit as a line (@path: "hits.N." or "records.N.") */
+fn hit(body: str, path: str) -> own str {
+	let when = V.s(body, "${path}observed_at");
+	var what = V.s(body, "${path}message");
+	if what == "" {
+		what = V.s(body, "${path}subject");
+	}
+	let rule = V.s(body, "${path}rule_name");
+	let observed = V.money(body, "${path}observed");
+	var by = "".dup();
+	if rule != "" {
+		by = " [${rule}]".dup();
+	}
+	return "${when}  ${what} ${observed}${by}".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		resumed(state, ev.args, ev.body);
+		return none;
+	}
+	if kind == "list" {
+		if p != "" {
+			show("VENTURE alerts", p);
+			return none;
+		}
+		var out: [str] = [];
+		let n = json_count(ev.body, "hits");
+		for i in 0..n {
+			out.push(hit(ev.body, "hits.${i}."));
+		}
+		if n <= 0 {
+			out.push("No alert hits.".dup());
+		}
+		show("VENTURE alerts", out.join("\n"));
+		return none;
+	}
+	if p != "" {
+		return none;
+	}
+	let n = json_count(ev.body, "records");
+	if kind == "start" {
+		var last = "0".dup();
+		if n > 0 {
+			last = V.s(ev.body, "records.0.id");
+		}
+		storage_set("last", last);
+		return none;
+	}
+	if kind == "poll" {
+		let room = V.opt("room");
+		for i in 0..n {
+			let line = hit(ev.body, "records.${i}.");
+			if room != "" {
+				send_message(room, "VENTURE alert: ${line}");
+			} else {
+				notify("VENTURE alert", line);
+			}
+			storage_set("last", V.s(ev.body, "records.${i}.id"));
+		}
+	}
+	return none;
+}

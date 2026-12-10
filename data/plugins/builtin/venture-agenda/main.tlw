@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - venture-agenda: the calendar
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ * /venture-agenda [today|week]: VENTURE's one calendar over every dated
+ * record (events, due invoices and tickets, visits, ...) for today (the
+ * default) or this week, from GET /calendar (view=day or week).
+ */
+import lattice;
+import venture as V;
+
+fn plugin_register() {
+	register_command("venture-agenda", "The calendar: /venture-agenda [today|week] [@entity]");
+}
+
+fn go(command: str, args: str, org: str) -> own str {
+	var view = "day".dup();
+	let day = V.today();
+
+	if args.trim() == "week" {
+		view = "week".dup();
+	}
+	return V.get("/calendar", "view=${view}&date=${day}", org, "agenda\n${view}");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	return begin(ev.command, ev.args);
+}
+
+/* @command once its entity is known (a name is looked up first) */
+fn begin(command: str, args: str) -> own ?str {
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				return some said;
+			}
+			return some "Asking VENTURE...".dup();
+		}
+		none => return some V.lookup_org(command, args),
+	}
+}
+
+/* an entity looked up by name: the command again, with its id */
+fn resumed(state: str, status: str, body: str) {
+	let again = V.resume_org(state, status, body);
+
+	if again == "" {
+		return;
+	}
+	let command = V.line(again, 0);
+	let args = V.line(again, 1);
+	match V.org_now(args) {
+		some org => {
+			let said = go(command, V.rest(args), org);
+			if said != "" {
+				show("/${command}", said);
+			}
+		}
+		none => {}
+	}
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = V.take(ev.name);
+	let kind = V.line(state, 0);
+	let view = V.line(state, 1);
+	let p = V.problem(ev.args, ev.body);
+
+	if kind == "entity" {
+		resumed(state, ev.args, ev.body);
+		return none;
+	}
+	if kind != "agenda" {
+		return none;
+	}
+	var title = "VENTURE today".dup();
+	if view == "week" {
+		title = "VENTURE this week".dup();
+	}
+	if p != "" {
+		show(title, p);
+		return none;
+	}
+	var out: [str] = [];
+	let n = json_count(ev.body, "items");
+	for i in 0..n {
+		let day = V.s(ev.body, "items.${i}.day");
+		var start = V.s(ev.body, "items.${i}.start");
+		if V.s(ev.body, "items.${i}.all_day") == "true" {
+			start = "all day".dup();
+		} else {
+			if start.len() >= 16 {
+				start = start[11..16];
+			}
+		}
+		let what = V.s(ev.body, "items.${i}.title");
+		let kind_of = V.s(ev.body, "items.${i}.kind");
+		var late = "".dup();
+		if V.s(ev.body, "items.${i}.overdue") == "true" {
+			late = "  OVERDUE".dup();
+		}
+		let when = V.pad("${day} ${start}", 17);
+		out.push("${when} ${what} (${kind_of})${late}".dup());
+	}
+	if n <= 0 {
+		out.push("Nothing on the calendar.".dup());
+	}
+	show(title, out.join("\n"));
+	return none;
+}
