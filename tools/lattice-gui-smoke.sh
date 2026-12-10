@@ -517,23 +517,25 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: (before play|quality picked|at the screenshot)' "${video_log}"
 
-	# the position slider: a jump to 60 s lands there and plays on
+	# the position slider: a jump forward (60 s) and one back (20 s) land
+	# there, and the picture goes with the sound (the last frame shown is
+	# from where the sound is, not where the video was before the jump)
 	local seek_log="${build}/gui-smoke-video-seek.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_VIDEO=1 \
-		LATTICE_GUI_SMOKE_VIDEO_SEEK=60 LATTICE_SCREENSHOT_WAIT_MS=4000 \
+		LATTICE_GUI_SMOKE_VIDEO_SEEK=60,20 LATTICE_GUI_SMOKE_VIDEO_SEEK_GAP_MS=2000 LATTICE_SCREENSHOT_WAIT_MS=5000 \
 		LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo' \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-video-seek.png")" \
 		"${build}/lattice" --demo --backend gtk > "${seek_log}" 2>&1 || { tail -20 "${seek_log}" >&2; exit 1; }
-	if ! grep -q '^gui-smoke: seeked to 60 s$' "${seek_log}" ||
-		! grep -qE '^gui-smoke: at the screenshot, videos 1, playing 1, frames yes; .* at 6[0-9]\.[0-9] s of' "${seek_log}"
+	if ! grep -qE '^gui-smoke: after the jump to 60 s: videos 1, playing 1, frames yes; .* at 6[0-3]\.[0-9] s of .*, frame at 6[0-3]\.[0-9] s, sound at 6[0-3]\.[0-9] s, error none$' "${seek_log}" ||
+		! grep -qE '^gui-smoke: at the screenshot, videos 1, playing 1, frames yes; .* at 2[0-3]\.[0-9] s of .*, frame at 2[0-3]\.[0-9] s, sound at 2[0-3]\.[0-9] s, error none$' "${seek_log}"
 	then
 		grep '^gui-smoke:' "${seek_log}" >&2
-		echo 'gui-smoke: a video does not seek' >&2
+		echo 'gui-smoke: a video does not seek (or its picture does not follow its sound)' >&2
 		exit 1
 	fi
-	grep -E '^gui-smoke: (seeked|at the screenshot)' "${seek_log}"
+	grep -E '^gui-smoke: (seeked|after the jump|at the screenshot)' "${seek_log}"
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 

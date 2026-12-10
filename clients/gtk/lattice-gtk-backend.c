@@ -1221,18 +1221,42 @@ screenshot_scroll_top(
  * the layout has been allocated.
  */
 /* the screenshot of a video playing in the chat: the first card plays */
-/* once it plays: a jump to LATTICE_GUI_SMOKE_VIDEO_SEEK seconds */
+/* once it plays: jumps to LATTICE_GUI_SMOKE_VIDEO_SEEK seconds (a comma
+ * list: "300,30,620"), one every LATTICE_GUI_SMOKE_VIDEO_SEEK_GAP_MS
+ * (4000), where the video is reported before each next one */
 static gboolean
 screenshot_video_seek(
 	gpointer user_data
 ){
 	LatticeGtkBackend *self = user_data;
-	gdouble to = g_ascii_strtod(g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK"), NULL);
+	static gchar **times;
+	static guint next;
 	static guint tries;
+	const gchar *gap = g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK_GAP_MS");
+	gdouble to;
 
-	if (!lattice_gtk_video_seek_first(self, to) && ++tries < 60)
-		return G_SOURCE_CONTINUE;
+	if (times == NULL)
+		times = g_strsplit(g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK"), ",", -1);
+	if (next > 0)
+	{
+		g_autofree gchar *state = lattice_gtk_video_describe(self);
+
+		g_print("gui-smoke: after the jump to %s s: %s\n", times[next - 1], state);
+	}
+	if (times[next] == NULL)
+		return G_SOURCE_REMOVE;
+	to = g_ascii_strtod(times[next], NULL);
+	if (!lattice_gtk_video_seek_first(self, to))
+	{
+		/* not playing yet */
+		if (++tries < 60)
+			g_timeout_add(500, screenshot_video_seek, self);
+		return G_SOURCE_REMOVE;
+	}
 	g_print("gui-smoke: seeked to %.0f s\n", to);
+	next++;
+	g_timeout_add(gap != NULL ? (guint)CLAMP(g_ascii_strtoull(gap, NULL, 10), 100, 60000) : 4000, screenshot_video_seek,
+	              self);
 	return G_SOURCE_REMOVE;
 }
 

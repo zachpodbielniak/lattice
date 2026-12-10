@@ -309,6 +309,35 @@ lattice_video_stream_read(
 	GError             **error
 );
 
+gboolean
+lattice_video_stream_load_index(
+	LatticeVideoStream  *self,
+	GCancellable        *cancellable,
+	GError             **error
+);
+
+GBytes *
+lattice_video_stream_get_init(
+	LatticeVideoStream *self
+);
+
+guint
+lattice_video_stream_get_n_fragments(
+	LatticeVideoStream *self
+);
+
+gint64
+lattice_video_stream_get_duration(
+	LatticeVideoStream *self
+);
+
+gint64
+lattice_video_stream_find_fragment(
+	LatticeVideoStream *self,
+	gint64              time,
+	gint64             *fragment_time
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_VIDEO_H */

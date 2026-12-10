@@ -555,6 +555,7 @@ typedef struct
 	SoupServer   *server;
 	GThread      *thread;
 	guint8       *data;
+	GHashTable   *files;    /* path -> GBytes: other files served (else @data) */
 	GPtrArray    *ranges;   /* the Range headers asked for */
 	GMutex        lock;
 	gchar        *base;
@@ -574,8 +575,11 @@ range_handler(
 	SoupMessageHeaders *req = soup_server_message_get_request_headers(msg);
 	SoupMessageHeaders *resp = soup_server_message_get_response_headers(msg);
 	const gchar *range = soup_message_headers_get_one(req, "Range");
+	GBytes *file = rs->files != NULL ? g_hash_table_lookup(rs->files, path) : NULL;
+	const guint8 *data = file != NULL ? g_bytes_get_data(file, NULL) : rs->data;
+	gint64 total = file != NULL ? (gint64)g_bytes_get_size(file) : STREAM_BYTES;
 	gint64 start = 0;
-	gint64 end = STREAM_BYTES - 1;
+	gint64 end = total - 1;
 	g_autofree gchar *content_range = NULL;
 
 	(void)server;
@@ -595,15 +599,15 @@ range_handler(
 	}
 	if (range != NULL && sscanf(range, "bytes=%" G_GINT64_FORMAT "-%" G_GINT64_FORMAT, &start, &end) >= 1)
 	{
-		end = MIN(end, STREAM_BYTES - 1);
-		content_range = g_strdup_printf("bytes %" G_GINT64_FORMAT "-%" G_GINT64_FORMAT "/%d", start, end,
-		                                STREAM_BYTES);
+		end = MIN(end, total - 1);
+		content_range = g_strdup_printf("bytes %" G_GINT64_FORMAT "-%" G_GINT64_FORMAT "/%" G_GINT64_FORMAT, start,
+		                                end, total);
 		soup_message_headers_replace(resp, "Content-Range", content_range);
 		soup_server_message_set_status(msg, SOUP_STATUS_PARTIAL_CONTENT, NULL);
 	}
 	else
 		soup_server_message_set_status(msg, SOUP_STATUS_OK, NULL);
-	soup_server_message_set_response(msg, "video/mp4", SOUP_MEMORY_STATIC, (const gchar *)rs->data + start,
+	soup_server_message_set_response(msg, "video/mp4", SOUP_MEMORY_STATIC, (const gchar *)data + start,
 	                                 (gsize)(end - start + 1));
 }
 
@@ -634,6 +638,38 @@ range_server_thread(
 	return NULL;
 }
 
+/* the server up on its own thread, serving @data (and @files) */
+static void
+range_server_start(
+	RangeServer *rs
+){
+	rs->ranges = g_ptr_array_new_with_free_func(g_free);
+	g_mutex_init(&rs->lock);
+	g_cond_init(&rs->ready);
+	rs->context = g_main_context_new();
+	rs->loop = g_main_loop_new(rs->context, FALSE);
+	rs->thread = g_thread_new("range-server", range_server_thread, rs);
+	g_mutex_lock(&rs->lock);
+	while (!rs->up)
+		g_cond_wait(&rs->ready, &rs->lock);
+	g_mutex_unlock(&rs->lock);
+}
+
+static void
+range_server_stop(
+	RangeServer *rs
+){
+	g_main_loop_quit(rs->loop);
+	g_thread_join(rs->thread);
+	g_main_loop_unref(rs->loop);
+	g_main_context_unref(rs->context);
+	g_ptr_array_unref(rs->ranges);
+	g_clear_pointer(&rs->files, g_hash_table_unref);
+	g_mutex_clear(&rs->lock);
+	g_cond_clear(&rs->ready);
+	g_free(rs->base);
+}
+
 /* bounded ranges in order, the size from Content-Range, a seek, the
  * headers sent, the end, a refusal */
 static void
@@ -655,16 +691,7 @@ test_stream_ranges(void)
 	rs.data = g_malloc(STREAM_BYTES);
 	for (i = 0; i < STREAM_BYTES; i++)
 		rs.data[i] = (guint8)(i * 7 + (i >> 16));
-	rs.ranges = g_ptr_array_new_with_free_func(g_free);
-	g_mutex_init(&rs.lock);
-	g_cond_init(&rs.ready);
-	rs.context = g_main_context_new();
-	rs.loop = g_main_loop_new(rs.context, FALSE);
-	rs.thread = g_thread_new("range-server", range_server_thread, &rs);
-	g_mutex_lock(&rs.lock);
-	while (!rs.up)
-		g_cond_wait(&rs.ready, &rs.lock);
-	g_mutex_unlock(&rs.lock);
+	range_server_start(&rs);
 	uri = g_strconcat(rs.base, "video?clen=", NULL);
 	forbidden = g_strconcat(rs.base, "forbidden", NULL);
 
@@ -722,14 +749,258 @@ test_stream_ranges(void)
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
 	g_assert_nonnull(strstr(error->message, "403"));
 
-	g_main_loop_quit(rs.loop);
-	g_thread_join(rs.thread);
-	g_main_loop_unref(rs.loop);
-	g_main_context_unref(rs.context);
-	g_ptr_array_unref(rs.ranges);
-	g_mutex_clear(&rs.lock);
-	g_cond_clear(&rs.ready);
-	g_free(rs.base);
+	range_server_stop(&rs);
+	g_free(rs.data);
+}
+
+/* ── a fragmented MP4's segment index ─────────────────────────────────── */
+
+static void
+put32(
+	GByteArray *a,
+	guint32     v
+){
+	guint8 b[4] = { (guint8)(v >> 24), (guint8)(v >> 16), (guint8)(v >> 8), (guint8)v };
+
+	g_byte_array_append(a, b, 4);
+}
+
+static void
+put64(
+	GByteArray *a,
+	guint64     v
+){
+	put32(a, (guint32)(v >> 32));
+	put32(a, (guint32)v);
+}
+
+/* a box: its size and type, then @payload */
+static void
+put_box(
+	GByteArray  *a,
+	const gchar *type,
+	GByteArray  *payload
+){
+	put32(a, (guint32)(8 + payload->len));
+	g_byte_array_append(a, (const guint8 *)type, 4);
+	g_byte_array_append(a, payload->data, payload->len);
+}
+
+static void
+put_ftyp_moov(
+	GByteArray *a
+){
+	g_autoptr(GByteArray) ftyp = g_byte_array_new();
+	g_autoptr(GByteArray) moov = g_byte_array_new();
+	guint8 zeros[100] = { 0 };
+
+	g_byte_array_append(ftyp, (const guint8 *)"iso5\0\0\0\0iso6mp41", 16);
+	put_box(a, "ftyp", ftyp);
+	g_byte_array_append(moov, zeros, sizeof(zeros));
+	put_box(a, "moov", moov);
+}
+
+/* a sidx: version @v, 1000 units a second, @ept and @first, then one
+ * reference per entry of @sizes / @durations (@tree: the first refers to
+ * another index), claiming @count entries */
+static void
+put_sidx(
+	GByteArray    *a,
+	guint          v,
+	guint64        ept,
+	guint64        first,
+	const guint32 *sizes,
+	const guint32 *durations,
+	guint          n,
+	guint          count,
+	gboolean       tree
+){
+	g_autoptr(GByteArray) b = g_byte_array_new();
+	guint i;
+
+	put32(b, (guint32)v << 24);
+	put32(b, 1);
+	put32(b, 1000);
+	if (v == 0)
+	{
+		put32(b, (guint32)ept);
+		put32(b, (guint32)first);
+	}
+	else
+	{
+		put64(b, ept);
+		put64(b, first);
+	}
+	put32(b, count);  /* reserved 0, then the count */
+	for (i = 0; i < n; i++)
+	{
+		put32(b, sizes[i] | (tree && i == 0 ? 0x80000000u : 0));
+		put32(b, durations[i]);
+		put32(b, 0x90000000u);
+	}
+	put_box(a, "sidx", b);
+}
+
+static GBytes *
+with_fragments(
+	GByteArray *a,
+	guint       bytes
+){
+	guint i;
+
+	for (i = 0; i < bytes; i++)
+	{
+		guint8 x = (guint8)(i * 13);
+
+		g_byte_array_append(a, &x, 1);
+	}
+	return g_byte_array_free_to_bytes(g_byte_array_ref(a));
+}
+
+static LatticeVideoStream *
+index_stream(
+	RangeServer *rs,
+	const gchar *path
+){
+	const gchar *headers[] = { "User-Agent: Test-Agent/1", NULL };
+	g_autofree gchar *uri = g_strconcat(rs->base, path + 1, NULL);
+
+	return lattice_video_stream_new(uri, headers, NULL);
+}
+
+/* YouTube's layout (ftyp, moov, sidx, fragments): the fragments' times
+ * and offsets, the header kept, a time's fragment found (both sidx
+ * versions); a stream without a usable index (WebM, a plain MP4, an
+ * index of indexes, a short one, a bad box) is played without one */
+static void
+test_stream_index(void)
+{
+	RangeServer rs = { 0 };
+	static const guint32 sizes[] = { 1000, 2000, 1500 };
+	static const guint32 durations[] = { 5000, 5000, 4000 };
+	static const guint32 sizes1[] = { 500, 700 };
+	static const guint32 durations1[] = { 3000, 3000 };
+	g_autoptr(GByteArray) v0 = g_byte_array_new();
+	g_autoptr(GByteArray) v1 = g_byte_array_new();
+	g_autoptr(GByteArray) plain = g_byte_array_new();
+	g_autoptr(GByteArray) tree = g_byte_array_new();
+	g_autoptr(GByteArray) shortidx = g_byte_array_new();
+	g_autoptr(GByteArray) badsize = g_byte_array_new();
+	g_autoptr(GByteArray) mdat = g_byte_array_new();
+	g_autoptr(GByteArray) ftyp = g_byte_array_new();
+	g_autoptr(GBytes) v0_bytes = NULL;
+	g_autoptr(GBytes) init = NULL;
+	static const guint8 webm[] = { 0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42 };
+	static const struct
+	{
+		const gchar *path;
+		const gchar *why;
+	} refused[] = {
+		{ "/webm", "not an ISO file" },
+		{ "/plain", "media before any index" },
+		{ "/tree", "an index of indexes" },
+		{ "/short", "fewer entries than it claims" },
+		{ "/badsize", "a box smaller than its header" },
+	};
+	gint64 t = -1;
+	guint i;
+
+	/* version 0: 3 fragments of 5, 5 and 4 s after a 200-byte header */
+	put_ftyp_moov(v0);
+	put_sidx(v0, 0, 0, 0, sizes, durations, 3, 3, FALSE);
+	g_assert_cmpuint(v0->len, ==, 200);
+	v0_bytes = with_fragments(v0, 4500);
+	/* version 1: 64-bit fields, starting at 2 s, the fragments 8 bytes on */
+	put_ftyp_moov(v1);
+	put_sidx(v1, 1, 2000, 8, sizes1, durations1, 2, 2, FALSE);
+	/* refused */
+	put_ftyp_moov(plain);
+	g_byte_array_append(mdat, (const guint8 *)"data", 4);
+	put_box(plain, "mdat", mdat);
+	put_ftyp_moov(tree);
+	put_sidx(tree, 0, 0, 0, sizes, durations, 3, 3, TRUE);
+	put_ftyp_moov(shortidx);
+	put_sidx(shortidx, 0, 0, 0, sizes, durations, 1, 50, FALSE);
+	g_byte_array_append(ftyp, (const guint8 *)"iso5\0\0\0\0", 8);
+	put_box(badsize, "ftyp", ftyp);
+	put32(badsize, 4);
+	g_byte_array_append(badsize, (const guint8 *)"moov", 4);
+
+	rs.data = g_malloc0(STREAM_BYTES);
+	rs.files = g_hash_table_new_full(g_str_hash, g_str_equal, NULL, (GDestroyNotify)g_bytes_unref);
+	g_hash_table_insert(rs.files, (gpointer)"/v0", g_bytes_ref(v0_bytes));
+	g_hash_table_insert(rs.files, (gpointer)"/v1", with_fragments(v1, 1300));
+	g_hash_table_insert(rs.files, (gpointer)"/webm", g_bytes_new_static(webm, sizeof(webm)));
+	g_hash_table_insert(rs.files, (gpointer)"/plain", with_fragments(plain, 100));
+	g_hash_table_insert(rs.files, (gpointer)"/tree", with_fragments(tree, 4500));
+	g_hash_table_insert(rs.files, (gpointer)"/short", with_fragments(shortidx, 100));
+	g_hash_table_insert(rs.files, (gpointer)"/badsize", with_fragments(badsize, 100));
+	range_server_start(&rs);
+
+	{
+		g_autoptr(LatticeVideoStream) stream = index_stream(&rs, "/v0");
+		g_autoptr(GError) error = NULL;
+
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 0, NULL), ==, -1);
+		g_assert_true(lattice_video_stream_load_index(stream, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(lattice_video_stream_get_n_fragments(stream), ==, 3);
+		g_assert_cmpint(lattice_video_stream_get_duration(stream), ==, 14 * G_GINT64_CONSTANT(1000000000));
+		init = lattice_video_stream_get_init(stream);
+		g_assert_cmpuint(g_bytes_get_size(init), ==, 200);
+		g_assert_true(memcmp(g_bytes_get_data(init, NULL), g_bytes_get_data(v0_bytes, NULL), 200) == 0);
+		/* the fragment holding a time: its start, in bytes and in time */
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 0, &t), ==, 200);
+		g_assert_cmpint(t, ==, 0);
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 4999 * G_GINT64_CONSTANT(1000000), &t), ==, 200);
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 5 * G_GINT64_CONSTANT(1000000000), &t), ==, 1200);
+		g_assert_cmpint(t, ==, 5 * G_GINT64_CONSTANT(1000000000));
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 12 * G_GINT64_CONSTANT(1000000000), &t), ==, 3200);
+		g_assert_cmpint(t, ==, 10 * G_GINT64_CONSTANT(1000000000));
+		/* past the end: the last; before the start: the first */
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 999 * G_GINT64_CONSTANT(1000000000), NULL), ==, 3200);
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, -5, NULL), ==, 200);
+		/* loading again keeps it */
+		g_assert_true(lattice_video_stream_load_index(stream, NULL, &error));
+	}
+	{
+		g_autoptr(LatticeVideoStream) stream = index_stream(&rs, "/v1");
+		g_autoptr(GError) error = NULL;
+		gint64 start;
+
+		g_assert_true(lattice_video_stream_load_index(stream, NULL, &error));
+		g_assert_no_error(error);
+		g_assert_cmpuint(lattice_video_stream_get_n_fragments(stream), ==, 2);
+		/* the index starts at 2 s; its fragments end at 8 s */
+		g_assert_cmpint(lattice_video_stream_get_duration(stream), ==, 8 * G_GINT64_CONSTANT(1000000000));
+		start = lattice_video_stream_find_fragment(stream, 0, &t);
+		g_assert_cmpint(t, ==, 2 * G_GINT64_CONSTANT(1000000000));
+		g_assert_cmpint(start, ==, 24 + 108 + 64 + 8);
+		g_assert_cmpint(lattice_video_stream_find_fragment(stream, 6 * G_GINT64_CONSTANT(1000000000), &t), ==,
+		                start + 500);
+		g_assert_cmpint(t, ==, 5 * G_GINT64_CONSTANT(1000000000));
+	}
+	for (i = 0; i < G_N_ELEMENTS(refused); i++)
+	{
+		g_autoptr(LatticeVideoStream) stream = index_stream(&rs, refused[i].path);
+		g_autoptr(GError) error = NULL;
+
+		if (lattice_video_stream_load_index(stream, NULL, &error))
+			g_error("%s was indexed (%s)", refused[i].path, refused[i].why);
+		g_assert_no_error(error);
+		g_assert_cmpuint(lattice_video_stream_get_n_fragments(stream), ==, 0);
+		g_assert_null(lattice_video_stream_get_init(stream));
+		g_assert_cmpint(lattice_video_stream_get_duration(stream), ==, -1);
+	}
+	/* a server that refuses: an error, no index */
+	{
+		g_autoptr(LatticeVideoStream) stream = index_stream(&rs, "/forbidden");
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(lattice_video_stream_load_index(stream, NULL, &error));
+		g_assert_error(error, G_IO_ERROR, G_IO_ERROR_FAILED);
+	}
+	range_server_stop(&rs);
 	g_free(rs.data);
 }
 
@@ -1032,6 +1303,7 @@ main(
 	g_test_add_func("/video/hostile", test_hostile);
 	g_test_add_func("/video/long-urls", test_long_urls);
 	g_test_add_func("/video/stream-ranges", test_stream_ranges);
+	g_test_add_func("/video/stream-index", test_stream_index);
 	g_test_add_func("/video/download-args", test_download_args);
 	g_test_add_func("/video/download", test_download);
 	g_test_add_func("/video/thumbnails", test_thumbnails);

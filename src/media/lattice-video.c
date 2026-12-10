@@ -1884,7 +1884,23 @@ struct _LatticeVideoStream
 	GByteArray    *recent;     /* the last bytes read (a demuxer steps back) */
 	gint64         recent_start;
 	gint64         next;       /* where the last range ended: reading on from it is no jump */
+
+	/* a fragmented MP4's segment index (its sidx), once loaded */
+	GArray        *fragments;  /* LatticeVideoFragment, by time */
+	GBytes        *init;       /* the bytes before the first fragment (ftyp, moov, sidx) */
+	gint64         duration;   /* ns, -1 unknown */
 };
+
+typedef struct
+{
+	gint64 time;    /* ns */
+	gint64 offset;  /* bytes */
+} LatticeVideoFragment;
+
+/* the most bytes before the first fragment kept (ftyp, moov, sidx): a
+ * header past this is not a YouTube stream lattice indexes (it is played
+ * without the index) */
+#define STREAM_INIT_MAX      (4 * 1024 * 1024)
 
 /* bytes kept to read again (a pulling demuxer steps back a little before
  * each read), and the furthest a read skips ahead in the open request
@@ -1907,6 +1923,8 @@ lattice_video_stream_finalize(
 	g_clear_object(&self->body);
 	g_clear_object(&self->session);
 	g_byte_array_unref(self->recent);
+	g_clear_pointer(&self->fragments, g_array_unref);
+	g_clear_pointer(&self->init, g_bytes_unref);
 	g_free(self->uri);
 	g_strfreev(self->headers);
 	g_free(self->proxy);
@@ -1927,6 +1945,7 @@ lattice_video_stream_init(
 ){
 	g_mutex_init(&self->lock);
 	self->size = -1;
+	self->duration = -1;
 	self->recent = g_byte_array_new();
 }
 
@@ -2223,6 +2242,13 @@ lattice_video_stream_read(
 	}
 	count = (gsize)MIN((gint64)count, self->chunk_end - self->pos + 1);
 	n = g_input_stream_read(self->body, buffer, count, cancellable, error);
+	if (n < 0)
+	{
+		/* cancelled (a seek) or broken: the next read asks afresh */
+		g_clear_object(&self->body);
+		g_mutex_unlock(&self->lock);
+		return -1;
+	}
 	if (n > 0)
 	{
 		self->pos += n;
@@ -2245,6 +2271,328 @@ lattice_video_stream_read(
 		g_clear_object(&self->body);
 	g_mutex_unlock(&self->lock);
 	return n;
+}
+
+/* ── a fragmented MP4's segment index ─────────────────────────────────── */
+
+/* exactly @n bytes at @offset, or FALSE (the end came first, or an error) */
+static gboolean
+read_exact(
+	LatticeVideoStream  *self,
+	gint64               offset,
+	guint8              *buffer,
+	gsize                n,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	gsize got = 0;
+
+	while (got < n)
+	{
+		gssize k = lattice_video_stream_read(self, offset + (gint64)got, buffer + got, n - got, cancellable, error);
+
+		if (k < 0)
+			return FALSE;
+		if (k == 0)
+		{
+			g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_PARTIAL_INPUT, "the stream ended early");
+			return FALSE;
+		}
+		got += (gsize)k;
+	}
+	return TRUE;
+}
+
+static guint32
+be32(
+	const guint8 *p
+){
+	return ((guint32)p[0] << 24) | ((guint32)p[1] << 16) | ((guint32)p[2] << 8) | (guint32)p[3];
+}
+
+static guint64
+be64(
+	const guint8 *p
+){
+	return ((guint64)be32(p) << 32) | (guint64)be32(p + 4);
+}
+
+/* @value in units of 1/@timescale s, in ns, without overflowing */
+static gint64
+to_ns(
+	guint64 value,
+	guint32 timescale
+){
+	return (gint64)((value / timescale) * G_GUINT64_CONSTANT(1000000000) +
+	                (value % timescale) * G_GUINT64_CONSTANT(1000000000) / timescale);
+}
+
+/*
+ * parse_sidx:
+ * A segment index box's payload (after its header), @end being the
+ * offset just past the box: the fragments' times and offsets.  Only a
+ * flat index (every reference a media fragment) is used.
+ */
+static GArray *
+parse_sidx(
+	const guint8 *p,
+	gsize         len,
+	gint64        end,
+	gint64       *duration
+){
+	g_autoptr(GArray) out = NULL;
+	guint32 timescale;
+	guint64 time;
+	guint64 first_offset;
+	guint16 count;
+	gint64 offset;
+	gsize at;
+	guint i;
+
+	if (len < 12)
+		return NULL;
+	timescale = be32(p + 8);
+	if (timescale == 0)
+		return NULL;
+	if (p[0] == 0)
+	{
+		if (len < 24)
+			return NULL;
+		time = be32(p + 12);
+		first_offset = be32(p + 16);
+		at = 20;
+	}
+	else
+	{
+		if (len < 32)
+			return NULL;
+		time = be64(p + 12);
+		first_offset = be64(p + 20);
+		at = 28;
+	}
+	count = (guint16)(((guint)p[at + 2] << 8) | p[at + 3]);
+	at += 4;
+	/* (a 16-bit count: at most 65535 entries) */
+	if (count == 0 || len - at < (gsize)count * 12 ||
+	    first_offset > (guint64)G_MAXINT64 / 2)
+		return NULL;
+	out = g_array_sized_new(FALSE, FALSE, sizeof(LatticeVideoFragment), count);
+	offset = end + (gint64)first_offset;
+	for (i = 0; i < count; i++, at += 12)
+	{
+		LatticeVideoFragment f;
+		guint32 reference = be32(p + at);
+
+		/* a reference to another index (a hierarchy): not used */
+		if ((reference & 0x80000000u) != 0)
+			return NULL;
+		f.time = to_ns(time, timescale);
+		f.offset = offset;
+		g_array_append_val(out, f);
+		offset += (gint64)(reference & 0x7fffffffu);
+		time += be32(p + at + 4);
+	}
+	*duration = to_ns(time, timescale);
+	return g_steal_pointer(&out);
+}
+
+/**
+ * lattice_video_stream_load_index:
+ * @self: a #LatticeVideoStream
+ * @cancellable: (nullable): a #GCancellable
+ * @error: return location for a #GError
+ *
+ * Reads the start of a fragmented MP4 (YouTube's streams: ftyp, moov,
+ * then a segment index, sidx) and keeps the index: where each fragment
+ * starts, in time and in bytes, and the bytes before the first fragment.
+ * A player then jumps straight to the fragment holding a time
+ * (lattice_video_stream_find_fragment()) instead of reading every
+ * fragment on the way.  Blocks on the network: never on the main loop.
+ *
+ * Returns: %TRUE with an index; %FALSE without @error set when the stream
+ *   has none (not an MP4, not fragmented, an index lattice does not
+ *   read), %FALSE with @error when it could not be read
+ */
+gboolean
+lattice_video_stream_load_index(
+	LatticeVideoStream  *self,
+	GCancellable        *cancellable,
+	GError             **error
+){
+	guint8 head[16];
+	gint64 offset = 0;
+	gboolean first = TRUE;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), FALSE);
+	if (self->fragments != NULL)
+		return TRUE;
+	while (offset < STREAM_INIT_MAX)
+	{
+		guint64 size;
+		gsize header = 8;
+		gint64 known = lattice_video_stream_get_size(self);
+
+		if (!read_exact(self, offset, head, 8, cancellable, error))
+			return FALSE;
+		size = be32(head);
+		if (size == 1)
+		{
+			if (!read_exact(self, offset + 8, head + 8, 8, cancellable, error))
+				return FALSE;
+			size = be64(head + 8);
+			header = 16;
+		}
+		else if (size == 0)
+			size = known > offset ? (guint64)(known - offset) : 0;
+		/* an ISO media file starts with ftyp; anything else (WebM, a
+		 * broken header) is played without an index */
+		if (size < header || size > (guint64)G_MAXINT64 / 2 || (first && memcmp(head + 4, "ftyp", 4) != 0))
+			return FALSE;
+		first = FALSE;
+		if (memcmp(head + 4, "moof", 4) == 0 || memcmp(head + 4, "mdat", 4) == 0)
+			return FALSE;   /* media before any index */
+		if (memcmp(head + 4, "sidx", 4) == 0)
+		{
+			g_autofree guint8 *box = NULL;
+			g_autoptr(GArray) fragments = NULL;
+			gint64 end = offset + (gint64)size;
+			gint64 duration = -1;
+			guint8 *init;
+
+			if (end > STREAM_INIT_MAX)
+				return FALSE;
+			box = g_malloc((gsize)(size - header));
+			if (!read_exact(self, offset + (gint64)header, box, (gsize)(size - header), cancellable, error))
+				return FALSE;
+			fragments = parse_sidx(box, (gsize)(size - header), end, &duration);
+			if (fragments == NULL)
+				return FALSE;
+			/* the header, kept: it is given to the demuxer again after
+			 * every jump (it starts afresh from it) */
+			init = g_malloc((gsize)end);
+			if (!read_exact(self, 0, init, (gsize)end, cancellable, error))
+			{
+				g_free(init);
+				return FALSE;
+			}
+			g_mutex_lock(&self->lock);
+			self->init = g_bytes_new_take(init, (gsize)end);
+			self->fragments = g_steal_pointer(&fragments);
+			self->duration = duration;
+			g_mutex_unlock(&self->lock);
+			return TRUE;
+		}
+		offset += (gint64)size;
+	}
+	return FALSE;
+}
+
+/**
+ * lattice_video_stream_get_init:
+ * @self: a #LatticeVideoStream
+ *
+ * Returns: (transfer full) (nullable): the bytes before the first
+ *   fragment (after lattice_video_stream_load_index()), or %NULL
+ */
+GBytes *
+lattice_video_stream_get_init(
+	LatticeVideoStream *self
+){
+	GBytes *out;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), NULL);
+	g_mutex_lock(&self->lock);
+	out = self->init != NULL ? g_bytes_ref(self->init) : NULL;
+	g_mutex_unlock(&self->lock);
+	return out;
+}
+
+/**
+ * lattice_video_stream_get_n_fragments:
+ * @self: a #LatticeVideoStream
+ *
+ * Returns: the fragments in the index (0 without one)
+ */
+guint
+lattice_video_stream_get_n_fragments(
+	LatticeVideoStream *self
+){
+	guint n;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), 0);
+	g_mutex_lock(&self->lock);
+	n = self->fragments != NULL ? self->fragments->len : 0;
+	g_mutex_unlock(&self->lock);
+	return n;
+}
+
+/**
+ * lattice_video_stream_get_duration:
+ * @self: a #LatticeVideoStream
+ *
+ * Returns: the indexed fragments' length in ns, or -1 without an index
+ */
+gint64
+lattice_video_stream_get_duration(
+	LatticeVideoStream *self
+){
+	gint64 d;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), -1);
+	g_mutex_lock(&self->lock);
+	d = self->duration;
+	g_mutex_unlock(&self->lock);
+	return d;
+}
+
+/**
+ * lattice_video_stream_find_fragment:
+ * @self: a #LatticeVideoStream
+ * @time: a time in the video, ns
+ * @fragment_time: (out) (optional): where the fragment starts, ns
+ *
+ * The fragment that holds @time (the last one starting at or before it;
+ * the first for a time before it): a jump starts there, at a fragment's
+ * first frame (YouTube's fragments start with a key frame).
+ *
+ * Returns: the fragment's offset in bytes, or -1 without an index
+ */
+gint64
+lattice_video_stream_find_fragment(
+	LatticeVideoStream *self,
+	gint64              time,
+	gint64             *fragment_time
+){
+	const LatticeVideoFragment *f;
+	guint lo;
+	guint hi;
+	gint64 out;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_STREAM(self), -1);
+	g_mutex_lock(&self->lock);
+	if (self->fragments == NULL || self->fragments->len == 0)
+	{
+		g_mutex_unlock(&self->lock);
+		return -1;
+	}
+	/* the last fragment starting at or before @time */
+	lo = 0;
+	hi = self->fragments->len;
+	while (hi - lo > 1)
+	{
+		guint mid = lo + (hi - lo) / 2;
+
+		if (g_array_index(self->fragments, LatticeVideoFragment, mid).time <= time)
+			lo = mid;
+		else
+			hi = mid;
+	}
+	f = &g_array_index(self->fragments, LatticeVideoFragment, lo);
+	if (fragment_time != NULL)
+		*fragment_time = f->time;
+	out = f->offset;
+	g_mutex_unlock(&self->lock);
+	return out;
 }
 
 /* ── downloading ─────────────────────────────────────────────────────── */
