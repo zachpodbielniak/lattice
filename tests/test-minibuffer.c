@@ -601,6 +601,78 @@ test_save_video(void)
 	fixture_teardown(&f);
 }
 
+static void
+on_open_event(
+	LatticeCommands *cmds,
+	const gchar     *room_id,
+	const gchar     *event_id,
+	gint64           ts_ms,
+	gpointer         user_data
+){
+	gchar **out = user_data;
+
+	(void)cmds;
+	(void)ts_ms;
+	g_free(*out);
+	*out = g_strdup_printf("%s %s", room_id, event_id);
+}
+
+/* the message until @text says it (or 5 s) */
+static void
+wait_message(
+	LatticeMinibuffer *mb,
+	const gchar       *text
+){
+	gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+
+	while (g_strcmp0(lattice_minibuffer_get_message(mb), text) != 0 && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, text);
+}
+
+/* M-x pinned-messages lists the pins (newest first) and shows the one
+ * chosen; pin-message pins a recent message; unpin-message unpins */
+static void
+test_pinned_messages(void)
+{
+	Fixture f = { 0 };
+	g_autofree gchar *opened = NULL;
+	LatticeRoom *room;
+
+	fixture_setup(&f);
+	g_signal_connect(f.cmds, "open-event", G_CALLBACK(on_open_event), &opened);
+	lattice_commands_set_room_id(f.cmds, LATTICE_DEMO_ROOM_ID);
+	room = lattice_app_get_room(f.app, LATTICE_DEMO_ROOM_ID);
+
+	g_assert_true(lattice_commands_run(f.cmds, "pinned-messages"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Pinned message:");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(f.mb), ==, 2);
+	keys(f.mb, "RET");
+	g_assert_cmpstr(opened, ==, LATTICE_DEMO_ROOM_ID " $dev-12");
+
+	/* pin one more: the newest message in the list first */
+	g_assert_true(lattice_commands_run(f.cmds, "pin-message"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Pin:");
+	g_assert_false(lattice_room_is_pinned(room, "$dev-02"));
+	type(f.mb, "Reviews welcome");
+	keys(f.mb, "RET");
+	wait_message(f.mb, "Pinned");
+	g_assert_true(lattice_room_is_pinned(room, "$dev-02"));
+
+	g_assert_true(lattice_commands_run(f.cmds, "unpin-message"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Unpin:");
+	type(f.mb, "tar.xz");
+	keys(f.mb, "RET");
+	wait_message(f.mb, "Unpinned");
+	g_assert_false(lattice_room_is_pinned(room, "$dev-12"));
+
+	/* a room without pins says so */
+	lattice_commands_set_room_id(f.cmds, WEEKEND);
+	g_assert_true(lattice_commands_run(f.cmds, "pinned-messages"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "No pinned messages in this room");
+	fixture_teardown(&f);
+}
+
 /* the frontends' file completer: the folder is listed on a worker thread;
  * until it is in there is nothing, then the prompt is refreshed with it */
 static void
@@ -656,5 +728,6 @@ main(
 	g_test_add_func("/commands/find-file-attaches", test_find_file_attaches);
 	g_test_add_func("/commands/save", test_save);
 	g_test_add_func("/commands/save-video", test_save_video);
+	g_test_add_func("/commands/pinned-messages", test_pinned_messages);
 	return g_test_run();
 }

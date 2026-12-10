@@ -183,6 +183,23 @@ lattice_matrix_bridge_download_finish(
 	GError              **error
 );
 
+G_GNUC_INTERNAL void
+lattice_matrix_bridge_fetch_event_async(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *event_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+G_GNUC_INTERNAL LatticeEventData *
+lattice_matrix_bridge_fetch_event_finish(
+	LatticeMatrixBridge  *self,
+	GAsyncResult         *result,
+	GError              **error
+);
+
 G_GNUC_INTERNAL GListModel *
 lattice_matrix_bridge_get_live_locations(
 	LatticeMatrixBridge *self,

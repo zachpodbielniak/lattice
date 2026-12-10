@@ -4650,3 +4650,182 @@ lattice_matrix_bridge_remember_upload(
 	if (sha256 != NULL && mxc != NULL)
 		g_hash_table_replace(self->sticker_mxc, g_strdup(sha256), g_strdup(mxc));
 }
+
+/* ── one message, fetched (a pinned one not loaded) ──────────────────── */
+
+typedef struct
+{
+	MatrixRoom  *room;
+	MatrixEvent *event;
+	gulong       decrypted_id;
+	guint        timeout_id;
+} FetchEvent;
+
+static void
+fetch_event_free(
+	gpointer data
+){
+	FetchEvent *f = data;
+
+	if (f->decrypted_id != 0)
+		g_signal_handler_disconnect(f->event, f->decrypted_id);
+	g_clear_handle_id(&f->timeout_id, g_source_remove);
+	g_clear_object(&f->event);
+	g_clear_object(&f->room);
+	g_free(f);
+}
+
+/* the event as lattice shows it (decrypted, or the reason it is not) */
+static void
+fetch_event_done(
+	GTask *task
+){
+	FetchEvent *f = g_task_get_task_data(task);
+	LatticeEventData *data = lattice_convert_event(f->room, f->event, FALSE);
+
+	if (f->decrypted_id != 0)
+	{
+		g_signal_handler_disconnect(f->event, f->decrypted_id);
+		f->decrypted_id = 0;
+	}
+	g_clear_handle_id(&f->timeout_id, g_source_remove);
+	if (data == NULL)
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "that is not a message");
+	else
+		g_task_return_pointer(task, data, (GDestroyNotify)lattice_event_data_free);
+}
+
+static void
+on_fetched_decrypted(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GTask *task = user_data;
+
+	(void)object;
+	(void)pspec;
+	fetch_event_done(task);
+	g_object_unref(task);
+}
+
+static gboolean
+on_fetch_decrypt_timeout(
+	gpointer user_data
+){
+	GTask *task = user_data;
+	FetchEvent *f = g_task_get_task_data(task);
+
+	f->timeout_id = 0;
+	/* not decrypted in time: shown as undecryptable, with its reason */
+	fetch_event_done(task);
+	g_object_unref(task);
+	return G_SOURCE_REMOVE;
+}
+
+/* @event found: converted now, or once it is decrypted (10 s at most) */
+static void
+fetch_event_found(
+	GTask       *task,
+	MatrixEvent *event
+){
+	FetchEvent *f = g_task_get_task_data(task);
+
+	f->event = g_object_ref(event);
+	if (MATRIX_IS_ENCRYPTED_EVENT(event) && matrix_encrypted_event_get_decrypted(MATRIX_ENCRYPTED_EVENT(event)) == NULL)
+	{
+		/* the task's one reference waits: whichever of the decryption
+		 * and the timeout comes first finishes it (undoing the other)
+		 * and lets it go */
+		f->decrypted_id = g_signal_connect(event, "notify::decrypted", G_CALLBACK(on_fetched_decrypted), task);
+		f->timeout_id = g_timeout_add_seconds(10, on_fetch_decrypt_timeout, task);
+		return;
+	}
+	fetch_event_done(task);
+	g_object_unref(task);
+}
+
+static void
+on_event_context(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GListModel) events = NULL;
+	const gchar *event_id = g_object_get_data(G_OBJECT(task), "lattice-event");
+	guint position = 0;
+	guint i;
+
+	events = matrix_room_get_event_context_finish(MATRIX_ROOM(source), result, &position, NULL, NULL, &error);
+	if (events == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	for (i = 0; i < g_list_model_get_n_items(events); i++)
+	{
+		g_autoptr(MatrixEvent) e = g_list_model_get_item(events, i);
+
+		if (g_strcmp0(matrix_event_get_event_id(e), event_id) == 0)
+		{
+			fetch_event_found(task, e);
+			return;
+		}
+	}
+	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the message was not found");
+	g_object_unref(task);
+}
+
+/*
+ * lattice_matrix_bridge_fetch_event_async:
+ *
+ * One message of a room, as lattice shows it: from the loaded timeline,
+ * else from the homeserver (its context, /context with no neighbours),
+ * decrypted when encrypted (or shown undecryptable after 10 s).
+ */
+void
+lattice_matrix_bridge_fetch_event_async(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *event_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task = g_task_new(self, cancellable, callback, user_data);
+	RoomBridge *rb = lookup_room(self, room_id);
+	FetchEvent *f;
+	MatrixEvent *loaded;
+
+	g_task_set_source_tag(task, lattice_matrix_bridge_fetch_event_async);
+	if (rb == NULL || rb->room == NULL || event_id == NULL || event_id[0] != '$')
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the message was not found");
+		g_object_unref(task);
+		return;
+	}
+	f = g_new0(FetchEvent, 1);
+	f->room = g_object_ref(rb->room);
+	g_task_set_task_data(task, f, fetch_event_free);
+	g_object_set_data_full(G_OBJECT(task), "lattice-event", g_strdup(event_id), g_free);
+	loaded = rb->mtimeline != NULL ? matrix_timeline_lookup_event(rb->mtimeline, event_id) : NULL;
+	if (loaded != NULL)
+	{
+		fetch_event_found(task, loaded);
+		return;
+	}
+	matrix_room_get_event_context_async(rb->room, event_id, 0, cancellable, on_event_context, task);
+}
+
+LatticeEventData *
+lattice_matrix_bridge_fetch_event_finish(
+	LatticeMatrixBridge  *self,
+	GAsyncResult         *result,
+	GError              **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}

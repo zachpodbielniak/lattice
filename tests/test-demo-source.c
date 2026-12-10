@@ -301,12 +301,16 @@ static void
 test_pins(void)
 {
 	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
-	LatticeRoom *room = lattice_demo_source_get_room(demo, LATTICE_DEMO_ROOM_ID);
+	LatticeRoom *room = lattice_demo_source_get_room(demo, "!weekend:lattice.demo");
+	g_auto(GStrv) showcase = lattice_room_get_pinned_events(lattice_demo_source_get_room(demo, LATTICE_DEMO_ROOM_ID));
 	g_auto(GStrv) pins = NULL;
 	guint changes = 0;
 	guint i;
 
 	g_assert_nonnull(room);
+	/* the showcase starts with two */
+	g_assert_cmpuint(g_strv_length(showcase), ==, 2);
+	g_assert_cmpstr(showcase[1], ==, "$dev-12");
 	g_assert_true(lattice_room_can(room, LATTICE_ROOM_PERMISSION_PIN));
 	g_signal_connect(room, "changed", G_CALLBACK(on_room_changed), &changes);
 	g_assert_false(lattice_room_is_pinned(room, "$a"));

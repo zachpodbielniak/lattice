@@ -860,6 +860,13 @@ lattice_demo_source_get_room(
 	                                         data->flags, g_hash_table_lookup(self->members, room_id));
 	lattice_room_set_offline_source_internal(room, lattice_demo_source_get_timeline(self, room_id), self);
 	g_hash_table_insert(self->details, g_strdup(room_id), room);
+	/* the showcase has two pinned messages: the welcome and the release
+	 * tarball (the banner's newest), so its banner shows */
+	if (g_strcmp0(room_id, LATTICE_DEMO_ROOM_ID) == 0)
+	{
+		lattice_room_set_pinned_async(room, "$dev-01", TRUE, NULL, NULL, NULL);
+		lattice_room_set_pinned_async(room, "$dev-12", TRUE, NULL, NULL, NULL);
+	}
 	return room;
 }
 

@@ -4196,3 +4196,75 @@ lattice_account_profile_finish(
 	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
 	return g_task_propagate_boolean(G_TASK(result), error);
 }
+
+/* ── one message, fetched ────────────────────────────────────────────── */
+
+static void
+on_event_fetched(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	GError *error = NULL;
+	LatticeEventData *data = lattice_matrix_bridge_fetch_event_finish(LATTICE_MATRIX_BRIDGE(source), result, &error);
+
+	if (data == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, data, (GDestroyNotify)lattice_event_data_free);
+}
+
+/**
+ * lattice_account_fetch_event_async:
+ * @self: a #LatticeAccount
+ * @room_id: a room of the account
+ * @event_id: a message of it
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_account_fetch_event_finish()
+ * @user_data: data for @callback
+ *
+ * One message as lattice shows it, loaded or not: from the timeline if
+ * it is there, else from the homeserver, decrypted when encrypted (a
+ * pinned message far back in the history).
+ */
+void
+lattice_account_fetch_event_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *event_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_account_fetch_event_async);
+	if (self->bridge == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "signed out");
+		g_object_unref(task);
+		return;
+	}
+	lattice_matrix_bridge_fetch_event_async(self->bridge, room_id, event_id, cancellable, on_event_fetched, task);
+}
+
+/**
+ * lattice_account_fetch_event_finish:
+ * @self: a #LatticeAccount
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the message's data
+ */
+LatticeEventData *
+lattice_account_fetch_event_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}

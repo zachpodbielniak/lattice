@@ -253,6 +253,13 @@ struct _LatticeGtkChat
 
 	/* polls and locations (lattice-gtk-poll.c) */
 	GtkWidget                 *live_bar;        /* running live-location shares */
+	GtkWidget                 *pinned_bar;      /* the pinned messages banner (not in threads) */
+	GtkWidget                 *pinned_title;
+	GtkWidget                 *pinned_text;
+	GtkWidget                 *pinned_show;
+	LatticePinnedMessages     *pinned;          /* ref: the open room's pins */
+	gulong                     pinned_changed_id;
+	guint                      pinned_index;    /* which pin the banner shows */
 
 	/* calls (lattice-gtk-call.c; the main chat only) */
 	LatticeCall               *call;            /* ref: the open room's call */
@@ -776,6 +783,27 @@ GtkWidget *
 lattice_gtk_location_card(
 	LatticeGtkChat      *chat,
 	LatticeTimelineItem *item
+);
+
+GtkWidget *
+lattice_gtk_pinned_bar_new(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_pinned_bar_bind(
+	LatticeGtkChat *chat,
+	const gchar    *room_id
+);
+
+AdwDialog *
+lattice_gtk_pinned_list_show(
+	LatticeGtkChat *chat
+);
+
+gchar *
+lattice_gtk_pinned_describe(
+	LatticeGtkChat *chat
 );
 
 GtkWidget *

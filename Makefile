@@ -81,6 +81,7 @@ LIB_SOURCES = \
 	src/model/lattice-chat-controller.c \
 	src/model/lattice-chat-actions.c \
 	src/model/lattice-demo-source.c \
+	src/model/lattice-pinned-messages.c \
 	src/model/lattice-demo-polls.c \
 	src/media/lattice-media.c \
 	src/media/lattice-voice.c \
@@ -180,6 +181,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-member.h \
 	src/model/lattice-chat-controller.h \
 	src/model/lattice-demo-source.h \
+	src/model/lattice-pinned-messages.h \
 	src/media/lattice-media.h \
 	src/media/lattice-voice.h \
 	src/media/lattice-video.h \
@@ -698,6 +700,8 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'Escape Escape i' --text '/group Work' --keys 'Enter' --expect 'Moved to Work' --expect ' Work' \
 		--keys 'Escape Escape i' --text '/groups collapse low priority' --keys 'Enter' \
 		--expect '▸ Low priority 1' \
+		--expect 'Pinned 1/2' --keys 'Escape Escape M-x' --text 'pinned-messages' --keys 'Enter' \
+		--expect 'Pinned message:' --keys 'Enter' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \

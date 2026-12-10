@@ -221,6 +221,8 @@ struct _LatticeTuiBackend
 	gchar                  *thread_root;   /* the pane shows this thread, or NULL */
 	gulong                  drafts_loaded_id; /* waiting for the drafts file */
 	LatticeTimelineModel   *timeline;
+	LatticePinnedMessages  *pinned;      /* ref: the open room's pins (not in threads) */
+	gulong                  pinned_changed_id;
 	LatticeChatController  *controller;
 	LatticeFollow          *follow;
 	gulong                  timeline_changed_id;

@@ -67,6 +67,7 @@
 #include "model/lattice-member.h"
 #include "model/lattice-chat-controller.h"
 #include "model/lattice-demo-source.h"
+#include "model/lattice-pinned-messages.h"
 #include "media/lattice-media.h"
 #include "media/lattice-voice.h"
 #include "media/lattice-video.h"

@@ -1510,6 +1510,47 @@ test_forward_and_pin(void)
 	fixture_clear(&f);
 }
 
+/* a pinned message far back (not loaded) is fetched from the homeserver
+ * (/context) and listed; one the homeserver does not know is not */
+static void
+test_pinned_far(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticePinnedMessages) pins = NULL;
+	gint64 until;
+
+	fixture_init(&f);
+	f.th->context_body = g_strdup("{\"event\":{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\","
+	                              "\"event_id\":\"$old\",\"room_id\":\"" MAIN_ROOM "\",\"origin_server_ts\":10,"
+	                              "\"content\":{\"msgtype\":\"m.text\",\"body\":\"from long ago\"}},"
+	                              "\"events_before\":[],\"events_after\":[],\"start\":\"a\",\"end\":\"b\","
+	                              "\"state\":[]}");
+	pins = lattice_pinned_messages_new(f.app, MAIN_ROOM);
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"sp1\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.pinned_events\",\"state_key\":\"\",\"sender\":\"" TH_BOB "\","
+	             "\"event_id\":\"$pinf\",\"origin_server_ts\":9300,\"content\":{\"pinned\":[\"$old\",\"$gone\",\"$t1\"]}}]}}}}}");
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while ((g_list_model_get_n_items(lattice_pinned_messages_get_items(pins)) < 2 ||
+	        lattice_pinned_messages_get_loading(pins)) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(lattice_pinned_messages_get_n_pinned(pins), ==, 3);
+	g_assert_cmpuint(g_list_model_get_n_items(lattice_pinned_messages_get_items(pins)), ==, 2);
+	g_assert_false(lattice_pinned_messages_get_loading(pins));
+	{
+		g_autoptr(LatticeTimelineItem) newest = g_list_model_get_item(lattice_pinned_messages_get_items(pins), 0);
+		g_autoptr(LatticeTimelineItem) oldest = g_list_model_get_item(lattice_pinned_messages_get_items(pins), 1);
+
+		/* the loaded one is the timeline's row; the far one was fetched */
+		g_assert_cmpstr(lattice_timeline_item_get_event_id(newest), ==, "$t1");
+		g_assert_cmpstr(lattice_timeline_item_get_event_id(oldest), ==, "$old");
+		g_assert_cmpstr(lattice_timeline_item_get_body(oldest), ==, "from long ago");
+	}
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/rooms/" MAIN_ROOM "/context/"), ==, 2);
+	g_clear_object(&pins);
+	fixture_clear(&f);
+}
+
 static void
 test_room_actions(void)
 {
@@ -1803,6 +1844,7 @@ main(
 	g_test_add_func("/bridge/load-older", test_load_older);
 	g_test_add_func("/bridge/room-actions", test_room_actions);
 	g_test_add_func("/bridge/forward-and-pin", test_forward_and_pin);
+	g_test_add_func("/bridge/pinned-far", test_pinned_far);
 	g_test_add_func("/bridge/dm-avatar", test_dm_avatar);
 	return g_test_run();
 }

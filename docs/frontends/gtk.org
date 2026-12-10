@@ -176,6 +176,7 @@ Opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook an
   - *Remove…*: asks first, with an optional reason that goes with the redaction (=lattice_chat_controller_redact()=). Screenshot: [[file:../screenshots/gtk-message-remove.png][gtk-message-remove.png]].
   - *Pin / Unpin*: =lattice_room_set_pinned_async()= (=m.room.pinned_events=; at most =LATTICE_ROOM_PINNED_MAX=, 100, the oldest unpinned past that; in the demo the room keeps its pins itself).
   - *View source*: event id, sender, kind, the plain body and the sanitized HTML, as plain text.
+- *Pinned messages* (=lattice-gtk-pinned.c=). A room with pinned messages has a banner under its header: "Pinned message 1 of 3" and that message on one line (newest pin first). A click on it shows the message in the room (history loaded as needed, =lattice_gtk_query_jump()=) and moves the banner on to the next pin, the way Element's does; its list button opens every pinned message, newest first, with when it was sent: a click shows it in the room, Unpin (with the power to) unpins it. Both follow =LatticePinnedMessages= (liblattice): a pinned message not loaded is fetched from the homeserver (and decrypted), a removed one is not listed, and a pin or an unpin anywhere shows at once. Thread panes have no banner. Screenshot: [[file:../screenshots/gtk-pinned.png][gtk-pinned.png]].
 
 ** Tab stops (=ui.tab_width=)
 

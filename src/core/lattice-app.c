@@ -19,6 +19,7 @@
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
 #include "call/lattice-call-private.h"
+#include "model/lattice-timeline-item-private.h"
 
 #include <string.h>
 
@@ -2386,6 +2387,98 @@ lattice_app_run_account_command_async(
  */
 gchar *
 lattice_app_run_account_command_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── one message, fetched ────────────────────────────────────────────── */
+
+static void
+on_app_event_fetched(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	LatticeApp *self = g_task_get_source_object(task);
+	GError *error = NULL;
+	g_autoptr(LatticeEventData) data = lattice_account_fetch_event_finish(LATTICE_ACCOUNT(source), result, &error);
+
+	if (data == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_pointer(task, lattice_timeline_item_new_from_event(data, lattice_app_get_own_user_id(self), NULL),
+	                      g_object_unref);
+}
+
+/**
+ * lattice_app_fetch_event_async:
+ * @self: a #LatticeApp
+ * @room_id: a room
+ * @event_id: a message of it
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: completed with lattice_app_fetch_event_finish()
+ * @user_data: data for @callback
+ *
+ * One message as a row shows it, whether or not it is loaded in the
+ * room's timeline (lattice_account_fetch_event_async(); the demo's from
+ * its own rooms).  A pinned message far back in the history is found
+ * this way.
+ */
+void
+lattice_app_fetch_event_async(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	const gchar         *event_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_fetch_event_async);
+	if (self->demo != NULL)
+	{
+		LatticeTimelineModel *timeline = lattice_demo_source_get_timeline(self->demo, room_id);
+		LatticeTimelineItem *item = timeline != NULL && event_id != NULL
+		                            ? lattice_timeline_model_lookup(timeline, event_id, NULL) : NULL;
+
+		if (item == NULL)
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the message was not found");
+		else
+			g_task_return_pointer(task, g_object_ref(item), g_object_unref);
+		g_object_unref(task);
+		return;
+	}
+	account = lattice_app_get_active_account(self);
+	if (account == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "signed out");
+		g_object_unref(task);
+		return;
+	}
+	lattice_account_fetch_event_async(account, room_id, event_id, cancellable, on_app_event_fetched, task);
+}
+
+/**
+ * lattice_app_fetch_event_finish:
+ * @self: a #LatticeApp
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the message as a row
+ */
+LatticeTimelineItem *
+lattice_app_fetch_event_finish(
 	LatticeApp    *self,
 	GAsyncResult  *result,
 	GError       **error

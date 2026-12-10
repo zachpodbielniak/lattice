@@ -489,6 +489,11 @@ open_view(
 	self->timeline_changed_id = 0;
 	g_clear_object(&self->timeline);
 	g_clear_object(&self->controller);
+	if (self->pinned != NULL)
+	{
+		g_clear_signal_handler(&self->pinned_changed_id, self->pinned);
+		g_clear_object(&self->pinned);
+	}
 	g_clear_pointer(&self->room_id, g_free);
 	/* another room: no search result is marked any more */
 	g_clear_pointer(&self->jump_event_id, g_free);
@@ -526,6 +531,13 @@ open_view(
 	g_signal_connect(self->controller, "room-command", G_CALLBACK(on_room_command), self);
 	self->timeline_changed_id = g_signal_connect_after(timeline, "items-changed",
 	                                                   G_CALLBACK(on_timeline_changed), self);
+	/* the room's pinned messages: a banner line under the header */
+	if (root_id == NULL)
+	{
+		self->pinned = lattice_pinned_messages_new(self->app, room_id);
+		self->pinned_changed_id = g_signal_connect_swapped(self->pinned, "changed",
+		                                                   G_CALLBACK(lattice_tui_queue_redraw), self);
+	}
 	g_clear_object(&self->follow);
 	self->follow = lattice_follow_new();
 	lattice_follow_set_threshold(self->follow, 0.5);
@@ -1650,6 +1662,11 @@ lattice_tui_backend_finalize(
 	g_free(self->pending_room);
 	g_ptr_array_unref(self->history);
 	g_ptr_array_unref(self->images);
+	if (self->pinned != NULL)
+	{
+		g_clear_signal_handler(&self->pinned_changed_id, self->pinned);
+		g_clear_object(&self->pinned);
+	}
 	g_clear_object(&self->follow);
 	g_clear_object(&self->completion);
 	g_clear_object(&self->completion_items);

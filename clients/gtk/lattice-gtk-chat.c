@@ -640,6 +640,7 @@ close_room(
 	g_clear_pointer(&chat->topic_line, g_free);
 	if (chat->call_banner != NULL)
 		lattice_gtk_call_bind(chat, NULL);
+	lattice_gtk_pinned_bar_bind(chat, NULL);
 	if (!chat->widgets_gone)
 	{
 		lattice_gtk_live_bar_bind(chat, NULL);
@@ -740,6 +741,7 @@ lattice_gtk_chat_open_room(
 	lattice_gtk_invite_bar_update(chat);
 	lattice_gtk_tombstone_update(chat);
 	lattice_gtk_live_bar_bind(chat, room_id);
+	lattice_gtk_pinned_bar_bind(chat, room_id);
 	if (chat->call_banner != NULL)
 		lattice_gtk_call_bind(chat, room_id);
 	lattice_gtk_chat_scroll_to_bottom(chat);
@@ -1190,6 +1192,8 @@ chat_build(
 	}
 	if (!thread)
 		gtk_box_append(GTK_BOX(room), lattice_gtk_call_banner_new(chat));
+	if (!thread)
+		gtk_box_append(GTK_BOX(room), lattice_gtk_pinned_bar_new(chat));
 	chat->live_bar = lattice_gtk_live_bar_new(chat);
 	gtk_box_append(GTK_BOX(room), chat->live_bar);
 	gtk_box_append(GTK_BOX(room), chat->overlay);

@@ -206,6 +206,16 @@ Incoming: =LatticeApp::incoming-call= opens the incoming-call box (the caller, t
 
 While curses owns the terminal, stderr (when it is the terminal) is sent to =/dev/null= so the media stack's own prints (libva, GStreamer's plugin scanner) cannot scribble over the screen; GLib logs still reach the status line. Screenshot: [[file:../screenshots/tui-call.png]] (text capture: [[file:../screenshots/tui-call.txt][tui-call.txt]]).
 
+* Pinned messages
+
+A room with pinned messages has a line under its header: "📌 Pinned 1/2 · Alice Chen: File · lattice-0.2.0.tar.xz", the newest pin (=LatticePinnedMessages=, liblattice: a pin not loaded is fetched from the homeserver, a removed one is left out), with "M-x pinned-messages" at its right when the terminal is wide enough.
+
+- =M-x pinned-messages= (emacs =C-c p=, doom =SPC r p=, vim =g p=): the room's pinned messages in the minibuffer, newest first; Enter shows the one chosen in the room (history loaded as needed, the way a search result is).
+- =M-x pin-message=: one of the room's last 50 messages, newest first, pinned.
+- =M-x unpin-message=: one of the pins, unpinned.
+
+Pinning needs the power to (=lattice_room_can(LATTICE_ROOM_PERMISSION_PIN)=); without it the command says so.  The same commands work in GTK's M-x.  =make tui-smoke= checks the line and the list.
+
 * Threads
 
 =T= (Alt+T in the emacs keymap) or =/threads= opens the threads overlay of the open room (=lattice_app_get_threads()=): the root's line, =lattice_thread_describe()= and an unread badge per thread; =j=/=k= move, Enter opens the thread in the main pane (=lattice_tui_open_thread()=): the thread view as transcript, the header says "thread — Esc back to the room", the status line shows "Room ▸ thread", and the composer sends thread replies (no draft). Esc with nothing to cancel goes back to the room. =/thread= replies in a thread on the newest message from someone else (or opens the thread that message belongs to). Under a root message the timeline draws "↳ 3 replies · Bob: …" and the unread count. Screenshot: [[file:../screenshots/tui-threads.png]] (text capture: [[file:../screenshots/tui-threads.txt][tui-threads.txt]]).

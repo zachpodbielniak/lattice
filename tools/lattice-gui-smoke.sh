@@ -542,6 +542,25 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: (toolbar|menu|copied|pin)' "${actions_log}"
 
+	# pinned messages: the showcase's banner shows the newest of its two
+	# pins; a click jumps there and shows the next; the list has both
+	local pinned_log="${build}/gui-smoke-pinned.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_PINNED=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=2500 LATTICE_SCREENSHOT_ROOM='!lattice-dev:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-pinned.png")" \
+		"${build}/lattice" --demo --backend gtk > "${pinned_log}" 2>&1 || { tail -20 "${pinned_log}" >&2; exit 1; }
+	if ! grep -q '^gui-smoke: pinned banner shown: Pinned message 1 of 2 | Alice Chen: File · lattice-0.2.0.tar.xz$' "${pinned_log}" ||
+		! grep -q '^gui-smoke: after a click, pinned banner shown: Pinned message 2 of 2 | Alice Chen: Evening all!' "${pinned_log}" ||
+		! grep -q '^gui-smoke: pinned list: 2$' "${pinned_log}"
+	then
+		grep '^gui-smoke:' "${pinned_log}" >&2
+		echo 'gui-smoke: the pinned messages banner or list is not as it should be' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (pinned|after a click)' "${pinned_log}"
+
 	# the position slider: a jump forward (60 s) and one back (20 s) land
 	# there, and the picture goes with the sound (the last frame shown is
 	# from where the sound is, not where the video was before the jump)

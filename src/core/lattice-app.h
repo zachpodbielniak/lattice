@@ -284,6 +284,23 @@ lattice_app_get_security(
 );
 
 void
+lattice_app_fetch_event_async(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	const gchar         *event_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+LatticeTimelineItem *
+lattice_app_fetch_event_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
+void
 lattice_app_download_media_async(
 	LatticeApp          *self,
 	const gchar         *mxc_uri,

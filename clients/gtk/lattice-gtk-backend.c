@@ -1260,6 +1260,43 @@ screenshot_video_seek(
 	return G_SOURCE_REMOVE;
 }
 
+/*
+ * smoke_pinned:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_PINNED=1, --demo, the showcase): the
+ * banner shows the newest of its two pins; a click on it jumps there and
+ * shows the next; the list opens with both (left open for the
+ * screenshot).
+ */
+static gboolean
+smoke_pinned(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static guint step;
+	g_autofree gchar *state = NULL;
+
+	if (self->chat == NULL)
+		return G_SOURCE_REMOVE;
+	switch (step++)
+	{
+	case 0:
+		state = lattice_gtk_pinned_describe(self->chat);
+		g_print("gui-smoke: pinned %s\n", state);
+		g_signal_emit_by_name(self->chat->pinned_show, "clicked");
+		return G_SOURCE_CONTINUE;
+	case 1:
+		state = lattice_gtk_pinned_describe(self->chat);
+		g_print("gui-smoke: after a click, pinned %s\n", state);
+		lattice_gtk_pinned_list_show(self->chat);
+		g_print("gui-smoke: pinned list: %u\n",
+		        g_list_model_get_n_items(lattice_pinned_messages_get_items(self->chat->pinned)));
+		return G_SOURCE_REMOVE;
+	default:
+		return G_SOURCE_REMOVE;
+	}
+}
+
 /* ── make gui-smoke: a message's actions ─────────────────────────────── */
 
 /* every transcript row under @w (rows carry their item) */
@@ -2002,6 +2039,8 @@ on_activate(
 			g_timeout_add(300, smoke_player, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_MESSAGE_ACTIONS"), "1") == 0)
 			g_timeout_add(400, smoke_message_actions, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PINNED"), "1") == 0)
+			g_timeout_add(600, smoke_pinned, self);
 		else if (g_getenv("LATTICE_GUI_SMOKE_KEYS") != NULL)
 			g_timeout_add(400, smoke_keys_typed, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ZOOM"), "1") == 0)

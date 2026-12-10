@@ -48,6 +48,7 @@ typedef struct
 	gboolean        oidc;          /* publish OAuth 2.0 metadata */
 	gchar          *messages_body; /* /messages answer (back-pagination) */
 	gchar          *members_body;  /* /members answer (the full member list) */
+	gchar          *context_body;  /* /context/{event} answer (one message fetched) */
 	guint           fail_sends;    /* answer this many sends with 403 */
 	guint           fail_read_markers; /* answer this many read markers with 403 */
 	GBytes         *last_upload;   /* the raw body of the last upload */
@@ -396,6 +397,13 @@ th_rooms_get_handler(
 		th_respond(msg, 200, th->messages_body);
 	else if (g_str_has_suffix(request->path, "/members") && th->members_body != NULL)
 		th_respond(msg, 200, th->members_body);
+	else if (strstr(request->path, "/context/") != NULL)
+	{
+		if (th->context_body != NULL)
+			th_respond(msg, 200, th->context_body);
+		else
+			th_respond(msg, 404, "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"Event not found.\"}");
+	}
 	else
 		th_respond(msg, 200, "{\"chunk\":[],\"start\":\"t0\"}");
 }
@@ -576,6 +584,7 @@ th_server_free(
 	g_free(th->expired_token);
 	g_free(th->messages_body);
 	g_free(th->members_body);
+	g_free(th->context_body);
 	g_free(th->versions_body);
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
 	g_free(th);

@@ -787,6 +787,7 @@ lattice_tui_timeline_draw(
 	gint y;
 	gint pad;
 	gint jump_lines = -1;        /* the found message's lines, once laid out */
+	gint header_rows;            /* the header, and the pinned line under it */
 	gint jump_from_bottom = 0;   /* its first line, counted from the bottom */
 	gboolean jump_mark = FALSE;
 
@@ -837,8 +838,32 @@ lattice_tui_timeline_draw(
 			lattice_tui_draw_text(top, x + width - right, right, shield, A_NORMAL, shield_pair);
 	}
 
+	/* the pinned messages, a line under the header: the newest pin */
+	header_rows = 1;
+	if (self->pinned != NULL && g_list_model_get_n_items(lattice_pinned_messages_get_items(self->pinned)) > 0 &&
+	    height > 6)
+	{
+		GListModel *pins = lattice_pinned_messages_get_items(self->pinned);
+		g_autoptr(LatticeTimelineItem) newest = g_list_model_get_item(pins, 0);
+		g_autofree gchar *line = lattice_pinned_messages_describe(newest);
+		g_autofree gchar *head = g_list_model_get_n_items(pins) > 1
+		                         ? g_strdup_printf("\xf0\x9f\x93\x8c Pinned 1/%u \xc2\xb7 ", g_list_model_get_n_items(pins))
+		                         : g_strdup("\xf0\x9f\x93\x8c Pinned \xc2\xb7 ");
+		const gchar *hint = " M-x pinned-messages";
+		gint head_w = lattice_tui_text_width(head);
+		gint hint_w = width > 60 ? lattice_tui_text_width(hint) : 0;
+		g_autofree gchar *cut = lattice_tui_ellipsize(line, MAX(4, width - 2 - head_w - hint_w));
+
+		lattice_tui_fill(top + 1, x, 1, width, PAIR_HEADER);
+		lattice_tui_draw_text(top + 1, x + 1, head_w, head, A_BOLD, PAIR_HEADER);
+		lattice_tui_draw_text(top + 1, x + 1 + head_w, width - 2 - head_w - hint_w, cut, A_NORMAL, PAIR_HEADER);
+		if (hint_w > 0)
+			lattice_tui_draw_text(top + 1, x + width - hint_w - 1, hint_w, hint, A_DIM, PAIR_HEADER);
+		header_rows = 2;
+	}
+
 	/* lay out from the newest row back until the screen and the scroll are covered */
-	body_h = height - 1;
+	body_h = height - header_rows;
 	lines = g_ptr_array_new_with_free_func(lattice_tui_line_free);
 	list = G_LIST_MODEL(self->timeline);
 	n = (gint)g_list_model_get_n_items(list);
@@ -906,7 +931,7 @@ lattice_tui_timeline_draw(
 		first = 0;
 	}
 
-	y = top + 1 + pad;
+	y = top + header_rows + pad;
 	for (i = first; i < (gint)lines->len && y < top + height; i++, y++)
 	{
 		TuiLine *line = g_ptr_array_index(lines, i);

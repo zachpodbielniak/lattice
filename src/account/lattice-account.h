@@ -345,6 +345,23 @@ lattice_account_download_media_async(
 	gpointer             user_data
 );
 
+void
+lattice_account_fetch_event_async(
+	LatticeAccount      *self,
+	const gchar         *room_id,
+	const gchar         *event_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+LatticeEventData *
+lattice_account_fetch_event_finish(
+	LatticeAccount  *self,
+	GAsyncResult    *result,
+	GError         **error
+);
+
 GBytes *
 lattice_account_download_media_finish(
 	LatticeAccount  *self,

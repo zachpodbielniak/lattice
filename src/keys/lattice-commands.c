@@ -1361,6 +1361,275 @@ cmd_open_video(
 	                        g_object_ref(self), g_object_unref);
 }
 
+/* ── pinned messages ─────────────────────────────────────────────────── */
+
+typedef enum
+{
+	PIN_SHOW,
+	PIN_PIN,
+	PIN_UNPIN
+} PinWhat;
+
+typedef struct
+{
+	LatticeCommands       *self;     /* ref */
+	LatticePinnedMessages *pins;     /* ref, nullable */
+	gchar                 *room_id;
+	PinWhat                what;
+	gulong                 changed_id;
+	guint                  timeout_id;
+} PinAsk;
+
+static void
+pin_ask_free(
+	gpointer data
+){
+	PinAsk *a = data;
+
+	if (a->pins != NULL && a->changed_id != 0)
+		g_signal_handler_disconnect(a->pins, a->changed_id);
+	g_clear_handle_id(&a->timeout_id, g_source_remove);
+	g_clear_object(&a->pins);
+	g_object_unref(a->self);
+	g_free(a->room_id);
+	g_free(a);
+}
+
+typedef struct
+{
+	LatticeCommands *self;  /* ref */
+	gboolean         pinned;
+} PinSaid;
+
+static void
+on_pin_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	PinSaid *said = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		say(said->self, said->pinned ? "Pinned" : "Unpinned");
+	else
+	{
+		g_autofree gchar *text = g_strdup_printf("Could not %s it: %s", said->pinned ? "pin" : "unpin",
+		                                         error->message);
+
+		say(said->self, text);
+	}
+	g_object_unref(said->self);
+	g_free(said);
+}
+
+static void
+on_pin_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	PinAsk *a = user_data;
+	LatticeRoom *room;
+	PinSaid *said;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0' || a->self->app == NULL)
+		return;
+	if (a->what == PIN_SHOW)
+	{
+		LatticeTimelineItem *item = NULL;
+		GListModel *items = lattice_pinned_messages_get_items(a->pins);
+		guint i;
+
+		for (i = 0; item == NULL && i < g_list_model_get_n_items(items); i++)
+		{
+			g_autoptr(LatticeTimelineItem) it = g_list_model_get_item(items, i);
+
+			if (g_strcmp0(lattice_timeline_item_get_event_id(it), value) == 0)
+				item = it;
+		}
+		g_signal_emit(a->self, signals[SIGNAL_OPEN_EVENT], 0, a->room_id, value,
+		              item != NULL ? lattice_timeline_item_get_timestamp(item) : (gint64)0);
+		return;
+	}
+	room = lattice_app_get_room(a->self->app, a->room_id);
+	if (room == NULL)
+		return;
+	said = g_new0(PinSaid, 1);
+	said->self = g_object_ref(a->self);
+	said->pinned = a->what == PIN_PIN;
+	lattice_room_set_pinned_async(room, value, said->pinned, NULL, on_pin_set, said);
+}
+
+/* a message as a choice: its one line, when it was sent */
+static LatticeCandidate *
+pin_candidate(
+	LatticeCommands     *self,
+	LatticeTimelineItem *item
+){
+	g_autofree gchar *line = lattice_pinned_messages_describe(item);
+	g_autofree gchar *when = lattice_text_time_label(lattice_timeline_item_get_timestamp(item), LATTICE_TIME_FORMAT_24H);
+
+	(void)self;
+	return lattice_candidate_new(LATTICE_CANDIDATE_MESSAGE, line, when, lattice_timeline_item_get_event_id(item));
+}
+
+/* the pins listed (they are in: none still being fetched) */
+static void
+pin_ask_show(
+	PinAsk *a
+){
+	GListModel *items = lattice_pinned_messages_get_items(a->pins);
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	guint i;
+
+	if (a->changed_id != 0)
+		g_clear_signal_handler(&a->changed_id, a->pins);
+	g_clear_handle_id(&a->timeout_id, g_source_remove);
+	for (i = 0; i < g_list_model_get_n_items(items); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(items, i);
+
+		g_ptr_array_add(choices, pin_candidate(a->self, item));
+	}
+	if (choices->len == 0)
+	{
+		say(a->self, "No pinned messages in this room");
+		pin_ask_free(a);
+		return;
+	}
+	lattice_minibuffer_read(a->self->minibuffer, a->what == PIN_UNPIN ? "Unpin:" : "Pinned message:", NULL, choices,
+	                        NULL, NULL, NULL, TRUE, on_pin_chosen, a, pin_ask_free);
+}
+
+static void
+on_pins_changed(
+	LatticePinnedMessages *pins,
+	gpointer               user_data
+){
+	if (!lattice_pinned_messages_get_loading(pins))
+		pin_ask_show(user_data);
+}
+
+static gboolean
+on_pins_timeout(
+	gpointer user_data
+){
+	PinAsk *a = user_data;
+
+	a->timeout_id = 0;
+	pin_ask_show(a);  /* what has arrived (5 s) */
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+can_pin_here(
+	LatticeCommands *self
+){
+	LatticeRoom *room = lattice_app_get_room(self->app, self->room_id);
+
+	if (room == NULL || !lattice_room_can(room, LATTICE_ROOM_PERMISSION_PIN))
+	{
+		say(self, "You cannot pin messages in this room");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* M-x pinned-messages / unpin-message: the room's pins, newest first
+ * (far ones fetched first, 5 s at most) */
+static void
+pins_ask(
+	LatticeCommands *self,
+	PinWhat          what
+){
+	PinAsk *a;
+
+	if (current_room(self, what == PIN_UNPIN ? "unpin a message" : "see its pinned messages") == NULL)
+		return;
+	if (what == PIN_UNPIN && !can_pin_here(self))
+		return;
+	a = g_new0(PinAsk, 1);
+	a->self = g_object_ref(self);
+	a->room_id = g_strdup(self->room_id);
+	a->what = what;
+	a->pins = lattice_pinned_messages_new(self->app, self->room_id);
+	if (!lattice_pinned_messages_get_loading(a->pins))
+	{
+		pin_ask_show(a);
+		return;
+	}
+	say(self, "Fetching the pinned messages\xe2\x80\xa6");
+	a->changed_id = g_signal_connect(a->pins, "changed", G_CALLBACK(on_pins_changed), a);
+	a->timeout_id = g_timeout_add_seconds(5, on_pins_timeout, a);
+}
+
+static void
+cmd_pinned_messages(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	pins_ask(self, PIN_SHOW);
+}
+
+static void
+cmd_unpin_message(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)argument;
+	(void)user_data;
+	pins_ask(self, PIN_UNPIN);
+}
+
+/* M-x pin-message: one of the room's recent messages, newest first */
+static void
+cmd_pin_message(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	GListModel *timeline;
+	PinAsk *a;
+	guint n;
+	guint i;
+
+	(void)argument;
+	(void)user_data;
+	if (current_room(self, "pin a message") == NULL || !can_pin_here(self))
+		return;
+	timeline = G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id));
+	n = timeline != NULL ? g_list_model_get_n_items(timeline) : 0;
+	for (i = n; i > 0 && choices->len < 50; i--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(timeline, i - 1);
+		const gchar *id = lattice_timeline_item_get_event_id(item);
+		LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+
+		if (lattice_timeline_item_is_virtual(item) || id == NULL || id[0] != '$' || g_str_has_prefix(id, "$local.") ||
+		    kind == LATTICE_TIMELINE_ITEM_KIND_STATE || kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+			continue;
+		g_ptr_array_add(choices, pin_candidate(self, item));
+	}
+	if (choices->len == 0)
+	{
+		say(self, "No messages to pin (loaded so far)");
+		return;
+	}
+	a = g_new0(PinAsk, 1);
+	a->self = g_object_ref(self);
+	a->room_id = g_strdup(self->room_id);
+	a->what = PIN_PIN;
+	lattice_minibuffer_read(self->minibuffer, "Pin:", NULL, choices, NULL, NULL, NULL, TRUE, on_pin_chosen, a,
+	                        pin_ask_free);
+}
+
 static void
 cmd_reply_last(
 	LatticeCommands *self,
@@ -1993,6 +2262,11 @@ lattice_commands_new(
 	                          NULL, NULL);
 	lattice_commands_register(self, "open-video", "Play one of the room's video links in your video player",
 	                          cmd_open_video, NULL, NULL);
+	lattice_commands_register(self, "pinned-messages", "The room's pinned messages: choose one to see it",
+	                          cmd_pinned_messages, NULL, NULL);
+	lattice_commands_register(self, "pin-message", "Pin one of the room's messages", cmd_pin_message, NULL, NULL);
+	lattice_commands_register(self, "unpin-message", "Unpin one of the room's pinned messages", cmd_unpin_message,
+	                          NULL, NULL);
 	lattice_commands_register(self, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
 	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);

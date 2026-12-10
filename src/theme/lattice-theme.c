@@ -134,6 +134,12 @@ static const gchar structure_css[] =
 
 	/* message bubbles (own messages; every message in compact mode has none) */
 	".lattice-video-card { padding: 8px 10px; }\n"
+	/* the pinned messages banner, under the header */
+	".lattice-pinned-bar { background-color: alpha(@accent_bg_color, 0.07); border-bottom: 1px solid"
+	" alpha(@window_fg_color, 0.10); padding: 0 6px; }\n"
+	".lattice-pinned-bar > button { padding: 4px 6px; }\n"
+	".lattice-pinned-bar > button label { font-weight: normal; }\n"
+	".lattice-pinned-bar > button label.lattice-pinned-title { color: @accent_color; font-weight: bold; }\n"
 	/* the toolbar over the highlighted message, and the highlight */
 	".lattice-message-toolbar { background-color: @popover_bg_color; color: @popover_fg_color; border-radius: 10px;"
 	" padding: 2px; box-shadow: 0 1px 4px alpha(black, 0.22), 0 0 0 1px alpha(@window_fg_color, 0.10); }\n"
