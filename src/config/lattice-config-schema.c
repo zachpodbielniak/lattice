@@ -103,7 +103,12 @@ static const LatticeConfigOption schema[] = {
 	{ "composer.send_on_enter", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enter sends and Shift+Enter inserts a newline. When false, Ctrl+Enter sends." },
 	{ "composer.markdown", B, NF, "true", NULL, 0, 0, NULL,
-	  "Format outgoing messages from Markdown (sent with an HTML formatted_body)." },
+	  "Format outgoing messages (sent with an HTML formatted_body), read as composer.syntax. "
+	  "Per room: /md-off turns it off, /md-on and /org-on turn it on." },
+	{ "composer.syntax", E, NF, "markdown", "markdown|org", 0, 0, NULL,
+	  "What formatted messages are written in: `markdown` (CommonMark with tables and strikethrough) or "
+	  "`org` (org-mode markup: emphasis, code, links, lists, headings, src and quote blocks, tables). "
+	  "Per room: /org-on and /org-off." },
 	{ "composer.emoji_completion", B, NF, "true", NULL, 0, 0, NULL,
 	  "Complete :shortcodes: to emoji while typing." },
 	{ "composer.spellcheck", B, NF, "true", NULL, 0, 0, NULL,

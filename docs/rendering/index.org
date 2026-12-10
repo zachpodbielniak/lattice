@@ -1,14 +1,16 @@
 #+title: Rendering messages
-#+description: Composer Markdown out, the inbound HTML allowlist sanitizer, the Pango and terminal outputs, links, emoji, labels and BlurHash
+#+description: Composer Markdown and org out, the inbound HTML allowlist sanitizer, the Pango and terminal outputs, links, emoji, labels and BlurHash
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-Everything a frontend needs to turn a message into something drawable lives in =src/render/= in liblattice, so the GTK and terminal frontends show the same message the same way and neither ever parses untrusted HTML itself. The headers are =lattice-rich-text.h=, =lattice-html-sanitizer.h=, =lattice-markdown.h=, =lattice-text.h=, =lattice-blurhash.h= and =lattice-emoji.h=; every function is listed in [[file:../architecture/api.org][api.org]]. The security reasoning is in [[file:../security/threat-model.org][threat-model.org]].
+Everything a frontend needs to turn a message into something drawable lives in =src/render/= in liblattice, so the GTK and terminal frontends show the same message the same way and neither ever parses untrusted HTML itself. The headers are =lattice-rich-text.h=, =lattice-html-sanitizer.h=, =lattice-markdown.h=, =lattice-org.h=, =lattice-text.h=, =lattice-blurhash.h= and =lattice-emoji.h=; every function is listed in [[file:../architecture/api.org][api.org]]. The security reasoning is in [[file:../security/threat-model.org][threat-model.org]].
 
 * Overview
 
 #+begin_example
- composer text ──> lattice_markdown_render() ──> body + formatted_body ──> (matrix-glib sends)
+ composer text ──> lattice_markdown_render() ─┐
+               └─> lattice_org_render() ──────┴─> body + formatted_body ──> (matrix-glib sends)
+                   (composer.syntax, /org-on)
 
  inbound event
    formatted_body ──> lattice_html_sanitize() ──┐
@@ -155,6 +157,71 @@ A fenced block that names its language (=```c=, arriving as =<pre><code class="l
 
 =lattice_markdown_to_html()= returns only the =formatted_body= (or =NULL=). The =format= value to send with it is =LATTICE_MARKDOWN_FORMAT= (="org.matrix.custom.html"=).
 
+* Outbound org
+
+=lattice_org_render(org, &body, &formatted_body)= renders composer text written in org-mode, for users who would rather type org than Markdown. Which one the composer reads is =composer.syntax= (=markdown= or =org=, default =markdown=; Settings in both clients) and, per room, =/org-on= and =/org-off= (see [[file:../models/index.org][models]]). =composer.markdown= stays the on/off switch for formatting of either kind.
+
+** How it works
+
+There is one HTML writer, not two. =src/render/lattice-org.c= parses the org text into a *cmark node tree* (libcmark's node-construction API) and hands that tree to the same walk Markdown uses (=lattice_markup_walk_tree()= in =lattice-markdown.c=, declared in the library-private =lattice-markdown-private.h=). The size cap, the UTF-8 repair and the "plain text stays plain" rule are shared too (=lattice_markup_render()=, which takes the syntax's writer). So everything the Outbound Markdown section promises holds for org without a second implementation:
+
+- typed HTML is text, escaped and sent as typed;
+- =@user:server= and =#alias:server= become matrix.to links, pills with display names through =lattice_org_render_mentions()=, and the linked user ids come back for =m.mentions= (not inside code or a link);
+- link targets are held to the inbound allowlist (=javascript:=, =data:=, =file:= become their text) and images are sent only for =mxc://= sources;
+- text with no formatting has no =formatted_body= and the function returns =FALSE=;
+- input over =LATTICE_MARKDOWN_MAX_INPUT= (256 KiB) is sent unrendered;
+- the output passes =lattice_html_sanitize()= unchanged (=test-render-org= checks every case and a seeded sweep).
+
+Org needs three things CommonMark has no node for: underline, strikethrough and tables. The walk accepts =CMARK_NODE_CUSTOM_INLINE= and =CMARK_NODE_CUSTOM_BLOCK= only for an allowlist: the custom inline tags =<u>= and =<del>=, and the table tags =<table>=, =<thead>=, =<tbody>=, =<tr>=, =<th>=, =<td>=. The walk writes its own constant for the tag (never the node's string) and its own closing tag; a custom node with anything else is written as its children alone. In Markdown, =~~x~~= inside a text run is still strikethrough; in org it is not (org's strikethrough is =+x+=).
+
+** What is understood
+
+Blocks are read line by line:
+
+| Org typed | Sent as |
+|-----------+---------|
+| =* Title= .. =****** Title= (column 0, a space after the stars) | =<h1>= .. =<h6>=; seven or more stars, or a star with no space after it (=*bold*=), is not a heading |
+| =- item=, =+ item=, =1. item=, =1) item= | =<ul>= / =<ol>= (=start= from the first number); nesting by indentation; lines indented past the marker continue the item; blank lines between items keep the list; a blank line inside an item makes the list loose (=<p>= in its items) |
+| =#+begin_src LANG= .. =#+end_src= (any case) | =<pre><code class="language-LANG">=; the language only when it is a plain identifier; common indentation removed; org's comma escape (=,*=, =,#+=) undone; unterminated runs to the end |
+| =#+begin_example= .. =#+end_example= | =<pre><code>= |
+| =#+begin_quote= .. =#+end_quote= | =<blockquote>= holding blocks (lists, code, paragraphs) |
+| =: text= (or a lone =:=) | fixed width: consecutive lines become one =<pre><code>= |
+| =-----= (five or more dashes) | =<hr>= |
+| table rows (lines starting with a pipe) and rule lines (a pipe then dashes, as org's =C-c -= writes them) | =<table>=; the rows above the first rule are the header (=<thead>=), the rest =<tbody>=; as wide as the widest row (at most 64 columns), short rows padded with empty cells; cells are inline (emphasis, code, links, pills) |
+| anything else | a paragraph; its lines are joined with =<br>= (chat, not prose), each trimmed |
+
+Inline markup follows org's border rules: a marker opens at the start of the text or after whitespace or one of =-('"{=, and must be followed by a non-space; it closes after a non-space and before the end, whitespace or one of =-.,;:!?')}"[\=; a span crosses at most one line break; the first valid closer wins.
+
+| Org typed | Sent as |
+|-----------+---------|
+| =*bold*= | =<strong>= |
+| =/italic/= | =<em>= |
+| =_underline_= | =<u>= |
+| =+strike+= | =<del>= |
+| ~=verbatim=~ and =~code~= | =<code>= (the content is literal) |
+| =[[target][description]]= | =<a href>= with the description rendered inline |
+| =[[target]]= | =<a href>= with the target as text |
+| =[[mxc://server/id]]= | =<img src alt>= (the target is the alt text, so a malformed one shows as typed) |
+| =\\= at the end of a line | a hard =<br>= |
+
+What stays text, on purpose: =snake_case_name=, =1+1+2=, =2*3*4=, =a/b/c=, =*nix=, =C++=, =email_me@x.org=, =[not a link]=, =#+title:= and other keywords, =#+begin_verse= and other block types lattice does not render, and a bare URL (receiving clients link URLs in the body, as with Markdown).
+
+** Differences from Emacs
+
+- =/italic/= may not contain a slash, so a path such as =/usr/local/bin/= or "=/tmp/x= and =/tmp/y=" stays text. Emacs would italicise =/usr/bin/=; in chat, paths are far more common than italics that hold a slash.
+- Paragraph lines are joined with line breaks, not spaces, because chat messages are written line by line.
+- =*= is never a list bullet (at column 0 it is a heading, indented it is text); use =-= or =+=.
+- There are no TODO keywords, tags, properties, drawers, footnotes, macros, timestamps or =#+INCLUDE=: a message is not a file. =# comment= lines are sent as text rather than dropped, so nothing typed silently disappears.
+- A table cell is split at every pipe, also inside ~=code=~ (as in org).
+
+** Bounds
+
+Every scan is bounded, so a hostile or accidental message cannot stall the composer: lists and quote blocks nest at most =LATTICE_ORG_MAX_DEPTH= (32) levels (deeper lines are paragraphs), emphasis at most 16, and a link target or description at most 2048 bytes. Each closing-marker search is cached per marker (whether a position closes a span depends on the position alone), and the newline and slash positions only move forward, so a 256 KiB line full of markers renders in linear time (=/org/hostile= times fifteen such inputs).
+
+=lattice_org_to_html()= returns only the =formatted_body= (or =NULL=). The =format= is =LATTICE_MARKDOWN_FORMAT=, as for Markdown.
+
+=LatticeComposerSyntax= (=LATTICE_COMPOSER_SYNTAX_MARKDOWN=, =LATTICE_COMPOSER_SYNTAX_ORG=; nicks =markdown= and =org=) names the choice; =lattice_composer_syntax_from_string()= reads a =composer.syntax= value (anything but =org= is Markdown) and =lattice_composer_syntax_to_string()= writes one.
+
 * Text helpers (lattice-text.h)
 
 | Function | Behaviour |
@@ -197,6 +264,7 @@ MSC2448 puts a BlurHash in =info["xyz.amorgan.blurhash"]=; lattice decodes it fo
 |--------+--------|
 | =test-render-sanitizer= | the allowlist both ways; script, style, iframe, object, svg, noscript, template, comments and CDATA dropped; =javascript:= in every encoding (mixed case, decimal and hex entities with zero padding, embedded tab and newline, leading whitespace and controls, unquoted); =data:=, =vbscript:=, =file:=, relative and protocol-relative links; =on*= and =style= attributes; attribute quote injection; duplicate attributes; remote, =data:= and malformed =mxc:= images; =mx-reply= (nested, unclosed); unclosed, misnested and stray tags; 10 000-deep nesting; lists, quotes, tables, =pre=, headings; table grids (alignment with wide characters, ragged rows, no-header tables, nested and unclosed tables, link targets in cells, the HTML keeping =<th>=); quote blocks (a quote then a reply, nesting, two paragraphs in one quote, no quote, bars cut and styles kept); heading levels (=h1=..=h6= each its own size and span level, body text no heading, a heading inside a heading takes the inner level); colours and spoilers; entities; NUL bytes, invalid UTF-8, terminal escapes and bidi overrides; input and output caps; a 2000-round tag-soup fuzz. Every case is checked by a strict parser over the HTML (allowlisted tags and attributes, quoted values, balanced) and the markup (only lattice's own tags, balanced, no raw =<= or =>=), and the spans are checked for order and boundaries. |
 | =test-render-markdown= | plain passthrough, emphasis, code, fences, strikethrough, lists, quotes, raw HTML escaped, mentions (and where they are not), pills with display names and =m.mentions= ids, the composer's mention ranges, links and images against the allowlist, invalid UTF-8, 5000-deep quotes, the input cap; pipe tables (the bug report's table, inline styles and pills in cells, =\|=, ragged rows, a header-only table, block-looking cells, and fenced, indented, mismatched and malformed lookalikes that are not tables); every output must survive the sanitizer unchanged |
+| =test-render-org= | plain passthrough (including the emphasis lookalikes org's border rules leave alone: =snake_case=, =1+1+2=, =/usr/bin/=, =*nix=, =C++=), every inline marker (alone, at line ends, around punctuation, nested, first closer, across one line break but not two, code literal), hard and soft breaks and CRLF, headings 1-6 (seven stars and an indented star are not), lists (bullet, =+=, =1.=, =1)=, =start=, nesting, continuation, blank lines between and inside items, mixed kinds, a code block in an item), =#+begin_src= (language, any case, arguments, a hostile language, comma escape, indentation, unterminated) / =_example= / =_quote= (holding a list), fixed width, rules, tables (header rule, none, ragged, a leading rule, header only, pipes in code, indented, text around, inline cells, the 64-column cap), links (description, bare, emphasis in it, entities, refused schemes, =mxc://= images, a malformed one), mentions and pills (in emphasis, in tables and lists, in code, =m.mentions= order), raw HTML escaped everywhere, invalid UTF-8, nested lists, quotes and emphasis thousands deep, fifteen marker-filled 256 KiB lines in linear time, the input cap exactly and one over, a round trip through "Copy as org" (=lattice_html_to_org()=) that must give the same HTML, a seeded 5000-case sweep over org's metacharacters, =~~x~~= not being strikethrough in org, and =LatticeComposerSyntax=; every output must survive the sanitizer unchanged |
 | =test-render-text= | link finding, plain rich text, emoji counting, time and day labels across midnight in three zones, run grouping, sizes, typing summaries |
 | =test-render-blurhash= | the reference vector's pixels and average, every component shape, malformed hashes and sizes, encode round trip, encode argument checks |
 

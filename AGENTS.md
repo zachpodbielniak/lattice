@@ -173,7 +173,7 @@ src/plugin/                  LatticePlugin, LatticePluginRuntime (Lua, suet), La
 src/sticker/                 LatticeSticker, LatticeStickerPack (local, MSC2545; source: local, user or room pack),
                              LatticeStickerStore (import, search)
 src/util/                    lattice-file: atomic writes, SHA-256, ~ expansion
-src/render/                  LatticeRichText, HTML sanitizer, Markdown (pills, m.mentions), text helpers, BlurHash, emoji
+src/render/                  LatticeRichText, HTML sanitizer, Markdown and org out (one cmark walk; pills, m.mentions), text helpers, BlurHash, emoji
                              (table generated), LatticeSpellChecker (enchant-2),
                              LatticeLocation (geo: URIs, coordinates, map links; never a fetched map)
 src/model/                   timeline and room list models, runs, LatticeFollow, completion, LatticeDraftStore,
@@ -375,7 +375,7 @@ The GTK frontend is `clients/gtk/` (`lattice-gtk-private.h` lists its files; det
 ### Styling
 
 - Pango's `<tt>` is not reachable from GTK CSS; it resolves through fontconfig's monospace alias. Name the family (`ui.monospace_font`) in a `<span>`.
-- **Remote content never reaches a markup parser unescaped.** Emit markup only for structure the sanitizer or Markdown renderer produced and escape every literal. Tags must stay balanced: Pango refuses unbalanced markup and a `GtkLabel` that cannot parse renders *nothing*, so validate with `pango_parse_markup()` and fall back to plain text.
+- **Remote content never reaches a markup parser unescaped.** Emit markup only for structure the sanitizer or Markdown/org renderer produced and escape every literal. Tags must stay balanced: Pango refuses unbalanced markup and a `GtkLabel` that cannot parse renders *nothing*, so validate with `pango_parse_markup()` and fall back to plain text.
 - A palette is a list, so check what is **not** on it. libadwaita defines more colour tokens than lattice's `required_colors[]`; every omitted name keeps stock libadwaita's value. `required_colors[]` and `/theme/builtins-complete` cover the built-in palettes; a partial user palette is supported and deliberately not warned about. Find new tokens with `gresource extract /usr/lib64/libadwaita-1.so.0 /org/gnome/Adwaita/styles/gtk.css` and grep its `var(--*)`.
 - `--active-toggle-bg-color` has no `@define-color` behind it at all, so redefining named colours cannot reach it.
 - libadwaita styles panes by **position in the widget tree**: a `.sidebar-pane` inside a `.content-pane` is painted as a nested sidebar. `.isolated` says that a layout decision is not hierarchy.

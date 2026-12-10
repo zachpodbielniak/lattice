@@ -110,7 +110,7 @@ Never hand-edit =data/default-config.yaml= or =options.org=. Renaming or removin
 | Section | Covers |
 |---------+--------|
 | =ui= | frontend choice, theme, fonts, layout, timeline display; =ui.tui= terminal settings |
-| =composer= | Enter behaviour, Markdown, emoji completion, spellcheck, external editor |
+| =composer= | Enter behaviour, formatting (Markdown or org), emoji completion, spellcheck, external editor |
 | =notifications= | enabling, content (hidden by default), sound, mentions only |
 | =matrix= | sync mode and timeouts, lazy loading, retries, proxy, loopback =http://= |
 | =security= | key sharing and forwarding policy, device warnings, key backup, secret backend, receipts, typing, URL previews, app lock |
@@ -120,6 +120,28 @@ Never hand-edit =data/default-config.yaml= or =options.org=. Renaming or removin
 | =logging= | level and optional log file |
 
 Most options are read by layers that are still planned (sync, timeline, plugins); in v0.0.1 the frontends use =ui.backend=, =ui.theme=, =ui.tui.room_list_width= and the options in the GTK preferences dialog. Every option is nevertheless validated, documented and preserved today.
+
+* Writing messages in org
+
+Messages are formatted from Markdown by default. To write org-mode instead, everywhere:
+
+#+begin_src yaml
+composer:
+  markdown: true   # formatting on (false sends every message as typed)
+  syntax: "org"    # markdown | org
+#+end_src
+
+The same two options are in Settings (GTK: the Composer page; terminal: the settings overlay), and a change there reaches rooms that are already open. Per room, until the next change in Settings or a restart:
+
+| Command | Effect |
+|---------+--------|
+| =/org-on= | this room: org, formatting on |
+| =/org-off= | this room: Markdown, formatting on |
+| =/md-on= | this room: Markdown, formatting on |
+| =/md-off= | this room: formatting off (the syntax is kept) |
+| =/plain text= | send one message as typed |
+
+With org on, =*bold*=, =/italic/=, =_underline_=, =+strike+=, ~=verbatim=~, =~code~=, links (=[[target][description]]=), =- lists=, =* headings=, =#+begin_src= and =#+begin_quote= blocks, =: fixed width= lines and tables are sent formatted. The full list, and what deliberately stays text, is in [[file:../rendering/index.org][rendering]] (Outbound org).
 
 * Logging
 

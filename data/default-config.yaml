@@ -130,9 +130,13 @@ composer:
   # type: boolean, default: true
   send_on_enter: true
 
-  # Format outgoing messages from Markdown (sent with an HTML formatted_body).
+  # Format outgoing messages (sent with an HTML formatted_body), read as composer.syntax. Per room: /md-off turns it off, /md-on and /org-on turn it on.
   # type: boolean, default: true
   markdown: true
+
+  # What formatted messages are written in: `markdown` (CommonMark with tables and strikethrough) or `org` (org-mode markup: emphasis, code, links, lists, headings, src and quote blocks, tables). Per room: /org-on and /org-off.
+  # one of: markdown|org, default: markdown
+  syntax: markdown
 
   # Complete :shortcodes: to emoji while typing.
   # type: boolean, default: true

@@ -26,7 +26,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:media/video.org][video.org]] — the player, the =media.video= options, how links are looked up and played, privacy and security.
 - [[file:export/index.org][Chat export]] — a room's history as org (notes), JSON or HTML: the plaintext gate for encrypted rooms, escaping of hostile content, file modes, media.
 - [[file:bridge/index.org][The sync bridge]] — how matrix-glib's rooms and timelines become the lattice models (mapping tables) and how sends go out.
-- [[file:rendering/index.org][Rendering]] — Markdown out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
+- [[file:rendering/index.org][Rendering]] — Markdown and org out, the inbound HTML allowlist sanitizer, Pango and terminal outputs, the anti-phishing link rule, emoji, labels, BlurHash.
 - [[file:models/index.org][View-models]] — the timeline and room list models, run grouping, follow, composer completion, drafts; exact =items-changed=.
   - [[file:models/polls-location.org][polls-location.org]] — polls (=LatticePoll=), locations and live location (=LatticeLocation=, =LatticeLiveLocation=): decisions, sources, sends, privacy.
 - [[file:search/index.org][Search]] — search history across rooms and accounts, encrypted rooms included: quick search as you type, LQL queries (filters, summaries, charts) in the query pane and from the shell, attachments by type and sender.

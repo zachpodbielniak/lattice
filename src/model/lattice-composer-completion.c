@@ -288,7 +288,7 @@ static const gchar * const default_commands[] = {
 static const gchar * const default_descriptions[] = {
 	"Send an action (emote)", "Prepend \xc2\xaf\\_(\xe3\x83\x84)_/\xc2\xaf", "Prepend (\xe2\x95\xaf\xc2\xb0\xe2\x96\xa1\xc2\xb0)\xe2\x95\xaf\xef\xb8\xb5 \xe2\x94\xbb\xe2\x94\x81\xe2\x94\xbb",
 	"Prepend \xe2\x94\xac\xe2\x94\x80\xe2\x94\xac\xe3\x83\x8e( \xc2\xba _ \xc2\xba\xe3\x83\x8e)", "Prepend ( \xcd\xa1\xc2\xb0 \xcd\x9c\xca\x96 \xcd\xa1\xc2\xb0)",
-	"Send without Markdown", "Send as a spoiler", "Join a room", "Leave this room",
+	"Send without formatting", "Send as a spoiler", "Join a room", "Leave this room",
 	"Invite a user", "Remove a user", "Ban a user", "Unban a user", "Set the topic",
 	"Set the room name", "Set your display name", "Set your name in this room",
 	"Message a user directly", "Ignore a user", "Stop ignoring a user", NULL

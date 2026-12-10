@@ -28,7 +28,7 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
   src/theme  LatticeTheme
   src/backend LatticeBackend, LatticeBackendRegistry
   src/util   lattice-file (atomic writes, sha256, ~ expansion)
-  src/render LatticeRichText, HTML sanitizer, Markdown, text helpers, BlurHash, emoji
+  src/render LatticeRichText, HTML sanitizer, Markdown and org, text helpers, BlurHash, emoji
   src/model  timeline and room list models, runs, follow, completion, drafts
                                        |
             deps/matrix-glib (shared)   deps/yaml-glib (static, private)   GLib/GObject/GIO
@@ -45,7 +45,7 @@ Why: a Matrix client is mostly state and policy (sync, decryption, trust, orderi
 | sticker | =src/sticker/= | =LatticeSticker=, =LatticeStickerPack=, =LatticeStickerStore= | core, config, util, yaml-glib, json-glib, libarchive |
 | (planned) account, sync, models | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
 | util | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, the external editor, address checks for local listeners (=lattice_net_*()=) | GLib, GIO |
-| render | =src/render/= | =LatticeRichText=, the HTML sanitizer, Markdown (libcmark), text helpers, BlurHash, the generated emoji table; see [[file:../rendering/index.org][rendering]] | core, GLib, libcmark |
+| render | =src/render/= | =LatticeRichText=, the HTML sanitizer, Markdown and org (libcmark; org is built into a cmark tree and written by the same walk), text helpers, BlurHash, the generated emoji table; see [[file:../rendering/index.org][rendering]] | core, GLib, libcmark |
 | model | =src/model/= | =LatticeTimelineModel=, =LatticeRoomListModel=, run grouping, =LatticeFollow=, composer completion, =LatticeDraftStore=; plain-data inputs, no matrix-glib; see [[file:../models/index.org][models]] | render, util, yaml-glib |
 | (planned) account, sync, plugins, stickers | =src/...= | see [[file:../../roadmap.org][roadmap.org]] | matrix-glib |
 | frontends | =clients/= | =main.c=, =LatticeGtkBackend=, =LatticeTuiBackend=, =LatticeWebBackend= | =<lattice.h>= and one toolkit (GTK4, ncursesw, or htmx-glib for the web frontend) |
@@ -148,7 +148,7 @@ The remaining stall was creating the new account's store, once per sign-in: orm-
 ** A message from the composer
 
 #+begin_example
-composer ──> LatticeChatController (commands, before_send, Markdown, local echo)
+composer ──> LatticeChatController (commands, before_send, Markdown/org, local echo)
                 └─ ::outgoing ──> LatticeMatrixBridge ──> matrix_room_send_*() / upload / redact / retry
                                      └─> MatrixSendQueue ──> PUT /send ──> echo state ──> the row's send state
 #+end_example

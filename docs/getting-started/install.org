@@ -19,7 +19,7 @@ What they are for:
 |-----------------------+---------+--------|
 | =glib2-devel= | everything (GLib, GObject, GIO, GModule) | used |
 | =libyaml-devel= | yaml-glib, the config parser | used |
-| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | liblattice: event content and directory JSON, the SSO/OIDC loopback listener, composer Markdown | used |
+| =json-glib-devel=, =libsoup3-devel=, =cmark-devel= | liblattice: event content and directory JSON, the SSO/OIDC loopback listener, composer Markdown and org | used |
 | =gtk4-devel=, =libadwaita-devel= | the GTK frontend (optional: =GTK=0=) | used |
 | =ncurses-devel= | the terminal frontend, =ncursesw= (optional: =TUI=0=) | used |
 | (none beyond the above) | the browser frontend =--backend web= on =deps/htmx-glib= (libsoup-3.0, json-glib-1.0; =glib-compile-resources= from =glib2-devel=; optional: =WEB=0=) | used |
