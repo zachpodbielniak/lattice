@@ -115,6 +115,12 @@ LIB_SOURCES = \
 	src/query/lattice-query-engine.c \
 	src/query/lattice-query-reveal.c \
 	src/query/lattice-query-pane.c \
+	src/widget/lattice-widget-action.c \
+	src/widget/lattice-widget-data.c \
+	src/widget/lattice-widget-type.c \
+	src/widget/lattice-widget-provider.c \
+	src/widget/lattice-widget-instance.c \
+	src/widget/lattice-widget-registry.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
 	src/bridge/lattice-event-convert.c \
@@ -210,6 +216,12 @@ PUBLIC_HEADERS = \
 	src/query/lattice-query-result.h \
 	src/query/lattice-query-engine.h \
 	src/query/lattice-query-pane.h \
+	src/widget/lattice-widget-action.h \
+	src/widget/lattice-widget-data.h \
+	src/widget/lattice-widget-type.h \
+	src/widget/lattice-widget-instance.h \
+	src/widget/lattice-widget-provider.h \
+	src/widget/lattice-widget-registry.h \
 	src/call/lattice-call-device.h \
 	src/call/lattice-call-participant.h \
 	src/call/lattice-screen-cast.h \

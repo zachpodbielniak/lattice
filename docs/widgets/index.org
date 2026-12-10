@@ -1,0 +1,173 @@
+#+title: Widgets
+#+description: Widgets in lattice: small live panels (LQL queries and charts, Matrix data, integrations, plugin widgets) placed on dashboards and in a room's sidebar; the model, the data format, states, refreshing, and the security rules
+#+authors: Zach Podbielniak
+#+categories: lattice docs widgets dashboard sidebar plugins
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.36.0
+
+* Overview
+
+A widget is a small live panel: the number of unread rooms, a list of the GitLab issues assigned to you, a chart of who posted most this week, the latest headlines from a feed, the people in this room. Widgets sit in two places:
+
+- on a *dashboard*, the home screen lattice opens to (see [[file:dashboard.org][dashboard.org]]); you can keep several dashboards and switch between them;
+- in a *room's sidebar*, the info pane beside a chat, where a widget is given that room (see [[file:room-sidebar.org][room-sidebar.org]]).
+
+Widgets come from three kinds of *provider*:
+
+| Provider | Types (ids) | What they show |
+|----------+-------------+----------------|
+| LQL | =lql.query=, =lql.saved= | the answer to a search query as a table, a list, one big number or a chart (see [[file:built-in.org][built-in.org]]) |
+| Matrix | =matrix.*= | data lattice already holds: unread rooms and mentions, invites, calls, recent files, polls, members, pinned messages, threads, a room's =m.widget= links (see [[file:built-in.org][built-in.org]]) |
+| Plugins | =plugin.<plugin-id>.<widget-id>= | whatever a plugin draws: forge issues and merge requests, feed headlines, reminders, your own (see [[file:plugin-widgets.org][plugin-widgets.org]]) |
+
+A widget never draws itself. Its provider produces *data* in one of a few shapes (a list, a table, a chart, ...), and each frontend draws that shape its own way: GTK draws cards, list rows and cairo charts; the terminal draws text and bars. This keeps plugins out of the toolkit entirely (they cannot run GTK code or write to the terminal) and makes every widget work in both frontends.
+
+* Concepts
+
+** Widget type
+
+A =LatticeWidgetType= is what the "Add widget" list shows. It has:
+
+- an *id*: =[a-z0-9._-]=, 3 to 128 bytes, with a =.= between a namespace and a name (=lql.query=, =matrix.inbox=, =plugin.feed.headlines=);
+- a *name*, a one-line *description*, a symbolic *icon* name and a *source* ("Built in", or the plugin's name);
+- *contexts*: where it may go (=LATTICE_WIDGET_CONTEXT_DASHBOARD=, =LATTICE_WIDGET_CONTEXT_ROOM=, or both);
+- a *refresh* interval for new widgets, and the shortest interval the user may choose (never below 15 s, never above a day);
+- a default *size* on the dashboard grid (1 to 12 columns and rows);
+- *settings* (=LatticeWidgetField=), each typed.
+
+** Settings
+
+| Type | Value | Checked |
+|------+-------+---------|
+| =text= | one line | valid UTF-8, no control characters, at most 4096 bytes |
+| =choice= | one of a list | must be one of the choices; the first is the default |
+| =toggle= | =true= / =false= | also accepts yes/no, on/off, 1/0, stored as =true= / =false= |
+| =int= | a whole number | in the field's range, stored without leading zeros |
+| =query= | an LQL query | may span lines; frontends offer the query editor (checking, completion, highlighting) |
+| =url= | an https URL | =https://= with a host, or empty |
+
+Every value a placed widget holds goes through these checks, whether you typed it or it came from the synced layout. A layout from another device or from the homeserver is not trusted: a value that does not pass falls back to the setting's default, and a key the type does not declare is dropped.
+
+** Placed widget
+
+A =LatticeWidgetInstance= is one widget on a dashboard or in a sidebar: an id (=[A-Za-z0-9_-]=, at most 64 bytes), its type id, its room (sidebar widgets only), its settings, an optional title of your own (at most 128 bytes), its refresh interval, its place on the grid, and the data it shows.
+
+** Registry
+
+=lattice_app_get_widget_registry()= holds every provider and the merged, sorted list of types (built-ins first, then by source and name). When a provider's types change (a plugin is turned on or off) the list is built again and every placed widget binds to its type again. A type id offered by two providers belongs to the first one registered; the second is ignored with a warning, so a plugin can never shadow a built-in type.
+
+* States
+
+| State | Meaning | What frontends draw |
+|-------+---------+---------------------|
+| =IDLE= | placed, not drawn yet | a placeholder |
+| =LOADING= | a refresh is running | the last data, if any, with a spinner |
+| =READY= | the data is fresh | the data |
+| =STALE= | the last refresh failed | the last good data, with a warning showing the error |
+| =ERROR= | it failed and there is no data | the error message (the data is an =error= shape) |
+| =UNAVAILABLE= | its type is gone: a plugin that is off, missing on this device, or not granted =widgets= | a placeholder naming the type; the settings are kept unchanged |
+
+An =UNAVAILABLE= widget is never removed and never turns a plugin on by itself. When the type comes back (you turn the plugin on, or install it on this device), the widget binds again with its settings and draws.
+
+* Refreshing
+
+- A refresh asks the provider for data asynchronously. Nothing blocks the main loop: LQL runs on its own thread, plugins run their hook under their instruction budget, Matrix widgets read models that are already in memory.
+- A new refresh cancels the one still running; an answer that arrives late (after a newer refresh started, or after the type went away) is dropped, never shown.
+- *Only visible widgets refresh on their own.* A frontend tells each widget whether it is on screen (=lattice_widget_instance_set_visible()=). A widget on a dashboard you are not looking at, or in a closed sidebar, does no work at all. When it becomes visible it refreshes at once if it has no data, if it failed, or if its data is older than its interval.
+- An interval of 0 means "by hand only" (the refresh button, or =widget-refresh=).
+- Re-listing the same types (another plugin was turned on) keeps every widget's data; only a widget whose type comes back from =UNAVAILABLE= draws again.
+
+* The data format
+
+Every provider produces a =LatticeWidgetData=. Built-in providers build it in C; plugins hand it over as JSON (=lattice_widget_data_new_from_json()=). The JSON form is the reference:
+
+#+begin_src json
+{"kind": "list",
+ "items": [
+   {"title": "Fix the build on aarch64", "subtitle": "group/project#12",
+    "badge": "open", "icon": "dialog-warning-symbolic", "time": 1765000000,
+    "action": {"type": "uri", "uri": "https://gitlab.com/group/project/-/issues/12"}}],
+ "footer": "3 more"}
+#+end_src
+
+** Kinds
+
+| =kind= | Fields | Drawn as |
+|--------+--------+----------|
+| =text= | =text= (newlines kept) | a paragraph |
+| =stat= | =value= (string or number), =label=, =delta=, =trend= (=up=, =down=, anything else is flat) | one big value with a caption and an arrow |
+| =list= | =items=: =title=, =subtitle=, =badge=, =icon=, =time= (seconds since 1970), =action= | rows with an icon, two lines and a badge |
+| =key_value= | =items=: =title= (the name), =value= | name and value rows |
+| =links= | =items=: =title=, =action= | rows that each open something |
+| =table= | =columns= (strings), =rows= (arrays of cells: strings or numbers), =row_actions= (one action or =null= per row) | a table |
+| =chart= | =chart= (=bar=, =hbar= or =line=), =labels=, =series=: =name=, =values= (numbers) | a chart (GTK), horizontal text bars of the first series (terminal) |
+| =progress= | =value= (0 to 1, clamped), =label= | a progress bar |
+| =empty= | =text= | a message saying there is nothing to show |
+| =error= | =text= | an error message |
+
+Every kind may also carry a =footer=: a small caption under the content ("12 more rows").
+
+** Actions
+
+A row (or a table row) may do one thing when activated:
+
+| =type= | Fields | What happens |
+|--------+--------+--------------|
+| =room= | =room_id= | opens the room |
+| =event= | =room_id=, =event_id= | opens the room at the message |
+| =uri= | =uri= | opens the link in your desktop's handler, *after asking you*; only =https=, =http=, =mailto= and =matrix= links |
+| =plugin= | =id= (one line, at most 64 bytes), =payload= (one line, at most 1024 bytes) | calls the plugin's =widget_action= hook; nothing outside the plugin happens |
+
+Built-in widgets can also run a lattice command (=LATTICE_WIDGET_ACTION_RUN_COMMAND=). Data from JSON never can: a plugin cannot make a row leave a room or change a setting.
+
+** Limits
+
+| Limit | Value | Constant |
+|-------+-------+----------|
+| JSON text | 256 KiB | =LATTICE_WIDGET_DATA_JSON_MAX= |
+| nesting depth | 16 | =LATTICE_WIDGET_DATA_MAX_DEPTH= |
+| items, table rows, chart labels | 200 | =LATTICE_WIDGET_DATA_MAX_ITEMS= |
+| table columns | 16 | =LATTICE_WIDGET_DATA_MAX_COLUMNS= |
+| chart series | 8 | =LATTICE_WIDGET_DATA_MAX_SERIES= |
+| one string | 4096 bytes | =LATTICE_WIDGET_DATA_STRING_MAX= |
+| a link | 2048 bytes | =LATTICE_WIDGET_ACTION_URI_MAX= |
+
+JSON over a limit, nested too deep, not UTF-8, not an object, with an unknown =kind=, a malformed item or a refused action is rejected as a whole with =LATTICE_ERROR_INVALID= and a message naming the problem; the widget shows that error. Inside accepted data, strings are cleaned: titles, subtitles, badges, values and cells become one line (control characters become spaces); a text body keeps only newlines and tabs; an icon that is not a symbolic icon name (=[a-z0-9-]=, at most 64 bytes) is dropped; a number that is not finite becomes 0.
+
+* Security
+
+Widgets put data from plugins, from rooms (=m.widget= state) and from the synced layout on screen, so they follow the same rules as message content:
+
+- *Plain text only.* Widget data is never Markdown, HTML or Pango markup. Frontends draw every string as plain text, and the terminal strips control characters.
+- *No remote images.* Icons are icon-theme names, never paths or URLs.
+- *Links are confirmed.* Opening a link from a widget always asks first, showing the whole link (=lattice_widget_action_needs_confirmation()=, =lattice_widget_action_describe()=).
+- *No commands from outside.* Only built-in widgets can run lattice commands.
+- *Checked layouts.* A synced layout is validated on every read: ids, type ids, settings, sizes and counts (see [[file:dashboard.org][dashboard.org]]).
+- *Opt-in plugins.* A plugin's widgets appear only when the plugin is on and you granted it =widgets= (see [[file:plugin-widgets.org][plugin-widgets.org]]).
+- *No main-loop I/O.* Every provider renders asynchronously.
+
+* API
+
+| Header | Types and functions |
+|--------+---------------------|
+| =lattice-widget-action.h= | =LatticeWidgetAction= (boxed), =LatticeWidgetActionKind=: =_new_open_room()=, =_new_open_event()=, =_new_open_uri()=, =_new_run_command()=, =_new_plugin()=, =_needs_confirmation()=, =_describe()= |
+| =lattice-widget-data.h= | =LatticeWidgetData=, =LatticeWidgetItem= (boxed), =LatticeWidgetDataKind=: the builders, =_new_from_json()=, =_new_from_query_result()=, the getters, =_render_text()= |
+| =lattice-widget-type.h= | =LatticeWidgetType=, =LatticeWidgetField= (boxed), =LatticeWidgetContext=, =LatticeWidgetFieldType=: =_validate_id()=, =_check_config()=, =lattice_widget_field_check()= |
+| =lattice-widget-instance.h= | =LatticeWidgetInstance=, =LatticeWidgetState=: settings, title, refresh, state, data, =_refresh()=, =_set_visible()=, geometry, =_activate()=, =::changed= |
+| =lattice-widget-provider.h= | =LatticeWidgetProvider= (interface): =list_types=, =render_async= / =render_finish=, =activate=, =::types-changed= |
+| =lattice-widget-registry.h= | =LatticeWidgetRegistry=: =lattice_app_get_widget_registry()=, =_add_provider()=, =_get_types()=, =_list_types()=, =_lookup_type()=, =_create_instance()=, =::types-changed= |
+
+* Tests
+
+| Suite | What it pins |
+|-------+--------------|
+| =tests/test-widget-data.c= | every data kind from JSON, every limit, refused input (not JSON, unknown kind, command and =file:= actions, control characters, deep nesting, oversize), the C builders and their caps, the terminal text drawing (exact widths, cutting, wrapping), search results as tables, lists, stats and charts on the demo, action and setting checks |
+| =tests/test-widget-registry.c= | the registry (ordering, contexts, a type offered twice, removing a provider), creating widgets (unknown type, wrong place, bad settings, defaults), refreshing (ready, stale, error, a late answer dropped, dispose while rendering), visibility, availability (settings kept, re-listing keeps data), actions, settings, refresh and title checks, a provider without vfuncs |
+
+* See also
+
+- [[file:built-in.org][built-in.org]] — the LQL and Matrix widgets.
+- [[file:plugin-widgets.org][plugin-widgets.org]] — writing widgets in a plugin.
+- [[file:dashboard.org][dashboard.org]] — dashboards: layout, sync, editing, keys.
+- [[file:room-sidebar.org][room-sidebar.org]] — the room info sidebar.

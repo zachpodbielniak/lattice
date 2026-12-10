@@ -49,6 +49,7 @@ struct _LatticeApp
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
 	LatticeQueryEngine      *query;     /* lazy */
+	LatticeWidgetRegistry   *widgets;   /* lazy */
 	LatticeAccountManager   *accounts;
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
 	LatticeRoomListModel    *empty_rooms;
@@ -297,6 +298,7 @@ lattice_app_dispose(
 	g_clear_object(&self->accounts);
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
+	g_clear_object(&self->widgets);
 	g_clear_object(&self->query);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->demo_security);
@@ -1607,6 +1609,26 @@ lattice_app_get_query_engine(
 		lattice_query_engine_set_history_file(self->query, history);
 	}
 	return self->query;
+}
+
+/**
+ * lattice_app_get_widget_registry:
+ * @self: a #LatticeApp
+ *
+ * Every widget type this app can place (dashboards, room sidebars), made
+ * on first use with the built-in providers: LQL queries, the Matrix
+ * models, and the plugins that are on and granted `widgets`.
+ *
+ * Returns: (transfer none): the registry
+ */
+LatticeWidgetRegistry *
+lattice_app_get_widget_registry(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->widgets == NULL)
+		self->widgets = lattice_widget_registry_new();
+	return self->widgets;
 }
 
 /* ── accounts ────────────────────────────────────────────────────────── */

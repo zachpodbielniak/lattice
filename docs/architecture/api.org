@@ -34,6 +34,12 @@
 | =lattice-query-engine.h= | =src/query/= | =LatticeQueryEngine= (=lattice_app_get_query_engine()=, =_run_async()=, =_run_sync()=, =_check()=, =_complete()=, =_highlight()=, =_describe()=, the history, saved queries), =LatticeQueryCompletion=, =LatticeQuerySpan=, =lattice_query_quick_to_lql()=, =lattice_query_is_lql()=, =lattice_app_reveal_event_async()=, =lattice_app_index_room_async()=; see [[file:../search/index.org][search]] |
 | =lattice-query-result.h= | =src/query/= | =LatticeQueryResult=: columns, display cells, numbers, NULLs, the jump target of a row, the warning, the chart, text / CSV / JSON output, text bars |
 | =lattice-query-pane.h= | =src/query/= | =LatticeQueryPane=: the query pane's state (text, run, result or error, selection, history, save), =LatticeQueryPaneState= |
+| =lattice-widget-action.h= | =src/widget/= | =LatticeWidgetAction=: what activating a widget row does (open a room, a message, a confirmed link, a command for built-ins, a plugin action); see [[file:../widgets/index.org][widgets]] |
+| =lattice-widget-data.h= | =src/widget/= | =LatticeWidgetData=, =LatticeWidgetItem=, =LatticeWidgetDataKind=: a widget's content as text, stat, list, table, chart, progress, key/value, links, empty or error; strict JSON reading for plugins, search results, terminal text |
+| =lattice-widget-type.h= | =src/widget/= | =LatticeWidgetType=, =LatticeWidgetField=, =LatticeWidgetContext=, =LatticeWidgetFieldType=: a kind of widget, where it may go, its refresh, size and typed settings |
+| =lattice-widget-instance.h= | =src/widget/= | =LatticeWidgetInstance=, =LatticeWidgetState=: a placed widget (settings, title, refresh, state, data, visibility, grid place, actions) |
+| =lattice-widget-provider.h= | =src/widget/= | =LatticeWidgetProvider=: the interface of a widget source (LQL, Matrix, plugins) |
+| =lattice-widget-registry.h= | =src/widget/= | =LatticeWidgetRegistry=: every widget type (=lattice_app_get_widget_registry()=), lookups, =_create_instance()= |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=, =composer.terminal=): =lattice_editor_get_argv()=, =lattice_editor_get_terminal_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
