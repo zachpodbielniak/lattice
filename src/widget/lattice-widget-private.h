@@ -29,6 +29,13 @@ lattice_widget_instance_get_stored_config_internal(
 	LatticeWidgetInstance *self
 );
 
+/* replaces the settings from a layout (checked when the type is known) */
+G_GNUC_INTERNAL void
+lattice_widget_instance_set_stored_config_internal(
+	LatticeWidgetInstance *self,
+	GHashTable            *config
+);
+
 /* whether the refresh interval was set by the user (not the type's) */
 G_GNUC_INTERNAL gboolean
 lattice_widget_instance_has_own_refresh_internal(

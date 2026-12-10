@@ -40,6 +40,8 @@
 | =lattice-widget-instance.h= | =src/widget/= | =LatticeWidgetInstance=, =LatticeWidgetState=: a placed widget (settings, title, refresh, state, data, visibility, grid place, actions) |
 | =lattice-widget-provider.h= | =src/widget/= | =LatticeWidgetProvider=: the interface of a widget source (LQL, Matrix, plugins) |
 | =lattice-widget-registry.h= | =src/widget/= | =LatticeWidgetRegistry=: every widget type (=lattice_app_get_widget_registry()=), lookups, =_create_instance()= |
+| =lattice-dashboard.h= | =src/widget/= | =LatticeDashboard=, =LatticeDashboardBoard=: dashboards (=lattice_app_get_dashboard()=), their grids (add, move, resize, never overlapping), room sidebar widgets (every room, one room), the layout as account data (=org.lattice.dashboard=), =_load_json()= / =_to_json()=; see [[file:../widgets/dashboard.org][dashboard]] |
+| =lattice-room-sidebar.h= | =src/model/= | =LatticeRoomSidebar=, =LatticeRoomSidebarEntry=, =LatticeRoomSidebarEntryKind=: the room info sidebar's header, badges, Favourite switch, entries with counts and sensitivity, widgets, page widgets; see [[file:../widgets/room-sidebar.org][room sidebar]] |
 | =lattice-editor.h= | =src/util/= | the external editor (=composer.editor=, =composer.terminal=): =lattice_editor_get_argv()=, =lattice_editor_get_terminal_argv()=, =lattice_editor_edit_async()= / =_finish()=, =lattice_editor_edit_sync()= |
 | =lattice-config-schema.h= | =src/config/= | =LatticeConfigType=, =LatticeConfigFlags=, =LatticeConfigOption=, schema access, validation and rendering |
 | =lattice-config.h= | =src/config/= | =LatticeConfig= |
@@ -64,7 +66,7 @@
 | =lattice-url-preview.h= | =src/model/= | =LatticeUrlPreview= (security.url_previews), =lattice_url_preview_find_link()= |
 | =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
 | =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
-| =lattice-message-format.h= | =src/render/= | =LatticeCopyFormat=; =lattice_message_copy_text()= (plain, Markdown, org), =lattice_html_to_markdown()=, =lattice_html_to_org()=, =lattice_permalink_for_event()= (matrix.to) |
+| =lattice-message-format.h= | =src/render/= | =LatticeCopyFormat=; =lattice_message_copy_text()= (plain, Markdown, org), =lattice_html_to_markdown()=, =lattice_html_to_org()=, =lattice_permalink_for_event()=, =lattice_permalink_for_room()= (matrix.to) |
 | =lattice-pinned-messages.h= | =src/model/= | =LatticePinnedMessages=: a room's pinned messages as rows, newest first (fetched when not loaded), =lattice_pinned_messages_describe()= |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
 | =lattice-chat-run.h= | =src/model/= | =lattice_chat_run_is_start()=, =LATTICE_CHAT_RUN_GAP_MS= |
@@ -710,6 +712,7 @@ On =LatticeApp=: =get_call(room_id)=, =get_active_call()= (the joined one), =dem
 | =lattice_message_copy_text(body, formatted_body, format)= | transfer full: =PLAIN= the body without a reply's quoted fallback; =MARKDOWN= / =ORG= written from the sanitized formatted body (a plain body: Markdown escaped, org kept off column 0) |
 | =lattice_html_to_markdown(html)= / =lattice_html_to_org(html)= | transfer full; =html= is sanitized (=lattice_html_sanitize()=): emphasis, code and code blocks with their language, headings, quotes, nested and numbered lists, links (mentions included), rules, tables |
 | =lattice_permalink_for_event(room_id, event_id, user_ids)= | transfer full, nullable (ids that are not a room's and an event's): =https://matrix.to/#/!room/$event?via=...=, at most three distinct servers |
+| =lattice_permalink_for_room(room_id, alias, user_ids)= | transfer full, nullable (an id that is not a room's): by a valid canonical alias =https://matrix.to/#/#alias:server= (no routing needed), else =https://matrix.to/#/!room?via=...= with the same routing hints; the room info sidebar's Copy link |
 
 * lattice-pinned-messages.h — LatticePinnedMessages
 

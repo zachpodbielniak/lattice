@@ -66,6 +66,7 @@ static GParamSpec *props[N_PROPS];
 enum
 {
 	SIGNAL_CHANGED,
+	SIGNAL_SETTINGS_CHANGED,
 	N_SIGNALS
 };
 
@@ -105,6 +106,15 @@ emit_changed(
 	LatticeWidgetInstance *self
 ){
 	g_signal_emit(self, signals[SIGNAL_CHANGED], 0);
+}
+
+/* something a layout stores changed (title, settings, refresh, place) */
+static void
+emit_settings_changed(
+	LatticeWidgetInstance *self
+){
+	g_signal_emit(self, signals[SIGNAL_SETTINGS_CHANGED], 0);
+	emit_changed(self);
 }
 
 static void
@@ -392,6 +402,17 @@ lattice_widget_instance_class_init(
 	 */
 	signals[SIGNAL_CHANGED] = g_signal_new("changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
 	                                       NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticeWidgetInstance::settings-changed:
+	 * @self: the widget
+	 *
+	 * Something its layout stores changed: the title, the settings, the
+	 * refresh interval or the place on the grid (not the data).  The
+	 * dashboard saves the layout on it.  #LatticeWidgetInstance::changed
+	 * follows.
+	 */
+	signals[SIGNAL_SETTINGS_CHANGED] = g_signal_new("settings-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
+	                                                0, NULL, NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -471,6 +492,38 @@ lattice_widget_instance_get_stored_config_internal(
 	LatticeWidgetInstance *self
 ){
 	return self->config;
+}
+
+void
+lattice_widget_instance_set_stored_config_internal(
+	LatticeWidgetInstance *self,
+	GHashTable            *config
+){
+	GHashTable *copy = copy_table(config);
+
+	/* checked against the type when there is one; kept as read when not */
+	if (self->type != NULL)
+	{
+		GHashTable *checked = lattice_widget_type_check_config(self->type, NULL, NULL);
+		GHashTableIter iter;
+		gpointer key;
+		gpointer value;
+
+		g_hash_table_iter_init(&iter, copy);
+		while (g_hash_table_iter_next(&iter, &key, &value))
+		{
+			LatticeWidgetField *field = lattice_widget_type_lookup_field(self->type, key);
+			gchar *normalized = NULL;
+
+			if (field != NULL && lattice_widget_field_check(field, value, &normalized, NULL))
+				g_hash_table_replace(checked, g_strdup(key), normalized);
+		}
+		g_hash_table_unref(copy);
+		copy = checked;
+	}
+	g_hash_table_unref(self->config);
+	self->config = copy;
+	emit_changed(self);
 }
 
 gboolean
@@ -642,7 +695,7 @@ lattice_widget_instance_set_title(
 		return FALSE;
 	}
 	lattice_widget_instance_set_stored_title_internal(self, title);
-	emit_changed(self);
+	emit_settings_changed(self);
 	return TRUE;
 }
 
@@ -710,7 +763,7 @@ lattice_widget_instance_set_config(
 		return FALSE;
 	g_hash_table_unref(self->config);
 	self->config = checked;
-	emit_changed(self);
+	emit_settings_changed(self);
 	lattice_widget_instance_refresh(self);
 	return TRUE;
 }
@@ -760,7 +813,7 @@ lattice_widget_instance_set_refresh(
 	self->own_refresh = TRUE;
 	self->refresh = seconds;
 	arm_timer(self);
-	emit_changed(self);
+	emit_settings_changed(self);
 	return TRUE;
 }
 
@@ -968,7 +1021,7 @@ lattice_widget_instance_set_geometry(
 	self->row = row;
 	self->width = width;
 	self->height = height;
-	emit_changed(self);
+	emit_settings_changed(self);
 }
 
 /**

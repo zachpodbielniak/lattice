@@ -121,6 +121,8 @@ LIB_SOURCES = \
 	src/widget/lattice-widget-provider.c \
 	src/widget/lattice-widget-instance.c \
 	src/widget/lattice-widget-registry.c \
+	src/widget/lattice-dashboard.c \
+	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
 	src/bridge/lattice-event-convert.c \
@@ -222,6 +224,8 @@ PUBLIC_HEADERS = \
 	src/widget/lattice-widget-instance.h \
 	src/widget/lattice-widget-provider.h \
 	src/widget/lattice-widget-registry.h \
+	src/widget/lattice-dashboard.h \
+	src/model/lattice-room-sidebar.h \
 	src/call/lattice-call-device.h \
 	src/call/lattice-call-participant.h \
 	src/call/lattice-screen-cast.h \

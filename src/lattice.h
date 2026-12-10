@@ -102,6 +102,8 @@
 #include "widget/lattice-widget-instance.h"
 #include "widget/lattice-widget-provider.h"
 #include "widget/lattice-widget-registry.h"
+#include "widget/lattice-dashboard.h"
+#include "model/lattice-room-sidebar.h"
 #include "call/lattice-call-device.h"
 #include "call/lattice-call-participant.h"
 #include "call/lattice-call.h"

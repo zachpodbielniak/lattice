@@ -60,6 +60,13 @@ lattice_permalink_for_event(
 	const gchar * const *user_ids
 );
 
+gchar *
+lattice_permalink_for_room(
+	const gchar         *room_id,
+	const gchar         *alias,
+	const gchar * const *user_ids
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_MESSAGE_FORMAT_H */

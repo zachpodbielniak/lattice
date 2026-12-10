@@ -1120,6 +1120,44 @@ server_of(
 	return colon != NULL && colon[1] != '\0' ? colon + 1 : NULL;
 }
 
+/*
+ * append_via:
+ *
+ * Appends up to three `via` routing hints: the server of @room_id, then
+ * those of @user_ids, each once.
+ */
+static void
+append_via(
+	GString             *out,
+	const gchar         *room_id,
+	const gchar * const *user_ids
+){
+	g_autoptr(GPtrArray) via = g_ptr_array_new();
+	const gchar *s;
+	guint i;
+
+	s = server_of(room_id);
+	if (s != NULL)
+		g_ptr_array_add(via, (gpointer)s);
+	for (i = 0; user_ids != NULL && user_ids[i] != NULL && via->len < 3; i++)
+	{
+		guint j;
+		gboolean seen = FALSE;
+
+		s = server_of(user_ids[i]);
+		for (j = 0; s != NULL && j < via->len; j++)
+			seen |= strcmp(g_ptr_array_index(via, j), s) == 0;
+		if (s != NULL && !seen)
+			g_ptr_array_add(via, (gpointer)s);
+	}
+	for (i = 0; i < via->len; i++)
+	{
+		g_autofree gchar *server = g_uri_escape_string(g_ptr_array_index(via, i), ":.-", FALSE);
+
+		g_string_append_printf(out, "%svia=%s", i == 0 ? "?" : "&", server);
+	}
+}
+
 /**
  * lattice_permalink_for_event:
  * @room_id: the room ("!abc:example.org")
@@ -1141,39 +1179,55 @@ lattice_permalink_for_event(
 	const gchar         *event_id,
 	const gchar * const *user_ids
 ){
-	g_autoptr(GPtrArray) via = g_ptr_array_new();
 	g_autofree gchar *room = NULL;
 	g_autofree gchar *event = NULL;
 	GString *out;
-	const gchar *s;
-	guint i;
 
 	if (room_id == NULL || room_id[0] != '!' || event_id == NULL || event_id[0] != '$' ||
 	    !g_utf8_validate(room_id, -1, NULL) || !g_utf8_validate(event_id, -1, NULL))
 		return NULL;
-	s = server_of(room_id);
-	if (s != NULL)
-		g_ptr_array_add(via, (gpointer)s);
-	for (i = 0; user_ids != NULL && user_ids[i] != NULL && via->len < 3; i++)
-	{
-		guint j;
-		gboolean seen = FALSE;
-
-		s = server_of(user_ids[i]);
-		for (j = 0; s != NULL && j < via->len; j++)
-			seen |= strcmp(g_ptr_array_index(via, j), s) == 0;
-		if (s != NULL && !seen)
-			g_ptr_array_add(via, (gpointer)s);
-	}
 	room = g_uri_escape_string(room_id, "!:", FALSE);
 	event = g_uri_escape_string(event_id, "$", FALSE);
 	out = g_string_new("https://matrix.to/#/");
 	g_string_append_printf(out, "%s/%s", room, event);
-	for (i = 0; i < via->len; i++)
-	{
-		g_autofree gchar *server = g_uri_escape_string(g_ptr_array_index(via, i), ":.-", FALSE);
+	append_via(out, room_id, user_ids);
+	return g_string_free(out, FALSE);
+}
 
-		g_string_append_printf(out, "%svia=%s", i == 0 ? "?" : "&", server);
+/**
+ * lattice_permalink_for_room:
+ * @room_id: the room ("!abc:example.org")
+ * @alias: (nullable): the room's canonical alias ("#lattice:example.org")
+ * @user_ids: (nullable) (array zero-terminated=1): users whose servers
+ *   are in the room: routing hints for a link by id
+ *
+ * A matrix.to link to the room ("Copy link"): by its alias when it has a
+ * valid one (`https://matrix.to/#/#lattice:example.org`, which needs no
+ * routing), else by its id with up to three `via` servers.
+ *
+ * Returns: (transfer full) (nullable): the link, or %NULL for an id that
+ *   is not a room's
+ */
+gchar *
+lattice_permalink_for_room(
+	const gchar         *room_id,
+	const gchar         *alias,
+	const gchar * const *user_ids
+){
+	g_autofree gchar *escaped = NULL;
+	GString *out;
+
+	if (alias != NULL && alias[0] == '#' && strchr(alias, ':') != NULL && g_utf8_validate(alias, -1, NULL) &&
+	    strpbrk(alias, " /?\n\r\t") == NULL)
+	{
+		escaped = g_uri_escape_string(alias, "#:", FALSE);
+		return g_strdup_printf("https://matrix.to/#/%s", escaped);
 	}
+	if (room_id == NULL || room_id[0] != '!' || strchr(room_id, ':') == NULL || !g_utf8_validate(room_id, -1, NULL))
+		return NULL;
+	escaped = g_uri_escape_string(room_id, "!:", FALSE);
+	out = g_string_new("https://matrix.to/#/");
+	g_string_append(out, escaped);
+	append_via(out, room_id, user_ids);
 	return g_string_free(out, FALSE);
 }

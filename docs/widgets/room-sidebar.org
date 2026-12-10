@@ -1,0 +1,96 @@
+#+title: The room info sidebar
+#+description: The room info sidebar in lattice: header and badges, the Favourite switch, the entries (people, threads, pinned messages, files, extensions, search, copy link, polls, export, settings, leave), room widgets, keys, and the LatticeRoomSidebar model both frontends draw
+#+authors: Zach Podbielniak
+#+categories: lattice docs widgets sidebar rooms
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.36.0
+
+* Overview
+
+The room info sidebar sits beside a chat (GTK: the pane at the window's end; the terminal: a column on the right) and gathers everything about the room in one place:
+
+#+begin_example
+          ( avatar )
+          Lattice Dev
+  [ Encrypted ] [ New members don't see history ]
+          the room's topic (or "Add topic")
+  ─────────────────────────────────────────────
+  ☆ Favourite                              [on]
+  + Invite
+  ─────────────────────────────────────────────
+  People                                      12
+  Threads                                      3
+  Pinned messages                              2
+  Files
+  Extensions                                   1
+  ─────────────────────────────────────────────
+  Search messages
+  Copy link
+  Polls
+  Export chat
+  Settings
+  ─────────────────────────────────────────────
+  Leave room
+  ─────────────────────────────────────────────
+  Widgets: the room's sidebar widgets
+#+end_example
+
+Both frontends draw it from one model, =LatticeRoomSidebar=, so they show the same thing and make the same decisions.
+
+* The header
+
+| Part | Source |
+|------+--------|
+| avatar, name | the room (=LatticeRoom=), as the room list shows it |
+| topic | plain text; when there is none and you may set one, "Add topic" |
+| encryption badge | "Encrypted" or "Not encrypted" |
+| history badge | "New members don't see history", "Members see history from their invite", "Members see all history", "Anyone can read the history" |
+| who can join | "Public", "Invite only", "Ask to join", "Space members" |
+
+* Favourite
+
+The switch moves the room into Favourites (=m.favourite=) or back to People or Rooms, exactly like the room list's "Move to" menu (=lattice_app_set_room_group()=). It follows the room list once the change lands, so a change from another device shows too.
+
+* Entries
+
+| Entry | Key | Count | Usable when | Opens |
+|-------+-----+-------+-------------+-------|
+| Invite | =i= | | you are joined and may invite | a prompt for user ids |
+| People | =p= | joined members | always | the member list (a page) |
+| Threads | =t= | threads | always | the thread list, then a thread (a page) |
+| Pinned messages | =P= | pins | always | the pinned list (a page) |
+| Files | =f= | | always | the room's files (the =matrix.room-files= widget, a page) |
+| Extensions | =x= | sidebar widgets | always | the room's own =m.widget= links (=matrix.room-widgets=) and its sidebar widgets, with "Add widget" (a page) |
+| Search messages | =/= | | always | quick search in this room |
+| Copy link | =y= | | the room has an id | copies =https://matrix.to/#/...= (=lattice_permalink_for_room()=: the alias when there is one) |
+| Polls | =o= | | always | the room's polls (=matrix.room-polls=, a page) |
+| Export chat | =e= | | always | the export dialog |
+| Settings | =s= | | always | the room settings dialog |
+| Leave room | =L= | | you are joined | asks first, then leaves (drawn in the destructive colour) |
+
+Entries come in sections (0 to 3); frontends draw a separator between sections. Counts and sensitivity update by themselves (=notify::count=, =notify::sensitive=).
+
+Files, Polls and Extensions are widgets made for the room (=lattice_room_sidebar_create_page_widget()=), so both frontends draw them with their widget code and they refresh while the page is open only.
+
+* Widgets
+
+Under the entries the sidebar shows the room's widgets: those for every room, then the room's own (=lattice_room_sidebar_get_widgets()=, the dashboard's =lattice_dashboard_get_room_widgets()=). They refresh only while the sidebar is open. See [[file:dashboard.org][dashboard.org]] for adding them and how they are stored.
+
+* API
+
+| Function | Notes |
+|----------+-------|
+| =lattice_room_sidebar_new(app, room_id)= | transfer full; kept up to date while it lives (the room, the room list, the pins, the threads, the widgets; one update per idle) |
+| =_get_name()=, =_get_topic()=, =_get_avatar_mxc()=, =_get_alias()= | the header |
+| =_get_encrypted()=, =_get_encryption_label()=, =_get_history_label()=, =_get_join_label()=, =_get_direct()=, =_get_can_set_topic()= | badges |
+| =_get_favourite()= / =_set_favourite(favourite, error)= | the switch |
+| =_get_permalink()= | transfer full: the Copy link text |
+| =_get_entries()= / =_lookup_entry(kind)= | =LatticeRoomSidebarEntry=: =_get_kind()=, =_get_label()=, =_get_icon()= (symbolic), =_get_count()= (-1: none), =_get_sensitive()=, =_get_destructive()=, =_get_section()=, =_get_key()= |
+| =_get_widgets()= | the room's sidebar widgets |
+| =_create_page_widget(kind)= | transfer full: the Files, Polls or Extensions page's widget |
+| =::changed= | draw the header again |
+
+* Tests
+
+=tests/test-room-sidebar.c=: room links by alias and by id (via servers, each once, at most three), refused ids, the event link unchanged; on the demo the header, every entry once in non-decreasing sections, the counts (members, pins, threads, widgets), Leave, Copy link and Invite sensitivity, the Favourite switch both ways, page widgets only for their kinds; a room the app does not know (the id as the name, nothing that needs the room usable).
