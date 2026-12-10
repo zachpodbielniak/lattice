@@ -1370,9 +1370,10 @@ add_group(
 ){
 	GtkWidget *group = adw_preferences_group_new();
 
-	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), title);
+	/* plain text both (the summary names sessions and people) */
+	lattice_gtk_group_set_title_plain(group, title);
 	if (description != NULL)
-		adw_preferences_group_set_description(ADW_PREFERENCES_GROUP(group), description);
+		lattice_gtk_group_set_description_plain(group, description);
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(view->page), ADW_PREFERENCES_GROUP(group));
 	g_ptr_array_add(view->groups, group);
 	return group;

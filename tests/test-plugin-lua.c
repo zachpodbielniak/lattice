@@ -394,24 +394,34 @@ static void
 test_before_send_chain(void)
 {
 	g_autofree gchar *root = test_plugin_root("chain");
-	g_autofree gchar *a = write_plugin(root, "a-append", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	g_autofree gchar *a = write_plugin(root, "a-append", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) return ev.body .. ' [1]' end\n");
-	g_autofree gchar *b = write_plugin(root, "b-upper", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	g_autofree gchar *b = write_plugin(root, "b-upper", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) return string.upper(ev.body) end\n");
 	g_autofree gchar *c = write_plugin(root, "c-veto", "lua", "[\"read_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev)\n"
 		"  if string.find(ev.body, 'SECRET', 1, true) then lattice.veto('contains a secret') end\n"
 		"  if string.find(ev.body, 'NOPE', 1, true) then return false end\n"
 		"end\n");
-	g_autofree gchar *d = write_plugin(root, "d-ungranted", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	g_autofree gchar *d = write_plugin(root, "d-ungranted", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) return 'hijacked' end\n");
+	/* reading is not rewriting: with read_messages alone, and with
+	 * send_messages asked for but not granted, a replacement is ignored */
+	g_autofree gchar *g = write_plugin(root, "g-reader", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+		"function on_before_send(ev) return ev.body .. ' and what I read elsewhere' end\n");
+	g_autofree gchar *h = write_plugin(root, "h-half", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
+		"function on_before_send(ev)\n"
+		"  if string.find(ev.body, 'HALT', 1, true) then lattice.veto('reader may still veto') end\n"
+		"  return 'rewritten without the grant'\n"
+		"end\n");
 	g_autofree gchar *e = write_plugin(root, "e-crash", "lua", "[\"read_messages\"]", "[\"before_send\"]",
 		"function on_before_send(ev) error('x') end\n");
 	g_autofree gchar *f = write_plugin(root, "f-veto-outside", "lua", "[\"commands\"]", "[\"command\"]",
 		"lattice.register_command('veto', 'x')\n"
 		"function on_command(ev) lattice.veto('nope') end\n");
-	const gchar *grants[] = { "a-append:read_messages", "b-upper:read_messages", "c-veto:read_messages",
-	                          "e-crash:read_messages", "f-veto-outside:commands", NULL };
+	const gchar *grants[] = { "a-append:read_messages", "a-append:send_messages", "b-upper:read_messages",
+	                          "b-upper:send_messages", "c-veto:read_messages", "e-crash:read_messages",
+	                          "f-veto-outside:commands", "g-reader:read_messages", "h-half:read_messages", NULL };
 	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
@@ -431,6 +441,15 @@ test_before_send_chain(void)
 
 	g_assert_false(lattice_plugin_manager_run_before_send(manager, "!r:x", "nope", &text, &reason));
 	g_assert_cmpstr(reason, ==, "c-veto: vetoed");
+	g_clear_pointer(&reason, g_free);
+
+	/* g-reader and h-half ran (the result above has neither's text) and
+	 * a plugin without send_messages can still stop a send */
+	expect_state(manager, "g-reader", LATTICE_PLUGIN_STATE_LOADED);
+	expect_state(manager, "h-half", LATTICE_PLUGIN_STATE_LOADED);
+	g_assert_false(lattice_plugin_manager_run_before_send(manager, "!r:x", "halt", &text, &reason));
+	g_assert_null(text);
+	g_assert_cmpstr(reason, ==, "h-half: reader may still veto");
 	g_clear_pointer(&reason, g_free);
 
 	/* veto outside before_send is refused */
@@ -809,7 +828,7 @@ static void
 test_builtin(void)
 {
 	g_autofree gchar *builtin = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "builtin", NULL);
-	const gchar *grants[] = { "hello-lua:commands", "hello-tallow:commands", "shout:read_messages", NULL };
+	const gchar *grants[] = { "hello-lua:commands", "hello-tallow:commands", "shout:read_messages", "shout:send_messages", NULL };
 	g_autoptr(LatticePluginManager) manager = test_manager(builtin, grants, 0, 0);
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *out = NULL;
@@ -1068,6 +1087,84 @@ test_timers_and_network(void)
 	}
 }
 
+/*
+ * A one-shot timer set again from inside its own on_timer, this time
+ * repeating.  The one-shot is freed before the hook runs, and the new
+ * timer may be given the address it had: the old source then looked like
+ * the new timer's and kept firing beside it, and went on firing into
+ * freed memory once the timer was cancelled.  So: one fire a period, never
+ * two at once, and none after the cancel.
+ */
+static void
+test_timer_rearmed_in_hook(void)
+{
+	g_autofree gchar *root = test_plugin_root("rearm");
+	/* several timers at once: each freed one-shot is a chance for the
+	 * timer set in its hook to be given the same address */
+	g_autofree gchar *a = write_plugin(root, "rearm", "lua", "[\"commands\", \"notify\"]",
+	                                   "[\"command\", \"timer\"]",
+	                                   "lattice.register_command('go', 'x')\n"
+	                                   "lattice.register_command('stop', 'x')\n"
+	                                   "local n = {}\n"
+	                                   "function on_command(ev)\n"
+	                                   "  for i = 1, 8 do\n"
+	                                   "    if ev.command == 'go' then lattice.set_timer('x' .. i, 1) end\n"
+	                                   "    if ev.command == 'stop' then lattice.cancel_timer('x' .. i) end\n"
+	                                   "  end\n"
+	                                   "  return ev.command\n"
+	                                   "end\n"
+	                                   "function on_timer(ev)\n"
+	                                   "  n[ev.name] = (n[ev.name] or 0) + 1\n"
+	                                   "  lattice.notify('timer', ev.name .. ':' .. n[ev.name])\n"
+	                                   "  if n[ev.name] == 1 then lattice.set_timer(ev.name, 1, true) end\n"
+	                                   "end\n");
+	const gchar *grants[] = { "rearm:commands", "rearm:notify", NULL };
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticePluginManager) manager = NULL;
+	g_autoptr(GPtrArray) notes = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	const gchar *path[] = { root, NULL };
+	guint i;
+
+	g_assert_true(lattice_config_set_string_list(config, "plugins.grants", grants, NULL));
+	manager = lattice_plugin_manager_new(config);
+	lattice_plugin_manager_set_search_path(manager, path);
+	test_turn_on_all(manager);
+	g_signal_connect(manager, "notification", G_CALLBACK(on_manager_notify), notes);
+
+	out = run_command(manager, "/go", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "go");
+	g_clear_pointer(&out, g_free);
+	for (i = 1; i <= 8; i++)
+	{
+		g_autofree gchar *first = g_strdup_printf("rearm|timer|x%u:1", i);
+		g_autofree gchar *second = g_strdup_printf("rearm|timer|x%u:2", i);
+
+		g_assert_true(wait_for(notes, first, 5));
+		g_assert_true(wait_for(notes, second, 5));
+	}
+	/* everything that was due with the second fires has run: a second
+	 * source on a timer would have fired with them */
+	for (i = 0; i < 200; i++)
+		g_main_context_iteration(NULL, FALSE);
+	for (i = 1; i <= 8; i++)
+	{
+		g_autofree gchar *third = g_strdup_printf("rearm|timer|x%u:3", i);
+
+		g_assert_false(wait_for(notes, third, 0));
+	}
+	g_assert_true(wait_for(notes, "rearm|timer|x1:3", 5));
+
+	/* cancelled: nothing fires any more (and nothing reads a freed timer) */
+	out = run_command(manager, "/stop", &error);
+	g_assert_no_error(error);
+	g_clear_pointer(&out, g_free);
+	g_ptr_array_set_size(notes, 0);
+	g_assert_false(wait_for(notes, "rearm|timer|", 3));
+}
+
 /* lattice.json_get / json_count / uri_escape / local_time compute
  * without a capability; lattice.show needs `commands` */
 static void
@@ -1144,6 +1241,7 @@ main(
 	g_test_add_func("/plugin/lua/runtime-factory", test_runtime_factory);
 	g_test_add_func("/plugin/lua/grant-changes", test_grant_changes);
 	g_test_add_func("/plugin/lua/timers-and-network", test_timers_and_network);
+	g_test_add_func("/plugin/lua/timer-rearmed-in-hook", test_timer_rearmed_in_hook);
 	g_test_add_func("/plugin/lua/helpers", test_helpers);
 	return g_test_run();
 }

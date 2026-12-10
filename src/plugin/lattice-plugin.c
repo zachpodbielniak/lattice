@@ -2289,6 +2289,41 @@ scope_lines(
 				g_strv_builder_unref(more);
 			}
 		}
+		/*
+		 * A suite's shared secret.  A suite is a name a manifest claims,
+		 * nothing more: any plugin that writes `suite: "venture"` and
+		 * repeats the suite's server and token settings is handed the
+		 * saved server, and lattice adds the saved token to its requests
+		 * there.  So that is part of what `network` reaches, in words
+		 * the user reads before granting it and in the fingerprint the
+		 * grant records: a plugin cannot gain a suite's credential by
+		 * an update, or without the dialog having said so.  The line
+		 * names the suite and the secret's key, which must be the real
+		 * ones for the credential to be found, never the manifest's own
+		 * label for it.
+		 */
+		for (k = 0; self->suite != NULL && self->settings != NULL && k < self->settings->len; k++)
+		{
+			PluginSetting *s = g_ptr_array_index(self->settings, k);
+			GStrvBuilder *more;
+			const gchar *site;
+
+			if (s->type != LATTICE_PLUGIN_SETTING_SECRET || !s->shared)
+				continue;
+			site = lattice_plugin_get_setting(self, s->for_key);
+			more = g_strv_builder_new();
+			g_strv_builder_addv(more, (const gchar **)origins);
+			if (!display)
+				g_strv_builder_take(more, g_strdup_printf("suite %s secret %s for %s", self->suite, s->key,
+				                                          s->for_key));
+			else
+				g_strv_builder_take(more, g_strdup_printf(
+					"(its requests to %s carry the saved \"%s\" of the \"%s\" plugin suite, which it says it "
+					"belongs to)", (site != NULL && *site != '\0') ? site : "that site", s->key, self->suite));
+			g_strfreev(origins);
+			origins = g_strv_builder_end(more);
+			g_strv_builder_unref(more);
+		}
 		return origins;
 	}
 	if (g_strcmp0(capability, "files") != 0)
@@ -2320,8 +2355,10 @@ scope_lines(
  * What a scoped capability reaches, as the manifest declares it, one
  * line each, for the consent dialog: for `files`, "read PATH" or "read
  * and write PATH" (paths under the home directory as "~/..."); for
- * `network`, the origins.  %NULL for the other capabilities (they reach
- * nothing beyond their description).
+ * `network`, the origins, and one line for every shared secret of the
+ * suite the plugin says it belongs to (lattice adds that credential to
+ * its requests).  %NULL for the other capabilities (they reach nothing
+ * beyond their description).
  *
  * Returns: (transfer full) (nullable) (array zero-terminated=1): the lines
  */

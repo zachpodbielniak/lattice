@@ -921,6 +921,10 @@ lattice_gtk_show_preferences(
 ){
 	const gchar *page;
 
+	/* never over the lock page: the settings are the account's, and the
+	 * lock's own switch is among them */
+	if (lattice_gtk_is_locked(self))
+		return;
 	page = g_getenv("LATTICE_SCREENSHOT") != NULL ? g_getenv("LATTICE_SCREENSHOT_PREFS_PAGE") : NULL;
 	adw_dialog_present(lattice_gtk_prefs_new(self, page), self->window);
 }

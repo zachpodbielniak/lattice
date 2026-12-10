@@ -3,8 +3,9 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# before_send carries what you typed, so it needs read_messages: turn it
-# on in Preferences > Plugins (or /plugins) and accept that.
+# before_send carries what you typed, so it needs read_messages; changing
+# what is sent is sending as you, so it needs send_messages too: turn it
+# on in Preferences > Plugins (or /plugins) and accept both.
 id: "shout"
 name: "Shout"
 version: "1.0.0"
@@ -13,5 +14,6 @@ runtime: "lua"
 entry: "main.lua"
 capabilities:
   - "read_messages"
+  - "send_messages"
 hooks:
   - "before_send"

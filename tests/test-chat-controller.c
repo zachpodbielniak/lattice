@@ -595,7 +595,7 @@ test_plugin_chain(void)
 	g_autofree gchar *feedback = NULL;
 	g_autoptr(LatticeComposerCompletion) completion = lattice_composer_completion_new();
 	g_autoptr(GListModel) items = NULL;
-	const gchar *grants[] = { "tag:read_messages", "guard:read_messages", "echo:commands", NULL };
+	const gchar *grants[] = { "tag:read_messages", "tag:send_messages", "guard:read_messages", "echo:commands", NULL };
 	Fixture f = { 0 };
 
 	if (!lattice_plugin_runtime_is_supported("lua"))
@@ -604,7 +604,7 @@ test_plugin_chain(void)
 		return;
 	}
 	root = test_plugin_root("controller");
-	a = write_plugin(root, "tag", "lua", "[\"read_messages\"]", "[\"before_send\"]",
+	a = write_plugin(root, "tag", "lua", "[\"read_messages\", \"send_messages\"]", "[\"before_send\"]",
 	                 "function on_before_send(ev) return ev.body .. ' #lattice' end\n");
 	b = write_plugin(root, "guard", "lua", "[\"read_messages\"]", "[\"before_send\"]",
 	                 "function on_before_send(ev)\n"

@@ -320,6 +320,18 @@ lattice_gtk_toast(
 );
 
 void
+lattice_gtk_group_set_title_plain(
+	GtkWidget   *group,
+	const gchar *text
+);
+
+void
+lattice_gtk_group_set_description_plain(
+	GtkWidget   *group,
+	const gchar *text
+);
+
+void
 lattice_gtk_show_preferences(
 	LatticeGtkBackend *self
 );
@@ -510,6 +522,11 @@ lattice_gtk_voice_composer_button(
 );
 
 /* lattice-gtk-lock.c: the app lock */
+gboolean
+lattice_gtk_is_locked(
+	LatticeGtkBackend *self
+);
+
 GtkWidget *
 lattice_gtk_lock_wrap(
 	LatticeGtkBackend *self,

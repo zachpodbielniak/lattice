@@ -2294,7 +2294,7 @@ lattice_plugin_capability_describe(
 	if (g_strcmp0(capability, "read_messages") == 0)
 		return "Read the messages you receive and send (decrypted)";
 	if (g_strcmp0(capability, "send_messages") == 0)
-		return "Send messages as you";
+		return "Send messages as you, and change the ones you send";
 	if (g_strcmp0(capability, "notify") == 0)
 		return "Show notifications";
 	if (g_strcmp0(capability, "storage") == 0)
@@ -2781,9 +2781,11 @@ lattice_plugin_manager_dispatch(
  *
  * Runs the `before_send` chain: each loaded plugin with the hook and
  * `read_messages`, in load order, sees the text as the previous one left
- * it and may return replacement text.  Any veto (lattice.veto(), or
- * `return false` in Lua) stops the chain and the send.  A failing plugin
- * is isolated and skipped; the chain continues.
+ * it.  Any veto (lattice.veto(), or `return false` in Lua) stops the
+ * chain and the send.  Replacement text is taken only from a plugin that
+ * also holds `send_messages` (rewriting what the user sends is sending
+ * as them); from any other it is ignored.  A failing plugin is isolated
+ * and skipped; the chain continues.
  *
  * Returns: %TRUE if the message may be sent (as @out_text)
  */
@@ -2848,8 +2850,17 @@ lattice_plugin_manager_run_before_send(
 				                               reason != NULL && *reason != '\0' ? reason : "vetoed");
 			return FALSE;
 		}
-		/* a replacement must be sendable text; anything else is ignored */
-		if (replacement != NULL && *replacement != '\0' && strlen(replacement) <= LATTICE_PLUGIN_TEXT_MAX)
+		/*
+		 * A replacement changes what leaves as the user: that is sending
+		 * as them, not reading, so it counts only from a plugin that
+		 * also holds `send_messages`.  With `read_messages` alone the
+		 * plugin sees the text and may veto it, and whatever it returns
+		 * is ignored: "Read" in the consent dialog must not mean a
+		 * plugin can put words (or the messages it read elsewhere) into
+		 * what the user sends.  It must be sendable text too.
+		 */
+		if (replacement != NULL && *replacement != '\0' && strlen(replacement) <= LATTICE_PLUGIN_TEXT_MAX &&
+		    lattice_plugin_has_capability(plugin, "send_messages"))
 		{
 			g_free(current);
 			current = g_strdup(replacement);
@@ -3244,6 +3255,7 @@ on_timer_fired(
 	LatticePluginManager *self = t->manager;
 	g_autofree gchar *key = g_strdup_printf("%s\n%s", t->plugin, t->name);
 	g_autofree gchar *plugin = g_strdup(t->plugin);
+	gboolean repeat = t->repeat;
 	GVariantDict dict;
 
 	/* a plugin call runs (re-entrancy): try again in a second */
@@ -3251,14 +3263,27 @@ on_timer_fired(
 		return G_SOURCE_CONTINUE;
 	g_variant_dict_init(&dict, NULL);
 	g_variant_dict_insert(&dict, "name", "s", t->name);
-	if (!t->repeat)
+	if (!repeat)
 	{
 		/* one-shot: gone before the call, which may set it again */
 		t->source = 0;
 		g_hash_table_remove(self->timers, key);
 	}
+	/*
+	 * @t is not read past this line.  The one-shot above is already
+	 * freed, and the hook may cancel or replace a repeating timer, which
+	 * frees it too.  A timer the plugin sets inside the hook can be given
+	 * the very address the old one had, so comparing the table's entry
+	 * with @t proves nothing: it once kept this source alive beside the
+	 * new timer's own, and that second source outlived the timer it
+	 * pointed at.
+	 */
 	(void)deliver(self, plugin, LATTICE_PLUGIN_HOOK_TIMER, g_variant_dict_end(&dict));
-	return (g_hash_table_lookup(self->timers, key) == t && t->repeat) ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+	/* a one-shot never fires again; a repeating one until its timer was
+	 * freed, which removes (destroys) this very source */
+	if (!repeat)
+		return G_SOURCE_REMOVE;
+	return g_source_is_destroyed(g_main_current_source()) ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
 }
 
 /*

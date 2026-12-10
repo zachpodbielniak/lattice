@@ -46,6 +46,18 @@ lattice_net_format_origin(
 	guint        port
 );
 
+gchar *
+lattice_net_new_private_host(
+	GError **error
+);
+
+gboolean
+lattice_net_host_is_name(
+	const gchar *host,
+	const gchar *name,
+	guint        port
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_NET_H */

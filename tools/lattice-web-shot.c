@@ -37,11 +37,32 @@ static GOptionEntry entries[] = {
 	{ NULL, 0, 0, G_OPTION_ARG_NONE, NULL, NULL, NULL }
 };
 
+/*
+ * url_is_local:
+ *
+ * Whether @url is plain http on this computer: the loopback address, or a
+ * name under .localhost (the web frontend serves under a private one of
+ * those, new at every start).
+ */
+static gboolean
+url_is_local(
+	const gchar *url
+){
+	g_autoptr(GUri) uri = NULL;
+	const gchar *host;
+
+	uri = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "http") != 0)
+		return FALSE;
+	host = g_uri_get_host(uri);
+	return host != NULL && (strcmp(host, "127.0.0.1") == 0 || g_str_has_suffix(host, ".localhost"));
+}
+
 static const gchar description[] =
 	"The page to load is read from $LATTICE_WEB_SHOT_URL (it may hold a token).\n"
 	"\n"
 	"Examples (always on a private display):\n"
-	"  LATTICE_WEB_SHOT_URL='http://127.0.0.1:8765/login?token=...' \\\n"
+	"  LATTICE_WEB_SHOT_URL='http://NAME.localhost:8765/login?token=...' \\\n"
 	"      tools/lattice-headless.sh build/release/lattice-web-shot -o web.png\n"
 	"  tools/lattice-headless.sh env LATTICE_WEB_SHOT_URL=\"$url\" \\\n"
 	"      build/release/lattice-web-shot -W 1440 -H 900 -o web-wide.png\n";
@@ -152,9 +173,10 @@ main(
 		return EXIT_SUCCESS;
 	}
 	url = g_getenv("LATTICE_WEB_SHOT_URL");
-	if (opt_output == NULL || url == NULL || !g_str_has_prefix(url, "http://127.0.0.1:"))
+	if (opt_output == NULL || url == NULL || !url_is_local(url))
 	{
-		g_printerr("lattice-web-shot: needs -o PATH and $LATTICE_WEB_SHOT_URL on http://127.0.0.1\n");
+		g_printerr("lattice-web-shot: needs -o PATH and $LATTICE_WEB_SHOT_URL on this computer "
+		           "(the link lattice printed: http://NAME.localhost:PORT/...)\n");
 		return EXIT_FAILURE;
 	}
 	gtk_init();

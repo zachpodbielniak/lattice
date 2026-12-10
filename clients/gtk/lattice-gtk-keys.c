@@ -367,6 +367,10 @@ lattice_gtk_keys_feed_name(
 
 	if (key == NULL || self->minibuffer == NULL)
 		return FALSE;
+	/* locked: no key reaches the prompt or the keymap (the lock page's
+	 * entry gets its keys from GTK, not from here) */
+	if (lattice_gtk_is_locked(self))
+		return FALSE;
 	if (lattice_minibuffer_get_state(self->minibuffer) == LATTICE_MINIBUFFER_PROMPT)
 	{
 		if (strcmp(key, "C-y") == 0)

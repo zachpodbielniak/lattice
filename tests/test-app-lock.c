@@ -11,8 +11,8 @@
  *   - /app-lock/idle: without anything to unlock with the lock never
  *     engages; with a PIN in the (memory) secret store it engages after
  *     security.app_lock_timeout idle minutes, not before; activity moves
- *     the deadline; while locked activity changes nothing; turning the
- *     option off opens it
+ *     the deadline; while locked activity changes nothing, and turning
+ *     the option off does not open it (only the PIN does)
  *   - /app-lock/unlock: a wrong PIN is DENIED, the right one opens it;
  *     after three wrong tries the next attempt must wait; the PIN
  *     itself is in no file lattice wrote
@@ -287,10 +287,30 @@ test_idle(void)
 	g_assert_false(lattice_app_lock_get_locked(lock));
 	g_assert_cmpuint(notifies, ==, 2);
 
-	/* the option off: never locks, and turning it off opens a closed lock */
+	/*
+	 * The option off never opens a closed lock: it is a preference anyone
+	 * at the window can flip (GTK once opened Preferences over the lock
+	 * page), so the lock stays closed, through a timeout change and the
+	 * option coming back too, until the PIN is given.
+	 */
 	g_assert_true(lattice_app_lock_lock(lock, &error));
+	notifies = 0;
 	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", FALSE, &error));
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_true(lattice_config_set_int(f.config, "security.app_lock_timeout", 1440, &error));
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", TRUE, &error));
+	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", FALSE, &error));
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_cmpuint(notifies, ==, 0);
+	g_assert_false(unlock(lock, "0000", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_true(unlock(lock, "2468", &error));
+	g_assert_no_error(error);
 	g_assert_false(lattice_app_lock_get_locked(lock));
+	/* off and open: it never locks by itself */
 	g_assert_false(lattice_app_lock_check_idle(lock, g_get_monotonic_time() + 100 * timeout_us));
 
 	/* a new PIN replaces the old one; none while locked */

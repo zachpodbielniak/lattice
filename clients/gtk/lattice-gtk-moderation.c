@@ -820,6 +820,8 @@ lattice_gtk_moderation_page_new(
 	adw_preferences_group_set_title(ADW_PREFERENCES_GROUP(group), "Room version");
 	row = adw_action_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Current version");
+	/* the version is the room creator's string: text, never markup */
+	adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), version != NULL ? version : "unknown");
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 	m->version = adw_entry_row_new();

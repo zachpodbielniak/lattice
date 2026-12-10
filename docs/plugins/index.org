@@ -60,7 +60,7 @@ lattice --list-plugins
 |--------+---------+----------+------|
 | =hello-lua= | Lua | =commands= | =/hello [name]= greets |
 | =hello-tallow= | Tallow | =commands= | =/hello-tallow [name]=, the same in Tallow |
-| =shout= | Lua | =read_messages= | =!shout text= is sent as =TEXT= (a =before_send= hook) |
+| =shout= | Lua | =read_messages=, =send_messages= | =!shout text= is sent as =TEXT= (a =before_send= hook that rewrites, hence both) |
 | =reminder= | Lua | =commands=, =notify=, =storage=, =widgets= | =/remind 10m stretch=: a notification later (timers); the "Upcoming reminders" widget, live |
 | =org-capture= | Lua | =commands=, =files= (write =~/Documents/notes/00_inbox=), =notify= | =/capture text= appends a =* TODO= heading to =lattice.org= in your org inbox |
 | =glab-issue= | Lua | =commands=, =network= (the GitLab host you set), =notify=, =widgets= | =/glab group/project#12=: a GitLab issue (gitlab.com or your own); widgets: a public project's issues, merge requests, pipelines |
@@ -231,6 +231,8 @@ A text setting with =origin: true= names a site: its value must be =https://host
 
 A plugin with =suite: NAME= may mark settings =shared: true=: they are kept once, as =NAME:key=value= in =plugins.settings=, and every plugin of the suite reads the same value (=lattice_plugin_get_setting_shared()=, =lattice_plugin_get_suite()=). Setting one on any of them sets it for all (=lattice_plugin_manager_set_setting()=). A suite name lives beside plugin ids in =plugins.settings=: no plugin should be named like a suite.
 
+A suite is only a name a manifest claims: lattice cannot tell a suite's own plugins from one that writes the same =suite:= and repeats its settings. Such a plugin is handed the shared values, and a shared secret would go with its requests to the suite's site. So every shared secret is part of what =network= reaches: the consent dialog (and =lattice --list-plugins=, =lattice_plugin_get_capability_scope()=) adds a line under the sites, "its requests to SITE carry the saved "KEY" of the "NAME" plugin suite, which it says it belongs to", in the suite's and the key's own names (never the manifest's label), and the grant's fingerprint covers it (=lattice_plugin_get_capability_digest()=). A plugin that joins a suite in an update loses =network= until that line has been approved; one whose consent shows a suite you did not expect should not be turned on (=/plugin/permissions/suite-claim=).
+
 ** Secret settings (credentials)
 
 A =secret= setting holds a credential, such as an API token, that a plugin's requests need but the plugin must never read:
@@ -247,7 +249,7 @@ Deny by default. A plugin holds a capability only when its manifest requests it 
 | Capability | Allows |
 |------------+--------|
 | =read_messages= | receive message bodies: the =message_received= and =before_send= hooks are only delivered with it |
-| =send_messages= | =lattice.send_message()=: send as the user (at most 5 messages per call) |
+| =send_messages= | =lattice.send_message()=: send as the user (at most 5 messages per call); and, with =read_messages=, replace the text in =before_send= (changing what the user sends is sending as them) |
 | =notify= | =lattice.notify()=: a notification, subject to =notifications.*= |
 | =storage= | =lattice.storage_get/set/delete()=: a private key-value store |
 | =commands= | =lattice.register_command()= and the =command= hook |
@@ -314,7 +316,7 @@ A plugin declares the hooks it handles in its manifest and defines one function 
 | Hook | Function | Called when | Needs | Return |
 |------+----------+-------------+-------+--------|
 | =message_received= | =on_message_received(ev)= | a message is added to a timeline (=lattice_plugin_manager_dispatch()=) | =read_messages= | ignored |
-| =before_send= | =on_before_send(ev)= | the user sends from the composer (=lattice_plugin_manager_run_before_send()=) | =read_messages= | replacement text; Lua =false= (or =lattice.veto()=) vetoes |
+| =before_send= | =on_before_send(ev)= | the user sends from the composer (=lattice_plugin_manager_run_before_send()=) | =read_messages= (a replacement counts only with =send_messages= too) | replacement text; Lua =false= (or =lattice.veto()=) vetoes |
 | =command= | =on_command(ev)= | the user typed a =/command= the plugin registered (=lattice_plugin_manager_run_command()=) | =commands= | text shown to the user (never sent) |
 | =room_opened= | =on_room_opened(ev)= | a frontend opened a room | none | ignored |
 | =timer= | =on_timer(ev)= | a timer the plugin set fires (or the host dispatches one) | none | ignored |
@@ -330,7 +332,7 @@ The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's nam
 
 ** before_send chain
 
-=lattice_plugin_manager_run_before_send(manager, room_id, text, &out_text, &veto_reason)= calls every loaded plugin with the hook and =read_messages=, in load order. Each sees the text as the previous one left it; a returned non-empty string (at most 64 KiB) replaces it. The first veto stops the chain and the send (=FALSE=, =veto_reason= is =plugin-id: reason=). A plugin that fails is isolated and skipped; the chain continues.
+=lattice_plugin_manager_run_before_send(manager, room_id, text, &out_text, &veto_reason)= calls every loaded plugin with the hook and =read_messages=, in load order. Each sees the text as the previous one left it; a returned non-empty string (at most 64 KiB) replaces it when the plugin also holds =send_messages=, and is ignored otherwise: with =read_messages= alone a plugin can read and veto, never change what leaves as the user (=/plugin/lua/before-send-chain=). The first veto stops the chain and the send (=FALSE=, =veto_reason= is =plugin-id: reason=). A plugin that fails is isolated and skipped; the chain continues.
 
 ** Commands
 

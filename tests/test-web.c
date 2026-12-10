@@ -349,6 +349,8 @@ test_session_cookie(void)
 	g_assert_nonnull(strstr(set_cookie, "HttpOnly"));
 	g_assert_nonnull(strstr(set_cookie, "SameSite=Strict"));
 	g_assert_nonnull(strstr(set_cookie, "Path=/"));
+	/* host-only (no Domain): it belongs to this run's private name alone */
+	g_assert_null(strstr(set_cookie, "Domain"));
 	g_assert_null(strstr(set_cookie, server.token));
 	ensure_session();
 	page = request("GET", "/", NULL, TRUE, NULL);
@@ -440,7 +442,9 @@ test_host_check(void)
 		"evil.example", "evil.example:80", "attacker.example:0", "127.0.0.1", "127.0.0.1:1",
 		"localhost.evil.example", "127.0.0.1.nip.io", "user@127.0.0.1", "0x7f000001", NULL
 	};
+	static const gchar *const shared[] = { "127.0.0.1", "localhost", "[::1]", "127.0.0.2", NULL };
 	g_autofree gchar *right = NULL;
+	g_autofree gchar *login = NULL;
 	guint i;
 
 	REQUIRE_SERVER();
@@ -454,8 +458,40 @@ test_host_check(void)
 		g_assert_true(r->status == 421 || r->status == 400);
 		g_assert_null(strstr(r->body, "Weekend"));
 	}
-	/* localhost with the right port is this listener */
-	right = g_strdup_printf("localhost:%s", strrchr(server.origin, ':') + 1);
+	/*
+	 * The listener answers to this run's private name only.  The loopback
+	 * address and `localhost`, right port and all, are refused, and the
+	 * token buys no session there: a cookie for 127.0.0.1 or localhost is
+	 * sent to every other port of the computer (cookies and SameSite know
+	 * no port), where another user's listener would read it off a link
+	 * followed from a message.
+	 */
+	g_assert_true(g_str_has_prefix(server.origin, "http://"));
+	g_assert_nonnull(strstr(server.origin, ".localhost:"));
+	g_assert_null(strstr(server.origin, "127.0.0.1"));
+	g_assert_cmpuint(strcspn(server.origin + strlen("http://"), "."), ==, 32);
+	login = g_strconcat("/login?token=", server.token, NULL);
+	for (i = 0; shared[i] != NULL; i++)
+	{
+		const gchar *headers[] = { "Host", NULL, NULL };
+		g_autoptr(Reply) rooms = NULL;
+		g_autoptr(Reply) in = NULL;
+
+		g_free(right);
+		right = g_strdup_printf("%s:%s", shared[i], strrchr(server.origin, ':') + 1);
+		headers[1] = right;
+		rooms = request("GET", "/rooms", NULL, TRUE, headers);
+		g_assert_cmpuint(rooms->status, ==, 421);
+		g_assert_null(strstr(rooms->body, "Weekend"));
+		in = request("GET", login, NULL, FALSE, headers);
+		g_assert_cmpuint(in->status, ==, 421);
+		g_assert_null(soup_message_headers_get_one(in->headers, "Set-Cookie"));
+		/* the refusal does not give the name away */
+		g_assert_null(strstr(in->body, ".localhost"));
+	}
+	/* the name itself, in any case, is this listener */
+	g_free(right);
+	right = g_ascii_strup(server.origin + strlen("http://"), -1);
 	{
 		const gchar *headers[] = { "Host", right, NULL };
 		g_autoptr(Reply) r = request("GET", "/rooms", NULL, TRUE, headers);

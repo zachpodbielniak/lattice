@@ -331,9 +331,14 @@ on_config_changed(
 	self = LATTICE_APP_LOCK(user_data);
 	if (g_strcmp0(key, "security.app_lock") == 0)
 	{
-		/* turning the lock off also opens it */
-		if (!config_enabled(self) && self->locked)
-			set_locked(self, FALSE);
+		/*
+		 * Turning the option off stops the lock from engaging again; it
+		 * does not open one that is closed.  The option is an ordinary
+		 * preference, written without a confirmation, so opening here
+		 * would let whoever sits at a locked window open it without the
+		 * PIN: the lock stays closed until lattice_app_lock_unlock_async()
+		 * is given the secret.
+		 */
 		self->last_activity = g_get_monotonic_time();
 		if (config_enabled(self) && !self->secret_known)
 			lookup_secret(self);

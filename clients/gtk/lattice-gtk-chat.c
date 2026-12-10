@@ -904,6 +904,7 @@ lattice_gtk_chat_update_welcome(
 	LatticeTheme *theme;
 	g_autofree gchar *desc = NULL;
 	g_autofree gchar *label = NULL;
+	g_autofree gchar *escaped = NULL;
 
 	if (chat == NULL || chat->welcome == NULL || !ADW_IS_STATUS_PAGE(chat->welcome) || chat->welcome_actions == NULL)
 		return;
@@ -920,7 +921,10 @@ lattice_gtk_chat_update_welcome(
 	else
 		desc = g_strdup_printf("End-to-end encrypted Matrix chat.\nTheme: %s \xc2\xb7 lattice %s",
 		                       lattice_theme_get_label(theme), lattice_get_version());
-	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), desc);
+	/* a status page's description is markup: the account's label (its
+	 * display name, as the homeserver gives it) and a theme's label are text */
+	escaped = g_markup_escape_text(desc, -1);
+	adw_status_page_set_description(ADW_STATUS_PAGE(chat->welcome), escaped);
 	gtk_widget_set_visible(chat->welcome_actions, !lattice_app_get_demo(chat->backend->app) && account == NULL);
 	/* with an account (or the demo), the dashboard where this pane holds it */
 	if (chat->home_stack != NULL)

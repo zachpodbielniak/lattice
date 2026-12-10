@@ -35,7 +35,8 @@
 	"[[shell:rm -rf ~][click me]] [[elisp:(kill-emacs)]] src_sh{id} {{{macro}}} <<target>>\n" \
 	"<script>alert(1)</script> \x01\x1b[31mred\x7f"
 
-#define HOSTILE_NAME "Mallory\n* Fake heading [[elisp:(kill-emacs)][x]] \"><script>alert(2)</script>"
+#define HOSTILE_NAME "Mallory\n* Fake heading [[elisp:(kill-emacs)][x]] \"><script>alert(2)</script>" \
+	" <elisp:(kill-emacs)> <shell:rm -rf ~> shell:reboot ELISP:(x)"
 
 #define HOSTILE_HTML \
 	"<p onclick=\"evil()\">hi</p><script>alert(3)</script><img src=\"https://evil.example/pixel.png\">" \
@@ -286,6 +287,30 @@ test_org(void)
 	}
 	g_assert_nonnull(strstr(text, "** "));
 	g_assert_nonnull(strstr(text, "Mallory * Fake heading [\xe2\x80\x8b[elisp"));
+	/* nor the links that need no brackets: an angle link, a plain shell:
+	 * or elisp: link (org would run them when followed) */
+	{
+		g_auto(GStrv) lines = g_strsplit(text, "\n", -1);
+		gboolean seen = FALSE;
+		guint i;
+
+		for (i = 0; lines[i] != NULL; i++)
+		{
+			g_autofree gchar *lower = NULL;
+
+			if (!g_str_has_prefix(lines[i], "** ") && !g_str_has_prefix(lines[i], ":"))
+				continue;
+			lower = g_ascii_strdown(lines[i], -1);
+			g_assert_null(strstr(lower, "shell:"));
+			g_assert_null(strstr(lower, "elisp:"));
+			g_assert_null(strstr(lower, "<elisp"));
+			g_assert_null(strstr(lower, "<shell"));
+			if (strstr(lines[i], "<\xe2\x80\x8b" "elisp\xe2\x80\x8b:(kill-emacs)>") != NULL &&
+			    strstr(lines[i], " shell\xe2\x80\x8b:reboot") != NULL)
+				seen = TRUE;
+		}
+		g_assert_true(seen);
+	}
 	/* nor can an event id end the property drawer */
 	g_assert_null(strstr(text, "\n:END:\n:END:"));
 	/* no file: link without media, the mxc address verbatim instead */

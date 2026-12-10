@@ -316,6 +316,8 @@ Pure parsing (=GInetAddress=); nothing resolves a name or opens a socket. Used b
 | =lattice_net_address_is_wildcard(address)= | =0.0.0.0= or =::= |
 | =lattice_net_host_is_allowed(host, listen_address, port)= | whether a request's =Host= names the listener: exactly =host:port= or =[v6]:port= (decimal port, no leading zero, no userinfo, path, spaces or control characters, at most =LATTICE_NET_MAX_HOST= bytes); the host an IP literal or =localhost=, never another name (DNS rebinding); a loopback listener accepts loopback literals and =localhost=, one on a specific address that address only, a wildcard listener any literal |
 | =lattice_net_format_origin(address, port)= | transfer full: =http://127.0.0.1:8765=, =http://[::1]:8765=; a wildcard is shown as its family's loopback address |
+| =lattice_net_new_private_host(error)= | transfer full: a host name only this run knows, 32 hexadecimal digits from the kernel under =.localhost=; what a loopback listener reached by a browser serves under, so its cookies are no other port's |
+| =lattice_net_host_is_name(host, name, port)= | whether a request's =Host= is exactly that name (ASCII case ignored) with exactly that port; addresses, =localhost= and every other name are refused |
 
 * lattice-editor.h — the external editor
 

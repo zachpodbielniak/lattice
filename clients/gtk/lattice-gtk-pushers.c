@@ -95,6 +95,8 @@ on_listed(
 	{
 		GtkWidget *row = adw_action_row_new();
 
+		/* the subtitle is the homeserver's error text: never markup */
+		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);
 		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), pushers == NULL ? "Could not list the pushers"
 		                                                                       : "No push gateways");
 		if (error != NULL)
