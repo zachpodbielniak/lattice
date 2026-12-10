@@ -19,11 +19,12 @@ FORCE:
 $(BUILD_FLAGS_STAMP): FORCE
 	@mkdir -p $(OUTDIR)
 	@printf '%s\n' "CC=$(CC)" "LIB_CFLAGS=$(LIB_CFLAGS)" "CLIENT=$(CLIENT_ALL_CFLAGS)" \
-		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" > $@.tmp
+		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" "AI=$(AI)" > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
-$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO)
+$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) \
+                    $(if $(filter 1,$(AI)),$(AI_GLIB_LIB))
 	$(CC) $(LIB_CFLAGS) -MMD -MP -c $< -o $@
 
 # Client objects: the public <lattice.h> and a toolkit, nothing else.

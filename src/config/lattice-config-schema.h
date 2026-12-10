@@ -54,6 +54,10 @@ lattice_config_type_get_type(void) G_GNUC_CONST;
  * @LATTICE_CONFIG_FLAG_RESTART: takes effect after a restart
  * @LATTICE_CONFIG_FLAG_SECURITY: weakens a security default when changed;
  *   the UI asks for confirmation
+ * @LATTICE_CONFIG_FLAG_DYNAMIC: the choices are known only at run time
+ *   (the models a provider has, the effort levels a model takes); the UI
+ *   offers them in a drop-down filled by lattice_ai_list_choices_async(),
+ *   never as free text
  *
  * Per-option flags.
  */
@@ -62,7 +66,8 @@ typedef enum /*< flags >*/
 	LATTICE_CONFIG_FLAG_NONE      = 0,
 	LATTICE_CONFIG_FLAG_COMMENTED = 1 << 0,
 	LATTICE_CONFIG_FLAG_RESTART   = 1 << 1,
-	LATTICE_CONFIG_FLAG_SECURITY  = 1 << 2
+	LATTICE_CONFIG_FLAG_SECURITY  = 1 << 2,
+	LATTICE_CONFIG_FLAG_DYNAMIC   = 1 << 3
 } LatticeConfigFlags;
 
 GType
