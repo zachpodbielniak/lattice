@@ -34,8 +34,10 @@
 #include "lattice.h"
 #include "plugin/lattice-plugin-private.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <json-glib/json-glib.h>
 
 #ifdef LATTICE_HAVE_LUA
 #include <lua.h>
@@ -718,6 +720,412 @@ open_sandbox(
 	lua_pop(L, 2);
 }
 
+/* ── JSON in and out (widgets, feeds) ────────────────────────────────── */
+
+/* the deepest table lattice.widget_update() or json_decode() handles */
+#define LUA_JSON_DEPTH (16)
+
+/* the largest text lattice.json_decode() reads */
+#define LUA_JSON_MAX (256 * 1024)
+
+/* appends @s as a JSON string; FALSE when it is not UTF-8 */
+static gboolean
+json_string_append(
+	GString     *out,
+	const gchar *s,
+	gsize        len
+){
+	gsize i;
+
+	if (!g_utf8_validate(s, (gssize)len, NULL))
+		return FALSE;
+	g_string_append_c(out, '"');
+	for (i = 0; i < len; i++)
+	{
+		guchar c = (guchar)s[i];
+
+		if (c == '"' || c == '\\')
+		{
+			g_string_append_c(out, '\\');
+			g_string_append_c(out, (gchar)c);
+		}
+		else if (c < 0x20)
+			g_string_append_printf(out, "\\u%04x", c);
+		else
+			g_string_append_c(out, (gchar)c);
+	}
+	g_string_append_c(out, '"');
+	return TRUE;
+}
+
+/*
+ * lua_to_json:
+ *
+ * The Lua value at @index as JSON into @out: nil null, booleans, finite
+ * numbers (NaN and infinities null), UTF-8 strings, tables as arrays
+ * (keys exactly 1..n) or objects (string keys only).  Functions, userdata
+ * and threads, a non-string key, nesting past LUA_JSON_DEPTH or output
+ * past LATTICE_WIDGET_DATA_JSON_MAX set @problem and return FALSE.
+ * Raises nothing (no allocation through Lua).
+ */
+static gboolean
+lua_to_json(
+	lua_State    *L,
+	int           index,
+	guint         depth,
+	GString      *out,
+	const gchar **problem
+){
+	if (out->len > LATTICE_WIDGET_DATA_JSON_MAX)
+	{
+		*problem = "the data is too large";
+		return FALSE;
+	}
+	switch (lua_type(L, index))
+	{
+	case LUA_TNIL:
+		g_string_append(out, "null");
+		return TRUE;
+	case LUA_TBOOLEAN:
+		g_string_append(out, lua_toboolean(L, index) ? "true" : "false");
+		return TRUE;
+	case LUA_TNUMBER:
+	{
+		gdouble d = lua_tonumber(L, index);
+		gchar buffer[G_ASCII_DTOSTR_BUF_SIZE];
+
+		if (!isfinite(d))
+			g_string_append(out, "null");
+		else if (d == (gdouble)(gint64)d && d > -9007199254740992.0 && d < 9007199254740992.0)
+			g_string_append_printf(out, "%" G_GINT64_FORMAT, (gint64)d);
+		else
+			g_string_append(out, g_ascii_dtostr(buffer, sizeof(buffer), d));
+		return TRUE;
+	}
+	case LUA_TSTRING:
+	{
+		size_t len;
+		const char *str = lua_tolstring(L, index, &len);
+
+		if (!json_string_append(out, str, len))
+		{
+			*problem = "a string is not UTF-8";
+			return FALSE;
+		}
+		return TRUE;
+	}
+	case LUA_TTABLE:
+	{
+		size_t n;
+		guint count = 0;
+		gboolean array = TRUE;
+		gboolean first = TRUE;
+
+		if (depth >= LUA_JSON_DEPTH || !lua_checkstack(L, 4))
+		{
+			*problem = "the data is nested too deep";
+			return FALSE;
+		}
+		if (index < 0)
+			index = lua_gettop(L) + index + 1;
+		/* an array when the keys are exactly 1..n */
+		n = lua_objlen(L, index);
+		lua_pushnil(L);
+		while (lua_next(L, index) != 0)
+		{
+			count++;
+			if (lua_type(L, -2) != LUA_TNUMBER)
+				array = FALSE;
+			lua_pop(L, 1);
+		}
+		array = array && count == n;
+		if (array)
+		{
+			size_t i;
+
+			g_string_append_c(out, '[');
+			for (i = 1; i <= n; i++)
+			{
+				gboolean ok;
+
+				if (i > 1)
+					g_string_append_c(out, ',');
+				lua_rawgeti(L, index, (int)i);
+				ok = lua_to_json(L, -1, depth + 1, out, problem);
+				lua_pop(L, 1);
+				if (!ok)
+					return FALSE;
+			}
+			g_string_append_c(out, ']');
+			return TRUE;
+		}
+		g_string_append_c(out, '{');
+		lua_pushnil(L);
+		while (lua_next(L, index) != 0)
+		{
+			size_t len;
+			const char *key;
+
+			if (lua_type(L, -2) != LUA_TSTRING)
+			{
+				lua_pop(L, 2);
+				*problem = "a table key must be a string (or the table a list)";
+				return FALSE;
+			}
+			key = lua_tolstring(L, -2, &len);
+			if (!first)
+				g_string_append_c(out, ',');
+			first = FALSE;
+			if (!json_string_append(out, key, len))
+			{
+				lua_pop(L, 2);
+				*problem = "a key is not UTF-8";
+				return FALSE;
+			}
+			g_string_append_c(out, ':');
+			if (!lua_to_json(L, -1, depth + 1, out, problem))
+			{
+				lua_pop(L, 2);
+				return FALSE;
+			}
+			lua_pop(L, 1);
+		}
+		g_string_append_c(out, '}');
+		return TRUE;
+	}
+	default:
+		*problem = "functions, userdata and threads cannot be sent";
+		return FALSE;
+	}
+}
+
+/* a JSON node as a Lua value (null and anything past the depth: nil) */
+static void
+push_json_node(
+	lua_State *L,
+	JsonNode  *node,
+	guint      depth
+){
+	if (node == NULL || depth > LUA_JSON_DEPTH || !lua_checkstack(L, 4) || JSON_NODE_HOLDS_NULL(node))
+	{
+		lua_pushnil(L);
+		return;
+	}
+	if (JSON_NODE_HOLDS_OBJECT(node))
+	{
+		JsonObject *object = json_node_get_object(node);
+		GList *members = json_object_get_members(object);
+		GList *l;
+
+		lua_createtable(L, 0, (int)MIN(g_list_length(members), 1024));
+		for (l = members; l != NULL; l = l->next)
+		{
+			lua_pushstring(L, l->data);
+			push_json_node(L, json_object_get_member(object, l->data), depth + 1);
+			lua_settable(L, -3);
+		}
+		g_list_free(members);
+		return;
+	}
+	if (JSON_NODE_HOLDS_ARRAY(node))
+	{
+		JsonArray *array = json_node_get_array(node);
+		guint n = json_array_get_length(array);
+		guint i;
+
+		lua_createtable(L, (int)MIN(n, 1024), 0);
+		for (i = 0; i < n; i++)
+		{
+			push_json_node(L, json_array_get_element(array, i), depth + 1);
+			lua_rawseti(L, -2, (int)(i + 1));
+		}
+		return;
+	}
+	switch (json_node_get_value_type(node))
+	{
+	case G_TYPE_STRING:
+		lua_pushstring(L, json_node_get_string(node));
+		return;
+	case G_TYPE_INT64:
+		lua_pushnumber(L, (lua_Number)json_node_get_int(node));
+		return;
+	case G_TYPE_DOUBLE:
+		lua_pushnumber(L, json_node_get_double(node));
+		return;
+	case G_TYPE_BOOLEAN:
+		lua_pushboolean(L, json_node_get_boolean(node));
+		return;
+	default:
+		lua_pushnil(L);
+		return;
+	}
+}
+
+typedef struct
+{
+	JsonNode *root;
+} DecodeCall;
+
+/* in protected mode: the decoded value into the registry */
+static int
+push_decoded(
+	lua_State *L
+){
+	DecodeCall *call = lua_touserdata(L, 1);
+
+	push_json_node(L, call->root, 0);
+	lua_setfield(L, LUA_REGISTRYINDEX, "lattice.decoded");
+	return 0;
+}
+
+/*
+ * push_json_text:
+ *
+ * @json (lattice's own output, or a plugin's text) decoded and pushed.
+ * Pushing allocates through Lua and may raise: it runs protected, so the
+ * parser is always freed before any error goes on.  Returns FALSE (nothing
+ * pushed) when @json is not JSON.
+ */
+static gboolean
+push_json_text(
+	lua_State   *L,
+	const gchar *json
+){
+	JsonParser *parser = json_parser_new();
+	DecodeCall call = { NULL };
+	int status;
+
+	if (!json_parser_load_from_data(parser, json, -1, NULL) || json_parser_get_root(parser) == NULL)
+	{
+		g_object_unref(parser);
+		return FALSE;
+	}
+	call.root = json_parser_get_root(parser);
+	status = lua_cpcall(L, push_decoded, &call);
+	g_object_unref(parser);
+	if (status != 0)
+		lua_error(L);  /* the error object is on the stack */
+	lua_getfield(L, LUA_REGISTRYINDEX, "lattice.decoded");
+	lua_pushnil(L);
+	lua_setfield(L, LUA_REGISTRYINDEX, "lattice.decoded");
+	return TRUE;
+}
+
+/* whether @json nests at most LUA_JSON_DEPTH deep (outside strings) */
+static gboolean
+json_shallow(
+	const gchar *json
+){
+	gboolean in_string = FALSE;
+	gboolean escaped = FALSE;
+	guint depth = 0;
+	const gchar *p;
+
+	for (p = json; *p != '\0'; p++)
+	{
+		if (in_string)
+		{
+			if (escaped)
+				escaped = FALSE;
+			else if (*p == '\\')
+				escaped = TRUE;
+			else if (*p == '"')
+				in_string = FALSE;
+			continue;
+		}
+		if (*p == '"')
+			in_string = TRUE;
+		else if ((*p == '[' || *p == '{') && ++depth > LUA_JSON_DEPTH)
+			return FALSE;
+		else if ((*p == ']' || *p == '}') && depth > 0)
+			depth--;
+	}
+	return TRUE;
+}
+
+/* lattice.json_decode(text): a table (or a value), or nil and a reason */
+static int
+api_json_decode(
+	lua_State *L
+){
+	size_t len;
+	const char *text = luaL_checklstring(L, 1, &len);
+
+	if (len > LUA_JSON_MAX || !g_utf8_validate(text, (gssize)len, NULL) || memchr(text, '\0', len) != NULL ||
+	    !json_shallow(text))
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "not JSON text this can read (UTF-8, at most 256 KiB, nested at most 16 deep)");
+		return 2;
+	}
+	if (!push_json_text(L, text))
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, "not JSON");
+		return 2;
+	}
+	return 1;
+}
+
+/* lattice.feed_parse(text): {title, truncated, items = {...}}, or nil and a reason */
+static int
+api_feed_parse(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	GError *error = NULL;
+	gchar *json;
+
+	json = lattice_plugin_host_feed_parse(self->plugin, luaL_checkstring(L, 1), &error);
+	if (json == NULL)
+	{
+		lua_pushnil(L);
+		lua_pushstring(L, error->message);
+		g_error_free(error);
+		return 2;
+	}
+	if (!push_json_text(L, json))
+	{
+		g_free(json);
+		lua_pushnil(L);
+		lua_pushstring(L, "the feed could not be read");
+		return 2;
+	}
+	g_free(json);
+	return 1;
+}
+
+/* lattice.widget_update(instance, data): data a table (sent as JSON) or JSON text */
+static int
+api_widget_update(
+	lua_State *L
+){
+	LatticeLuaRuntime *self = runtime_from_state(L);
+	const gchar *problem = NULL;
+	const char *instance = luaL_checkstring(L, 1);
+	GError *error = NULL;
+	GString *json;
+	gboolean ok;
+
+	if (lua_type(L, 2) == LUA_TSTRING)
+		json = g_string_new(lua_tostring(L, 2));
+	else
+	{
+		luaL_checktype(L, 2, LUA_TTABLE);
+		json = g_string_new(NULL);
+		if (!lua_to_json(L, 2, 0, json, &problem))
+		{
+			g_string_free(json, TRUE);
+			return luaL_error(L, "lattice.widget_update: %s", problem);
+		}
+	}
+	ok = lattice_plugin_host_widget_update(self->plugin, instance, json->str, &error);
+	g_string_free(json, TRUE);
+	if (!ok)
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
 /*
  * open_api:
  *
@@ -747,6 +1155,9 @@ open_api(
 		{ "file_write", api_file_write },
 		{ "file_append", api_file_append },
 		{ "file_list", api_file_list },
+		{ "widget_update", api_widget_update },
+		{ "json_decode", api_json_decode },
+		{ "feed_parse", api_feed_parse },
 		{ NULL, NULL }
 	};
 	guint i;

@@ -78,6 +78,8 @@ static const GEnumValue hook_values[] = {
 	{ LATTICE_PLUGIN_HOOK_TIMER, "LATTICE_PLUGIN_HOOK_TIMER", "timer" },
 	{ LATTICE_PLUGIN_HOOK_HTTP_RESPONSE, "LATTICE_PLUGIN_HOOK_HTTP_RESPONSE", "http-response" },
 	{ LATTICE_PLUGIN_HOOK_FILE_RESULT, "LATTICE_PLUGIN_HOOK_FILE_RESULT", "file-result" },
+	{ LATTICE_PLUGIN_HOOK_WIDGET, "LATTICE_PLUGIN_HOOK_WIDGET", "widget" },
+	{ LATTICE_PLUGIN_HOOK_WIDGET_ACTION, "LATTICE_PLUGIN_HOOK_WIDGET_ACTION", "widget-action" },
 	{ 0, NULL, NULL }
 };
 
@@ -110,6 +112,8 @@ static const struct
 	{ "timer", "on_timer" },
 	{ "http_response", "on_http_response" },
 	{ "file_result", "on_file_result" },
+	{ "widget", "on_widget" },
+	{ "widget_action", "on_widget_action" },
 };
 
 /**
@@ -174,7 +178,7 @@ lattice_plugin_hook_from_string(
 }
 
 static const gchar * const known_capabilities[] = {
-	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", NULL
+	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", "widgets", NULL
 };
 
 /**
@@ -219,6 +223,7 @@ struct _LatticePlugin
 	GStrv                 network_origins; /* the manifest's network: ("https://host[:port]") */
 	GPtrArray            *settings;   /* PluginSetting*: the manifest's settings:, in order */
 	GHashTable           *setting_values; /* key -> value the user set (plugins.settings) */
+	GPtrArray            *widget_types;   /* LatticeWidgetType: the manifest's widgets: */
 	guint                 hooks;      /* bit per LatticePluginHook */
 
 	LatticePluginState    state;
@@ -296,6 +301,7 @@ lattice_plugin_finalize(
 	g_strfreev(self->network_origins);
 	g_clear_pointer(&self->settings, g_ptr_array_unref);
 	g_clear_pointer(&self->setting_values, g_hash_table_unref);
+	g_clear_pointer(&self->widget_types, g_ptr_array_unref);
 	g_free(self->reason);
 	g_free(self->veto_reason);
 	g_clear_pointer(&self->storage, json_object_unref);
@@ -423,6 +429,7 @@ lattice_plugin_init(
 	self->commands = g_ptr_array_new_with_free_func(g_free);
 	self->granted = g_new0(gchar *, 1);
 	self->call_hook = -1;
+	self->widget_types = g_ptr_array_new_with_free_func(g_object_unref);
 }
 
 /* ── manifest parsing ────────────────────────────────────────────────── */
@@ -569,7 +576,7 @@ manifest_list(
 
 static const gchar * const manifest_keys[] = {
 	"id", "name", "version", "description", "runtime", "entry", "capabilities", "hooks", "files", "network",
-	"settings", NULL
+	"settings", "widgets", NULL
 };
 
 /* ── settings ────────────────────────────────────────────────────────── */
@@ -1203,6 +1210,358 @@ lattice_plugin_origin_from_url(
 	return g_strdup_printf("https://%s", host);
 }
 
+/* ── widgets ─────────────────────────────────────────────────────────── */
+
+static const gchar * const widget_keys[] = {
+	"id", "name", "description", "icon", "contexts", "refresh", "size", "config", NULL
+};
+
+static const gchar * const widget_field_keys[] = {
+	"key", "type", "label", "description", "placeholder", "default", "choices", "min", "max", NULL
+};
+
+/* every key of @map is one of @known, else an error naming @where */
+static gboolean
+known_keys(
+	YamlMapping          *map,
+	const gchar * const  *known,
+	const gchar          *where,
+	GError              **error
+){
+	guint k;
+
+	for (k = 0; k < yaml_mapping_get_size(map); k++)
+	{
+		const gchar *key = yaml_mapping_get_key(map, k);
+
+		if (key == NULL || !g_strv_contains(known, key))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: unknown key \"%s\"", where,
+			            key != NULL ? key : "");
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
+/* a whole number member in [@min, @max] (a missing one is @fallback) */
+static gboolean
+manifest_number(
+	YamlMapping  *map,
+	const gchar  *key,
+	gint64        min,
+	gint64        max,
+	gint64        fallback,
+	gint64       *out,
+	const gchar  *where,
+	GError      **error
+){
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) local = NULL;
+
+	if (!manifest_string(map, key, FALSE, 24, &text, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: %s", where, local->message);
+		return FALSE;
+	}
+	if (text == NULL)
+	{
+		*out = fallback;
+		return TRUE;
+	}
+	if (!g_ascii_string_to_signed(text, 10, min, max, out, NULL))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		            "manifest: %s: %s must be a whole number from %" G_GINT64_FORMAT " to %" G_GINT64_FORMAT, where,
+		            key, min, max);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* one config: entry of a widget as a widget setting */
+static LatticeWidgetField *
+widget_field(
+	YamlNode     *node,
+	const gchar  *where,
+	GError      **error
+){
+	g_autoptr(LatticeWidgetField) field = NULL;
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func(g_free);
+	g_autofree gchar *key = NULL;
+	g_autofree gchar *type = NULL;
+	g_autofree gchar *label = NULL;
+	g_autofree gchar *description = NULL;
+	g_autofree gchar *placeholder = NULL;
+	g_autofree gchar *def = NULL;
+	g_autoptr(GError) local = NULL;
+	LatticeWidgetFieldType kind;
+	YamlMapping *map;
+	gint64 min;
+	gint64 max;
+
+	if (node == NULL || yaml_node_get_node_type(node) != YAML_NODE_MAPPING)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: a config entry must be a mapping",
+		            where);
+		return NULL;
+	}
+	map = yaml_node_get_mapping(node);
+	if (!known_keys(map, widget_field_keys, where, error))
+		return NULL;
+	if (!manifest_string(map, "key", TRUE, 32, &key, &local) || !manifest_string(map, "type", TRUE, 16, &type, &local) ||
+	    !manifest_string(map, "label", TRUE, 128, &label, &local) ||
+	    !manifest_string(map, "description", FALSE, 512, &description, &local) ||
+	    !manifest_string(map, "placeholder", FALSE, 256, &placeholder, &local) ||
+	    !manifest_string(map, "default", FALSE, LATTICE_WIDGET_FIELD_VALUE_MAX, &def, &local) ||
+	    !manifest_list(map, "choices", choices, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: %s", where, local->message);
+		return NULL;
+	}
+	if (strcmp(type, "text") == 0)
+		kind = LATTICE_WIDGET_FIELD_TEXT;
+	else if (strcmp(type, "choice") == 0)
+		kind = LATTICE_WIDGET_FIELD_CHOICE;
+	else if (strcmp(type, "toggle") == 0)
+		kind = LATTICE_WIDGET_FIELD_TOGGLE;
+	else if (strcmp(type, "int") == 0)
+		kind = LATTICE_WIDGET_FIELD_INT;
+	else if (strcmp(type, "url") == 0)
+		kind = LATTICE_WIDGET_FIELD_URL;
+	else
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		            "manifest: %s: config type \"%s\" (text, choice, toggle, int or url)", where, type);
+		return NULL;
+	}
+	field = lattice_widget_field_new(key, kind, label, &local);
+	if (field == NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: %s", where, local->message);
+		return NULL;
+	}
+	if ((kind == LATTICE_WIDGET_FIELD_CHOICE) != (choices->len > 0) || (choices->len > 0 && choices->len < 2))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		            "manifest: %s: a choice needs 2 or more choices: (and only a choice has them)", where);
+		return NULL;
+	}
+	if (kind == LATTICE_WIDGET_FIELD_INT)
+	{
+		if (!manifest_number(map, "min", G_MININT32, G_MAXINT32, 0, &min, where, error) ||
+		    !manifest_number(map, "max", G_MININT32, G_MAXINT32, G_MAXINT32, &max, where, error))
+			return NULL;
+		if (min > max)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: min is above max", where);
+			return NULL;
+		}
+		lattice_widget_field_set_range(field, min, max);
+	}
+	else if (yaml_mapping_get_member(map, "min") != NULL || yaml_mapping_get_member(map, "max") != NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: only an int has min and max", where);
+		return NULL;
+	}
+	if (choices->len > 0)
+	{
+		g_ptr_array_add(choices, NULL);
+		lattice_widget_field_set_choices(field, (const gchar * const *)choices->pdata);
+	}
+	lattice_widget_field_set_description(field, description);
+	lattice_widget_field_set_placeholder(field, placeholder);
+	if (def != NULL && !lattice_widget_field_set_default(field, def, &local))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: default: %s", where, local->message);
+		return NULL;
+	}
+	return g_steal_pointer(&field);
+}
+
+/*
+ * manifest_widgets:
+ *
+ * The manifest's widgets: list: at most LATTICE_PLUGIN_MAX_WIDGETS
+ * mappings, each with a unique id ([a-z0-9_-], at most 32), a name, and
+ * optionally a description, an icon (a symbolic icon name), contexts
+ * (dashboard, room; default dashboard), refresh (seconds, at least
+ * LATTICE_PLUGIN_WIDGET_MIN_REFRESH, 0 for by hand; default 300), size
+ * ("WxH", default 2x2) and config (typed settings).  Each becomes a
+ * widget type "plugin.<plugin id>.<widget id>".
+ */
+static gboolean
+manifest_widgets(
+	LatticePlugin  *self,
+	YamlMapping    *map,
+	GError        **error
+){
+	YamlNode *node;
+	YamlSequence *seq;
+	guint i;
+
+	node = yaml_mapping_get_member(map, "widgets");
+	if (node == NULL || yaml_node_get_node_type(node) == YAML_NODE_NULL)
+		return TRUE;
+	if (yaml_node_get_node_type(node) != YAML_NODE_SEQUENCE)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: \"widgets\" must be a list");
+		return FALSE;
+	}
+	seq = yaml_node_get_sequence(node);
+	if (yaml_sequence_get_length(seq) > LATTICE_PLUGIN_MAX_WIDGETS)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: at most %d widgets",
+		            LATTICE_PLUGIN_MAX_WIDGETS);
+		return FALSE;
+	}
+	for (i = 0; i < yaml_sequence_get_length(seq); i++)
+	{
+		YamlNode *item = yaml_sequence_get_element(seq, i);
+		g_autoptr(LatticeWidgetType) type = NULL;
+		g_autoptr(GPtrArray) contexts = g_ptr_array_new_with_free_func(g_free);
+		g_autofree gchar *id = NULL;
+		g_autofree gchar *name = NULL;
+		g_autofree gchar *description = NULL;
+		g_autofree gchar *icon = NULL;
+		g_autofree gchar *size = NULL;
+		g_autofree gchar *type_id = NULL;
+		g_autofree gchar *where = g_strdup_printf("widgets: entry %u", i + 1);
+		g_autoptr(GError) local = NULL;
+		LatticeWidgetContext context = 0;
+		YamlMapping *entry;
+		YamlNode *config;
+		gint64 refresh;
+		guint width = 2;
+		guint height = 2;
+		guint k;
+		const gchar *p;
+
+		if (item == NULL || yaml_node_get_node_type(item) != YAML_NODE_MAPPING)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s is not a mapping", where);
+			return FALSE;
+		}
+		entry = yaml_node_get_mapping(item);
+		if (!known_keys(entry, widget_keys, where, error))
+			return FALSE;
+		if (!manifest_string(entry, "id", TRUE, 32, &id, &local) ||
+		    !manifest_string(entry, "name", TRUE, 128, &name, &local) ||
+		    !manifest_string(entry, "description", FALSE, 512, &description, &local) ||
+		    !manifest_string(entry, "icon", FALSE, 64, &icon, &local) ||
+		    !manifest_string(entry, "size", FALSE, 8, &size, &local) ||
+		    !manifest_list(entry, "contexts", contexts, &local))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: %s", where, local->message);
+			return FALSE;
+		}
+		for (p = id; *p != '\0'; p++)
+		{
+			if (!g_ascii_islower(*p) && !g_ascii_isdigit(*p) && *p != '_' && *p != '-')
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+				            "manifest: %s: id \"%s\" must be [a-z0-9_-]{1,32}", where, id);
+				return FALSE;
+			}
+		}
+		g_free(where);
+		where = g_strdup_printf("widgets: %s", id);
+
+		/* where it goes */
+		for (k = 0; k < contexts->len; k++)
+		{
+			const gchar *c = g_ptr_array_index(contexts, k);
+
+			if (strcmp(c, "dashboard") == 0)
+				context |= LATTICE_WIDGET_CONTEXT_DASHBOARD;
+			else if (strcmp(c, "room") == 0)
+				context |= LATTICE_WIDGET_CONTEXT_ROOM;
+			else
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+				            "manifest: %s: context \"%s\" (dashboard or room)", where, c);
+				return FALSE;
+			}
+		}
+		if (context == 0)
+			context = LATTICE_WIDGET_CONTEXT_DASHBOARD;
+
+		/* the type, unique in this plugin */
+		type_id = g_strdup_printf("plugin.%s.%s", self->id, id);
+		for (k = 0; k < self->widget_types->len; k++)
+		{
+			if (strcmp(lattice_widget_type_get_id(g_ptr_array_index(self->widget_types, k)), type_id) == 0)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s listed twice", where);
+				return FALSE;
+			}
+		}
+		type = lattice_widget_type_new(type_id, name, description, context, &local);
+		if (type == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: %s", where, local->message);
+			return FALSE;
+		}
+		lattice_widget_type_set_icon(type, icon != NULL ? icon : "application-x-addon-symbolic");
+		lattice_widget_type_set_source(type, self->name != NULL ? self->name : self->id);
+
+		/* how often, how big */
+		if (!manifest_number(entry, "refresh", 0, LATTICE_WIDGET_MAX_REFRESH, 300, &refresh, where, error))
+			return FALSE;
+		if (refresh != 0 && refresh < LATTICE_PLUGIN_WIDGET_MIN_REFRESH)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: %s: refresh is 0 (by hand) or at least %d seconds", where,
+			            LATTICE_PLUGIN_WIDGET_MIN_REFRESH);
+			return FALSE;
+		}
+		lattice_widget_type_set_refresh(type, (guint)refresh, LATTICE_PLUGIN_WIDGET_MIN_REFRESH);
+		if (size != NULL && (sscanf(size, "%ux%u", &width, &height) != 2 || width < 1 || height < 1 ||
+		                     width > LATTICE_WIDGET_MAX_SPAN || height > LATTICE_WIDGET_MAX_SPAN))
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: size is WxH, 1 to %d each", where,
+			            LATTICE_WIDGET_MAX_SPAN);
+			return FALSE;
+		}
+		lattice_widget_type_set_size(type, width, height);
+
+		/* its settings */
+		config = yaml_mapping_get_member(entry, "config");
+		if (config != NULL && yaml_node_get_node_type(config) != YAML_NODE_NULL)
+		{
+			YamlSequence *fields;
+
+			if (yaml_node_get_node_type(config) != YAML_NODE_SEQUENCE)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: config must be a list", where);
+				return FALSE;
+			}
+			fields = yaml_node_get_sequence(config);
+			if (yaml_sequence_get_length(fields) > LATTICE_WIDGET_TYPE_MAX_FIELDS)
+			{
+				g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: at most %d config entries", where,
+				            LATTICE_WIDGET_TYPE_MAX_FIELDS);
+				return FALSE;
+			}
+			for (k = 0; k < yaml_sequence_get_length(fields); k++)
+			{
+				g_autoptr(LatticeWidgetField) field = widget_field(yaml_sequence_get_element(fields, k), where, error);
+
+				if (field == NULL)
+					return FALSE;
+				if (!lattice_widget_type_add_field(type, field))
+				{
+					g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "manifest: %s: config key \"%s\" listed twice",
+					            where, lattice_widget_field_get_key(field));
+					return FALSE;
+				}
+			}
+		}
+		g_ptr_array_add(self->widget_types, g_steal_pointer(&type));
+	}
+	return TRUE;
+}
+
 /*
  * parse_manifest:
  *
@@ -1304,8 +1663,15 @@ parse_manifest(
 	/* scoped capabilities: what they reach is declared, and declared
 	 * only with the capability */
 	if (!manifest_files(self, map, error) || !manifest_network(self, map, error) ||
-	    !manifest_settings(self, map, error))
+	    !manifest_settings(self, map, error) || !manifest_widgets(self, map, error))
 		return FALSE;
+	if (g_strv_contains((const gchar * const *)self->requested, "widgets") != (self->widget_types->len > 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the widgets capability needs a widgets: list (and a widgets: list the "
+		                    "capability)");
+		return FALSE;
+	}
 	if (g_strv_contains((const gchar * const *)self->requested, "files") != (self->file_scopes->len > 0))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
@@ -1336,6 +1702,19 @@ parse_manifest(
 			return FALSE;
 		}
 		self->hooks |= 1u << hook;
+	}
+	if (self->widget_types->len > 0 && (self->hooks & (1u << LATTICE_PLUGIN_HOOK_WIDGET)) == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: widgets need the widget hook (on_widget)");
+		return FALSE;
+	}
+	if ((self->hooks & ((1u << LATTICE_PLUGIN_HOOK_WIDGET) | (1u << LATTICE_PLUGIN_HOOK_WIDGET_ACTION))) != 0 &&
+	    self->widget_types->len == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the widget hooks need a widgets: list");
+		return FALSE;
 	}
 	return TRUE;
 }
@@ -2245,4 +2624,48 @@ lattice_plugin_set_veto(
 	self->vetoed = TRUE;
 	g_free(self->veto_reason);
 	self->veto_reason = g_strdup(reason);
+}
+
+/**
+ * lattice_plugin_get_widget_types:
+ * @self: a #LatticePlugin
+ *
+ * The widget types the manifest declares (`widgets:`), as
+ * "plugin.<plugin id>.<widget id>".  They are offered for placing only
+ * while the plugin is loaded and granted `widgets`.
+ *
+ * Returns: (transfer container) (element-type LatticeWidgetType): the
+ *   types
+ */
+GPtrArray *
+lattice_plugin_get_widget_types(
+	LatticePlugin *self
+){
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	return g_ptr_array_ref(self->widget_types);
+}
+
+/**
+ * lattice_plugin_widget_type_to_widget_id:
+ * @self: a #LatticePlugin
+ * @type_id: a widget type id
+ *
+ * Returns: (nullable): the manifest's widget id of @type_id ("assigned"
+ *   of "plugin.gh-issue.assigned"), or %NULL when it is not this plugin's
+ */
+const gchar *
+lattice_plugin_widget_type_to_widget_id(
+	LatticePlugin *self,
+	const gchar   *type_id
+){
+	gsize prefix;
+
+	g_return_val_if_fail(LATTICE_IS_PLUGIN(self), NULL);
+	if (type_id == NULL || !g_str_has_prefix(type_id, "plugin.") ||
+	    strncmp(type_id + 7, self->id, strlen(self->id)) != 0)
+		return NULL;
+	prefix = 7 + strlen(self->id);
+	if (type_id[prefix] != '.' || type_id[prefix + 1] == '\0')
+		return NULL;
+	return type_id + prefix + 1;
 }

@@ -164,7 +164,9 @@ Widgets put data from plugins, from rooms (=m.widget= state) and from the synced
 |-------+--------------|
 | =tests/test-widget-data.c= | every data kind from JSON, every limit, refused input (not JSON, unknown kind, command and =file:= actions, control characters, deep nesting, oversize), the C builders and their caps, the terminal text drawing (exact widths, cutting, wrapping), search results as tables, lists, stats and charts on the demo, action and setting checks |
 | =tests/test-widget-builtin.c= | the LQL and Matrix widgets on the demo (see [[file:built-in.org][built-in.org]]) |
-| =tests/test-docs-widgets.c= | every LQL and JSON example in this directory |
+| =tests/test-plugin-widgets.c= | plugin widgets: manifests, consent, answers now and later, actions, refused data, isolation between plugins, crashes, Lua and Tallow (see [[file:plugin-widgets.org][plugin-widgets.org]]) |
+| =tests/test-feed-parse.c= | the feed reader the =feed= plugin uses |
+| =tests/test-docs-widgets.c= | every LQL and JSON example in this directory, and the documented plugins loaded and drawn |
 | =tests/test-widget-registry.c= | the registry (ordering, contexts, a type offered twice, removing a provider), creating widgets (unknown type, wrong place, bad settings, defaults), refreshing (ready, stale, error, a late answer dropped, dispose while rendering), visibility, availability (settings kept, re-listing keeps data), actions, settings, refresh and title checks, a provider without vfuncs |
 
 * See also

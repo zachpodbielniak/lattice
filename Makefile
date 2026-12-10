@@ -32,6 +32,7 @@ LIB_SOURCES = \
 	src/util/lattice-editor.c \
 	src/util/lattice-net.c \
 	src/util/lattice-desktop.c \
+	src/util/lattice-feed.c \
 	src/keys/lattice-key.c \
 	src/keys/lattice-keymap.c \
 	src/keys/lattice-minibuffer.c \
@@ -124,6 +125,7 @@ LIB_SOURCES = \
 	src/widget/lattice-dashboard.c \
 	src/widget/lattice-widget-lql.c \
 	src/widget/lattice-widget-matrix.c \
+	src/widget/lattice-widget-plugin.c \
 	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
@@ -148,6 +150,7 @@ PUBLIC_HEADERS = \
 	src/util/lattice-editor.h \
 	src/util/lattice-net.h \
 	src/util/lattice-desktop.h \
+	src/util/lattice-feed.h \
 	src/keys/lattice-key.h \
 	src/keys/lattice-keymap.h \
 	src/keys/lattice-minibuffer.h \

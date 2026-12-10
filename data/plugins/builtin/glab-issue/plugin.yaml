@@ -3,6 +3,9 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
+# Widgets: the widgets: list below (dashboard and room sidebar), for public
+# projects only (a token would be a secret, and settings hold none).
+#
 # Shows plugin settings: the GitLab host is yours to fill in (gitlab.com
 # or your own instance), and it is the only site the plugin may reach.
 # The host is part of the network permission: change it and lattice asks
@@ -17,9 +20,11 @@ capabilities:
   - "commands"
   - "network"
   - "notify"
+  - "widgets"
 hooks:
   - "command"
   - "http_response"
+  - "widget"
 settings:
   - key: "host"
     type: "text"
@@ -38,3 +43,69 @@ settings:
     label: "Include labels"
     description: "Add the issue's labels to the notification."
     default: "false"
+widgets:
+  - id: "issues"
+    name: "GitLab issues"
+    description: "The newest issues of a public GitLab project."
+    icon: "emblem-important-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "300"
+    size: "2x2"
+    config:
+      - key: "project"
+        type: "text"
+        label: "Project"
+        description: "group/project (public projects only)."
+        placeholder: "gitlab-org/gitlab"
+      - key: "state"
+        type: "choice"
+        label: "Show"
+        choices: ["opened", "closed", "all"]
+      - key: "limit"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "10"
+        default: "6"
+  - id: "merge_requests"
+    name: "GitLab merge requests"
+    description: "The newest merge requests of a public GitLab project."
+    icon: "mail-forward-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "300"
+    size: "2x2"
+    config:
+      - key: "project"
+        type: "text"
+        label: "Project"
+        description: "group/project (public projects only)."
+        placeholder: "gitlab-org/gitlab"
+      - key: "state"
+        type: "choice"
+        label: "Show"
+        choices: ["opened", "merged", "closed", "all"]
+      - key: "limit"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "10"
+        default: "6"
+  - id: "pipelines"
+    name: "GitLab pipelines"
+    description: "The latest pipelines of a public GitLab project, with their status."
+    icon: "media-playback-start-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "120"
+    size: "2x1"
+    config:
+      - key: "project"
+        type: "text"
+        label: "Project"
+        description: "group/project (public projects only)."
+        placeholder: "gitlab-org/gitlab"
+      - key: "limit"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "10"
+        default: "5"

@@ -29,7 +29,7 @@ function on_command(ev)
 	return "Looking up " .. asked[id] .. " ..."
 end
 
-function on_http_response(ev)
+local function command_response(ev)
 	local which = asked[ev.name] or "issue"
 	asked[ev.name] = nil
 	if ev.args ~= "200" then
@@ -58,4 +58,135 @@ function on_http_response(ev)
 		end
 	end
 	lattice.notify(which, text)
+end
+
+-- ── widgets ─────────────────────────────────────────────────────────────
+--
+-- The widgets (turn the plugin on and allow "widgets" and "network"):
+-- open issues and pull requests of one public project.  on_widget(ev) is called to draw one:
+-- ev.name = the widget ("issues", ...), ev.args = the placed widget's id,
+-- ev.config = its settings.  It asks the API and returns nothing; the
+-- answer arrives in on_http_response, which sends the widget its data with
+-- lattice.widget_update(instance, data).  Only public projects work: a
+-- token would be a secret, and lattice keeps no secrets in its settings.
+
+local widget_asks = {}
+
+local function widget_text(kind, text)
+	return { kind = kind, text = text }
+end
+
+local function plural(n, one, many)
+	if n == 1 then
+		return one
+	end
+	return many
+end
+
+-- the rows of an issue or merge request list
+local function list_rows(list, what, project, number_key)
+	local items = {}
+	for _, it in ipairs(list) do
+		local labels = ""
+		if type(it.labels) == "table" and #it.labels > 0 then
+			local names = {}
+			for _, l in ipairs(it.labels) do
+				if type(l) == "table" then
+					table.insert(names, l.name or "")
+				else
+					table.insert(names, tostring(l))
+				end
+			end
+			labels = " · " .. table.concat(names, ", ")
+		end
+		local author = ""
+		if type(it.author) == "table" then
+			author = it.author.name or it.author.username or ""
+		elseif type(it.user) == "table" then
+			author = it.user.login or ""
+		end
+		local url = it.web_url or it.html_url
+		local row = {
+			title = "#" .. tostring(it[number_key] or "?") .. " " .. tostring(it.title or ""),
+			subtitle = author .. labels,
+			badge = it.state,
+			time = it.updated_at,
+			icon = what == "issues" and "emblem-important-symbolic" or "mail-forward-symbolic",
+		}
+		if type(url) == "string" then
+			row.action = { type = "uri", uri = url }
+		end
+		table.insert(items, row)
+	end
+	if #items == 0 then
+		return widget_text("empty", "No " .. (what == "issues" and "issues" or "merge requests") .. " here")
+	end
+	return { kind = "list", items = items, footer = project }
+end
+
+-- a pipeline or run status as an icon
+local function status_icon(status)
+	if status == "success" then
+		return "emblem-ok-symbolic"
+	elseif status == "failed" or status == "failure" then
+		return "dialog-error-symbolic"
+	elseif status == "running" or status == "in_progress" then
+		return "media-playback-start-symbolic"
+	end
+	return "content-loading-symbolic"
+end
+
+-- an answer for a widget: its data, sent with lattice.widget_update
+local function widget_answer(ask, ev)
+	if ev.args ~= "200" then
+		lattice.widget_update(ask.instance, widget_text("error",
+			"HTTP " .. ev.args .. " from the server (is the project public and spelled right?)"))
+		return
+	end
+	local answer = lattice.json_decode(ev.body)
+	if answer == nil then
+		lattice.widget_update(ask.instance, widget_text("error",
+			"The answer was too long to read (64 KiB); show fewer rows"))
+		return
+	end
+	lattice.widget_update(ask.instance, ask.build(answer))
+end
+
+function on_widget(ev)
+	local host = lattice.setting("host")
+	if host == nil or host == "" then
+		lattice.widget_update(ev.args, widget_text("error",
+			"Set the Forgejo host first (Preferences > Plugins > Forgejo issue)"))
+		return nil
+	end
+	local owner, repo = string.match(ev.config.repository or "", "^([%w%-%._]+)/([%w%-%._]+)$")
+	if owner == nil then
+		lattice.widget_update(ev.args, widget_text("empty", "Set the repository (owner/repo) in the widget's settings"))
+		return nil
+	end
+	local limit = tonumber(ev.config.limit) or 6
+	local state = ev.config.state or "open"
+	local project = owner .. "/" .. repo
+	local base = string.format("%s/api/v1/repos/%s/%s", host, owner, repo)
+	local ask = { instance = ev.args }
+	local url
+	if ev.name == "issues" then
+		url = string.format("%s/issues?state=%s&type=issues&limit=%d", base, state, limit)
+		ask.build = function(list) return list_rows(list, "issues", project, "number") end
+	else
+		url = string.format("%s/pulls?state=%s&limit=%d&sort=recentupdate", base, state, limit)
+		ask.build = function(list) return list_rows(list, "pull_requests", project, "number") end
+	end
+	widget_asks[lattice.http_get(url)] = ask
+	return nil
+end
+
+function on_http_response(ev)
+	local ask = widget_asks[ev.name]
+	if ask ~= nil then
+		widget_asks[ev.name] = nil
+		widget_answer(ask, ev)
+		return
+	end
+	command_response(ev)
 end

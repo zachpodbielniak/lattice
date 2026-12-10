@@ -132,6 +132,15 @@ test_json_list(void)
 	g_assert_cmpstr(lattice_widget_item_get_badge(item), ==, "open");
 	g_assert_cmpstr(lattice_widget_item_get_icon(item), ==, "bug-symbolic");
 	g_assert_cmpint(lattice_widget_item_get_time(item), ==, 1765000000);
+	{
+		g_autoptr(LatticeWidgetData) iso = parse_ok("{\"kind\": \"list\", \"items\": [{\"title\": \"a\", "
+		                                            "\"time\": \"2026-12-10T10:00:00Z\"}, {\"title\": \"b\", "
+		                                            "\"time\": \"not a date\"}]}");
+
+		/* ISO 8601 works too; a string that is no date is no time */
+		g_assert_cmpint(lattice_widget_item_get_time(lattice_widget_data_get_item(iso, 0)), ==, 1796896800);
+		g_assert_cmpint(lattice_widget_item_get_time(lattice_widget_data_get_item(iso, 1)), ==, 0);
+	}
 	action = lattice_widget_item_get_action(item);
 	g_assert_cmpint(lattice_widget_action_get_kind(action), ==, LATTICE_WIDGET_ACTION_OPEN_URI);
 	/* an icon is a name, never a path */

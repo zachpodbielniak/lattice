@@ -1,0 +1,272 @@
+#+title: Plugin widgets
+#+description: Writing widgets in a lattice plugin (Lua or Tallow): the manifest's widgets list, the widgets capability, the widget and widget_action hooks, lattice.widget_update, json_decode and feed_parse, limits, consent, and two complete worked plugins
+#+authors: Zach Podbielniak
+#+categories: lattice docs widgets plugins lua tallow
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.36.0
+
+* Overview
+
+A plugin (see [[file:../plugins/index.org][plugins]]) can draw widgets on dashboards and in room sidebars. It never touches the toolkit: it hands lattice *data* in the widget format (a list, a number, a table, a chart, ...; see [[file:index.org][the data format]]) and each frontend draws it. So a plugin's widget works in GTK and in the terminal alike, and a plugin can never draw outside its card, run a command, or open a link without the user agreeing.
+
+What it takes:
+
+1. a =widgets:= list in the manifest (each widget's id, name, where it goes, how often it refreshes, its size and its settings);
+2. the =widgets= capability, which the user approves like any other (the consent dialog says "Show widgets on your dashboards and in room sidebars");
+3. the =widget= hook, =on_widget(ev)=, which answers with the widget's data, now or later;
+4. optionally the =widget_action= hook, =on_widget_action(ev)=, for buttons in the widget.
+
+The widget types appear in "Add widget" as =plugin.<plugin id>.<widget id>= only while the plugin is on, loaded and granted =widgets=. Turn the plugin off and its placed widgets show as unavailable, keeping their settings; turn it on again and they come back.
+
+* The manifest
+
+#+begin_src yaml
+widgets:                          # at most 8
+  - id: "issues"                  # required: [a-z0-9_-], 1 to 32 characters
+    name: "Open issues"           # required: what "Add widget" calls it
+    description: "..."            # optional, one line
+    icon: "dialog-information-symbolic"  # optional: a symbolic icon name
+    contexts: ["dashboard", "room"]      # optional: default ["dashboard"]
+    refresh: "300"                # optional: seconds, 0 (by hand) or at least 60; default 300
+    size: "2x2"                   # optional: columns x rows on the grid, 1 to 12 each; default 2x2
+    config:                       # optional: the widget's settings, at most 16
+      - key: "project"            # [a-z0-9_], at most 32
+        type: "text"              # text, choice, toggle, int or url
+        label: "Project"
+        description: "group/project"
+        placeholder: "gitlab-org/gitlab"
+        default: ""
+      - key: "state"
+        type: "choice"
+        label: "Show"
+        choices: ["opened", "closed", "all"]   # 2 or more; the first is the default
+      - key: "limit"
+        type: "int"
+        label: "Rows"
+        min: "1"                  # int only
+        max: "10"
+        default: "6"
+#+end_src
+
+The rules (every violation refuses the plugin with a message saying which):
+
+| Rule | Why |
+|------+-----|
+| =widgets:=, the =widgets= capability and the =widget= hook come together; =widget_action= needs =widgets:= too | nothing is drawn without consent, and nothing is declared that cannot be drawn |
+| unknown keys are refused, in a widget and in a setting | a typo must not become a silent default |
+| ids unique, names and descriptions one line, an icon a symbolic icon name | they end up on screen |
+| =refresh= is 0 or at least 60 seconds | a plugin's refresh usually reaches the network |
+| a =choice= has 2 or more choices; only an =int= has =min= / =max= (and =min= ≤ =max=); a =default= must pass its own type's check | the settings form draws exactly what is declared |
+
+Setting types: =text= (one line), =choice=, =toggle= (="true"= / ="false"=), =int= (in =min=..=max=), =url= (=https://= with a host, or empty). Values are checked when the user types them and again whenever a synced layout is read (see [[file:dashboard.org][dashboard.org]]).
+
+* Drawing: the widget hook
+
+=on_widget(ev)= is called whenever a placed widget of the plugin refreshes (when it becomes visible, on its timer, on the refresh button):
+
+| Field | Lua | Tallow | Value |
+|-------+-----+--------+-------|
+| widget | =ev.name= | =ev.name= | the manifest's widget id |
+| placed widget | =ev.args= | =ev.args= | its id (=[A-Za-z0-9_-]=): use it with =lattice.widget_update()= |
+| room | =ev.room_id= | =ev.room_id= | the room of a sidebar widget; =""= on a dashboard |
+| settings | =ev.config= (a table) | =ev.body= (a JSON object of strings) | the checked settings, defaults filled in |
+
+It answers in one of two ways:
+
+- *Now*: return the data as JSON text (Lua and Tallow), or call =lattice.widget_update(ev.args, data)= before returning nothing (Lua can pass a table).
+- *Later*: return nothing, start what you need (=lattice.http_get()=, a timer) and call =lattice.widget_update(instance, data)= when you have it. The refresh waits at most 60 seconds, then shows "the plugin did not answer".
+
+=lattice.widget_update()= also works with no refresh waiting: the widget shows the new data at once. A plugin with live data (the built-in =reminder=) remembers the ids it drew and pushes new data when something changes, with no timer at all. It reaches only the plugin's own widgets; data for another plugin's widget is ignored.
+
+* Buttons: the widget_action hook
+
+A row whose action is ={"type": "plugin", "id": "add", "payload": "1"}= calls =on_widget_action(ev)= when activated: =ev.command= is the action's id, =ev.body= its payload, =ev.args= the placed widget's id, =ev.name= the widget id. Nothing else happens outside the plugin. To show the result, push new data with =lattice.widget_update()=.
+
+* The data
+
+The data format, its kinds, actions and every limit are in [[file:index.org][index.org]]. For a plugin that means:
+
+- the JSON text is at most 256 KiB, nested at most 16 deep; at most 200 rows, 16 columns, 8 series; strings at most 4 KiB;
+- everything is plain text: no HTML, no Markdown, no markup;
+- =icon= is a symbolic icon name, never a path or URL;
+- an action opens a room, a message, a link (http, https, mailto, matrix, after the user confirms) or calls your =widget_action=; a lattice command is refused;
+- =time= is seconds since 1970 or an ISO 8601 date (="2026-12-10T10:00:00Z"=), shown as "5 min ago" or "in 2 h".
+
+Data that breaks a rule is refused as a whole and the widget shows the error (in the plugin's own words where it helps: "widget data: more than 200 items").
+
+* Helpers
+
+| Function | Runtime | Capability | Does |
+|----------+---------+------------+------|
+| =lattice.widget_update(instance, data)= | both | =widgets= | sends a widget its data: Lua a table (sent as JSON) or JSON text; Tallow JSON text |
+| =lattice.json_decode(text)= | Lua | none | JSON text (at most 256 KiB, nested at most 16 deep) as a table, or =nil= and a reason; the way to read an API's answer |
+| =lattice.feed_parse(text)= | both | none | an RSS (2.0, 1.0) or Atom document as ={title, truncated, items = {{title, link, time, summary}}}= (Lua a table, Tallow JSON text): plain-text summaries, http(s) links only, newest first; a feed cut off by the 64 KiB HTTP limit gives the items that were complete and =truncated = true= |
+
+* A complete plugin in Lua
+
+=countdown= draws two widgets: the days until (or since) a date, and a tally the user adds to with a click (kept in the plugin's storage). It reaches nothing outside lattice. Put both files in =~/.local/share/lattice/plugins/countdown/=, turn the plugin on in Preferences > Plugins (or =/plugins=), approve "widgets" and "storage", then "Add widget" on a dashboard.
+
+#+begin_src yaml :tangle countdown/plugin.yaml
+id: "countdown"
+name: "Countdown"
+version: "1.0.0"
+description: "Days until a date, and a tally to click."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "widgets"
+  - "storage"
+hooks:
+  - "widget"
+  - "widget_action"
+widgets:
+  - id: "countdown"
+    name: "Countdown"
+    description: "Days until (or since) a date."
+    icon: "x-office-calendar-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "3600"
+    size: "1x1"
+    config:
+      - key: "date"
+        type: "text"
+        label: "Date"
+        placeholder: "2027-01-01"
+        default: "2027-01-01"
+      - key: "label"
+        type: "text"
+        label: "Label"
+        placeholder: "the release"
+  - id: "tally"
+    name: "Tally"
+    description: "A number you add to with a click."
+    icon: "list-add-symbolic"
+    refresh: "0"
+    size: "1x1"
+#+end_src
+
+#+begin_src lua :tangle countdown/main.lua
+-- main.lua - countdown: days until a date, and a tally you click
+--
+-- on_widget(ev) draws a widget: ev.name is "countdown" or "tally",
+-- ev.args the placed widget's id, ev.config its settings.  The tally's
+-- rows carry plugin actions; on_widget_action(ev) gets ev.command ("add"
+-- or "reset") and pushes the new tally to every tally drawn so far.
+
+local shown = {}
+
+-- whole days from today to YYYY-MM-DD (negative: in the past), or nil
+local function days_until(text)
+	local y, m, d = string.match(text or "", "^(%d%d%d%d)-(%d%d)-(%d%d)$")
+	if y == nil then
+		return nil
+	end
+	local target = os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
+	local today = os.time({ year = tonumber(os.date("%Y")), month = tonumber(os.date("%m")),
+		day = tonumber(os.date("%d")), hour = 12 })
+	return math.floor((target - today) / 86400 + 0.5)
+end
+
+local function tally()
+	local count = tonumber(lattice.storage_get("tally") or "0")
+	return { kind = "list", items = {
+		{ title = "Add one", badge = tostring(count), icon = "list-add-symbolic",
+		  action = { type = "plugin", id = "add", payload = "1" } },
+		{ title = "Reset", icon = "edit-clear-symbolic", action = { type = "plugin", id = "reset" } },
+	} }
+end
+
+function on_widget(ev)
+	if ev.name == "countdown" then
+		local days = days_until(ev.config.date)
+		if days == nil then
+			lattice.widget_update(ev.args, { kind = "empty", text = "Set a date as YYYY-MM-DD" })
+			return nil
+		end
+		local label = ev.config.label
+		if label == nil or label == "" then
+			label = ev.config.date
+		end
+		local words = "days until "
+		if days < 0 then
+			words = "days since "
+		end
+		lattice.widget_update(ev.args, { kind = "stat", value = tostring(math.abs(days)), label = words .. label })
+		return nil
+	end
+	shown[ev.args] = true
+	lattice.widget_update(ev.args, tally())
+	return nil
+end
+
+function on_widget_action(ev)
+	if ev.command == "add" then
+		local count = tonumber(lattice.storage_get("tally") or "0")
+		lattice.storage_set("tally", tostring(count + (tonumber(ev.body) or 1)))
+	elseif ev.command == "reset" then
+		lattice.storage_set("tally", "0")
+	end
+	local data = tally()
+	for instance, _ in pairs(shown) do
+		lattice.widget_update(instance, data)
+	end
+end
+#+end_src
+
+* A complete plugin in Tallow
+
+=where= shows where it sits: on a dashboard, or which room's sidebar. Tallow returns its data as JSON text from =on_widget=.
+
+#+begin_src yaml :tangle where/plugin.yaml
+id: "where"
+name: "Where am I"
+version: "1.0.0"
+description: "Shows the room a sidebar widget is in."
+runtime: "tallow"
+entry: "main.tlw"
+capabilities:
+  - "widgets"
+hooks:
+  - "widget"
+widgets:
+  - id: "where"
+    name: "Where am I"
+    contexts: ["dashboard", "room"]
+    refresh: "0"
+    size: "1x1"
+#+end_src
+
+#+begin_src tallow :tangle where/main.tlw
+import lattice;
+
+fn plugin_register() {
+}
+
+fn on_widget(ev: Event) -> own ?str {
+	if ev.room_id == "" {
+		return some "{\"kind\":\"text\",\"text\":\"On a dashboard\"}".dup();
+	}
+	return some "{\"kind\":\"key_value\",\"items\":[{\"title\":\"Room\",\"value\":\"${ev.room_id}\"},{\"title\":\"Widget\",\"value\":\"${ev.args}\"}]}".dup();
+}
+#+end_src
+
+* The built-in plugins with widgets
+
+| Plugin | Widgets | Notes |
+|--------+---------+-------|
+| =glab-issue= | GitLab issues, merge requests, pipelines | a public project (=group/project=); the GitLab host is the plugin's setting |
+| =gh-issue= | GitHub issues, pull requests, workflow runs | a public repository (=owner/repo=) |
+| =fj-issue= | Forgejo issues, pull requests | a public repository on your Forgejo or Gitea |
+| =reminder= | Upcoming reminders | live: pushed whenever a reminder is added or fires |
+| =feed= | Feed headlines | an RSS or Atom feed on one of the plugin's four sites (=site_1= .. =site_4=, as =https://host=); a click opens the item after asking |
+
+The forge widgets read *public* projects only: a private project needs a token, a token is a secret, and lattice keeps no secrets in its settings (the configuration file). A feed's site must be one of the plugin's sites because the =network= permission reaches only approved sites; changing a site asks for approval again.
+
+* Tests
+
+| Suite | What it pins |
+|-------+--------------|
+| =tests/test-plugin-widgets.c= | the manifest rules; the built-in plugins' manifests; no types without the grant; answers now and later (a timer), settings and room passed in, actions, refused data (not JSON, a command, too many rows), a plugin writing to another's widget ignored, a crash making the widgets unavailable, =json_decode= and =feed_parse= in Lua, a Tallow widget |
+| =tests/test-feed-parse.c= | RSS 2.0, RSS 1.0, Atom, a cut feed, refused input, limits, dates |
+| =tests/test-docs-widgets.c= | the two plugins above are written out, approved, loaded and every widget drawn |

@@ -29,6 +29,14 @@ lattice_widget_instance_get_stored_config_internal(
 	LatticeWidgetInstance *self
 );
 
+/* new data a provider pushed (a plugin's lattice.widget_update() with no
+ * refresh waiting): shown at once, READY */
+G_GNUC_INTERNAL void
+lattice_widget_instance_push_data_internal(
+	LatticeWidgetInstance *self,
+	LatticeWidgetData     *data
+);
+
 /* replaces the settings from a layout (checked when the type is known) */
 G_GNUC_INTERNAL void
 lattice_widget_instance_set_stored_config_internal(

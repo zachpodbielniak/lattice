@@ -34,6 +34,7 @@
 | =lattice-query-engine.h= | =src/query/= | =LatticeQueryEngine= (=lattice_app_get_query_engine()=, =_run_async()=, =_run_in_room_async()= (=here()= is the room), =_run_sync()=, =_check()=, =_complete()=, =_highlight()=, =_describe()=, the history, saved queries), =LatticeQueryCompletion=, =LatticeQuerySpan=, =lattice_query_quick_to_lql()=, =lattice_query_is_lql()=, =lattice_app_reveal_event_async()=, =lattice_app_index_room_async()=; see [[file:../search/index.org][search]] |
 | =lattice-query-result.h= | =src/query/= | =LatticeQueryResult=: columns, display cells, numbers, NULLs, the jump target of a row, the warning, the chart, text / CSV / JSON output, text bars |
 | =lattice-query-pane.h= | =src/query/= | =LatticeQueryPane=: the query pane's state (text, run, result or error, selection, history, save), =LatticeQueryPaneState= |
+| =lattice-feed.h= | =src/util/= | =lattice_feed_parse()= (RSS 2.0, RSS 1.0, Atom as plain JSON; cut feeds give their complete items), =lattice_feed_parse_date()=; the plugins' =feed_parse= |
 | =lattice-widget-action.h= | =src/widget/= | =LatticeWidgetAction=: what activating a widget row does (open a room, a message, a confirmed link, a command for built-ins, a plugin action); =lattice_widget_expand_matrix_url()= (room widget URL templates); see [[file:../widgets/index.org][widgets]] |
 | =lattice-widget-data.h= | =src/widget/= | =LatticeWidgetData=, =LatticeWidgetItem=, =LatticeWidgetDataKind=: a widget's content as text, stat, list, table, chart, progress, key/value, links, empty or error; strict JSON reading for plugins, search results, terminal text |
 | =lattice-widget-type.h= | =src/widget/= | =LatticeWidgetType=, =LatticeWidgetField=, =LatticeWidgetContext=, =LatticeWidgetFieldType=: a kind of widget, where it may go, its refresh, size and typed settings |
@@ -367,6 +368,7 @@ Final =GObject=, made by the manager (or =lattice_plugin_new_from_dir()= alone, 
 | =lattice_plugin_get_id= / =_get_name= / =_get_version= / =_get_description= / =_get_runtime= / =_get_dir= / =_get_entry_path= | transfer none |
 | =lattice_plugin_get_state(self)= / =lattice_plugin_get_state_reason(self)= | the reason is nullable, transfer none |
 | =lattice_plugin_get_requested_capabilities(self)= / =_get_granted_capabilities(self)= / =_get_commands(self)= | transfer full strv |
+| =lattice_plugin_get_widget_types(self)= / =lattice_plugin_widget_type_to_widget_id(self, type_id)= | the manifest's =widgets:= as =LatticeWidgetType= (=plugin.<id>.<widget>=), transfer container; =LATTICE_PLUGIN_MAX_WIDGETS= (8), =LATTICE_PLUGIN_WIDGET_MIN_REFRESH= (60 s) |
 | =lattice_plugin_has_capability(self, capability)= / =lattice_plugin_has_hook(self, hook)= | |
 | =lattice_plugin_hook_to_string(hook)= / =lattice_plugin_hook_from_string(name, hook)= / =lattice_plugin_hook_get_function(hook)= | manifest names (=before_send=) and functions (=on_before_send=) |
 | =lattice_plugin_capability_is_known(capability)= | |
@@ -393,7 +395,7 @@ Final =GObject= implementing =LatticePluginRuntime=. =lattice_suet_runtime_new(m
 
 * lattice-plugin-manager.h — LatticePluginManager
 
-Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =plugin-failed= (=LatticePlugin=). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
+Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =notification= (=plugin_id=, =title=, =body=), =plugin-failed= (=LatticePlugin=), =widget-update= (=plugin_id=, =instance_id=, =json=: =lattice.widget_update()=, unchecked). Constants: =LATTICE_PLUGIN_STORAGE_MAX_BYTES= (256 KiB), =LATTICE_PLUGIN_MAX_SENDS_PER_CALL= (5).
 
 | Function | Notes |
 |----------+-------|
@@ -408,6 +410,7 @@ Final =GObject=. Signals: =send-message= (=plugin_id=, =room_id=, =text=), =noti
 | =lattice_plugin_manager_dispatch(self, hook, payload)= | =payload= =a{sv}= (floating sunk); returns how many plugins handled it |
 | =lattice_plugin_manager_run_before_send(self, room_id, text, out_text, veto_reason)= | =FALSE= when vetoed; outs transfer full, nullable |
 | =lattice_plugin_manager_is_command(self, line)= / =_run_command(self, room_id, line, output, error)= | =LATTICE_ERROR_NOT_FOUND= for an unknown command |
+| =lattice_plugin_manager_render_widget(self, plugin_id, widget_id, instance_id, room_id, config, json, error)= / =_run_widget_action(self, plugin_id, widget_id, instance_id, room_id, action_id, payload, error)= | the =widget= and =widget_action= hooks (=widgets= capability); =json= is the hook's answer (=NULL=: later, through =::widget-update=); =LATTICE_ERROR_NOT_FOUND= for a plugin that is off, not granted or without the hook |
 | =lattice_plugin_manager_list_commands(self)= / =_get_command_description(self, name)= | sorted strv (transfer full) / transfer none |
 
 * lattice-sticker.h — LatticeSticker

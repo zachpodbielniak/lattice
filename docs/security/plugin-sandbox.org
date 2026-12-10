@@ -16,6 +16,8 @@ Nothing, until the user turns the plugin on: an installed plugin is discovered a
 
 A plugin's settings (=lattice.setting()=) need no capability: they are its own configuration, set by the user on the plugins page and checked against the manifest. A setting that names a site is part of the =network= scope, never a way around it.
 
+=widgets= puts a plugin's text on screen, so its output is handled like a stranger's message: the JSON is size-, depth- and count-capped and read strictly (=lattice_widget_data_new_from_json()=), every string is plain text (never markup), icons are icon names (never paths or URLs), a link opens only after the user confirms it in a dialog that shows the whole link (http, https, mailto and matrix only), and a plugin's data can never carry a lattice command. =lattice.widget_update()= reaches only the plugin's own widgets: data for another plugin's widget is ignored. =json_decode= and =feed_parse= need no capability (they compute on text the plugin already holds), are size- and depth-capped, and load nothing (no DTDs, no entities beyond XML's own). Plugin settings live in the configuration file, which never holds secrets, so the built-in forge widgets read public projects only.
+
 Never reachable, whatever is granted: tokens, passwords, keys, the store or its key, the config file (=config_get= reads =ui.*= only), other plugins' storage (one file per validated id), any file outside the approved folders, lattice's own folders (configuration, data, state, cache, plugin directories, the system data directory) even inside an approved folder, any site outside the approved origins, processes, the environment, FFI, GIR.
 
 ** LuaJIT

@@ -414,6 +414,62 @@ lattice_plugin_host_file(
 /* ── storage ─────────────────────────────────────────────────────────── */
 
 /*
+ * lattice_plugin_host_widget_update:
+ *
+ * lattice.widget_update(instance, data) with the `widgets` capability: a
+ * widget's data, sent after its on_widget returned none (typically from
+ * on_http_response).  The instance id is checked and the JSON size-capped
+ * here; the data itself is read (strictly) by the widget provider, and
+ * reaches the screen only for a widget of this plugin.
+ */
+gboolean
+lattice_plugin_host_widget_update(
+	LatticePlugin  *plugin,
+	const gchar    *instance_id,
+	const gchar    *json,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "widgets", "widget_update", error))
+		return FALSE;
+	if (!lattice_widget_instance_validate_id(instance_id, NULL))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.widget_update: not a widget id");
+		return FALSE;
+	}
+	if (!check_text("lattice.widget_update: data", json, LATTICE_WIDGET_DATA_JSON_MAX, TRUE, error))
+		return FALSE;
+	manager = lattice_plugin_get_manager(plugin);
+	if (manager == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+		return FALSE;
+	}
+	lattice_plugin_manager_emit_widget_update_internal(manager, plugin, instance_id, json);
+	return TRUE;
+}
+
+/*
+ * lattice_plugin_host_feed_parse:
+ *
+ * lattice.feed_parse(text): an RSS or Atom document as JSON
+ * (lattice_feed_parse()).  Pure computation on text the plugin already
+ * has, so no capability; the text is size-capped.
+ */
+gchar *
+lattice_plugin_host_feed_parse(
+	LatticePlugin  *plugin,
+	const gchar    *text,
+	GError        **error
+){
+	(void)plugin;
+	if (!check_text("lattice.feed_parse: text", text, LATTICE_FEED_MAX_BYTES, TRUE, error))
+		return NULL;
+	return lattice_feed_parse(text, -1, 0, error);
+}
+
+/*
  * lattice_plugin_host_storage_path:
  *
  * $XDG_DATA_HOME/lattice/plugin-data/<id>.json.  The id is validated

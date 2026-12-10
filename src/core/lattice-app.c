@@ -1631,6 +1631,7 @@ lattice_app_get_widget_registry(
 	{
 		g_autoptr(LatticeWidgetProvider) lql = NULL;
 		g_autoptr(LatticeWidgetProvider) matrix = NULL;
+		g_autoptr(LatticeWidgetProvider) plugins = NULL;
 
 		/* built-ins first: a plugin never shadows one of their types */
 		self->widgets = lattice_widget_registry_new();
@@ -1638,6 +1639,8 @@ lattice_app_get_widget_registry(
 		matrix = lattice_widget_matrix_provider_new_internal(self);
 		lattice_widget_registry_add_provider(self->widgets, lql);
 		lattice_widget_registry_add_provider(self->widgets, matrix);
+		plugins = lattice_widget_plugin_provider_new_internal(self);
+		lattice_widget_registry_add_provider(self->widgets, plugins);
 	}
 	return self->widgets;
 }

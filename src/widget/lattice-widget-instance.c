@@ -529,6 +529,35 @@ lattice_widget_instance_get_stored_config_internal(
 }
 
 void
+lattice_widget_instance_push_data_internal(
+	LatticeWidgetInstance *self,
+	LatticeWidgetData     *data
+){
+	/* only an available widget shows data; a refresh running is overtaken */
+	if (self->type == NULL || data == NULL)
+		return;
+	if (self->cancellable != NULL)
+		g_cancellable_cancel(self->cancellable);
+	g_clear_object(&self->cancellable);
+	self->generation++;
+	g_clear_pointer(&self->error, g_free);
+	g_set_object(&self->data, data);
+	if (lattice_widget_data_get_kind(data) == LATTICE_WIDGET_DATA_ERROR)
+	{
+		/* data that could not be read: an error, like a failed refresh */
+		self->error = g_strdup(lattice_widget_data_get_text(data));
+		set_state(self, LATTICE_WIDGET_STATE_ERROR);
+	}
+	else
+	{
+		self->updated = g_get_real_time() / G_USEC_PER_SEC;
+		set_state(self, LATTICE_WIDGET_STATE_READY);
+	}
+	arm_timer(self);
+	emit_changed(self);
+}
+
+void
 lattice_widget_instance_set_stored_config_internal(
 	LatticeWidgetInstance *self,
 	GHashTable            *config

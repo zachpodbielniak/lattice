@@ -12,17 +12,20 @@
  *       lattice_widget_data_new_from_json() without an error;
  *   #+begin_src json :check dashboard      is read by
  *       lattice_dashboard_load_json() without an error, and written
- *       back with every dashboard it named.
+ *       back with every dashboard it named;
+ *   #+begin_src <any> :tangle <plugin>/<file>   is written out as that
+ *       plugin's file; every plugin so made is turned on, approved,
+ *       loaded, and each of its widgets drawn on a dashboard: it must
+ *       come out READY.
  */
 
-#include <lattice.h>
-#include <string.h>
+#include "plugin-test-util.h"
 
 typedef struct
 {
 	gchar *file;
 	guint  line;
-	gchar *lang;     /* "lql" or "json" */
+	gchar *lang;     /* "lql", "json", or "tangle" (a plugin file) */
 	gchar *check;    /* lql: NULL, "rows", "error"; json: "widget-data", "dashboard" */
 	gchar *text;
 } Example;
@@ -88,6 +91,14 @@ collect(
 			current->lang = g_strdup("json");
 			current->check = header_arg(line, ":check ");
 		}
+		else if (current == NULL && g_ascii_strncasecmp(line, "#+begin_src ", 12) == 0 &&
+		         strstr(line, ":tangle ") != NULL)
+		{
+			/* check: the path to write it to */
+			current = g_new0(Example, 1);
+			current->lang = g_strdup("tangle");
+			current->check = header_arg(line, ":tangle ");
+		}
 		else if (current != NULL && g_ascii_strncasecmp(line, "#+end_src", 9) == 0)
 		{
 			current->text = g_string_free(body, FALSE);
@@ -98,7 +109,13 @@ collect(
 		}
 		else if (current != NULL)
 		{
-			/* a query is one line; JSON keeps its lines */
+			/* a query is one line; JSON and files keep their lines */
+			if (strcmp(current->lang, "tangle") == 0)
+			{
+				g_string_append(body, line);
+				g_string_append_c(body, '\n');
+				continue;
+			}
 			if (body->len > 0)
 				g_string_append_c(body, strcmp(current->lang, "lql") == 0 ? ' ' : '\n');
 			g_string_append(body, line);
@@ -185,6 +202,101 @@ check_json(
 		g_error("%s:%u: unknown :check %s", e->file, e->line, e->check);
 }
 
+/* the tangled plugins: written, approved, loaded, every widget drawn */
+static guint
+check_plugins(
+	GPtrArray *examples
+){
+	g_autofree gchar *root = test_plugin_root("docs-widgets");
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(GHashTable) ids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	LatticePluginManager *manager;
+	GHashTableIter iter;
+	gpointer key;
+	const gchar *path[2];
+	guint drawn = 0;
+	guint i;
+
+	for (i = 0; i < examples->len; i++)
+	{
+		Example *e = g_ptr_array_index(examples, i);
+		g_autofree gchar *dir = NULL;
+		g_autofree gchar *name = NULL;
+
+		if (strcmp(e->lang, "tangle") != 0)
+			continue;
+		dir = g_path_get_dirname(e->check);
+		name = g_path_get_basename(e->check);
+		g_assert_cmpstr(dir, !=, ".");
+		{
+			g_autofree gchar *full = g_build_filename(root, dir, NULL);
+
+			write_file(full, name, e->text);
+		}
+		g_hash_table_add(ids, g_strdup(dir));
+	}
+
+	app = lattice_app_new(config);
+	lattice_app_activate_demo(app);
+	(void)lattice_app_get_widget_registry(app);
+	manager = lattice_app_get_plugins(app);
+	path[0] = root;
+	path[1] = NULL;
+	lattice_plugin_manager_set_search_path(manager, path);
+	lattice_plugin_manager_load_all(manager);
+	g_hash_table_iter_init(&iter, ids);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+	{
+		LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, key);
+		g_autoptr(GError) error = NULL;
+
+		if (plugin == NULL)
+			g_error("docs plugin %s was not found: %s", (const gchar *)key,
+			        g_strjoinv("; ", lattice_plugin_manager_get_warnings(manager)));
+		if (!lattice_plugin_runtime_is_supported(lattice_plugin_get_runtime(plugin)))
+			continue;
+		g_assert_true(lattice_plugin_manager_approve(manager, plugin, &error));
+		g_assert_no_error(error);
+	}
+	lattice_plugin_manager_load_all(manager);
+
+	g_hash_table_iter_init(&iter, ids);
+	while (g_hash_table_iter_next(&iter, &key, NULL))
+	{
+		LatticePlugin *plugin = lattice_plugin_manager_lookup(manager, key);
+		g_autoptr(GPtrArray) types = NULL;
+		guint t;
+
+		if (!lattice_plugin_runtime_is_supported(lattice_plugin_get_runtime(plugin)))
+			continue;
+		expect_state(manager, key, LATTICE_PLUGIN_STATE_LOADED);
+		types = lattice_plugin_get_widget_types(plugin);
+		for (t = 0; t < types->len; t++)
+		{
+			const gchar *type_id = lattice_widget_type_get_id(g_ptr_array_index(types, t));
+			g_autoptr(LatticeWidgetInstance) w = NULL;
+			g_autoptr(GError) error = NULL;
+			gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+			w = lattice_widget_registry_create_instance(lattice_app_get_widget_registry(app), type_id, NULL, NULL,
+			                                            &error);
+			if (w == NULL)
+				g_error("%s: %s", type_id, error->message);
+			lattice_widget_instance_refresh(w);
+			while ((lattice_widget_instance_get_state(w) == LATTICE_WIDGET_STATE_LOADING ||
+			        lattice_widget_instance_get_state(w) == LATTICE_WIDGET_STATE_IDLE) &&
+			       g_get_monotonic_time() < until)
+				g_main_context_iteration(NULL, FALSE);
+			if (lattice_widget_instance_get_state(w) != LATTICE_WIDGET_STATE_READY)
+				g_error("%s: state %d (%s)", type_id, lattice_widget_instance_get_state(w),
+				        lattice_widget_instance_get_error(w) != NULL ? lattice_widget_instance_get_error(w) : "");
+			drawn++;
+		}
+	}
+	return drawn;
+}
+
 static void
 test_docs_widgets(void)
 {
@@ -220,11 +332,18 @@ test_docs_widgets(void)
 			check_lql(app, e);
 			lql++;
 		}
-		else
+		else if (strcmp(e->lang, "json") == 0)
 		{
 			check_json(app, e);
 			json++;
 		}
+	}
+	{
+		guint drawn = check_plugins(examples);
+
+		/* the Lua example's two widgets at least */
+		g_assert_cmpuint(drawn, >=, 2);
+		g_test_message("%u widgets of documented plugins drawn", drawn);
 	}
 	/* a lost directory or a renamed marker is a failure */
 	g_assert_cmpuint(lql, >=, 7);

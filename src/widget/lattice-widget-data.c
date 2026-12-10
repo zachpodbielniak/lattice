@@ -992,8 +992,17 @@ item_from_json(
 	lattice_widget_item_set_badge(item, member_string(object, "badge"));
 	lattice_widget_item_set_value(item, member_string(object, "value"));
 	lattice_widget_item_set_icon(item, member_string(object, "icon"));
+	/* seconds since 1970, or an ISO 8601 date ("2026-12-10T10:00:00Z") */
 	if (member_number(object, "time", &time) && time > 0 && time < 1e12)
 		lattice_widget_item_set_time(item, (gint64)time);
+	else if (member_string(object, "time") != NULL && strlen(member_string(object, "time")) <= 64)
+	{
+		g_autoptr(GTimeZone) utc = g_time_zone_new_utc();
+		g_autoptr(GDateTime) when = g_date_time_new_from_iso8601(member_string(object, "time"), utc);
+
+		if (when != NULL)
+			lattice_widget_item_set_time(item, g_date_time_to_unix(when));
+	}
 	action = json_object_get_member(object, "action");
 	if (action != NULL && !JSON_NODE_HOLDS_NULL(action))
 	{

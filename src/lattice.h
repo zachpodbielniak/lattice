@@ -25,6 +25,7 @@
 #include "util/lattice-editor.h"
 #include "util/lattice-net.h"
 #include "util/lattice-desktop.h"
+#include "util/lattice-feed.h"
 #include "keys/lattice-key.h"
 #include "keys/lattice-keymap.h"
 #include "keys/lattice-minibuffer.h"

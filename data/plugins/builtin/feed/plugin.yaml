@@ -1,0 +1,67 @@
+# feed - headlines from RSS and Atom feeds, as widgets
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# A widget reads one feed (its address is the widget's own setting).  The
+# plugin may only reach the sites listed in its settings (site_1 to
+# site_4, as https://host): add a site there, approve it, then point
+# widgets at feeds on it.  Changing a site asks for approval again.
+id: "feed"
+name: "Feeds"
+version: "1.0.0"
+description: "Headlines from RSS and Atom feeds on your dashboards and in room sidebars."
+runtime: "lua"
+entry: "main.lua"
+capabilities:
+  - "network"
+  - "widgets"
+hooks:
+  - "http_response"
+  - "widget"
+settings:
+  - key: "site_1"
+    type: "text"
+    label: "Feed site 1"
+    description: "A site you read feeds from, as https://host. Widgets read feeds on these sites only."
+    placeholder: "https://lwn.net"
+    origin: true
+  - key: "site_2"
+    type: "text"
+    label: "Feed site 2"
+    description: "Another feed site, as https://host."
+    origin: true
+  - key: "site_3"
+    type: "text"
+    label: "Feed site 3"
+    description: "Another feed site, as https://host."
+    origin: true
+  - key: "site_4"
+    type: "text"
+    label: "Feed site 4"
+    description: "Another feed site, as https://host."
+    origin: true
+widgets:
+  - id: "headlines"
+    name: "Feed headlines"
+    description: "The newest items of an RSS or Atom feed; a click opens the item (after asking)."
+    icon: "application-rss+xml-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "900"
+    size: "2x2"
+    config:
+      - key: "url"
+        type: "url"
+        label: "Feed address"
+        description: "The feed's https:// address, on one of the plugin's sites."
+        placeholder: "https://lwn.net/headlines/rss"
+      - key: "limit"
+        type: "int"
+        label: "Items"
+        min: "1"
+        max: "20"
+        default: "8"
+      - key: "summaries"
+        type: "toggle"
+        label: "Show summaries"
+        default: "false"

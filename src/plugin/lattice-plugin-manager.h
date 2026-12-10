@@ -161,6 +161,30 @@ lattice_plugin_manager_run_command(
 	GError               **error
 );
 
+gboolean
+lattice_plugin_manager_render_widget(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	const gchar           *widget_id,
+	const gchar           *instance_id,
+	const gchar           *room_id,
+	GHashTable            *config,
+	gchar                **json,
+	GError               **error
+);
+
+gboolean
+lattice_plugin_manager_run_widget_action(
+	LatticePluginManager  *self,
+	const gchar           *plugin_id,
+	const gchar           *widget_id,
+	const gchar           *instance_id,
+	const gchar           *room_id,
+	const gchar           *action_id,
+	const gchar           *payload,
+	GError               **error
+);
+
 gchar **
 lattice_plugin_manager_list_commands(
 	LatticePluginManager *self
