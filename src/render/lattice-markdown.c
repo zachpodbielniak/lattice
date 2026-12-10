@@ -24,6 +24,7 @@
  */
 
 #include "lattice.h"
+#include "lattice-markdown-private.h"
 
 #include <cmark.h>
 #include <string.h>
@@ -36,6 +37,7 @@ typedef struct
 	guint     in_link;
 	GHashTable *names;    /* user id -> display name for pills, or NULL */
 	GPtrArray  *mentions; /* user ids linked, in order, no repeats, or NULL */
+	gboolean    markdown_strike; /* "~~x~~" in text is <del> (Markdown, not org) */
 } Md;
 
 static void
@@ -223,8 +225,10 @@ emit_text_segment(
 /*
  * emit_text:
  *
- * A text node: "~~" pairs become <del>, the rest goes through
- * emit_text_segment().  An unpaired "~~" stays literal.
+ * A text node: with Markdown's strikethrough on, "~~" pairs become
+ * <del>; the rest goes through emit_text_segment().  An unpaired "~~"
+ * stays literal.  Org text (strikethrough is its own node there) is
+ * written as one segment.
  */
 static void
 emit_text(
@@ -234,6 +238,11 @@ emit_text(
 	const gchar *p;
 
 	g_string_append(md->plain, text);
+	if (!md->markdown_strike)
+	{
+		emit_text_segment(md, text, strlen(text));
+		return;
+	}
 	p = text;
 	for (;;)
 	{
@@ -285,7 +294,10 @@ flatten(
 	return g_string_free(out, FALSE);
 }
 
-/* A paragraph in a tight list item is written without <p>. */
+/*
+ * A paragraph in a tight list item, or in a table cell (a custom block,
+ * which only lattice-org.c builds), is written without <p>.
+ */
 static gboolean
 paragraph_is_tight(
 	cmark_node *para
@@ -294,6 +306,8 @@ paragraph_is_tight(
 	cmark_node *list;
 
 	item = cmark_node_parent(para);
+	if (item != NULL && cmark_node_get_type(item) == CMARK_NODE_CUSTOM_BLOCK)
+		return TRUE;
 	if (item == NULL || cmark_node_get_type(item) != CMARK_NODE_ITEM)
 		return FALSE;
 	list = cmark_node_parent(item);
@@ -347,6 +361,59 @@ code_language(
 			return NULL;
 	}
 	return g_strndup(info, n);
+}
+
+/*
+ * The table markup a custom block may carry (lattice-org.c's tables),
+ * each with its closing tag.  Any other custom block is its children.
+ */
+static const struct
+{
+	const gchar *open;
+	const gchar *close;
+} custom_blocks[] = {
+	{ "<table>", "</table>" }, { "<thead>", "</thead>" }, { "<tbody>", "</tbody>" },
+	{ "<tr>", "</tr>" }, { "<th>", "</th>" }, { "<td>", "</td>" },
+};
+
+/* The index in custom_blocks[] of a custom block's markup, or -1. */
+static gint
+custom_block(
+	cmark_node *node
+){
+	const gchar *on_enter;
+	guint i;
+
+	on_enter = cmark_node_get_on_enter(node);
+	if (on_enter == NULL)
+		return -1;
+	for (i = 0; i < G_N_ELEMENTS(custom_blocks); i++)
+		if (strcmp(on_enter, custom_blocks[i].open) == 0)
+			return (gint)i;
+	return -1;
+}
+
+/*
+ * custom_markup:
+ *
+ * The opening tag of a custom inline node when it is one of the two the
+ * walk writes (underline, strikethrough: org's _x_ and +x+), else NULL.
+ * The tag written is the walk's own constant, never the node's string.
+ */
+static const gchar *
+custom_markup(
+	cmark_node *node
+){
+	const gchar *on_enter;
+
+	on_enter = cmark_node_get_on_enter(node);
+	if (on_enter == NULL)
+		return NULL;
+	if (strcmp(on_enter, LATTICE_MARKUP_UNDERLINE) == 0)
+		return LATTICE_MARKUP_UNDERLINE;
+	if (strcmp(on_enter, LATTICE_MARKUP_STRIKE) == 0)
+		return LATTICE_MARKUP_STRIKE;
+	return NULL;
 }
 
 static void
@@ -454,6 +521,22 @@ enter_node(
 		g_string_append(md->html, "<strong>");
 		md->formatted = TRUE;
 		break;
+	case CMARK_NODE_CUSTOM_BLOCK:
+		/* the table tags only; the tag written is ours, not the node's */
+		if (custom_block(node) >= 0)
+		{
+			g_string_append(md->html, custom_blocks[custom_block(node)].open);
+			md->formatted = TRUE;
+		}
+		break;
+	case CMARK_NODE_CUSTOM_INLINE:
+		/* only the allowlisted markup; anything else is its children alone */
+		if (custom_markup(node) != NULL)
+		{
+			g_string_append(md->html, custom_markup(node));
+			md->formatted = TRUE;
+		}
+		break;
 	case CMARK_NODE_LINK:
 	{
 		const gchar *url;
@@ -524,6 +607,14 @@ exit_node(
 		break;
 	case CMARK_NODE_STRONG:
 		g_string_append(md->html, "</strong>");
+		break;
+	case CMARK_NODE_CUSTOM_BLOCK:
+		if (custom_block(node) >= 0)
+			g_string_append(md->html, custom_blocks[custom_block(node)].close);
+		break;
+	case CMARK_NODE_CUSTOM_INLINE:
+		if (custom_markup(node) != NULL)
+			g_string_append(md->html, strcmp(custom_markup(node), LATTICE_MARKUP_UNDERLINE) == 0 ? "</u>" : "</del>");
 		break;
 	case CMARK_NODE_LINK:
 	{
@@ -663,6 +754,64 @@ lattice_markdown_next_mention(
 	return FALSE;
 }
 
+/**
+ * lattice_markup_walk_tree: (skip)
+ * @doc: a cmark document (from cmark's parser, or built by lattice-org.c)
+ * @names: (nullable): user id -> display name, for pills
+ * @mentions: (nullable): user ids linked are appended here
+ * @inline_ok: a lone paragraph is written without its <p> (a message of
+ *   one line, a table cell)
+ * @markdown_strike: "~~x~~" in text nodes is strikethrough (Markdown)
+ * @html: the HTML is appended here
+ * @plain: (nullable): the text as plain text is appended here
+ *
+ * Writes @doc as the Matrix HTML subset.  @doc is not freed.
+ *
+ * Returns: whether anything beyond text and line breaks was written
+ */
+gboolean
+lattice_markup_walk_tree(
+	cmark_node  *doc,
+	GHashTable  *names,
+	GPtrArray   *mentions,
+	gboolean     inline_ok,
+	gboolean     markdown_strike,
+	GString     *html,
+	GString     *plain
+){
+	cmark_iter *iter;
+	cmark_event_type ev;
+	cmark_node *first;
+	gboolean single_paragraph;
+	Md md;
+
+	first = cmark_node_first_child(doc);
+	single_paragraph = (inline_ok && first != NULL && cmark_node_next(first) == NULL &&
+	                    cmark_node_get_type(first) == CMARK_NODE_PARAGRAPH);
+
+	memset(&md, 0, sizeof md);
+	md.names = names;
+	md.mentions = mentions;
+	md.markdown_strike = markdown_strike;
+	md.html = html;
+	md.plain = (plain != NULL) ? plain : g_string_new(NULL);
+	iter = cmark_iter_new(doc);
+	while ((ev = cmark_iter_next(iter)) != CMARK_EVENT_DONE)
+	{
+		cmark_node *node;
+
+		node = cmark_iter_get_node(iter);
+		if (ev == CMARK_EVENT_ENTER)
+			enter_node(&md, iter, node, single_paragraph);
+		else
+			exit_node(&md, node, single_paragraph);
+	}
+	cmark_iter_free(iter);
+	if (plain == NULL)
+		g_string_free(md.plain, TRUE);
+	return md.formatted;
+}
+
 /*
  * render_cmark:
  *
@@ -681,39 +830,13 @@ render_cmark(
 	GString     *plain
 ){
 	cmark_node *doc;
-	cmark_iter *iter;
-	cmark_event_type ev;
-	cmark_node *first;
-	gboolean single_paragraph;
-	Md md;
+	gboolean formatted;
 
 	doc = cmark_parse_document(text, strlen(text), CMARK_OPT_DEFAULT | CMARK_OPT_VALIDATE_UTF8);
 	cmark_consolidate_text_nodes(doc);
-	first = cmark_node_first_child(doc);
-	single_paragraph = (inline_ok && first != NULL && cmark_node_next(first) == NULL &&
-	                    cmark_node_get_type(first) == CMARK_NODE_PARAGRAPH);
-
-	memset(&md, 0, sizeof md);
-	md.names = names;
-	md.mentions = mentions;
-	md.html = html;
-	md.plain = (plain != NULL) ? plain : g_string_new(NULL);
-	iter = cmark_iter_new(doc);
-	while ((ev = cmark_iter_next(iter)) != CMARK_EVENT_DONE)
-	{
-		cmark_node *node;
-
-		node = cmark_iter_get_node(iter);
-		if (ev == CMARK_EVENT_ENTER)
-			enter_node(&md, iter, node, single_paragraph);
-		else
-			exit_node(&md, node, single_paragraph);
-	}
-	cmark_iter_free(iter);
+	formatted = lattice_markup_walk_tree(doc, names, mentions, inline_ok, TRUE, html, plain);
 	cmark_node_free(doc);
-	if (plain == NULL)
-		g_string_free(md.plain, TRUE);
-	return md.formatted;
+	return formatted;
 }
 
 /* ── GFM pipe tables ─────────────────────────────────────────────────── */
@@ -1002,13 +1125,46 @@ render_with_tables(
 	return found;
 }
 
+/* The Markdown writer: tables first (cmark has none), else cmark. */
 static gboolean
-render_full(
-	const gchar  *markdown,
-	GHashTable   *names,
-	GPtrArray    *mentions,
-	gchar       **body,
-	gchar       **formatted_body
+write_markdown(
+	const gchar *text,
+	GHashTable  *names,
+	GPtrArray   *mentions,
+	GString     *html,
+	GString     *plain
+){
+	/* a table is always formatting; its rows' mentions are found in order */
+	if (render_with_tables(text, names, mentions, html))
+		return TRUE;
+	return render_cmark(text, names, mentions, TRUE, html, plain);
+}
+
+/**
+ * lattice_markup_render: (skip)
+ * @text: (nullable): what the user typed in the composer
+ * @writer: the syntax's renderer
+ * @names: (nullable): user id -> display name, for pills
+ * @mentions: (nullable): user ids linked are appended here
+ * @body: (out) (optional): the plain body (the text as typed, invalid
+ *   UTF-8 repaired)
+ * @formatted_body: (out) (optional) (nullable): the HTML, or %NULL
+ *
+ * What every composer syntax shares around its @writer: invalid UTF-8
+ * is repaired, text over %LATTICE_MARKDOWN_MAX_INPUT goes out unrendered,
+ * and text that reads back exactly as typed with nothing but text and
+ * line breaks stays plain (no formatted_body).
+ *
+ * Returns: %TRUE if there is a @formatted_body
+ */
+gboolean
+lattice_markup_render(
+	const gchar          *text,
+	LatticeMarkupWriter   writer,
+	GHashTable           *names,
+	GPtrArray            *mentions,
+	gchar               **body,
+	gchar               **formatted_body
 ){
 	g_autofree gchar *valid = NULL;
 	g_autofree gchar *trimmed = NULL;
@@ -1021,7 +1177,7 @@ render_full(
 		*body = NULL;
 	if (formatted_body != NULL)
 		*formatted_body = NULL;
-	valid = g_utf8_make_valid((markdown != NULL) ? markdown : "", -1);
+	valid = g_utf8_make_valid((text != NULL) ? text : "", -1);
 	if (body != NULL)
 		*body = g_strdup(valid);
 	if (strlen(valid) > LATTICE_MARKDOWN_MAX_INPUT)
@@ -1029,11 +1185,7 @@ render_full(
 
 	html = g_string_new(NULL);
 	plain = g_string_new(NULL);
-	/* a table is always formatting; its rows' mentions are found in order */
-	if (render_with_tables(valid, names, mentions, html))
-		formatted = TRUE;
-	else
-		formatted = render_cmark(valid, names, mentions, TRUE, html, plain);
+	formatted = writer(valid, names, mentions, html, plain);
 
 	/*
 	 * Plain text stays plain: nothing but text and soft line breaks, and
@@ -1051,6 +1203,17 @@ render_full(
 	g_string_free(html, TRUE);
 	g_string_free(plain, TRUE);
 	return result;
+}
+
+static gboolean
+render_full(
+	const gchar  *markdown,
+	GHashTable   *names,
+	GPtrArray    *mentions,
+	gchar       **body,
+	gchar       **formatted_body
+){
+	return lattice_markup_render(markdown, write_markdown, names, mentions, body, formatted_body);
 }
 
 /**

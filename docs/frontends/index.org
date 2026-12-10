@@ -18,7 +18,7 @@ lattice ships three frontends in the =lattice= binary, all =LatticeBackend= subc
 | a room's rows | =LatticeTimelineModel= / =LatticeTimelineItem= (runs, dividers, unread marker, edits, reactions, replies, receipts, send state) | =GtkListView= + row factory | lines laid out from the newest row |
 | message text | =LatticeTimelineItem:markup= (Pango) / =:rich-text= (text + spans) | =GtkLabel= markup | styled cells |
 | sticking to the bottom | =LatticeFollow= | adjustment signals, the jump pill | scroll offset in rows, "↓ N new" |
-| what Send does | =LatticeChatController= (commands, plugins' =before_send=, Markdown, local echo, reply/edit modes, reactions, redactions, retries, attachments, stickers) | composer | composer line |
+| what Send does | =LatticeChatController= (commands, plugins' =before_send=, Markdown or org (=composer.syntax=, =/org-on=), local echo, reply/edit modes, reactions, redactions, retries, attachments, stickers) | composer | composer line |
 | completion | =LatticeComposerCompletion= with the controller's commands, the room's members (=LatticeMember=), the room list, emoji | revealer list over the composer | popup over the composer line |
 | drafts | =LatticeDraftStore= via =lattice_app_get_drafts()= | saved on room switch and close | saved on room switch and quit |
 | labels | =lattice_text_time_label()=, =_day_label()=, =_activity_label()=, =_format_size()=, =_sender_hue()= | times, sizes, name colours | the same |

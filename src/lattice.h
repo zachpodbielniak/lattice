@@ -45,6 +45,7 @@
 #include "render/lattice-render-style.h"
 #include "render/lattice-html-sanitizer.h"
 #include "render/lattice-markdown.h"
+#include "render/lattice-org.h"
 #include "render/lattice-text.h"
 #include "render/lattice-blurhash.h"
 #include "render/lattice-emoji.h"

@@ -11,6 +11,7 @@
 
 #include <lattice.h>
 #include <string.h>
+#include <glib/gstdio.h>
 
 #include "plugin-test-util.h"
 
@@ -182,7 +183,7 @@ test_send_markdown(void)
 		g_autofree gchar *feedback = NULL;
 
 		g_assert_true(lattice_chat_controller_send_text(f.controller, "/md-off", &feedback, &error));
-		g_assert_cmpstr(feedback, ==, "Markdown is off in this room");
+		g_assert_cmpstr(feedback, ==, "Formatting is off in this room");
 		g_assert_false(lattice_chat_controller_get_markdown(f.controller));
 		g_assert_cmpuint(f.sent->len, ==, 2);
 	}
@@ -204,6 +205,199 @@ test_config_markdown_off(void)
 	g_assert_true(lattice_config_set_boolean(config, "composer.markdown", FALSE, &error));
 	controller = lattice_chat_controller_new(ROOM, timeline, config, NULL);
 	g_assert_false(lattice_chat_controller_get_markdown(controller));
+}
+
+/* Counts notify:: emissions on the controller. */
+static void
+on_notify(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	guint *count = user_data;
+
+	(*count)++;
+}
+
+static void
+test_send_org(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeEventData *data;
+	guint syntax_notes = 0;
+	guint markdown_notes = 0;
+
+	fixture_init(&f, NULL);
+	g_signal_connect(f.controller, "notify::syntax", G_CALLBACK(on_notify), &syntax_notes);
+	g_signal_connect(f.controller, "notify::markdown", G_CALLBACK(on_notify), &markdown_notes);
+	g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+
+	/* /org-on: org for this room, with feedback and one notify */
+	{
+		g_autofree gchar *feedback = NULL;
+
+		g_assert_true(lattice_chat_controller_send_text(f.controller, "/org-on", &feedback, &error));
+		g_assert_no_error(error);
+		g_assert_cmpstr(feedback, ==, "Org is on in this room");
+		g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_ORG);
+		g_assert_true(lattice_chat_controller_get_markdown(f.controller));
+		g_assert_cmpuint(syntax_notes, ==, 1);
+		g_assert_cmpuint(markdown_notes, ==, 0);
+		g_assert_cmpuint(f.sent->len, ==, 0);
+	}
+
+	/* org is what formats now; Markdown's markers are text */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "*bold* /it/ =code= [[https://example.org][docs]]",
+	                                                NULL, &error));
+	data = last_sent(&f);
+	g_assert_cmpstr(data->body, ==, "*bold* /it/ =code= [[https://example.org][docs]]");
+	g_assert_cmpstr(data->formatted_body, ==, "<strong>bold</strong> <em>it</em> <code>code</code> "
+	                                          "<a href=\"https://example.org\">docs</a>");
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "`md` [md](https://x.org) # md", NULL, &error));
+	g_assert_null(last_sent(&f)->formatted_body);
+
+	/* mentions go out in m.mentions, as with Markdown */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "*hi* @bob:example.org", NULL, &error));
+	data = last_sent(&f);
+	g_assert_nonnull(data->mentions);
+	g_assert_cmpstr(data->mentions[0], ==, "@bob:example.org");
+	g_assert_nonnull(strstr(data->formatted_body, "<strong>hi</strong>"));
+
+	/* /plain still sends as typed */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/plain *bold*", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->body, ==, "*bold*");
+	g_assert_null(last_sent(&f)->formatted_body);
+
+	/* /md-off turns formatting off and keeps org for when it comes back */
+	{
+		g_autofree gchar *feedback = NULL;
+
+		g_assert_true(lattice_chat_controller_send_text(f.controller, "/md-off", &feedback, &error));
+		g_assert_cmpstr(feedback, ==, "Formatting is off in this room");
+		g_assert_false(lattice_chat_controller_get_markdown(f.controller));
+		g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_ORG);
+		g_assert_cmpuint(markdown_notes, ==, 1);
+	}
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "*bold*", NULL, &error));
+	g_assert_null(last_sent(&f)->formatted_body);
+
+	/* /org-on again: formatting back on, still org, syntax unchanged so no notify */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/org-on", NULL, &error));
+	g_assert_true(lattice_chat_controller_get_markdown(f.controller));
+	g_assert_cmpuint(syntax_notes, ==, 1);
+	g_assert_cmpuint(markdown_notes, ==, 2);
+
+	/* /org-off: back to Markdown */
+	{
+		g_autofree gchar *feedback = NULL;
+
+		g_assert_true(lattice_chat_controller_send_text(f.controller, "/ORG-OFF", &feedback, &error));
+		g_assert_cmpstr(feedback, ==, "Markdown is on in this room");
+		g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+		g_assert_cmpuint(syntax_notes, ==, 2);
+	}
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "**bold**", NULL, &error));
+	g_assert_cmpstr(last_sent(&f)->formatted_body, ==, "<strong>bold</strong>");
+
+	/* /md-on from org: Markdown and on */
+	lattice_chat_controller_set_syntax(f.controller, LATTICE_COMPOSER_SYNTAX_ORG);
+	lattice_chat_controller_set_markdown(f.controller, FALSE);
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "/md-on", NULL, &error));
+	g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+	g_assert_true(lattice_chat_controller_get_markdown(f.controller));
+
+	/* the property, through GObject; an unknown value is Markdown */
+	g_object_set(f.controller, "syntax", LATTICE_COMPOSER_SYNTAX_ORG, NULL);
+	g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_ORG);
+	lattice_chat_controller_set_syntax(f.controller, (LatticeComposerSyntax)42);
+	g_assert_cmpint(lattice_chat_controller_get_syntax(f.controller), ==, LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+	fixture_clear(&f);
+}
+
+static void
+test_org_edit_and_caption(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "org-plan.txt", NULL);
+	LatticeEventData *data;
+
+	fixture_init(&f, NULL);
+	lattice_chat_controller_set_syntax(f.controller, LATTICE_COMPOSER_SYNTAX_ORG);
+
+	/* an edit is rendered as org */
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "first", NULL, &error));
+	echo(&f, "$mine");
+	g_assert_true(lattice_chat_controller_start_edit_last(f.controller, &text));
+	g_assert_true(lattice_chat_controller_send_text(f.controller, "first, /really/", NULL, &error));
+	data = last_sent(&f);
+	g_assert_cmpint(data->relation, ==, LATTICE_EVENT_RELATION_REPLACE);
+	g_assert_nonnull(data->formatted_body);
+	g_assert_nonnull(strstr(data->formatted_body, "<em>really</em>"));
+
+	/* so is a caption */
+	g_assert_true(g_file_set_contents(path, "the plan", -1, NULL));
+	g_assert_true(lattice_chat_controller_send_attachment_with_caption(f.controller, path, "the *final* plan",
+	                                                                  &error));
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(lattice_timeline_item_get_formatted_body(last_item(&f)), "<strong>final</strong>"));
+	g_assert_cmpstr(last_sent(&f)->body, ==, "the *final* plan");
+	g_unlink(path);
+	fixture_clear(&f);
+}
+
+static void
+test_config_syntax(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeTimelineModel) timeline = lattice_timeline_model_new(ME);
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(LatticeChatController) plain = NULL;
+	g_autoptr(GError) error = NULL;
+
+	/* the default is Markdown */
+	controller = lattice_chat_controller_new(ROOM, timeline, config, NULL);
+	g_assert_cmpint(lattice_chat_controller_get_syntax(controller), ==, LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+	{
+		g_autofree gchar *syntax = lattice_config_get_string(config, "composer.syntax");
+
+		g_assert_cmpstr(syntax, ==, "markdown");
+	}
+
+	/* the schema refuses what is not a syntax */
+	g_assert_false(lattice_config_set_string(config, "composer.syntax", "rst", &error));
+	g_assert_nonnull(error);
+	g_clear_error(&error);
+
+	/* a change in Settings reaches a room already open, over its /md-off */
+	lattice_chat_controller_set_markdown(controller, FALSE);
+	g_assert_true(lattice_config_set_string(config, "composer.syntax", "org", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_chat_controller_get_syntax(controller), ==, LATTICE_COMPOSER_SYNTAX_ORG);
+	g_assert_true(lattice_config_set_boolean(config, "composer.markdown", TRUE, &error));
+	g_assert_true(lattice_config_set_boolean(config, "composer.markdown", FALSE, &error));
+	g_assert_false(lattice_chat_controller_get_markdown(controller));
+	g_assert_true(lattice_config_set_boolean(config, "composer.markdown", TRUE, &error));
+	g_assert_true(lattice_chat_controller_get_markdown(controller));
+	g_clear_object(&controller);
+
+	/* a new room starts in org */
+	controller = lattice_chat_controller_new(ROOM, timeline, config, NULL);
+	g_assert_cmpint(lattice_chat_controller_get_syntax(controller), ==, LATTICE_COMPOSER_SYNTAX_ORG);
+
+	/* org chosen, formatting off: sent as typed */
+	g_assert_true(lattice_config_set_boolean(config, "composer.markdown", FALSE, &error));
+	plain = lattice_chat_controller_new(ROOM, timeline, config, NULL);
+	g_assert_false(lattice_chat_controller_get_markdown(plain));
+	g_assert_cmpint(lattice_chat_controller_get_syntax(plain), ==, LATTICE_COMPOSER_SYNTAX_ORG);
+
+	/* the controller is gone: a later change must not reach it */
+	g_clear_object(&plain);
+	g_clear_object(&controller);
+	g_assert_true(lattice_config_set_string(config, "composer.syntax", "markdown", &error));
+	g_assert_no_error(error);
 }
 
 /* ── commands ────────────────────────────────────────────────────────── */
@@ -266,6 +460,8 @@ test_completion_commands(void)
 	g_autoptr(GListModel) items = NULL;
 	gboolean saw_me = FALSE;
 	gboolean saw_join = FALSE;
+	gboolean saw_org_on = FALSE;
+	gboolean saw_org_off = FALSE;
 	guint i;
 
 	fixture_init(&f, NULL);
@@ -279,7 +475,13 @@ test_completion_commands(void)
 			saw_me = TRUE;
 		if (g_strcmp0(lattice_completion_item_get_label(item), "/join") == 0)
 			saw_join = TRUE;
+		if (g_strcmp0(lattice_completion_item_get_label(item), "/org-on") == 0)
+			saw_org_on = TRUE;
+		if (g_strcmp0(lattice_completion_item_get_label(item), "/org-off") == 0)
+			saw_org_off = TRUE;
 	}
+	g_assert_true(saw_org_on);
+	g_assert_true(saw_org_off);
 	/* the room commands are offered too (the sync bridge runs them) */
 	g_assert_true(saw_me);
 	g_assert_true(saw_join);
@@ -897,6 +1099,9 @@ main(
 	g_test_add_func("/chat-controller/send-plain-echo", test_send_plain_echo);
 	g_test_add_func("/chat-controller/markdown", test_send_markdown);
 	g_test_add_func("/chat-controller/config-markdown-off", test_config_markdown_off);
+	g_test_add_func("/chat-controller/org", test_send_org);
+	g_test_add_func("/chat-controller/org-edit-caption", test_org_edit_and_caption);
+	g_test_add_func("/chat-controller/config-syntax", test_config_syntax);
 	g_test_add_func("/chat-controller/builtin-commands", test_builtin_commands);
 	g_test_add_func("/chat-controller/completion-commands", test_completion_commands);
 	g_test_add_func("/chat-controller/room-commands", test_room_commands);

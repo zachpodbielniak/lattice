@@ -167,13 +167,27 @@ What the composer's actions do in one room; both frontends hand it their text an
 
 1. *Bounds.* Invalid UTF-8, empty or whitespace-only text are refused (=LATTICE_ERROR_INVALID=). The text is trimmed of surrounding whitespace.
 2. *Edit mode.* With =editing= set, the text becomes an edit (=m.replace=) of that message and the mode ends.
-3. *Commands.* A first word =/name= (with no second =/=, so a path is text) is a command: the built-ins =/me text= (an =EMOTE=), =/shrug [text]= (=LATTICE_CHAT_SHRUG= in front of the body and the HTML), =/plain text= (no Markdown), =/md-off= and =/md-on= (Markdown for this room, with feedback); then the commands loaded plugins registered (=lattice_plugin_manager_run_command()=, whose output is the feedback; nothing is sent). An unknown command is refused (=LATTICE_ERROR_NOT_FOUND=), never sent by accident; =//text= sends =/text=. Commands are case-insensitive.
+3. *Commands.* A first word =/name= (with no second =/=, so a path is text) is a command: the built-ins =/me text= (an =EMOTE=), =/shrug [text]= (=LATTICE_CHAT_SHRUG= in front of the body and the HTML), =/plain text= (no formatting), and the formatting switches for this room, each with feedback (see the table below); then the commands loaded plugins registered (=lattice_plugin_manager_run_command()=, whose output is the feedback; nothing is sent). An unknown command is refused (=LATTICE_ERROR_NOT_FOUND=), never sent by accident; =//text= sends =/text=. Commands are case-insensitive.
 4. *Plugins.* The text passes the =before_send= chain (rewrite or veto); a veto is =LATTICE_ERROR_DENIED= with "plugin-id: reason", and the composer keeps the text.
 5. *Bounds again.* The final body over =LATTICE_CHAT_MAX_MESSAGE_BYTES= (32 KiB: a Matrix event is at most 64 KiB and carries the body and its HTML) is refused, not truncated.
-6. *Markdown.* With =markdown= on (=composer.markdown=, per room with =/md-off=), =lattice_markdown_render()= gives the body and, when there is formatting, the =formatted_body=.
+6. *Formatting.* With =markdown= on (=composer.markdown=, per room with =/md-off=), the text is read as the room's =syntax= (=composer.syntax=, per room with =/org-on= and =/org-off=): =lattice_markdown_render_mentions()= or =lattice_org_render_mentions()= gives the body and, when there is formatting, the =formatted_body=, with pills and =m.mentions=. Edits and attachment captions are read the same way.
 7. *Local echo.* The event (own user, now, a fresh transaction id, the room's =encrypted= flag, =reply-to= if set) is added with =lattice_timeline_model_add_local_echo()= in state =SENDING=, the reply mode ends, and =::outgoing= carries it out.
 
 =TRUE= means the composer clears; =FALSE= leaves the text for the user to fix.
+
+** Formatting: Markdown or org
+
+Two properties decide what a message's text becomes: =markdown= (formatting on or off; =composer.markdown=) and =syntax= (=LatticeComposerSyntax=: =MARKDOWN= or =ORG=; =composer.syntax=). Both start from the configuration when the controller is made, and both follow the configuration afterwards: changing =composer.markdown= or =composer.syntax= in Settings (or reloading the file) reaches every open room, replacing what a command chose there. The commands change one room until then; they are not saved.
+
+| Command | =markdown= | =syntax= | Feedback |
+|---------+------------+----------+----------|
+| =/org-on= | on | org | "Org is on in this room" |
+| =/org-off= | on | Markdown | "Markdown is on in this room" |
+| =/md-on= | on | Markdown | "Markdown is on in this room" |
+| =/md-off= | off | unchanged (kept for when formatting comes back) | "Formatting is off in this room" |
+| =/plain text= | off for this one message | unchanged | none; the text is sent |
+
+Each property notifies only when it changes (=notify::markdown=, =notify::syntax=), so a frontend can show the room's mode. What each syntax understands is in [[file:../rendering/index.org][rendering]] (Outbound Markdown, Outbound org).
 
 ** Other intents
 
@@ -229,6 +243,6 @@ The showcase room has two threads: a finished review discussion under Alice's re
 | =test-model-completion= | trigger detection (cursor in the middle, unicode before the trigger, hostile input), insertion, commands, ranked members, rooms, emoji lookup, expansion and search |
 | =test-threads= | =LatticeThread= (setters, cleaning, =::changed=, ordering), the demo's threads, and threads from sync against the mock homeserver (see [[file:../bridge/index.org][bridge]]) |
 | =test-model-draft-store= | default path, exact round trip of hostile text, =0600= / =0700=, deterministic output, caps and refusals, damaged and oversized files, an unwritable path |
-| =test-chat-controller= | plain sends and the echo taken over, Markdown, =composer.markdown= off, the built-in commands (case, =//=, paths, unknown), completion offers only runnable commands, refusals (empty, whitespace, invalid UTF-8, one byte over the cap and exactly at it), the =before_send= chain with Lua test plugins (rewrite, veto, a plugin command's output), reply and edit modes, reactions toggled and redactions, retry, attachments; the shared text helpers =activity_label= and =sender_hue= |
+| =test-chat-controller= | plain sends and the echo taken over, Markdown, =composer.markdown= off, org (=/org-on=, =/org-off=, =/md-on=, =/md-off= from either syntax with their feedback and notifies, org formatting and =m.mentions=, Markdown markers as text in org, =/plain=, the property through GObject, an out-of-range value), org edits and captions, =composer.syntax= (default, a refused value, a Settings change reaching an open room over its =/md-off=, a new room starting in org, org with formatting off, no callback after the controller is gone), the built-in commands (case, =//=, paths, unknown), completion offers only runnable commands, refusals (empty, whitespace, invalid UTF-8, one byte over the cap and exactly at it), the =before_send= chain with Lua test plugins (rewrite, veto, a plugin command's output), reply and edit modes, reactions toggled and redactions, retry, attachments; the shared text helpers =activity_label= and =sender_hue= |
 | =test-demo-source= | the demo's rooms, flags and counts; every row kind in the showcase; the reply and the edit; the failed echo; the pretend server confirming a message and a retry, and echoing a reaction; =LatticeApp='s demo accessors and =LATTICE_DEMO= |
 | =test-model-follow= | the bottom predicate, arming and disarming, layout changes, own messages, the pill, saturation, a row threshold |

@@ -58,6 +58,7 @@
 | =lattice-url-preview.h= | =src/model/= | =LatticeUrlPreview= (security.url_previews), =lattice_url_preview_find_link()= |
 | =lattice-pushers.h= | =src/account/= | =LatticePusher=, =lattice_account_{get,add,remove}_pusher_async()=, =lattice_pusher_check()= |
 | =lattice-spell.h= | =src/render/= | =LatticeSpellChecker= (enchant-2, =SPELL=1=): misspelled byte ranges and suggestions for the terminal composer |
+| =lattice-org.h= | =src/render/= | =LatticeComposerSyntax=, =lattice_composer_syntax_from_string()= / =_to_string()=, =lattice_org_render()=, =lattice_org_render_mentions()= (pills), =lattice_org_to_html()=, =LATTICE_ORG_MAX_DEPTH= |
 | =lattice-message-format.h= | =src/render/= | =LatticeCopyFormat=; =lattice_message_copy_text()= (plain, Markdown, org), =lattice_html_to_markdown()=, =lattice_html_to_org()=, =lattice_permalink_for_event()= (matrix.to) |
 | =lattice-pinned-messages.h= | =src/model/= | =LatticePinnedMessages=: a room's pinned messages as rows, newest first (fetched when not loaded), =lattice_pinned_messages_describe()= |
 | =lattice-location.h= | =src/render/= | =LatticeLocation= (geo: URIs, typed coordinates, formatting, the OpenStreetMap link), =LatticeLiveLocation=, =LatticeLocationAction= |
@@ -477,6 +478,22 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 | =lattice_markdown_to_html(markdown)= | transfer full, nullable: =NULL= for plain text |
 | =LATTICE_MARKDOWN_FORMAT= / =LATTICE_MARKDOWN_MAX_INPUT= | ="org.matrix.custom.html"= / 256 KiB |
 
+* lattice-org.h — outbound org
+
+The composer's org-mode syntax; what it understands is in [[file:../rendering/index.org][rendering]] (Outbound org). The org text is built into a cmark tree and written by the same walk as Markdown, so the guarantees and limits are the same.
+
+| Symbol | Notes |
+|--------+-------|
+| =lattice_org_render(org, body, formatted_body)= | =TRUE= when there is a =formatted_body=; both out parameters transfer full and optional; =formatted_body= nullable |
+| =lattice_org_render_mentions(org, names, body, formatted_body, mentions)= | the same with pills: users in =names= (id -> display name) are linked with their name as text; =mentions= (transfer full, zero-terminated) lists every linked user id once, in order |
+| =lattice_org_to_html(org)= | transfer full, nullable: =NULL= for plain text |
+| =LatticeComposerSyntax= | =LATTICE_COMPOSER_SYNTAX_MARKDOWN= (nick =markdown=), =LATTICE_COMPOSER_SYNTAX_ORG= (=org=); registered enum =LATTICE_TYPE_COMPOSER_SYNTAX=; append-only |
+| =lattice_composer_syntax_from_string(name)= | a =composer.syntax= value; =NULL= or anything but =org= (any case) is Markdown |
+| =lattice_composer_syntax_to_string(syntax)= | transfer none: ="markdown"= or ="org"= |
+| =LATTICE_ORG_MAX_DEPTH= | 32: list and quote nesting before the rest is read as paragraphs |
+
+=lattice-markdown-private.h= (library only, not installed, not in the GIR) declares the shared walk: =lattice_markup_walk_tree()= and =lattice_markup_render()=.
+
 * lattice-text.h — text helpers
 
 | Function | Notes |
@@ -724,7 +741,7 @@ Final =GObject=: a room's pinned messages (=m.room.pinned_events= through =Latti
 
 * lattice-chat-controller.h — LatticeChatController
 
-Final =GObject=: what the composer's actions do in one room (see [[file:../models/index.org][models]]). Properties: =room-id=, =markdown= (read-write), =encrypted= (read-write), =reply-to=, =editing= (read-only, notify). Signal =outgoing(LatticeEventData *data, const gchar *local_path)=: every intent leaves here (a message with its transaction id, or a relation: =REPLACE=, =ANNOTATION=, =REDACTION=); =local_path= names a file to upload first, else =NULL=. Signal =discard(txn_id)=: a message that never reached the server was dropped. Signal =room-command(command, argument)= (returns =gboolean=, first handler that returns =TRUE= wins): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm=, =/directory=; the sync bridge runs all but =directory=, which frontends draw; unhandled, the command fails with =LATTICE_ERROR_NOT_SUPPORTED=.
+Final =GObject=: what the composer's actions do in one room (see [[file:../models/index.org][models]]). Properties: =room-id=, =markdown= (read-write: formatting on or off), =syntax= (read-write, =LatticeComposerSyntax=: what formatting reads), =encrypted= (read-write), =reply-to=, =editing= (read-only, notify). Signal =outgoing(LatticeEventData *data, const gchar *local_path)=: every intent leaves here (a message with its transaction id, or a relation: =REPLACE=, =ANNOTATION=, =REDACTION=); =local_path= names a file to upload first, else =NULL=. Signal =discard(txn_id)=: a message that never reached the server was dropped. Signal =room-command(command, argument)= (returns =gboolean=, first handler that returns =TRUE= wins): =/join=, =/leave=, =/invite=, =/kick=, =/ban=, =/unban=, =/topic=, =/nick=, =/createroom=, =/dm=, =/directory=; the sync bridge runs all but =directory=, which frontends draw; unhandled, the command fails with =LATTICE_ERROR_NOT_SUPPORTED=.
 
 | Function | Notes |
 |----------+-------|
@@ -743,6 +760,7 @@ Final =GObject=: what the composer's actions do in one room (see [[file:../model
 | =_set_members(members)= | the room's =LatticeMember= list (set by the app): names for pills; sends carry =LatticeEventData.mentions= for =m.mentions= |
 | =_set_custom_emoji(packs)= / =_get_custom_emoji()= | the room's image packs (set by the account or the demo on attach): =:shortcode:= naming one of their emoji is sent as =<img data-mx-emoticon>= in the formatted body, the body keeps the shortcode |
 | =_set_upload_limit(bytes)= / =_get_upload_limit()= | the server's =m.upload.size= (set by the account): =send_attachment()= and =send_sticker()= of a local image refuse larger files with =LATTICE_ERROR_TOO_LARGE= before queueing (an image =media.compress_images= may shrink is checked again after preparing) |
+| =_get_syntax()= / =_set_syntax(syntax)= | Markdown or org for this room (what =/org-on=, =/org-off= and =/md-on= set); a value that is not a syntax is Markdown; follows =composer.syntax= when the configuration changes |
 | =_get_room_id()=, =_get_timeline()=, =_get_markdown()= / =_set_markdown()=, =_get_encrypted()= / =_set_encrypted()=, =_get_reply_to()=, =_get_editing()=, =_set_own_name(name)= | |
 
 * lattice-demo-source.h — LatticeDemoSource

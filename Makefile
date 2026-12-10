@@ -53,6 +53,7 @@ LIB_SOURCES = \
 	src/render/lattice-rich-text.c \
 	src/render/lattice-html-sanitizer.c \
 	src/render/lattice-markdown.c \
+	src/render/lattice-org.c \
 	src/render/lattice-text.c \
 	src/render/lattice-blurhash.c \
 	src/render/lattice-emoji.c \
@@ -158,6 +159,7 @@ PUBLIC_HEADERS = \
 	src/render/lattice-rich-text.h \
 	src/render/lattice-html-sanitizer.h \
 	src/render/lattice-markdown.h \
+	src/render/lattice-org.h \
 	src/render/lattice-text.h \
 	src/render/lattice-blurhash.h \
 	src/render/lattice-emoji.h \

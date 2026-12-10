@@ -120,6 +120,18 @@ print("sent:", ok, feedback, outgoing)
 assert outgoing and outgoing[0][0] == "hello *from* python"
 ok, feedback = ctl.send_text("/md-off")
 print("command:", ok, feedback, ctl.get_markdown())
+# org composer syntax: the command, the enum, the property and the renderer
+ok, feedback = ctl.send_text("/org-on")
+assert ok and ctl.get_syntax() == Lattice.ComposerSyntax.ORG and ctl.get_markdown()
+assert ctl.get_property("syntax") == Lattice.ComposerSyntax.ORG
+ctl.set_syntax(Lattice.ComposerSyntax.MARKDOWN)
+assert ctl.get_syntax() == Lattice.ComposerSyntax.MARKDOWN
+assert Lattice.composer_syntax_from_string("org") == Lattice.ComposerSyntax.ORG
+assert Lattice.composer_syntax_to_string(Lattice.ComposerSyntax.ORG) == "org"
+formatted, body, html = Lattice.org_render("*bold* [[https://example.org][docs]]")
+assert formatted and html == '<strong>bold</strong> <a href="https://example.org">docs</a>', html
+assert Lattice.org_to_html("plain") is None
+print("org:", feedback, html)
 print("members:", [m.get_display_name() for m in demo.get_members(Lattice.DEMO_ROOM_ID)])
 print("hue:", Lattice.text_sender_hue("@alice:example.org"), repr(Lattice.text_activity_label(0, 0, Lattice.TimeFormat(0))))
 app2 = Lattice.App.new(None)

@@ -10,7 +10,8 @@
  *     /md-on), then the commands plugins registered; "//" sends a
  *     leading slash as text; an unknown command is refused, never sent;
  *   - the plugin `before_send` chain (rewrite or veto);
- *   - Markdown (`composer.markdown`, per room with /md-off) into body and
+ *   - Markdown or org (`composer.markdown` on/off and `composer.syntax`,
+ *     per room with /md-on, /md-off, /org-on and /org-off) into body and
  *     formatted_body;
  *   - the bounds: empty and whitespace-only text, invalid UTF-8 and text
  *     over LATTICE_CHAT_MAX_MESSAGE_BYTES are refused;
@@ -47,7 +48,8 @@ struct _LatticeChatController
 	gchar                *room_id;
 	LatticeTimelineModel *timeline;
 	LatticePluginManager *plugins;   /* nullable */
-	gboolean              markdown;
+	gboolean              markdown;  /* formatting on (composer.markdown, /md-off) */
+	LatticeComposerSyntax syntax;    /* what formatting reads (composer.syntax, /org-on) */
 	gboolean              encrypted;
 	gchar                *reply_to;
 	gchar                *editing;
@@ -73,6 +75,7 @@ enum
 	PROP_0,
 	PROP_ROOM_ID,
 	PROP_MARKDOWN,
+	PROP_SYNTAX,
 	PROP_ENCRYPTED,
 	PROP_REPLY_TO,
 	PROP_EDITING,
@@ -106,6 +109,8 @@ typedef enum
 	BUILTIN_PLAIN,
 	BUILTIN_MD_OFF,
 	BUILTIN_MD_ON,
+	BUILTIN_ORG_ON,
+	BUILTIN_ORG_OFF,
 	BUILTIN_ROOM,      /* a room or account command, run by the sync bridge */
 	BUILTIN_ROOM_ARG,  /* the same, with a required argument */
 	BUILTIN_POLL,      /* /poll: lattice-chat-actions.c */
@@ -125,9 +130,11 @@ static const struct
 	{ "me", BUILTIN_ME, "Send an action: /me waves" },
 	{ "react", BUILTIN_REACT, "React: /react \xf0\x9f\x91\x8d or /react :thumbs_up: (to the message you reply to, else the newest one)" },
 	{ "shrug", BUILTIN_SHRUG, "Put " LATTICE_CHAT_SHRUG " in front of the message" },
-	{ "plain", BUILTIN_PLAIN, "Send the text as typed, without Markdown" },
-	{ "md-off", BUILTIN_MD_OFF, "Turn Markdown off in this room" },
-	{ "md-on", BUILTIN_MD_ON, "Turn Markdown back on in this room" },
+	{ "plain", BUILTIN_PLAIN, "Send the text as typed, without formatting" },
+	{ "md-off", BUILTIN_MD_OFF, "Turn formatting off in this room" },
+	{ "md-on", BUILTIN_MD_ON, "Write Markdown in this room" },
+	{ "org-on", BUILTIN_ORG_ON, "Write org-mode in this room" },
+	{ "org-off", BUILTIN_ORG_OFF, "Go back to Markdown in this room" },
 	{ "join", BUILTIN_ROOM_ARG, "Join a room: /join #room:server" },
 	{ "leave", BUILTIN_ROOM, "Leave this room" },
 	{ "invite", BUILTIN_ROOM_ARG, "Invite someone: /invite @user:server" },
@@ -233,6 +240,9 @@ lattice_chat_controller_get_property(
 	case PROP_MARKDOWN:
 		g_value_set_boolean(value, self->markdown);
 		break;
+	case PROP_SYNTAX:
+		g_value_set_enum(value, (gint)self->syntax);
+		break;
 	case PROP_ENCRYPTED:
 		g_value_set_boolean(value, self->encrypted);
 		break;
@@ -268,6 +278,9 @@ lattice_chat_controller_set_property(
 	case PROP_MARKDOWN:
 		lattice_chat_controller_set_markdown(self, g_value_get_boolean(value));
 		break;
+	case PROP_SYNTAX:
+		lattice_chat_controller_set_syntax(self, (LatticeComposerSyntax)g_value_get_enum(value));
+		break;
 	case PROP_ENCRYPTED:
 		lattice_chat_controller_set_encrypted(self, g_value_get_boolean(value));
 		break;
@@ -298,12 +311,24 @@ lattice_chat_controller_class_init(
 	/**
 	 * LatticeChatController:markdown:
 	 *
-	 * Whether composer text is rendered as Markdown (`composer.markdown`,
-	 * toggled per room with /md-off and /md-on).
+	 * Whether composer text is formatted (`composer.markdown`, toggled per
+	 * room with /md-off and /md-on).  What it is read as is
+	 * #LatticeChatController:syntax.
 	 */
 	props[PROP_MARKDOWN] = g_param_spec_boolean("markdown", NULL, NULL, TRUE,
 	                                            G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
 	                                            G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeChatController:syntax:
+	 *
+	 * The markup formatted text is read as: Markdown or org
+	 * (`composer.syntax`, switched per room with /org-on, /org-off and
+	 * /md-on).
+	 */
+	props[PROP_SYNTAX] = g_param_spec_enum("syntax", NULL, NULL, LATTICE_TYPE_COMPOSER_SYNTAX,
+	                                       LATTICE_COMPOSER_SYNTAX_MARKDOWN,
+	                                       G_PARAM_READWRITE | G_PARAM_EXPLICIT_NOTIFY |
+	                                       G_PARAM_STATIC_STRINGS);
 	/**
 	 * LatticeChatController:encrypted:
 	 *
@@ -575,18 +600,25 @@ trimmed(
 /*
  * render:
  *
- * Plain body and, when Markdown is on and the text has formatting, the
- * formatted body.
+ * Plain body and, when formatting is on and the text has formatting,
+ * the formatted body, read as @syntax.
  */
 static void
 render(
-	const gchar  *text,
-	gboolean      markdown,
-	gchar       **body,
-	gchar       **formatted
+	const gchar            *text,
+	gboolean                markdown,
+	LatticeComposerSyntax   syntax,
+	gchar                 **body,
+	gchar                 **formatted
 ){
+	gboolean rendered;
+
 	*formatted = NULL;
-	if (!markdown || !lattice_markdown_render(text, body, formatted))
+	rendered = FALSE;
+	if (markdown)
+		rendered = (syntax == LATTICE_COMPOSER_SYNTAX_ORG) ? lattice_org_render(text, body, formatted)
+		                                                   : lattice_markdown_render(text, body, formatted);
+	if (!rendered)
 	{
 		g_clear_pointer(formatted, g_free);
 		if (*body == NULL)
@@ -599,8 +631,9 @@ render(
  *
  * render() with pills: the room's members' ids become links with their
  * display names as text, and every mentioned user id is returned for
- * m.mentions.  Without Markdown the body goes out as typed; the ids it
- * names are still mentions.
+ * m.mentions.  Without formatting the body goes out as typed; the ids
+ * it names are still mentions.  Formatted text is read as the room's
+ * syntax.
  */
 static void
 render_mentions(
@@ -625,7 +658,11 @@ render_mentions(
 		if (name != NULL && *name != '\0' && lattice_member_get_user_id(member) != NULL)
 			g_hash_table_replace(names, g_strdup(lattice_member_get_user_id(member)), g_strdup(name));
 	}
-	if (markdown && lattice_markdown_render_mentions(text, names, body, formatted, mentions))
+	if (markdown && self->syntax == LATTICE_COMPOSER_SYNTAX_ORG &&
+	    lattice_org_render_mentions(text, names, body, formatted, mentions))
+		return;
+	if (markdown && self->syntax != LATTICE_COMPOSER_SYNTAX_ORG &&
+	    lattice_markdown_render_mentions(text, names, body, formatted, mentions))
 		return;
 	g_clear_pointer(formatted, g_free);
 	if (*body == NULL)
@@ -886,13 +923,39 @@ queue_message(
 	return TRUE;
 }
 
+/*
+ * on_format_option:
+ *
+ * `composer.markdown` or `composer.syntax` changed (Settings, or the
+ * file reloaded): the new value applies to this room too, replacing
+ * what /md-off or /org-on chose here.
+ */
+static void
+on_format_option(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeChatController *self = LATTICE_CHAT_CONTROLLER(user_data);
+	g_autofree gchar *syntax = NULL;
+
+	if (g_strcmp0(key, "composer.markdown") == 0)
+	{
+		lattice_chat_controller_set_markdown(self, lattice_config_get_boolean(config, "composer.markdown"));
+		return;
+	}
+	syntax = lattice_config_get_string(config, "composer.syntax");
+	lattice_chat_controller_set_syntax(self, lattice_composer_syntax_from_string(syntax));
+}
+
 /* ── public API ──────────────────────────────────────────────────────── */
 
 /**
  * lattice_chat_controller_new:
  * @room_id: the room
  * @timeline: the room's timeline; local echoes go into it
- * @config: (nullable): the configuration (`composer.markdown`); %NULL
+ * @config: (nullable): the configuration (`composer.markdown`,
+ *   `composer.syntax`); %NULL
  *   for defaults
  * @plugins: (nullable): the plugin manager whose commands and
  *   `before_send` chain apply, or %NULL for none
@@ -919,7 +982,13 @@ lattice_chat_controller_new(
 	self->plugins = (plugins != NULL) ? g_object_ref(plugins) : NULL;
 	if (config != NULL)
 	{
+		g_autofree gchar *syntax = lattice_config_get_string(config, "composer.syntax");
+
 		self->markdown = lattice_config_get_boolean(config, "composer.markdown");
+		self->syntax = lattice_composer_syntax_from_string(syntax);
+		/* a change in Settings reaches rooms already open */
+		g_signal_connect_object(config, "changed::composer.markdown", G_CALLBACK(on_format_option), self, 0);
+		g_signal_connect_object(config, "changed::composer.syntax", G_CALLBACK(on_format_option), self, 0);
 		self->compress_images = lattice_config_get_boolean(config, "media.compress_images");
 	}
 	return self;
@@ -957,7 +1026,7 @@ lattice_chat_controller_get_timeline(
  * lattice_chat_controller_get_markdown:
  * @self: a #LatticeChatController
  *
- * Returns: whether text is sent as Markdown
+ * Returns: whether text is formatted (as #LatticeChatController:syntax)
  */
 gboolean
 lattice_chat_controller_get_markdown(
@@ -970,9 +1039,10 @@ lattice_chat_controller_get_markdown(
 /**
  * lattice_chat_controller_set_markdown:
  * @self: a #LatticeChatController
- * @markdown: whether to render Markdown
+ * @markdown: whether to format text
  *
- * Turns Markdown on or off for this room (what /md-on and /md-off do).
+ * Turns formatting on or off for this room (what /md-off does; /md-on
+ * and /org-on turn it on).
  */
 void
 lattice_chat_controller_set_markdown(
@@ -985,6 +1055,43 @@ lattice_chat_controller_set_markdown(
 		return;
 	self->markdown = markdown;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_MARKDOWN]);
+}
+
+/**
+ * lattice_chat_controller_get_syntax:
+ * @self: a #LatticeChatController
+ *
+ * Returns: the markup formatted text is read as in this room
+ */
+LatticeComposerSyntax
+lattice_chat_controller_get_syntax(
+	LatticeChatController *self
+){
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+	return self->syntax;
+}
+
+/**
+ * lattice_chat_controller_set_syntax:
+ * @self: a #LatticeChatController
+ * @syntax: the markup to read formatted text as
+ *
+ * Switches this room between Markdown and org (what /org-on, /org-off
+ * and /md-on do).  Whether text is formatted at all is
+ * lattice_chat_controller_set_markdown().
+ */
+void
+lattice_chat_controller_set_syntax(
+	LatticeChatController *self,
+	LatticeComposerSyntax  syntax
+){
+	g_return_if_fail(LATTICE_IS_CHAT_CONTROLLER(self));
+	if (syntax != LATTICE_COMPOSER_SYNTAX_ORG)
+		syntax = LATTICE_COMPOSER_SYNTAX_MARKDOWN;
+	if (self->syntax == syntax)
+		return;
+	self->syntax = syntax;
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNTAX]);
 }
 
 /**
@@ -1309,11 +1416,24 @@ lattice_chat_controller_send_text(
 			chosen = g_strdup(args);
 			break;
 		case BUILTIN_MD_OFF:
-		case BUILTIN_MD_ON:
-			lattice_chat_controller_set_markdown(self, lookup_builtin(name) == BUILTIN_MD_ON);
+			/* formatting off; the syntax stays for when it comes back */
+			lattice_chat_controller_set_markdown(self, FALSE);
 			if (feedback != NULL)
-				*feedback = g_strdup(self->markdown ? "Markdown is on in this room"
-				                                    : "Markdown is off in this room");
+				*feedback = g_strdup("Formatting is off in this room");
+			return TRUE;
+		case BUILTIN_MD_ON:
+		case BUILTIN_ORG_OFF:
+			/* Markdown, and formatting on */
+			lattice_chat_controller_set_syntax(self, LATTICE_COMPOSER_SYNTAX_MARKDOWN);
+			lattice_chat_controller_set_markdown(self, TRUE);
+			if (feedback != NULL)
+				*feedback = g_strdup("Markdown is on in this room");
+			return TRUE;
+		case BUILTIN_ORG_ON:
+			lattice_chat_controller_set_syntax(self, LATTICE_COMPOSER_SYNTAX_ORG);
+			lattice_chat_controller_set_markdown(self, TRUE);
+			if (feedback != NULL)
+				*feedback = g_strdup("Org is on in this room");
 			return TRUE;
 		case BUILTIN_ROOM_ARG:
 		case BUILTIN_ROOM:
@@ -1470,7 +1590,7 @@ lattice_chat_controller_edit(
 	if (!trust_gate(self, error))
 		return FALSE;
 	line = trimmed(text);
-	render(line, self->markdown, &body, &formatted);
+	render(line, self->markdown, self->syntax, &body, &formatted);
 	apply_custom_emoji(self, body, &formatted);
 
 	data = own_event(self, lattice_timeline_item_get_kind(item));

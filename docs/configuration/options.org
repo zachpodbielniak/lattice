@@ -95,8 +95,11 @@ Message composer behaviour.
 - =composer.send_on_enter= :: Enter sends and Shift+Enter inserts a newline. When false, Ctrl+Enter sends.
   - Type: boolean; default =true=
 
-- =composer.markdown= :: Format outgoing messages from Markdown (sent with an HTML formatted_body).
+- =composer.markdown= :: Format outgoing messages (sent with an HTML formatted_body), read as composer.syntax. Per room: /md-off turns it off, /md-on and /org-on turn it on.
   - Type: boolean; default =true=
+
+- =composer.syntax= :: What formatted messages are written in: `markdown` (CommonMark with tables and strikethrough) or `org` (org-mode markup: emphasis, code, links, lists, headings, src and quote blocks, tables). Per room: /org-on and /org-off.
+  - One of =markdown|org=; default =markdown=
 
 - =composer.emoji_completion= :: Complete :shortcodes: to emoji while typing.
   - Type: boolean; default =true=

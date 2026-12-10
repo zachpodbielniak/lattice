@@ -15,6 +15,7 @@
 #include "core/lattice-types.h"
 #include "model/lattice-timeline-model.h"
 #include "model/lattice-composer-completion.h"
+#include "render/lattice-org.h"
 #include "sticker/lattice-sticker.h"
 
 G_BEGIN_DECLS
@@ -66,6 +67,17 @@ void
 lattice_chat_controller_set_markdown(
 	LatticeChatController *self,
 	gboolean               markdown
+);
+
+LatticeComposerSyntax
+lattice_chat_controller_get_syntax(
+	LatticeChatController *self
+);
+
+void
+lattice_chat_controller_set_syntax(
+	LatticeChatController *self,
+	LatticeComposerSyntax  syntax
 );
 
 void
