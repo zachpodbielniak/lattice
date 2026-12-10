@@ -11,7 +11,7 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 36
+VERSION_MINOR = 37
 VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
@@ -87,6 +87,10 @@ LIB_PKG_DEPS = glib-2.0 gobject-2.0 gio-2.0 gio-unix-2.0 gmodule-2.0 json-glib-1
 
 LIB_PKG_CFLAGS := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(LIB_PKG_DEPS) 2>/dev/null))
 LIB_PKG_LIBS   := $(shell pkg-config --libs $(LIB_PKG_DEPS) 2>/dev/null)
+
+# the integration test makes its burst images with gdk-pixbuf when it is there
+INTEGRATION_PIXBUF_CFLAGS = $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1 $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(PIXBUF_PKG_DEPS) 2>/dev/null)))
+INTEGRATION_PIXBUF_LIBS   = $(if $(filter 1,$(PIXBUF)),$(shell pkg-config --libs $(PIXBUF_PKG_DEPS) 2>/dev/null))
 
 # ── Vendored dependencies (deps/, git submodules) ──────────────────────
 #

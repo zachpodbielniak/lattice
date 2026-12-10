@@ -319,7 +319,7 @@ Pure parsing (=GInetAddress=); nothing resolves a name or opens a socket. Used b
 
 * lattice-editor.h — the external editor
 
-=composer.editor= (Ctrl+G in both composers). The draft is written to =draft.md= in a fresh private directory (=mkdtemp()= under =$XDG_RUNTIME_DIR=, else the temporary directory, mode =0700=), created exclusively with mode =0600= and =O_NOFOLLOW=; afterwards the text is read back and every file in that directory (the draft, swap and backup files the editor left) is overwritten with zeros, synced and removed, then the directory, on every path.
+=composer.editor= (Ctrl+G in both composers). The draft is written to =draft.org= when the composer writes org (=composer.syntax: org=), =draft.md= for Markdown, or =draft.txt= when formatting is off (=composer.markdown: false=), so the editor opens it in the matching mode (=lattice_editor_get_draft_name(config)=, transfer none), in a fresh private directory (=mkdtemp()= under =$XDG_RUNTIME_DIR=, else the temporary directory, mode =0700=), created exclusively with mode =0600= and =O_NOFOLLOW=; afterwards the text is read back and every file in that directory (the draft, swap and backup files the editor left) is overwritten with zeros, synced and removed, then the directory, on every path.
 
 | Function | Notes |
 |----------+-------|

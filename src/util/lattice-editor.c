@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * composer.editor (Ctrl+G in both frontends).  The draft is written to
- * `draft.md` inside a fresh private directory (mode 0700, made with
+ * `draft.org`, `draft.md` or `draft.txt` (lattice_editor_get_draft_name():
+ * what the composer writes, so the editor picks the right mode) inside a
+ * fresh private directory (mode 0700, made with
  * mkdtemp() under $XDG_RUNTIME_DIR, else the temporary directory); the
  * file is created exclusively with mode 0600 and without following
  * links.  The editor runs on that path; afterwards the text is read back
@@ -40,7 +42,38 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DRAFT_NAME "draft.md"
+#define DRAFT_NAME_ORG      "draft.org"
+#define DRAFT_NAME_MARKDOWN "draft.md"
+#define DRAFT_NAME_TEXT     "draft.txt"
+
+/**
+ * lattice_editor_get_draft_name:
+ * @config: (nullable): the configuration (composer.markdown,
+ *   composer.syntax)
+ *
+ * The draft file's name, whose extension tells the editor the mode the
+ * text is written in: `draft.txt` when formatting is off
+ * (composer.markdown false: the message is sent as plain text),
+ * `draft.org` when composer.syntax is `org`, else `draft.md`.  Without a
+ * configuration, the defaults: `draft.md`.
+ *
+ * Returns: (transfer none): the file name, a static string
+ */
+const gchar *
+lattice_editor_get_draft_name(
+	LatticeConfig *config
+){
+	g_autofree gchar *syntax = NULL;
+
+	if (config == NULL)
+		return DRAFT_NAME_MARKDOWN;
+	if (!lattice_config_get_boolean(config, "composer.markdown"))
+		return DRAFT_NAME_TEXT;
+	syntax = lattice_config_get_string(config, "composer.syntax");
+	if (g_strcmp0(syntax, "org") == 0)
+		return DRAFT_NAME_ORG;
+	return DRAFT_NAME_MARKDOWN;
+}
 
 /* ── the command ─────────────────────────────────────────────────────── */
 
@@ -207,10 +240,12 @@ draft_free(
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(Draft, draft_free)
 
-/* A private 0700 directory with the draft in a 0600 file. */
+/* A private 0700 directory with the draft in a 0600 file named @name
+ * (one of the DRAFT_NAME_* constants). */
 static Draft *
 draft_new(
 	const gchar  *text,
+	const gchar  *name,
 	GError      **error
 ){
 	g_autoptr(Draft) draft = NULL;
@@ -222,7 +257,7 @@ draft_new(
 	draft->dir = lattice_file_make_private_dir("lattice-edit", error);
 	if (draft->dir == NULL)
 		return NULL;
-	draft->path = g_build_filename(draft->dir, DRAFT_NAME, NULL);
+	draft->path = g_build_filename(draft->dir, name, NULL);
 	fd = open(draft->path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
 	if (fd < 0)
 	{
@@ -356,7 +391,7 @@ lattice_editor_edit_sync(
 	if (argv == NULL)
 		return NULL;
 	g_clear_pointer(&argv, g_strfreev);
-	draft = draft_new(text, error);
+	draft = draft_new(text, lattice_editor_get_draft_name(config), error);
 	if (draft == NULL)
 		return NULL;
 	argv = command_for(config, draft, error);
@@ -543,6 +578,24 @@ on_editor_exited(
 	(void)text;
 }
 
+/* what the I/O thread needs to write the draft: the text and the name
+ * (chosen on the caller's thread, which owns the configuration) */
+typedef struct
+{
+	gchar       *text;
+	const gchar *name;   /* static */
+} DraftSpec;
+
+static void
+draft_spec_free(
+	gpointer data
+){
+	DraftSpec *spec = data;
+
+	g_free(spec->text);
+	g_free(spec);
+}
+
 static void
 draft_new_thread(
 	GTask        *task,
@@ -555,7 +608,7 @@ draft_new_thread(
 
 	(void)source;
 	(void)cancellable;
-	draft = draft_new(data, &error);
+	draft = draft_new(((DraftSpec *)data)->text, ((DraftSpec *)data)->name, &error);
 	if (draft == NULL)
 		g_task_return_error(task, error);
 	else
@@ -603,6 +656,7 @@ edit_start(
 	g_autoptr(GTask) task = NULL;
 	g_autoptr(GTask) make = NULL;
 	g_auto(GStrv) argv = NULL;
+	DraftSpec *spec;
 	EditJob *job;
 	GError *error;
 
@@ -621,8 +675,11 @@ edit_start(
 	/* a foreground editor already has a terminal: never a second one */
 	job->in_terminal = FALSE;
 	g_task_set_task_data(task, job, (GDestroyNotify)edit_job_free);
+	spec = g_new0(DraftSpec, 1);
+	spec->text = g_strdup(text != NULL ? text : "");
+	spec->name = lattice_editor_get_draft_name(config);
 	make = g_task_new(NULL, NULL, on_draft_made, g_object_ref(task));
-	g_task_set_task_data(make, g_strdup(text != NULL ? text : ""), g_free);
+	g_task_set_task_data(make, spec, draft_spec_free);
 	lattice_io_run_in_thread(make, draft_new_thread);
 }
 

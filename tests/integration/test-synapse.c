@@ -30,6 +30,7 @@
  *   /integration/sas-verification     SAS between alice and bob; the emoji and decimals match
  *   /integration/verified-message     after SAS both directions decrypt as VERIFIED
  *   /integration/encrypted-image      an encrypted image, downloaded and decrypted by bob, bytes match
+ *   /integration/image-burst          eight images sent at once, text between: each arrives intact
  *   /integration/edit-react-redact    edit, reaction and redaction seen by bob
  *   /integration/voice-message        a voice message (MSC3245) with duration and waveform, bytes match
  *   /integration/create-space         alice creates a space with the DM as its child
@@ -41,6 +42,9 @@
 #include <lattice.h>
 
 #include <glib/gstdio.h>
+#ifdef LATTICE_HAVE_PIXBUF
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#endif
 #include <string.h>
 
 /* ── a secret prompt that answers with the account password (UIA) ────── */
@@ -726,6 +730,152 @@ test_encrypted_image(void)
 	g_unlink(path);
 }
 
+#define IMAGE_BURST (8)
+
+#ifdef LATTICE_HAVE_PIXBUF
+/* A PNG of @w x @h noise seeded by @seed: every image of the burst differs. */
+static GBytes *
+burst_png(
+	guint seed,
+	gint  w,
+	gint  h
+){
+	g_autoptr(GdkPixbuf) pixbuf = NULL;
+	g_autoptr(GRand) rand = g_rand_new_with_seed(seed);
+	g_autoptr(GError) error = NULL;
+	gchar *buffer = NULL;
+	gsize size = 0;
+	guchar *pixels;
+	gint rowstride;
+	gint x;
+	gint y;
+
+	pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+	pixels = gdk_pixbuf_get_pixels(pixbuf);
+	rowstride = gdk_pixbuf_get_rowstride(pixbuf);
+	for (y = 0; y < h; y++)
+		for (x = 0; x < w * 3; x++)
+			pixels[y * rowstride + x] = (guchar)g_rand_int_range(rand, 0, 256);
+	if (!gdk_pixbuf_save_to_buffer(pixbuf, &buffer, &size, "png", &error, NULL))
+		g_error("integration: encoding a burst image failed: %s", error->message);
+	return g_bytes_new_take(buffer, size);
+}
+#endif
+
+/*
+ * A burst: alice sends IMAGE_BURST different images one right after the
+ * other, a text message between each, without waiting for any of them.
+ * Bob must receive every one, each its own media, and decrypt exactly the
+ * bytes alice's file held.
+ */
+static void
+test_image_burst(void)
+{
+#ifdef LATTICE_HAVE_PIXBUF
+	g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GPtrArray) expected = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+	g_autoptr(GHashTable) seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	g_assert_nonnull(it.alice_chat);
+	for (i = 0; i < IMAGE_BURST; i++)
+	{
+		g_autoptr(GBytes) png = burst_png(1000 + i, 200 + (gint)i * 37, 150 + (gint)i * 23);
+		g_autofree gchar *name = g_strdup_printf("integration-burst-%u.png", i);
+		g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), name, NULL);
+		gboolean changed = FALSE;
+		GBytes *clean;
+
+		g_assert_true(g_file_set_contents(path, g_bytes_get_data(png, NULL), (gssize)g_bytes_get_size(png), NULL));
+		clean = lattice_media_strip_metadata(png, "image/png", &changed, &error);
+		g_assert_no_error(error);
+		g_ptr_array_add(expected, clean);
+		g_ptr_array_add(paths, g_steal_pointer(&path));
+	}
+
+	/* all at once: nothing waits for an upload before the next send */
+	for (i = 0; i < IMAGE_BURST; i++)
+	{
+		g_autofree gchar *text = g_strdup_printf("burst text %u", i);
+		g_autofree gchar *feedback = NULL;
+
+		if (!lattice_chat_controller_send_attachment(it.alice_chat, g_ptr_array_index(paths, i), &error))
+			g_error("integration: sending burst image %u failed: %s", i, error->message);
+		if (!lattice_chat_controller_send_text(it.alice_chat, text, &feedback, &error))
+			g_error("integration: sending burst text %u failed: %s", i, error->message);
+	}
+
+	for (i = 0; i < IMAGE_BURST; i++)
+	{
+		g_autofree gchar *name = g_strdup_printf("integration-burst-%u.png", i);
+		g_autoptr(GBytes) downloaded = NULL;
+		g_autoptr(GAsyncResult) result = NULL;
+		g_autofree gchar *mimetype = NULL;
+		LatticeTimelineItem *item;
+		GAsyncResult *slot;
+		const gchar *mxc;
+
+		{
+			gint64 until = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+
+			while ((item = find_body(it.bob, it.room_id, name)) == NULL && g_get_monotonic_time() < until)
+				g_main_context_iteration(NULL, TRUE);
+		}
+		if (item == NULL)
+			item = find_body_with_history(it.bob, it.room_id, name, 4);
+		if (item == NULL)
+		{
+			GListModel *tl = G_LIST_MODEL(lattice_account_get_timeline(it.bob->account, it.room_id));
+			guint k;
+
+			for (k = 0; tl != NULL && k < g_list_model_get_n_items(tl); k++)
+			{
+				g_autoptr(LatticeTimelineItem) row = g_list_model_get_item(tl, k);
+
+				g_printerr("bob row %u: kind %d body \"%s\" mxc %s\n", k, lattice_timeline_item_get_kind(row),
+				           lattice_timeline_item_get_body(row), lattice_timeline_item_get_media_mxc(row));
+			}
+			g_error("integration: bob never got burst image %u", i);
+		}
+		if (lattice_timeline_item_get_media_mxc(item) == NULL)
+		{
+			LatticeTimelineItem *mine = find_body(it.alice, it.room_id, name);
+
+			g_printerr("bob's row: event %s mime %s size %" G_GINT64_FORMAT " %dx%d file %s\n",
+			           lattice_timeline_item_get_event_id(item), lattice_timeline_item_get_media_mimetype(item),
+			           (gint64)lattice_timeline_item_get_media_size(item), (gint)lattice_timeline_item_get_media_width(item),
+			           (gint)lattice_timeline_item_get_media_height(item), lattice_timeline_item_get_media_filename(item));
+			if (mine != NULL)
+				g_printerr("alice's row: event %s txn %s state %d mxc %s mime %s err %s\n",
+				           lattice_timeline_item_get_event_id(mine), lattice_timeline_item_get_txn_id(mine),
+				           (gint)lattice_timeline_item_get_send_state(mine), lattice_timeline_item_get_media_mxc(mine),
+				           lattice_timeline_item_get_media_mimetype(mine), lattice_timeline_item_get_send_error(mine));
+		}
+		if (lattice_timeline_item_get_media_mxc(item) == NULL)
+			g_error("integration: burst image %u arrived without its media (kind %d)", i,
+			        lattice_timeline_item_get_kind(item));
+		mxc = lattice_timeline_item_get_media_mxc(item);
+		if (g_hash_table_contains(seen, mxc))
+			g_error("integration: burst image %u reuses the media of another image (%s)", i, mxc);
+		g_hash_table_add(seen, g_strdup(mxc));
+		slot = NULL;
+		lattice_account_download_media_async(it.bob->account, mxc, 0, 0, NULL, it_store_result, &slot);
+		result = it_await(&slot, "bob's download of a burst image");
+		downloaded = lattice_account_download_media_finish(it.bob->account, result, &mimetype, &error);
+		if (downloaded == NULL)
+			g_error("integration: downloading burst image %u failed: %s", i, error->message);
+		if (!g_bytes_equal(downloaded, g_ptr_array_index(expected, i)))
+			g_error("integration: burst image %u differs from its file (%" G_GSIZE_FORMAT " vs %" G_GSIZE_FORMAT
+			        " bytes)", i, g_bytes_get_size(downloaded),
+			        g_bytes_get_size(g_ptr_array_index(expected, i)));
+		g_unlink(g_ptr_array_index(paths, i));
+	}
+#else
+	g_test_skip("needs gdk-pixbuf (PIXBUF=1)");
+#endif
+}
+
 /* The newest voice row with its media, or NULL (the model keeps a reference). */
 static LatticeTimelineItem *
 newest_voice(
@@ -1266,6 +1416,7 @@ main(
 	g_test_add_func("/integration/sas-verification", test_sas_verification);
 	g_test_add_func("/integration/verified-message", test_verified_message);
 	g_test_add_func("/integration/encrypted-image", test_encrypted_image);
+	g_test_add_func("/integration/image-burst", test_image_burst);
 	g_test_add_func("/integration/edit-react-redact", test_edit_react_redact);
 	g_test_add_func("/integration/thread-reply", test_thread_reply);
 	g_test_add_func("/integration/poll-vote", test_poll_vote);
