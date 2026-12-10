@@ -88,30 +88,9 @@ show_source(
 	AdwDialog *dialog;
 	GtkWidget *scroller;
 	GtkWidget *label;
-	g_autoptr(GString) text = NULL;
-	GEnumClass *kinds;
-	GEnumValue *kind;
+	g_autofree gchar *text = lattice_timeline_item_describe_source(item);
 
-	kinds = g_type_class_ref(LATTICE_TYPE_TIMELINE_ITEM_KIND);
-	kind = g_enum_get_value(kinds, (gint)lattice_timeline_item_get_kind(item));
-	text = g_string_new(NULL);
-	g_string_append_printf(text, "event_id:  %s\n", lattice_timeline_item_get_event_id(item) != NULL
-	                       ? lattice_timeline_item_get_event_id(item) : "(local echo)");
-	if (lattice_timeline_item_get_txn_id(item) != NULL)
-		g_string_append_printf(text, "txn_id:    %s\n", lattice_timeline_item_get_txn_id(item));
-	g_string_append_printf(text, "sender:    %s\n", lattice_timeline_item_get_sender_id(item));
-	g_string_append_printf(text, "kind:      %s\n", kind != NULL ? kind->value_nick : "?");
-	g_string_append_printf(text, "encrypted: %s\n", lattice_timeline_item_get_encrypted(item) ? "yes" : "no");
-	if (lattice_timeline_item_get_media_mxc(item) != NULL)
-		g_string_append_printf(text, "media:     %s\n", lattice_timeline_item_get_media_mxc(item));
-	g_string_append_printf(text, "\nbody:\n%s\n", lattice_timeline_item_get_body(item) != NULL
-	                       ? lattice_timeline_item_get_body(item) : "");
-	if (lattice_timeline_item_get_formatted_body(item) != NULL)
-		g_string_append_printf(text, "\nformatted_body (sanitized):\n%s\n",
-		                       lattice_timeline_item_get_formatted_body(item));
-	g_type_class_unref(kinds);
-
-	label = gtk_label_new(text->str);
+	label = gtk_label_new(text);
 	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
 	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);

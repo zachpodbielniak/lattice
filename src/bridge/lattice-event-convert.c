@@ -431,6 +431,9 @@ fill_message(
 		lattice_event_data_set_voice(data, matrix_message_event_get_audio_duration(message), waveform,
 		                             (guint)MIN(n, (gsize)LATTICE_VOICE_WAVEFORM_MAX));
 	}
+	/* any other audio file: its length, when the sender gave it (info.duration) */
+	else if (matrix_message_event_get_audio_duration(message) > 0)
+		data->audio_duration_ms = matrix_message_event_get_audio_duration(message);
 }
 
 /* The common part of every row: ids, sender and its profile, time. */

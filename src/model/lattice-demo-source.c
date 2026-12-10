@@ -521,9 +521,74 @@ demo_voice(
 	}
 	data = message(event_id, who, ts, LATTICE_TIMELINE_ITEM_KIND_AUDIO, NULL, TRUE);
 	lattice_event_data_set_body(data, "Voice message", NULL);
-	lattice_event_data_set_media(data, "mxc://lattice.demo/voice-note", "audio/ogg", 48000, 0, 0, NULL);
+	{
+		/* the demo serves it as a WAV of that length */
+		g_autofree gchar *mxc = g_strdup_printf("mxc://lattice.demo/voice-note-%" G_GINT64_FORMAT, duration_ms / 1000);
+
+		lattice_event_data_set_media(data, mxc, "audio/wav", 48000, 0, 0, NULL);
+	}
 	lattice_event_data_set_voice(data, duration_ms, wave, G_N_ELEMENTS(wave));
 	return data;
+}
+
+/* ── demo audio: a WAV made on demand ────────────────────────────────── */
+
+#define DEMO_AUDIO_MXC     "mxc://lattice.demo/standup-recording"
+#define DEMO_WAV_RATE      (8000)
+#define DEMO_AUDIO_SECONDS (20)
+
+static void
+put_le(
+	guint8  *p,
+	guint32  value,
+	guint    n
+){
+	guint i;
+
+	for (i = 0; i < n; i++)
+		p[i] = (guint8)((value >> (8 * i)) & 0xff);
+}
+
+/*
+ * demo_wav:
+ *
+ * @seconds of 8 kHz 16-bit mono PCM in a WAV: soft chimes of a
+ * pentatonic scale, a new note every half second, each fading out.
+ * Something to hear (and seek in) without a file on disk.
+ */
+static GBytes *
+demo_wav(
+	guint seconds,
+	guint seed
+){
+	static const gdouble scale[] = { 440.0, 523.25, 587.33, 659.25, 783.99, 880.0 };
+	guint n = DEMO_WAV_RATE * seconds;
+	gsize size = 44 + (gsize)n * 2;
+	guint8 *wav = g_malloc0(size);
+	guint i;
+
+	memcpy(wav, "RIFF", 4);
+	put_le(wav + 4, (guint32)(size - 8), 4);
+	memcpy(wav + 8, "WAVEfmt ", 8);
+	put_le(wav + 16, 16, 4);               /* fmt chunk size */
+	put_le(wav + 20, 1, 2);                /* PCM */
+	put_le(wav + 22, 1, 2);                /* mono */
+	put_le(wav + 24, DEMO_WAV_RATE, 4);
+	put_le(wav + 28, DEMO_WAV_RATE * 2, 4);
+	put_le(wav + 32, 2, 2);
+	put_le(wav + 34, 16, 2);
+	memcpy(wav + 36, "data", 4);
+	put_le(wav + 40, n * 2, 4);
+	for (i = 0; i < n; i++)
+	{
+		guint note = i / (DEMO_WAV_RATE / 2);
+		gdouble t = (gdouble)(i % (DEMO_WAV_RATE / 2)) / DEMO_WAV_RATE;
+		gdouble f = scale[(note * 7 + seed) % G_N_ELEMENTS(scale)];
+		gdouble v = sin(2.0 * G_PI * f * t) * exp(-6.0 * t) * 0.35;
+
+		put_le(wav + 44 + (gsize)i * 2, (guint32)(guint16)(gint16)(v * 32767.0), 2);
+	}
+	return g_bytes_new_take(wav, size);
 }
 
 /* The other rooms: a few lines each, so switching rooms shows something. */
@@ -565,6 +630,17 @@ fill_rooms(
 		lattice_event_data_set_media(data, "mxc://lattice.demo/ridge-at-dusk", "image/png", 412337, 1600, 1000,
 		                             DEMO_BLURHASH_B);
 		lattice_event_data_set_media_filename(data, "ridge-at-dusk.png");
+		post(tl, data);
+	}
+	{
+		LatticeEventData *data;
+
+		/* an audio file (not a voice message): plays in the chat */
+		data = message("$a-5", &user_alice, today + span * 63 / 100, LATTICE_TIMELINE_ITEM_KIND_AUDIO, NULL, TRUE);
+		lattice_event_data_set_body(data, "standup-recording.wav", NULL);
+		lattice_event_data_set_media(data, DEMO_AUDIO_MXC, "audio/wav",
+		                             DEMO_WAV_RATE * 2 * DEMO_AUDIO_SECONDS + 44, 0, 0, NULL);
+		data->audio_duration_ms = DEMO_AUDIO_SECONDS * 1000;
 		post(tl, data);
 	}
 	/* voice messages (MSC3245) with made-up waveforms: one each way */
@@ -1137,6 +1213,14 @@ lattice_demo_source_get_media(
 	g_return_val_if_fail(LATTICE_IS_DEMO_SOURCE(self), NULL);
 	g_return_val_if_fail(mxc_uri != NULL, NULL);
 	/* the release "tarball": an xz header and a note, not a real archive */
+	if (g_strcmp0(mxc_uri, DEMO_AUDIO_MXC) == 0)
+		return demo_wav(DEMO_AUDIO_SECONDS, 0);
+	if (g_str_has_prefix(mxc_uri, "mxc://lattice.demo/voice-note-"))
+	{
+		guint64 seconds = g_ascii_strtoull(mxc_uri + strlen("mxc://lattice.demo/voice-note-"), NULL, 10);
+
+		return demo_wav((guint)CLAMP(seconds, 1, 60), 3);
+	}
 	if (g_strcmp0(mxc_uri, "mxc://lattice.demo/lattice-0.2.0") == 0)
 	{
 		static const gchar demo_tarball[] = "\xfd" "7zXZ" "\n(the lattice demo has no real release here)\n";

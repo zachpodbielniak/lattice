@@ -59,7 +59,6 @@ player_free(
 }
 
 static void pop_out(Player *p);
-static void open_external(LatticeGtkBackend *self, GBytes *bytes, const gchar *filename);
 
 /* The stream playing now (in the dialog or in fullscreen), or NULL. */
 static GtkMediaStream *
@@ -543,20 +542,27 @@ static gchar *
 safe_name(
 	const gchar *filename
 ){
-	g_autofree gchar *base = filename != NULL ? g_path_get_basename(filename) : g_strdup("video");
+	g_autofree gchar *base = filename != NULL ? g_path_get_basename(filename) : g_strdup("media");
 	gchar *p;
 
 	for (p = base; *p != '\0'; p++)
 		if (!g_ascii_isalnum(*p) && *p != '.' && *p != '-' && *p != '_')
 			*p = '_';
 	if (base[0] == '.' || base[0] == '\0')
-		return g_strconcat("video", base, NULL);
+		return g_strconcat("media", base, NULL);
 	return g_steal_pointer(&base);
 }
 
-/* the media to a private file (I/O thread), then the external player */
-static void
-open_external(
+/*
+ * lattice_gtk_player_open_external:
+ *
+ * @bytes (a downloaded, decrypted file) to a private file in
+ * $XDG_RUNTIME_DIR (written on lattice's I/O thread), then the external
+ * player (media.video.external_player) on it; the copy is wiped once the
+ * player exits.  Videos and audio files both come here.
+ */
+void
+lattice_gtk_player_open_external(
 	LatticeGtkBackend *self,
 	GBytes            *bytes,
 	const gchar       *filename
@@ -602,7 +608,7 @@ on_external_clicked(
 	}
 	if (gtk_video_get_media_stream(GTK_VIDEO(p->video)) != NULL)
 		gtk_media_stream_pause(gtk_video_get_media_stream(GTK_VIDEO(p->video)));
-	open_external(p->backend, p->bytes, p->filename);
+	lattice_gtk_player_open_external(p->backend, p->bytes, p->filename);
 }
 
 /* ── loading ─────────────────────────────────────────────────────────── */
@@ -639,7 +645,7 @@ on_play_bytes(
 		if (p->external_when_loaded)
 		{
 			p->external_when_loaded = FALSE;
-			open_external(p->backend, p->bytes, p->filename);
+			lattice_gtk_player_open_external(p->backend, p->bytes, p->filename);
 			/* the player has it: this dialog is not needed */
 			adw_dialog_close(p->dialog);
 			g_object_unref(video);

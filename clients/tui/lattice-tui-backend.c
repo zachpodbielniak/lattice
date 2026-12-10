@@ -1272,6 +1272,8 @@ handle_key(
 	case 'G': lattice_tui_timeline_bottom(self); break;
 	case 4: lattice_tui_timeline_scroll(self, -page / 2); break;  /* Ctrl+D */
 	case 21: lattice_tui_timeline_scroll(self, page / 2); break;  /* Ctrl+U */
+	case 5: lattice_tui_timeline_scroll(self, -1); break;         /* Ctrl+E: a line toward the newest */
+	case 25: lattice_tui_timeline_scroll(self, 1); break;         /* Ctrl+Y: a line toward the oldest */
 	case 'e': edit_last(self); break;
 	case 'r': reply_newest(self); break;
 	case 'R': retry_failed(self); break;
@@ -1651,6 +1653,8 @@ lattice_tui_backend_finalize(
 	g_string_free(self->login_user, TRUE);
 	g_string_free(self->ov_edit, TRUE);
 	lattice_tui_query_free(self);
+	g_free(self->reader_title);
+	g_free(self->reader_text);
 	g_free(self->ov_status);
 	g_free(self->ov_confirm);
 	g_free(self->ov_pending_key);

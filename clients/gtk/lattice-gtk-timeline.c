@@ -752,7 +752,12 @@ content_block_inner(
 	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
 		if (lattice_timeline_item_get_is_voice(item))
 			return lattice_gtk_voice_card(chat, item);
-		return file_card(chat, item);
+		{
+			/* an audio file plays in the chat (lattice-gtk-audio.c) */
+			GtkWidget *player = lattice_gtk_audio_card(chat, item);
+
+			return player != NULL ? player : file_card(chat, item);
+		}
 	case LATTICE_TIMELINE_ITEM_KIND_FILE:
 		return file_card(chat, item);
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:

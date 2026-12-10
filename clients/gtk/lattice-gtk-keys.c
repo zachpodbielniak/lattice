@@ -491,6 +491,27 @@ scroll_by(
 	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + pages * gtk_adjustment_get_page_size(adj));
 }
 
+/* @lines lines of the transcript's text (negative: up): vim's C-e / C-y */
+static void
+scroll_lines(
+	LatticeGtkBackend *self,
+	gint               lines
+){
+	GtkAdjustment *adj;
+	PangoFontMetrics *metrics;
+	gdouble height;
+
+	if (self->chat == NULL)
+		return;
+	metrics = pango_context_get_metrics(gtk_widget_get_pango_context(self->chat->scroller), NULL, NULL);
+	height = (gdouble)pango_font_metrics_get_height(metrics) / PANGO_SCALE;
+	pango_font_metrics_unref(metrics);
+	if (height < 8.0)
+		height = 20.0;
+	adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
+	gtk_adjustment_set_value(adj, gtk_adjustment_get_value(adj) + (gdouble)lines * height);
+}
+
 static void
 cmd_scroll(
 	LatticeCommands *commands,
@@ -507,6 +528,10 @@ cmd_scroll(
 		scroll_by(self, 0.15);
 	else if (strcmp(how, "up") == 0)
 		scroll_by(self, -0.15);
+	else if (strcmp(how, "line-down") == 0)
+		scroll_lines(self, 1);
+	else if (strcmp(how, "line-up") == 0)
+		scroll_lines(self, -1);
 	else if (strcmp(how, "half-down") == 0)
 		scroll_by(self, 0.5);
 	else if (strcmp(how, "half-up") == 0)
@@ -813,6 +838,66 @@ on_open_event(
 	lattice_gtk_query_jump(user_data, room_id, event_id, ts_ms);
 }
 
+/* message-actions (M-x): Copy text (as ...), Copy link, Share */
+static void
+on_copy_text(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)commands;
+	if (self->window != NULL)
+		gdk_clipboard_set_text(gtk_widget_get_clipboard(self->window), text);
+}
+
+/* message-actions (M-x): View source, Share: the text, selectable */
+static void
+on_show_text(
+	LatticeCommands *commands,
+	const gchar     *title,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+	AdwDialog *dialog;
+	GtkWidget *scroller;
+	GtkWidget *label;
+
+	(void)commands;
+	if (self->window == NULL)
+		return;
+	label = gtk_label_new(text);
+	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_widget_add_css_class(label, "monospace");
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 420);
+	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), label);
+	dialog = adw_alert_dialog_new(title, NULL);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), scroller);
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
+	adw_dialog_set_content_width(dialog, 600);
+	adw_dialog_present(dialog, self->window);
+}
+
+/* message-actions (M-x): Reply in thread */
+static void
+on_open_thread(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	const gchar     *root_id,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_gtk_threads_open(user_data, room_id, root_id);
+}
+
 static void
 on_open_query(
 	LatticeCommands *commands,
@@ -879,6 +964,7 @@ bind_normal_keys(
 	} normal[] = {
 		{ "j", "scroll-down" },        { "k", "scroll-up" },             { "C-d", "scroll-half-down" },
 		{ "C-u", "scroll-half-up" },   { "g g", "scroll-top" },          { "G", "scroll-bottom" },
+		{ "C-e", "scroll-line-down" }, { "C-y", "scroll-line-up" },
 		{ "i", "focus-composer" },     { "a", "focus-composer" },        { "o", "focus-composer" },
 		{ "J", "next-room" },          { "K", "previous-room" },         { "r", "reply-last" },
 		{ "e", "edit-last" },          { "/", "search-rooms" },          { "y", "copy-selection" },
@@ -952,6 +1038,8 @@ register_gtk_commands(
 	                          NULL);
 	lattice_commands_register(c, "scroll-down", "Scroll the transcript down a little", cmd_scroll, "down", NULL);
 	lattice_commands_register(c, "scroll-up", "Scroll the transcript up a little", cmd_scroll, "up", NULL);
+	lattice_commands_register(c, "scroll-line-down", "Scroll down one line (vim C-e)", cmd_scroll, "line-down", NULL);
+	lattice_commands_register(c, "scroll-line-up", "Scroll up one line (vim C-y)", cmd_scroll, "line-up", NULL);
 	lattice_commands_register(c, "scroll-half-down", "Scroll down half a page", cmd_scroll, "half-down", NULL);
 	lattice_commands_register(c, "scroll-half-up", "Scroll up half a page", cmd_scroll, "half-up", NULL);
 	lattice_commands_register(c, "scroll-top", "Scroll to the oldest message loaded", cmd_scroll, "top", NULL);
@@ -1052,6 +1140,9 @@ lattice_gtk_keys_init(
 	g_signal_connect(self->commands, "focus-composer", G_CALLBACK(on_focus_composer), self);
 	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
 	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
+	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);
+	g_signal_connect(self->commands, "show-text", G_CALLBACK(on_show_text), self);
+	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
 	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
 	return self->mb_root;
 }

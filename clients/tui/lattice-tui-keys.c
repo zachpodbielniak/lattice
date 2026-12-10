@@ -245,6 +245,8 @@ cmd_scroll(
 	case 1:  lattice_tui_timeline_scroll(self, page / 2); break;
 	case -1: lattice_tui_timeline_scroll(self, -page / 2); break;
 	case 2:  lattice_tui_timeline_scroll(self, 1 << 20); break;
+	case 3:  lattice_tui_timeline_scroll(self, 1); break;
+	case -3: lattice_tui_timeline_scroll(self, -1); break;
 	default: lattice_tui_timeline_bottom(self); break;
 	}
 }
@@ -406,6 +408,42 @@ on_open_event(
 	lattice_tui_query_jump(user_data, room_id, event_id, ts_ms);
 }
 
+/* message-actions: Copy text (as ...), Copy link */
+static void
+on_copy_text(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         user_data
+){
+	(void)commands;
+	if (!lattice_tui_copy_text(user_data, text))
+		lattice_tui_set_status(user_data, "too long for the terminal's clipboard");
+}
+
+/* message-actions: View source, Share */
+static void
+on_show_text(
+	LatticeCommands *commands,
+	const gchar     *title,
+	const gchar     *text,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_tui_reader_open(user_data, title, text);
+}
+
+/* message-actions: Reply in thread */
+static void
+on_open_thread(
+	LatticeCommands *commands,
+	const gchar     *room_id,
+	const gchar     *root_id,
+	gpointer         user_data
+){
+	(void)commands;
+	lattice_tui_open_thread(user_data, room_id, root_id);
+}
+
 static void
 on_open_query(
 	LatticeCommands *commands,
@@ -504,6 +542,10 @@ register_commands(
 	lattice_commands_register(c, "scroll-half-down", "Scroll down half a page", cmd_scroll, GINT_TO_POINTER(-1),
 	                          NULL);
 	lattice_commands_register(c, "scroll-half-up", "Scroll up half a page", cmd_scroll, GINT_TO_POINTER(1), NULL);
+	lattice_commands_register(c, "scroll-line-down", "Scroll down one line (vim C-e)", cmd_scroll, GINT_TO_POINTER(-3),
+	                          NULL);
+	lattice_commands_register(c, "scroll-line-up", "Scroll up one line (vim C-y)", cmd_scroll, GINT_TO_POINTER(3),
+	                          NULL);
 	lattice_commands_register(c, "scroll-top", "Scroll to the oldest message loaded", cmd_scroll,
 	                          GINT_TO_POINTER(2), NULL);
 	lattice_commands_register(c, "scroll-bottom", "Scroll to the newest message", cmd_scroll, GINT_TO_POINTER(0),
@@ -582,6 +624,9 @@ lattice_tui_keys_init(
 	g_signal_connect(self->commands, "composer-text", G_CALLBACK(on_composer_text), self);
 	g_signal_connect(self->commands, "open-event", G_CALLBACK(on_open_event), self);
 	g_signal_connect(self->commands, "open-query", G_CALLBACK(on_open_query), self);
+	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);
+	g_signal_connect(self->commands, "show-text", G_CALLBACK(on_show_text), self);
+	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
 }
 
 /**

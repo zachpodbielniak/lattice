@@ -253,6 +253,11 @@ lattice_timeline_item_is_virtual(
 	LatticeTimelineItem *self
 );
 
+gchar *
+lattice_timeline_item_describe_source(
+	LatticeTimelineItem *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_TIMELINE_ITEM_H */

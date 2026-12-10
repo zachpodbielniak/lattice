@@ -702,6 +702,11 @@ tui-smoke: $(BIN_TARGET)
 		--expect '▸ Low priority 1' \
 		--expect 'Pinned 1/2' --keys 'Escape Escape M-x' --text 'pinned-messages' --keys 'Enter' \
 		--expect 'Pinned message:' --keys 'Enter' \
+		--keys 'Escape Escape M-x' --text 'message-actions' --keys 'Enter' --expect 'Message:' \
+		--text 'Reviews welcome' --keys 'Enter' --expect 'Reply in thread' --text 'source' --keys 'Enter' \
+		--expect 'Message source' --expect 'event_id:  $$dev-02' --keys 'Escape' \
+		--keys 'M-x' --text 'message-actions' --keys 'Enter' --text 'Reviews welcome' --keys 'Enter' \
+		--text 'Copy as org' --keys 'Enter' --expect 'Copied as org' \
 		$(SMOKE_TMP)/capture.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \

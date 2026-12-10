@@ -106,7 +106,8 @@ typedef enum
 	TUI_OVERLAY_PUSHERS,           /* push gateways (lattice-tui-pushers.c) */
 	TUI_OVERLAY_MODERATION,        /* server ACL, restricted joins, upgrade (lattice-tui-moderation.c) */
 	TUI_OVERLAY_STICKERS,          /* the sticker picker (lattice-tui-stickers.c) */
-	TUI_OVERLAY_QUERY              /* the query pane (lattice-tui-query.c) */
+	TUI_OVERLAY_QUERY,             /* the query pane (lattice-tui-query.c) */
+	TUI_OVERLAY_TEXT               /* a text to read: message source, share (lattice-tui-reader.c) */
 } TuiOverlay;
 
 /* What the security overlay's line editor is for. */
@@ -255,6 +256,8 @@ struct _LatticeTuiBackend
 	GString                *ov_edit;       /* inline editor / search text */
 	gboolean                ov_editing;    /* the editor has the keys */
 	gchar                  *ov_status;     /* a line of feedback in the overlay */
+	gchar                  *reader_title;  /* TUI_OVERLAY_TEXT (lattice-tui-reader.c) */
+	gchar                  *reader_text;
 	gchar                  *ov_confirm;    /* a pending y/n question, or NULL */
 	gchar                  *ov_pending_key;    /* settings: what y applies */
 	gchar                  *ov_pending_value;
@@ -458,6 +461,32 @@ lattice_tui_threads_open(
 void
 lattice_tui_threads_draw(
 	LatticeTuiBackend *self
+);
+
+/* lattice-tui-reader.c */
+gboolean
+lattice_tui_copy_text(
+	LatticeTuiBackend *self,
+	const gchar       *text
+);
+
+void
+lattice_tui_reader_open(
+	LatticeTuiBackend *self,
+	const gchar       *title,
+	const gchar       *text
+);
+
+void
+lattice_tui_reader_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_reader_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 gboolean

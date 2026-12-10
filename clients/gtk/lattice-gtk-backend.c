@@ -1298,6 +1298,31 @@ smoke_pinned(
 	}
 }
 
+/*
+ * smoke_audio:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_AUDIO=1, --demo, Alice's direct
+ * chat): the demo's audio file plays in its card, a seek moves it, pop
+ * out moves it into a window where it keeps playing.  One step a second.
+ */
+static gboolean
+smoke_audio(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static guint step;
+	static const gchar *const steps[] = { "play", "", "seek 12", "", "pop-out", "" };
+	g_autofree gchar *state = NULL;
+
+	if (step >= G_N_ELEMENTS(steps))
+		return G_SOURCE_REMOVE;
+	state = lattice_gtk_audio_smoke(self, steps[step]);
+	g_print("gui-smoke: audio %s: %s\n", steps[step][0] != '\0' ? steps[step] : "then",
+	        state != NULL ? state : "no audio card");
+	step++;
+	return state != NULL ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
+}
+
 static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
 
 /*
@@ -2089,6 +2114,8 @@ on_activate(
 			g_timeout_add(300, smoke_player, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_MESSAGE_ACTIONS"), "1") == 0)
 			g_timeout_add(400, smoke_message_actions, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_AUDIO"), "1") == 0)
+			g_timeout_add(1000, smoke_audio, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PINNED"), "1") == 0)
 			g_timeout_add(600, smoke_pinned, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TOOLBAR_PLACE"), "1") == 0)
@@ -2188,6 +2215,7 @@ gtk_backend_run(
 		g_signal_handlers_disconnect_by_data(self->security, self);
 	g_clear_object(&self->security);
 	lattice_gtk_video_clear(self);
+	lattice_gtk_audio_clear(self);
 	g_clear_object(&self->video_players);
 	lattice_gtk_media_clear(self);
 	self->banner = NULL;

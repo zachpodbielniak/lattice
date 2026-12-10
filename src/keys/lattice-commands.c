@@ -80,6 +80,9 @@ enum
 	SIGNAL_COMPOSER_TEXT,
 	SIGNAL_OPEN_EVENT,
 	SIGNAL_OPEN_QUERY,
+	SIGNAL_COPY_TEXT,
+	SIGNAL_SHOW_TEXT,
+	SIGNAL_OPEN_THREAD,
 	N_SIGNALS
 };
 
@@ -202,6 +205,41 @@ lattice_commands_class_init(
 	 */
 	signals[SIGNAL_OPEN_QUERY] = g_signal_new("open-query", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
 	                                          NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::copy-text:
+	 * @self: the registry
+	 * @text: the text
+	 *
+	 * The frontend puts @text on the clipboard (message-actions: Copy
+	 * text, as Markdown or org, Copy link, Share).
+	 */
+	signals[SIGNAL_COPY_TEXT] = g_signal_new("copy-text", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                         NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::show-text:
+	 * @self: the registry
+	 * @title: what it is ("Message source", "Share message")
+	 * @text: the text, several lines (a QR code drawn in block
+	 *   characters, in Share's)
+	 *
+	 * The frontend shows @text to read and select, until it is closed.
+	 */
+	signals[SIGNAL_SHOW_TEXT] = g_signal_new("show-text", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                         NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::open-thread:
+	 * @self: the registry
+	 * @room_id: the room
+	 * @root_id: the thread's first message
+	 *
+	 * The frontend shows the thread, its composer replying in it
+	 * (message-actions: Reply in thread).
+	 */
+	signals[SIGNAL_OPEN_THREAD] = g_signal_new("open-thread", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                           NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -1694,6 +1732,594 @@ cmd_keyboard_quit(
 	say(self, "Quit");
 }
 
+/* ── message actions ─────────────────────────────────────────────────── */
+
+/*
+ * M-x message-actions: a message (one of the room's recent ones, newest
+ * first, or the event id given as the argument), then what to do with
+ * it: what GTK's message toolbar and menu offer, for any frontend.  The
+ * message is looked up again at every step (it may have been edited or
+ * removed while a prompt was open).  What only a frontend can do (the
+ * clipboard, a text to read, a thread pane) goes out as ::copy-text,
+ * ::show-text and ::open-thread.
+ */
+
+typedef struct
+{
+	LatticeCommands *self;      /* ref */
+	gchar           *room_id;
+	gchar           *event_id;
+	gchar           *extra;     /* the reason (remove), the room (forward) */
+} MsgAsk;
+
+static MsgAsk *
+msg_ask_new(
+	LatticeCommands *self,
+	const gchar     *room_id,
+	const gchar     *event_id,
+	const gchar     *extra
+){
+	MsgAsk *a = g_new0(MsgAsk, 1);
+
+	a->self = g_object_ref(self);
+	a->room_id = g_strdup(room_id);
+	a->event_id = g_strdup(event_id);
+	a->extra = g_strdup(extra);
+	return a;
+}
+
+static void
+msg_ask_free(
+	gpointer data
+){
+	MsgAsk *a = data;
+
+	g_object_unref(a->self);
+	g_free(a->room_id);
+	g_free(a->event_id);
+	g_free(a->extra);
+	g_free(a);
+}
+
+/* the message now, or NULL with a message */
+static LatticeTimelineItem *
+msg_item(
+	const MsgAsk *a
+){
+	LatticeTimelineModel *timeline = a->self->app != NULL ? lattice_app_get_timeline(a->self->app, a->room_id)
+	                                                      : NULL;
+	LatticeTimelineItem *item = timeline != NULL ? lattice_timeline_model_lookup(timeline, a->event_id, NULL)
+	                                             : NULL;
+
+	if (item == NULL || lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+	{
+		say(a->self, "That message is gone");
+		return NULL;
+	}
+	return item;
+}
+
+/* a message from the server (not a local echo, not a day divider) */
+static gboolean
+msg_is_sent(
+	LatticeTimelineItem *item
+){
+	const gchar *id = lattice_timeline_item_get_event_id(item);
+
+	return !lattice_timeline_item_is_virtual(item) && id != NULL && id[0] == '$' && !g_str_has_prefix(id, "$local.");
+}
+
+/* the room's last @max messages a person can act on, newest first */
+static GPtrArray *
+recent_message_choices(
+	LatticeCommands *self,
+	guint            max
+){
+	GPtrArray *choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	GListModel *timeline = G_LIST_MODEL(lattice_app_get_timeline(self->app, self->room_id));
+	guint n = timeline != NULL ? g_list_model_get_n_items(timeline) : 0;
+	guint i;
+
+	for (i = n; i > 0 && choices->len < max; i--)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(timeline, i - 1);
+		LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+
+		if (!msg_is_sent(item) || kind == LATTICE_TIMELINE_ITEM_KIND_STATE ||
+		    kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+			continue;
+		g_ptr_array_add(choices, pin_candidate(self, item));
+	}
+	return choices;
+}
+
+static void
+add_action(
+	GPtrArray   *choices,
+	const gchar *label,
+	const gchar *detail,
+	const gchar *value
+){
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, label, detail, value));
+}
+
+/*
+ * message_action_choices:
+ *
+ * What can be done with @item here, in the order of GTK's menu: only
+ * what the room and the message allow (an edit only of your own message,
+ * a pin only with the power to, a removal only of what you may remove).
+ */
+static GPtrArray *
+message_action_choices(
+	LatticeCommands     *self,
+	const gchar         *room_id,
+	LatticeTimelineItem *item
+){
+	GPtrArray *choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	LatticeChatController *c = lattice_app_get_chat_controller(self->app, room_id);
+	LatticeRoom *room = lattice_app_get_room(self->app, room_id);
+	gboolean sent = msg_is_sent(item);
+
+	if (c != NULL && sent)
+		add_action(choices, "React\xe2\x80\xa6", "add or take back a reaction", "react");
+	if (c != NULL && lattice_chat_controller_can_reply(c, item))
+	{
+		add_action(choices, "Reply", "quote it in your next message", "reply");
+		add_action(choices, "Reply in thread", "open its thread", "thread");
+	}
+	if (c != NULL && lattice_chat_controller_can_edit(c, item))
+		add_action(choices, "Edit", "change your message", "edit");
+	if (sent && room != NULL && lattice_room_can(room, LATTICE_ROOM_PERMISSION_PIN))
+	{
+		if (lattice_room_is_pinned(room, lattice_timeline_item_get_event_id(item)))
+			add_action(choices, "Unpin", "take it off the pinned messages", "unpin");
+		else
+			add_action(choices, "Pin", "show it at the top of the room", "pin");
+	}
+	if (c != NULL && lattice_chat_controller_can_forward(c, item))
+		add_action(choices, "Forward\xe2\x80\xa6", "send it to another room", "forward");
+	if (sent)
+		add_action(choices, "Share\xe2\x80\xa6", "a link to it (and its QR code)", "share");
+	add_action(choices, "Copy text", "as plain text", "copy-plain");
+	add_action(choices, "Copy as Markdown", "the formatting as Markdown", "copy-markdown");
+	add_action(choices, "Copy as org", "the formatting as org-mode", "copy-org");
+	if (sent)
+		add_action(choices, "Copy link", "a matrix.to link to it", "copy-link");
+	add_action(choices, "View source", "what lattice holds for it", "source");
+	if (sent && !lattice_timeline_item_get_is_own(item))
+		add_action(choices, "Report\xe2\x80\xa6", "to your server's admins", "report");
+	if (c != NULL && lattice_chat_controller_can_redact(c, item))
+		add_action(choices, "Remove\xe2\x80\xa6", "for everyone, with a reason", "remove");
+	return choices;
+}
+
+/* the link to the message, with routing servers (the sender's, yours) */
+static gchar *
+msg_link(
+	const MsgAsk        *a,
+	LatticeTimelineItem *item
+){
+	const gchar *users[3] = { NULL, NULL, NULL };
+
+	users[0] = lattice_timeline_item_get_sender_id(item);
+	users[1] = lattice_app_get_own_user_id(a->self->app);
+	return lattice_permalink_for_event(a->room_id, a->event_id, (const gchar * const *)users);
+}
+
+static void
+msg_copy(
+	const MsgAsk *a,
+	const gchar  *text,
+	const gchar  *what
+){
+	if (text == NULL || *text == '\0')
+	{
+		say(a->self, "Nothing to copy");
+		return;
+	}
+	g_signal_emit(a->self, signals[SIGNAL_COPY_TEXT], 0, text);
+	say(a->self, what);
+}
+
+/* ── react ── */
+
+static void
+on_react_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	MsgAsk *a = user_data;
+	LatticeChatController *c;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	const gchar *emoji;
+
+	(void)candidate;
+	if (value == NULL || msg_item(a) == NULL)
+		return;
+	key = g_strstrip(g_strdup(value));
+	if (*key == '\0' || strlen(key) > 64 || strchr(key, ' ') != NULL)
+	{
+		say(a->self, "One emoji, or a :shortcode:");
+		return;
+	}
+	emoji = key[0] == ':' ? lattice_emoji_lookup(key) : key;
+	if (emoji == NULL)
+	{
+		g_autofree gchar *text = g_strdup_printf("No emoji called %s", key);
+
+		say(a->self, text);
+		return;
+	}
+	c = lattice_app_get_chat_controller(a->self->app, a->room_id);
+	if (c == NULL || !lattice_chat_controller_toggle_reaction(c, a->event_id, emoji, &error))
+	{
+		say(a->self, error != NULL ? error->message : "Could not react here");
+		return;
+	}
+	{
+		g_autofree gchar *text = g_strdup_printf("Reacted with %s", emoji);
+
+		say(a->self, text);
+	}
+}
+
+static void
+ask_react(
+	const MsgAsk *a
+){
+	static const gchar *const quick[][2] = {
+		{ "\xf0\x9f\x91\x8d", "thumbs up" },     { "\xe2\x9d\xa4\xef\xb8\x8f", "heart" },
+		{ "\xf0\x9f\x98\x82", "laughing" },      { "\xf0\x9f\x8e\x89", "party" },
+		{ "\xf0\x9f\x98\xae", "surprised" },     { "\xf0\x9f\x98\xa2", "sad" },
+		{ "\xf0\x9f\x99\x8f", "thanks" },        { "\xf0\x9f\x91\x80", "looking" },
+		{ "\xe2\x9c\x85", "done" },              { "\xf0\x9f\x9a\x80", "ship it" },
+	};
+	g_autoptr(GPtrArray) choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(quick); i++)
+		g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, quick[i][0], quick[i][1], quick[i][0]));
+	lattice_minibuffer_read(a->self->minibuffer, "React with (an emoji or :shortcode:):", NULL, choices, NULL, NULL,
+	                        NULL, FALSE, on_react_chosen, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
+	                        msg_ask_free);
+}
+
+/* ── forward ── */
+
+static void forward_to(MsgAsk *a, gboolean confirmed);
+
+static void
+forward_confirmed(
+	gpointer data
+){
+	forward_to(data, TRUE);
+}
+
+static void
+forward_to(
+	MsgAsk   *a,
+	gboolean  confirmed
+){
+	LatticeChatController *target = lattice_app_get_chat_controller(a->self->app, a->extra);
+	LatticeTimelineItem *item = msg_item(a);
+	g_autoptr(GError) error = NULL;
+
+	if (item == NULL)
+		return;
+	if (target == NULL)
+	{
+		say(a->self, "That room cannot be written to");
+		return;
+	}
+	if (!lattice_chat_controller_forward(target, item, a->room_id, confirmed, &error))
+	{
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			ask_yes_no(a->self, "Forward an encrypted message into a room that is not encrypted?",
+			           forward_confirmed, msg_ask_new(a->self, a->room_id, a->event_id, a->extra), msg_ask_free);
+			return;
+		}
+		say(a->self, error->message);
+		return;
+	}
+	say(a->self, "Forwarded");
+}
+
+static void
+on_forward_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	MsgAsk *a = user_data;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0')
+		return;
+	g_free(a->extra);
+	a->extra = g_strdup(value);
+	forward_to(a, FALSE);
+}
+
+/* ── remove and report ── */
+
+static void
+remove_confirmed(
+	gpointer data
+){
+	MsgAsk *a = data;
+	LatticeChatController *c = lattice_app_get_chat_controller(a->self->app, a->room_id);
+	g_autoptr(GError) error = NULL;
+
+	if (msg_item(a) == NULL)
+		return;
+	if (c == NULL || !lattice_chat_controller_redact(c, a->event_id, a->extra != NULL && *a->extra != '\0'
+	                                                                 ? a->extra : NULL, &error))
+	{
+		say(a->self, error != NULL ? error->message : "Could not remove it");
+		return;
+	}
+	say(a->self, "Removed");
+}
+
+static void
+on_remove_reason(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	MsgAsk *a = user_data;
+	g_autofree gchar *reason = NULL;
+
+	(void)candidate;
+	if (value == NULL)
+		return;
+	reason = g_strstrip(g_strdup(value));
+	ask_yes_no(a->self, "Remove this message for everyone?", remove_confirmed,
+	           msg_ask_new(a->self, a->room_id, a->event_id, reason), msg_ask_free);
+}
+
+static void
+on_reported(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeCommands *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_room_action_finish(LATTICE_ROOM(source), result, &error))
+		say(self, "Reported to your server's admins");
+	else
+	{
+		g_autofree gchar *text = g_strdup_printf("Could not report it: %s", error->message);
+
+		say(self, text);
+	}
+	g_object_unref(self);
+}
+
+static void
+on_report_reason(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	MsgAsk *a = user_data;
+	LatticeRoom *room;
+	g_autofree gchar *reason = NULL;
+
+	(void)candidate;
+	if (value == NULL || msg_item(a) == NULL)
+		return;
+	room = lattice_app_get_room(a->self->app, a->room_id);
+	if (room == NULL)
+		return;
+	reason = g_strstrip(g_strdup(value));
+	lattice_room_report_event_async(room, a->event_id, *reason != '\0' ? reason : NULL, NULL, on_reported,
+	                                g_object_ref(a->self));
+}
+
+/* ── share ── */
+
+/* the link, and its QR code as text (when lattice was built with one) */
+static gchar *
+share_text(
+	const gchar *link
+){
+	GString *text = g_string_new(link);
+	g_autoptr(GBytes) payload = g_bytes_new(link, strlen(link));
+	g_autoptr(GBytes) modules = NULL;
+	guint width = 0;
+
+	if (lattice_qr_is_supported() && (modules = lattice_qr_encode(payload, &width, NULL)) != NULL)
+	{
+		gchar **lines = lattice_qr_login_render_text(modules, width);
+		guint i;
+
+		g_string_append(text, "\n\n");
+		for (i = 0; lines != NULL && lines[i] != NULL; i++)
+		{
+			g_string_append(text, lines[i]);
+			g_string_append_c(text, '\n');
+		}
+		lattice_qr_login_free_text(lines);
+	}
+	return g_string_free(text, FALSE);
+}
+
+/* ── the action ── */
+
+static void
+on_message_action(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	MsgAsk *a = user_data;
+	LatticeTimelineItem *item;
+	LatticeChatController *c;
+
+	(void)candidate;
+	if (value == NULL || *value == '\0' || a->self->app == NULL || (item = msg_item(a)) == NULL)
+		return;
+	c = lattice_app_get_chat_controller(a->self->app, a->room_id);
+	if (strcmp(value, "react") == 0)
+		ask_react(a);
+	else if (strcmp(value, "reply") == 0 && c != NULL)
+	{
+		lattice_chat_controller_set_reply_to(c, a->event_id);
+		g_signal_emit(a->self, signals[SIGNAL_FOCUS_COMPOSER], 0);
+	}
+	else if (strcmp(value, "thread") == 0)
+	{
+		const gchar *root = lattice_timeline_item_get_thread_root(item);
+
+		g_signal_emit(a->self, signals[SIGNAL_OPEN_THREAD], 0, a->room_id, root != NULL ? root : a->event_id);
+	}
+	else if (strcmp(value, "edit") == 0 && c != NULL)
+	{
+		g_autofree gchar *text = NULL;
+
+		if (lattice_chat_controller_start_edit(c, a->event_id, &text))
+			g_signal_emit(a->self, signals[SIGNAL_COMPOSER_TEXT], 0, text != NULL ? text : "");
+		else
+			say(a->self, "That message cannot be edited");
+	}
+	else if (strcmp(value, "pin") == 0 || strcmp(value, "unpin") == 0)
+	{
+		LatticeRoom *room = lattice_app_get_room(a->self->app, a->room_id);
+		PinSaid *said;
+
+		if (room == NULL)
+			return;
+		said = g_new0(PinSaid, 1);
+		said->self = g_object_ref(a->self);
+		said->pinned = strcmp(value, "pin") == 0;
+		lattice_room_set_pinned_async(room, a->event_id, said->pinned, NULL, on_pin_set, said);
+	}
+	else if (strcmp(value, "forward") == 0)
+	{
+		g_autoptr(GPtrArray) rooms = lattice_commands_room_candidates(a->self);
+
+		lattice_minibuffer_read(a->self->minibuffer, "Forward to:", NULL, rooms, NULL, NULL, NULL, TRUE,
+		                        on_forward_chosen, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
+		                        msg_ask_free);
+	}
+	else if (strcmp(value, "share") == 0 || strcmp(value, "copy-link") == 0)
+	{
+		g_autofree gchar *link = msg_link(a, item);
+
+		if (link == NULL)
+		{
+			say(a->self, "No link for this message");
+			return;
+		}
+		if (strcmp(value, "share") == 0)
+		{
+			g_autofree gchar *text = share_text(link);
+
+			g_signal_emit(a->self, signals[SIGNAL_COPY_TEXT], 0, link);
+			g_signal_emit(a->self, signals[SIGNAL_SHOW_TEXT], 0, "Share message", text);
+			say(a->self, "Link copied");
+		}
+		else
+			msg_copy(a, link, "Link copied");
+	}
+	else if (g_str_has_prefix(value, "copy-"))
+	{
+		LatticeCopyFormat format = strcmp(value, "copy-markdown") == 0 ? LATTICE_COPY_FORMAT_MARKDOWN
+		                         : strcmp(value, "copy-org") == 0 ? LATTICE_COPY_FORMAT_ORG
+		                         : LATTICE_COPY_FORMAT_PLAIN;
+		g_autofree gchar *text = lattice_message_copy_text(lattice_timeline_item_get_body(item),
+		                                                   lattice_timeline_item_get_formatted_body(item), format);
+
+		msg_copy(a, text, format == LATTICE_COPY_FORMAT_MARKDOWN ? "Copied as Markdown"
+		                  : format == LATTICE_COPY_FORMAT_ORG ? "Copied as org" : "Copied");
+	}
+	else if (strcmp(value, "source") == 0)
+	{
+		g_autofree gchar *text = lattice_timeline_item_describe_source(item);
+
+		g_signal_emit(a->self, signals[SIGNAL_SHOW_TEXT], 0, "Message source", text);
+	}
+	else if (strcmp(value, "report") == 0)
+		lattice_minibuffer_read(a->self->minibuffer, "Report: the reason (optional):", NULL, NULL, NULL, NULL, NULL,
+		                        FALSE, on_report_reason, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
+		                        msg_ask_free);
+	else if (strcmp(value, "remove") == 0)
+		lattice_minibuffer_read(a->self->minibuffer, "Remove: the reason (optional):", NULL, NULL, NULL, NULL, NULL,
+		                        FALSE, on_remove_reason, msg_ask_new(a->self, a->room_id, a->event_id, NULL),
+		                        msg_ask_free);
+}
+
+static void
+ask_message_action(
+	LatticeCommands *self,
+	const gchar     *room_id,
+	const gchar     *event_id
+){
+	g_autoptr(GPtrArray) choices = NULL;
+	MsgAsk *a = msg_ask_new(self, room_id, event_id, NULL);
+	LatticeTimelineItem *item = msg_item(a);
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *prompt = NULL;
+
+	if (item == NULL)
+	{
+		msg_ask_free(a);
+		return;
+	}
+	choices = message_action_choices(self, room_id, item);
+	line = lattice_pinned_messages_describe(item);
+	prompt = g_strdup_printf("%.60s \xe2\x80\x94", line);
+	lattice_minibuffer_read(self->minibuffer, prompt, NULL, choices, NULL, NULL, NULL, TRUE, on_message_action, a,
+	                        msg_ask_free);
+}
+
+static void
+on_message_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	MsgAsk *a = user_data;
+
+	(void)candidate;
+	if (value != NULL && *value != '\0' && a->self->app != NULL)
+		ask_message_action(a->self, a->room_id, value);
+}
+
+/* M-x message-actions [EVENT-ID] */
+static void
+cmd_message_actions(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) choices = NULL;
+
+	(void)user_data;
+	if (current_room(self, "act on a message") == NULL)
+		return;
+	if (argument != NULL && argument[0] == '$')
+	{
+		ask_message_action(self, self->room_id, argument);
+		return;
+	}
+	choices = recent_message_choices(self, 50);
+	if (choices->len == 0)
+	{
+		say(self, "No messages here (loaded so far)");
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Message:", NULL, choices, NULL, NULL, NULL, TRUE, on_message_chosen,
+	                        msg_ask_new(self, self->room_id, NULL, NULL), msg_ask_free);
+}
+
 /* ── search ──────────────────────────────────────────────────────────── */
 
 /* How long typing must pause before a search runs. */
@@ -2267,6 +2893,9 @@ lattice_commands_new(
 	lattice_commands_register(self, "pin-message", "Pin one of the room's messages", cmd_pin_message, NULL, NULL);
 	lattice_commands_register(self, "unpin-message", "Unpin one of the room's pinned messages", cmd_unpin_message,
 	                          NULL, NULL);
+	lattice_commands_register(self, "message-actions",
+	                          "A message, then what to do with it: react, reply, thread, edit, pin, forward, share, "
+	                          "copy as, source, report, remove", cmd_message_actions, NULL, NULL);
 	lattice_commands_register(self, "edit-last", "Edit your newest message", cmd_edit_last, NULL, NULL);
 	lattice_commands_register(self, "keyboard-quit", "Cancel", cmd_keyboard_quit, NULL, NULL);
 	lattice_commands_register(self, "search-room", "Search the open room's messages", cmd_search_room, NULL, NULL);

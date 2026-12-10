@@ -140,6 +140,7 @@ struct _LatticeGtkBackend
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
+	GHashTable          *audio_sessions;   /* event id -> an audio file's state (lattice-gtk-audio.c) */
 	GHashTable          *video_sessions;   /* "event id\nurl" -> a video link's state (lattice-gtk-video.c) */
 	GListModel          *video_players;    /* LatticeExternalPlayer: found at start-up, off the UI thread */
 
@@ -1206,6 +1207,31 @@ void
 lattice_gtk_media_save_clicked(
 	LatticeGtkBackend *self,
 	GtkWidget         *button
+);
+
+void
+lattice_gtk_player_open_external(
+	LatticeGtkBackend *self,
+	GBytes            *bytes,
+	const gchar       *filename
+);
+
+/* lattice-gtk-audio.c */
+GtkWidget *
+lattice_gtk_audio_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_audio_clear(
+	LatticeGtkBackend *self
+);
+
+gchar *
+lattice_gtk_audio_smoke(
+	LatticeGtkBackend *self,
+	const gchar       *what
 );
 
 AdwDialog *

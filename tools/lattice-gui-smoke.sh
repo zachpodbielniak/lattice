@@ -560,6 +560,30 @@ EDITOR
 	fi
 	grep '^gui-smoke: toolbar on its row' "${place_log}"
 
+	# an audio file plays in its card (no dialog): it loads and plays, a
+	# seek to 12 s lands there, pop out keeps it playing in a window (from
+	# where it was: never back to the start or a default)
+	local audio_log="${build}/gui-smoke-audio.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_AUDIO=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=8000 LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-audio.png")" \
+		"${build}/lattice" --demo --backend gtk > "${audio_log}" 2>&1 || { tail -20 "${audio_log}" >&2; exit 1; }
+	local audio_after_seek audio_after_pop
+	audio_after_seek="$(grep '^gui-smoke: audio then:' "${audio_log}" | sed -n 2p | sed -E 's/.* at ([0-9]+) s .*/\1/')"
+	audio_after_pop="$(grep '^gui-smoke: audio then:' "${audio_log}" | sed -n 3p | sed -E 's/.* at ([0-9]+) s .*/\1/')"
+	if ! grep -q '^gui-smoke: audio then: card yes, loaded yes, playing yes, .* seekable yes, window no$' "${audio_log}" ||
+		! grep -q '^gui-smoke: audio then: card yes, loaded yes, playing yes, .* window yes$' "${audio_log}" ||
+		[[ -z "${audio_after_seek}" || "${audio_after_seek}" -lt 12 || -z "${audio_after_pop}" ||
+			"${audio_after_pop}" -lt "${audio_after_seek}" ]]
+	then
+		grep '^gui-smoke:' "${audio_log}" >&2
+		echo 'gui-smoke: the audio card did not play, seek or pop out as it should' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: audio' "${audio_log}"
+
 	# pinned messages: the showcase's banner shows the newest of its two
 	# pins; a click jumps there and shows the next; the list has both
 	local pinned_log="${build}/gui-smoke-pinned.log"

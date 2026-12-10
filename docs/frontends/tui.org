@@ -139,7 +139,7 @@ Since 0.24.0 the terminal follows =ui.keymap= (=ui.tui.keymap= when =ui.keymap= 
 | normal | =j= / =k=, Down / Up | next / previous room (opens it) |
 | normal | =i=, =a=, Enter | insert mode (write) |
 | normal | =/= | filter rooms: type, Enter opens the first match, Esc clears |
-| normal | PgUp / PgDn, Ctrl+U / Ctrl+D | scroll; =G= or End: newest; Home: oldest loaded |
+| normal | PgUp / PgDn, Ctrl+U / Ctrl+D, Ctrl+Y / Ctrl+E | scroll (half a page; Ctrl+Y / Ctrl+E one line, as in vim); =G= or End: newest; Home: oldest loaded |
 | normal | =e= | edit your last message |
 | normal | =r= | reply to the newest message from someone else |
 | normal | =R= | retry the newest failed message |
@@ -205,6 +205,27 @@ The call line: the top one or two rows of the conversation pane show =lattice_ca
 Incoming: =LatticeApp::incoming-call= opens the incoming-call box (the caller, the room, the encryption label; =a= answer, =d= decline, =Esc= later, after which =/answer= still works) and beeps; with another overlay open, the status line says who is calling instead. =LATTICE_TUI_CALL_RING=1= makes the demo's direct chat with Alice ring at start (captures and =make tui-smoke= only).
 
 While curses owns the terminal, stderr (when it is the terminal) is sent to =/dev/null= so the media stack's own prints (libva, GStreamer's plugin scanner) cannot scribble over the screen; GLib logs still reach the status line. Screenshot: [[file:../screenshots/tui-call.png]] (text capture: [[file:../screenshots/tui-call.txt][tui-call.txt]]).
+
+* Message actions
+
+=M-x message-actions= (emacs =C-c m=, doom =SPC r m=, vim =g m=) is the terminal's message toolbar and menu: choose one of the room's last 50 messages (newest first, typed to narrow; or give its event id: =M-x message-actions $abc=), then what to do with it. Only what applies is offered:
+
+| Action | What it does |
+|--------+--------------|
+| React… | an emoji or a =:shortcode:=; the same again takes it back |
+| Reply | quotes it in your next message (insert mode) |
+| Reply in thread | opens its thread |
+| Edit | your own message, in the composer |
+| Pin / Unpin | with the power to |
+| Forward… | to another room; from an encrypted room into one that is not, asks first |
+| Share… | copies the matrix.to link and shows it with its QR code |
+| Copy text, Copy as Markdown, Copy as org | the message, its formatting kept as Markdown or org |
+| Copy link | the matrix.to link |
+| View source | event id, sender, kind, encryption, the body and the sanitized HTML |
+| Report… | someone else's message, to your server's admins, with a reason |
+| Remove… | for everyone, with a reason, after a yes |
+
+Copies go to the clipboard through the terminal (OSC 52: foot, kitty, WezTerm, gst, xterm with =allowWindowOps=; inside tmux with =set-clipboard on= or =allow-passthrough on=), base64-encoded so no message text reaches the terminal as a control sequence; at most 256 KiB. View source and Share open a reader (j/k, PgUp/PgDn, g/G scroll, y copies it all, Esc closes; =lattice-tui-reader.c=). The command is liblattice's (=lattice-commands.c=), so GTK's M-x has it too; the frontends supply only =::copy-text=, =::show-text= and =::open-thread=.
 
 * Pinned messages
 

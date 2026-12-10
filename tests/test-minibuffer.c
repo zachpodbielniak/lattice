@@ -673,6 +673,286 @@ test_pinned_messages(void)
 	fixture_teardown(&f);
 }
 
+typedef struct
+{
+	gchar *copied;
+	gchar *shown_title;
+	gchar *shown_text;
+	gchar *thread;
+	gchar *composer;
+	guint  focused;
+} Sink;
+
+static void
+sink_clear(
+	Sink *k
+){
+	g_free(k->copied);
+	g_free(k->shown_title);
+	g_free(k->shown_text);
+	g_free(k->thread);
+	g_free(k->composer);
+}
+
+static void
+on_copy_text(
+	LatticeCommands *cmds,
+	const gchar     *text,
+	gpointer         user_data
+){
+	Sink *k = user_data;
+
+	(void)cmds;
+	g_free(k->copied);
+	k->copied = g_strdup(text);
+}
+
+static void
+on_show_text(
+	LatticeCommands *cmds,
+	const gchar     *title,
+	const gchar     *text,
+	gpointer         user_data
+){
+	Sink *k = user_data;
+
+	(void)cmds;
+	g_free(k->shown_title);
+	g_free(k->shown_text);
+	k->shown_title = g_strdup(title);
+	k->shown_text = g_strdup(text);
+}
+
+static void
+on_open_thread(
+	LatticeCommands *cmds,
+	const gchar     *room_id,
+	const gchar     *root_id,
+	gpointer         user_data
+){
+	Sink *k = user_data;
+
+	(void)cmds;
+	g_free(k->thread);
+	k->thread = g_strdup_printf("%s %s", room_id, root_id);
+}
+
+static void
+on_composer_text(
+	LatticeCommands *cmds,
+	const gchar     *text,
+	gpointer         user_data
+){
+	Sink *k = user_data;
+
+	(void)cmds;
+	g_free(k->composer);
+	k->composer = g_strdup(text);
+}
+
+static void
+on_focus_composer(
+	LatticeCommands *cmds,
+	gpointer         user_data
+){
+	(void)cmds;
+	((Sink *)user_data)->focused++;
+}
+
+/* whether the open prompt offers @value */
+static gboolean
+offers(
+	LatticeMinibuffer *mb,
+	const gchar       *value
+){
+	guint i;
+
+	for (i = 0; i < lattice_minibuffer_get_n_matches(mb); i++)
+		if (g_strcmp0(lattice_candidate_get_value(lattice_minibuffer_get_match(mb, i)), value) == 0)
+			return TRUE;
+	return FALSE;
+}
+
+/* M-x message-actions, the message chosen by typing @what, then @action */
+static void
+act_on(
+	Fixture     *f,
+	const gchar *what,
+	const gchar *action
+){
+	g_assert_true(lattice_commands_run(f->cmds, "message-actions"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f->mb), ==, "Message:");
+	type(f->mb, what);
+	keys(f->mb, "RET");
+	g_assert_cmpint(lattice_minibuffer_get_state(f->mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_true(offers(f->mb, action));
+	/* down the list to it (the values are not what the labels say) */
+	while (g_strcmp0(lattice_candidate_get_value(lattice_minibuffer_get_match(
+	                     f->mb, (guint)lattice_minibuffer_get_selected(f->mb))), action) != 0)
+		keys(f->mb, "C-j");
+	keys(f->mb, "RET");
+}
+
+/*
+ * M-x message-actions: a message, then what to do with it.  The actions
+ * offered follow the message (Edit only on your own, Report only on
+ * someone else's); each does what GTK's menu does, through the
+ * frontend's signals where only a frontend can (the clipboard, a text to
+ * read, the thread pane).
+ */
+static void
+test_message_actions(void)
+{
+	Fixture f = { 0 };
+	Sink k = { 0 };
+	LatticeRoom *room;
+	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
+
+	fixture_setup(&f);
+	g_signal_connect(f.cmds, "copy-text", G_CALLBACK(on_copy_text), &k);
+	g_signal_connect(f.cmds, "show-text", G_CALLBACK(on_show_text), &k);
+	g_signal_connect(f.cmds, "open-thread", G_CALLBACK(on_open_thread), &k);
+	g_signal_connect(f.cmds, "composer-text", G_CALLBACK(on_composer_text), &k);
+	g_signal_connect(f.cmds, "focus-composer", G_CALLBACK(on_focus_composer), &k);
+	lattice_commands_set_room_id(f.cmds, LATTICE_DEMO_ROOM_ID);
+	room = lattice_app_get_room(f.app, LATTICE_DEMO_ROOM_ID);
+	timeline = lattice_app_get_timeline(f.app, LATTICE_DEMO_ROOM_ID);
+	controller = lattice_app_get_chat_controller(f.app, LATTICE_DEMO_ROOM_ID);
+
+	/* someone else's message: no Edit, but Report; your own: Edit, no Report */
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions"));
+	type(f.mb, "Reviews welcome");
+	keys(f.mb, "RET");
+	g_assert_true(offers(f.mb, "reply"));
+	g_assert_true(offers(f.mb, "react"));
+	g_assert_true(offers(f.mb, "copy-org"));
+	g_assert_true(offers(f.mb, "report"));
+	g_assert_false(offers(f.mb, "edit"));
+	keys(f.mb, "C-g");
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions"));
+	type(f.mb, "take the GTK half");
+	keys(f.mb, "RET");
+	g_assert_true(offers(f.mb, "edit"));
+	g_assert_false(offers(f.mb, "report"));
+	keys(f.mb, "C-g");
+
+	/* Copy as org and as Markdown: the code span kept */
+	act_on(&f, "Reviews welcome", "copy-org");
+	g_assert_cmpstr(k.copied, ==, "Reviews welcome, especially on the ~items-changed~ diffing.");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Copied as org");
+	act_on(&f, "Reviews welcome", "copy-markdown");
+	g_assert_cmpstr(k.copied, ==, "Reviews welcome, especially on the `items-changed` diffing.");
+
+	/* Copy link: matrix.to, with the room's server to route through */
+	act_on(&f, "Reviews welcome", "copy-link");
+	g_assert_true(g_str_has_prefix(k.copied, "https://matrix.to/#/"));
+	g_assert_nonnull(strstr(k.copied, "$dev-02"));
+	g_assert_nonnull(strstr(k.copied, "via=lattice.demo"));
+
+	/* View source */
+	act_on(&f, "Reviews welcome", "source");
+	g_assert_cmpstr(k.shown_title, ==, "Message source");
+	g_assert_nonnull(strstr(k.shown_text, "event_id:  $dev-02"));
+	g_assert_nonnull(strstr(k.shown_text, "<code>items-changed</code>"));
+
+	/* Share: the link copied and shown */
+	act_on(&f, "Reviews welcome", "share");
+	g_assert_cmpstr(k.shown_title, ==, "Share message");
+	g_assert_true(g_str_has_prefix(k.shown_text, k.copied));
+
+	/* Reply, Reply in thread */
+	act_on(&f, "Reviews welcome", "reply");
+	g_assert_cmpstr(lattice_chat_controller_get_reply_to(controller), ==, "$dev-02");
+	g_assert_cmpuint(k.focused, ==, 1);
+	lattice_chat_controller_set_reply_to(controller, NULL);
+	act_on(&f, "Reviews welcome", "thread");
+	g_assert_cmpstr(k.thread, ==, LATTICE_DEMO_ROOM_ID " $dev-02");
+
+	/* React: a :shortcode: and an emoji typed; the same one again takes it back */
+	act_on(&f, "Reviews welcome", "react");
+	type(f.mb, ":rocket:");
+	keys(f.mb, "M-RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Reacted with \xf0\x9f\x9a\x80");
+	{
+		gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		gboolean found = FALSE;
+
+		/* the reaction shows on the row a main-loop turn later */
+		while (!found && g_get_monotonic_time() < until)
+		{
+			LatticeTimelineItem *item = lattice_timeline_model_lookup(timeline, "$dev-02", NULL);
+			GListModel *reactions = lattice_timeline_item_get_reactions(item);
+			guint i;
+
+			for (i = 0; i < g_list_model_get_n_items(reactions); i++)
+			{
+				g_autoptr(LatticeReaction) r = g_list_model_get_item(reactions, i);
+
+				found = found || g_strcmp0(lattice_reaction_get_key(r), "\xf0\x9f\x9a\x80") == 0;
+			}
+			g_main_context_iteration(NULL, FALSE);
+		}
+		g_assert_true(found);
+	}
+
+	/* Edit (your own): the composer gets its text */
+	act_on(&f, "take the GTK half", "edit");
+	g_assert_cmpstr(k.composer, ==, "Thanks Alice! I'll take the GTK half tomorrow.");
+	lattice_chat_controller_cancel(controller);
+
+	/* Pin, then Unpin */
+	act_on(&f, "Reviews welcome", "pin");
+	wait_message(f.mb, "Pinned");
+	g_assert_true(lattice_room_is_pinned(room, "$dev-02"));
+	act_on(&f, "Reviews welcome", "unpin");
+	wait_message(f.mb, "Unpinned");
+	g_assert_false(lattice_room_is_pinned(room, "$dev-02"));
+
+	/* Forward: to another room */
+	act_on(&f, "Reviews welcome", "forward");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Forward to:");
+	type(f.mb, "Weekend");
+	keys(f.mb, "RET");
+	/* from an encrypted room into one that is not: asked first */
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==,
+	                "Forward an encrypted message into a room that is not encrypted?");
+	type(f.mb, "yes");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Forwarded");
+
+	/* Remove (your own): a reason, then yes */
+	act_on(&f, "take the GTK half", "remove");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Remove: the reason (optional):");
+	type(f.mb, "wrong room");
+	keys(f.mb, "M-RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Remove this message for everyone?");
+	type(f.mb, "yes");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "Removed");
+	{
+		gint64 until = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
+		LatticeTimelineItem *gone = lattice_timeline_model_lookup(timeline, "$dev-04", NULL);
+
+		while (gone != NULL && lattice_timeline_item_get_kind(gone) != LATTICE_TIMELINE_ITEM_KIND_REDACTED &&
+		       g_get_monotonic_time() < until)
+		{
+			g_main_context_iteration(NULL, FALSE);
+			gone = lattice_timeline_model_lookup(timeline, "$dev-04", NULL);
+		}
+		g_assert_true(gone == NULL || lattice_timeline_item_get_kind(gone) == LATTICE_TIMELINE_ITEM_KIND_REDACTED);
+	}
+
+	/* an event id as the argument skips the first question; one not here says so */
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $dev-02"));
+	g_assert_true(offers(f.mb, "copy-plain"));
+	keys(f.mb, "C-g");
+	g_assert_true(lattice_commands_run(f.cmds, "message-actions $nowhere"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==, "That message is gone");
+	sink_clear(&k);
+	fixture_teardown(&f);
+}
+
 /* the frontends' file completer: the folder is listed on a worker thread;
  * until it is in there is nothing, then the prompt is refreshed with it */
 static void
@@ -729,5 +1009,6 @@ main(
 	g_test_add_func("/commands/save", test_save);
 	g_test_add_func("/commands/save-video", test_save_video);
 	g_test_add_func("/commands/pinned-messages", test_pinned_messages);
+	g_test_add_func("/commands/message-actions", test_message_actions);
 	return g_test_run();
 }

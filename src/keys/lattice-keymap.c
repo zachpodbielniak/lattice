@@ -277,7 +277,8 @@ static const struct
 	{ "r t", "threads" },          { "o p", "preferences" },     { "h b", "describe-bindings" },
 	{ "s s", "search-room" },      { "s S", "search-all" },      { "s q", "query" },
 	{ "s f", "find-attachments" }, { "s h", "saved-queries" },   { "s p", "query-history" },
-	{ "o v", "open-video" },       { "r p", "pinned-messages" }, { "q q", "quit" },
+	{ "o v", "open-video" },       { "r p", "pinned-messages" }, { "r m", "message-actions" },
+	{ "q q", "quit" },
 };
 
 static const struct
@@ -306,6 +307,7 @@ static const struct
 	{ "C-h b", "describe-bindings" }, { "C-g", "keyboard-quit" },   { "M-w", "copy-selection" },
 	{ "C-c s", "search-room" },       { "C-c S", "search-all" },      { "C-c q", "query" },
 	{ "C-c f", "find-attachments" },  { "C-c v", "open-video" },    { "C-c p", "pinned-messages" },
+	{ "C-c m", "message-actions" },
 };
 
 static const struct
@@ -334,6 +336,7 @@ load_profile(
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g q", "query");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g v", "open-video");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g p", "pinned-messages");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g m", "message-actions");
 		return;
 	}
 	for (i = 0; i < G_N_ELEMENTS(emacs_chords); i++)

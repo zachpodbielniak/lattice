@@ -870,6 +870,9 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_QUERY:
 		lattice_tui_query_draw(self);
 		break;
+	case TUI_OVERLAY_TEXT:
+		lattice_tui_reader_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -931,6 +934,8 @@ lattice_tui_overlay_key(
 		return lattice_tui_stickers_key(self, ch, function_key);
 	case TUI_OVERLAY_QUERY:
 		return lattice_tui_query_key(self, ch, function_key, alt);
+	case TUI_OVERLAY_TEXT:
+		return lattice_tui_reader_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;

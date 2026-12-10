@@ -1679,7 +1679,8 @@ lattice_timeline_item_get_is_voice(
  * lattice_timeline_item_get_audio_duration:
  * @self: a #LatticeTimelineItem
  *
- * Returns: a voice message's duration in milliseconds, 0 when unknown
+ * Returns: an audio message's duration in milliseconds (a voice
+ *   message's, or what the sender gave for an audio file), 0 when unknown
  */
 gint64
 lattice_timeline_item_get_audio_duration(
@@ -1813,4 +1814,47 @@ lattice_timeline_item_rerender(
 	formatted = g_strdup(self->formatted_source);
 	render_content(self, body, formatted, mono);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
+}
+
+/**
+ * lattice_timeline_item_describe_source:
+ * @self: a #LatticeTimelineItem
+ *
+ * What lattice holds for the message, as plain text ("View source"):
+ * event id (or transaction id of a local echo), sender, kind, whether it
+ * was encrypted, the media's mxc:// address, the plain body and the
+ * sanitized HTML.  Everything is as lattice keeps it: decrypted, the
+ * HTML already through the sanitizer; no keys and no access tokens.
+ *
+ * Returns: (transfer full): the text
+ */
+gchar *
+lattice_timeline_item_describe_source(
+	LatticeTimelineItem *self
+){
+	GString *text;
+	GEnumClass *kinds;
+	GEnumValue *kind;
+
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	kinds = g_type_class_ref(LATTICE_TYPE_TIMELINE_ITEM_KIND);
+	kind = g_enum_get_value(kinds, (gint)lattice_timeline_item_get_kind(self));
+	text = g_string_new(NULL);
+	g_string_append_printf(text, "event_id:  %s\n", lattice_timeline_item_get_event_id(self) != NULL
+	                       ? lattice_timeline_item_get_event_id(self) : "(local echo)");
+	if (lattice_timeline_item_get_txn_id(self) != NULL)
+		g_string_append_printf(text, "txn_id:    %s\n", lattice_timeline_item_get_txn_id(self));
+	g_string_append_printf(text, "sender:    %s\n", lattice_timeline_item_get_sender_id(self) != NULL
+	                       ? lattice_timeline_item_get_sender_id(self) : "");
+	g_string_append_printf(text, "kind:      %s\n", kind != NULL ? kind->value_nick : "?");
+	g_string_append_printf(text, "encrypted: %s\n", lattice_timeline_item_get_encrypted(self) ? "yes" : "no");
+	if (lattice_timeline_item_get_media_mxc(self) != NULL)
+		g_string_append_printf(text, "media:     %s\n", lattice_timeline_item_get_media_mxc(self));
+	g_string_append_printf(text, "\nbody:\n%s\n", lattice_timeline_item_get_body(self) != NULL
+	                       ? lattice_timeline_item_get_body(self) : "");
+	if (lattice_timeline_item_get_formatted_body(self) != NULL)
+		g_string_append_printf(text, "\nformatted_body (sanitized):\n%s\n",
+		                       lattice_timeline_item_get_formatted_body(self));
+	g_type_class_unref(kinds);
+	return g_string_free(text, FALSE);
 }

@@ -881,7 +881,8 @@ test_room_groups(void)
 /*
  * Received captions: an image whose body differs from its filename shows
  * the caption (and the name as the file's), and the room list says what
- * was sent with it; an image whose body is its name has none.
+ * was sent with it; an image whose body is its name has none.  An audio
+ * file (not a voice message) keeps the length its sender gave.
  */
 static void
 test_caption_received(void)
@@ -919,6 +920,19 @@ test_caption_received(void)
 	              strstr(lattice_room_list_item_get_last_message(room_item(&f, MAIN_ROOM)), "look at this") != NULL);
 	preview = g_strdup(lattice_room_list_item_get_last_message(room_item(&f, MAIN_ROOM)));
 	g_assert_nonnull(strstr(preview, "sent an image: look at this"));
+
+	/* an audio file that is not a voice message: its length is kept */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"c2\",\"rooms\":{\"join\":{\"" MAIN_ROOM "\":"
+	             "{\"timeline\":{\"events\":["
+	             "{\"type\":\"m.room.message\",\"sender\":\"" TH_BOB "\",\"event_id\":\"$aud1\","
+	             "\"origin_server_ts\":9503,\"content\":{\"msgtype\":\"m.audio\",\"body\":\"song.mp3\","
+	             "\"url\":\"mxc://mock.test/song\",\"info\":{\"mimetype\":\"audio/mpeg\",\"size\":10,"
+	             "\"duration\":183000}}}]}}}}}");
+	TH_WAIT_UNTIL(lattice_timeline_model_lookup(timeline, "$aud1", NULL) != NULL);
+	item = lattice_timeline_model_lookup(timeline, "$aud1", NULL);
+	g_assert_cmpint(lattice_timeline_item_get_kind(item), ==, LATTICE_TIMELINE_ITEM_KIND_AUDIO);
+	g_assert_false(lattice_timeline_item_get_is_voice(item));
+	g_assert_cmpint(lattice_timeline_item_get_audio_duration(item), ==, 183000);
 	fixture_clear(&f);
 }
 
