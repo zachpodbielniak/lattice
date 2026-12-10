@@ -2118,6 +2118,48 @@ lattice_dashboard_add_widget(
 }
 
 /**
+ * lattice_dashboard_pin_query:
+ * @self: a #LatticeDashboard
+ * @query: an LQL query (the query pane's)
+ * @title: (nullable): the widget's title; %NULL for the type's name
+ * @error: return location for a #GError, or %NULL
+ *
+ * "Pin to dashboard": an `lql.query` widget showing @query on the active
+ * dashboard, 2 × 2, as the query asks (auto).  An empty or too long query
+ * or title is %LATTICE_ERROR_INVALID; a full dashboard too.
+ *
+ * Returns: (transfer none) (nullable): the widget, or %NULL on error
+ */
+LatticeWidgetInstance *
+lattice_dashboard_pin_query(
+	LatticeDashboard  *self,
+	const gchar       *query,
+	const gchar       *title,
+	GError           **error
+){
+	g_autoptr(GHashTable) config = string_table_new();
+	g_autofree gchar *trimmed = NULL;
+	LatticeWidgetInstance *w;
+
+	g_return_val_if_fail(LATTICE_IS_DASHBOARD(self), NULL);
+	trimmed = g_strstrip(g_strdup(query != NULL ? query : ""));
+	if (trimmed[0] == '\0')
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "there is no query to pin");
+		return NULL;
+	}
+	g_hash_table_insert(config, g_strdup("query"), g_strdup(trimmed));
+	g_hash_table_insert(config, g_strdup("display"), g_strdup("auto"));
+	w = lattice_dashboard_add_widget(self, lattice_dashboard_get_active(self), "lql.query", config, error);
+	if (w != NULL && title != NULL && !lattice_widget_instance_set_title(w, title, error))
+	{
+		lattice_dashboard_board_remove(lattice_dashboard_get_active(self), lattice_widget_instance_get_id(w));
+		return NULL;
+	}
+	return w;
+}
+
+/**
  * lattice_dashboard_get_room_widgets:
  * @self: a #LatticeDashboard
  * @room_id: a room

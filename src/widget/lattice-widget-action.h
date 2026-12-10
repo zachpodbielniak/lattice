@@ -142,6 +142,13 @@ lattice_widget_action_describe(
 	LatticeWidgetAction *self
 );
 
+gchar *
+lattice_widget_expand_matrix_url(
+	const gchar  *url_template,
+	GHashTable   *values,
+	GError      **error
+);
+
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeWidgetAction, lattice_widget_action_unref)
 
 G_END_DECLS

@@ -11,7 +11,7 @@
  *   rooms        the room lists
  *   members      the member lists
  *
- * Functions: me(), room_id(name), user(name), kind(mimetype),
+ * Functions: me(), here(), room_id(name), user(name), kind(mimetype),
  * permalink(room_id, event_id), urls(text).
  *
  * Pushdown: the filter conjuncts right after `messages`/`attachments`
@@ -62,6 +62,7 @@ run_clear(
 	LatticeQueryRun *run = data;
 
 	lattice_query_context_free_internal(run->context);
+	g_free(run->here);
 }
 
 LatticeQueryRun *
@@ -1271,6 +1272,20 @@ fn_me(
 	return str_value(context != NULL ? lattice_query_context_get_own_user_id_internal(context) : NULL);
 }
 
+/* here(): the room a widget runs its query for (a room sidebar), else NULL */
+static LqlValue *
+fn_here(
+	LqlFunctionCall *call,
+	gpointer         user_data,
+	GError         **error
+){
+	LatticeQueryRun *run = user_data;
+
+	(void)call;
+	(void)error;
+	return str_value(run != NULL ? run->here : NULL);
+}
+
 static LqlValue *
 fn_room_id(
 	LqlFunctionCall *call,
@@ -1424,6 +1439,8 @@ lattice_query_register_internal(
 
 	add_function(environment, "me", LQL_VALUE_TYPE_STRING, fn_me, run, 0, "me() -> String",
 	             "Your user id (the active account's).");
+	add_function(environment, "here", LQL_VALUE_TYPE_STRING, fn_here, run, 0, "here() -> String",
+	             "The room a room sidebar widget is showing (its id); NULL anywhere else.");
 	add_function(environment, "room_id", LQL_VALUE_TYPE_STRING, fn_room_id, run, 1, "room_id(name: String) -> String",
 	             "The id of the room with this name (exact, ignoring case, else the first containing it); NULL if none.");
 	add_function(environment, "user", LQL_VALUE_TYPE_STRING, fn_user, run, 1, "user(name: String) -> String",

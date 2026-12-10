@@ -122,6 +122,8 @@ LIB_SOURCES = \
 	src/widget/lattice-widget-instance.c \
 	src/widget/lattice-widget-registry.c \
 	src/widget/lattice-dashboard.c \
+	src/widget/lattice-widget-lql.c \
+	src/widget/lattice-widget-matrix.c \
 	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \

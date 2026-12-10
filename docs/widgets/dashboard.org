@@ -68,7 +68,7 @@ When the active account changes, the dashboards follow it: its stored layout, or
 
 ** Format
 
-#+begin_src json
+#+begin_src json :check dashboard
 {"version": 1,
  "active": "home",
  "dashboards": [

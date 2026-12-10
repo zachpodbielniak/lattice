@@ -60,11 +60,11 @@ The switch moves the room into Favourites (=m.favourite=) or back to People or R
 | People | =p= | joined members | always | the member list (a page) |
 | Threads | =t= | threads | always | the thread list, then a thread (a page) |
 | Pinned messages | =P= | pins | always | the pinned list (a page) |
-| Files | =f= | | always | the room's files (the =matrix.room-files= widget, a page) |
+| Files | =f= | | always | the room's files (the =matrix.files= widget, a page) |
 | Extensions | =x= | sidebar widgets | always | the room's own =m.widget= links (=matrix.room-widgets=) and its sidebar widgets, with "Add widget" (a page) |
 | Search messages | =/= | | always | quick search in this room |
 | Copy link | =y= | | the room has an id | copies =https://matrix.to/#/...= (=lattice_permalink_for_room()=: the alias when there is one) |
-| Polls | =o= | | always | the room's polls (=matrix.room-polls=, a page) |
+| Polls | =o= | | always | the room's polls (=matrix.polls=, a page) |
 | Export chat | =e= | | always | the export dialog |
 | Settings | =s= | | always | the room settings dialog |
 | Leave room | =L= | | you are joined | asks first, then leaves (drawn in the destructive colour) |

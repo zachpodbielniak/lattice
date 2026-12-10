@@ -17,6 +17,7 @@ G_DEFINE_INTERFACE(LatticeWidgetProvider, lattice_widget_provider, G_TYPE_OBJECT
 enum
 {
 	SIGNAL_TYPES_CHANGED,
+	SIGNAL_INVALIDATED,
 	N_SIGNALS
 };
 
@@ -35,6 +36,17 @@ lattice_widget_provider_default_init(
 	 */
 	signals[SIGNAL_TYPES_CHANGED] = g_signal_new("types-changed", G_TYPE_FROM_INTERFACE(iface), G_SIGNAL_RUN_LAST, 0,
 	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticeWidgetProvider::invalidated:
+	 * @self: the provider
+	 * @type_id: (nullable): the type whose data changed, or %NULL for all
+	 *   of the provider's
+	 *
+	 * The data behind some widgets changed (a room got a message): the
+	 * visible ones refresh, once, without waiting for their timer.
+	 */
+	signals[SIGNAL_INVALIDATED] = g_signal_new("invalidated", G_TYPE_FROM_INTERFACE(iface), G_SIGNAL_RUN_LAST, 0,
+	                                           NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 /**
@@ -164,4 +176,21 @@ lattice_widget_provider_types_changed(
 ){
 	g_return_if_fail(LATTICE_IS_WIDGET_PROVIDER(self));
 	g_signal_emit(self, signals[SIGNAL_TYPES_CHANGED], 0);
+}
+
+/**
+ * lattice_widget_provider_invalidate:
+ * @self: a #LatticeWidgetProvider
+ * @type_id: (nullable): the type whose data changed, or %NULL for all
+ *
+ * Emits #LatticeWidgetProvider::invalidated; for implementations whose
+ * data changes on its own (the Matrix models).
+ */
+void
+lattice_widget_provider_invalidate(
+	LatticeWidgetProvider *self,
+	const gchar           *type_id
+){
+	g_return_if_fail(LATTICE_IS_WIDGET_PROVIDER(self));
+	g_signal_emit(self, signals[SIGNAL_INVALIDATED], 0, type_id);
 }

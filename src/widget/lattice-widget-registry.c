@@ -40,6 +40,7 @@ struct _LatticeWidgetRegistry
 enum
 {
 	SIGNAL_TYPES_CHANGED,
+	SIGNAL_INVALIDATED,
 	N_SIGNALS
 };
 
@@ -133,6 +134,28 @@ on_provider_types_changed(
 }
 
 static void
+on_provider_invalidated(
+	LatticeWidgetProvider *provider,
+	const gchar           *type_id,
+	gpointer               user_data
+){
+	LatticeWidgetRegistry *self = user_data;
+	GHashTableIter iter;
+	gpointer value;
+
+	/* the provider's types (all of them, or the one named) */
+	g_hash_table_iter_init(&iter, self->entries);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		Entry *entry = value;
+		const gchar *id = lattice_widget_type_get_id(entry->type);
+
+		if (entry->provider == provider && (type_id == NULL || strcmp(type_id, id) == 0))
+			g_signal_emit(self, signals[SIGNAL_INVALIDATED], 0, id);
+	}
+}
+
+static void
 lattice_widget_registry_dispose(
 	GObject *object
 ){
@@ -140,7 +163,10 @@ lattice_widget_registry_dispose(
 	guint i;
 
 	for (i = 0; self->providers != NULL && i < self->providers->len; i++)
+	{
 		g_signal_handlers_disconnect_by_func(g_ptr_array_index(self->providers, i), on_provider_types_changed, self);
+		g_signal_handlers_disconnect_by_func(g_ptr_array_index(self->providers, i), on_provider_invalidated, self);
+	}
 	if (self->entries != NULL)
 		g_hash_table_remove_all(self->entries);
 	g_clear_pointer(&self->providers, g_ptr_array_unref);
@@ -176,6 +202,16 @@ lattice_widget_registry_class_init(
 	 */
 	signals[SIGNAL_TYPES_CHANGED] = g_signal_new("types-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                             NULL, NULL, NULL, G_TYPE_NONE, 0);
+	/**
+	 * LatticeWidgetRegistry::invalidated:
+	 * @self: the registry
+	 * @type_id: the type whose data changed
+	 *
+	 * A provider said a type's data changed; placed widgets of that type
+	 * that are visible refresh.
+	 */
+	signals[SIGNAL_INVALIDATED] = g_signal_new("invalidated", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                           NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -220,6 +256,7 @@ lattice_widget_registry_add_provider(
 		return;
 	g_ptr_array_add(self->providers, g_object_ref(provider));
 	g_signal_connect(provider, "types-changed", G_CALLBACK(on_provider_types_changed), self);
+	g_signal_connect(provider, "invalidated", G_CALLBACK(on_provider_invalidated), self);
 	rebuild(self);
 }
 
@@ -239,6 +276,7 @@ lattice_widget_registry_remove_provider(
 	if (!g_ptr_array_find(self->providers, provider, NULL))
 		return;
 	g_signal_handlers_disconnect_by_func(provider, on_provider_types_changed, self);
+	g_signal_handlers_disconnect_by_func(provider, on_provider_invalidated, self);
 	/* the entries point at the provider: drop them before its last ref */
 	g_hash_table_remove_all(self->entries);
 	g_ptr_array_remove(self->providers, provider);

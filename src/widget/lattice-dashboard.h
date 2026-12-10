@@ -195,6 +195,14 @@ lattice_dashboard_add_widget(
 	GError                **error
 );
 
+LatticeWidgetInstance *
+lattice_dashboard_pin_query(
+	LatticeDashboard  *self,
+	const gchar       *query,
+	const gchar       *title,
+	GError           **error
+);
+
 GListModel *
 lattice_dashboard_get_room_widgets(
 	LatticeDashboard *self,

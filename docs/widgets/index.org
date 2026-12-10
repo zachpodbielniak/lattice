@@ -75,14 +75,14 @@ An =UNAVAILABLE= widget is never removed and never turns a plugin on by itself. 
 - A refresh asks the provider for data asynchronously. Nothing blocks the main loop: LQL runs on its own thread, plugins run their hook under their instruction budget, Matrix widgets read models that are already in memory.
 - A new refresh cancels the one still running; an answer that arrives late (after a newer refresh started, or after the type went away) is dropped, never shown.
 - *Only visible widgets refresh on their own.* A frontend tells each widget whether it is on screen (=lattice_widget_instance_set_visible()=). A widget on a dashboard you are not looking at, or in a closed sidebar, does no work at all. When it becomes visible it refreshes at once if it has no data, if it failed, or if its data is older than its interval.
-- An interval of 0 means "by hand only" (the refresh button, or =widget-refresh=).
+- An interval of 0 means "by hand only" (the refresh button, or =widget-refresh=), or, for a type whose data changes on its own (the Matrix widgets), "live": the provider emits =::invalidated= when its data changes (at most once a second) and the visible widgets of that type redraw once.
 - Re-listing the same types (another plugin was turned on) keeps every widget's data; only a widget whose type comes back from =UNAVAILABLE= draws again.
 
 * The data format
 
 Every provider produces a =LatticeWidgetData=. Built-in providers build it in C; plugins hand it over as JSON (=lattice_widget_data_new_from_json()=). The JSON form is the reference:
 
-#+begin_src json
+#+begin_src json :check widget-data
 {"kind": "list",
  "items": [
    {"title": "Fix the build on aarch64", "subtitle": "group/project#12",
@@ -163,6 +163,8 @@ Widgets put data from plugins, from rooms (=m.widget= state) and from the synced
 | Suite | What it pins |
 |-------+--------------|
 | =tests/test-widget-data.c= | every data kind from JSON, every limit, refused input (not JSON, unknown kind, command and =file:= actions, control characters, deep nesting, oversize), the C builders and their caps, the terminal text drawing (exact widths, cutting, wrapping), search results as tables, lists, stats and charts on the demo, action and setting checks |
+| =tests/test-widget-builtin.c= | the LQL and Matrix widgets on the demo (see [[file:built-in.org][built-in.org]]) |
+| =tests/test-docs-widgets.c= | every LQL and JSON example in this directory |
 | =tests/test-widget-registry.c= | the registry (ordering, contexts, a type offered twice, removing a provider), creating widgets (unknown type, wrong place, bad settings, defaults), refreshing (ready, stale, error, a late answer dropped, dispose while rendering), visibility, availability (settings kept, re-listing keeps data), actions, settings, refresh and title checks, a provider without vfuncs |
 
 * See also

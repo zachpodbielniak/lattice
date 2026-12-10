@@ -466,3 +466,87 @@ lattice_widget_action_describe(
 		return g_strdup_printf("Plugin action %s", self->id != NULL ? self->id : "");
 	}
 }
+
+/**
+ * lattice_widget_expand_matrix_url:
+ * @url_template: a room widget's URL (`m.widget` / `im.vector.modular.widgets`
+ *   state), e.g. `https://meet.example.org/$roomName?user=$matrix_user_id`
+ * @values: (element-type utf8 utf8): variable names without `$` and their
+ *   values (`matrix_user_id`, `matrix_room_id`, `matrix_display_name`,
+ *   `matrix_widget_id`, and the widget's own `data` strings)
+ * @error: return location for a #GError, or %NULL
+ *
+ * Fills a room widget's URL template the way Matrix clients do: each
+ * `$name` found in @values becomes the value, percent-encoded, so a value
+ * can never add a path, a query or another host; a `$name` not in
+ * @values stays as written.  The longest known name wins
+ * (`$matrix_user_id_x` is not `$matrix_user_id` + `_x` when both exist).
+ * The template is untrusted (a room's state): the result must be one line
+ * and an https URL with a host, else %LATTICE_ERROR_INVALID.
+ *
+ * Returns: (transfer full) (nullable): the URL, or %NULL on error
+ */
+gchar *
+lattice_widget_expand_matrix_url(
+	const gchar  *url_template,
+	GHashTable   *values,
+	GError      **error
+){
+	g_autoptr(GString) out = NULL;
+	g_autoptr(GUri) uri = NULL;
+	const gchar *p;
+
+	if (!one_line(url_template, LATTICE_WIDGET_ACTION_URI_MAX))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a widget URL must be one line");
+		return NULL;
+	}
+	out = g_string_new(NULL);
+	for (p = url_template; *p != '\0';)
+	{
+		const gchar *best_value = NULL;
+		gsize best_len = 0;
+		gsize len;
+
+		if (*p != '$')
+		{
+			g_string_append_c(out, *p++);
+			continue;
+		}
+		/* the longest variable name at this $ that @values knows */
+		for (len = 1; g_ascii_isalnum(p[len]) || p[len] == '_' || p[len] == '.'; len++)
+		{
+			g_autofree gchar *name = g_strndup(p + 1, len);
+			const gchar *value = values != NULL ? g_hash_table_lookup(values, name) : NULL;
+
+			if (value != NULL)
+			{
+				best_value = value;
+				best_len = len;
+			}
+		}
+		if (best_value == NULL)
+		{
+			g_string_append_c(out, *p++);
+			continue;
+		}
+		g_string_append_uri_escaped(out, best_value, NULL, FALSE);
+		p += best_len + 1;
+		if (out->len > LATTICE_WIDGET_ACTION_URI_MAX)
+			break;
+	}
+	if (out->len > LATTICE_WIDGET_ACTION_URI_MAX || !one_line(out->str, LATTICE_WIDGET_ACTION_URI_MAX) ||
+	    strchr(out->str, ' ') != NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the widget URL is too long or not one line");
+		return NULL;
+	}
+	uri = g_uri_parse(out->str, G_URI_FLAGS_NONE, NULL);
+	if (uri == NULL || g_strcmp0(g_uri_get_scheme(uri), "https") != 0 || g_uri_get_host(uri) == NULL ||
+	    g_uri_get_host(uri)[0] == '\0')
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "a room widget must be an https:// URL");
+		return NULL;
+	}
+	return g_string_free(g_steal_pointer(&out), FALSE);
+}

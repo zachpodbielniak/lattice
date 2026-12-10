@@ -1,0 +1,151 @@
+#+title: Built-in widgets
+#+description: The widgets lattice ships: LQL queries and saved queries (tables, lists, numbers, charts; here() in a room), and the Matrix widgets (unread rooms, mentions, invites, at a glance, calls, recent files, polls, room widgets)
+#+authors: Zach Podbielniak
+#+categories: lattice docs widgets lql matrix
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.36.0
+
+* Overview
+
+Two built-in providers come with lattice; they are registered before any plugin, so a plugin can never replace one of their types.
+
+| Type | Name | Where | Refresh | Default size |
+|------+------+-------+---------+--------------|
+| =lql.query= | LQL query | dashboard, room | every 300 s (at least 30 s) | 2 × 2 |
+| =lql.saved= | Saved query | dashboard, room | every 300 s (at least 30 s) | 2 × 2 |
+| =matrix.inbox= | Unread rooms | dashboard | live | 2 × 2 |
+| =matrix.mentions= | Mentions | dashboard | live | 2 × 1 |
+| =matrix.invites= | Invites | dashboard | live | 1 × 1 |
+| =matrix.stats= | At a glance | dashboard | live | 1 × 1 |
+| =matrix.calls= | Calls now | dashboard | live | 1 × 1 |
+| =matrix.files= | Recent files | dashboard, room | every 300 s | 2 × 2 |
+| =matrix.polls= | Polls | room | live | 1 × 2 |
+| =matrix.room-widgets= | Room widgets | room | live | 1 × 1 |
+
+"Live" widgets have no timer: the Matrix provider watches the room list and tells its widgets when it changes (at most once a second), and the visible ones redraw. Hidden widgets do nothing.
+
+* LQL widgets
+
+An LQL widget shows the answer to a [[file:../search/lql-primer.org][LQL]] query, the same language as the query pane (=C-c q=) and =lattice -q=.
+
+** Settings
+
+| Setting | Type | Default | Meaning |
+|---------+------+---------+---------|
+| =query= (=lql.query=) | query | unread rooms by count | the query; the settings form offers the query editor (checking, completion, highlighting) |
+| =name= (=lql.saved=) | text | | the name of a saved query (=search.saved=, the query pane's "Save") |
+| =display= | choice | =auto= | =auto=, =table=, =chart=, =stat=, =list= |
+
+** How the answer is shown
+
+| =display= | Shown as |
+|-----------+----------|
+| =auto= | the chart the query asks for (=\| chart bar, x: ..., y: ...=); else one big number for a one-cell answer; else a table |
+| =table= | a table of every column (at most 16 columns and 200 rows) |
+| =chart= | the query's chart; without one, a table |
+| =stat= | the last column of the first row as a big number, its name as the label |
+| =list= | the first column as the title, the second as the subtitle |
+
+Rows that carry a message open it; rows that carry only a room open the room. A cut answer says how many rows more there were.
+
+** here(): a widget in a room
+
+In a room's sidebar an LQL widget runs its query for that room: =here()= is the room's id (see [[file:../search/functions.org][functions]]). On a dashboard =here()= is NULL. A filter on =here()= reaches the index directly, so it is as fast as naming the room.
+
+Who talks most in this room (the default sidebar widget):
+
+#+begin_src lql :expect rows
+messages | filter room_id == here() | summarize n = count(), by: {sender_name} | sort n DESC | limit 5 | chart hbar, x: sender_name, y: n
+#+end_src
+
+This room's links:
+
+#+begin_src lql
+messages | filter room_id == here() | filter array_length(urls(body)) > 0 | sort ts DESC | limit 10 | fields ts, sender_name, body
+#+end_src
+
+Messages per day in this room for a week, as a chart:
+
+#+begin_src lql
+messages | filter room_id == here() | filter ts > ago(7d) | summarize n = count(), by: {day = bin(ts, 1d)} | sort day | chart bar, x: day, y: n
+#+end_src
+
+** Good dashboard queries
+
+The week, across every room (the default dashboard's chart):
+
+#+begin_src lql
+messages | filter ts > ago(7d) | summarize n = count(), by: {day = bin(ts, 1d)} | sort day | chart bar, x: day, y: n
+#+end_src
+
+The busiest rooms today:
+
+#+begin_src lql
+messages | filter ts > ago(1d) | summarize n = count(), by: {room} | sort n DESC | limit 5 | chart hbar, x: room, y: n
+#+end_src
+
+Files by kind, as one table:
+
+#+begin_src lql :expect rows
+attachments | summarize files = count(), by: {kind} | sort files DESC
+#+end_src
+
+How many rooms have unread messages (one number):
+
+#+begin_src lql :expect rows
+rooms | filter unread > 0 | summarize unread_rooms = count()
+#+end_src
+
+** Errors
+
+A query that does not parse or fails becomes the widget's error, with the engine's message (which points at the problem); a saved query that is gone says which name. Queries run on the search engine's own thread and never block the window.
+
+* Matrix widgets
+
+These draw from what lattice already holds in memory: the room list, the timelines and the rooms' state. None of them asks the homeserver for anything.
+
+** Unread rooms (matrix.inbox)
+
+Rooms with unread messages, the ones with mentions first, then the newest. Each row: the room's name, the last message, the unread count as the badge, when, and a click opens the room. Setting =limit= (1 to 50, default 10); the footer says how many more. Empty: "All caught up".
+
+** Mentions (matrix.mentions)
+
+Rooms where someone mentioned you (a highlight), with the number of mentions. =limit= (default 5).
+
+** Invites (matrix.invites)
+
+Invitations waiting for an answer; a click opens the room, where you accept or decline.
+
+** At a glance (matrix.stats)
+
+Six numbers: rooms, direct chats, rooms with unread messages, rooms with mentions, invitations, encrypted rooms. Spaces are not counted.
+
+** Calls now (matrix.calls)
+
+Rooms with a call going on; a click opens the room.
+
+** Recent files (matrix.files)
+
+The newest files sent to your rooms (in a room's sidebar: to that room), from the search engine's =attachments= source: the file name, where and who, its kind as an icon and a badge, when; a click opens the message. =limit= (default 10). It is the room info sidebar's "Files" page.
+
+** Polls (matrix.polls)
+
+A room's polls, newest first: the question, who asked and how many voted, "open" or "ended"; a click opens the poll. It reads the history loaded so far (scroll up in the room to load more). It is the sidebar's "Polls" page.
+
+** Room widgets (matrix.room-widgets)
+
+A room's own widgets: the =m.widget= and =im.vector.modular.widgets= state other Matrix clients use for Jitsi calls, Etherpad documents, dashboards and the like. lattice shows them as links and never embeds them:
+
+- the name and type are cleaned like any text;
+- the URL template is filled with =lattice_widget_expand_matrix_url()=: =$matrix_user_id=, =$matrix_room_id=, =$matrix_display_name=, =$matrix_widget_id= and the widget's own =data= strings, each value percent-encoded (so it can add no path, query or host); unknown =$names= stay as written; the longest known name wins;
+- only an =https://= URL with a host is kept; anything else (=http:=, =file:=, a template whose host is a variable) is dropped;
+- opening one always asks first, showing the whole link.
+
+The same widget under both event types is shown once. It is part of the sidebar's "Extensions" page.
+
+* Tests
+
+=tests/test-widget-builtin.c= (on the demo): every built-in type and its contexts; the default LQL query; =here()= in a room giving the same answer as the room's id written out, and nothing on a dashboard; the =auto=, chart and list displays; a query that does not parse becoming an error; saved queries by name and a missing name; the room-list widgets agreeing with the room list (unread, invites, mentions, the six numbers, the limit and its footer); a visible inbox redrawing by itself when a room is marked read while a hidden one does not; polls newest first opening the poll; files; no room widgets in the demo; the sidebar's page widgets; the default dashboard drawing with real data; "Pin to dashboard"; and URL templates (escaping, unknown names, the longest name, a value that cannot move the host, refused results).
+
+=tests/test-docs-widgets.c= runs every =lql= example of this directory on the demo (in the showcase room, so =here()= has a room) and reads every JSON example.

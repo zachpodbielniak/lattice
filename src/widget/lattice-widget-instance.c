@@ -31,6 +31,8 @@ struct _LatticeWidgetInstance
 	GObject                parent_instance;
 	LatticeWidgetRegistry *registry;      /* ref */
 	gulong                 types_changed;
+	gulong                 invalidated;
+	guint                  invalidate_id; /* a coalesced refresh after ::invalidated */
 	gchar                 *id;
 	gchar                 *type_id;
 	gchar                 *room_id;
@@ -235,6 +237,33 @@ on_types_changed(
 }
 
 static gboolean
+on_invalidate_idle(
+	gpointer data
+){
+	LatticeWidgetInstance *self = data;
+
+	self->invalidate_id = 0;
+	if (self->visible && self->type != NULL)
+		lattice_widget_instance_refresh(self);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_invalidated(
+	LatticeWidgetRegistry *registry,
+	const gchar           *type_id,
+	gpointer               user_data
+){
+	LatticeWidgetInstance *self = user_data;
+
+	(void)registry;
+	/* only visible widgets of that type, and once for a burst */
+	if (!self->visible || g_strcmp0(type_id, self->type_id) != 0 || self->invalidate_id != 0)
+		return;
+	self->invalidate_id = g_idle_add(on_invalidate_idle, self);
+}
+
+static gboolean
 on_timer(
 	gpointer data
 ){
@@ -321,9 +350,13 @@ lattice_widget_instance_dispose(
 		g_cancellable_cancel(self->cancellable);
 	g_clear_object(&self->cancellable);
 	g_clear_handle_id(&self->timer_id, g_source_remove);
+	g_clear_handle_id(&self->invalidate_id, g_source_remove);
 	if (self->registry != NULL && self->types_changed != 0)
 		g_signal_handler_disconnect(self->registry, self->types_changed);
+	if (self->registry != NULL && self->invalidated != 0)
+		g_signal_handler_disconnect(self->registry, self->invalidated);
 	self->types_changed = 0;
+	self->invalidated = 0;
 	g_clear_object(&self->registry);
 	g_clear_object(&self->type);
 	g_clear_object(&self->data);
@@ -483,6 +516,7 @@ lattice_widget_instance_new_internal(
 	self->config = copy_table(config);
 	self->state = LATTICE_WIDGET_STATE_UNAVAILABLE;
 	self->types_changed = g_signal_connect(registry, "types-changed", G_CALLBACK(on_types_changed), self);
+	self->invalidated = g_signal_connect(registry, "invalidated", G_CALLBACK(on_invalidated), self);
 	bind(self);
 	return self;
 }

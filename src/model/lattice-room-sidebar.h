@@ -24,13 +24,13 @@ G_BEGIN_DECLS
  * @LATTICE_ROOM_SIDEBAR_ENTRY_THREADS: the room's threads (a page)
  * @LATTICE_ROOM_SIDEBAR_ENTRY_PINNED: the pinned messages (a page)
  * @LATTICE_ROOM_SIDEBAR_ENTRY_FILES: the files sent to the room (a page:
- *   the `matrix.room-files` widget)
+ *   the `matrix.files` widget)
  * @LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS: the room's widgets: its own
  *   `m.widget` links and the sidebar widgets (a page)
  * @LATTICE_ROOM_SIDEBAR_ENTRY_SEARCH: search this room's messages
  * @LATTICE_ROOM_SIDEBAR_ENTRY_COPY_LINK: copy a matrix.to link to the room
  * @LATTICE_ROOM_SIDEBAR_ENTRY_POLLS: the room's polls (a page: the
- *   `matrix.room-polls` widget)
+ *   `matrix.polls` widget)
  * @LATTICE_ROOM_SIDEBAR_ENTRY_EXPORT: export the chat (the export dialog)
  * @LATTICE_ROOM_SIDEBAR_ENTRY_SETTINGS: the room's settings (the settings
  *   dialog)

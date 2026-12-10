@@ -19,6 +19,7 @@
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
 #include "call/lattice-call-private.h"
+#include "widget/lattice-widget-private.h"
 #include "model/lattice-timeline-item-private.h"
 
 #include <string.h>
@@ -1627,7 +1628,17 @@ lattice_app_get_widget_registry(
 ){
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	if (self->widgets == NULL)
+	{
+		g_autoptr(LatticeWidgetProvider) lql = NULL;
+		g_autoptr(LatticeWidgetProvider) matrix = NULL;
+
+		/* built-ins first: a plugin never shadows one of their types */
 		self->widgets = lattice_widget_registry_new();
+		lql = lattice_widget_lql_provider_new_internal(self);
+		matrix = lattice_widget_matrix_provider_new_internal(self);
+		lattice_widget_registry_add_provider(self->widgets, lql);
+		lattice_widget_registry_add_provider(self->widgets, matrix);
+	}
 	return self->widgets;
 }
 

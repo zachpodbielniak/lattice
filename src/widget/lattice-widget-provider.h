@@ -92,6 +92,12 @@ lattice_widget_provider_types_changed(
 	LatticeWidgetProvider *self
 );
 
+void
+lattice_widget_provider_invalidate(
+	LatticeWidgetProvider *self,
+	const gchar           *type_id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_WIDGET_PROVIDER_H */

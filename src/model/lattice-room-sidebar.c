@@ -963,7 +963,7 @@ lattice_room_sidebar_get_widgets(
  *   or %LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS
  *
  * The widget a page is made of, for this room: the room's files
- * (`matrix.room-files`), its polls (`matrix.room-polls`), or its own
+ * (`matrix.files`), its polls (`matrix.polls`), or its own
  * `m.widget` links (`matrix.room-widgets`).  Not part of any layout; the
  * frontend drops it when the page closes.
  *
@@ -981,10 +981,10 @@ lattice_room_sidebar_create_page_widget(
 	switch (kind)
 	{
 	case LATTICE_ROOM_SIDEBAR_ENTRY_FILES:
-		type = "matrix.room-files";
+		type = "matrix.files";
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_POLLS:
-		type = "matrix.room-polls";
+		type = "matrix.polls";
 		break;
 	case LATTICE_ROOM_SIDEBAR_ENTRY_EXTENSIONS:
 		type = "matrix.room-widgets";
