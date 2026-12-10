@@ -65,8 +65,9 @@ $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI
 # <lattice.h> can be used.  One directory deeper, hence $$ORIGIN/../..
 $(INTEGRATION_BIN): tests/integration/test-synapse.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) \
-		-l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) $(LDFLAGS_SAN)
+	$(CC) $(CLIENT_ALL_CFLAGS) $(INTEGRATION_PIXBUF_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' \
+		-Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) \
+		$(INTEGRATION_PIXBUF_LIBS) $(LDFLAGS_SAN)
 
 .PHONY: clean  ## Remove this build type's output (deps kept)
 clean:
