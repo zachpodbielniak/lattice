@@ -1750,13 +1750,14 @@ reload_from_account(
 		return;
 	if (self->last_written != NULL)
 	{
-		g_autofree gchar *ours = NULL;
-		g_autoptr(JsonParser) parser = json_parser_new();
+		g_autoptr(JsonParser) ours = json_parser_new();
+		g_autoptr(JsonParser) theirs = json_parser_new();
 
-		/* compare normalised: the server may reorder members */
-		if (json_parser_load_from_data(parser, self->last_written, -1, NULL))
-			ours = json_to_string(json_parser_get_root(parser), FALSE);
-		if (g_strcmp0(ours, json) == 0)
+		/* compared as JSON values, not text: the server (or the store)
+		 * may give the members back in another order */
+		if (json_parser_load_from_data(ours, self->last_written, -1, NULL) &&
+		    json_parser_load_from_data(theirs, json, -1, NULL) &&
+		    json_node_equal(json_parser_get_root(ours), json_parser_get_root(theirs)))
 			return;
 	}
 	/* an edit of ours still waiting: ours is written over it (last writer wins) */

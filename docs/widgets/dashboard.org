@@ -62,7 +62,7 @@ When the active account changes, the dashboards follow it: its stored layout, or
 - An edit (add, remove, move, resize, rename, settings, title, refresh interval, the active dashboard) is written *half a second after the last edit*, so dragging a widget is one write.
 - The default layout is never written by itself: only an edit stores it.
 - A layout that arrives from another device replaces this one, unless an edit of ours is still waiting to be written: then ours is written over it (the last writer wins).
-- Our own write, coming back from the homeserver, is recognised and not read again.
+- Our own write, coming back from the homeserver, is recognised and not read again: it is compared as JSON (=json_node_equal()=), so members the server or the store gave back in another order are still ours.
 - Widgets that stay across a reload (same id, same type) are the same objects: their data stays on screen while they refresh.
 - A layout too large to store (over 60 KiB, mostly long queries) is not written; =LatticeDashboard::save-failed= says so and frontends show it.
 

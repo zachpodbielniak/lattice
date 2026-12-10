@@ -656,6 +656,7 @@ test_account_sync(void)
 	LatticeDashboard *dashboard;
 	LatticeDashboardBoard *board;
 	const MockRequest *request;
+	g_autofree gchar *board_id = NULL;
 
 	lattice_account_manager_set_data_dir(manager, dir);
 	lattice_account_manager_use_memory_secrets(manager);
@@ -693,6 +694,36 @@ test_account_sync(void)
 	TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
 	spin(50);
 	g_assert_true(lattice_dashboard_lookup_board(dashboard, lattice_dashboard_board_get_id(board)) == board);
+
+	/* ... nor when its members come back in another order (a server or a
+	 * store may reorder them): the same layout, compared as JSON.  The id
+	 * is kept aside: a reload would free the board. */
+	board_id = g_strdup(lattice_dashboard_board_get_id(board));
+	{
+		g_autoptr(JsonParser) parser = json_parser_new();
+		g_autoptr(JsonObject) reversed = json_object_new();
+		g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
+		g_autoptr(GList) names = NULL;
+		g_autofree gchar *body = NULL;
+		g_autofree gchar *echo = NULL;
+		JsonObject *mine;
+		GList *l;
+
+		g_assert_true(json_parser_load_from_data(parser, request->body, -1, NULL));
+		mine = json_node_get_object(json_parser_get_root(parser));
+		names = g_list_reverse(json_object_get_members(mine));
+		for (l = names; l != NULL; l = l->next)
+			json_object_set_member(reversed, l->data, json_node_copy(json_object_get_member(mine, l->data)));
+		json_node_set_object(node, reversed);
+		body = json_to_string(node, FALSE);
+		g_assert_cmpstr(body, !=, request->body);
+		echo = g_strdup_printf("{\"next_batch\":\"s3b\",\"account_data\":{\"events\":[{\"type\":\""
+		                       LATTICE_DASHBOARD_EVENT "\",\"content\":%s}]}}", body);
+		th_push_sync(th, TH_ALICE_TOKEN, echo);
+	}
+	TH_WAIT_UNTIL(th_sync_idle(th, TH_ALICE_TOKEN));
+	spin(50);
+	g_assert_true(lattice_dashboard_lookup_board(dashboard, board_id) == board);
 
 	/* a layout from another device replaces ours */
 	th_push_sync(th, TH_ALICE_TOKEN, "{\"next_batch\":\"s4\",\"account_data\":{\"events\":[{\"type\":\""
