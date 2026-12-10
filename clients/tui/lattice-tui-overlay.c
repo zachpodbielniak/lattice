@@ -873,6 +873,12 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_TEXT:
 		lattice_tui_reader_draw(self);
 		break;
+	case TUI_OVERLAY_ROOM_SIDEBAR:
+		lattice_tui_room_sidebar_overlay_draw(self);
+		break;
+	case TUI_OVERLAY_WIDGET:
+		lattice_tui_widget_overlay_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -936,6 +942,10 @@ lattice_tui_overlay_key(
 		return lattice_tui_query_key(self, ch, function_key, alt);
 	case TUI_OVERLAY_TEXT:
 		return lattice_tui_reader_key(self, ch, function_key);
+	case TUI_OVERLAY_ROOM_SIDEBAR:
+		return lattice_tui_room_info_key(self, ch, function_key);
+	case TUI_OVERLAY_WIDGET:
+		return lattice_tui_widget_overlay_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;

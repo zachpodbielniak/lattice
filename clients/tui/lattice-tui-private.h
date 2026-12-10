@@ -107,8 +107,18 @@ typedef enum
 	TUI_OVERLAY_MODERATION,        /* server ACL, restricted joins, upgrade (lattice-tui-moderation.c) */
 	TUI_OVERLAY_STICKERS,          /* the sticker picker (lattice-tui-stickers.c) */
 	TUI_OVERLAY_QUERY,             /* the query pane (lattice-tui-query.c) */
-	TUI_OVERLAY_TEXT               /* a text to read: message source, share (lattice-tui-reader.c) */
+	TUI_OVERLAY_TEXT,              /* a text to read: message source, share (lattice-tui-reader.c) */
+	TUI_OVERLAY_ROOM_SIDEBAR,      /* the room info column, boxed on a narrow terminal (lattice-tui-dashboard.c) */
+	TUI_OVERLAY_WIDGET             /* one widget: its rows, settings, or adding one (lattice-tui-dashboard.c) */
 } TuiOverlay;
+
+/* What the widget overlay shows (lattice-tui-dashboard.c). */
+typedef enum
+{
+	TUI_WIDGET_PAGE_ITEMS,     /* the widget's rows; RET acts on one */
+	TUI_WIDGET_PAGE_SETTINGS,  /* its title, settings and refresh */
+	TUI_WIDGET_PAGE_ADD        /* the types that can be added */
+} TuiWidgetPage;
 
 /* What the security overlay's line editor is for. */
 typedef enum
@@ -353,6 +363,30 @@ struct _LatticeTuiBackend
 	struct _LatticeVoiceRecorder *voice_recorder;  /* recording or previewing, or NULL */
 	gboolean                voice_preview;
 	guint                   voice_tick;
+
+	/* the dashboard, the room info column, the widget overlay (lattice-tui-dashboard.c) */
+	LatticeDashboard       *dash;          /* ref: lattice_app_get_dashboard() */
+	gulong                  dash_changed_id;
+	gchar                  *dash_sel;      /* the selected card's widget id */
+	gint                    dash_top;      /* the first grid row shown */
+	gboolean                dash_edit;     /* h / j / k / l move the card */
+	gboolean                dash_d;        /* d pressed: a second d removes */
+	GHashTable             *shown;         /* LatticeWidgetInstance (ref) -> its ::changed handler */
+	GPtrArray              *frame;         /* the widgets drawn this frame (no refs) */
+	gboolean                started;       /* ui.start_page was applied to the first room list */
+	gboolean                info_open;     /* the room info column is up */
+	gboolean                info_focus;    /* ... and has the keys */
+	gint                    info_sel;      /* the selected row: entries, then widgets */
+	gint                    info_top;
+	LatticeRoomSidebar     *info;          /* for the open room, or NULL */
+	gulong                  info_changed_id;
+	gulong                  info_widgets_id;
+	LatticeWidgetInstance  *page;          /* TUI_OVERLAY_WIDGET's widget (ref), or NULL */
+	gboolean                page_placed;   /* on a dashboard or in a sidebar (removable, sizable) */
+	TuiWidgetPage           page_mode;
+	GHashTable             *page_values;   /* settings being edited: key -> value */
+	gchar                  *add_room;      /* adding: to this room's sidebar, else the dashboard */
+	gboolean                add_every_room;
 
 	/* the app lock (lattice-tui-lock.c) */
 	GString                *lock_buf;      /* masked, wiped */
@@ -1090,6 +1124,95 @@ lattice_tui_composer_update_completion(
 void
 lattice_tui_security_follow(
 	LatticeTuiBackend *self
+);
+
+/* lattice-tui-dashboard.c */
+void
+lattice_tui_dashboard_init(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_dashboard_free(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_dashboard_shown(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_dashboard_draw(
+	LatticeTuiBackend *self,
+	gint               top,
+	gint               x,
+	gint               width,
+	gint               height
+);
+
+gboolean
+lattice_tui_dashboard_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+void
+lattice_tui_dashboard_register(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_widgets_frame_begin(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_widgets_frame_end(
+	LatticeTuiBackend *self
+);
+
+gint
+lattice_tui_room_info_width(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_room_info_draw(
+	LatticeTuiBackend *self,
+	gint               x,
+	gint               width,
+	gint               height
+);
+
+void
+lattice_tui_room_info_toggle(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_room_info_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
+void
+lattice_tui_room_sidebar_overlay_draw(
+	LatticeTuiBackend *self
+);
+
+void
+lattice_tui_widget_overlay_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_widget_overlay_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
 );
 
 /* lattice-tui-export.c */

@@ -128,6 +128,36 @@ test_validator_edges(void)
 	g_assert_false(lattice_config_option_validate(e, NULL, NULL));
 }
 
+/*
+ * test_start_page:
+ *
+ * ui.start_page starts on the dashboard unless asked for the first room
+ * (no other value); ui.tui.room_info_width is 36 columns, 24 to 80.
+ */
+static void
+test_start_page(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autofree gchar *start = lattice_config_get_string(config, "ui.start_page");
+	const LatticeConfigOption *page = lattice_config_schema_lookup("ui.start_page");
+	const LatticeConfigOption *width = lattice_config_schema_lookup("ui.tui.room_info_width");
+
+	g_assert_cmpstr(start, ==, "dashboard");
+	g_assert_nonnull(page);
+	g_assert_true(lattice_config_option_validate(page, "dashboard", NULL));
+	g_assert_true(lattice_config_option_validate(page, "first-room", NULL));
+	g_assert_false(lattice_config_option_validate(page, "last-room", NULL));
+	g_assert_false(lattice_config_option_validate(page, "Dashboard", NULL));
+	g_assert_false(lattice_config_option_validate(page, "", NULL));
+
+	g_assert_cmpint(lattice_config_get_int(config, "ui.tui.room_info_width"), ==, 36);
+	g_assert_nonnull(width);
+	g_assert_true(lattice_config_option_validate(width, "24", NULL));
+	g_assert_true(lattice_config_option_validate(width, "80", NULL));
+	g_assert_false(lattice_config_option_validate(width, "23", NULL));
+	g_assert_false(lattice_config_option_validate(width, "81", NULL));
+}
+
 int
 main(
 	int   argc,
@@ -139,5 +169,6 @@ main(
 	g_test_add_func("/schema/sections-order", test_sections_order);
 	g_test_add_func("/schema/rendered-parses-clean", test_rendered_parses_clean);
 	g_test_add_func("/schema/validator-edges", test_validator_edges);
+	g_test_add_func("/schema/start-page", test_start_page);
 	return g_test_run();
 }

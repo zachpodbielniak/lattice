@@ -153,6 +153,10 @@ Both frontends edit through the same functions:
 
 The dashboard's bar holds the dashboard switcher (a drop-down), "Add widget", the edit toggle (=dashboard-edit=) and a menu: new dashboard, rename, columns (2 to 6), reset, remove. Each card has its own menu: refresh, settings, size (width and height), move (left, right, up, down) and remove. In edit mode a card can be dragged onto another cell; the drop calls =lattice_dashboard_board_move()=, which packs the grid again so nothing overlaps.
 
+** In the terminal
+
+The dashboard takes the conversation's place while no room is open: box-drawn cards on the board's grid (stacked when the terminal is narrow), drawn with =lattice_widget_data_render_text()=. Enter opens a card in the widget overlay (its rows, Enter on one acts), =e= its settings, =a= adds; =m= starts moving: =h= =j= =k= =l= move the card a cell, =<= =>= =+= =-= size it, Esc ends. Boards are managed by command: =dashboard-next=, =dashboard-new NAME=, =dashboard-rename NAME=, =dashboard-columns N=, =dashboard-remove=, =dashboard-reset=. Details: [[file:../frontends/tui.org][tui.org]].
+
 ** Keys (doom and vim, the normal state)
 
 On the dashboard the message keys act on cards (=lattice-gtk-keys.c=):

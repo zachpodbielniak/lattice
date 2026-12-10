@@ -189,7 +189,7 @@ Library side done; the frontend presentations remain.
 - [X] Built-in widgets: LQL queries and saved queries, inbox, mentions, invites, stats, calls, files, polls, =m.widget= room widgets.
 - [X] Plugin widgets: the =widgets= capability, the =widget= / =widget_action= hooks, =widget_update=, =feed_parse=; forge, reminder and feed plugins.
 - [X] GTK: the room info pane, the dashboard (edit, drag, keys), Pin to dashboard.
-- [ ] The terminal: a room info column and the dashboard.
+- [X] The terminal: the room info column, the dashboard, the widget overlay, =make tui-smoke= runs.
 - [ ] The web frontend.
 - [ ] Private forge projects (tokens through the secret store).
 

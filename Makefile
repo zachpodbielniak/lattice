@@ -709,9 +709,24 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
-	@rm -rf $(SMOKE_TMP) && mkdir -p $(SMOKE_TMP)/.config
+	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config
+	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)/.config/lattice/config.yaml
+	# the dashboard (the default start page): its cards, a card's rows
+	# (RET), the add list (a); a room's info column (I): its entries and
+	# widgets, Files (f); M-x dashboard goes home
+	tools/lattice-tui-capture.sh --size 140x40 --expect 'Unread rooms' --expect 'At a glance' \
+		--expect 'Messages this week' --keys 'Enter' --expect 'matrix.inbox' --keys 'Escape' \
+		--keys 'a' --expect 'Add a widget to the dashboard' --expect 'lql.query' --keys 'Escape' \
+		--keys 'J' --keys 'I' --expect 'Favourite' --expect 'Leave room' --expect 'Who talks here' \
+		--keys 'f' --expect 'matrix.files' --keys 'Escape' --keys 'I I' \
+		--keys 'M-x' --text 'dashboard' --keys 'Enter' --expect '⌂ Home  1/1' \
+		$(SMOKE_TMP)-dash/capture.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP))-dash XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))-dash/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))-dash/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))-dash/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# every run below starts in the first room (ui.start_page first-room)
 	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
-		--keys 'Escape S NPage NPage NPage NPage' --keys 'q I' --keys 'Escape i' --text '/directory' --keys 'Enter Enter' \
+		--keys 'Escape S NPage NPage NPage NPage' --keys 'q I p' --keys 'Escape I I i' --text '/directory' --keys 'Enter Enter' \
 		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
 		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \
