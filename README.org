@@ -52,6 +52,8 @@ Design goals, in order:
 
 - This round (matrix-glib v0.6.2): voice messages (recorded with GStreamer on your action, sent with their waveform, played in both frontends), link previews (=security.url_previews=, off by default, never in encrypted rooms), mention pills with =m.mentions=, creating spaces, an app lock (idle timeout, a PIN or the start-up passphrase kept only as a salted PBKDF2 verifier), the external editor (Ctrl+G) and spell checking in the composers, a consent UI for plugin capabilities, plugin timers and the network capability, push gateways, manual trust by fingerprint, deleting the dehydrated device when offline keys are turned off, the terminal's ACL / restricted-join / upgrade editors and sticker picker, =logging.level= and =logging.file=, =ui.font=, and four shipped themes.
 
+- The browser frontend (=--backend web=) matches GTK beyond calls, spaces, preferences and several accounts: the dashboard and room info with live widgets and SVG charts, the query pane and quick search, AI with the same confirmations, message actions (thread, pin, forward, copy as, source, report, remove), pins, file uploads, polls and export. See [[file:docs/frontends/web.org][web.org]].
+
 Not yet: screen sharing in calls. The phases are in [[file:roadmap.org][roadmap.org]].
 
 * Signing in
@@ -131,6 +133,14 @@ A video call in the demo (test-pattern video, no camera or network: =lattice --d
 The browser frontend (=lattice --demo --backend web=, served on 127.0.0.1 behind a per-launch token; [[file:docs/frontends/web.org][web.org]]):
 
 [[file:docs/screenshots/web-chat-demo.png]]
+
+Its dashboard, query pane (a chart) and AI pane:
+
+[[file:docs/screenshots/web-dashboard-demo.png]]
+
+[[file:docs/screenshots/web-query-demo.png]]
+
+[[file:docs/screenshots/web-ai-demo.png]]
 
 The terminal's verification overlay (SAS emoji):
 

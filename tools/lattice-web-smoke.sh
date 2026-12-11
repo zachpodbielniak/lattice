@@ -99,12 +99,14 @@ main () {
 	chmod 0700 "${scratch}"
 	trap cleanup EXIT
 	mkdir -p "${scratch}/home/.config/lattice"
-	printf 'web:\n  port: 0\n' > "${scratch}/home/.config/lattice/config.yaml"
+	# AI on with the default local Ollama: the demo's echo backend answers
+	# (LATTICE_AI_SMOKE_ECHO), nothing is sent anywhere
+	printf 'web:\n  port: 0\nai:\n  enabled: true\n' > "${scratch}/home/.config/lattice/config.yaml"
 
 	# the server, on an ephemeral loopback port, in the scratch HOME
 	env -u DISPLAY -u WAYLAND_DISPLAY HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
 		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
-		XDG_CACHE_HOME="${scratch}/home/.cache" \
+		XDG_CACHE_HOME="${scratch}/home/.cache" LATTICE_AI_SMOKE_ECHO=1 \
 		"${bin}" --demo --backend web < /dev/null > "${scratch}/out.txt" 2> "${scratch}/err.txt" &
 	server_pid=$!
 
@@ -167,15 +169,53 @@ main () {
 		--data-urlencode 'room=!lattice-dev:lattice.demo' --data-urlencode 'body=forged' "${origin}/send")"
 	[[ "${code}" == 403 ]] || fail "a POST without the CSRF token answered ${code}, not 403"
 
-	# 5. the screenshot, on the private headless display only
+	# 5. the panes: the dashboard, a chart query, an AI answer (echo backend)
+	post () {
+		http -o "${scratch}/post.html" -w '%{http_code}' -b "${scratch}/jar.txt" -H "X-CSRF-Token: ${csrf}" \
+			-H 'HX-Request: true' "$@"
+	}
+	http -b "${scratch}/jar.txt" -o "${scratch}/dashboard.html" "${origin}/dashboard"
+	grep -q 'class="widget-grid' "${scratch}/dashboard.html" || fail 'the dashboard has no widget grid'
+	code="$(post --data-urlencode 'q=messages | summarize n = count(), by: {room} | sort n DESC | chart hbar, x: room, y: n' \
+		"${origin}/query/run")"
+	[[ "${code}" == 200 ]] || fail "POST /query/run answered ${code}"
+	for i in $(seq 1 100)
+	do
+		http -b "${scratch}/jar.txt" -o "${scratch}/query.html" "${origin}/query?part=1"
+		grep -q 'data-state="done"' "${scratch}/query.html" && break
+		sleep 0.2
+	done
+	grep -q '<svg xmlns="http://www.w3.org/2000/svg" class="widget-chart hbar"' "${scratch}/query.html" ||
+		fail 'the chart query drew no SVG chart'
+	code="$(post --data-urlencode 'feature=summarize_range' --data-urlencode 'room=!weekend:lattice.demo' \
+		--data-urlencode 'since=7d' "${origin}/ai/run")"
+	[[ "${code}" == 200 ]] || fail "POST /ai/run answered ${code}"
+	for i in $(seq 1 100)
+	do
+		http -b "${scratch}/jar.txt" -o "${scratch}/ai.html" "${origin}/ai?part=1"
+		grep -q 'data-state="done"' "${scratch}/ai.html" && break
+		sleep 0.2
+	done
+	grep -q 'id="ai-answer"' "${scratch}/ai.html" || fail 'the AI pane shows no answer'
+
+	# 6. the screenshots, on the private headless display only
 	if [[ -n "${shot}" ]]
 	then
+		local name
+		local next
+
 		mkdir -p docs/screenshots
-		tools/lattice-headless.sh --size 1280x800 env LATTICE_WEB_SHOT_URL="${link}" \
-			HOME="${scratch}/home" XDG_CACHE_HOME="${scratch}/home/.cache" XDG_DATA_HOME="${scratch}/home/.local/share" \
-			"${shot}" -W 1280 -H 800 -o "$(pwd)/docs/screenshots/web-chat-demo.png" \
-			|| fail 'the headless screenshot failed'
-		echo 'web-smoke: wrote docs/screenshots/web-chat-demo.png'
+		for name in chat dashboard query ai
+		do
+			next="/?pane=${name}"
+			[[ "${name}" == chat ]] && next='/?room=%21lattice-dev%3Alattice.demo'
+			tools/lattice-headless.sh --size 1280x800 env LATTICE_WEB_SHOT_URL="${link}" LATTICE_WEB_SHOT_NEXT="${next}" \
+				HOME="${scratch}/home" XDG_CACHE_HOME="${scratch}/home/.cache" \
+				XDG_DATA_HOME="${scratch}/home/.local/share" \
+				"${shot}" -W 1280 -H 800 -o "$(pwd)/docs/screenshots/web-${name}-demo.png" \
+				|| fail "the headless screenshot of ${name} failed"
+			echo "web-smoke: wrote docs/screenshots/web-${name}-demo.png"
+		done
 	else
 		echo 'web-smoke: no lattice-web-shot (webkitgtk-6.0 missing); screenshot skipped'
 	fi

@@ -12,7 +12,11 @@
  *   - completion: sends the cursor (in characters) with the composer's
  *     text, Tab takes the first suggestion, Escape drops the list, and
  *     the cursor lands where the library put it;
- *   - keeps the timeline scrolled to the newest row while it was there;
+ *   - keeps the timeline scrolled to the newest row while it was there,
+ *     or scrolls to the message a pane was opened at (data-focus);
+ *   - appends the pieces of an AI answer ("ai-delta") as text, never
+ *     markup;
+ *   - copies a text box or an answer (buttons with data-copy);
  *   - opens links from messages in a new tab without an opener.
  * No inline script exists anywhere (the Content-Security-Policy forbids
  * it), so this file is the whole of the page's own code.
@@ -48,7 +52,10 @@
 
 		if (!window.EventSource) {
 			/* no server-sent events: poll instead */
-			window.setInterval(function () { onRooms(); refresh("timeline"); refresh("security"); }, 5000);
+			window.setInterval(function () {
+				onRooms();
+				["timeline", "pins", "security", "dashboard", "room-info", "query-result", "ai"].forEach(refresh);
+			}, 5000);
 			return;
 		}
 		source = new window.EventSource("/events");
@@ -56,6 +63,26 @@
 		source.addEventListener("timeline", function (event) {
 			if (event.data === currentRoom()) {
 				refresh("timeline");
+				refresh("pins");
+			}
+		});
+		/* a shown widget, the room info, the query pane, the AI pane moved on */
+		source.addEventListener("widgets", function () {
+			refresh("dashboard");
+			refresh("room-info");
+		});
+		source.addEventListener("query", function () {
+			refresh("query-result");
+		});
+		source.addEventListener("ai", function () {
+			refresh("ai");
+		});
+		/* a piece of the answer being written: text, appended as text */
+		source.addEventListener("ai-delta", function (event) {
+			var pane = document.getElementById("ai");
+			var answer = document.getElementById("ai-answer");
+			if (pane && answer && pane.getAttribute("data-state") === "running") {
+				answer.appendChild(document.createTextNode(event.data));
 			}
 		});
 		/* the security pane, when it is open (a verification moved on) */
@@ -79,7 +106,8 @@
 
 	function scrollToEnd() {
 		var scroller = timelineScroller();
-		if (scroller && stickToBottom) {
+		/* only a room's timeline sticks to its end; other panes start at the top */
+		if (scroller && stickToBottom && scroller.querySelector("#timeline")) {
 			scroller.scrollTop = scroller.scrollHeight;
 		}
 	}
@@ -122,6 +150,61 @@
 		}
 	}
 
+	/* scrolls to the row of the message the chat pane was opened at */
+	function focusEvent() {
+		var chat = document.getElementById("chat");
+		var wanted = chat ? chat.getAttribute("data-focus") : null;
+		var rows;
+		var i;
+		if (!wanted) {
+			return false;
+		}
+		chat.removeAttribute("data-focus");
+		rows = chat.querySelectorAll("li[data-event]");
+		for (i = 0; i < rows.length; i++) {
+			if (rows[i].getAttribute("data-event") === wanted) {
+				rows[i].classList.add("focused");
+				rows[i].scrollIntoView({ block: "center" });
+				stickToBottom = false;
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/* Copy: the text of the element a button names (data-copy) */
+	function copyFrom(id) {
+		var el = document.getElementById(id);
+		var text;
+		if (!el) {
+			return;
+		}
+		text = (el.value !== undefined && el.tagName === "TEXTAREA") ? el.value : el.textContent;
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(text);
+		} else if (el.select) {
+			el.select();
+			document.execCommand("copy");
+		}
+	}
+
+	document.addEventListener("click", function (event) {
+		var button = event.target && event.target.closest ? event.target.closest("[data-copy]") : null;
+		if (button) {
+			event.preventDefault();
+			copyFrom(button.getAttribute("data-copy"));
+			button.textContent = "Copied";
+		}
+	});
+
+	/* a sent file: the picker empties for the next one */
+	document.addEventListener("htmx:afterRequest", function (event) {
+		var form = event.detail && event.detail.elt;
+		if (form && form.id === "upload" && event.detail.successful) {
+			form.reset();
+		}
+	});
+
 	/* every request that carries the composer's text also carries its cursor */
 	document.addEventListener("htmx:configRequest", function (event) {
 		var text = document.getElementById("composer-text");
@@ -160,7 +243,9 @@
 		trackScroll();
 		fixLinks(event.target);
 		if (event.target && (event.target.id === "chat" || event.target.id === "timeline")) {
-			scrollToEnd();
+			if (!focusEvent()) {
+				scrollToEnd();
+			}
 		}
 		/* the composer comes back after a send: keep typing */
 		if (event.target && event.target.id === "composer") {

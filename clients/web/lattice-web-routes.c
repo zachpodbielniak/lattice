@@ -156,6 +156,94 @@ see_page(void)
 	return response;
 }
 
+/* ── the helpers, for the other route files ──────────────────────────── */
+
+/* lattice_web_param: a request field from the form body, else the query. */
+const gchar *
+lattice_web_param(
+	HtmxRequest *request,
+	const gchar *name
+){
+	return param(request, name);
+}
+
+/* lattice_web_request_room: the "room" a request names, if the account holds it. */
+const gchar *
+lattice_web_request_room(
+	LatticeWebBackend *self,
+	HtmxRequest       *request
+){
+	return request_room(self, request);
+}
+
+/* lattice_web_request_thread: the "thread" of a request, if the library knows it. */
+const gchar *
+lattice_web_request_thread(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id
+){
+	return request_thread(self, request, room_id);
+}
+
+/* lattice_web_controller_for: the controller of @room_id or its thread @root. */
+LatticeChatController *
+lattice_web_controller_for(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *root
+){
+	return controller_for(self, room_id, root);
+}
+
+/* lattice_web_not_found: the plain 404 every refused id gets. */
+HtmxResponse *
+lattice_web_not_found(void)
+{
+	return not_found();
+}
+
+/* lattice_web_gated: the refresh a fragment gets behind the gate, else NULL. */
+HtmxResponse *
+lattice_web_gated(
+	LatticeWebBackend *self
+){
+	return gated(self);
+}
+
+/*
+ * lattice_web_lookup_item:
+ *
+ * The timeline item @event_id of @room_id: in the room's timeline, or in
+ * one of its threads' (a reply in a thread lives there).  The item
+ * belongs to the library; %NULL when it is not loaded.
+ */
+LatticeTimelineItem *
+lattice_web_lookup_item(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id
+){
+	LatticeTimelineModel *timeline;
+	LatticeTimelineItem *item;
+	GListModel *threads;
+	guint i;
+
+	if (room_id == NULL || event_id == NULL)
+		return NULL;
+	timeline = lattice_app_get_timeline(self->app, room_id);
+	item = (timeline != NULL) ? lattice_timeline_model_lookup(timeline, event_id, NULL) : NULL;
+	threads = (item == NULL) ? lattice_app_get_threads(self->app, room_id) : NULL;
+	for (i = 0; item == NULL && threads != NULL && i < g_list_model_get_n_items(threads); i++)
+	{
+		g_autoptr(LatticeThread) t = g_list_model_get_item(threads, i);
+		LatticeTimelineModel *tl = lattice_app_get_thread_timeline(self->app, room_id, lattice_thread_get_root_id(t));
+
+		item = (tl != NULL) ? lattice_timeline_model_lookup(tl, event_id, NULL) : NULL;
+	}
+	return item;
+}
+
 /* ── the chat ────────────────────────────────────────────────────────── */
 
 /* GET /rooms: the room list (it refreshes itself on "rooms"). */
@@ -228,6 +316,7 @@ handle_chat(
 		return not_found();
 	/* the read marker and the plugins' room_opened hook */
 	lattice_app_open_room(self->app, room_id);
+	lattice_web_widgets_hide(self);
 	chat = lattice_web_render_chat(self, room_id, NULL, NULL, NULL);
 	rooms = lattice_web_render_rooms(self, room_id, TRUE);
 	return lattice_web_html(g_strconcat(chat, rooms, NULL));
@@ -282,6 +371,8 @@ handle_thread(
 	self = LATTICE_WEB_BACKEND(user_data);
 	if ((gate = gated(self)) != NULL)
 		return gate;
+	if (htmx_request_get_query_param(request, "part") == NULL)
+		lattice_web_widgets_hide(self);
 	room_id = request_room(self, request);
 	root = lattice_web_valid_id(htmx_request_get_query_param(request, "root"));
 	if (room_id == NULL || root == NULL || lattice_app_get_thread_timeline(self->app, room_id, root) == NULL)
@@ -305,6 +396,8 @@ handle_threads(
 	self = LATTICE_WEB_BACKEND(user_data);
 	if ((gate = gated(self)) != NULL)
 		return gate;
+	if (htmx_request_get_query_param(request, "part") == NULL)
+		lattice_web_widgets_hide(self);
 	room_id = request_room(self, request);
 	if (room_id == NULL)
 		return not_found();
@@ -329,6 +422,8 @@ handle_room_settings(
 	self = LATTICE_WEB_BACKEND(user_data);
 	if ((gate = gated(self)) != NULL)
 		return gate;
+	if (htmx_request_get_query_param(request, "part") == NULL)
+		lattice_web_widgets_hide(self);
 	room_id = request_room(self, request);
 	if (room_id == NULL)
 		return not_found();
@@ -656,6 +751,8 @@ handle_security(
 	self = LATTICE_WEB_BACKEND(user_data);
 	if ((gate = gated(self)) != NULL)
 		return gate;
+	if (htmx_request_get_query_param(request, "part") == NULL)
+		lattice_web_widgets_hide(self);
 	part = g_strcmp0(htmx_request_get_query_param(request, "part"), "1") == 0;
 	return lattice_web_html(lattice_web_render_security(self, !part));
 }
@@ -773,15 +870,15 @@ media_job_free(
 }
 
 /*
- * attachment_disposition:
+ * lattice_web_attachment_disposition:
  *
  * "attachment; filename=...; filename*=UTF-8''..." for @name: the plain
  * form keeps only [A-Za-z0-9._-] (anything else becomes "_"), the
  * RFC 5987 form is percent-encoded, so no quote, CR or LF from a
  * sender's file name ever reaches a header.
  */
-static gchar *
-attachment_disposition(
+gchar *
+lattice_web_attachment_disposition(
 	const gchar *name
 ){
 	g_autofree gchar *plain = NULL;
@@ -843,7 +940,7 @@ on_media_done(
 		}
 		else
 		{
-			g_autofree gchar *disposition = attachment_disposition(job->filename);
+			g_autofree gchar *disposition = lattice_web_attachment_disposition(job->filename);
 
 			htmx_response_set_content_type(response, "application/octet-stream");
 			htmx_response_add_header(response, "Content-Disposition", disposition);
@@ -949,14 +1046,14 @@ handle_media(
 }
 
 /*
- * composer_and_timeline:
+ * lattice_web_composer_and_timeline:
  *
  * The answer to a composer action: the composer (with @draft and
  * @notice), and the timeline swapped out of band so the local echo or
  * the edit shows at once.
  */
-static HtmxResponse *
-composer_and_timeline(
+HtmxResponse *
+lattice_web_composer_and_timeline(
 	LatticeWebBackend *self,
 	const gchar       *room_id,
 	const gchar       *thread,
@@ -1004,9 +1101,9 @@ handle_send(
 	body = htmx_request_get_form_value(request, "body");
 	if (!lattice_chat_controller_send_text(controller, body != NULL ? body : "", &feedback, &error))
 		/* refused: the text stays in the composer, with the reason */
-		return composer_and_timeline(self, room_id, thread, body, error != NULL ? error->message : "not sent");
+		return lattice_web_composer_and_timeline(self, room_id, thread, body, error != NULL ? error->message : "not sent");
 	lattice_app_set_typing(self->app, room_id, FALSE);
-	return composer_and_timeline(self, room_id, thread, NULL, feedback);
+	return lattice_web_composer_and_timeline(self, room_id, thread, NULL, feedback);
 }
 
 /* POST /reply: the composer replies to the event. */
@@ -2059,4 +2156,8 @@ lattice_web_routes_register(
 	htmx_router_post(router, "/signin/qr/cancel", handle_signin_qr_cancel, self);
 	htmx_router_post(router, "/passphrase", handle_passphrase, self);
 	htmx_router_post(router, "/unlock", handle_unlock, self);
+	lattice_web_widgets_register(self, router);
+	lattice_web_query_register(self, router);
+	lattice_web_ai_register(self, router);
+	lattice_web_actions_register(self, router);
 }

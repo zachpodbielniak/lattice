@@ -18,7 +18,12 @@
  *   - an oversized or chunked body is refused before it is read;
  *   - every answer carries the strict security headers;
  *   - media comes only from the events of rooms the account holds, and
- *     only magic-checked images are shown inline.
+ *     only magic-checked images are shown inline;
+ *   - the panes GTK has: the dashboard and room info (every widget kind,
+ *     charts as the library's SVG), the query pane and quick search, the
+ *     AI pane (the double confirmation, the streamed answer), message
+ *     actions, pins, uploads, polls and export: each needs the session,
+ *     CSRF and our Origin, and hostile text comes back escaped.
  *
  * Hermetic: the server binds loopback only, the demo account never
  * leaves the machine, HOME and XDG are the private ones `make tests`
@@ -27,6 +32,7 @@
 
 #include <lattice.h>
 #include <libsoup/soup.h>
+#include <json-glib/json-glib.h>
 #include <signal.h>
 #include <string.h>
 #include <sys/prctl.h>
@@ -163,11 +169,21 @@ start_server(void)
 	gint64 deadline;
 
 	config = g_build_filename(g_get_tmp_dir(), "web-test.yaml", NULL);
-	g_assert_true(g_file_set_contents(config, "web:\n  port: 0\n  max_request_kb: 16\n", -1, NULL));
+	/* AI on, every provider remote (Claude), summaries allowed in encrypted
+	 * rooms too: the confirmation steps; the echo backend answers (the
+	 * demo only), so nothing leaves the machine */
+	g_assert_true(g_file_set_contents(config,
+	                                  "web:\n  port: 0\n  max_request_kb: 16\n  max_upload_mb: 1\n"
+	                                  "ai:\n  enabled: true\n"
+	                                  "  unencrypted:\n    provider: claude\n"
+	                                  "  encrypted:\n    provider: claude\n"
+	                                  "  features:\n    summarize:\n      encrypted: true\n", -1, NULL));
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDIN_PIPE);
 	g_subprocess_launcher_set_child_setup(launcher, die_with_parent, NULL, NULL);
 	/* the demo's Alice asks to verify us at start (/web/security) */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_VERIFY_REQUEST", "1", TRUE);
+	/* the AI pane's answers come from the echo backend, never a model */
+	g_subprocess_launcher_setenv(launcher, "LATTICE_AI_SMOKE_ECHO", "1", TRUE);
 	server.process = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--demo", "--backend", "web",
 	                                             "-c", config, NULL);
 	g_assert_no_error(error);
@@ -1164,6 +1180,694 @@ test_room_settings(void)
 	}
 }
 
+
+/* ── the panes added for parity with GTK ─────────────────────────────── */
+
+/* A GET with the session, as htmx sends it. */
+static Reply *
+get(
+	const gchar *path
+){
+	const gchar *headers[] = { "HX-Request", "true", NULL };
+
+	return request("GET", path, NULL, TRUE, headers);
+}
+
+/*
+ * wait_for:
+ *
+ * GETs @path until its body holds @needle (20 s at most, a short sleep
+ * between tries: the work runs in the server), and returns that body.
+ */
+static gchar *
+wait_for(
+	const gchar *path,
+	const gchar *needle
+){
+	gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+	while (g_get_monotonic_time() < deadline)
+	{
+		g_autoptr(Reply) r = get(path);
+
+		if (r->status == 200 && strstr(r->body, needle) != NULL)
+			return g_strdup(r->body);
+		g_usleep(100 * 1000);
+	}
+	g_error("%s never showed %s", path, needle);
+	return NULL;
+}
+
+/* The first event id in @room's timeline (data-event="$..."). */
+static gchar *
+first_event(
+	const gchar *room_query
+){
+	g_autofree gchar *path = g_strdup_printf("/timeline?%s", room_query);
+	g_autoptr(Reply) r = get(path);
+	const gchar *at = strstr(r->body, "data-event=\"$");
+	const gchar *end;
+
+	g_assert_nonnull(at);
+	at += strlen("data-event=\"");
+	end = strchr(at, '"');
+	g_assert_nonnull(end);
+	return g_strndup(at, (gsize)(end - at));
+}
+
+/* What a hostile string must never produce in a page. */
+static void
+assert_inert(
+	const gchar *body
+){
+	static const gchar *const live[] = { "<script>alert", "<img src=x onerror", "onerror=alert(1)>", "<svg onload",
+	                                     "href=\"javascript:", "src=\"javascript:", NULL };
+	guint i;
+
+	for (i = 0; live[i] != NULL; i++)
+	{
+		if (strstr(body, live[i]) != NULL)
+			g_error("a page holds %s", live[i]);
+	}
+}
+
+/* Every new pane needs the session; every new POST the CSRF token and our Origin. */
+static void
+test_panes_guarded(void)
+{
+	static const gchar *const pages[] = { "/dashboard", "/room/info?room=%21weekend%3Alattice.demo", "/query",
+	                                      "/query/quick?q=hike", "/ai", "/pins?room=%21weekend%3Alattice.demo",
+	                                      "/message?room=%21weekend%3Alattice.demo&event=%24w-1",
+	                                      "/copy?room=%21weekend%3Alattice.demo&event=%24w-1&format=plain",
+	                                      "/source?room=%21weekend%3Alattice.demo&event=%24w-1",
+	                                      "/forward?room=%21weekend%3Alattice.demo&event=%24w-1",
+	                                      "/poll/new?room=%21weekend%3Alattice.demo",
+	                                      "/export?room=%21weekend%3Alattice.demo", "/export/download?id=00", NULL };
+	static const gchar *const posts[] = { "/dashboard/add", "/dashboard/move", "/dashboard/remove", "/dashboard/board",
+	                                      "/room/info/add", "/room/info/remove", "/room/info/pin", "/widget/activate",
+	                                      "/query/run", "/query/cancel", "/query/history", "/query/save",
+	                                      "/query/pin", "/query/open", "/ai/run", "/ai/confirm", "/ai/stop",
+	                                      "/ai/insert", "/pin", "/forward", "/report", "/remove", "/upload",
+	                                      "/poll/create", "/export", NULL };
+	static const gchar form[] = "room=%21weekend%3Alattice.demo&event=%24w-1&q=hike&feature=summarize&step=0"
+	                            "&answer=accept&name=x&board=home&type=matrix.inbox&question=q&answers=a%0Ab&format=org";
+	guint i;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	for (i = 0; pages[i] != NULL; i++)
+	{
+		g_autoptr(Reply) r = request("GET", pages[i], NULL, FALSE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 401);
+		g_assert_null(strstr(r->body, "Weekend"));
+	}
+	for (i = 0; posts[i] != NULL; i++)
+	{
+		const gchar *evil[] = { "X-CSRF-Token", server.csrf, "Origin", "http://evil.example", NULL };
+		const gchar *cross[] = { "X-CSRF-Token", server.csrf, "Sec-Fetch-Site", "cross-site", NULL };
+		const gchar *csrf_only[] = { "X-CSRF-Token", server.csrf, NULL };
+		g_autoptr(Reply) no_session = request("POST", posts[i], form, FALSE, csrf_only);
+		g_autoptr(Reply) no_token = request("POST", posts[i], form, TRUE, NULL);
+		g_autoptr(Reply) bad_origin = request("POST", posts[i], form, TRUE, evil);
+		g_autoptr(Reply) cross_site = request("POST", posts[i], form, TRUE, cross);
+
+		g_assert_cmpuint(no_session->status, ==, 401);
+		g_assert_cmpuint(no_token->status, ==, 403);
+		g_assert_cmpuint(bad_origin->status, ==, 403);
+		g_assert_cmpuint(cross_site->status, ==, 403);
+	}
+	/* ids from nowhere are refused, never acted on */
+	{
+		g_autoptr(Reply) a = get("/room/info?room=%21nowhere%3Aevil.example");
+		g_autoptr(Reply) b = get("/message?room=%21weekend%3Alattice.demo&event=%24nothing");
+		g_autoptr(Reply) c = get("/copy?room=%21weekend%3Alattice.demo&event=%24w-1&format=rtf");
+		g_autoptr(Reply) d = post_csrf("/query/open", "room=%21nowhere%3Aevil.example&event=%24x");
+		g_autoptr(Reply) e = post_csrf("/widget/activate", "scope=board&id=home&widget=inbox&what=item&key=99999");
+
+		g_assert_cmpuint(a->status, ==, 404);
+		g_assert_cmpuint(b->status, ==, 404);
+		g_assert_cmpuint(c->status, ==, 404);
+		g_assert_cmpuint(d->status, ==, 404);
+		g_assert_cmpuint(e->status, ==, 404);
+	}
+}
+
+/* The dashboard: boards, widgets, add, move, remove, a widget's action, room info. */
+static void
+test_dashboard(void)
+{
+	g_autofree gchar *board = NULL;
+	g_autofree gchar *vals = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) r = get("/dashboard");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "id=\"dashboard\""));
+		g_assert_nonnull(strstr(r->body, "widget-grid"));
+		g_assert_nonnull(strstr(r->body, "Unread rooms"));
+		g_assert_nonnull(strstr(r->body, "hx-post=\"/dashboard/add\""));
+		g_assert_null(strstr(r->body, " style="));
+	}
+	/* the shown widgets load and refresh: the unread list fills in */
+	board = wait_for("/dashboard?board=home&part=1", "widget-act");
+	/* a hostile board name comes back as text */
+	{
+		g_autoptr(Reply) r = post_csrf("/dashboard/board", "name=%3Cscript%3Ealert(1)%3C%2Fscript%3E");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "&lt;script&gt;alert(1)&lt;/script&gt;"));
+		assert_inert(r->body);
+	}
+	{
+		g_autoptr(Reply) back = get("/dashboard?board=home");
+
+		g_assert_cmpuint(back->status, ==, 200);
+	}
+	/* add, move, remove */
+	{
+		g_autoptr(Reply) add = post_csrf("/dashboard/add", "board=home&type=matrix.inbox");
+		g_autoptr(Reply) bad = post_csrf("/dashboard/add", "board=home&type=no.such.type");
+		g_autoptr(Reply) move = post_csrf("/dashboard/move", "board=home&widget=inbox&dx=1&dy=0");
+		g_autoptr(Reply) far = post_csrf("/dashboard/move", "board=home&widget=inbox&dx=5&dy=0");
+		g_autoptr(Reply) gone = post_csrf("/dashboard/remove", "board=home&widget=no-such-widget");
+
+		g_assert_cmpuint(add->status, ==, 200);
+		g_assert_nonnull(strstr(add->body, "Widget added."));
+		g_assert_cmpuint(bad->status, ==, 200);
+		g_assert_null(strstr(bad->body, "Widget added."));
+		g_assert_cmpuint(move->status, ==, 200);
+		g_assert_cmpuint(far->status, ==, 404);
+		g_assert_cmpuint(gone->status, ==, 404);
+	}
+	/* an item's action, found again on the server by position: a room opens */
+	{
+		const gchar *at = strstr(board, "hx-post=\"/widget/activate\"");
+		const gchar *v;
+		const gchar *end;
+		g_autoptr(GString) form = g_string_new(NULL);
+		g_autoptr(Reply) r = NULL;
+
+		g_assert_nonnull(at);
+		/* the button's hx-vals, from its own tag */
+		v = g_strrstr_len(board, at - board, "<button");
+		g_assert_nonnull(v);
+		v = strstr(v, "hx-vals=\"");
+		g_assert_nonnull(v);
+		v += strlen("hx-vals=\"");
+		end = strchr(v, '"');
+		vals = g_strndup(v, (gsize)(end - v));
+		{
+			g_autoptr(JsonParser) parser = json_parser_new();
+			JsonObject *object;
+			GList *members;
+			GList *l;
+			g_autoptr(GString) unescaped = g_string_new(vals);
+
+			g_string_replace(unescaped, "&quot;", "\"", 0);
+			g_assert_true(json_parser_load_from_data(parser, unescaped->str, -1, NULL));
+			object = json_node_get_object(json_parser_get_root(parser));
+			members = json_object_get_members(object);
+			for (l = members; l != NULL; l = l->next)
+			{
+				g_autofree gchar *escaped = g_uri_escape_string(json_object_get_string_member(object, l->data), NULL,
+				                                                FALSE);
+
+				g_string_append_printf(form, "%s%s=%s", form->len > 0 ? "&" : "", (const gchar *)l->data, escaped);
+			}
+			g_list_free(members);
+		}
+		r = post_csrf("/widget/activate", form->str);
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_true(strstr(r->body, "id=\"chat\"") != NULL);
+	}
+	/* room info: the facts, the entries as panes, the widgets with Add */
+	{
+		g_autoptr(Reply) r = get("/room/info?room=%21weekend%3Alattice.demo");
+		g_autoptr(Reply) add = post_csrf("/room/info/add", "room=%21weekend%3Alattice.demo&type=matrix.files");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "About Weekend plans"));
+		g_assert_nonnull(strstr(r->body, "hx-get=\"/threads?room=%21weekend%3Alattice.demo\""));
+		g_assert_nonnull(strstr(r->body, "hx-get=\"/pins?room=%21weekend%3Alattice.demo\""));
+		g_assert_nonnull(strstr(r->body, "hx-post=\"/room/info/add\""));
+		g_assert_cmpuint(add->status, ==, 200);
+	}
+}
+
+/* The query pane: run, a table and an SVG chart with escaped labels, open a row; quick search. */
+static void
+test_query(void)
+{
+	static const gchar hostile[] = "qmark <img src=x onerror=alert(1)><script>alert(1)</script>";
+	/* messages | filter contains(body, "qmark", TRUE) | summarize n = count(), by: {body} | chart bar, x: body, y: n */
+	static const gchar chart_query[] =
+		"q=messages%20%7C%20filter%20contains%28body%2C%20%22qmark%22%2C%20TRUE%29%20%7C%20summarize%20n%20%3D%20"
+		"count%28%29%2C%20by%3A%20%7Bbody%7D%20%7C%20chart%20bar%2C%20x%3A%20body%2C%20y%3A%20n";
+	g_autofree gchar *escaped = g_uri_escape_string(hostile, NULL, FALSE);
+	g_autofree gchar *send = NULL;
+	g_autofree gchar *result = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	send = g_strdup_printf("room=%%21weekend%%3Alattice.demo&body=%s", escaped);
+	{
+		g_autoptr(Reply) r = post_csrf("/send", send);
+
+		g_assert_cmpuint(r->status, ==, 200);
+	}
+	{
+		g_autoptr(Reply) page = get("/query");
+		gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+
+		g_assert_cmpuint(page->status, ==, 200);
+		g_assert_nonnull(strstr(page->body, "id=\"query-form\""));
+		/* the message reaches the search index on its own thread: run until it is there */
+		while (result == NULL || strstr(result, "qmark") == NULL)
+		{
+			g_autoptr(Reply) run = post_csrf("/query/run", chart_query);
+
+			g_assert_cmpuint(run->status, ==, 200);
+			g_free(result);
+			result = wait_for("/query?part=1", "data-state=\"done\"");
+			g_assert_true(g_get_monotonic_time() < deadline);
+			if (strstr(result, "qmark") == NULL)
+				g_usleep(200 * 1000);
+		}
+	}
+	/* the chart is the library's SVG; the hostile label is text in it */
+	g_assert_nonnull(strstr(result, "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"widget-chart bar\""));
+	g_assert_nonnull(strstr(result, "qmark &lt;img"));
+	assert_inert(result);
+	g_assert_null(strstr(result, " style="));
+	/* quick search: the hostile message, escaped, with Open */
+	{
+		g_autofree gchar *quick = wait_for("/query/quick?q=qmark", "quick-list");
+
+		g_assert_nonnull(strstr(quick, "qmark &lt;img src=x onerror=alert(1)&gt;"));
+		g_assert_nonnull(strstr(quick, "hx-post=\"/query/open\""));
+		assert_inert(quick);
+	}
+	{
+		g_autoptr(Reply) empty = get("/query/quick?q=");
+		g_autoptr(Reply) bad = post_csrf("/query/run", "q=messages+%7C+%7C+nonsense+(");
+
+		g_assert_cmpuint(empty->status, ==, 200);
+		g_assert_null(strstr(empty->body, "quick-list"));
+		g_assert_cmpuint(bad->status, ==, 200);
+	}
+	{
+		g_autofree gchar *failed = wait_for("/query?part=1", "data-state=\"error\"");
+
+		g_assert_nonnull(strstr(failed, "query-error"));
+	}
+	/* a result row opens the room at its message */
+	{
+		g_autoptr(Reply) open = post_csrf("/query/open", "room=%21weekend%3Alattice.demo&event=%24w-1");
+
+		g_assert_cmpuint(open->status, ==, 200);
+		g_assert_nonnull(strstr(open->body, "data-focus=\"$w-1\""));
+		g_assert_nonnull(strstr(open->body, "data-event=\"$w-1\""));
+	}
+	/* save and pin need a name */
+	{
+		g_autoptr(Reply) save = post_csrf("/query/save", "q=messages&name=");
+		g_autoptr(Reply) pin = post_csrf("/query/pin", "q=messages+%7C+limit+5&name=Latest");
+
+		g_assert_nonnull(strstr(save->body, "Give it a name first."));
+		g_assert_nonnull(strstr(pin->body, "Pinned to the dashboard."));
+	}
+}
+
+/* AI: a remote provider asks once; an encrypted room twice, in order; the answer streams in as text. */
+static void
+test_ai(void)
+{
+	g_autofree gchar *event = NULL;
+	g_autofree gchar *form = NULL;
+	g_autofree gchar *done = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	if (!lattice_ai_is_supported())
+	{
+		g_autoptr(Reply) r = get("/ai");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_test_skip("built without AI");
+		return;
+	}
+	/* the encrypted DM with Alice: two steps, the second the loud one */
+	event = first_event("room=%21dm-alice%3Alattice.demo");
+	{
+		g_autofree gchar *escaped = g_uri_escape_string(event, NULL, FALSE);
+
+		form = g_strdup_printf("feature=summarize&room=%%21dm-alice%%3Alattice.demo&event=%s", escaped);
+	}
+	{
+		g_autoptr(Reply) r = post_csrf("/ai/run", form);
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "data-state=\"confirm\""));
+		g_assert_nonnull(strstr(r->body, "Step 1 of 2"));
+		g_assert_null(strstr(r->body, "ai-answer"));
+	}
+	/* skipping to the second step is refused, and changes nothing */
+	{
+		g_autoptr(Reply) skip = post_csrf("/ai/confirm", "step=1&answer=accept");
+		g_autoptr(Reply) still = get("/ai?part=1");
+
+		g_assert_cmpuint(skip->status, ==, 404);
+		g_assert_nonnull(strstr(still->body, "Step 1 of 2"));
+	}
+	/* cancel at any step: nothing sent */
+	{
+		g_autoptr(Reply) first = post_csrf("/ai/confirm", "step=0&answer=accept");
+		g_autoptr(Reply) cancel = NULL;
+
+		g_assert_nonnull(strstr(first->body, "Step 2 of 2"));
+		g_assert_nonnull(strstr(first->body, "ARE YOU REALLY SURE!?"));
+		cancel = post_csrf("/ai/confirm", "step=1&answer=cancel");
+		g_assert_nonnull(strstr(cancel->body, "Nothing was sent."));
+		g_assert_null(strstr(cancel->body, "Echo backend"));
+	}
+	/* both steps: the agreement is kept and the answer comes */
+	{
+		g_autoptr(Reply) again = post_csrf("/ai/run", form);
+		g_autoptr(Reply) a = post_csrf("/ai/confirm", "step=0&answer=accept");
+		g_autoptr(Reply) b = post_csrf("/ai/confirm", "step=1&answer=accept");
+
+		g_assert_nonnull(strstr(again->body, "Step 1 of 2"));
+		g_assert_nonnull(strstr(a->body, "Step 2 of 2"));
+		g_assert_cmpuint(b->status, ==, 200);
+		g_assert_null(strstr(b->body, "data-state=\"confirm\""));
+	}
+	done = wait_for("/ai?part=1", "data-state=\"done\"");
+	/* the answer is text: its apostrophe escaped, inside the <pre> */
+	g_assert_nonnull(strstr(done, "<pre id=\"ai-answer\""));
+	g_assert_nonnull(strstr(done, "Echo backend"));
+	g_assert_nonnull(strstr(done, "data-copy=\"ai-answer\""));
+	g_assert_nonnull(strstr(done, "hx-post=\"/ai/insert\""));
+	assert_inert(done);
+	/* agreed once: the same request runs without asking */
+	{
+		g_autoptr(Reply) r = post_csrf("/ai/run", form);
+
+		g_assert_null(strstr(r->body, "data-state=\"confirm\""));
+	}
+	g_free(wait_for("/ai?part=1", "data-state=\"done\""));
+	/* insert puts the answer in the composer, sends nothing */
+	{
+		g_autoptr(Reply) r = post_csrf("/ai/insert", "room=%21dm-alice%3Alattice.demo");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "id=\"composer-text\""));
+		g_assert_nonnull(strstr(r->body, "Echo backend"));
+	}
+	/* features the browser does not offer, and unknown ones */
+	{
+		g_autoptr(Reply) a = post_csrf("/ai/run", "feature=describe_image&room=%21weekend%3Alattice.demo");
+		g_autoptr(Reply) b = post_csrf("/ai/run", "feature=call_notes&room=%21weekend%3Alattice.demo");
+		g_autoptr(Reply) c = post_csrf("/ai/run", "feature=%3Cscript%3E");
+
+		g_assert_cmpuint(a->status, ==, 404);
+		g_assert_cmpuint(b->status, ==, 404);
+		g_assert_cmpuint(c->status, ==, 404);
+	}
+	/* a feature the policy refuses: the library's reason, nothing asked */
+	{
+		g_autoptr(Reply) r = post_csrf("/ai/run", "feature=summarize_range&room=%21dm-alice%3Alattice.demo&since=1d");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_null(strstr(r->body, "data-state=\"confirm\""));
+		g_assert_null(strstr(r->body, "Echo backend"));
+	}
+}
+
+/* A message's page, copy as, source, forward, pin, remove, report. */
+static void
+test_message_actions(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) r = get("/message?room=%21weekend%3Alattice.demo&event=%24w-1");
+		g_autoptr(Reply) chat = get("/chat?room=%21weekend%3Alattice.demo");
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_nonnull(strstr(r->body, "Reply in thread"));
+		g_assert_nonnull(strstr(r->body, "Copy as Markdown"));
+		g_assert_nonnull(strstr(r->body, "View source"));
+		g_assert_nonnull(strstr(r->body, "hx-post=\"/report\""));
+		g_assert_nonnull(strstr(chat->body, "hx-get=\"/message?room=%21weekend%3Alattice.demo&amp;event=%24w-1\""));
+		g_assert_nonnull(strstr(chat->body, "hx-post=\"/upload\""));
+		g_assert_nonnull(strstr(chat->body, "hx-encoding=\"multipart/form-data\""));
+	}
+	{
+		g_autoptr(Reply) md = get("/copy?room=%21weekend%3Alattice.demo&event=%24w-1&format=markdown");
+		g_autoptr(Reply) src = get("/source?room=%21weekend%3Alattice.demo&event=%24w-1");
+
+		g_assert_cmpuint(md->status, ==, 200);
+		g_assert_nonnull(strstr(md->body, "Hiking Saturday?"));
+		g_assert_nonnull(strstr(md->body, "readonly"));
+		g_assert_cmpuint(src->status, ==, 200);
+		g_assert_nonnull(strstr(src->body, "<pre class=\"source\""));
+	}
+	/* hostile text in copy and source pages stays text */
+	{
+		g_autoptr(Reply) sent = post_csrf("/send", "room=%21weekend%3Alattice.demo&body=cmark+%3Cscript%3Ealert(1)"
+		                                         "%3C%2Fscript%3E");
+		g_autofree gchar *timeline = wait_for("/timeline?room=%21weekend%3Alattice.demo", "cmark");
+
+		g_assert_cmpuint(sent->status, ==, 200);
+		assert_inert(timeline);
+	}
+	{
+		g_autoptr(Reply) picker = get("/forward?room=%21weekend%3Alattice.demo&event=%24w-1");
+		g_autoptr(Reply) to_self = post_csrf("/forward", "room=%21weekend%3Alattice.demo&event=%24w-1&key="
+		                                                 "%21weekend%3Alattice.demo");
+		g_autoptr(Reply) to_other = post_csrf("/forward", "room=%21weekend%3Alattice.demo&event=%24w-1&key="
+		                                                  "%21lattice-dev%3Alattice.demo");
+
+		g_assert_cmpuint(picker->status, ==, 200);
+		g_assert_nonnull(strstr(picker->body, "hx-post=\"/forward\""));
+		g_assert_cmpuint(to_self->status, ==, 404);
+		g_assert_cmpuint(to_other->status, ==, 200);
+	}
+	{
+		g_autoptr(Reply) pin = post_csrf("/pin", "room=%21weekend%3Alattice.demo&event=%24w-1&key=1");
+		g_autoptr(Reply) bad = post_csrf("/pin", "room=%21weekend%3Alattice.demo&event=%24w-1&key=2");
+		g_autoptr(Reply) pins = get("/pins?room=%21weekend%3Alattice.demo");
+		g_autoptr(Reply) report = post_csrf("/report", "room=%21weekend%3Alattice.demo&event=%24w-1&reason=spam");
+
+		g_assert_cmpuint(pin->status, ==, 200);
+		g_assert_cmpuint(bad->status, ==, 404);
+		g_assert_cmpuint(pins->status, ==, 200);
+		g_assert_nonnull(strstr(pins->body, "id=\"pins\""));
+		g_assert_cmpuint(report->status, ==, 200);
+	}
+	{
+		g_autofree gchar *own = NULL;
+		g_autoptr(GString) form = g_string_new(NULL);
+		g_autoptr(Reply) removed = NULL;
+
+		/* an own message the server knows by id (a local echo has none yet) */
+		{
+			gint64 deadline = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+			g_autofree gchar *id = NULL;
+
+			while (id == NULL)
+			{
+				const gchar *p;
+
+				g_free(own);
+				own = wait_for("/timeline?room=%21weekend%3Alattice.demo", "msg own");
+				for (p = strstr(own, "<li"); p != NULL; p = strstr(p + 1, "<li"))
+				{
+					const gchar *close = strchr(p, '>');
+					g_autofree gchar *tag = g_strndup(p, close != NULL ? (gsize)(close - p) : 0);
+					const gchar *ev = strstr(tag, "data-event=\"$");
+
+					if (strstr(tag, "msg own") != NULL && ev != NULL)
+					{
+						ev += strlen("data-event=\"");
+						g_free(id);
+						id = g_strndup(ev, strcspn(ev, "\""));
+					}
+				}
+				g_assert_true(g_get_monotonic_time() < deadline);
+				if (id == NULL)
+					g_usleep(200 * 1000);
+			}
+			{
+				g_autofree gchar *escaped = g_uri_escape_string(id, NULL, FALSE);
+
+				g_string_printf(form, "room=%%21weekend%%3Alattice.demo&event=%s&reason=oops", escaped);
+			}
+		}
+		removed = post_csrf("/remove", form->str);
+		g_assert_cmpuint(removed->status, ==, 200);
+	}
+}
+
+/* POST a multipart body (a file and fields) with the session and token. */
+static guint
+upload(
+	const gchar  *filename,
+	GBytes       *bytes,
+	gboolean      with_header,
+	const gchar  *csrf_field,
+	gchar       **body
+){
+	g_autoptr(SoupMultipart) multipart = soup_multipart_new(SOUP_FORM_MIME_TYPE_MULTIPART);
+	g_autoptr(SoupMessage) msg = NULL;
+	g_autoptr(GBytes) answer = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *url = g_strconcat(server.origin, "/upload", NULL);
+
+	soup_multipart_append_form_string(multipart, "room", "!weekend:lattice.demo");
+	soup_multipart_append_form_string(multipart, "caption", "a caption");
+	if (csrf_field != NULL)
+		soup_multipart_append_form_string(multipart, "_csrf", csrf_field);
+	if (bytes != NULL)
+		soup_multipart_append_form_file(multipart, "file", filename, "application/octet-stream", bytes);
+	msg = soup_message_new_from_multipart(url, multipart);
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "Cookie", server.cookie);
+	if (with_header)
+		soup_message_headers_replace(soup_message_get_request_headers(msg), "X-CSRF-Token", server.csrf);
+	answer = soup_session_send_and_read(server.session, msg, NULL, &error);
+	if (error != NULL)
+		return 0;   /* the server closed the connection: a refusal */
+	if (body != NULL)
+		*body = g_strndup(g_bytes_get_data(answer, NULL), g_bytes_get_size(answer));
+	return soup_message_get_status(msg);
+}
+
+/* Uploads: larger than web.max_request_kb only on /upload, bounded by web.max_upload_mb. */
+static void
+test_upload(void)
+{
+	g_autofree gchar *data = g_strnfill(20 * 1024, 'u');
+	g_autoptr(GBytes) twenty = g_bytes_new(data, strlen(data));
+	g_autofree gchar *body = NULL;
+	guint status;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	/* 20 KiB: over max_request_kb (16), under max_upload_mb (1) */
+	status = upload("notes.txt", twenty, TRUE, NULL, &body);
+	g_assert_cmpuint(status, ==, 200);
+	g_assert_nonnull(strstr(body, "id=\"composer\""));
+	{
+		g_autofree gchar *timeline = wait_for("/timeline?room=%21weekend%3Alattice.demo", "notes.txt");
+
+		g_assert_nonnull(timeline);
+	}
+	/* the same size anywhere else is refused before it is read */
+	{
+		g_autofree gchar *form = g_strconcat("room=%21weekend%3Alattice.demo&body=", data, NULL);
+		g_autoptr(Reply) r = post_csrf("/send", form);
+
+		g_assert_cmpuint(r->status, ==, 413);
+	}
+	/* over web.max_upload_mb: refused (413, or the connection closed) */
+	{
+		g_autofree gchar *huge = g_strnfill(2 * 1024 * 1024, 'h');
+		g_autoptr(GBytes) bytes = g_bytes_new_take(g_steal_pointer(&huge), 2 * 1024 * 1024);
+
+		status = upload("huge.bin", bytes, TRUE, NULL, NULL);
+		g_assert_true(status == 413 || status == 0);
+	}
+	/* a path in the name is dropped; the CSRF token may be a multipart field */
+	{
+		g_autofree gchar *answer = NULL;
+
+		status = upload("../../etc/evil.txt", twenty, FALSE, server.csrf, &answer);
+		g_assert_cmpuint(status, ==, 200);
+		g_free(wait_for("/timeline?room=%21weekend%3Alattice.demo", "evil.txt"));
+		{
+			g_autoptr(Reply) t = get("/timeline?room=%21weekend%3Alattice.demo");
+
+			g_assert_null(strstr(t->body, "../"));
+		}
+	}
+	/* no token, a wrong one, no file, not multipart */
+	g_assert_cmpuint(upload("x.txt", twenty, FALSE, NULL, NULL), ==, 403);
+	g_assert_cmpuint(upload("x.txt", twenty, FALSE, "0000", NULL), ==, 403);
+	{
+		g_autofree gchar *answer = NULL;
+
+		g_assert_cmpuint(upload(NULL, NULL, TRUE, NULL, &answer), ==, 200);
+		g_assert_nonnull(strstr(answer, "Choose a file to send."));
+	}
+	{
+		g_autoptr(Reply) r = post_csrf("/upload", "room=%21weekend%3Alattice.demo");
+
+		g_assert_cmpuint(r->status, ==, 404);
+	}
+}
+
+/* Polls are created by the library; export of an encrypted room needs the agreement; a download is once. */
+static void
+test_polls_and_export(void)
+{
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) page = get("/poll/new?room=%21weekend%3Alattice.demo");
+		g_autoptr(Reply) made = post_csrf("/poll/create", "room=%21weekend%3Alattice.demo&question=Lunch%3F"
+		                                                  "&answers=Pizza%0ASushi%0A%0A&kind=disclosed&max=1");
+		g_autoptr(Reply) one = post_csrf("/poll/create", "room=%21weekend%3Alattice.demo&question=Q&answers=only");
+		g_autoptr(Reply) bad = post_csrf("/poll/create", "room=%21weekend%3Alattice.demo&question=Q&answers=a%0Ab"
+		                                                 "&max=99");
+
+		g_assert_cmpuint(page->status, ==, 200);
+		g_assert_nonnull(strstr(made->body, "Poll created."));
+		g_assert_null(strstr(one->body, "Poll created."));
+		g_assert_nonnull(strstr(bad->body, "Pick between 1 and 20"));
+	}
+	/* the encrypted DM: refused without the agreement */
+	{
+		g_autoptr(Reply) page = get("/export?room=%21dm-alice%3Alattice.demo");
+		g_autoptr(Reply) refused = post_csrf("/export", "room=%21dm-alice%3Alattice.demo&format=org");
+		g_autoptr(Reply) agreed = post_csrf("/export", "room=%21dm-alice%3Alattice.demo&format=org&confirmed=1");
+		const gchar *at;
+		const gchar *end;
+		g_autofree gchar *link = NULL;
+
+		g_assert_nonnull(strstr(page->body, "name=\"confirmed\""));
+		g_assert_nonnull(strstr(refused->body, "Tick the box first"));
+		g_assert_null(strstr(refused->body, "/export/download"));
+		g_assert_cmpuint(agreed->status, ==, 200);
+		at = strstr(agreed->body, "href=\"/export/download?id=");
+		g_assert_nonnull(at);
+		at += strlen("href=\"");
+		end = strchr(at, '"');
+		link = g_strndup(at, (gsize)(end - at));
+		{
+			g_autoptr(Reply) file = request("GET", link, NULL, TRUE, NULL);
+			g_autoptr(Reply) twice = request("GET", link, NULL, TRUE, NULL);
+			const gchar *disposition = soup_message_headers_get_one(file->headers, "Content-Disposition");
+
+			g_assert_cmpuint(file->status, ==, 200);
+			g_assert_cmpstr(soup_message_headers_get_content_type(file->headers, NULL), ==,
+			                "application/octet-stream");
+			g_assert_nonnull(disposition);
+			g_assert_true(g_str_has_prefix(disposition, "attachment;"));
+			g_assert_nonnull(strstr(file->body, "#+title:"));
+			g_assert_cmpuint(twice->status, ==, 404);
+		}
+	}
+	{
+		g_autoptr(Reply) r = post_csrf("/export", "room=%21weekend%3Alattice.demo&format=pdf");
+
+		g_assert_cmpuint(r->status, ==, 404);
+	}
+}
+
 /* Logging out ends the session. */
 static void
 test_logout(void)
@@ -1247,6 +1951,13 @@ main(
 	g_test_add_func("/web/completion", test_completion);
 	g_test_add_func("/web/room-settings", test_room_settings);
 	g_test_add_func("/web/room-groups", test_room_groups);
+	g_test_add_func("/web/panes-guarded", test_panes_guarded);
+	g_test_add_func("/web/dashboard", test_dashboard);
+	g_test_add_func("/web/query", test_query);
+	g_test_add_func("/web/ai", test_ai);
+	g_test_add_func("/web/message-actions", test_message_actions);
+	g_test_add_func("/web/upload", test_upload);
+	g_test_add_func("/web/polls-and-export", test_polls_and_export);
 	g_test_add_func("/web/logout", test_logout);
 	status = g_test_run();
 	stop_server();

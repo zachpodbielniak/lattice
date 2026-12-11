@@ -42,6 +42,28 @@ lattice_commands_new(
 	LatticeKeymap     *keymap
 );
 
+LatticeCommands *
+lattice_commands_new_headless(
+	LatticeApp *app
+);
+
+gboolean
+lattice_commands_get_headless(
+	LatticeCommands *self
+);
+
+gboolean
+lattice_commands_is_prompt_free(
+	const gchar *line
+);
+
+gboolean
+lattice_commands_run_headless(
+	LatticeCommands  *self,
+	const gchar      *line,
+	GError          **error
+);
+
 void
 lattice_commands_register(
 	LatticeCommands    *self,
