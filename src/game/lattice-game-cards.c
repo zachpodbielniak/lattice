@@ -371,9 +371,9 @@ start_hand(
 			text = g_strdup("Nobody has chips left");
 		else
 		{
-			g_autofree gchar *who = lattice_game_seat_name_internal(game, (guint)winner);
+			g_autofree gchar *wins = lattice_game_wins_internal(game, (guint)winner);
 
-			text = g_strdup_printf("%s wins the table", who);
+			text = lattice_game_sentence_internal(g_strdup_printf("%s the table", wins));
 		}
 		lattice_game_finish_internal(game, LATTICE_GAME_STATUS_FINISHED, text);
 		return;
@@ -1291,8 +1291,8 @@ cards_status_text(
 	case PH_DECK:
 		waiting = lattice_deck_waiting_on(&s->deck);
 		who = waiting >= 0 ? lattice_game_seat_name_internal(game, (guint)waiting) : g_strdup("?");
-		return g_strdup_printf("Hand %u: %s is %s the deck", s->hand_no, who,
-		                       s->deck.stage < s->deck.n ? "shuffling" : "locking");
+		return g_strdup_printf("Hand %u: %s the deck (waiting on %s)", s->hand_no,
+		                       s->deck.stage < s->deck.n ? "shuffling" : "locking", who);
 	case PH_DEALING:
 	case PH_SHOWDOWN:
 		return g_strdup_printf("Hand %u: dealing", s->hand_no);

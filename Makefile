@@ -92,6 +92,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-source.c \
 	src/model/lattice-pinned-messages.c \
 	src/model/lattice-demo-polls.c \
+	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
 	src/media/lattice-voice.c \
 	src/media/lattice-video.c \

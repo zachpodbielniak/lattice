@@ -272,6 +272,13 @@ lattice_game_get_player(
 	guint        seat
 );
 
+void
+lattice_game_set_player_name(
+	LatticeGame *self,
+	guint        seat,
+	const gchar *name
+);
+
 gboolean
 lattice_game_get_joined(
 	LatticeGame *self,
@@ -371,6 +378,12 @@ lattice_battleship_layout_is_valid(
 gchar *
 lattice_battleship_layout_random(
 	GError **error
+);
+
+gint
+lattice_battleship_layout_ship_at(
+	const gchar *layout,
+	guint        cell
 );
 
 gchar *

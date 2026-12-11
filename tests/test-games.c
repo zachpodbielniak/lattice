@@ -341,7 +341,7 @@ test_join_decline(void)
 	g_assert_cmpint(lattice_game_get_status(t->games[0]), ==, LATTICE_GAME_STATUS_CANCELLED);
 	g_clear_pointer(&text, g_free);
 	text = lattice_game_dup_result(t->games[0]);
-	g_assert_cmpstr(text, ==, "bob declined");
+	g_assert_cmpstr(text, ==, "Bob declined");
 
 	/* a join after the decline changes nothing */
 	inject(t, 1, "{\"action\":\"join\"}");
@@ -395,7 +395,7 @@ test_chess_game(void)
 	g_assert_cmpint(lattice_game_get_status(t->games[0]), ==, LATTICE_GAME_STATUS_FINISHED);
 	g_assert_cmpint(lattice_game_get_status(t->games[1]), ==, LATTICE_GAME_STATUS_FINISHED);
 	result = lattice_game_dup_result(t->games[1]);
-	g_assert_cmpstr(result, ==, "Checkmate: bob wins");
+	g_assert_cmpstr(result, ==, "Checkmate: you win");   /* bob's view */
 	moves = lattice_game_chess_dup_moves(t->games[0]);
 	g_assert_cmpuint(g_strv_length(moves), ==, 4);
 	g_assert_cmpstr(moves[3], ==, "Qh4#");
@@ -426,13 +426,16 @@ test_chess_resign_and_replay(void)
 	g_assert_no_error(error);
 	pump_until(t, NULL, NULL);
 	result = lattice_game_dup_result(t->games[0]);
-	g_assert_cmpstr(result, ==, "bob resigned: alice wins");
+	g_assert_cmpstr(result, ==, "Bob resigned: you win");   /* alice's view */
 
 	/* a spectator that loads history backwards reaches the same game */
 	start = lattice_game_build_start(LATTICE_GAME_KIND_CHESS, players, NULL);
 	late = lattice_game_new_from_start("$start", "@alice:test", start, "@zed:test", &error);
 	g_assert_no_error(error);
 	g_assert_cmpint(lattice_game_get_own_seat(late), ==, -1);
+	/* a display name from the room, cut to one line */
+	lattice_game_set_player_name(late, 0, "Alice\nEvil second line");
+	lattice_game_set_player_name(late, 7, "nobody");
 	{
 		const gchar *join = "{\"action\":\"join\"}";
 		const gchar *move = "{\"action\":\"move\",\"move\":\"e2e4\"}";
@@ -456,7 +459,7 @@ test_chess_resign_and_replay(void)
 	g_assert_cmpint(lattice_game_get_status(late), ==, LATTICE_GAME_STATUS_FINISHED);
 	g_clear_pointer(&result, g_free);
 	result = lattice_game_dup_result(late);
-	g_assert_cmpstr(result, ==, "bob resigned: alice wins");
+	g_assert_cmpstr(result, ==, "Bob resigned: Alice wins");
 	fen = lattice_chess_position_to_fen(lattice_game_chess_get_position(late));
 	g_assert_cmpstr(fen, ==, "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1");
 	g_assert_false(lattice_game_join(late, &error));
@@ -582,7 +585,7 @@ test_battleship_game(void)
 	g_assert_cmpint(lattice_game_battleship_get_cell(t->games[1], 1, 9), ==, LATTICE_BATTLESHIP_CELL_SUNK);
 	/* both clients revealed their boards by themselves, and they check out */
 	result = lattice_game_dup_result(t->games[1]);
-	g_assert_cmpstr(result, ==, "alice sank the whole fleet and wins (both boards checked)");
+	g_assert_cmpstr(result, ==, "Alice sank the whole fleet and wins (both boards checked)");
 	table_free(t);
 }
 
@@ -634,7 +637,7 @@ test_battleship_cheater(void)
 	json = g_strdup_printf("{\"action\":\"reveal\",\"layout\":\"%s\",\"nonce\":\"%s\"}", LAYOUT_A, nonce);
 	inject(t, 1, json);
 	result = lattice_game_dup_result(t->games[0]);
-	g_assert_true(g_str_has_prefix(result, "bob resigned: alice wins"));
+	g_assert_true(g_str_has_prefix(result, "Bob resigned: you win"));
 	g_assert_nonnull(strstr(result, "bob's board did not match their answers"));
 	/* a second reveal changes nothing */
 	inject(t, 1, json);
@@ -975,7 +978,7 @@ test_poker_fold_and_allin(void)
 	{
 		g_autofree gchar *result = lattice_game_dup_result(t->games[0]);
 
-		g_assert_true(g_str_has_suffix(result, "wins the table"));
+		g_assert_true(g_str_has_suffix(result, "the table"));
 	}
 	table_free(t);
 }

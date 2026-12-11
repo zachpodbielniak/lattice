@@ -103,11 +103,26 @@ lattice_game_finish_internal(
 	const gchar       *result
 );
 
-/* a short display name for @seat (the user id's localpart) */
+/* @seat for a sentence: "you" for this client's player, else the name a
+ * source set (lattice_game_set_player_name()) or the user id's localpart */
 G_GNUC_INTERNAL gchar *
 lattice_game_seat_name_internal(
 	LatticeGame *self,
 	guint        seat
+);
+
+/* "you win" or "Alice wins" */
+G_GNUC_INTERNAL gchar *
+lattice_game_wins_internal(
+	LatticeGame *self,
+	guint        seat
+);
+
+/* @text with its first letter upper-cased (a sentence that starts with
+ * a name); takes @text */
+G_GNUC_INTERNAL gchar *
+lattice_game_sentence_internal(
+	gchar *text
 );
 
 /*

@@ -57,22 +57,22 @@ check_end(
 	ChessState  *s
 ){
 	LatticeChessStatus status;
-	g_autofree gchar *white = NULL;
-	g_autofree gchar *black = NULL;
 	g_autofree gchar *text = NULL;
 
 	status = lattice_chess_position_get_status(s->position);
 	if (status == LATTICE_CHESS_STATUS_PLAYING)
 		return;
-	white = lattice_game_seat_name_internal(game, 0);
-	black = lattice_game_seat_name_internal(game, 1);
 	switch (status)
 	{
 	case LATTICE_CHESS_STATUS_CHECKMATE:
-		text = g_strdup_printf("Checkmate: %s wins",
-		                       lattice_chess_position_get_side_to_move(s->position) == LATTICE_CHESS_COLOR_WHITE
-		                       ? black : white);
+	{
+		/* the side to move is mated: the other one won */
+		g_autofree gchar *wins = lattice_game_wins_internal(
+			game, lattice_chess_position_get_side_to_move(s->position) == LATTICE_CHESS_COLOR_WHITE ? 1 : 0);
+
+		text = g_strdup_printf("Checkmate: %s", wins);
 		break;
+	}
 	case LATTICE_CHESS_STATUS_STALEMATE:
 		text = g_strdup("Draw by stalemate");
 		break;
@@ -111,9 +111,9 @@ chess_apply(
 
 	if (g_strcmp0(action, "resign") == 0)
 	{
-		g_autofree gchar *winner = lattice_game_seat_name_internal(game, seat == 0 ? 1 : 0);
+		g_autofree gchar *wins = lattice_game_wins_internal(game, seat == 0 ? 1 : 0);
 		g_autofree gchar *loser = lattice_game_seat_name_internal(game, seat);
-		g_autofree gchar *text = g_strdup_printf("%s resigned: %s wins", loser, winner);
+		g_autofree gchar *text = lattice_game_sentence_internal(g_strdup_printf("%s resigned: %s", loser, wins));
 
 		lattice_game_finish_internal(game, LATTICE_GAME_STATUS_FINISHED, text);
 		return LATTICE_GAME_APPLY_ACCEPT;

@@ -235,6 +235,29 @@ lattice_battleship_layout_random(
 }
 
 /**
+ * lattice_battleship_layout_ship_at:
+ * @layout: (nullable): a fleet layout
+ * @cell: 0 to 99
+ *
+ * Which ship of @layout covers @cell, for drawing a fleet before it is
+ * placed.
+ *
+ * Returns: the ship (0 carrier .. 4 destroyer), or -1 for water or an
+ *   invalid layout
+ */
+gint
+lattice_battleship_layout_ship_at(
+	const gchar *layout,
+	guint        cell
+){
+	guint8 ship_of[N_CELLS];
+
+	if (cell >= N_CELLS || !parse_layout(layout, ship_of))
+		return -1;
+	return (gint)ship_of[cell] - 1;
+}
+
+/**
  * lattice_battleship_cell_name:
  * @cell: 0 to 99
  *
@@ -341,7 +364,12 @@ publish_result(
 		g_autofree gchar *who = lattice_game_seat_name_internal(game, seat);
 
 		if (s->verdict[seat] < 0)
-			g_string_append_printf(text, "; %s's board did not match their answers", who);
+		{
+			if ((gint)seat == lattice_game_get_own_seat(game))
+				g_string_append(text, "; your board did not match your answers");
+			else
+				g_string_append_printf(text, "; %s's board did not match their answers", who);
+		}
 	}
 	if (s->verdict[0] > 0 && s->verdict[1] > 0)
 		g_string_append(text, " (both boards checked)");
@@ -492,7 +520,9 @@ apply_answer(
 		g_autofree gchar *winner = lattice_game_seat_name_internal(game, s->shooter);
 
 		s->winner = (gint)s->shooter;
-		s->outcome = g_strdup_printf("%s sank the whole fleet and wins", winner);
+		s->outcome = lattice_game_sentence_internal(
+			g_strdup_printf("%s sank the whole fleet and %s", winner,
+			                (gint)s->shooter == lattice_game_get_own_seat(game) ? "win" : "wins"));
 		publish_result(game, s);
 		return LATTICE_GAME_APPLY_ACCEPT;
 	}
@@ -553,11 +583,11 @@ bs_apply(
 
 	if (g_strcmp0(action, "resign") == 0)
 	{
-		g_autofree gchar *winner = lattice_game_seat_name_internal(game, 1 - seat);
+		g_autofree gchar *wins = lattice_game_wins_internal(game, 1 - seat);
 		g_autofree gchar *loser = lattice_game_seat_name_internal(game, seat);
 
 		s->winner = (gint)(1 - seat);
-		s->outcome = g_strdup_printf("%s resigned: %s wins", loser, winner);
+		s->outcome = lattice_game_sentence_internal(g_strdup_printf("%s resigned: %s", loser, wins));
 		publish_result(game, s);
 		return LATTICE_GAME_APPLY_ACCEPT;
 	}
@@ -716,9 +746,10 @@ bs_status_text(
 	{
 		g_autofree gchar *cell = lattice_battleship_cell_name((guint)s->pending);
 
-		return g_strdup_printf("%s fired at %s", who, cell);
+		return lattice_game_sentence_internal(g_strdup_printf("%s fired at %s", who, cell));
 	}
-	return g_strdup_printf("%s to fire (%u and %u ships afloat)", who, s->ships_left[0], s->ships_left[1]);
+	return lattice_game_sentence_internal(g_strdup_printf("%s to fire (%u and %u ships afloat)", who,
+	                                                      s->ships_left[0], s->ships_left[1]));
 }
 
 static gboolean

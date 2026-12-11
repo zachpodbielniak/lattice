@@ -301,6 +301,14 @@ ensure_game(
 		g_hash_table_remove(self->orphans, event_id);
 		return;
 	}
+	/* the room's names for the players (cleaned, one line), for the
+	 * game's status lines and results */
+	for (i = 0; i < lattice_game_get_n_players(game); i++)
+	{
+		g_autofree gchar *name = lattice_convert_sender_name(self->room, lattice_game_get_player(game, i));
+
+		lattice_game_set_player_name(game, i, name);
+	}
 	g_signal_connect(game, "send", G_CALLBACK(on_game_send), self);
 	g_hash_table_insert(self->games, g_strdup(event_id), g_object_ref(game));
 

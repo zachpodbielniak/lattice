@@ -61,6 +61,7 @@ struct _LatticeGame
 	guint                    n_players;
 	gint                     own_seat;
 	gchar                   *own_user_id;
+	gchar                   *names[LATTICE_GAME_MAX_PLAYERS];
 
 	/* derived by the replay */
 	gboolean                 joined[LATTICE_GAME_MAX_PLAYERS];
@@ -524,6 +525,12 @@ lattice_game_finalize(
 	g_hash_table_unref(self->cache);
 	g_hash_table_unref(self->computing);
 	g_strfreev(self->players);
+	{
+		guint i;
+
+		for (i = 0; i < LATTICE_GAME_MAX_PLAYERS; i++)
+			g_free(self->names[i]);
+	}
 	g_free(self->event_id);
 	g_free(self->own_user_id);
 	g_free(self->result);
@@ -786,7 +793,7 @@ apply_one(
 		if (self->status != LATTICE_GAME_STATUS_WAITING || seat == 0)
 			return LATTICE_GAME_APPLY_REJECT;
 		who = lattice_game_seat_name_internal(self, (guint)seat);
-		text = g_strdup_printf("%s declined", who);
+		text = lattice_game_sentence_internal(g_strdup_printf("%s declined", who));
 		lattice_game_finish_internal(self, LATTICE_GAME_STATUS_CANCELLED, text);
 		return LATTICE_GAME_APPLY_ACCEPT;
 	}
@@ -990,9 +997,32 @@ lattice_game_seat_name_internal(
 
 	if (seat >= self->n_players)
 		return g_strdup("?");
+	if ((gint)seat == self->own_seat)
+		return g_strdup("you");
+	if (self->names[seat] != NULL)
+		return g_strdup(self->names[seat]);
 	id = self->players[seat];
 	colon = strchr(id, ':');
 	return g_strndup(id + 1, colon != NULL ? (gsize)(colon - id - 1) : strlen(id + 1));
+}
+
+gchar *
+lattice_game_wins_internal(
+	LatticeGame *self,
+	guint        seat
+){
+	g_autofree gchar *who = lattice_game_seat_name_internal(self, seat);
+
+	return g_strdup_printf("%s %s", who, (gint)seat == self->own_seat ? "win" : "wins");
+}
+
+gchar *
+lattice_game_sentence_internal(
+	gchar *text
+){
+	if (text != NULL && g_ascii_islower(text[0]))
+		text[0] = g_ascii_toupper(text[0]);
+	return text;
 }
 
 gboolean
@@ -1271,6 +1301,42 @@ lattice_game_get_player(
 	g_return_val_if_fail(LATTICE_IS_GAME(self), NULL);
 
 	return seat < self->n_players ? self->players[seat] : NULL;
+}
+
+/**
+ * lattice_game_set_player_name:
+ * @self: a #LatticeGame
+ * @seat: a seat
+ * @name: (nullable): how to call its player in status lines and results
+ *   (a room member's display name); %NULL for the user id's localpart
+ *
+ * For sources (the sync bridge, the demo): the game knows only user
+ * ids.  The name is cut to one line of at most 64 characters; this
+ * client's own seat is always "you".
+ */
+void
+lattice_game_set_player_name(
+	LatticeGame *self,
+	guint        seat,
+	const gchar *name
+){
+	gchar *clean;
+	gchar *nl;
+
+	g_return_if_fail(LATTICE_IS_GAME(self));
+
+	if (seat >= self->n_players)
+		return;
+	g_clear_pointer(&self->names[seat], g_free);
+	if (name == NULL || *name == '\0')
+		return;
+	clean = g_utf8_make_valid(name, -1);
+	nl = strpbrk(clean, "\r\n");
+	if (nl != NULL)
+		*nl = '\0';
+	if (g_utf8_strlen(clean, -1) > 64)
+		*g_utf8_offset_to_pointer(clean, 64) = '\0';
+	self->names[seat] = clean;
 }
 
 /**
