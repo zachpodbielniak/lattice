@@ -469,7 +469,7 @@ show_forward(
 		const gchar *name = lattice_room_list_item_get_name(room);
 		GtkWidget *row;
 
-		if ((flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE)) != 0)
+		if ((flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SMART_FOLDER)) != 0)
 			continue;
 		if (name == NULL || *name == '\0')
 			name = lattice_room_list_item_get_room_id(room);

@@ -16,8 +16,9 @@
  *              query ends in `chart`, the chart drawn as bars.
  *
  * Keys in the editor: RET runs, Shift+RET a new line, M-p / M-n past
- * queries, Tab completes, Ctrl+S saves (search.saved), Ctrl+C on the
- * table copies the row, Esc closes.  State and decisions live in
+ * queries, Tab completes, Ctrl+S saves (search.saved), C-c C-f saves as a
+ * smart folder (with nothing selected; Ctrl+C with a selection copies),
+ * Ctrl+C on the table copies the row, Esc closes.  State and decisions live in
  * LatticeQueryPane (liblattice); this file draws.
  */
 
@@ -132,6 +133,7 @@ typedef struct
 	GtkSingleSelection *selection;
 	GtkWidget         *chart;       /* GtkDrawingArea */
 	LatticeQueryResult *shown;      /* the result the table shows (ref) */
+	gboolean           prefix_c;    /* C-c was pressed: C-f saves as a smart folder */
 } QueryView;
 
 static void
@@ -482,6 +484,63 @@ save(
 	adw_dialog_present(alert, GTK_WIDGET(view->dialog));
 }
 
+static void
+on_folder_response(
+	AdwAlertDialog *alert,
+	const gchar    *response,
+	gpointer        user_data
+){
+	QueryView *view = user_data;
+	GtkWidget *entry = adw_alert_dialog_get_extra_child(alert);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	LatticeSmartFolder *folder;
+
+	if (g_strcmp0(response, "save") != 0 || view->backend == NULL)
+		return;
+	folder = lattice_smart_folders_add(lattice_app_get_smart_folders(view->backend->app),
+	                                   gtk_editable_get_text(GTK_EDITABLE(entry)),
+	                                   lattice_query_pane_get_text(view->pane), &error);
+	if (folder == NULL)
+	{
+		gtk_label_set_text(GTK_LABEL(view->status), error->message);
+		return;
+	}
+	text = g_strdup_printf("Smart folder \xe2\x80\x9c%s\xe2\x80\x9d added to the room list",
+	                       lattice_smart_folder_get_name(folder));
+	gtk_label_set_text(GTK_LABEL(view->status), text);
+}
+
+/* C-c C-f: a name, then a smart folder of this query (checked first). */
+static void
+save_as_folder(
+	QueryView *view
+){
+	g_autoptr(GError) error = NULL;
+	AdwDialog *alert;
+	GtkWidget *entry;
+
+	if (view->backend == NULL)
+		return;
+	if (!lattice_smart_folders_check_query(lattice_app_get_smart_folders(view->backend->app),
+	                                       lattice_query_pane_get_text(view->pane), &error))
+	{
+		gtk_label_set_text(GTK_LABEL(view->status), error->message);
+		return;
+	}
+	alert = adw_alert_dialog_new("Save as smart folder",
+	                             "The folder shows in the room list with its new matches, on every device.");
+	entry = gtk_entry_new();
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Name");
+	gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
+	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(alert), entry);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(alert), "cancel", "Cancel", "save", "Save", NULL);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(alert), "save");
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(alert), "save", ADW_RESPONSE_SUGGESTED);
+	g_signal_connect(alert, "response", G_CALLBACK(on_folder_response), view);
+	adw_dialog_present(alert, GTK_WIDGET(view->dialog));
+}
+
 static gboolean
 on_editor_key(
 	GtkEventControllerKey *controller,
@@ -494,6 +553,25 @@ on_editor_key(
 
 	(void)controller;
 	(void)keycode;
+	/* C-c C-f (or C-c f): save as a smart folder; C-c then anything else
+	 * is that key as usual */
+	if (view->prefix_c)
+	{
+		if (keyval == GDK_KEY_Control_L || keyval == GDK_KEY_Control_R)
+			return FALSE;
+		view->prefix_c = FALSE;
+		if (keyval == GDK_KEY_f || keyval == GDK_KEY_F)
+		{
+			save_as_folder(view);
+			return TRUE;
+		}
+	}
+	if ((state & GDK_CONTROL_MASK) && keyval == GDK_KEY_c && !gtk_text_buffer_get_has_selection(view->buffer))
+	{
+		view->prefix_c = TRUE;
+		gtk_label_set_text(GTK_LABEL(view->status), "C-c-  (C-f: save as a smart folder)");
+		return TRUE;
+	}
 	if ((keyval == GDK_KEY_Return || keyval == GDK_KEY_KP_Enter) && !(state & GDK_SHIFT_MASK))
 	{
 		lattice_query_pane_run(view->pane);

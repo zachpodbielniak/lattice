@@ -288,6 +288,16 @@ lattice_tui_rooms_move(
 	if (n == 0)
 		return;
 	self->room_sel = CLAMP(self->room_sel + delta, 0, (gint)n - 1);
+	/* moving onto a smart folder does not open it (Enter does) */
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(G_LIST_MODEL(self->rooms), (guint)self->room_sel);
+
+		if (lattice_room_list_item_get_smart_folder_id(room) != NULL)
+		{
+			lattice_tui_queue_redraw(self);
+			return;
+		}
+	}
 	lattice_tui_rooms_open_selected(self);
 }
 
@@ -303,6 +313,13 @@ lattice_tui_rooms_open_selected(
 		return;
 	self->room_sel = CLAMP(self->room_sel, 0, (gint)n - 1);
 	room = g_list_model_get_item(G_LIST_MODEL(self->rooms), (guint)self->room_sel);
+	/* a smart folder opens in the query pane (the library marks it seen) */
+	if (lattice_room_list_item_get_smart_folder_id(room) != NULL)
+	{
+		if (self->commands != NULL)
+			lattice_commands_open_smart_folder(self->commands, lattice_room_list_item_get_smart_folder_id(room));
+		return;
+	}
 	lattice_tui_open_room(self, lattice_room_list_item_get_room_id(room));
 }
 
@@ -349,7 +366,8 @@ lattice_tui_rooms_first_openable(
 	{
 		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(list, i);
 
-		if (!(lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE))
+		/* not an invitation, nor a smart folder (no room behind it) */
+		if (!(lattice_room_list_item_get_flags(room) & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SMART_FOLDER)))
 			return (gint)i;
 	}
 	return 0;

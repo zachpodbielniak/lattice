@@ -505,7 +505,7 @@ lattice_gtk_create_space_show(
 		LatticeRoomFlags flags = lattice_room_list_item_get_flags(item);
 		GtkWidget *row;
 
-		if (flags & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SPACE))
+		if (flags & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_SMART_FOLDER))
 			continue;
 		row = form_switch(room_list, lattice_room_list_item_get_name(item), NULL);
 		adw_preferences_row_set_use_markup(ADW_PREFERENCES_ROW(row), FALSE);

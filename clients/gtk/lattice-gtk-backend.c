@@ -783,6 +783,8 @@ smoke_keys_after(
  * matches and the hints.  With LATTICE_GUI_SMOKE_WAIT_MS (a search, whose
  * results come later) it waits, feeds LATTICE_GUI_SMOKE_KEYS_AFTER, opens
  * the query pane with LATTICE_GUI_SMOKE_QUERY, waits again, then reports.
+ * LATTICE_GUI_SMOKE_FOLDER="NAME=QUERY" first makes a smart folder and
+ * chooses its row in the room list.
  */
 static gboolean
 smoke_keys_typed(
@@ -805,6 +807,33 @@ smoke_keys_typed(
 			gtk_widget_grab_focus(label);
 			gtk_label_select_region(GTK_LABEL(label), 0, (gint)g_ascii_strtoll(g_getenv("LATTICE_GUI_SMOKE_SELECT"), NULL, 10));
 			g_print("gui-smoke: selected in \"%s\"\n", gtk_label_get_text(GTK_LABEL(label)));
+		}
+	}
+	/* LATTICE_GUI_SMOKE_FOLDER="NAME=QUERY": a smart folder, then its row
+	 * chosen in the room list, as a click does (the query pane opens) */
+	if (g_getenv("LATTICE_GUI_SMOKE_FOLDER") != NULL && strchr(g_getenv("LATTICE_GUI_SMOKE_FOLDER"), '=') != NULL)
+	{
+		g_auto(GStrv) parts = g_strsplit(g_getenv("LATTICE_GUI_SMOKE_FOLDER"), "=", 2);
+		g_autoptr(GError) error = NULL;
+		LatticeSmartFolder *folder;
+		GListModel *list = G_LIST_MODEL(self->room_selection);
+		guint n = list != NULL ? g_list_model_get_n_items(list) : 0;
+		guint at;
+
+		folder = lattice_smart_folders_add(lattice_app_get_smart_folders(self->app), parts[0], parts[1], &error);
+		if (folder == NULL)
+			g_print("gui-smoke: smart folder refused: %s\n", error->message);
+		for (at = 0; folder != NULL && at < n; at++)
+		{
+			g_autoptr(LatticeRoomListItem) row = g_list_model_get_item(list, at);
+
+			if (g_strcmp0(lattice_room_list_item_get_smart_folder_id(row), lattice_smart_folder_get_id(folder)) == 0)
+			{
+				g_print("gui-smoke: smart folder \"%s\" is row %u of the room list\n",
+				        lattice_room_list_item_get_name(row), at);
+				gtk_single_selection_set_selected(self->room_selection, at);
+				break;
+			}
 		}
 	}
 	for (i = 0; keys[i] != NULL; i++)

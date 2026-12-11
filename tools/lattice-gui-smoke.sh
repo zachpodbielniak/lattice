@@ -18,6 +18,9 @@
 # events, as after a night offline); the run fails unless the frontend
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
+# The demo runs also make a smart folder and choose its row in the room
+# list (LATTICE_GUI_SMOKE_FOLDER): the query pane must show its 2 rows.
+#
 # Then the call view: the offline demo (no network, no devices) joins its
 # call with video (LATTICE_SCREENSHOT_CALL=video) and saves
 # <build dir>/gui-smoke-call.png; it must report four tiles, at least two
@@ -566,7 +569,14 @@ EDITOR
 		LATTICE_GUI_SMOKE_QUERY='messages | summarize n = count(), by: {room} | sort n DESC | chart bar, x: room, y: n' \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-query.png")"
 	keys_expect 'gui-smoke: query pane "8 rows'
-	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane: as expected'
+	# a smart folder: made from a query, its row first in the room list;
+	# choosing it opens the query pane with its rows
+	keys_run LATTICE_GUI_SMOKE_KEYS='' LATTICE_GUI_SMOKE_WAIT_MS=300 \
+		LATTICE_GUI_SMOKE_FOLDER='Photos=attachments | filter kind == "image" | sort ts DESC' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-folder.png")"
+	keys_expect 'gui-smoke: smart folder "Photos" is row 0 of the room list'
+	keys_expect 'gui-smoke: query pane "2 rows'
+	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane, a smart folder: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
 	# moves into fullscreen and back (each switch runs after the event that

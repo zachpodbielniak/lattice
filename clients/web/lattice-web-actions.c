@@ -636,7 +636,9 @@ render_forward(
 		g_autofree gchar *vals = NULL;
 		HtmxLi *li;
 
-		if (g_strcmp0(to, room_id) == 0 || (lattice_room_list_item_get_flags(r) & LATTICE_ROOM_FLAGS_INVITE) != 0)
+		/* not the room itself, an invitation, or a smart folder (no room) */
+		if (g_strcmp0(to, room_id) == 0 || (lattice_room_list_item_get_flags(r) & LATTICE_ROOM_FLAGS_INVITE) != 0 ||
+		    lattice_room_list_item_get_smart_folder_id(r) != NULL)
 			continue;
 		vals = lattice_web_vals("room", room_id, "event", event_id, "key", to, NULL);
 		li = htmx_li_new();

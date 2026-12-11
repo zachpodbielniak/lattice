@@ -13,7 +13,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 |------+-------|
 | =lattice-gtk-private.h= | the backend struct, the conversation state (=LatticeGtkChat=), shared geometry, the functions the files call on each other |
 | =lattice-gtk-backend.c= | the =LatticeBackend=, the three CSS providers, the window, its breakpoint and shortcuts, preferences, about, screenshots |
-| =lattice-gtk-sidebar.c= | the room list |
+| =lattice-gtk-sidebar.c= | the room list; a smart folder's row opens the query pane (=lattice_commands_open_smart_folder()=) and its menu runs the =smart-folder-*= commands ([[file:../search/smart-folders.org][smart folders]]) |
 | =lattice-gtk-chat.c= | the conversation: header, transcript, following the bottom |
 | =lattice-gtk-message-actions.c= | a message's actions: the toolbar over the highlighted message, the right-click menu (Copy text as), Forward, Share, Remove, Pin, View source |
 | =lattice-gtk-timeline.c= | the transcript's row factory: one row per =LatticeTimelineItem= |

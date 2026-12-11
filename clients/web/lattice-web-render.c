@@ -451,6 +451,26 @@ room_row(
 	chat = url_with("/chat", "room", room_id);
 
 	li = htmx_li_new();
+	/* a smart folder is shown, read only: its name, query and new
+	 * matches (opening one is the GTK and terminal query panes') */
+	if (lattice_room_list_item_get_smart_folder_id(room) != NULL)
+	{
+		dress(li, "room", NULL);
+		htmx_element_add_class(HTMX_ELEMENT(li), "smart-folder");
+		adopt(li, span("room-name", lattice_room_list_item_get_name(room)));
+		last = lattice_room_list_item_get_topic(room);
+		if (last != NULL && *last != '\0')
+			adopt(li, span("room-last", last));
+		if (unread > 0)
+		{
+			g_autofree gchar *count = g_strdup_printf("%u", unread);
+			HtmxSpan *badge = span("badge", count);
+
+			htmx_element_set_attribute(HTMX_ELEMENT(badge), "aria-label", "new matches");
+			adopt(li, badge);
+		}
+		return li;
+	}
 	dress(li, "room", NULL);
 	if (g_strcmp0(room_id, selected) == 0)
 	{
@@ -2644,11 +2664,19 @@ lattice_web_render_page(
 
 		return page_shell("lattice", csrf, gate);
 	}
-	if (room_id == NULL && self->rooms != NULL && g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) > 0)
+	/* the first room, not a smart folder */
+	if (room_id == NULL && self->rooms != NULL)
 	{
-		g_autoptr(LatticeRoomListItem) top = g_list_model_get_item(G_LIST_MODEL(self->rooms), 0);
+		guint n = g_list_model_get_n_items(G_LIST_MODEL(self->rooms));
+		guint i;
 
-		first = g_strdup(lattice_room_list_item_get_room_id(top));
+		for (i = 0; i < n && first == NULL; i++)
+		{
+			g_autoptr(LatticeRoomListItem) top = g_list_model_get_item(G_LIST_MODEL(self->rooms), i);
+
+			if (lattice_room_list_item_get_smart_folder_id(top) == NULL)
+				first = g_strdup(lattice_room_list_item_get_room_id(top));
+		}
 		room_id = first;
 	}
 	if (room_id != NULL)

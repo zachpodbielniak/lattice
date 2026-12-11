@@ -1187,8 +1187,9 @@ handle_key(
 	if (!(function_key && ch == KEY_MOUSE) && self->overlay == TUI_OVERLAY_NONE &&
 	    self->mode != TUI_MODE_FILTER && lattice_tui_keys_handle(self, ch, function_key, alt))
 		return !self->quit_requested;
-	/* Ctrl+C quits where it is not a prefix (the vim profile) */
-	if (!function_key && ch == 3)
+	/* Ctrl+C quits where it is not a prefix (the vim profile); in the
+	 * query pane it starts C-c C-f (save as a smart folder) */
+	if (!function_key && ch == 3 && self->overlay != TUI_OVERLAY_QUERY)
 		return FALSE;
 	if (self->overlay != TUI_OVERLAY_NONE)
 	{

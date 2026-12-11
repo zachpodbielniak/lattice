@@ -159,6 +159,12 @@ lattice_commands_ai_parse_since(
 	gint64      *since_ms
 );
 
+gboolean
+lattice_commands_open_smart_folder(
+	LatticeCommands *self,
+	const gchar     *id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_COMMANDS_H */

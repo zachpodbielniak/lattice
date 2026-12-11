@@ -22,7 +22,11 @@
  * lattice_room_list_model_list_present_groups(); ::groups-changed tells
  * when they or a collapsed group's sums change.  Filters (a kind, a space, search text that
  * matches the name, alias or id case-insensitively) narrow what is
- * shown.  Each change is reported with one exact items-changed (see
+ * shown.  Smart folders (lattice_room_list_model_set_smart_folders()) are
+ * rows of their own, not rooms: a group above every other
+ * (LATTICE_ROOM_GROUP_SMART_FOLDERS), in the user's order of folders,
+ * shown with no kind filter but "all" and "unread" (a folder with new
+ * matches) and matched by name when searching.  Each change is reported with one exact items-changed (see
  * lattice-list-diff-private.h): a room whose activity moves it up
  * replaces the span it crossed; a count change in place is (i, 1, 1).
  */
@@ -38,6 +42,7 @@ struct _LatticeRoomListModel
 	GObject            parent_instance;
 
 	GHashTable        *rooms;   /* room id -> LatticeRoomListItem */
+	GPtrArray         *folders; /* LatticeRoomListItem: the smart folders' rows, in order */
 	GPtrArray         *items;   /* what the GListModel shows */
 	GHashTable        *dirty;
 	gchar             *filter_text; /* case-folded */
@@ -139,6 +144,7 @@ lattice_room_list_model_finalize(
 
 	self = LATTICE_ROOM_LIST_MODEL(object);
 	g_hash_table_unref(self->rooms);
+	g_ptr_array_unref(self->folders);
 	g_ptr_array_unref(self->items);
 	g_hash_table_unref(self->dirty);
 	g_free(self->filter_text);
@@ -175,6 +181,7 @@ lattice_room_list_model_init(
 	LatticeRoomListModel *self
 ){
 	self->rooms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->folders = g_ptr_array_new_with_free_func(g_object_unref);
 	self->items = g_ptr_array_new_with_free_func(g_object_unref);
 	self->dirty = g_hash_table_new(g_direct_hash, g_direct_equal);
 	self->filter = LATTICE_ROOM_FILTER_ALL;
@@ -218,6 +225,8 @@ group_of(
 	gint best_index = G_MAXINT;
 	guint i;
 
+	if (flags & LATTICE_ROOM_FLAGS_SMART_FOLDER)
+		return LATTICE_ROOM_GROUP_SMART_FOLDERS;
 	if (flags & LATTICE_ROOM_FLAGS_INVITE)
 		return LATTICE_ROOM_GROUP_INVITES;
 	for (i = 0; tags != NULL && tags[i] != NULL; i++)
@@ -225,6 +234,7 @@ group_of(
 		gint at;
 
 		if (lattice_room_group_kind_for_id(tags[i]) == LATTICE_ROOM_GROUP_KIND_ROOMS ||
+		    lattice_room_group_kind_for_id(tags[i]) == LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS ||
 		    strcmp(tags[i], LATTICE_ROOM_GROUP_PEOPLE) == 0 || !lattice_room_group_id_is_valid(tags[i]))
 			continue;
 		at = index_of_group(self, tags[i]);
@@ -255,7 +265,8 @@ compare_strings(
 /*
  * update_groups:
  *
- * The groups the list draws, in order: invitations, the user's order,
+ * The groups the list draws, in order: the smart folders, invitations,
+ * the user's order,
  * and, before Rooms, the u.* tags rooms carry that the order lacks (a
  * group made on another device before its order arrived), by name.
  * Returns whether they changed.
@@ -290,6 +301,7 @@ update_groups(
 			}
 	}
 	g_ptr_array_sort(extra, compare_strings);
+	g_ptr_array_add(next, g_strdup(LATTICE_ROOM_GROUP_SMART_FOLDERS));
 	g_ptr_array_add(next, g_strdup(LATTICE_ROOM_GROUP_INVITES));
 	for (i = 0; self->order[i] != NULL; i++)
 	{
@@ -336,6 +348,18 @@ compare_rooms(
 	gb = index_of_group(self, group_of(self, b));
 	if (ga != gb)
 		return (ga < gb) ? -1 : 1;
+	/* smart folders keep the user's order */
+	if ((lattice_room_list_item_get_flags(a) & LATTICE_ROOM_FLAGS_SMART_FOLDER) &&
+	    (lattice_room_list_item_get_flags(b) & LATTICE_ROOM_FLAGS_SMART_FOLDER))
+	{
+		guint ia = 0;
+		guint ib = 0;
+
+		g_ptr_array_find(self->folders, a, &ia);
+		g_ptr_array_find(self->folders, b, &ib);
+		if (ia != ib)
+			return (ia < ib) ? -1 : 1;
+	}
 	ta = lattice_room_list_item_get_last_activity(a);
 	tb = lattice_room_list_item_get_last_activity(b);
 	if (ta != tb)
@@ -393,6 +417,16 @@ matches(
 	LatticeRoomFlags flags;
 
 	flags = lattice_room_list_item_get_flags(item);
+	/* a smart folder: every room's, so no space narrows it; only "all",
+	 * or "unread" while it has new matches, and searching by its name */
+	if (flags & LATTICE_ROOM_FLAGS_SMART_FOLDER)
+	{
+		if (self->filter != LATTICE_ROOM_FILTER_ALL &&
+		    !(self->filter == LATTICE_ROOM_FILTER_UNREAD && lattice_room_list_item_get_unread_count(item) > 0))
+			return FALSE;
+		return self->filter_text == NULL ||
+		       strstr(lattice_room_list_item_get_search_key(item), self->filter_text) != NULL;
+	}
 	switch (self->filter)
 	{
 	case LATTICE_ROOM_FILTER_SPACES:
@@ -441,6 +475,7 @@ rebuild(
 	GHashTableIter it;
 	gpointer value;
 	gboolean groups_changed;
+	gboolean rooms_done;
 	gboolean folding;
 	GString *signature;
 	guint i;
@@ -451,11 +486,20 @@ rebuild(
 	g_hash_table_remove_all(self->summaries);
 	next = g_ptr_array_new_with_free_func(g_object_unref);
 	g_hash_table_iter_init(&it, self->rooms);
-	while (g_hash_table_iter_next(&it, NULL, &value))
+	rooms_done = FALSE;
+	for (i = 0; ; )
 	{
 		const gchar *group;
 		guint *sums;
 
+		/* every room, then every smart folder */
+		if (rooms_done || !g_hash_table_iter_next(&it, NULL, &value))
+		{
+			rooms_done = TRUE;
+			if (i >= self->folders->len)
+				break;
+			value = g_ptr_array_index(self->folders, i++);
+		}
 		if (!matches(self, value))
 			continue;
 		group = group_of(self, value);
@@ -597,6 +641,97 @@ lattice_room_list_model_remove_room(
 		return FALSE;
 	rebuild(self);
 	return TRUE;
+}
+
+/**
+ * lattice_room_list_model_set_smart_folders:
+ * @self: a #LatticeRoomListModel
+ * @folders: (element-type LatticeRoomData) (nullable): the smart folders'
+ *   rows, in the user's order: each room id is
+ *   %LATTICE_SMART_FOLDER_ID_PREFIX and the folder's id, with its name and
+ *   unread count (new matches)
+ *
+ * Replaces the smart folders' rows (#LatticeSmartFolders keeps them up to
+ * date in lattice_app_get_rooms()).  They are drawn first, in the group
+ * %LATTICE_ROOM_GROUP_SMART_FOLDERS, which collapses like any other.
+ * Rows whose id lacks the prefix, and duplicates, are skipped; the
+ * rows' flags are %LATTICE_ROOM_FLAGS_SMART_FOLDER only.  Their counts
+ * are not the rooms' (lattice_room_list_model_get_total_unread()).
+ *
+ * |[<!-- language="C" -->
+ * g_autoptr(GPtrArray) rows = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_room_data_free);
+ * LatticeRoomData *row = lattice_room_data_new("folder:photos", "Photos");
+ *
+ * lattice_room_data_set_counts(row, 3, 0);
+ * g_ptr_array_add(rows, row);
+ * lattice_room_list_model_set_smart_folders(rooms, rows);
+ * ]|
+ */
+void
+lattice_room_list_model_set_smart_folders(
+	LatticeRoomListModel *self,
+	GPtrArray            *folders
+){
+	g_autoptr(GPtrArray) next = NULL;
+	gboolean changed;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self));
+	next = g_ptr_array_new_with_free_func(g_object_unref);
+	for (i = 0; folders != NULL && i < folders->len && next->len < 64; i++)
+	{
+		const LatticeRoomData *data = g_ptr_array_index(folders, i);
+		g_autoptr(LatticeRoomData) copy = NULL;
+		LatticeRoomListItem *item = NULL;
+		gboolean seen = FALSE;
+		guint j;
+
+		if (data == NULL || data->room_id == NULL || !g_str_has_prefix(data->room_id, LATTICE_SMART_FOLDER_ID_PREFIX) ||
+		    data->room_id[strlen(LATTICE_SMART_FOLDER_ID_PREFIX)] == '\0')
+			continue;
+		for (j = 0; j < next->len && !seen; j++)
+			seen = strcmp(lattice_room_list_item_get_room_id(g_ptr_array_index(next, j)), data->room_id) == 0;
+		if (seen)
+			continue;
+		/* a row the list shows already is updated in place */
+		copy = lattice_room_data_copy(data);
+		copy->flags = LATTICE_ROOM_FLAGS_SMART_FOLDER;
+		g_clear_pointer(&copy->tags, g_strfreev);
+		g_clear_pointer(&copy->spaces, g_strfreev);
+		for (j = 0; j < self->folders->len && item == NULL; j++)
+			if (strcmp(lattice_room_list_item_get_room_id(g_ptr_array_index(self->folders, j)), data->room_id) == 0)
+				item = g_ptr_array_index(self->folders, j);
+		if (item != NULL)
+		{
+			if (lattice_room_list_item_update(item, copy))
+				g_hash_table_add(self->dirty, item);
+			g_ptr_array_add(next, g_object_ref(item));
+		}
+		else
+			g_ptr_array_add(next, lattice_room_list_item_new_from_data(copy));
+	}
+	changed = next->len != self->folders->len || g_hash_table_size(self->dirty) > 0;
+	for (i = 0; !changed && i < next->len; i++)
+		changed = g_ptr_array_index(next, i) != g_ptr_array_index(self->folders, i);
+	g_ptr_array_unref(self->folders);
+	self->folders = g_steal_pointer(&next);
+	if (changed)
+		rebuild(self);
+}
+
+/**
+ * lattice_room_list_model_get_n_smart_folders:
+ * @self: a #LatticeRoomListModel
+ *
+ * Returns: the smart folders' rows (lattice_room_list_model_set_smart_folders()),
+ *   shown or filtered out
+ */
+guint
+lattice_room_list_model_get_n_smart_folders(
+	LatticeRoomListModel *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), 0);
+	return self->folders->len;
 }
 
 /**
@@ -1008,7 +1143,8 @@ lattice_room_list_model_get_group_order(
  *
  * Every group a room can be moved to, in the list's order: the order,
  * and the user's groups rooms carry that it lacks.  Invitations are not
- * one (an invitation is accepted or declined, not moved).
+ * one (an invitation is accepted or declined, not moved), nor are the
+ * smart folders (they hold no rooms).
  *
  * Returns: (transfer full): a #GListModel of #LatticeRoomGroup
  */
@@ -1026,7 +1162,7 @@ lattice_room_list_model_list_groups(
 		const gchar *id = g_ptr_array_index(self->groups, i);
 		g_autoptr(LatticeRoomGroup) group = NULL;
 
-		if (strcmp(id, LATTICE_ROOM_GROUP_INVITES) == 0)
+		if (strcmp(id, LATTICE_ROOM_GROUP_INVITES) == 0 || strcmp(id, LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
 			continue;
 		group = lattice_room_group_new(id);
 		g_list_store_append(store, group);
