@@ -272,6 +272,13 @@ lattice_app_can_load_older(
 	const gchar *room_id
 );
 
+gboolean
+lattice_app_retry_decryption(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *event_id
+);
+
 void
 lattice_app_load_older(
 	LatticeApp  *self,

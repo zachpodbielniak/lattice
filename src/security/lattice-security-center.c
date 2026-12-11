@@ -103,6 +103,10 @@ struct _LatticeSecurityCenter
 	gulong                    identity_id;
 	gulong                    request_id;
 	gulong                    account_data_id;
+	gulong                    backup_key_id;   /* MatrixCryptoMachine::backup-key-received */
+	gulong                    lookup_id;       /* MatrixCryptoMachine::backup-lookup-changed */
+	gboolean                  restore_pending; /* a backup key arrived while busy */
+	guint                     restore_idle;    /* the deferred automatic restore */
 	/* dehydrated devices (MSC3814) */
 	LatticeDehydratedState    dehydrated;
 	guint                     rehydrated;
@@ -147,6 +151,7 @@ enum
 	SIGNAL_VERIFICATION_REQUESTED,
 	SIGNAL_DEVICES_CHANGED,
 	SIGNAL_IDENTITY_CHANGED,
+	SIGNAL_BACKUP_LOOKUP_CHANGED,
 	N_SIGNALS
 };
 
@@ -328,6 +333,8 @@ set_status(
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATUS_TEXT]);
 }
 
+static gboolean auto_restore_idle(gpointer user_data);
+
 static void
 set_busy(
 	LatticeSecurityCenter *self,
@@ -337,6 +344,8 @@ set_busy(
 		return;
 	self->busy = busy;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BUSY]);
+	if (!busy && self->restore_pending && self->restore_idle == 0)
+		self->restore_idle = g_idle_add(auto_restore_idle, self);
 }
 
 /* A failure as one line the user reads: no secrets, bounded. */
@@ -629,6 +638,22 @@ lattice_security_center_class_init(
 	signals[SIGNAL_IDENTITY_CHANGED] = g_signal_new("identity-changed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                                0, NULL, NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING,
 	                                                G_TYPE_BOOLEAN);
+	/**
+	 * LatticeSecurityCenter::backup-lookup-changed:
+	 * @self: the security center
+	 * @room_id: the room of an undecryptable message
+	 * @session_id: the room key (Megolm session) it needs
+	 *
+	 * The key backup is being asked for the key of an undecryptable
+	 * message, or answered that it does not hold it, or could not be
+	 * asked (matrix-glib's per-session lookup; the row's verification
+	 * detail says which, see docs/e2ee-ux).  A key that was
+	 * found decrypts its messages by itself; this tells the frontends to
+	 * update what "Unable to decrypt" rows say meanwhile.
+	 */
+	signals[SIGNAL_BACKUP_LOOKUP_CHANGED] = g_signal_new("backup-lookup-changed", G_TYPE_FROM_CLASS(klass),
+	                                                     G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 2,
+	                                                     G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -1140,6 +1165,85 @@ on_verification_request(
 	g_signal_emit(self, signals[SIGNAL_VERIFICATION_REQUESTED], 0, session);
 }
 
+/* ── restoring by itself ─────────────────────────────────────────────── */
+
+/* The automatic restore ended: its outcome is already on the status line. */
+static void
+on_auto_restored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!lattice_security_center_finish(LATTICE_SECURITY_CENTER(source), result, &error) &&
+	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+	    !g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT))
+		g_warning("restoring the key backup by itself: %s", error->message);
+}
+
+/* Starts the automatic restore now, or marks it pending while busy. */
+static void
+auto_restore(
+	LatticeSecurityCenter *self
+){
+	LatticeConfig *config = center_config(self);
+
+	if (config != NULL && !lattice_config_get_boolean(config, "security.key_backup_auto_restore"))
+		return;
+	if (self->busy || self->restoring)
+	{
+		self->restore_pending = TRUE;
+		return;
+	}
+	self->restore_pending = FALSE;
+	lattice_security_center_restore_backup_async(self, NULL, self->cancellable, on_auto_restored, NULL);
+}
+
+static gboolean
+auto_restore_idle(
+	gpointer user_data
+){
+	LatticeSecurityCenter *self = user_data;
+
+	self->restore_idle = 0;
+	if (self->restore_pending && self->machine != NULL)
+		auto_restore(self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * on_backup_key_received:
+ *
+ * This device now holds the key backup's key it did not hold: after
+ * verifying with another session (sent over m.secret.send), or unlocked
+ * from secret storage.  Restore the backup, so history from before this
+ * device reads, unless security.key_backup_auto_restore is off.  An
+ * unlock restores by itself: it is busy then, and its restore clears
+ * the pending mark when it succeeds.
+ */
+static void
+on_backup_key_received(
+	MatrixCryptoMachine *machine,
+	gpointer             user_data
+){
+	(void)machine;
+	auto_restore(LATTICE_SECURITY_CENTER(user_data));
+}
+
+/* matrix-glib asks the backup for one missing key: tell the frontends */
+static void
+on_backup_lookup_changed(
+	MatrixCryptoMachine *machine,
+	const gchar         *room_id,
+	const gchar         *session_id,
+	gpointer             user_data
+){
+	(void)machine;
+	g_signal_emit(user_data, signals[SIGNAL_BACKUP_LOOKUP_CHANGED], 0, room_id, session_id);
+}
+
 /* ── bind / unbind ───────────────────────────────────────────────────── */
 
 /*
@@ -1171,6 +1275,8 @@ lattice_security_center_bind_internal(
 	self->devices_id = g_signal_connect(machine, "devices-changed", G_CALLBACK(on_devices_changed), self);
 	self->identity_id = g_signal_connect(machine, "identity-changed", G_CALLBACK(on_identity_changed), self);
 	self->request_id = g_signal_connect(machine, "verification-request", G_CALLBACK(on_verification_request), self);
+	self->backup_key_id = g_signal_connect(machine, "backup-key-received", G_CALLBACK(on_backup_key_received), self);
+	self->lookup_id = g_signal_connect(machine, "backup-lookup-changed", G_CALLBACK(on_backup_lookup_changed), self);
 	self->account_data_id = g_signal_connect(client, "account-data-changed", G_CALLBACK(on_account_data), self);
 	if (center_config(self) != NULL)
 	{
@@ -1228,6 +1334,8 @@ lattice_security_center_unbind_internal(
 ){
 	guint i;
 
+	g_clear_handle_id(&self->restore_idle, g_source_remove);
+	self->restore_pending = FALSE;
 	if (self->cancellable != NULL)
 	{
 		g_cancellable_cancel(self->cancellable);
@@ -1251,6 +1359,8 @@ lattice_security_center_unbind_internal(
 		g_clear_signal_handler(&self->devices_id, self->machine);
 		g_clear_signal_handler(&self->identity_id, self->machine);
 		g_clear_signal_handler(&self->request_id, self->machine);
+		g_clear_signal_handler(&self->backup_key_id, self->machine);
+		g_clear_signal_handler(&self->lookup_id, self->machine);
 		g_clear_object(&self->machine);
 	}
 	if (self->client != NULL)
@@ -2300,6 +2410,28 @@ restore_end(
 	                self->restore_fraction);
 }
 
+/* The search index caught up with the restored keys (or could not). */
+static void
+on_reindexed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+	gint64 rows;
+
+	(void)user_data;
+	rows = matrix_client_reindex_encrypted_history_finish(MATRIX_CLIENT(source), result, &error);
+	if (rows < 0)
+	{
+		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) &&
+		    !g_error_matches(error, MATRIX_ERROR, MATRIX_ERROR_NOT_SUPPORTED))
+			g_warning("search index after the key backup restore: %s", error->message);
+		return;
+	}
+	g_debug("search index: %" G_GINT64_FORMAT " messages indexed after the key backup restore", rows);
+}
+
 static void
 on_restored(
 	GObject      *source,
@@ -2343,7 +2475,13 @@ on_restored(
 	restore_publish(self, FALSE, matrix_backup_restore_progress_get_total(final), count,
 	                matrix_backup_restore_progress_get_failed(final), 1.0);
 	self->restored = count;
+	self->restore_pending = FALSE;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RESTORED_KEYS]);
+	/* the history walk skipped what it could not decrypt: add what the
+	 * restored keys opened to the search index (off the main loop; it
+	 * does nothing unless encrypted messages are indexed) */
+	if (count > 0 && self->client != NULL)
+		matrix_client_reindex_encrypted_history_async(self->client, self->cancellable, on_reindexed, NULL);
 	line = g_strdup_printf(count == 1 ? "Restored %u key from backup%s" : "Restored %u keys from backup%s", count,
 	                       restore_failed_suffix(matrix_backup_restore_progress_get_failed(final), suffix,
 	                                             sizeof(suffix)));

@@ -28,6 +28,8 @@ A query runs in an LQL environment that has liblql's built-in commands and funct
 
 The test suite checks that =read=, =fetch files=, =exec= and =git= fail (=tests/test-query-engine.c=, =/query/sandbox=). The code makes it hard to add a provider by accident: =make layering-check= keeps liblql out of the frontends and out of every public header, so only =src/query/= can register anything.
 
+One source does reach the network: =server_messages= asks your homeserver (=POST /search=) with the words of its =contains()= filter and its room filter. It is off with =search.server: never=; with =ask= (the default) or =always=, quick search only /offers/ "Search the server too", and nothing is sent unless you choose it or write a =server_messages= query. The server learns the words and the rooms; it cannot search encrypted rooms, and lattice drops any encrypted event it returns.
+
 Plugins cannot run queries in this release.
 
 * Limits on every query

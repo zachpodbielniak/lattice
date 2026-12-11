@@ -133,6 +133,7 @@ struct _LatticeMatrixBridge
 	GHashTable           *accepted;        /* "user|device|ed25519" sessions "send anyway" took, or NULL until read */
 	gulong                devices_id;
 	gulong                identity_id;
+	gulong                lookup_id;
 	MatrixSyncProvider   *provider;        /* ref: whose ::synced we follow */
 	gulong                provider_id;     /* notify::sync-provider */
 	gulong                rules_id;        /* push rules changed: counts */
@@ -587,6 +588,56 @@ feed_echo(
  * back-pagination; an event already there is reloaded in place), then
  * its edit and reactions.
  */
+/*
+ * utd_backup_detail:
+ *
+ * What an "Unable to decrypt" row says while its key is missing, from
+ * the key backup's side (matrix-glib asks the backup for the one key by
+ * itself): being looked up, not in the backup, the backup unreachable,
+ * or, with no backup key on this device, how to get one.  NULL leaves
+ * the converter's reason.
+ */
+static const gchar *
+utd_backup_detail(
+	RoomBridge  *rb,
+	MatrixEvent *event
+){
+	MatrixCryptoMachine *machine;
+	MatrixEncryptedEvent *encrypted;
+	const GError *failure;
+
+	if (!MATRIX_IS_ENCRYPTED_EVENT(event))
+		return NULL;
+	encrypted = MATRIX_ENCRYPTED_EVENT(event);
+	if (matrix_encrypted_event_get_decrypted(encrypted) != NULL)
+		return NULL;
+	failure = matrix_encrypted_event_get_decryption_error(encrypted);
+	if (failure == NULL || failure->domain != MATRIX_ERROR ||
+	    (failure->code != MATRIX_ERROR_KEY && failure->code != MATRIX_ERROR_UNKNOWN_MESSAGE_INDEX))
+		return NULL;
+	machine = lattice_account_get_crypto_internal(rb->bridge->account);
+	if (machine == NULL)
+		return NULL;
+	switch (matrix_crypto_machine_get_backup_lookup(machine, matrix_room_get_room_id(rb->room),
+	                                                matrix_encrypted_event_get_session_id(encrypted)))
+	{
+	case MATRIX_BACKUP_LOOKUP_PENDING:
+		return "Looking for the key in your key backup\xe2\x80\xa6";
+	case MATRIX_BACKUP_LOOKUP_NOT_FOUND:
+		return "The key is not in your key backup; it may still come from another of your sessions "
+		       "(Retry decryption asks the backup again)";
+	case MATRIX_BACKUP_LOOKUP_FAILED:
+		return "Your key backup could not be asked for the key; it is asked again when the message is shown again";
+	case MATRIX_BACKUP_LOOKUP_NONE:
+	default:
+		break;
+	}
+	if (!matrix_crypto_machine_has_backup_key(machine))
+		return "The key has not arrived. To read messages from before this session, verify it with another "
+		       "of your sessions or restore your key backup (Security & Privacy)";
+	return NULL;
+}
+
 static void
 feed_event(
 	RoomBridge  *rb,
@@ -619,6 +670,8 @@ feed_event(
 	data = lattice_convert_event(rb->room, event, config_bool(rb->bridge, "ui.show_hidden_events"));
 	if (data == NULL)
 		return;
+	if (utd_backup_detail(rb, event) != NULL)
+		lattice_event_data_set_verification_detail(data, utd_backup_detail(rb, event));
 	txn = lattice_txn_for(rb->bridge, event);
 	if (txn != NULL)
 		lattice_event_data_set_txn_id(data, txn);
@@ -1775,6 +1828,86 @@ on_trust_changed(
  * An identity reset: a warning row in every encrypted room shared with
  * the user (kept across timeline rebuilds), then the shields.
  */
+/*
+ * lattice_matrix_bridge_retry_decryption:
+ *
+ * "Retry decryption" on an undecryptable message: decrypts it again with
+ * the keys held now, and asks the key backup for its key again even if
+ * the backup did not hold it last time.  Returns TRUE when the message
+ * decrypted at once or a lookup was started.
+ */
+gboolean
+lattice_matrix_bridge_retry_decryption(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *event_id
+){
+	MatrixCryptoMachine *machine;
+	MatrixEncryptedEvent *encrypted;
+	RoomBridge *rb;
+	gboolean started;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_MATRIX_BRIDGE(self), FALSE);
+	machine = lattice_account_get_crypto_internal(self->account);
+	rb = (room_id != NULL) ? g_hash_table_lookup(self->room_bridges, room_id) : NULL;
+	if (machine == NULL || rb == NULL || event_id == NULL)
+		return FALSE;
+	encrypted = NULL;
+	for (i = 0; i < rb->mirror->len && encrypted == NULL; i++)
+	{
+		MatrixEvent *event = rb->mirror->pdata[i];
+
+		if (MATRIX_IS_ENCRYPTED_EVENT(event) && g_strcmp0(matrix_event_get_event_id(event), event_id) == 0)
+			encrypted = MATRIX_ENCRYPTED_EVENT(event);
+	}
+	if (encrypted == NULL || matrix_encrypted_event_get_decrypted(encrypted) != NULL)
+		return FALSE;
+	/* 1. the backup first, so the retry below does not ask it twice */
+	started = matrix_crypto_machine_retry_backup_lookup(machine, room_id,
+	                                                   matrix_encrypted_event_get_session_id(encrypted));
+	/* 2. again with the keys held now (the timeline reloads the row) */
+	if (matrix_crypto_machine_decrypt_room_event(machine, encrypted, NULL))
+		return TRUE;
+	feed_event(rb, MATRIX_EVENT(encrypted), FALSE);
+	return started;
+}
+
+/*
+ * on_backup_lookup_changed:
+ *
+ * The key backup is being asked for a missing room key, or answered: the
+ * room's undecryptable rows of that key are reloaded so they say so.
+ * (A key that was found decrypts them by itself through the timeline.)
+ */
+static void
+on_backup_lookup_changed(
+	LatticeSecurityCenter *security,
+	const gchar           *room_id,
+	const gchar           *session_id,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+	RoomBridge *rb;
+	guint i;
+
+	(void)security;
+	if (self->shut_down || room_id == NULL || session_id == NULL)
+		return;
+	rb = g_hash_table_lookup(self->room_bridges, room_id);
+	if (rb == NULL || rb->timeline == NULL)
+		return;
+	for (i = 0; i < rb->mirror->len; i++)
+	{
+		MatrixEvent *event = rb->mirror->pdata[i];
+
+		if (MATRIX_IS_ENCRYPTED_EVENT(event) &&
+		    matrix_encrypted_event_get_decrypted(MATRIX_ENCRYPTED_EVENT(event)) == NULL &&
+		    g_strcmp0(matrix_encrypted_event_get_session_id(MATRIX_ENCRYPTED_EVENT(event)), session_id) == 0)
+			feed_event(rb, event, FALSE);
+	}
+}
+
 static void
 on_identity_changed(
 	LatticeSecurityCenter *security,
@@ -2608,6 +2741,8 @@ lattice_matrix_bridge_new(
 	self->devices_id = g_signal_connect(self->security, "devices-changed", G_CALLBACK(on_trust_changed), self);
 	self->identity_id = g_signal_connect(self->security, "identity-changed", G_CALLBACK(on_identity_changed),
 	                                     self);
+	self->lookup_id = g_signal_connect(self->security, "backup-lookup-changed", G_CALLBACK(on_backup_lookup_changed),
+	                                   self);
 	/* the stored order of the groups first, so rooms sort into it */
 	apply_group_order(self);
 	rooms = matrix_client_get_rooms(client);
@@ -2653,6 +2788,7 @@ lattice_matrix_bridge_shutdown(
 	if (self->security != NULL)
 	{
 		g_clear_signal_handler(&self->devices_id, self->security);
+		g_clear_signal_handler(&self->lookup_id, self->security);
 		g_clear_signal_handler(&self->identity_id, self->security);
 		g_clear_object(&self->security);
 	}

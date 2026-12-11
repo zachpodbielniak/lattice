@@ -227,7 +227,7 @@ Library side done; the frontend presentations remain.
 - [ ] Search: an LQL filter on export (=lattice --export --query=).
 - [ ] Search: a plugin capability to run queries (=query:read=).
 - [X] Search: the query pane in the web frontend (table or SVG chart, history, save, pin, rows open the room at the message) and quick search in its sidebar.
-- [ ] Search: the server's =/search= as a source for rooms this device never synced.
+- [X] Search: the server's =/search= as a source for rooms this device never synced (=server_messages=, =search.server=; 0.43.0).
 - [ ] Search: FTS5 in matrix-glib's event index for very large histories.
 
 - [X] Sliding sync (simplified sliding sync, MSC4186) through matrix-glib's provider selection.

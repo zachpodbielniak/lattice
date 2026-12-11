@@ -1975,6 +1975,9 @@ message_action_choices(
 	LatticeRoom *room = lattice_app_get_room(self->app, room_id);
 	gboolean sent = msg_is_sent(item);
 
+	/* an undecryptable message: try again, and ask the key backup again */
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE)
+		add_action(choices, "Retry decryption", "with the keys held now, and ask your key backup again", "retry-decrypt");
 	if (c != NULL && sent)
 		add_action(choices, "React\xe2\x80\xa6", "add or take back a reaction", "react");
 	if (c != NULL && lattice_chat_controller_can_reply(c, item))
@@ -2367,6 +2370,10 @@ on_message_action(
 		msg_copy(a, text, format == LATTICE_COPY_FORMAT_MARKDOWN ? "Copied as Markdown"
 		                  : format == LATTICE_COPY_FORMAT_ORG ? "Copied as org" : "Copied");
 	}
+	else if (strcmp(value, "retry-decrypt") == 0)
+		say(a->self, lattice_app_retry_decryption(a->self->app, a->room_id, a->event_id)
+		             ? "Retrying: asking your key backup for the key"
+		             : "Nothing to retry: this session holds no key backup key (verify it, or restore the backup)");
 	else if (strcmp(value, "source") == 0)
 	{
 		g_autofree gchar *text = lattice_timeline_item_describe_source(item);
@@ -2602,6 +2609,105 @@ search_candidates(
 	return out;
 }
 
+/* the candidate value that runs the homeserver's search */
+#define SEARCH_SERVER_VALUE "lattice:search-server"
+/* with search.server ask, the server is offered below this many results */
+#define SEARCH_SERVER_OFFER_BELOW (5)
+
+/*
+ * server_words:
+ *
+ * The plain words and "phrases" of a quick search, which is what the
+ * homeserver's search can match: filters (from:, in:, has:, since:) and
+ * exclusions (-word) are left out.  NULL when nothing is left.
+ */
+static gchar *
+server_words(
+	const gchar *input
+){
+	g_auto(GStrv) tokens = NULL;
+	GString *out;
+	guint i;
+
+	if (input == NULL)
+		return NULL;
+	tokens = g_strsplit_set(input, " \t", -1);
+	out = g_string_new(NULL);
+	for (i = 0; tokens[i] != NULL; i++)
+	{
+		const gchar *t = tokens[i];
+
+		if (*t == '\0' || *t == '-' || (strchr(t, ':') != NULL && *t != '"'))
+			continue;
+		for (; *t != '\0'; t++)
+			if (*t != '"')
+				g_string_append_c(out, *t);
+		g_string_append_c(out, ' ');
+	}
+	g_strstrip(out->str);
+	if (out->str[0] == '\0' || strlen(out->str) > 1024)
+	{
+		g_string_free(out, TRUE);
+		return NULL;
+	}
+	return g_string_free(out, FALSE);
+}
+
+/* The LQL that asks the homeserver for @words (in @room_id, or anywhere). */
+static gchar *
+server_query(
+	const gchar *words,
+	const gchar *room_id
+){
+	GString *q = g_string_new("server_messages | filter contains(body, \"");
+	const gchar *p;
+
+	for (p = words; *p != '\0'; p++)
+	{
+		if (*p == '"' || *p == '\\')
+			g_string_append_c(q, '\\');
+		g_string_append_c(q, *p);
+	}
+	g_string_append(q, "\")");
+	if (room_id != NULL)
+		g_string_append_printf(q, " and room_id == \"%s\"", room_id);
+	return g_string_free(q, FALSE);
+}
+
+/*
+ * search_offer_server:
+ *
+ * search.server ask: offers "Search the server too" when this device
+ * found few messages; always: with every search; never: not at all.
+ * Only for quick searches with words in them; never sent by itself (the
+ * words leave this computer only when the row is chosen).
+ */
+static void
+search_offer_server(
+	Search    *search,
+	GPtrArray *candidates,
+	guint      n_rows
+){
+	LatticeConfig *config = lattice_app_get_config(search->commands->app);
+	g_autofree gchar *policy = config != NULL ? lattice_config_get_string(config, "search.server") : NULL;
+	g_autofree gchar *words = NULL;
+	g_autofree gchar *label = NULL;
+
+	/* the offline demo has no server to ask */
+	if (g_strcmp0(policy, "never") == 0 || lattice_query_is_lql(search->input) ||
+	    lattice_app_get_demo(search->commands->app))
+		return;
+	if (g_strcmp0(policy, "always") != 0 && n_rows >= SEARCH_SERVER_OFFER_BELOW)
+		return;
+	words = server_words(search->input);
+	if (words == NULL)
+		return;
+	label = g_strdup_printf("Search the server too: \xe2\x80\x9c%s\xe2\x80\x9d", words);
+	g_ptr_array_add(candidates, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, label,
+	                                                  "sends the words to your homeserver; not encrypted rooms",
+	                                                  SEARCH_SERVER_VALUE));
+}
+
 static void
 search_show(
 	Search    *search,
@@ -2634,7 +2740,12 @@ on_search_done(
 		search_show(search, search_note(lines[0]));
 		return;
 	}
-	search_show(search, search_candidates(answer));
+	{
+		GPtrArray *candidates = search_candidates(answer);
+
+		search_offer_server(search, candidates, lattice_query_result_get_n_rows(answer));
+		search_show(search, candidates);
+	}
 }
 
 /* The debounce passed: search what is typed now. */
@@ -2712,6 +2823,15 @@ on_search_chosen(
 		return;
 	if (app != NULL && typed != NULL && *typed != '\0')
 		lattice_query_engine_add_history(lattice_app_get_query_engine(app), typed);
+	if (candidate != NULL && g_strcmp0(lattice_candidate_get_value(candidate), SEARCH_SERVER_VALUE) == 0)
+	{
+		g_autofree gchar *words = server_words(typed);
+		g_autofree gchar *query = words != NULL ? server_query(words, search->room_id) : NULL;
+
+		if (query != NULL)
+			g_signal_emit(self, signals[SIGNAL_OPEN_QUERY], 0, query);
+		return;
+	}
 	if (candidate != NULL && lattice_candidate_get_kind(candidate) == LATTICE_CANDIDATE_MESSAGE)
 	{
 		g_auto(GStrv) parts = g_strsplit(lattice_candidate_get_value(candidate), "\n", 3);

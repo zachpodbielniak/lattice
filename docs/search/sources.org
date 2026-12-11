@@ -100,9 +100,22 @@ One row per member of every room. Joined and invited members are always known. W
 members | filter room == "Release notes"
 #+end_src
 
+* server_messages
+
+The homeserver's own search (=POST /_matrix/client/v3/search=), for history this device never synced: rooms you joined before this device existed, or history older than what was fetched. It has the columns of =messages=. It needs words: a =contains(body, "...")= (or =text=) filter right after it; the words, and a =room_id == "..."= filter if there is one, are sent to the server. Every other condition is checked again by lattice on what comes back, so the server cannot widen a result.
+
+#+begin_src lql
+server_messages | filter contains(body, "brisket") and room_id == "!abc:example.org" | sort ts desc
+#+end_src
+
+- The words leave this computer, so this source is a choice: =search.server= =never= turns it off (it then refuses); quick search only offers it (see [[file:quick-search.org][quick search]]).
+- The server cannot search encrypted rooms: they never match, and an encrypted event the server sends anyway is dropped.
+- One page of results per account, at most 100 rows; nothing is stored, nothing reaches the index.
+- In the offline demo it returns no rows.
+
 * Fast queries: what the index answers (pushdown)
 
-A filter stage that comes /directly/ after =messages= or =attachments= is split into its =and= parts. Each part the event index can answer becomes part of the index lookup. The rest is checked by LQL on the rows the lookup returns. Both give the same answer, but the first reads only what matches:
+A filter stage that comes /directly/ after =messages= or =attachments= is split into its =and= parts. (Before 0.43.0 no part reached the index at all: LQL 0.24 gave every bare field a one-segment path, which lattice's planner took for =a.b=, so every query read =search.max_rows= rows and filtered them afterwards. The answers were right, only slower; the planner now accepts one-segment paths.) Each part the event index can answer becomes part of the index lookup. The rest is checked by LQL on the rows the lookup returns. Both give the same answer, but the first reads only what matches:
 
 | Filter part                                                          | Answered by the index          |
 |----------------------------------------------------------------------+--------------------------------|
