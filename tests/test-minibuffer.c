@@ -1043,6 +1043,54 @@ test_files_async(void)
 	g_rmdir(dir);
 }
 
+/* A headless LatticeCommands runs only prompt-free commands. */
+static void
+test_headless(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(LatticeCommands) cmds = NULL;
+	g_autoptr(GError) error = NULL;
+	static const gchar *const prompting[] = { "switch-room", "find-file", "save", "pin-message", "message-actions",
+	                                          "execute-command", "search-room", "ai-ask", "no-such-command", "",
+	                                          NULL };
+	guint i;
+
+	lattice_app_activate_demo(app);
+	cmds = lattice_commands_new_headless(app);
+	g_assert_true(lattice_commands_get_headless(cmds));
+	g_assert_nonnull(lattice_commands_get_minibuffer(cmds));
+	/* the allowlist, by name, with or without an argument */
+	g_assert_true(lattice_commands_is_prompt_free("mark-all-read"));
+	g_assert_true(lattice_commands_is_prompt_free("  backfill-room 7"));
+	g_assert_false(lattice_commands_is_prompt_free("mark-all-read-and-more"));
+	g_assert_false(lattice_commands_is_prompt_free(NULL));
+	/* every command that prompts is refused, and nothing opens a prompt */
+	for (i = 0; prompting[i] != NULL; i++)
+	{
+		g_assert_false(lattice_commands_is_prompt_free(prompting[i]));
+		g_assert_false(lattice_commands_run_headless(cmds, prompting[i], &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED);
+		g_assert_nonnull(strstr(error->message, "terminal"));
+		g_clear_error(&error);
+		g_assert_cmpint(lattice_minibuffer_get_state(lattice_commands_get_minibuffer(cmds)), !=, LATTICE_MINIBUFFER_PROMPT);
+	}
+	/* a prompt-free one runs, and does not prompt either */
+	g_assert_true(lattice_commands_run_headless(cmds, "mark-all-read", &error));
+	g_assert_no_error(error);
+	g_assert_cmpint(lattice_minibuffer_get_state(lattice_commands_get_minibuffer(cmds)), !=, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_true(lattice_commands_run_headless(cmds, "next-theme", &error));
+	g_assert_no_error(error);
+	/* an ordinary LatticeCommands is not headless */
+	{
+		g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+		g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_EMACS);
+		g_autoptr(LatticeCommands) other = lattice_commands_new(app, mb, map);
+
+		g_assert_false(lattice_commands_get_headless(other));
+	}
+}
+
 int
 main(
 	int    argc,
@@ -1061,5 +1109,6 @@ main(
 	g_test_add_func("/commands/pinned-messages", test_pinned_messages);
 	g_test_add_func("/commands/message-actions", test_message_actions);
 	g_test_add_func("/commands/search-waits", test_search_waits);
+	g_test_add_func("/commands/headless", test_headless);
 	return g_test_run();
 }

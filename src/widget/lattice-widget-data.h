@@ -378,6 +378,13 @@ lattice_widget_data_render_text(
 	guint              height
 );
 
+gchar *
+lattice_widget_data_render_svg(
+	LatticeWidgetData *self,
+	guint              width,
+	guint              height
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_WIDGET_DATA_H */

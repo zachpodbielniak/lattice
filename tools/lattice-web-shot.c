@@ -10,7 +10,9 @@
  *
  * The URL comes from $LATTICE_WEB_SHOT_URL rather than the command line,
  * because the login link carries the web frontend's access token and
- * argv is visible to every user in /proc.
+ * argv is visible to every user in /proc.  $LATTICE_WEB_SHOT_NEXT (a
+ * path on the same server, "/?pane=dashboard") is loaded after it, with
+ * the session the login made, and that page is the one captured.
  *
  * It opens a window, so it must only ever run on a private display: the
  * Makefile always starts it through tools/lattice-headless.sh.
@@ -59,7 +61,9 @@ url_is_local(
 }
 
 static const gchar description[] =
-	"The page to load is read from $LATTICE_WEB_SHOT_URL (it may hold a token).\n"
+	"The page to load is read from $LATTICE_WEB_SHOT_URL (it may hold a token);\n"
+	"$LATTICE_WEB_SHOT_NEXT, a path on the same server (\"/?pane=dashboard\"),\n"
+	"is loaded after it and captured instead.\n"
 	"\n"
 	"Examples (always on a private display):\n"
 	"  LATTICE_WEB_SHOT_URL='http://NAME.localhost:8765/login?token=...' \\\n"
@@ -74,10 +78,21 @@ static const gchar license_text[] =
 
 typedef struct
 {
-	GMainLoop *loop;
-	gint       status;
-	gboolean   shot;
+	GMainLoop   *loop;
+	gint         status;
+	gboolean     shot;
+	const gchar *next;   /* a path to load once signed in, or NULL */
+	gchar       *origin; /* "http://host:port" of the first URL */
 } WebShot;
+
+/* Whether @path is a path on the same server: "/" then no second "/" or scheme. */
+static gboolean
+path_is_local(
+	const gchar *path
+){
+	return path != NULL && path[0] == '/' && path[1] != '/' && strstr(path, "://") == NULL &&
+	       strchr(path, '\\') == NULL;
+}
 
 /* The snapshot arrived: write it and stop. */
 static void
@@ -130,6 +145,15 @@ on_load_changed(
 	uri = webkit_web_view_get_uri(view);
 	if (uri != NULL && strstr(uri, "/login") != NULL)
 		return;
+	/* signed in: the page asked for, then that one is captured */
+	if (state->next != NULL)
+	{
+		g_autofree gchar *target = g_strconcat(state->origin, state->next, NULL);
+
+		state->next = NULL;
+		webkit_web_view_load_uri(view, target);
+		return;
+	}
 	state->shot = TRUE;
 	g_timeout_add(WEB_SHOT_SETTLE_MS, take_shot, view);
 }
@@ -187,6 +211,19 @@ main(
 	state.loop = g_main_loop_new(NULL, FALSE);
 	state.status = EXIT_FAILURE;
 	state.shot = FALSE;
+	state.next = g_getenv("LATTICE_WEB_SHOT_NEXT");
+	if (state.next != NULL && *state.next == '\0')
+		state.next = NULL;
+	if (state.next != NULL && !path_is_local(state.next))
+	{
+		g_printerr("lattice-web-shot: $LATTICE_WEB_SHOT_NEXT must be a path on the same server\n");
+		return EXIT_FAILURE;
+	}
+	{
+		g_autoptr(GUri) parsed = g_uri_parse(url, G_URI_FLAGS_NONE, NULL);
+
+		state.origin = g_strdup_printf("http://%s:%d", g_uri_get_host(parsed), g_uri_get_port(parsed));
+	}
 	g_object_set_data(G_OBJECT(view), "web-shot-state", &state);
 	g_signal_connect(view, "load-changed", G_CALLBACK(on_load_changed), &state);
 
@@ -200,5 +237,6 @@ main(
 
 	gtk_window_destroy(GTK_WINDOW(window));
 	g_main_loop_unref(state.loop);
+	g_free(state.origin);
 	return state.status;
 }

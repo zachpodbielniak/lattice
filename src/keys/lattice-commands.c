@@ -70,6 +70,7 @@ struct _LatticeCommands
 	GHashTable        *commands;     /* name -> Command* */
 	gchar             *room_id;
 	gpointer           search;       /* the open search prompt's Search, or NULL (not owned) */
+	gboolean           headless;     /* lattice_commands_new_headless(): nobody answers a prompt */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeCommands, lattice_commands, G_TYPE_OBJECT)
@@ -3062,6 +3063,132 @@ lattice_commands_new(
 	                          cmd_backfill_room, NULL, NULL);
 	lattice_commands_register_ai_internal(self);
 	return self;
+}
+
+/*
+ * The commands a headless LatticeCommands runs: each one does its work
+ * from its argument and the open room alone, never through a minibuffer
+ * prompt, a file chooser or anything else a person must answer.  A new
+ * entry must stay that way (test-commands /commands/headless).
+ */
+static const gchar *const headless_commands[] = {
+	"next-theme",
+	"mark-all-read",
+	"reindex-room",
+	"backfill-room",
+	"keyboard-quit",
+	"query",
+	NULL
+};
+
+/**
+ * lattice_commands_new_headless:
+ * @app: (nullable): the app the commands act on
+ *
+ * Commands for a frontend that has no minibuffer to show (the web
+ * frontend, a widget's action): the same registry as
+ * lattice_commands_new(), with a minibuffer and keymap of its own that
+ * nobody draws.  lattice_commands_run_headless() runs only the commands
+ * that never prompt (lattice_commands_is_prompt_free()); what a command
+ * says is left in lattice_minibuffer_get_message() of
+ * lattice_commands_get_minibuffer().  Toolkit-free.
+ *
+ * |[<!-- language="C" -->
+ * g_autoptr(LatticeCommands) commands = lattice_commands_new_headless (app);
+ * g_autoptr(GError) error = NULL;
+ *
+ * if (!lattice_commands_run_headless (commands, "mark-all-read", &error))
+ *   g_print ("%s\n", error->message);
+ * ]|
+ *
+ * Returns: (transfer full): the commands
+ */
+LatticeCommands *
+lattice_commands_new_headless(
+	LatticeApp *app
+){
+	g_autoptr(LatticeMinibuffer) minibuffer = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) keymap = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_EMACS);
+	LatticeCommands *self;
+
+	self = lattice_commands_new(app, minibuffer, keymap);
+	self->headless = TRUE;
+	return self;
+}
+
+/**
+ * lattice_commands_get_headless:
+ * @self: a #LatticeCommands
+ *
+ * Returns: whether @self came from lattice_commands_new_headless()
+ */
+gboolean
+lattice_commands_get_headless(
+	LatticeCommands *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	return self->headless;
+}
+
+/**
+ * lattice_commands_is_prompt_free:
+ * @line: a command line ("name" or "name argument")
+ *
+ * Whether the command @line names does its work without asking anything
+ * (no minibuffer prompt, no file chooser): the allowlist a headless
+ * frontend may run.  Plugin commands and every command that prompts are
+ * not on it.
+ *
+ * Returns: %TRUE for a prompt-free built-in command
+ */
+gboolean
+lattice_commands_is_prompt_free(
+	const gchar *line
+){
+	g_autofree gchar *name = NULL;
+	const gchar *space;
+
+	if (line == NULL)
+		return FALSE;
+	while (*line == ' ')
+		line++;
+	space = strchr(line, ' ');
+	name = space != NULL ? g_strndup(line, (gsize)(space - line)) : g_strdup(line);
+	return g_strv_contains(headless_commands, name);
+}
+
+/**
+ * lattice_commands_run_headless:
+ * @self: commands from lattice_commands_new_headless()
+ * @line: "name" or "name argument"
+ * @error: return location for a #GError
+ *
+ * Runs @line when it is prompt-free (lattice_commands_is_prompt_free())
+ * and registered.  A command that would prompt is refused with
+ * %LATTICE_ERROR_NOT_SUPPORTED, the message saying to open it in the
+ * desktop or terminal app; nothing runs then.
+ *
+ * Returns: %TRUE if the command ran
+ */
+gboolean
+lattice_commands_run_headless(
+	LatticeCommands  *self,
+	const gchar      *line,
+	GError          **error
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	if (line == NULL || !g_utf8_validate(line, -1, NULL) || !lattice_commands_is_prompt_free(line))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                    "That command asks questions: open this in the desktop (GTK) or terminal app");
+		return FALSE;
+	}
+	if (!lattice_commands_run(self, line))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "That command is not available here");
+		return FALSE;
+	}
+	return TRUE;
 }
 
 /**

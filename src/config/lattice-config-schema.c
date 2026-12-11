@@ -482,6 +482,8 @@ static const LatticeConfigOption schema[] = {
 	  "TCP port of the web frontend. 0 lets the system choose a free port (the address is printed at start)." },
 	{ "web.max_request_kb", I, NF, "64", NULL, 4, 1024, NULL,
 	  "Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read." },
+	{ "web.max_upload_mb", I, NF, "100", NULL, 1, 1024, NULL,
+	  "The largest attachment the browser may upload (POST /upload), in MiB; the homeserver's own limit (m.upload.size) applies first when it is smaller. Only /upload takes a body larger than web.max_request_kb." },
 	{ "web.session_hours", I, NF, "12", NULL, 1, 720, NULL,
 	  "How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits." },
 };

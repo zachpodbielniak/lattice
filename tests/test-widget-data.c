@@ -336,6 +336,92 @@ assert_box(
 		g_assert_cmpuint(g_utf8_strlen(lines[i], -1), ==, width);
 }
 
+/*
+ * svg_has_no_live_markup:
+ *
+ * Whether @svg holds no element but the chart's own and no attribute
+ * that could run anything: the hostile corpus must arrive as text.
+ */
+static void
+assert_svg_inert(
+	const gchar *svg
+){
+	static const gchar *const tags[] = { "svg", "rect", "title", "text", "line", "polyline", "circle", NULL };
+	const gchar *p;
+
+	g_assert_nonnull(svg);
+	g_assert_true(g_str_has_prefix(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\""));
+	g_assert_true(g_str_has_suffix(svg, "</svg>"));
+	/* escaped text holds no < or >, so every < opens one of our tags,
+	 * and inside a tag there is no event handler, link or style */
+	for (p = strchr(svg, '<'); p != NULL; p = strchr(p + 1, '<'))
+	{
+		const gchar *end = strchr(p, '>');
+		const gchar *name = p + 1 + (p[1] == '/' ? 1 : 0);
+		g_autofree gchar *tag = NULL;
+		gsize len = strcspn(name, " />");
+		guint i;
+		gboolean known = FALSE;
+
+		g_assert_nonnull(end);
+		tag = g_strndup(p, (gsize)(end - p));
+		for (i = 0; tags[i] != NULL; i++)
+			known = known || (strlen(tags[i]) == len && strncmp(name, tags[i], len) == 0);
+		if (!known || strstr(tag, " on") != NULL || strstr(tag, "href") != NULL || strstr(tag, "style") != NULL ||
+		    strstr(tag, "javascript") != NULL)
+			g_error("SVG holds a live tag %s in %s", tag, svg);
+	}
+}
+
+/* The SVG chart: classes for colour, escaped labels, numbers only in attributes. */
+static void
+test_render_svg(void)
+{
+	static const gchar *const hostile[] = {
+		"<script>alert(1)</script>", "\"><img src=x onerror=alert(1)>", "' onload='alert(1)",
+		"</text><foreignObject><iframe src=javascript:alert(1)>", "a&b<c>d", NULL };
+	const gchar *labels[] = { NULL, NULL, NULL, NULL, NULL, NULL };
+	const gdouble values[] = { 3.0, -2.0, 1.0 / 0.0, 0.0 / 0.0, 7.5 };
+	static const gchar *const kinds[] = { "bar", "hbar", "line", "pie", NULL };
+	guint i;
+	guint k;
+
+	for (i = 0; hostile[i] != NULL; i++)
+		labels[i] = hostile[i];
+	for (k = 0; kinds[k] != NULL; k++)
+	{
+		g_autoptr(LatticeWidgetData) chart = lattice_widget_data_new_chart(kinds[k], labels);
+		g_autofree gchar *svg = NULL;
+
+		g_assert_true(lattice_widget_data_add_series(chart, "<b onmouseover=x>series</b>", values, 5));
+		g_assert_true(lattice_widget_data_add_series(chart, "two", values, 5));
+		svg = lattice_widget_data_render_svg(chart, 480, 200);
+		assert_svg_inert(svg);
+		/* the labels are there, escaped */
+		g_assert_nonnull(strstr(svg, "&lt;script&gt;"));
+		g_assert_nonnull(strstr(svg, "a&amp;b&lt;c&gt;d"));
+		g_assert_nonnull(strstr(svg, "class=\"series-1\""));
+		/* a non-finite value is drawn, as 0 */
+		g_assert_null(strstr(svg, "nan"));
+		g_assert_null(strstr(svg, "=\"inf"));
+	}
+	/* progress, an empty chart, and data that is not a chart */
+	{
+		g_autoptr(LatticeWidgetData) progress = lattice_widget_data_new_progress(2.0, "<script>");
+		g_autoptr(LatticeWidgetData) empty = lattice_widget_data_new_chart("bar", NULL);
+		g_autoptr(LatticeWidgetData) text = lattice_widget_data_new_text("<script>");
+		g_autofree gchar *a = lattice_widget_data_render_svg(progress, 10, 10);
+		g_autofree gchar *b = lattice_widget_data_render_svg(empty, 300, 100);
+		g_autofree gchar *c = lattice_widget_data_render_svg(text, 300, 100);
+
+		assert_svg_inert(a);
+		g_assert_nonnull(strstr(a, "aria-label=\"100 percent\""));
+		assert_svg_inert(b);
+		g_assert_nonnull(strstr(b, "no data"));
+		g_assert_null(c);
+	}
+}
+
 static void
 test_render_text(void)
 {
@@ -587,5 +673,6 @@ main(
 	g_test_add_func("/widget/data/from-query", test_from_query);
 	g_test_add_func("/widget/type/fields", test_type_and_fields);
 	g_test_add_func("/widget/relative-label", test_relative_label);
+	g_test_add_func("/widget/data/render-svg", test_render_svg);
 	return g_test_run();
 }
