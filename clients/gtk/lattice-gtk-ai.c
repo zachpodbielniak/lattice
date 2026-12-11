@@ -931,6 +931,61 @@ smoke_describe_start(
 	g_timeout_add(800, smoke_describe_click, self);
 }
 
+/* the AdwComboRow of option @key under @widget, or NULL */
+static GtkWidget *
+find_option_row(
+	GtkWidget   *widget,
+	const gchar *key
+){
+	GtkWidget *child;
+	const LatticeConfigOption *opt = g_object_get_data(G_OBJECT(widget), "lattice-option");
+
+	if (ADW_IS_COMBO_ROW(widget) && opt != NULL && g_strcmp0(opt->key, key) == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = find_option_row(child, key);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+/* gui-smoke: what an AI drop-down offers, once the provider answered */
+static void
+smoke_print_row(
+	GtkWidget   *prefs,
+	const gchar *key
+){
+	/* an AdwDialog never shown has no widget children of its own: its child is the root */
+	GtkWidget *root = ADW_IS_DIALOG(prefs) && adw_dialog_get_child(ADW_DIALOG(prefs)) != NULL
+	                  ? adw_dialog_get_child(ADW_DIALOG(prefs)) : prefs;
+	GtkWidget *row = find_option_row(root, key);
+	GListModel *model = row != NULL ? adw_combo_row_get_model(ADW_COMBO_ROW(row)) : NULL;
+	g_autoptr(GString) items = g_string_new(NULL);
+	guint i;
+
+	for (i = 0; model != NULL && i < g_list_model_get_n_items(model); i++)
+		g_string_append_printf(items, "%s%s", i > 0 ? ", " : "",
+		                       gtk_string_list_get_string(GTK_STRING_LIST(model), i));
+	g_print("gui-smoke: AI drop-down %s: %u (%s)\n", key, model != NULL ? g_list_model_get_n_items(model) : 0,
+	        items->str);
+}
+
+static gboolean
+smoke_prefs_report(
+	gpointer data
+){
+	GtkWidget *prefs = data;
+
+	smoke_print_row(prefs, "ai.unencrypted.provider");
+	smoke_print_row(prefs, "ai.unencrypted.model");
+	smoke_print_row(prefs, "ai.unencrypted.effort");
+	g_object_unref(prefs);
+	return G_SOURCE_REMOVE;
+}
+
 /* gui-smoke: what the pane shows a moment after the request, then quit */
 static gboolean
 smoke_pane_report(
@@ -960,12 +1015,26 @@ lattice_gtk_ai_smoke(
 	g_autofree gchar *first = NULL;
 	g_autofree gchar *second = NULL;
 
-	/* the dialog's size (it is never shown here) */
+	/* the dialog's size (it is never shown here); its drop-downs fill meanwhile */
 	prefs = lattice_gtk_prefs_new(self, "ai");
 	g_print("gui-smoke: preferences %d x %d\n", adw_dialog_get_content_width(prefs),
 	        adw_dialog_get_content_height(prefs));
 	g_object_ref_sink(prefs);
-	g_object_unref(prefs);
+	/* smoke only: wait (at most 3 s) for the provider list to arrive */
+	{
+		GtkWidget *root = adw_dialog_get_child(prefs) != NULL ? adw_dialog_get_child(prefs) : GTK_WIDGET(prefs);
+		GtkWidget *row = find_option_row(root, "ai.unencrypted.provider");
+		gint64 until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+
+		while (row != NULL && g_list_model_get_n_items(adw_combo_row_get_model(ADW_COMBO_ROW(row))) < 2 &&
+		       g_get_monotonic_time() < until)
+			g_main_context_iteration(NULL, FALSE);
+		/* and a moment for the model list (a local server) */
+		until = g_get_monotonic_time() + G_USEC_PER_SEC / 2;
+		while (g_get_monotonic_time() < until)
+			g_main_context_iteration(NULL, FALSE);
+	}
+	smoke_prefs_report(prefs);
 
 	/* encrypted rooms, a remote model: two steps */
 	lattice_config_set_boolean(config, "ai.enabled", TRUE, NULL);
