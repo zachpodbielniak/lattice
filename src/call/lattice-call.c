@@ -37,6 +37,10 @@
 #include "call/lattice-call-private.h"
 #include "bridge/lattice-event-convert-private.h"
 
+#ifdef LATTICE_HAVE_CALLS
+#include <gst/gst.h>
+#endif
+
 #include <string.h>
 
 /* The one joined call in this process (a weak pointer), or NULL. */
@@ -101,10 +105,21 @@ enum
 	PROP_MICROPHONE_MUTED,
 	PROP_CAMERA_ENABLED,
 	PROP_SCREEN_SHARING,
+	PROP_RECORDING,
 	N_PROPS
 };
 
 static GParamSpec *props[N_PROPS];
+
+enum
+{
+	SIGNAL_RECORDING_FINISHED,
+	N_CALL_SIGNALS
+};
+
+static guint call_signals[N_CALL_SIGNALS];
+
+static void recording_drop(LatticeCall *self);
 
 static void
 lattice_call_dispose(
@@ -113,6 +128,8 @@ lattice_call_dispose(
 	LatticeCall *self;
 
 	self = LATTICE_CALL(object);
+	/* before the shutdown, which would stop it the waiting way */
+	recording_drop(self);
 	lattice_call_shutdown_internal(self);
 	g_clear_object(&self->participants);
 	g_clear_object(&self->microphones);
@@ -162,6 +179,7 @@ lattice_call_get_property(
 	case PROP_MICROPHONE_MUTED: g_value_set_boolean(value, self->mic_muted); break;
 	case PROP_CAMERA_ENABLED:   g_value_set_boolean(value, self->camera_enabled); break;
 	case PROP_SCREEN_SHARING:   g_value_set_boolean(value, self->screen_sharing); break;
+	case PROP_RECORDING:        g_value_set_boolean(value, self->recorder != NULL); break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
 	}
@@ -280,7 +298,31 @@ lattice_call_class_init(
 	 * (lattice_call_set_screen_share_enabled_async()).
 	 */
 	props[PROP_SCREEN_SHARING] = g_param_spec_boolean("screen-sharing", NULL, NULL, FALSE, ro);
+	/**
+	 * LatticeCall:recording:
+	 *
+	 * Whether this session is recording the call's audio for AI call
+	 * notes (lattice_call_start_recording_async()).  Frontends show it
+	 * plainly while it is %TRUE.
+	 */
+	props[PROP_RECORDING] = g_param_spec_boolean("recording", NULL, NULL, FALSE, ro);
 	g_object_class_install_properties(object_class, N_PROPS, props);
+
+	/**
+	 * LatticeCall::recording-finished:
+	 * @self: the call
+	 * @path: (nullable): the finished recording (a WAV file in a private
+	 *   directory), or %NULL when it failed
+	 * @message: (nullable): why it failed, or %NULL
+	 *
+	 * A recording ended: stopped, the call left, or the length limit
+	 * (ai.transcribe.max_minutes) reached.  A handler that keeps the file
+	 * takes its directory with lattice_call_take_recording_dir(); one
+	 * nobody takes is wiped once the signal returns.
+	 */
+	call_signals[SIGNAL_RECORDING_FINISHED] = g_signal_new("recording-finished", G_TYPE_FROM_CLASS(klass),
+	                                                       G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 2,
+	                                                       G_TYPE_STRING, G_TYPE_STRING);
 }
 
 static void
@@ -360,6 +402,9 @@ lattice_call_set_state_internal(
 	}
 	if (was_joined != state_is_joined(state))
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_JOINED]);
+	/* a recording never outlives the call */
+	if (!state_is_joined(state) && self->recorder != NULL)
+		lattice_call_stop_recording(self);
 	g_object_thaw_notify(G_OBJECT(self));
 }
 
@@ -466,6 +511,11 @@ lattice_call_set_mic_internal(
 	if (self->mic_muted == muted)
 		return;
 	self->mic_muted = muted;
+#ifdef LATTICE_HAVE_CALLS
+	/* what is muted in the call is not recorded either */
+	if (self->recorder != NULL)
+		lattice_call_recorder_set_mic_muted(self->recorder, muted);
+#endif
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_MICROPHONE_MUTED]);
 }
 
@@ -511,6 +561,8 @@ lattice_call_shutdown_internal(
 	LatticeCall *self
 ){
 	lattice_call_stop_ringing_internal(self);
+	if (self->recorder != NULL)
+		lattice_call_stop_recording(self);
 	if (self->rtc != NULL)
 	{
 		lattice_call_rtc_free(self->rtc);
@@ -869,7 +921,9 @@ lattice_call_dup_summary(
 	names = names_phrase(self, TRUE);
 	others = (*names != '\0') ? 1 : 0;
 	if (state_is_joined(self->state))
-		return others > 0 ? g_strdup_printf("In the call with %s", names) : g_strdup("In the call, waiting for others");
+		return g_strdup_printf("%s%s%s", self->recorder != NULL ? "\xe2\x97\x8f Recording \xc2\xb7 " : "",
+		                       others > 0 ? "In the call with " : "In the call, waiting for others",
+		                       others > 0 ? names : "");
 	if (self->ongoing && others > 0)
 	{
 		guint n = g_list_model_get_n_items(G_LIST_MODEL(self->participants));
@@ -915,8 +969,9 @@ lattice_call_dup_status_line(
 		g_free(g_string_free(out, TRUE));
 		return lattice_call_dup_summary(self);
 	}
-	g_string_append_printf(out, " (%s, %s):", self->intent == LATTICE_CALL_INTENT_VIDEO ? "video" : "voice",
-	                       self->encrypted ? "encrypted" : "NOT encrypted");
+	g_string_append_printf(out, " (%s, %s%s):", self->intent == LATTICE_CALL_INTENT_VIDEO ? "video" : "voice",
+	                       self->encrypted ? "encrypted" : "NOT encrypted",
+	                       self->recorder != NULL ? ", RECORDING for AI notes" : "");
 	n = g_list_model_get_n_items(G_LIST_MODEL(self->participants));
 	for (i = 0; i < n; i++)
 	{
@@ -963,6 +1018,282 @@ sync_local_tile(
 	                                            self->mic_muted, !self->camera_enabled,
 	                                            lattice_call_participant_get_encrypted(local));
 	lattice_call_participant_set_screen_share_internal(local, self->screen_sharing);
+}
+
+/* ── recording, for AI call notes ────────────────────────────────────── */
+
+/* the file inside the recording's private directory */
+#define RECORDING_FILE "call.wav"
+
+/* dispose: no waiting for the file; the directory is wiped */
+static void
+recording_drop(
+	LatticeCall *self
+){
+	g_clear_handle_id(&self->record_limit_id, g_source_remove);
+#ifdef LATTICE_HAVE_CALLS
+	if (self->rtc != NULL)
+		lattice_call_rtc_set_recorder(self->rtc, NULL);
+	g_clear_pointer(&self->recorder, lattice_call_recorder_unref);
+#endif
+	if (self->record_dir != NULL)
+	{
+		lattice_file_wipe_dir_async(self->record_dir, NULL, NULL, NULL);
+		g_clear_pointer(&self->record_dir, g_free);
+	}
+}
+
+#ifdef LATTICE_HAVE_CALLS
+static void
+make_record_dir_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+	gchar *dir = lattice_file_make_private_dir("lattice-call", &error);
+
+	(void)source;
+	(void)task_data;
+	(void)cancellable;
+	if (dir == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, dir, g_free);
+}
+
+static gboolean
+on_record_limit(
+	gpointer data
+){
+	LatticeCall *self = data;
+
+	self->record_limit_id = 0;
+	g_message("call: recording stopped at ai.transcribe.max_minutes");
+	lattice_call_stop_recording(self);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_record_dir_made(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	GTask *task = data;
+	LatticeCall *self = LATTICE_CALL(source);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_task_propagate_pointer(G_TASK(result), &error);
+	g_autofree gchar *path = NULL;
+	GstElement *microphone = NULL;
+	LatticeCallRecorder *recorder;
+	gint64 minutes;
+
+	if (dir == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	/* the call may have ended, or another recording started, meanwhile */
+	if (!lattice_call_get_joined(self) || self->recorder != NULL || self->record_stopping ||
+	    g_task_return_error_if_cancelled(task))
+	{
+		lattice_file_wipe_dir_async(dir, NULL, NULL, NULL);
+		if (!g_task_had_error(task))
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the call is not joined");
+		g_object_unref(task);
+		return;
+	}
+	path = g_build_filename(dir, RECORDING_FILE, NULL);
+	if (self->rtc != NULL)
+		microphone = lattice_call_rtc_make_record_microphone(self->rtc);
+	else if (self->demo)
+	{
+		/* the demo's "voice": a quiet tone, never the real microphone */
+		microphone = gst_element_factory_make("audiotestsrc", NULL);
+		if (microphone != NULL)
+			g_object_set(microphone, "is-live", TRUE, "volume", 0.05, NULL);
+	}
+	recorder = lattice_call_recorder_new(path, microphone, &error);
+	if (recorder == NULL)
+	{
+		lattice_file_wipe_dir_async(dir, NULL, NULL, NULL);
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	lattice_call_recorder_set_mic_muted(recorder, self->mic_muted);
+	if (self->rtc != NULL)
+		lattice_call_rtc_set_recorder(self->rtc, recorder);
+	self->recorder = recorder;
+	g_free(self->record_dir);
+	self->record_dir = g_steal_pointer(&dir);
+	minutes = lattice_config_get_int(self->config, "ai.transcribe.max_minutes");
+	self->record_limit_id = g_timeout_add_seconds((guint)CLAMP(minutes, 1, 1440) * 60, on_record_limit, self);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RECORDING]);
+	g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+static void
+on_recorder_stopped(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	LatticeCall *self = data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+
+	(void)source;
+	self->record_stopping = FALSE;
+	if (lattice_call_recorder_stop_finish(result, &error) && self->record_dir != NULL)
+		path = g_build_filename(self->record_dir, RECORDING_FILE, NULL);
+	g_signal_emit(self, call_signals[SIGNAL_RECORDING_FINISHED], 0, path,
+	              error != NULL ? error->message : NULL);
+	/* nobody took it: wiped */
+	if (self->record_dir != NULL)
+	{
+		lattice_file_wipe_dir_async(self->record_dir, NULL, NULL, NULL);
+		g_clear_pointer(&self->record_dir, g_free);
+	}
+	g_object_unref(self);
+}
+#endif
+
+/**
+ * lattice_call_get_recording:
+ * @self: a #LatticeCall
+ *
+ * Returns: whether this session is recording the call (for AI call notes)
+ */
+gboolean
+lattice_call_get_recording(
+	LatticeCall *self
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), FALSE);
+	return self->recorder != NULL;
+}
+
+/**
+ * lattice_call_start_recording_async:
+ * @self: a joined #LatticeCall
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called once recording has started, or could not
+ * @user_data: data for @callback
+ *
+ * Records the call's audio -- this session's microphone (silent while
+ * muted) and every other participant -- into a WAV file in a fresh
+ * private 0700 directory, for AI call notes.  It stops by itself when
+ * the call is left and after ai.transcribe.max_minutes; then
+ * #LatticeCall::recording-finished gives the file.
+ *
+ * Only ever start it on the user's word, with the room told: the
+ * `ai-record-call` command asks, and announces it in the room.
+ */
+void
+lattice_call_start_recording_async(
+	LatticeCall         *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+
+	g_return_if_fail(LATTICE_IS_CALL(self));
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_call_start_recording_async);
+#ifdef LATTICE_HAVE_CALLS
+	if (!lattice_call_get_joined(self))
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "join the call first");
+	else if (self->recorder != NULL || self->record_stopping)
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the call is already being recorded");
+	else if (!self->media_enabled)
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "this call has no audio to record");
+	else
+	{
+		GTask *dir = g_task_new(self, cancellable, on_record_dir_made, task);
+
+		g_task_run_in_thread(dir, make_record_dir_thread);
+		g_object_unref(dir);
+		return;
+	}
+#else
+	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+	                        "this lattice was built without calls (make CALLS=1)");
+#endif
+	g_object_unref(task);
+}
+
+/**
+ * lattice_call_start_recording_finish:
+ * @self: a #LatticeCall
+ * @result: the result
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the call is being recorded
+ */
+gboolean
+lattice_call_start_recording_finish(
+	LatticeCall   *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+/**
+ * lattice_call_stop_recording:
+ * @self: a #LatticeCall
+ *
+ * Stops recording; #LatticeCall::recording-finished follows once the
+ * file is finished.  Does nothing when not recording.
+ */
+void
+lattice_call_stop_recording(
+	LatticeCall *self
+){
+	g_return_if_fail(LATTICE_IS_CALL(self));
+#ifdef LATTICE_HAVE_CALLS
+	{
+		LatticeCallRecorder *recorder = self->recorder;
+
+		if (recorder == NULL)
+			return;
+		g_clear_handle_id(&self->record_limit_id, g_source_remove);
+		if (self->rtc != NULL)
+			lattice_call_rtc_set_recorder(self->rtc, NULL);
+		self->recorder = NULL;
+		self->record_stopping = TRUE;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_RECORDING]);
+		lattice_call_recorder_stop_async(recorder, on_recorder_stopped, g_object_ref(self));
+		lattice_call_recorder_unref(recorder);
+	}
+#endif
+}
+
+/**
+ * lattice_call_take_recording_dir:
+ * @self: a #LatticeCall
+ *
+ * In a #LatticeCall::recording-finished handler: takes the finished
+ * recording's private directory, so it is not wiped when the signal
+ * returns.  The taker wipes it (lattice_file_wipe_dir_async()) when done.
+ *
+ * Returns: (transfer full) (nullable): the directory, or %NULL
+ */
+gchar *
+lattice_call_take_recording_dir(
+	LatticeCall *self
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	if (self->recorder != NULL)
+		return NULL;
+	return g_steal_pointer(&self->record_dir);
 }
 
 /**

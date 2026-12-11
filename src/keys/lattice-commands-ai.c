@@ -39,6 +39,8 @@ typedef struct
 	GCancellable          *running;   /* the request in flight */
 	LatticeAiRequest      *pending;   /* waiting for the user's agreement */
 	LatticeAiConfirmation *confirm;
+	LatticeAiRequest      *current;   /* the request whose pieces ::ai-delta passes on */
+	gboolean               listening; /* connected to LatticeAi::delta */
 } AiState;
 
 static void
@@ -52,6 +54,7 @@ ai_state_free(
 	g_clear_object(&state->running);
 	g_clear_pointer(&state->pending, lattice_ai_request_unref);
 	g_clear_pointer(&state->confirm, lattice_ai_confirmation_unref);
+	g_clear_pointer(&state->current, lattice_ai_request_unref);
 	g_free(state);
 }
 
@@ -146,6 +149,8 @@ on_request_done(
 	g_autoptr(LatticeAiResult) answer = lattice_ai_run_finish(LATTICE_AI(source), result, &error);
 
 	g_clear_object(&state->running);
+	if (state->current == r->request)
+		g_clear_pointer(&state->current, lattice_ai_request_unref);
 	if (answer == NULL)
 	{
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
@@ -162,7 +167,10 @@ on_request_done(
 			g_autofree gchar *text = g_strdup_printf("AI: %s", error->message);
 
 			say(self, text);
+			lattice_commands_emit_ai_failed_internal(self, error->message);
 		}
+		else
+			lattice_commands_emit_ai_failed_internal(self, "");
 		running_free(r);
 		return;
 	}
@@ -184,6 +192,22 @@ on_request_done(
 	else
 		say(self, "");
 	running_free(r);
+}
+
+/* LatticeAi::delta: a piece of this window's running request */
+static void
+on_ai_delta(
+	LatticeAi        *ai,
+	LatticeAiRequest *request,
+	const gchar      *text,
+	gpointer          user_data
+){
+	LatticeCommands *self = user_data;
+	AiState *state = ai_state(self);
+
+	(void)ai;
+	if (state->current == request)
+		lattice_commands_emit_ai_delta_internal(self, text);
 }
 
 /*
@@ -229,6 +253,16 @@ run_request(
 	r = g_new0(Running, 1);
 	r->self = g_object_ref(self);
 	r->request = lattice_ai_request_ref(request);
+
+	/* the answer's pieces, for this window, of this request only */
+	if (!state->listening)
+	{
+		g_signal_connect_object(ai, "delta", G_CALLBACK(on_ai_delta), self, 0);
+		state->listening = TRUE;
+	}
+	g_clear_pointer(&state->current, lattice_ai_request_unref);
+	state->current = lattice_ai_request_ref(request);
+	lattice_commands_emit_ai_started_internal(self, request, where);
 	lattice_ai_run_async(ai, request, state->running, on_request_done, r);
 }
 
@@ -345,6 +379,23 @@ lattice_commands_ai_answer(
 	lattice_ai_confirmation_accept(confirm, lattice_app_get_config(app));
 	lattice_config_save_in_background(lattice_app_get_config(app));
 	run_request(self, request);
+}
+
+/**
+ * lattice_commands_ai_stop:
+ * @self: a #LatticeCommands
+ *
+ * Stops the running AI request (the Stop of an answer pane; C-g does the
+ * same).  ::ai-failed follows with an empty message.
+ *
+ * Returns: whether one was running
+ */
+gboolean
+lattice_commands_ai_stop(
+	LatticeCommands *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	return lattice_commands_ai_cancel_internal(self);
 }
 
 /**
@@ -555,6 +606,196 @@ cmd_call_notes(
 	}
 	lattice_minibuffer_read(lattice_commands_get_minibuffer(self), "Recording (full path):", NULL, NULL,
 	                        NULL, NULL, NULL, FALSE, on_recording_named, g_object_ref(self), g_object_unref);
+}
+
+/* ── recording a call, for notes ─────────────────────────────────────── */
+
+/*
+ * ai-record-call: records the joined call's audio for call notes.  It
+ * asks first (Cancel is the default) and tells the room with a notice;
+ * when the notice cannot be sent the recording stops at once.  Run again
+ * (or leave the call) to stop; then the notes are made from the file,
+ * which is wiped with the request (lattice_ai_request_set_owned_dir()).
+ */
+
+#define RECORD_NOTICE_START \
+	"\xf0\x9f\x94\xb4 Recording this call for private AI notes (lattice). " \
+	"The audio stays on this device and is deleted once the notes are made."
+#define RECORD_NOTICE_STOP "\xe2\x8f\xb9 Stopped recording this call."
+
+/* the room's notice; FALSE when it could not be queued */
+static gboolean
+announce(
+	LatticeCommands *self,
+	const gchar     *room_id,
+	const gchar     *text
+){
+	LatticeApp *app = lattice_commands_get_app_internal(self);
+	LatticeChatController *chat = app != NULL ? lattice_app_get_chat_controller(app, room_id) : NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (chat == NULL || !lattice_chat_controller_send_notice(chat, text, &error))
+	{
+		g_autofree gchar *line = g_strdup_printf("AI: could not tell the room: %s",
+		                                         error != NULL ? error->message : "no room");
+		say(self, line);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+static void
+on_recording_finished(
+	LatticeCall *call,
+	const gchar *path,
+	const gchar *message,
+	gpointer     user_data
+){
+	LatticeCommands *self = user_data;
+	const gchar *room_id = lattice_call_get_room_id(call);
+	g_autoptr(LatticeAiRequest) request = NULL;
+	g_autofree gchar *dir = NULL;
+
+	g_signal_handlers_disconnect_by_func(call, on_recording_finished, self);
+	announce(self, room_id, RECORD_NOTICE_STOP);
+	if (path == NULL)
+	{
+		g_autofree gchar *line = g_strdup_printf("AI: the recording failed: %s",
+		                                         message != NULL ? message : "unknown error");
+		say(self, line);
+		return;
+	}
+	/* the file is the request's now: wiped when the request goes */
+	dir = lattice_call_take_recording_dir(call);
+	request = lattice_ai_request_new(LATTICE_AI_FEATURE_CALL_NOTES);
+	lattice_ai_request_set_room_id(request, room_id);
+	lattice_ai_request_set_file(request, path);
+	lattice_ai_request_set_owned_dir(request, dir);
+	lattice_ai_request_set_encrypted(request, room_encrypted(self, room_id));
+	run_request(self, request);
+}
+
+typedef struct
+{
+	LatticeCommands *self;
+	LatticeCall     *call;
+} Recording;
+
+static void
+recording_free(
+	gpointer data
+){
+	Recording *r = data;
+
+	g_object_unref(r->self);
+	g_object_unref(r->call);
+	g_free(r);
+}
+
+static void
+on_recording_started(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Recording *r = data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_call_start_recording_finish(LATTICE_CALL(source), result, &error))
+	{
+		g_autofree gchar *line = g_strdup_printf("AI: cannot record: %s", error->message);
+
+		say(r->self, line);
+		recording_free(r);
+		return;
+	}
+	/* nobody is recorded without the room being told */
+	if (!announce(r->self, lattice_call_get_room_id(r->call), RECORD_NOTICE_START))
+	{
+		lattice_call_stop_recording(r->call);
+		recording_free(r);
+		return;
+	}
+	g_signal_connect_object(r->call, "recording-finished", G_CALLBACK(on_recording_finished), r->self, 0);
+	say(r->self, "Recording the call (the room was told); M-x ai-record-call again stops it and makes notes");
+	recording_free(r);
+}
+
+static void
+on_record_answered(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Recording *r = user_data;
+	Recording *start;
+
+	(void)candidate;
+	if (g_strcmp0(value, "record") != 0)
+	{
+		say(r->self, "Not recorded");
+		return;
+	}
+	/* the prompt frees its own; the start keeps another */
+	start = g_new0(Recording, 1);
+	start->self = g_object_ref(r->self);
+	start->call = g_object_ref(r->call);
+	lattice_call_start_recording_async(start->call, NULL, on_recording_started, start);
+}
+
+static void
+cmd_record_call(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeApp *app = lattice_commands_get_app_internal(self);
+	LatticeAi *ai = ai_of(self);
+	const gchar *room_id = lattice_commands_get_room_id(self);
+	LatticeCall *call;
+	GPtrArray *choices;
+	Recording *r;
+
+	(void)argument;
+	(void)user_data;
+	if (ai == NULL || app == NULL)
+		return;
+	if (room_id == NULL)
+	{
+		say(self, "Open the call's room first");
+		return;
+	}
+	call = lattice_app_get_call(app, room_id);
+	if (call == NULL || !lattice_call_get_joined(call))
+	{
+		say(self, "AI: join the call first");
+		return;
+	}
+	if (lattice_call_get_recording(call))
+	{
+		say(self, "Stopping the recording\xe2\x80\xa6");
+		lattice_call_stop_recording(call);
+		return;
+	}
+	if (!lattice_ai_feature_allowed_in_room(ai, LATTICE_AI_FEATURE_CALL_NOTES, room_id))
+	{
+		say(self, "AI: call notes are off for this kind of room (Preferences > AI > Features)");
+		return;
+	}
+	/* Cancel first, so RET records nothing */
+	choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Cancel", "record nothing", "cancel"));
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Record and tell the room",
+	                                               "a notice is sent to the room now, and when it stops",
+	                                               "record"));
+	r = g_new0(Recording, 1);
+	r->self = g_object_ref(self);
+	r->call = g_object_ref(call);
+	lattice_minibuffer_read(lattice_commands_get_minibuffer(self),
+	                        "Record this call for AI notes? Everyone is told. Recording people without their "
+	                        "consent can be unlawful.", NULL, choices, NULL, NULL, NULL, TRUE,
+	                        on_record_answered, r, recording_free);
+	g_ptr_array_unref(choices);
 }
 
 /* ── a time range ────────────────────────────────────────────────────── */
@@ -1058,4 +1299,6 @@ lattice_commands_register_ai_internal(
 	lattice_commands_register(self, "ai-describe-image", "AI: describe an image", cmd_describe_image, NULL, NULL);
 	lattice_commands_register(self, "ai-call-notes", "AI: notes from a recording (transcribed here)",
 	                          cmd_call_notes, NULL, NULL);
+	lattice_commands_register(self, "ai-record-call", "AI: record this call for notes (asks, and tells the room)",
+	                          cmd_record_call, NULL, NULL);
 }

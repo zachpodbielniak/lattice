@@ -134,9 +134,15 @@ The library runs them (=LatticeChatController::room-command=; the sync bridge ta
 
 ** AI
 
-The AI commands ([[file:../ai/index.org][docs/ai]]) are in =M-x=, on =C-c a= / =SPC a= / =g a=, and in a message's actions. A confirmation is asked in the minibuffer (Cancel first, so Enter declines); an answer opens the text overlay; a rephrased draft is a choice between *Keep my draft* (first) and the new text. =C-g= stops a request.
+The AI commands ([[file:../ai/index.org][docs/ai]]) are in =M-x=, on =C-c a= / =SPC a= / =g a=, and in a message's actions. A confirmation is asked in the minibuffer (Cancel first, so Enter declines). =C-g= stops a request.
 
-In the settings overlay, a model or effort option steps through the provider's list (Enter next, Backspace previous; fetched on first use), and AI changes that need agreeing to ask step by step (y / n), the second step for encrypted rooms and a remote model headed "ARE YOU REALLY SURE!?".
+The answer opens the *AI overlay* (=lattice-tui-ai.c=): the feature as its title, where it goes (in the warning colour when remote), and the answer as it streams in (=::ai-delta=; the view follows the end while it is being written). Keys: =s= stop, =j= / =k= scroll, =y= copy (OSC 52), =i= insert into (or, for a rephrase, replace) the draft -- only in the room it came from, =c= capture to org (when =/capture= is on), Esc close.
+
+In the settings overlay, =/= jumps to the next option whose key holds what you type. An AI provider, model or effort option (and any AI choice) opens the *list picker*: the provider's models or the levels the chosen model takes, fetched when it opens; type to filter, =j= / =k= (with an empty filter), arrows, =C-n= / =C-p=, Enter to choose, Esc back to the settings. Never free text. AI changes that need agreeing ask step by step (y / n), the second step for encrypted rooms and a remote model headed "ARE YOU REALLY SURE!?".
+
+The room list shows triage's =reply?= / =spam?= left of the unread badge, and the call status line says =RECORDING for AI notes= while a call is recorded.
+
+=make tui-smoke= runs =ai-catch-up= on the demo's echo backend into the overlay, and opens the provider and model pickers.
 
 ** The public room directory
 

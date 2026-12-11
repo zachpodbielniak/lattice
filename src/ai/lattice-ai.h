@@ -276,6 +276,12 @@ lattice_ai_request_set_link(
 );
 
 void
+lattice_ai_request_set_owned_dir(
+	LatticeAiRequest *self,
+	const gchar      *dir
+);
+
+void
 lattice_ai_request_set_file(
 	LatticeAiRequest *self,
 	const gchar      *path
@@ -471,6 +477,17 @@ lattice_ai_run_finish(
 	LatticeAi     *self,
 	GAsyncResult  *result,
 	GError       **error
+);
+
+LatticeAiResult *
+lattice_ai_get_last_catch_up(
+	LatticeAi *self,
+	gint64    *at
+);
+
+void
+lattice_ai_forget_catch_up(
+	LatticeAi *self
 );
 
 void

@@ -593,7 +593,16 @@ update_controls(
 	}
 
 	/* the encryption line, then the state */
-	gtk_label_set_text(GTK_LABEL(view->status_label), lattice_call_get_encryption_label(call));
+	/* recording for AI notes: said plainly, for as long as it lasts */
+	if (lattice_call_get_recording(call))
+	{
+		g_autofree gchar *line = g_strdup_printf("%s \xc2\xb7 \xe2\x97\x8f Recording for AI notes",
+		                                         lattice_call_get_encryption_label(call));
+
+		gtk_label_set_text(GTK_LABEL(view->status_label), line);
+	}
+	else
+		gtk_label_set_text(GTK_LABEL(view->status_label), lattice_call_get_encryption_label(call));
 	gtk_image_set_from_icon_name(GTK_IMAGE(view->status_icon), lattice_call_get_encrypted(call)
 	                                                           ? "channel-secure-symbolic"
 	                                                           : "channel-insecure-symbolic");

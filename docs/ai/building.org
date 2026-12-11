@@ -4,7 +4,7 @@
 #+categories: lattice docs ai build
 #+created: 2026-12-10T00:00:00-05:00
 #+updated: 2026-12-10T00:00:00-05:00
-#+version: 0.38.0
+#+version: 0.40.0
 
 * Overview
 
@@ -19,7 +19,7 @@ make AI=1 tests
 
 * The ai-glib submodule
 
-AI goes through [[https://git.podbielniak.com/zachpodbielniak/ai-glib][ai-glib]], vendored at =deps/ai-glib= and pinned to a release tag (v0.19.1 at 0.38.0).
+AI goes through [[https://git.podbielniak.com/zachpodbielniak/ai-glib][ai-glib]], vendored at =deps/ai-glib= and pinned to a release tag (v0.21.0 at 0.40.0).
 
 #+begin_src bash
 git submodule update --init --recursive deps/ai-glib
@@ -54,6 +54,14 @@ At run time, all optional:
 | =ffmpeg=       | converting audio and video for whisper.cpp                                   |
 | =yt-dlp=       | fetching the audio of a video link                                           |
 | =espeak-ng=    | only for =make ai-smoke=, to make a spoken test recording                     |
+
+* Which build is this?
+
+#+begin_src bash
+lattice --version
+#+end_src
+
+prints the version, then =ai: yes= or =ai: no= (built with =AI=1=) and =calls: yes= or =calls: no= (=CALLS=1=, which recording a call for notes needs). The CI's =ai= job checks both lines, runs the suite with =AI=1=, and checks an =AI=0= build defines no =ai_= symbol ([[file:../development/ci.org][CI]]).
 
 * A build without AI
 

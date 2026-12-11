@@ -59,6 +59,8 @@ struct _LatticeApp
 	LatticeAppLock          *app_lock;
 };
 
+static void on_app_lock_locked(GObject *object, GParamSpec *pspec, gpointer user_data);
+
 G_DEFINE_FINAL_TYPE(LatticeApp, lattice_app, G_TYPE_OBJECT)
 
 enum
@@ -416,6 +418,21 @@ lattice_app_constructed(
 	self->accounts = lattice_account_manager_new(self->config);
 	g_signal_connect(self->accounts, "notify::active", G_CALLBACK(on_active_account_changed), self);
 	self->app_lock = lattice_app_lock_new_internal(self->config, self->accounts);
+	g_signal_connect(self->app_lock, "notify::locked", G_CALLBACK(on_app_lock_locked), self);
+}
+
+/* the lock closing: AI text kept in memory (the catch-up digest) goes */
+static void
+on_app_lock_locked(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeApp *self = user_data;
+
+	(void)pspec;
+	if (self->ai != NULL && lattice_app_lock_get_locked(LATTICE_APP_LOCK(object)))
+		lattice_ai_forget_catch_up(self->ai);
 }
 
 static void
@@ -1663,7 +1680,17 @@ lattice_app_get_ai(
 ){
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	if (self->ai == NULL)
+	{
 		self->ai = lattice_ai_new(self, lattice_app_get_config(self));
+		/* the smoke tests' echo backend: only on the offline demo, never a
+		 * signed-in account, and it reaches no model */
+		if (self->demo != NULL && g_strcmp0(g_getenv("LATTICE_AI_SMOKE_ECHO"), "1") == 0)
+		{
+			g_autoptr(LatticeAiBackend) echo = lattice_ai_backend_new_echo();
+
+			lattice_ai_set_backend(self->ai, echo);
+		}
+	}
 	return self->ai;
 }
 

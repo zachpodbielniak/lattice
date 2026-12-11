@@ -70,7 +70,11 @@ pending_show(
 		return;
 	p->shown = TRUE;
 	if (mark != NULL && *mark != '\0')
+	{
 		lattice_notification_set_mark_internal(p->notification, mark);
+		lattice_ai_mark_room_internal(p->self->ai, lattice_notification_get_account_id(p->notification),
+		                              lattice_notification_get_room_id(p->notification), mark);
+	}
 	if (!lattice_notifier_show(p->self->wrapped, p->notification, &error))
 		g_debug("notification not shown: %s", error->message);
 }

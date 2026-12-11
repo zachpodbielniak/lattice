@@ -38,6 +38,13 @@ lattice_room_list_item_get_sort_name(
 	LatticeRoomListItem *self
 );
 
+/* AI triage's mark (NULL or "" clears); TRUE if it changed */
+gboolean
+lattice_room_list_item_set_ai_mark_internal(
+	LatticeRoomListItem *self,
+	const gchar         *mark
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ROOM_LIST_ITEM_PRIVATE_H */

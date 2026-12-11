@@ -62,6 +62,7 @@ struct _LatticeAiRequest
 	gchar            *image_mimetype;
 	gboolean          encrypted;
 	gboolean          encrypted_set;
+	gchar            *owned_dir;   /* wiped when the request goes (a call recording's) */
 };
 
 G_DEFINE_BOXED_TYPE(LatticeAiRequest, lattice_ai_request, lattice_ai_request_ref, lattice_ai_request_unref)
@@ -121,6 +122,10 @@ lattice_ai_request_unref(
 	g_free(self->file);
 	g_clear_pointer(&self->image, g_bytes_unref);
 	g_free(self->image_mimetype);
+	/* the material was ours alone: gone with the request, whatever became of it */
+	if (self->owned_dir != NULL)
+		lattice_file_wipe_dir_async(self->owned_dir, NULL, NULL, NULL);
+	g_free(self->owned_dir);
 	g_free(self);
 }
 
@@ -284,6 +289,26 @@ lattice_ai_request_set_file(
 	g_return_if_fail(self != NULL);
 	g_free(self->file);
 	self->file = g_strdup(path);
+}
+
+/**
+ * lattice_ai_request_set_owned_dir:
+ * @self: a #LatticeAiRequest
+ * @dir: (nullable) (transfer none): a private directory (from
+ *   lattice_file_make_private_dir()) holding the request's file
+ *
+ * Hands @dir to the request: it is wiped when the last reference to the
+ * request goes -- answered, failed, cancelled or never agreed to.  A
+ * call recording made for call notes is passed this way.
+ */
+void
+lattice_ai_request_set_owned_dir(
+	LatticeAiRequest *self,
+	const gchar      *dir
+){
+	g_return_if_fail(self != NULL);
+	g_free(self->owned_dir);
+	self->owned_dir = g_strdup(dir);
 }
 
 /**
@@ -605,9 +630,32 @@ struct _LatticeAi
 	LatticeAiBackend *backend;   /* NULL: none (AI=0 and none given) */
 	GHashTable       *keys;      /* provider -> API key, read from the store */
 	GHashTable       *models;    /* "provider@server" -> ModelCache */
+	LatticeAiResult  *last_catch_up;     /* in memory only */
+	gint64            last_catch_up_at;  /* real time, µs */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAi, lattice_ai, G_TYPE_OBJECT)
+
+enum
+{
+	SIGNAL_DELTA,
+	SIGNAL_CAUGHT_UP,
+	N_AI_SIGNALS
+};
+
+static guint ai_signals[N_AI_SIGNALS];
+
+/* the newest "what did I miss" digest, kept in memory for the dashboard */
+static void
+keep_catch_up(
+	LatticeAi       *self,
+	LatticeAiResult *result
+){
+	g_clear_pointer(&self->last_catch_up, lattice_ai_result_unref);
+	self->last_catch_up = lattice_ai_result_ref(result);
+	self->last_catch_up_at = g_get_real_time();
+	g_signal_emit(self, ai_signals[SIGNAL_CAUGHT_UP], 0);
+}
 
 static void
 lattice_ai_dispose(
@@ -622,6 +670,7 @@ lattice_ai_dispose(
 	}
 	g_clear_object(&self->backend);
 	g_clear_object(&self->config);
+	g_clear_pointer(&self->last_catch_up, lattice_ai_result_unref);
 	G_OBJECT_CLASS(lattice_ai_parent_class)->dispose(object);
 }
 
@@ -644,6 +693,28 @@ lattice_ai_class_init(
 
 	object_class->dispose = lattice_ai_dispose;
 	object_class->finalize = lattice_ai_finalize;
+
+	/**
+	 * LatticeAi::delta:
+	 * @self: the #LatticeAi
+	 * @request: the request being answered
+	 * @text: the next piece of the answer, as the model writes it (control
+	 *   characters and escape sequences removed)
+	 *
+	 * A streamed answer arriving.  The whole, cleaned answer is in the
+	 * #LatticeAiResult; a frontend shows the pieces meanwhile, as text.
+	 */
+	ai_signals[SIGNAL_DELTA] = g_signal_new("delta", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+	                                        NULL, G_TYPE_NONE, 2, LATTICE_TYPE_AI_REQUEST, G_TYPE_STRING);
+	/**
+	 * LatticeAi::caught-up:
+	 * @self: the #LatticeAi
+	 *
+	 * A "what did I miss" digest finished; lattice_ai_get_last_catch_up()
+	 * has it (the ai.catch_up dashboard widget shows it).
+	 */
+	ai_signals[SIGNAL_CAUGHT_UP] = g_signal_new("caught-up", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                            NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -770,6 +841,13 @@ room_is_encrypted(
 	room = lattice_app_get_room(self->app, room_id);
 	if (room == NULL)
 		return fallback;
+	/* the room, or the room list, saying encrypted is enough: encryption only ever turns on */
+	{
+		LatticeRoomListItem *item = lattice_room_list_model_lookup(lattice_app_get_rooms(self->app), room_id);
+
+		if (item != NULL && (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
+			return TRUE;
+	}
 	return lattice_room_get_encrypted(room) || fallback;
 }
 
@@ -1275,6 +1353,22 @@ lattice_ai_list_choices_async(
 		return;
 	}
 	profile = profile_for_key(self, key);
+	/* a provider: the schema's names, less the CLI agents that cannot run with tools off */
+	if (g_str_has_suffix(key, ".provider") && profile != NULL)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_lookup(key);
+		g_auto(GStrv) names = (opt != NULL && opt->choices != NULL) ? g_strsplit(opt->choices, "|", -1) : NULL;
+		g_autoptr(GStrvBuilder) builder = g_strv_builder_new();
+		guint i;
+
+		for (i = 0; names != NULL && names[i] != NULL; i++)
+		{
+			if (strcmp(names[i], "same") == 0 || lattice_ai_backend_offers(self->backend, names[i]))
+				g_strv_builder_add(builder, names[i]);
+		}
+		g_task_return_pointer(task, g_strv_builder_end(builder), (GDestroyNotify)g_strfreev);
+		return;
+	}
 	if (profile == NULL || (!g_str_has_suffix(key, ".model") && !g_str_has_suffix(key, ".effort")))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
@@ -1427,6 +1521,8 @@ typedef struct
 	LatticeAiCall    *call;
 	gboolean          remote;
 	guint             n_messages;
+	/* streaming: where an escape sequence split across pieces stands */
+	gint              delta_escape;
 } Run;
 
 static void
@@ -1804,6 +1900,7 @@ catch_up_next(
 			result->model = g_strdup("");
 			if (run->notice != NULL)
 				result->notice = g_strdup(run->notice->str);
+			keep_catch_up(run->ai, result);
 			g_task_return_pointer(task, result, (GDestroyNotify)lattice_ai_result_unref);
 			g_object_unref(task);
 			return;
@@ -2270,6 +2367,31 @@ on_triage_spam(
 	g_object_unref(task);
 }
 
+/*
+ * lattice_ai_mark_room_internal:
+ *
+ * Puts triage's mark on the room in the room list, when the list shown is
+ * the account the notification came for (or the demo).  The mark clears
+ * itself when the room is read.
+ */
+void
+lattice_ai_mark_room_internal(
+	LatticeAi   *self,
+	const gchar *account_id,
+	const gchar *room_id,
+	const gchar *mark
+){
+	LatticeAccount *active;
+
+	if (self->app == NULL || room_id == NULL || mark == NULL || *mark == '\0')
+		return;
+	active = lattice_account_manager_get_active(lattice_app_get_accounts(self->app));
+	if (!lattice_app_get_demo(self->app) &&
+	    (active == NULL || g_strcmp0(lattice_account_get_user_id(active), account_id) != 0))
+		return;
+	lattice_room_list_model_set_ai_mark(lattice_app_get_rooms(self->app), room_id, mark);
+}
+
 /* ── asking the model ────────────────────────────────────────────────── */
 
 static void
@@ -2354,6 +2476,118 @@ build_prompt(
 		lattice_ai_call_set_image(run->call, run->image, run->image_mimetype);
 }
 
+/* where on_delta() stands in a terminal escape sequence */
+enum
+{
+	DELTA_TEXT,      /* plain text */
+	DELTA_ESC,       /* after ESC */
+	DELTA_CSI,       /* in ESC [ ... */
+	DELTA_OSC,       /* in ESC ] ..., up to BEL or ESC \ */
+	DELTA_OSC_ESC    /* an ESC inside an OSC */
+};
+
+/*
+ * delta_escape_step:
+ *
+ * One character of a streamed answer through the escape-sequence filter.
+ * The same sequences lattice_ai_output_clean() removes (CSI, OSC and the
+ * two-character ESC ones) are dropped whole, whichever pieces they are
+ * split across; @state carries over from one piece to the next.
+ *
+ * Returns: %TRUE when @c is text to show (control characters are still
+ *   the caller's to drop)
+ */
+static gboolean
+delta_escape_step(
+	gint     *state,
+	gunichar  c
+){
+	switch (*state)
+	{
+		case DELTA_ESC:
+			if (c == '[')
+			{
+				*state = DELTA_CSI;
+				return FALSE;
+			}
+			if (c == ']')
+			{
+				*state = DELTA_OSC;
+				return FALSE;
+			}
+			*state = DELTA_TEXT;
+			/* the two-character ones: ESC @ to ESC Z, ESC \\ to ESC _ */
+			if ((c >= '@' && c <= 'Z') || (c >= '\\' && c <= '_'))
+				return FALSE;
+			break;
+		case DELTA_CSI:
+			/* parameters and intermediates, then one final byte */
+			if (c >= 0x20 && c <= 0x3f)
+				return FALSE;
+			*state = DELTA_TEXT;
+			if (c >= 0x40 && c <= 0x7e)
+				return FALSE;
+			break;
+		case DELTA_OSC:
+			if (c == 0x07)
+				*state = DELTA_TEXT;
+			else if (c == 0x1b)
+				*state = DELTA_OSC_ESC;
+			return FALSE;
+		case DELTA_OSC_ESC:
+			if (c == '\\')
+			{
+				*state = DELTA_TEXT;
+				return FALSE;
+			}
+			/* not a terminator: this ESC starts a sequence of its own */
+			*state = DELTA_ESC;
+			return delta_escape_step(state, c);
+		default:
+			break;
+	}
+	if (c == 0x1b)
+	{
+		*state = DELTA_ESC;
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * on_delta:
+ *
+ * A piece of the answer, passed on as LatticeAi::delta once anything that
+ * could act on a terminal (escape sequences, control characters) is gone.
+ * A sequence split across pieces is dropped whole, so what is shown while
+ * the answer streams is what lattice_ai_output_clean() leaves at the end.
+ * The whole answer is cleaned again at the end.
+ */
+static void
+on_delta(
+	const gchar *text,
+	gpointer     data
+){
+	GTask *task = data;
+	Run *run = task_run(task);
+	g_autofree gchar *valid = g_utf8_make_valid(text, -1);
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (!delta_escape_step(&run->delta_escape, c))
+			continue;
+		if (c == '\n' || c == '\t' || !g_unichar_iscntrl(c))
+			g_string_append_unichar(out, c);
+	}
+	if (out->len > 0)
+		g_signal_emit(run->ai, ai_signals[SIGNAL_DELTA], 0, run->request, out->str);
+	g_string_free(out, TRUE);
+}
+
 static void
 ask_backend(
 	GTask *task
@@ -2366,6 +2600,16 @@ ask_backend(
 	{
 		run_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
 		                                   "this lattice was built without AI (make AI=1)"));
+		return;
+	}
+	/* the room may have turned encrypted while its messages were gathered:
+	 * judged again before anything leaves, and refused rather than sent
+	 * under the unencrypted rules (encryption never turns off again) */
+	if (run->request->room_id != NULL && !run->encrypted && request_encrypted(run->ai, run->request))
+	{
+		run_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                                   "the room became encrypted while this was being prepared; nothing was "
+		                                   "sent (ask again for the encrypted rules)"));
 		return;
 	}
 	if (!lattice_ai_backend_can_use(backend, run->call, &error))
@@ -2382,7 +2626,8 @@ ask_backend(
 		lattice_ai_backend_decide_async(backend, run->call, g_task_get_cancellable(task), on_triage_reply, task);
 		return;
 	}
-	lattice_ai_backend_chat_async(backend, run->call, g_task_get_cancellable(task), on_answer, task);
+	lattice_ai_backend_chat_stream_async(backend, run->call, on_delta, task, g_task_get_cancellable(task),
+	                                     on_answer, task);
 }
 
 static void
@@ -2442,6 +2687,7 @@ run_ask(
 			out->n_messages = run->n_messages;
 			if (run->notice != NULL)
 				out->notice = g_strdup(run->notice->str);
+			keep_catch_up(run->ai, out);
 			g_task_return_pointer(task, out, (GDestroyNotify)lattice_ai_result_unref);
 			g_object_unref(task);
 			return;
@@ -2495,7 +2741,7 @@ on_answer(
 	GTask *task = data;
 	Run *run = task_run(task);
 	g_autoptr(GError) error = NULL;
-	g_autofree gchar *raw = lattice_ai_backend_chat_finish(LATTICE_AI_BACKEND(source), result, &error);
+	g_autofree gchar *raw = lattice_ai_backend_chat_stream_finish(LATTICE_AI_BACKEND(source), result, &error);
 	g_autofree gchar *text = NULL;
 	LatticeAiResult *out;
 
@@ -2557,6 +2803,45 @@ on_answer(
 
 	g_task_return_pointer(task, out, (GDestroyNotify)lattice_ai_result_unref);
 	g_object_unref(task);
+}
+
+/**
+ * lattice_ai_get_last_catch_up:
+ * @self: a #LatticeAi
+ * @at: (out) (optional): when it finished, real time in microseconds
+ *
+ * The newest "what did I miss" digest of this run of lattice.  It is
+ * kept in memory only, and dropped when the app lock closes.
+ *
+ * Returns: (transfer full) (nullable): the digest, or %NULL
+ */
+LatticeAiResult *
+lattice_ai_get_last_catch_up(
+	LatticeAi *self,
+	gint64    *at
+){
+	g_return_val_if_fail(LATTICE_IS_AI(self), NULL);
+	if (at != NULL)
+		*at = self->last_catch_up_at;
+	return self->last_catch_up != NULL ? lattice_ai_result_ref(self->last_catch_up) : NULL;
+}
+
+/**
+ * lattice_ai_forget_catch_up:
+ * @self: a #LatticeAi
+ *
+ * Drops the kept digest (the app lock closing calls this).
+ */
+void
+lattice_ai_forget_catch_up(
+	LatticeAi *self
+){
+	g_return_if_fail(LATTICE_IS_AI(self));
+	if (self->last_catch_up == NULL)
+		return;
+	g_clear_pointer(&self->last_catch_up, lattice_ai_result_unref);
+	self->last_catch_up_at = 0;
+	g_signal_emit(self, ai_signals[SIGNAL_CAUGHT_UP], 0);
 }
 
 /**

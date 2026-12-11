@@ -212,6 +212,11 @@ lattice_room_list_item_get_highlight_count(
 	LatticeRoomListItem *self
 );
 
+const gchar *
+lattice_room_list_item_get_ai_mark(
+	LatticeRoomListItem *self
+);
+
 LatticeRoomFlags
 lattice_room_list_item_get_flags(
 	LatticeRoomListItem *self

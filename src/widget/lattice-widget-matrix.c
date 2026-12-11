@@ -130,6 +130,11 @@ list_types(
 	g_ptr_array_add(types, make_type("matrix.room-widgets", "Room widgets",
 	                                 "The room's own widgets (m.widget): links to open, never embedded",
 	                                 "view-grid-symbolic", LATTICE_WIDGET_CONTEXT_ROOM, 1, 1, 0));
+	/* AI: never on a timer; it asks a model only when you press it */
+	if (lattice_ai_is_supported())
+		g_ptr_array_add(types, make_type("ai.catch_up", "What did I miss (AI)",
+		                                 "The last AI digest of your unread rooms; asks again only when you say",
+		                                 "starred-symbolic", LATTICE_WIDGET_CONTEXT_DASHBOARD, 2, 2, 0));
 	return types;
 }
 
@@ -602,6 +607,74 @@ render_files(
 	                                       g_task_get_cancellable(task), on_files_done, task);
 }
 
+/* ── ai.catch_up: the last digest, kept by LatticeAi ─────────────────── */
+
+/*
+ * Rendering never calls a model: it shows the digest the last
+ * `ai-catch-up` made (in memory, gone when the app lock closes), and a
+ * row that runs `ai-catch-up` again -- through the command, so the
+ * room switches and the remote-AI agreements apply as anywhere else.
+ */
+static LatticeWidgetData *
+render_catch_up(
+	LatticeWidgetMatrixProvider *self
+){
+	g_autoptr(LatticeWidgetData) data = lattice_widget_data_new_list(LATTICE_WIDGET_DATA_LIST);
+	g_autoptr(LatticeWidgetItem) ask = lattice_widget_item_new("Catch up now");
+	g_autoptr(LatticeWidgetAction) run = lattice_widget_action_new_run_command("ai-catch-up", NULL);
+	g_autoptr(LatticeAiResult) digest = NULL;
+	gint64 at = 0;
+
+	lattice_widget_item_set_icon(ask, "view-refresh-symbolic");
+	lattice_widget_item_set_action(ask, run);
+	if (lattice_account_manager_get_content_locked_internal(lattice_app_get_accounts(self->app)))
+	{
+		lattice_widget_item_set_subtitle(ask, "lattice is locked");
+		lattice_widget_data_add_item(data, ask);
+		return g_steal_pointer(&data);
+	}
+	digest = lattice_ai_get_last_catch_up(lattice_app_get_ai(self->app), &at);
+	lattice_widget_item_set_subtitle(ask, digest == NULL ? "Ask AI what happened in your unread rooms"
+	                                                     : "Ask again");
+	/* the "Catch up now" row carries when the digest below was made */
+	if (digest != NULL)
+		lattice_widget_item_set_time(ask, at / G_USEC_PER_SEC);
+	lattice_widget_data_add_item(data, ask);
+	if (digest != NULL)
+	{
+		g_auto(GStrv) lines = g_strsplit(lattice_ai_result_get_text(digest), "\n", -1);
+		g_autofree gchar *footer = g_strdup_printf("via %s%s%s (%s)", lattice_ai_result_get_provider(digest),
+		                                           lattice_ai_result_get_model(digest) != NULL ? " \xc2\xb7 " : "",
+		                                           lattice_ai_result_get_model(digest) != NULL
+		                                           ? lattice_ai_result_get_model(digest) : "",
+		                                           lattice_ai_result_get_remote(digest) ? "remote" : "local");
+		guint i;
+
+		/* one row per line of the digest (blank lines dropped) */
+		for (i = 0; lines[i] != NULL; i++)
+		{
+			g_autoptr(LatticeWidgetItem) line = NULL;
+
+			if (*g_strstrip(lines[i]) == '\0')
+				continue;
+			line = lattice_widget_item_new(lines[i]);
+			if (!lattice_widget_data_add_item(data, line))
+				break;
+		}
+		lattice_widget_data_set_footer(data, footer);
+	}
+	return g_steal_pointer(&data);
+}
+
+static void
+on_caught_up(
+	LatticeAi *ai,
+	gpointer   user_data
+){
+	(void)ai;
+	lattice_widget_provider_invalidate(LATTICE_WIDGET_PROVIDER(user_data), "ai.catch_up");
+}
+
 /* ── the provider ────────────────────────────────────────────────────── */
 
 static void
@@ -635,6 +708,8 @@ render_async(
 		data = render_polls(self, instance);
 	else if (strcmp(id, "matrix.room-widgets") == 0)
 		data = render_room_widgets(self, instance);
+	else if (strcmp(id, "ai.catch_up") == 0)
+		data = render_catch_up(self);
 	else
 		data = render_rooms(self, id, instance);
 	g_task_return_pointer(task, data, g_object_unref);
@@ -762,5 +837,7 @@ lattice_widget_matrix_provider_new_internal(
 	g_object_add_weak_pointer(G_OBJECT(app), (gpointer *)&self->app);
 	self->app_rooms_changed = g_signal_connect(app, "rooms-changed", G_CALLBACK(on_app_rooms_changed), self);
 	watch_rooms(self);
+	if (lattice_ai_is_supported())
+		g_signal_connect_object(lattice_app_get_ai(app), "caught-up", G_CALLBACK(on_caught_up), self, 0);
 	return LATTICE_WIDGET_PROVIDER(self);
 }

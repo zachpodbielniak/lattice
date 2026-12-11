@@ -278,8 +278,12 @@ The AI features ([[file:../ai/index.org][docs/ai]]) are the library's; GTK draws
 
 - each message's menu has an *AI* page (=ai_items()= in =lattice-gtk-message-actions.c=) with the actions the room's kind allows for that message: Summarize (the thread), Action items, Summarize the audio / video, Describe the image. They run the library's =ai-*= commands;
 - =LatticeCommands::ai-confirm= is one or two =AdwAlertDialog=s (Cancel the default and the close response; the second step headed "ARE YOU REALLY SURE!?", its button destructive for a remote destination), answered with =lattice_commands_ai_answer()=;
-- =LatticeCommands::ai-result= is a dialog: where the answer came from (styled as a warning when remote), the answer as plain text (=gtk_label_set_text()=, never markup, selectable), any notice, the transcript under an expander, Copy, *Replace the draft* for a rephrase (only into the pane the draft came from), *Capture to org* for action items and call notes when the org-capture plugin's =/capture= is on;
+- the answer is the *AI* page of the room info side pane (=LatticeGtkAiPane=, a stack page beside the threads list, opened by =lattice_gtk_threads_show_page()=). =::ai-started= opens it with the feature's title, a spinner and *Stop* (=lattice_commands_ai_stop()=); =::ai-delta= appends each piece as the model writes it; =::ai-result= replaces it with the whole cleaned answer, and =::ai-failed= shows the error. Above the answer, where it came from (styled as a warning when remote); the answer is plain text (=gtk_label_set_text()=, never markup, selectable), then any notice, the transcript under an expander, Copy, *Replace the draft* for a rephrase (only into the pane the draft came from), *Capture to org* for action items and call notes when the org-capture plugin's =/capture= is on. Screenshot: [[file:../screenshots/gtk-ai-pane.png][gtk-ai-pane.png]];
+- an image that is the only attachment gets *Describe* on its chip (=lattice_gtk_ai_describe_attachment()=): its alt text goes into the composer as the caption ([[file:../ai/features/describe-image.org][describe image]]);
+- the room list shows triage's =reply?= / =spam?= beside the unread count (=.lattice-ai-mark=, from =LatticeRoomListItem:ai-mark=);
+- the call view's status line says "● Recording for AI notes" while =LatticeCall:recording= ([[file:../ai/features/call-notes.org][call notes]]);
 - =ai-rephrase= is registered again with the focused composer's text (=lattice_gtk_composer_get_text()=).
+- =make gui-smoke= (=LATTICE_GUI_SMOKE_AI=1=, the demo's echo backend via =LATTICE_AI_SMOKE_ECHO=1=, no model) checks the two confirmation dialogs, the pane streaming a summary, and Describe putting a caption in the composer.
 
 * Keys
 

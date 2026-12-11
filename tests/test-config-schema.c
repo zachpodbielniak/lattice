@@ -158,6 +158,62 @@ test_start_page(void)
 	g_assert_false(lattice_config_option_validate(width, "81", NULL));
 }
 
+/*
+ * test_ai_options:
+ *
+ * Every ai.* option (sections aside) says what it does: Preferences > AI
+ * shows the doc under each row.  Every section's provider, model and
+ * effort (unencrypted, encrypted, media, vision) is DYNAMIC, so a settings
+ * view offers what the provider really has (lattice_ai_list_choices_async())
+ * in a drop-down instead of free text.
+ */
+static void
+test_ai_options(void)
+{
+	static const gchar *const sections[] = { "unencrypted", "encrypted", "media", "vision", NULL };
+	static const gchar *const fields[] = { "provider", "model", "effort", NULL };
+	guint n_ai = 0;
+	guint n_dynamic = 0;
+	guint i;
+	guint j;
+
+	for (i = 0; i < lattice_config_schema_get_n_options(); i++)
+	{
+		const LatticeConfigOption *o = lattice_config_schema_get_option(i);
+		const gchar *last;
+
+		if (!g_str_has_prefix(o->key, "ai.") || o->type == LATTICE_CONFIG_TYPE_SECTION)
+			continue;
+		n_ai++;
+		if (o->doc == NULL || *o->doc == '\0')
+			g_error("%s has no doc", o->key);
+		/* any other section's provider, model or effort is dynamic too */
+		last = strrchr(o->key, '.') + 1;
+		if (strcmp(last, "provider") == 0 || strcmp(last, "model") == 0 || strcmp(last, "effort") == 0)
+		{
+			if ((o->flags & LATTICE_CONFIG_FLAG_DYNAMIC) == 0)
+				g_error("%s is not LATTICE_CONFIG_FLAG_DYNAMIC", o->key);
+			n_dynamic++;
+		}
+	}
+	g_assert_cmpuint(n_ai, >, 20);
+
+	/* the four sections' rows are all there */
+	for (i = 0; sections[i] != NULL; i++)
+	{
+		for (j = 0; fields[j] != NULL; j++)
+		{
+			g_autofree gchar *key = g_strdup_printf("ai.%s.%s", sections[i], fields[j]);
+			const LatticeConfigOption *o = lattice_config_schema_lookup(key);
+
+			if (o == NULL)
+				g_error("%s is not in the schema", key);
+			g_assert_true((o->flags & LATTICE_CONFIG_FLAG_DYNAMIC) != 0);
+		}
+	}
+	g_assert_cmpuint(n_dynamic, >=, 12);
+}
+
 int
 main(
 	int   argc,
@@ -170,5 +226,6 @@ main(
 	g_test_add_func("/schema/rendered-parses-clean", test_rendered_parses_clean);
 	g_test_add_func("/schema/validator-edges", test_validator_edges);
 	g_test_add_func("/schema/start-page", test_start_page);
+	g_test_add_func("/schema/ai-options", test_ai_options);
 	return g_test_run();
 }

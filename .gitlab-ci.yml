@@ -58,6 +58,12 @@ no-toolkit:
   script:
     - ci/lattice-ci.sh no-toolkit
 
+ai:
+  extends: .lattice
+  stage: build
+  script:
+    - ci/lattice-ci.sh ai
+
 checks:
   extends: .lattice
   stage: check

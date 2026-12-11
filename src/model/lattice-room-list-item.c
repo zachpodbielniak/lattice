@@ -281,6 +281,7 @@ struct _LatticeRoomListItem
 	GStrv             tags;
 	gchar            *search_key;
 	gchar            *sort_name;
+	gchar            *ai_mark;     /* AI triage: "reply", "spam", "reply,spam" or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeRoomListItem, lattice_room_list_item, G_TYPE_OBJECT)
@@ -302,6 +303,7 @@ enum
 	PROP_IS_FAVOURITE,
 	PROP_IS_INVITE,
 	PROP_IS_ENCRYPTED,
+	PROP_AI_MARK,
 	N_PROPS
 };
 
@@ -324,6 +326,7 @@ lattice_room_list_item_finalize(
 	g_strfreev(self->tags);
 	g_free(self->search_key);
 	g_free(self->sort_name);
+	g_free(self->ai_mark);
 	G_OBJECT_CLASS(lattice_room_list_item_parent_class)->finalize(object);
 }
 
@@ -380,6 +383,9 @@ lattice_room_list_item_get_property(
 		break;
 	case PROP_IS_ENCRYPTED:
 		g_value_set_boolean(value, (self->flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+		break;
+	case PROP_AI_MARK:
+		g_value_set_string(value, self->ai_mark);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -483,6 +489,15 @@ lattice_room_list_item_class_init(
 	 * Whether it is encrypted.
 	 */
 	props[PROP_IS_ENCRYPTED] = g_param_spec_boolean("is-encrypted", NULL, NULL, FALSE, RO);
+	/**
+	 * LatticeRoomListItem:ai-mark:
+	 *
+	 * What AI notification triage made of the room's latest notified
+	 * message: "reply" (it seems to need your reply), "spam" (spam or a
+	 * scam), both comma-separated, or %NULL.  Cleared once the room has
+	 * nothing unread.
+	 */
+	props[PROP_AI_MARK] = g_param_spec_string("ai-mark", NULL, NULL, NULL, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -581,6 +596,13 @@ lattice_room_list_item_update(
 	self->flags = data->flags;
 	if (!strv_equal_nullable(self->spaces, data->spaces) || !strv_equal_nullable(self->tags, data->tags))
 		changed = TRUE;
+	/* read: the triage mark has served its purpose */
+	if (self->ai_mark != NULL && data->unread_count == 0 && data->highlight_count == 0)
+	{
+		g_clear_pointer(&self->ai_mark, g_free);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_AI_MARK]);
+		changed = TRUE;
+	}
 	if (!changed)
 		return FALSE;
 	g_strfreev(self->spaces);
@@ -735,6 +757,37 @@ lattice_room_list_item_get_unread_count(
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), 0);
 	return self->unread_count;
+}
+
+/**
+ * lattice_room_list_item_get_ai_mark:
+ * @self: a #LatticeRoomListItem
+ *
+ * Returns: (transfer none) (nullable): the AI triage mark ("reply",
+ *   "spam" or "reply,spam"), or %NULL
+ */
+const gchar *
+lattice_room_list_item_get_ai_mark(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
+	return self->ai_mark;
+}
+
+/* Sets the triage mark; TRUE if it changed. */
+gboolean
+lattice_room_list_item_set_ai_mark_internal(
+	LatticeRoomListItem *self,
+	const gchar         *mark
+){
+	if (mark != NULL && *mark == '\0')
+		mark = NULL;
+	if (g_strcmp0(self->ai_mark, mark) == 0)
+		return FALSE;
+	g_free(self->ai_mark);
+	self->ai_mark = g_strdup(mark);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_AI_MARK]);
+	return TRUE;
 }
 
 /**

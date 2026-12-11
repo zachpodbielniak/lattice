@@ -95,6 +95,31 @@ jobs:
           name: no-toolkit-logs
           path: ci-logs/
 
+  ai:
+    name: AI features (AI=1), and an AI=0 build without ai-glib
+    runs-on: docker
+    container:
+      image: ${{ vars.LATTICE_CI_IMAGE || 'registry.fedoraproject.org/fedora:latest' }}
+      # glycin (gdk-pixbuf's decoder) runs each loader in bubblewrap, whose
+      # devpts mount SELinux's container_t forbids (docs/development/ci.org)
+      options: --security-opt label=disable
+    steps:
+      - name: Tools the checkout action needs
+        run: command -v node >/dev/null && command -v git >/dev/null || dnf -y install nodejs git
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: ci/lattice-ci.sh deps
+      - name: Submodules
+        run: ci/lattice-ci.sh submodules
+      - name: Run
+        run: ci/lattice-ci.sh ai
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: ai-logs
+          path: ci-logs/
+
   checks:
     name: Layering, docs, GIR, gi-check
     runs-on: docker

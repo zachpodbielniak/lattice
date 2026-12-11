@@ -16,6 +16,8 @@
 #   build-tests   make clean all, make tests            (zero warnings)
 #   sanitizers    make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
 #   no-toolkit    make GTK=0 TUI=0 clean lib            (layering proof)
+#   ai            make AI=1 clean all tests, and an AI=0 build without one
+#                 ai-glib symbol (the AI features, docs/ai/building.org)
 #   checks        make layering-check docs-check gir gi-check
 #   screenshots   make screenshots (headless mutter; artifacts)
 #   tui-smoke     make tui-smoke (private tmux server)
@@ -195,6 +197,29 @@ job_integration () {
 	runuser -u "${user}" -- env HOME="/home/${user}" XDG_RUNTIME_DIR="/tmp/${user}-runtime" make test-integration
 }
 
+job_ai () {
+	require_bwrap
+	run_logged ai-build make AI=1 clean all -j"$(ncpu)"
+	if ! build/release/lattice --version | grep -qx 'ai: yes'
+	then
+		echo "lattice-ci: an AI=1 build does not report ai: yes" >&2
+		exit 1
+	fi
+	run_logged ai-tests make AI=1 tests -j"$(ncpu)"
+	run_logged ai0-build make AI=0 clean all -j"$(ncpu)"
+	if ! build/release/lattice --version | grep -qx 'ai: no'
+	then
+		echo "lattice-ci: an AI=0 build does not report ai: no" >&2
+		exit 1
+	fi
+	# AI=0 means none of ai-glib is in the library or the binary
+	if nm -D --defined-only build/release/liblattice-1.0.so.* build/release/lattice | grep -E ' T ai_'
+	then
+		echo "lattice-ci: an AI=0 build exports ai-glib symbols" >&2
+		exit 1
+	fi
+}
+
 main () {
 	if [[ $# -ne 1 ]]
 	then
@@ -209,6 +234,7 @@ main () {
 		build-tests) job_build_tests ;;
 		sanitizers) job_sanitizers ;;
 		no-toolkit) job_no_toolkit ;;
+		ai) job_ai ;;
 		checks) job_checks ;;
 		screenshots) job_screenshots ;;
 		tui-smoke) job_tui_smoke ;;

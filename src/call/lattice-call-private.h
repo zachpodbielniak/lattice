@@ -31,6 +31,7 @@ G_BEGIN_DECLS
 #define LATTICE_CALL_DEMO_CONNECT_MS (300)
 
 typedef struct _LatticeCallRtc  LatticeCallRtc;
+typedef struct _LatticeCallRecorder LatticeCallRecorder;
 typedef struct _LatticeCallDemo LatticeCallDemo;
 
 struct _LatticeCall
@@ -63,7 +64,32 @@ struct _LatticeCall
 	gboolean          demo;
 	LatticeCallRtc   *rtc;             /* MatrixRTC glue, or NULL */
 	LatticeCallDemo  *demo_media;      /* the demo's pipelines, or NULL */
+	gpointer          recorder;        /* LatticeCallRecorder (CALLS=1) while recording, or NULL */
+	gchar            *record_dir;      /* the recording's private directory, until taken or wiped */
+	guint             record_limit_id; /* stops a recording at ai.transcribe.max_minutes */
+	gboolean          record_stopping; /* the file is being finished */
 };
+
+/* ── LatticeCallRecorder (lattice-call-recorder.c, CALLS=1) ──────────── */
+
+#ifdef LATTICE_HAVE_CALLS
+#include <gst/gst.h>
+
+G_GNUC_INTERNAL LatticeCallRecorder *lattice_call_recorder_new(const gchar *path, GstElement *microphone,
+                                                               GError **error);
+G_GNUC_INTERNAL LatticeCallRecorder *lattice_call_recorder_ref(LatticeCallRecorder *self);
+G_GNUC_INTERNAL void lattice_call_recorder_unref(LatticeCallRecorder *self);
+G_GNUC_INTERNAL const gchar *lattice_call_recorder_get_path(LatticeCallRecorder *self);
+G_GNUC_INTERNAL void lattice_call_recorder_set_mic_muted(LatticeCallRecorder *self, gboolean muted);
+G_GNUC_INTERNAL void lattice_call_recorder_push(LatticeCallRecorder *self, const gchar *key, GstSample *sample);
+G_GNUC_INTERNAL void lattice_call_recorder_stop_async(LatticeCallRecorder *self, GAsyncReadyCallback callback,
+                                                      gpointer user_data);
+G_GNUC_INTERNAL gboolean lattice_call_recorder_stop_finish(GAsyncResult *result, GError **error);
+
+/* the call's own pipeline feeds the recorder (lattice-call-rtc.c) */
+G_GNUC_INTERNAL GstElement *lattice_call_rtc_make_record_microphone(LatticeCallRtc *self);
+G_GNUC_INTERNAL void lattice_call_rtc_set_recorder(LatticeCallRtc *self, LatticeCallRecorder *recorder);
+#endif
 
 /* ── LatticeCall (lattice-call.c) ────────────────────────────────────── */
 

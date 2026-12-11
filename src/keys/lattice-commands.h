@@ -114,6 +114,11 @@ lattice_commands_ai_answer(
 	gboolean         accepted
 );
 
+gboolean
+lattice_commands_ai_stop(
+	LatticeCommands *self
+);
+
 void
 lattice_commands_ai_rephrase(
 	LatticeCommands *self,

@@ -201,6 +201,13 @@ lattice_ai_provider_label(
 		{ "gemini", "Gemini (Google)" },
 		{ "grok", "Grok (xAI)" },
 		{ "claude-code", "Claude Code (Anthropic)" },
+		{ "opencode", "OpenCode" },
+		{ "claude-tmux", "Claude Code in tmux (Anthropic)" },
+		{ "codex", "Codex (OpenAI)" },
+		{ "cursor", "Cursor Agent" },
+		{ "grok-build", "Grok Build (xAI)" },
+		{ "antigravity", "Antigravity (Google)" },
+		{ "acp", "an ACP agent" },
 	};
 	guint i;
 

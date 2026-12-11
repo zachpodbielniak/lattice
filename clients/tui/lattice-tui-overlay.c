@@ -75,6 +75,7 @@ lattice_tui_overlay_open(
 	self->ov_sel = 0;
 	self->ov_top = 0;
 	self->ov_editing = FALSE;
+	self->ov_finding = FALSE;
 	g_string_truncate(self->ov_edit, 0);
 	g_clear_pointer(&self->ov_status, g_free);
 	g_clear_pointer(&self->ov_confirm, g_free);
@@ -94,7 +95,6 @@ lattice_tui_overlay_close(
 	if (self->ov_choices_cancel != NULL)
 		g_cancellable_cancel(self->ov_choices_cancel);
 	g_clear_object(&self->ov_choices_cancel);
-	g_clear_pointer(&self->ov_choices, g_hash_table_unref);
 	lattice_tui_queue_redraw(self);
 }
 
@@ -613,9 +613,6 @@ apply_setting(
 		set_ov_status(self, error->message);
 		return;
 	}
-	/* a provider or server changed: the model and effort lists are asked again */
-	if (g_str_has_prefix(key, "ai.") && !g_str_has_suffix(key, ".effort") && self->ov_choices != NULL)
-		g_hash_table_remove_all(self->ov_choices);
 	done = g_strdup_printf("%s saved%s", key, (opt->flags & LATTICE_CONFIG_FLAG_RESTART) ? " (restart to apply)" : "");
 	set_ov_status(self, "Saving\xe2\x80\xa6");
 	lattice_tui_save_config(self, done);
@@ -640,24 +637,6 @@ ai_confirm_text(
 }
 
 static void request_setting(LatticeTuiBackend *self, const gchar *key, const gchar *value);
-
-/* the next (or previous) of @choices after @current */
-static const gchar *
-choice_after(
-	GStrv        choices,
-	const gchar *current,
-	gboolean     forward
-){
-	guint n = choices != NULL ? g_strv_length(choices) : 0;
-	guint i;
-
-	if (n == 0)
-		return NULL;
-	for (i = 0; i < n; i++)
-		if (g_strcmp0(choices[i], current) == 0)
-			return choices[forward ? (i + 1) % n : (i + n - 1) % n];
-	return choices[0];
-}
 
 typedef struct
 {
@@ -684,8 +663,10 @@ on_tui_choices(
 			set_ov_status(a->self, why);
 		}
 	}
-	else if (a->self->ov_choices != NULL)
+	else if (a->self->overlay == TUI_OVERLAY_SETTINGS)
 	{
+		g_autofree gchar *current = lattice_config_get_string(lattice_app_get_config(a->self->app), a->key);
+
 		/* a model can always go back to the provider's default */
 		if (g_str_has_suffix(a->key, ".model") && !g_strv_contains((const gchar * const *)choices, ""))
 		{
@@ -697,8 +678,7 @@ on_tui_choices(
 			choices = g_strv_builder_end(b);
 			g_strv_builder_unref(b);
 		}
-		g_hash_table_replace(a->self->ov_choices, g_strdup(a->key), choices);
-		set_ov_status(a->self, "Enter: next choice \xc2\xb7 Backspace: previous");
+		lattice_tui_pick_open(a->self, a->key, choices, current);
 	}
 	else
 		g_strfreev(choices);
@@ -708,42 +688,48 @@ on_tui_choices(
 }
 
 /*
- * dynamic_cycle:
+ * dynamic_pick:
  *
- * A dynamic option (an AI model or effort) is a drop-down in GTK; here
- * Enter moves to the next of the choices the provider lists, Backspace
- * to the previous, never free text.  The list is fetched on first use
- * (off the main loop), and again after any AI setting changes.
+ * A dynamic option (an AI model or effort) is a drop-down in GTK; here a
+ * list to choose from (lattice-tui-ai.c), never free text.  The provider
+ * is asked for the list each time (off the main loop); the picker opens
+ * when it answers.
  */
 static void
-dynamic_cycle(
+dynamic_pick(
 	LatticeTuiBackend         *self,
-	const LatticeConfigOption *opt,
-	const gchar               *current,
-	gboolean                   forward
+	const LatticeConfigOption *opt
 ){
-	GStrv choices;
-	const gchar *next;
 	ChoiceAsk *a;
 
-	if (self->ov_choices == NULL)
-		self->ov_choices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_strfreev);
-	choices = g_hash_table_lookup(self->ov_choices, opt->key);
-	if (choices == NULL)
-	{
-		if (self->ov_choices_cancel == NULL)
-			self->ov_choices_cancel = g_cancellable_new();
-		a = g_new0(ChoiceAsk, 1);
-		a->self = self;
-		a->key = g_strdup(opt->key);
-		set_ov_status(self, "Asking the provider for its list\xe2\x80\xa6");
-		lattice_ai_list_choices_async(lattice_app_get_ai(self->app), opt->key, self->ov_choices_cancel,
-		                              on_tui_choices, a);
-		return;
-	}
-	next = choice_after(choices, current, forward);
-	if (next != NULL)
-		request_setting(self, opt->key, next);
+	if (self->ov_choices_cancel != NULL)
+		g_cancellable_cancel(self->ov_choices_cancel);
+	g_clear_object(&self->ov_choices_cancel);
+	self->ov_choices_cancel = g_cancellable_new();
+	a = g_new0(ChoiceAsk, 1);
+	a->self = self;
+	a->key = g_strdup(opt->key);
+	set_ov_status(self, "Asking the provider for its list\xe2\x80\xa6");
+	lattice_ai_list_choices_async(lattice_app_get_ai(self->app), opt->key, self->ov_choices_cancel,
+	                              on_tui_choices, a);
+}
+
+/**
+ * lattice_tui_settings_request:
+ * @self: the backend
+ * @key: an option
+ * @value: its new value
+ *
+ * A settings write from the picker, through the same confirmations as
+ * the settings overlay's own.
+ */
+void
+lattice_tui_settings_request(
+	LatticeTuiBackend *self,
+	const gchar       *key,
+	const gchar       *value
+){
+	request_setting(self, key, value);
 }
 
 /* Applies at once, or first asks when it loosens a protection. */
@@ -865,11 +851,18 @@ draw_settings(
 	}
 	else if (self->ov_confirm != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_confirm, A_BOLD, PAIR_WARNING);
+	else if (self->ov_finding)
+	{
+		g_autofree gchar *find = g_strdup_printf("/%s", self->ov_edit->str);
+
+		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, find, A_BOLD, PAIR_POPUP);
+	}
 	else if (self->ov_status != NULL)
 		lattice_tui_draw_text(y + h - 3, x + 2, w - 4, self->ov_status, A_NORMAL, PAIR_POPUP);
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
 	                      self->ov_editing ? "Enter save \xc2\xb7 Esc cancel"
-	                      : "j/k move \xc2\xb7 Enter toggle/cycle/edit \xc2\xb7 \xe2\x9a\xa0 privacy \xc2\xb7 "
+	                      : self->ov_finding ? "Enter jump to the option \xc2\xb7 Esc cancel"
+	                      : "j/k move \xc2\xb7 / find \xc2\xb7 Enter toggle/choose/edit \xc2\xb7 \xe2\x9a\xa0 privacy \xc2\xb7 "
 	                        "\xe2\x86\xbb needs restart \xc2\xb7 Esc close",
 	                      A_NORMAL, PAIR_POPUP_DIM);
 }
@@ -921,6 +914,34 @@ settings_key(
 		g_clear_pointer(&self->ov_pending_value, g_free);
 		return;
 	}
+	/* "/": the next option whose key holds what is typed */
+	if (self->ov_finding)
+	{
+		if (!function_key && ch == 27)
+			self->ov_finding = FALSE;
+		else if (is_enter(ch, function_key))
+		{
+			guint i;
+
+			self->ov_finding = FALSE;
+			for (i = 1; i <= options->len && self->ov_edit->len > 0; i++)
+			{
+				guint at = ((guint)self->ov_sel + i) % options->len;
+
+				if (strstr(lattice_config_schema_get_option(g_array_index(options, guint, at))->key,
+				           self->ov_edit->str) != NULL)
+				{
+					self->ov_sel = (gint)at;
+					break;
+				}
+			}
+			if (i > options->len && self->ov_edit->len > 0)
+				set_ov_status(self, "no option matches");
+		}
+		else
+			lattice_tui_field_key(self->ov_edit, ch, function_key, 64);
+		return;
+	}
 	if (self->ov_editing)
 	{
 		if (!function_key && ch == 27)
@@ -939,7 +960,12 @@ settings_key(
 		lattice_tui_overlay_close(self);
 		return;
 	}
-	if (is_down(ch, function_key))
+	if (!function_key && ch == '/')
+	{
+		g_string_truncate(self->ov_edit, 0);
+		self->ov_finding = TRUE;
+	}
+	else if (is_down(ch, function_key))
 		self->ov_sel = MIN(self->ov_sel + 1, (gint)options->len - 1);
 	else if (is_up(ch, function_key))
 		self->ov_sel = MAX(0, self->ov_sel - 1);
@@ -951,20 +977,15 @@ settings_key(
 		self->ov_sel = 0;
 	else if ((function_key && ch == KEY_END) || (!function_key && ch == 'G'))
 		self->ov_sel = (gint)options->len - 1;
-	else if ((opt->flags & LATTICE_CONFIG_FLAG_DYNAMIC) != 0 &&
-	         ((function_key && ch == KEY_BACKSPACE) || (!function_key && (ch == 127 || ch == 8))))
-	{
-		g_autofree gchar *current = setting_value(self, opt);
-
-		dynamic_cycle(self, opt, current, FALSE);
-	}
 	else if (is_enter(ch, function_key) || (!function_key && ch == ' '))
 	{
 		g_autofree gchar *current = setting_value(self, opt);
 
 		g_clear_pointer(&self->ov_status, g_free);
 		if ((opt->flags & LATTICE_CONFIG_FLAG_DYNAMIC) != 0)
-			dynamic_cycle(self, opt, current, TRUE);
+			dynamic_pick(self, opt);
+		else if (opt->type == LATTICE_CONFIG_TYPE_ENUM && g_str_has_prefix(opt->key, "ai."))
+			lattice_tui_pick_open(self, opt->key, lattice_config_option_get_choices(opt), current);
 		else if (opt->type == LATTICE_CONFIG_TYPE_BOOLEAN)
 			request_setting(self, opt->key, g_strcmp0(current, "true") == 0 ? "false" : "true");
 		else if (opt->type == LATTICE_CONFIG_TYPE_ENUM)
@@ -1059,6 +1080,12 @@ lattice_tui_overlay_draw(
 	case TUI_OVERLAY_WIDGET:
 		lattice_tui_widget_overlay_draw(self);
 		break;
+	case TUI_OVERLAY_AI:
+		lattice_tui_ai_draw(self);
+		break;
+	case TUI_OVERLAY_PICK:
+		lattice_tui_pick_draw(self);
+		break;
 	case TUI_OVERLAY_NONE:
 	default:
 		break;
@@ -1126,6 +1153,10 @@ lattice_tui_overlay_key(
 		return lattice_tui_room_info_key(self, ch, function_key);
 	case TUI_OVERLAY_WIDGET:
 		return lattice_tui_widget_overlay_key(self, ch, function_key);
+	case TUI_OVERLAY_AI:
+		return lattice_tui_ai_key(self, ch, function_key);
+	case TUI_OVERLAY_PICK:
+		return lattice_tui_pick_key(self, ch, function_key);
 	case TUI_OVERLAY_NONE:
 	default:
 		return FALSE;

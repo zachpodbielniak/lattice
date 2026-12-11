@@ -20,6 +20,10 @@ gboolean    lattice_commands_emit_ai_result_internal(LatticeCommands *self, Latt
 void        lattice_commands_emit_show_text_internal(LatticeCommands *self, const gchar *title, const gchar *text);
 void        lattice_commands_emit_open_query_internal(LatticeCommands *self, const gchar *query);
 GPtrArray  *lattice_commands_recent_messages_internal(LatticeCommands *self, guint max);
+void        lattice_commands_emit_ai_started_internal(LatticeCommands *self, LatticeAiRequest *request,
+                                                      const gchar *destination);
+void        lattice_commands_emit_ai_delta_internal(LatticeCommands *self, const gchar *text);
+void        lattice_commands_emit_ai_failed_internal(LatticeCommands *self, const gchar *message);
 
 /* lattice-commands-ai.c, for lattice-commands.c */
 void     lattice_commands_register_ai_internal(LatticeCommands *self);

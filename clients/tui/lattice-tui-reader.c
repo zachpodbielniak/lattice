@@ -80,8 +80,8 @@ lattice_tui_reader_open(
 }
 
 /* @text cut into rows at most @width columns wide */
-static GPtrArray *
-wrap_rows(
+GPtrArray *
+lattice_tui_wrap_rows(
 	const gchar *text,
 	gint         width
 ){
@@ -136,7 +136,7 @@ lattice_tui_reader_draw(
 	w = MIN(self->cols - 2, 100);
 	h = self->rows - 2;
 	lattice_tui_draw_box(self, &y, &x, &h, &w, self->reader_title != NULL ? self->reader_title : "");
-	rows = wrap_rows(self->reader_text != NULL ? self->reader_text : "", w - 4);
+	rows = lattice_tui_wrap_rows(self->reader_text != NULL ? self->reader_text : "", w - 4);
 	shown = MAX(h - 5, 1);
 	self->ov_top = CLAMP(self->ov_top, 0, MAX((gint)rows->len - shown, 0));
 	for (i = 0; i < shown && self->ov_top + i < (gint)rows->len; i++)

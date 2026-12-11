@@ -400,8 +400,8 @@ AI features through ai-glib (a build with AI=1). Off until ai.enabled. Local Oll
 
 The model that works on messages from an unencrypted room.
 
-- =ai.unencrypted.provider= :: Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it. claude-code is offered only because ai-glib can run it with every tool off.
-  - One of =ollama|openai-compatible|claude|openai|gemini|grok|claude-code=; default =ollama=
+- =ai.unencrypted.provider= :: Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it. A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
+  - One of =ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp=; default =ollama=
 
 - =ai.unencrypted.model= :: Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
   - Type: string; default =""=
@@ -413,8 +413,8 @@ The model that works on messages from an unencrypted room.
 
 The model that works on messages from an encrypted room (its decrypted text).
 
-- =ai.encrypted.provider= :: Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room. claude-code is offered only because ai-glib can run it with every tool off.
-  - One of =ollama|openai-compatible|claude|openai|gemini|grok|claude-code=; default =ollama=
+- =ai.encrypted.provider= :: Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room. A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
+  - One of =ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp=; default =ollama=
 
 - =ai.encrypted.model= :: Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
   - Type: string; default =""=
@@ -427,7 +427,7 @@ The model that works on messages from an encrypted room (its decrypted text).
 The model for audio and video summaries (after transcription). same: the room's model (ai.unencrypted / ai.encrypted).
 
 - =ai.media.provider= :: Which provider, or same for the room's.
-  - One of =same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code=; default =same=
+  - One of =same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp=; default =same=
 
 - =ai.media.model= :: Which model, from the provider's list. Empty: the provider's default.
   - Type: string; default =""=
@@ -440,7 +440,7 @@ The model for audio and video summaries (after transcription). same: the room's 
 The model for image descriptions (needs a vision model, e.g. qwen2.5vl, gemma3, llava). same: the room's model (ai.unencrypted / ai.encrypted).
 
 - =ai.vision.provider= :: Which provider, or same for the room's.
-  - One of =same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code=; default =same=
+  - One of =same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp=; default =same=
 
 - =ai.vision.model= :: Which model, from the provider's list. Empty: the provider's default.
   - Type: string; default =""=

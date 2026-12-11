@@ -77,7 +77,189 @@ struct _LatticeCallRtc
 	GstDevice            *video_device;  /* chosen camera (ref), or NULL: default */
 	LatticeScreenCast    *cast;          /* the portal's screen while asking or sharing, or NULL */
 	GCancellable         *share_cancel;  /* the portal request in progress, or NULL */
+	struct _RecordTap    *tap;           /* the recorder remote audio feeds (shared, locked) */
 };
+
+/*
+ * RecordTap: what the remote audio appsinks (GStreamer streaming threads)
+ * push into, shared with them by reference.  @recorder is set while
+ * recording, else NULL.
+ */
+typedef struct _RecordTap
+{
+	gint                 ref_count;   /* atomic */
+	GMutex               lock;
+	LatticeCallRecorder *recorder;    /* ref, or NULL */
+} RecordTap;
+
+static RecordTap *
+record_tap_new(void)
+{
+	RecordTap *tap = g_new0(RecordTap, 1);
+
+	tap->ref_count = 1;
+	g_mutex_init(&tap->lock);
+	return tap;
+}
+
+static RecordTap *
+record_tap_ref(
+	RecordTap *tap
+){
+	g_atomic_int_inc(&tap->ref_count);
+	return tap;
+}
+
+static void
+record_tap_unref(
+	gpointer data
+){
+	RecordTap *tap = data;
+
+	if (!g_atomic_int_dec_and_test(&tap->ref_count))
+		return;
+	if (tap->recorder != NULL)
+		lattice_call_recorder_unref(tap->recorder);
+	g_mutex_clear(&tap->lock);
+	g_free(tap);
+}
+
+/* a remote audio track's sample: into the recording, when there is one */
+static GstFlowReturn
+on_record_sample(
+	GstAppSink *sink,
+	gpointer    data
+){
+	RecordTap *tap = data;
+	GstSample *sample = gst_app_sink_pull_sample(sink);
+	LatticeCallRecorder *recorder = NULL;
+
+	if (sample == NULL)
+		return GST_FLOW_OK;
+	g_mutex_lock(&tap->lock);
+	if (tap->recorder != NULL)
+		recorder = lattice_call_recorder_ref(tap->recorder);
+	g_mutex_unlock(&tap->lock);
+	if (recorder != NULL)
+	{
+		lattice_call_recorder_push(recorder, GST_OBJECT_NAME(sink), sample);
+		lattice_call_recorder_unref(recorder);
+	}
+	gst_sample_unref(sample);
+	return GST_FLOW_OK;
+}
+
+/*
+ * record_sink_factory:
+ *
+ * A remote audio track plays through a tee: the speakers (a fakesink
+ * under LATTICE_CALL_TEST_SOURCES) and a leaky appsink that hands its
+ * samples to the recorder while the call is being recorded (dropped
+ * otherwise).  Video keeps matrix-glib's default sink.
+ */
+static GstElement *
+record_sink_factory(
+	MatrixRtcParticipant *participant,
+	MatrixRtcMediaKind    kind,
+	gpointer              user_data
+){
+	static gint tracks = 0;
+	GstElement *bin;
+	GstElement *tee;
+	GstElement *play_queue;
+	GstElement *play;
+	GstElement *tap_queue;
+	GstElement *tap_sink;
+	GstPad *pad;
+	GstAppSinkCallbacks callbacks = { 0 };
+	g_autofree gchar *name = NULL;
+
+	(void)participant;
+	if (kind != MATRIX_RTC_MEDIA_KIND_AUDIO)
+		return NULL;
+	tee = gst_element_factory_make("tee", NULL);
+	play_queue = gst_element_factory_make("queue", NULL);
+	play = gst_element_factory_make(g_strcmp0(g_getenv("LATTICE_CALL_TEST_SOURCES"), "1") == 0 ? "fakesink"
+	                                                                                          : "autoaudiosink",
+	                                NULL);
+	tap_queue = gst_element_factory_make("queue", NULL);
+	/* a name per track: the recorder keeps one branch per name */
+	name = g_strdup_printf("lattice-record-tap-%d", g_atomic_int_add(&tracks, 1));
+	tap_sink = gst_element_factory_make("appsink", name);
+	if (tee == NULL || play_queue == NULL || play == NULL || tap_queue == NULL || tap_sink == NULL)
+	{
+		GstElement *all[] = { tee, play_queue, play, tap_queue, tap_sink };
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(all); i++)
+			if (all[i] != NULL)
+				gst_object_unref(gst_object_ref_sink(all[i]));
+		return NULL;
+	}
+	g_object_set(tap_queue, "leaky", 2, "max-size-buffers", 50u, NULL);
+	g_object_set(tap_sink, "sync", FALSE, "drop", TRUE, "max-buffers", 50u, NULL);
+	callbacks.new_sample = on_record_sample;
+	gst_app_sink_set_callbacks(GST_APP_SINK(tap_sink), &callbacks, record_tap_ref(user_data), record_tap_unref);
+	bin = gst_bin_new(NULL);
+	gst_bin_add_many(GST_BIN(bin), tee, play_queue, play, tap_queue, tap_sink, NULL);
+	if (!gst_element_link_many(tee, play_queue, play, NULL) || !gst_element_link_many(tee, tap_queue, tap_sink, NULL))
+	{
+		gst_object_unref(gst_object_ref_sink(bin));
+		return NULL;
+	}
+	pad = gst_element_get_static_pad(tee, "sink");
+	gst_element_add_pad(bin, gst_ghost_pad_new("sink", pad));
+	gst_object_unref(pad);
+	return bin;
+}
+
+/**
+ * lattice_call_rtc_set_recorder:
+ * @self: the call's glue
+ * @recorder: (nullable): the recording remote audio goes to, or %NULL
+ *
+ * Starts or stops feeding the other participants' audio to a recording.
+ */
+void
+lattice_call_rtc_set_recorder(
+	LatticeCallRtc      *self,
+	LatticeCallRecorder *recorder
+){
+	LatticeCallRecorder *old;
+
+	g_mutex_lock(&self->tap->lock);
+	old = self->tap->recorder;
+	self->tap->recorder = recorder != NULL ? lattice_call_recorder_ref(recorder) : NULL;
+	g_mutex_unlock(&self->tap->lock);
+	if (old != NULL)
+		lattice_call_recorder_unref(old);
+}
+
+/**
+ * lattice_call_rtc_make_record_microphone:
+ * @self: the call's glue
+ *
+ * A second capture of the chosen microphone, for a recording (a silent
+ * tone under LATTICE_CALL_TEST_SOURCES).
+ *
+ * Returns: (transfer floating) (nullable): the source
+ */
+GstElement *
+lattice_call_rtc_make_record_microphone(
+	LatticeCallRtc *self
+){
+	GstElement *source;
+
+	if (g_strcmp0(g_getenv("LATTICE_CALL_TEST_SOURCES"), "1") == 0)
+	{
+		source = gst_element_factory_make("audiotestsrc", NULL);
+		if (source != NULL)
+			g_object_set(source, "is-live", TRUE, "volume", 0.0, NULL);
+		return source;
+	}
+	return (self->audio_device != NULL) ? gst_device_create_element(self->audio_device, NULL)
+	                                    : gst_element_factory_make("autoaudiosrc", NULL);
+}
 
 /* What an asynchronous join or leave needs when it completes. */
 typedef struct
@@ -384,20 +566,6 @@ static gboolean
 test_sources(void)
 {
 	return g_strcmp0(g_getenv("LATTICE_CALL_TEST_SOURCES"), "1") == 0;
-}
-
-/* The sink factory under test_sources(): audio to nowhere, the rest default. */
-static GstElement *
-test_sink_factory(
-	MatrixRtcParticipant *participant,
-	MatrixRtcMediaKind    kind,
-	gpointer              user_data
-){
-	(void)participant;
-	(void)user_data;
-	if (kind != MATRIX_RTC_MEDIA_KIND_AUDIO)
-		return NULL;
-	return gst_element_factory_make("fakesink", NULL);
 }
 
 static GstElement *
@@ -1079,6 +1247,7 @@ lattice_call_rtc_new(
 	self->room = g_object_ref(room);
 	self->by_identity = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->watched = g_ptr_array_new_with_free_func(g_object_unref);
+	self->tap = record_tap_new();
 	self->watch = matrix_rtc_session_new(client, room, lattice_account_get_crypto_internal(account));
 	g_signal_connect(self->watch, "memberships-changed", G_CALLBACK(on_memberships_changed), self);
 	g_signal_connect(self->watch, "notification-received", G_CALLBACK(on_notification_received), self);
@@ -1114,6 +1283,8 @@ lattice_call_rtc_free(
 	gst_clear_object(&self->video_device);
 	g_hash_table_unref(self->by_identity);
 	g_ptr_array_unref(self->watched);
+	lattice_call_rtc_set_recorder(self, NULL);
+	record_tap_unref(self->tap);
 	g_weak_ref_clear(&self->account);
 	g_object_unref(self->room);
 	g_object_unref(self->client);
@@ -1165,11 +1336,12 @@ lattice_call_rtc_join(
 				g_object_set(tone, "is-live", TRUE, "volume", 0.0, NULL);
 				matrix_rtc_call_set_audio_source(self->rtc, tone);
 			}
-			matrix_rtc_call_set_sink_factory(self->rtc, test_sink_factory, NULL, NULL);
 		}
 		else if (self->audio_device != NULL &&
 		         !matrix_rtc_call_set_audio_device(self->rtc, self->audio_device, &error))
 			g_message("call: microphone: %s", error->message);
+		/* remote audio: the speakers, and a recording when one is made */
+		matrix_rtc_call_set_sink_factory(self->rtc, record_sink_factory, record_tap_ref(self->tap), record_tap_unref);
 		if (intent == LATTICE_CALL_INTENT_VIDEO)
 		{
 			GstElement *camera = make_camera(self);

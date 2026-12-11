@@ -109,7 +109,9 @@ typedef enum
 	TUI_OVERLAY_QUERY,             /* the query pane (lattice-tui-query.c) */
 	TUI_OVERLAY_TEXT,              /* a text to read: message source, share (lattice-tui-reader.c) */
 	TUI_OVERLAY_ROOM_SIDEBAR,      /* the room info column, boxed on a narrow terminal (lattice-tui-dashboard.c) */
-	TUI_OVERLAY_WIDGET             /* one widget: its rows, settings, or adding one (lattice-tui-dashboard.c) */
+	TUI_OVERLAY_WIDGET,            /* one widget: its rows, settings, or adding one (lattice-tui-dashboard.c) */
+	TUI_OVERLAY_AI,                /* an AI answer as it streams in (lattice-tui-ai.c) */
+	TUI_OVERLAY_PICK               /* a list to choose a setting's value from (lattice-tui-ai.c) */
 } TuiOverlay;
 
 /* What the widget overlay shows (lattice-tui-dashboard.c). */
@@ -265,8 +267,18 @@ struct _LatticeTuiBackend
 	gint                    ov_top;        /* first row shown */
 	GString                *ov_edit;       /* inline editor / search text */
 	gboolean                ov_editing;    /* the editor has the keys */
+	gboolean                ov_finding;    /* settings: "/" is finding an option by its key */
 	gchar                  *ov_status;     /* a line of feedback in the overlay */
 	gchar                  *reader_title;  /* TUI_OVERLAY_TEXT (lattice-tui-reader.c) */
+	GString                *ai_text;       /* TUI_OVERLAY_AI: the answer so far (lattice-tui-ai.c) */
+	LatticeAiResult        *ai_result;     /* the whole answer, once in */
+	gchar                  *ai_source;     /* "via Ollama · … (local)" */
+	gchar                  *ai_room_id;    /* the room the request was for */
+	LatticeAiFeature        ai_feature;
+	gboolean                ai_running;
+	gchar                  *pick_key;      /* TUI_OVERLAY_PICK: the option */
+	gchar                 **pick_choices;  /* its choices */
+	gint                    pick_return_sel; /* the settings' row to go back to */
 	gchar                  *reader_text;
 	gchar                  *ov_confirm;    /* a pending y/n question, or NULL */
 	gchar                  *ov_pending_key;    /* settings: what y applies */
@@ -274,7 +286,6 @@ struct _LatticeTuiBackend
 	LatticeAccount         *ov_pending_account; /* accounts: what y signs out */
 	LatticeAiConfirmation  *ov_ai_confirm;  /* settings: an AI confirmation being asked */
 	guint                   ov_ai_step;     /* its step */
-	GHashTable             *ov_choices;     /* settings: key -> GStrv, a dynamic option's choices */
 	GCancellable           *ov_choices_cancel;
 
 	/* search (lattice-tui-query.c) */
@@ -1353,6 +1364,21 @@ void
 lattice_tui_call_screenshot(
 	LatticeTuiBackend *self
 );
+
+/* lattice-tui-ai.c: the AI overlay and the list picker */
+void      lattice_tui_ai_connect(LatticeTuiBackend *self);
+void      lattice_tui_ai_free(LatticeTuiBackend *self);
+void      lattice_tui_ai_draw(LatticeTuiBackend *self);
+gboolean  lattice_tui_ai_key(LatticeTuiBackend *self, wint_t ch, gboolean function_key);
+void      lattice_tui_pick_open(LatticeTuiBackend *self, const gchar *key, GStrv choices, const gchar *current);
+void      lattice_tui_pick_draw(LatticeTuiBackend *self);
+gboolean  lattice_tui_pick_key(LatticeTuiBackend *self, wint_t ch, gboolean function_key);
+
+/* lattice-tui-reader.c: @text cut into rows at most @width columns wide */
+GPtrArray *lattice_tui_wrap_rows(const gchar *text, gint width);
+
+/* lattice-tui-overlay.c: a settings write, through its confirmations */
+void      lattice_tui_settings_request(LatticeTuiBackend *self, const gchar *key, const gchar *value);
 
 G_END_DECLS
 

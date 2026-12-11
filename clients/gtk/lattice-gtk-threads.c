@@ -314,6 +314,8 @@ lattice_gtk_threads_wrap(
 	gtk_stack_add_named(GTK_STACK(threads->stack), lattice_gtk_room_info_new(self), "info");
 	gtk_stack_add_named(GTK_STACK(threads->stack), threads->list_page, "list");
 	gtk_stack_add_named(GTK_STACK(threads->stack), threads->thread_chat->root, "thread");
+	/* AI answers (lattice-gtk-ai.c) */
+	gtk_stack_add_named(GTK_STACK(threads->stack), lattice_gtk_ai_pane_new(self), "ai");
 	gtk_stack_set_visible_child_name(GTK_STACK(threads->stack), "list");
 	gtk_widget_add_css_class(threads->stack, "lattice-threads-pane");
 
@@ -333,6 +335,40 @@ lattice_gtk_threads_wrap(
 	return GTK_WIDGET(threads->split);
 }
 
+/**
+ * lattice_gtk_threads_show_page:
+ * @self: the backend
+ * @name: "info", "list", "thread" or "ai"
+ *
+ * Opens the side pane on @name.
+ */
+void
+lattice_gtk_threads_show_page(
+	LatticeGtkBackend *self,
+	const gchar       *name
+){
+	if (self->threads == NULL)
+		return;
+	gtk_stack_set_visible_child_name(GTK_STACK(self->threads->stack), name);
+	adw_overlay_split_view_set_show_sidebar(self->threads->split, TRUE);
+}
+
+/**
+ * lattice_gtk_threads_page_showing:
+ * @self: the backend
+ * @name: a page name
+ *
+ * Returns: whether the side pane is open on @name
+ */
+gboolean
+lattice_gtk_threads_page_showing(
+	LatticeGtkBackend *self,
+	const gchar       *name
+){
+	return self->threads != NULL && adw_overlay_split_view_get_show_sidebar(self->threads->split) &&
+	       g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(self->threads->stack)), name) == 0;
+}
+
 /* Lets go of the pane's room and thread (the widgets are the window's). */
 void
 lattice_gtk_threads_free(
@@ -345,6 +381,7 @@ lattice_gtk_threads_free(
 		return;
 	self->threads = NULL;
 	lattice_gtk_room_info_free(self);
+	lattice_gtk_ai_free(self);
 	lattice_gtk_chat_free(threads->thread_chat);
 	g_free(threads->room_id);
 	g_free(threads);

@@ -158,7 +158,7 @@ main () {
 	local ai_log="${build}/gui-smoke-ai.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
-		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_AI=1 \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_AI=1 LATTICE_AI_SMOKE_ECHO=1 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-ai.png")" \
 		"${build}/lattice" --demo --backend gtk > "${ai_log}" 2>&1 || { tail -20 "${ai_log}" >&2; exit 1; }
 	if ! grep -q '^gui-smoke: preferences 1040 x 900' "${ai_log}"
@@ -171,6 +171,21 @@ main () {
 	then
 		grep '^gui-smoke: AI' "${ai_log}" >&2
 		echo 'gui-smoke: the encrypted-room AI confirmation is not two steps, or declining did not keep it off' >&2
+		exit 1
+	fi
+	# a summary streams into the side pane's AI page (the demo's echo backend)
+	if ! grep -q '^gui-smoke: AI pane shown, [1-9][0-9]* piece(s) streamed, answer "Echo backend: .*", done' "${ai_log}"
+	then
+		grep '^gui-smoke: AI pane' "${ai_log}" >&2
+		echo 'gui-smoke: an AI answer did not stream into the side pane' >&2
+		exit 1
+	fi
+	# a lone image being sent: Describe suggests its caption into the composer
+	if ! grep -q '^gui-smoke: AI describe offered: yes' "${ai_log}" ||
+	   ! grep -q '^gui-smoke: AI caption "Echo backend: ' "${ai_log}"
+	then
+		grep '^gui-smoke: AI' "${ai_log}" >&2
+		echo 'gui-smoke: Describe did not suggest an attached image'"'"'s caption' >&2
 		exit 1
 	fi
 	grep '^gui-smoke: preferences\|^gui-smoke: AI' "${ai_log}"
@@ -501,7 +516,7 @@ EDITOR
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-g' LATTICE_GUI_SMOKE_WAIT_MS=300 \
 		LATTICE_GUI_SMOKE_QUERY='messages | summarize n = count(), by: {room} | sort n DESC | chart bar, x: room, y: n' \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-query.png")"
-	keys_expect 'gui-smoke: query pane "7 rows'
+	keys_expect 'gui-smoke: query pane "8 rows'
 	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
@@ -546,7 +561,7 @@ EDITOR
 	# header in its place, and a room's menu offers every other group;
 	# People collapsed is a row over the next header (its rooms gone from
 	# the list), Low priority collapsed sits in the footer; a room dropped
-	# on Favourites moves (Rooms is left empty: no header), one dropped on
+	# on Favourites moves (Rooms keeps Game night, so its header stays), one dropped on
 	# the wrong kind of group (no direct chat on People) does not
 	local groups_log="${build}/gui-smoke-groups.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
@@ -554,7 +569,7 @@ EDITOR
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x900 LATTICE_GUI_SMOKE_GROUPS=1 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-groups.png")" \
 		"${build}/lattice" --demo --backend gtk > "${groups_log}" 2>&1 || { tail -20 "${groups_log}" >&2; exit 1; }
-	if ! grep -q '^gui-smoke: group headers: Invites, Favourites, People, Work$' "${groups_log}" ||
+	if ! grep -q '^gui-smoke: group headers: Invites, Favourites, People, Work, Rooms$' "${groups_log}" ||
 		! grep -q "^gui-smoke: Matrix HQ's menu moves it to: Favourites, Low priority, No group, New group" "${groups_log}" ||
 		! grep -q '^gui-smoke: footer: Low priority; Alice listed: no$' "${groups_log}" ||
 		! grep -q '^gui-smoke: after the drops, Design sync is in m.favourite and Weekend plans in m.favourite$' "${groups_log}"

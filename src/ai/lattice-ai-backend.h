@@ -132,6 +132,15 @@ lattice_ai_call_set_timeout(
 
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(LatticeAiCall, lattice_ai_call_unref)
 
+/**
+ * LatticeAiDeltaFunc:
+ * @delta: the next piece of the answer, as the model writes it
+ * @user_data: the data given with it
+ *
+ * Called for each piece of a streamed answer, on the main context.
+ */
+typedef void (*LatticeAiDeltaFunc)(const gchar *delta, gpointer user_data);
+
 /* ── LatticeAiBackend ────────────────────────────────────────────────── */
 
 #define LATTICE_TYPE_AI_BACKEND (lattice_ai_backend_get_type())
@@ -154,6 +163,14 @@ G_DECLARE_INTERFACE(LatticeAiBackend, lattice_ai_backend, LATTICE, AI_BACKEND, G
  * @decide_async: asks a yes/no question of the call's decision model and
  *   answers with the probability of yes
  * @decide_finish: finishes @decide_async
+ * @chat_stream_async: as @chat_async, calling @delta with each piece of
+ *   the answer as it arrives; finished with @chat_stream_finish.  Optional: a
+ *   backend without it answers in one piece
+ * @offers: whether settings should offer the provider named at all (a CLI
+ *   agent the backend cannot run with every tool off is not).  Optional:
+ *   without it every provider is offered
+ * @chat_stream_finish: finishes @chat_stream_async.  Optional: without it
+ *   @chat_finish finishes a streamed answer too
  *
  * What #LatticeAi asks a model through.  A build with AI=1 has one made
  * on ai-glib (the default); tests and embedders can give their own with
@@ -195,9 +212,22 @@ struct _LatticeAiBackendInterface
 	gdouble   (*decide_finish)     (LatticeAiBackend    *self,
 	                                GAsyncResult        *result,
 	                                GError             **error);
+	void      (*chat_stream_async) (LatticeAiBackend    *self,
+	                                LatticeAiCall       *call,
+	                                LatticeAiDeltaFunc   delta,
+	                                gpointer             delta_data,
+	                                GCancellable        *cancellable,
+	                                GAsyncReadyCallback  callback,
+	                                gpointer             user_data);
+
+	gboolean  (*offers)            (LatticeAiBackend    *self,
+	                                const gchar         *provider);
+	gchar *   (*chat_stream_finish)(LatticeAiBackend    *self,
+	                                GAsyncResult        *result,
+	                                GError             **error);
 
 	/*< private >*/
-	gpointer padding[8];
+	gpointer padding[5];
 };
 
 void
@@ -209,8 +239,26 @@ lattice_ai_backend_chat_async(
 	gpointer             user_data
 );
 
+void
+lattice_ai_backend_chat_stream_async(
+	LatticeAiBackend    *self,
+	LatticeAiCall       *call,
+	LatticeAiDeltaFunc   delta,
+	gpointer             delta_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
 gchar *
 lattice_ai_backend_chat_finish(
+	LatticeAiBackend  *self,
+	GAsyncResult      *result,
+	GError           **error
+);
+
+gchar *
+lattice_ai_backend_chat_stream_finish(
 	LatticeAiBackend  *self,
 	GAsyncResult      *result,
 	GError           **error
@@ -245,6 +293,12 @@ lattice_ai_backend_is_local(
 );
 
 gboolean
+lattice_ai_backend_offers(
+	LatticeAiBackend *self,
+	const gchar      *provider
+);
+
+gboolean
 lattice_ai_backend_can_use(
 	LatticeAiBackend  *self,
 	LatticeAiCall     *call,
@@ -269,6 +323,9 @@ lattice_ai_backend_decide_finish(
 
 LatticeAiBackend *
 lattice_ai_backend_new_default(void);
+
+LatticeAiBackend *
+lattice_ai_backend_new_echo(void);
 
 G_END_DECLS
 

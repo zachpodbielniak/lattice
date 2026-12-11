@@ -142,6 +142,41 @@ test_precise_changes(void)
 	spy_clear(&spy);
 }
 
+/* AI triage's mark: set in place (one row changed), cleared once read */
+static void
+test_ai_mark(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	LatticeRoomListItem *b;
+	Spy spy;
+
+	put(m, "!a", "A", 600, LATTICE_ROOM_FLAGS_NONE, 0);
+	put(m, "!b", "B", 500, LATTICE_ROOM_FLAGS_NONE, 3);
+	b = lattice_room_list_model_lookup(m, "!b");
+	g_assert_null(lattice_room_list_item_get_ai_mark(b));
+	spy_init(&spy, G_LIST_MODEL(m));
+
+	g_assert_true(lattice_room_list_model_set_ai_mark(m, "!b", "reply"));
+	g_assert_cmpstr(lattice_room_list_item_get_ai_mark(b), ==, "reply");
+	spy_expect(&spy, 1, 1, 1);
+	/* the same mark again: nothing changes */
+	spy.calls = 0;
+	g_assert_true(lattice_room_list_model_set_ai_mark(m, "!b", "reply"));
+	g_assert_cmpuint(spy.calls, ==, 0);
+	/* a room not in the list */
+	g_assert_false(lattice_room_list_model_set_ai_mark(m, "!nope", "spam"));
+	/* still unread: kept; read: cleared */
+	put(m, "!b", "B", 500, LATTICE_ROOM_FLAGS_NONE, 4);
+	g_assert_cmpstr(lattice_room_list_item_get_ai_mark(b), ==, "reply");
+	put(m, "!b", "B", 500, LATTICE_ROOM_FLAGS_NONE, 0);
+	g_assert_null(lattice_room_list_item_get_ai_mark(b));
+	/* "" clears too */
+	g_assert_true(lattice_room_list_model_set_ai_mark(m, "!a", "spam"));
+	g_assert_true(lattice_room_list_model_set_ai_mark(m, "!a", ""));
+	g_assert_null(lattice_room_list_item_get_ai_mark(lattice_room_list_model_lookup(m, "!a")));
+	spy_clear(&spy);
+}
+
 static void
 test_filters(void)
 {
@@ -266,6 +301,7 @@ main(
 	g_test_add_func("/room-list/ordering", test_ordering);
 	g_test_add_func("/room-list/precise-changes", test_precise_changes);
 	g_test_add_func("/room-list/filters", test_filters);
+	g_test_add_func("/room-list/ai-mark", test_ai_mark);
 	g_test_add_func("/room-list/items", test_items);
 	return g_test_run();
 }

@@ -1737,6 +1737,7 @@ lattice_tui_backend_finalize(
 	lattice_tui_query_free(self);
 	g_free(self->reader_title);
 	g_free(self->reader_text);
+	lattice_tui_ai_free(self);
 	g_free(self->cursor_id);
 	g_free(self->cursor_start);
 	g_free(self->ov_status);
