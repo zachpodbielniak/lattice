@@ -1,0 +1,42 @@
+#+title: Summarize
+#+description: AI: summarize a message, or the whole thread it is in
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Summarizes one message in a few bullet points, or, for a message that is in a thread or starts one, the whole thread: its first message and every reply, in order.
+
+* What is sent
+
+- A message in a thread, or a thread's first message: the thread, at most =ai.max_input_messages= of its newest messages (the answer says when it was cut).
+- Any other message: the message, after the one it replies to when it is a reply.
+
+Messages come from the search index, so edits show their latest text and removed messages are left out.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.summarize=).
+
+* Using it
+
+| Where                | How                                                                 |
+|----------------------+---------------------------------------------------------------------|
+| GTK                  | hover a message → ⋯ → AI → Summarize (or "Summarize the thread")    |
+| keys                 | =C-c a s=, =SPC a s=, =g a s=, then choose the message              |
+| terminal             | the message's actions (=RET= on a selected message), or the keys   |
+| =M-x=                | =ai-summarize= (=ai-summarize $event= for one message)              |
+| composer             | =/summarize=, =/tldr=                                               |
+
+* Example
+
+On the demo's Lattice Dev room (encrypted: allow it first), =$dev-02= starts a thread of three replies: =ai-summarize $dev-02= sends four messages, and so does =ai-summarize $thr-02=, one of its replies.
+
+* Errors
+
+- "that message is not in the search index yet": see [[file:../troubleshooting.org][troubleshooting]].

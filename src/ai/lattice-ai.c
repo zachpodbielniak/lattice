@@ -1942,8 +1942,10 @@ transcribe(
 ){
 	Run *run = task_run(task);
 
-	lattice_ai_transcribe_async(run->ai->config, path, run->work_dir, g_task_get_cancellable(task),
-	                            on_transcribed, task);
+	/* call notes are about who said what: speakers labelled, always */
+	lattice_ai_transcribe_async(run->ai->config, path, run->work_dir,
+	                            run->request->feature == LATTICE_AI_FEATURE_CALL_NOTES,
+	                            g_task_get_cancellable(task), on_transcribed, task);
 }
 
 static void

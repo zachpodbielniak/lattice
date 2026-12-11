@@ -11,6 +11,7 @@ lattice renders untrusted content from strangers on every sync and holds end-to-
 - [[file:accounts.org][accounts.org]] — tokens only in the secret store, the hardened SSO/OIDC loopback redirect, proxy fail-closed, metadata stripping of uploads, notification content.
 - [[file:app-lock.org][app-lock.org]] — =security.app_lock=: the idle clock, the PBKDF2 verifier of the PIN or start-up passphrase, what is hidden while locked.
 - [[file:web-frontend.org][web-frontend.org]] — the browser frontend's local HTTP server: loopback by default (anything else confirmed at every start), a per-launch access token from the kernel printed to the terminal only, HttpOnly SameSite=Strict sessions, CSRF and Origin on every POST, a strict CSP, the Host check against DNS rebinding, bounded requests.
+- [[file:../ai/privacy.org][AI: privacy]] — what the AI features send and where, local versus remote (Ollama cloud models included), the one- and two-step confirmations, prompt injection, transcripts wiped, triage.
 - [[file:../search/privacy-security.org][search: privacy and security]] — the search index only in the encrypted store, the switches that delete it, queries that reach no file, program or network, and their limits.
 - [[file:headless-testing.org][headless-testing.org]] — how =tools/lattice-headless.sh= keeps GUI test, screenshot and smoke runs off the developer's live display and session bus.
 

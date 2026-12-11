@@ -1,0 +1,32 @@
+#+title: Action items
+#+description: AI: to-dos, questions for you and dates, as org TODO lines
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Lists every task, request, question addressed to you, and date in a message or its thread, as org-mode lines:
+
+#+begin_src org
+- TODO Share the release tarball (Alice)
+  DEADLINE: <2026-12-12>
+#+end_src
+
+or "No action items."
+
+* Capturing
+
+With the built-in org-capture plugin on, the answer has *Capture to org*, which hands the lines to =/capture= (your inbox). Otherwise copy them.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.action_items=).
+
+* Keys
+
+=C-c a t=, =SPC a t=, =g a t=; ⋯ → AI → Action items; =/actions=.

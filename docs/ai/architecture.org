@@ -1,0 +1,95 @@
+#+title: AI architecture
+#+description: For developers: the src/ai/ layer, the backend interface, the policy and the gate, commands and signals, the frontends, adding a feature, and the tests
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai development architecture
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+The AI features follow lattice's library-first rule: everything but drawing is in liblattice (=src/ai/=, =src/keys/lattice-commands-ai.c=), and only one file talks to ai-glib.
+
+[[file:index.org][← AI]]
+
+* Files
+
+| File                                  | Role                                                                                     | Needs ai-glib |
+|---------------------------------------+------------------------------------------------------------------------------------------+---------------|
+| =src/ai/lattice-ai.h=                 | the public API: =LatticeAi=, requests, results, confirmations, features, tones           | no            |
+| =src/ai/lattice-ai-backend.[ch]=      | =LatticeAiCall= and the =LatticeAiBackend= interface                                     | no            |
+| =src/ai/lattice-ai-policy.c=          | profiles, locality, the per-kind switches, confirmations                                 | no            |
+| =src/ai/lattice-ai-prompts.c=         | system prompts, the nonce-fenced data block, cleaning answers, extracting LQL            | no            |
+| =src/ai/lattice-ai-transcribe.c=      | argv building and running emacsctl, whisper.cpp, ffmpeg, a command                       | no            |
+| =src/ai/lattice-ai.c=                 | =LatticeAi=: the gate, gathering over LQL, keys, model lists, the run                   | no            |
+| =src/ai/lattice-ai-triage.c=          | the notifier in front of the frontend's                                                  | no            |
+| =src/ai/lattice-ai-glib.c=            | the default backend on ai-glib (=#ifdef LATTICE_HAVE_AI=)                               | yes           |
+| =src/keys/lattice-commands-ai.c=      | the =ai-*= commands, message actions, slash commands, confirmation flow                 | no            |
+| =clients/gtk/lattice-gtk-ai.c=        | GTK dialogs: confirmations, answers, rephrase                                           | no            |
+| =clients/gtk/lattice-gtk-prefs.c=     | the AI page: dynamic drop-downs, change confirmations, API keys                         | no            |
+| =clients/tui/lattice-tui-overlay.c=, =lattice-tui-keys.c= | terminal settings, rephrase                                      | no            |
+
+* The backend interface
+
+#+begin_src c
+struct _LatticeAiBackendInterface
+{
+	GTypeInterface parent_iface;
+	void      (*chat_async)        (LatticeAiBackend *, LatticeAiCall *, GCancellable *, GAsyncReadyCallback, gpointer);
+	gchar *   (*chat_finish)       (LatticeAiBackend *, GAsyncResult *, GError **);
+	void      (*list_models_async) (...);
+	GStrv     (*list_models_finish)(...);
+	GStrv     (*list_efforts)      (LatticeAiBackend *, LatticeAiCall *);
+	gboolean  (*is_local)          (LatticeAiBackend *, LatticeAiCall *);
+	gboolean  (*can_use)           (LatticeAiBackend *, LatticeAiCall *, GError **);
+	void      (*decide_async)      (...);
+	gdouble   (*decide_finish)     (...);
+};
+#+end_src
+
+A =LatticeAiCall= carries the destination (provider, model, effort, server, key) and what to send (system prompt, prompt, image, limits); its key is wiped when it is freed. The default backend (=lattice_ai_backend_new_default()=, AI=1 only) builds a fresh ai-glib provider per call on =ai_config_new_empty()=, sets the effort, and for a CLI agent sets =tools-disabled=. =lattice_ai_set_backend()= replaces it (the tests do).
+
+* The gate
+
+=lattice_ai_check()= runs first in =lattice_ai_run_async()=:
+
+1. a backend (else =NOT_SUPPORTED=);
+2. =ai.enabled= (else =DENIED=);
+3. the feature's switch for the room's kind (else =DENIED=); a request's own "encrypted" can only make it stricter, and an unknown room is encrypted;
+4. the destination agreed to (else =NEEDS_CONFIRMATION=; =lattice_ai_get_pending_confirmation()= says what to ask).
+
+Locality is decided twice and both must agree: the policy reads the URL and the model name (=lattice_ai_profile_is_local()=), the backend asks ai-glib (=ai_provider_is_local()=).
+
+* Gathering
+
+Messages come from the search index through LQL (=lattice_query_engine_run_async()=), so encrypted rooms (decrypted in the index), edits and threads work the same as in search:
+
+- one message: =messages | filter room_id == R and (event_id == E or thread == E)=, then its thread, or it and the message it replies to;
+- a range: =ts >= parse_timestamp(...) and ts < parse_timestamp(...)=, newest first with a limit, reversed;
+- catch-up: =rooms | filter unread > 0 …=, then each room's newest =unread= messages, one call per room kind.
+
+* Commands and frontends
+
+=LatticeCommands= gets two signals, both with a =true_handled= accumulator and a fallback when no frontend handles them:
+
+- =::ai-confirm (LatticeAiConfirmation)=: the frontend shows the steps and calls =lattice_commands_ai_answer()=. Fallback: the minibuffer, Cancel first.
+- =::ai-result (LatticeAiResult)=: the frontend shows the answer. Fallback: =::show-text=.
+
+An ask-history answer goes to =::open-query= instead. =ai-rephrase= is registered again by each frontend, which knows the composer's text, and calls =lattice_commands_ai_rephrase()=.
+
+* Adding a feature
+
+1. A =LatticeAiFeature= value (appended) and its key and label in =lattice-ai-policy.c=; bump =LATTICE_AI_N_FEATURES=.
+2. Two schema rows, =ai.features.<key>.unencrypted|encrypted=, and their section; =make config-files=.
+3. The profile it uses in =view_profile()= when it is not the room's.
+4. Its system prompt in =lattice_ai_prompt_system()= and its material in =build_prompt()=.
+5. Its gathering in =lattice_ai_run_async()=.
+6. A command, a key in every profile (=lattice-keymap.c=), a slash command, and message actions where it fits (library, GTK menu).
+7. A page under =docs/ai/features/=, a row in [[file:index.org][index.org]] and [[file:privacy.org][privacy.org]].
+8. Tests in =tests/test-ai.c= through the fake backend: the gate matrix picks it up by itself.
+
+* Tests
+
+=tests/test-ai.c= runs in every build. Its =FakeBackend= records every call (provider, model, effort, system prompt, prompt, image), answers scripted text, hangs until cancelled, or answers decisions. It covers the policy and confirmations, the gate for every feature and room kind, gathering on the demo's real index (threads, replies, ranges, catch-up), prompt fencing and output cleaning, every feature, cancellation, model and effort lists, transcription through fake =emacsctl=, =whisper-cli= and =ffmpeg= scripts that log their argv, the commands and message actions, keys, and triage. ai-glib's own =tests/test-effort-tools-local.c= covers the request bodies and the tools-off argv.
+
+=make AI=1 ai-smoke= (=tools/lattice-ai-smoke.c=) is the opt-in end-to-end check against the local Ollama.

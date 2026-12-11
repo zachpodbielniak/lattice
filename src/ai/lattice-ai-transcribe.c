@@ -139,6 +139,7 @@ lattice_ai_transcribe_backend(
  * @path: the media file's absolute path
  * @wav: (nullable): the WAV made from it, for whisper
  * @out: (nullable): the output path without .txt, for whisper
+ * @diarize: label speakers whatever ai.transcribe.diarize says (call notes)
  *
  * The transcriber's argv.  Refuses a relative @path, an empty command,
  * and the whisper backend without a model.
@@ -150,6 +151,7 @@ lattice_ai_transcribe_argv(
 	const gchar    *path,
 	const gchar    *wav,
 	const gchar    *out,
+	gboolean        diarize,
 	GError        **error
 ){
 	g_autofree gchar *language = lattice_config_get_string(config, "ai.transcribe.language");
@@ -187,7 +189,7 @@ lattice_ai_transcribe_argv(
 			argv[n + 1] = g_strdup(language);
 			argv[n + 2] = NULL;
 		}
-		if (lattice_config_get_boolean(config, "ai.transcribe.diarize") &&
+		if ((diarize || lattice_config_get_boolean(config, "ai.transcribe.diarize")) &&
 		    !g_strv_contains((const gchar * const *)argv, "--diarize"))
 		{
 			guint n = g_strv_length(argv);
@@ -307,6 +309,7 @@ typedef struct
 	GCancellable  *outer;
 	guint          deadline;   /* main-context timeout source */
 	gboolean       timed_out;
+	gboolean       diarize;    /* speaker labels asked for (call notes) */
 } Transcription;
 
 static void
@@ -472,7 +475,7 @@ transcribe_thread(
 		wav = g_build_filename(t->work_dir, "audio.wav", NULL);
 		out = g_build_filename(t->work_dir, "transcript", NULL);
 		convert = lattice_ai_transcribe_ffmpeg_argv(t->config, t->path, wav, &error);
-		argv = convert != NULL ? lattice_ai_transcribe_argv(t->config, backend, t->path, wav, out, &error) : NULL;
+		argv = convert != NULL ? lattice_ai_transcribe_argv(t->config, backend, t->path, wav, out, t->diarize, &error) : NULL;
 		if (argv == NULL)
 			goto fail;
 		ignored = run_tool((const gchar * const *)convert, t->inner, &error);
@@ -488,7 +491,7 @@ transcribe_thread(
 	}
 	else
 	{
-		argv = lattice_ai_transcribe_argv(t->config, backend, t->path, NULL, NULL, &error);
+		argv = lattice_ai_transcribe_argv(t->config, backend, t->path, NULL, NULL, t->diarize, &error);
 		if (argv == NULL)
 			goto fail;
 		text = run_tool((const gchar * const *)argv, t->inner, &error);
@@ -517,6 +520,7 @@ fail:
  * @path: the media file's absolute path
  * @work_dir: a private directory for the WAV and the output (0700); the
  *   caller removes it
+ * @diarize: label speakers (emacsctl --diarize) whatever the config says
  *
  * Transcribes @path with the configured backend on a worker thread.
  */
@@ -525,6 +529,7 @@ lattice_ai_transcribe_async(
 	LatticeConfig       *config,
 	const gchar         *path,
 	const gchar         *work_dir,
+	gboolean             diarize,
 	GCancellable        *cancellable,
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
@@ -545,6 +550,7 @@ lattice_ai_transcribe_async(
 	t->config = g_object_ref(config);
 	t->path = g_strdup(path);
 	t->work_dir = g_strdup(work_dir);
+	t->diarize = diarize;
 	t->inner = g_cancellable_new();
 	if (cancellable != NULL)
 	{

@@ -1228,6 +1228,56 @@ test_media_emacsctl(
 	g_rmdir(dir);
 }
 
+
+static void
+test_call_notes(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_dir_make_tmp("lattice-ai-test-XXXXXX", &error);
+	g_autofree gchar *log = g_build_filename(dir, "argv.log", NULL);
+	g_autofree gchar *emacsctl = NULL;
+	g_autofree gchar *command = NULL;
+	g_autofree gchar *media = g_build_filename(dir, "standup.ogg", NULL);
+	g_autofree gchar *argv_text = NULL;
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_CALL_NOTES);
+	g_autoptr(LatticeAiRequest) no_file = lattice_ai_request_new(LATTICE_AI_FEATURE_CALL_NOTES);
+	g_autoptr(LatticeAiResult) result = NULL;
+
+	g_assert_no_error(error);
+	emacsctl = fake_program(dir, "emacsctl", log, "echo 'SPEAKER_00: ship it SPEAKER_01: agreed'");
+	g_assert_true(g_file_set_contents(media, "OggS", -1, NULL));
+	command = g_strdup_printf("%s tool audio transcribe --audio_path {path}", emacsctl);
+	set_string(f, "ai.transcribe.backend", "emacsctl");
+	set_string(f, "ai.transcribe.emacsctl", command);
+	set_string(f, "ai.transcribe.ffmpeg", "/nonexistent/ffmpeg");
+	set_bool(f, "ai.transcribe.diarize", FALSE);
+
+	/* off by default */
+	lattice_ai_request_set_file(request, media);
+	g_assert_null(run(f, request, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+
+	/* on: speakers are labelled even with ai.transcribe.diarize off */
+	set_bool(f, "ai.features.call_notes.unencrypted", TRUE);
+	result = run_ok(f, request);
+	g_assert_true(g_file_get_contents(log, &argv_text, NULL, NULL));
+	g_assert_nonnull(strstr(argv_text, "--diarize\n"));
+	g_assert_nonnull(strstr(lattice_ai_call_get_system_prompt(last_call(f->fake)), "Decisions:"));
+	g_assert_nonnull(strstr(lattice_ai_call_get_prompt(last_call(f->fake)), "SPEAKER_01: agreed"));
+
+	/* a recording is needed */
+	g_assert_null(run(f, no_file, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+
+	g_remove(media);
+	g_remove(log);
+	g_remove(emacsctl);
+	g_rmdir(dir);
+}
+
 static void
 test_media_whisper(
 	Fixture       *f,
@@ -1763,6 +1813,7 @@ main(
 	ADD("/ai/choices", test_choices);
 	ADD("/ai/media/emacsctl", test_media_emacsctl);
 	ADD("/ai/media/whisper", test_media_whisper);
+	ADD("/ai/call-notes", test_call_notes);
 	ADD("/ai/media/errors", test_media_errors);
 	ADD("/ai/commands", test_commands);
 	ADD("/ai/triage/notifications", test_triage_notifications);

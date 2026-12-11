@@ -89,10 +89,10 @@ gboolean lattice_ai_output_has_actions(const gchar *text);
 
 gchar *lattice_ai_transcribe_backend(LatticeConfig *config);
 GStrv  lattice_ai_transcribe_argv(LatticeConfig *config, const gchar *backend, const gchar *path,
-                                  const gchar *wav, const gchar *out, GError **error);
+                                  const gchar *wav, const gchar *out, gboolean diarize, GError **error);
 GStrv  lattice_ai_transcribe_ffmpeg_argv(LatticeConfig *config, const gchar *input, const gchar *wav,
                                          GError **error);
-void   lattice_ai_transcribe_async(LatticeConfig *config, const gchar *path, const gchar *work_dir,
+void   lattice_ai_transcribe_async(LatticeConfig *config, const gchar *path, const gchar *work_dir, gboolean diarize,
                                    GCancellable *cancellable, GAsyncReadyCallback callback,
                                    gpointer user_data);
 gchar *lattice_ai_transcribe_finish(GAsyncResult *result, GError **error);

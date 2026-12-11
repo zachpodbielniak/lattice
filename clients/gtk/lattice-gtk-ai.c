@@ -131,6 +131,9 @@ typedef struct
 
 static void change_step(ChangeConfirm *c, GtkWidget *parent);
 
+/* the dialog change_step() showed last, for gui-smoke (weak) */
+static AdwDialog *last_change_dialog;
+
 static void
 on_change_response(
 	AdwAlertDialog *dialog,
@@ -177,6 +180,10 @@ change_step(
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_signal_connect(dialog, "response", G_CALLBACK(on_change_response), c);
+	if (last_change_dialog != NULL)
+		g_object_remove_weak_pointer(G_OBJECT(last_change_dialog), (gpointer *)&last_change_dialog);
+	last_change_dialog = dialog;
+	g_object_add_weak_pointer(G_OBJECT(dialog), (gpointer *)&last_change_dialog);
 	adw_dialog_present(dialog, parent != NULL ? parent : c->self->window);
 }
 
@@ -399,4 +406,66 @@ lattice_gtk_ai_connect(
 	g_signal_connect(self->commands, "ai-result", G_CALLBACK(on_ai_result), self);
 	lattice_commands_register(self->commands, "ai-rephrase", "AI: rephrase the composer's text", cmd_rephrase,
 	                          self, NULL);
+}
+
+/* ── gui-smoke ───────────────────────────────────────────────────────── */
+
+static void
+on_smoke_answered(
+	gboolean accepted,
+	gpointer data
+){
+	*(gint *)data = accepted ? 1 : 0;
+}
+
+/**
+ * lattice_gtk_ai_smoke:
+ * @self: the backend
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_AI=1): the Preferences dialog's size,
+ * and the real confirmation for turning an AI feature on in encrypted
+ * rooms with a remote model: two steps, the second "ARE YOU REALLY
+ * SURE!?", declined at the second, which must leave the switch off.
+ * Prints "gui-smoke: ..." lines the script checks.
+ */
+void
+lattice_gtk_ai_smoke(
+	LatticeGtkBackend *self
+){
+	LatticeConfig *config = lattice_app_get_config(self->app);
+	g_autoptr(LatticeAiConfirmation) c = NULL;
+	AdwDialog *prefs;
+	gint answered = -1;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+
+	/* the dialog's size (it is never shown here) */
+	prefs = lattice_gtk_prefs_new(self, "ai");
+	g_print("gui-smoke: preferences %d x %d\n", adw_dialog_get_content_width(prefs),
+	        adw_dialog_get_content_height(prefs));
+	g_object_ref_sink(prefs);
+	g_object_unref(prefs);
+
+	/* encrypted rooms, a remote model: two steps */
+	lattice_config_set_boolean(config, "ai.enabled", TRUE, NULL);
+	lattice_config_set_string(config, "ai.encrypted.provider", "claude", NULL);
+	c = lattice_ai_confirmation_for_change(config, "ai.features.summarize.encrypted", "true");
+	if (c == NULL)
+	{
+		g_print("gui-smoke: AI confirmation: none\n");
+		return;
+	}
+	lattice_gtk_ai_confirm_change(self, GTK_WIDGET(self->window), c, on_smoke_answered, &answered);
+	if (last_change_dialog != NULL)
+		first = g_strdup(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(last_change_dialog)));
+	if (last_change_dialog != NULL)
+		g_signal_emit_by_name(last_change_dialog, "response", "accept");
+	if (last_change_dialog != NULL)
+		second = g_strdup(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(last_change_dialog)));
+	if (last_change_dialog != NULL)
+		g_signal_emit_by_name(last_change_dialog, "response", "cancel");
+	g_print("gui-smoke: AI confirmation steps: %u (\"%s\", then \"%s\"), declined: %s, switch %s\n",
+	        lattice_ai_confirmation_get_n_steps(c), first != NULL ? first : "?", second != NULL ? second : "?",
+	        answered == 0 ? "yes" : "no",
+	        lattice_config_get_boolean(config, "ai.features.summarize.encrypted") ? "on" : "off");
 }

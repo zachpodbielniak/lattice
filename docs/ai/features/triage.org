@@ -1,0 +1,30 @@
+#+title: Notification triage
+#+description: AI: mark notifications that need a reply or look like spam
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+For each notification in a room where it is allowed, the local decision model answers two yes/no questions: does the message need a reply from you, and is it spam or a scam? A "yes" (above 60 %) marks the notification:
+
+- =↩= in front of the title: it needs a reply;
+- =⚠ spam?=: it looks like spam.
+
+Frontends can read the mark (=lattice_notification_get_mark()=).
+
+* What is sent
+
+The notified message's text, to the local Ollama's decision model (=ai.triage.model=, =tev1=). Never a hosted provider.
+
+* Limits
+
+A notification is held at most =ai.triage.timeout_ms= (3 s); one not decided in time is shown unmarked. While the app lock is closed there is no text, so no triage.
+
+* Default
+
+Off in both room kinds (=ai.features.triage=). It runs on every notification while on.

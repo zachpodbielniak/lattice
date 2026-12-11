@@ -1,0 +1,147 @@
+#+title: AI settings
+#+description: Every ai.* option, grouped as on the Preferences page, with examples and recipes
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai configuration
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+Every AI option lives under =ai= in =config.yaml=, appears on Preferences → AI (GTK) and in the terminal's settings overlay, and is listed with its type and default in [[file:../configuration/options.org][options.org]]. The model and effort options are drop-downs filled by the provider (=LATTICE_CONFIG_FLAG_DYNAMIC=); in the terminal, Enter and Backspace step through the same list. Changes that bring on a confirmation ask first ([[file:privacy.org][privacy.org]]).
+
+[[file:index.org][← AI]]
+
+* General
+
+#+begin_src yaml
+ai:
+  enabled: false                         # the master switch
+  ollama_host: "http://localhost:11434"  # local only on a loopback address
+  # openai_compatible_url: "http://localhost:8080/v1"
+  max_input_messages: 500                # the most messages one request sends
+  max_output_tokens: 1024                # the longest answer asked for
+  timeout: 120                           # seconds to wait for a model
+#+end_src
+
+* The model for each room kind
+
+#+begin_src yaml
+ai:
+  unencrypted:
+    provider: ollama        # ollama | openai-compatible | claude | openai | gemini | grok | claude-code
+    model: ""               # from the provider's list; "" for its default (Ollama: gpt-oss:20b)
+    effort: default         # default | low | medium | high | xhigh | max (only what the model takes)
+  encrypted:
+    provider: ollama
+    model: ""
+    effort: default
+#+end_src
+
+* Media and images
+
+=same= uses the room's model (=ai.unencrypted= or =ai.encrypted=); any provider gives them a model of their own.
+
+#+begin_src yaml
+ai:
+  media:                    # audio and video summaries, call notes
+    provider: same
+    model: ""
+    effort: default
+  vision:                   # image descriptions: a vision model
+    provider: ollama
+    model: "qwen2.5vl:7b"
+    effort: default
+  triage:                   # notification triage: always the local Ollama
+    model: tev1
+    timeout_ms: 3000
+#+end_src
+
+* Features
+
+Each feature has a switch per room kind. Unencrypted switches start on (triage and call notes off); encrypted switches start off.
+
+#+begin_src yaml
+ai:
+  features:
+    summarize:       { unencrypted: true,  encrypted: false }
+    summarize_range: { unencrypted: true,  encrypted: false }
+    catch_up:        { unencrypted: true,  encrypted: false }
+    rephrase:        { unencrypted: true,  encrypted: false }
+    media_summary:   { unencrypted: true,  encrypted: false }
+    ask_history:     { unencrypted: true,  encrypted: false }
+    action_items:    { unencrypted: true,  encrypted: false }
+    describe_image:  { unencrypted: true,  encrypted: false }
+    triage:          { unencrypted: false, encrypted: false }
+    call_notes:      { unencrypted: false, encrypted: false }
+#+end_src
+
+(The default config writes each as two lines; either form loads.)
+
+* Agreements
+
+#+begin_src yaml
+ai:
+  confirmed:                # written by the confirmation dialogs
+    - "encrypted:ollama@http://localhost:11434"
+    - "unencrypted:claude"
+#+end_src
+
+Remove a line to be asked again. Adding one by hand agrees without the dialog; the Preferences list asks before you widen it.
+
+* Transcription
+
+See [[file:transcription.org][transcription.org]].
+
+#+begin_src yaml
+ai:
+  transcribe:
+    backend: auto           # auto | emacsctl | whisper | command
+    emacsctl: "emacsctl tool audio transcribe --audio_path {path}"
+    whisper: "whisper-cli -m {model} -f {wav} -otxt -of {out} -np"
+    # whisper_model: "~/.local/share/whisper.cpp/ggml-base.en.bin"
+    ffmpeg: ffmpeg
+    # command: "my-transcriber --input {path}"
+    # language: en
+    diarize: false
+    max_minutes: 120
+    timeout: 1800
+#+end_src
+
+* Recipes
+
+** Local only, everything on for unencrypted rooms, audio and video only for encrypted ones
+
+#+begin_src yaml
+ai:
+  enabled: true
+  unencrypted: { provider: ollama, model: "gemma4:e4b" }
+  encrypted:   { provider: ollama, model: "gemma4:e4b" }
+  features:
+    media_summary: { unencrypted: true, encrypted: true }
+#+end_src
+
+Turning =media_summary.encrypted= on in Preferences asks once (a local model).
+
+** Claude for unencrypted rooms, Ollama for encrypted ones
+
+#+begin_src yaml
+ai:
+  enabled: true
+  unencrypted: { provider: claude, model: "claude-sonnet-4-5", effort: medium }
+  encrypted:   { provider: ollama, model: "gemma4:e4b" }
+#+end_src
+
+Save the Claude key under API keys. The first unencrypted request (or the provider change in Preferences) asks once.
+
+** Transcription only, no language model in encrypted rooms
+
+Leave every encrypted switch off. Voice messages in encrypted rooms are then not summarized at all; play them instead. (A transcript alone, without a summary, is not offered: the transcript is shown with the summary.)
+
+** A faster triage
+
+#+begin_src yaml
+ai:
+  features: { triage: { unencrypted: true } }
+  triage: { model: tev1, timeout_ms: 1500 }
+#+end_src

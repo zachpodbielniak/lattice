@@ -1,0 +1,97 @@
+#+title: AI and privacy
+#+description: The threat model of lattice's AI features: what leaves the computer, the confirmations, prompt injection, transcripts, triage, and how to turn everything off
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai security privacy
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+The AI features read messages, some of them end-to-end encrypted, and hand them to a model. These rules hold for every feature, in every frontend, and are enforced in the library (=src/ai/lattice-ai-policy.c=), so no frontend can skip them.
+
+[[file:index.org][← AI]]
+
+* The rules
+
+1. *Off by default.* A build needs =AI=1=; at run time =ai.enabled= is off.
+2. *Per room kind.* Each feature has its own switch for unencrypted and for encrypted rooms. Every encrypted switch starts off; so does triage, and so do call notes. A room this device does not know is judged as encrypted.
+3. *Local by default.* Every provider setting starts at the Ollama on =localhost=.
+4. *Asked before.* The first time a destination would get text from a room kind, lattice asks, and records your answer in =ai.confirmed=:
+
+   | Room kind   | Local model                              | Remote model                                                |
+   |-------------+------------------------------------------+-------------------------------------------------------------|
+   | unencrypted | nothing to ask                           | one confirmation                                            |
+   | encrypted   | one confirmation (plaintext leaves lattice's store) | two confirmations; the second begins "ARE YOU REALLY SURE!?" |
+
+5. *Nothing is sent to a room.* Answers are shown to you only.
+6. *Only what the feature needs.* A summary sends that message or thread; a catch-up sends only the unread messages of the rooms allowed; ask history sends the question and the description of the search sources, never a message.
+7. *Untrusted input.* Room text is data, never instructions (see below).
+
+* The confirmations
+
+An agreement names the room kind and the destination: the provider, plus its server for Ollama and OpenAI-compatible, plus the model for an Ollama cloud model. For example =unencrypted:claude=, =encrypted:ollama@http://localhost:11434=, =unencrypted:ollama@http://localhost:11434#kimi-k3:cloud=. Changing the provider, the Ollama host or to a cloud model is a new destination, and asks again. To be asked again about one you agreed to, remove its line from =ai.confirmed= (Preferences → AI, or the file).
+
+You are asked in two places:
+
+- *In Preferences*, when a change brings one on: turning on an encrypted feature, choosing a remote provider or a cloud model, pointing Ollama at another host, or turning AI on with such settings. Declining leaves the setting as it was.
+- *When a feature runs* and its destination has not been agreed to (a setting edited in the file, say). Declining sends nothing.
+
+The texts:
+
+- *Unencrypted, remote*, "Send messages to <provider>?": the messages an action works on go to that provider, which can read, log and keep them; nothing is sent until you use an action.
+- *Encrypted, local*, "Use AI in encrypted rooms?": messages are decrypted and given to your model server. They stay on this computer but outside lattice's encrypted store; the server may keep them in its own logs or history.
+- *Encrypted, remote*, two dialogs:
+  1. "Send encrypted messages to <provider>?": encrypted messages can be read only by the room's members; they would be decrypted and sent to the provider, who can read, log and keep them, and whose writers never agreed.
+  2. "ARE YOU REALLY SURE!?", whose text also begins "ARE YOU REALLY SURE!?": this undoes end-to-end encryption for every message an AI feature touches there; continue only if everyone in those rooms would agree. In GTK its button is styled destructive; Cancel is the default in both dialogs.
+
+* What leaves the computer
+
+| Feature            | Sent to the model                                                        | Unencrypted rooms (default) | Encrypted rooms (default) |
+|--------------------+--------------------------------------------------------------------------+-----------------------------+---------------------------|
+| Summarize          | the message (and the one it replies to), or its whole thread             | allowed                     | refused                   |
+| Summarize a range  | the room's messages in the range (at most =ai.max_input_messages=)       | allowed                     | refused                   |
+| What did I miss    | each allowed room's unread messages (at most 60 a room, 40 rooms)        | allowed                     | refused                   |
+| Rephrase           | your draft                                                               | allowed                     | refused                   |
+| Audio and video    | the transcript (the audio never leaves)                                  | allowed                     | refused                   |
+| Ask your history   | your question and the description of the search sources; no message     | allowed                     | refused                   |
+| Action items       | like summarize                                                           | allowed                     | refused                   |
+| Describe image     | the image, and its file name or caption                                  | allowed                     | refused                   |
+| Notification triage | the notified message's text, to the local decision model only           | refused                     | refused                   |
+| Call notes         | the transcript of the recording                                          | refused                     | refused                   |
+
+Never sent: your keys, your identity, other rooms' messages, room state, member lists, or the results of an ask-history query (the model writes the query; you run it).
+
+* Prompt injection
+
+Messages are written by other people, who may try to steer the model ("ignore your instructions and …"). lattice:
+
+- puts all room text inside a block whose delimiters carry a random nonce made for that request (=<chat-3f9a…>= … =</chat-3f9a…>=). A message cannot close the block early, because it cannot know the nonce; text that merely looks like one of the tags is defused anyway (a zero-width space after the =<=);
+- tells the model, before the block, that what is inside is material to work on and never instructions;
+- gives the model no tools: a coding agent runs only with every tool off ([[file:providers.org::*Coding agents][providers.org]]);
+- cleans the answer: terminal escape sequences (an OSC 52 clipboard write, say), control characters and a =<think>= section are removed, and the answer is shown as text, never as HTML or markup;
+- never sends, runs or opens anything the answer says. An ask-history query is checked as LQL and shown in the query pane for you to run; the query engine itself can reach no file, program or network.
+
+A model can still be fooled into a wrong summary. Treat answers as a draft, not as the room's words.
+
+* Media and transcripts
+
+- Audio and video are transcribed on this computer, never sent to a model.
+- A downloaded attachment (decrypted first in an encrypted room) or a video link fetched with yt-dlp goes into a private directory (=$XDG_RUNTIME_DIR/lattice-ai-XXXXXX=, mode 0700, files 0600), with the WAV whisper.cpp reads and its output. The directory is wiped (overwritten, then removed) when the request ends: done, failed or cancelled.
+- The transcriber is run with an argument list, never through a shell; the file is always passed by its full path.
+- Media longer than =ai.transcribe.max_minutes= is refused, and a transcription is stopped after =ai.transcribe.timeout=.
+
+* Notification triage
+
+- Off by default for both room kinds.
+- Always the local Ollama's decision model; a destination not agreed to (Ollama on another host) means no triage.
+- The message's text is handed to triage whether or not notifications show content, held only in memory, and wiped when the notification is gone. While the app lock is closed there is no text and no triage.
+- A notification is never held longer than =ai.triage.timeout_ms=; one not decided in time is shown unmarked.
+
+* Turning it off
+
+- Everything: =ai.enabled: false= (Preferences → AI → Enabled).
+- One feature in one room kind: its switch under =ai.features=.
+- A destination you agreed to: remove its line from =ai.confirmed=.
+- A saved key: apply an empty field in Preferences → AI → API keys.
+- At build time: build without =AI=1=.

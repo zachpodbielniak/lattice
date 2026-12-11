@@ -1,0 +1,86 @@
+#+title: AI
+#+description: AI features in lattice: summaries, rephrasing, audio and video summaries, history questions, action items, image descriptions, notification triage and call notes, through ai-glib, local Ollama first
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+lattice can ask a language model to help you read and write: summarize a thread, catch you up on unread rooms, rephrase a draft, summarize a voice message or a video, turn a question into a search, list action items, describe an image, mark notifications that need a reply, and write notes from a recording.
+
+It is built for privacy first:
+
+- *Off until you turn it on.* A build needs =AI=1= (see [[file:building.org][building.org]]), and at run time =ai.enabled= is off by default.
+- *Local by default.* Every feature uses the Ollama server on this computer (=http://localhost:11434=) unless you choose otherwise. A local model means nothing leaves the computer.
+- *Per room kind.* Each feature is allowed or refused separately for unencrypted and for encrypted rooms (=ai.features.<feature>.unencrypted= / =.encrypted=). Every feature starts refused in encrypted rooms.
+- *Warned before data leaves.* Sending to a remote model (a hosted API, Claude Code, Ollama on another machine, or one of Ollama's =:cloud= models) asks first. Encrypted rooms ask twice; the second dialog begins "ARE YOU REALLY SURE!?". See [[file:privacy.org][privacy.org]].
+- *Nothing is ever sent to a room.* Every answer is shown to you. You copy it, put it in the composer, or capture it to org.
+- *Audio stays here.* Audio and video are transcribed on this computer (cmacs' =emacsctl=, or whisper.cpp). Only the transcript goes to the model.
+
+* A five-minute tour
+
+1. Build with AI: =make AI=1= ([[file:building.org][building.org]]).
+2. Start Ollama and pull a model, for example =ollama pull gemma4:e4b= ([[file:providers.org::*Ollama][providers.org]]).
+3. Open Preferences (=Ctrl+,=), go to the *AI* page, and switch *Enabled* on. Pick the model from the *Model* drop-down; the list comes from your Ollama server.
+4. Open a room, hover a message, choose *⋯ → AI → Summarize*, or press =C-c a s= (=SPC a s= in doom, =g a s= in vim). A message in a thread summarizes the whole thread.
+5. Press =C-c a m= for *What did I miss*: one digest of every room with unread messages.
+6. In the composer, write a draft and press =C-c a p= to rephrase it. Choose a tone; the answer appears with *Replace the draft*.
+
+Encrypted rooms stay off until you allow a feature there (Preferences → AI → Features). Turning one on asks once for a local model, twice for a remote one.
+
+* How a request runs
+
+#+begin_example
+ a message action, a key, a slash command
+        │
+        ▼
+ the gate (src/ai/lattice-ai-policy.c)
+   ai.enabled? this feature allowed for this room's kind?
+   destination agreed to (ai.confirmed)?  ──no──▶ ai-confirm dialog(s) ──▶ run again
+        │ yes
+        ▼
+ gather (src/ai/lattice-ai.c)
+   a message / its thread / a time range / every unread room  ◀── the search index (LQL)
+   or: the draft, the question, an image, a file
+   media: download → private 0700 dir → transcribe here (emacsctl / whisper.cpp) → wipe
+        │
+        ▼
+ ask (LatticeAiBackend; ai-glib by default)
+   system prompt + the material inside a nonce-fenced block
+   provider, model and effort from ai.unencrypted / ai.encrypted / ai.media / ai.vision
+        │
+        ▼
+ clean the answer (no escapes, no control characters, no <think>)
+        │
+        ▼
+ ai-result: a dialog (GTK), an overlay (terminal) — Copy, Replace the draft, Capture to org
+#+end_example
+
+* Pages
+
+- [[file:building.org][building.org]]: =make AI=1=, the ai-glib submodule, packages, what a build without AI does.
+- [[file:providers.org][providers.org]]: every provider, local and remote, Ollama setup, models, effort levels, API keys, why some coding agents are not offered.
+- [[file:privacy.org][privacy.org]]: the threat model: what leaves the computer for each feature and room kind, both confirmations, prompt injection, transcripts.
+- [[file:settings.org][settings.org]]: every =ai.*= option, grouped as on the Preferences page, with recipes.
+- [[file:transcription.org][transcription.org]]: emacsctl, whisper.cpp, ffmpeg, yt-dlp, your own command.
+- [[file:troubleshooting.org][troubleshooting.org]]: when something does not work.
+- [[file:architecture.org][architecture.org]]: for developers: =src/ai/=, the backend interface, adding a feature, tests.
+
+** The features
+
+| Feature                                                 | What it does                                                          | Keys (emacs, doom, vim)        | Slash                 |
+|---------------------------------------------------------+-----------------------------------------------------------------------+--------------------------------+-----------------------|
+| [[file:features/summarize.org][Summarize]]               | a message, or the whole thread it is in                              | =C-c a s=, =SPC a s=, =g a s= | =/summarize=, =/tldr= |
+| [[file:features/summarize-range.org][Summarize a range]]  | the room over the last hour, today, since you read, …                | =C-c a r=, =SPC a r=, =g a r= | =/range=              |
+| [[file:features/catch-up.org][What did I miss]]         | one digest of every room with unread messages                        | =C-c a m=, =SPC a m=, =g a m= | =/catchup=            |
+| [[file:features/rephrase.org][Rephrase]]                | the composer's draft, in a tone you pick                             | =C-c a p=, =SPC a p=, =g a p= | =/rephrase TEXT=      |
+| [[file:features/media-summary.org][Audio and video]]     | voice messages, videos, video links, transcribed here                | =C-c a v=, =SPC a v=, =g a v= | =/transcribe=         |
+| [[file:features/ask-history.org][Ask your history]]      | a question becomes an LQL query in the query pane                    | =C-c a a=, =SPC a a=, =g a a= | =/ask QUESTION=       |
+| [[file:features/action-items.org][Action items]]         | to-dos, questions to you and dates, as org TODO lines                | =C-c a t=, =SPC a t=, =g a t= | =/actions=            |
+| [[file:features/describe-image.org][Describe image]]     | an image message, or alt text for one you send                       | =C-c a i=, =SPC a i=, =g a i= | =/describe=           |
+| [[file:features/triage.org][Notification triage]]       | marks notifications that need a reply, or look like spam             | automatic                      |                       |
+| [[file:features/call-notes.org][Call notes]]            | speaker-labelled transcript and notes from a recording               | =C-c a n=, =SPC a n=, =g a n= | =/callnotes PATH=     |
+
+Every command is also under =M-x= (=ai-summarize=, =ai-catch-up=, …), and the message actions (=C-c m=, hover → ⋯) carry the ones that fit the message. =C-g= stops a request that is running.

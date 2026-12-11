@@ -1453,6 +1453,11 @@ lattice_gtk_ai_connect(
 );
 
 void
+lattice_gtk_ai_smoke(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_ai_confirm_change(
 	LatticeGtkBackend     *self,
 	GtkWidget             *parent,
