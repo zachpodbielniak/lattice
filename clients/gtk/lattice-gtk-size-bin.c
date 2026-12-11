@@ -79,12 +79,13 @@ lattice_gtk_size_bin_measure(
 	{
 		gint width = for_size < 0 ? self->natural_width : CLAMP(for_size, self->min_width, MAX(self->natural_width, 1));
 
-		/* natural: the shape at that width; minimum: the shape at the
-		 * narrowest, whatever the width (a minimum that grew with the
-		 * width would be more than the natural height a box works out
-		 * for a narrower width, which GTK refuses) */
+		/* the shape at that width, minimum and natural alike: a list
+		 * view (the timeline) gives a row its minimum height, so a
+		 * minimum of the shape at the narrowest drew a 340 px wide
+		 * image only as tall as a 160 px wide one, and the picture,
+		 * covering its frame, was cut off */
 		*natural = MAX(1, (gint)(width * self->ratio + 0.5));
-		*minimum = MIN(*natural, MAX(1, (gint)(self->min_width * self->ratio + 0.5)));
+		*minimum = *natural;
 		return;
 	}
 	if (self->child != NULL)
@@ -151,4 +152,35 @@ lattice_gtk_size_bin_new(
 	self->child = child;
 	gtk_widget_set_parent(child, GTK_WIDGET(self));
 	return GTK_WIDGET(self);
+}
+
+/*
+ * lattice_gtk_size_bin_set_shape:
+ * @self: the bin
+ * @min_width: the narrowest it goes
+ * @natural_width: the width it takes when there is room (0: the child's)
+ * @ratio: height / width, the height following the width; 0: the
+ *   child's own height for the width it gets
+ *
+ * Reshapes the bin after it was made: an image whose event gave no size
+ * (or a wrong one) takes its real shape once its pixels arrive.
+ */
+void
+lattice_gtk_size_bin_set_shape(
+	LatticeGtkSizeBin *self,
+	gint               min_width,
+	gint               natural_width,
+	gdouble            ratio
+){
+	g_return_if_fail(LATTICE_IS_GTK_SIZE_BIN(self));
+
+	min_width = MAX(min_width, 0);
+	natural_width = MAX(natural_width, 0);
+	ratio = MAX(ratio, 0.0);
+	if (self->min_width == min_width && self->natural_width == natural_width && self->ratio == ratio)
+		return;
+	self->min_width = min_width;
+	self->natural_width = natural_width;
+	self->ratio = ratio;
+	gtk_widget_queue_resize(GTK_WIDGET(self));
 }

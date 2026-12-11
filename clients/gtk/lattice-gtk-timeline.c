@@ -270,6 +270,61 @@ media_size(
 	*h = MAX(48, (gint)(media_h * scale));
 }
 
+/*
+ * on_media_paintable:
+ *
+ * The real image arrived in a media block's picture: the frame takes its
+ * shape.  The frame was sized from the event's info.w / info.h, which a
+ * sender may leave out or get wrong (some bridges and clients do), and
+ * the picture covers its frame, so a wrong shape cut the image off.  The
+ * texture is the image scaled down (keeping its aspect), never up, so it
+ * is grown back to at least the size the event claimed before the caps
+ * apply.
+ */
+static void
+on_media_paintable(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GdkPaintable *paintable;
+	LatticeGtkSizeBin *bin;
+	gint tex_w;
+	gint tex_h;
+	gint max_w;
+	gint max_h;
+	guint media_w;
+	guint media_h;
+	gdouble grow;
+	gint w;
+	gint h;
+
+	(void)pspec;
+	bin = LATTICE_GTK_SIZE_BIN(user_data);
+	paintable = gtk_picture_get_paintable(GTK_PICTURE(object));
+	if (paintable == NULL)
+		return;
+	tex_w = gdk_paintable_get_intrinsic_width(paintable);
+	tex_h = gdk_paintable_get_intrinsic_height(paintable);
+	if (tex_w <= 0 || tex_h <= 0)
+		return;
+
+	/* the caps and the event's claimed size, stored with the block */
+	max_w = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(bin), "lattice-media-max-w"));
+	max_h = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(bin), "lattice-media-max-h"));
+	media_w = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(bin), "lattice-media-w"));
+	media_h = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(bin), "lattice-media-h"));
+
+	/* the texture is no bigger than the original: grow it back to the
+	 * size the event gave, so a small thumbnail of a big image is not
+	 * drawn small */
+	grow = 1.0;
+	if (media_w > 0 && media_h > 0)
+		grow = MAX(1.0, MAX((gdouble)media_w / tex_w, (gdouble)media_h / tex_h));
+	media_size((guint)(tex_w * grow + 0.5), (guint)(tex_h * grow + 0.5), max_w, max_h, &w, &h);
+	lattice_gtk_size_bin_set_shape(bin, MIN(w, LATTICE_GTK_MEDIA_MIN_W), w, (gdouble)h / MAX(w, 1));
+}
+
 /* ── row parts ───────────────────────────────────────────────────────── */
 
 static GtkWidget *
@@ -401,18 +456,35 @@ media_block(
 	GtkWidget *picture;
 	GtkWidget *badge;
 	GtkWidget *label;
+	GtkWidget *bin;
 	g_autoptr(GdkTexture) texture = NULL;
 	const gchar *hash;
+	gint max_w;
+	gint max_h;
 	gint w;
 	gint h;
 
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	max_w = sticker ? 160 : LATTICE_GTK_MEDIA_MAX_W;
+	max_h = sticker ? 160 : LATTICE_GTK_MEDIA_MAX_H;
 	media_size(lattice_timeline_item_get_media_width(item), lattice_timeline_item_get_media_height(item),
-	           sticker ? 160 : LATTICE_GTK_MEDIA_MAX_W, sticker ? 160 : LATTICE_GTK_MEDIA_MAX_H, &w, &h);
+	           max_w, max_h, &w, &h);
 
 	frame = gtk_overlay_new();
 	gtk_widget_add_css_class(frame, "lattice-media");
 	gtk_widget_set_overflow(frame, GTK_OVERFLOW_HIDDEN);
+	/* w x h when there is room, narrower (the same shape) when the pane
+	 * is: never a minimum the panes beside it must make room for.  The
+	 * shape is the event's until the real image says otherwise
+	 * (on_media_paintable). */
+	bin = lattice_gtk_size_bin_new(frame, MIN(w, LATTICE_GTK_MEDIA_MIN_W), w, (gdouble)h / MAX(w, 1));
+	gtk_widget_set_halign(bin, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(box), bin);
+	g_object_set_data(G_OBJECT(bin), "lattice-media-max-w", GINT_TO_POINTER(max_w));
+	g_object_set_data(G_OBJECT(bin), "lattice-media-max-h", GINT_TO_POINTER(max_h));
+	g_object_set_data(G_OBJECT(bin), "lattice-media-w", GUINT_TO_POINTER(lattice_timeline_item_get_media_width(item)));
+	g_object_set_data(G_OBJECT(bin), "lattice-media-h",
+	                  GUINT_TO_POINTER(lattice_timeline_item_get_media_height(item)));
 
 	hash = lattice_timeline_item_get_media_blurhash(item);
 	if (hash != NULL)
@@ -422,6 +494,9 @@ media_block(
 	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
 	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
 	gtk_overlay_set_child(GTK_OVERLAY(frame), picture);
+	/* connected after the BlurHash went in: the next paintable is the
+	 * real image (a cached one arrives inside load_picture) */
+	g_signal_connect_object(picture, "notify::paintable", G_CALLBACK(on_media_paintable), bin, G_CONNECT_DEFAULT);
 	/* the real image, through the library's authenticated (and decrypted) media path */
 	if (lattice_timeline_item_get_media_mxc(item) != NULL &&
 	    lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_VIDEO &&
@@ -460,14 +535,6 @@ media_block(
 	gtk_widget_set_margin_start(badge, 8);
 	gtk_widget_set_margin_bottom(badge, 8);
 	gtk_overlay_add_overlay(GTK_OVERLAY(frame), badge);
-	/* w x h when there is room, narrower (the same shape) when the pane
-	 * is: never a minimum the panes beside it must make room for */
-	{
-		GtkWidget *bin = lattice_gtk_size_bin_new(frame, MIN(w, LATTICE_GTK_MEDIA_MIN_W), w, (gdouble)h / MAX(w, 1));
-
-		gtk_widget_set_halign(bin, GTK_ALIGN_START);
-		gtk_box_append(GTK_BOX(box), bin);
-	}
 
 	/* the caption when there is one (the name is then the tooltip), else
 	 * the file name, dim */

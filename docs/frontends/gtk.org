@@ -318,6 +318,7 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 =lattice-gtk-media.c= fetches through =lattice_app_download_media_async()= and decodes with =lattice_media_decode_image()= at the drawn size (twice for HiDPI), into =GdkMemoryTexture= s kept in a small cache (emptied on account switches):
 
 - thumbnails replace the BlurHash in the same =GtkPicture= when they arrive (only within =media.auto_download_max_mb=; recycled rows ignore late arrivals); a click opens the viewer (=SCALE_DOWN=, at most 1600 px) or plays a video;
+- the frame takes the real image's shape when it arrives (=on_media_paintable()= reshapes its =LatticeGtkSizeBin= with =lattice_gtk_size_bin_set_shape()=): the event's =info.w= / =info.h= is only a first guess, which some senders and bridges leave out or get wrong, and the picture covers its frame, so a wrong guess cut the image off (before 0.37.3 a missing size drew a square face as a 340 x 75 strip). The thumbnail is the image scaled down, never up, so it is grown back to the size the event claimed before the 340 x 240 caps apply;
 - avatars: senders, rooms in the sidebar, members (=adw_avatar_set_custom_image()=);
 - files and audio: Save as… (=GtkFileDialog=, the message's base name as the suggestion, written =G_FILE_CREATE_PRIVATE=), audio and video play through =GtkMediaFile= from memory (GStreamer when GTK has it); audio in its card, video in the player dialog.
 - *M-x message-actions* (=C-c m=, doom =SPC r m=, vim =g m=) does from the keyboard what the message toolbar and menu do; GTK puts the copies on the clipboard and shows View source and Share in a dialog.
@@ -326,7 +327,7 @@ Everything is drawn from liblattice ([[file:../e2ee-ux/index.org][e2ee-ux]]); =l
 
 Widths add up across what sits side by side: the space rail and room list (300 sp), the conversation, the threads pane (300 to 420 sp, 40 %). Nothing in a message may insist on its own width there:
 
-- images, stickers and uploaded videos, video link cards (480 x 270) and voice waveforms (240) sit in a =LatticeGtkSizeBin= (=lattice-gtk-size-bin.c=): that width when there is room, down to 160 (80 for a waveform) in a narrow pane, the height following the width (the same shape); audio cards (420) likewise, down to 260;
+- images, stickers and uploaded videos, video link cards (480 x 270) and voice waveforms (240) sit in a =LatticeGtkSizeBin= (=lattice-gtk-size-bin.c=): that width when there is room, down to 160 (80 for a waveform) in a narrow pane, the height following the width (the same shape: minimum and natural height are both the shape at the width it is measured for, since the timeline's =GtkListView= gives a row its minimum height; before 0.37.3 the minimum was the shape at 160 px, so every image was drawn 340 px wide but only as tall as a 160 px one, and cut off); audio cards (420) likewise, down to 260;
 - a video card's buttons, and a playing video's control bar (play and the time on the left; volume, quality, pop out, fullscreen, player, download, stop on the right) wrap onto another line (=AdwWrapBox=) instead of widening the card;
 - the composer's recording waveform fills what it is given.
 
