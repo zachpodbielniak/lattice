@@ -133,6 +133,10 @@ lattice_spell_list_languages(void)
 	return (gchar **)g_ptr_array_free(langs, FALSE);
 }
 
+#ifdef LATTICE_HAVE_SPELL
+/* The two helpers below only feed enchant: without SPELL=1 nothing calls
+ * them (and -Wunused-function would say so). */
+
 /* `en_US.UTF-8@euro` -> `en_US`; NULL when the locale names no language. */
 static gchar *
 language_from_locale(void)
@@ -165,6 +169,7 @@ language_valid(
 			return FALSE;
 	return TRUE;
 }
+#endif /* LATTICE_HAVE_SPELL */
 
 /**
  * lattice_spell_checker_new:
