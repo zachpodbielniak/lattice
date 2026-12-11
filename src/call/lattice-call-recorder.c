@@ -214,8 +214,11 @@ lattice_call_recorder_new(
 	if (microphone != NULL)
 	{
 		GstElement *mic = g_steal_pointer(&microphone);
+		gboolean added = add_branch(self, mic, &self->mic_volume);
 
-		if (!add_branch(self, mic, &self->mic_volume))
+		/* the pipeline holds its own reference now */
+		gst_object_unref(mic);
+		if (!added)
 		{
 			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the microphone cannot be recorded");
 			goto fail;
