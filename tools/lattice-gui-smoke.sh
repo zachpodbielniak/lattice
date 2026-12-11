@@ -561,7 +561,7 @@ EDITOR
 	# header in its place, and a room's menu offers every other group;
 	# People collapsed is a row over the next header (its rooms gone from
 	# the list), Low priority collapsed sits in the footer; a room dropped
-	# on Favourites moves (Rooms is left empty: no header), one dropped on
+	# on Favourites moves (Rooms keeps Game night, so its header stays), one dropped on
 	# the wrong kind of group (no direct chat on People) does not
 	local groups_log="${build}/gui-smoke-groups.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
@@ -569,7 +569,7 @@ EDITOR
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x900 LATTICE_GUI_SMOKE_GROUPS=1 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-groups.png")" \
 		"${build}/lattice" --demo --backend gtk > "${groups_log}" 2>&1 || { tail -20 "${groups_log}" >&2; exit 1; }
-	if ! grep -q '^gui-smoke: group headers: Invites, Favourites, People, Work$' "${groups_log}" ||
+	if ! grep -q '^gui-smoke: group headers: Invites, Favourites, People, Work, Rooms$' "${groups_log}" ||
 		! grep -q "^gui-smoke: Matrix HQ's menu moves it to: Favourites, Low priority, No group, New group" "${groups_log}" ||
 		! grep -q '^gui-smoke: footer: Low priority; Alice listed: no$' "${groups_log}" ||
 		! grep -q '^gui-smoke: after the drops, Design sync is in m.favourite and Weekend plans in m.favourite$' "${groups_log}"
