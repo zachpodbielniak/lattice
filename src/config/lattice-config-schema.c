@@ -336,7 +336,8 @@ static const LatticeConfigOption schema[] = {
 	{ "ai.unencrypted", S, NF, NULL, NULL, 0, 0, NULL,
 	  "The model that works on messages from an unencrypted room." },
 	{ "ai.unencrypted.provider", E, DY, "ollama", "ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp", 0, 0, NULL,
-	  "Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it.\n"
+	  "Which provider. Remote ones ask before anything is sent.\n"
+	  "ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it.\n"
 	  "A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can." },
 	{ "ai.unencrypted.model", T, DY, "", NULL, 0, 0, NULL,
 	  "Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b)." },
@@ -345,7 +346,8 @@ static const LatticeConfigOption schema[] = {
 	{ "ai.encrypted", S, NF, NULL, NULL, 0, 0, NULL,
 	  "The model that works on messages from an encrypted room (its decrypted text)." },
 	{ "ai.encrypted.provider", E, DY, "ollama", "ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp", 0, 0, NULL,
-	  "Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room.\n"
+	  "Which provider. Remote ones ask twice before anything is sent.\n"
+	  "ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room.\n"
 	  "A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can." },
 	{ "ai.encrypted.model", T, DY, "", NULL, 0, 0, NULL,
 	  "Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b)." },

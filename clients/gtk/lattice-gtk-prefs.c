@@ -1183,7 +1183,10 @@ lattice_gtk_prefs_new(
 	AdwPreferencesPage *security_page;
 	AdwPreferencesPage *ai_page;
 	AdwPreferencesGroup *group;
+	AdwPreferencesGroup *ai_group;
 	Prefs *prefs;
+	gboolean in_ai;
+	gboolean have_ai;
 	guint i;
 	guint n;
 
@@ -1202,11 +1205,22 @@ lattice_gtk_prefs_new(
 	security_page = NULL;
 	ai_page = NULL;
 	group = NULL;
+	ai_group = NULL;
+	in_ai = FALSE;
+	have_ai = lattice_ai_is_supported();
 	n = lattice_config_schema_get_n_options();
 	for (i = 0; i < n; i++)
 	{
 		const LatticeConfigOption *opt = lattice_config_schema_get_option(i);
 
+		/* a build without AI has no providers or models to list: its AI
+		 * page is one explanation, not rows that can never be filled */
+		if (strchr(opt->key, '.') == NULL)
+			in_ai = g_strcmp0(opt->key, "ai") == 0;
+		if (in_ai && !have_ai && opt->type != LATTICE_CONFIG_TYPE_SECTION)
+			continue;
+		if (in_ai && !have_ai && strchr(opt->key, '.') != NULL)
+			continue;
 		if (opt->type == LATTICE_CONFIG_TYPE_SECTION)
 		{
 			g_autofree gchar *title = lattice_config_option_get_title(opt);
@@ -1247,6 +1261,8 @@ lattice_gtk_prefs_new(
 
 				adw_preferences_group_set_description(group, where);
 			}
+			if (g_strcmp0(opt->key, "ai") == 0)
+				ai_group = group;
 			continue;
 		}
 		if (group != NULL)
@@ -1264,8 +1280,12 @@ lattice_gtk_prefs_new(
 	if (security_page != NULL)
 		adw_preferences_page_add(security_page, ADW_PREFERENCES_GROUP(lattice_gtk_ignored_group_new(self)));
 	/* the hosted providers' keys, below the ai.* options */
-	if (ai_page != NULL)
+	if (ai_page != NULL && have_ai)
 		adw_preferences_page_add(ai_page, ai_keys_group(prefs));
+	else if (ai_group != NULL)
+		adw_preferences_group_set_description(ai_group,
+		                                      "This lattice was built without AI. Rebuild it with "
+		                                      "make AI=1 to choose a provider and a model here.");
 	if (page != NULL)
 		adw_preferences_dialog_set_visible_page_name(dialog, page);
 	return ADW_DIALOG(dialog);

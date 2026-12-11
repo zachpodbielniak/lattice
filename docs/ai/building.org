@@ -68,6 +68,7 @@ prints the version, then =ai: yes= or =ai: no= (built with =AI=1=) and =calls: y
 Everything still compiles, and the API is the same:
 
 - =lattice_ai_is_supported()= is =FALSE= and every request fails with =LATTICE_ERROR_NOT_SUPPORTED= ("built without AI (make AI=1)").
+- The GTK preferences' AI page holds one line saying the build has no AI and how to rebuild it, instead of provider, model and effort rows that could never list anything. The =ai.*= options in the config file are kept as they are.
 - The AI commands exist and say so; no AI items appear in message menus.
 - The AI page in Preferences is there (the options live in the schema in every build); its model drop-downs say the build has no AI.
 - =nm -D liblattice-1.0.so= shows no =ai_= symbol.

@@ -505,7 +505,8 @@ ai:
   # The model that works on messages from an unencrypted room.
   unencrypted:
 
-    # Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it.
+    # Which provider. Remote ones ask before anything is sent.
+    # ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it.
     # A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
     # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp, default: ollama
     provider: ollama
@@ -521,7 +522,8 @@ ai:
   # The model that works on messages from an encrypted room (its decrypted text).
   encrypted:
 
-    # Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room.
+    # Which provider. Remote ones ask twice before anything is sent.
+    # ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room.
     # A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
     # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp, default: ollama
     provider: ollama

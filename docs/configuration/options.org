@@ -400,7 +400,7 @@ AI features through ai-glib (a build with AI=1). Off until ai.enabled. Local Oll
 
 The model that works on messages from an unencrypted room.
 
-- =ai.unencrypted.provider= :: Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it. A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
+- =ai.unencrypted.provider= :: Which provider. Remote ones ask before anything is sent. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it. A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
   - One of =ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp=; default =ollama=
 
 - =ai.unencrypted.model= :: Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
@@ -413,7 +413,7 @@ The model that works on messages from an unencrypted room.
 
 The model that works on messages from an encrypted room (its decrypted text).
 
-- =ai.encrypted.provider= :: Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room. A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
+- =ai.encrypted.provider= :: Which provider. Remote ones ask twice before anything is sent. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room. A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
   - One of =ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp=; default =ollama=
 
 - =ai.encrypted.model= :: Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
