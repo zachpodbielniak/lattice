@@ -78,6 +78,13 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
 	src/model/lattice-poll.c \
+	src/game/lattice-chess.c \
+	src/game/lattice-cards.c \
+	src/game/lattice-game.c \
+	src/game/lattice-game-chess.c \
+	src/game/lattice-game-battleship.c \
+	src/game/lattice-game-deck.c \
+	src/game/lattice-game-cards.c \
 	src/model/lattice-thread.c \
 	src/model/lattice-demo-threads.c \
 	src/model/lattice-chat-controller.c \
@@ -183,6 +190,9 @@ PUBLIC_HEADERS = \
 	src/model/lattice-follow.h \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
+	src/game/lattice-chess.h \
+	src/game/lattice-cards.h \
+	src/game/lattice-game.h \
 	src/model/lattice-thread.h \
 	src/model/lattice-url-preview.h \
 	src/model/lattice-timeline-item.h \
