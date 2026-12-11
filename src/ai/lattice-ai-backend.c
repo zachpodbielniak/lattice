@@ -581,6 +581,30 @@ lattice_ai_backend_can_use(
 }
 
 /**
+ * lattice_ai_backend_offers:
+ * @self: a #LatticeAiBackend
+ * @provider: a provider name from the config ("ollama", "codex", ...)
+ *
+ * Whether a settings view offers @provider: a CLI agent the backend
+ * cannot run with every tool off is left out of the list.
+ *
+ * Returns: %TRUE when @provider may be chosen
+ */
+gboolean
+lattice_ai_backend_offers(
+	LatticeAiBackend *self,
+	const gchar      *provider
+){
+	LatticeAiBackendInterface *iface;
+
+	g_return_val_if_fail(LATTICE_IS_AI_BACKEND(self), FALSE);
+	iface = LATTICE_AI_BACKEND_GET_IFACE(self);
+	if (iface->offers == NULL)
+		return TRUE;
+	return iface->offers(self, provider);
+}
+
+/**
  * lattice_ai_backend_decide_async:
  * @self: a #LatticeAiBackend
  * @call: the decision model; its system prompt is the yes/no question,

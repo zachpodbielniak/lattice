@@ -166,6 +166,9 @@ G_DECLARE_INTERFACE(LatticeAiBackend, lattice_ai_backend, LATTICE, AI_BACKEND, G
  * @chat_stream_async: as @chat_async, calling @delta with each piece of
  *   the answer as it arrives; finished with @chat_finish.  Optional: a
  *   backend without it answers in one piece
+ * @offers: whether settings should offer the provider named at all (a CLI
+ *   agent the backend cannot run with every tool off is not).  Optional:
+ *   without it every provider is offered
  *
  * What #LatticeAi asks a model through.  A build with AI=1 has one made
  * on ai-glib (the default); tests and embedders can give their own with
@@ -215,8 +218,11 @@ struct _LatticeAiBackendInterface
 	                                GAsyncReadyCallback  callback,
 	                                gpointer             user_data);
 
+	gboolean  (*offers)            (LatticeAiBackend    *self,
+	                                const gchar         *provider);
+
 	/*< private >*/
-	gpointer padding[7];
+	gpointer padding[6];
 };
 
 void
@@ -272,6 +278,12 @@ gboolean
 lattice_ai_backend_is_local(
 	LatticeAiBackend *self,
 	LatticeAiCall    *call
+);
+
+gboolean
+lattice_ai_backend_offers(
+	LatticeAiBackend *self,
+	const gchar      *provider
 );
 
 gboolean

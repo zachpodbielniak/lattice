@@ -181,10 +181,21 @@ fake_decide_finish(
 	return p != NULL ? *p : -1;
 }
 
+/* as if ai-glib could not run codex with its tools off */
+static gboolean
+fake_offers(
+	LatticeAiBackend *backend,
+	const gchar      *provider
+){
+	(void)backend;
+	return g_strcmp0(provider, "codex") != 0;
+}
+
 static void
 fake_iface_init(
 	LatticeAiBackendInterface *iface
 ){
+	iface->offers = fake_offers;
 	iface->chat_async = fake_chat_async;
 	iface->chat_finish = fake_chat_finish;
 	iface->list_models_async = fake_list_models_async;
@@ -1198,6 +1209,25 @@ test_choices(
 	g_assert_null(unreachable);
 	g_assert_error(error, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED);
 	g_clear_error(&error);
+
+	/* providers: every name the schema has, less what the backend will not run */
+	{
+		g_auto(GStrv) providers = choices(f, "ai.unencrypted.provider", &error);
+		g_auto(GStrv) media = NULL;
+		static const gchar * const cli[] = { "claude-code", "opencode", "claude-tmux", "cursor", "grok-build",
+		                                     "antigravity", "acp", NULL };
+		guint i;
+
+		g_assert_no_error(error);
+		g_assert_cmpstr(providers[0], ==, "ollama");
+		for (i = 0; cli[i] != NULL; i++)
+			g_assert_true(g_strv_contains((const gchar * const *)providers, cli[i]));
+		g_assert_false(g_strv_contains((const gchar * const *)providers, "codex"));
+		g_assert_false(g_strv_contains((const gchar * const *)providers, "same"));
+		media = choices(f, "ai.media.provider", &error);
+		g_assert_no_error(error);
+		g_assert_cmpstr(media[0], ==, "same");
+	}
 
 	/* not a dynamic key */
 	g_assert_null(choices(f, "ai.enabled", &error));

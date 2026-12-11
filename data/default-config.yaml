@@ -506,8 +506,8 @@ ai:
   unencrypted:
 
     # Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it.
-    # claude-code is offered only because ai-glib can run it with every tool off.
-    # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: ollama
+    # A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
+    # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp, default: ollama
     provider: ollama
 
     # Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
@@ -522,8 +522,8 @@ ai:
   encrypted:
 
     # Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room.
-    # claude-code is offered only because ai-glib can run it with every tool off.
-    # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: ollama
+    # A CLI agent (claude-code, opencode, claude-tmux, codex, cursor, grok-build, antigravity, acp) is offered only when ai-glib can run it with every tool off; the list shows the ones it can.
+    # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp, default: ollama
     provider: ollama
 
     # Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
@@ -538,7 +538,7 @@ ai:
   media:
 
     # Which provider, or same for the room's.
-    # one of: same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: same
+    # one of: same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp, default: same
     provider: same
 
     # Which model, from the provider's list. Empty: the provider's default.
@@ -553,7 +553,7 @@ ai:
   vision:
 
     # Which provider, or same for the room's.
-    # one of: same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: same
+    # one of: same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code|opencode|claude-tmux|codex|cursor|grok-build|antigravity|acp, default: same
     provider: same
 
     # Which model, from the provider's list. Empty: the provider's default.

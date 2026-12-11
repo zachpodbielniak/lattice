@@ -51,6 +51,13 @@ provider_type(
 		{ "gemini", AI_PROVIDER_GEMINI },
 		{ "grok", AI_PROVIDER_GROK },
 		{ "claude-code", AI_PROVIDER_CLAUDE_CODE },
+		{ "opencode", AI_PROVIDER_OPENCODE },
+		{ "claude-tmux", AI_PROVIDER_CLAUDE_TMUX },
+		{ "codex", AI_PROVIDER_CODEX_CLI },
+		{ "cursor", AI_PROVIDER_CURSOR },
+		{ "grok-build", AI_PROVIDER_GROK_BUILD },
+		{ "antigravity", AI_PROVIDER_ANTIGRAVITY },
+		{ "acp", AI_PROVIDER_ACP },
 	};
 	guint i;
 
@@ -414,6 +421,26 @@ backend_is_local(
 	       lattice_ai_url_is_loopback(lattice_ai_call_get_base_url(call));
 }
 
+/* settings list a CLI agent only when ai-glib can run it with every tool off */
+static gboolean
+backend_offers(
+	LatticeAiBackend *backend,
+	const gchar      *provider
+){
+	g_autoptr(AiConfig) config = NULL;
+	g_autoptr(GObject) made = NULL;
+	AiProviderType type;
+
+	(void)backend;
+	if (!provider_type(provider, &type))
+		return FALSE;
+	config = ai_config_new_empty();
+	made = ai_provider_factory_new(type, config, NULL);
+	if (made == NULL)
+		return FALSE;
+	return !AI_IS_CLI_CLIENT(made) || ai_cli_client_can_disable_tools(AI_CLI_CLIENT(made));
+}
+
 static gboolean
 backend_can_use(
 	LatticeAiBackend  *backend,
@@ -532,6 +559,7 @@ backend_iface_init(
 	iface->list_efforts = backend_list_efforts;
 	iface->is_local = backend_is_local;
 	iface->can_use = backend_can_use;
+	iface->offers = backend_offers;
 	iface->decide_async = backend_decide_async;
 	iface->decide_finish = backend_decide_finish;
 	iface->chat_stream_async = backend_chat_stream_async;

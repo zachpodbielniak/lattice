@@ -1320,6 +1320,22 @@ lattice_ai_list_choices_async(
 		                        "this lattice was built without AI (make AI=1)");
 		return;
 	}
+	/* a provider: the schema's names, less the CLI agents that cannot run with tools off */
+	if (g_str_has_suffix(key, ".provider") && profile_for_key(self, key) != NULL)
+	{
+		const LatticeConfigOption *opt = lattice_config_schema_lookup(key);
+		g_auto(GStrv) names = (opt != NULL && opt->choices != NULL) ? g_strsplit(opt->choices, "|", -1) : NULL;
+		g_autoptr(GStrvBuilder) builder = g_strv_builder_new();
+		guint i;
+
+		for (i = 0; names != NULL && names[i] != NULL; i++)
+		{
+			if (strcmp(names[i], "same") == 0 || lattice_ai_backend_offers(self->backend, names[i]))
+				g_strv_builder_add(builder, names[i]);
+		}
+		g_task_return_pointer(task, g_strv_builder_end(builder), (GDestroyNotify)g_strfreev);
+		return;
+	}
 	profile = profile_for_key(self, key);
 	if (profile == NULL || (!g_str_has_suffix(key, ".model") && !g_str_has_suffix(key, ".effort")))
 	{
