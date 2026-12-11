@@ -328,6 +328,36 @@ lattice_call_is_command(
 	const gchar *command
 );
 
+gboolean
+lattice_call_get_recording(
+	LatticeCall *self
+);
+
+void
+lattice_call_start_recording_async(
+	LatticeCall         *self,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_call_start_recording_finish(
+	LatticeCall   *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
+void
+lattice_call_stop_recording(
+	LatticeCall *self
+);
+
+gchar *
+lattice_call_take_recording_dir(
+	LatticeCall *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_CALL_H */

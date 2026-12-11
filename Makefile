@@ -145,6 +145,7 @@ LIB_SOURCES = \
 	src/call/lattice-call.c \
 	src/call/lattice-call-rtc.c \
 	src/call/lattice-call-demo.c \
+	src/call/lattice-call-recorder.c \
 	src/call/lattice-screen-cast.c
 
 PUBLIC_HEADERS = \

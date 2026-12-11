@@ -145,6 +145,13 @@ lattice_chat_controller_send_text(
 );
 
 gboolean
+lattice_chat_controller_send_notice(
+	LatticeChatController  *self,
+	const gchar            *text,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_edit(
 	LatticeChatController  *self,
 	const gchar            *event_id,

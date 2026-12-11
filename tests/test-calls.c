@@ -30,6 +30,9 @@
 #define _GNU_SOURCE
 #include "lattice-test-homeserver.h"
 
+#include <glib/gstdio.h>
+#include <string.h>
+
 #define DM_ROOM    "!dm:mock.test"
 #define GROUP_ROOM "!group:mock.test"
 #define ENC_ROOM   "!enc:mock.test"
@@ -251,6 +254,165 @@ test_demo_call(void)
 	g_assert_false(lattice_call_get_camera_enabled(other));   /* a voice call has no camera */
 	lattice_call_hang_up(other);
 	TH_WAIT_UNTIL(call_in_state(other, LATTICE_CALL_STATE_ENDED));
+}
+
+/* ── recording, for AI call notes ────────────────────────────────────── */
+
+typedef struct
+{
+	gboolean  done;
+	gchar    *path;
+	gchar    *message;
+	gchar    *dir;       /* taken, when take is set */
+	gboolean  take;
+	gboolean  existed;   /* the file was there in the handler */
+	guint64   size;
+} Finished;
+
+static void
+on_finished(
+	LatticeCall *call,
+	const gchar *path,
+	const gchar *message,
+	gpointer     data
+){
+	Finished *f = data;
+
+	f->done = TRUE;
+	f->path = g_strdup(path);
+	f->message = g_strdup(message);
+	if (path != NULL)
+	{
+		g_autoptr(GFile) file = g_file_new_for_path(path);
+		g_autoptr(GFileInfo) info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_SIZE, 0, NULL, NULL);
+
+		f->existed = info != NULL;
+		f->size = info != NULL ? (guint64)g_file_info_get_size(info) : 0;
+	}
+	if (f->take)
+		f->dir = lattice_call_take_recording_dir(call);
+}
+
+static gboolean
+finished(
+	gpointer data
+){
+	return ((Finished *)data)->done;
+}
+
+static gboolean
+path_gone(
+	gpointer data
+){
+	return !g_file_test((const gchar *)data, G_FILE_TEST_EXISTS);
+}
+
+static void
+record_for(
+	LatticeCall *call,
+	Finished    *f,
+	guint        ms
+){
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result = NULL;
+	gint64 until;
+
+	lattice_call_start_recording_async(call, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_start_recording_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_true(lattice_call_get_recording(call));
+	/* only one at a time */
+	lattice_call_start_recording_async(call, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_start_recording_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_signal_connect(call, "recording-finished", G_CALLBACK(on_finished), f);
+	until = g_get_monotonic_time() + (gint64)ms * 1000;
+	while (g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+}
+
+static void
+test_demo_recording(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	g_autoptr(GError) error = NULL;
+	LatticeCall *call;
+	GAsyncResult *result = NULL;
+	Finished kept = { FALSE, NULL, NULL, NULL, TRUE, FALSE, 0 };
+	Finished dropped = { FALSE, NULL, NULL, NULL, FALSE, FALSE, 0 };
+	g_autofree gchar *header = NULL;
+	gsize length = 0;
+
+	lattice_app_activate_demo(app);
+	call = lattice_app_get_call(app, LATTICE_DEMO_CALL_ROOM_ID);
+
+	/* not in the call: nothing to record */
+	lattice_call_start_recording_async(call, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_start_recording_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, (lattice_call_is_supported() ? LATTICE_ERROR_INVALID
+	                                                                  : LATTICE_ERROR_NOT_SUPPORTED));
+	g_clear_error(&error);
+	g_clear_object(&result);
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=1)");
+		return;
+	}
+
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_clear_object(&result);
+
+	/* a second's recording, stopped, the file taken: a WAV with sound in it */
+	record_for(call, &kept, 1000);
+	lattice_call_set_microphone_muted(call, TRUE);   /* followed while recording */
+	lattice_call_stop_recording(call);
+	g_assert_false(lattice_call_get_recording(call));
+	TH_WAIT_UNTIL(finished(&kept));
+	g_assert_null(kept.message);
+	g_assert_nonnull(kept.path);
+	g_assert_true(kept.existed);
+	g_assert_true(g_path_is_absolute(kept.path));
+	g_assert_nonnull(kept.dir);
+	g_assert_true(g_str_has_prefix(kept.path, kept.dir));
+	/* 16 kHz mono 16-bit: well over 44 header bytes for a second */
+	g_assert_cmpuint(kept.size, >, 44 + 8000);
+	g_assert_true(g_file_get_contents(kept.path, &header, &length, NULL));
+	g_assert_cmpuint(length, >, 44);
+	g_assert_true(memcmp(header, "RIFF", 4) == 0);
+	g_assert_true(memcmp(header + 8, "WAVE", 4) == 0);
+	/* the directory is private */
+	{
+		GStatBuf st;
+
+		g_assert_cmpint(g_stat(kept.dir, &st), ==, 0);
+		g_assert_cmpint(st.st_mode & 0777, ==, 0700);
+	}
+	lattice_file_wipe_dir(kept.dir);
+	g_assert_false(g_file_test(kept.dir, G_FILE_TEST_EXISTS));
+
+	/* not taken: wiped once the signal returns */
+	lattice_call_set_microphone_muted(call, FALSE);
+	record_for(call, &dropped, 300);
+	g_signal_handlers_disconnect_by_func(call, on_finished, &kept);
+	/* leaving the call stops it */
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(finished(&dropped));
+	g_assert_nonnull(dropped.path);
+	TH_WAIT_UNTIL(path_gone(dropped.path));
+	g_assert_false(lattice_call_get_recording(call));
+
+	g_free(kept.path);
+	g_free(kept.dir);
+	g_free(dropped.path);
 }
 
 static void
@@ -1274,6 +1436,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/calls/config", test_config);
 	g_test_add_func("/calls/demo/call", test_demo_call);
+	g_test_add_func("/calls/demo/recording", test_demo_recording);
 	g_test_add_func("/calls/demo/ring", test_demo_ring);
 	g_test_add_func("/calls/demo/ring-timeout", test_ring_timeout);
 	g_test_add_func("/calls/demo/screen-share", test_demo_screen_share);

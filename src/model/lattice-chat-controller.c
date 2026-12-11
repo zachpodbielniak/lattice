@@ -1552,6 +1552,35 @@ lattice_chat_controller_send_text(
 }
 
 /**
+ * lattice_chat_controller_send_notice:
+ * @self: a #LatticeChatController
+ * @text: the notice, plain text
+ * @error: return location for a #GError
+ *
+ * Sends @text as an `m.notice` as it is: no commands, no Markdown, no
+ * plugin's before_send.  For lattice's own announcements in a room
+ * (a call being recorded).
+ *
+ * Returns: %TRUE if it was queued
+ */
+gboolean
+lattice_chat_controller_send_notice(
+	LatticeChatController  *self,
+	const gchar            *text,
+	GError                **error
+){
+	g_autoptr(LatticeEventData) data = NULL;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(text != NULL, FALSE);
+	if (!check_body(text, error))
+		return FALSE;
+	data = own_event(self, LATTICE_TIMELINE_ITEM_KIND_NOTICE);
+	lattice_event_data_set_body(data, text, NULL);
+	return queue_message(self, data, NULL, error);
+}
+
+/**
  * lattice_chat_controller_edit:
  * @self: a #LatticeChatController
  * @event_id: an own message

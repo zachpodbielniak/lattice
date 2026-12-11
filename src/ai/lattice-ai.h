@@ -276,6 +276,12 @@ lattice_ai_request_set_link(
 );
 
 void
+lattice_ai_request_set_owned_dir(
+	LatticeAiRequest *self,
+	const gchar      *dir
+);
+
+void
 lattice_ai_request_set_file(
 	LatticeAiRequest *self,
 	const gchar      *path

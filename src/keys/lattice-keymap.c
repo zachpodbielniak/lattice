@@ -283,6 +283,7 @@ static const struct
 	{ "a s", "ai-summarize" },     { "a r", "ai-summarize-range" }, { "a m", "ai-catch-up" },
 	{ "a p", "ai-rephrase" },      { "a a", "ai-ask" },          { "a t", "ai-action-items" },
 	{ "a v", "ai-media-summary" }, { "a i", "ai-describe-image" }, { "a n", "ai-call-notes" },
+	{ "a c", "ai-record-call" },
 	{ "q q", "quit" },
 };
 
@@ -317,6 +318,7 @@ static const struct
 	{ "C-c a s", "ai-summarize" },    { "C-c a r", "ai-summarize-range" }, { "C-c a m", "ai-catch-up" },
 	{ "C-c a p", "ai-rephrase" },     { "C-c a a", "ai-ask" },      { "C-c a t", "ai-action-items" },
 	{ "C-c a v", "ai-media-summary" }, { "C-c a i", "ai-describe-image" }, { "C-c a n", "ai-call-notes" },
+	{ "C-c a c", "ai-record-call" },
 };
 
 static const struct
@@ -358,6 +360,7 @@ load_profile(
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a v", "ai-media-summary");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a i", "ai-describe-image");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a n", "ai-call-notes");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a c", "ai-record-call");
 		return;
 	}
 	for (i = 0; i < G_N_ELEMENTS(emacs_chords); i++)

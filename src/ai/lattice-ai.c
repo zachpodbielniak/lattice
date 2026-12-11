@@ -62,6 +62,7 @@ struct _LatticeAiRequest
 	gchar            *image_mimetype;
 	gboolean          encrypted;
 	gboolean          encrypted_set;
+	gchar            *owned_dir;   /* wiped when the request goes (a call recording's) */
 };
 
 G_DEFINE_BOXED_TYPE(LatticeAiRequest, lattice_ai_request, lattice_ai_request_ref, lattice_ai_request_unref)
@@ -121,6 +122,10 @@ lattice_ai_request_unref(
 	g_free(self->file);
 	g_clear_pointer(&self->image, g_bytes_unref);
 	g_free(self->image_mimetype);
+	/* the material was ours alone: gone with the request, whatever became of it */
+	if (self->owned_dir != NULL)
+		lattice_file_wipe_dir_async(self->owned_dir, NULL, NULL, NULL);
+	g_free(self->owned_dir);
 	g_free(self);
 }
 
@@ -284,6 +289,26 @@ lattice_ai_request_set_file(
 	g_return_if_fail(self != NULL);
 	g_free(self->file);
 	self->file = g_strdup(path);
+}
+
+/**
+ * lattice_ai_request_set_owned_dir:
+ * @self: a #LatticeAiRequest
+ * @dir: (nullable) (transfer none): a private directory (from
+ *   lattice_file_make_private_dir()) holding the request's file
+ *
+ * Hands @dir to the request: it is wiped when the last reference to the
+ * request goes -- answered, failed, cancelled or never agreed to.  A
+ * call recording made for call notes is passed this way.
+ */
+void
+lattice_ai_request_set_owned_dir(
+	LatticeAiRequest *self,
+	const gchar      *dir
+){
+	g_return_if_fail(self != NULL);
+	g_free(self->owned_dir);
+	self->owned_dir = g_strdup(dir);
 }
 
 /**

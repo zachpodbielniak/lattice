@@ -1234,6 +1234,33 @@ test_choices(
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
 }
 
+/* a call recording handed to its request is wiped when the request goes */
+static void
+test_owned_dir(void)
+{
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = lattice_file_make_private_dir("lattice-test", &error);
+	g_autofree gchar *file = NULL;
+	LatticeAiRequest *request = lattice_ai_request_new(LATTICE_AI_FEATURE_CALL_NOTES);
+	LatticeAiRequest *held;
+	gint64 until;
+
+	g_assert_no_error(error);
+	file = g_build_filename(dir, "call.wav", NULL);
+	g_assert_true(g_file_set_contents(file, "RIFF", 4, NULL));
+	lattice_ai_request_set_file(request, file);
+	lattice_ai_request_set_owned_dir(request, dir);
+	/* still referenced (a run, a pending agreement): kept */
+	held = lattice_ai_request_ref(request);
+	lattice_ai_request_unref(request);
+	g_assert_true(g_file_test(file, G_FILE_TEST_EXISTS));
+	lattice_ai_request_unref(held);
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (g_file_test(dir, G_FILE_TEST_EXISTS) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+}
+
 /* ── transcription ───────────────────────────────────────────────────── */
 
 /* a fake program in @dir that logs its argv, one per line, to @log */
@@ -1880,6 +1907,7 @@ main(
 	g_test_add_func("/ai/loopback", test_loopback);
 	g_test_add_func("/ai/parse-since", test_parse_since);
 	g_test_add_func("/ai/keys", test_keys);
+	g_test_add_func("/ai/owned-dir", test_owned_dir);
 #define ADD(path, fn) g_test_add(path, Fixture, NULL, fixture_init, fn, fixture_clear)
 	ADD("/ai/confirmation/levels", test_confirmation_levels);
 	ADD("/ai/confirmation/for-change", test_confirmation_for_change);
