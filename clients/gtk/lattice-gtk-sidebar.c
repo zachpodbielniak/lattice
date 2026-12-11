@@ -912,8 +912,21 @@ void
 lattice_gtk_sidebar_select_first(
 	LatticeGtkBackend *self
 ){
-	if (g_list_model_get_n_items(G_LIST_MODEL(self->room_selection)) > 0)
-		gtk_single_selection_set_selected(self->room_selection, 0);
+	GListModel *list = G_LIST_MODEL(self->room_selection);
+	guint n = g_list_model_get_n_items(list);
+	guint i;
+
+	/* the first room: smart folders come first in the list, but are none */
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(list, i);
+
+		if (lattice_room_list_item_get_smart_folder_id(room) == NULL)
+		{
+			gtk_single_selection_set_selected(self->room_selection, i);
+			return;
+		}
+	}
 }
 
 /* Ctrl+K: the room search. */

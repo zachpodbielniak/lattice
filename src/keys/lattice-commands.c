@@ -478,7 +478,9 @@ lattice_commands_room_candidates(
 	{
 		g_autoptr(GObject) item = g_list_model_get_item(G_LIST_MODEL(rooms), i);
 
-		if (LATTICE_IS_ROOM_LIST_ITEM(item))
+		/* rooms only: a smart folder's row is not one (C-c F opens those) */
+		if (LATTICE_IS_ROOM_LIST_ITEM(item) &&
+		    lattice_room_list_item_get_smart_folder_id(LATTICE_ROOM_LIST_ITEM(item)) == NULL)
 			g_ptr_array_add(items, g_steal_pointer(&item));
 	}
 	g_ptr_array_sort(items, compare_rooms);

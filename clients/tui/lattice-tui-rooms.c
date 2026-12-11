@@ -366,7 +366,8 @@ lattice_tui_rooms_first_openable(
 	{
 		g_autoptr(LatticeRoomListItem) room = g_list_model_get_item(list, i);
 
-		if (!(lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_INVITE))
+		/* not an invitation, nor a smart folder (no room behind it) */
+		if (!(lattice_room_list_item_get_flags(room) & (LATTICE_ROOM_FLAGS_INVITE | LATTICE_ROOM_FLAGS_SMART_FOLDER)))
 			return (gint)i;
 	}
 	return 0;
