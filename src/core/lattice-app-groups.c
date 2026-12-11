@@ -279,6 +279,12 @@ lattice_app_set_room_group(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "That is not a group");
 		return FALSE;
 	}
+	if (g_strcmp0(group_id, LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "Smart folders hold saved queries, not rooms");
+		return FALSE;
+	}
 	add = (group_id != NULL && is_group_tag(group_id)) ? group_id : NULL;
 	/* People and Rooms are where a room in no group is, by its kind: a
 	 * room dropped on the wrong one is told so */
@@ -626,6 +632,9 @@ find_group(
 		if (strcmp(group_folded, folded) == 0 || strcmp(lattice_room_group_get_id(group), trimmed) == 0)
 			return g_strdup(lattice_room_group_get_id(group));
 	}
+	/* the smart folders' section collapses too (nothing else applies) */
+	if (strcmp(folded, "smart folders") == 0 || strcmp(trimmed, LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
+		return g_strdup(LATTICE_ROOM_GROUP_SMART_FOLDERS);
 	return lattice_room_group_id_for_name(trimmed, error);
 }
 

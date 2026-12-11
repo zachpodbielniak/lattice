@@ -293,6 +293,8 @@ struct _LatticeTuiBackend
 	gulong                  query_changed_id;
 	gchar                  *query_ran;     /* the text the shown result is for */
 	GString                *query_name;    /* "save as" being typed, or NULL */
+	gboolean                query_folder;  /* query_name names a smart folder, not a saved query */
+	gboolean                query_prefix;  /* C-c was pressed in the query pane */
 	gchar                  *jump_event_id; /* the search result marked in the timeline */
 	gchar                  *cursor_id;     /* the normal mode's selected message (lattice-tui-cursor.c) */
 	gboolean                cursor_reveal; /* the next draw scrolls it on screen */

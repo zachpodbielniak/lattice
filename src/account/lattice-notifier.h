@@ -24,6 +24,8 @@ G_BEGIN_DECLS
  *   or display name, or `m.mentions`)
  * @LATTICE_NOTIFICATION_REASON_HIGHLIGHT: the server raised the room's
  *   highlight count
+ * @LATTICE_NOTIFICATION_REASON_WATCH: a new match of a watched smart
+ *   folder (#LatticeSmartFolders; the title is the folder's name)
  *
  * Why a message notified.  Append-only.
  */
@@ -32,7 +34,8 @@ typedef enum
 	LATTICE_NOTIFICATION_REASON_MESSAGE,
 	LATTICE_NOTIFICATION_REASON_DIRECT,
 	LATTICE_NOTIFICATION_REASON_MENTION,
-	LATTICE_NOTIFICATION_REASON_HIGHLIGHT
+	LATTICE_NOTIFICATION_REASON_HIGHLIGHT,
+	LATTICE_NOTIFICATION_REASON_WATCH
 } LatticeNotificationReason;
 
 GType

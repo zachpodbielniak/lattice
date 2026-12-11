@@ -28,6 +28,7 @@ static const GFlagsValue flag_values[] = {
 	{ LATTICE_ROOM_FLAGS_VERIFIED, "LATTICE_ROOM_FLAGS_VERIFIED", "verified" },
 	{ LATTICE_ROOM_FLAGS_IDENTITY_CHANGED, "LATTICE_ROOM_FLAGS_IDENTITY_CHANGED", "identity-changed" },
 	{ LATTICE_ROOM_FLAGS_CALL, "LATTICE_ROOM_FLAGS_CALL", "call" },
+	{ LATTICE_ROOM_FLAGS_SMART_FOLDER, "LATTICE_ROOM_FLAGS_SMART_FOLDER", "smart-folder" },
 	{ 0, NULL, NULL }
 };
 
@@ -849,6 +850,38 @@ lattice_room_list_item_get_spaces(
 ){
 	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
 	return (const gchar * const *)self->spaces;
+}
+
+/**
+ * lattice_room_list_item_get_smart_folder_id:
+ * @self: a #LatticeRoomListItem
+ *
+ * A smart folder's row (%LATTICE_ROOM_FLAGS_SMART_FOLDER) is not a room:
+ * its room id is %LATTICE_SMART_FOLDER_ID_PREFIX and the folder's id, its
+ * name the folder's, its unread count the folder's new matches.  Open
+ * it with lattice_smart_folders_run_async(), never as a room.
+ *
+ * |[<!-- language="C" -->
+ * const gchar *folder = lattice_room_list_item_get_smart_folder_id(item);
+ *
+ * if (folder != NULL)
+ *     open_folder(folder);
+ * else
+ *     open_room(lattice_room_list_item_get_room_id(item));
+ * ]|
+ *
+ * Returns: (transfer none) (nullable): the folder's id, or %NULL for a
+ *   room
+ */
+const gchar *
+lattice_room_list_item_get_smart_folder_id(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
+	if (!(self->flags & LATTICE_ROOM_FLAGS_SMART_FOLDER) ||
+	    !g_str_has_prefix(self->room_id, LATTICE_SMART_FOLDER_ID_PREFIX))
+		return NULL;
+	return self->room_id + strlen(LATTICE_SMART_FOLDER_ID_PREFIX);
 }
 
 /**

@@ -277,6 +277,8 @@ static const struct
 	{ "r t", "threads" },          { "o p", "preferences" },     { "h b", "describe-bindings" },
 	{ "s s", "search-room" },      { "s S", "search-all" },      { "s q", "query" },
 	{ "s f", "find-attachments" }, { "s h", "saved-queries" },   { "s p", "query-history" },
+	{ "s o", "smart-folder" },     { "s n", "smart-folder-new" }, { "s e", "smart-folder-edit" },
+	{ "s d", "smart-folder-delete" }, { "s w", "smart-folder-watch" },
 	{ "o v", "open-video" },       { "r p", "pinned-messages" }, { "r m", "message-actions" },
 	{ "r w", "widget-add" },       { "d d", "dashboard" },       { "d a", "widget-add" },
 	{ "d e", "dashboard-edit" },   { "d n", "dashboard-next" },  { "d r", "widget-refresh" },
@@ -319,6 +321,7 @@ static const struct
 	{ "C-c a p", "ai-rephrase" },     { "C-c a a", "ai-ask" },      { "C-c a t", "ai-action-items" },
 	{ "C-c a v", "ai-media-summary" }, { "C-c a i", "ai-describe-image" }, { "C-c a n", "ai-call-notes" },
 	{ "C-c a c", "ai-record-call" },
+	{ "C-c F", "smart-folder" },      { "C-c C-f", "smart-folder-new" },
 };
 
 static const struct
@@ -350,6 +353,9 @@ load_profile(
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g m", "message-actions");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g d", "dashboard");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g i", "room-info");
+		/* smart folders: g F opens one, g N makes one from a query */
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g F", "smart-folder");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g N", "smart-folder-new");
 		/* AI under g a, the same second keys as C-c a and SPC a */
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a s", "ai-summarize");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a r", "ai-summarize-range");

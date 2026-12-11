@@ -105,6 +105,61 @@ on_open_in_pane(
 		lattice_gtk_tiles_open(self, room_id, self->chat);
 }
 
+/* A smart folder's menu item: its command, for the folder's id. */
+static void
+on_folder_menu_activate(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+	const gchar *line = g_object_get_data(G_OBJECT(button), "lattice-command");
+
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	if (line != NULL && self->commands != NULL)
+		lattice_commands_run(self->commands, line);
+}
+
+/*
+ * folder_menu_fill:
+ *
+ * A smart folder's row has no room actions: mark it seen, watch it,
+ * edit or delete it (the library's commands, so the minibuffer asks
+ * the rest).
+ */
+static void
+folder_menu_fill(
+	LatticeGtkBackend *self,
+	GtkWidget         *box,
+	const gchar       *id
+){
+	static const struct
+	{
+		const gchar *label;
+		const gchar *command;
+	} items[] = {
+		{ "Open", "smart-folder" },
+		{ "Watchâ¦", "smart-folder-watch" },
+		{ "Editâ¦", "smart-folder-edit" },
+		{ "Deleteâ¦", "smart-folder-delete" },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(items); i++)
+	{
+		GtkWidget *button = gtk_button_new_with_label(items[i].label);
+
+		gtk_widget_add_css_class(button, "flat");
+		if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(button))))
+			gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), 0.0f);
+		g_object_set_data_full(G_OBJECT(button), "lattice-command", g_strconcat(items[i].command, " ", id, NULL),
+		                       g_free);
+		g_signal_connect(button, "clicked", G_CALLBACK(on_folder_menu_activate), self);
+		gtk_box_append(GTK_BOX(box), button);
+	}
+}
+
 /* Right-click (or a long press): the menu, at the pointer. */
 static void
 read_menu_show(
@@ -126,6 +181,17 @@ read_menu_show(
 	gtk_popover_set_pointing_to(GTK_POPOVER(popover), &at);
 	gtk_widget_add_css_class(popover, "menu");
 	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	if (mode == READ_MENU_ROOM &&
+	    g_str_has_prefix(g_object_get_data(G_OBJECT(anchor), "lattice-room-id"), LATTICE_SMART_FOLDER_ID_PREFIX))
+	{
+		folder_menu_fill(self, box, (const gchar *)g_object_get_data(G_OBJECT(anchor), "lattice-room-id") +
+		                            strlen(LATTICE_SMART_FOLDER_ID_PREFIX));
+		gtk_popover_set_child(GTK_POPOVER(popover), box);
+		gtk_widget_set_parent(popover, anchor);
+		g_signal_connect(popover, "closed", G_CALLBACK(on_read_menu_closed), NULL);
+		gtk_popover_popup(GTK_POPOVER(popover));
+		return;
+	}
 	button = gtk_button_new_with_label(mode == READ_MENU_ROOM ? "Mark as read" : "Mark all as read");
 	gtk_widget_add_css_class(button, "flat");
 	if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(button))))
@@ -339,6 +405,11 @@ on_bind(
 	gtk_widget_set_visible(r->lock, (flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
 	gtk_widget_set_visible(r->dm, (flags & LATTICE_ROOM_FLAGS_DM) != 0);
 	gtk_widget_set_visible(r->call, (flags & LATTICE_ROOM_FLAGS_CALL) != 0);
+	/* a smart folder's row: no room behind it */
+	if (flags & LATTICE_ROOM_FLAGS_SMART_FOLDER)
+		gtk_widget_add_css_class(r->row, "lattice-smart-folder");
+	else
+		gtk_widget_remove_css_class(r->row, "lattice-smart-folder");
 
 	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
 	when = lattice_text_activity_label(lattice_room_list_item_get_last_activity(room), 0,
@@ -402,6 +473,14 @@ on_bind(
 
 /* ── selection ───────────────────────────────────────────────────────── */
 
+static gboolean
+reselect_open_room_idle(
+	gpointer user_data
+){
+	lattice_gtk_sidebar_follow_open_room(user_data);
+	return G_SOURCE_REMOVE;
+}
+
 static void
 on_selected(
 	GObject    *object,
@@ -416,6 +495,16 @@ on_selected(
 	room = gtk_single_selection_get_selected_item(GTK_SINGLE_SELECTION(object));
 	if (room == NULL)
 		return;
+	/* a smart folder opens in the query pane (the library marks it seen);
+	 * the selection goes back to the open room, so the folder can be
+	 * chosen again */
+	if (lattice_room_list_item_get_smart_folder_id(room) != NULL)
+	{
+		if (self->commands != NULL)
+			lattice_commands_open_smart_folder(self->commands, lattice_room_list_item_get_smart_folder_id(room));
+		g_idle_add(reselect_open_room_idle, self);
+		return;
+	}
 	lattice_gtk_chat_open_room(self->chat, lattice_room_list_item_get_room_id(room));
 	if (adw_overlay_split_view_get_collapsed(self->split))
 		adw_overlay_split_view_set_show_sidebar(self->split, FALSE);

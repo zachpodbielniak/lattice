@@ -23,6 +23,15 @@ G_BEGIN_DECLS
 #define LATTICE_ROOM_GROUP_INVITES "invites"
 
 /**
+ * LATTICE_ROOM_GROUP_SMART_FOLDERS:
+ *
+ * The smart folders (#LatticeSmartFolders), drawn above every other
+ * group.  Never ordered and never a room's group: it holds only the
+ * folders' rows (lattice_room_list_model_set_smart_folders()).
+ */
+#define LATTICE_ROOM_GROUP_SMART_FOLDERS "smart_folders"
+
+/**
  * LATTICE_ROOM_GROUP_FAVOURITES:
  *
  * The id of the favourites group: the spec's `m.favourite` tag.
@@ -80,6 +89,8 @@ G_BEGIN_DECLS
  * @LATTICE_ROOM_GROUP_KIND_ROOMS: other rooms in no other group
  * @LATTICE_ROOM_GROUP_KIND_LOW_PRIORITY: `m.lowpriority`
  * @LATTICE_ROOM_GROUP_KIND_CUSTOM: one of the user's (a `u.*` tag)
+ * @LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS: the smart folders
+ *   (%LATTICE_ROOM_GROUP_SMART_FOLDERS)
  *
  * What a group of the room list is.  Append-only.
  */
@@ -90,7 +101,8 @@ typedef enum
 	LATTICE_ROOM_GROUP_KIND_PEOPLE,
 	LATTICE_ROOM_GROUP_KIND_ROOMS,
 	LATTICE_ROOM_GROUP_KIND_LOW_PRIORITY,
-	LATTICE_ROOM_GROUP_KIND_CUSTOM
+	LATTICE_ROOM_GROUP_KIND_CUSTOM,
+	LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS
 } LatticeRoomGroupKind;
 
 GType

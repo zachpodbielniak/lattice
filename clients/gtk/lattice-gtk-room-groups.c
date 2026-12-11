@@ -515,8 +515,21 @@ on_group_toggle_menu(
 		lattice_gtk_toast(self, error->message);
 }
 
+static void
+on_new_smart_folder(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	popdown_from(GTK_WIDGET(button));
+	if (self->commands != NULL)
+		lattice_commands_run(self->commands, "smart-folder-new");
+}
+
 /* A group's menu: collapse or expand, up, down, and rename/delete for the
- * user's groups (invitations: collapse or expand only). */
+ * user's groups (invitations: collapse or expand only; smart folders:
+ * collapse or expand, and a new one). */
 static void
 header_menu_show(
 	LatticeGtkBackend *self,
@@ -539,7 +552,13 @@ header_menu_show(
 	button = menu_item(box, lattice_room_list_model_get_group_collapsed(rooms, id) ? "Expand" : "Collapse",
 	                   G_CALLBACK(on_group_toggle_menu), self);
 	g_object_set_data_full(G_OBJECT(button), "lattice-group-id", g_strdup(id), g_free);
-	if (g_strcmp0(id, LATTICE_ROOM_GROUP_INVITES) != 0)
+	/* the smart folders: a new one from a query (the minibuffer asks) */
+	if (g_strcmp0(id, LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
+	{
+		gtk_box_append(GTK_BOX(box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+		menu_item(box, "New smart folder\xe2\x80\xa6", G_CALLBACK(on_new_smart_folder), self);
+	}
+	else if (g_strcmp0(id, LATTICE_ROOM_GROUP_INVITES) != 0)
 	{
 		order = lattice_room_list_model_get_group_order(rooms);
 		n = g_strv_length((gchar **)order);
