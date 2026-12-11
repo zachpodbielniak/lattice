@@ -254,9 +254,15 @@ static const gchar *
 field_name(
 	LqlNode *node
 ){
+	const gchar * const *path;
+
 	if (node == NULL || lql_node_get_kind(node) != LQL_NODE_FIELD)
 		return NULL;
-	if (lql_node_get_path(node) != NULL)
+	/* a bare field has a path of one segment (itself); a.b does not name
+	 * a column (until 0.41.0 every field was refused here, so no
+	 * condition ever reached the index: every query read max_rows) */
+	path = lql_node_get_path(node);
+	if (path != NULL && (path[0] == NULL || path[1] != NULL))
 		return NULL;
 	return lql_node_get_name(node);
 }
@@ -748,6 +754,7 @@ struct _LatticeMessagesSource
 	GObject          parent_instance;
 	LatticeQueryRun *run;
 	gboolean         media_only;   /* the attachments source */
+	gboolean         server;       /* the server_messages source: the homeserver's /search */
 };
 
 static void lattice_messages_source_iface_init(LqlSourceInterface *iface);
@@ -783,6 +790,8 @@ static const gchar *
 messages_get_name(
 	LqlSource *source
 ){
+	if (LATTICE_MESSAGES_SOURCE(source)->server)
+		return "server_messages";
 	return LATTICE_MESSAGES_SOURCE(source)->media_only ? "attachments" : "messages";
 }
 
@@ -800,8 +809,13 @@ messages_classify(
 	LqlFetchRequest *request,
 	LqlNode         *predicate
 ){
-	(void)source;
-	return classify_in_request(request, predicate).pushdown;
+	LqlPushdown pushdown = classify_in_request(request, predicate).pushdown;
+
+	/* the server's matching is its own: every condition is checked again
+	 * on what it sends */
+	if (LATTICE_MESSAGES_SOURCE(source)->server && pushdown == LQL_PUSHDOWN_EXACT)
+		return LQL_PUSHDOWN_HINT;
+	return pushdown;
 }
 
 /* The limit is the source's business only if nothing is left to filter. */
@@ -813,7 +827,8 @@ messages_accepts_limit(
 	guint n;
 	guint i;
 
-	(void)source;
+	if (LATTICE_MESSAGES_SOURCE(source)->server)
+		return FALSE;
 	n = lql_fetch_request_get_n_predicates(request);
 	for (i = 0; i < n; i++)
 		if (lql_fetch_request_get_pushdown(request, i) != LQL_PUSHDOWN_EXACT)
@@ -936,7 +951,20 @@ messages_fetch_async(
 		return;
 	}
 	query = build_query(self, request, context, &limited);
-	hits = lattice_query_context_find_events_internal(context, query, &truncated, &error);
+	if (self->server)
+	{
+		/* the homeserver's search: its own error message, never the term */
+		hits = lattice_query_context_search_server_internal(context, query, &truncated, &error);
+		if (hits == NULL)
+		{
+			g_task_return_new_error(task, LQL_ERROR, LQL_ERROR_SOURCE, "%s",
+			                        error != NULL ? error->message : "The server could not be searched");
+			g_clear_error(&error);
+			return;
+		}
+	}
+	else
+		hits = lattice_query_context_find_events_internal(context, query, &truncated, &error);
 	if (hits == NULL)
 	{
 		/* the message is the store's, never a path */
@@ -997,9 +1025,9 @@ messages_explain(
 	rooms = g_strjoinv(", ", (gchar **)matrix_event_query_get_rooms(query));
 	senders = g_strjoinv(", ", (gchar **)matrix_event_query_get_senders(query));
 	mimetype = matrix_event_query_get_mimetype(query, &prefix);
-	return g_strdup_printf("event index: rooms [%s], senders [%s], since %" G_GINT64_FORMAT
+	return g_strdup_printf("%s: rooms [%s], senders [%s], since %" G_GINT64_FORMAT
 	                       " ms, until %" G_GINT64_FORMAT " ms, mimetype %s%s, media only %s, text %s, limit %u",
-	                       rooms, senders, matrix_event_query_get_since(query), matrix_event_query_get_until(query),
+	                       self->server ? "homeserver search (POST /search)" : "event index", rooms, senders, matrix_event_query_get_since(query), matrix_event_query_get_until(query),
 	                       mimetype != NULL ? mimetype : "any", prefix ? "*" : "",
 	                       matrix_event_query_get_media_only(query) ? "yes" : "no",
 	                       matrix_event_query_get_text(query) != NULL ? matrix_event_query_get_text(query) : "any",
@@ -1414,6 +1442,7 @@ lattice_query_register_internal(
 ){
 	g_autoptr(LatticeMessagesSource) messages = NULL;
 	g_autoptr(LatticeMessagesSource) attachments = NULL;
+	g_autoptr(LatticeMessagesSource) server = NULL;
 	g_autoptr(LatticeRoomsSource) rooms = NULL;
 	g_autoptr(LatticeRoomsSource) members = NULL;
 
@@ -1422,6 +1451,9 @@ lattice_query_register_internal(
 	attachments = g_object_new(LATTICE_TYPE_MESSAGES_SOURCE, NULL);
 	attachments->run = lattice_query_run_ref_internal(run);
 	attachments->media_only = TRUE;
+	server = g_object_new(LATTICE_TYPE_MESSAGES_SOURCE, NULL);
+	server->run = lattice_query_run_ref_internal(run);
+	server->server = TRUE;
 	rooms = g_object_new(LATTICE_TYPE_ROOMS_SOURCE, NULL);
 	rooms->run = lattice_query_run_ref_internal(run);
 	members = g_object_new(LATTICE_TYPE_ROOMS_SOURCE, NULL);
@@ -1432,6 +1464,8 @@ lattice_query_register_internal(
 	lql_environment_register_source_command(environment, "messages", LQL_SOURCE(messages), NULL);
 	lql_environment_register_source(environment, LQL_SOURCE(attachments), NULL);
 	lql_environment_register_source_command(environment, "attachments", LQL_SOURCE(attachments), NULL);
+	lql_environment_register_source(environment, LQL_SOURCE(server), NULL);
+	lql_environment_register_source_command(environment, "server_messages", LQL_SOURCE(server), NULL);
 	lql_environment_register_source(environment, LQL_SOURCE(rooms), NULL);
 	lql_environment_register_source_command(environment, "rooms", LQL_SOURCE(rooms), NULL);
 	lql_environment_register_source(environment, LQL_SOURCE(members), NULL);

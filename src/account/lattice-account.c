@@ -3477,6 +3477,27 @@ lattice_account_set_typing(
 }
 
 /**
+ * lattice_account_retry_decryption:
+ * @self: a #LatticeAccount
+ * @room_id: a room
+ * @event_id: an encrypted message that could not be decrypted
+ *
+ * Tries the message again with the keys held now and asks the key backup
+ * for its key again (see lattice_app_retry_decryption()).
+ *
+ * Returns: %TRUE if it decrypted at once or the backup is being asked
+ */
+gboolean
+lattice_account_retry_decryption(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	const gchar    *event_id
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	return self->bridge != NULL && lattice_matrix_bridge_retry_decryption(self->bridge, room_id, event_id);
+}
+
+/**
  * lattice_account_can_load_older:
  * @self: a #LatticeAccount
  * @room_id: a room

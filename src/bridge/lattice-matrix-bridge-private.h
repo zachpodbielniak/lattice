@@ -135,6 +135,13 @@ lattice_matrix_bridge_set_typing(
 );
 
 G_GNUC_INTERNAL gboolean
+lattice_matrix_bridge_retry_decryption(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	const gchar         *event_id
+);
+
+gboolean
 lattice_matrix_bridge_can_paginate(
 	LatticeMatrixBridge *self,
 	const gchar         *room_id

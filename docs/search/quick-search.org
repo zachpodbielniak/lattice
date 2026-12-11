@@ -102,6 +102,10 @@ attachments | filter size > 100000
 
 A query whose rows are not messages (a summary) shows its rows as lines. RET then opens the [[file:query-pane.org][query pane]] with the query, where you can see the whole table and the chart.
 
+* Searching the server too
+
+What this device never synced is not in its index. When a search with words in it finds fewer than five messages here, the list ends with "Search the server too: “words”" (=search.server: ask=, the default; =always= offers it with every search; =never= never). Choosing it opens the query pane with =server_messages | filter contains(body, "words")= (and the room, for =C-c s=). Only the plain words are sent: =from:=, =in:=, =has:=, =since:= and =-word= stay here. Encrypted rooms cannot be searched by the server. The offline demo has no server, so it never offers this. See [[file:sources.org::*server_messages][server_messages]].
+
 * Notes
 
 - The list holds the newest 200 matches. Narrow with words or prefixes to see older ones, or use the query pane, which has no such cap (=search.max_rows= still applies).

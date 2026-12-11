@@ -65,6 +65,26 @@ A session that is not verified and holds no cross-signing keys cannot set up rec
 
 =lattice_security_center_enable_backup_async()= creates a backup; =lattice_security_center_restore_backup_async(center, recovery_key_or_NULL, ...)= restores (with the key this session holds, or the recovery key).
 
+** Messages from before this session
+
+A new session has no room keys for what was said before it existed. Element reads that history because it restores the key backup, and so does lattice (0.41.0), in three ways that need no recovery key once this session holds the backup's key:
+
+1. *When the key arrives.* Verifying this session with another of yours (emoji or QR) makes that session send it the backup key over =m.secret.send=; unlocking with the recovery key or passphrase opens it from secret storage. matrix-glib then emits =backup-key-received= and the security center restores the whole backup by itself (=security.key_backup_auto_restore=, on by default), with the usual progress and status line. If another security operation is running, the restore waits for it. Before 0.41.0 (matrix-glib 0.15.0) a brand-new session refused a key that arrived before it had checked the server's backup ("does not match the current key backup"), so verifying it never made old messages readable: the bug report that led here.
+2. *One message at a time.* A message that cannot be decrypted for want of its room key asks the backup for that one key (=GET /room_keys/keys/{roomId}/{sessionId}=, matrix-glib's per-session lookup), beside the usual key request to your other sessions. Found, it is imported and the message decrypts in place. Meanwhile the row's reason says what is going on:
+
+| Reason under "Unable to decrypt" | When |
+|---------------------------------+------|
+| "Looking for the key in your key backup…" | the backup is being asked |
+| "The key is not in your key backup; it may still come from another of your sessions (Retry decryption asks the backup again)" | the backup does not hold it (not asked again by itself) |
+| "Your key backup could not be asked for the key; it is asked again when the message is shown again" | network or server error |
+| "The key has not arrived. To read messages from before this session, verify it with another of your sessions or restore your key backup (Security & Privacy)" | this session holds no backup key |
+
+3. *Retry decryption.* A message action on undecryptable rows, in GTK's menu, =M-x message-actions= in both frontends: =lattice_app_retry_decryption()= decrypts the message again with the keys held now and asks the backup for its key again, even after "not in your key backup" (another session may have backed it up since).
+
+After a restore the search index is brought up to date: the stored history of encrypted rooms is walked again (=matrix_client_reindex_encrypted_history_async()=), so the messages the restored keys opened can be searched. A message whose key is in no backup and on none of your sessions cannot be read by any client: the sender never shared it with an account you can reach.
+
+Test: =/e2ee/history-before-session= (=tests/test-e2ee.c=): the reason before the key is there, verification bringing the backup key and the automatic restore, and with the automatic restore off, Retry decryption fetching the one key from the backup.
+
 *** Restore progress and cancel
 
 Both the explicit restore and the one that follows =lattice_security_center_unlock_async()= run matrix-glib's =matrix_crypto_machine_restore_key_backup_with_progress_async()= (v0.6.2 plus the restore-progress change) and republish each =MatrixBackupRestoreProgress= on the center, so frontends never see a matrix-glib type:

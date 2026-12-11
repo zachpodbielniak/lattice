@@ -167,6 +167,10 @@ static const LatticeConfigOption schema[] = {
 	  "Warn before sending into a room where a member has an unverified device." },
 	{ "security.key_backup", B, NF, "true", NULL, 0, 0, NULL,
 	  "Back up room keys to the server (encrypted with your recovery key) so history survives losing devices." },
+	{ "security.key_backup_auto_restore", B, NF, "true", NULL, 0, 0, NULL,
+	  "Restore the key backup by itself as soon as this session holds its key (after you verify it with "
+	  "another of your sessions, or unlock it with your recovery key), so messages from before this session "
+	  "can be read. A message that still cannot be decrypted looks its key up in the backup either way." },
 	{ "security.dehydrated_device", B, SC, "false", NULL, 0, 0, NULL,
 	  "Keep receiving room keys while no session is online: a dehydrated device (MSC3814), encrypted with a key from your secret storage, is kept on the server and rotated weekly; a new sign-in imports its keys. Needs cross-signing and recovery set up." },
 	{ "security.secret_backend", E, RS, "libsecret", "libsecret|passphrase", 0, 0, NULL,
@@ -252,6 +256,11 @@ static const LatticeConfigOption schema[] = {
 	  "(a room, a sender, a time) to look further back." },
 	{ "search.timeout_ms", I, NF, "5000", NULL, 100, 600000, NULL,
 	  "How long one query may run before it stops with an error." },
+	{ "search.server", E, SC, "ask", "never|ask|always", 0, 0, NULL,
+	  "Ask your homeserver too, for history this device never synced. The search words leave this computer; "
+	  "the server cannot search encrypted rooms. ask: quick search offers \"Search the server too\" when few "
+	  "results are found here; always: it is offered with every quick search; never: never (and the LQL "
+	  "source server_messages refuses). The words are sent only when you choose it." },
 	{ "search.saved", L, CM, "", NULL, 0, 0, "photos from alice = attachments | filter sender == user(\"alice\") and kind == \"image\"",
 	  "Saved queries, one per item: NAME = QUERY. SPC s h and M-x saved-queries list them; C-c C-s in the "
 	  "query pane adds one." },

@@ -2044,6 +2044,40 @@ lattice_app_get_typing_label(
 }
 
 /**
+ * lattice_app_retry_decryption:
+ * @self: a #LatticeApp
+ * @room_id: the room of the message
+ * @event_id: an encrypted message shown as "Unable to decrypt"
+ *
+ * The "Retry decryption" message action: decrypts the message again with
+ * the keys this session holds now and asks the key backup for its key
+ * again, even when the backup did not hold it before (another session
+ * may have backed it up since).  The row updates by itself: it decrypts,
+ * or its reason says what the backup answered.
+ *
+ * |[<!-- language="C" -->
+ * if (lattice_timeline_item_get_kind (item) == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE)
+ *   lattice_app_retry_decryption (app, room_id, lattice_timeline_item_get_event_id (item));
+ * ]|
+ *
+ * Returns: %TRUE if it decrypted at once or the backup is being asked;
+ *   %FALSE when there is nothing to retry (no account, not encrypted,
+ *   already readable, or no backup key on this session)
+ */
+gboolean
+lattice_app_retry_decryption(
+	LatticeApp  *self,
+	const gchar *room_id,
+	const gchar *event_id
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	account = lattice_app_get_active_account(self);
+	return account != NULL && lattice_account_retry_decryption(account, room_id, event_id);
+}
+
+/**
  * lattice_app_can_load_older:
  * @self: a #LatticeApp
  * @room_id: a room

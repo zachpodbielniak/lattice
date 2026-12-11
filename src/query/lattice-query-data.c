@@ -54,6 +54,7 @@ struct _LatticeQueryContext
 	GHashTable   *members;       /* room id -> GPtrArray of LatticeQueryMember* (run's thread) */
 	GHashTable   *names;         /* "room\nuser" -> display name (run's thread) */
 	gchar        *own_user_id;
+	gboolean      server_search; /* search.server is not "never" (read on the main loop) */
 };
 
 static void
@@ -435,6 +436,12 @@ lattice_query_context_new_internal(
 	self->main_thread = g_thread_self();
 	g_weak_ref_init(&self->app, app);
 	self->cancel = cancellable != NULL ? g_object_ref(cancellable) : NULL;
+	{
+		g_autofree gchar *server = lattice_app_get_config(app) != NULL
+		                           ? lattice_config_get_string(lattice_app_get_config(app), "search.server") : NULL;
+
+		self->server_search = g_strcmp0(server, "never") != 0;
+	}
 	self->demo_rows = g_ptr_array_new_with_free_func((GDestroyNotify)matrix_indexed_event_unref);
 	self->accounts = g_ptr_array_new_with_free_func((GDestroyNotify)query_account_free);
 	self->rooms = g_ptr_array_new_with_free_func((GDestroyNotify)room_free);
@@ -835,6 +842,220 @@ lattice_query_context_find_events_internal(
 		g_ptr_array_set_size(hits, limit);
 		*truncated = TRUE;
 	}
+	return g_steal_pointer(&hits);
+}
+
+/* ── The homeserver's search ─────────────────────────────────────────── */
+
+typedef struct
+{
+	MainCall *call;
+	gchar    *account;   /* the context's, as IndexAnswer */
+} ServerAnswer;
+
+/* @object's member @name if it is an object, else NULL (untrusted JSON) */
+static JsonObject *
+member_object(
+	JsonObject  *object,
+	const gchar *name
+){
+	JsonNode *node = object != NULL ? json_object_get_member(object, name) : NULL;
+
+	return node != NULL && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+}
+
+/* @object's member @name if it is an array, else NULL */
+static JsonArray *
+member_array(
+	JsonObject  *object,
+	const gchar *name
+){
+	JsonNode *node = object != NULL ? json_object_get_member(object, name) : NULL;
+
+	return node != NULL && JSON_NODE_HOLDS_ARRAY(node) ? json_node_get_array(node) : NULL;
+}
+
+/* @object's member @name if it is a string, else NULL */
+static const gchar *
+member_string(
+	JsonObject  *object,
+	const gchar *name
+){
+	JsonNode *node = object != NULL ? json_object_get_member(object, name) : NULL;
+
+	return node != NULL && JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING
+	       ? json_node_get_string(node) : NULL;
+}
+
+/* One account's /search answer: its results, as rows, into the hits. */
+static void
+on_server_answered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ServerAnswer *answer = user_data;
+	MainCall *call = answer->call;
+	g_autoptr(JsonNode) root = NULL;
+	g_autoptr(GError) error = NULL;
+	const gchar *account;
+	JsonObject *events;
+	JsonArray *results;
+	guint n;
+	guint i;
+
+	root = matrix_client_search_messages_finish(MATRIX_CLIENT(source), result, &error);
+	account = answer->account;
+	g_free(answer);
+	if (!main_call_enter(call))
+	{
+		main_call_unref(call);
+		return;
+	}
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+	{
+		if (call->error == NULL)
+			call->error = error != NULL ? g_steal_pointer(&error)
+			                            : g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_FAILED,
+			                                                  "The server's search answer is malformed");
+		main_call_leave(call, --call->pending == 0);
+		main_call_unref(call);
+		return;
+	}
+	/* search_categories.room_events.results[].result: untrusted, bounded */
+	events = member_object(member_object(json_node_get_object(root), "search_categories"), "room_events");
+	results = member_array(events, "results");
+	n = results != NULL ? MIN(json_array_get_length(results), 100) : 0;
+	if (member_string(events, "next_batch") != NULL)
+		call->truncated = TRUE;
+	for (i = 0; i < n; i++)
+	{
+		JsonNode *item = json_array_get_element(results, i);
+		JsonObject *hit;
+		JsonObject *event_json;
+		const gchar *room_id;
+		g_autoptr(JsonNode) node = NULL;
+		g_autoptr(MatrixEvent) event = NULL;
+		MatrixIndexedEvent *row;
+
+		if (!JSON_NODE_HOLDS_OBJECT(item))
+			continue;
+		hit = json_node_get_object(item);
+		event_json = member_object(hit, "result");
+		room_id = member_string(event_json, "room_id");
+		if (room_id == NULL || !matrix_id_is_valid_room_id(room_id))
+			continue;
+		node = json_node_new(JSON_NODE_OBJECT);
+		json_node_set_object(node, event_json);
+		event = matrix_event_new_from_json(node, room_id, NULL);
+		/* the server cannot read encrypted rooms; never trust it to say so */
+		if (event == NULL || MATRIX_IS_ENCRYPTED_EVENT(event))
+			continue;
+		row = matrix_indexed_event_new_from_event(event);
+		if (row == NULL)
+			continue;
+		if (matrix_event_query_matches(call->query, row))
+			add_hit(call->context, call->result, row, account);
+		else
+			matrix_indexed_event_unref(row);
+	}
+	main_call_leave(call, --call->pending == 0);
+	main_call_unref(call);
+}
+
+/* Main loop: asks every account's homeserver. */
+static void
+query_servers_on_main(
+	MainCall *call
+){
+	LatticeQueryContext *self = call->context;
+	const gchar * const *rooms;
+	guint limit;
+	guint i;
+
+	rooms = matrix_event_query_get_rooms(call->query);
+	if (rooms != NULL && (rooms[0] == NULL || g_strv_length((gchar **)rooms) > MATRIX_CLIENT_SEARCH_MAX_ROOMS))
+		rooms = NULL;
+	limit = MIN(matrix_event_query_get_limit(call->query), 100);
+	call->pending = 1;
+	for (i = 0; i < self->accounts->len; i++)
+	{
+		QueryAccount *account = g_ptr_array_index(self->accounts, i);
+		g_autoptr(MatrixClient) client = g_weak_ref_get(&account->client);
+		ServerAnswer *answer;
+
+		if (client == NULL)
+			continue;
+		answer = g_new0(ServerAnswer, 1);
+		answer->call = call;
+		answer->account = account->account;
+		g_atomic_ref_count_inc(&call->refs);
+		call->pending++;
+		matrix_client_search_messages_async(client, matrix_event_query_get_text(call->query), rooms, limit, NULL,
+		                                    self->cancel, on_server_answered, answer);
+	}
+	main_call_leave(call, --call->pending == 0);
+}
+
+/*
+ * lattice_query_context_search_server_internal:
+ * @truncated: (out): set when a server had more results than one page
+ *
+ * On the run's thread: asks every account's homeserver (POST /search)
+ * for @query's text, in @query's rooms, through the main loop; the other
+ * conditions of @query are applied to what comes back.  The search
+ * words leave this computer; encrypted rooms never match (the server
+ * cannot read them, and encrypted events are dropped if it sends any).
+ * Refused when search.server is never, without a text to search for,
+ * and in the demo (no server).
+ *
+ * Returns: (element-type LatticeQueryHit): the hits, newest first
+ */
+GPtrArray *
+lattice_query_context_search_server_internal(
+	LatticeQueryContext *self,
+	MatrixEventQuery    *query,
+	gboolean            *truncated,
+	GError             **error
+){
+	g_autoptr(GPtrArray) hits = NULL;
+	MainCall *call;
+
+	*truncated = FALSE;
+	if (!self->server_search)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "Searching the server is turned off (search.server is never)");
+		return NULL;
+	}
+	if (matrix_event_query_get_text(query) == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "server_messages needs words to search for: filter contains(body, \"words\")");
+		return NULL;
+	}
+	hits = g_ptr_array_new_with_free_func((GDestroyNotify)hit_free);
+	if (self->demo || self->accounts->len == 0)
+		return g_steal_pointer(&hits);
+	call = main_call_new(query_servers_on_main);
+	call->query = matrix_event_query_ref(query);
+	call->result = g_ptr_array_ref(hits);
+	call->result_free = (GDestroyNotify)g_ptr_array_unref;
+	if (!on_main(self, call))
+	{
+		main_call_unref(call);
+		g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_CANCELLED, "The search was cancelled");
+		return NULL;
+	}
+	*truncated = call->truncated;
+	if (call->error != NULL)
+	{
+		g_propagate_error(error, g_steal_pointer(&call->error));
+		main_call_unref(call);
+		return NULL;
+	}
+	main_call_unref(call);
+	g_ptr_array_sort(hits, compare_hits_newest);
 	return g_steal_pointer(&hits);
 }
 

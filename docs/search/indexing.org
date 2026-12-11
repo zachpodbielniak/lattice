@@ -26,6 +26,7 @@ All of them are in [[file:../configuration/options.org][options.org]] and the pr
 - *As messages arrive*: every message of every sync batch, in every room.
 - *As you scroll back*: history read from the store or fetched from the server.
 - *When a message decrypts*: an encrypted message gets its row the moment its key is there, even if the key arrives days later (key backup, a key share).
+- *After a key backup restore*: the history walk skips what it cannot decrypt, so when a restore brings many keys at once, the stored history of every encrypted room is walked again, without removing anything, and the messages that became readable are added (matrix-glib's =matrix_client_reindex_encrypted_history_async()=).
 - *When something changes*: an edit replaces the row's text with the newest valid edit (by the same sender). A redaction removes the row. Leaving a room removes all its rows.
 - *At start-up*: once the first sync is under way, lattice walks the history already in the store for rooms it has not indexed yet. This covers messages stored before you had a lattice with search. Encrypted messages are decrypted with the keys this device holds. The walk reads the store on matrix-glib's index thread, 100 messages at a time, and decrypts each chunk on the main loop, so the window stays responsive. New index rows are queued and written in one transaction on that thread when the main loop is idle; nothing waits for the disk. A room done once is not walked again.
 

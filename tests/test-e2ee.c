@@ -1095,6 +1095,158 @@ test_recovery(void)
 	e2_server_free(server);
 }
 
+/* ── history from before a session ───────────────────────────────────── */
+
+/* Whether @p knows @user_id's session @device_id (asking again if not). */
+static gboolean
+has_device(
+	Party       *p,
+	const gchar *user_id,
+	const gchar *device_id
+){
+	GListModel *devices = lattice_security_center_get_devices(p->security, user_id);
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(devices); i++)
+	{
+		g_autoptr(LatticeDevice) d = g_list_model_get_item(devices, i);
+
+		if (g_strcmp0(lattice_device_get_device_id(d), device_id) == 0)
+			return TRUE;
+	}
+	if (!lattice_security_center_get_busy(p->security))
+		lattice_security_center_refresh_async(p->security, NULL, NULL, NULL);
+	return FALSE;
+}
+
+/* Verifies @b's session @b_device from @a (both online), by SAS. */
+static void
+verify_own_session(
+	Party       *a,
+	Party       *b,
+	const gchar *user_id,
+	const gchar *b_device
+){
+	g_autoptr(LatticeVerificationSession) outgoing = NULL;
+	g_autoptr(LatticeVerificationSession) incoming = NULL;
+	g_autoptr(GError) error = NULL;
+	gulong id;
+
+	/* @a must know the new session first */
+	TH_WAIT_UNTIL(has_device(a, user_id, b_device));
+	id = g_signal_connect(b->security, "verification-requested", G_CALLBACK(on_requested), &incoming);
+	outgoing = lattice_security_center_verify_device(a->security, user_id, b_device, &error);
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(incoming != NULL);
+	g_assert_true(lattice_verification_session_accept(incoming, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_READY);
+	g_assert_true(lattice_verification_session_start_sas(outgoing, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED &&
+	              lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_KEYS_EXCHANGED);
+	g_assert_true(lattice_verification_session_confirm(outgoing, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_verification_session_confirm(incoming, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(lattice_verification_session_get_state(outgoing) == LATTICE_VERIFICATION_STATE_DONE &&
+	              lattice_verification_session_get_state(incoming) == LATTICE_VERIFICATION_STATE_DONE);
+	g_signal_handler_disconnect(b->security, id);
+}
+
+/*
+ * test_history_before_session:
+ *
+ * The bug report: a new session showed only messages from after it
+ * existed, while Element read the older ones.  Alice backs her keys up
+ * and writes; a second session sees "Unable to decrypt", with a reason
+ * that says how to get the key.  Verifying it with the first session
+ * sends it the backup key, and the backup is restored by itself
+ * (security.key_backup_auto_restore): the message reads.  A third
+ * session with the automatic restore off gets the key the same way; its
+ * old message stays unreadable until "Retry decryption", which asks the
+ * backup for that one key (GET /room_keys/keys/{room}/{session}).
+ */
+static void
+test_history_before_session(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeConfig) manual = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *key = NULL;
+	LatticeTimelineItem *item;
+	GAsyncResult *result;
+	Party *alice;
+	Party *alice2;
+	Party *alice3;
+	guint lookups;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	TH_WAIT_UNTIL(lattice_security_center_get_cross_signing(alice->security) == LATTICE_CROSS_SIGNING_NOT_SET_UP);
+	result = NULL;
+	lattice_security_center_setup_recovery_async(alice->security, "a long and memorable passphrase", FALSE, NULL,
+	                                             op_done, &result);
+	mock_await(&result);
+	key = lattice_security_center_setup_recovery_finish(alice->security, result, &error);
+	g_assert_no_error(error);
+	g_object_unref(result);
+	TH_WAIT_UNTIL(lattice_security_center_get_key_backup(alice->security) == LATTICE_KEY_BACKUP_ENABLED);
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "from before", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(server->backup_keys != NULL && json_object_has_member(server->backup_keys, "rooms"));
+
+	/* 1. a new session: unreadable, and it says how to get the key */
+	alice2 = party_login(server, config, "alice", "correct horse", NULL);
+	party_wait_ready(alice2, E2_ROOM);
+	TH_WAIT_UNTIL((item = find_body(alice2, E2_ROOM, "Unable to decrypt this message")) != NULL);
+	g_assert_nonnull(strstr(lattice_timeline_item_get_verification_detail(item), "restore your key backup"));
+	/* no backup key: Retry decryption has nothing to ask */
+	g_assert_false(lattice_account_retry_decryption(alice2->account, E2_ROOM,
+	                                                lattice_timeline_item_get_event_id(item)));
+
+	/* 2. verified by the first session: the backup key arrives, the backup
+	 *    is restored by itself, the message reads */
+	verify_own_session(alice, alice2, TH_ALICE, "ALICE2");
+	TH_WAIT_UNTIL(lattice_security_center_get_restored_keys(alice2->security) >= 1);
+	TH_WAIT_UNTIL((item = find_body(alice2, E2_ROOM, "from before")) != NULL);
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNTRUSTED_FORWARDED);
+
+	/* 3. the automatic restore off: Retry decryption asks the backup for
+	 *    the one key */
+	manual = e2_config_new(NULL);
+	g_assert_true(lattice_config_set_boolean(manual, "security.key_backup_auto_restore", FALSE, &error));
+	g_assert_no_error(error);
+	alice3 = party_login(server, manual, "alice", "correct horse", NULL);
+	party_wait_ready(alice3, E2_ROOM);
+	TH_WAIT_UNTIL((item = find_body(alice3, E2_ROOM, "Unable to decrypt this message")) != NULL);
+	verify_own_session(alice, alice3, TH_ALICE, "ALICE3");
+	TH_WAIT_UNTIL(lattice_security_center_get_key_backup(alice3->security) == LATTICE_KEY_BACKUP_ENABLED);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(alice3->security), ==, 0);
+	g_assert_null(find_body(alice3, E2_ROOM, "from before"));
+	lookups = th_count_prefix(server->th, "GET", "/_matrix/client/v3/room_keys/keys/");
+	item = find_body(alice3, E2_ROOM, "Unable to decrypt this message");
+	g_assert_nonnull(item);
+	g_assert_true(lattice_account_retry_decryption(alice3->account, E2_ROOM,
+	                                               lattice_timeline_item_get_event_id(item)));
+	TH_WAIT_UNTIL(find_body(alice3, E2_ROOM, "from before") != NULL);
+	g_assert_cmpuint(th_count_prefix(server->th, "GET", "/_matrix/client/v3/room_keys/keys/"), ==, lookups + 1);
+	g_assert_cmpuint(lattice_security_center_get_restored_keys(alice3->security), ==, 0);
+
+	lattice_secret_free(g_steal_pointer(&key));
+	party_free(alice);
+	party_free(alice2);
+	party_free(alice3);
+	e2_server_free(server);
+}
+
 /* ── key backup restore progress ─────────────────────────────────────── */
 
 /* Puts @n fresh Megolm sessions into the server's backup for @room_id,
@@ -2014,6 +2166,7 @@ main(
 	g_test_add_func("/e2ee/sas-mismatch", test_sas_mismatch);
 	g_test_add_func("/e2ee/identity-reset", test_identity_reset);
 	g_test_add_func("/e2ee/recovery", test_recovery);
+	g_test_add_func("/e2ee/history-before-session", test_history_before_session);
 	g_test_add_func("/e2ee/restore-progress", test_restore_progress);
 	g_test_add_func("/e2ee/devices", test_devices);
 	g_test_add_func("/e2ee/encrypted-media", test_encrypted_media);

@@ -1097,6 +1097,50 @@ h_backup_version(
 	th_respond(msg, 200, reply);
 }
 
+/* GET /room_keys/keys/{roomId}/{sessionId}: one backed-up session (room
+ * ids hold no '/'; the rest of the path is the session id). */
+static void
+h_backup_session(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	E2Server *server = user_data;
+	g_autofree gchar *expected = NULL;
+	g_autofree gchar *room = NULL;
+	const gchar *rest;
+	const gchar *slash;
+	JsonObject *rooms;
+	JsonObject *sessions;
+
+	(void)mock;
+	if (server->backup == NULL)
+	{
+		th_respond(msg, 404, "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"no backup\"}");
+		return;
+	}
+	expected = g_strconcat("version=", json_object_get_string_member(server->backup, "version"), NULL);
+	if (g_strcmp0(request->query, expected) != 0)
+	{
+		th_respond(msg, 403, "{\"errcode\":\"M_WRONG_ROOM_KEYS_VERSION\",\"error\":\"wrong version\"}");
+		return;
+	}
+	rest = request->path + strlen("/_matrix/client/v3/room_keys/keys/");
+	slash = strchr(rest, '/');
+	room = slash != NULL ? g_strndup(rest, (gsize)(slash - rest)) : NULL;
+	rooms = server->backup_keys != NULL && json_object_has_member(server->backup_keys, "rooms")
+	        ? json_object_get_object_member(server->backup_keys, "rooms") : NULL;
+	sessions = rooms != NULL && room != NULL && json_object_has_member(rooms, room)
+	           ? json_object_get_object_member(json_object_get_object_member(rooms, room), "sessions") : NULL;
+	if (sessions == NULL || !json_object_has_member(sessions, slash + 1))
+	{
+		th_respond(msg, 404, "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"no such session\"}");
+		return;
+	}
+	e2_reply(msg, 200, json_object_get_object_member(sessions, slash + 1));
+}
+
 static void
 h_backup_keys(
 	MockHomeserver    *mock,
@@ -1541,6 +1585,7 @@ e2_server_new(void)
 	mock_homeserver_add_handler(mock, "POST", "/_matrix/client/v3/room_keys/version", h_backup_version, server);
 	mock_homeserver_add_handler(mock, "PUT", "/_matrix/client/v3/room_keys/keys", h_backup_keys, server);
 	mock_homeserver_add_handler(mock, "GET", "/_matrix/client/v3/room_keys/keys", h_backup_keys, server);
+	mock_homeserver_add_handler(mock, "GET", "/_matrix/client/v3/room_keys/keys/*", h_backup_session, server);
 	mock_homeserver_add_handler(mock, "GET", "/_matrix/client/v3/devices", h_devices, server);
 	mock_homeserver_add_handler(mock, "PUT", "/_matrix/client/v3/devices/*", h_devices, server);
 	mock_homeserver_add_handler(mock, "POST", "/_matrix/client/v3/delete_devices", h_delete_devices, server);

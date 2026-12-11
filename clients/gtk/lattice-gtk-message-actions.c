@@ -600,6 +600,12 @@ message_action(
 		show_source(chat, item);
 	else if (strcmp(action, "report") == 0)
 		lattice_gtk_report_show(chat->backend, chat->room_id, event_id, NULL);
+	else if (strcmp(action, "retry-decrypt") == 0)
+		lattice_gtk_toast(chat->backend,
+		                  lattice_app_retry_decryption(chat->backend->app, chat->room_id, event_id)
+		                  ? "Asking your key backup for the key\xe2\x80\xa6"
+		                  : "Nothing to retry: verify this session or restore your key backup "
+		                    "(Security & Privacy)");
 	else if (strcmp(action, "retry") == 0)
 	{
 		if (!lattice_chat_controller_retry(chat->controller, lattice_timeline_item_get_txn_id(item), &error))
@@ -615,7 +621,7 @@ message_action(
  * What the message menu's entry @action does on @item ("reply",
  * "thread", "react", "edit", "pin", "unpin", "forward", "share",
  * "copy-plain", "copy-markdown", "copy-org", "source", "report",
- * "retry", "remove"): for the normal state's keys.  @anchor: where the
+ * "retry", "retry-decrypt", "remove"): for the normal state's keys.  @anchor: where the
  * emoji chooser points (NULL: the transcript).
  */
 void
@@ -862,6 +868,8 @@ build_menu(
 			menu_item(m, main_box, "Retry sending", "view-refresh-symbolic", "retry");
 		menu_separator(main_box);
 	}
+	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE)
+		menu_item(m, main_box, "Retry decryption", "view-refresh-symbolic", "retry-decrypt");
 	if (lattice_chat_controller_can_forward(c, item))
 		menu_item(m, main_box, "Forward\xe2\x80\xa6", "mail-forward-symbolic", "forward");
 	if (is_sent(item))

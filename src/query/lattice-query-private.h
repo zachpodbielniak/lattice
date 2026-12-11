@@ -136,6 +136,14 @@ lattice_query_context_find_events_internal(
 	GError             **error
 );
 
+G_GNUC_INTERNAL GPtrArray *
+lattice_query_context_search_server_internal(
+	LatticeQueryContext *self,
+	MatrixEventQuery    *query,
+	gboolean            *truncated,
+	GError             **error
+);
+
 G_GNUC_INTERNAL gchar *
 lattice_query_resolve_room_internal(
 	LatticeQueryContext *self,

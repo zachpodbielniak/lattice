@@ -302,6 +302,13 @@ lattice_account_set_typing(
 );
 
 gboolean
+lattice_account_retry_decryption(
+	LatticeAccount *self,
+	const gchar    *room_id,
+	const gchar    *event_id
+);
+
+gboolean
 lattice_account_can_load_older(
 	LatticeAccount *self,
 	const gchar    *room_id

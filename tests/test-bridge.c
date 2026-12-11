@@ -1741,6 +1741,64 @@ query_column(
 	return g_string_free(out, FALSE);
 }
 
+/*
+ * server_messages: the homeserver's POST /search, for history this
+ * device never synced.  The words and the room filter go out; what comes
+ * back is filtered again here; an encrypted event the server sent anyway
+ * and an event naming an invalid room are dropped; nothing is asked
+ * without words, nor when search.server is never.
+ */
+static void
+test_server_search(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQueryResult) result = NULL;
+	g_autofree gchar *bodies = NULL;
+	const MockRequest *request;
+
+	fixture_init(&f);
+	mock_homeserver_add_response(f.th->mock, "POST", "/_matrix/client/v3/search", 200,
+	                             "{\"search_categories\":{\"room_events\":{\"count\":4,\"results\":["
+	                             "{\"rank\":1,\"result\":{\"type\":\"m.room.message\",\"event_id\":\"$old1\","
+	                             "\"room_id\":\"!main:mock.test\",\"sender\":\"@bob:mock.test\",\"origin_server_ts\":5,"
+	                             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"old steak night\"}}},"
+	                             "{\"rank\":1,\"result\":{\"type\":\"m.room.message\",\"event_id\":\"$old2\","
+	                             "\"room_id\":\"!main:mock.test\",\"sender\":\"@bob:mock.test\",\"origin_server_ts\":6,"
+	                             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"no match here\"}}},"
+	                             "{\"rank\":1,\"result\":{\"type\":\"m.room.encrypted\",\"event_id\":\"$enc\","
+	                             "\"room_id\":\"!main:mock.test\",\"sender\":\"@bob:mock.test\",\"origin_server_ts\":7,"
+	                             "\"content\":{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"AAAA\"}}},"
+	                             "{\"rank\":1,\"result\":{\"type\":\"m.room.message\",\"event_id\":\"$bad\","
+	                             "\"room_id\":\"not a room\",\"sender\":\"@bob:mock.test\",\"origin_server_ts\":8,"
+	                             "\"content\":{\"msgtype\":\"m.text\",\"body\":\"steak elsewhere\"}}}]}}}",
+	                             NULL, NULL);
+	bodies = query_column(&f, "server_messages | filter contains(body, \"steak\") and room_id == \"!main:mock.test\" "
+	                          "| fields body, event_id");
+	g_assert_cmpstr(bodies, ==, "old steak night");
+	request = mock_homeserver_last(f.th->mock, "/_matrix/client/v3/search");
+	g_assert_nonnull(request);
+	g_assert_nonnull(strstr(request->body, "\"search_term\":\"steak\""));
+	g_assert_nonnull(strstr(request->body, "\"rooms\":[\"!main:mock.test\"]"));
+
+	/* no words: refused before anything is sent */
+	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(f.app), "server_messages", NULL, &error);
+	g_assert_null(result);
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, "needs words"));
+	g_clear_error(&error);
+
+	/* search.server never: refused */
+	g_assert_true(lattice_config_set_string(f.config, "search.server", "never", &error));
+	g_assert_no_error(error);
+	result = lattice_query_engine_run_sync(lattice_app_get_query_engine(f.app),
+	                                       "server_messages | filter contains(body, \"steak\")", NULL, &error);
+	g_assert_null(result);
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, "turned off"));
+	fixture_clear(&f);
+}
+
 static void
 test_search_index(void)
 {
@@ -1842,6 +1900,7 @@ main(
 	g_test_add_func("/bridge/room-list", test_room_list);
 	g_test_add_func("/bridge/full-member-list", test_full_member_list);
 	g_test_add_func("/bridge/search-index", test_search_index);
+	g_test_add_func("/bridge/server-search", test_server_search);
 	g_test_add_func("/bridge/timeline-kinds", test_timeline_kinds);
 	g_test_add_func("/bridge/updates-propagate", test_updates_propagate);
 	g_test_add_func("/bridge/outgoing", test_outgoing);
