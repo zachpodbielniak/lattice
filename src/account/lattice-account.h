@@ -301,6 +301,18 @@ lattice_account_set_typing(
 	gboolean        typing
 );
 
+gboolean
+lattice_account_set_status_message(
+	LatticeAccount *self,
+	const gchar    *status,
+	GError        **error
+);
+
+const gchar *
+lattice_account_get_status_message(
+	LatticeAccount *self
+);
+
 void
 lattice_account_set_user_active(
 	LatticeAccount *self,

@@ -708,6 +708,10 @@ fill_rooms(
 		post(tl, data);
 	}
 	publish_room(self, DEMO_UNVERIFIED_ROOM, yesterday - 110 * min, "Bob Martin: New phone, who dis", 0, 0);
+	/* presence of the direct chats' people: Alice online, Bob away */
+	lattice_room_list_model_set_presence(self->rooms, "!dm-alice:lattice.demo", LATTICE_PRESENCE_ONLINE,
+	                                     "Out on the trail");
+	lattice_room_list_model_set_presence(self->rooms, DEMO_UNVERIFIED_ROOM, LATTICE_PRESENCE_UNAVAILABLE, NULL);
 
 	/* games under way against the demo's people (lattice-demo-games.c) */
 	tl = add_room(self, LATTICE_DEMO_GAMES_ROOM_ID, "Game night", NULL, "Chess, Battleship and cards, end to end",

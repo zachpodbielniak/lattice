@@ -13,6 +13,7 @@
 
 #include <glib-object.h>
 #include "model/lattice-event-data.h"
+#include "model/lattice-presence.h"
 
 G_BEGIN_DECLS
 
@@ -57,29 +58,6 @@ typedef enum /*< flags >*/
 GType
 lattice_room_flags_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_ROOM_FLAGS (lattice_room_flags_get_type ())
-
-/**
- * LatticePresence:
- * @LATTICE_PRESENCE_UNKNOWN: nothing known, not a direct chat, or
- *   `security.show_presence` is off
- * @LATTICE_PRESENCE_OFFLINE: offline
- * @LATTICE_PRESENCE_UNAVAILABLE: away (idle)
- * @LATTICE_PRESENCE_ONLINE: online
- *
- * The other person's presence in a direct chat
- * (#LatticeRoomListItem:presence).
- */
-typedef enum
-{
-	LATTICE_PRESENCE_UNKNOWN,
-	LATTICE_PRESENCE_OFFLINE,
-	LATTICE_PRESENCE_UNAVAILABLE,
-	LATTICE_PRESENCE_ONLINE
-} LatticePresence;
-
-GType
-lattice_presence_get_type(void) G_GNUC_CONST;
-#define LATTICE_TYPE_PRESENCE (lattice_presence_get_type ())
 
 /* ── LatticeRoomData ─────────────────────────────────────────────────── */
 

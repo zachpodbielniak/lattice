@@ -250,6 +250,7 @@ struct _LatticeGtkChat
 	/* older history (back-pagination) this chat asked for */
 	GCancellable              *older_cancel;    /* the open room's; cancelled when it closes */
 	GtkWidget                 *scheduled_button; /* "Scheduled (N)" beside Send; holds the list it follows */
+	LatticeRoomListItem       *presence_item;    /* the open direct chat's row, followed for the header (ref) */
 	gboolean                   older_loading;
 	guint                      older_before;    /* items before the running page */
 	guint                      older_empty;     /* pages in a row that added no row */

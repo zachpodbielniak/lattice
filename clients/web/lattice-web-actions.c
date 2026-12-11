@@ -231,6 +231,16 @@ render_message(
 		adopt(part, dress(htmx_p_new(), "composer-notice", notice));
 	adopt(part, quote(item));
 	dress(list, "info-entries message-actions", NULL);
+	/* an undecryptable message: try again, and ask the key backup again */
+	if (real && lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE)
+	{
+		g_autofree gchar *vals = lattice_web_vals("room", room_id, "event", event_id, NULL);
+		HtmxLi *li = htmx_li_new();
+
+		adopt(li, lattice_web_action_button("Retry decryption", "info-entry", "/retry-decrypt", vals, "#message",
+		                                    NULL));
+		adopt(list, li);
+	}
 	if (real)
 	{
 		/* in a thread: it opens (any message can start one) */
@@ -373,6 +383,37 @@ handle_message(
 		return lattice_web_not_found();
 	lattice_web_widgets_hide(self);
 	return lattice_web_html(render_message(self, room_id, item, NULL));
+}
+
+/*
+ * POST /retry-decrypt (room, event): decrypts the message again with the
+ * keys held now and asks the key backup for its key again
+ * (lattice_app_retry_decryption()); the message page answers with what
+ * happens.  Behind the guard like every POST.
+ */
+static HtmxResponse *
+handle_retry_decrypt(
+	HtmxRequest *request,
+	GHashTable  *params,
+	gpointer     user_data
+){
+	LatticeWebBackend *self = LATTICE_WEB_BACKEND(user_data);
+	HtmxResponse *gate;
+	LatticeTimelineItem *item;
+	const gchar *room_id;
+	gboolean asked;
+
+	(void)params;
+	if ((gate = lattice_web_gated(self)) != NULL)
+		return gate;
+	item = request_item(self, request, &room_id);
+	if (item == NULL || lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE)
+		return lattice_web_not_found();
+	asked = lattice_app_retry_decryption(self->app, room_id, lattice_timeline_item_get_event_id(item));
+	return lattice_web_html(render_message(self, room_id, item,
+	                                       asked ? "Asking your key backup for the key\xe2\x80\xa6"
+	                                             : "Nothing to retry: verify this session or restore your key "
+	                                               "backup (Security & Privacy)"));
 }
 
 /* ── pins ────────────────────────────────────────────────────────────── */
@@ -1593,6 +1634,7 @@ lattice_web_actions_register(
 ){
 	htmx_router_get(router, "/message", handle_message, self);
 	htmx_router_post(router, "/pin", handle_pin, self);
+	htmx_router_post(router, "/retry-decrypt", handle_retry_decrypt, self);
 	htmx_router_get(router, "/pins", handle_pins, self);
 	htmx_router_get(router, "/forward", handle_forward_page, self);
 	htmx_router_post(router, "/forward", handle_forward, self);

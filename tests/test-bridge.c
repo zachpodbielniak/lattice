@@ -2019,6 +2019,31 @@ test_presence(void)
 	             "\"content\":{\"presence\":\"online\",\"status_msg\":\"at lunch\"}}]}}");
 	TH_WAIT_UNTIL(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)) == LATTICE_PRESENCE_ONLINE);
 	g_assert_cmpstr(lattice_room_list_item_get_status_message(room_item(&f, DM_ROOM)), ==, "at lunch");
+	/* the member list says it too, in the words every frontend shows */
+	{
+		GListModel *members = lattice_app_get_members(f.app, DM_ROOM);
+		gboolean seen = FALSE;
+		guint i;
+
+		TH_WAIT_UNTIL(members != NULL && g_list_model_get_n_items(members) >= 2);
+		for (i = 0; i < g_list_model_get_n_items(members); i++)
+		{
+			g_autoptr(LatticeMember) m = g_list_model_get_item(members, i);
+
+			if (g_strcmp0(lattice_member_get_user_id(m), "@bob:mock.test") != 0)
+				continue;
+			g_assert_cmpint(lattice_member_get_presence(m), ==, LATTICE_PRESENCE_ONLINE);
+			g_assert_cmpstr(lattice_member_get_status_message(m), ==, "at lunch");
+			{
+				g_autofree gchar *words = lattice_presence_describe(lattice_member_get_presence(m),
+				                                                    lattice_member_get_status_message(m));
+
+				g_assert_cmpstr(words, ==, "Online \xc2\xb7 at lunch");
+			}
+			seen = TRUE;
+		}
+		g_assert_true(seen);
+	}
 	/* not a direct chat: nothing */
 	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, MAIN_ROOM)), ==, LATTICE_PRESENCE_UNKNOWN);
 	/* away */
@@ -2034,7 +2059,10 @@ test_presence(void)
 	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", TRUE, &error));
 	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)), ==, LATTICE_PRESENCE_UNAVAILABLE);
 
-	/* 4. /status needs presence on */
+	/* 4. /status, the status API and /presence need presence on */
+	g_assert_false(lattice_app_set_status_message(f.app, "busy", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
 	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
 	g_assert_true(lattice_chat_controller_send_text(controller, "/status brb", &feedback, &error));
 	th_spin(20);
@@ -2057,8 +2085,18 @@ test_presence(void)
 	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"pr3\"}");
 	TH_WAIT_UNTIL((sync = mock_homeserver_last(f.th->mock, "/_matrix/client/v3/sync")) != NULL &&
 	              sync->query != NULL && strstr(sync->query, "set_presence=online") != NULL);
-	g_assert_true(lattice_config_set_boolean(f.config, "security.send_presence", FALSE, &error));
+	/* the status API, then /presence away and /presence offline */
+	g_assert_true(lattice_app_set_status_message(f.app, "in a meeting", &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"status_msg\":\"in a meeting\"") != NULL);
+	g_assert_cmpstr(lattice_account_get_status_message(f.account), ==, "in a meeting");
+	g_clear_pointer(&feedback, g_free);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/presence away", &feedback, &error));
+	TH_WAIT_UNTIL(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"presence\":\"unavailable\"") != NULL);
+	g_clear_pointer(&feedback, g_free);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/presence offline", &feedback, &error));
 	TH_WAIT_UNTIL(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"presence\":\"offline\"") != NULL);
+	g_assert_false(lattice_config_get_boolean(f.config, "security.send_presence"));
 	fixture_clear(&f);
 }
 

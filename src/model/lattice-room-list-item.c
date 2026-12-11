@@ -69,6 +69,38 @@ lattice_presence_get_type(void)
 	return (GType)id;
 }
 
+/**
+ * lattice_presence_describe:
+ * @presence: a #LatticePresence
+ * @status: (nullable): a status message
+ *
+ * The words every frontend shows: "Online", "Away", "Offline", with
+ * " · status" after them when there is one.
+ *
+ * |[<!-- language="C" -->
+ * g_autofree gchar *line = lattice_presence_describe (lattice_member_get_presence (m),
+ *                                                     lattice_member_get_status_message (m));
+ * ]|
+ *
+ * Returns: (transfer full) (nullable): the text, or %NULL for
+ *   %LATTICE_PRESENCE_UNKNOWN
+ */
+gchar *
+lattice_presence_describe(
+	LatticePresence  presence,
+	const gchar     *status
+){
+	const gchar *word = presence == LATTICE_PRESENCE_ONLINE ? "Online"
+	                  : presence == LATTICE_PRESENCE_UNAVAILABLE ? "Away"
+	                  : presence == LATTICE_PRESENCE_OFFLINE ? "Offline" : NULL;
+
+	if (word == NULL)
+		return NULL;
+	if (status != NULL && *status != '\0')
+		return g_strdup_printf("%s \xc2\xb7 %s", word, status);
+	return g_strdup(word);
+}
+
 /* ── LatticeRoomData ─────────────────────────────────────────────────── */
 
 G_DEFINE_BOXED_TYPE(LatticeRoomData, lattice_room_data, lattice_room_data_copy, lattice_room_data_free)

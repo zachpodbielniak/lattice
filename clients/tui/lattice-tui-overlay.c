@@ -240,6 +240,17 @@ room_info_lines(
 		                        lattice_member_get_membership(m) != LATTICE_MEMBERSHIP_JOIN
 		                        ? membership_label(lattice_member_get_membership(m)) : "");
 		lattice_tui_line_add(line, extra, A_NORMAL, PAIR_POPUP_DIM);
+		{
+			g_autofree gchar *presence = lattice_presence_describe(lattice_member_get_presence(m),
+			                                                       lattice_member_get_status_message(m));
+
+			if (presence != NULL)
+			{
+				g_autofree gchar *with = g_strdup_printf("  \xc2\xb7 %s", presence);
+
+				lattice_tui_line_add(line, with, A_NORMAL, PAIR_POPUP_DIM);
+			}
+		}
 		g_ptr_array_add(lines, line);
 	}
 	(void)self;

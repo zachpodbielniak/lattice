@@ -13,6 +13,7 @@
 
 #include <glib-object.h>
 #include "model/lattice-event-data.h"
+#include "model/lattice-presence.h"
 
 G_BEGIN_DECLS
 
@@ -93,6 +94,29 @@ void
 lattice_member_set_trust(
 	LatticeMember     *self,
 	LatticeTrustLevel  trust
+);
+
+LatticePresence
+lattice_member_get_presence(
+	LatticeMember *self
+);
+
+gint64
+lattice_member_get_last_active(
+	LatticeMember *self
+);
+
+const gchar *
+lattice_member_get_status_message(
+	LatticeMember *self
+);
+
+void
+lattice_member_set_presence(
+	LatticeMember   *self,
+	LatticePresence  presence,
+	gint64           last_active,
+	const gchar     *status
 );
 
 G_END_DECLS

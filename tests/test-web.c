@@ -1268,7 +1268,7 @@ test_panes_guarded(void)
 	                                      "/query/run", "/query/cancel", "/query/history", "/query/save",
 	                                      "/query/pin", "/query/open", "/ai/run", "/ai/confirm", "/ai/stop",
 	                                      "/ai/insert", "/pin", "/forward", "/report", "/remove", "/upload",
-	                                      "/poll/create", "/export", NULL };
+	                                      "/poll/create", "/export", "/retry-decrypt", NULL };
 	static const gchar form[] = "room=%21weekend%3Alattice.demo&event=%24w-1&q=hike&feature=summarize&step=0"
 	                            "&answer=accept&name=x&board=home&type=matrix.inbox&question=q&answers=a%0Ab&format=org";
 	guint i;
@@ -1625,6 +1625,27 @@ test_message_actions(void)
 		g_assert_nonnull(strstr(chat->body, "hx-get=\"/message?room=%21weekend%3Alattice.demo&amp;event=%24w-1\""));
 		g_assert_nonnull(strstr(chat->body, "hx-post=\"/upload\""));
 		g_assert_nonnull(strstr(chat->body, "hx-encoding=\"multipart/form-data\""));
+	}
+	/* an undecryptable message offers Retry decryption (the demo has no
+	 * account, so there is nothing to ask); a readable one does not; the
+	 * room list shows the demo's direct chats' presence */
+	{
+		g_autoptr(Reply) utd = get("/message?room=%21dm-bob%3Alattice.demo&event=%24b-3");
+		g_autoptr(Reply) plain = get("/message?room=%21weekend%3Alattice.demo&event=%24w-1");
+		g_autoptr(Reply) retry = post_csrf("/retry-decrypt", "room=%21dm-bob%3Alattice.demo&event=%24b-3");
+		g_autoptr(Reply) wrong = post_csrf("/retry-decrypt", "room=%21weekend%3Alattice.demo&event=%24w-1");
+		g_autoptr(Reply) rooms = get("/rooms");
+
+		g_assert_cmpuint(utd->status, ==, 200);
+		g_assert_nonnull(strstr(utd->body, "hx-post=\"/retry-decrypt\""));
+		g_assert_null(strstr(plain->body, "/retry-decrypt"));
+		g_assert_cmpuint(retry->status, ==, 200);
+		g_assert_nonnull(strstr(retry->body, "Nothing to retry"));
+		g_assert_cmpuint(wrong->status, ==, 404);
+		g_assert_cmpuint(rooms->status, ==, 200);
+		g_assert_nonnull(strstr(rooms->body, "class=\"presence online\""));
+		g_assert_nonnull(strstr(rooms->body, "title=\"Online \xc2\xb7 Out on the trail\""));
+		g_assert_nonnull(strstr(rooms->body, "class=\"presence away\""));
 	}
 	{
 		g_autoptr(Reply) md = get("/copy?room=%21weekend%3Alattice.demo&event=%24w-1&format=markdown");

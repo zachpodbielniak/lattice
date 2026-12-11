@@ -351,8 +351,17 @@ lattice_gtk_chat_update_subtitle(
 	config = lattice_app_get_config(chat->backend->app);
 	if (chat->room_id != NULL && lattice_config_get_boolean(config, "ui.show_typing"))
 		typing = lattice_app_get_typing_label(chat->backend->app, chat->room_id);
-	adw_window_title_set_subtitle(chat->title, typing != NULL ? typing
-	                              : (chat->topic_line != NULL ? chat->topic_line : ""));
+	/* a direct chat: the other person's presence and status, else the topic */
+	{
+		g_autofree gchar *presence_line = NULL;
+
+		if (chat->presence_item != NULL)
+			presence_line = lattice_presence_describe(lattice_room_list_item_get_presence(chat->presence_item),
+			                                          lattice_room_list_item_get_status_message(chat->presence_item));
+		adw_window_title_set_subtitle(chat->title, typing != NULL ? typing
+		                              : presence_line != NULL ? presence_line
+		                              : (chat->topic_line != NULL ? chat->topic_line : ""));
+	}
 	if (chat->typing_revealer != NULL && !chat->widgets_gone)
 	{
 		/* keep the last text while it fades out */
@@ -713,10 +722,27 @@ lattice_gtk_chat_reload(
 }
 
 /* Detaches from the open room: its signals, the composer, the draft. */
+/* The open direct chat's partner changed presence: the header follows. */
+static void
+on_presence_item_notify(
+	GObject    *item,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)item;
+	(void)pspec;
+	lattice_gtk_chat_update_subtitle(user_data);
+}
+
 static void
 close_room(
 	LatticeGtkChat *chat
 ){
+	if (chat->presence_item != NULL)
+	{
+		g_signal_handlers_disconnect_by_func(chat->presence_item, on_presence_item_notify, chat);
+		g_clear_object(&chat->presence_item);
+	}
 	chat->toolbar_menus = 0;
 	/* a page still loading for this room must not reach the next one */
 	if (chat->older_cancel != NULL)
@@ -820,6 +846,12 @@ lattice_gtk_chat_open_room(
 	if (topic == NULL)
 		topic = lattice_room_list_item_get_canonical_alias(room);
 	chat->topic_line = g_strdup(topic != NULL ? topic : "");
+	if ((lattice_room_list_item_get_flags(room) & LATTICE_ROOM_FLAGS_DM) != 0 && chat->thread_root == NULL)
+	{
+		chat->presence_item = g_object_ref(room);
+		g_signal_connect(room, "notify::presence", G_CALLBACK(on_presence_item_notify), chat);
+		g_signal_connect(room, "notify::status-message", G_CALLBACK(on_presence_item_notify), chat);
+	}
 	lattice_gtk_chat_update_subtitle(chat);
 	gtk_widget_set_visible(chat->details_button, lattice_app_get_room(app, room_id) != NULL);
 	if (chat->info_button != NULL)

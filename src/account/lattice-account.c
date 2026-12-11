@@ -3477,6 +3477,46 @@ lattice_account_set_typing(
 }
 
 /**
+ * lattice_account_set_status_message:
+ * @self: a #LatticeAccount
+ * @status: (nullable): the status ("at lunch"); %NULL or "" clears it
+ * @error: return location for a #GError
+ *
+ * Sets the status shared with presence (`/status`).  Refused with
+ * %LATTICE_ERROR_DENIED while `security.send_presence` is off.
+ *
+ * Returns: %TRUE if it is being set
+ */
+gboolean
+lattice_account_set_status_message(
+	LatticeAccount *self,
+	const gchar    *status,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->bridge == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return lattice_matrix_bridge_set_status(self->bridge, status, error);
+}
+
+/**
+ * lattice_account_get_status_message:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (nullable): the status set from this lattice, or %NULL
+ */
+const gchar *
+lattice_account_get_status_message(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->bridge != NULL ? lattice_matrix_bridge_get_status(self->bridge) : NULL;
+}
+
+/**
  * lattice_account_set_user_active:
  * @self: a #LatticeAccount
  * @active: whether the user is at lattice

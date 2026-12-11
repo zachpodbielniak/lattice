@@ -487,6 +487,21 @@ room_row(
 	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-swap", "outerHTML");
 	htmx_element_set_attribute(HTMX_ELEMENT(link), "hx-push-url", href);
 	adopt(link, span("room-name", lattice_room_list_item_get_name(room)));
+	/* a direct chat's other person: a dot and, for screen readers and
+	 * the tooltip, the words (text only, escaped by the node) */
+	{
+		LatticePresence presence = lattice_room_list_item_get_presence(room);
+		g_autofree gchar *words = lattice_presence_describe(presence, lattice_room_list_item_get_status_message(room));
+
+		if (presence == LATTICE_PRESENCE_ONLINE || presence == LATTICE_PRESENCE_UNAVAILABLE)
+		{
+			HtmxSpan *dot = span(presence == LATTICE_PRESENCE_ONLINE ? "presence online" : "presence away",
+			                     presence == LATTICE_PRESENCE_ONLINE ? "\xe2\x97\x8f" : "\xe2\x97\x8c");
+
+			htmx_element_set_attribute(HTMX_ELEMENT(dot), "title", words);
+			adopt(link, dot);
+		}
+	}
 	if ((flags & LATTICE_ROOM_FLAGS_INVITE) != 0)
 		adopt(link, span("room-last", "Invitation"));
 	else
@@ -1859,6 +1874,14 @@ lattice_web_render_room_settings(
 					adopt(li, span("dim", "admin"));
 				else if (power >= 50)
 					adopt(li, span("dim", "moderator"));
+				/* presence and status: plain text, escaped by the node */
+				{
+					g_autofree gchar *presence = lattice_presence_describe(lattice_member_get_presence(member),
+					                                                       lattice_member_get_status_message(member));
+
+					if (presence != NULL)
+						adopt(li, span("dim member-presence", presence));
+				}
 				adopt(list, li);
 			}
 			if (n > LATTICE_WEB_MAX_MEMBERS)
