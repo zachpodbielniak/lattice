@@ -88,6 +88,14 @@ lattice_gtk_size_bin_new(
 	gdouble    ratio
 );
 
+void
+lattice_gtk_size_bin_set_shape(
+	LatticeGtkSizeBin *self,
+	gint               min_width,
+	gint               natural_width,
+	gdouble            ratio
+);
+
 #define LATTICE_TYPE_GTK_BACKEND (lattice_gtk_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeGtkBackend, lattice_gtk_backend, LATTICE, GTK_BACKEND, LatticeBackend)
 
