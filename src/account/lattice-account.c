@@ -3477,6 +3477,24 @@ lattice_account_set_typing(
 }
 
 /**
+ * lattice_account_set_user_active:
+ * @self: a #LatticeAccount
+ * @active: whether the user is at lattice
+ *
+ * With `security.send_presence` on, the account shows online while
+ * @active and away (unavailable) while not; otherwise nothing is sent.
+ */
+void
+lattice_account_set_user_active(
+	LatticeAccount *self,
+	gboolean        active
+){
+	g_return_if_fail(LATTICE_IS_ACCOUNT(self));
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_set_user_active(self->bridge, active);
+}
+
+/**
  * lattice_account_get_scheduled_messages:
  * @self: a #LatticeAccount
  *

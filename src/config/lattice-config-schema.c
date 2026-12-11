@@ -175,6 +175,13 @@ static const LatticeConfigOption schema[] = {
 	  "Warn before sending into a room where a member has an unverified device." },
 	{ "security.key_backup", B, NF, "true", NULL, 0, 0, NULL,
 	  "Back up room keys to the server (encrypted with your recovery key) so history survives losing devices." },
+	{ "security.send_presence", B, SC, "false", NULL, 0, 0, NULL,
+	  "Share your presence: online while lattice is in front, away when it is not, and the status you set with "
+	  "/status. Off: lattice tells your server you are offline at every sync, so it does not show you online "
+	  "just for running (Element and most clients share it by default). The people you share rooms with see it." },
+	{ "security.show_presence", B, NF, "true", NULL, 0, 0, NULL,
+	  "Show whether the other person in a direct chat is online, away or offline, and their status. With "
+	  "sliding sync it is asked from the server once a minute for up to 50 direct chats." },
 	{ "security.key_backup_auto_restore", B, NF, "true", NULL, 0, 0, NULL,
 	  "Restore the key backup by itself as soon as this session holds its key (after you verify it with "
 	  "another of your sessions, or unlock it with your recovery key), so messages from before this session "

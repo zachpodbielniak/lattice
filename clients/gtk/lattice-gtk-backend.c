@@ -2438,6 +2438,20 @@ screenshot_room_info(
 	return G_SOURCE_REMOVE;
 }
 
+/* The window gained or lost focus: presence follows (lattice_app_set_user_active()). */
+static void
+on_window_active(
+	GObject    *window,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)pspec;
+	if (self->app != NULL)
+		lattice_app_set_user_active(self->app, gtk_window_is_active(GTK_WINDOW(window)));
+}
+
 static void
 on_activate(
 	GApplication *application,
@@ -2482,6 +2496,8 @@ on_activate(
 	                        G_CALLBACK(on_window_buttons_changed), self, 0);
 
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
+	/* presence follows the window's focus (shared only with security.send_presence) */
+	g_signal_connect(self->window, "notify::is-active", G_CALLBACK(on_window_active), self);
 	gtk_window_set_title(GTK_WINDOW(self->window), "lattice");
 	width = 1100;
 	height = 720;

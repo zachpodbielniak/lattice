@@ -117,6 +117,11 @@ draw_room(
 	name_attr = (unread > 0 || highlight > 0 || (flags & LATTICE_ROOM_FLAGS_INVITE) != 0) ? A_BOLD : A_NORMAL;
 	name = lattice_tui_ellipsize(lattice_room_list_item_get_name(room), width - 3 - when_w - 1);
 	lattice_tui_draw_text(y, 2, width - 3, name, name_attr, base);
+	/* a direct chat's other person: ● online, ◌ away */
+	if (lattice_room_list_item_get_presence(room) == LATTICE_PRESENCE_ONLINE)
+		lattice_tui_draw_text(y, 1, 1, "\xe2\x97\x8f", A_BOLD, PAIR_SIDEBAR_ACCENT);
+	else if (lattice_room_list_item_get_presence(room) == LATTICE_PRESENCE_UNAVAILABLE)
+		lattice_tui_draw_text(y, 1, 1, "\xe2\x97\x8c", A_NORMAL, dim);
 	if ((flags & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0 && lattice_tui_text_width(name) + 4 < width - when_w - 2)
 		lattice_tui_draw_text(y, 2 + lattice_tui_text_width(name) + 1, 2, "\xe2\x80\xa2", A_NORMAL, dim);
 	lattice_tui_draw_text(y, width - when_w - 1, when_w, when, A_NORMAL, dim);

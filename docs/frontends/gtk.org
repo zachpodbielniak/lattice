@@ -13,7 +13,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 |------+-------|
 | =lattice-gtk-private.h= | the backend struct, the conversation state (=LatticeGtkChat=), shared geometry, the functions the files call on each other |
 | =lattice-gtk-backend.c= | the =LatticeBackend=, the three CSS providers, the window, its breakpoint and shortcuts, preferences, about, screenshots |
-| =lattice-gtk-sidebar.c= | the room list; a smart folder's row opens the query pane (=lattice_commands_open_smart_folder()=) and its menu runs the =smart-folder-*= commands ([[file:../search/smart-folders.org][smart folders]]) |
+| =lattice-gtk-sidebar.c= | the room list; a smart folder's row opens the query pane (=lattice_commands_open_smart_folder()=) and its menu runs the =smart-folder-*= commands ([[file:../search/smart-folders.org][smart folders]]); a direct chat's avatar carries the other person's presence dot (=.lattice-presence-dot=, green online, amber away, the status in its tooltip; [[file:../accounts/presence.org][presence]]) |
 | =lattice-gtk-chat.c= | the conversation: header, transcript, following the bottom |
 | =lattice-gtk-message-actions.c= | a message's actions: the toolbar over the highlighted message, the right-click menu (Copy text as), Forward, Share, Remove, Pin, View source |
 | =lattice-gtk-timeline.c= | the transcript's row factory: one row per =LatticeTimelineItem= |
@@ -25,6 +25,7 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-directory.c= | the public room directory, new room, direct chat and join dialogs |
 | =lattice-gtk-prefs.c= | the preferences dialog, built from the configuration schema |
 | =lattice-gtk-emote.c= | custom emoji drawn inline (=LatticeGtkEmoteLabel=: a label with a square reserved per emoji, the image laid over it), the sticker picker's pack actions (publish, offer everywhere), =/sticker= |
+| =lattice-gtk-composer.c= (send later) | the alarm button beside Send and "Scheduled (N)" ([[file:send-later.org][send later]]) |
 | =lattice-gtk-spaces.c= | the spaces rail beside the room list and the space browser (hierarchy, join, add and remove rooms), =/space= |
 | =lattice-gtk-moderation.c= | room previews before joining and knocking, report dialogs, the Moderation page of room settings (server access, joining from spaces, upgrade, report), tombstone banners, ignoring and the ignored-users group |
 | =lattice-gtk-poll.c= | the poll card (answer buttons with the library's labels and bars, the summary, "End poll"), the location card ("Open map", "Copy geo: link"), the live-location bar above the transcript, the "New poll" and "Share location" dialogs and their composer buttons |

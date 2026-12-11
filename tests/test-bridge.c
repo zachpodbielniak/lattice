@@ -1972,6 +1972,96 @@ test_send_later_local(void)
 	fixture_clear(&f);
 }
 
+/*
+ * Presence.  By default nothing is shared: every /sync says
+ * set_presence=offline and nothing is PUT; /status is refused.  A direct
+ * chat's row shows the other person's presence and status (hidden with
+ * security.show_presence off).  With security.send_presence on, lattice
+ * PUTs online, unavailable while the user is away, the status /status
+ * sets, and offline when it is turned off again.
+ */
+#define DM_ROOM "!dm:mock.test"
+#define OWN_PRESENCE_PATH "/_matrix/client/v3/presence/@alice:mock.test/status"
+
+static const gchar *
+last_body(
+	Fixture     *f,
+	const gchar *path
+){
+	const MockRequest *request = mock_homeserver_last(f->th->mock, path);
+
+	return request != NULL ? request->body : "";
+}
+
+static void
+test_presence(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+	LatticeChatController *controller;
+	const MockRequest *sync;
+
+	fixture_init(&f);
+	TH_WAIT_UNTIL(room_item(&f, DM_ROOM) != NULL);
+	g_assert_true((lattice_room_list_item_get_flags(room_item(&f, DM_ROOM)) & LATTICE_ROOM_FLAGS_DM) != 0);
+
+	/* 1. nothing shared by default */
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"pr0\"}");
+	TH_WAIT_UNTIL((sync = mock_homeserver_last(f.th->mock, "/_matrix/client/v3/sync")) != NULL &&
+	              sync->query != NULL && strstr(sync->query, "set_presence=offline") != NULL);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", OWN_PRESENCE_PATH), ==, 0);
+
+	/* 2. Bob comes online with a status: his direct chat shows it */
+	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)), ==, LATTICE_PRESENCE_UNKNOWN);
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"pr1\",\"presence\":{\"events\":[{\"type\":\"m.presence\",\"sender\":\"@bob:mock.test\","
+	             "\"content\":{\"presence\":\"online\",\"status_msg\":\"at lunch\"}}]}}");
+	TH_WAIT_UNTIL(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)) == LATTICE_PRESENCE_ONLINE);
+	g_assert_cmpstr(lattice_room_list_item_get_status_message(room_item(&f, DM_ROOM)), ==, "at lunch");
+	/* not a direct chat: nothing */
+	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, MAIN_ROOM)), ==, LATTICE_PRESENCE_UNKNOWN);
+	/* away */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             "{\"next_batch\":\"pr2\",\"presence\":{\"events\":[{\"type\":\"m.presence\",\"sender\":\"@bob:mock.test\","
+	             "\"content\":{\"presence\":\"unavailable\"}}]}}");
+	TH_WAIT_UNTIL(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)) == LATTICE_PRESENCE_UNAVAILABLE);
+	g_assert_null(lattice_room_list_item_get_status_message(room_item(&f, DM_ROOM)));
+
+	/* 3. show_presence off hides it; on shows it again */
+	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", FALSE, &error));
+	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)), ==, LATTICE_PRESENCE_UNKNOWN);
+	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", TRUE, &error));
+	g_assert_cmpint(lattice_room_list_item_get_presence(room_item(&f, DM_ROOM)), ==, LATTICE_PRESENCE_UNAVAILABLE);
+
+	/* 4. /status needs presence on */
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/status brb", &feedback, &error));
+	th_spin(20);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", OWN_PRESENCE_PATH), ==, 0);
+
+	/* 5. sharing on: online, away, a status, then off again */
+	g_assert_true(lattice_config_set_boolean(f.config, "security.send_presence", TRUE, &error));
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", OWN_PRESENCE_PATH) == 1);
+	g_assert_nonnull(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"presence\":\"online\""));
+	lattice_app_set_user_active(f.app, FALSE);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", OWN_PRESENCE_PATH) == 2);
+	g_assert_nonnull(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"presence\":\"unavailable\""));
+	lattice_app_set_user_active(f.app, FALSE);
+	th_spin(10);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", OWN_PRESENCE_PATH), ==, 2);
+	lattice_app_set_user_active(f.app, TRUE);
+	g_clear_pointer(&feedback, g_free);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/status brb", &feedback, &error));
+	TH_WAIT_UNTIL(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"status_msg\":\"brb\"") != NULL);
+	th_push_sync(f.th, TH_ALICE_TOKEN, "{\"next_batch\":\"pr3\"}");
+	TH_WAIT_UNTIL((sync = mock_homeserver_last(f.th->mock, "/_matrix/client/v3/sync")) != NULL &&
+	              sync->query != NULL && strstr(sync->query, "set_presence=online") != NULL);
+	g_assert_true(lattice_config_set_boolean(f.config, "security.send_presence", FALSE, &error));
+	TH_WAIT_UNTIL(strstr(last_body(&f, OWN_PRESENCE_PATH), "\"presence\":\"offline\"") != NULL);
+	fixture_clear(&f);
+}
+
 static void
 test_search_index(void)
 {
@@ -2073,6 +2163,7 @@ main(
 	g_test_add_func("/bridge/room-list", test_room_list);
 	g_test_add_func("/bridge/full-member-list", test_full_member_list);
 	g_test_add_func("/bridge/search-index", test_search_index);
+	g_test_add_func("/bridge/presence", test_presence);
 	g_test_add_func("/bridge/send-later-server", test_send_later_server);
 	g_test_add_func("/bridge/send-later-local", test_send_later_local);
 	g_test_add_func("/bridge/server-search", test_server_search);

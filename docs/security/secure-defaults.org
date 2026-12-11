@@ -35,6 +35,7 @@ These affect privacy but are ordinary preferences (they change what others see, 
 | Option | Default | Notes |
 |--------+---------+-------|
 | =security.send_read_receipts= | =true= | when =false=, private receipts (=m.read.private=) are sent instead |
+| =security.send_presence= | =false= | nothing about your presence is shared: every =/sync= says =set_presence=offline=; on, online / away and =/status= ([[file:../accounts/presence.org][presence]]) |
 | =security.send_typing= | =true= | typing notifications |
 | =security.warn_unverified_devices= | =true= | warn before sending into a room with an unverified device |
 | =security.key_backup= | =true= | server-side key backup, encrypted with your recovery key |

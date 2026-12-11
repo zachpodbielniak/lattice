@@ -45,6 +45,14 @@ lattice_room_list_item_set_ai_mark_internal(
 	const gchar         *mark
 );
 
+/* the direct chat partner's presence and status; TRUE if it changed */
+gboolean
+lattice_room_list_item_set_presence_internal(
+	LatticeRoomListItem *self,
+	LatticePresence      presence,
+	const gchar         *status
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_ROOM_LIST_ITEM_PRIVATE_H */
