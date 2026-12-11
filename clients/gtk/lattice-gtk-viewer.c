@@ -53,12 +53,26 @@ typedef struct
 	gchar             *mxc;        /* the image, for Copy image before the original is in */
 	LatticeTimelineItem *item;     /* ref: Save as */
 	GtkWidget         *menu;       /* the right-click popover, or NULL */
+	AdwDialog         *dialog;     /* weak: cleared when the dialog goes */
 } Viewer;
 
+/*
+ * The scroller owns the Viewer, not the dialog: libadwaita finalizes a
+ * closed dialog before its sheet (and so the scroller, its gestures and
+ * its destroy handler) is disposed at the end of the closing animation.
+ * Freed with the dialog, the Viewer was read after free by
+ * on_scroller_destroy().  The dialog only points at it, and that pointer
+ * is dropped here if the dialog is still alive.
+ */
 static void
 viewer_free(
 	Viewer *v
 ){
+	if (v->dialog != NULL)
+	{
+		g_object_remove_weak_pointer(G_OBJECT(v->dialog), (gpointer *)&v->dialog);
+		g_object_set_data(G_OBJECT(v->dialog), "lattice-viewer", NULL);
+	}
 	g_free(v->mxc);
 	g_clear_object(&v->item);
 	g_free(v);
@@ -473,6 +487,23 @@ on_secondary_click(
 	gtk_popover_popup(GTK_POPOVER(v->menu));
 }
 
+/**
+ * lattice_gtk_viewer_open_menu:
+ * @dialog: a dialog from lattice_gtk_media_view()
+ *
+ * Pops up the right-click menu (Copy image, Save as) at the view's
+ * corner, as a right click would; for make gui-smoke.
+ */
+void
+lattice_gtk_viewer_open_menu(
+	AdwDialog *dialog
+){
+	Viewer *v = g_object_get_data(G_OBJECT(dialog), "lattice-viewer");
+
+	if (v != NULL)
+		on_secondary_click(NULL, 1, 10.0, 10.0, v);
+}
+
 /* the popover is parented to the scroller: unparented before it goes */
 static void
 on_scroller_destroy(
@@ -639,7 +670,9 @@ lattice_gtk_media_view(
 		adw_dialog_set_content_width(dialog, win_w > 0 ? MAX(960, win_w * 92 / 100) : 1280);
 		adw_dialog_set_content_height(dialog, win_h > 0 ? MAX(720, win_h * 92 / 100) : 900);
 	}
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-viewer", v, (GDestroyNotify)viewer_free);
+	v->dialog = dialog;
+	g_object_add_weak_pointer(G_OBJECT(dialog), (gpointer *)&v->dialog);
+	g_object_set_data(G_OBJECT(dialog), "lattice-viewer", v);
 	view = adw_toolbar_view_new();
 	header = adw_header_bar_new();
 
@@ -670,6 +703,8 @@ lattice_gtk_media_view(
 	gtk_widget_set_valign(v->picture, GTK_ALIGN_CENTER);
 	v->scroller = gtk_scrolled_window_new();
 	gtk_widget_add_css_class(v->scroller, "lattice-viewer");
+	/* the Viewer lives as long as the scroller (see viewer_free()) */
+	g_object_set_data_full(G_OBJECT(v->scroller), "lattice-viewer", v, (GDestroyNotify)viewer_free);
 	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->scroller), v->picture);
 	gtk_widget_set_hexpand(v->scroller, TRUE);
 	gtk_widget_set_vexpand(v->scroller, TRUE);

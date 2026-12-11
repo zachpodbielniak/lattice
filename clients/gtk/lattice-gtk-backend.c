@@ -1048,6 +1048,16 @@ on_smoke_viewer_clipboard(
 		        gdk_texture_get_height(texture));
 }
 
+/* gui-smoke: still running well after the viewer closed */
+static gboolean
+smoke_viewer_closed(
+	gpointer user_data
+){
+	(void)user_data;
+	g_print("gui-smoke: viewer closed\n");
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * smoke_viewer:
  *
@@ -1122,6 +1132,16 @@ smoke_viewer(
 		lattice_gtk_viewer_copy(dialog);
 		gdk_clipboard_read_texture_async(gtk_widget_get_clipboard(GTK_WIDGET(self->window)), NULL,
 		                                 on_smoke_viewer_clipboard, NULL);
+		if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "close") == 0)
+		{
+			/* the right-click menu, then close: the dialog goes before
+			 * its sheet, and the scroller's destroy handler must not
+			 * read a freed viewer (the 0.40.6 crash) */
+			lattice_gtk_viewer_open_menu(dialog);
+			adw_dialog_force_close(dialog);
+			dialog = NULL;
+			g_timeout_add(1500, smoke_viewer_closed, NULL);
+		}
 		return G_SOURCE_REMOVE;
 	}
 	step++;
@@ -2617,7 +2637,8 @@ on_activate(
 			smoke_groups(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "1") == 0)
 			g_timeout_add(300, smoke_tiles, self);
-		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0)
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0 ||
+		         g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "close") == 0)
 			g_timeout_add(300, smoke_viewer, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_FOCUS"), "1") == 0)
 			g_timeout_add(300, smoke_focus, self);

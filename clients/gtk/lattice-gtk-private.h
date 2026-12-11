@@ -1278,6 +1278,12 @@ lattice_gtk_media_view(
 	LatticeTimelineItem *item
 );
 
+/* gui-smoke: pops up the right-click menu */
+void
+lattice_gtk_viewer_open_menu(
+	AdwDialog *dialog
+);
+
 void
 lattice_gtk_viewer_copy(
 	AdwDialog *dialog

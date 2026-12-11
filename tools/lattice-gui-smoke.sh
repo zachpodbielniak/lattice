@@ -388,6 +388,25 @@ EDITOR
 	fi
 	grep '^gui-smoke: viewer' "${viewer_log}"
 
+	# closing the viewer after its right-click menu was opened: the
+	# dialog is finalized before its sheet, so the viewer's state must
+	# outlive it (0.40.6 crashed here, a read after free)
+	local viewer_close_log="${build}/gui-smoke-viewer-close.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_VIEWER=close \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=5000 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-viewer-close.png")" \
+		"${build}/lattice" --demo --backend gtk > "${viewer_close_log}" 2>&1 ||
+		{ tail -20 "${viewer_close_log}" >&2; echo 'gui-smoke: lattice died closing the image viewer' >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: viewer closed$' "${viewer_close_log}"
+	then
+		grep '^gui-smoke:' "${viewer_close_log}" >&2
+		echo 'gui-smoke: the image viewer did not close cleanly' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: viewer closed' "${viewer_close_log}"
+
 	# choosing a room (Enter on its row; a click takes the same path)
 	# puts the cursor in its composer
 	local focus_log="${build}/gui-smoke-focus.log"
