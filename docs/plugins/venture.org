@@ -1,10 +1,10 @@
 #+title: The VENTURE plugins
-#+description: Thirteen Tallow plugins that bring a VENTURE server (ERP and CRM) into the chat: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest
+#+description: Thirteen Tallow plugins that bring a VENTURE server (ERP and CRM) into the chat: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest, and dashboard and room widgets
 #+authors: Zach Podbielniak
 #+categories: lattice plugins venture
 #+created: 2026-12-10T00:00:00-05:00
 #+updated: 2026-12-10T00:00:00-05:00
-#+version: 1.0.0
+#+version: 1.1.0
 
 * What they are
 
@@ -45,7 +45,7 @@ They are one /suite/ (=suite: venture=): the server's address, its API token, th
 | | =/venture-mrr= | MRR, ARR, customers, ARPA | =GET /reports/mrr= |
 | | =/venture-cash [PERIOD]= | balances by account and currency | =GET /reports/account_balances= |
 | | =/venture-report NAME [PERIOD]= | any report by name | =GET /reports/NAME= |
-| venture-agenda | =/venture-agenda [today\vert{}week]= | the calendar over every dated record | =GET /calendar= |
+| venture-agenda | =/venture-agenda [today\vert{}week]= | the calendar over every dated record | =GET /calendar?on=DATE= (one day; VENTURE has no day view), =?view=week= |
 | venture-inbox | =/venture-inbox=, =/venture-inbox-read= | what VENTURE told you; marks it read | =GET /inbox=, =POST /inbox/read= |
 | venture-alerts | =/venture-alerts= | the latest market and deal alert hits | =GET /market/alerts= |
 | venture-factory | =/venture-factory=, =/venture-release ID= | what to do next; a release's readiness | =GET /factory/actions=, =GET /releases/ID/readiness= |
@@ -64,6 +64,68 @@ VENTURE keeps every record in an /entity/ (an organization: a business, a househ
 A name is looked up once (=GET /organization?search=NAME=) and remembered: an exact name (any case) wins, else the only match; when several match, the command says which, with their IDs. =/venture-entities= lists them all.
 
 Records are given the same way: an invoice by number or ID, a customer, contact, deal or venture by name or ID (=search== on the server, an exact name first), a ticket or release by ID (VENTURE gives them no number).
+
+* Widgets
+
+Nine of the plugins also give widgets ([[file:../widgets/index.org][widgets]]) for the dashboard and for a room's info sidebar: VENTURE's figures next to the chat, refreshed on their own while they are on screen. They need the =widgets= permission, granted per plugin like the others: a plugin turned on before it had widgets keeps working and shows its widgets once you grant it. Add one with the dashboard's *Add widget* (GTK; =a= in the terminal) or a room's info sidebar, then fill in its settings.
+
+Every widget has an *Entity* setting (by ID or name, like =@entity=; empty: the suite's default entity) and asks the same server with the same token as the commands. Its rows open the record's page on your VENTURE server (=/e/TYPE/ID=), after lattice asks; nothing in a widget writes to VENTURE.
+
+** The widgets
+
+| Plugin | Widget | Shows | VENTURE route | Settings |
+|--------+--------+-------+---------------+----------|
+| venture-report | VENTURE dashboard card (=card=) | one card of a VENTURE dashboard, as VENTURE works it out (see below) | =GET /dashboards/SLUG= | dashboard (slug), card (title or ID) |
+| | VENTURE report (=report=) | any report: its figures (one as a big number, several as rows), its table, or a chart of one column (money in major units) | =GET /reports/NAME?period== | report, period, show (tiles, table, chart), chart column, rows |
+| venture-approvals | VENTURE approvals (=waiting=) | the writes waiting for approval, who proposed them, the =/venture-approve= ID; a row opens the record it changes | =GET /confirmations= | rows |
+| venture-agenda | VENTURE agenda (=agenda=) | today's or this week's calendar, overdue marked | =GET /calendar?on=DATE=, =?view=week&date=DATE= | today or week, rows |
+| venture-invoice | VENTURE receivables (=receivables=) | outstanding, overdue and open invoices now, in one currency | =GET /reports/receivables?period=all= | currency |
+| | VENTURE open invoices (=open_invoices=) | open invoices, overdue first, with the balance; one customer's when set | =GET /reports/open_invoices= | customer (part of the name), rows |
+| venture-crm | VENTURE pipeline (=pipeline=) | open deals by stage, as a chart of their number or value; the open pipeline as the footer | =GET /reports/pipeline= | chart (deals, value) |
+| venture-ticket | VENTURE tickets (=tickets=) | tickets, newest change first, with status, assignee and priority | =GET /ticket?...= | status, assignee, customer ID, venture ID, rows |
+| venture-factory | VENTURE next actions (=actions=) | what the software factory needs next, most urgent first | =GET /factory/actions= | rows |
+| | VENTURE environments (=environments=) | each environment and the release it runs | =GET /factory= | rows |
+| venture-alerts | VENTURE alert hits (=hits=) | the newest market alert hits and the price seen | =GET /alert_hit?order=-observed_at= | rows |
+| venture-inbox | VENTURE inbox (=inbox=) | your notifications, new ones marked; the unread count | =GET /inbox= | read ones too, rows |
+| venture-core | VENTURE records (=records=) | any record type as rows, filtered as on a VENTURE list | =GET /TYPE?FILTER= | type, filter, order, fields under the title, badge field, rows |
+| | VENTURE record (=record=) | one record's fields | =GET /TYPE/ID=, =GET /TYPE?search== | type, record (ID or name), fields |
+
+** A dashboard card
+
+The *VENTURE dashboard card* shows any card of any VENTURE dashboard: build the dashboard in VENTURE (or from a template: =venturectl dashboard create today=), then name the dashboard by its slug and the card by its title or ID. VENTURE evaluates the card in the widget's entity; lattice only draws the answer:
+
+| VENTURE card | Drawn as |
+|--------------+----------|
+| =count=, =metric= | a big number (a metric with its change and arrow) |
+| =list=, =upcoming=, =agenda=, =confirmations=, =activity=, =links=, =environments=, =watchlist=, =market_alerts=, =source_health=, =opportunities=, =accounts_attention=, =holdings_value= | rows, each opening its record |
+| =breakdown=, =chart= | a chart |
+| =report= | a table |
+| =sum=, =external_pnl=, =accounts_summary=, =record= | name and value rows |
+| =progress=, =milestone= | a progress bar |
+| =note= | text |
+| =actions= | links to VENTURE's pages |
+| anything else (=search=, forms, queries) | a link that opens the card in VENTURE |
+
+A card VENTURE could not work out (its module off, a bad filter) shows VENTURE's message as the widget's error. VENTURE has no route for one card, so the whole dashboard is read each time: a plugin reads at most 64 KiB of an answer, and a dashboard past that says so. Keep the dashboards you mirror small (a few cards, no long =report= tables); a =metric= or =chart= card is much smaller than a =report= card.
+
+** In a room
+
+The sidebar widgets make a room about one customer, project or venture:
+
+| A room for | Add | Settings |
+|------------+-----+----------|
+| a customer | VENTURE record; VENTURE open invoices; VENTURE tickets | record: type =company=, the customer's name, fields =email, phone, credit_limit=; invoices: customer =Acme=; tickets: customer ID =4= |
+| a project or venture | VENTURE tickets; VENTURE records | tickets: venture ID =3=; records: type =milestone=, filter =venture_id=3=, badge =status= |
+| a deal | VENTURE record | type =deal=, the deal's name, fields =stage, value, expected_close_at= |
+| on-call | VENTURE next actions; VENTURE environments; a dashboard card | |
+
+The *VENTURE records* filter is written as on a VENTURE list URL (=status=open&priority__in=high,urgent=, =company_id=4=; see VENTURE's =describe TYPE= for the fields). It is checked before anything is asked: each key must be a field name (letters, digits, =_=, with VENTURE's =__op= suffixes), and =organization_id=, =limit=, =offset=, =order= and =page= are refused (the widget's own settings set those); each value is escaped. A filter VENTURE does not accept shows VENTURE's message.
+
+** Limits
+
+- At most 8 widget types per plugin, refreshed at most once a minute (each widget's own interval is in its settings); only widgets on screen refresh.
+- Every answer is read up to 64 KiB: the widgets ask for small pages (=limit=, at most 25 or 50 rows) and reports without a row limit (=open_invoices=, a long =report= card) can be cut; the widget says so instead of showing part of it.
+- Strings are cut to 400 bytes on a character boundary; data is plain text, as for every widget.
 
 * Writes and approval
 
@@ -93,4 +155,4 @@ A venture plugin is a directory in =data/plugins/builtin/= with a =plugin.yaml= 
 
 * Testing
 
-=tests/test-venture-plugins.c= runs the whole suite against a mock VENTURE on 127.0.0.1: the token as a Bearer header and never in the configuration, entities by ID and by name (looked up once; a name two entities share), records by ID or name, every command's request and answer, approval on and off, polling, and the token never going to another server.
+=tests/test-venture-plugins.c= runs the whole suite against a mock VENTURE on 127.0.0.1; the widgets (=/venture/widgets/*=) are placed and drawn there too: dashboard cards of every common kind (count, metric, list, upcoming, breakdown, sum, progress, milestone, note, actions, record, report, confirmations, market alerts) and one lattice does not draw (a link instead), a card VENTURE could not work out, a card that is not there, a dashboard over 64 KiB, reports as figures, tables and charts, every purpose-built widget's request and rows, a refused token, an entity by name, the records filter's checks (a field it may not set, a malformed one, a type that is not a word), one record by ID and by name, and no server set. It also checks: the token as a Bearer header and never in the configuration, entities by ID and by name (looked up once; a name two entities share), records by ID or name, every command's request and answer, approval on and off, polling, and the token never going to another server.

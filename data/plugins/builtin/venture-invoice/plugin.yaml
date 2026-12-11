@@ -18,10 +18,12 @@ suite: "venture"
 modules:
   - "venture-lib/venture.tlw"
 capabilities:
+  - "widgets"
   - "commands"
   - "network"
   - "storage"
 hooks:
+  - "widget"
   - "command"
   - "http_response"
 settings:
@@ -54,3 +56,42 @@ settings:
     description: "On: records, reminders and removals are proposed (staged) and wait for /venture-approve; off: they are done at once."
     default: "true"
     shared: true
+widgets:
+  - id: "receivables"
+    name: "VENTURE receivables"
+    description: "What customers owe now: outstanding, overdue, open invoices (one currency)."
+    icon: "x-office-document-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "900"
+    size: "1x1"
+    config:
+      - key: "currency"
+        type: "text"
+        label: "Currency"
+        description: "Its code (USD, EUR, GOLD); empty: the default currency."
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."
+  - id: "open_invoices"
+    name: "VENTURE open invoices"
+    description: "Open invoices, overdue first; in a customer's room, just theirs."
+    icon: "mail-mark-important-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "900"
+    size: "2x2"
+    config:
+      - key: "customer"
+        type: "text"
+        label: "Customer"
+        description: "Only invoices whose customer's name contains this; empty: every customer."
+      - key: "rows"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "50"
+        default: "8"
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."

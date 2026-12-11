@@ -17,6 +17,7 @@
 
 #include <lattice.h>
 #include <libsoup/soup.h>
+#include <stdarg.h>
 #include <string.h>
 
 #define WAIT_US (8 * G_USEC_PER_SEC)
@@ -281,6 +282,89 @@ run_and_wait(
 	g_autofree gchar *said = run(f, line);
 
 	wait_show(f, before);
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+/*
+ * draw:
+ *
+ * A venture widget of @type ("plugin.venture-report.card") placed in
+ * @room_id (NULL: a dashboard) with the settings given as key, value
+ * pairs (NULL-terminated), refreshed and waited for; the caller unrefs.
+ */
+static LatticeWidgetInstance *
+draw(
+	Fixture     *f,
+	const gchar *type,
+	const gchar *room_id,
+	...
+){
+	g_autoptr(GHashTable) config = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+	g_autoptr(GError) error = NULL;
+	LatticeWidgetInstance *w;
+	const gchar *key;
+	gint64 until;
+	va_list ap;
+
+	va_start(ap, room_id);
+	while ((key = va_arg(ap, const gchar *)) != NULL)
+		g_hash_table_insert(config, g_strdup(key), g_strdup(va_arg(ap, const gchar *)));
+	va_end(ap);
+	w = lattice_widget_registry_create_instance(lattice_app_get_widget_registry(f->app), type, room_id, config, &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(w);
+	lattice_widget_instance_refresh(w);
+	until = g_get_monotonic_time() + WAIT_US;
+	while ((lattice_widget_instance_get_state(w) == LATTICE_WIDGET_STATE_LOADING ||
+	        lattice_widget_instance_get_state(w) == LATTICE_WIDGET_STATE_IDLE) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, FALSE);
+	while (g_main_context_iteration(NULL, FALSE))
+		;
+	return w;
+}
+
+/* the widget's data drawn as text (80 columns, 30 lines) */
+static gchar *
+widget_text(
+	LatticeWidgetInstance *w
+){
+	LatticeWidgetData *data = lattice_widget_instance_get_data(w);
+
+	if (data == NULL)
+		return g_strdup_printf("(no data: %s)", lattice_widget_instance_get_error(w) != NULL
+		                                        ? lattice_widget_instance_get_error(w) : "none");
+	return lattice_widget_data_render_text(data, 80, 30);
+}
+
+/* asserts the widget shows @kind and its text holds @needle */
+static void
+assert_shows(
+	LatticeWidgetInstance *w,
+	LatticeWidgetDataKind  kind,
+	const gchar           *needle
+){
+	g_autofree gchar *text = widget_text(w);
+	LatticeWidgetData *data = lattice_widget_instance_get_data(w);
+
+	if (data == NULL || lattice_widget_data_get_kind(data) != kind || strstr(text, needle) == NULL)
+		g_error("expected kind %s with \"%s\", got %s:\n%s", lattice_widget_data_kind_to_string(kind), needle,
+		        data != NULL ? lattice_widget_data_kind_to_string(lattice_widget_data_get_kind(data)) : "none", text);
+}
+
+/* the uri of row @i's action, or NULL */
+static const gchar *
+row_uri(
+	LatticeWidgetInstance *w,
+	guint                  i
+){
+	LatticeWidgetData *data = lattice_widget_instance_get_data(w);
+	LatticeWidgetAction *action;
+
+	if (data == NULL || i >= lattice_widget_data_get_n_items(data))
+		return NULL;
+	action = lattice_widget_item_get_action(lattice_widget_data_get_item(data, i));
+	return action != NULL ? lattice_widget_action_get_uri(action) : NULL;
 }
 
 /* ── the suite's settings and its token ───────────────────────────────── */
@@ -558,6 +642,9 @@ test_reports_and_more(void)
 	            "\"start\":\"2026-12-10T10:30:00\",\"all_day\":false,\"overdue\":false}]}");
 	run_and_wait(&f, "/venture-agenda");
 	g_assert_nonnull(strstr(f.shown_text, "2026-12-10 10:30  Supplier call (event)"));
+	/* one day is on=DATE: VENTURE refuses view=day */
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/calendar?on="));
+	g_assert_null(mock_find(f.mock, "GET /api/v1/calendar?view=day"));
 
 	mock_answer(f.mock, "GET /api/v1/inbox",
 	            "200\n{\"unread\":1,\"notifications\":[{\"id\":9,\"title\":\"Ana mentioned you\",\"body\":\"see the reprint\","
@@ -601,6 +688,7 @@ test_digest(void)
 	g_assert_nonnull(strstr(f.shown_text, "Waiting for approval: 3"));
 	g_assert_nonnull(strstr(f.shown_text, "1500.00 USD"));
 	g_assert_nonnull(strstr(f.shown_text, "Today: 1 on the calendar"));
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/calendar?on="));
 	fixture_teardown(&f);
 }
 
@@ -708,6 +796,368 @@ test_polls(void)
 	fixture_teardown(&f);
 }
 
+/* venture-report: a dashboard's card (each kind drawn its way) and any report */
+static void
+test_report_widgets(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeWidgetInstance) count = NULL;
+	g_autoptr(LatticeWidgetInstance) list = NULL;
+	g_autoptr(LatticeWidgetInstance) chart = NULL;
+	g_autoptr(LatticeWidgetInstance) broken = NULL;
+	g_autoptr(LatticeWidgetInstance) missing = NULL;
+	g_autoptr(LatticeWidgetInstance) tiles = NULL;
+	g_autoptr(LatticeWidgetInstance) table = NULL;
+	g_autoptr(LatticeWidgetInstance) bars = NULL;
+	g_autoptr(LatticeWidgetInstance) unset = NULL;
+	g_autofree gchar *uri = NULL;
+
+	fixture_setup(&f);
+	mock_answer(f.mock, "GET /api/v1/dashboards/today",
+	            "200\n{\"slug\":\"today\",\"widgets\":["
+	            "{\"id\":41,\"title\":null,\"kind\":\"count\",\"resolved_title\":\"Your tickets\",\"error\":null,"
+	            "\"data\":{\"count\":7,\"entity_type\":\"ticket\"}},"
+	            "{\"id\":42,\"title\":\"Newest deals\",\"kind\":\"list\",\"resolved_title\":\"Newest deals\",\"error\":null,"
+	            "\"link\":\"/e/deal\",\"data\":{\"entity_type\":\"deal\",\"rows\":[{\"id\":3,\"label\":\"Reprint\","
+	            "\"path\":\"/e/deal/3\",\"stage\":\"Proposal\",\"value\":\"$1,200.00\"}]}},"
+	            "{\"id\":43,\"title\":null,\"kind\":\"breakdown\",\"resolved_title\":\"Deals by stage\",\"error\":null,"
+	            "\"data\":{\"total\":5,\"groups\":[{\"value\":\"lead\",\"label\":\"Lead\",\"count\":3},"
+	            "{\"value\":\"won\",\"label\":\"Won\",\"count\":2}]}},"
+	            "{\"id\":44,\"title\":null,\"kind\":\"agenda\",\"resolved_title\":\"Coming up\","
+	            "\"error\":\"This widget belongs to the planner module, which is off\",\"data\":null}]}");
+	count = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "today", "card", "your tickets", NULL);
+	assert_shows(count, LATTICE_WIDGET_DATA_STAT, "7");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/dashboards/today? | Bearer vk_test_secret"));
+	list = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "today", "card", "42", NULL);
+	assert_shows(list, LATTICE_WIDGET_DATA_LIST, "Proposal");
+	uri = g_strdup_printf("%s/e/deal/3", f.mock->base);
+	g_assert_cmpstr(row_uri(list, 0), ==, uri);
+	chart = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "today", "card", "Deals by stage", NULL);
+	assert_shows(chart, LATTICE_WIDGET_DATA_CHART, "Lead");
+	broken = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "today", "card", "Coming up", NULL);
+	g_assert_cmpint(lattice_widget_instance_get_state(broken), ==, LATTICE_WIDGET_STATE_ERROR);
+	assert_shows(broken, LATTICE_WIDGET_DATA_ERROR, "planner module");
+	missing = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "today", "card", "Nope", NULL);
+	assert_shows(missing, LATTICE_WIDGET_DATA_ERROR, "no card");
+	unset = draw(&f, "plugin.venture-report.card", NULL, NULL);
+	assert_shows(unset, LATTICE_WIDGET_DATA_EMPTY, "Set the dashboard");
+
+	/* every other kind, each drawn its way */
+	mock_answer(f.mock, "GET /api/v1/dashboards/more",
+	            "200\n{\"slug\":\"more\",\"widgets\":["
+	            "{\"id\":1,\"kind\":\"metric\",\"resolved_title\":\"Overdue\",\"data\":{\"label\":\"Overdue\",\"formatted\":\"$1,200.00\","
+	            "\"change_formatted\":\"+12.0%\",\"direction\":1}},"
+	            "{\"id\":2,\"kind\":\"upcoming\",\"resolved_title\":\"Bills due\",\"data\":{\"entity_type\":\"vendor_bill\","
+	            "\"rows\":[{\"id\":9,\"label\":\"Hosting\",\"when\":\"2026-12-12T00:00:00Z\",\"overdue\":true}]}},"
+	            "{\"id\":3,\"kind\":\"sum\",\"resolved_title\":\"Sales\",\"data\":{\"records\":42,\"totals\":["
+	            "{\"currency\":\"USD\",\"display\":\"$4,200.00\"},{\"currency\":\"GOLD\",\"display\":\"12g GOLD\"}]}},"
+	            "{\"id\":4,\"kind\":\"progress\",\"resolved_title\":\"Savings\",\"data\":{\"lines\":[{\"percent\":61.5}]}},"
+	            "{\"id\":5,\"kind\":\"milestone\",\"resolved_title\":\"M3\",\"data\":{\"name\":\"M3\",\"tickets\":20,\"done\":12,\"percent\":60}},"
+	            "{\"id\":6,\"kind\":\"note\",\"resolved_title\":\"Read me\",\"data\":\"Check the float on Fridays\"},"
+	            "{\"id\":7,\"kind\":\"actions\",\"resolved_title\":\"Do\",\"data\":[{\"label\":\"New invoice\",\"href\":\"/invoices/compose\"}]},"
+	            "{\"id\":8,\"kind\":\"record\",\"resolved_title\":\"Acme\",\"data\":{\"entity_type\":\"company\",\"id\":4,\"label\":\"Acme\","
+	            "\"fields\":{\"email\":\"ap@acme.test\",\"credit_limit\":\"$5,000.00\"}}},"
+	            "{\"id\":9,\"kind\":\"report\",\"resolved_title\":\"Aging\",\"data\":{\"title\":\"Receivables aging\",\"metrics\":[],"
+	            "\"columns\":[{\"key\":\"age\",\"label\":\"Age\",\"kind\":\"text\"},{\"key\":\"amount\",\"label\":\"Amount\",\"kind\":\"money\"}],"
+	            "\"rows\":[{\"age\":\"Current\",\"age_formatted\":\"Current\",\"amount_formatted\":\"$1,200.00\"}]}},"
+	            "{\"id\":10,\"kind\":\"confirmations\",\"resolved_title\":\"Waiting\",\"data\":{\"pending\":1,\"items\":["
+	            "{\"summary\":\"Create sale\",\"action\":\"create\",\"origin\":{\"name\":\"zach\"}}]}},"
+	            "{\"id\":11,\"kind\":\"market_alerts\",\"resolved_title\":\"Hits\",\"data\":[{\"id\":88,\"rule\":\"Cheap linen\","
+	            "\"message\":\"Linen below 10g\"}]},"
+	            "{\"id\":12,\"kind\":\"search\",\"resolved_title\":\"Find\",\"link\":\"/search\",\"data\":{\"action\":\"/search\"}}]}");
+	{
+		static const struct
+		{
+			const gchar           *card;
+			LatticeWidgetDataKind  kind;
+			const gchar           *shows;
+		} cards[] = {
+			{ "1", LATTICE_WIDGET_DATA_STAT, "+12.0%" },
+			{ "2", LATTICE_WIDGET_DATA_LIST, "overdue" },
+			{ "3", LATTICE_WIDGET_DATA_KEY_VALUE, "12g GOLD" },
+			{ "4", LATTICE_WIDGET_DATA_PROGRESS, "Savings" },
+			{ "5", LATTICE_WIDGET_DATA_PROGRESS, "12 of 20 done" },
+			{ "6", LATTICE_WIDGET_DATA_TEXT, "Check the float" },
+			{ "7", LATTICE_WIDGET_DATA_LINKS, "New invoice" },
+			{ "8", LATTICE_WIDGET_DATA_KEY_VALUE, "ap@acme.test" },
+			{ "9", LATTICE_WIDGET_DATA_TABLE, "$1,200.00" },
+			{ "10", LATTICE_WIDGET_DATA_LIST, "1 waiting" },
+			{ "11", LATTICE_WIDGET_DATA_LIST, "Cheap linen" },
+			{ "12", LATTICE_WIDGET_DATA_LINKS, "Open in VENTURE" },
+		};
+		guint i;
+
+		for (i = 0; i < G_N_ELEMENTS(cards); i++)
+		{
+			g_autoptr(LatticeWidgetInstance) w = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "more",
+			                                          "card", cards[i].card, NULL);
+
+			assert_shows(w, cards[i].kind, cards[i].shows);
+		}
+	}
+
+	/* a report: its figures, its table, a chart of a money column */
+	mock_answer(f.mock, "GET /api/v1/reports/pipeline",
+	            "200\n{\"title\":\"Deal pipeline\",\"period\":{\"label\":\"This month\"},"
+	            "\"metrics\":[{\"key\":\"open\",\"label\":\"Open pipeline\",\"kind\":\"money\",\"formatted\":\"$3,000.00\"},"
+	            "{\"key\":\"weighted\",\"label\":\"Weighted pipeline\",\"kind\":\"money\",\"formatted\":\"$900.00\"}],"
+	            "\"columns\":[{\"key\":\"stage\",\"label\":\"Stage\",\"kind\":\"text\"},"
+	            "{\"key\":\"value\",\"label\":\"Value\",\"kind\":\"money\"}],"
+	            "\"rows\":[{\"stage\":\"lead\",\"stage_formatted\":\"lead\",\"value\":{\"amount\":120000,\"currency\":\"USD\","
+	            "\"exponent\":2,\"formatted\":\"1200.00 USD\"},\"value_formatted\":\"$1,200.00\"},"
+	            "{\"stage\":\"won\",\"stage_formatted\":\"won\",\"value\":{\"amount\":180000,\"currency\":\"USD\","
+	            "\"exponent\":2,\"formatted\":\"1800.00 USD\"},\"value_formatted\":\"$1,800.00\"}]}");
+	tiles = draw(&f, "plugin.venture-report.report", NULL, "report", "pipeline", "show", "tiles", NULL);
+	assert_shows(tiles, LATTICE_WIDGET_DATA_KEY_VALUE, "Weighted pipeline");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/reports/pipeline?period=this_month"));
+	table = draw(&f, "plugin.venture-report.report", NULL, "report", "pipeline", "show", "table", "period", "ytd", NULL);
+	assert_shows(table, LATTICE_WIDGET_DATA_TABLE, "$1,800.00");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/reports/pipeline?period=ytd"));
+	bars = draw(&f, "plugin.venture-report.report", NULL, "report", "pipeline", "show", "chart", NULL);
+	assert_shows(bars, LATTICE_WIDGET_DATA_CHART, "won");
+
+	/* a dashboard over the 64 KiB a plugin reads: cut short, said so */
+	{
+		g_autoptr(GString) big = g_string_new("200\n{\"slug\":\"huge\",\"widgets\":[{\"id\":1,\"kind\":\"note\",\"data\":\"");
+		g_autoptr(LatticeWidgetInstance) huge = NULL;
+		guint i;
+
+		for (i = 0; i < 70 * 1024; i++)
+			g_string_append_c(big, 'x');
+		g_string_append(big, "\"}]}");
+		mock_answer(f.mock, "GET /api/v1/dashboards/huge", big->str);
+		huge = draw(&f, "plugin.venture-report.card", NULL, "dashboard", "huge", "card", "1", NULL);
+		assert_shows(huge, LATTICE_WIDGET_DATA_ERROR, "smaller dashboard");
+	}
+
+	/* no server: the widget says where to set it, and asks nothing */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeWidgetInstance) unset_server = NULL;
+		guint requests = f.mock->log->len;
+
+		g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "venture-core", "server", "", &error));
+		g_assert_no_error(error);
+		unset_server = draw(&f, "plugin.venture-report.report", NULL, "report", "pnl", NULL);
+		assert_shows(unset_server, LATTICE_WIDGET_DATA_ERROR, "address is not set");
+		g_assert_cmpuint(f.mock->log->len, ==, requests);
+	}
+	fixture_teardown(&f);
+}
+
+/* the purpose-built widgets: each asks VENTURE the right thing and shows it */
+static void
+test_purpose_widgets(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeWidgetInstance) waiting = NULL;
+	g_autoptr(LatticeWidgetInstance) today = NULL;
+	g_autoptr(LatticeWidgetInstance) week = NULL;
+	g_autoptr(LatticeWidgetInstance) owed = NULL;
+	g_autoptr(LatticeWidgetInstance) gold = NULL;
+	g_autoptr(LatticeWidgetInstance) open = NULL;
+	g_autoptr(LatticeWidgetInstance) theirs = NULL;
+	g_autoptr(LatticeWidgetInstance) deals = NULL;
+	g_autoptr(LatticeWidgetInstance) value = NULL;
+	g_autoptr(LatticeWidgetInstance) tickets = NULL;
+	g_autoptr(LatticeWidgetInstance) actions = NULL;
+	g_autoptr(LatticeWidgetInstance) envs = NULL;
+	g_autoptr(LatticeWidgetInstance) hits = NULL;
+	g_autoptr(LatticeWidgetInstance) inbox = NULL;
+	g_autoptr(LatticeWidgetInstance) refused = NULL;
+	g_autoptr(LatticeWidgetInstance) named = NULL;
+	g_autofree gchar *ticket_uri = NULL;
+	g_autofree gchar *text = NULL;
+	LatticeWidgetData *data;
+
+	fixture_setup(&f);
+
+	/* approvals */
+	mock_answer(f.mock, "GET /api/v1/confirmations",
+	            "200\n[{\"id\":\"a1b2c3d4e5f6\",\"summary\":\"Update ticket #12\",\"action\":\"update\",\"type\":\"ticket\","
+	            "\"record_id\":12,\"origin\":{\"name\":\"API token #3\"},\"created_at\":\"2026-12-10T09:00:00Z\"},"
+	            "{\"id\":\"ffff0000\",\"summary\":\"Create sale\",\"action\":\"create\",\"type\":\"sale\","
+	            "\"origin\":{\"name\":\"zach\"}}]");
+	waiting = draw(&f, "plugin.venture-approvals.waiting", NULL, NULL);
+	assert_shows(waiting, LATTICE_WIDGET_DATA_LIST, "Update ticket #12");
+	assert_shows(waiting, LATTICE_WIDGET_DATA_LIST, "2 waiting");
+	assert_shows(waiting, LATTICE_WIDGET_DATA_LIST, "/venture-approve a1b2c3d4");
+	ticket_uri = g_strdup_printf("%s/e/ticket/12", f.mock->base);
+	g_assert_cmpstr(row_uri(waiting, 0), ==, ticket_uri);
+	g_assert_null(row_uri(waiting, 1));   /* a create has no record yet */
+
+	/* the agenda: one day is on=DATE (VENTURE has no day view), a week view=week */
+	mock_answer(f.mock, "GET /api/v1/calendar",
+	            "200\n{\"count\":1,\"items\":[{\"kind\":\"event\",\"title\":\"Supplier call\",\"day\":\"2026-12-10\","
+	            "\"start\":\"2026-12-10T10:30:00Z\",\"all_day\":false,\"overdue\":true,\"url\":\"/e/event/4\"}]}");
+	today = draw(&f, "plugin.venture-agenda.agenda", NULL, NULL);
+	assert_shows(today, LATTICE_WIDGET_DATA_LIST, "Supplier call");
+	assert_shows(today, LATTICE_WIDGET_DATA_LIST, "overdue");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/calendar?on="));
+	g_assert_null(mock_find(f.mock, "GET /api/v1/calendar?view=day"));
+	week = draw(&f, "plugin.venture-agenda.agenda", NULL, "range", "week", NULL);
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/calendar?view=week&date="));
+
+	/* receivables, as of now, in a currency */
+	mock_answer(f.mock, "GET /api/v1/reports/receivables",
+	            "200\n{\"title\":\"Receivables aging\",\"metrics\":[{\"key\":\"outstanding\",\"label\":\"Outstanding\","
+	            "\"formatted\":\"$1,700.00\"},{\"key\":\"overdue\",\"label\":\"Overdue\",\"formatted\":\"$500.00\"},"
+	            "{\"key\":\"invoices\",\"label\":\"Open invoices\",\"formatted\":\"3\"}],\"columns\":[],\"rows\":[],"
+	            "\"note\":\"1 invoices in other currencies are excluded; select their currency to report them.\"}");
+	owed = draw(&f, "plugin.venture-invoice.receivables", NULL, NULL);
+	assert_shows(owed, LATTICE_WIDGET_DATA_KEY_VALUE, "Overdue");
+	assert_shows(owed, LATTICE_WIDGET_DATA_KEY_VALUE, "$500.00");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/reports/receivables?period=all |"));
+	gold = draw(&f, "plugin.venture-invoice.receivables", NULL, "currency", "gold", NULL);
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/reports/receivables?period=all&currency=GOLD |"));
+
+	/* open invoices: overdue first; one customer's */
+	mock_answer(f.mock, "GET /api/v1/reports/open_invoices",
+	            "200\n{\"title\":\"Open invoices\",\"rows\":["
+	            "{\"id\":7,\"number\":\"INV-7\",\"customer_name\":\"Acme\",\"due_at\":\"2099-01-01\","
+	            "\"open_balance_formatted\":\"$900.00\"},"
+	            "{\"id\":5,\"number\":\"INV-5\",\"customer_name\":\"Bellhaven Books\",\"due_at\":\"2020-01-01\","
+	            "\"open_balance_formatted\":\"$40.00\"}]}");
+	open = draw(&f, "plugin.venture-invoice.open_invoices", NULL, NULL);
+	data = lattice_widget_instance_get_data(open);
+	g_assert_cmpuint(lattice_widget_data_get_n_items(data), ==, 2);
+	g_assert_cmpstr(lattice_widget_item_get_title(lattice_widget_data_get_item(data, 0)), ==, "INV-5 · $40.00");
+	g_assert_cmpstr(lattice_widget_item_get_badge(lattice_widget_data_get_item(data, 0)), ==, "overdue");
+	theirs = draw(&f, "plugin.venture-invoice.open_invoices", "!room:test", "customer", "acme", NULL);
+	data = lattice_widget_instance_get_data(theirs);
+	g_assert_cmpuint(lattice_widget_data_get_n_items(data), ==, 1);
+	g_assert_cmpstr(lattice_widget_item_get_title(lattice_widget_data_get_item(data, 0)), ==, "INV-7 · $900.00");
+
+	/* the pipeline: open stages only, by number or value */
+	mock_answer(f.mock, "GET /api/v1/reports/pipeline",
+	            "200\n{\"title\":\"Deal pipeline\",\"metrics\":[{\"key\":\"open\",\"label\":\"Open pipeline\","
+	            "\"formatted\":\"$3,000.00\"}],\"rows\":["
+	            "{\"stage\":\"lead\",\"stage_formatted\":\"lead\",\"count\":3.0,\"value\":{\"amount\":120000,\"exponent\":2}},"
+	            "{\"stage\":\"proposal\",\"stage_formatted\":\"proposal\",\"count\":1.0,\"value\":{\"amount\":180000,\"exponent\":2}},"
+	            "{\"stage\":\"won\",\"stage_formatted\":\"won\",\"count\":9.0,\"value\":{\"amount\":1,\"exponent\":2}}]}");
+	deals = draw(&f, "plugin.venture-crm.pipeline", NULL, NULL);
+	assert_shows(deals, LATTICE_WIDGET_DATA_CHART, "proposal");
+	data = lattice_widget_instance_get_data(deals);
+	g_assert_cmpuint(lattice_widget_data_get_n_labels(data), ==, 2);   /* won and lost are not open */
+	g_assert_cmpstr(lattice_widget_data_get_label(data, 1), ==, "proposal");
+	value = draw(&f, "plugin.venture-crm.pipeline", NULL, "measure", "value", NULL);
+	text = widget_text(value);
+	g_assert_nonnull(strstr(text, "1800"));
+	g_clear_pointer(&text, g_free);
+
+	/* tickets of one customer, open ones */
+	mock_answer(f.mock, "GET /api/v1/ticket",
+	            "200\n{\"total\":14,\"count\":1,\"records\":[{\"type\":\"ticket\",\"id\":12,\"title\":\"Fix login\","
+	            "\"status\":\"in_progress\",\"priority\":\"high\",\"assignee\":\"zach\",\"display_name\":\"Fix login\"}]}");
+	tickets = draw(&f, "plugin.venture-ticket.tickets", "!room:test", "company", "4", "assignee", "zach", NULL);
+	assert_shows(tickets, LATTICE_WIDGET_DATA_LIST, "Fix login");
+	assert_shows(tickets, LATTICE_WIDGET_DATA_LIST, "#12 · in progress · zach");
+	assert_shows(tickets, LATTICE_WIDGET_DATA_LIST, "14 in all");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/ticket?order=-updated_at&limit=8&status__not_in=done,cancelled"
+	                                   "&assignee=zach&company_id=4 |"));
+	g_assert_cmpstr(row_uri(tickets, 0), ==, ticket_uri);
+
+	/* the factory */
+	mock_answer(f.mock, "GET /api/v1/factory/actions",
+	            "200\n[{\"key\":\"default_branch_red\",\"priority\":\"urgent\",\"title\":\"Fix the failing build\","
+	            "\"detail\":\"main is red\",\"href\":\"/e/build/9\"}]");
+	actions = draw(&f, "plugin.venture-factory.actions", NULL, NULL);
+	assert_shows(actions, LATTICE_WIDGET_DATA_LIST, "Fix the failing build");
+	assert_shows(actions, LATTICE_WIDGET_DATA_LIST, "urgent");
+	mock_answer(f.mock, "GET /api/v1/factory",
+	            "200\n{\"environments\":[{\"id\":1,\"label\":\"production\",\"kind\":\"production\",\"release\":\"v1.4.0\","
+	            "\"deployed_at\":\"2026-12-01T10:00:00Z\"},{\"id\":2,\"label\":\"staging\",\"kind\":\"staging\",\"release\":null}],"
+	            "\"milestones\":[]}");
+	envs = draw(&f, "plugin.venture-factory.environments", NULL, NULL);
+	assert_shows(envs, LATTICE_WIDGET_DATA_LIST, "v1.4.0 · 2026-12-01");
+	assert_shows(envs, LATTICE_WIDGET_DATA_LIST, "nothing deployed");
+
+	/* alert hits, newest first */
+	mock_answer(f.mock, "GET /api/v1/alert_hit",
+	            "200\n{\"total\":1,\"count\":1,\"records\":[{\"id\":88,\"message\":\"Linen below 10g\","
+	            "\"observed_at\":\"2026-12-10T06:00:00Z\",\"observed\":{\"formatted\":\"9g 50s GOLD\"}}]}");
+	hits = draw(&f, "plugin.venture-alerts.hits", NULL, NULL);
+	assert_shows(hits, LATTICE_WIDGET_DATA_LIST, "Linen below 10g");
+	assert_shows(hits, LATTICE_WIDGET_DATA_LIST, "9g 50s GOLD");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/alert_hit?order=-observed_at&limit=8 |"));
+
+	/* the inbox */
+	mock_answer(f.mock, "GET /api/v1/inbox",
+	            "200\n{\"unread\":1,\"notifications\":[{\"id\":9,\"kind\":\"mention\",\"title\":\"Ana mentioned you\","
+	            "\"actor\":\"Ana\",\"target_label\":\"Deal Reprint\",\"url\":\"/e/deal/3\",\"read\":false}]}");
+	inbox = draw(&f, "plugin.venture-inbox.inbox", NULL, NULL);
+	assert_shows(inbox, LATTICE_WIDGET_DATA_LIST, "Ana · Deal Reprint");
+	assert_shows(inbox, LATTICE_WIDGET_DATA_LIST, "1 unread");
+
+	/* a refusal shows as the widget's error, in VENTURE's words */
+	mock_answer(f.mock, "GET /api/v1/confirmations", "401\n{\"error\":\"auth\",\"message\":\"bad token\",\"code\":5}");
+	refused = draw(&f, "plugin.venture-approvals.waiting", NULL, NULL);
+	g_assert_cmpint(lattice_widget_instance_get_state(refused), ==, LATTICE_WIDGET_STATE_ERROR);
+	assert_shows(refused, LATTICE_WIDGET_DATA_ERROR, "refused the token");
+
+	/* an entity by name: looked up first, then asked for */
+	mock_answer(f.mock, "GET /api/v1/organization", ORGS);
+	named = draw(&f, "plugin.venture-alerts.hits", NULL, "entity", "Bellhaven Books", NULL);
+	assert_shows(named, LATTICE_WIDGET_DATA_LIST, "Linen below 10g");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/alert_hit?order=-observed_at&limit=8&organization_id=1 |"));
+	fixture_teardown(&f);
+}
+
+/* the generic widgets for a room: any records, filtered safely; one record */
+static void
+test_room_widgets(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(LatticeWidgetInstance) rows = NULL;
+	g_autoptr(LatticeWidgetInstance) sneaky = NULL;
+	g_autoptr(LatticeWidgetInstance) garbled = NULL;
+	g_autoptr(LatticeWidgetInstance) untyped = NULL;
+	g_autoptr(LatticeWidgetInstance) by_id = NULL;
+	g_autoptr(LatticeWidgetInstance) by_name = NULL;
+	g_autofree gchar *uri = NULL;
+
+	fixture_setup(&f);
+	mock_answer(f.mock, "GET /api/v1/invoice",
+	            "200\n{\"total\":2,\"count\":2,\"records\":["
+	            "{\"type\":\"invoice\",\"id\":5,\"display_name\":\"INV-5\",\"status\":\"sent\",\"due_at\":\"2026-12-20T00:00:00Z\"},"
+	            "{\"type\":\"invoice\",\"id\":6,\"display_name\":\"INV-6\",\"status\":\"partially_paid\","
+	            "\"due_at\":\"2026-12-24T00:00:00Z\"}]}");
+	rows = draw(&f, "plugin.venture-core.records", "!room:test", "type", "invoice",
+	            "filter", "company_id=4 & status__in=sent,partially paid", "order", "-due_at",
+	            "columns", "due_at, nonsense-field", "badge", "status", NULL);
+	assert_shows(rows, LATTICE_WIDGET_DATA_LIST, "INV-6");
+	assert_shows(rows, LATTICE_WIDGET_DATA_LIST, "2026-12-24");
+	assert_shows(rows, LATTICE_WIDGET_DATA_LIST, "partially paid");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/invoice?limit=8&company_id=4&status__in=sent%2Cpartially%20paid"
+	                                   "&order=-due_at |"));
+	uri = g_strdup_printf("%s/e/invoice/5", f.mock->base);
+	g_assert_cmpstr(row_uri(rows, 0), ==, uri);
+
+	/* a filter may not pick the entity, the page or the size itself, nor be malformed */
+	sneaky = draw(&f, "plugin.venture-core.records", NULL, "type", "invoice", "filter", "organization_id=2", NULL);
+	assert_shows(sneaky, LATTICE_WIDGET_DATA_ERROR, "not a field this widget may set");
+	garbled = draw(&f, "plugin.venture-core.records", NULL, "type", "invoice", "filter", "status", NULL);
+	assert_shows(garbled, LATTICE_WIDGET_DATA_ERROR, "is not FIELD=VALUE");
+	untyped = draw(&f, "plugin.venture-core.records", NULL, "type", "../health", NULL);
+	assert_shows(untyped, LATTICE_WIDGET_DATA_EMPTY, "Set the record type");
+
+	/* one record, by ID and by name */
+	mock_answer(f.mock, "GET /api/v1/company/4",
+	            "200\n{\"type\":\"company\",\"id\":4,\"display_name\":\"Acme\",\"email\":\"ap@acme.test\","
+	            "\"credit_limit\":{\"amount\":500000,\"formatted\":\"5000.00 USD\"}}");
+	by_id = draw(&f, "plugin.venture-core.record", "!room:test", "type", "company", "record", "4",
+	             "fields", "email, credit_limit", NULL);
+	assert_shows(by_id, LATTICE_WIDGET_DATA_KEY_VALUE, "ap@acme.test");
+	assert_shows(by_id, LATTICE_WIDGET_DATA_KEY_VALUE, "5000.00 USD");
+	mock_answer(f.mock, "GET /api/v1/company",
+	            "200\n{\"total\":2,\"count\":2,\"records\":[{\"type\":\"company\",\"id\":4,\"display_name\":\"Acme\","
+	            "\"email\":\"ap@acme.test\"},{\"type\":\"company\",\"id\":9,\"display_name\":\"Acme Labs\",\"email\":\"x@labs.test\"}]}");
+	by_name = draw(&f, "plugin.venture-core.record", NULL, "type", "company", "record", "acme", "fields", "email", NULL);
+	assert_shows(by_name, LATTICE_WIDGET_DATA_KEY_VALUE, "ap@acme.test");
+	g_assert_nonnull(mock_find(f.mock, "GET /api/v1/company?search=acme&limit=20 |"));
+	fixture_teardown(&f);
+}
+
 int
 main(
 	int    argc,
@@ -725,5 +1175,8 @@ main(
 	g_test_add_func("/venture/digest", test_digest);
 	g_test_add_func("/venture/token-bound-to-server", test_token_bound_to_server);
 	g_test_add_func("/venture/polls", test_polls);
+	g_test_add_func("/venture/widgets/report", test_report_widgets);
+	g_test_add_func("/venture/widgets/purpose", test_purpose_widgets);
+	g_test_add_func("/venture/widgets/room", test_room_widgets);
 	return g_test_run();
 }

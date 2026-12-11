@@ -64,6 +64,26 @@ fn on_command(ev: Event) -> own ?str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -112,4 +132,169 @@ fn on_http_response(ev: Event) -> own ?str {
 		show("VENTURE", out.join("\n"));
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/*
+ * records: any record type as rows (GET /TYPE?FILTER), so a room can show
+ * a customer's invoices or a project's tickets: the type, a filter as on
+ * a VENTURE list URL (checked: each key a field, each value escaped), an
+ * order, the fields under the title and the one in the badge.
+ * record: one record (by ID or name) as name and value rows of the
+ * fields chosen.
+ */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let type_name = V.setting_in(settings, "type").trim();
+			if !V.is_word(type_name) {
+				widget_update(instance, V.w_empty("Set the record type: ticket, invoice, deal, company, ..."));
+				return;
+			}
+			if widget == "record" {
+				let given = V.setting_in(settings, "record").trim();
+				if given == "" {
+					widget_update(instance, V.w_empty("Set the record: its ID or name"));
+					return;
+				}
+				let fields = V.setting_in(settings, "fields");
+				let extra = "${given}|${type_name}|${fields}";
+				if V.is_number(given) {
+					V.wget("/${type_name}/${given}", "", org, widget, instance, extra);
+				} else {
+					let q = uri_escape(given);
+					V.wget("/${type_name}", "search=${q}&limit=20", org, widget, instance, extra);
+				}
+				return;
+			}
+			let rows = V.count_in(settings, "rows", 8, 25);
+			var q = "limit=${rows}".dup();
+			match V.filter_query(V.setting_in(settings, "filter")) {
+				some f => {
+					if f != "" {
+						q = "${q}&${f}".dup();
+					}
+				}
+				none => {
+					widget_update(instance, V.w_error(V.why()));
+					return;
+				}
+			}
+			let order = V.setting_in(settings, "order").trim();
+			if order != "" {
+				let field = order.strip_prefix("-");
+				if !V.is_word(field) {
+					widget_update(instance, V.w_error("The order is a field, - before it for the newest first"));
+					return;
+				}
+				q = "${q}&order=${order}".dup();
+			}
+			let columns = V.setting_in(settings, "columns");
+			let badge = V.setting_in(settings, "badge").trim();
+			V.wget("/${type_name}", q, org, widget, instance, "${type_name}|${badge}|${columns}");
+		}
+		none => {}
+	}
+}
+
+/* @text's comma-separated fields, trimmed, empty ones dropped */
+fn names_of(text: str) -> own [str] {
+	var out: [str] = [];
+	let parts = text.split(",");
+
+	for p in parts {
+		let t = p.trim();
+		if t != "" && V.is_word(t) {
+			out.push(t.dup());
+		}
+	}
+	return out;
+}
+
+/* a record field as text: money as formatted, an instant as its date */
+fn field_text(body: str, path: str) -> own str {
+	let v = V.shown(body, path);
+	if v.len() >= 20 && v[4..5] == "-" && v[10..11] == "T" {
+		return V.day_of(v);
+	}
+	return v;
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let parts = V.fields(extra);
+
+	if widget == "record" {
+		/* "one" (by ID): the record; "many" (by name): pick it */
+		return record_data(body, V.at(parts, 0), V.at(parts, 1), V.at(parts, 2));
+	}
+	let type_name = V.at(parts, 0);
+	let badge_field = V.at(parts, 1);
+	let columns = names_of(V.at(parts, 2));
+	let n = json_count(body, "records");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let r = "records.${i}";
+		var subs: [str] = [];
+		for c in columns {
+			let v = field_text(body, "${r}.${c}");
+			if v != "" {
+				subs.push(v);
+			}
+		}
+		var badge = "".dup();
+		if V.is_word(badge_field) {
+			badge = field_text(body, "${r}.${badge_field}").replace("_", " ");
+		}
+		let id = V.s(body, "${r}.id");
+		rows.push(V.w_item(V.s(body, "${r}.display_name"), subs.join(" · "), badge, "/e/${type_name}/${id}"));
+	}
+	let total = V.s(body, "total");
+	var footer = "".dup();
+	if total != "" && total != "${n}" {
+		footer = "${total} in all".dup();
+	}
+	return V.w_rows("list", rows, "Nothing matches", footer);
+}
+
+/* one record's answer (by ID: the record; by name: a list to pick from) */
+fn record_data(body: str, given: str, type_name: str, fields: str) -> own str {
+	var record = body.dup();
+	if json_get(body, "records") != none {
+		let id = V.pick(body, "display_name", given, type_name);
+		if id == "" {
+			return V.w_error(V.why());
+		}
+		let n = json_count(body, "records");
+		for i in 0..n {
+			if V.s(body, "records.${i}.id") == id {
+				record = json_get(body, "records.${i}") ?? "{}".dup();
+			}
+		}
+	}
+	var pairs: [str] = [];
+	var names = names_of(fields);
+	if names.len() == 0 {
+		names = ["status", "updated_at"];
+	}
+	for k in names {
+		let v = field_text(record, k);
+		if v != "" {
+			pairs.push(V.w_pair(k.replace("_", " "), v));
+		}
+	}
+	let id = V.s(record, "id");
+	var link: [str] = [];
+	link.push(V.w_item(V.s(record, "display_name"), "Open in VENTURE", "", "/e/${type_name}/${id}"));
+	let title = V.w_rows("key_value", pairs, "No fields set", "");
+	if pairs.len() == 0 {
+		return V.w_rows("links", link, "Not found", "");
+	}
+	return title;
 }

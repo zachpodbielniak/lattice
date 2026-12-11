@@ -67,6 +67,26 @@ fn resumed(state: str, status: str, body: str) {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -117,4 +137,62 @@ fn on_http_response(ev: Event) -> own ?str {
 		show("VENTURE release ${number}", out.join("\n"));
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* actions: what to do next, most urgent first (GET /factory/actions);
+ * environments: what each environment runs (GET /factory) */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let rows = V.count_in(settings, "rows", 8, 25);
+			if widget == "environments" {
+				V.wget("/factory", "", org, widget, instance, "${rows}");
+			} else {
+				V.wget("/factory/actions", "", org, widget, instance, "${rows}");
+			}
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let max = extra.parse_i64() ?? 8;
+	var rows: [str] = [];
+
+	if widget == "environments" {
+		let n = json_count(body, "environments");
+		for i in 0..n {
+			if i >= max {
+				break;
+			}
+			let e = "environments.${i}";
+			var release = V.s(body, "${e}.release");
+			if release == "" {
+				release = "nothing deployed".dup();
+			}
+			let when = V.day_of(V.s(body, "${e}.deployed_at"));
+			var subtitle = release.dup();
+			if when != "" {
+				subtitle = "${release} · ${when}".dup();
+			}
+			let id = V.s(body, "${e}.id");
+			rows.push(V.w_item(V.s(body, "${e}.label"), subtitle, V.s(body, "${e}.kind"), "/e/environment/${id}"));
+		}
+		return V.w_rows("list", rows, "No environments", "");
+	}
+	let n = json_count(body, "");
+	for i in 0..n {
+		if i >= max {
+			break;
+		}
+		rows.push(V.w_item(V.s(body, "${i}.title"), V.s(body, "${i}.detail"), V.s(body, "${i}.priority"), V.s(body, "${i}.href")));
+	}
+	return V.w_rows("list", rows, "Nothing to do", "");
 }

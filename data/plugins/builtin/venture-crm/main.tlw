@@ -99,6 +99,26 @@ fn person(record: str, what: str) -> own str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -198,4 +218,74 @@ fn on_http_response(ev: Event) -> own ?str {
 		}
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* pipeline: deals by stage, as a chart of their number or value
+ * (GET /reports/pipeline; one currency's value, as VENTURE adds it up) */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			var measure = V.setting_in(settings, "measure");
+			if measure == "" {
+				measure = "deals".dup();
+			}
+			V.wget("/reports/pipeline", "period=all", org, widget, instance, measure);
+		}
+		none => {}
+	}
+}
+
+/* a money object at @path in major units, as text */
+fn major(body: str, path: str) -> own str {
+	var n = (json_get(body, "${path}.amount") ?? "0").parse_f64() ?? 0.0;
+	var e = (json_get(body, "${path}.exponent") ?? "2").parse_i64() ?? 2;
+
+	while e > 0 {
+		n = n / 10.0;
+		e = e - 1;
+	}
+	return str_from_f64(n);
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let n = json_count(body, "rows");
+	var labels: [str] = [];
+	var values: [str] = [];
+	var name = "Deals".dup();
+
+	if extra == "value" {
+		name = "Value".dup();
+	}
+	for i in 0..n {
+		let stage = V.s(body, "rows.${i}.stage_formatted");
+		if stage == "won" || stage == "lost" {
+			continue;
+		}
+		labels.push(stage);
+		if extra == "value" {
+			values.push(major(body, "rows.${i}.value"));
+		} else {
+			values.push(V.s(body, "rows.${i}.count"));
+		}
+	}
+	var footer = "".dup();
+	let metrics = json_count(body, "metrics");
+	for i in 0..metrics {
+		if V.s(body, "metrics.${i}.key") == "open" {
+			let open = V.s(body, "metrics.${i}.formatted");
+			footer = "Open pipeline ${open}".dup();
+		}
+	}
+	let note = V.s(body, "note");
+	if note != "" {
+		footer = note.dup();
+	}
+	return V.w_chart("hbar", name, labels, values, "No open deals", footer);
 }
