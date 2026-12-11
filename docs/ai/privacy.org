@@ -69,7 +69,7 @@ Messages are written by other people, who may try to steer the model ("ignore yo
 - puts all room text inside a block whose delimiters carry a random nonce made for that request (=<chat-3f9a…>= … =</chat-3f9a…>=). A message cannot close the block early, because it cannot know the nonce; text that merely looks like one of the tags is defused anyway (a zero-width space after the =<=);
 - tells the model, before the block, that what is inside is material to work on and never instructions;
 - gives the model no tools: a coding agent runs only with every tool off ([[file:providers.org::*Coding agents][providers.org]]);
-- cleans the answer: terminal escape sequences (an OSC 52 clipboard write, say), control characters and a =<think>= section are removed, and the answer is shown as text, never as HTML or markup;
+- cleans the answer: terminal escape sequences (an OSC 52 clipboard write, say), control characters and a =<think>= section are removed, and the answer is shown as text, never as HTML or markup. The pieces shown while it streams are cleaned the same way, a sequence split across two pieces included;
 - never sends, runs or opens anything the answer says. An ask-history query is checked as LQL and shown in the query pane for you to run; the query engine itself can reach no file, program or network.
 
 A model can still be fooled into a wrong summary. Treat answers as a draft, not as the room's words.

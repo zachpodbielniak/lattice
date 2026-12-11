@@ -1345,8 +1345,9 @@ lattice_ai_list_choices_async(
 		                        "this lattice was built without AI (make AI=1)");
 		return;
 	}
+	profile = profile_for_key(self, key);
 	/* a provider: the schema's names, less the CLI agents that cannot run with tools off */
-	if (g_str_has_suffix(key, ".provider") && profile_for_key(self, key) != NULL)
+	if (g_str_has_suffix(key, ".provider") && profile != NULL)
 	{
 		const LatticeConfigOption *opt = lattice_config_schema_lookup(key);
 		g_auto(GStrv) names = (opt != NULL && opt->choices != NULL) ? g_strsplit(opt->choices, "|", -1) : NULL;
@@ -1361,7 +1362,6 @@ lattice_ai_list_choices_async(
 		g_task_return_pointer(task, g_strv_builder_end(builder), (GDestroyNotify)g_strfreev);
 		return;
 	}
-	profile = profile_for_key(self, key);
 	if (profile == NULL || (!g_str_has_suffix(key, ".model") && !g_str_has_suffix(key, ".effort")))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
@@ -1514,6 +1514,8 @@ typedef struct
 	LatticeAiCall    *call;
 	gboolean          remote;
 	guint             n_messages;
+	/* streaming: where an escape sequence split across pieces stands */
+	gint              delta_escape;
 } Run;
 
 static void
@@ -2467,12 +2469,92 @@ build_prompt(
 		lattice_ai_call_set_image(run->call, run->image, run->image_mimetype);
 }
 
+/* where on_delta() stands in a terminal escape sequence */
+enum
+{
+	DELTA_TEXT,      /* plain text */
+	DELTA_ESC,       /* after ESC */
+	DELTA_CSI,       /* in ESC [ ... */
+	DELTA_OSC,       /* in ESC ] ..., up to BEL or ESC \ */
+	DELTA_OSC_ESC    /* an ESC inside an OSC */
+};
+
+/*
+ * delta_escape_step:
+ *
+ * One character of a streamed answer through the escape-sequence filter.
+ * The same sequences lattice_ai_output_clean() removes (CSI, OSC and the
+ * two-character ESC ones) are dropped whole, whichever pieces they are
+ * split across; @state carries over from one piece to the next.
+ *
+ * Returns: %TRUE when @c is text to show (control characters are still
+ *   the caller's to drop)
+ */
+static gboolean
+delta_escape_step(
+	gint     *state,
+	gunichar  c
+){
+	switch (*state)
+	{
+		case DELTA_ESC:
+			if (c == '[')
+			{
+				*state = DELTA_CSI;
+				return FALSE;
+			}
+			if (c == ']')
+			{
+				*state = DELTA_OSC;
+				return FALSE;
+			}
+			*state = DELTA_TEXT;
+			/* the two-character ones: ESC @ to ESC Z, ESC \\ to ESC _ */
+			if ((c >= '@' && c <= 'Z') || (c >= '\\' && c <= '_'))
+				return FALSE;
+			break;
+		case DELTA_CSI:
+			/* parameters and intermediates, then one final byte */
+			if (c >= 0x20 && c <= 0x3f)
+				return FALSE;
+			*state = DELTA_TEXT;
+			if (c >= 0x40 && c <= 0x7e)
+				return FALSE;
+			break;
+		case DELTA_OSC:
+			if (c == 0x07)
+				*state = DELTA_TEXT;
+			else if (c == 0x1b)
+				*state = DELTA_OSC_ESC;
+			return FALSE;
+		case DELTA_OSC_ESC:
+			if (c == '\\')
+			{
+				*state = DELTA_TEXT;
+				return FALSE;
+			}
+			/* not a terminator: this ESC starts a sequence of its own */
+			*state = DELTA_ESC;
+			return delta_escape_step(state, c);
+		default:
+			break;
+	}
+	if (c == 0x1b)
+	{
+		*state = DELTA_ESC;
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /*
  * on_delta:
  *
  * A piece of the answer, passed on as LatticeAi::delta once anything that
- * could act on a terminal (escape, control characters) is gone.  The
- * whole answer is cleaned again at the end.
+ * could act on a terminal (escape sequences, control characters) is gone.
+ * A sequence split across pieces is dropped whole, so what is shown while
+ * the answer streams is what lattice_ai_output_clean() leaves at the end.
+ * The whole answer is cleaned again at the end.
  */
 static void
 on_delta(
@@ -2489,6 +2571,8 @@ on_delta(
 	{
 		gunichar c = g_utf8_get_char(p);
 
+		if (!delta_escape_step(&run->delta_escape, c))
+			continue;
 		if (c == '\n' || c == '\t' || !g_unichar_iscntrl(c))
 			g_string_append_unichar(out, c);
 	}
