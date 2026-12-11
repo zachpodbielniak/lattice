@@ -331,6 +331,10 @@ JPEG (EXIF with GPS, XMP, ICC, IPTC, comments, entropy data with stuffed bytes a
 
 What each covers is tabulated in [[file:../rendering/index.org][rendering]] (Tests) and [[file:../models/index.org][models]] (Tests). Two helpers matter when adding cases: the sanitizer suite checks every output with a strict parser (allowlisted tags and attributes only, quoted values, balanced HTML; only lattice's own tags in the markup, balanced, no raw angle brackets), and =tests/lattice-test-spy.h= (not a test binary: it does not match =test-*.c=) applies every =items-changed= to a shadow list and fails on any imprecise signal. Time zone cases set =TZ= with =g_setenv()=; GLib re-reads it on the next local lookup.
 
+** test-ai-* — the AI features
+
+Five binaries, =test-ai-gating=, =test-ai-providers=, =test-ai-features=, =test-ai-transcribe= and =test-ai-run=, run in every build (AI=0 too) through a recording fake backend; no model is reached. They share =tests/lattice-test-ai.h= (not a test binary: it does not match =test-*.c=), header-only like =tests/lattice-test-homeserver.h=, with =FakeBackend=, =FakeNotifier=, the fixture and the helpers, each =static= and =G_GNUC_UNUSED= so a binary that does not use one builds without a warning. Which binary covers what is tabulated in [[file:../ai/architecture.org][ai/architecture]] (Tests); a new case goes into the binary of its area and keeps the =/ai/...= path prefix.
+
 ** test-tui-text — the terminal client's word wrap
 
 The terminal frontend is part of the binary, not liblattice, so this test compiles =clients/tui/lattice-tui-text.c= into itself (built only with =TUI=1=; =make tests= leaves it out otherwise) and sets a =C.UTF-8= locale, as the app does, for =wcwidth()=. =/tui/wrap-quote=: a quoted line keeps its bar on every line it wraps onto, nested bars and a list's indent before a bar too, the next hard line has its own, text without a bar and leading spaces wrap as before.
