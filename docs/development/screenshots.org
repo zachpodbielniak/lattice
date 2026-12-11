@@ -47,7 +47,7 @@ This rebuilds =lattice= if needed and writes:
 | =docs/screenshots/tui-chat-demo.txt= | the terminal frontend on the demo, 120x36, as plain text |
 | =docs/screenshots/tui-login.txt= | the terminal frontend with no account: its sign-in screen, 120x36, as plain text |
 
-Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=) for the PNGs, =tmux= for the text capture. Without mutter =tools/lattice-headless.sh= exits 77 and the target fails.
+Requirements: =mutter= and =dbus-run-session= (Fedora: =mutter=, =dbus-daemon=) for the PNGs, =tmux= for the text capture. =tools/lattice-headless.sh= runs every shot through the headless-mutter =xvfb-run= (the dotfiles one on =PATH=, else =tools/xvfb-run=; see [[file:../security/headless-testing.org][headless-testing.org]]); without one of them it exits 77 and the target fails.
 
 * How it works
 

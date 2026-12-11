@@ -44,7 +44,7 @@ Rules for tests:
 - Paths come from GLib (=g_get_user_config_dir()=, =g_get_tmp_dir()=), which the sandbox redirects; never hard-code =~=.
 - Repository files are reached through =LATTICE_SRCDIR= (compiled in) or =LATTICE_TEST_SRCDIR= (environment); fixtures through =LATTICE_TEST_FIXTURES= (=tests/fixtures/=).
 - Input parsers (config, themes, later the sanitizer, manifests and plugin I/O) need negative tests: malformed, binary, oversized, wrong-type and out-of-range input.
-- GUI behaviour that cannot be tested headlessly through the library is checked with =tools/lattice-headless.sh=, never on the live display.
+- GUI behaviour that cannot be tested headlessly through the library is checked with =tools/lattice-headless.sh=, never on the live display. It runs everything through the headless-mutter =xvfb-run= (the dotfiles one on =PATH=, else =tools/xvfb-run=), whose session bus can activate nothing, so a test can never start a document portal that unmounts the developer's =/run/user/<uid>/doc=; see [[file:../security/headless-testing.org][headless-testing.org]].
 
 * The test binaries
 

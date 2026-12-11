@@ -8,7 +8,7 @@
 # network permission: change it and lattice asks you to approve it again.
 id: "fj-issue"
 name: "Forgejo issue"
-version: "1.0.0"
+version: "1.1.0"
 description: "/fj owner/repo#12 looks the issue up on your Forgejo (or Gitea) and shows it."
 runtime: "lua"
 entry: "main.lua"
@@ -28,6 +28,12 @@ settings:
     description: "The Forgejo or Gitea the issues live on, as https://host (https://codeberg.org, or your own)."
     placeholder: "https://codeberg.org"
     origin: true
+  - key: "token"
+    type: "secret"
+    label: "Access token"
+    description: "A Forgejo or Gitea access token with read:issue and read:repository, for private repositories. Kept in lattice's secret store and sent only to the host above; the plugin never sees it. Empty: public repositories only."
+    for: "host"
+    scheme: "token"
   - key: "detail"
     type: "choice"
     label: "Show"
@@ -42,7 +48,7 @@ settings:
 widgets:
   - id: "issues"
     name: "Forgejo issues"
-    description: "The newest issues of a public Forgejo or Gitea repository."
+    description: "The newest issues of a Forgejo or Gitea repository."
     icon: "emblem-important-symbolic"
     contexts: ["dashboard", "room"]
     refresh: "300"
@@ -51,7 +57,7 @@ widgets:
       - key: "repository"
         type: "text"
         label: "Repository"
-        description: "owner/repo (public repositories only)."
+        description: "owner/repo."
         placeholder: "owner/repo"
       - key: "state"
         type: "choice"
@@ -65,7 +71,7 @@ widgets:
         default: "6"
   - id: "pull_requests"
     name: "Forgejo pull requests"
-    description: "The newest pull requests of a public Forgejo or Gitea repository."
+    description: "The newest pull requests of a Forgejo or Gitea repository."
     icon: "mail-forward-symbolic"
     contexts: ["dashboard", "room"]
     refresh: "300"
@@ -74,7 +80,7 @@ widgets:
       - key: "repository"
         type: "text"
         label: "Repository"
-        description: "owner/repo (public repositories only)."
+        description: "owner/repo."
         placeholder: "owner/repo"
       - key: "state"
         type: "choice"

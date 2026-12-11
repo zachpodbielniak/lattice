@@ -63,9 +63,9 @@ lattice --list-plugins
 | =shout= | Lua | =read_messages=, =send_messages= | =!shout text= is sent as =TEXT= (a =before_send= hook that rewrites, hence both) |
 | =reminder= | Lua | =commands=, =notify=, =storage=, =widgets= | =/remind 10m stretch=: a notification later (timers); the "Upcoming reminders" widget, live |
 | =org-capture= | Lua | =commands=, =files= (write =~/Documents/notes/00_inbox=), =notify= | =/capture text= appends a =* TODO= heading to =lattice.org= in your org inbox |
-| =glab-issue= | Lua | =commands=, =network= (the GitLab host you set), =notify=, =widgets= | =/glab group/project#12=: a GitLab issue (gitlab.com or your own); widgets: a public project's issues, merge requests, pipelines |
-| =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify=, =widgets= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise); widgets: a public repository's issues, pull requests, workflow runs |
-| =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify=, =widgets= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own); widgets: a public repository's issues and pull requests |
+| =glab-issue= | Lua | =commands=, =network= (the GitLab host you set), =notify=, =widgets= | =/glab group/project#12=: a GitLab issue (gitlab.com or your own); widgets: a project's issues, merge requests, pipelines; private projects with an access token (see [[*Forge tokens][Forge tokens]]) |
+| =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify=, =widgets= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise); widgets: a repository's issues, pull requests, workflow runs; private ones with an access token |
+| =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify=, =widgets= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own); widgets: a repository's issues and pull requests; private ones with an access token |
 | =feed= | Lua | =network= (the feed sites you set), =widgets= | widgets: the headlines of an RSS or Atom feed on one of up to four sites you name |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it |
 | =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages=, =widgets= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest, and twelve widgets; see [[file:venture.org][venture.org]] |
@@ -241,6 +241,19 @@ A =secret= setting holds a credential, such as an API token, that a plugin's req
 - It is bound to the site its =for= setting holds when it is saved: the secret store's name is the owner (the suite or the plugin), the key and that origin. Lattice adds it to the plugin's requests (=lattice.http_get= / =http_post=) to that site only, as =HEADER: SCHEME VALUE=; never to another site, and never to the same setting's next site: changing the server takes the "saved" mark away, and a token for the new one must be saved.
 - It is read from the store on the first request that needs it (off the main loop, as the store works), then held in memory (wiped when dropped). While the passphrase store is locked, such a request fails with "unlock lattice first" instead of going out without it.
 - =lattice_plugin_manager_set_secret_async()= saves it (=NULL= forgets it); GTK shows a password row ("saved; type a new one to replace it, or apply empty to forget"), the terminal a line typed as dots. The text typed is wiped from the widget at once.
+
+
+** Forge tokens
+
+The three forge plugins (=glab-issue=, =gh-issue=, =fj-issue=) read public projects with no setup. For a private project, give the plugin an access token: Preferences > Plugins > the plugin > *Access token* (GTK, a password row), or the plugin's settings in the terminal (typed as dots). The token is a =secret= setting (since 0.40.8): it is kept in lattice's secret store, the configuration only records =token=saved=, the plugin never sees it, and lattice adds it to the plugin's requests for the host setting only. Change the host and the token is forgotten, so it can never reach the new site; when the secret store is locked a request fails instead of going out without it.
+
+| Plugin | Header lattice adds | Token to create | Scopes it needs |
+|--------+---------------------+-----------------+-----------------|
+| =glab-issue= | =Authorization: Bearer <token>= | a personal, group or project access token | =read_api= |
+| =gh-issue= | =Authorization: Bearer <token>= | a fine-grained personal access token for the repositories (or a classic one) | read-only Issues, Pull requests, Actions (classic: =repo=) |
+| =fj-issue= | =Authorization: token <token>= | an access token (Settings > Applications) on Forgejo or Gitea | =read:issue=, =read:repository= |
+
+Give the token read access only: the plugins never write. When a lookup or a widget fails, the message says what to check: a 401 is "the server refused the access token", a 404 says to check the spelling and that a private project needs a token, a 403 is a token without access to that project, or the server rate limiting. =tests/test-forge-plugins.c= checks each forge's header, that no header goes out without a token, that widgets carry it too, that a changed host never receives it, and the messages.
 
 * Capabilities
 

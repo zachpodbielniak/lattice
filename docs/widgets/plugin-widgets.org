@@ -255,13 +255,13 @@ fn on_widget(ev: Event) -> own ?str {
 
 | Plugin | Widgets | Notes |
 |--------+---------+-------|
-| =glab-issue= | GitLab issues, merge requests, pipelines | a public project (=group/project=); the GitLab host is the plugin's setting |
-| =gh-issue= | GitHub issues, pull requests, workflow runs | a public repository (=owner/repo=) |
-| =fj-issue= | Forgejo issues, pull requests | a public repository on your Forgejo or Gitea |
+| =glab-issue= | GitLab issues, merge requests, pipelines | a project (=group/project=); the GitLab host is the plugin's setting, a private project also needs its access token |
+| =gh-issue= | GitHub issues, pull requests, workflow runs | a repository (=owner/repo=); private: an access token |
+| =fj-issue= | Forgejo issues, pull requests | a repository on your Forgejo or Gitea; private: an access token |
 | =reminder= | Upcoming reminders | live: pushed whenever a reminder is added or fires |
 | =feed= | Feed headlines | an RSS or Atom feed on one of the plugin's four sites (=site_1= .. =site_4=, as =https://host=); a click opens the item after asking |
 
-The forge widgets read *public* projects only: a private project needs a token, a token is a secret, and lattice keeps no secrets in its settings (the configuration file). A feed's site must be one of the plugin's sites because the =network= permission reaches only approved sites; changing a site asks for approval again.
+The forge widgets read public projects with no setup; a private one needs the plugin's access token, a =secret= setting kept in the secret store and sent by lattice to the plugin's host only (see [[file:../plugins/index.org::*Forge tokens][Forge tokens]]). A feed's site must be one of the plugin's sites because the =network= permission reaches only approved sites; changing a site asks for approval again.
 
 * Tests
 

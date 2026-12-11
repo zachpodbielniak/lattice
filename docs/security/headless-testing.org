@@ -20,17 +20,37 @@ tools/lattice-headless.sh env LATTICE_SCREENSHOT=/tmp/a.png build/release/lattic
 tools/lattice-headless.sh --size 1440x900 build/release/lattice --backend gtk
 #+end_src
 
-The default virtual monitor is 1280x800. The command's exit status is returned. Exit status 77 (the conventional "skipped" code) means =mutter= or =dbus-run-session= is not installed (Fedora packages: =mutter=, =dbus-daemon=). The whole run is bounded by a 120-second timeout (=timeout --kill-after=5 120=).
+The default virtual monitor is 1280x800. The command's exit status is returned. Exit status 77 (the conventional "skipped" code) means no suitable =xvfb-run=, or no =mutter= or =dbus-run-session= (Fedora packages: =mutter=, =dbus-daemon=). The whole run is bounded by a 120-second timeout (=timeout --kill-after=5 120=).
+
+* It runs through xvfb-run
+
+Since 0.40.8 =tools/lattice-headless.sh= does not start a display itself: it hands the command to =xvfb-run=, the headless-mutter stand-in for the classic Xvfb script from the maintainer's dotfiles (=~/bin/scripts/xvfb-run=). One script then keeps every project's GUI runs away from the live desktop the same way, and it is safe to run many times in parallel (several agent sessions at once).
+
+Which =xvfb-run= is used, first match wins:
+
+1. =$LATTICE_XVFB_RUN=, a path;
+2. =xvfb-run= on =PATH= (on the maintainer's machines, the dotfiles one);
+3. =tools/xvfb-run=, a copy of the same script kept in the tree for CI and other machines.
+
+Each candidate must answer =--help= with "headless mutter"; Debian's Xvfb-based =xvfb-run= is skipped (it has no =--size=, no private runtime directory and no service-less bus). Update =tools/xvfb-run= from the dotfiles when the script changes there.
+
+Why it matters: a session bus that still has its service directories can D-Bus-activate =xdg-document-portal=. Started that way, the portal lazily unmounts the real =/run/user/<uid>/doc= FUSE mount, and every flatpak and every desktop-portal file chooser in the developer's session breaks until they log out. =xvfb-run= makes that impossible; nothing in lattice may start =dbus-run-session=, =dbus-daemon= or =mutter= on its own.
 
 * What it does
 
-1. *Private runtime directory.* =mktemp -d= under =$TMPDIR= (or =/tmp=), =chmod 0700=. It becomes the child's =XDG_RUNTIME_DIR=, so every socket the run creates lives there and nothing lands in the real =/run/user/<uid>=.
-2. *Service-less session bus.* A bus configuration is written into the runtime dir: a =session= bus listening only inside that directory, with *no service directories*. Nothing can be D-Bus-activated on it: no portals, no gvfs, no dconf service, no accessibility bus, so no helper process is started on the developer's behalf.
-3. *Clean environment for the child only.* =env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS -u XDG_SESSION_TYPE -u GNOME_SETUP_DISPLAY= strips every way back into the real session, and =XDG_RUNTIME_DIR= is set to the private directory. These changes apply to the child process tree only.
-4. *Throwaway bus.* =dbus-run-session --config-file=<private config>= starts the private bus and tears it down when the command ends.
-5. *Headless compositor.* =mutter --headless --no-x11 --wayland-display=lattice-headless-<pid> --virtual-monitor <size>=: a virtual monitor with no physical output and no Xwayland, on a private Wayland socket inside the runtime dir.
-6. *The command*, run by mutter with =WAYLAND_DISPLAY= pointing at the private socket and GTK told to stay local: =GDK_BACKEND=wayland=, =GTK_A11Y=none=, =NO_AT_BRIDGE=1=, =GDK_DEBUG=no-portals=, =GTK_USE_PORTAL=0=, =GIO_USE_VFS=local=, =GSETTINGS_BACKEND=memory= (no dconf writes, no settings read from the user's database).
-7. *Cleanup* (an =EXIT= trap): anything mounted under the runtime dir (a FUSE document portal, should one ever start) is unmounted with =fusermount3 -u= / =fusermount -u=, then the directory is removed.
+What =xvfb-run= provides:
+
+1. *Private runtime directory.* =mktemp -d= under =$TMPDIR= (or =/tmp= when =$TMPDIR= is too deep for a Unix socket path), =chmod 0700=. It becomes the child's =XDG_RUNTIME_DIR=, so every socket the run creates lives there and nothing lands in the real =/run/user/<uid>=.
+2. *Service-less session bus.* =dbus-run-session= with a configuration written into that directory: a =session= bus listening only there, with *no service directories*. Nothing can be D-Bus-activated on it: no portals, no gvfs, no dconf service, no accessibility bus.
+3. *Clean environment for the child only.* =DISPLAY=, =WAYLAND_DISPLAY=, =DBUS_SESSION_BUS_ADDRESS=, =XDG_SESSION_TYPE= and =GNOME_SETUP_DISPLAY= are removed and =XDG_RUNTIME_DIR= is set to the private directory, for the child process tree only.
+4. *Headless compositor.* =mutter --headless --wayland --no-x11 --virtual-monitor <size>= on a private Wayland socket; the command starts only once the socket exists.
+5. *The command*, with =WAYLAND_DISPLAY= set to the socket's absolute path and GTK told to stay local: =GDK_BACKEND=wayland=, =GTK_A11Y=none=, =NO_AT_BRIDGE=1=, =GDK_DEBUG=no-portals=, =GTK_USE_PORTAL=0=, =GIO_USE_VFS=local=, =GSETTINGS_BACKEND=memory=.
+6. *Cleanup* (an =EXIT= trap): anything mounted under the runtime directory is unmounted with =fusermount3 -u= / =fusermount -u=, then the directory is removed.
+
+What =lattice-headless.sh= adds:
+
+- The developer's tiling session must not change what lattice draws (window buttons follow =ui.window_buttons= =auto=): =GOWL_SOCKET=, =SWAYSOCK=, =HYPRLAND_INSTANCE_SIGNATURE=, =NIRI_SOCKET= and =I3SOCK= are removed and the desktop is named GNOME (=XDG_CURRENT_DESKTOP=, =XDG_SESSION_DESKTOP=, =DESKTOP_SESSION=). A run that wants a tiling session passes the variable with its command.
+- The 120-second bound.
 
 * What it deliberately never does
 

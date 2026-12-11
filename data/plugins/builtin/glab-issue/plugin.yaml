@@ -3,8 +3,9 @@
 # Copyright (C) 2026 Zach Podbielniak
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Widgets: the widgets: list below (dashboard and room sidebar), for public
-# projects only (a token would be a secret, and settings hold none).
+# Widgets: the widgets: list below (dashboard and room sidebar).  Public
+# projects work without a token; a private one needs the access token
+# setting, kept in the secret store and sent only to the host.
 #
 # Shows plugin settings: the GitLab host is yours to fill in (gitlab.com
 # or your own instance), and it is the only site the plugin may reach.
@@ -12,7 +13,7 @@
 # you to approve the new site before the plugin can use it.
 id: "glab-issue"
 name: "GitLab issue"
-version: "1.0.0"
+version: "1.1.0"
 description: "/glab group/project#12 looks the issue up on your GitLab and shows it."
 runtime: "lua"
 entry: "main.lua"
@@ -32,6 +33,11 @@ settings:
     description: "The GitLab the issues live on, as https://host (https://gitlab.com, or your own)."
     placeholder: "https://gitlab.com"
     origin: true
+  - key: "token"
+    type: "secret"
+    label: "Access token"
+    description: "A GitLab personal or project access token with the read_api scope, for private projects. Kept in lattice's secret store and sent only to the host above; the plugin never sees it. Empty: public projects only."
+    for: "host"
   - key: "detail"
     type: "choice"
     label: "Show"
@@ -46,7 +52,7 @@ settings:
 widgets:
   - id: "issues"
     name: "GitLab issues"
-    description: "The newest issues of a public GitLab project."
+    description: "The newest issues of a GitLab project."
     icon: "emblem-important-symbolic"
     contexts: ["dashboard", "room"]
     refresh: "300"
@@ -55,7 +61,7 @@ widgets:
       - key: "project"
         type: "text"
         label: "Project"
-        description: "group/project (public projects only)."
+        description: "group/project."
         placeholder: "gitlab-org/gitlab"
       - key: "state"
         type: "choice"
@@ -69,7 +75,7 @@ widgets:
         default: "6"
   - id: "merge_requests"
     name: "GitLab merge requests"
-    description: "The newest merge requests of a public GitLab project."
+    description: "The newest merge requests of a GitLab project."
     icon: "mail-forward-symbolic"
     contexts: ["dashboard", "room"]
     refresh: "300"
@@ -78,7 +84,7 @@ widgets:
       - key: "project"
         type: "text"
         label: "Project"
-        description: "group/project (public projects only)."
+        description: "group/project."
         placeholder: "gitlab-org/gitlab"
       - key: "state"
         type: "choice"
@@ -92,7 +98,7 @@ widgets:
         default: "6"
   - id: "pipelines"
     name: "GitLab pipelines"
-    description: "The latest pipelines of a public GitLab project, with their status."
+    description: "The latest pipelines of a GitLab project, with their status."
     icon: "media-playback-start-symbolic"
     contexts: ["dashboard", "room"]
     refresh: "120"
@@ -101,7 +107,7 @@ widgets:
       - key: "project"
         type: "text"
         label: "Project"
-        description: "group/project (public projects only)."
+        description: "group/project."
         placeholder: "gitlab-org/gitlab"
       - key: "limit"
         type: "int"

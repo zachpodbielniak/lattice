@@ -6,23 +6,26 @@
 #
 # Usage: lattice-headless.sh [--size WxH] <command> [args...]
 #
-# Every GUI test, screenshot or smoke run of lattice goes through this.
-# It must never reach the developer's live session:
+# Every GUI test, screenshot or smoke run of lattice goes through this,
+# and this goes through xvfb-run: the headless-mutter one from Zach's
+# dotfiles (~/bin/scripts/xvfb-run on PATH, or the copy in tools/).  It
+# must never reach the developer's live session:
 #
-#   - the command's environment drops DISPLAY, WAYLAND_DISPLAY and
-#     DBUS_SESSION_BUS_ADDRESS and gets a private XDG_RUNTIME_DIR, so it
-#     cannot connect to the real compositor, X server or session bus;
+#   - the command gets a private XDG_RUNTIME_DIR and loses DISPLAY,
+#     WAYLAND_DISPLAY and DBUS_SESSION_BUS_ADDRESS, so it cannot connect
+#     to the real compositor, X server or session bus;
 #   - the display is a headless mutter (virtual monitor, no output, no
 #     Xwayland) on a private Wayland socket inside that runtime dir;
-#   - dbus-run-session gives it a throwaway session bus, and the command
-#     is told not to use portals, gvfs, dconf or the a11y bus, so nothing
-#     is activated on that bus and no user setting is written;
-#   - nothing is exported to systemd or D-Bus activation environments
-#     (no `systemctl --user import-environment`, no
-#     `dbus-update-activation-environment`): only this process tree sees
-#     the variables.
+#   - the session bus is private and has no service directories, so
+#     nothing can be D-Bus-activated on it: a stray xdg-document-portal
+#     started that way unmounts the real /run/user/<uid>/doc and breaks
+#     every flatpak and desktop portal;
+#   - GTK is told not to use portals, gvfs, dconf or the a11y bus;
+#   - nothing is exported to systemd or D-Bus activation environments.
 #
-# The command's exit status is returned.  The runtime dir is removed.
+# The command's exit status is returned; 77 (skipped) when no suitable
+# xvfb-run, mutter or dbus-run-session is installed.  $LATTICE_XVFB_RUN
+# names another xvfb-run of the same kind.
 #
 # Examples:
 #   tools/lattice-headless.sh env LATTICE_SCREENSHOT=/tmp/a.png build/release/lattice
@@ -36,23 +39,31 @@ usage () {
 	exit 1
 }
 
-# cleanup:
-# Unmounts anything a service mounted under the private runtime dir (a
-# FUSE document portal, should one ever start), then removes the dir.
-cleanup () {
-	if [[ -n "${LATTICE_HEADLESS_RUNTIME:-}" && -d "${LATTICE_HEADLESS_RUNTIME}" ]]
-	then
-		local mnt
-		while read -r mnt
-		do
-			fusermount3 -u "${mnt}" 2>/dev/null || fusermount -u "${mnt}" 2>/dev/null || true
-		done < <(awk -v p="${LATTICE_HEADLESS_RUNTIME}/" 'index($2, p) == 1 { print $2 }' /proc/self/mounts)
-		rm -rf "${LATTICE_HEADLESS_RUNTIME}" 2>/dev/null || true
-	fi
+# find_xvfb_run:
+# Prints the xvfb-run to use: $LATTICE_XVFB_RUN, else the one on PATH,
+# else the copy in tools/.  Only the headless-mutter xvfb-run (the one
+# from Zach's dotfiles, vendored as tools/xvfb-run) is accepted: Debian's
+# Xvfb-based script takes no --size and gives no private runtime dir.
+find_xvfb_run () {
+	local candidate
+	local here
+
+	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	for candidate in "${LATTICE_XVFB_RUN:-}" "$(command -v xvfb-run 2>/dev/null || true)" "${here}/xvfb-run"
+	do
+		if [[ -n "${candidate}" && -x "${candidate}" ]] &&
+			"${candidate}" --help 2>/dev/null | grep -q 'headless mutter'
+		then
+			printf '%s\n' "${candidate}"
+			return 0
+		fi
+	done
+	return 1
 }
 
 main () {
 	local size="1280x800"
+	local xvfb
 
 	if [[ $# -ge 2 && "${1}" == "--size" ]]
 	then
@@ -63,56 +74,31 @@ main () {
 	then
 		usage
 	fi
+	if ! xvfb="$(find_xvfb_run)"
+	then
+		echo "lattice-headless: no headless-mutter xvfb-run found (tools/xvfb-run is missing?)" >&2
+		exit 77
+	fi
 	if ! command -v mutter >/dev/null 2>&1 || ! command -v dbus-run-session >/dev/null 2>&1
 	then
 		echo "lattice-headless: needs mutter and dbus-run-session (Fedora: mutter dbus-daemon)" >&2
 		exit 77
 	fi
 
-	# Global, not local: the EXIT trap runs after main() has returned.
-	LATTICE_HEADLESS_RUNTIME="$(mktemp -d "${TMPDIR:-/tmp}/lattice-headless.XXXXXX")"
-	chmod 0700 "${LATTICE_HEADLESS_RUNTIME}"
-	trap cleanup EXIT
-
-	local socket="lattice-headless-$$"
-	local status=0
-	local bus_config="${LATTICE_HEADLESS_RUNTIME}/session.conf"
-
-	# A session bus with no service directories: nothing (portals, gvfs,
-	# the a11y bus) can be activated on it, so no helper process is ever
-	# started on the developer's behalf.
-	cat > "${bus_config}" <<-EOF
-		<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
-		 "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-		<busconfig>
-		  <type>session</type>
-		  <listen>unix:dir=${LATTICE_HEADLESS_RUNTIME}</listen>
-		  <policy context="default">
-		    <allow send_destination="*" eavesdrop="true"/>
-		    <allow eavesdrop="true"/>
-		    <allow own="*"/>
-		  </policy>
-		</busconfig>
-	EOF
-
-	# The headless display is mutter, a floating window manager: the
-	# developer's own session (a tiling compositor's socket, its desktop
+	# xvfb-run gives the command a private XDG_RUNTIME_DIR, a session bus
+	# with no service directories (no portal, gvfs or dconf can start, so
+	# the real /run/user/<uid>/doc mount is never touched), a headless
+	# mutter and a GTK told to stay local.  Here only lattice's own
+	# additions: the headless display is mutter, a floating window
+	# manager, so the developer's tiling session (its socket, its desktop
 	# names) must not leak in and change what lattice draws (window
-	# buttons, ui.window_buttons auto).  A run that wants a tiling session
-	# passes GOWL_SOCKET or the like with its command.
-	env -u DISPLAY -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
-		-u XDG_SESSION_TYPE -u GNOME_SETUP_DISPLAY \
-		-u GOWL_SOCKET -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u I3SOCK \
+	# buttons, ui.window_buttons auto); a run that wants a tiling session
+	# passes GOWL_SOCKET or the like with its command.  The whole run is
+	# bounded.
+	exec env -u GOWL_SOCKET -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u I3SOCK \
 		XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome DESKTOP_SESSION=gnome \
-		XDG_RUNTIME_DIR="${LATTICE_HEADLESS_RUNTIME}" \
 		timeout --kill-after=5 120 \
-		dbus-run-session --config-file="${bus_config}" -- \
-		mutter --headless --no-x11 --wayland-display="${socket}" --virtual-monitor "${size}" -- \
-		env WAYLAND_DISPLAY="${socket}" GDK_BACKEND=wayland GTK_A11Y=none NO_AT_BRIDGE=1 \
-			GDK_DEBUG=no-portals GTK_USE_PORTAL=0 GIO_USE_VFS=local GSETTINGS_BACKEND=memory \
-			"$@" \
-		|| status=$?
-	return "${status}"
+		"${xvfb}" --size "${size}" -- "$@"
 }
 
 main "$@"

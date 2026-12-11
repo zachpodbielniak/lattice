@@ -216,7 +216,7 @@ Library side done; the frontend presentations remain.
 - [X] The terminal: the room info column, the dashboard, the widget overlay, =make tui-smoke= runs.
 - [X] VENTURE widgets: any dashboard card or report, and approvals, agenda, receivables, open invoices, pipeline, tickets, factory, alert hits, inbox, records and one record (=docs/plugins/venture.org=).
 - [ ] The web frontend.
-- [ ] Private forge projects (tokens through the secret store).
+- [X] Private forge projects (tokens through the secret store): an access token per forge plugin, sent by lattice to its host only (0.40.8).
 
 * TODO Later
 

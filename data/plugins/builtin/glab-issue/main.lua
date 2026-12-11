@@ -37,11 +37,25 @@ function on_command(ev)
 	return "Looking up " .. asked[id] .. " ..."
 end
 
+-- what an HTTP status means for the reader: the token, the spelling
+local function http_hint(status)
+	if status == "401" then
+		return "the server refused the access token (check it in the plugin's settings)"
+	elseif status == "403" then
+		return "forbidden: the token cannot read this project, or the server is rate limiting"
+	elseif status == "404" then
+		return "not found: check the spelling; a private project needs an access token in the plugin's settings"
+	elseif status == "0" then
+		return "no answer from the server"
+	end
+	return "HTTP " .. status .. " from the server"
+end
+
 local function command_response(ev)
 	local which = asked[ev.name] or "issue"
 	asked[ev.name] = nil
 	if ev.args ~= "200" then
-		lattice.notify(which, "not found (HTTP " .. ev.args .. ")")
+		lattice.notify(which, http_hint(ev.args))
 		return
 	end
 	local title = string.match(ev.body, '"title":"(.-)","') or "?"
@@ -68,12 +82,13 @@ end
 -- ── widgets ─────────────────────────────────────────────────────────────
 --
 -- The widgets (turn the plugin on and allow "widgets" and "network"):
--- open issues, merge requests and pipelines of one public project.  on_widget(ev) is called to draw one:
+-- open issues, merge requests and pipelines of one project.  on_widget(ev) is called to draw one:
 -- ev.name = the widget ("issues", ...), ev.args = the placed widget's id,
 -- ev.config = its settings.  It asks the API and returns nothing; the
 -- answer arrives in on_http_response, which sends the widget its data with
--- lattice.widget_update(instance, data).  Only public projects work: a
--- token would be a secret, and lattice keeps no secrets in its settings.
+-- lattice.widget_update(instance, data).  A private project
+-- needs the access token setting: lattice adds it to requests for the host
+-- itself (from its secret store); the plugin never sees it.
 
 local widget_asks = {}
 
@@ -145,7 +160,7 @@ end
 local function widget_answer(ask, ev)
 	if ev.args ~= "200" then
 		lattice.widget_update(ask.instance, widget_text("error",
-			"HTTP " .. ev.args .. " from the server (is the project public and spelled right?)"))
+			http_hint(ev.args)))
 		return
 	end
 	local answer = lattice.json_decode(ev.body)

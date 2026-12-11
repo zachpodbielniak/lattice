@@ -111,7 +111,7 @@ lattice renders untrusted content from strangers on every sync (message bodies, 
 ### GUI runs never touch the developer's live display
 
 - Every GUI test, screenshot or smoke run goes through `tools/lattice-headless.sh` or `make screenshots`. Never run `build/release/lattice` (or `make run`) on the developer's real display from an agent; `make run` is for the human at the keyboard only.
-- `tools/lattice-headless.sh` starts a headless mutter (virtual monitor, no output, no Xwayland) on a private Wayland socket inside a private `0700` `XDG_RUNTIME_DIR`, under `dbus-run-session` with a service-less private session bus (nothing can be activated on it: no portals, gvfs, dconf or a11y bus). `DISPLAY`, `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS` are stripped for the child only; nothing is exported to systemd (`systemctl --user import-environment`) or D-Bus activation environments (`dbus-update-activation-environment`). The runtime dir is removed on exit. Do not weaken any of this. Details: `docs/security/headless-testing.org`.
+- `tools/lattice-headless.sh` runs the command through `xvfb-run`: the headless-mutter one from the maintainer's dotfiles (`~/bin/scripts/xvfb-run` on `PATH`, else the copy `tools/xvfb-run`; `$LATTICE_XVFB_RUN` names another). It gives a private `0700` `XDG_RUNTIME_DIR`, a headless mutter (no output, no Xwayland) on a private Wayland socket, and a private session bus with **no service directories**, so no portal, gvfs, dconf or a11y service can be activated: a stray `xdg-document-portal` would unmount the real `/run/user/<uid>/doc` and break every flatpak. `DISPLAY`, `WAYLAND_DISPLAY` and `DBUS_SESSION_BUS_ADDRESS` are stripped for the child only; nothing is exported to systemd or D-Bus activation environments. Never start `dbus-run-session`, `dbus-daemon` or `mutter` yourself, and do not weaken any of this. Details: `docs/security/headless-testing.org`.
 
 ### Reporting vulnerabilities
 
@@ -225,7 +225,8 @@ clients/tui/                 LatticeTuiBackend (ncursesw): lattice-tui-{backend,
                              account,overlay,security,export,qr-login,notifications,threads,poll,spaces,stickers,
                              lock,voice,plugins,pushers,moderation,call}.c
 tools/lattice-genconfig.c    renders the schema into data/default-config.yaml and docs/configuration/options.org
-tools/lattice-headless.sh    runs a command on a private headless Wayland display
+tools/lattice-headless.sh    runs a command on a private headless Wayland display (through xvfb-run)
+tools/xvfb-run               copy of the dotfiles' headless-mutter xvfb-run (PATH's one wins)
 tools/lattice-tui-capture.sh runs a terminal program in a private tmux server (-L) and captures the pane
 tools/lattice-gui-smoke.sh   make gui-smoke: lattice-mock-hs + lattice under lattice-headless.sh, password sign-in
 tools/lattice-gui-drive.sh   make gui-drive: the GTK demo driven over AT-SPI (tests/gi/gui-drive.py) under lattice-headless.sh

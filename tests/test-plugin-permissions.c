@@ -844,15 +844,15 @@ test_builtin(void)
 	g_assert_no_error(error);
 	g_assert_cmpstr(out, ==, "Looking up lattice/lattice#7 ...");
 	g_clear_pointer(&out, g_free);
-	g_assert_nonnull(wait_note(notes, "glab-issue|lattice/lattice#7|not found (HTTP 0)", 30));
+	g_assert_nonnull(wait_note(notes, "glab-issue|lattice/lattice#7|no answer from the server", 30));
 	out = run_command(manager, "/gh owner/repo#7", &error);
 	g_assert_cmpstr(out, ==, "Looking up owner/repo#7 ...");
 	g_clear_pointer(&out, g_free);
-	g_assert_nonnull(wait_note(notes, "gh-issue|owner/repo#7|not found (HTTP 0)", 30));
+	g_assert_nonnull(wait_note(notes, "gh-issue|owner/repo#7|no answer from the server", 30));
 	out = run_command(manager, "/fj owner/repo#7", &error);
 	g_assert_cmpstr(out, ==, "Looking up owner/repo#7 ...");
 	g_clear_pointer(&out, g_free);
-	g_assert_nonnull(wait_note(notes, "fj-issue|owner/repo#7|not found (HTTP 0)", 30));
+	g_assert_nonnull(wait_note(notes, "fj-issue|owner/repo#7|no answer from the server", 30));
 	out = run_command(manager, "/fj nonsense", &error);
 	g_assert_cmpstr(out, ==, "Usage: /fj owner/repo#12");
 	g_clear_pointer(&out, g_free);
