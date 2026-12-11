@@ -245,6 +245,7 @@ tests/test-*.c               GTest suites (picked up automatically)
 tests/lattice-test-homeserver.h  the scripted mock homeserver (on matrix-glib's tests/mock-homeserver.c)
 tests/lattice-test-e2ee.h    a multi-device E2EE homeserver on ThServer (ported from matrix-glib's mock-e2ee.c), real /sync,
                              dehydrated devices (MSC3814); test-qr-login.c adds an MSC4108 rendezvous on top
+tests/lattice-test-ai.h      the AI tests' FakeBackend, FakeNotifier and fixture (test-ai-{gating,providers,features,transcribe,run}.c)
 tests/lattice-mock-hs.c      that homeserver as a standalone program on 127.0.0.1 (gui-smoke; not a test)
 tests/integration/           test-synapse.c: the opt-in real-homeserver E2EE test (not in `make tests`)
 tests/fixtures/              sync fixtures for the bridge, spaces and emote tests

@@ -198,6 +198,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *screenshot_window; /* the window to capture instead of the main one, or NULL */
 	gboolean             smoke_failed;
 	gint64               smoke_deadline;
+	gint64               smoke_ready_since; /* screenshot_tick()'s first wait for the call view, 0 before */
+	GSourceFunc          smoke_settle_next;  /* the keys run's step once its search or query is done */
+	gint64               smoke_settle_since; /* when that wait began */
 	gint64               smoke_seen;       /* when the rooms appeared */
 };
 
@@ -1643,6 +1646,11 @@ lattice_gtk_call_report(
 	LatticeGtkBackend *self
 );
 
+gboolean
+lattice_gtk_call_smoke_ready(
+	LatticeGtkBackend *self
+);
+
 void
 lattice_gtk_call_screenshot(
 	LatticeGtkBackend *self,
@@ -1662,6 +1670,11 @@ void
 lattice_gtk_query_open(
 	LatticeGtkBackend *self,
 	const gchar       *query
+);
+
+gboolean
+lattice_gtk_query_running(
+	LatticeGtkBackend *self
 );
 
 G_END_DECLS

@@ -97,6 +97,11 @@ lattice_commands_get_keymap(
 	LatticeCommands *self
 );
 
+gboolean
+lattice_commands_get_searching(
+	LatticeCommands *self
+);
+
 GPtrArray *
 lattice_commands_room_candidates(
 	LatticeCommands *self

@@ -1786,6 +1786,50 @@ lattice_gtk_call_screenshot(
 }
 
 /*
+ * lattice_gtk_call_smoke_ready:
+ * @self: the backend
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_CALL=1, headless): whether the call
+ * view already shows what lattice_gtk_call_report() is checked for, so
+ * the screenshot waits for the demo's frames instead of sampling after a
+ * fixed delay.  With GStreamer built in: picture-in-picture with a picture
+ * (LATTICE_SCREENSHOT_CALL=pip), else the stage drawing the presenter's
+ * screen and at least two tiles playing video.  Without it: the stage (or
+ * picture-in-picture) shown.  Always TRUE outside the call smoke run.
+ *
+ * Returns: TRUE when the report can be taken
+ */
+gboolean
+lattice_gtk_call_smoke_ready(
+	LatticeGtkBackend *self
+){
+	LatticeGtkCallView *view;
+	gboolean media;
+	guint i;
+	guint video;
+
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_CALL"), "1") != 0 || self->chat == NULL)
+		return TRUE;
+	media = lattice_call_is_supported();
+	/* picture-in-picture: only once another room is open */
+	if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_CALL"), "pip") == 0)
+		return self->chat->call_pip != NULL && gtk_widget_get_visible(self->chat->call_pip) &&
+		       (!media || gtk_picture_get_paintable(GTK_PICTURE(self->chat->call_pip_picture)) != NULL);
+	view = self->chat->call_view;
+	if (view == NULL || !gtk_widget_get_visible(view->stage))
+		return FALSE;
+	if (!media)
+		return TRUE;
+	if (gtk_picture_get_paintable(GTK_PICTURE(view->stage_picture)) == NULL)
+		return FALSE;
+	video = 0;
+	for (i = 0; i < view->tiles->len; i++)
+		if (gtk_widget_get_visible(((Tile *)g_ptr_array_index(view->tiles, i))->picture))
+			video++;
+	return video >= 2;
+}
+
+/*
  * lattice_gtk_call_report:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_CALL=1, headless): what the call view

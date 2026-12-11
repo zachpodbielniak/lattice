@@ -72,13 +72,13 @@ Everything still compiles, and the API is the same:
 - The AI page in Preferences is there (the options live in the schema in every build); its model drop-downs say the build has no AI.
 - =nm -D liblattice-1.0.so= shows no =ai_= symbol.
 
-The library's policy, prompts and transcription code are compiled in every build and tested there through a fake backend (=tests/test-ai.c=).
+The library's policy, prompts and transcription code are compiled in every build and tested there through a fake backend (=tests/test-ai-*.c=, sharing =tests/lattice-test-ai.h=).
 
 * Checking it
 
 #+begin_src bash
 make AI=1 -j8 all
-make AI=1 tests                 # test-ai and everything else
+make AI=1 tests                 # the test-ai-* binaries and everything else
 make AI=1 ai-smoke              # against your local Ollama; skips without one
 nm -D build/release/liblattice-1.0.so.0 | grep -c ' ai_'   # 0
 #+end_src
