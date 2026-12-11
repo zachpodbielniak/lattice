@@ -54,6 +54,7 @@
 #include "bridge/lattice-matrix-bridge-private.h"
 #include "bridge/lattice-bridge-threads-private.h"
 #include "bridge/lattice-bridge-polls-private.h"
+#include "bridge/lattice-bridge-games-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
 #include "security/lattice-security-private.h"
@@ -94,6 +95,7 @@ typedef struct
 	GPtrArray            *warnings;        /* LatticeEventData: identity-reset rows */
 	LatticeBridgeThreads *threads;         /* the room's threads (lattice-bridge-threads.c) */
 	LatticeBridgePolls   *polls;           /* polls and live locations (lattice-bridge-polls.c) */
+	LatticeBridgeGames   *games;           /* games (lattice-bridge-games.c) */
 	LatticeCall          *call;            /* the room's call (src/call/) */
 	gulong                call_ongoing_id;
 	gulong                call_ringing_id;
@@ -591,6 +593,8 @@ feed_event(
 		return;
 	/* poll tallies and live-location positions (lattice-bridge-polls.c) */
 	lattice_bridge_polls_feed(rb->polls, event);
+	/* games: start rows and their actions (lattice-bridge-games.c) */
+	lattice_bridge_games_feed(rb->games, event);
 	/* thread replies live in their thread view unless shown inline too */
 	if (thread_reply_hidden(rb, event))
 	{
@@ -2199,6 +2203,7 @@ room_bridge_free(
 	g_clear_pointer(&rb->warnings, g_ptr_array_unref);
 	g_clear_pointer(&rb->threads, lattice_bridge_threads_free);
 	g_clear_pointer(&rb->polls, lattice_bridge_polls_free);
+	g_clear_pointer(&rb->games, lattice_bridge_games_free);
 	if (rb->call != NULL)
 	{
 		g_clear_signal_handler(&rb->call_ongoing_id, rb->call);
@@ -2254,6 +2259,7 @@ add_room(
 	g_hash_table_insert(self->room_bridges, g_strdup(rb->room_id), rb);
 	rb->threads = lattice_bridge_threads_new(self, room);
 	rb->polls = lattice_bridge_polls_new(self->account, room, own_user_id(self));
+	rb->games = lattice_bridge_games_new(self->account, room, own_user_id(self));
 	rb->call = lattice_call_new_internal(rb->room_id, self->config, matrix_room_is_encrypted(room),
 	                                     matrix_room_is_direct(room));
 	rb->call_ongoing_id = g_signal_connect(rb->call, "notify::ongoing", G_CALLBACK(on_call_ongoing), rb);
@@ -2669,6 +2675,8 @@ lattice_matrix_bridge_get_timeline(
 		lattice_bridge_threads_attach_main(rb->threads, rb->timeline);
 		/* poll rows carry their live tallies */
 		lattice_bridge_polls_attach_main(rb->polls, rb->timeline);
+		/* game rows carry their live games */
+		lattice_bridge_games_attach_main(rb->games, rb->timeline);
 		resync(rb);
 	}
 	return rb->timeline;
@@ -2751,6 +2759,54 @@ on_poll_action(
 	return TRUE;
 }
 
+/*
+ * LatticeChatController::game: lattice-bridge-games.c sends it.  The own
+ * user takes the first seat; with nobody named in a direct chat, the
+ * other joined or invited member is invited.
+ */
+static gboolean
+on_game_action(
+	LatticeChatController *controller,
+	LatticeGameKind        kind,
+	GStrv                  invitees,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self;
+	RoomBridge *rb;
+	g_autoptr(GPtrArray) seats = NULL;
+	guint i;
+
+	self = LATTICE_MATRIX_BRIDGE(user_data);
+	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
+	if (rb == NULL)
+		return FALSE;
+	seats = g_ptr_array_new_with_free_func(g_free);
+	g_ptr_array_add(seats, g_strdup(own_user_id(self)));
+	for (i = 0; invitees != NULL && invitees[i] != NULL; i++)
+		g_ptr_array_add(seats, g_strdup(invitees[i]));
+	if (seats->len == 1 && lattice_game_kind_get_min_players(kind) > 1 && matrix_room_is_direct(rb->room))
+	{
+		GListModel *members = matrix_room_get_members(rb->room);
+		guint n = members != NULL ? g_list_model_get_n_items(members) : 0;
+
+		for (i = 0; i < n; i++)
+		{
+			g_autoptr(MatrixRoomMember) m = g_list_model_get_item(members, i);
+			MatrixMembership ms = matrix_room_member_get_membership(m);
+
+			if ((ms == MATRIX_MEMBERSHIP_JOIN || ms == MATRIX_MEMBERSHIP_INVITE)
+			    && g_strcmp0(matrix_room_member_get_user_id(m), own_user_id(self)) != 0)
+			{
+				g_ptr_array_add(seats, g_strdup(matrix_room_member_get_user_id(m)));
+				break;
+			}
+		}
+	}
+	g_ptr_array_add(seats, NULL);
+	lattice_bridge_games_start(rb->games, kind, (const gchar * const *)seats->pdata);
+	return TRUE;
+}
+
 /* LatticeChatController::location: lattice-bridge-polls.c sends it. */
 static gboolean
 on_location_action(
@@ -2824,6 +2880,7 @@ lattice_matrix_bridge_attach_controller(
 	g_signal_connect(controller, "unverified-accepted", G_CALLBACK(on_unverified_accepted), self);
 	g_signal_connect(controller, "poll", G_CALLBACK(on_poll_action), self);
 	g_signal_connect(controller, "location", G_CALLBACK(on_location_action), self);
+	g_signal_connect(controller, "game", G_CALLBACK(on_game_action), self);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
 	if (rb != NULL)
 	{

@@ -43,7 +43,9 @@
  * browser), LATTICE_SCREENSHOT_SCROLL=top the open room's transcript
  * scrolled to its oldest loaded message (the demo's reactions),
  * LATTICE_SCREENSHOT_VIDEO=1 the open room's first video link playing in
- * the chat (with LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo').  Only ever under
+ * the chat (with LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo'); LATTICE_SCREENSHOT_GAME=chess
+ * (or battleship, blackjack, poker) pops out the open room's game of that
+ * kind and captures its window instead.  Only ever under
  * tools/lattice-headless.sh.
  *
  * The window, its shortcuts and the preferences live here; the room list,
@@ -1904,6 +1906,20 @@ screenshot_video(
 	return G_SOURCE_REMOVE;
 }
 
+/* LATTICE_SCREENSHOT_GAME=<kind>: the room's game of that kind, popped out. */
+static gboolean
+screenshot_game(
+	gpointer user_data
+){
+	LatticeGtkBackend *self;
+
+	self = LATTICE_GTK_BACKEND(user_data);
+	self->screenshot_window = lattice_gtk_game_screenshot(self->chat, g_getenv("LATTICE_SCREENSHOT_GAME"));
+	if (self->screenshot_window == NULL)
+		g_printerr("lattice: no %s game in this room to pop out\n", g_getenv("LATTICE_SCREENSHOT_GAME"));
+	return G_SOURCE_REMOVE;
+}
+
 static gboolean
 screenshot_tick(
 	gpointer user_data
@@ -1926,13 +1942,18 @@ screenshot_tick(
 
 		g_print("gui-smoke: at the screenshot, %s\n", state);
 	}
-	w = gtk_widget_get_width(self->window);
-	h = gtk_widget_get_height(self->window);
-	paintable = gtk_widget_paintable_new(self->window);
-	snapshot = gtk_snapshot_new();
-	gdk_paintable_snapshot(paintable, snapshot, w, h);
-	node = gtk_snapshot_free_to_node(snapshot);
-	renderer = gtk_native_get_renderer(GTK_NATIVE(self->window));
+	{
+		/* a popped-out window (LATTICE_SCREENSHOT_GAME), else the main one */
+		GtkWidget *target = self->screenshot_window != NULL ? self->screenshot_window : self->window;
+
+		w = gtk_widget_get_width(target);
+		h = gtk_widget_get_height(target);
+		paintable = gtk_widget_paintable_new(target);
+		snapshot = gtk_snapshot_new();
+		gdk_paintable_snapshot(paintable, snapshot, w, h);
+		node = gtk_snapshot_free_to_node(snapshot);
+		renderer = gtk_native_get_renderer(GTK_NATIVE(target));
+	}
 	g_object_unref(paintable);
 
 	/* nothing drawn yet (a frame still pending, e.g. a call whose media
@@ -2444,6 +2465,8 @@ on_activate(
 			g_timeout_add(100, screenshot_video, self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SCROLL"), "top") == 0)
 			g_timeout_add(700, screenshot_scroll_top, self);
+		else if (g_getenv("LATTICE_SCREENSHOT_GAME") != NULL)
+			g_timeout_add(700, screenshot_game, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_SEND"), "1") == 0)
 			smoke_send(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_ROOMS"), "1") == 0)

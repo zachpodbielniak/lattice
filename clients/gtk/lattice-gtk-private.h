@@ -195,6 +195,7 @@ struct _LatticeGtkBackend
 	/* make gui-smoke (headless only) */
 	gboolean             smoke;
 	guint                screenshot_tries;  /* screenshot_tick() retries while nothing is drawn */
+	GtkWidget           *screenshot_window; /* the window to capture instead of the main one, or NULL */
 	gboolean             smoke_failed;
 	gint64               smoke_deadline;
 	gint64               smoke_seen;       /* when the rooms appeared */
@@ -830,6 +831,24 @@ lattice_gtk_chat_open_thread(
 	LatticeGtkChat *chat,
 	const gchar    *room_id,
 	const gchar    *root_id
+);
+
+/* lattice-gtk-game.c */
+GtkWidget *
+lattice_gtk_game_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_game_dialog(
+	LatticeGtkChat *chat
+);
+
+GtkWidget *
+lattice_gtk_game_screenshot(
+	LatticeGtkChat *chat,
+	const gchar    *kind
 );
 
 /* lattice-gtk-poll.c */

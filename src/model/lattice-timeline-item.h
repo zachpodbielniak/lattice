@@ -16,6 +16,7 @@
 #include "render/lattice-rich-text.h"
 #include "model/lattice-thread.h"
 #include "model/lattice-poll.h"
+#include "game/lattice-game.h"
 #include "render/lattice-location.h"
 
 G_BEGIN_DECLS
@@ -245,6 +246,11 @@ lattice_timeline_item_get_location(
 
 LatticePoll *
 lattice_timeline_item_get_poll(
+	LatticeTimelineItem *self
+);
+
+LatticeGame *
+lattice_timeline_item_get_game(
 	LatticeTimelineItem *self
 );
 

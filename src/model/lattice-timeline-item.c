@@ -223,6 +223,7 @@ struct _LatticeTimelineItem
 	guint16                 *waveform;         /* voice: 0..1024 each */
 	guint                    n_waveform;
 	LatticePoll             *poll;             /* POLL rows, set by the model */
+	LatticeGame             *game;             /* GAME rows, set by the model */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeTimelineItem, lattice_timeline_item, G_TYPE_OBJECT)
@@ -263,6 +264,7 @@ enum
 	PROP_VERIFICATION_DETAIL,
 	PROP_THREAD,
 	PROP_POLL,
+	PROP_GAME,
 	N_PROPS
 };
 
@@ -300,6 +302,7 @@ lattice_timeline_item_finalize(
 	g_clear_object(&self->url_preview);
 	g_free(self->waveform);
 	g_clear_object(&self->poll);
+	g_clear_object(&self->game);
 	G_OBJECT_CLASS(lattice_timeline_item_parent_class)->finalize(object);
 }
 
@@ -374,6 +377,9 @@ lattice_timeline_item_get_property(
 		break;
 	case PROP_POLL:
 		g_value_set_object(value, self->poll);
+		break;
+	case PROP_GAME:
+		g_value_set_object(value, self->game);
 		break;
 	case PROP_REACTIONS:
 		g_value_set_object(value, self->reactions);
@@ -640,6 +646,14 @@ lattice_timeline_item_class_init(
 	 * it changes (a vote, the end), so a row bound to the item redraws.
 	 */
 	props[PROP_POLL] = g_param_spec_object("poll", NULL, NULL, LATTICE_TYPE_POLL, RO);
+	/**
+	 * LatticeTimelineItem:game:
+	 *
+	 * The game a game start event carries (lattice-game.h), or %NULL.
+	 * Notified when it is attached and whenever it changes (a move, a
+	 * card), so a row bound to the item redraws.
+	 */
+	props[PROP_GAME] = g_param_spec_object("game", NULL, NULL, LATTICE_TYPE_GAME, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -1772,6 +1786,46 @@ lattice_timeline_item_poll_changed(
 ){
 	g_return_if_fail(LATTICE_IS_TIMELINE_ITEM(self));
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_POLL]);
+}
+
+/**
+ * lattice_timeline_item_get_game:
+ * @self: a #LatticeTimelineItem
+ *
+ * The live game of a GAME row: whose move, the board, the cards.  %NULL
+ * until its source has built it, or when the start event could not be
+ * read (an unknown game, a newer protocol: the body says so).
+ *
+ * Returns: (transfer none) (nullable): the game
+ */
+LatticeGame *
+lattice_timeline_item_get_game(
+	LatticeTimelineItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_ITEM(self), NULL);
+	return self->game;
+}
+
+/* The model's mutator: the game a GAME row shows. */
+gboolean
+lattice_timeline_item_set_game(
+	LatticeTimelineItem *self,
+	LatticeGame         *game
+){
+	if (self->game == game)
+		return FALSE;
+	g_set_object(&self->game, game);
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_GAME]);
+	return TRUE;
+}
+
+/* The item's game changed in place: rows bound to it redraw. */
+void
+lattice_timeline_item_game_changed(
+	LatticeTimelineItem *self
+){
+	g_return_if_fail(LATTICE_IS_TIMELINE_ITEM(self));
+	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_GAME]);
 }
 
 /**

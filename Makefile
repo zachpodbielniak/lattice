@@ -79,6 +79,13 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
 	src/model/lattice-poll.c \
+	src/game/lattice-chess.c \
+	src/game/lattice-cards.c \
+	src/game/lattice-game.c \
+	src/game/lattice-game-chess.c \
+	src/game/lattice-game-battleship.c \
+	src/game/lattice-game-deck.c \
+	src/game/lattice-game-cards.c \
 	src/model/lattice-thread.c \
 	src/model/lattice-demo-threads.c \
 	src/model/lattice-chat-controller.c \
@@ -86,6 +93,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-source.c \
 	src/model/lattice-pinned-messages.c \
 	src/model/lattice-demo-polls.c \
+	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
 	src/media/lattice-voice.c \
 	src/media/lattice-video.c \
@@ -138,6 +146,7 @@ LIB_SOURCES = \
 	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
+	src/bridge/lattice-bridge-games.c \
 	src/bridge/lattice-event-convert.c \
 	src/bridge/lattice-matrix-bridge.c \
 	src/call/lattice-call-device.c \
@@ -192,6 +201,9 @@ PUBLIC_HEADERS = \
 	src/model/lattice-follow.h \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
+	src/game/lattice-chess.h \
+	src/game/lattice-cards.h \
+	src/game/lattice-game.h \
 	src/model/lattice-thread.h \
 	src/model/lattice-url-preview.h \
 	src/model/lattice-timeline-item.h \
@@ -580,6 +592,15 @@ screenshots: $(BIN_TARGET)
 	@rm -f $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_LOGIN=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-login.png $(BIN_TARGET)
+	tools/lattice-headless.sh --size 1280x1000 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x1000 \
+		LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=7000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-game-room.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1280x1000 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x1000 \
+		LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' LATTICE_SCREENSHOT_GAME=chess LATTICE_SCREENSHOT_WAIT_MS=4000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-game-chess.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1280x1000 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x1000 \
+		LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' LATTICE_SCREENSHOT_GAME=battleship LATTICE_SCREENSHOT_WAIT_MS=7000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-game-battleship.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x860 LATTICE_SCREENSHOT_ROOM_SETTINGS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-settings.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_DASHBOARD=1 \

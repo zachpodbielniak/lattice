@@ -275,6 +275,10 @@ Pinning needs the power to (=lattice_room_can(LATTICE_ROOM_PERMISSION_PIN)=); wi
 
 A POLL row shows the question after 📊, then one numbered line per answer: the own vote as =(•)= (or =[x]= when several answers count), a bar (=lattice_poll_format_bar()=) while results are visible, and the library's label; then the summary and the commands that apply (=/vote N=, =/endpoll=). A LOCATION row shows the description after 📍, the coordinates and the OpenStreetMap link as text (the terminal never loads a map). When nobody is typing, the line above the composer shows the room's running live shares ("📍 Alice Chen · On my way · updated 3 min ago · 32 min left", with =/location stop= for our own). Commands, all run by liblattice: =/poll [--undisclosed] [--multi N] Question? | A | B=, =/vote N=, =/endpoll=, =/location LAT,LON [description]=, =/location live MINUTES [description]=, =/location update LAT,LON=, =/location stop=. Capture: [[file:../screenshots/tui-poll.txt][tui-poll.txt]].
 
+* Games
+
+A GAME row shows the game and its players after 🎮, then the library's status line (=lattice_game_dup_status_text()=), bold when it is this client's move. Games are played in the GTK frontend ([[file:../games/index.org][games]]); =/game KIND [@user ...]= starts one from the terminal too.
+
 * Notification rules
 
 =N= (Alt+N in the emacs keymap) opens the notification rules overlay over =lattice_app_get_notification_settings()=: one =[x]= / =[ ]= line per =LatticeNotificationToggle= (label and description from the library), the open room's level (Enter cycles default, all messages, mentions and keywords, mute), the keywords (=d= removes the selected one) and "Add a keyword" (Enter types one; the library checks it before anything is sent). Enter or Space toggles a switch. The status line says when an edit was refused; the overlay redraws on =LatticeNotificationSettings::changed=, so it shows the server's rules. =/notify all|mentions|mute|default= in the composer sets the open room's level as well. Capture: [[file:../screenshots/tui-notifications.txt][tui-notifications.txt]].

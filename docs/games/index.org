@@ -1,0 +1,157 @@
+#+title: Games
+#+description: Chess, Battleship, blackjack and Texas hold'em played over Matrix events: the protocol, the rules engines, the mental-poker deck, the frontends, security and tests
+#+authors: Zach Podbielniak
+#+created: 2026-12-10
+
+* Overview
+
+lattice plays four games in any room, between lattice clients: chess, Battleship, blackjack and no-limit Texas hold'em. A game is ordinary room events, so it is end-to-end encrypted in an encrypted room like every message, it survives restarts of the homeserver, and it needs no game server: the homeserver relays events it does not understand, and every client is its own referee. Each client replays the game's events through the same rules engine and reaches the same state.
+
+The two games with hidden information use cryptography so nobody has to trust the other side. Battleship boards are hidden behind salted commitments and checked at the end. The card games deal from a mental-poker deck: every player encrypts and shuffles the deck in turn, so no one knows the order, and a card is read only when the other players hand over its keys; after each hand every key is shown and every client re-checks the deal. The primitives come from matrix-glib (=matrix-game-crypto.h=, see matrix-glib's =docs/games/index.org=); the protocols are lattice's (=src/game/=).
+
+Chips are play money. Nothing here is gambling, and lattice never connects a game to anything of value.
+
+| Game | Seats | Hidden information | Engine |
+|------+-------+--------------------+--------|
+| Chess | 2 (the inviter plays white) | none | =lattice-game-chess.c= over =LatticeChessPosition= (=lattice-chess.c=) |
+| Battleship | 2 (the inviter fires first) | the boards: salted commitments, revealed and checked at the end | =lattice-game-battleship.c= |
+| Blackjack | 1 to 6, against a dealer that plays by fixed rules | the deck order, the dealer's face-down card | =lattice-game-cards.c= over =lattice-game-deck.c= |
+| Texas hold'em | 2 to 6, no limit, blinds 10/20 | the deck order, every hole card | =lattice-game-cards.c= over =lattice-game-deck.c= |
+
+* The protocol
+
+** Events
+
+| Event type | What | Row |
+|------------+------+-----|
+| =org.lattice.game.start= | one game: =game= (=chess=, =battleship=, =blackjack=, =poker=), =version= (1), =players= (user ids in seat order; the sender is seat 0), a fallback =body= | a =GAME= row (=LATTICE_TIMELINE_ITEM_KIND_GAME=), titled with the game and the players' room names |
+| =org.lattice.game.action= | one action: =action= (the verb), its fields, an =m.reference= relation to the start event, a fallback =body= ("1. e4", "Fired at B4.") | none (with =ui.show_hidden_events=: "[game move]") |
+
+The =m.reference= relation is kept in the clear on encrypted events (matrix-glib's send queue, as the spec asks), so the bridge finds an action's game before or without decrypting it; the action's content is read after decryption. Clients without games see the start event's body, if they show unknown events at all.
+
+A start event names a game and a protocol version this build plays, or it is not a game: the row says "Started a game this version of lattice cannot play" and nothing else happens. A newer =version= is refused the same way (=LATTICE_ERROR_NOT_SUPPORTED=).
+
+** Ordering and the replay
+
+=LatticeGame= (=lattice-game.c=) keeps a game's actions ordered by =(origin_server_ts, event id)= and replays them through the game's engine from the start event. That order is in the events themselves, so every client derives the same one, whenever it decrypted or paginated each event. An action that sorts before ones already applied (back-pagination, a late decryption, the /relations history) replays the game from the start; one that sorts last is applied on top.
+
+An action is valid or not in the state it lands in; there is no sequence number. Only the side to move may move; a shot needs a free turn; a key is accepted once; a bet once per hand. Two clients that act at once are ordered by their timestamps: the loser's action no longer fits and is ignored. Anything malformed (wrong types, unknown verbs, strangers, oversized content) is ignored, never fatal; content over =LATTICE_GAME_MAX_CONTENT= (64 KiB) is not even parsed, and a game takes at most =LATTICE_GAME_MAX_ACTIONS= actions.
+
+Core actions, before any engine:
+
+| Action | From | Effect |
+|--------+------+--------|
+| =join= | an invited seat, before the start | the game starts once every seat joined (seat 0 joined by starting it; a one-seat blackjack table starts at once) |
+| =decline= | an invited seat, before the start | the game is cancelled |
+| =resign= | a seat, while it runs | chess and Battleship: the other side wins; cards: the player leaves the table (a hand under way is void) |
+
+** Duties
+
+Some actions are not the user's decisions but what this client owes the game: answering a shot at its board, revealing its board at the end, shuffling and locking the deck, releasing card keys, showing every key after a hand. =LatticeGame= runs the engine's duties after each replay (from an idle) and sends them by itself. A duty is claimed once per state (=lattice_game_claim_duty_internal()=), so it is sent once, and again only if the state moved on and its earlier send no longer fits.
+
+** Automatic steps and computations
+
+The card games need values that take work to derive: a face-up card is opened by removing every player's SRA layer, an audit re-encrypts a whole deck. That work runs on worker threads (=lattice_game_compute_internal()=, =g_task_run_in_thread()=), never on the main loop, and its results are cached under a digest of their inputs.
+
+Steps that follow from the state alone (a player at 21 or bust, the next seat, the dealer's draws, the next street, the showdown) run in the engine's =settle()=, before every action and after the last one. When =settle()= needs a value still being computed, the replay pauses on the next action (=LATTICE_GAME_APPLY_WAIT=) and resumes when the value arrives. So every client judges every action in the same state, however fast its own computations ran.
+
+** Sending
+
+=LatticeGame::send= hands an action's content (JSON text) to whoever made the game: the sync bridge sends it with =matrix_room_send_event()= (=lattice-bridge-games.c=), the demo plays the server, tests deliver it themselves. An action counts once it comes back in the timeline; until then the board does not change. Errors leave as one plain line on the account (=LatticeAccount::action-failed=).
+
+* The games
+
+** Chess
+
+=LatticeChessPosition= is a complete rules engine: legal moves (castling through and out of check refused, en passant, the four promotions), check, checkmate, stalemate, FEN in and out, and SAN for display. Draws are applied automatically: insufficient material (bare kings, a single minor piece, bishops all on one colour), threefold repetition (positions compared by FEN placement, side, castling rights and an en-passant square only when a capture is possible), and fifty moves without a capture or a pawn move. Move generation is checked by perft against the published counts (start position to depth 3, "Kiwipete" to depth 2, "position 3" to depth 3, "position 4" to depth 2).
+
+| Action | Fields | Valid when |
+|--------+--------+------------|
+| =move= | =move=: UCI ("e2e4", "e7e8q") | the sender is the side to move and the move is legal |
+
+** Battleship
+
+A 10x10 board per player (cells =row * 10 + column=, shown "A1" to "J10") and a fleet of five ships: carrier 5, battleship 4, cruiser 3, submarine 3, destroyer 2. A layout is "bow,dir" per ship in that order, joined by ";", with the bow the top or left cell and dir =h= or =v=: =0,h;20,h;40,v;45,h;90,h=. Ships may touch, not overlap.
+
+| Action | Fields | Valid when |
+|--------+--------+------------|
+| =commit= | =commitment=: =matrix_game_commit()= of the layout | once per player, before play; play starts when both committed |
+| =fire= | =cell= | the shooter's turn, no shot in flight, a cell not shot before |
+| =answer= (a duty) | =cell=, =result= (=miss=, =hit=, =sunk=), and for =sunk= the =ship= and its =cells= | from the player shot at, for the shot in flight; a sunk ship's cells must be a straight run of its length, all hit before or now |
+| =reveal= (a duty) | =layout=, =nonce= | after the end, once per player |
+
+Turns alternate after every answer. The fifth sunk ship ends the game. Each reveal is checked: the layout must open the commitment, every =miss= must be water, every =hit= a ship, every sunk ship exactly the ship it named, and a player who lost must really have lost every ship. A failed check is added to the result ("Bob's board did not match their answers").
+
+** The mental-poker deck
+
+The deck of each hand is shared by the players dealt in (=lattice-game-deck.c=):
+
+1. *Shuffle*, in seat order: each participant takes the deck (the plaintext deck for the first, =matrix_game_sra_encode_card()=), encrypts every card with a fresh deck key, permutes it (=matrix_game_random_permutation()=) and publishes it: ={"hand", "deck": [52 elements]}=.
+2. *Lock*, in seat order: each participant removes its deck key's layer from every position and adds a fresh key per position: ={"hand", "deck": [52]}=. The last lock is the final deck; every position now carries one independent layer per participant.
+3. *Deal*: the game marks positions face up (every participant releases its key for them), dealt to one seat (everyone else releases; the owner reads it privately with its own key), or face down (nobody yet). Keys travel as ={"hand", "keys": {"<pos>": "<secret>", ...}}=, all or nothing: every key must be owed.
+4. *Audit*, after the hand: each participant shows its deck key and all 52 position keys: ={"hand", "deck_key", "keys": [52]}=. Every client re-checks that participant's shuffle (the output is the input encrypted with the deck key, in some order), its lock (each output is the position key over the input without the deck key) and that every key it released during the hand was the one it locked with. The verdict is shown per seat (=lattice_game_cards_get_audit()=).
+
+Every element from another player is checked before this client's key touches it (length, range, membership of the card group). A deck this client cannot use, or keys it lost by restarting mid-hand, make it send =void= ={"hand"}=: the hand is abandoned and every bet goes back.
+
+** Blackjack
+
+One to six players against a dealer that plays by fixed rules, so no player is the house. Every player starts with =LATTICE_CARDS_START_CHIPS= (1000).
+
+| Action | Fields | Valid when |
+|--------+--------+------------|
+| =bet= | =hand=, =amount= (10 to 500, within the chips) | once per seat at the start of a hand; the deck is shuffled once every seat bet |
+| =hit= | =hand= | the seat to play, with its hand known |
+| =stand= | =hand= | the seat to play |
+| =double= | =hand= | the seat to play, with two cards and the chips to match the bet: the bet doubles, one card, then the seat stands |
+
+Players' cards are dealt face up, the dealer's second card face down until the players are done. The dealer draws to 17 and stands on every 17. A two-card 21 pays 3:2; a push returns the bet. The dealer does not peek, so a dealer blackjack also takes doubled bets; there are no splits and no insurance. A seat with fewer than 10 chips leaves the table; when nobody is left the game ends.
+
+** Texas hold'em
+
+Two to six players, no limit, blinds 10/20, a button that moves every hand (heads-up the button posts the small blind and acts first before the flop).
+
+| Action | Fields | Valid when |
+|--------+--------+------------|
+| =fold= | =hand= | the seat to act |
+| =check= | =hand= | the seat to act, with nothing to call |
+| =call= | =hand= | the seat to act, facing a bet (short stacks call all in) |
+| =raise= | =hand=, =to= (the round's total) | the seat to act: at least the current bet plus the last raise, unless it puts every chip in |
+| =allin= | =hand= | the seat to act |
+
+Hole cards are dealt privately; the flop, turn and river face up. When at most one player can still bet the board runs out by itself. At the showdown every remaining player opens their own cards (a duty) and hands are compared by =lattice_poker_evaluate()= (best five of seven). Side pots follow the contributions; an uncalled part goes back; odd chips go to the first winner after the button. A raise of any size reopens the betting (a simplification of the full-raise rule). The last player with chips wins the table.
+
+* The library API
+
+| Header | What |
+|--------+------|
+| =lattice-game.h= | =LatticeGame= (a game: status, seats, turn, the status line, join/decline/resign; per kind: =lattice_game_chess_*()=, =lattice_game_battleship_*()=, =lattice_game_cards_*()=), =LatticeGameKind=, =LatticeGameStatus=, =LatticeBattleshipCell=, =LatticeCardAction=, the event type names and limits, =lattice_game_build_start()=, Battleship layouts |
+| =lattice-chess.h= | =LatticeChessPosition=, =LatticeChessColor=, =LatticeChessStatus=, square names, piece symbols |
+| =lattice-cards.h= | card names, ranks and suits, =lattice_blackjack_hand_value()=, =lattice_poker_evaluate()=, =LatticePokerHand= |
+
+Frontends start a game with =lattice_chat_controller_start_game()= or =/game KIND [@user ...]= (in a direct chat with nobody named, the other person is invited), find it on its row with =lattice_timeline_item_get_game()= (=::notify::game= when it changes), and act only through the game's functions, which refuse what the rules refuse (=LATTICE_ERROR_INVALID=). Sources (the bridge, the demo, tests) make games with =lattice_game_new_from_start()=, feed actions with =lattice_game_feed()= and send what =::send= asks.
+
+* Frontends
+
+- *GTK* (=clients/gtk/lattice-gtk-game.c=): a GAME row is a card with the game drawn small: the chess board (pick up a piece, its legal targets highlighted, put it down; the last move and a king in check marked; a dialog for promotions), both Battleship seas (a random fleet to shuffle and place, then the opponent's sea to fire at), or the card table (the dealer's hand or the board, every seat's chips, bet, cards and last result, and the player's choices). "Pop out" opens the same game large in a window of its own, one per game, following every change; both views act on the one =LatticeGame=. "New game" sits next to "New poll" in the composer. The board is flipped for black; the own hole cards are visible to their owner only.
+- *Terminal and web*: the row shows the game's title and its status line; games are played in GTK.
+- *Demo* (=lattice --demo=): the "Game night" room has a game of each kind under way against the demo's people. Every seat, the bots' too, is a real =LatticeGame=, and the demo plays the server (=lattice-demo-games.c=), so the real protocol runs, deck and commitments included, without leaving the process. =/game= in a demo room starts a new game against them.
+
+* Security and limits
+
+- Game content is a stranger's data: every member is type- and size-checked, malformed actions are ignored, start events are validated (known game, supported version, user ids, no seat twice, the sender first), and names shown are the room's (cleaned to one line), never the event's strings. Labels are plain text in every frontend.
+- All cryptography is matrix-glib's: commitments, shuffles and the SRA cipher. lattice holds the keys as =MatrixGameSraKey= objects and passes secrets only as base64 to and from them; exported secrets are wiped with =matrix_secure_free_string()=.
+- A Battleship board and a hand's keys live only in memory. A client restarted mid-game cannot answer shots (the status line says so; the player can resign) and voids a hand it was dealt into.
+- The audit shows every key of a finished hand, so everybody sees every card dealt that hand, folded and mucked hands included.
+- =void= can be sent by any participant of a hand being dealt, so a player can abandon a hand they do not like before the showdown. With play money this is a nuisance, not a theft; the hand's bets go back.
+- A homeserver could backdate an event's =origin_server_ts= and so reorder a game's history; every client would see the same reordering, and the actions must still be valid where they land.
+- No game action is a notification: actions are not rows.
+
+* Tests
+
+| Test | Covers |
+|------+--------|
+| =tests/test-chess.c= | perft counts of four reference positions; SAN (disambiguation, castling, promotion, en passant, check and mate marks); play and FEN; the endings and the automatic draws; hostile FEN |
+| =tests/test-games.c= | a "table" of one =LatticeGame= per player and a server that feeds every action to every seat: start validation (malformed and hostile starts), join and decline, a chess game to mate, resignation, a spectator replaying history backwards with junk mixed in, Battleship layouts, a full Battleship game with automatic answers and checked boards, a cheater whose board does not match, a reveal that does not open, card and poker hand helpers, solo and two-seat blackjack with audits, heads-up hold'em to the showdown, a fold, an all-in run-out, a hostile deck that voids a hand, hostile keys and audits |
+| =tests/test-games-bridge.c= | a real =MatrixClient= against the mock homeserver: a synced start becomes a GAME row with its game, an unreadable one gets a row and no game, join and moves leave as =org.lattice.game.action= sends referring to the start, sync moves the game, =/game= sends a start, actions before their start are kept for it, hostile actions are ignored |
+
+matrix-glib's =test-game-crypto= covers the primitives (tampered commitments, out-of-group elements, hostile keys, a full 52-card two-player deal).

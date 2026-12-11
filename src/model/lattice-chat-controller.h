@@ -381,6 +381,14 @@ lattice_chat_controller_end_poll(
 );
 
 gboolean
+lattice_chat_controller_start_game(
+	LatticeChatController  *self,
+	LatticeGameKind         kind,
+	const gchar * const    *invitees,
+	GError                **error
+);
+
+gboolean
 lattice_chat_controller_share_location(
 	LatticeChatController  *self,
 	LatticeLocation        *location,

@@ -62,6 +62,7 @@ struct _LatticeTimelineModel
 	GHashTable           *dirty;     /* items changed in place since the last rebuild */
 	GHashTable           *threads;   /* root event id -> LatticeThread (summaries) */
 	GHashTable           *polls;     /* poll start event id -> LatticePoll */
+	GHashTable           *games;     /* game start event id -> LatticeGame */
 };
 
 static void lattice_timeline_model_list_init(GListModelInterface *iface);
@@ -155,6 +156,7 @@ lattice_timeline_model_finalize(
 	g_hash_table_unref(self->dirty);
 	g_hash_table_unref(self->threads);
 	g_hash_table_unref(self->polls);
+	g_hash_table_unref(self->games);
 	g_clear_object(&self->marker);
 	G_OBJECT_CLASS(lattice_timeline_model_parent_class)->finalize(object);
 }
@@ -233,6 +235,7 @@ lattice_timeline_model_init(
 	self->dirty = g_hash_table_new(g_direct_hash, g_direct_equal);
 	self->threads = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->polls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->games = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->marker = lattice_timeline_item_new_virtual(LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER, 0, "New messages");
 	/* a new theme or code font: every message is rendered again */
 	g_signal_connect_object(lattice_render_style_get_default(), "changed", G_CALLBACK(on_render_style_changed), self,
@@ -713,6 +716,21 @@ attach_poll(
 		mark_dirty(self, item);
 }
 
+/* Gives a GAME row its live game, if its source registered one. */
+static void
+attach_game(
+	LatticeTimelineModel *self,
+	LatticeTimelineItem  *item
+){
+	const gchar *event_id;
+
+	event_id = lattice_timeline_item_get_event_id(item);
+	if (event_id == NULL || lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_GAME)
+		return;
+	if (lattice_timeline_item_set_game(item, g_hash_table_lookup(self->games, event_id)))
+		mark_dirty(self, item);
+}
+
 /*
  * add_event:
  *
@@ -765,6 +783,7 @@ add_event(
 				g_hash_table_insert(self->by_id, g_strdup(data->event_id), item);
 			attach_thread(self, item);
 			attach_poll(self, item);
+			attach_game(self, item);
 			mark_dirty(self, item);
 			register_reply(self, item);
 			apply_pending(self, data->event_id);
@@ -785,6 +804,7 @@ add_event(
 	item = lattice_timeline_item_new_from_event(data, self->own_user_id, code_font(self));
 	attach_thread(self, item);
 	attach_poll(self, item);
+	attach_game(self, item);
 	if (at_start)
 		g_ptr_array_insert(self->events, 0, item);
 	else
@@ -1337,6 +1357,73 @@ lattice_timeline_model_set_poll(
 		attach_poll(self, item);
 		rebuild(self);
 	}
+}
+
+static void
+on_game_changed(
+	LatticeGame *game,
+	gpointer     user_data
+){
+	LatticeTimelineModel *self;
+	LatticeTimelineItem *item;
+	const gchar *event_id;
+
+	self = LATTICE_TIMELINE_MODEL(user_data);
+	event_id = lattice_game_get_event_id(game);
+	item = (event_id != NULL) ? g_hash_table_lookup(self->by_id, event_id) : NULL;
+	if (item == NULL || lattice_timeline_item_get_game(item) != game)
+		return;
+	lattice_timeline_item_game_changed(item);
+	mark_dirty(self, item);
+	rebuild(self);
+}
+
+/**
+ * lattice_timeline_model_set_game:
+ * @self: a #LatticeTimelineModel
+ * @game: a game of this room
+ *
+ * Registers @game so the row of its start event (now or once it is
+ * loaded) carries it (lattice_timeline_item_get_game()) and redraws
+ * whenever the game changes.
+ */
+void
+lattice_timeline_model_set_game(
+	LatticeTimelineModel *self,
+	LatticeGame          *game
+){
+	LatticeTimelineItem *item;
+	const gchar *event_id;
+
+	g_return_if_fail(LATTICE_IS_TIMELINE_MODEL(self));
+	g_return_if_fail(LATTICE_IS_GAME(game));
+	event_id = lattice_game_get_event_id(game);
+	if (g_hash_table_lookup(self->games, event_id) == game)
+		return;
+	g_hash_table_replace(self->games, g_strdup(event_id), g_object_ref(game));
+	g_signal_connect_object(game, "changed", G_CALLBACK(on_game_changed), self, 0);
+	item = g_hash_table_lookup(self->by_id, event_id);
+	if (item != NULL)
+	{
+		attach_game(self, item);
+		rebuild(self);
+	}
+}
+
+/**
+ * lattice_timeline_model_lookup_game:
+ * @self: a #LatticeTimelineModel
+ * @event_id: a game start event id
+ *
+ * Returns: (transfer none) (nullable): the registered game
+ */
+LatticeGame *
+lattice_timeline_model_lookup_game(
+	LatticeTimelineModel *self,
+	const gchar          *event_id
+){
+	g_return_val_if_fail(LATTICE_IS_TIMELINE_MODEL(self), NULL);
+	return (event_id != NULL) ? g_hash_table_lookup(self->games, event_id) : NULL;
 }
 
 /**
