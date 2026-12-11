@@ -1268,7 +1268,7 @@ test_panes_guarded(void)
 	                                      "/query/run", "/query/cancel", "/query/history", "/query/save",
 	                                      "/query/pin", "/query/open", "/ai/run", "/ai/confirm", "/ai/stop",
 	                                      "/ai/insert", "/pin", "/forward", "/report", "/remove", "/upload",
-	                                      "/poll/create", "/export", "/retry-decrypt", NULL };
+	                                      "/poll/create", "/export", "/retry-decrypt", "/query/folder", NULL };
 	static const gchar form[] = "room=%21weekend%3Alattice.demo&event=%24w-1&q=hike&feature=summarize&step=0"
 	                            "&answer=accept&name=x&board=home&type=matrix.inbox&question=q&answers=a%0Ab&format=org";
 	guint i;
@@ -1499,6 +1499,31 @@ test_query(void)
 
 		g_assert_nonnull(strstr(save->body, "Give it a name first."));
 		g_assert_nonnull(strstr(pin->body, "Pinned to the dashboard."));
+	}
+	/* a smart folder: saved from the editor (checked by the library),
+	 * listed in the room list as a link, opened (its query run) */
+	{
+		g_autoptr(Reply) bad = post_csrf("/query/folder", "q=rooms&name=Rooms");
+		g_autoptr(Reply) saved = post_csrf("/query/folder", "q=messages+%7C+filter+contains%28body%2C+%22trail%22%29"
+		                                                   "&name=Hikes");
+		g_autoptr(Reply) rooms = get("/rooms");
+		g_autoptr(Reply) missing = get("/query?folder=nope");
+		g_autofree gchar *opened = NULL;
+
+		g_assert_cmpuint(bad->status, ==, 200);
+		g_assert_null(strstr(bad->body, "Saved as a smart folder"));
+		g_assert_cmpuint(saved->status, ==, 200);
+		g_assert_nonnull(strstr(saved->body, "Saved as a smart folder"));
+		g_assert_nonnull(strstr(rooms->body, "hx-get=\"/query?folder=hikes\""));
+		g_assert_cmpuint(missing->status, ==, 404);
+		{
+			g_autoptr(Reply) open = get("/query?folder=hikes");
+
+			g_assert_cmpuint(open->status, ==, 200);
+			g_assert_nonnull(strstr(open->body, "contains(body, &quot;trail&quot;)"));
+		}
+		/* the run's rows, in the result part */
+		opened = wait_for("/query?part=1", "The trail, from last year");
 	}
 }
 

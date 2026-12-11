@@ -1087,6 +1087,79 @@ smoke_viewer_closed(
 	return G_SOURCE_REMOVE;
 }
 
+/* gui-smoke: the first widget under @widget with the CSS class, or NULL */
+static GtkWidget *
+smoke_find_class(
+	GtkWidget   *widget,
+	const gchar *cls
+){
+	GtkWidget *child;
+
+	if (gtk_widget_has_css_class(widget, cls))
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = smoke_find_class(child, cls);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+/*
+ * smoke_send_later:
+ *
+ * make gui-smoke, signed in to the mock homeserver: types a message,
+ * lists the Send later menu's presets, presses "In 30 minutes", and
+ * returns TRUE once the composer shows "Scheduled (1)" (or after 10 s,
+ * saying it did not).  FALSE while it waits.
+ */
+static gboolean
+smoke_send_later(
+	LatticeGtkBackend *self
+){
+	static gint64 started;
+	GtkWidget *menu;
+	GtkWidget *box;
+	GtkWidget *b;
+	GString *presets;
+	GtkWidget *first = NULL;
+
+	if (started == 0)
+	{
+		started = g_get_monotonic_time();
+		menu = smoke_find_class(GTK_WIDGET(self->window), "lattice-send-later");
+		box = menu != NULL && gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu)) != NULL
+		      ? gtk_popover_get_child(gtk_menu_button_get_popover(GTK_MENU_BUTTON(menu))) : NULL;
+		presets = g_string_new(NULL);
+		for (b = box != NULL ? gtk_widget_get_first_child(box) : NULL; b != NULL; b = gtk_widget_get_next_sibling(b))
+			if (GTK_IS_BUTTON(b) && g_object_get_data(G_OBJECT(b), "lattice-when") != NULL)
+			{
+				g_string_append_printf(presets, "%s%s", presets->len > 0 ? ", " : "",
+				                       gtk_button_get_label(GTK_BUTTON(b)));
+				if (first == NULL)
+					first = b;
+			}
+		g_print("gui-smoke: send later menu: %s\n", presets->str);
+		g_string_free(presets, TRUE);
+		if (first == NULL)
+			return TRUE;
+		lattice_gtk_composer_set_text(self->chat, "see you at standup");
+		g_signal_emit_by_name(first, "clicked");
+		return FALSE;
+	}
+	if (self->chat->scheduled_button != NULL && gtk_widget_get_visible(self->chat->scheduled_button))
+	{
+		g_print("gui-smoke: scheduled button: %s\n", gtk_button_get_label(GTK_BUTTON(self->chat->scheduled_button)));
+		return TRUE;
+	}
+	if (g_get_monotonic_time() - started < 10 * G_USEC_PER_SEC)
+		return FALSE;
+	g_print("gui-smoke: scheduled button: not shown\n");
+	return TRUE;
+}
+
 static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
 
 /* gui-smoke: whether a visible widget under @widget has every class */
@@ -2294,6 +2367,9 @@ smoke_tick(
 		}
 		if (g_get_monotonic_time() - self->smoke_seen > smoke_hold_us())
 		{
+			/* the Send later menu and the "Scheduled (N)" button first */
+			if (self->chat != NULL && !smoke_send_later(self))
+				return G_SOURCE_CONTINUE;
 			g_print("gui-smoke: signed in as %s, %u rooms\n",
 			        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
 			g_print("gui-smoke: connection %s\n", lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));

@@ -451,13 +451,15 @@ room_row(
 	chat = url_with("/chat", "room", room_id);
 
 	li = htmx_li_new();
-	/* a smart folder is shown, read only: its name, query and new
-	 * matches (opening one is the GTK and terminal query panes') */
+	/* a smart folder: its name (a link that opens it in the query pane,
+	 * GET /query?folder=), query and new matches */
 	if (lattice_room_list_item_get_smart_folder_id(room) != NULL)
 	{
+		g_autofree gchar *open = url_with("/query", "folder", lattice_room_list_item_get_smart_folder_id(room));
+
 		dress(li, "room", NULL);
 		htmx_element_add_class(HTMX_ELEMENT(li), "smart-folder");
-		adopt(li, span("room-name", lattice_room_list_item_get_name(room)));
+		adopt(li, pane_link("/", open, "room-name", lattice_room_list_item_get_name(room)));
 		last = lattice_room_list_item_get_topic(room);
 		if (last != NULL && *last != '\0')
 			adopt(li, span("room-last", last));
