@@ -32,6 +32,7 @@ typedef struct
 	GtkWidget *preview;
 	GtkWidget *badge;
 	GtkWidget *ai_mark;   /* AI triage: "reply?" / "spam?" */
+	GtkWidget *presence;  /* a direct chat partner's dot on the avatar */
 } RoomRow;
 
 /* ── "Mark as read" menus (room rows, the space rail) ───────────────── */
@@ -296,7 +297,19 @@ on_setup(
 	r->row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
 	gtk_widget_add_css_class(r->row, "lattice-room-row");
 	r->avatar = adw_avatar_new(40, NULL, TRUE);
-	gtk_box_append(GTK_BOX(r->row), r->avatar);
+	/* a direct chat's presence: a dot on the avatar's corner */
+	{
+		GtkWidget *overlay = gtk_overlay_new();
+
+		gtk_overlay_set_child(GTK_OVERLAY(overlay), r->avatar);
+		r->presence = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+		gtk_widget_add_css_class(r->presence, "lattice-presence-dot");
+		gtk_widget_set_halign(r->presence, GTK_ALIGN_END);
+		gtk_widget_set_valign(r->presence, GTK_ALIGN_END);
+		gtk_widget_set_visible(r->presence, FALSE);
+		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), r->presence);
+		gtk_box_append(GTK_BOX(r->row), overlay);
+	}
 
 	text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
 	gtk_widget_set_hexpand(text, TRUE);
@@ -428,6 +441,22 @@ on_bind(
 	if (preview == NULL)
 		preview = lattice_room_list_item_get_topic(room);
 	gtk_label_set_text(GTK_LABEL(r->preview), preview != NULL ? preview : "");
+
+	/* the other person of a direct chat: online (green) or away (amber) */
+	{
+		LatticePresence presence = lattice_room_list_item_get_presence(room);
+		const gchar *status = lattice_room_list_item_get_status_message(room);
+		g_autofree gchar *tip = NULL;
+
+		gtk_widget_remove_css_class(r->presence, "online");
+		gtk_widget_remove_css_class(r->presence, "away");
+		gtk_widget_set_visible(r->presence, presence == LATTICE_PRESENCE_ONLINE ||
+		                                    presence == LATTICE_PRESENCE_UNAVAILABLE);
+		gtk_widget_add_css_class(r->presence, presence == LATTICE_PRESENCE_ONLINE ? "online" : "away");
+		tip = g_strdup_printf("%s%s%s", presence == LATTICE_PRESENCE_ONLINE ? "Online" : "Away",
+		                      status != NULL ? " \xe2\x80\x94 " : "", status != NULL ? status : "");
+		gtk_widget_set_tooltip_text(r->presence, tip);
+	}
 
 	/* AI triage's guess about the latest notified message, until it is read */
 	{

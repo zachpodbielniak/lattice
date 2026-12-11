@@ -118,6 +118,14 @@ lattice_room_list_model_get_space(
 );
 
 gboolean
+lattice_room_list_model_set_presence(
+	LatticeRoomListModel *self,
+	const gchar          *room_id,
+	LatticePresence       presence,
+	const gchar          *status
+);
+
+gboolean
 lattice_room_list_model_set_ai_mark(
 	LatticeRoomListModel *self,
 	const gchar          *room_id,

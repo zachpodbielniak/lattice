@@ -47,6 +47,28 @@ lattice_room_flags_get_type(void)
 	return (GType)id;
 }
 
+/**
+ * lattice_presence_get_type:
+ *
+ * Returns: the #GType of #LatticePresence
+ */
+GType
+lattice_presence_get_type(void)
+{
+	static gsize id = 0;
+	static const GEnumValue values[] = {
+		{ LATTICE_PRESENCE_UNKNOWN, "LATTICE_PRESENCE_UNKNOWN", "unknown" },
+		{ LATTICE_PRESENCE_OFFLINE, "LATTICE_PRESENCE_OFFLINE", "offline" },
+		{ LATTICE_PRESENCE_UNAVAILABLE, "LATTICE_PRESENCE_UNAVAILABLE", "unavailable" },
+		{ LATTICE_PRESENCE_ONLINE, "LATTICE_PRESENCE_ONLINE", "online" },
+		{ 0, NULL, NULL }
+	};
+
+	if (g_once_init_enter(&id))
+		g_once_init_leave(&id, g_enum_register_static(g_intern_static_string("LatticePresence"), values));
+	return (GType)id;
+}
+
 /* ── LatticeRoomData ─────────────────────────────────────────────────── */
 
 G_DEFINE_BOXED_TYPE(LatticeRoomData, lattice_room_data, lattice_room_data_copy, lattice_room_data_free)
@@ -283,6 +305,8 @@ struct _LatticeRoomListItem
 	gchar            *search_key;
 	gchar            *sort_name;
 	gchar            *ai_mark;     /* AI triage: "reply", "spam", "reply,spam" or NULL */
+	LatticePresence   presence;    /* a direct chat's other person */
+	gchar            *status;      /* their status message, or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeRoomListItem, lattice_room_list_item, G_TYPE_OBJECT)
@@ -305,6 +329,8 @@ enum
 	PROP_IS_INVITE,
 	PROP_IS_ENCRYPTED,
 	PROP_AI_MARK,
+	PROP_PRESENCE,
+	PROP_STATUS_MESSAGE,
 	N_PROPS
 };
 
@@ -328,6 +354,7 @@ lattice_room_list_item_finalize(
 	g_free(self->search_key);
 	g_free(self->sort_name);
 	g_free(self->ai_mark);
+	g_free(self->status);
 	G_OBJECT_CLASS(lattice_room_list_item_parent_class)->finalize(object);
 }
 
@@ -387,6 +414,12 @@ lattice_room_list_item_get_property(
 		break;
 	case PROP_AI_MARK:
 		g_value_set_string(value, self->ai_mark);
+		break;
+	case PROP_PRESENCE:
+		g_value_set_enum(value, self->presence);
+		break;
+	case PROP_STATUS_MESSAGE:
+		g_value_set_string(value, self->status);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -499,6 +532,22 @@ lattice_room_list_item_class_init(
 	 * nothing unread.
 	 */
 	props[PROP_AI_MARK] = g_param_spec_string("ai-mark", NULL, NULL, NULL, RO);
+	/**
+	 * LatticeRoomListItem:presence:
+	 *
+	 * In a direct chat, whether the other person is online, away or
+	 * offline (#LatticePresence); %LATTICE_PRESENCE_UNKNOWN elsewhere, when
+	 * nothing is known, or with `security.show_presence` off.
+	 */
+	props[PROP_PRESENCE] = g_param_spec_enum("presence", NULL, NULL, LATTICE_TYPE_PRESENCE, LATTICE_PRESENCE_UNKNOWN,
+	                                         RO);
+	/**
+	 * LatticeRoomListItem:status-message:
+	 *
+	 * In a direct chat, the status the other person set ("at lunch"), as
+	 * plain text without control characters, or %NULL.
+	 */
+	props[PROP_STATUS_MESSAGE] = g_param_spec_string("status-message", NULL, NULL, NULL, RO);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -789,6 +838,63 @@ lattice_room_list_item_set_ai_mark_internal(
 	self->ai_mark = g_strdup(mark);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_AI_MARK]);
 	return TRUE;
+}
+
+/**
+ * lattice_room_list_item_get_presence:
+ * @self: a #LatticeRoomListItem
+ *
+ * Returns: the direct chat partner's #LatticePresence
+ */
+LatticePresence
+lattice_room_list_item_get_presence(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), LATTICE_PRESENCE_UNKNOWN);
+	return self->presence;
+}
+
+/**
+ * lattice_room_list_item_get_status_message:
+ * @self: a #LatticeRoomListItem
+ *
+ * Returns: (transfer none) (nullable): the direct chat partner's status
+ */
+const gchar *
+lattice_room_list_item_get_status_message(
+	LatticeRoomListItem *self
+){
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_ITEM(self), NULL);
+	return self->status;
+}
+
+/* Sets the partner's presence and status; TRUE if either changed. */
+gboolean
+lattice_room_list_item_set_presence_internal(
+	LatticeRoomListItem *self,
+	LatticePresence      presence,
+	const gchar         *status
+){
+	gboolean changed = FALSE;
+
+	if (status != NULL && *status == '\0')
+		status = NULL;
+	g_object_freeze_notify(G_OBJECT(self));
+	if (self->presence != presence)
+	{
+		self->presence = presence;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PRESENCE]);
+		changed = TRUE;
+	}
+	if (g_strcmp0(self->status, status) != 0)
+	{
+		g_free(self->status);
+		self->status = g_strdup(status);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATUS_MESSAGE]);
+		changed = TRUE;
+	}
+	g_object_thaw_notify(G_OBJECT(self));
+	return changed;
 }
 
 /**

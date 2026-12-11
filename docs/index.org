@@ -20,6 +20,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
 - [[file:configuration/index.org][Configuration]] — how the config is found, loaded, validated and written back; the schema workflow.
   - [[file:configuration/options.org][options.org]] — every option (generated from the schema; never edited by hand).
 - [[file:accounts/index.org][Accounts]] — sign-in (password, SSO, OIDC), secret backends, storage layout, several accounts, configuration mapping, notifications, room management, media.
+  - [[file:accounts/presence.org][presence.org]] — presence and status: nothing shared by default, direct chat partners shown, =/status=.
 - [[file:e2ee-ux/index.org][End-to-end encryption]] — the security center, recovery, key backup, sessions, SAS and QR verification, badges and shields, policies, the unverified-session send gate, media decoding, SSO identity providers.
 - [[file:calls/index.org][Calls]] — MatrixRTC voice and video calls: =LatticeCall= on matrix-glib's RTC library, LiveKit, end-to-end encryption and the unencrypted-call gate, privacy (no automatic camera, UPnP off), the frontends, the demo, the tests.
 - [[file:media/index.org][Media]] — video links played in the chat (yt-dlp, GStreamer), pop-out and fullscreen, external players (mpv, Clapper, ... as programs or Flatpaks), video messages.

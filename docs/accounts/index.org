@@ -17,7 +17,7 @@ Accounts live in liblattice (=src/account/=). A =LatticeAccount= wraps one matri
 | =LatticeNotifier=, =LatticeNotification= | =lattice-notifier.h= | implemented by frontends: shows notifications liblattice decided on |
 | =LatticeNotificationSettings= | =lattice-notification-settings.h= | the account's push rules as switches, keywords and room levels |
 
-The API reference is [[file:../architecture/api.org][api.org]]; how Matrix data becomes rows is [[file:../bridge/index.org][the bridge]]; the security reasoning is [[file:../security/accounts.org][security/accounts.org]].
+Presence and status messages are in [[file:presence.org][presence.org]]. The API reference is [[file:../architecture/api.org][api.org]]; how Matrix data becomes rows is [[file:../bridge/index.org][the bridge]]; the security reasoning is [[file:../security/accounts.org][security/accounts.org]].
 
 * Start-up
 

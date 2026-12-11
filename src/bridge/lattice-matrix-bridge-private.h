@@ -141,6 +141,12 @@ lattice_matrix_bridge_retry_decryption(
 	const gchar         *event_id
 );
 
+void
+lattice_matrix_bridge_set_user_active(
+	LatticeMatrixBridge *self,
+	gboolean             active
+);
+
 GListModel *
 lattice_matrix_bridge_get_scheduled(
 	LatticeMatrixBridge *self

@@ -58,6 +58,29 @@ GType
 lattice_room_flags_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_ROOM_FLAGS (lattice_room_flags_get_type ())
 
+/**
+ * LatticePresence:
+ * @LATTICE_PRESENCE_UNKNOWN: nothing known, not a direct chat, or
+ *   `security.show_presence` is off
+ * @LATTICE_PRESENCE_OFFLINE: offline
+ * @LATTICE_PRESENCE_UNAVAILABLE: away (idle)
+ * @LATTICE_PRESENCE_ONLINE: online
+ *
+ * The other person's presence in a direct chat
+ * (#LatticeRoomListItem:presence).
+ */
+typedef enum
+{
+	LATTICE_PRESENCE_UNKNOWN,
+	LATTICE_PRESENCE_OFFLINE,
+	LATTICE_PRESENCE_UNAVAILABLE,
+	LATTICE_PRESENCE_ONLINE
+} LatticePresence;
+
+GType
+lattice_presence_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_PRESENCE (lattice_presence_get_type ())
+
 /* ── LatticeRoomData ─────────────────────────────────────────────────── */
 
 typedef struct _LatticeRoomData LatticeRoomData;
@@ -217,6 +240,16 @@ lattice_room_list_item_get_highlight_count(
 
 const gchar *
 lattice_room_list_item_get_ai_mark(
+	LatticeRoomListItem *self
+);
+
+LatticePresence
+lattice_room_list_item_get_presence(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_status_message(
 	LatticeRoomListItem *self
 );
 

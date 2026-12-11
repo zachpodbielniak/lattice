@@ -131,6 +131,13 @@ struct _LatticeMatrixBridge
 	gulong                synced_id;
 	gulong                account_data_id;
 	gulong                config_id;
+	gulong                presence_id;     /* MatrixClient::presence-changed */
+	gulong                send_presence_id;
+	gulong                show_presence_id;
+	guint                 presence_poll;   /* sliding sync: DM partners asked every minute */
+	gboolean              user_inactive;   /* the user is away from lattice (lattice_app_set_user_active()) */
+	gint                  put_presence;    /* the presence last PUT, or -1 */
+	gchar                *own_status;      /* the status we set (/status), re-sent with presence */
 	LatticeSecurityCenter *security;       /* ref */
 	GHashTable           *trust_cache;     /* user id -> LatticeTrustLevel + 1 */
 	GHashTable           *accepted;        /* "user|device|ed25519" sessions "send anyway" took, or NULL until read */
@@ -2137,6 +2144,36 @@ room_avatar(
 	return (url != NULL && *url != '\0') ? url : NULL;
 }
 
+/* ── presence ────────────────────────────────────────────────────────── */
+
+/*
+ * update_dm_presence:
+ *
+ * A direct chat's row shows the other person's presence and status, as
+ * matrix-glib last saw it (sync, or the poll below), unless
+ * security.show_presence is off.
+ */
+static void
+update_dm_presence(
+	RoomBridge *rb
+){
+	LatticeMatrixBridge *self = rb->bridge;
+	MatrixRoomMember *member;
+	MatrixPresence presence;
+	g_autofree gchar *status = NULL;
+	LatticePresence shown = LATTICE_PRESENCE_UNKNOWN;
+
+	if (self->client == NULL)
+		return;
+	member = (matrix_room_is_direct(rb->room) && config_bool(self, "security.show_presence")) ? other_member(rb) : NULL;
+	if (member != NULL && matrix_client_get_user_presence(self->client, matrix_room_member_get_user_id(member),
+	                                                      &presence, NULL, NULL, &status))
+		shown = presence == MATRIX_PRESENCE_ONLINE ? LATTICE_PRESENCE_ONLINE
+		      : presence == MATRIX_PRESENCE_UNAVAILABLE ? LATTICE_PRESENCE_UNAVAILABLE : LATTICE_PRESENCE_OFFLINE;
+	lattice_room_list_model_set_presence(self->rooms, rb->room_id, shown,
+	                                     shown != LATTICE_PRESENCE_UNKNOWN ? status : NULL);
+}
+
 static void
 room_bridge_update_list(
 	RoomBridge *rb
@@ -2231,6 +2268,7 @@ room_bridge_update_list(
 		                                              : (const gchar * const []){ NULL });
 	}
 	lattice_room_list_model_update_room(self->rooms, data);
+	update_dm_presence(rb);
 }
 
 static void
@@ -2243,6 +2281,168 @@ update_all_rooms(
 	g_hash_table_iter_init(&iter, self->room_bridges);
 	while (g_hash_table_iter_next(&iter, NULL, &value))
 		room_bridge_update_list(value);
+}
+
+/* Somebody's presence changed: the direct chats with them follow. */
+static void
+on_presence_changed(
+	MatrixClient *client,
+	const gchar  *user_id,
+	gpointer      user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+	GHashTableIter iter;
+	gpointer value;
+
+	(void)client;
+	if (self->shut_down)
+		return;
+	g_hash_table_iter_init(&iter, self->room_bridges);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+	{
+		RoomBridge *rb = value;
+		MatrixRoomMember *member = matrix_room_is_direct(rb->room) ? other_member(rb) : NULL;
+
+		if (member != NULL && g_strcmp0(matrix_room_member_get_user_id(member), user_id) == 0)
+			update_dm_presence(rb);
+	}
+}
+
+/* The presence lattice tells the server, from the options and activity. */
+static MatrixPresence
+own_presence(
+	LatticeMatrixBridge *self
+){
+	if (!config_bool(self, "security.send_presence"))
+		return MATRIX_PRESENCE_OFFLINE;
+	return self->user_inactive ? MATRIX_PRESENCE_UNAVAILABLE : MATRIX_PRESENCE_ONLINE;
+}
+
+static void
+on_presence_put(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_client_set_presence_finish(MATRIX_CLIENT(source), result, &error))
+		g_debug("presence not set: %s", error->message);
+}
+
+/*
+ * apply_own_presence:
+ *
+ * security.send_presence off (the default): every /sync says
+ * set_presence=offline, so the server does not show us online just for
+ * syncing, and nothing else is sent (once, when turning it off: offline).
+ * On: online, or unavailable while the user is away from lattice, on
+ * /sync and with PUT /presence when it changes.
+ */
+static void
+apply_own_presence(
+	LatticeMatrixBridge *self
+){
+	MatrixPresence want;
+
+	if (self->client == NULL || self->shut_down)
+		return;
+	want = own_presence(self);
+	matrix_client_set_sync_presence(self->client, want);
+	if (self->put_presence == (gint)want)
+		return;
+	/* never published: nothing to take back */
+	if (want == MATRIX_PRESENCE_OFFLINE && self->put_presence < 0)
+		return;
+	self->put_presence = (gint)want;
+	matrix_client_set_presence_async(self->client, want, want != MATRIX_PRESENCE_OFFLINE ? self->own_status : NULL,
+	                                 NULL, on_presence_put, NULL);
+}
+
+static void
+on_presence_option(
+	LatticeConfig *config,
+	const gchar   *key,
+	gpointer       user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+
+	(void)config;
+	if (g_strcmp0(key, "security.send_presence") == 0)
+		apply_own_presence(self);
+	else
+		update_all_rooms(self);
+}
+
+static void
+on_presence_fetched(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_client_fetch_presence_finish(MATRIX_CLIENT(source), result, &error))
+		g_debug("presence not fetched: %s", error->message);
+}
+
+/*
+ * poll_presence:
+ *
+ * Simplified sliding sync brings no presence: every minute the other
+ * people of up to LATTICE_PRESENCE_POLL_MAX direct chats are asked
+ * (GET /presence/{user}/status), only while security.show_presence is on.
+ */
+#define LATTICE_PRESENCE_POLL_MAX (50)
+
+static gboolean
+poll_presence(
+	gpointer user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+	MatrixSyncProvider *provider;
+	GHashTableIter iter;
+	gpointer value;
+	guint asked = 0;
+
+	if (self->client == NULL || self->shut_down)
+		return G_SOURCE_CONTINUE;
+	provider = matrix_client_get_sync_provider(self->client);
+	if (!config_bool(self, "security.show_presence") || provider == NULL || !MATRIX_IS_SLIDING_SYNC(provider))
+		return G_SOURCE_CONTINUE;
+	g_hash_table_iter_init(&iter, self->room_bridges);
+	while (g_hash_table_iter_next(&iter, NULL, &value) && asked < LATTICE_PRESENCE_POLL_MAX)
+	{
+		RoomBridge *rb = value;
+		MatrixRoomMember *member = matrix_room_is_direct(rb->room) ? other_member(rb) : NULL;
+
+		if (member == NULL)
+			continue;
+		matrix_client_fetch_presence_async(self->client, matrix_room_member_get_user_id(member), NULL,
+		                                   on_presence_fetched, NULL);
+		asked++;
+	}
+	return G_SOURCE_CONTINUE;
+}
+
+/*
+ * lattice_matrix_bridge_set_user_active:
+ *
+ * The user is at lattice (a focused window) or away: with
+ * security.send_presence on, online or unavailable.
+ */
+void
+lattice_matrix_bridge_set_user_active(
+	LatticeMatrixBridge *self,
+	gboolean             active
+){
+	g_return_if_fail(LATTICE_IS_MATRIX_BRIDGE(self));
+	if (self->user_inactive == !active)
+		return;
+	self->user_inactive = !active;
+	apply_own_presence(self);
 }
 
 static void
@@ -2658,6 +2858,7 @@ lattice_matrix_bridge_finalize(
 	LatticeMatrixBridge *self;
 
 	self = LATTICE_MATRIX_BRIDGE(object);
+	g_free(self->own_status);
 	g_hash_table_unref(self->room_bridges);
 	g_hash_table_unref(self->txn_map);
 	g_hash_table_unref(self->echoes);
@@ -2739,6 +2940,14 @@ lattice_matrix_bridge_new(
 	self->provider_id = g_signal_connect(client, "notify::sync-provider", G_CALLBACK(on_provider_changed), self);
 	self->rules_id = g_signal_connect(matrix_client_get_push_rules(client), "items-changed",
 	                                  G_CALLBACK(on_push_rules_changed), self);
+	self->put_presence = -1;
+	self->presence_id = g_signal_connect(client, "presence-changed", G_CALLBACK(on_presence_changed), self);
+	self->send_presence_id = g_signal_connect(bridge_config(self), "changed::security.send_presence",
+	                                          G_CALLBACK(on_presence_option), self);
+	self->show_presence_id = g_signal_connect(bridge_config(self), "changed::security.show_presence",
+	                                          G_CALLBACK(on_presence_option), self);
+	apply_own_presence(self);
+	self->presence_poll = g_timeout_add_seconds(60, poll_presence, self);
 	self->config_id = g_signal_connect(bridge_config(self), "changed::ui.show_hidden_events",
 	                                   G_CALLBACK(on_show_hidden_changed), self);
 	self->security = g_object_ref(lattice_account_get_security(account));
@@ -2789,6 +2998,14 @@ lattice_matrix_bridge_shutdown(
 	}
 	if (self->config_id != 0 && self->config != NULL)
 		g_clear_signal_handler(&self->config_id, self->config);
+	if (self->config != NULL)
+	{
+		g_clear_signal_handler(&self->send_presence_id, self->config);
+		g_clear_signal_handler(&self->show_presence_id, self->config);
+	}
+	g_clear_handle_id(&self->presence_poll, g_source_remove);
+	if (self->client != NULL)
+		g_clear_signal_handler(&self->presence_id, self->client);
 	if (self->security != NULL)
 	{
 		g_clear_signal_handler(&self->devices_id, self->security);
@@ -4619,6 +4836,21 @@ on_nick_done(
 }
 
 static void
+on_status_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	CommandData *c;
+	g_autoptr(GError) error = NULL;
+
+	c = user_data;
+	if (!matrix_client_set_presence_finish(MATRIX_CLIENT(source), result, &error))
+		report(c->self, c->what, error);
+	command_data_free(c);
+}
+
+static void
 on_notify_done(
 	GObject      *source,
 	GAsyncResult *result,
@@ -4723,6 +4955,24 @@ on_room_command(
 		matrix_client_create_dm_async(self->client, target, TRUE, NULL, on_client_command_done, c);
 	else if (g_strcmp0(command, "nick") == 0)
 		matrix_client_set_display_name_async(self->client, argument, NULL, on_nick_done, c);
+	else if (g_strcmp0(command, "status") == 0)
+	{
+		/* a status is part of presence: shared only with presence on */
+		if (!config_bool(self, "security.send_presence"))
+		{
+			g_autoptr(GError) off = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+			                                            "turn on security.send_presence to share a status");
+
+			report(self, c->what, off);
+			command_data_free(c);
+			return TRUE;
+		}
+		g_free(self->own_status);
+		self->own_status = (argument != NULL && *argument != '\0') ? g_utf8_substring(argument, 0, 256) : NULL;
+		self->put_presence = (gint)own_presence(self);
+		matrix_client_set_presence_async(self->client, own_presence(self), self->own_status != NULL
+		                                 ? self->own_status : "", NULL, on_status_done, c);
+	}
 	else if (rb == NULL)
 	{
 		command_data_free(c);

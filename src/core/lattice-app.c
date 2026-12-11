@@ -2044,6 +2044,42 @@ lattice_app_get_typing_label(
 }
 
 /**
+ * lattice_app_set_user_active:
+ * @self: a #LatticeApp
+ * @active: whether the user is at lattice (its window focused)
+ *
+ * Presence follows the user: with `security.send_presence` on, every
+ * signed-in account shows online while @active and away (unavailable)
+ * while not.  With it off (the default) nothing is shared.  Frontends call
+ * it when their window gains or loses focus:
+ *
+ * |[<!-- language="C" -->
+ * g_signal_connect (window, "notify::is-active", G_CALLBACK (on_active), app);
+ * ...
+ * lattice_app_set_user_active (app, gtk_window_is_active (window));
+ * ]|
+ */
+void
+lattice_app_set_user_active(
+	LatticeApp *self,
+	gboolean    active
+){
+	GListModel *accounts;
+	guint n;
+	guint i;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	accounts = lattice_account_manager_get_accounts(lattice_app_get_accounts(self));
+	n = accounts != NULL ? g_list_model_get_n_items(accounts) : 0;
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
+
+		lattice_account_set_user_active(account, active);
+	}
+}
+
+/**
  * lattice_app_get_scheduled_messages:
  * @self: a #LatticeApp
  *

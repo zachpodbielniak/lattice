@@ -272,6 +272,12 @@ lattice_app_can_load_older(
 	const gchar *room_id
 );
 
+void
+lattice_app_set_user_active(
+	LatticeApp *self,
+	gboolean    active
+);
+
 GListModel *
 lattice_app_get_scheduled_messages(
 	LatticeApp *self

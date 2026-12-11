@@ -591,6 +591,35 @@ lattice_room_list_model_update_room(
 }
 
 /**
+ * lattice_room_list_model_set_presence:
+ * @self: a #LatticeRoomListModel
+ * @room_id: a direct chat
+ * @presence: the other person's presence
+ * @status: (nullable): their status message
+ *
+ * Shows a direct chat partner's presence on the room's row (the bridge
+ * calls it when presence arrives).  Changes nothing in the list's order.
+ *
+ * Returns: %FALSE if the room is not in the list
+ */
+gboolean
+lattice_room_list_model_set_presence(
+	LatticeRoomListModel *self,
+	const gchar          *room_id,
+	LatticePresence       presence,
+	const gchar          *status
+){
+	LatticeRoomListItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
+	item = room_id != NULL ? g_hash_table_lookup(self->rooms, room_id) : NULL;
+	if (item == NULL)
+		return FALSE;
+	lattice_room_list_item_set_presence_internal(item, presence, status);
+	return TRUE;
+}
+
+/**
  * lattice_room_list_model_set_ai_mark:
  * @self: a #LatticeRoomListModel
  * @room_id: a room id

@@ -301,6 +301,12 @@ lattice_account_set_typing(
 	gboolean        typing
 );
 
+void
+lattice_account_set_user_active(
+	LatticeAccount *self,
+	gboolean        active
+);
+
 GListModel *
 lattice_account_get_scheduled_messages(
 	LatticeAccount *self
