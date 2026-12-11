@@ -352,7 +352,8 @@ body_segs(
 		break;
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:
 	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
-		/* the question / description, bold, after a marker (lattice-tui-poll.c) */
+	case LATTICE_TIMELINE_ITEM_KIND_GAME:
+		/* the question / description / game, bold, after a marker (lattice-tui-poll.c) */
 		add_text(segs, lattice_tui_poll_prefix(item), A_BOLD, PAIR_ACCENT);
 		base_attr = A_BOLD;
 		break;

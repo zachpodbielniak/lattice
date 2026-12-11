@@ -95,6 +95,7 @@ enum
 	SIGNAL_UNVERIFIED_ACCEPTED,
 	SIGNAL_POLL,
 	SIGNAL_LOCATION,
+	SIGNAL_GAME,
 	N_SIGNALS
 };
 
@@ -117,6 +118,7 @@ typedef enum
 	BUILTIN_LOCATION,  /* /location: lattice-chat-actions.c */
 	BUILTIN_VOTE,      /* /vote: lattice-chat-actions.c */
 	BUILTIN_END_POLL,  /* /endpoll: lattice-chat-actions.c */
+	BUILTIN_GAME,      /* /game: lattice-chat-actions.c */
 	BUILTIN_REACT,     /* /react: the reply target, else the newest message of someone else */
 	BUILTIN_HOOK       /* /group, /ungroup, /groups: the app's command hook */
 } Builtin;
@@ -168,6 +170,7 @@ static const struct
 	{ "vote", BUILTIN_VOTE, "Vote in the newest poll: /vote N (the answer's number)" },
 	{ "endpoll", BUILTIN_END_POLL, "End the newest poll you started (or moderate)" },
 	{ "location", BUILTIN_LOCATION, "Share a location: /location lat,lon [description] | live MINUTES | update lat,lon | stop" },
+	{ "game", BUILTIN_GAME, "Start a game: /game chess|battleship|blackjack|poker [@user:server ...] (in a DM: the other person)" },
 	{ "group", BUILTIN_HOOK, "Move this room to a group: /group name (a new name makes the group; no name: where it is)" },
 	{ "ungroup", BUILTIN_HOOK, "Take this room out of its group (back to People or Rooms)" },
 	{ "groups", BUILTIN_HOOK, "The room list's groups: /groups [up|down name | collapse|expand name | rename old = new | delete name]" },
@@ -492,6 +495,24 @@ lattice_chat_controller_class_init(
 	                                        g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 4,
 	                                        LATTICE_TYPE_LOCATION_ACTION, LATTICE_TYPE_LOCATION, G_TYPE_STRING,
 	                                        G_TYPE_INT64);
+
+	/**
+	 * LatticeChatController::game:
+	 * @self: the controller
+	 * @kind: the game
+	 * @invitees: (array zero-terminated=1): who to invite (the own user
+	 *   takes the first seat); empty in a direct chat means the other
+	 *   person
+	 *
+	 * A new game, validated by the controller
+	 * (lattice_chat_controller_start_game(), /game).  The sync bridge
+	 * sends the start event.  A handler returns %TRUE when it took it.
+	 *
+	 * Returns: %TRUE if a handler took the action
+	 */
+	signals[SIGNAL_GAME] = g_signal_new("game", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                    g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 2,
+	                                    LATTICE_TYPE_GAME_KIND, G_TYPE_STRV);
 }
 
 static void
@@ -786,6 +807,7 @@ is_message_kind(
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:
 	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
+	case LATTICE_TIMELINE_ITEM_KIND_GAME:
 		return TRUE;
 	default:
 		return FALSE;
@@ -1482,6 +1504,8 @@ lattice_chat_controller_send_text(
 			return lattice_chat_controller_run_poll_command_internal(self, args, feedback, error);
 		case BUILTIN_LOCATION:
 			return lattice_chat_controller_run_location_command_internal(self, args, feedback, error);
+		case BUILTIN_GAME:
+			return lattice_chat_controller_run_game_command_internal(self, args, feedback, error);
 		case BUILTIN_VOTE:
 			return lattice_chat_controller_run_vote_command_internal(self, args, feedback, error);
 		case BUILTIN_END_POLL:

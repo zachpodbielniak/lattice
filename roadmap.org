@@ -194,6 +194,13 @@ Library side done; the frontend presentations remain.
 - [ ] Streaming answers as they are written.
 - [ ] AI in the web frontend; a plugin capability for AI.
 
+* DONE Games
+- [X] Chess, Battleship, blackjack and Texas hold'em over room events (=org.lattice.game.start= / =.action=), every client its own referee ([[file:docs/games/index.org][games]]).
+- [X] Battleship boards behind salted commitments; a mental-poker deck (SRA) with a post-hand audit; the primitives in matrix-glib v0.14.0.
+- [X] GTK: the game card in the timeline and a pop-out window per game; "New game" and =/game=; the demo's "Game night" against bots.
+- [ ] Game secrets (a Battleship board, a hand's keys) kept across restarts, in the encrypted store.
+- [ ] Playing games in the terminal and web frontends (they show the status line today).
+
 * TODO Widgets, the dashboard and the room info sidebar
 
 - [X] The library: =LatticeWidgetData= (strict JSON, caps), =LatticeWidgetType=, =LatticeWidgetProvider=, =LatticeWidgetInstance= (refresh only while visible), =LatticeWidgetRegistry=.

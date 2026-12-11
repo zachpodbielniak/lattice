@@ -32,6 +32,7 @@
 #include "sticker/lattice-sticker-private.h"
 #include "model/lattice-demo-threads-private.h"
 #include "model/lattice-demo-polls-private.h"
+#include "model/lattice-demo-games-private.h"
 #include "call/lattice-call-private.h"
 
 #include <math.h>
@@ -91,6 +92,7 @@ struct _LatticeDemoSource
 	GHashTable           *details;    /* room id -> offline LatticeRoom, made on demand */
 	LatticeDemoThreads   *threads;    /* thread lists, summaries and views */
 	LatticeDemoPolls     *polls;      /* polls, locations, live shares (lattice-demo-polls.c) */
+	LatticeDemoGames     *games;      /* "Game night" and /game (lattice-demo-games.c) */
 	guint                 next_event;
 	GListStore           *emotes;     /* LatticeStickerPack: the demo's custom emoji, on demand */
 	GHashTable           *calls;      /* room id -> LatticeCall, on demand */
@@ -606,6 +608,7 @@ fill_rooms(
 	static const DemoUser *const releases[] = { &user_you, &user_ci, NULL };
 	static const DemoUser *const gtk[] = { &user_you, &user_eve, NULL };
 	static const DemoUser *const design[] = { &user_you, &user_alice, &user_carol, &user_eve, NULL };
+	static const DemoUser *const games[] = { &user_you, &user_alice, &user_bob, &user_carol, NULL };
 	LatticeTimelineModel *tl;
 	const gint64 min = 60 * 1000;
 
@@ -706,6 +709,14 @@ fill_rooms(
 	}
 	publish_room(self, DEMO_UNVERIFIED_ROOM, yesterday - 110 * min, "Bob Martin: New phone, who dis", 0, 0);
 
+	/* games under way against the demo's people (lattice-demo-games.c) */
+	tl = add_room(self, LATTICE_DEMO_GAMES_ROOM_ID, "Game night", NULL, "Chess, Battleship and cards, end to end",
+	              LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_VERIFIED, games);
+	post(tl, message("$g-1", &user_alice, today + span * 30 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
+	                 "Rematch? I'm white this time â", TRUE));
+	lattice_demo_games_fill_showcase(self->games, LATTICE_DEMO_GAMES_ROOM_ID, tl, self->now_ms);
+	publish_room(self, LATTICE_DEMO_GAMES_ROOM_ID, today + span * 31 / 100, "Alice Chen started a game: Chess", 4, 0);
+
 	tl = add_room(self, "!gtk:lattice.demo", "GTK Developers", "#gtk:lattice.demo", "GTK4 and libadwaita",
 	              LATTICE_ROOM_FLAGS_INVITE, gtk);
 	publish_room(self, "!gtk:lattice.demo", today + span * 5 / 100, "Eve Novak invited you", 0, 0);
@@ -775,6 +786,8 @@ lattice_demo_source_dispose(
 	g_clear_pointer(&self->threads, lattice_demo_threads_free);
 	g_object_set_data(object, "lattice-demo-polls", NULL);
 	g_clear_pointer(&self->polls, lattice_demo_polls_free);
+	g_object_set_data(object, "lattice-demo-games", NULL);
+	g_clear_pointer(&self->games, lattice_demo_games_free);
 	G_OBJECT_CLASS(lattice_demo_source_parent_class)->dispose(object);
 }
 
@@ -798,6 +811,7 @@ lattice_demo_source_init(
 	self->calls = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->threads = lattice_demo_threads_new(LATTICE_DEMO_OWN_USER_ID);
 	self->polls = lattice_demo_polls_new(LATTICE_DEMO_OWN_USER_ID);
+	self->games = lattice_demo_games_new(LATTICE_DEMO_OWN_USER_ID);
 }
 
 /**
@@ -1093,6 +1107,7 @@ lattice_demo_source_attach(
 		                                       "Send anyway, or verify first?");
 	g_signal_connect_object(controller, "outgoing", G_CALLBACK(on_outgoing), self, 0);
 	lattice_demo_polls_attach(self->polls, G_OBJECT(self), controller);
+	lattice_demo_games_attach(self->games, G_OBJECT(self), controller);
 	lattice_chat_controller_set_custom_emoji(controller, lattice_demo_source_get_emote_packs(self));
 }
 

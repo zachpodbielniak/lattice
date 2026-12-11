@@ -833,6 +833,8 @@ content_block_inner(
 		return file_card(chat, item);
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:
 		return lattice_gtk_poll_card(chat, item);
+	case LATTICE_TIMELINE_ITEM_KIND_GAME:
+		return lattice_gtk_game_card(chat, item);
 	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
 		return lattice_gtk_location_card(chat, item);
 	case LATTICE_TIMELINE_ITEM_KIND_TEXT:

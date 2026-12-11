@@ -43,6 +43,8 @@ When =m.ignored_user_list= changes, matrix-glib removes the ignored users' event
 | =m.room.encrypted= | the decrypted event's row with =encrypted= set, once matrix-glib attached it; otherwise =ENCRYPTED_UNDECRYPTABLE= ("Unable to decrypt this message") | see "Encryption" |
 | =m.poll.start= (stable and MSC3381 unstable) | =POLL= | the question |
 | =m.poll.response= / =m.poll.end= | =STATE= with =ui.show_hidden_events=, else no row | |
+| =org.lattice.game.start= | =GAME= | the game and its players' room names; "Started a game this version of lattice cannot play" for an unknown game |
+| =org.lattice.game.action= | =STATE= "[game move]" with =ui.show_hidden_events=, else no row | |
 | =m.call.member= | =CALL= | "Bob joined the call" (left: hidden events only) |
 | any redacted message | =REDACTED= | |
 | =m.room.member= | =STATE= | "Carol joined", "Bob invited Carol", "Carol left", "Carol declined the invitation", "Bob removed Carol: reason", "Bob banned Carol", "Bob unbanned Carol", "Carol asked to join", "Old changed their display name to New"; avatar-only changes with hidden events only |
@@ -126,7 +128,21 @@ A thread reply (the =m.thread= relation is read from the clear part of the event
 | =LatticeChatController::poll= | =matrix_room_send_poll_start()= / =_response()= / =_end()= |
 | =LatticeChatController::location= | =matrix_room_send_location_asset()= (a pin), =matrix_room_start_live_location_async()= (then the first beacon), =matrix_room_send_beacon()= (the own share), =matrix_room_stop_live_location_async()= |
 
-Poll responses, ends and beacons are never rows. Location rows carry the MSC3488 =geo:= URI (=LatticeEventData:geo_uri=). Send failures are =LatticeAccount::action-failed=.
+Poll responses, ends and beacons are never rows.
+
+* Games
+
+=src/bridge/lattice-bridge-games.c= keeps one record per room ([[file:../games/index.org][games]]):
+
+| matrix-glib | lattice |
+|-------------+---------|
+| a game start in the timeline (decrypted, not redacted) | a =LatticeGame= (=lattice_game_new_from_start()=) with the room's names for its players, registered on the room's model; then its history with =matrix_room_get_relations_async()= (=m.reference=, no type filter: in an encrypted room the outer type is =m.room.encrypted=; up to 100 pages, events still encrypted fed once =notify::decrypted=) |
+| a game action (decrypted) | fed to its game through the clear =m.reference= relation, with its =origin_server_ts= (the game orders its log by it); an action before its start waits in a capped queue (64 starts, 2000 actions each) |
+| a start that is not a game we play | remembered, its actions ignored |
+| =LatticeGame::send= | =matrix_room_send_event(org.lattice.game.action)= |
+| =LatticeChatController::game= | the own user first, then the invitees (in a direct chat with nobody named: the other joined or invited member), =lattice_game_build_start()=, =matrix_room_send_event(org.lattice.game.start)= |
+
+At most 256 games per room are kept. Local echoes are never fed: an action counts when it comes back from the server. Location rows carry the MSC3488 =geo:= URI (=LatticeEventData:geo_uri=). Send failures are =LatticeAccount::action-failed=.
 
 * Encryption
 

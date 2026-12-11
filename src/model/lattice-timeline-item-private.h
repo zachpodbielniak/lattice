@@ -129,6 +129,17 @@ lattice_timeline_item_poll_changed(
 	LatticeTimelineItem *self
 );
 
+gboolean
+lattice_timeline_item_set_game(
+	LatticeTimelineItem *self,
+	LatticeGame         *game
+);
+
+void
+lattice_timeline_item_game_changed(
+	LatticeTimelineItem *self
+);
+
 gchar *
 lattice_timeline_item_dup_preview(
 	LatticeTimelineItem *self

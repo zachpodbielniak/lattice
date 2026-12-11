@@ -27,7 +27,7 @@
 /* Cells of a poll bar. */
 #define BAR_CELLS (12)
 
-/* Under a POLL or LOCATION row: its extra lines (nothing for other rows). */
+/* Under a POLL, LOCATION or GAME row: its extra lines (nothing for other rows). */
 void
 lattice_tui_poll_lines(
 	LatticeTuiBackend   *self,
@@ -101,6 +101,22 @@ lattice_tui_poll_lines(
 		}
 		return;
 	}
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_GAME)
+	{
+		/* the terminal shows where a game stands; it is played in GTK */
+		LatticeGame *game = lattice_timeline_item_get_game(item);
+		g_autofree gchar *status = game != NULL ? lattice_game_dup_status_text(game) : NULL;
+		g_autofree gchar *cut = NULL;
+		TuiLine *line = lattice_tui_line_new(gutter);
+
+		if (status == NULL)
+			return;
+		cut = lattice_tui_ellipsize(status, MAX(8, width - gutter));
+		lattice_tui_line_add(line, cut, lattice_game_is_own_turn(game) ? A_BOLD : A_NORMAL,
+		                     lattice_game_is_own_turn(game) ? PAIR_ACCENT : PAIR_DIM);
+		g_ptr_array_add(out, line);
+		return;
+	}
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_LOCATION)
 	{
 		LatticeLocation *location = lattice_timeline_item_get_location(item);
@@ -138,6 +154,8 @@ lattice_tui_poll_prefix(
 		return "\xf0\x9f\x93\x8a ";
 	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
 		return "\xf0\x9f\x93\x8d ";
+	case LATTICE_TIMELINE_ITEM_KIND_GAME:
+		return "\xf0\x9f\x8e\xae ";
 	default:
 		return NULL;
 	}

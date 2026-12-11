@@ -85,6 +85,12 @@ lattice_convert_verification(
 	LatticeEventData *data
 );
 
+G_GNUC_INTERNAL gchar *
+lattice_convert_game_title(
+	MatrixRoom  *room,
+	MatrixEvent *effective
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_EVENT_CONVERT_PRIVATE_H */

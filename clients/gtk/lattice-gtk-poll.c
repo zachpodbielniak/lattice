@@ -1126,7 +1126,16 @@ lattice_gtk_poll_composer_buttons(
 ){
 	GtkWidget *poll;
 	GtkWidget *location;
+	GtkWidget *game;
 
+	/* "New game" (lattice-gtk-game.c) sits with them */
+	game = gtk_button_new_from_icon_name("applications-games-symbolic");
+	gtk_widget_set_tooltip_text(game, "New game");
+	gtk_widget_add_css_class(game, "flat");
+	gtk_widget_add_css_class(game, "circular");
+	gtk_widget_set_valign(game, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(game, 6);
+	g_signal_connect_swapped(game, "clicked", G_CALLBACK(lattice_gtk_game_dialog), chat);
 	poll = gtk_button_new_from_icon_name("view-list-bullet-symbolic");
 	location = gtk_button_new_from_icon_name("mark-location-symbolic");
 	gtk_widget_set_tooltip_text(poll, "New poll");
@@ -1143,4 +1152,5 @@ lattice_gtk_poll_composer_buttons(
 	g_signal_connect(location, "clicked", G_CALLBACK(on_location_button), chat);
 	gtk_box_append(GTK_BOX(row), poll);
 	gtk_box_append(GTK_BOX(row), location);
+	gtk_box_append(GTK_BOX(row), game);
 }
