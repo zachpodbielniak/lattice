@@ -272,6 +272,25 @@ lattice_app_can_load_older(
 	const gchar *room_id
 );
 
+GListModel *
+lattice_app_get_scheduled_messages(
+	LatticeApp *self
+);
+
+gboolean
+lattice_app_send_scheduled_now(
+	LatticeApp  *self,
+	const gchar *id,
+	GError     **error
+);
+
+gchar *
+lattice_app_cancel_scheduled(
+	LatticeApp  *self,
+	const gchar *id,
+	GError     **error
+);
+
 gboolean
 lattice_app_retry_decryption(
 	LatticeApp  *self,

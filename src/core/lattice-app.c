@@ -2044,6 +2044,92 @@ lattice_app_get_typing_label(
 }
 
 /**
+ * lattice_app_get_scheduled_messages:
+ * @self: a #LatticeApp
+ *
+ * The active account's messages waiting to be sent later ("send later":
+ * /later, the composer's Send later menu), earliest first.  Each is a
+ * #LatticeScheduledMessage; lattice_scheduled_message_describe() gives a
+ * line for a list.
+ *
+ * |[<!-- language="C" -->
+ * GListModel *later = lattice_app_get_scheduled_messages (app);
+ * guint n = later != NULL ? g_list_model_get_n_items (later) : 0;
+ * ]|
+ *
+ * Returns: (transfer none) (nullable): the list, or %NULL when no
+ *   account is signed in (or in the offline demo)
+ */
+GListModel *
+lattice_app_get_scheduled_messages(
+	LatticeApp *self
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	account = lattice_app_get_active_account(self);
+	return account != NULL ? lattice_account_get_scheduled_messages(account) : NULL;
+}
+
+/**
+ * lattice_app_send_scheduled_now:
+ * @self: a #LatticeApp
+ * @id: a scheduled message's id (lattice_scheduled_message_get_id())
+ * @error: return location for a #GError
+ *
+ * Sends a scheduled message now: lattice sends one it keeps; for one the
+ * homeserver holds it asks the server to send it.
+ *
+ * Returns: %TRUE on success
+ */
+gboolean
+lattice_app_send_scheduled_now(
+	LatticeApp  *self,
+	const gchar *id,
+	GError     **error
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	account = lattice_app_get_active_account(self);
+	if (account == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return lattice_account_send_scheduled_now(account, id, error);
+}
+
+/**
+ * lattice_app_cancel_scheduled:
+ * @self: a #LatticeApp
+ * @id: a scheduled message's id
+ * @error: return location for a #GError
+ *
+ * Cancels a scheduled message (on the server too) and returns its text,
+ * so "Edit" can put it back in the composer.
+ *
+ * Returns: (transfer full) (nullable): the text, or %NULL on error
+ */
+gchar *
+lattice_app_cancel_scheduled(
+	LatticeApp  *self,
+	const gchar *id,
+	GError     **error
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	account = lattice_app_get_active_account(self);
+	if (account == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return NULL;
+	}
+	return lattice_account_cancel_scheduled(account, id, error);
+}
+
+/**
  * lattice_app_retry_decryption:
  * @self: a #LatticeApp
  * @room_id: the room of the message

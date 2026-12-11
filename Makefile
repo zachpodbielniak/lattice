@@ -33,6 +33,7 @@ LIB_SOURCES = \
 	src/util/lattice-net.c \
 	src/util/lattice-desktop.c \
 	src/util/lattice-feed.c \
+	src/util/lattice-when.c \
 	src/keys/lattice-key.c \
 	src/keys/lattice-keymap.c \
 	src/keys/lattice-minibuffer.c \
@@ -79,6 +80,7 @@ LIB_SOURCES = \
 	src/model/lattice-room-list-model.c \
 	src/model/lattice-member.c \
 	src/model/lattice-poll.c \
+	src/model/lattice-scheduled.c \
 	src/game/lattice-chess.c \
 	src/game/lattice-cards.c \
 	src/game/lattice-game.c \
@@ -147,6 +149,7 @@ LIB_SOURCES = \
 	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
+	src/bridge/lattice-bridge-scheduled.c \
 	src/bridge/lattice-bridge-games.c \
 	src/bridge/lattice-event-convert.c \
 	src/bridge/lattice-matrix-bridge.c \
@@ -171,6 +174,7 @@ PUBLIC_HEADERS = \
 	src/util/lattice-net.h \
 	src/util/lattice-desktop.h \
 	src/util/lattice-feed.h \
+	src/util/lattice-when.h \
 	src/keys/lattice-key.h \
 	src/keys/lattice-keymap.h \
 	src/keys/lattice-minibuffer.h \
@@ -202,6 +206,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-follow.h \
 	src/model/lattice-event-data.h \
 	src/model/lattice-poll.h \
+	src/model/lattice-scheduled.h \
 	src/game/lattice-chess.h \
 	src/game/lattice-cards.h \
 	src/game/lattice-game.h \

@@ -2980,6 +2980,142 @@ pick_query(
 	                        NULL, TRUE, on_saved_chosen, g_object_ref(self), g_object_unref);
 }
 
+/* ── send later: M-x scheduled-messages ──────────────────────────────── */
+
+typedef struct
+{
+	LatticeCommands *self;   /* ref */
+	gchar           *id;     /* the scheduled message */
+	gchar           *room_id;
+} LaterAsk;
+
+static void
+later_ask_free(
+	LaterAsk *ask
+){
+	g_clear_object(&ask->self);
+	g_free(ask->id);
+	g_free(ask->room_id);
+	g_free(ask);
+}
+
+/* What to do with the chosen message: send now, edit, cancel. */
+static void
+on_later_action(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LaterAsk *ask = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+
+	(void)candidate;
+	if (value == NULL || ask->self->app == NULL)
+		return;
+	if (strcmp(value, "send") == 0)
+	{
+		if (lattice_app_send_scheduled_now(ask->self->app, ask->id, &error))
+			say(ask->self, "Sent");
+		else
+			say(ask->self, error->message);
+	}
+	else if (strcmp(value, "edit") == 0 || strcmp(value, "cancel") == 0)
+	{
+		text = lattice_app_cancel_scheduled(ask->self->app, ask->id, &error);
+		if (text == NULL)
+		{
+			say(ask->self, error->message);
+			return;
+		}
+		if (strcmp(value, "cancel") == 0)
+		{
+			say(ask->self, "Cancelled");
+			return;
+		}
+		/* back to the composer of its room, to change and schedule again */
+		if (ask->room_id != NULL)
+			g_signal_emit(ask->self, signals[SIGNAL_OPEN_ROOM], 0, ask->room_id);
+		g_signal_emit(ask->self, signals[SIGNAL_COMPOSER_TEXT], 0, text);
+		say(ask->self, "Cancelled; the text is back in the composer");
+	}
+}
+
+static void
+on_later_chosen(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	LatticeCommands *self = user_data;
+	g_autoptr(GPtrArray) actions = NULL;
+	GListModel *list;
+	LaterAsk *ask;
+	guint n;
+	guint i;
+
+	(void)candidate;
+	if (value == NULL || self->app == NULL)
+		return;
+	list = lattice_app_get_scheduled_messages(self->app);
+	n = list != NULL ? g_list_model_get_n_items(list) : 0;
+	ask = g_new0(LaterAsk, 1);
+	ask->self = g_object_ref(self);
+	ask->id = g_strdup(value);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeScheduledMessage) m = g_list_model_get_item(list, i);
+
+		if (g_strcmp0(lattice_scheduled_message_get_id(m), value) == 0)
+			ask->room_id = g_strdup(lattice_scheduled_message_get_room_id(m));
+	}
+	actions = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_ptr_array_add(actions, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Send now", NULL, "send"));
+	g_ptr_array_add(actions, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Edit",
+	                                               "cancel it and put the text back in the composer", "edit"));
+	g_ptr_array_add(actions, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Cancel", "never send it", "cancel"));
+	lattice_minibuffer_read(self->minibuffer, "Scheduled message:", NULL, actions, NULL, NULL, NULL, TRUE,
+	                        on_later_action, ask, (GDestroyNotify)later_ask_free);
+}
+
+/* M-x scheduled-messages: the account's messages waiting to be sent later. */
+static void
+cmd_scheduled_messages(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_autoptr(GPtrArray) candidates = NULL;
+	GListModel *list;
+	guint n;
+	guint i;
+
+	(void)argument;
+	(void)user_data;
+	if (self->app == NULL)
+		return;
+	list = lattice_app_get_scheduled_messages(self->app);
+	n = list != NULL ? g_list_model_get_n_items(list) : 0;
+	if (n == 0)
+	{
+		say(self, "Nothing is scheduled: /later 30m text sends a message later");
+		return;
+	}
+	candidates = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeScheduledMessage) m = g_list_model_get_item(list, i);
+		g_autofree gchar *line = lattice_scheduled_message_describe(m);
+		LatticeRoom *room = lattice_app_get_room(self->app, lattice_scheduled_message_get_room_id(m));
+
+		g_ptr_array_add(candidates, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, line,
+		                                                  room != NULL ? lattice_room_get_display_name(room) : NULL,
+		                                                  lattice_scheduled_message_get_id(m)));
+	}
+	lattice_minibuffer_read(self->minibuffer, "Scheduled:", NULL, candidates, NULL, NULL, NULL, TRUE,
+	                        on_later_chosen, g_object_ref(self), g_object_unref);
+}
+
 static void
 cmd_saved_queries(
 	LatticeCommands *self,
@@ -3622,6 +3758,8 @@ lattice_commands_new(
 	lattice_commands_register(self, "query", "Open the query pane (LQL)", cmd_query, NULL, NULL);
 	lattice_commands_register(self, "saved-queries", "Run a saved query (search.saved)", cmd_saved_queries, NULL,
 	                          NULL);
+	lattice_commands_register(self, "scheduled-messages", "Messages waiting to be sent later: send now, edit, cancel",
+	                          cmd_scheduled_messages, NULL, NULL);
 	lattice_commands_register(self, "query-history", "Run a past query again", cmd_query_history, NULL, NULL);
 	lattice_commands_register(self, "reindex-room", "Rebuild the open room's search index", cmd_reindex_room, NULL,
 	                          NULL);
