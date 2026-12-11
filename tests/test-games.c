@@ -23,8 +23,8 @@
 
 typedef struct
 {
-	gchar      *sender;
-	JsonObject *content;
+	gchar *sender;
+	gchar *content;
 } Pending;
 
 typedef struct
@@ -47,20 +47,8 @@ pending_free(
 
 	p = data;
 	g_free(p->sender);
-	json_object_unref(p->content);
+	g_free(p->content);
 	g_free(p);
-}
-
-static JsonObject *
-copy_object(
-	JsonObject *obj
-){
-	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
-	g_autoptr(JsonNode) copy = NULL;
-
-	json_node_set_object(node, obj);
-	copy = json_node_copy(node);
-	return json_object_ref(json_node_get_object(copy));
 }
 
 typedef struct
@@ -80,7 +68,7 @@ send_ctx_free(
 static void
 on_send(
 	LatticeGame *game,
-	JsonObject  *content,
+	const gchar *content,
 	gpointer     user_data
 ){
 	SendCtx *ctx;
@@ -91,7 +79,7 @@ on_send(
 		return;
 	p = g_new0(Pending, 1);
 	p->sender = g_strdup(ctx->table->users[ctx->seat]);
-	p->content = copy_object(content);
+	p->content = g_strdup(content);
 	g_queue_push_tail(ctx->table->pending, p);
 }
 
@@ -100,13 +88,13 @@ static void
 deliver(
 	Table       *t,
 	const gchar *sender,
-	JsonObject  *content
+	const gchar *content
 ){
 	g_autofree gchar *id = g_strdup_printf("$ev%u", ++t->next_id);
 	guint i;
 
 	for (i = 0; i < t->n; i++)
-		lattice_game_feed(t->games[i], id, sender, content, FALSE, NULL);
+		lattice_game_feed(t->games[i], id, sender, content, (gint64)t->next_id * 10, NULL);
 	t->delivered++;
 }
 
@@ -178,7 +166,7 @@ table_new(
 		"@alice:test", "@bob:test", "@carol:test", "@dave:test", "@erin:test", "@frank:test"
 	};
 	Table *t;
-	g_autoptr(JsonObject) start = NULL;
+	g_autofree gchar *start = NULL;
 	g_autoptr(GError) error = NULL;
 	const gchar *players[LATTICE_GAME_MAX_PLAYERS + 1];
 	guint i;
@@ -253,24 +241,11 @@ inject(
 	guint        seat,
 	const gchar *json
 ){
-	g_autoptr(JsonParser) parser = json_parser_new();
-
-	g_assert_true(json_parser_load_from_data(parser, json, -1, NULL));
-	deliver(t, t->users[seat], json_node_get_object(json_parser_get_root(parser)));
+	deliver(t, t->users[seat], json);
 	pump_until(t, NULL, NULL);
 }
 
 /* ── Starts ──────────────────────────────────────────────────────────── */
-
-static JsonObject *
-parse_object(
-	const gchar *json
-){
-	g_autoptr(JsonParser) parser = json_parser_new();
-
-	g_assert_true(json_parser_load_from_data(parser, json, -1, NULL));
-	return json_object_ref(json_node_get_object(json_parser_get_root(parser)));
-}
 
 static void
 test_start_validation(void)
@@ -281,6 +256,10 @@ test_start_validation(void)
 		gint         code;
 	} bad[] = {
 		{ "{}", LATTICE_ERROR_NOT_SUPPORTED },
+		{ "", LATTICE_ERROR_INVALID },
+		{ "[1,2]", LATTICE_ERROR_INVALID },
+		{ "{\"game\":", LATTICE_ERROR_INVALID },
+		{ "\"chess\"", LATTICE_ERROR_INVALID },
 		{ "{\"game\":\"checkers\",\"version\":1,\"players\":[\"@a:t\",\"@b:t\"]}", LATTICE_ERROR_NOT_SUPPORTED },
 		{ "{\"game\":\"chess\",\"version\":2,\"players\":[\"@a:t\",\"@b:t\"]}", LATTICE_ERROR_NOT_SUPPORTED },
 		{ "{\"game\":\"chess\",\"version\":0,\"players\":[\"@a:t\",\"@b:t\"]}", LATTICE_ERROR_INVALID },
@@ -302,11 +281,10 @@ test_start_validation(void)
 
 	for (i = 0; i < G_N_ELEMENTS(bad); i++)
 	{
-		g_autoptr(JsonObject) content = parse_object(bad[i].json);
 		g_autoptr(GError) error = NULL;
 		g_autoptr(LatticeGame) game = NULL;
 
-		game = lattice_game_new_from_start("$s", "@a:t", content, "@a:t", &error);
+		game = lattice_game_new_from_start("$s", "@a:t", bad[i].json, "@a:t", &error);
 		if (game != NULL)
 			g_error("accepted start %u: %s", i, bad[i].json);
 		g_assert_error(error, LATTICE_ERROR, bad[i].code);
@@ -434,7 +412,7 @@ test_chess_resign_and_replay(void)
 {
 	Table *t;
 	g_autoptr(LatticeGame) late = NULL;
-	g_autoptr(JsonObject) start = NULL;
+	g_autofree gchar *start = NULL;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *result = NULL;
 	g_autofree gchar *fen = NULL;
@@ -456,18 +434,24 @@ test_chess_resign_and_replay(void)
 	g_assert_no_error(error);
 	g_assert_cmpint(lattice_game_get_own_seat(late), ==, -1);
 	{
-		g_autoptr(JsonObject) join = parse_object("{\"action\":\"join\"}");
-		g_autoptr(JsonObject) move = parse_object("{\"action\":\"move\",\"move\":\"e2e4\"}");
-		g_autoptr(JsonObject) resign = parse_object("{\"action\":\"resign\"}");
+		const gchar *join = "{\"action\":\"join\"}";
+		const gchar *move = "{\"action\":\"move\",\"move\":\"e2e4\"}";
+		const gchar *resign = "{\"action\":\"resign\"}";
 
 		/* newest first, as back-pagination delivers them */
-		g_assert_true(lattice_game_feed(late, "$3", "@bob:test", resign, TRUE, NULL));
-		g_assert_true(lattice_game_feed(late, "$2", "@alice:test", move, TRUE, NULL));
-		g_assert_true(lattice_game_feed(late, "$1", "@bob:test", join, TRUE, NULL));
+		g_assert_true(lattice_game_feed(late, "$3", "@bob:test", resign, 300, NULL));
+		g_assert_true(lattice_game_feed(late, "$2", "@alice:test", move, 200, NULL));
+		g_assert_true(lattice_game_feed(late, "$1", "@bob:test", join, 100, NULL));
 		/* the same event twice is one event */
-		g_assert_false(lattice_game_feed(late, "$2", "@alice:test", move, FALSE, NULL));
+		g_assert_false(lattice_game_feed(late, "$2", "@alice:test", move, 200, NULL));
 		/* strangers are ignored */
-		g_assert_true(lattice_game_feed(late, "$4", "@mallory:test", move, FALSE, NULL));
+		g_assert_true(lattice_game_feed(late, "$4", "@mallory:test", move, 400, NULL));
+		/* same timestamp: the event id decides, the same everywhere */
+		g_assert_true(lattice_game_feed(late, "$0", "@alice:test", move, 300, NULL));
+		/* junk takes a place in the log and does nothing */
+		g_assert_true(lattice_game_feed(late, "$5", "@bob:test", "not json", 500, NULL));
+		g_assert_true(lattice_game_feed(late, "$6", "@bob:test", "[\"move\"]", 600, NULL));
+		g_assert_false(lattice_game_feed(late, "$7", "@bob:test", NULL, 700, NULL));
 	}
 	g_assert_cmpint(lattice_game_get_status(late), ==, LATTICE_GAME_STATUS_FINISHED);
 	g_clear_pointer(&result, g_free);

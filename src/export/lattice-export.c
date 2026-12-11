@@ -981,6 +981,8 @@ kind_name(
 		return "poll";
 	case LATTICE_TIMELINE_ITEM_KIND_LOCATION:
 		return "location";
+	case LATTICE_TIMELINE_ITEM_KIND_GAME:
+		return "game";
 	default:
 		return "other";
 	}

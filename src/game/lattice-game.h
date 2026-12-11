@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <json-glib/json-glib.h>
+#include <glib-object.h>
 
 #include "game/lattice-chess.h"
 
@@ -38,6 +38,13 @@ G_BEGIN_DECLS
  * The version of the game events this build speaks.
  */
 #define LATTICE_GAME_PROTOCOL_VERSION (1)
+
+/**
+ * LATTICE_GAME_MAX_CONTENT:
+ *
+ * The largest event content, in bytes of JSON, a game reads.
+ */
+#define LATTICE_GAME_MAX_CONTENT (64 * 1024)
 
 /**
  * LATTICE_GAME_MAX_PLAYERS:
@@ -207,7 +214,7 @@ lattice_game_kind_get_max_players(
 	LatticeGameKind kind
 );
 
-JsonObject *
+gchar *
 lattice_game_build_start(
 	LatticeGameKind      kind,
 	const gchar * const *players,
@@ -224,7 +231,7 @@ LatticeGame *
 lattice_game_new_from_start(
 	const gchar *event_id,
 	const gchar *sender,
-	JsonObject  *content,
+	const gchar *content_json,
 	const gchar *own_user_id,
 	GError     **error
 );
@@ -234,8 +241,8 @@ lattice_game_feed(
 	LatticeGame *self,
 	const gchar *event_id,
 	const gchar *sender,
-	JsonObject  *content,
-	gboolean     at_start,
+	const gchar *content_json,
+	gint64       origin_server_ts,
 	GError     **error
 );
 

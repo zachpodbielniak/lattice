@@ -40,6 +40,14 @@ lattice_chat_controller_run_vote_command_internal(
 );
 
 G_GNUC_INTERNAL gboolean
+lattice_chat_controller_run_game_command_internal(
+	LatticeChatController  *self,
+	const gchar            *args,
+	gchar                 **feedback,
+	GError                **error
+);
+
+G_GNUC_INTERNAL gboolean
 lattice_chat_controller_run_end_poll_command_internal(
 	LatticeChatController  *self,
 	const gchar            *args,

@@ -25,6 +25,8 @@
 
 #include "lattice.h"
 
+#include <json-glib/json-glib.h>
+
 G_BEGIN_DECLS
 
 /* Longest strings taken from an action (user ids, names, elements). */
@@ -189,6 +191,18 @@ lattice_game_json_uint(
 	const gchar *member,
 	guint        max,
 	guint       *out_value
+);
+
+/* parses untrusted JSON text into an object, size-capped; NULL if not one */
+G_GNUC_INTERNAL JsonObject *
+lattice_game_json_parse(
+	const gchar *text
+);
+
+/* the JSON text of @object (transfer full) */
+G_GNUC_INTERNAL gchar *
+lattice_game_json_print(
+	JsonObject *object
 );
 
 G_GNUC_INTERNAL JsonArray *

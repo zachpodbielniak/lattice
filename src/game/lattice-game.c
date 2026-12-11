@@ -7,10 +7,12 @@
  * seats, who invited) plus the actions that refer to it
  * (LATTICE_GAME_EVENT_ACTION, an m.reference relation).  The homeserver
  * relays both without understanding them, so every client is its own
- * referee: LatticeGame keeps the actions in timeline order and replays
- * them through the kind's engine, accepting what is valid in the state
- * reached so far and ignoring the rest.  Every client sees the same
- * timeline, so every client reaches the same state.
+ * referee: LatticeGame keeps the actions ordered by (origin_server_ts,
+ * event id) and replays them through the kind's engine, accepting what
+ * is valid in the state reached so far and ignoring the rest.  That
+ * order is in the events themselves, so every client reaches the same
+ * state, whenever it decrypted or paginated each event; an event that
+ * sorts before ones already applied replays the game from the start.
  *
  * There is no sequence number: an action is valid or not in the state
  * it lands in (only the side to move may move, a key is accepted once,
@@ -39,6 +41,7 @@ typedef struct
 	gchar      *event_id;
 	gchar      *sender;
 	JsonObject *content;
+	gint64      ts;
 } LogEntry;
 
 typedef struct
@@ -313,9 +316,9 @@ check_players(
  * body for clients without games.  Fails with %LATTICE_ERROR_INVALID
  * for a seat count outside the game's bounds or a bad player list.
  *
- * Returns: (transfer full) (nullable): the content
+ * Returns: (transfer full) (nullable): the content as JSON text
  */
-JsonObject *
+gchar *
 lattice_game_build_start(
 	LatticeGameKind      kind,
 	const gchar * const *players,
@@ -324,6 +327,7 @@ lattice_game_build_start(
 	JsonObject *content;
 	JsonArray *seats;
 	g_autofree gchar *body = NULL;
+	gchar *text;
 	guint n;
 	guint i;
 
@@ -344,7 +348,9 @@ lattice_game_build_start(
 	json_object_set_string_member(content, "game", lattice_game_kind_to_string(kind));
 	json_object_set_int_member(content, "version", LATTICE_GAME_PROTOCOL_VERSION);
 	json_object_set_array_member(content, "players", seats);
-	return content;
+	text = lattice_game_json_print(content);
+	json_object_unref(content);
+	return text;
 }
 
 /* ── JSON helpers ────────────────────────────────────────────────────── */
@@ -401,6 +407,40 @@ lattice_game_json_uint(
 		return FALSE;
 	*out_value = (guint)v;
 	return TRUE;
+}
+
+/*
+ * lattice_game_json_parse:
+ *
+ * Untrusted JSON text into an object: at most LATTICE_GAME_MAX_CONTENT
+ * bytes, an object at the top, else NULL.
+ */
+JsonObject *
+lattice_game_json_parse(
+	const gchar *text
+){
+	g_autoptr(JsonParser) parser = NULL;
+	JsonNode *root;
+
+	if (text == NULL || strnlen(text, LATTICE_GAME_MAX_CONTENT + 1) > LATTICE_GAME_MAX_CONTENT)
+		return NULL;
+	parser = json_parser_new_immutable();
+	if (!json_parser_load_from_data(parser, text, -1, NULL))
+		return NULL;
+	root = json_parser_get_root(parser);
+	if (root == NULL || !JSON_NODE_HOLDS_OBJECT(root))
+		return NULL;
+	return json_object_ref(json_node_get_object(root));
+}
+
+gchar *
+lattice_game_json_print(
+	JsonObject *object
+){
+	g_autoptr(JsonNode) node = json_node_new(JSON_NODE_OBJECT);
+
+	json_node_set_object(node, object);
+	return json_to_string(node, FALSE);
 }
 
 /*
@@ -513,7 +553,8 @@ lattice_game_class_init(
 	/**
 	 * LatticeGame::send:
 	 * @game: the game
-	 * @content: the content of a LATTICE_GAME_EVENT_ACTION event
+	 * @content: the content of a LATTICE_GAME_EVENT_ACTION event, as JSON
+	 *   text
 	 *
 	 * This client has an action to send to the room (a move the user
 	 * made, or a duty such as answering a shot).  The source that made
@@ -521,7 +562,7 @@ lattice_game_class_init(
 	 * comes back in the timeline.
 	 */
 	signals[SIGNAL_SEND] = g_signal_new("send", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
-	                                    0, NULL, NULL, NULL, G_TYPE_NONE, 1, JSON_TYPE_OBJECT);
+	                                    0, NULL, NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
 }
 
 static void
@@ -554,7 +595,7 @@ engine_for(
  * lattice_game_new_from_start:
  * @event_id: the start event's id
  * @sender: who sent it
- * @content: its content
+ * @content_json: its content, as JSON text
  * @own_user_id: (nullable): the user this client plays as
  * @error: return location for a #GError, or %NULL
  *
@@ -570,10 +611,11 @@ LatticeGame *
 lattice_game_new_from_start(
 	const gchar *event_id,
 	const gchar *sender,
-	JsonObject  *content,
+	const gchar *content_json,
 	const gchar *own_user_id,
 	GError     **error
 ){
+	g_autoptr(JsonObject) content = NULL;
 	g_autoptr(LatticeGame) self = NULL;
 	g_autoptr(GPtrArray) players = NULL;
 	LatticeGameKind kind;
@@ -584,6 +626,7 @@ lattice_game_new_from_start(
 
 	g_return_val_if_fail(error == NULL || *error == NULL, NULL);
 
+	content = lattice_game_json_parse(content_json);
 	if (event_id == NULL || sender == NULL || content == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Incomplete game start");
@@ -808,19 +851,31 @@ replay(
 		self->duties_idle = g_idle_add_full(G_PRIORITY_DEFAULT_IDLE, run_duties, self, NULL);
 }
 
+/* (ts, event id): the one order every client derives the same way */
+static gint
+log_compare(
+	const LogEntry *a,
+	gint64          ts,
+	const gchar    *event_id
+){
+	if (a->ts != ts)
+		return a->ts < ts ? -1 : 1;
+	return strcmp(a->event_id, event_id);
+}
+
 /**
  * lattice_game_feed:
  * @self: a #LatticeGame
  * @event_id: the action event's id
  * @sender: who sent it
- * @content: its content
- * @at_start: %TRUE for an event older than every one fed so far
- *   (back-pagination), %FALSE for a newer one
+ * @content_json: its content, as JSON text
+ * @origin_server_ts: the event's origin_server_ts
  * @error: return location for a #GError, or %NULL
  *
- * Adds an action event (for sources).  An event fed twice is ignored.
- * Whether the action is valid is decided by the replay, not here; this
- * fails only for an incomplete event or a full log
+ * Adds an action event (for sources), in any order: actions are
+ * ordered by @origin_server_ts, then event id.  An event fed twice is
+ * ignored.  Whether the action is valid is decided by the replay, not
+ * here; this fails only for an incomplete event or a full log
  * (%LATTICE_ERROR_TOO_LARGE).
  *
  * Returns: %TRUE when the event was added to the log
@@ -830,16 +885,18 @@ lattice_game_feed(
 	LatticeGame *self,
 	const gchar *event_id,
 	const gchar *sender,
-	JsonObject  *content,
-	gboolean     at_start,
+	const gchar *content_json,
+	gint64       origin_server_ts,
 	GError     **error
 ){
+	JsonObject *content;
 	LogEntry *entry;
+	guint at;
 
 	g_return_val_if_fail(LATTICE_IS_GAME(self), FALSE);
 	g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
 
-	if (event_id == NULL || sender == NULL || content == NULL)
+	if (event_id == NULL || sender == NULL || content_json == NULL)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "Incomplete game action");
 		return FALSE;
@@ -851,25 +908,30 @@ lattice_game_feed(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "The game has too many actions");
 		return FALSE;
 	}
+	/* malformed content still takes its place (and is ignored by the
+	 * replay), so a bad event cannot be fed again as a new one */
+	content = lattice_game_json_parse(content_json);
+	if (content == NULL)
+		content = json_object_new();
 
 	entry = g_new0(LogEntry, 1);
 	entry->event_id = g_strdup(event_id);
 	entry->sender = g_strdup(sender);
-	entry->content = json_object_ref(content);
+	entry->content = content;
+	entry->ts = origin_server_ts;
 	g_hash_table_add(self->log_ids, g_strdup(event_id));
 
-	/* an older event changes history: replay everything */
-	if (at_start && self->log->len > 0)
-	{
-		g_ptr_array_insert(self->log, 0, entry);
+	/* where it sorts: usually last, so look from the end */
+	at = self->log->len;
+	while (at > 0 && log_compare(g_ptr_array_index(self->log, at - 1), entry->ts, entry->event_id) > 0)
+		at--;
+	g_ptr_array_insert(self->log, (gint)at, entry);
+
+	/* before what was already applied: history changed, replay it all */
+	if (at < self->applied)
 		replay(self, TRUE);
-	}
-	else
-	{
-		g_ptr_array_add(self->log, entry);
-		if (!self->waiting)
-			replay(self, FALSE);
-	}
+	else if (!self->waiting)
+		replay(self, FALSE);
 	return TRUE;
 }
 
@@ -942,6 +1004,7 @@ lattice_game_emit_action_internal(
 	GError     **error
 ){
 	JsonObject *relates;
+	gchar *text;
 
 	if (self->own_seat < 0)
 	{
@@ -955,8 +1018,10 @@ lattice_game_emit_action_internal(
 	json_object_set_string_member(relates, "rel_type", "m.reference");
 	json_object_set_string_member(relates, "event_id", self->event_id);
 	json_object_set_object_member(content, "m.relates_to", relates);
-	g_signal_emit(self, signals[SIGNAL_SEND], 0, content);
+	text = lattice_game_json_print(content);
 	json_object_unref(content);
+	g_signal_emit(self, signals[SIGNAL_SEND], 0, text);
+	g_free(text);
 	return TRUE;
 }
 

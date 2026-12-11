@@ -38,6 +38,8 @@ G_BEGIN_DECLS
  * @LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING: a notice liblattice inserts
  *   itself (a member's encryption identity was reset); the body says what
  *   happened and what to do
+ * @LATTICE_TIMELINE_ITEM_KIND_GAME: a game start (`org.lattice.game.start`);
+ *   lattice_timeline_item_get_game() is the live game
  *
  * What a timeline row is.  Values are append-only.
  */
@@ -59,7 +61,8 @@ typedef enum
 	LATTICE_TIMELINE_ITEM_KIND_LOCATION,
 	LATTICE_TIMELINE_ITEM_KIND_DAY_DIVIDER,
 	LATTICE_TIMELINE_ITEM_KIND_UNREAD_MARKER,
-	LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING
+	LATTICE_TIMELINE_ITEM_KIND_SECURITY_WARNING,
+	LATTICE_TIMELINE_ITEM_KIND_GAME
 } LatticeTimelineItemKind;
 
 GType

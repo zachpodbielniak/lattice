@@ -175,6 +175,18 @@ lattice_timeline_model_lookup_poll(
 	const gchar          *event_id
 );
 
+void
+lattice_timeline_model_set_game(
+	LatticeTimelineModel *self,
+	LatticeGame          *game
+);
+
+LatticeGame *
+lattice_timeline_model_lookup_game(
+	LatticeTimelineModel *self,
+	const gchar          *event_id
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_TIMELINE_MODEL_H */

@@ -5,8 +5,8 @@
  *
  * The LatticeChatController calls that are not text: starting, voting in
  * and ending polls (MSC3381), sharing a location (MSC3488) and live
- * location (MSC3489), and the /poll and /location commands that reach
- * them from both composers.  Everything is validated here, in the
+ * location (MSC3489), starting a game (lattice-game.h), and the /poll,
+ * /location and /game commands that reach them from both composers.  Everything is validated here, in the
  * library; what passes leaves through the controller's ::poll and
  * ::location signals, which the sync bridge turns into matrix-glib sends
  * and the demo account answers itself.  With no handler (signed out) an
@@ -20,6 +20,8 @@
  *   /location live MINUTES [description] start sharing (1..1440 min)
  *   /location update LAT,LON             a position of the running share
  *   /location stop                       stop sharing
+ *   /game KIND [@user ...]               chess, battleship, blackjack, poker;
+ *                                        no one named in a DM: the other person
  */
 
 #include "lattice.h"
@@ -567,5 +569,116 @@ lattice_chat_controller_run_location_command_internal(
 		return FALSE;
 	if (feedback != NULL)
 		*feedback = g_strdup("Location sent");
+	return TRUE;
+}
+
+/* ── games ───────────────────────────────────────────────────────────── */
+
+/**
+ * lattice_chat_controller_start_game:
+ * @self: a #LatticeChatController
+ * @kind: the game
+ * @invitees: (array zero-terminated=1): who to invite; the own user is
+ *   the first seat.  Empty in a direct chat invites the other person.
+ * @error: return location for a #GError, or %NULL
+ *
+ * Starts a game in the room.  Too many invitees for @kind, or one that
+ * is not a user id, fails with %LATTICE_ERROR_INVALID; without a
+ * signed-in account, %LATTICE_ERROR_NOT_SUPPORTED.
+ *
+ * Returns: %TRUE when the game was sent
+ */
+gboolean
+lattice_chat_controller_start_game(
+	LatticeChatController  *self,
+	LatticeGameKind         kind,
+	const gchar * const    *invitees,
+	GError                **error
+){
+	g_autoptr(GPtrArray) seats = NULL;
+	g_autofree gchar *check = NULL;
+	gboolean handled;
+	guint n;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
+
+	n = invitees != NULL ? g_strv_length((gchar **)invitees) : 0;
+	if (n + 1 > lattice_game_kind_get_max_players(kind))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s takes at most %u players",
+		            lattice_game_kind_get_title(kind), lattice_game_kind_get_max_players(kind));
+		return FALSE;
+	}
+	/* the seats must make a valid start (a stand-in for the own id) */
+	if (n > 0)
+	{
+		seats = g_ptr_array_new();
+		g_ptr_array_add(seats, (gpointer)"@you:lattice.invalid");
+		for (i = 0; i < n; i++)
+			g_ptr_array_add(seats, (gpointer)invitees[i]);
+		g_ptr_array_add(seats, NULL);
+		check = lattice_game_build_start(kind, (const gchar * const *)seats->pdata, error);
+		if (check == NULL)
+			return FALSE;
+	}
+
+	handled = FALSE;
+	{
+		static const gchar * const none[] = { NULL };
+
+		g_signal_emit_by_name(self, "game", kind, invitees != NULL ? invitees : none, &handled);
+	}
+	if (!handled)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "Games need a signed-in account");
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/* "/game KIND [@user ...]": the first word is the game, the rest invitees. */
+gboolean
+lattice_chat_controller_run_game_command_internal(
+	LatticeChatController  *self,
+	const gchar            *args,
+	gchar                 **feedback,
+	GError                **error
+){
+	g_auto(GStrv) words = NULL;
+	g_autoptr(GPtrArray) invitees = NULL;
+	LatticeGameKind kind;
+	gboolean have_kind;
+	guint i;
+
+	words = g_strsplit_set(args != NULL ? args : "", " \t", -1);
+	invitees = g_ptr_array_new();
+	have_kind = FALSE;
+	kind = LATTICE_GAME_KIND_CHESS;
+	for (i = 0; words[i] != NULL; i++)
+	{
+		if (words[i][0] == '\0')
+			continue;
+		if (!have_kind)
+		{
+			if (!lattice_game_kind_from_string(words[i], &kind))
+				break;
+			have_kind = TRUE;
+		}
+		else
+			g_ptr_array_add(invitees, words[i]);
+	}
+	if (!have_kind)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "/game chess|battleship|blackjack|poker [@user:server ...]");
+		return FALSE;
+	}
+	g_ptr_array_add(invitees, NULL);
+	if (!lattice_chat_controller_start_game(self, kind, (const gchar * const *)invitees->pdata, error))
+		return FALSE;
+	if (feedback != NULL)
+		*feedback = g_strdup_printf("%s started", lattice_game_kind_get_title(kind));
 	return TRUE;
 }

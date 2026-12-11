@@ -137,6 +137,7 @@ LIB_SOURCES = \
 	src/model/lattice-room-sidebar.c \
 	src/bridge/lattice-bridge-threads.c \
 	src/bridge/lattice-bridge-polls.c \
+	src/bridge/lattice-bridge-games.c \
 	src/bridge/lattice-event-convert.c \
 	src/bridge/lattice-matrix-bridge.c \
 	src/call/lattice-call-device.c \

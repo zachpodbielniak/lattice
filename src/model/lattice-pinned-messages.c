@@ -466,6 +466,9 @@ lattice_pinned_messages_describe(
 	case LATTICE_TIMELINE_ITEM_KIND_POLL:
 		what = "Poll";
 		break;
+	case LATTICE_TIMELINE_ITEM_KIND_GAME:
+		what = "Game";
+		break;
 	case LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE:
 		body = "Unable to decrypt this message";
 		break;

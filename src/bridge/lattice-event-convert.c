@@ -20,6 +20,12 @@
  *                                     TRUE) once matrix-glib attached it,
  *                                     else ENCRYPTED_UNDECRYPTABLE
  *   m.poll.start (and unstable)       POLL, the question as body
+ *   org.lattice.game.start            GAME: the game and its players as
+ *                                     body; the bridge attaches the live
+ *                                     LatticeGame (lattice-bridge-games.c)
+ *   org.lattice.game.action           not a row (the game folds it in);
+ *                                     "[game move]" with
+ *                                     ui.show_hidden_events
  *   m.call.member (and MSC3401)       CALL, "joined / left the call"
  *   org.matrix.msc4075.rtc.notification
  *                                     CALL, "started a (video) call"
@@ -538,6 +544,62 @@ lattice_convert_verification(
 }
 
 /*
+ * lattice_convert_game_title:
+ *
+ * A game start's line: "Chess: Alice vs Bob", "Blackjack: Alice, Bob",
+ * or, for a game this build cannot read, what the sender tried.  The
+ * names are room members' (cleaned), never the content's strings.
+ */
+gchar *
+lattice_convert_game_title(
+	MatrixRoom  *room,
+	MatrixEvent *effective
+){
+	JsonObject *content;
+	JsonNode *node;
+	JsonArray *players;
+	LatticeGameKind kind;
+	GString *out;
+	const gchar *game;
+	guint n;
+	guint i;
+
+	content = matrix_event_get_content(effective);
+	game = NULL;
+	if (content != NULL && json_object_has_member(content, "game"))
+	{
+		node = json_object_get_member(content, "game");
+		if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+			game = json_node_get_string(node);
+	}
+	if (!lattice_game_kind_from_string(game, &kind))
+		return g_strdup("Started a game this version of lattice cannot play");
+
+	out = g_string_new(lattice_game_kind_get_title(kind));
+	players = NULL;
+	if (json_object_has_member(content, "players"))
+	{
+		node = json_object_get_member(content, "players");
+		if (JSON_NODE_HOLDS_ARRAY(node))
+			players = json_node_get_array(node);
+	}
+	n = players != NULL ? MIN(json_array_get_length(players), LATTICE_GAME_MAX_PLAYERS) : 0;
+	for (i = 0; i < n; i++)
+	{
+		JsonNode *p;
+		g_autofree gchar *name = NULL;
+
+		p = json_array_get_element(players, i);
+		if (!JSON_NODE_HOLDS_VALUE(p) || json_node_get_value_type(p) != G_TYPE_STRING)
+			continue;
+		name = lattice_convert_sender_name(room, json_node_get_string(p));
+		g_string_append(out, i == 0 ? ": " : (n == 2 ? " vs " : ", "));
+		g_string_append(out, name);
+	}
+	return g_string_free(out, FALSE);
+}
+
+/*
  * lattice_convert_event:
  *
  * The row for @event, or NULL when it is not shown (a hidden state
@@ -649,6 +711,23 @@ lattice_convert_event(
 		return data;
 	}
 
+	if (g_strcmp0(matrix_event_get_event_type(effective), LATTICE_GAME_EVENT_START) == 0)
+	{
+		summary = lattice_convert_game_title(room, effective);
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_GAME);
+		lattice_event_data_set_body(data, summary, NULL);
+		lattice_convert_verification(event, data);
+		return data;
+	}
+	if (g_strcmp0(matrix_event_get_event_type(effective), LATTICE_GAME_EVENT_ACTION) == 0)
+	{
+		if (!show_hidden)
+			return NULL;
+		data = new_data(room, event, LATTICE_TIMELINE_ITEM_KIND_STATE);
+		lattice_event_data_set_body(data, "[game move]", NULL);
+		return data;
+	}
+
 	/* MatrixRTC ringing and declines: who started the call, who said no */
 	summary = lattice_convert_call_summary(room, effective);
 	if (summary != NULL)
@@ -743,6 +822,11 @@ lattice_convert_preview(
 		line = lattice_convert_clean_line(matrix_poll_start_event_get_question(MATRIX_POLL_START_EVENT(effective)),
 		                                  LATTICE_CONVERT_PREVIEW_MAX);
 		return g_strdup_printf("%s: Poll: %s", who, line);
+	}
+	if (g_strcmp0(matrix_event_get_event_type(effective), LATTICE_GAME_EVENT_START) == 0)
+	{
+		line = lattice_convert_game_title(room, effective);
+		return g_strdup_printf("%s started a game: %s", who, line);
 	}
 	if (!MATRIX_IS_MESSAGE_EVENT(effective))
 		return lattice_convert_call_summary(room, effective);
