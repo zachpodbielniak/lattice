@@ -58,6 +58,7 @@
 #include "model/lattice-follow.h"
 #include "model/lattice-event-data.h"
 #include "model/lattice-poll.h"
+#include "model/lattice-presence.h"
 #include "game/lattice-chess.h"
 #include "game/lattice-cards.h"
 #include "game/lattice-game.h"

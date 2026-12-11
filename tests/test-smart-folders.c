@@ -765,7 +765,10 @@ test_account_watch(void)
 		g_assert_cmpuint(lattice_smart_folder_get_unread(deploys), ==, 5);
 	}
 
-	/* the folders from another device replace ours; ours went out once more */
+	/* the folders from another device replace ours; ours went out once more
+	 * first (the quiet watch's save: an edit of ours still waiting to go
+	 * out would be written over theirs, by design) */
+	TH_WAIT_UNTIL(th_count_prefix(th, "PUT", FOLDERS_PATH) == 2);
 	th_push_sync(th, TH_ALICE_TOKEN, "{\"next_batch\":\"s7\",\"account_data\":{\"events\":[{\"type\":\""
 	             LATTICE_SMART_FOLDERS_EVENT "\",\"content\":{\"version\":1,\"folders\":["
 	             "{\"id\":\"tv\",\"name\":\"From the TV\",\"query\":\"attachments\"}]}}]}}");

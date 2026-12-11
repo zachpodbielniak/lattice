@@ -230,7 +230,15 @@ on_member_bind(
 	(void)factory;
 	gtk_label_set_text(GTK_LABEL(gtk_widget_get_first_child(text)),
 	                   name != NULL && name[0] != '\0' ? name : lattice_member_get_user_id(member));
-	gtk_label_set_text(GTK_LABEL(gtk_widget_get_last_child(text)), lattice_member_get_user_id(member));
+	{
+		g_autofree gchar *presence = lattice_presence_describe(lattice_member_get_presence(member),
+		                                                       lattice_member_get_status_message(member));
+		g_autofree gchar *second = presence != NULL
+		                           ? g_strdup_printf("%s \xc2\xb7 %s", lattice_member_get_user_id(member), presence)
+		                           : g_strdup(lattice_member_get_user_id(member));
+
+		gtk_label_set_text(GTK_LABEL(gtk_widget_get_last_child(text)), second);
+	}
 	adw_avatar_set_text(ADW_AVATAR(avatar), name != NULL ? name : lattice_member_get_user_id(member));
 	if (lattice_member_get_avatar_mxc(member) != NULL)
 		lattice_gtk_media_load_avatar(info->backend, avatar, lattice_member_get_avatar_mxc(member));

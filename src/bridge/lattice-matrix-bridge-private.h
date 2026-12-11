@@ -141,6 +141,18 @@ lattice_matrix_bridge_retry_decryption(
 	const gchar         *event_id
 );
 
+gboolean
+lattice_matrix_bridge_set_status(
+	LatticeMatrixBridge *self,
+	const gchar         *status,
+	GError             **error
+);
+
+const gchar *
+lattice_matrix_bridge_get_status(
+	LatticeMatrixBridge *self
+);
+
 void
 lattice_matrix_bridge_set_user_active(
 	LatticeMatrixBridge *self,

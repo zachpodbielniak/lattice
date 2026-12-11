@@ -23,14 +23,16 @@ In a direct chat, the room's row shows the other person:
 | GTK | a green dot on the avatar's corner; the tooltip has the status | an amber dot |
 | Terminal | =●= before the name | =◌= before the name |
 
-Offline and unknown show nothing. The status is plain text: control characters and text-direction overrides are replaced, and it is cut to 256 characters (matrix-glib's =matrix_client_get_user_presence()=). Rooms with more than two people show no presence.
+Offline and unknown show nothing on the row. The direct chat's header says it in words ("Online · at lunch", "Away", "Offline": =lattice_presence_describe()=, the same words in GTK, the terminal and the web), and every member list (GTK's room info People page, the terminal's member list, the web's room info) adds them after a member's id. The web room list shows =●= online and =◌= away with the words as the tooltip. The status is plain text: control characters and text-direction overrides are replaced, and it is cut to 256 characters (matrix-glib's =matrix_client_get_user_presence()=). Rooms with more than two people show no presence.
 
 * What you share
 
 With =security.send_presence= on:
 
 - *Online* while lattice's window has the focus (GTK: the window's =is-active=; =lattice_app_set_user_active()=), *away* (=unavailable=) while it does not; each change is one =PUT /presence/{you}/status=, and every =/sync= says the same.
-- =/status at lunch= sets your status (=status_msg=), sent with your presence; =/status= alone clears it. With presence off, =/status= is refused: "turn on security.send_presence to share a status".
+- =/status at lunch= sets your status (=status_msg=), sent with your presence; =/status= alone clears it. GTK's Profile dialog has the same as its *Status* row; the API is =lattice_app_set_status_message()=. With presence off, both are refused: "turn on security.send_presence to share a status".
+- =/presence away= and =/presence online= set it by hand (sharing on); =/presence offline= turns sharing off (=security.send_presence=); =/presence= alone says where you stand.
+- With the app lock on, the lock screen covers the room list, headers and member lists, so no status shows while locked.
 - Turning it off sends =offline= once (only if lattice ever said otherwise) and from then on every sync says offline.
 
 * Sync v2 and sliding sync
@@ -45,12 +47,17 @@ With =security.send_presence= on:
 | =lattice_room_list_item_get_presence()=, =lattice_room_list_item_get_status_message()= (properties =presence=, =status-message=) | a direct chat partner's =LatticePresence= (=UNKNOWN=, =OFFLINE=, =UNAVAILABLE=, =ONLINE=) and status |
 | =lattice_room_list_model_set_presence(model, room_id, presence, status)= | what the bridge calls when presence arrives |
 | =lattice_app_set_user_active(app, active)= | the user is at lattice or away; every signed-in account follows (only with =security.send_presence= on) |
-| =/status [text]= | the composer command; handled by the bridge |
+| =/status [text]=, =/presence online|away|offline= | the composer commands; handled by the bridge |
+| =lattice_app_set_status_message(app, status, &error)=, =lattice_account_get_status_message()= | the status, as =/status= sets it |
+| =lattice_member_get_presence()=, =lattice_member_get_last_active()=, =lattice_member_get_status_message()= (properties =presence=, =last-active=, =status-message=) | a member's presence |
+| =lattice_presence_describe(presence, status)= | "Online · at lunch", the words every frontend shows |
 
 matrix-glib (0.17.0) provides =matrix_client_get_user_presence()=, =matrix_client_set_sync_presence()= and =matrix_client_fetch_presence_async()=.
 
 * Tests
 
 =/bridge/presence= (=tests/test-bridge.c=): =set_presence=offline= on sync and no =PUT= by default; a sync update shows on the direct chat (online with a status, then away without one) and not on a group room; =security.show_presence= off hides it and on brings it back; =/status= is refused while presence is off; turned on: =online=, =unavailable= when the user is away (once, not twice), the status with =/status=, =set_presence=online= on sync, and =offline= when turned off. matrix-glib's =/send/presence= and =/sync/full= cover the parsing, the sanitising, the fetch and the sync parameter.
+
+Also in =/bridge/presence=: the member list's presence and status and its words, =lattice_app_set_status_message()= refused while off and sent while on, =/presence away= and =/presence offline= (sharing turned off). =/web/message-actions= checks the web room list's dots and their words; gui-smoke (=LATTICE_GUI_SMOKE_PRESENCE=1=, the demo: Alice online "Out on the trail", Bob away) checks GTK's dots and the header's "Away".
 
 Not covered by an automated test: the once-a-minute poll under sliding sync (the test homeserver speaks sync v2).

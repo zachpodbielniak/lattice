@@ -391,6 +391,28 @@ EDITOR
 	fi
 	grep '^gui-smoke: viewer' "${viewer_log}"
 
+	# presence, retry decryption, send later (the demo, Bob's direct chat):
+	# Alice's row shows an online dot, Bob's an away dot and the header
+	# says Away; Bob's undecryptable message offers Retry decryption; the
+	# composer has the Send later button
+	local presence_log="${build}/gui-smoke-presence.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_PRESENCE=1 \
+		LATTICE_SCREENSHOT_ROOM='!dm-bob:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-presence.png")" \
+		"${build}/lattice" --demo --backend gtk > "${presence_log}" 2>&1 || { tail -20 "${presence_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: presence dots: online yes, away yes$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: presence header: Away$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: undecryptable menu: .*retry-decrypt' "${presence_log}" ||
+		! grep -qE '^gui-smoke: send later button: yes$' "${presence_log}"
+	then
+		grep '^gui-smoke:' "${presence_log}" >&2
+		echo 'gui-smoke: presence, Retry decryption or Send later is missing' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (presence|undecryptable|send later)' "${presence_log}"
+
 	# closing the viewer after its right-click menu was opened: the
 	# dialog is finalized before its sheet, so the viewer's state must
 	# outlive it (0.40.6 crashed here, a read after free)

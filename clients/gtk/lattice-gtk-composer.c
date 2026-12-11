@@ -1060,6 +1060,7 @@ later_menu_button(
 
 	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu), "alarm-symbolic");
 	gtk_widget_set_tooltip_text(menu, "Send later");
+	gtk_widget_add_css_class(menu, "lattice-send-later");
 	gtk_widget_add_css_class(menu, "flat");
 	gtk_widget_set_valign(menu, GTK_ALIGN_END);
 	gtk_widget_set_margin_bottom(menu, 6);

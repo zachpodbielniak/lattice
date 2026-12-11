@@ -194,6 +194,8 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_set_user_active(self, active)= | | the user is at lattice or away: with =security.send_presence= on, online or unavailable ([[file:../accounts/presence.org][presence]]) |
 | =lattice_app_get_scheduled_messages(self)=, =lattice_app_send_scheduled_now(self, id, &error)=, =lattice_app_cancel_scheduled(self, id, &error)= | | send later: the active account's waiting messages (=LatticeScheduledMessage=) and their actions; scheduled with =lattice_chat_controller_schedule_text()= (see [[file:../frontends/send-later.org][send-later.org]]) |
 | =lattice_app_retry_decryption(self, room_id, event_id)= | | "Retry decryption": decrypts an undecryptable message again with the keys held now and asks the key backup for its key again; =TRUE= when it decrypted or the backup is being asked |
+| =lattice_app_set_status_message(self, status, &error)= | | sets your status message (=status_msg=), sent with your presence; refused while =security.send_presence= is off; =NULL= or empty clears it |
+| =lattice_presence_describe(presence, status)= | | "Online · at lunch": the words every frontend shows for a presence and status |
 | =lattice_app_load_older_async(self, room_id, cancellable, cb, data)= / =_finish()= | | one page of back-pagination with a completion, so a frontend can keep loading until its view is full; completes at once with =TRUE= when nothing older can load now |
 
 =LatticeSyncState= (=SIGNED_OUT=, =OFFLINE=, =CONNECTING=, =SYNCING=, =ONLINE=; append-only) and =lattice_sync_state_get_label(state)= ("Offline", "Online", …) for status lines.

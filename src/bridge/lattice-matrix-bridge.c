@@ -304,6 +304,29 @@ member_from_matrix(
 	return m;
 }
 
+/* A member's presence, as matrix-glib last saw it (security.show_presence). */
+static void
+member_presence(
+	LatticeMatrixBridge *self,
+	LatticeMember       *m
+){
+	MatrixPresence presence;
+	gint64 ago = -1;
+	g_autofree gchar *status = NULL;
+
+	if (self->client == NULL || !config_bool(self, "security.show_presence") ||
+	    !matrix_client_get_user_presence(self->client, lattice_member_get_user_id(m), &presence, &ago, NULL,
+	                                     &status))
+	{
+		lattice_member_set_presence(m, LATTICE_PRESENCE_UNKNOWN, 0, NULL);
+		return;
+	}
+	lattice_member_set_presence(m, presence == MATRIX_PRESENCE_ONLINE ? LATTICE_PRESENCE_ONLINE
+	                               : presence == MATRIX_PRESENCE_UNAVAILABLE ? LATTICE_PRESENCE_UNAVAILABLE
+	                               : LATTICE_PRESENCE_OFFLINE,
+	                            ago >= 0 ? g_get_real_time() / 1000 - ago : 0, status);
+}
+
 static void
 on_members_changed(
 	GListModel *model,
@@ -325,6 +348,7 @@ on_members_changed(
 		g_autoptr(MatrixRoomMember) member = g_list_model_get_item(model, position + i);
 
 		g_ptr_array_add(fresh, member_from_matrix(rb->room, member));
+		member_presence(rb->bridge, fresh->pdata[fresh->len - 1]);
 		if (matrix_room_is_encrypted(rb->room))
 			lattice_member_set_trust(fresh->pdata[fresh->len - 1],
 			                         user_trust(rb->bridge, matrix_room_member_get_user_id(member)));
@@ -2305,6 +2329,20 @@ on_presence_changed(
 
 		if (member != NULL && g_strcmp0(matrix_room_member_get_user_id(member), user_id) == 0)
 			update_dm_presence(rb);
+		/* an open member list follows too */
+		if (rb->members != NULL)
+		{
+			guint n = g_list_model_get_n_items(G_LIST_MODEL(rb->members));
+			guint i;
+
+			for (i = 0; i < n; i++)
+			{
+				g_autoptr(LatticeMember) m = g_list_model_get_item(G_LIST_MODEL(rb->members), i);
+
+				if (g_strcmp0(lattice_member_get_user_id(m), user_id) == 0)
+					member_presence(self, m);
+			}
+		}
 	}
 }
 
@@ -2372,7 +2410,27 @@ on_presence_option(
 	if (g_strcmp0(key, "security.send_presence") == 0)
 		apply_own_presence(self);
 	else
+	{
+		GHashTableIter iter;
+		gpointer value;
+
 		update_all_rooms(self);
+		/* open member lists show it, or stop showing it */
+		g_hash_table_iter_init(&iter, self->room_bridges);
+		while (g_hash_table_iter_next(&iter, NULL, &value))
+		{
+			RoomBridge *rb = value;
+			guint n = rb->members != NULL ? g_list_model_get_n_items(G_LIST_MODEL(rb->members)) : 0;
+			guint i;
+
+			for (i = 0; i < n; i++)
+			{
+				g_autoptr(LatticeMember) m = g_list_model_get_item(G_LIST_MODEL(rb->members), i);
+
+				member_presence(self, m);
+			}
+		}
+	}
 }
 
 static void
@@ -4841,13 +4899,96 @@ on_status_done(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	CommandData *c;
+	g_autoptr(LatticeMatrixBridge) self = user_data;
 	g_autoptr(GError) error = NULL;
 
-	c = user_data;
-	if (!matrix_client_set_presence_finish(MATRIX_CLIENT(source), result, &error))
-		report(c->self, c->what, error);
-	command_data_free(c);
+	if (!matrix_client_set_presence_finish(MATRIX_CLIENT(source), result, &error) && !self->shut_down)
+		report(self, "Status not set", error);
+}
+
+/*
+ * lattice_matrix_bridge_set_status:
+ *
+ * /status and the profile's status: part of presence, so shared only with
+ * security.send_presence on; NULL or "" clears it.
+ */
+gboolean
+lattice_matrix_bridge_set_status(
+	LatticeMatrixBridge *self,
+	const gchar         *status,
+	GError             **error
+){
+	g_return_val_if_fail(LATTICE_IS_MATRIX_BRIDGE(self), FALSE);
+	if (self->client == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	if (!config_bool(self, "security.send_presence"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "turn on security.send_presence to share a status");
+		return FALSE;
+	}
+	if (status != NULL && !g_utf8_validate(status, -1, NULL))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "invalid text");
+		return FALSE;
+	}
+	g_free(self->own_status);
+	{
+		g_autofree gchar *trimmed = g_strstrip(g_strdup(status != NULL ? status : ""));
+
+		self->own_status = *trimmed != '\0' ? g_utf8_substring(trimmed, 0, 256) : NULL;
+	}
+	self->put_presence = (gint)own_presence(self);
+	matrix_client_set_presence_async(self->client, own_presence(self),
+	                                 self->own_status != NULL ? self->own_status : "", NULL, on_status_done,
+	                                 g_object_ref(self));
+	return TRUE;
+}
+
+/* the status set with /status or the profile, or NULL */
+const gchar *
+lattice_matrix_bridge_get_status(
+	LatticeMatrixBridge *self
+){
+	g_return_val_if_fail(LATTICE_IS_MATRIX_BRIDGE(self), NULL);
+	return self->own_status;
+}
+
+/*
+ * presence_command:
+ *
+ * /presence online|away|offline: online or away (sharing on); offline
+ * turns sharing off (security.send_presence).  Alone, it says where you
+ * stand.
+ */
+static gboolean
+presence_command(
+	LatticeMatrixBridge *self,
+	const gchar         *argument,
+	GError             **error
+){
+	g_autofree gchar *word = g_strstrip(g_strdup(argument != NULL ? argument : ""));
+
+	if (g_ascii_strcasecmp(word, "offline") == 0)
+		return lattice_config_set_boolean(bridge_config(self), "security.send_presence", FALSE, error);
+	if (g_ascii_strcasecmp(word, "online") != 0 && g_ascii_strcasecmp(word, "away") != 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "%s (/presence online, away or offline)",
+		            !config_bool(self, "security.send_presence") ? "you share no presence"
+		            : self->user_inactive ? "you show as away" : "you show as online");
+		return FALSE;
+	}
+	if (!config_bool(self, "security.send_presence"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "turn on security.send_presence to share your presence");
+		return FALSE;
+	}
+	lattice_matrix_bridge_set_user_active(self, g_ascii_strcasecmp(word, "online") == 0);
+	return TRUE;
 }
 
 static void
@@ -4957,21 +5098,19 @@ on_room_command(
 		matrix_client_set_display_name_async(self->client, argument, NULL, on_nick_done, c);
 	else if (g_strcmp0(command, "status") == 0)
 	{
-		/* a status is part of presence: shared only with presence on */
-		if (!config_bool(self, "security.send_presence"))
-		{
-			g_autoptr(GError) off = g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
-			                                            "turn on security.send_presence to share a status");
+		g_autoptr(GError) refused = NULL;
 
-			report(self, c->what, off);
-			command_data_free(c);
-			return TRUE;
-		}
-		g_free(self->own_status);
-		self->own_status = (argument != NULL && *argument != '\0') ? g_utf8_substring(argument, 0, 256) : NULL;
-		self->put_presence = (gint)own_presence(self);
-		matrix_client_set_presence_async(self->client, own_presence(self), self->own_status != NULL
-		                                 ? self->own_status : "", NULL, on_status_done, c);
+		if (!lattice_matrix_bridge_set_status(self, argument, &refused))
+			report(self, c->what, refused);
+		command_data_free(c);
+	}
+	else if (g_strcmp0(command, "presence") == 0)
+	{
+		g_autoptr(GError) refused = NULL;
+
+		if (!presence_command(self, argument, &refused))
+			report(self, c->what, refused);
+		command_data_free(c);
 	}
 	else if (rb == NULL)
 	{

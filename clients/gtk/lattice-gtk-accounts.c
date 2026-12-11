@@ -609,6 +609,20 @@ on_avatar_clicked(
 	                     user_data);
 }
 
+/* The profile's Status row applied: shared with presence, or why not. */
+static void
+on_status_apply(
+	AdwEntryRow       *row,
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_app_set_status_message(self->app, gtk_editable_get_text(GTK_EDITABLE(row)), &error))
+		lattice_gtk_toast(self, "Status set");
+	else
+		lattice_gtk_toast(self, error->message);
+}
+
 /*
  * lattice_gtk_profile_dialog:
  *
@@ -657,6 +671,23 @@ lattice_gtk_profile_dialog(
 	g_signal_connect(button, "clicked", G_CALLBACK(on_avatar_clicked), self);
 	adw_action_row_add_suffix(ADW_ACTION_ROW(avatar_row), button);
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), avatar_row);
+	/* the status, shared with presence (security.send_presence) */
+	{
+		GtkWidget *status = adw_entry_row_new();
+		const gchar *current = lattice_account_get_status_message(account);
+
+		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(status), "Status");
+		if (current != NULL)
+			gtk_editable_set_text(GTK_EDITABLE(status), current);
+		adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(status), TRUE);
+		gtk_widget_set_tooltip_text(status, lattice_config_get_boolean(lattice_app_get_config(self->app),
+		                                                              "security.send_presence")
+		                            ? "Shared with your presence; empty clears it"
+		                            : "Shared only with your presence: turn on security.send_presence "
+		                              "in Preferences first");
+		g_signal_connect(status, "apply", G_CALLBACK(on_status_apply), self);
+		adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), status);
+	}
 	adw_preferences_page_add(ADW_PREFERENCES_PAGE(page), ADW_PREFERENCES_GROUP(group));
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(toolbar), page);
 	adw_dialog_set_child(dialog, toolbar);

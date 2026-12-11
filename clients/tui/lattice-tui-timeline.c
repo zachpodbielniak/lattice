@@ -828,6 +828,12 @@ lattice_tui_timeline_draw(
 
 		lattice_tui_draw_text(top, x + 1, width - 2 - right, lattice_room_list_item_get_name(room), A_BOLD, PAIR_HEADER);
 		used = 1 + lattice_tui_text_width(lattice_room_list_item_get_name(room));
+		/* a direct chat: the other person's presence and status first */
+		g_autofree gchar *presence_line = lattice_presence_describe(lattice_room_list_item_get_presence(room),
+		                                                            lattice_room_list_item_get_status_message(room));
+
+		if (presence_line != NULL)
+			topic = presence_line;
 		/* a thread view says so instead of the topic */
 		if (self->thread_root != NULL)
 			topic = self->vi ? "thread \xe2\x80\x94 Esc back to the room, T all threads"

@@ -84,8 +84,8 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 
 .room a {
 	display: grid;
-	grid-template-columns: 1fr auto auto;
-	grid-template-areas: "name lock badge" "last last badge";
+	grid-template-columns: auto 1fr auto auto;
+	grid-template-areas: "presence name lock badge" "last last last badge";
 	gap: 0 0.4rem;
 	padding: 0.45rem 0.6rem;
 	border-radius: 8px;
@@ -99,6 +99,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
 .room-last { grid-area: last; color: var(--lattice-dim-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.88em; }
 .room.selected .room-last { color: inherit; opacity: 0.8; }
 .room-lock { grid-area: lock; font-size: 0.8em; }
+/* a direct chat's other person: online or away */
+.presence { grid-area: presence; font-size: 0.75em; line-height: 1.6; }
+.presence.online { color: var(--success-color, #26a269); }
+.presence.away { color: var(--warning-color, #c88800); }
 .room.unread .room-name { font-weight: 800; }
 
 /* unread badges are bold, like GTK's .lattice-unread-badge */

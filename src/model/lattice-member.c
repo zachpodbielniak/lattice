@@ -31,6 +31,9 @@ struct _LatticeMember
 	LatticeMembership membership;
 	gint64   power_level;
 	LatticeTrustLevel trust;
+	LatticePresence   presence;
+	gint64            last_active_ts; /* unix ms, or 0 */
+	gchar            *status;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeMember, lattice_member, G_TYPE_OBJECT)
@@ -44,6 +47,9 @@ enum
 	PROP_MEMBERSHIP,
 	PROP_POWER_LEVEL,
 	PROP_TRUST,
+	PROP_PRESENCE,
+	PROP_LAST_ACTIVE,
+	PROP_STATUS_MESSAGE,
 	N_PROPS
 };
 
@@ -82,6 +88,7 @@ lattice_member_finalize(
 	g_free(self->user_id);
 	g_free(self->display_name);
 	g_free(self->avatar_mxc);
+	g_free(self->status);
 	G_OBJECT_CLASS(lattice_member_parent_class)->finalize(object);
 }
 
@@ -114,6 +121,15 @@ lattice_member_get_property(
 		break;
 	case PROP_TRUST:
 		g_value_set_enum(value, self->trust);
+		break;
+	case PROP_PRESENCE:
+		g_value_set_enum(value, self->presence);
+		break;
+	case PROP_LAST_ACTIVE:
+		g_value_set_int64(value, self->last_active_ts);
+		break;
+	case PROP_STATUS_MESSAGE:
+		g_value_set_string(value, self->status);
 		break;
 	default:
 		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
@@ -173,6 +189,31 @@ lattice_member_class_init(
 	 */
 	props[PROP_TRUST] = g_param_spec_enum("trust", NULL, NULL, LATTICE_TYPE_TRUST_LEVEL, LATTICE_TRUST_LEVEL_NONE,
 	                                      G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeMember:presence:
+	 *
+	 * Whether the member is online, away or offline, as far as their
+	 * server shares it (%LATTICE_PRESENCE_UNKNOWN when nothing is known or
+	 * `security.show_presence` is off).
+	 */
+	props[PROP_PRESENCE] = g_param_spec_enum("presence", NULL, NULL, LATTICE_TYPE_PRESENCE, LATTICE_PRESENCE_UNKNOWN,
+	                                         G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeMember:last-active:
+	 *
+	 * When the member was last active, in milliseconds since the Unix
+	 * epoch, or 0 when not known.
+	 */
+	props[PROP_LAST_ACTIVE] = g_param_spec_int64("last-active", NULL, NULL, 0, G_MAXINT64, 0,
+	                                             G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY | G_PARAM_STATIC_STRINGS);
+	/**
+	 * LatticeMember:status-message:
+	 *
+	 * The status the member set ("at lunch"), plain text, or %NULL.
+	 */
+	props[PROP_STATUS_MESSAGE] = g_param_spec_string("status-message", NULL, NULL, NULL,
+	                                                 G_PARAM_READABLE | G_PARAM_EXPLICIT_NOTIFY |
+	                                                 G_PARAM_STATIC_STRINGS);
 	g_object_class_install_properties(object_class, N_PROPS, props);
 }
 
@@ -356,4 +397,88 @@ lattice_member_set_trust(
 		return;
 	self->trust = trust;
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_TRUST]);
+}
+
+/**
+ * lattice_member_get_presence:
+ * @self: a #LatticeMember
+ *
+ * Returns: the member's #LatticePresence
+ */
+LatticePresence
+lattice_member_get_presence(
+	LatticeMember *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEMBER(self), LATTICE_PRESENCE_UNKNOWN);
+	return self->presence;
+}
+
+/**
+ * lattice_member_get_last_active:
+ * @self: a #LatticeMember
+ *
+ * Returns: when the member was last active (Unix ms), or 0
+ */
+gint64
+lattice_member_get_last_active(
+	LatticeMember *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEMBER(self), 0);
+	return self->last_active_ts;
+}
+
+/**
+ * lattice_member_get_status_message:
+ * @self: a #LatticeMember
+ *
+ * Returns: (transfer none) (nullable): the member's status
+ */
+const gchar *
+lattice_member_get_status_message(
+	LatticeMember *self
+){
+	g_return_val_if_fail(LATTICE_IS_MEMBER(self), NULL);
+	return self->status;
+}
+
+/**
+ * lattice_member_set_presence:
+ * @self: a #LatticeMember
+ * @presence: online, away, offline or unknown
+ * @last_active: when last active (Unix ms), or 0
+ * @status: (nullable): the status the member set
+ *
+ * Sets the member's presence (the sync bridge does this as presence
+ * arrives).  The status is cleaned like every room text (valid UTF-8, no
+ * control characters, bounded).
+ */
+void
+lattice_member_set_presence(
+	LatticeMember   *self,
+	LatticePresence  presence,
+	gint64           last_active,
+	const gchar     *status
+){
+	g_autofree gchar *clean = NULL;
+
+	g_return_if_fail(LATTICE_IS_MEMBER(self));
+	clean = (status != NULL && *status != '\0') ? clean_text(status) : NULL;
+	g_object_freeze_notify(G_OBJECT(self));
+	if (self->presence != presence)
+	{
+		self->presence = presence;
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_PRESENCE]);
+	}
+	if (self->last_active_ts != MAX(last_active, 0))
+	{
+		self->last_active_ts = MAX(last_active, 0);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_LAST_ACTIVE]);
+	}
+	if (g_strcmp0(self->status, clean) != 0)
+	{
+		g_free(self->status);
+		self->status = g_steal_pointer(&clean);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_STATUS_MESSAGE]);
+	}
+	g_object_thaw_notify(G_OBJECT(self));
 }

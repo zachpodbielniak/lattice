@@ -2044,6 +2044,41 @@ lattice_app_get_typing_label(
 }
 
 /**
+ * lattice_app_set_status_message:
+ * @self: a #LatticeApp
+ * @status: (nullable): the status ("at lunch"); %NULL or "" clears it
+ * @error: return location for a #GError
+ *
+ * The active account's status, shared with presence (what `/status`
+ * does).  Refused with %LATTICE_ERROR_DENIED while
+ * `security.send_presence` is off.
+ *
+ * |[<!-- language="C" -->
+ * if (!lattice_app_set_status_message (app, "at lunch", &error))
+ *   show (error->message);
+ * ]|
+ *
+ * Returns: %TRUE if it is being set
+ */
+gboolean
+lattice_app_set_status_message(
+	LatticeApp  *self,
+	const gchar *status,
+	GError     **error
+){
+	LatticeAccount *account;
+
+	g_return_val_if_fail(LATTICE_IS_APP(self), FALSE);
+	account = lattice_app_get_active_account(self);
+	if (account == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return lattice_account_set_status_message(account, status, error);
+}
+
+/**
  * lattice_app_set_user_active:
  * @self: a #LatticeApp
  * @active: whether the user is at lattice (its window focused)

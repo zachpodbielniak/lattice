@@ -1247,6 +1247,100 @@ test_history_before_session(void)
 	e2_server_free(server);
 }
 
+/* ── send later across a restart ─────────────────────────────────────── */
+
+/*
+ * test_send_later_restart:
+ *
+ * A message kept by lattice (no MSC4140 on this server) survives a
+ * restart in the account's encrypted store.  Restarted "later" (the
+ * scheduler's test clock offset), one whose time passed while lattice was
+ * closed is due-while-closed: not sent by itself, sent by "send now";
+ * one still ahead waits.
+ */
+static void
+test_send_later_restart(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GObject) secrets = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	LatticeAccountManager *again;
+	LatticeAccount *account;
+	GListModel *list;
+	GAsyncResult *result;
+	Party *alice;
+	gint64 now = g_get_real_time() / 1000;
+	guint sends;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	secrets = G_OBJECT(matrix_secret_store_memory_new());
+	alice = party_login(server, config, "alice", "correct horse", secrets);
+	party_wait_ready(alice, E2_ROOM);
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "in two hours", now + 2 * 3600 * 1000, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "in two days", now + 48 * 3600 * 1000, &error));
+	g_assert_no_error(error);
+	list = lattice_account_get_scheduled_messages(alice->account);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 2);
+
+	/* closed, then started three hours later */
+	th_spin(30);
+	lattice_io_flush();
+	dir = g_strdup(alice->dir);
+	g_clear_object(&controller);
+	lattice_account_manager_stop_all(alice->manager);
+	g_clear_object(&alice->account);
+	g_clear_object(&alice->manager);
+	lattice_io_flush();
+	g_setenv("LATTICE_TEST_CLOCK_OFFSET_MS", "10800000", TRUE);
+	sends = th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/");
+	again = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(again, dir);
+	g_assert_true(lattice_account_manager_set_secret_store(again, secrets, &error));
+	result = NULL;
+	lattice_account_manager_load_async(again, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(again, result, &error));
+	g_object_unref(result);
+	account = lattice_account_manager_get_active(again);
+	g_assert_nonnull(account);
+	TH_WAIT_UNTIL((list = lattice_account_get_scheduled_messages(account)) != NULL &&
+	              g_list_model_get_n_items(list) == 2);
+	{
+		g_autoptr(LatticeScheduledMessage) due = g_list_model_get_item(list, 0);
+		g_autoptr(LatticeScheduledMessage) ahead = g_list_model_get_item(list, 1);
+		g_autofree gchar *line = lattice_scheduled_message_describe(due);
+
+		g_assert_cmpstr(lattice_scheduled_message_get_body(due), ==, "in two hours");
+		g_assert_cmpint(lattice_scheduled_message_get_state(due), ==, LATTICE_SCHEDULED_STATE_OVERDUE);
+		g_assert_nonnull(strstr(line, "due while lattice was closed"));
+		g_assert_cmpint(lattice_scheduled_message_get_state(ahead), ==, LATTICE_SCHEDULED_STATE_WAITING);
+		/* nothing sent by itself */
+		th_spin(50);
+		g_assert_cmpuint(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/"), ==, sends);
+		/* sent now, on the user's word */
+		TH_WAIT_UNTIL(lattice_account_get_room(account, E2_ROOM) != NULL);
+		g_assert_true(lattice_account_send_scheduled_now(account, lattice_scheduled_message_get_id(due), &error));
+		g_assert_no_error(error);
+	}
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 1);
+	TH_WAIT_UNTIL(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/") > sends);
+	g_unsetenv("LATTICE_TEST_CLOCK_OFFSET_MS");
+	lattice_account_manager_stop_all(again);
+	g_object_unref(again);
+	g_free(alice->dir);
+	alice->dir = NULL;
+	party_free(alice);
+	e2_server_free(server);
+}
+
 /* ── key backup restore progress ─────────────────────────────────────── */
 
 /* Puts @n fresh Megolm sessions into the server's backup for @room_id,
@@ -2166,6 +2260,7 @@ main(
 	g_test_add_func("/e2ee/sas-mismatch", test_sas_mismatch);
 	g_test_add_func("/e2ee/identity-reset", test_identity_reset);
 	g_test_add_func("/e2ee/recovery", test_recovery);
+	g_test_add_func("/e2ee/send-later-restart", test_send_later_restart);
 	g_test_add_func("/e2ee/history-before-session", test_history_before_session);
 	g_test_add_func("/e2ee/restore-progress", test_restore_progress);
 	g_test_add_func("/e2ee/devices", test_devices);

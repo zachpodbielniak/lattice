@@ -49,6 +49,22 @@ struct _LatticeBridgeScheduled
 	GHashTable          *live;       /* the GTasks below hold @self alive: "id" set */
 };
 
+/*
+ * scheduled_now_ms:
+ *
+ * The time the scheduler goes by, in Unix ms.  The test suite moves it
+ * with LATTICE_TEST_CLOCK_OFFSET_MS (a restart "a day later" without
+ * waiting a day); it only ever changes when lattice thinks a kept message
+ * is due, never what is sent or to whom.
+ */
+static gint64
+scheduled_now_ms(void)
+{
+	const gchar *offset = g_getenv("LATTICE_TEST_CLOCK_OFFSET_MS");
+
+	return g_get_real_time() / 1000 + (offset != NULL ? g_ascii_strtoll(offset, NULL, 10) : 0);
+}
+
 /* ── finding ─────────────────────────────────────────────────────────── */
 
 static LatticeScheduledMessage *
@@ -256,7 +272,7 @@ on_due(
 	gpointer user_data
 ){
 	LatticeBridgeScheduled *self = user_data;
-	gint64 now = g_get_real_time() / 1000;
+	gint64 now = scheduled_now_ms();
 	g_autoptr(GPtrArray) due = g_ptr_array_new_with_free_func(g_object_unref);
 	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->items));
 	guint i;
@@ -287,7 +303,7 @@ arm(
 	LatticeBridgeScheduled *self
 ){
 	gint64 next = G_MAXINT64;
-	gint64 now = g_get_real_time() / 1000;
+	gint64 now = scheduled_now_ms();
 	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->items));
 	guint i;
 
@@ -380,7 +396,7 @@ hand_to_server(
 	g_autoptr(LatticeEventData) data = event_data_of(self, m);
 	g_autoptr(JsonObject) content = NULL;
 	ServerAsk *ask;
-	gint64 delay = lattice_scheduled_message_get_send_at(m) - g_get_real_time() / 1000;
+	gint64 delay = lattice_scheduled_message_get_send_at(m) - scheduled_now_ms();
 
 	content = lattice_matrix_bridge_scheduled_content_internal(self->bridge, lattice_scheduled_message_get_room_id(m),
 	                                                           data);
@@ -445,7 +461,7 @@ on_loaded(
 	g_autoptr(GCancellable) cancel = user_data;   /* ours, from lattice_bridge_scheduled_new() */
 	LatticeBridgeScheduled *self;
 	g_autoptr(JsonNode) root = NULL;
-	gint64 now = g_get_real_time() / 1000;
+	gint64 now = scheduled_now_ms();
 	gboolean held_here = FALSE;
 
 	(void)source;

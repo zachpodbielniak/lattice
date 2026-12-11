@@ -272,6 +272,13 @@ lattice_app_can_load_older(
 	const gchar *room_id
 );
 
+gboolean
+lattice_app_set_status_message(
+	LatticeApp  *self,
+	const gchar *status,
+	GError     **error
+);
+
 void
 lattice_app_set_user_active(
 	LatticeApp *self,

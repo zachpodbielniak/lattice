@@ -149,6 +149,7 @@ static const struct
 	{ "unban", BUILTIN_ROOM_ARG, "Lift a ban: /unban @user:server" },
 	{ "topic", BUILTIN_ROOM_ARG, "Set the room topic: /topic text" },
 	{ "nick", BUILTIN_ROOM_ARG, "Set your display name: /nick name" },
+	{ "presence", BUILTIN_ROOM, "Your presence: /presence online|away|offline (offline stops sharing it; security.send_presence)" },
 	{ "status", BUILTIN_ROOM, "Set your status (shared with presence, security.send_presence): /status at lunch; /status alone clears it" },
 	{ "createroom", BUILTIN_ROOM_ARG, "Create a room: /createroom name" },
 	{ "createspace", BUILTIN_ROOM_ARG, "Create a space: /createspace name (/createspace + name adds this room)" },

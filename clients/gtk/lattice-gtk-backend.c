@@ -1087,6 +1087,88 @@ smoke_viewer_closed(
 	return G_SOURCE_REMOVE;
 }
 
+static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
+
+/* gui-smoke: whether a visible widget under @widget has every class */
+static gboolean
+smoke_has_visible_class(
+	GtkWidget   *widget,
+	const gchar *cls,
+	const gchar *cls2
+){
+	GtkWidget *child;
+
+	if (!gtk_widget_get_visible(widget))
+		return FALSE;
+	if (gtk_widget_has_css_class(widget, cls) && (cls2 == NULL || gtk_widget_has_css_class(widget, cls2)))
+		return TRUE;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		if (smoke_has_visible_class(child, cls, cls2))
+			return TRUE;
+	return FALSE;
+}
+
+/* gui-smoke: the row of @event_id in the open room, or NULL */
+static GtkWidget *
+smoke_row_for(
+	LatticeGtkBackend *self,
+	const gchar       *event_id
+){
+	g_autoptr(GPtrArray) rows = g_ptr_array_new();
+	guint i;
+
+	smoke_find_rows(GTK_WIDGET(self->chat->view), rows);
+	for (i = 0; i < rows->len; i++)
+	{
+		LatticeTimelineItem *item = g_object_get_data(G_OBJECT(g_ptr_array_index(rows, i)), "lattice-item");
+
+		if (item != NULL && g_strcmp0(lattice_timeline_item_get_event_id(item), event_id) == 0)
+			return g_ptr_array_index(rows, i);
+	}
+	return NULL;
+}
+
+/*
+ * smoke_presence:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_PRESENCE=1, --demo, Bob's direct
+ * chat): the room list's presence dots (Alice online, Bob away), the
+ * header's line for Bob, the menu of Bob's undecryptable message (it must
+ * offer Retry decryption), and the composer's Send later button.
+ */
+static gboolean
+smoke_presence(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static guint tries;
+	GtkWidget *row;
+	GtkWidget *menu;
+	g_autofree gchar *items = NULL;
+	LatticeTimelineItem *item;
+
+	row = self->chat != NULL && self->chat->view != NULL ? smoke_row_for(self, "$b-3") : NULL;
+	if (row == NULL)
+	{
+		if (tries++ < 30)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: presence: the undecryptable row is not shown\n");
+		return G_SOURCE_REMOVE;
+	}
+	g_print("gui-smoke: presence dots: online %s, away %s\n",
+	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-presence-dot", "online") ? "yes" : "no",
+	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-presence-dot", "away") ? "yes" : "no");
+	g_print("gui-smoke: presence header: %s\n", adw_window_title_get_subtitle(self->chat->title));
+	item = g_object_get_data(G_OBJECT(row), "lattice-item");
+	menu = lattice_gtk_chat_show_menu(self->chat, item, row, 60, 10);
+	items = lattice_gtk_message_menu_describe(menu);
+	g_print("gui-smoke: undecryptable menu: %s\n", items);
+	gtk_popover_popdown(GTK_POPOVER(menu));
+	g_print("gui-smoke: send later button: %s\n",
+	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-send-later", NULL) ? "yes" : "no");
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * smoke_viewer:
  *
@@ -1658,7 +1740,7 @@ smoke_audio(
 	return state != NULL ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
-static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
+
 
 /* @widget's minimum width (0 when hidden) */
 static gint
@@ -2685,6 +2767,8 @@ on_activate(
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0 ||
 		         g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "close") == 0)
 			g_timeout_add(300, smoke_viewer, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PRESENCE"), "1") == 0)
+			g_timeout_add(500, smoke_presence, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_FOCUS"), "1") == 0)
 			g_timeout_add(300, smoke_focus, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PLAYER"), "1") == 0)
