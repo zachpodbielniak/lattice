@@ -188,10 +188,14 @@ Library side done; the frontend presentations remain.
 - [X] Summarize (a thread whole), a time range, what did I miss, rephrase, audio and video summaries, ask history (LQL), action items, image descriptions, notification triage, call notes.
 - [X] Commands, keys (=C-c a=, =SPC a=, =g a=), slash commands, message actions; GTK dialogs and an AI page in Preferences (drop-downs from the provider, API keys, a wider dialog); the terminal's settings and rephrase.
 - [X] =docs/ai/=, =tests/test-ai.c= (31 tests through a recording fake backend), =make AI=1 ai-smoke=, the gui-smoke confirmation check.
-- [ ] A Describe button in the attach dialogs (alt text for images being sent; the library has it).
-- [ ] A priority mark for triaged notifications in the room list (notifications are marked).
-- [ ] Recording a call for call notes (call notes work on a recording file).
-- [ ] Streaming answers as they are written.
+- [X] Describe on a lone image being attached (GTK): its caption (alt text) suggested into the composer (v0.40.0).
+- [X] Triage's mark in the room list (=reply?=, =spam?=) until the room is read, GTK and the terminal (v0.40.0).
+- [X] Recording a call for call notes (=ai-record-call=): asked first, the room told by a notice, the microphone silent while muted, wiped with the request (v0.40.0).
+- [X] Streaming answers: the GTK AI pane (with Stop) and the terminal's AI overlay (v0.40.0).
+- [X] The terminal's list picker for AI settings (models, levels, providers), and =/= to find a setting (v0.40.0).
+- [X] The =ai.catch_up= dashboard widget (asks a model only when pressed) (v0.40.0).
+- [X] Every ai-glib CLI agent as a provider, offered when ai-glib can run it with every tool off (v0.40.0).
+- [X] =lattice --version= says =ai:= and =calls:=; the =ai= CI job (v0.40.0).
 - [ ] AI in the web frontend; a plugin capability for AI.
 
 * TODO Widgets, the dashboard and the room info sidebar

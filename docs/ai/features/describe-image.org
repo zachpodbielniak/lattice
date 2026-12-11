@@ -4,7 +4,7 @@
 #+categories: lattice docs ai
 #+created: 2026-12-10T00:00:00-05:00
 #+updated: 2026-12-10T00:00:00-05:00
-#+version: 0.38.0
+#+version: 0.40.0
 
 [[file:../index.org][← AI]]
 
@@ -18,7 +18,15 @@ The image (downloaded, decrypted in an encrypted room; at most 20 MiB) and its f
 
 * Alt text for images you send
 
-A request with the image's bytes (=lattice_ai_request_set_image()=) asks for one sentence of alt text instead, never sent by itself. The library supports it; a *Describe* button in the attach dialogs, putting the sentence in the caption for you to edit, is not in 0.38.0 yet.
+A request with the image's bytes (=lattice_ai_request_set_image()=) asks for one sentence of alt text instead, never sent by itself.
+
+In GTK, an image that is the only attachment in the composer's strip (so the composer's text is its caption) shows a *Describe* button on its chip, where =ai.features.describe_image= allows it for the room's kind. Pressing it:
+
+1. reads the image off the main loop;
+2. asks for the remote-AI agreement first if one is needed (the usual dialogs);
+3. puts the sentence in the composer, focused, for you to edit -- nothing is sent until you send it.
+
+The button is not offered for two or more attachments (each would need its own caption) or for files that are not images.
 
 * Default
 

@@ -4,7 +4,7 @@
 #+categories: lattice docs ai
 #+created: 2026-12-10T00:00:00-05:00
 #+updated: 2026-12-10T00:00:00-05:00
-#+version: 0.38.0
+#+version: 0.40.0
 
 [[file:../index.org][← AI]]
 
@@ -16,6 +16,8 @@ For each notification in a room where it is allowed, the local decision model an
 - =⚠ spam?=: it looks like spam.
 
 Frontends can read the mark (=lattice_notification_get_mark()=).
+
+The room is marked too, in the room list, until it has nothing unread: =reply?= (accent) or =spam?= (warning colour) beside the unread count in GTK, left of the badge in the terminal. The mark is the room list item's =ai-mark= property (=lattice_room_list_item_get_ai_mark()=; set with =lattice_room_list_model_set_ai_mark()=), and only the account the notification came for is marked.
 
 * What is sent
 

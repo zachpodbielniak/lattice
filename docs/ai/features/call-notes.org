@@ -4,7 +4,7 @@
 #+categories: lattice docs ai
 #+created: 2026-12-10T00:00:00-05:00
 #+updated: 2026-12-10T00:00:00-05:00
-#+version: 0.38.0
+#+version: 0.40.0
 
 [[file:../index.org][← AI]]
 
@@ -14,7 +14,34 @@ Transcribes a recording with speaker labels (emacsctl =--diarize=) and writes no
 
 * Using it
 
-=M-x ai-call-notes /path/to/recording.ogg= (or =/callnotes PATH=, =C-c a n=). The recording is a file you made; lattice does not record calls itself.
+Two ways in:
+
+- *A recording you made*: =M-x ai-call-notes /path/to/recording.ogg= (or =/callnotes PATH=, =C-c a n=, =SPC a n=, =g a n=). The path must be absolute (or start with =~=).
+- *Recording the call lattice is in*: =M-x ai-record-call= (=C-c a c=, =SPC a c=, =g a c=) in the call's room, while joined. Run it again (or leave the call) to stop; the notes are then made from the recording.
+
+* Recording a call
+
+Recording people is something they must know about, and in many places it is unlawful without their consent. lattice therefore:
+
+1. *Asks.* The prompt reads "Record this call for AI notes? Everyone is told. Recording people without their consent can be unlawful." with =Cancel= first, so RET records nothing.
+2. *Tells the room.* An =m.notice= goes to the room when recording starts: "🔴 Recording this call for private AI notes (lattice). The audio stays on this device and is deleted once the notes are made." If the notice cannot be queued, the recording stops at once. Another notice says when it stops.
+3. *Shows it.* While recording, the call's summary starts with "● Recording", the terminal's status line says =RECORDING for AI notes=, and the GTK call view's status line says "● Recording for AI notes".
+4. *Records only what the call carries.* The other participants' audio (as you hear it) and your microphone, silent whenever you are muted in the call. In the demo, a quiet test tone stands in for the microphone; =LATTICE_CALL_TEST_SOURCES=1= records silence.
+5. *Keeps it private and short-lived.* A 16 kHz mono WAV in a fresh 0700 directory; it stops by itself at =ai.transcribe.max_minutes=. The directory is handed to the notes request and wiped when the request ends however it ends: answered, failed, cancelled, or the remote-AI agreement declined.
+
+Only a build with calls (=CALLS=1=) records; =lattice --version= says =calls: yes=.
+
+** How it works
+
+#+begin_example
+ call pipeline (matrix-glib)                          recorder pipeline (lattice)
+ remote audio ─▶ tee ─▶ queue ─▶ speakers
+                  └──▶ queue ─▶ appsink ──push──▶ appsrc ─┐
+                                    microphone ─▶ volume ─┤
+                                  silence (clock) ───────┼─▶ audiomixer ─▶ 16 kHz mono ─▶ wavenc ─▶ call.wav
+#+end_example
+
+The API is =lattice_call_start_recording_async()=, =lattice_call_stop_recording()=, =LatticeCall:recording= and =LatticeCall::recording-finished= (whose handler takes the file's directory with =lattice_call_take_recording_dir()=; an untaken one is wiped).
 
 * What is sent
 
@@ -23,3 +50,4 @@ The transcript only, to =ai.media.*='s model.
 * Default
 
 Off in both room kinds (=ai.features.call_notes=). Without a room, the unencrypted rules apply.
+Recording is refused while call notes are off for the room's kind, so nothing is recorded that could not be used.
