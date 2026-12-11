@@ -189,6 +189,118 @@ backend_chat_async(
 	g_list_free_full(messages, g_object_unref);
 }
 
+/* a streamed chat: the provider's ::delta goes to the caller's function */
+typedef struct
+{
+	GObject            *provider;
+	gulong              handler;
+	LatticeAiDeltaFunc  delta;
+	gpointer            delta_data;
+} Stream;
+
+static void
+stream_free(
+	gpointer data
+){
+	Stream *st = data;
+
+	if (st->handler != 0)
+		g_signal_handler_disconnect(st->provider, st->handler);
+	g_object_unref(st->provider);
+	g_free(st);
+}
+
+static void
+on_provider_delta(
+	GObject     *provider,
+	const gchar *text,
+	gpointer     data
+){
+	Stream *st = data;
+
+	(void)provider;
+	if (text != NULL && *text != '\0')
+		st->delta(text, st->delta_data);
+}
+
+static void
+on_stream_done(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	g_autoptr(GTask) task = data;
+	Stream *st = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(AiResponse) response = ai_streamable_chat_stream_finish(AI_STREAMABLE(source), result, &error);
+	gchar *text;
+
+	/* no more pieces once the answer is in */
+	if (st->handler != 0)
+	{
+		g_signal_handler_disconnect(st->provider, st->handler);
+		st->handler = 0;
+	}
+	if (response == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	text = ai_response_get_text(response);
+	g_task_return_pointer(task, text != NULL ? text : g_strdup(""), g_free);
+}
+
+static void
+backend_chat_stream_async(
+	LatticeAiBackend    *backend,
+	LatticeAiCall       *call,
+	LatticeAiDeltaFunc   delta,
+	gpointer             delta_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GObject) provider = make_provider(call, &error);
+	AiMessage *message;
+	GList *messages;
+	const gchar *mimetype = NULL;
+	GBytes *image;
+	Stream *st;
+
+	if (provider != NULL && !AI_IS_STREAMABLE(provider))
+	{
+		/* this provider answers in one piece */
+		backend_chat_async(backend, call, cancellable, callback, user_data);
+		return;
+	}
+	task = g_task_new(backend, cancellable, callback, user_data);
+	g_task_set_source_tag(task, backend_chat_async);
+	if (provider == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		return;
+	}
+	st = g_new0(Stream, 1);
+	st->provider = g_object_ref(provider);
+	st->delta = delta;
+	st->delta_data = delta_data;
+	st->handler = g_signal_connect(provider, "delta", G_CALLBACK(on_provider_delta), st);
+	g_task_set_task_data(task, st, stream_free);
+
+	message = ai_message_new_user(lattice_ai_call_get_prompt(call) != NULL ? lattice_ai_call_get_prompt(call) : "");
+	image = lattice_ai_call_get_image(call, &mimetype);
+	if (image != NULL)
+		ai_message_add_content_block(message, (AiContentBlock *)ai_image_content_new_from_bytes(
+			image, mimetype != NULL ? mimetype : "image/png"));
+	messages = g_list_append(NULL, message);
+	ai_streamable_chat_stream_async(AI_STREAMABLE(provider), messages, lattice_ai_call_get_system_prompt(call),
+	                                lattice_ai_call_get_max_tokens(call), NULL, cancellable, on_stream_done,
+	                                g_steal_pointer(&task));
+	g_list_free_full(messages, g_object_unref);
+}
+
 static gchar *
 backend_chat_finish(
 	LatticeAiBackend  *backend,
@@ -422,6 +534,7 @@ backend_iface_init(
 	iface->can_use = backend_can_use;
 	iface->decide_async = backend_decide_async;
 	iface->decide_finish = backend_decide_finish;
+	iface->chat_stream_async = backend_chat_stream_async;
 }
 
 static void

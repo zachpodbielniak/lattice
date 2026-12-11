@@ -1946,8 +1946,16 @@ screenshot_tick(
 	}
 	lattice_gtk_call_report(self);
 	send_report(self);
-	if (g_getenv("LATTICE_GUI_SMOKE_AI") != NULL)
-		lattice_gtk_ai_smoke(self);
+	if (g_getenv("LATTICE_GUI_SMOKE_AI") != NULL && lattice_gtk_ai_smoke(self))
+	{
+		/* the AI pane is checked a moment later, and quits; the picture first */
+		if (node != NULL && renderer != NULL)
+		{
+			texture = gsk_renderer_render_texture(renderer, node, &GRAPHENE_RECT_INIT(0, 0, w, h));
+			gdk_texture_save_to_png(texture, path);
+		}
+		return G_SOURCE_REMOVE;
+	}
 	if (node == NULL || renderer == NULL)
 		g_printerr("lattice: nothing was drawn; no screenshot at %s\n", path);
 	else

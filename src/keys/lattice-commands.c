@@ -86,6 +86,9 @@ enum
 	SIGNAL_OPEN_THREAD,
 	SIGNAL_AI_CONFIRM,
 	SIGNAL_AI_RESULT,
+	SIGNAL_AI_STARTED,
+	SIGNAL_AI_DELTA,
+	SIGNAL_AI_FAILED,
 	N_SIGNALS
 };
 
@@ -274,6 +277,40 @@ lattice_commands_class_init(
 	 *
 	 * Returns: %TRUE when the frontend shows it
 	 */
+	/**
+	 * LatticeCommands::ai-started:
+	 * @self: the registry
+	 * @request: what is being asked
+	 * @destination: where it goes ("Ollama · gemma4:e4b (local)")
+	 *
+	 * An AI request was sent.  A frontend shows a place for its answer
+	 * (the GTK side pane, the terminal overlay), with a Stop
+	 * (lattice_commands_ai_stop()).
+	 */
+	signals[SIGNAL_AI_STARTED] = g_signal_new("ai-started", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                          NULL, NULL, NULL, G_TYPE_NONE, 2, LATTICE_TYPE_AI_REQUEST,
+	                                          G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::ai-delta:
+	 * @self: the registry
+	 * @text: the next piece of the answer (cleaned; show it as text)
+	 *
+	 * The running request's answer, as the model writes it.
+	 */
+	signals[SIGNAL_AI_DELTA] = g_signal_new("ai-delta", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                        NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::ai-failed:
+	 * @self: the registry
+	 * @message: why ("" when it was stopped)
+	 *
+	 * The running request ended without an answer.
+	 */
+	signals[SIGNAL_AI_FAILED] = g_signal_new("ai-failed", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                         NULL, NULL, G_TYPE_NONE, 1, G_TYPE_STRING);
+
 	signals[SIGNAL_AI_RESULT] = g_signal_new("ai-result", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
 	                                         g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 1,
 	                                         LATTICE_TYPE_AI_RESULT);
@@ -3275,4 +3312,29 @@ lattice_commands_recent_messages_internal(
 	guint            max
 ){
 	return recent_message_choices(self, max);
+}
+
+void
+lattice_commands_emit_ai_started_internal(
+	LatticeCommands  *self,
+	LatticeAiRequest *request,
+	const gchar      *destination
+){
+	g_signal_emit(self, signals[SIGNAL_AI_STARTED], 0, request, destination);
+}
+
+void
+lattice_commands_emit_ai_delta_internal(
+	LatticeCommands *self,
+	const gchar     *text
+){
+	g_signal_emit(self, signals[SIGNAL_AI_DELTA], 0, text);
+}
+
+void
+lattice_commands_emit_ai_failed_internal(
+	LatticeCommands *self,
+	const gchar     *message
+){
+	g_signal_emit(self, signals[SIGNAL_AI_FAILED], 0, message);
 }

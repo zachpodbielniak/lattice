@@ -1663,7 +1663,17 @@ lattice_app_get_ai(
 ){
 	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
 	if (self->ai == NULL)
+	{
 		self->ai = lattice_ai_new(self, lattice_app_get_config(self));
+		/* the smoke tests' echo backend: only on the offline demo, never a
+		 * signed-in account, and it reaches no model */
+		if (self->demo != NULL && g_strcmp0(g_getenv("LATTICE_AI_SMOKE_ECHO"), "1") == 0)
+		{
+			g_autoptr(LatticeAiBackend) echo = lattice_ai_backend_new_echo();
+
+			lattice_ai_set_backend(self->ai, echo);
+		}
+	}
 	return self->ai;
 }
 

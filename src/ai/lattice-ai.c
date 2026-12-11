@@ -609,6 +609,14 @@ struct _LatticeAi
 
 G_DEFINE_FINAL_TYPE(LatticeAi, lattice_ai, G_TYPE_OBJECT)
 
+enum
+{
+	SIGNAL_DELTA,
+	N_AI_SIGNALS
+};
+
+static guint ai_signals[N_AI_SIGNALS];
+
 static void
 lattice_ai_dispose(
 	GObject *object
@@ -644,6 +652,19 @@ lattice_ai_class_init(
 
 	object_class->dispose = lattice_ai_dispose;
 	object_class->finalize = lattice_ai_finalize;
+
+	/**
+	 * LatticeAi::delta:
+	 * @self: the #LatticeAi
+	 * @request: the request being answered
+	 * @text: the next piece of the answer, as the model writes it (control
+	 *   characters and escape sequences removed)
+	 *
+	 * A streamed answer arriving.  The whole, cleaned answer is in the
+	 * #LatticeAiResult; a frontend shows the pieces meanwhile, as text.
+	 */
+	ai_signals[SIGNAL_DELTA] = g_signal_new("delta", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
+	                                        NULL, G_TYPE_NONE, 2, LATTICE_TYPE_AI_REQUEST, G_TYPE_STRING);
 }
 
 static void
@@ -2354,6 +2375,36 @@ build_prompt(
 		lattice_ai_call_set_image(run->call, run->image, run->image_mimetype);
 }
 
+/*
+ * on_delta:
+ *
+ * A piece of the answer, passed on as LatticeAi::delta once anything that
+ * could act on a terminal (escape, control characters) is gone.  The
+ * whole answer is cleaned again at the end.
+ */
+static void
+on_delta(
+	const gchar *text,
+	gpointer     data
+){
+	GTask *task = data;
+	Run *run = task_run(task);
+	g_autofree gchar *valid = g_utf8_make_valid(text, -1);
+	GString *out = g_string_new(NULL);
+	const gchar *p;
+
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (c == '\n' || c == '\t' || !g_unichar_iscntrl(c))
+			g_string_append_unichar(out, c);
+	}
+	if (out->len > 0)
+		g_signal_emit(run->ai, ai_signals[SIGNAL_DELTA], 0, run->request, out->str);
+	g_string_free(out, TRUE);
+}
+
 static void
 ask_backend(
 	GTask *task
@@ -2382,7 +2433,8 @@ ask_backend(
 		lattice_ai_backend_decide_async(backend, run->call, g_task_get_cancellable(task), on_triage_reply, task);
 		return;
 	}
-	lattice_ai_backend_chat_async(backend, run->call, g_task_get_cancellable(task), on_answer, task);
+	lattice_ai_backend_chat_stream_async(backend, run->call, on_delta, task, g_task_get_cancellable(task),
+	                                     on_answer, task);
 }
 
 static void

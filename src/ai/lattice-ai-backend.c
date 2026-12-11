@@ -390,6 +390,45 @@ lattice_ai_backend_chat_async(
 }
 
 /**
+ * lattice_ai_backend_chat_stream_async:
+ * @self: a #LatticeAiBackend
+ * @call: what to send, and where
+ * @delta: (scope call) (closure delta_data) (nullable): called with each
+ *   piece of the answer as it arrives, until @callback runs
+ * @delta_data: data for @delta
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: called with the whole answer
+ * @user_data: data for @callback
+ *
+ * lattice_ai_backend_chat_async(), with the answer handed over piece by
+ * piece as the model writes it.  @delta and @delta_data must stay valid
+ * until @callback runs.  A backend that cannot stream answers in one
+ * piece (no @delta calls); finish with lattice_ai_backend_chat_finish().
+ */
+void
+lattice_ai_backend_chat_stream_async(
+	LatticeAiBackend    *self,
+	LatticeAiCall       *call,
+	LatticeAiDeltaFunc   delta,
+	gpointer             delta_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	LatticeAiBackendInterface *iface;
+
+	g_return_if_fail(LATTICE_IS_AI_BACKEND(self));
+	g_return_if_fail(call != NULL);
+	iface = LATTICE_AI_BACKEND_GET_IFACE(self);
+	if (iface->chat_stream_async == NULL || delta == NULL)
+	{
+		lattice_ai_backend_chat_async(self, call, cancellable, callback, user_data);
+		return;
+	}
+	iface->chat_stream_async(self, call, delta, delta_data, cancellable, callback, user_data);
+}
+
+/**
  * lattice_ai_backend_chat_finish:
  * @self: a #LatticeAiBackend
  * @result: the #GAsyncResult
@@ -607,4 +646,166 @@ lattice_ai_backend_decide_finish(
 		return -1;
 	}
 	return p;
+}
+
+/* ── the echo backend (smoke tests on the demo) ─────────────────────── */
+
+/*
+ * A backend that never reaches a model: it answers with a fixed text
+ * naming the feature's first instruction, in pieces, so gui-smoke and
+ * tui-smoke can drive the AI panes of a build without AI, on the offline
+ * demo only (lattice_app_get_ai(), LATTICE_AI_SMOKE_ECHO=1 with --demo).
+ */
+#define LATTICE_TYPE_AI_ECHO_BACKEND (lattice_ai_echo_backend_get_type())
+G_DECLARE_FINAL_TYPE(LatticeAiEchoBackend, lattice_ai_echo_backend, LATTICE, AI_ECHO_BACKEND, GObject)
+
+struct _LatticeAiEchoBackend
+{
+	GObject parent_instance;
+};
+
+static void echo_iface_init(LatticeAiBackendInterface *iface);
+
+G_DEFINE_TYPE_WITH_CODE(LatticeAiEchoBackend, lattice_ai_echo_backend, G_TYPE_OBJECT,
+                        G_IMPLEMENT_INTERFACE(LATTICE_TYPE_AI_BACKEND, echo_iface_init))
+
+#define ECHO_ANSWER "Echo backend: this is where the model's answer appears. Nothing was sent anywhere."
+
+typedef struct
+{
+	GTask              *task;
+	LatticeAiDeltaFunc  delta;
+	gpointer            delta_data;
+	guint               at;
+} Echo;
+
+static gboolean
+echo_next(
+	gpointer data
+){
+	Echo *e = data;
+	const gchar *answer = ECHO_ANSWER;
+	gsize len = strlen(answer);
+	gchar piece[16];
+
+	if (g_task_return_error_if_cancelled(e->task))
+		goto done;
+	if (e->at < len)
+	{
+		g_strlcpy(piece, answer + e->at, MIN(sizeof(piece), len - e->at + 1));
+		e->at += strlen(piece);
+		if (e->delta != NULL)
+			e->delta(piece, e->delta_data);
+		return G_SOURCE_CONTINUE;
+	}
+	g_task_return_pointer(e->task, g_strdup(answer), g_free);
+done:
+	g_object_unref(e->task);
+	g_free(e);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+echo_stream_async(
+	LatticeAiBackend    *backend,
+	LatticeAiCall       *call,
+	LatticeAiDeltaFunc   delta,
+	gpointer             delta_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	Echo *e = g_new0(Echo, 1);
+
+	(void)call;
+	e->task = g_task_new(backend, cancellable, callback, user_data);
+	e->delta = delta;
+	e->delta_data = delta_data;
+	g_timeout_add(20, echo_next, e);
+}
+
+static void
+echo_chat_async(
+	LatticeAiBackend    *backend,
+	LatticeAiCall       *call,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	echo_stream_async(backend, call, NULL, NULL, cancellable, callback, user_data);
+}
+
+static gchar *
+echo_chat_finish(
+	LatticeAiBackend  *backend,
+	GAsyncResult      *result,
+	GError           **error
+){
+	(void)backend;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+echo_list_models_async(
+	LatticeAiBackend    *backend,
+	LatticeAiCall       *call,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(backend, cancellable, callback, user_data);
+	const gchar *names[] = { "echo", NULL };
+
+	(void)call;
+	g_task_return_pointer(task, g_strdupv((gchar **)names), (GDestroyNotify)g_strfreev);
+}
+
+static GStrv
+echo_list_models_finish(
+	LatticeAiBackend  *backend,
+	GAsyncResult      *result,
+	GError           **error
+){
+	(void)backend;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+echo_iface_init(
+	LatticeAiBackendInterface *iface
+){
+	iface->chat_async = echo_chat_async;
+	iface->chat_finish = echo_chat_finish;
+	iface->chat_stream_async = echo_stream_async;
+	iface->list_models_async = echo_list_models_async;
+	iface->list_models_finish = echo_list_models_finish;
+}
+
+static void
+lattice_ai_echo_backend_class_init(
+	LatticeAiEchoBackendClass *klass
+){
+	(void)klass;
+}
+
+static void
+lattice_ai_echo_backend_init(
+	LatticeAiEchoBackend *self
+){
+	(void)self;
+}
+
+/**
+ * lattice_ai_backend_new_echo:
+ *
+ * A backend that reaches no model: every answer is a fixed sentence,
+ * streamed in pieces.  For smoke tests and demonstrations on the offline
+ * demo.
+ *
+ * Returns: (transfer full): the backend
+ */
+LatticeAiBackend *
+lattice_ai_backend_new_echo(void)
+{
+	return g_object_new(LATTICE_TYPE_AI_ECHO_BACKEND, NULL);
 }

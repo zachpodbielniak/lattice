@@ -11,11 +11,10 @@
  *     is the default and the close response; the second step of an
  *     encrypted room's remote destination is headed "ARE YOU REALLY
  *     SURE!?" and its button is destructive.
- *   - LatticeCommands::ai-result as a dialog: the answer as plain text
- *     (never markup), where it came from (a "remote" tag when it left
- *     the computer), any notice, the transcript under an expander, and
- *     Copy; Replace the draft for a rephrase; Capture for action items
- *     when the org-capture plugin is on.
+ *   - the answer in the side pane's AI page, streamed as it is written
+ *     (::ai-started, ::ai-delta, ::ai-failed, ::ai-result), with Stop,
+ *     where it came from, Copy, Replace the draft for a rephrase and
+ *     Capture for action items when the org-capture plugin is on.
  *   - ai-rephrase, which needs the composer's text.
  */
 
@@ -86,6 +85,8 @@ show_step(
 	                                         ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	/* the accept button names the provider in full: wide enough for it */
+	adw_alert_dialog_set_prefer_wide_layout(ADW_ALERT_DIALOG(dialog), TRUE);
 	if (last_loud)
 		gtk_widget_add_css_class(GTK_WIDGET(dialog), "lattice-ai-really-sure");
 	g_signal_connect(dialog, "response", G_CALLBACK(on_step_response), c);
@@ -179,6 +180,8 @@ change_step(
 	                                         ADW_RESPONSE_DESTRUCTIVE : ADW_RESPONSE_SUGGESTED);
 	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	/* the accept button names the provider in full: wide enough for it */
+	adw_alert_dialog_set_prefer_wide_layout(ADW_ALERT_DIALOG(dialog), TRUE);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_change_response), c);
 	if (last_change_dialog != NULL)
 		g_object_remove_weak_pointer(G_OBJECT(last_change_dialog), (gpointer *)&last_change_dialog);
@@ -204,25 +207,44 @@ lattice_gtk_ai_confirm_change(
 	change_step(c, parent);
 }
 
-/* ── the answer ──────────────────────────────────────────────────────── */
+/* ── the answer: a page of the side pane ─────────────────────────────── */
 
-typedef struct
+/*
+ * The AI page of the side pane (beside the room info and the threads):
+ *
+ *   header   the feature, where it went ("via Ollama · gemma4:e4b
+ *            (local)", a warning colour when remote), Stop while it runs,
+ *            Close;
+ *   body     the answer as it streams in (LatticeCommands::ai-delta), then
+ *            the whole, cleaned answer; plain text, never markup; a notice
+ *            and the transcript (an expander) under it;
+ *   actions  Copy; Replace the draft (a rephrase, into the pane the draft
+ *            came from only); Capture to org (action items and call notes,
+ *            when the org-capture plugin's /capture is on).
+ */
+struct _LatticeGtkAiPane
 {
 	LatticeGtkBackend *self;
-	LatticeAiResult   *result;
-	gchar             *room_id;   /* the pane a rephrase replaces the draft of */
-} Shown;
+	GtkWidget         *root;        /* AdwToolbarView */
+	GtkWidget         *title;       /* AdwWindowTitle */
+	GtkWidget         *stop;
+	GtkWidget         *spinner;
+	GtkWidget         *source;
+	GtkWidget         *answer;
+	GtkWidget         *notice;
+	GtkWidget         *transcript_expander;
+	GtkWidget         *transcript;
+	GtkWidget         *copy;
+	GtkWidget         *replace;
+	GtkWidget         *capture;
+	GString           *streamed;    /* the pieces so far */
+	LatticeAiResult   *result;      /* the last whole answer */
+	gchar             *room_id;     /* the room the request was for */
+	LatticeAiFeature   feature;
+	gboolean           running;
+};
 
-static void
-shown_free(
-	gpointer data
-){
-	Shown *s = data;
-
-	lattice_ai_result_unref(s->result);
-	g_free(s->room_id);
-	g_free(s);
-}
+typedef struct _LatticeGtkAiPane AiPane;
 
 /* the "/capture" command of the org-capture plugin, when it is on */
 static gboolean
@@ -235,40 +257,311 @@ can_capture(
 }
 
 static void
-on_result_response(
-	AdwAlertDialog *dialog,
-	const gchar    *response,
-	gpointer        user_data
+pane_set_running(
+	AiPane   *pane,
+	gboolean  running
 ){
-	Shown *s = user_data;
-	const gchar *text = lattice_ai_result_get_text(s->result);
+	pane->running = running;
+	gtk_widget_set_visible(pane->stop, running);
+	gtk_widget_set_visible(pane->spinner, running);
+	if (running)
+		gtk_spinner_start(GTK_SPINNER(pane->spinner));
+	else
+		gtk_spinner_stop(GTK_SPINNER(pane->spinner));
+	gtk_widget_set_sensitive(pane->copy, !running && pane->result != NULL);
+	gtk_widget_set_visible(pane->replace, !running && pane->result != NULL &&
+	                                      pane->feature == LATTICE_AI_FEATURE_REPHRASE);
+	gtk_widget_set_visible(pane->capture, !running && pane->result != NULL &&
+	                                      (pane->feature == LATTICE_AI_FEATURE_ACTION_ITEMS ||
+	                                       pane->feature == LATTICE_AI_FEATURE_CALL_NOTES) &&
+	                                      can_capture(pane->self));
+}
 
-	(void)dialog;
-	if (g_strcmp0(response, "copy") == 0)
-		gdk_clipboard_set_text(gtk_widget_get_clipboard(GTK_WIDGET(s->self->window)), text);
-	else if (g_strcmp0(response, "replace") == 0)
+static void
+on_stop_clicked(
+	GtkButton *button,
+	gpointer   data
+){
+	AiPane *pane = data;
+
+	(void)button;
+	if (pane->self->commands != NULL)
+		lattice_commands_ai_stop(pane->self->commands);
+}
+
+static void
+on_close_clicked(
+	GtkButton *button,
+	gpointer   data
+){
+	AiPane *pane = data;
+
+	(void)button;
+	lattice_gtk_threads_close(pane->self);
+}
+
+static void
+on_copy_clicked(
+	GtkButton *button,
+	gpointer   data
+){
+	AiPane *pane = data;
+
+	(void)button;
+	if (pane->result != NULL)
 	{
-		LatticeGtkChat *chat = s->self->chat;
-
-		/* only into the pane the draft came from: a room switch keeps the old draft */
-		if (chat != NULL && g_strcmp0(chat->room_id, s->room_id) == 0)
-		{
-			lattice_gtk_composer_set_text(chat, text);
-			lattice_gtk_composer_focus(chat);
-		}
+		gdk_clipboard_set_text(gtk_widget_get_clipboard(pane->root), lattice_ai_result_get_text(pane->result));
+		lattice_gtk_toast(pane->self, "Copied");
 	}
-	else if (g_strcmp0(response, "capture") == 0)
+}
+
+static void
+on_replace_clicked(
+	GtkButton *button,
+	gpointer   data
+){
+	AiPane *pane = data;
+	LatticeGtkChat *chat = pane->self->chat;
+
+	(void)button;
+	if (pane->result == NULL)
+		return;
+	/* only into the pane the draft came from: a room switch keeps the old draft */
+	if (chat == NULL || g_strcmp0(chat->room_id, pane->room_id) != 0)
 	{
-		g_autofree gchar *line = g_strconcat("/capture ", text, NULL);
-		g_autofree gchar *output = NULL;
-		g_autoptr(GError) error = NULL;
-
-		if (!lattice_plugin_manager_run_command(lattice_app_get_plugins(s->self->app), s->room_id, line,
-		                                        &output, &error))
-			lattice_minibuffer_message(s->self->minibuffer, error->message);
-		else
-			lattice_minibuffer_message(s->self->minibuffer, output != NULL ? output : "Captured");
+		lattice_gtk_toast(pane->self, "That draft was in another room");
+		return;
 	}
+	lattice_gtk_composer_set_text(chat, lattice_ai_result_get_text(pane->result));
+	lattice_gtk_composer_focus(chat);
+}
+
+static void
+on_capture_clicked(
+	GtkButton *button,
+	gpointer   data
+){
+	AiPane *pane = data;
+	g_autofree gchar *line = NULL;
+	g_autofree gchar *output = NULL;
+	g_autoptr(GError) error = NULL;
+
+	(void)button;
+	if (pane->result == NULL)
+		return;
+	line = g_strconcat("/capture ", lattice_ai_result_get_text(pane->result), NULL);
+	if (!lattice_plugin_manager_run_command(lattice_app_get_plugins(pane->self->app), pane->room_id, line,
+	                                        &output, &error))
+		lattice_gtk_toast(pane->self, error->message);
+	else
+		lattice_gtk_toast(pane->self, output != NULL ? output : "Captured");
+}
+
+static GtkWidget *
+wrapped_label(
+	void
+){
+	GtkWidget *label = gtk_label_new(NULL);
+
+	gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_label_set_selectable(GTK_LABEL(label), TRUE);
+	return label;
+}
+
+/**
+ * lattice_gtk_ai_pane_new:
+ * @self: the backend
+ *
+ * The AI page of the side pane (lattice-gtk-threads.c adds it).
+ *
+ * Returns: (transfer floating): the page
+ */
+GtkWidget *
+lattice_gtk_ai_pane_new(
+	LatticeGtkBackend *self
+){
+	AiPane *pane = g_new0(AiPane, 1);
+	GtkWidget *header;
+	GtkWidget *close;
+	GtkWidget *body;
+	GtkWidget *scroller;
+	GtkWidget *actions;
+
+	pane->self = self;
+	pane->streamed = g_string_new(NULL);
+	self->ai_pane = pane;
+
+	pane->root = adw_toolbar_view_new();
+	header = adw_header_bar_new();
+	pane->title = adw_window_title_new("AI", NULL);
+	adw_header_bar_set_title_widget(ADW_HEADER_BAR(header), pane->title);
+	adw_header_bar_set_show_end_title_buttons(ADW_HEADER_BAR(header), FALSE);
+	adw_header_bar_set_show_start_title_buttons(ADW_HEADER_BAR(header), FALSE);
+	close = gtk_button_new_from_icon_name("window-close-symbolic");
+	gtk_widget_set_tooltip_text(close, "Close");
+	g_signal_connect(close, "clicked", G_CALLBACK(on_close_clicked), pane);
+	adw_header_bar_pack_end(ADW_HEADER_BAR(header), close);
+	pane->stop = gtk_button_new_from_icon_name("media-playback-stop-symbolic");
+	gtk_widget_set_tooltip_text(pane->stop, "Stop (C-g)");
+	gtk_widget_add_css_class(pane->stop, "destructive-action");
+	g_signal_connect(pane->stop, "clicked", G_CALLBACK(on_stop_clicked), pane);
+	adw_header_bar_pack_start(ADW_HEADER_BAR(header), pane->stop);
+	pane->spinner = gtk_spinner_new();
+	adw_header_bar_pack_start(ADW_HEADER_BAR(header), pane->spinner);
+	adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(pane->root), header);
+
+	body = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+	gtk_widget_set_margin_start(body, 14);
+	gtk_widget_set_margin_end(body, 14);
+	gtk_widget_set_margin_top(body, 10);
+	gtk_widget_set_margin_bottom(body, 10);
+	pane->source = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(pane->source), 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(pane->source), TRUE);
+	gtk_widget_add_css_class(pane->source, "caption");
+	gtk_box_append(GTK_BOX(body), pane->source);
+	pane->answer = wrapped_label();
+	gtk_widget_add_css_class(pane->answer, "lattice-ai-answer");
+	gtk_box_append(GTK_BOX(body), pane->answer);
+	pane->notice = wrapped_label();
+	gtk_widget_add_css_class(pane->notice, "dim-label");
+	gtk_box_append(GTK_BOX(body), pane->notice);
+	pane->transcript_expander = gtk_expander_new("Transcript");
+	pane->transcript = wrapped_label();
+	gtk_expander_set_child(GTK_EXPANDER(pane->transcript_expander), pane->transcript);
+	gtk_box_append(GTK_BOX(body), pane->transcript_expander);
+	scroller = gtk_scrolled_window_new();
+	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), body);
+	gtk_widget_set_vexpand(scroller, TRUE);
+	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(pane->root), scroller);
+
+	actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+	gtk_widget_set_margin_start(actions, 10);
+	gtk_widget_set_margin_end(actions, 10);
+	gtk_widget_set_margin_top(actions, 6);
+	gtk_widget_set_margin_bottom(actions, 6);
+	pane->copy = gtk_button_new_with_label("Copy");
+	g_signal_connect(pane->copy, "clicked", G_CALLBACK(on_copy_clicked), pane);
+	gtk_box_append(GTK_BOX(actions), pane->copy);
+	pane->replace = gtk_button_new_with_label("Replace the draft");
+	gtk_widget_add_css_class(pane->replace, "suggested-action");
+	g_signal_connect(pane->replace, "clicked", G_CALLBACK(on_replace_clicked), pane);
+	gtk_box_append(GTK_BOX(actions), pane->replace);
+	pane->capture = gtk_button_new_with_label("Capture to org");
+	g_signal_connect(pane->capture, "clicked", G_CALLBACK(on_capture_clicked), pane);
+	gtk_box_append(GTK_BOX(actions), pane->capture);
+	adw_toolbar_view_add_bottom_bar(ADW_TOOLBAR_VIEW(pane->root), actions);
+
+	gtk_widget_set_visible(pane->notice, FALSE);
+	gtk_widget_set_visible(pane->transcript_expander, FALSE);
+	pane_set_running(pane, FALSE);
+	gtk_label_set_text(GTK_LABEL(pane->answer), "AI answers appear here.");
+	return pane->root;
+}
+
+/**
+ * lattice_gtk_ai_free:
+ * @self: the backend
+ *
+ * Lets go of the pane's state (its widgets are the window's).
+ */
+void
+lattice_gtk_ai_free(
+	LatticeGtkBackend *self
+){
+	AiPane *pane = self->ai_pane;
+
+	if (pane == NULL)
+		return;
+	self->ai_pane = NULL;
+	g_string_free(pane->streamed, TRUE);
+	g_clear_pointer(&pane->result, lattice_ai_result_unref);
+	g_free(pane->room_id);
+	g_free(pane);
+}
+
+static void
+on_ai_started(
+	LatticeCommands  *commands,
+	LatticeAiRequest *request,
+	const gchar      *destination,
+	gpointer          user_data
+){
+	LatticeGtkBackend *self = user_data;
+	AiPane *pane = self->ai_pane;
+	g_autofree gchar *where = NULL;
+
+	(void)commands;
+	if (pane == NULL)
+		return;
+	pane->feature = lattice_ai_request_get_feature(request);
+	g_free(pane->room_id);
+	pane->room_id = g_strdup(lattice_ai_request_get_room_id(request) != NULL ?
+	                         lattice_ai_request_get_room_id(request) :
+	                         self->chat != NULL ? self->chat->room_id : NULL);
+	g_clear_pointer(&pane->result, lattice_ai_result_unref);
+	g_string_truncate(pane->streamed, 0);
+	adw_window_title_set_title(ADW_WINDOW_TITLE(pane->title), lattice_ai_feature_get_label(pane->feature));
+	adw_window_title_set_subtitle(ADW_WINDOW_TITLE(pane->title), NULL);
+	where = g_strdup_printf("via %s", destination);
+	gtk_label_set_text(GTK_LABEL(pane->source), where);
+	gtk_widget_remove_css_class(pane->source, "warning");
+	gtk_widget_add_css_class(pane->source, "dim-label");
+	if (strstr(destination, "(remote)") != NULL)
+	{
+		gtk_widget_remove_css_class(pane->source, "dim-label");
+		gtk_widget_add_css_class(pane->source, "warning");
+	}
+	gtk_label_set_text(GTK_LABEL(pane->answer), "\xe2\x80\xa6");
+	gtk_widget_set_visible(pane->notice, FALSE);
+	gtk_widget_set_visible(pane->transcript_expander, FALSE);
+	pane_set_running(pane, TRUE);
+	lattice_gtk_threads_show_page(self, "ai");
+}
+
+static void
+on_ai_delta(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+	AiPane *pane = self->ai_pane;
+
+	(void)commands;
+	if (pane == NULL || !pane->running)
+		return;
+	g_string_append(pane->streamed, text);
+	/* plain text, never markup */
+	gtk_label_set_text(GTK_LABEL(pane->answer), pane->streamed->str);
+}
+
+static void
+on_ai_failed(
+	LatticeCommands *commands,
+	const gchar     *message,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+	AiPane *pane = self->ai_pane;
+	g_autofree gchar *text = NULL;
+
+	(void)commands;
+	if (pane == NULL || !pane->running)
+		return;
+	pane_set_running(pane, FALSE);
+	text = message != NULL && *message != '\0' ? g_strdup(message) : g_strdup("Stopped.");
+	if (pane->streamed->len > 0)
+	{
+		g_autofree gchar *with = g_strdup_printf("%s\n\n\xe2\x80\x94 %s", pane->streamed->str, text);
+
+		gtk_label_set_text(GTK_LABEL(pane->answer), with);
+	}
+	else
+		gtk_label_set_text(GTK_LABEL(pane->answer), text);
 }
 
 static gboolean
@@ -278,93 +571,33 @@ on_ai_result(
 	gpointer         user_data
 ){
 	LatticeGtkBackend *self = user_data;
-	LatticeAiFeature feature = lattice_ai_result_get_feature(result);
-	g_autofree gchar *source = lattice_ai_result_describe_source(result);
-	AdwDialog *dialog;
-	GtkWidget *box;
-	GtkWidget *scroller;
-	GtkWidget *answer;
-	GtkWidget *where;
-	Shown *s;
+	AiPane *pane = self->ai_pane;
+	g_autofree gchar *source = NULL;
 
 	(void)commands;
-	if (self->window == NULL)
+	if (pane == NULL || self->window == NULL)
 		return FALSE;
-
-	box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-
-	/* where it came from, a warning colour when it left the computer */
-	where = gtk_label_new(source);
-	gtk_label_set_xalign(GTK_LABEL(where), 0.0f);
-	gtk_label_set_wrap(GTK_LABEL(where), TRUE);
-	gtk_widget_add_css_class(where, "caption");
-	gtk_widget_add_css_class(where, lattice_ai_result_get_remote(result) ? "warning" : "dim-label");
-	gtk_box_append(GTK_BOX(box), where);
-
-	/* the answer: plain text, never markup (gtk_label_set_text) */
-	answer = gtk_label_new(NULL);
-	gtk_label_set_text(GTK_LABEL(answer), lattice_ai_result_get_text(result));
-	gtk_label_set_selectable(GTK_LABEL(answer), TRUE);
-	gtk_label_set_wrap(GTK_LABEL(answer), TRUE);
-	gtk_label_set_wrap_mode(GTK_LABEL(answer), PANGO_WRAP_WORD_CHAR);
-	gtk_label_set_xalign(GTK_LABEL(answer), 0.0f);
-	if (feature == LATTICE_AI_FEATURE_ACTION_ITEMS)
-		gtk_widget_add_css_class(answer, "monospace");
-	scroller = gtk_scrolled_window_new();
-	gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroller), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-	gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(scroller), 480);
-	gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(scroller), TRUE);
-	gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroller), answer);
-	gtk_box_append(GTK_BOX(box), scroller);
-
+	g_clear_pointer(&pane->result, lattice_ai_result_unref);
+	pane->result = lattice_ai_result_ref(result);
+	pane->feature = lattice_ai_result_get_feature(result);
+	source = lattice_ai_result_describe_source(result);
+	gtk_label_set_text(GTK_LABEL(pane->source), source);
+	gtk_widget_remove_css_class(pane->source, lattice_ai_result_get_remote(result) ? "dim-label" : "warning");
+	gtk_widget_add_css_class(pane->source, lattice_ai_result_get_remote(result) ? "warning" : "dim-label");
+	/* the whole, cleaned answer replaces the pieces: plain text, never markup */
+	gtk_label_set_text(GTK_LABEL(pane->answer), lattice_ai_result_get_text(result));
+	if (pane->feature == LATTICE_AI_FEATURE_ACTION_ITEMS)
+		gtk_widget_add_css_class(pane->answer, "monospace");
+	else
+		gtk_widget_remove_css_class(pane->answer, "monospace");
+	gtk_widget_set_visible(pane->notice, lattice_ai_result_get_notice(result) != NULL);
 	if (lattice_ai_result_get_notice(result) != NULL)
-	{
-		GtkWidget *notice = gtk_label_new(lattice_ai_result_get_notice(result));
-
-		gtk_label_set_xalign(GTK_LABEL(notice), 0.0f);
-		gtk_label_set_wrap(GTK_LABEL(notice), TRUE);
-		gtk_widget_add_css_class(notice, "dim-label");
-		gtk_box_append(GTK_BOX(box), notice);
-	}
+		gtk_label_set_text(GTK_LABEL(pane->notice), lattice_ai_result_get_notice(result));
+	gtk_widget_set_visible(pane->transcript_expander, lattice_ai_result_get_transcript(result) != NULL);
 	if (lattice_ai_result_get_transcript(result) != NULL)
-	{
-		GtkWidget *expander = gtk_expander_new("Transcript");
-		GtkWidget *transcript = gtk_label_new(NULL);
-		GtkWidget *tscroll = gtk_scrolled_window_new();
-
-		gtk_label_set_text(GTK_LABEL(transcript), lattice_ai_result_get_transcript(result));
-		gtk_label_set_selectable(GTK_LABEL(transcript), TRUE);
-		gtk_label_set_wrap(GTK_LABEL(transcript), TRUE);
-		gtk_label_set_xalign(GTK_LABEL(transcript), 0.0f);
-		gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(tscroll), 240);
-		gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(tscroll), TRUE);
-		gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(tscroll), transcript);
-		gtk_expander_set_child(GTK_EXPANDER(expander), tscroll);
-		gtk_box_append(GTK_BOX(box), expander);
-	}
-
-	dialog = adw_alert_dialog_new(lattice_ai_feature_get_label(feature), NULL);
-	adw_alert_dialog_set_extra_child(ADW_ALERT_DIALOG(dialog), box);
-	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "close", "Close");
-	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "copy", "Copy");
-	if (feature == LATTICE_AI_FEATURE_REPHRASE)
-	{
-		adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "replace", "Replace the draft");
-		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "replace", ADW_RESPONSE_SUGGESTED);
-		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "replace");
-	}
-	if ((feature == LATTICE_AI_FEATURE_ACTION_ITEMS || feature == LATTICE_AI_FEATURE_CALL_NOTES) && can_capture(self))
-		adw_alert_dialog_add_response(ADW_ALERT_DIALOG(dialog), "capture", "Capture to org");
-	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "close");
-	adw_dialog_set_content_width(dialog, 640);
-
-	s = g_new0(Shown, 1);
-	s->self = self;
-	s->result = lattice_ai_result_ref(result);
-	s->room_id = g_strdup(self->chat != NULL ? self->chat->room_id : NULL);
-	g_signal_connect_data(dialog, "response", G_CALLBACK(on_result_response), s,
-	                      (GClosureNotify)(void (*)(void))shown_free, 0);
-	adw_dialog_present(dialog, self->window);
+		gtk_label_set_text(GTK_LABEL(pane->transcript), lattice_ai_result_get_transcript(result));
+	pane_set_running(pane, FALSE);
+	lattice_gtk_threads_show_page(self, "ai");
 	return TRUE;
 }
 
@@ -403,6 +636,9 @@ lattice_gtk_ai_connect(
 	LatticeGtkBackend *self
 ){
 	g_signal_connect(self->commands, "ai-confirm", G_CALLBACK(on_ai_confirm), self);
+	g_signal_connect(self->commands, "ai-started", G_CALLBACK(on_ai_started), self);
+	g_signal_connect(self->commands, "ai-delta", G_CALLBACK(on_ai_delta), self);
+	g_signal_connect(self->commands, "ai-failed", G_CALLBACK(on_ai_failed), self);
 	g_signal_connect(self->commands, "ai-result", G_CALLBACK(on_ai_result), self);
 	lattice_commands_register(self->commands, "ai-rephrase", "AI: rephrase the composer's text", cmd_rephrase,
 	                          self, NULL);
@@ -428,7 +664,63 @@ on_smoke_answered(
  * SURE!?", declined at the second, which must leave the switch off.
  * Prints "gui-smoke: ..." lines the script checks.
  */
-void
+/* counts the streamed pieces gui-smoke sees */
+static void
+on_smoke_delta(
+	LatticeCommands *commands,
+	const gchar     *text,
+	gpointer         data
+){
+	(void)commands;
+	(void)text;
+	(*(guint *)data)++;
+}
+
+static guint smoke_pieces;
+
+/* the window as a PNG at @path (the docs' picture of the AI pane) */
+static void
+save_window(
+	LatticeGtkBackend *self,
+	const gchar       *path
+){
+	GdkPaintable *paintable = gtk_widget_paintable_new(GTK_WIDGET(self->window));
+	GtkSnapshot *snapshot = gtk_snapshot_new();
+	gint w = gtk_widget_get_width(GTK_WIDGET(self->window));
+	gint h = gtk_widget_get_height(GTK_WIDGET(self->window));
+	g_autoptr(GskRenderNode) node = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	GskRenderer *renderer = gtk_native_get_renderer(GTK_NATIVE(self->window));
+
+	gdk_paintable_snapshot(paintable, snapshot, w, h);
+	node = gtk_snapshot_free_to_node(snapshot);
+	g_object_unref(paintable);
+	if (node == NULL || renderer == NULL)
+		return;
+	texture = gsk_renderer_render_texture(renderer, node, &GRAPHENE_RECT_INIT(0, 0, w, h));
+	if (!gdk_texture_save_to_png(texture, path))
+		g_printerr("lattice: could not write %s\n", path);
+}
+
+/* gui-smoke: what the pane shows a moment after the request, then quit */
+static gboolean
+smoke_pane_report(
+	gpointer data
+){
+	LatticeGtkBackend *self = data;
+	AiPane *pane = self->ai_pane;
+
+	g_print("gui-smoke: AI pane %s, %u piece(s) streamed, answer \"%s\", %s\n",
+	        lattice_gtk_threads_page_showing(self, "ai") ? "shown" : "hidden", smoke_pieces,
+	        pane != NULL ? gtk_label_get_text(GTK_LABEL(pane->answer)) : "?",
+	        pane != NULL && pane->running ? "running" : "done");
+	if (g_getenv("LATTICE_SCREENSHOT_AI_PANE") != NULL)
+		save_window(self, g_getenv("LATTICE_SCREENSHOT_AI_PANE"));
+	g_application_quit(G_APPLICATION(self->adw_app));
+	return G_SOURCE_REMOVE;
+}
+
+gboolean
 lattice_gtk_ai_smoke(
 	LatticeGtkBackend *self
 ){
@@ -453,19 +745,56 @@ lattice_gtk_ai_smoke(
 	if (c == NULL)
 	{
 		g_print("gui-smoke: AI confirmation: none\n");
-		return;
+		return FALSE;
 	}
 	lattice_gtk_ai_confirm_change(self, GTK_WIDGET(self->window), c, on_smoke_answered, &answered);
 	if (last_change_dialog != NULL)
 		first = g_strdup(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(last_change_dialog)));
+	/* answering by signal does not close the dialog as a click does: close it */
 	if (last_change_dialog != NULL)
-		g_signal_emit_by_name(last_change_dialog, "response", "accept");
+	{
+		AdwDialog *step1 = last_change_dialog;
+
+		g_signal_emit_by_name(step1, "response", "accept");
+		/* closing would answer again with the close response: not this handler */
+		g_signal_handlers_disconnect_matched(step1, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)on_change_response, NULL);
+		adw_dialog_force_close(step1);
+	}
 	if (last_change_dialog != NULL)
 		second = g_strdup(adw_alert_dialog_get_heading(ADW_ALERT_DIALOG(last_change_dialog)));
 	if (last_change_dialog != NULL)
-		g_signal_emit_by_name(last_change_dialog, "response", "cancel");
+	{
+		AdwDialog *step2 = last_change_dialog;
+
+		g_signal_emit_by_name(step2, "response", "cancel");
+		/* closing would answer again with the close response: not this handler */
+		g_signal_handlers_disconnect_matched(step2, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, (gpointer)on_change_response, NULL);
+		adw_dialog_force_close(step2);
+	}
 	g_print("gui-smoke: AI confirmation steps: %u (\"%s\", then \"%s\"), declined: %s, switch %s\n",
 	        lattice_ai_confirmation_get_n_steps(c), first != NULL ? first : "?", second != NULL ? second : "?",
 	        answered == 0 ? "yes" : "no",
 	        lattice_config_get_boolean(config, "ai.features.summarize.encrypted") ? "on" : "off");
+
+	/* with the echo backend (LATTICE_AI_SMOKE_ECHO=1): a summary in the
+	 * side pane, streamed, from an unencrypted room's message */
+	if (g_strcmp0(g_getenv("LATTICE_AI_SMOKE_ECHO"), "1") == 0 && self->commands != NULL)
+	{
+		g_autoptr(LatticeQueryResult) rows = lattice_query_engine_run_sync(
+			lattice_app_get_query_engine(self->app),
+			"messages | filter room_id == \"!releases:lattice.demo\" | sort ts DESC | limit 1 | fields event_id",
+			NULL, NULL);
+		g_autofree gchar *line = NULL;
+
+		lattice_config_set_string(config, "ai.encrypted.provider", "ollama", NULL);
+		if (rows == NULL || lattice_query_result_get_n_rows(rows) == 0)
+			return FALSE;
+		g_signal_connect(self->commands, "ai-delta", G_CALLBACK(on_smoke_delta), &smoke_pieces);
+		line = g_strdup_printf("ai-summarize %s", lattice_query_result_get_cell(rows, 0, 0));
+		lattice_commands_set_room_id(self->commands, "!releases:lattice.demo");
+		lattice_commands_run(self->commands, line);
+		g_timeout_add(3000, smoke_pane_report, self);
+		return TRUE;
+	}
+	return FALSE;
 }

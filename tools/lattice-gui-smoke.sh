@@ -158,7 +158,7 @@ main () {
 	local ai_log="${build}/gui-smoke-ai.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
-		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_AI=1 \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_AI=1 LATTICE_AI_SMOKE_ECHO=1 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-ai.png")" \
 		"${build}/lattice" --demo --backend gtk > "${ai_log}" 2>&1 || { tail -20 "${ai_log}" >&2; exit 1; }
 	if ! grep -q '^gui-smoke: preferences 1040 x 900' "${ai_log}"
@@ -171,6 +171,13 @@ main () {
 	then
 		grep '^gui-smoke: AI' "${ai_log}" >&2
 		echo 'gui-smoke: the encrypted-room AI confirmation is not two steps, or declining did not keep it off' >&2
+		exit 1
+	fi
+	# a summary streams into the side pane's AI page (the demo's echo backend)
+	if ! grep -q '^gui-smoke: AI pane shown, [1-9][0-9]* piece(s) streamed, answer "Echo backend: .*", done' "${ai_log}"
+	then
+		grep '^gui-smoke: AI pane' "${ai_log}" >&2
+		echo 'gui-smoke: an AI answer did not stream into the side pane' >&2
 		exit 1
 	fi
 	grep '^gui-smoke: preferences\|^gui-smoke: AI' "${ai_log}"

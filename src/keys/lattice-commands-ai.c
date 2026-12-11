@@ -39,6 +39,8 @@ typedef struct
 	GCancellable          *running;   /* the request in flight */
 	LatticeAiRequest      *pending;   /* waiting for the user's agreement */
 	LatticeAiConfirmation *confirm;
+	LatticeAiRequest      *current;   /* the request whose pieces ::ai-delta passes on */
+	gboolean               listening; /* connected to LatticeAi::delta */
 } AiState;
 
 static void
@@ -52,6 +54,7 @@ ai_state_free(
 	g_clear_object(&state->running);
 	g_clear_pointer(&state->pending, lattice_ai_request_unref);
 	g_clear_pointer(&state->confirm, lattice_ai_confirmation_unref);
+	g_clear_pointer(&state->current, lattice_ai_request_unref);
 	g_free(state);
 }
 
@@ -146,6 +149,8 @@ on_request_done(
 	g_autoptr(LatticeAiResult) answer = lattice_ai_run_finish(LATTICE_AI(source), result, &error);
 
 	g_clear_object(&state->running);
+	if (state->current == r->request)
+		g_clear_pointer(&state->current, lattice_ai_request_unref);
 	if (answer == NULL)
 	{
 		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
@@ -162,7 +167,10 @@ on_request_done(
 			g_autofree gchar *text = g_strdup_printf("AI: %s", error->message);
 
 			say(self, text);
+			lattice_commands_emit_ai_failed_internal(self, error->message);
 		}
+		else
+			lattice_commands_emit_ai_failed_internal(self, "");
 		running_free(r);
 		return;
 	}
@@ -184,6 +192,22 @@ on_request_done(
 	else
 		say(self, "");
 	running_free(r);
+}
+
+/* LatticeAi::delta: a piece of this window's running request */
+static void
+on_ai_delta(
+	LatticeAi        *ai,
+	LatticeAiRequest *request,
+	const gchar      *text,
+	gpointer          user_data
+){
+	LatticeCommands *self = user_data;
+	AiState *state = ai_state(self);
+
+	(void)ai;
+	if (state->current == request)
+		lattice_commands_emit_ai_delta_internal(self, text);
 }
 
 /*
@@ -229,6 +253,16 @@ run_request(
 	r = g_new0(Running, 1);
 	r->self = g_object_ref(self);
 	r->request = lattice_ai_request_ref(request);
+
+	/* the answer's pieces, for this window, of this request only */
+	if (!state->listening)
+	{
+		g_signal_connect_object(ai, "delta", G_CALLBACK(on_ai_delta), self, 0);
+		state->listening = TRUE;
+	}
+	g_clear_pointer(&state->current, lattice_ai_request_unref);
+	state->current = lattice_ai_request_ref(request);
+	lattice_commands_emit_ai_started_internal(self, request, where);
 	lattice_ai_run_async(ai, request, state->running, on_request_done, r);
 }
 
@@ -345,6 +379,23 @@ lattice_commands_ai_answer(
 	lattice_ai_confirmation_accept(confirm, lattice_app_get_config(app));
 	lattice_config_save_in_background(lattice_app_get_config(app));
 	run_request(self, request);
+}
+
+/**
+ * lattice_commands_ai_stop:
+ * @self: a #LatticeCommands
+ *
+ * Stops the running AI request (the Stop of an answer pane; C-g does the
+ * same).  ::ai-failed follows with an empty message.
+ *
+ * Returns: whether one was running
+ */
+gboolean
+lattice_commands_ai_stop(
+	LatticeCommands *self
+){
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	return lattice_commands_ai_cancel_internal(self);
 }
 
 /**

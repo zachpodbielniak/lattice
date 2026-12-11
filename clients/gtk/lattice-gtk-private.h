@@ -164,6 +164,7 @@ struct _LatticeGtkBackend
 	LatticeGtkChat      *chat;
 	struct _LatticeGtkThreads *threads;    /* the threads pane (lattice-gtk-threads.c) */
 	struct _LatticeGtkRoomInfo *room_info; /* the room info pane (lattice-gtk-room-info.c) */
+	struct _LatticeGtkAiPane   *ai_pane;   /* AI answers in the side pane (lattice-gtk-ai.c) */
 	struct _LatticeGtkDashboard *dashboard; /* the home screen (lattice-gtk-dashboard.c) */
 	gboolean             cursor_in_thread;  /* the normal state's keys act on the thread (l) */
 	guint                key_count;         /* a count typed before a key in the normal state (5k) */
@@ -1477,9 +1478,31 @@ lattice_gtk_ai_connect(
 	LatticeGtkBackend *self
 );
 
-void
+gboolean
 lattice_gtk_ai_smoke(
 	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_ai_pane_new(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_ai_free(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_threads_show_page(
+	LatticeGtkBackend *self,
+	const gchar       *name
+);
+
+gboolean
+lattice_gtk_threads_page_showing(
+	LatticeGtkBackend *self,
+	const gchar       *name
 );
 
 void
