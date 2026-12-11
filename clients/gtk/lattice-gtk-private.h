@@ -1483,6 +1483,12 @@ lattice_gtk_ai_smoke(
 	LatticeGtkBackend *self
 );
 
+void
+lattice_gtk_ai_describe_attachment(
+	LatticeGtkChat *chat,
+	const gchar    *path
+);
+
 GtkWidget *
 lattice_gtk_ai_pane_new(
 	LatticeGtkBackend *self

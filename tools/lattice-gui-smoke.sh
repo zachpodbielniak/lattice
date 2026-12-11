@@ -180,6 +180,14 @@ main () {
 		echo 'gui-smoke: an AI answer did not stream into the side pane' >&2
 		exit 1
 	fi
+	# a lone image being sent: Describe suggests its caption into the composer
+	if ! grep -q '^gui-smoke: AI describe offered: yes' "${ai_log}" ||
+	   ! grep -q '^gui-smoke: AI caption "Echo backend: ' "${ai_log}"
+	then
+		grep '^gui-smoke: AI' "${ai_log}" >&2
+		echo 'gui-smoke: Describe did not suggest an attached image'"'"'s caption' >&2
+		exit 1
+	fi
 	grep '^gui-smoke: preferences\|^gui-smoke: AI' "${ai_log}"
 
 	# picture-in-picture: in the call, then another room; the banner shows

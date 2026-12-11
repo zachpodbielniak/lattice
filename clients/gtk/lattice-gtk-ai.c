@@ -601,6 +601,160 @@ on_ai_result(
 	return TRUE;
 }
 
+/* ── a caption for an image being sent ──────────────────────────────── */
+
+/*
+ * The attachment strip's Describe: the image read off the main loop, a
+ * DESCRIBE_IMAGE request with its bytes (the library asks the vision
+ * model for one sentence of alt text), the agreement asked for first when
+ * needed, and the sentence put in the composer as the image's caption, to
+ * edit.  Nothing is sent.
+ */
+typedef struct
+{
+	LatticeGtkBackend *self;
+	GWeakRef           view;     /* the composer's text view: the pane may go */
+	LatticeGtkChat    *chat;
+	gchar             *room_id;
+	GBytes            *bytes;
+	gchar             *mimetype;
+} Describe;
+
+static void
+describe_free(
+	Describe *d
+){
+	g_weak_ref_clear(&d->view);
+	g_free(d->room_id);
+	g_clear_pointer(&d->bytes, g_bytes_unref);
+	g_free(d->mimetype);
+	g_free(d);
+}
+
+static void describe_run(Describe *d);
+
+static void
+on_describe_agreed(
+	gboolean accepted,
+	gpointer data
+){
+	Describe *d = data;
+	LatticeConfig *config = lattice_app_get_config(d->self->app);
+
+	if (!accepted)
+	{
+		describe_free(d);
+		return;
+	}
+	/* agreed: recorded, saved, and asked again */
+	{
+		g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_DESCRIBE_IMAGE);
+		g_autoptr(LatticeAiConfirmation) c = NULL;
+
+		lattice_ai_request_set_room_id(request, d->room_id);
+		c = lattice_ai_get_pending_confirmation(lattice_app_get_ai(d->self->app), request);
+		if (c != NULL)
+			lattice_ai_confirmation_accept(c, config);
+	}
+	lattice_config_save_in_background(config);
+	describe_run(d);
+}
+
+static void
+on_described(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Describe *d = data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAiResult) answer = lattice_ai_run_finish(LATTICE_AI(source), result, &error);
+	g_autoptr(GObject) view = g_weak_ref_get(&d->view);
+
+	if (answer == NULL && g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_DESCRIBE_IMAGE);
+		g_autoptr(LatticeAiConfirmation) c = NULL;
+
+		lattice_ai_request_set_room_id(request, d->room_id);
+		c = lattice_ai_get_pending_confirmation(LATTICE_AI(source), request);
+		if (c != NULL)
+		{
+			lattice_gtk_ai_confirm_change(d->self, GTK_WIDGET(d->self->window), c, on_describe_agreed, d);
+			return;
+		}
+	}
+	if (answer == NULL)
+		lattice_gtk_toast(d->self, error->message);
+	else if (view != NULL && g_strcmp0(d->chat->room_id, d->room_id) == 0)
+	{
+		lattice_gtk_composer_set_text(d->chat, lattice_ai_result_get_text(answer));
+		lattice_gtk_composer_focus(d->chat);
+		lattice_gtk_toast(d->self, "Caption suggested: edit it before sending");
+	}
+	describe_free(d);
+}
+
+static void
+describe_run(
+	Describe *d
+){
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_DESCRIBE_IMAGE);
+
+	lattice_ai_request_set_room_id(request, d->room_id);
+	lattice_ai_request_set_image(request, d->bytes, d->mimetype);
+	lattice_gtk_toast(d->self, "Asking for a caption\xe2\x80\xa6");
+	lattice_ai_run_async(lattice_app_get_ai(d->self->app), request, NULL, on_described, d);
+}
+
+static void
+on_image_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Describe *d = data;
+	g_autoptr(GError) error = NULL;
+	gchar *contents = NULL;
+	gsize length = 0;
+
+	if (!g_file_load_contents_finish(G_FILE(source), result, &contents, &length, NULL, &error))
+	{
+		lattice_gtk_toast(d->self, error->message);
+		describe_free(d);
+		return;
+	}
+	d->bytes = g_bytes_new_take(contents, length);
+	describe_run(d);
+}
+
+/**
+ * lattice_gtk_ai_describe_attachment:
+ * @chat: the pane whose composer holds the image
+ * @path: the image
+ *
+ * Suggests the image's caption (alt text) with AI, into the composer.
+ */
+void
+lattice_gtk_ai_describe_attachment(
+	LatticeGtkChat *chat,
+	const gchar    *path
+){
+	Describe *d;
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+	g_autofree gchar *type = g_content_type_guess(path, NULL, 0, NULL);
+
+	if (chat->room_id == NULL || chat->backend->app == NULL)
+		return;
+	d = g_new0(Describe, 1);
+	d->self = chat->backend;
+	d->chat = chat;
+	g_weak_ref_init(&d->view, chat->view);
+	d->room_id = g_strdup(chat->room_id);
+	d->mimetype = type != NULL ? g_content_type_get_mime_type(type) : g_strdup("image/png");
+	g_file_load_contents_async(file, NULL, on_image_read, d);
+}
+
 /* ── rephrase: the composer's text ───────────────────────────────────── */
 
 static void
@@ -702,6 +856,81 @@ save_window(
 		g_printerr("lattice: could not write %s\n", path);
 }
 
+/* the first button labelled @label under @widget, or NULL */
+static GtkWidget *
+find_button(
+	GtkWidget   *widget,
+	const gchar *label
+){
+	GtkWidget *child;
+
+	if (GTK_IS_BUTTON(widget) && g_strcmp0(gtk_button_get_label(GTK_BUTTON(widget)), label) == 0)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = find_button(child, label);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
+/* gui-smoke, last: the suggested caption is in the composer; then quit */
+static gboolean
+smoke_describe_report(
+	gpointer data
+){
+	LatticeGtkBackend *self = data;
+	g_autofree gchar *text = self->chat != NULL ? lattice_gtk_composer_get_text(self->chat) : NULL;
+
+	g_print("gui-smoke: AI caption \"%s\"\n", text != NULL ? text : "");
+	g_application_quit(G_APPLICATION(self->adw_app));
+	return G_SOURCE_REMOVE;
+}
+
+/* gui-smoke: the lone image's chip offers Describe; it is clicked */
+static gboolean
+smoke_describe_click(
+	gpointer data
+){
+	LatticeGtkBackend *self = data;
+	GtkWidget *describe = self->chat != NULL ? find_button(self->chat->chips, "Describe") : NULL;
+
+	g_print("gui-smoke: AI describe offered: %s\n", describe != NULL ? "yes" : "no");
+	if (describe != NULL)
+		g_signal_emit_by_name(describe, "clicked");
+	g_timeout_add(1500, smoke_describe_report, self);
+	return G_SOURCE_REMOVE;
+}
+
+/* gui-smoke: an image attached in an unencrypted room */
+static void
+smoke_describe_start(
+	LatticeGtkBackend *self
+){
+	/* a 1x1 PNG */
+	static const guchar png[] = {
+		0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+		0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+		0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+		0x4e, 0x44, 0xae, 0x42, 0x60, 0x82
+	};
+	g_autofree gchar *path = g_build_filename(g_get_home_dir(), "smoke-image.png", NULL);
+
+	if (!g_file_set_contents(path, (const gchar *)png, sizeof(png), NULL) ||
+	    !lattice_gtk_sidebar_select_room(self, "!releases:lattice.demo") || self->chat == NULL)
+	{
+		g_print("gui-smoke: AI describe offered: no (no room)\n");
+		g_application_quit(G_APPLICATION(self->adw_app));
+		return;
+	}
+	lattice_gtk_composer_set_text(self->chat, "");
+	lattice_gtk_composer_attach_path(self->chat, path);
+	g_timeout_add(800, smoke_describe_click, self);
+}
+
 /* gui-smoke: what the pane shows a moment after the request, then quit */
 static gboolean
 smoke_pane_report(
@@ -716,7 +945,7 @@ smoke_pane_report(
 	        pane != NULL && pane->running ? "running" : "done");
 	if (g_getenv("LATTICE_SCREENSHOT_AI_PANE") != NULL)
 		save_window(self, g_getenv("LATTICE_SCREENSHOT_AI_PANE"));
-	g_application_quit(G_APPLICATION(self->adw_app));
+	smoke_describe_start(self);
 	return G_SOURCE_REMOVE;
 }
 

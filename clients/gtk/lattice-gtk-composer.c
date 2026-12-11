@@ -325,7 +325,30 @@ on_chip_remove(
 	chips_rebuild(chat);
 }
 
-/* One chip per attachment: name, size, remove. */
+/* whether @path names an image, by its name (no disk read) */
+static gboolean
+is_image_path(
+	const gchar *path
+){
+	g_autofree gchar *type = g_content_type_guess(path, NULL, 0, NULL);
+	g_autofree gchar *mime = type != NULL ? g_content_type_get_mime_type(type) : NULL;
+
+	return mime != NULL && g_str_has_prefix(mime, "image/");
+}
+
+static void
+on_chip_describe(
+	GtkButton *button,
+	gpointer   user_data
+){
+	LatticeGtkChat *chat = user_data;
+	guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(button), "lattice-index"));
+
+	if (index < chat->attachments->len)
+		lattice_gtk_ai_describe_attachment(chat, g_ptr_array_index(chat->attachments, index));
+}
+
+/* One chip per attachment: name, size, remove; an image alone, Describe. */
 static void
 chips_rebuild(
 	LatticeGtkChat *chat
@@ -356,6 +379,20 @@ chips_rebuild(
 		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_MIDDLE);
 		gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
 		gtk_box_append(GTK_BOX(chip), label);
+		/* the caption of a lone image: AI can suggest one (alt text), when the room allows it */
+		if (chat->attachments->len == 1 && is_image_path(path) && chat->backend->app != NULL &&
+		    chat->room_id != NULL &&
+		    lattice_ai_feature_allowed_in_room(lattice_app_get_ai(chat->backend->app),
+		                                       LATTICE_AI_FEATURE_DESCRIBE_IMAGE, chat->room_id))
+		{
+			GtkWidget *describe = gtk_button_new_with_label("Describe");
+
+			gtk_widget_add_css_class(describe, "flat");
+			gtk_widget_set_tooltip_text(describe, "Suggest a caption (alt text) with AI; you edit it before sending");
+			g_object_set_data(G_OBJECT(describe), "lattice-index", GUINT_TO_POINTER(i));
+			g_signal_connect(describe, "clicked", G_CALLBACK(on_chip_describe), chat);
+			gtk_box_append(GTK_BOX(chip), describe);
+		}
 		remove = gtk_button_new_from_icon_name("window-close-symbolic");
 		gtk_widget_add_css_class(remove, "flat");
 		gtk_widget_add_css_class(remove, "circular");
