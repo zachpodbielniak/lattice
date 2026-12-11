@@ -7,7 +7,8 @@
 # Usage: lattice-web-smoke.sh <build dir> [<lattice-web-shot binary>]
 #
 # Starts <build dir>/lattice --demo --backend web in a scratch HOME with
-# web.port 0 (an ephemeral port on 127.0.0.1 only), reads the address and
+# web.port 0 (an ephemeral port on loopback only, named by a per-start
+# <hex>.localhost host since 0.37.2), reads the address and
 # the access token it prints, and checks with curl (never through a
 # proxy):
 #
@@ -109,7 +110,9 @@ main () {
 
 	for i in $(seq 1 100)
 	do
-		link="$(sed -n 's/^lattice: open \(http:\/\/127\.0\.0\.1:[0-9]*\/login?token=[0-9a-f]*\)$/\1/p' \
+		# the address: 127.0.0.1, or (since 0.37.2) a host of its own
+		# under .localhost for every start, which curl reaches on loopback
+		link="$(sed -n -E 's#^lattice: open (http://(127\.0\.0\.1|[0-9a-f]+\.localhost):[0-9]+/login\?token=[0-9a-f]+)$#\1#p' \
 			"${scratch}/out.txt")"
 		if [[ -n "${link}" ]]
 		then

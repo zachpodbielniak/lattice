@@ -1,0 +1,27 @@
+#+title: Audio and video summaries
+#+description: AI: summarize a voice message, a video, a video link or a file, transcribed on this computer
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Transcribes the audio of a voice message, an audio or video attachment, a video link (YouTube and the other sites of =media.video.sites=, fetched with yt-dlp) or a local file, on this computer, then summarizes the transcript. The answer shows the transcript under it.
+
+* What is sent
+
+The transcript only. The audio never leaves the computer ([[file:../transcription.org][transcription.org]]). The model is =ai.media.*='s, or the room's with =provider: same=.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.media_summary=).
+
+* Using it
+
+- GTK: ⋯ → AI → Summarize the audio / video, on audio, video and messages with a video link.
+- =C-c a v=, =SPC a v=, =g a v=; =/transcribe=.
+- =M-x ai-media-summary https://…= (a link), =M-x ai-media-summary ~/talk.mp4= (a file).

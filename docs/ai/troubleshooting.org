@@ -1,0 +1,72 @@
+#+title: AI troubleshooting
+#+description: What the AI features' messages mean and how to fix what they report
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai troubleshooting
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+Every AI message starts with =AI:= in the minibuffer, or appears under the setting that caused it.
+
+[[file:index.org][← AI]]
+
+* "this lattice was built without AI (make AI=1)"
+
+The build has no ai-glib. Rebuild with =make AI=1= ([[file:building.org][building.org]]).
+
+* "AI is off: turn on ai.enabled in Preferences > AI"
+
+=ai.enabled= is off. Switch it on.
+
+* "<feature> is not allowed in encrypted rooms (ai.features.<feature>.encrypted)"
+
+The feature's switch for this room's kind is off. Turn it on under Preferences → AI → Features (it asks first for encrypted rooms). A room this device does not know counts as encrypted.
+
+* A confirmation every time
+
+The destination keeps changing (the Ollama host, a cloud model), or =ai.confirmed= is not saved: check the config file is writable (Preferences → Interface shows where it is saved).
+
+* The model list is empty, or says it cannot reach the server
+
+- Ollama: is it running? =curl http://localhost:11434/api/tags=. Is =ai.ollama_host= right? A server on another host works, but is remote.
+- Hosted providers: the list needs the API key; save it under API keys first.
+- The refresh button beside the drop-down asks again. The current value is kept meanwhile.
+
+* The effort drop-down offers only "Default"
+
+The chosen model takes no effort level (most non-reasoning models). See the table in [[file:providers.org::*Effort][providers.org]].
+
+* A provider is not in the list
+
+Only providers lattice can use safely are listed: the HTTP APIs, Ollama, an OpenAI-compatible server and Claude Code. Other coding agents cannot be run with every tool off ([[file:providers.org::*Coding agents][providers.org]]).
+
+* "no API key saved for <provider>: add it in Preferences > AI"
+
+Save the key under API keys. If it says the secret store is locked, unlock lattice (the start-up passphrase) first.
+
+* "that message is not in the search index yet"
+
+The AI features read messages through the search index. A message that just arrived, or old history this device never loaded, may not be in it. =M-x reindex-room= or =M-x backfill-room= ([[file:../search/indexing.org][indexing.org]]).
+
+* "the model did not write a valid query"
+
+Ask history refuses anything that is not valid LQL. Small models write LQL badly; try a larger model, or rephrase the question. The refused text is never run.
+
+* Transcription
+
+| Message                                                           | Meaning and fix                                                        |
+|-------------------------------------------------------------------+------------------------------------------------------------------------|
+| "emacsctl failed: emacsctl: Remote peer disconnected"             | cmacs is not running, or its speech engine stopped. Start cmacs, or use =backend: whisper= |
+| "set ai.transcribe.whisper_model to a whisper.cpp model file"     | the whisper backend needs a model file                                 |
+| "ai.transcribe.command must contain {path}"                       | the command backend needs the file's place in its arguments            |
+| "the file to transcribe must be given by its full path"           | a relative path was given; give the absolute one                        |
+| "the recording is N minutes long; ai.transcribe.max_minutes allows M" | raise the limit, or cut the file                                    |
+| "transcription took longer than ai.transcribe.timeout"            | raise the timeout, or use a smaller model                               |
+| "the transcription found no speech"                               | silence, music, or the wrong language hint                              |
+| "that message has no audio, video or video link"                  | the action works on media and video links only                          |
+
+* The answer looks wrong
+
+Models make mistakes, and a message in the room may have tried to steer it ([[file:privacy.org::*Prompt injection][prompt injection]]). The header line says which model answered and whether it was local. Try a larger model or more effort.

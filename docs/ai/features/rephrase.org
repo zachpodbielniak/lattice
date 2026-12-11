@@ -1,0 +1,28 @@
+#+title: Rephrase
+#+description: AI: rephrase the composer's draft in a tone you pick
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Rewrites the draft in the composer, keeping its meaning, language, names, links, mentions and any Markdown or org markup. You choose how: clearer, shorter, friendlier, more formal, or fix grammar only.
+
+* The answer
+
+- GTK: a dialog with the rewritten text, *Replace the draft* (the default), Copy and Close.
+- Terminal: a choice between *Keep my draft* (first, so Enter changes nothing) and the rewritten text.
+
+The draft is replaced only when you choose it, and only in the room it came from. Nothing is ever sent.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.rephrase=): the room you are writing in decides.
+
+* Keys
+
+=C-c a p=, =SPC a p=, =g a p= in the composer; =/rephrase TEXT= rephrases TEXT.

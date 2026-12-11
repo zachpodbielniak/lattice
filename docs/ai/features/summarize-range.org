@@ -1,0 +1,29 @@
+#+title: Summarize a time range
+#+description: AI: summarize a room over a time range
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Summarizes what happened in the open room during a time range: topics, decisions, open questions, who is waiting on whom, oldest first.
+
+* Choosing the range
+
+=ai-summarize-range= offers: the last hour, since I last read (the room's read marker), today, the last 24 hours, the last 7 days, and Since… (a time back such as =90m=, =3h=, =2d=, =1w=, or a date: =2026-12-01= or =2026-12-01 09:30=). =ai-summarize-range 3h= (or =/range 3h=) skips the question.
+
+* What is sent
+
+The room's messages in the range, at most =ai.max_input_messages= of the newest. A range whose start is not before its end is refused before anything is read.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.summarize_range=).
+
+* Keys
+
+=C-c a r=, =SPC a r=, =g a r=; =/range [since]=.

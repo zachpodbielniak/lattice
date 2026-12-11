@@ -336,6 +336,50 @@ demo_row(
 	return row;
 }
 
+/*
+ * copy_demo_thread_rows:
+ *
+ * The replies of @room_id's threads.  They live in each thread's own view
+ * (the root first, then the replies), not in the main timeline, so a
+ * thread would otherwise be invisible to a search in the demo; the root
+ * is already a main-timeline row and is skipped.
+ */
+static void
+copy_demo_thread_rows(
+	LatticeQueryContext *self,
+	LatticeDemoSource   *demo,
+	const gchar         *room_id
+){
+	GListModel *threads = lattice_demo_source_get_threads(demo, room_id);
+	guint t;
+
+	if (threads == NULL)
+		return;
+	for (t = 0; t < g_list_model_get_n_items(threads); t++)
+	{
+		g_autoptr(LatticeThread) thread = g_list_model_get_item(threads, t);
+		LatticeTimelineModel *view;
+		guint n;
+		guint i;
+
+		view = lattice_demo_source_get_thread_timeline(demo, room_id, lattice_thread_get_root_id(thread));
+		if (view == NULL)
+			continue;
+		n = g_list_model_get_n_items(G_LIST_MODEL(view));
+		for (i = 0; i < n; i++)
+		{
+			g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(view), i);
+			MatrixIndexedEvent *row;
+
+			if (g_strcmp0(lattice_timeline_item_get_event_id(item), lattice_thread_get_root_id(thread)) == 0)
+				continue;
+			row = demo_row(room_id, item);
+			if (row != NULL)
+				g_ptr_array_add(self->demo_rows, row);
+		}
+	}
+}
+
 /* The demo's messages, copied: the demo has no store to ask. */
 static void
 copy_demo_rows(
@@ -362,6 +406,7 @@ copy_demo_rows(
 			if (row != NULL)
 				g_ptr_array_add(self->demo_rows, row);
 		}
+		copy_demo_thread_rows(self, demo, room->room_id);
 	}
 }
 

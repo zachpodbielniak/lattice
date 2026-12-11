@@ -272,6 +272,10 @@ struct _LatticeTuiBackend
 	gchar                  *ov_pending_key;    /* settings: what y applies */
 	gchar                  *ov_pending_value;
 	LatticeAccount         *ov_pending_account; /* accounts: what y signs out */
+	LatticeAiConfirmation  *ov_ai_confirm;  /* settings: an AI confirmation being asked */
+	guint                   ov_ai_step;     /* its step */
+	GHashTable             *ov_choices;     /* settings: key -> GStrv, a dynamic option's choices */
+	GCancellable           *ov_choices_cancel;
 
 	/* search (lattice-tui-query.c) */
 	LatticeQueryPane       *query;         /* the query pane's state, or NULL */

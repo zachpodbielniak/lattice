@@ -19,11 +19,12 @@ FORCE:
 $(BUILD_FLAGS_STAMP): FORCE
 	@mkdir -p $(OUTDIR)
 	@printf '%s\n' "CC=$(CC)" "LIB_CFLAGS=$(LIB_CFLAGS)" "CLIENT=$(CLIENT_ALL_CFLAGS)" \
-		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" > $@.tmp
+		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" "AI=$(AI)" > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
-$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO)
+$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) \
+                    $(if $(filter 1,$(AI)),$(AI_GLIB_LIB))
 	$(CC) $(LIB_CFLAGS) -MMD -MP -c $< -o $@
 
 # Client objects: the public <lattice.h> and a toolkit, nothing else.
@@ -63,6 +64,12 @@ $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI
 # The integration test (tests/integration/) is a pure liblattice consumer:
 # unlike the suites above it gets no matrix-glib include path, so only
 # <lattice.h> can be used.  One directory deeper, hence $$ORIGIN/../..
+# make ai-smoke: built like a test, never one of TEST_BINS
+$(AI_SMOKE_BIN): tools/lattice-ai-smoke.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) \
+		-l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) -lm $(LDFLAGS_SAN)
+
 $(INTEGRATION_BIN): tests/integration/test-synapse.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CLIENT_ALL_CFLAGS) $(INTEGRATION_PIXBUF_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' \

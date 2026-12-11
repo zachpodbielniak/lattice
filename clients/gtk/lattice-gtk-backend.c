@@ -1946,6 +1946,8 @@ screenshot_tick(
 	}
 	lattice_gtk_call_report(self);
 	send_report(self);
+	if (g_getenv("LATTICE_GUI_SMOKE_AI") != NULL)
+		lattice_gtk_ai_smoke(self);
 	if (node == NULL || renderer == NULL)
 		g_printerr("lattice: nothing was drawn; no screenshot at %s\n", path);
 	else

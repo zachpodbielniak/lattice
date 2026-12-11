@@ -15,6 +15,7 @@
  */
 
 #include "lattice.h"
+#include "ai/lattice-ai-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "model/lattice-chat-actions-private.h"
 #include "security/lattice-security-private.h"
@@ -50,6 +51,7 @@ struct _LatticeApp
 	GHashTable              *controllers; /* "account\nroom id" -> LatticeChatController */
 	LatticeDraftStore       *drafts;    /* lazy */
 	LatticeQueryEngine      *query;     /* lazy */
+	LatticeAi               *ai;        /* lazy */
 	LatticeWidgetRegistry   *widgets;   /* lazy */
 	LatticeAccountManager   *accounts;
 	LatticeAccount          *watched;   /* the active account whose signals we follow */
@@ -301,6 +303,7 @@ lattice_app_dispose(
 	g_clear_object(&self->empty_rooms);
 	g_clear_object(&self->drafts);
 	g_clear_object(&self->widgets);
+	g_clear_object(&self->ai);
 	g_clear_object(&self->query);
 	g_clear_object(&self->demo);
 	g_clear_object(&self->demo_security);
@@ -1645,6 +1648,26 @@ lattice_app_get_query_engine(
 }
 
 /**
+ * lattice_app_get_ai:
+ * @self: a #LatticeApp
+ *
+ * The AI features over this app's rooms and search index, made on first
+ * use.  With AI=1 they ask models through ai-glib; without it every
+ * request is refused with %LATTICE_ERROR_NOT_SUPPORTED.
+ *
+ * Returns: (transfer none): the #LatticeAi
+ */
+LatticeAi *
+lattice_app_get_ai(
+	LatticeApp *self
+){
+	g_return_val_if_fail(LATTICE_IS_APP(self), NULL);
+	if (self->ai == NULL)
+		self->ai = lattice_ai_new(self, lattice_app_get_config(self));
+	return self->ai;
+}
+
+/**
  * lattice_app_get_widget_registry:
  * @self: a #LatticeApp
  *
@@ -1831,8 +1854,14 @@ lattice_app_set_notifier(
 	LatticeApp      *self,
 	LatticeNotifier *notifier
 ){
+	g_autoptr(LatticeNotifier) triage = NULL;
+
 	g_return_if_fail(LATTICE_IS_APP(self));
-	lattice_account_manager_set_notifier(self->accounts, notifier);
+	/* AI triage sits in front of the frontend's notifier; it passes
+	 * everything on untouched unless ai.features.triage is on */
+	if (notifier != NULL)
+		triage = lattice_ai_triage_notifier_new_internal(lattice_app_get_ai(self), notifier);
+	lattice_account_manager_set_notifier(self->accounts, triage);
 }
 
 /**

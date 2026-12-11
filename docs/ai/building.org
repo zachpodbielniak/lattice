@@ -1,0 +1,76 @@
+#+title: Building with AI
+#+description: The AI=1 build flag, the ai-glib submodule, the packages it needs, and what a build without AI does
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai build
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+AI is an explicit build option. It is never turned on by detection: =make= alone builds lattice without it.
+
+#+begin_src bash
+make AI=1 -j8 all
+make AI=1 tests
+#+end_src
+
+[[file:index.org][← AI]]
+
+* The ai-glib submodule
+
+AI goes through [[https://git.podbielniak.com/zachpodbielniak/ai-glib][ai-glib]], vendored at =deps/ai-glib= and pinned to a release tag (v0.19.1 at 0.38.0).
+
+#+begin_src bash
+git submodule update --init --recursive deps/ai-glib
+#+end_src
+
+How it is built and linked:
+
+- =make AI=1= runs =make -C deps/ai-glib static= with =GIR=0=, no sanitizers and =HAVE_ONNXRUNTIME=0=.
+- ai-glib is built against lattice's own =deps/yaml-glib= (=YAML_GLIB_DIR=), so there is one yaml-glib in the process. The lattice rule builds yaml-glib first, so two builds never run in one tree at once.
+- =libai-glib-1.0.a= and its =libmcp-glib-1.0.a= are linked into =liblattice.so= privately (=--exclude-libs=, like liblql) and into the self-contained binary. No =ai_*= symbol is exported from liblattice.
+- Only =src/ai/= includes =<ai-glib.h>=. =make layering-check= fails if a client or a public header does.
+
+* Packages
+
+Fedora packages for the build (beyond lattice's own, =make list-deps=):
+
+| Package                         | For                                      |
+|---------------------------------+------------------------------------------|
+| =libdex-devel=                  | ai-glib's futures                        |
+| =libxml2-devel=                 | ai-glib                                  |
+| =gstreamer1-devel=              | ai-glib's voice code (always compiled)   |
+| =gstreamer1-plugins-base-devel= | =gstreamer-app-1.0=                      |
+| =libyaml-devel=                 | yaml-glib                                |
+
+At run time, all optional:
+
+| Program        | For                                                                          |
+|----------------+------------------------------------------------------------------------------|
+| =ollama=       | the default, local model server (a podman quadlet works)                     |
+| =emacsctl=     | transcription through cmacs' speech engine (preferred when on =PATH=)         |
+| =whisper-cpp=  | transcription without cmacs (=whisper-cli= and a ggml model)                 |
+| =ffmpeg=       | converting audio and video for whisper.cpp                                   |
+| =yt-dlp=       | fetching the audio of a video link                                           |
+| =espeak-ng=    | only for =make ai-smoke=, to make a spoken test recording                     |
+
+* A build without AI
+
+Everything still compiles, and the API is the same:
+
+- =lattice_ai_is_supported()= is =FALSE= and every request fails with =LATTICE_ERROR_NOT_SUPPORTED= ("built without AI (make AI=1)").
+- The AI commands exist and say so; no AI items appear in message menus.
+- The AI page in Preferences is there (the options live in the schema in every build); its model drop-downs say the build has no AI.
+- =nm -D liblattice-1.0.so= shows no =ai_= symbol.
+
+The library's policy, prompts and transcription code are compiled in every build and tested there through a fake backend (=tests/test-ai.c=).
+
+* Checking it
+
+#+begin_src bash
+make AI=1 -j8 all
+make AI=1 tests                 # test-ai and everything else
+make AI=1 ai-smoke              # against your local Ollama; skips without one
+nm -D build/release/liblattice-1.0.so.0 | grep -c ' ai_'   # 0
+#+end_src

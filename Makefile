@@ -37,6 +37,7 @@ LIB_SOURCES = \
 	src/keys/lattice-keymap.c \
 	src/keys/lattice-minibuffer.c \
 	src/keys/lattice-commands.c \
+	src/keys/lattice-commands-ai.c \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
@@ -117,6 +118,13 @@ LIB_SOURCES = \
 	src/query/lattice-query-engine.c \
 	src/query/lattice-query-reveal.c \
 	src/query/lattice-query-pane.c \
+	src/ai/lattice-ai-policy.c \
+	src/ai/lattice-ai-prompts.c \
+	src/ai/lattice-ai-transcribe.c \
+	src/ai/lattice-ai-backend.c \
+	src/ai/lattice-ai-glib.c \
+	src/ai/lattice-ai.c \
+	src/ai/lattice-ai-triage.c \
 	src/widget/lattice-widget-action.c \
 	src/widget/lattice-widget-data.c \
 	src/widget/lattice-widget-type.c \
@@ -225,6 +233,8 @@ PUBLIC_HEADERS = \
 	src/query/lattice-query-result.h \
 	src/query/lattice-query-engine.h \
 	src/query/lattice-query-pane.h \
+	src/ai/lattice-ai-backend.h \
+	src/ai/lattice-ai.h \
 	src/widget/lattice-widget-action.h \
 	src/widget/lattice-widget-data.h \
 	src/widget/lattice-widget-type.h \
@@ -256,6 +266,7 @@ TEST_SOURCES   = $(filter-out $(if $(filter 1,$(TUI)),,tests/test-tui-text.c),$(
 MOCK_HS        = $(OUTDIR)/tests/lattice-mock-hs
 # The opt-in real-homeserver test: not a tests/test-*.c, so never in TEST_BINS.
 INTEGRATION_BIN = $(OUTDIR)/tests/integration/test-synapse
+AI_SMOKE_BIN    = $(OUTDIR)/tools/lattice-ai-smoke
 TEST_BINS      = $(patsubst tests/%.c,$(OUTDIR)/tests/%,$(TEST_SOURCES))
 
 .DEFAULT_GOAL := all
@@ -305,7 +316,8 @@ check-deps:
 	@missing=""; for p in $(LIB_PKG_DEPS); do pkg-config --exists $$p || missing="$$missing $$p"; done; \
 	if [ -n "$$missing" ]; then echo "lattice: missing pkg-config packages:$$missing" >&2; \
 		echo "lattice: 'make list-deps' prints the distribution package names" >&2; exit 1; fi
-	@for d in $(YAML_GLIB_DIR) $(LQL_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)); do \
+	@for d in $(YAML_GLIB_DIR) $(LQL_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)) \
+		$(if $(filter 1,$(AI)),$(AI_GLIB_DIR) $(AI_GLIB_DIR)/deps/mcp-glib); do \
 		test -f $$d/Makefile || { echo "lattice: $$d missing; run: git submodule update --init --recursive" >&2; exit 1; }; done
 
 # The dependency sub-makes always run (FORCE): they are incremental, so an
@@ -318,6 +330,13 @@ $(YAML_GLIB_LIB): FORCE
 
 $(LQL_LIB): FORCE
 	$(MAKE) --no-print-directory -C $(LQL_DIR) $(LQL_MAKEFLAGS) static
+
+# ai-glib (AI=1) builds against our yaml-glib, so that sub-make goes first:
+# two sub-makes in one yaml-glib tree at once would race.  Its own
+# mcp-glib is built by the same sub-make.
+$(AI_GLIB_LIB): FORCE | $(YAML_GLIB_LIB)
+	$(MAKE) --no-print-directory -C $(AI_GLIB_DIR) $(AI_GLIB_MAKEFLAGS) static
+$(AI_MCP_GLIB_LIB): $(AI_GLIB_LIB)
 
 # One sub-make builds both libraries (the MatrixRTC one with CALLS=1, as
 # RTC=1); as a grouped target make looks at both files again afterwards.
@@ -360,21 +379,24 @@ $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
 
 .PHONY: deps  ## Build the vendored dependencies
-deps: $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB))
+deps: $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB)) \
+      $(if $(filter 1,$(AI)),$(AI_GLIB_LIB))
 
 # ── liblattice ─────────────────────────────────────────────────────────
 $(LIB_STATIC): $(LIB_OBJECTS)
 	@rm -f $@
 	$(AR) rcs $@ $^
 
-# yaml-glib and liblql are linked in privately (--exclude-libs) so they never clash
-# with a consumer's own copy; matrix-glib stays a shared library so the
-# Matrix GTypes exist once per process.
+# yaml-glib, liblql and (AI=1) ai-glib with its mcp-glib are linked in
+# privately (--exclude-libs) so they never clash with a consumer's own copy;
+# matrix-glib stays a shared library so the Matrix GTypes exist once per
+# process.
 $(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LQL_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0 \
                $(if $(filter 1,$(CALLS)),$(OUTDIR)/libmatrix-glib-rtc-1.0.so.0) \
-               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB))
-	$(CC) -shared -Wl,-soname,$(LIB_SONAME) -Wl,--exclude-libs,libyaml-glib-1.0.a:liblql-1.0.a \
-		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LQL_LIB) $(LIB_LDFLAGS)
+               $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(AI_LINK)
+	$(CC) -shared -Wl,-soname,$(LIB_SONAME) \
+		-Wl,--exclude-libs,libyaml-glib-1.0.a:liblql-1.0.a:libai-glib-1.0.a:libmcp-glib-1.0.a \
+		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(AI_LINK) $(YAML_GLIB_LIB) $(LQL_LIB) $(LIB_LDFLAGS)
 	@ln -sf $(notdir $@) $(OUTDIR)/$(LIB_SONAME)
 	@ln -sf $(LIB_SONAME) $(OUTDIR)/$(LIB_BASENAME).so
 
@@ -387,7 +409,7 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 # Self-contained: our libraries and deps/ from their static archives, only
 # system libraries shared (config.mk, "The binary is self-contained").
 # No rpath: nothing of ours is looked up at run time.
-$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) \
+$(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK)
 	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie \
@@ -485,6 +507,12 @@ layering-check:
 		echo "layering-check: clients/ must not call matrix_* directly; add it to liblattice" >&2; bad=1; fi; \
 	if grep -rnE '#include *[<"]lql[.-]|\blql_[a-z_]+ *\(' clients/; then \
 		echo "layering-check: clients/ must not use liblql; queries go through liblattice (src/query)" >&2; bad=1; fi; \
+	if grep -rnE '#include *[<"](ai-glib|core/ai-|providers/ai-)|\bai_[a-z_]+_(new|async|finish|get|set)[a-z_]* *\(' clients/; then \
+		echo "layering-check: clients/ must not use ai-glib; AI goes through liblattice (src/ai)" >&2; bad=1; fi; \
+	if grep -rnE '#include *[<"]ai-glib' $(PUBLIC_HEADERS); then \
+		echo "layering-check: public headers must not expose ai-glib (it is linked privately)" >&2; bad=1; fi; \
+	if grep -rlE '#include *[<"]ai-glib' src/ | grep -v '^src/ai/'; then \
+		echo "layering-check: only src/ai/ may include ai-glib" >&2; bad=1; fi; \
 	if grep -rnE '#include *[<"]lql[.-]' $(PUBLIC_HEADERS); then \
 		echo "layering-check: public headers must not expose liblql (it is linked privately)" >&2; bad=1; fi; \
 	if grep -rnE '#include *<(gtk|adwaita|ncurses|curses)' src/; then \
@@ -862,6 +890,11 @@ web-smoke: $(BIN_TARGET) $(if $(filter 1,$(WEBKIT)),$(WEB_SHOT))
 # the network to pull the pinned image (SYNAPSE_IMAGE in the script).
 # Skips (exit 77) without podman.  INTEGRATION_ARGS=--dry-run prints the
 # podman commands instead of running them.  See docs/development/integration.org.
+.PHONY: ai-smoke  ## The AI features against a real local Ollama (opt-in; needs AI=1; skips without one)
+ai-smoke: $(LIB_SHARED) $(AI_SMOKE_BIN)
+	@ulimit -v 16000000 2>/dev/null; $(AI_SMOKE_BIN); rc=$$?; \
+	if [ $$rc -eq 77 ]; then echo "ai-smoke: skipped"; exit 0; fi; exit $$rc
+
 .PHONY: test-integration  ## Run the E2EE integration test against a real Synapse in rootless podman (opt-in, pulls an image)
 test-integration: $(LIB_SHARED) $(INTEGRATION_BIN)
 	tools/lattice-integration.sh $(INTEGRATION_ARGS) $(OUTDIR)

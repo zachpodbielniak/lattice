@@ -133,6 +133,9 @@ lattice_spell_list_languages(void)
 	return (gchar **)g_ptr_array_free(langs, FALSE);
 }
 
+#ifdef LATTICE_HAVE_SPELL
+/* only a build with enchant (SPELL=1) picks a dictionary */
+
 /* `en_US.UTF-8@euro` -> `en_US`; NULL when the locale names no language. */
 static gchar *
 language_from_locale(void)
@@ -165,6 +168,7 @@ language_valid(
 			return FALSE;
 	return TRUE;
 }
+#endif /* LATTICE_HAVE_SPELL */
 
 /**
  * lattice_spell_checker_new:

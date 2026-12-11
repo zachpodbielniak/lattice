@@ -12,6 +12,9 @@
  */
 
 #include "lattice.h"
+#include "account/lattice-account-private.h"
+
+#include <string.h>
 
 /* ── LatticeNotificationReason ───────────────────────────────────────── */
 
@@ -51,6 +54,8 @@ struct _LatticeNotification
 	gchar                     *body;
 	LatticeNotificationReason  reason;
 	gboolean                   sound;
+	gchar                     *triage_text;  /* the message, for AI triage only; never shown */
+	gchar                     *mark;         /* "reply", "spam", "reply,spam" or NULL */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeNotification, lattice_notification, G_TYPE_OBJECT)
@@ -82,6 +87,10 @@ lattice_notification_finalize(
 	g_free(self->event_id);
 	g_free(self->title);
 	g_free(self->body);
+	if (self->triage_text != NULL)
+		explicit_bzero(self->triage_text, strlen(self->triage_text));
+	g_free(self->triage_text);
+	g_free(self->mark);
 	G_OBJECT_CLASS(lattice_notification_parent_class)->finalize(object);
 }
 
@@ -341,6 +350,90 @@ lattice_notification_set_sound(
 ){
 	g_return_if_fail(LATTICE_IS_NOTIFICATION(self));
 	self->sound = sound;
+}
+
+/**
+ * lattice_notification_get_mark:
+ * @self: a #LatticeNotification
+ *
+ * What AI triage (ai.features.triage) made of the message: "reply" (it
+ * needs a reply from you), "spam" (it looks like spam or a scam), both
+ * ("reply,spam"), or %NULL (not triaged, or neither).  The title already
+ * carries a mark for frontends that show only text; a frontend may also
+ * raise a "reply" notification's priority.
+ *
+ * Returns: (transfer none) (nullable): the mark
+ */
+const gchar *
+lattice_notification_get_mark(
+	LatticeNotification *self
+){
+	g_return_val_if_fail(LATTICE_IS_NOTIFICATION(self), NULL);
+	return self->mark;
+}
+
+/**
+ * lattice_notification_set_triage_text:
+ * @self: a #LatticeNotification
+ * @text: (nullable): the message's text
+ *
+ * The message's text, for AI triage only.  liblattice sets it whether or
+ * not the notification shows its content (notifications.show_content);
+ * it is never shown, and is wiped when the notification is freed.  A
+ * frontend never needs to set or read it.
+ */
+void
+lattice_notification_set_triage_text(
+	LatticeNotification *self,
+	const gchar         *text
+){
+	g_return_if_fail(LATTICE_IS_NOTIFICATION(self));
+	if (self->triage_text != NULL)
+		explicit_bzero(self->triage_text, strlen(self->triage_text));
+	g_free(self->triage_text);
+	self->triage_text = g_strdup(text);
+}
+
+/**
+ * lattice_notification_get_triage_text:
+ * @self: a #LatticeNotification
+ *
+ * Returns: (transfer none) (nullable): the text set with
+ *   lattice_notification_set_triage_text()
+ */
+const gchar *
+lattice_notification_get_triage_text(
+	LatticeNotification *self
+){
+	g_return_val_if_fail(LATTICE_IS_NOTIFICATION(self), NULL);
+	return self->triage_text;
+}
+
+/**
+ * lattice_notification_set_mark_internal: (skip)
+ * @mark: (nullable): "reply", "spam", "reply,spam", or %NULL / ""
+ *
+ * Records triage's verdict and puts it in front of the title:
+ * "\xe2\x86\xa9 " (needs a reply), "\xe2\x9a\xa0 spam? " (looks like spam).
+ */
+void
+lattice_notification_set_mark_internal(
+	LatticeNotification *self,
+	const gchar         *mark
+){
+	gchar *title;
+
+	g_return_if_fail(LATTICE_IS_NOTIFICATION(self));
+	g_free(self->mark);
+	self->mark = mark != NULL && *mark != '\0' ? g_strdup(mark) : NULL;
+	if (self->mark == NULL)
+		return;
+	if (strstr(self->mark, "spam") != NULL)
+		title = g_strdup_printf("\xe2\x9a\xa0 spam? %s", self->title != NULL ? self->title : "");
+	else
+		title = g_strdup_printf("\xe2\x86\xa9 %s", self->title != NULL ? self->title : "");
+	g_free(self->title);
+	self->title = title;
 }
 
 /* ── LatticeNotifier ─────────────────────────────────────────────────── */

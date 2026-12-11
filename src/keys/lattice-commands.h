@@ -108,6 +108,25 @@ lattice_commands_save_video(
 	const gchar     *page_url
 );
 
+void
+lattice_commands_ai_answer(
+	LatticeCommands *self,
+	gboolean         accepted
+);
+
+void
+lattice_commands_ai_rephrase(
+	LatticeCommands *self,
+	const gchar     *draft
+);
+
+gboolean
+lattice_commands_ai_parse_since(
+	const gchar *text,
+	gint64       now_ms,
+	gint64      *since_ms
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_COMMANDS_H */

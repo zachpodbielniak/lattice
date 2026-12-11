@@ -1466,6 +1466,31 @@ lattice_gtk_composer_set_text(
 	const gchar    *text
 );
 
+gchar *
+lattice_gtk_composer_get_text(
+	LatticeGtkChat *chat
+);
+
+/* lattice-gtk-ai.c */
+void
+lattice_gtk_ai_connect(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_ai_smoke(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_ai_confirm_change(
+	LatticeGtkBackend     *self,
+	GtkWidget             *parent,
+	LatticeAiConfirmation *confirmation,
+	void                 (*done)(gboolean accepted, gpointer data),
+	gpointer               data
+);
+
 void
 lattice_gtk_composer_edit_externally(
 	LatticeGtkChat *chat
