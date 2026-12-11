@@ -20,7 +20,10 @@
 # <build dir>/gui-smoke-call.png; it must report four tiles, at least two
 # of them drawing test-pattern video when GStreamer is built in, and the
 # screen share stage shown (Carol Diaz presents), drawing her test-pattern
-# screen when GStreamer is built in.  Then picture-in-picture: in the call,
+# screen when GStreamer is built in.  The frontend waits for those frames
+# itself (polling on its main loop, up to 10 s; "gui-smoke: call ready
+# after waiting N ms" or "call not ready"), so a busy machine cannot catch
+# the call before its first frames.  Then picture-in-picture: in the call,
 # another room opens (LATTICE_SCREENSHOT_CALL=pip, <build dir>/
 # gui-smoke-pip.png); the banner must show the call small, with a picture
 # when GStreamer is built in.
@@ -149,7 +152,7 @@ main () {
 		echo 'gui-smoke: the screen share stage draws no shared screen' >&2
 		exit 1
 	fi
-	grep '^gui-smoke: call view' "${call_log}"
+	grep '^gui-smoke: call \(view\|ready\|not ready\)' "${call_log}"
 	grep '^gui-smoke: screen share stage' "${call_log}"
 
 	# AI: the preferences are wide enough for every page's name, and
@@ -514,7 +517,10 @@ EDITOR
 		echo 'gui-smoke: real keys skipped (needs python3-gobject)'
 	fi
 	# search: C-c S searches every room as it is typed (results come back
-	# from the query engine); RET on a result opens its room at the message
+	# from the query engine); RET on a result opens its room at the message.
+	# LATTICE_GUI_SMOKE_WAIT_MS is the least wait: the frontend then polls
+	# until the search (or the query pane's query) has its results, up to
+	# 10 s, so a busy machine cannot press RET before there is a result
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-c S h i k e' LATTICE_GUI_SMOKE_WAIT_MS=400 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-search.png")"
 	keys_expect 'gui-smoke: minibuffer prompt, prompt "Search all rooms:", input "hike", 1 matches (Alice Chen: [image] From the hike'

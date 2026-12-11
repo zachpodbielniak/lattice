@@ -680,7 +680,75 @@ smoke_clipboard_read(
  */
 static gboolean smoke_keys_report(gpointer user_data);
 
-/* After LATTICE_GUI_SMOKE_WAIT_MS: more keys, the query pane, then the report. */
+/* How long the keys run waits for a search's or a query's results. */
+#define SMOKE_SETTLE_DEADLINE_US (10 * G_USEC_PER_SEC)
+
+/* Nothing owed any more: no search prompt waiting for its results, no
+ * query pane running its query. */
+static gboolean
+smoke_keys_settled(
+	LatticeGtkBackend *self
+){
+	if (self->commands != NULL && lattice_commands_get_searching(self->commands))
+		return FALSE;
+	return !lattice_gtk_query_running(self);
+}
+
+/* Polls on the main loop until smoke_keys_settled() (or the deadline,
+ * said in the log), then runs the waiting step. */
+static gboolean
+smoke_keys_settle(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GSourceFunc next;
+
+	if (!smoke_keys_settled(self))
+	{
+		if (g_get_monotonic_time() - self->smoke_settle_since < SMOKE_SETTLE_DEADLINE_US)
+			return G_SOURCE_CONTINUE;
+		g_print("gui-smoke: keys: results still pending after %d s\n",
+		        (gint)(SMOKE_SETTLE_DEADLINE_US / G_USEC_PER_SEC));
+	}
+	next = self->smoke_settle_next;
+	self->smoke_settle_next = NULL;
+	if (next != NULL)
+		next(self);
+	return G_SOURCE_REMOVE;
+}
+
+/* LATTICE_GUI_SMOKE_WAIT_MS passed (the least wait): now until settled. */
+static gboolean
+smoke_keys_settle_start(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	self->smoke_settle_since = g_get_monotonic_time();
+	g_timeout_add(50, smoke_keys_settle, self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * smoke_keys_wait:
+ *
+ * Runs @next once LATTICE_GUI_SMOKE_WAIT_MS has passed and a search's or a
+ * query's results have arrived (up to SMOKE_SETTLE_DEADLINE_US more): the
+ * results come from the query engine's thread, later on a loaded machine,
+ * so a fixed delay alone sampled them too early.
+ */
+static void
+smoke_keys_wait(
+	LatticeGtkBackend *self,
+	GSourceFunc        next
+){
+	self->smoke_settle_next = next;
+	g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_WAIT_MS"), NULL, 10), smoke_keys_settle_start,
+	              self);
+}
+
+/* After LATTICE_GUI_SMOKE_WAIT_MS and the results: more keys, the query
+ * pane, then (once that is done too) the report. */
 static gboolean
 smoke_keys_after(
 	gpointer user_data
@@ -700,7 +768,7 @@ smoke_keys_after(
 	}
 	if (query != NULL)
 		lattice_gtk_query_open(self, query);
-	g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_WAIT_MS"), NULL, 10), smoke_keys_report, self);
+	smoke_keys_wait(self, smoke_keys_report);
 	return G_SOURCE_REMOVE;
 }
 
@@ -744,7 +812,7 @@ smoke_keys_typed(
 			smoke_feed(self, keys[i], typing);
 	if (g_getenv("LATTICE_GUI_SMOKE_WAIT_MS") != NULL)
 	{
-		g_timeout_add((guint)g_ascii_strtoull(g_getenv("LATTICE_GUI_SMOKE_WAIT_MS"), NULL, 10), smoke_keys_after, self);
+		smoke_keys_wait(self, smoke_keys_after);
 		return G_SOURCE_REMOVE;
 	}
 	return smoke_keys_report(self);
@@ -1920,6 +1988,9 @@ screenshot_game(
 	return G_SOURCE_REMOVE;
 }
 
+/* How long screenshot_tick() waits for the call smoke run's frames. */
+#define SMOKE_READY_DEADLINE_US (10 * G_USEC_PER_SEC)
+
 static gboolean
 screenshot_tick(
 	gpointer user_data
@@ -1935,6 +2006,37 @@ screenshot_tick(
 	gint h;
 
 	self = LATTICE_GTK_BACKEND(user_data);
+	/* the keys run still waits for a search's or a query's results
+	 * (smoke_keys_wait(), bounded by its own deadline): its report comes
+	 * before the picture and the quit */
+	if (self->smoke_settle_next != NULL)
+	{
+		g_timeout_add(100, screenshot_tick, self);
+		return G_SOURCE_REMOVE;
+	}
+	/* the call smoke run: wait (on the main loop, up to
+	 * SMOKE_READY_DEADLINE_US) until the demo's call has delivered what
+	 * the report is checked for (its first frames arrive from GStreamer
+	 * threads, later on a loaded machine), rather than sampling it after
+	 * a fixed delay; past the deadline the report says what is missing */
+	if (!lattice_gtk_call_smoke_ready(self))
+	{
+		if (self->smoke_ready_since == 0)
+			self->smoke_ready_since = g_get_monotonic_time();
+		if (g_get_monotonic_time() - self->smoke_ready_since < SMOKE_READY_DEADLINE_US)
+		{
+			g_timeout_add(100, screenshot_tick, self);
+			return G_SOURCE_REMOVE;
+		}
+		g_print("gui-smoke: call not ready after %d s\n", (gint)(SMOKE_READY_DEADLINE_US / G_USEC_PER_SEC));
+	}
+	else if (self->smoke_ready_since != 0)
+	{
+		/* once: a retry below (nothing drawn yet) comes back here */
+		g_print("gui-smoke: call ready after waiting %" G_GINT64_FORMAT " ms\n",
+		        (g_get_monotonic_time() - self->smoke_ready_since) / 1000);
+		self->smoke_ready_since = 0;
+	}
 	path = g_getenv("LATTICE_SCREENSHOT");
 	if (g_getenv("LATTICE_SCREENSHOT_VIDEO") != NULL)
 	{
