@@ -199,6 +199,47 @@ test_choices_refresh_cancelled(
 	g_assert_cmpuint(g_strv_length(cached), ==, 3);
 }
 
+/*
+ * test_offers:
+ *
+ * Every provider list (each room kind's, media's and vision's) leaves out
+ * what the backend will not run with every tool off (the fake: codex),
+ * and a request to such a provider -- named by hand in config.yaml -- is
+ * refused before anything is sent.
+ */
+static void
+test_offers(
+	Fixture       *f,
+	gconstpointer  data
+){
+	static const gchar * const keys[] = {
+		"ai.unencrypted.provider", "ai.encrypted.provider", "ai.media.provider", "ai.vision.provider", NULL
+	};
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_REPHRASE);
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; keys[i] != NULL; i++)
+	{
+		g_auto(GStrv) providers = choices(f, keys[i], &error);
+
+		g_assert_no_error(error);
+		g_assert_true(g_strv_contains((const gchar * const *)providers, "claude-code"));
+		g_assert_true(g_strv_contains((const gchar * const *)providers, "opencode"));
+		g_assert_false(g_strv_contains((const gchar * const *)providers, "codex"));
+	}
+	g_assert_true(lattice_ai_backend_offers(LATTICE_AI_BACKEND(f->fake), "claude"));
+	g_assert_false(lattice_ai_backend_offers(LATTICE_AI_BACKEND(f->fake), "codex"));
+
+	/* named by hand: refused, nothing sent */
+	set_string(f, "ai.unencrypted.provider", "codex");
+	agree(f, LATTICE_AI_FEATURE_REPHRASE, FALSE);
+	lattice_ai_request_set_text(request, "make this nicer");
+	g_assert_null(run(f, request, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_assert_cmpuint(f->fake->calls->len, ==, 0);
+}
+
 int
 main(
 	int   argc,
@@ -214,6 +255,7 @@ main(
 #define ADD(path, fn) g_test_add(path, Fixture, NULL, fixture_init, fn, fixture_clear)
 	ADD("/ai/choices", test_choices);
 	ADD("/ai/choices/refresh-cancelled", test_choices_refresh_cancelled);
+	ADD("/ai/providers/offers", test_offers);
 #undef ADD
 	return g_test_run();
 }
