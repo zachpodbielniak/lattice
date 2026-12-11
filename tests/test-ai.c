@@ -19,6 +19,7 @@
 #include <lattice.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <time.h>
 
 #define DEMO_DEV "!lattice-dev:lattice.demo"     /* encrypted, has threads */
 #define DEMO_RELEASES "!releases:lattice.demo"   /* unencrypted */
@@ -38,6 +39,12 @@ struct _FakeBackend
 	gdouble    p_reply;      /* decide: "needs a reply" */
 	gdouble    p_spam;       /* decide: "spam" */
 	guint      decisions;
+	GStrv      stream;       /* chat_stream: these pieces, one per main loop turn, then them joined */
+	gchar     *fail;         /* chat fails with this message */
+	guint      delay_ms[4];  /* the n-th chat answers this late (the last for every later one) */
+	guint      list_delay_ms; /* list_models answers this late */
+	gboolean   echo;         /* chat answers with the prompt it was sent */
+	guint      answered;     /* chats answered or failed */
 };
 
 static void fake_iface_init(LatticeAiBackendInterface *iface);
@@ -53,6 +60,8 @@ fake_finalize(
 
 	g_ptr_array_unref(self->calls);
 	g_free(self->reply);
+	g_strfreev(self->stream);
+	g_free(self->fail);
 	G_OBJECT_CLASS(fake_backend_parent_class)->finalize(object);
 }
 
@@ -82,6 +91,101 @@ on_fake_cancelled(
 	g_object_unref(task);
 }
 
+/* a chat answered later: after a delay, piece by piece, or both */
+typedef struct
+{
+	FakeBackend        *self;        /* the task holds the reference */
+	GTask              *task;
+	LatticeAiCall      *call;
+	LatticeAiDeltaFunc  delta;       /* NULL: answered in one piece */
+	gpointer            delta_data;
+	guint               next;        /* the next piece of self->stream */
+} FakeReply;
+
+/* @task's answer: the failure, the joined pieces, the prompt or the reply */
+static void
+fake_return(
+	FakeBackend   *self,
+	GTask         *task,
+	LatticeAiCall *call
+){
+	self->answered++;
+	if (self->fail != NULL)
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", self->fail);
+	else if (self->stream != NULL)
+		g_task_return_pointer(task, g_strjoinv("", self->stream), g_free);
+	else if (self->echo)
+		g_task_return_pointer(task, g_strdup(lattice_ai_call_get_prompt(call)), g_free);
+	else
+		g_task_return_pointer(task, g_strdup(self->reply), g_free);
+}
+
+/* one piece per main loop turn, as a model streams; then the whole answer */
+static gboolean
+on_fake_piece(
+	gpointer data
+){
+	FakeReply *r = data;
+
+	if (r->delta != NULL && r->self->stream != NULL && r->self->stream[r->next] != NULL)
+	{
+		r->delta(r->self->stream[r->next], r->delta_data);
+		r->next++;
+		return G_SOURCE_CONTINUE;
+	}
+	fake_return(r->self, r->task, r->call);
+	g_object_unref(r->task);
+	lattice_ai_call_unref(r->call);
+	g_free(r);
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+on_fake_delayed(
+	gpointer data
+){
+	g_idle_add(on_fake_piece, data);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+fake_chat_start(
+	FakeBackend         *self,
+	LatticeAiCall       *call,
+	LatticeAiDeltaFunc   delta,
+	gpointer             delta_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task = g_task_new(self, cancellable, callback, user_data);
+	guint delay = self->delay_ms[MIN(self->calls->len, G_N_ELEMENTS(self->delay_ms) - 1)];
+	FakeReply *r;
+
+	g_ptr_array_add(self->calls, lattice_ai_call_ref(call));
+	if (self->hang && cancellable != NULL)
+	{
+		g_cancellable_connect(cancellable, G_CALLBACK(on_fake_cancelled), task, NULL);
+		return;
+	}
+	if (delay == 0 && (delta == NULL || self->stream == NULL))
+	{
+		fake_return(self, task, call);
+		g_object_unref(task);
+		return;
+	}
+	r = g_new0(FakeReply, 1);
+	r->self = self;
+	r->task = task;
+	r->call = lattice_ai_call_ref(call);
+	r->delta = delta;
+	r->delta_data = delta_data;
+	if (delay > 0)
+		g_timeout_add(delay, on_fake_delayed, r);
+	else
+		g_idle_add(on_fake_piece, r);
+}
+
 static void
 fake_chat_async(
 	LatticeAiBackend    *backend,
@@ -90,17 +194,21 @@ fake_chat_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
-	FakeBackend *self = FAKE_BACKEND(backend);
-	GTask *task = g_task_new(backend, cancellable, callback, user_data);
+	fake_chat_start(FAKE_BACKEND(backend), call, NULL, NULL, cancellable, callback, user_data);
+}
 
-	g_ptr_array_add(self->calls, lattice_ai_call_ref(call));
-	if (self->hang && cancellable != NULL)
-	{
-		g_cancellable_connect(cancellable, G_CALLBACK(on_fake_cancelled), task, NULL);
-		return;
-	}
-	g_task_return_pointer(task, g_strdup(self->reply), g_free);
-	g_object_unref(task);
+/* streams self->stream when it is set; otherwise one piece, as chat_async */
+static void
+fake_chat_stream_async(
+	LatticeAiBackend    *backend,
+	LatticeAiCall       *call,
+	LatticeAiDeltaFunc   delta,
+	gpointer             delta_data,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	fake_chat_start(FAKE_BACKEND(backend), call, delta, delta_data, cancellable, callback, user_data);
 }
 
 static gchar *
@@ -112,6 +220,22 @@ fake_chat_finish(
 	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
+/* the models a fake Ollama has; one at localhost:9 does not answer */
+static gboolean
+on_fake_models(
+	gpointer data
+){
+	GTask *task = data;
+	const gchar *names[] = { "gpt-oss:20b", "llama3.2:3b", "qwen2.5vl:7b", NULL };
+
+	if (g_strcmp0(g_task_get_task_data(task), "http://localhost:9") == 0)
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED, "connection refused");
+	else
+		g_task_return_pointer(task, g_strdupv((gchar **)names), (GDestroyNotify)g_strfreev);
+	g_object_unref(task);
+	return G_SOURCE_REMOVE;
+}
+
 static void
 fake_list_models_async(
 	LatticeAiBackend    *backend,
@@ -120,15 +244,14 @@ fake_list_models_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
-	g_autoptr(GTask) task = g_task_new(backend, cancellable, callback, user_data);
-	const gchar *names[] = { "gpt-oss:20b", "llama3.2:3b", "qwen2.5vl:7b", NULL };
+	FakeBackend *self = FAKE_BACKEND(backend);
+	GTask *task = g_task_new(backend, cancellable, callback, user_data);
 
-	if (g_strcmp0(lattice_ai_call_get_base_url(call), "http://localhost:9") == 0)
-	{
-		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CONNECTION_REFUSED, "connection refused");
-		return;
-	}
-	g_task_return_pointer(task, g_strdupv((gchar **)names), (GDestroyNotify)g_strfreev);
+	g_task_set_task_data(task, g_strdup(lattice_ai_call_get_base_url(call)), g_free);
+	if (self->list_delay_ms > 0)
+		g_timeout_add(self->list_delay_ms, on_fake_models, task);
+	else
+		on_fake_models(task);
 }
 
 static GStrv
@@ -197,6 +320,7 @@ fake_iface_init(
 ){
 	iface->offers = fake_offers;
 	iface->chat_async = fake_chat_async;
+	iface->chat_stream_async = fake_chat_stream_async;
 	iface->chat_finish = fake_chat_finish;
 	iface->list_models_async = fake_list_models_async;
 	iface->list_models_finish = fake_list_models_finish;
@@ -1146,6 +1270,7 @@ typedef struct
 	gboolean done;
 	GStrv    choices;
 	GError  *error;
+	guint    n;        /* callbacks: exactly one is expected */
 } ChoiceWait;
 
 static void
@@ -1158,6 +1283,7 @@ on_choices(
 
 	w->choices = lattice_ai_list_choices_finish(LATTICE_AI(source), result, &w->error);
 	w->done = TRUE;
+	w->n++;
 }
 
 static GStrv
@@ -1166,7 +1292,7 @@ choices(
 	const gchar  *key,
 	GError      **error
 ){
-	ChoiceWait w = { FALSE, NULL, NULL };
+	ChoiceWait w = { FALSE, NULL, NULL, 0 };
 
 	lattice_ai_list_choices_async(f->ai, key, NULL, on_choices, &w);
 	while (!w.done)
@@ -1894,6 +2020,826 @@ test_triage_notifications(
 	lattice_app_set_notifier(f->app, NULL);
 }
 
+/* ── streaming ───────────────────────────────────────────────────────── */
+
+/* what LatticeAi::delta handed over, and where */
+typedef struct
+{
+	GPtrArray        *pieces;         /* gchar *, in the order they came */
+	LatticeAiRequest *request;        /* the request every piece should name */
+	GThread          *main_thread;
+	Wait             *wait;           /* the run: no piece may come after its result */
+	guint             wrong_request;
+	guint             off_main;
+	guint             late;
+} Deltas;
+
+static void
+on_delta_piece(
+	LatticeAi        *ai,
+	LatticeAiRequest *request,
+	const gchar      *text,
+	gpointer          data
+){
+	Deltas *d = data;
+
+	(void)ai;
+	g_ptr_array_add(d->pieces, g_strdup(text));
+	if (request != d->request)
+		d->wrong_request++;
+	/* on the main context, from the main loop: what a frontend draws from */
+	if (g_thread_self() != d->main_thread || !g_main_context_is_owner(g_main_context_default()))
+		d->off_main++;
+	if (d->wait->done)
+		d->late++;
+}
+
+/* waits for @w on the default context, at most 20 s */
+static void
+spin_until_done(
+	Wait *w
+){
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	while (!w->done && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(w->done);
+}
+
+/*
+ * test_stream_delta:
+ *
+ * A streamed answer reaches LatticeAi::delta piece by piece, in order, on
+ * the main context, before the result; every piece is text only: control
+ * characters and whole escape sequences (a colour code split across two
+ * pieces, an OSC 52 clipboard write) are gone.  Joined, the pieces are
+ * exactly the result's cleaned text.
+ */
+static void
+test_stream_delta(
+	Fixture       *f,
+	gconstpointer  data
+){
+	const gchar *pieces[] = { "Hel", "lo \x1b[3", "1mbig\x1b", "[0m wor", "ld\x07",
+	                          "\x1b]52;c;ZXZpbA==\x07!", NULL };
+	const gchar *expected[] = { "Hel", "lo ", "big", " wor", "ld", "!", NULL };
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_REPHRASE);
+	g_autoptr(GPtrArray) got = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(LatticeAiResult) result = NULL;
+	g_autoptr(GString) joined = g_string_new(NULL);
+	Wait w = { FALSE, NULL, NULL };
+	Deltas d = { NULL, NULL, NULL, NULL, 0, 0, 0 };
+	gulong handler;
+	guint i;
+
+	f->fake->stream = g_strdupv((gchar **)pieces);
+	lattice_ai_request_set_text(request, "hello big world");
+	d.pieces = got;
+	d.request = request;
+	d.main_thread = g_thread_self();
+	d.wait = &w;
+	handler = g_signal_connect(f->ai, "delta", G_CALLBACK(on_delta_piece), &d);
+	lattice_ai_run_async(f->ai, request, NULL, on_run, &w);
+	/* nothing comes back inside the call itself */
+	g_assert_cmpuint(got->len, ==, 0);
+	spin_until_done(&w);
+	g_signal_handler_disconnect(f->ai, handler);
+	g_assert_no_error(w.error);
+	result = w.result;
+
+	/* every piece, in order, cleaned, for this request, on the main context */
+	g_assert_cmpuint(got->len, ==, g_strv_length((gchar **)expected));
+	for (i = 0; i < got->len; i++)
+	{
+		const gchar *piece = g_ptr_array_index(got, i);
+
+		g_assert_cmpstr(piece, ==, expected[i]);
+		g_assert_null(strchr(piece, '\x1b'));
+		g_assert_null(strchr(piece, '\x07'));
+		g_string_append(joined, piece);
+	}
+	g_assert_cmpuint(d.wrong_request, ==, 0);
+	g_assert_cmpuint(d.off_main, ==, 0);
+	g_assert_cmpuint(d.late, ==, 0);
+
+	/* the result is what was streamed, cleaned the same way */
+	g_assert_cmpstr(lattice_ai_result_get_text(result), ==, "Hello big world!");
+	g_assert_cmpstr(lattice_ai_result_get_text(result), ==, joined->str);
+	g_assert_cmpuint(f->fake->calls->len, ==, 1);
+}
+
+/* ── commands: the signals of one request ────────────────────────────── */
+
+/* LatticeCommands' AI signals, in the order they came */
+typedef struct
+{
+	GString         *events;       /* "started;delta;...;result;" */
+	GString         *text;         /* the ::ai-delta pieces joined */
+	gchar           *destination;  /* ::ai-started's */
+	gchar           *failed;       /* ::ai-failed's message */
+	LatticeAiResult *result;
+} Order;
+
+static void
+on_order_started(
+	LatticeCommands  *cmds,
+	LatticeAiRequest *request,
+	const gchar      *destination,
+	gpointer          data
+){
+	Order *o = data;
+
+	(void)cmds;
+	g_assert_nonnull(request);
+	g_string_append(o->events, "started;");
+	g_free(o->destination);
+	o->destination = g_strdup(destination);
+}
+
+static void
+on_order_delta(
+	LatticeCommands *cmds,
+	const gchar     *text,
+	gpointer         data
+){
+	Order *o = data;
+
+	(void)cmds;
+	g_string_append(o->events, "delta;");
+	g_string_append(o->text, text);
+}
+
+static void
+on_order_failed(
+	LatticeCommands *cmds,
+	const gchar     *message,
+	gpointer         data
+){
+	Order *o = data;
+
+	(void)cmds;
+	g_string_append(o->events, "failed;");
+	g_free(o->failed);
+	o->failed = g_strdup(message);
+}
+
+static gboolean
+on_order_result(
+	LatticeCommands *cmds,
+	LatticeAiResult *result,
+	gpointer         data
+){
+	Order *o = data;
+
+	(void)cmds;
+	g_string_append(o->events, "result;");
+	g_clear_pointer(&o->result, lattice_ai_result_unref);
+	o->result = lattice_ai_result_ref(result);
+	return TRUE;
+}
+
+static void
+order_clear(
+	Order *o
+){
+	g_string_free(o->events, TRUE);
+	g_string_free(o->text, TRUE);
+	g_free(o->destination);
+	g_free(o->failed);
+	g_clear_pointer(&o->result, lattice_ai_result_unref);
+}
+
+/* a LatticeCommands for @f's app with every AI signal recorded into @o */
+static LatticeCommands *
+order_commands(
+	Fixture           *f,
+	LatticeMinibuffer *mb,
+	LatticeKeymap     *map,
+	Order             *o
+){
+	LatticeCommands *cmds = lattice_commands_new(f->app, mb, map);
+
+	o->events = g_string_new(NULL);
+	o->text = g_string_new(NULL);
+	g_signal_connect(cmds, "ai-started", G_CALLBACK(on_order_started), o);
+	g_signal_connect(cmds, "ai-delta", G_CALLBACK(on_order_delta), o);
+	g_signal_connect(cmds, "ai-failed", G_CALLBACK(on_order_failed), o);
+	g_signal_connect(cmds, "ai-result", G_CALLBACK(on_order_result), o);
+	return cmds;
+}
+
+static void
+spin_until_answered(
+	Order *o
+){
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	while (o->result == NULL && o->failed == NULL && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+}
+
+/*
+ * test_commands_stream_order:
+ *
+ * One ai-summarize through LatticeCommands: ::ai-started (with where it
+ * goes), then each piece as ::ai-delta, then ::ai-result, in that order
+ * and nothing else; the pieces joined are the result's text.
+ */
+static void
+test_commands_stream_order(
+	Fixture       *f,
+	gconstpointer  data
+){
+	const gchar *pieces[] = { "Eve ", "asks about ", "MSC4186.", NULL };
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeCommands) cmds = NULL;
+	Order o = { NULL, NULL, NULL, NULL, NULL };
+
+	cmds = order_commands(f, mb, map, &o);
+	f->fake->stream = g_strdupv((gchar **)pieces);
+	lattice_commands_set_room_id(cmds, DEMO_HQ);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	spin_until_answered(&o);
+
+	g_assert_cmpstr(o.events->str, ==, "started;delta;delta;delta;result;");
+	g_assert_nonnull(o.destination);
+	g_assert_nonnull(strstr(o.destination, "(local)"));
+	g_assert_null(o.failed);
+	g_assert_cmpstr(o.text->str, ==, "Eve asks about MSC4186.");
+	g_assert_cmpstr(lattice_ai_result_get_text(o.result), ==, o.text->str);
+	g_assert_cmpstr(lattice_ai_result_get_room_id(o.result), ==, DEMO_HQ);
+	g_assert_cmpstr(lattice_ai_result_get_event_id(o.result), ==, "$h-2");
+	order_clear(&o);
+}
+
+/*
+ * test_commands_failed:
+ *
+ * The backend fails: ::ai-started, then ::ai-failed with its message (and
+ * the minibuffer says it), never ::ai-result.
+ */
+static void
+test_commands_failed(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeCommands) cmds = NULL;
+	Order o = { NULL, NULL, NULL, NULL, NULL };
+
+	cmds = order_commands(f, mb, map, &o);
+	f->fake->fail = g_strdup("the model ran out of memory");
+	lattice_commands_set_room_id(cmds, DEMO_HQ);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	spin_until_answered(&o);
+
+	g_assert_cmpstr(o.events->str, ==, "started;failed;");
+	g_assert_cmpstr(o.failed, ==, "the model ran out of memory");
+	g_assert_null(o.result);
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "AI: the model ran out of memory");
+	g_assert_cmpuint(f->fake->calls->len, ==, 1);
+	order_clear(&o);
+}
+
+/*
+ * test_commands_not_built:
+ *
+ * In a build without AI (make AI=0) ai-summarize says so, whatever
+ * ai.enabled says, and starts nothing.  Skipped with AI=1, where the
+ * default backend is ai-glib's.
+ */
+static void
+test_commands_not_built(void)
+{
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeApp) app = NULL;
+	g_autoptr(LatticeMinibuffer) mb = NULL;
+	g_autoptr(LatticeKeymap) map = NULL;
+	g_autoptr(LatticeCommands) cmds = NULL;
+	Order o = { NULL, NULL, NULL, NULL, NULL };
+	Fixture f = { NULL, NULL, NULL, NULL };
+	const gchar *said;
+
+	if (lattice_ai_is_supported())
+	{
+		g_test_skip("built with AI=1: ai-glib is the backend");
+		return;
+	}
+	config = lattice_config_new();
+	app = lattice_app_new(config);
+	lattice_app_activate_demo(app);
+	g_assert_null(lattice_ai_get_backend(lattice_app_get_ai(app)));
+	g_assert_true(lattice_config_set_boolean(config, "ai.enabled", TRUE, NULL));
+	mb = lattice_minibuffer_new();
+	map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	f.app = app;
+	cmds = order_commands(&f, mb, map, &o);
+	lattice_commands_set_room_id(cmds, DEMO_HQ);
+	g_assert_true(lattice_commands_run(cmds, "ai-summarize $h-2"));
+	said = lattice_minibuffer_get_message(mb);
+	g_assert_nonnull(said);
+	g_assert_nonnull(strstr(said, "built without AI (make AI=1)"));
+	g_assert_cmpstr(o.events->str, ==, "");
+	order_clear(&o);
+}
+
+/* ── the app lock and triage ─────────────────────────────────────────── */
+
+static void
+on_secret_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	GAsyncResult **slot = data;
+
+	(void)source;
+	*slot = g_object_ref(result);
+}
+
+/*
+ * test_triage_app_locked:
+ *
+ * The lock is kept upstream: while the app lock is closed the bridge
+ * makes a notification with no sender, no body and no triage text
+ * (tests/test-notifications.c checks that part on a real sync).  Given
+ * that, triage asks the decision model nothing and passes it on at once,
+ * unmarked, and the room list gets no mark.
+ */
+static void
+test_triage_app_locked(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(FakeNotifier) frontend = g_object_new(FAKE_TYPE_NOTIFIER, NULL);
+	g_autoptr(LatticeNotification) locked = NULL;
+	g_autoptr(GAsyncResult) result = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeAppLock *lock = lattice_app_get_app_lock(f->app);
+	LatticeNotifier *notifier;
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	lattice_app_set_notifier(f->app, LATTICE_NOTIFIER(frontend));
+	notifier = lattice_account_manager_get_notifier(lattice_app_get_accounts(f->app));
+	set_bool(f, "ai.features.triage.unencrypted", TRUE);
+	f->fake->p_reply = 0.95;
+	f->fake->p_spam = 0.01;
+
+	/* a PIN in an in-memory store, then "Lock now" */
+	lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(f->app));
+	lattice_app_lock_set_secret_async(lock, "2468", NULL, on_secret_set, &result);
+	while (result == NULL && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_nonnull(result);
+	g_assert_true(lattice_app_lock_set_secret_finish(lock, result, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+
+	/* the notification as the bridge makes it while locked */
+	locked = lattice_notification_new("@you:lattice.demo", DEMO_RELEASES, "$locked", "New message", NULL,
+	                                  LATTICE_NOTIFICATION_REASON_MESSAGE);
+	g_assert_null(lattice_notification_get_triage_text(locked));
+	g_assert_true(lattice_notifier_show(notifier, locked, &error));
+	g_assert_no_error(error);
+	/* on at once, untouched, and no decision was asked for */
+	g_assert_cmpuint(frontend->shown->len, ==, 1);
+	g_assert_true(g_ptr_array_index(frontend->shown, 0) == (gpointer)locked);
+	g_assert_null(lattice_notification_get_mark(locked));
+	g_assert_cmpstr(lattice_notification_get_title(locked), ==, "New message");
+	g_assert_cmpuint(f->fake->decisions, ==, 0);
+	g_assert_cmpuint(f->fake->calls->len, ==, 0);
+	g_assert_null(lattice_room_list_item_get_ai_mark(
+		lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_RELEASES)));
+
+	lattice_app_set_notifier(f->app, NULL);
+}
+
+/* ── a room's kind changing, rooms at once, the app going ────────────── */
+
+/* the event id of @room_id's first message, from the search index */
+static gchar *
+first_event(
+	Fixture     *f,
+	const gchar *room_id
+){
+	g_autofree gchar *query = g_strdup_printf("messages | filter room_id == \"%s\" | sort ts ASC | limit 1 | "
+	                                          "fields event_id", room_id);
+	g_autoptr(LatticeQueryResult) rows = lattice_query_engine_run_sync(lattice_app_get_query_engine(f->app),
+	                                                                   query, NULL, NULL);
+
+	g_assert_nonnull(rows);
+	g_assert_cmpuint(lattice_query_result_get_n_rows(rows), ==, 1);
+	return g_strdup(lattice_query_result_get_cell(rows, 0, 0));
+}
+
+/* @room_id in the room list with LATTICE_ROOM_FLAGS_ENCRYPTED added */
+static void
+mark_room_encrypted(
+	Fixture     *f,
+	const gchar *room_id
+){
+	LatticeRoomListModel *rooms = lattice_app_get_rooms(f->app);
+	LatticeRoomListItem *item = lattice_room_list_model_lookup(rooms, room_id);
+	g_autoptr(LatticeRoomData) changed = NULL;
+
+	g_assert_nonnull(item);
+	changed = lattice_room_data_new(room_id, lattice_room_list_item_get_name(item));
+	lattice_room_data_set_alias(changed, lattice_room_list_item_get_canonical_alias(item));
+	lattice_room_data_set_details(changed, lattice_room_list_item_get_avatar_mxc(item),
+	                              lattice_room_list_item_get_topic(item));
+	lattice_room_data_set_activity(changed, lattice_room_list_item_get_last_activity(item),
+	                               lattice_room_list_item_get_last_message(item));
+	lattice_room_data_set_counts(changed, lattice_room_list_item_get_unread_count(item),
+	                             lattice_room_list_item_get_highlight_count(item));
+	lattice_room_data_set_flags(changed, lattice_room_list_item_get_flags(item) | LATTICE_ROOM_FLAGS_ENCRYPTED);
+	lattice_room_list_model_update_room(rooms, changed);
+	g_assert_true((lattice_room_list_item_get_flags(lattice_room_list_model_lookup(rooms, room_id)) &
+	               LATTICE_ROOM_FLAGS_ENCRYPTED) != 0);
+}
+
+/*
+ * test_room_encrypted_mid_request:
+ *
+ * A summary starts in an unencrypted room (summaries allowed in
+ * unencrypted rooms only, the default), and the room turns encrypted
+ * while its messages are still being gathered, before anything is sent.
+ * It should be refused when it is about to be sent.  lattice_ai_run_async()
+ * decides the room's kind once, at the gate, and never looks again: the
+ * request goes to the unencrypted section's model.  That is pinned here,
+ * and the test is marked incomplete until a re-check at send time exists.
+ */
+static void
+test_room_encrypted_mid_request(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
+	g_autoptr(LatticeAiResult) result = NULL;
+	g_autofree gchar *event_id = first_event(f, DEMO_RELEASES);
+	g_autofree gchar *why = NULL;
+	Wait w = { FALSE, NULL, NULL };
+	gboolean gate_sees_it;
+
+	set_string(f, "ai.unencrypted.model", "plain-model");
+	set_string(f, "ai.encrypted.model", "secret-model");
+	g_assert_false(lattice_ai_feature_allowed(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE));
+	lattice_ai_request_set_room_id(request, DEMO_RELEASES);
+	lattice_ai_request_set_event_id(request, event_id);
+	f->fake->delay_ms[0] = 50;
+
+	lattice_ai_run_async(f->ai, request, NULL, on_run, &w);
+	/* gathering is under way and nothing has been sent */
+	g_assert_false(w.done);
+	g_assert_cmpuint(f->fake->calls->len, ==, 0);
+	mark_room_encrypted(f, DEMO_RELEASES);
+	gate_sees_it = !lattice_ai_feature_allowed_in_room(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, DEMO_RELEASES);
+	spin_until_done(&w);
+	result = w.result;
+
+	if (result == NULL)
+	{
+		/* refused before sending: the protection this test asks for */
+		g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+		g_clear_error(&w.error);
+		g_assert_cmpuint(f->fake->calls->len, ==, 0);
+		return;
+	}
+	/* sent, under the kind the gate saw at the start: the unencrypted section */
+	g_assert_no_error(w.error);
+	g_assert_cmpuint(f->fake->calls->len, ==, 1);
+	g_assert_cmpstr(lattice_ai_call_get_model(last_call(f->fake)), ==, "plain-model");
+	g_assert_cmpstr(lattice_ai_result_get_model(result), ==, "plain-model");
+	why = g_strdup_printf("no re-check at send time: a room that turns encrypted while a request gathers "
+	                      "its messages is still sent under the unencrypted section%s",
+	                      gate_sees_it ? "" : " (and the offline demo's LatticeRoom does not follow the "
+	                                          "room list's flags, so even the gate still says unencrypted)");
+	g_test_incomplete(why);
+}
+
+/* a run that also records in which order it finished */
+typedef struct
+{
+	Wait   wait;
+	guint  order;
+	guint *clock;
+} Ordered;
+
+static void
+on_run_ordered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	Ordered *o = data;
+
+	on_run(source, result, &o->wait);
+	o->order = ++(*o->clock);
+}
+
+/*
+ * test_concurrent_rooms:
+ *
+ * Two summaries in two rooms in flight at once, the first call answered
+ * last: each result carries its own room, event and material.
+ */
+static void
+test_concurrent_rooms(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiRequest) a = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
+	g_autoptr(LatticeAiRequest) b = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
+	g_autofree gchar *a_event = first_event(f, DEMO_RELEASES);
+	guint clock = 0;
+	Ordered ra = { { FALSE, NULL, NULL }, 0, NULL };
+	Ordered rb = { { FALSE, NULL, NULL }, 0, NULL };
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+	gboolean hq_called_second;
+
+	ra.clock = &clock;
+	rb.clock = &clock;
+	f->fake->echo = TRUE;
+	f->fake->delay_ms[0] = 300;
+	f->fake->delay_ms[1] = 10;
+	lattice_ai_request_set_room_id(a, DEMO_RELEASES);
+	lattice_ai_request_set_event_id(a, a_event);
+	lattice_ai_request_set_room_id(b, DEMO_HQ);
+	lattice_ai_request_set_event_id(b, "$h-2");
+	lattice_ai_run_async(f->ai, a, NULL, on_run_ordered, &ra);
+	lattice_ai_run_async(f->ai, b, NULL, on_run_ordered, &rb);
+
+	/* both are sent before either is answered */
+	while (f->fake->calls->len < 2 && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(f->fake->calls->len, ==, 2);
+	g_assert_false(ra.wait.done);
+	g_assert_false(rb.wait.done);
+	hq_called_second = strstr(lattice_ai_call_get_prompt(g_ptr_array_index(f->fake->calls, 1)), "MSC4186") != NULL;
+
+	spin_until_done(&ra.wait);
+	spin_until_done(&rb.wait);
+	g_assert_no_error(ra.wait.error);
+	g_assert_no_error(rb.wait.error);
+	/* the second call (10 ms) was answered before the first (300 ms) */
+	g_assert_true((rb.order < ra.order) == hq_called_second);
+
+	g_assert_cmpstr(lattice_ai_result_get_room_id(ra.wait.result), ==, DEMO_RELEASES);
+	g_assert_cmpstr(lattice_ai_result_get_event_id(ra.wait.result), ==, a_event);
+	g_assert_null(strstr(lattice_ai_result_get_text(ra.wait.result), "MSC4186"));
+	g_assert_cmpstr(lattice_ai_result_get_room_id(rb.wait.result), ==, DEMO_HQ);
+	g_assert_cmpstr(lattice_ai_result_get_event_id(rb.wait.result), ==, "$h-2");
+	g_assert_nonnull(strstr(lattice_ai_result_get_text(rb.wait.result), "MSC4186"));
+	lattice_ai_result_unref(ra.wait.result);
+	lattice_ai_result_unref(rb.wait.result);
+}
+
+/* drops the fixture's app, its last reference, and checks it is gone */
+static void
+drop_app(
+	Fixture *f
+){
+	gpointer gone = f->app;
+
+	g_object_add_weak_pointer(G_OBJECT(f->app), &gone);
+	g_clear_object(&f->app);
+	g_assert_null(gone);
+	f->ai = NULL;   /* the app's; only the running request holds it now */
+}
+
+/*
+ * test_app_disposed_asking:
+ *
+ * The app's last reference goes while the model is answering: no crash,
+ * no use after free (CI runs this under ASan), and the callback runs once
+ * with the answer or an error.
+ */
+static void
+test_app_disposed_asking(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
+	Wait w = { FALSE, NULL, NULL };
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+
+	f->fake->delay_ms[0] = 100;
+	lattice_ai_request_set_room_id(request, DEMO_HQ);
+	lattice_ai_request_set_event_id(request, "$h-2");
+	lattice_ai_run_async(f->ai, request, NULL, on_run, &w);
+	while (f->fake->calls->len == 0 && !w.done && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(f->fake->calls->len, ==, 1);
+	g_assert_false(w.done);
+
+	drop_app(f);
+	spin_until_done(&w);
+	g_assert_true((w.result != NULL) != (w.error != NULL));
+	if (w.result != NULL)
+	{
+		g_assert_cmpstr(lattice_ai_result_get_text(w.result), ==, "A short summary.");
+		g_assert_cmpstr(lattice_ai_result_get_room_id(w.result), ==, DEMO_HQ);
+		lattice_ai_result_unref(w.result);
+	}
+	g_clear_error(&w.error);
+	g_assert_cmpuint(f->fake->answered, ==, 1);
+}
+
+/*
+ * test_app_disposed_gathering:
+ *
+ * The same while the room's messages are still being read from the
+ * search index, before anything was sent.
+ */
+static void
+test_app_disposed_gathering(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
+	Wait w = { FALSE, NULL, NULL };
+
+	lattice_ai_request_set_room_id(request, DEMO_HQ);
+	lattice_ai_request_set_event_id(request, "$h-2");
+	lattice_ai_run_async(f->ai, request, NULL, on_run, &w);
+	g_assert_false(w.done);
+	g_assert_cmpuint(f->fake->calls->len, ==, 0);
+
+	drop_app(f);
+	spin_until_done(&w);
+	g_assert_true((w.result != NULL) != (w.error != NULL));
+	g_clear_pointer(&w.result, lattice_ai_result_unref);
+	g_clear_error(&w.error);
+}
+
+/* ── choices: a refresh replaced by another ──────────────────────────── */
+
+/*
+ * test_choices_refresh_cancelled:
+ *
+ * A settings view refreshes a model list, then refreshes again and
+ * cancels the first while both are in flight.  The first ends cancelled,
+ * the second with the list; each callback runs exactly once, and the
+ * cancelled one leaves nothing behind (a later call is served from what
+ * the second cached).
+ */
+static void
+test_choices_refresh_cancelled(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(GCancellable) first_cancel = g_cancellable_new();
+	ChoiceWait first = { FALSE, NULL, NULL, 0 };
+	ChoiceWait second = { FALSE, NULL, NULL, 0 };
+	g_auto(GStrv) cached = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 deadline = g_get_monotonic_time() + 20 * G_TIME_SPAN_SECOND;
+	gint64 settle;
+
+	f->fake->list_delay_ms = 30;
+	lattice_ai_list_choices_async(f->ai, "ai.unencrypted.model", first_cancel, on_choices, &first);
+	lattice_ai_list_choices_async(f->ai, "ai.unencrypted.model", NULL, on_choices, &second);
+	g_assert_false(first.done);
+	g_assert_false(second.done);
+	g_cancellable_cancel(first_cancel);
+	while ((!first.done || !second.done) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	/* a little longer: no callback comes twice */
+	settle = g_get_monotonic_time() + 100 * G_TIME_SPAN_MILLISECOND;
+	while (g_get_monotonic_time() < settle)
+		g_main_context_iteration(NULL, FALSE);
+
+	g_assert_cmpuint(first.n, ==, 1);
+	g_assert_cmpuint(second.n, ==, 1);
+	g_assert_null(first.choices);
+	g_assert_error(first.error, G_IO_ERROR, G_IO_ERROR_CANCELLED);
+	g_clear_error(&first.error);
+	g_assert_no_error(second.error);
+	g_assert_cmpuint(g_strv_length(second.choices), ==, 3);
+	g_assert_true(g_strv_contains((const gchar * const *)second.choices, "gpt-oss:20b"));
+	g_strfreev(second.choices);
+
+	/* served from the cache now: at once, even with the server slow */
+	f->fake->list_delay_ms = 60000;
+	cached = choices(f, "ai.unencrypted.model", &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_strv_length(cached), ==, 3);
+}
+
+/* ── catch-up without a read marker ──────────────────────────────────── */
+
+/*
+ * test_catch_up_no_marker:
+ *
+ * Matrix HQ has unread messages and no fully-read marker.  Catch-up does
+ * not need one: it reads a room's newest unread-count messages (at most
+ * CATCH_UP_PER_ROOM), so the room's messages are in the prompt.
+ */
+static void
+test_catch_up_no_marker(
+	Fixture       *f,
+	gconstpointer  data
+){
+	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_CATCH_UP);
+	g_autoptr(LatticeAiResult) result = NULL;
+	LatticeTimelineModel *hq = lattice_app_get_timeline(f->app, DEMO_HQ);
+	LatticeRoomListItem *item = lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_HQ);
+	const gchar *prompt;
+
+	g_assert_nonnull(hq);
+	g_assert_null(lattice_timeline_model_get_fully_read(hq));
+	g_assert_nonnull(item);
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(item), >, 0);
+
+	result = run_ok(f, request);
+	prompt = lattice_ai_call_get_prompt(last_call(f->fake));
+	g_assert_nonnull(strstr(prompt, "== Room: Matrix HQ =="));
+	g_assert_nonnull(strstr(prompt, "simplified sliding sync"));
+	g_assert_nonnull(strstr(prompt, "MSC4186"));
+	g_assert_true(strstr(prompt, "simplified sliding sync") < strstr(prompt, "MSC4186"));
+	g_assert_cmpuint(lattice_ai_result_get_n_messages(result), >=, 2);
+}
+
+/* ── a time range across a daylight-saving change ────────────────────── */
+
+/* @ms as "YYYY-MM-DD HH:MM" in the local time zone */
+static gchar *
+local_minute(
+	gint64 ms
+){
+	g_autoptr(GDateTime) utc = g_date_time_new_from_unix_utc(ms / 1000);
+	g_autoptr(GDateTime) local = g_date_time_to_local(utc);
+
+	return g_date_time_format(local, "%Y-%m-%d %H:%M");
+}
+
+/*
+ * test_parse_since_dst:
+ *
+ * In New York, clocks go back an hour at 02:00 on 2026-11-01.  With "now"
+ * at noon that day: a date and time are read in the time zone in force
+ * then (09:30 EST, 14:30 UTC; the day before at noon is EDT, 16:00 UTC),
+ * and "1d" is a duration, 24 hours back, which reads 13:00 the day
+ * before on the clock.
+ */
+static void
+check_since_dst(
+	gint64 now
+){
+	gint64 since = 0;
+	g_autofree gchar *nine_thirty = NULL;
+	g_autofree gchar *day_back = NULL;
+
+	g_assert_true(lattice_commands_ai_parse_since("2026-11-01 09:30", now, &since));
+	g_assert_cmpint(since, ==, now - (2LL * 3600 + 30 * 60) * 1000);
+	nine_thirty = local_minute(since);
+	g_assert_cmpstr(nine_thirty, ==, "2026-11-01 09:30");
+
+	/* before the change: EDT, four hours behind UTC */
+	g_assert_true(lattice_commands_ai_parse_since("2026-10-31 12:00", now, &since));
+	g_assert_cmpint(since, ==, now - 25LL * 3600 * 1000);
+
+	/* the day's start, still EDT: 04:00 UTC */
+	g_assert_true(lattice_commands_ai_parse_since("2026-11-01", now, &since));
+	g_assert_cmpint(since, ==, now - 13LL * 3600 * 1000);
+
+	/* a duration: exactly 24 hours, so 13:00 on the clock the day before */
+	g_assert_true(lattice_commands_ai_parse_since("1d", now, &since));
+	g_assert_cmpint(since, ==, now - 24LL * 3600 * 1000);
+	day_back = local_minute(since);
+	g_assert_cmpstr(day_back, ==, "2026-10-31 13:00");
+
+	/* and never after now */
+	g_assert_false(lattice_commands_ai_parse_since("2026-11-01 12:30", now, &since));
+}
+
+static void
+test_parse_since_dst(void)
+{
+	g_autofree gchar *old_tz = g_strdup(g_getenv("TZ"));
+	/* 2026-11-01 17:00 UTC: noon EST */
+	const gint64 now = 1793552400000LL;
+	g_autofree gchar *shown = NULL;
+
+	g_setenv("TZ", "America/New_York", TRUE);
+	tzset();
+	shown = local_minute(now);
+	/* without a tz database there is nothing to check against */
+	if (g_strcmp0(shown, "2026-11-01 12:00") == 0)
+		check_since_dst(now);
+	else
+		g_test_skip("America/New_York is not known here");
+
+	if (old_tz != NULL)
+		g_setenv("TZ", old_tz, TRUE);
+	else
+		g_unsetenv("TZ");
+	tzset();
+}
+
 int
 main(
 	int   argc,
@@ -1906,6 +2852,8 @@ main(
 	g_test_add_func("/ai/feature-keys", test_feature_keys);
 	g_test_add_func("/ai/loopback", test_loopback);
 	g_test_add_func("/ai/parse-since", test_parse_since);
+	g_test_add_func("/ai/parse-since/dst", test_parse_since_dst);
+	g_test_add_func("/ai/commands/not-built", test_commands_not_built);
 	g_test_add_func("/ai/keys", test_keys);
 	g_test_add_func("/ai/owned-dir", test_owned_dir);
 #define ADD(path, fn) g_test_add(path, Fixture, NULL, fixture_init, fn, fixture_clear)
@@ -1936,6 +2884,16 @@ main(
 	ADD("/ai/media/errors", test_media_errors);
 	ADD("/ai/commands", test_commands);
 	ADD("/ai/triage/notifications", test_triage_notifications);
+	ADD("/ai/triage/app-locked", test_triage_app_locked);
+	ADD("/ai/stream/delta", test_stream_delta);
+	ADD("/ai/commands/stream-order", test_commands_stream_order);
+	ADD("/ai/commands/failed", test_commands_failed);
+	ADD("/ai/gate/room-encrypted-mid-request", test_room_encrypted_mid_request);
+	ADD("/ai/concurrent-rooms", test_concurrent_rooms);
+	ADD("/ai/app-disposed/asking", test_app_disposed_asking);
+	ADD("/ai/app-disposed/gathering", test_app_disposed_gathering);
+	ADD("/ai/choices/refresh-cancelled", test_choices_refresh_cancelled);
+	ADD("/ai/catch-up/no-read-marker", test_catch_up_no_marker);
 #undef ADD
 	return g_test_run();
 }

@@ -289,6 +289,8 @@ test_decisions(void)
 	n = shown_event(f.notifier, "$kw2");
 	g_assert_nonnull(n);
 	g_assert_cmpstr(lattice_notification_get_body(n), ==, "deploy again");
+	/* the text AI triage would read */
+	g_assert_cmpstr(lattice_notification_get_triage_text(n), ==, "deploy again");
 
 	/* the app lock closed: no sender, room or text, whatever show_content says */
 	{
@@ -307,6 +309,9 @@ test_decisions(void)
 		g_assert_nonnull(n);
 		g_assert_cmpstr(lattice_notification_get_title(n), ==, "New message");
 		g_assert_null(lattice_notification_get_body(n));
+		/* nor anything for AI triage to read: this is what keeps triage
+		 * from asking a model while locked (it decides only on this text) */
+		g_assert_null(lattice_notification_get_triage_text(n));
 	}
 	fixture_clear(&f);
 }
