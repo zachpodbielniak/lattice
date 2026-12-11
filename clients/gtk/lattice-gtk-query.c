@@ -695,3 +695,26 @@ lattice_gtk_query_open(
 		lattice_query_pane_run(view->pane);
 	adw_dialog_present(view->dialog, self->window);
 }
+
+/*
+ * lattice_gtk_query_running:
+ * @self: the backend
+ *
+ * Whether the open query pane (if any) still runs its query: make
+ * gui-smoke waits for its result rather than a fixed delay.
+ *
+ * Returns: TRUE while the open pane's query runs
+ */
+gboolean
+lattice_gtk_query_running(
+	LatticeGtkBackend *self
+){
+	GtkWidget *dialog;
+	QueryView *view;
+
+	if (self->query_status == NULL)
+		return FALSE;
+	dialog = gtk_widget_get_ancestor(self->query_status, ADW_TYPE_DIALOG);
+	view = dialog != NULL ? g_object_get_data(G_OBJECT(dialog), "lattice-query-view") : NULL;
+	return view != NULL && lattice_query_pane_get_state(view->pane) == LATTICE_QUERY_PANE_RUNNING;
+}

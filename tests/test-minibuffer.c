@@ -969,6 +969,42 @@ test_message_actions(void)
 
 /* the frontends' file completer: the folder is listed on a worker thread;
  * until it is in there is nothing, then the prompt is refreshed with it */
+/* C-c S: a search owes its results until they arrive, and
+ * lattice_commands_get_searching() says so (make gui-smoke waits on it
+ * instead of a fixed delay); closing the prompt ends it. */
+static void
+test_search_waits(void)
+{
+	Fixture f = { 0 };
+	gint64 until;
+	gboolean found;
+	guint i;
+
+	fixture_setup(&f);
+	g_assert_false(lattice_commands_get_searching(f.cmds));
+	g_assert_true(lattice_commands_run(f.cmds, "search-all"));
+	lattice_minibuffer_insert(f.mb, "hike");
+	/* typed: the debounce (then the query) is still to come */
+	g_assert_true(lattice_commands_get_searching(f.cmds));
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (lattice_commands_get_searching(f.cmds) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_false(lattice_commands_get_searching(f.cmds));
+	/* settled means the results for "hike" are the candidates now */
+	lattice_minibuffer_refresh(f.mb);
+	found = FALSE;
+	for (i = 0; i < lattice_minibuffer_get_n_matches(f.mb); i++)
+		if (strstr(lattice_candidate_get_label(lattice_minibuffer_get_match(f.mb, i)), "hike") != NULL)
+			found = TRUE;
+	g_assert_true(found);
+	/* typing again owes new results; closing the prompt owes none */
+	lattice_minibuffer_insert(f.mb, "s");
+	g_assert_true(lattice_commands_get_searching(f.cmds));
+	lattice_minibuffer_cancel(f.mb);
+	g_assert_false(lattice_commands_get_searching(f.cmds));
+	fixture_teardown(&f);
+}
+
 static void
 test_files_async(void)
 {
@@ -1024,5 +1060,6 @@ main(
 	g_test_add_func("/commands/save-video", test_save_video);
 	g_test_add_func("/commands/pinned-messages", test_pinned_messages);
 	g_test_add_func("/commands/message-actions", test_message_actions);
+	g_test_add_func("/commands/search-waits", test_search_waits);
 	return g_test_run();
 }

@@ -45,6 +45,7 @@ struct _LatticeCallDemo
 	gpointer               local_pipeline;/* GstElement (CALLS=1), the preview, or NULL */
 	gpointer               local_screen;  /* GstElement (CALLS=1), our shared screen, or NULL */
 	guint                  connect_id;
+	gboolean               initialising;  /* GStreamer starting on a worker thread (CALLS=1) */
 	GTask                 *task;          /* the join in progress */
 };
 
@@ -158,6 +159,33 @@ stop_stream(
 		return;
 	gst_element_set_state(GST_ELEMENT(pipeline), GST_STATE_NULL);
 	gst_object_unref(pipeline);
+}
+
+/*
+ * demo_gst_init_thread:
+ *
+ * Worker thread: initialises GStreamer.  The first gst_init() of a
+ * profile (no registry cache yet, or plugins changed since) scans every
+ * plugin through gst-plugin-scanner child processes and waits for them:
+ * well over a second, several on a loaded machine.  That must never run
+ * on the main loop.
+ */
+static void
+demo_gst_init_thread(
+	GTask        *task,
+	gpointer      source_object,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+
+	(void)source_object;
+	(void)task_data;
+	(void)cancellable;
+	if (!gst_init_check(NULL, NULL, &error))
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
 }
 
 #else
@@ -319,6 +347,55 @@ on_demo_connected(
 	return G_SOURCE_REMOVE;
 }
 
+/* The "SFU" answers LATTICE_CALL_DEMO_CONNECT_MS from now, unless it is
+ * already about to. */
+static void
+arm_connect(
+	LatticeCall *call
+){
+	LatticeCallDemo *self;
+
+	self = call->demo_media;
+	if (self->connect_id == 0)
+		self->connect_id = g_timeout_add_full(G_PRIORITY_DEFAULT, LATTICE_CALL_DEMO_CONNECT_MS, on_demo_connected,
+		                                      g_object_ref(call), g_object_unref);
+}
+
+#ifdef LATTICE_HAVE_CALLS
+/* Main context: GStreamer is up (or cannot start: the tiles then show
+ * avatars, and start_stream() says why); connect a join still waiting. */
+static void
+on_demo_gst_ready(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeCall *call;
+	LatticeCallDemo *self;
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	call = LATTICE_CALL(source);
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+		g_message("demo call: no GStreamer: %s", error->message);
+	self = call->demo_media;
+	if (self == NULL)
+		return;
+	self->initialising = FALSE;
+	/* left meanwhile: nothing to connect */
+	if (self->task != NULL)
+		arm_connect(call);
+}
+#endif
+
+/*
+ * lattice_call_demo_join:
+ *
+ * Joins the demo call: the "SFU" answers a moment later
+ * (on_demo_connected()).  With GStreamer built in it is initialised on a
+ * worker thread first, so the main loop never waits for the plugin scan
+ * and every test pattern starts as soon as the call connects.
+ */
 void
 lattice_call_demo_join(
 	LatticeCall       *call,
@@ -331,9 +408,23 @@ lattice_call_demo_join(
 	self = call->demo_media;
 	g_clear_object(&self->task);
 	self->task = task;
-	if (self->connect_id == 0)
-		self->connect_id = g_timeout_add_full(G_PRIORITY_DEFAULT, LATTICE_CALL_DEMO_CONNECT_MS, on_demo_connected,
-		                                      g_object_ref(call), g_object_unref);
+	if (self->initialising)
+		return;
+#ifdef LATTICE_HAVE_CALLS
+	if (!gst_is_initialized())
+	{
+		GTask *init;
+
+		/* the task holds a reference to the call until it is done */
+		self->initialising = TRUE;
+		init = g_task_new(call, NULL, on_demo_gst_ready, NULL);
+		g_task_set_source_tag(init, lattice_call_demo_join);
+		g_task_run_in_thread(init, demo_gst_init_thread);
+		g_object_unref(init);
+		return;
+	}
+#endif
+	arm_connect(call);
 }
 
 void

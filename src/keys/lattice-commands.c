@@ -69,6 +69,7 @@ struct _LatticeCommands
 	LatticeKeymap     *keymap;       /* ref */
 	GHashTable        *commands;     /* name -> Command* */
 	gchar             *room_id;
+	gpointer           search;       /* the open search prompt's Search, or NULL (not owned) */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeCommands, lattice_commands, G_TYPE_OBJECT)
@@ -2479,6 +2480,7 @@ typedef struct
 	gchar           *pending;      /* the input waiting for the debounce */
 	guint            debounce_id;
 	GCancellable    *cancel;
+	gboolean         running;      /* a run is in flight for @input */
 	GPtrArray       *results;      /* LatticeCandidate* */
 } Search;
 
@@ -2486,6 +2488,8 @@ static void
 search_free(
 	Search *search
 ){
+	if (search->commands->search == search)
+		search->commands->search = NULL;
 	g_clear_handle_id(&search->debounce_id, g_source_remove);
 	if (search->cancel != NULL)
 		g_cancellable_cancel(search->cancel);
@@ -2615,6 +2619,7 @@ on_search_done(
 	answer = lattice_query_engine_run_finish(LATTICE_QUERY_ENGINE(source), result, &error);
 	if (g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
 		return;   /* a newer search took over; @search may be gone */
+	search->running = FALSE;
 	if (answer == NULL)
 	{
 		/* the first line of the message: the rest points at a column */
@@ -2637,6 +2642,7 @@ on_search_debounce(
 	g_autoptr(GError) error = NULL;
 
 	search->debounce_id = 0;
+	search->running = FALSE;
 	g_free(search->input);
 	search->input = g_steal_pointer(&search->pending);
 	if (search->cancel != NULL)
@@ -2656,6 +2662,7 @@ on_search_debounce(
 		return G_SOURCE_REMOVE;
 	}
 	search->cancel = g_cancellable_new();
+	search->running = TRUE;
 	/* the cancellable outlives @search's use: a cancelled run never
 	 * touches it (on_search_done returns first) */
 	lattice_query_engine_run_async(lattice_app_get_query_engine(app), query, search->cancel, on_search_done, search);
@@ -2733,6 +2740,7 @@ search_prompt(
 	search->commands = g_object_ref(self);
 	search->room_id = g_strdup(room_id);
 	search->results = search_note("Words, \"phrases\", from:alice in:room has:image since:7d -word, or LQL");
+	self->search = search;
 	/* the completer and the done callback share @search: the done
 	 * callback's destroy frees it, as it runs last (the minibuffer lets go
 	 * of the completer's data before it answers) */
@@ -3248,6 +3256,28 @@ lattice_commands_get_keymap(
 ){
 	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
 	return self->keymap;
+}
+
+/**
+ * lattice_commands_get_searching:
+ * @self: a #LatticeCommands
+ *
+ * Whether a search prompt (C-c s, C-c S, find attachments) still owes
+ * results for what was typed: its debounce is pending or its query runs.
+ * Lets a frontend (and its smoke test) wait for the results instead of
+ * guessing how long a search takes.
+ *
+ * Returns: %TRUE while a search's results are still to come
+ */
+gboolean
+lattice_commands_get_searching(
+	LatticeCommands *self
+){
+	Search *search;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	search = self->search;
+	return search != NULL && (search->debounce_id != 0 || search->running);
 }
 
 /* ── for lattice-commands-ai.c ───────────────────────────────────────── */

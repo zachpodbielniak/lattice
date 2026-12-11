@@ -182,7 +182,7 @@ Screenshots: [[file:../screenshots/gtk-call-video.png][gtk-call-video.png]] (Car
 
 The mock SFU sends only what a media-off join needs; matrix-glib's own suites cover signalling, the key exchange and frame encryption in depth.  A media-on loopback test is not possible from lattice: =MatrixRtcCall= has no loopback or test mode, and its webrtcbin loopback (=/rtc/pipeline/webrtcbin-loopback= in =deps/matrix-glib/tests/test-rtc-frame.c=) runs below the call object.
 
-=make gui-smoke= also renders the demo's call view headless and checks four tiles, three of them drawing test-pattern video (=CALLS=1=), and the screen share stage drawing Carol's shared screen; =make tui-smoke= answers a demo ring, mutes, shares the screen (the demo pattern) and hangs up.
+=make gui-smoke= also renders the demo's call view headless and checks four tiles, three of them drawing test-pattern video (=CALLS=1=), and the screen share stage drawing Carol's shared screen (the shot waits for those frames, up to 10 s, rather than sampling after a fixed delay; the demo initialises GStreamer on a worker thread at join, since a profile's first =gst_init()= scans every plugin through child processes and would stall the main loop for seconds); =make tui-smoke= answers a demo ring, mutes, shares the screen (the demo pattern) and hangs up.
 
 * Interoperability
 
