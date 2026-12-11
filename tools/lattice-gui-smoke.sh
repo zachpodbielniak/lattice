@@ -180,6 +180,15 @@ main () {
 		echo 'gui-smoke: an AI answer did not stream into the side pane' >&2
 		exit 1
 	fi
+	# the AI page's drop-downs are filled from the backend, never free text
+	if ! grep -q '^gui-smoke: AI drop-down ai.unencrypted.provider: 1[0-9] (ollama, .*claude-code, opencode' "${ai_log}" ||
+	   ! grep -q '^gui-smoke: AI drop-down ai.unencrypted.model: [0-9]* (Default, echo' "${ai_log}" ||
+	   ! grep -q '^gui-smoke: AI drop-down ai.unencrypted.effort: [0-9]* (Default' "${ai_log}"
+	then
+		grep '^gui-smoke: AI drop-down' "${ai_log}" >&2
+		echo 'gui-smoke: the AI page'"'"'s drop-downs were not filled from the backend' >&2
+		exit 1
+	fi
 	# a lone image being sent: Describe suggests its caption into the composer
 	if ! grep -q '^gui-smoke: AI describe offered: yes' "${ai_log}" ||
 	   ! grep -q '^gui-smoke: AI caption "Echo backend: ' "${ai_log}"
