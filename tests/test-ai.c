@@ -886,6 +886,56 @@ test_catch_up(
 	prompt = lattice_ai_call_get_prompt(last_call(f->fake));
 	g_assert_nonnull(strstr(prompt, "== Room: "));
 	g_assert_null(strstr(prompt, "Matrix HQ"));
+
+	/* the newest digest is kept, for the dashboard */
+	{
+		g_autoptr(LatticeAiResult) kept = NULL;
+		gint64 at = 0;
+		guint calls = f->fake->calls->len;
+
+		kept = lattice_ai_get_last_catch_up(f->ai, &at);
+		g_assert_nonnull(kept);
+		g_assert_cmpstr(lattice_ai_result_get_text(kept), ==, lattice_ai_result_get_text(result));
+		g_assert_cmpint(at, >, 0);
+
+		/* the ai.catch_up widget shows it, and drawing it asks no model */
+		if (lattice_ai_is_supported())
+		{
+			g_autoptr(GError) error = NULL;
+			g_autoptr(LatticeWidgetInstance) w = lattice_widget_registry_create_instance(
+				lattice_app_get_widget_registry(f->app), "ai.catch_up", NULL, NULL, &error);
+			LatticeWidgetData *shown;
+			LatticeWidgetItem *ask;
+			gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+			g_assert_no_error(error);
+			/* on screen: invalidation redraws it */
+			lattice_widget_instance_set_visible(w, TRUE);
+			lattice_widget_instance_refresh(w);
+			while (lattice_widget_instance_get_state(w) != LATTICE_WIDGET_STATE_READY &&
+			       g_get_monotonic_time() < until)
+				g_main_context_iteration(NULL, FALSE);
+			shown = lattice_widget_instance_get_data(w);
+			g_assert_cmpuint(lattice_widget_data_get_n_items(shown), >, 1);
+			ask = lattice_widget_data_get_item(shown, 0);
+			g_assert_cmpstr(lattice_widget_item_get_title(ask), ==, "Catch up now");
+			g_assert_cmpint(lattice_widget_action_get_kind(lattice_widget_item_get_action(ask)), ==,
+			                LATTICE_WIDGET_ACTION_RUN_COMMAND);
+			g_assert_cmpstr(lattice_widget_action_get_command(lattice_widget_item_get_action(ask)), ==,
+			                "ai-catch-up");
+			g_assert_nonnull(strstr(lattice_widget_data_get_footer(shown), "(local)"));
+			g_assert_cmpuint(f->fake->calls->len, ==, calls);
+
+			/* forgotten (the app lock closing does this): only the button is left */
+			lattice_ai_forget_catch_up(f->ai);
+			g_assert_null(lattice_ai_get_last_catch_up(f->ai, NULL));
+			until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+			while (lattice_widget_data_get_n_items(lattice_widget_instance_get_data(w)) != 1 &&
+			       g_get_monotonic_time() < until)
+				g_main_context_iteration(NULL, FALSE);
+			g_assert_cmpuint(lattice_widget_data_get_n_items(lattice_widget_instance_get_data(w)), ==, 1);
+		}
+	}
 }
 
 static void

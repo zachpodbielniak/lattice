@@ -605,6 +605,8 @@ struct _LatticeAi
 	LatticeAiBackend *backend;   /* NULL: none (AI=0 and none given) */
 	GHashTable       *keys;      /* provider -> API key, read from the store */
 	GHashTable       *models;    /* "provider@server" -> ModelCache */
+	LatticeAiResult  *last_catch_up;     /* in memory only */
+	gint64            last_catch_up_at;  /* real time, µs */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAi, lattice_ai, G_TYPE_OBJECT)
@@ -612,10 +614,23 @@ G_DEFINE_FINAL_TYPE(LatticeAi, lattice_ai, G_TYPE_OBJECT)
 enum
 {
 	SIGNAL_DELTA,
+	SIGNAL_CAUGHT_UP,
 	N_AI_SIGNALS
 };
 
 static guint ai_signals[N_AI_SIGNALS];
+
+/* the newest "what did I miss" digest, kept in memory for the dashboard */
+static void
+keep_catch_up(
+	LatticeAi       *self,
+	LatticeAiResult *result
+){
+	g_clear_pointer(&self->last_catch_up, lattice_ai_result_unref);
+	self->last_catch_up = lattice_ai_result_ref(result);
+	self->last_catch_up_at = g_get_real_time();
+	g_signal_emit(self, ai_signals[SIGNAL_CAUGHT_UP], 0);
+}
 
 static void
 lattice_ai_dispose(
@@ -630,6 +645,7 @@ lattice_ai_dispose(
 	}
 	g_clear_object(&self->backend);
 	g_clear_object(&self->config);
+	g_clear_pointer(&self->last_catch_up, lattice_ai_result_unref);
 	G_OBJECT_CLASS(lattice_ai_parent_class)->dispose(object);
 }
 
@@ -665,6 +681,15 @@ lattice_ai_class_init(
 	 */
 	ai_signals[SIGNAL_DELTA] = g_signal_new("delta", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL, NULL,
 	                                        NULL, G_TYPE_NONE, 2, LATTICE_TYPE_AI_REQUEST, G_TYPE_STRING);
+	/**
+	 * LatticeAi::caught-up:
+	 * @self: the #LatticeAi
+	 *
+	 * A "what did I miss" digest finished; lattice_ai_get_last_catch_up()
+	 * has it (the ai.catch_up dashboard widget shows it).
+	 */
+	ai_signals[SIGNAL_CAUGHT_UP] = g_signal_new("caught-up", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
+	                                            NULL, NULL, G_TYPE_NONE, 0);
 }
 
 static void
@@ -1825,6 +1850,7 @@ catch_up_next(
 			result->model = g_strdup("");
 			if (run->notice != NULL)
 				result->notice = g_strdup(run->notice->str);
+			keep_catch_up(run->ai, result);
 			g_task_return_pointer(task, result, (GDestroyNotify)lattice_ai_result_unref);
 			g_object_unref(task);
 			return;
@@ -2519,6 +2545,7 @@ run_ask(
 			out->n_messages = run->n_messages;
 			if (run->notice != NULL)
 				out->notice = g_strdup(run->notice->str);
+			keep_catch_up(run->ai, out);
 			g_task_return_pointer(task, out, (GDestroyNotify)lattice_ai_result_unref);
 			g_object_unref(task);
 			return;
@@ -2634,6 +2661,45 @@ on_answer(
 
 	g_task_return_pointer(task, out, (GDestroyNotify)lattice_ai_result_unref);
 	g_object_unref(task);
+}
+
+/**
+ * lattice_ai_get_last_catch_up:
+ * @self: a #LatticeAi
+ * @at: (out) (optional): when it finished, real time in microseconds
+ *
+ * The newest "what did I miss" digest of this run of lattice.  It is
+ * kept in memory only, and dropped when the app lock closes.
+ *
+ * Returns: (transfer full) (nullable): the digest, or %NULL
+ */
+LatticeAiResult *
+lattice_ai_get_last_catch_up(
+	LatticeAi *self,
+	gint64    *at
+){
+	g_return_val_if_fail(LATTICE_IS_AI(self), NULL);
+	if (at != NULL)
+		*at = self->last_catch_up_at;
+	return self->last_catch_up != NULL ? lattice_ai_result_ref(self->last_catch_up) : NULL;
+}
+
+/**
+ * lattice_ai_forget_catch_up:
+ * @self: a #LatticeAi
+ *
+ * Drops the kept digest (the app lock closing calls this).
+ */
+void
+lattice_ai_forget_catch_up(
+	LatticeAi *self
+){
+	g_return_if_fail(LATTICE_IS_AI(self));
+	if (self->last_catch_up == NULL)
+		return;
+	g_clear_pointer(&self->last_catch_up, lattice_ai_result_unref);
+	self->last_catch_up_at = 0;
+	g_signal_emit(self, ai_signals[SIGNAL_CAUGHT_UP], 0);
 }
 
 /**

@@ -473,6 +473,17 @@ lattice_ai_run_finish(
 	GError       **error
 );
 
+LatticeAiResult *
+lattice_ai_get_last_catch_up(
+	LatticeAi *self,
+	gint64    *at
+);
+
+void
+lattice_ai_forget_catch_up(
+	LatticeAi *self
+);
+
 void
 lattice_ai_list_choices_async(
 	LatticeAi           *self,
