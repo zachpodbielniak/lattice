@@ -57,6 +57,7 @@ typedef struct
 	gchar          *expired_token; /* sync with this token answers a soft logout */
 	gboolean        hold_sends;    /* keep the next send's answer back (th_release_send()) */
 	SoupServerMessage *held_send;  /* that send, paused */
+	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
 } ThServer;
 
 /* Spins the default context until @cond holds, failing after TH_WAIT_US. */
@@ -337,6 +338,17 @@ th_rooms_put_handler(
 		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"You may not post here\"}");
 		return;
 	}
+	/* MSC4140: a delayed send is held, its delay id answered */
+	if (strstr(request->path, "/send/") != NULL && request->query != NULL &&
+	    strstr(request->query, "org.matrix.msc4140.delay=") != NULL)
+	{
+		gchar *id = g_strdup_printf("syd_%u", ++th->next_event);
+
+		g_ptr_array_add(th->delayed, id);
+		body = g_strdup_printf("{\"delay_id\":\"%s\"}", id);
+		th_respond(msg, 200, body);
+		return;
+	}
 	body = g_strdup_printf("{\"event_id\":\"$sent%u\"}", ++th->next_event);
 	th_respond(msg, 200, body);
 	/* the answer waits (a slow network) while the test pushes the
@@ -347,6 +359,43 @@ th_rooms_put_handler(
 		soup_server_message_pause(msg);
 		th->held_send = g_object_ref(msg);
 	}
+}
+
+/* MSC4140: GET /delayed_events lists what is held; POST
+ * /delayed_events/{id} with cancel or send lets it go. */
+static void
+th_delayed_handler(
+	MockHomeserver    *mock,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	gpointer           user_data
+){
+	ThServer *th = user_data;
+	const gchar *prefix = "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/";
+	guint i;
+
+	(void)mock;
+	if (strcmp(request->method, "GET") == 0)
+	{
+		GString *out = g_string_new("{\"delayed_events\":[");
+
+		for (i = 0; i < th->delayed->len; i++)
+			g_string_append_printf(out, "%s{\"delay_id\":\"%s\"}", i > 0 ? "," : "",
+			                       (const gchar *)th->delayed->pdata[i]);
+		g_string_append(out, "]}");
+		th_respond(msg, 200, out->str);
+		g_string_free(out, TRUE);
+		return;
+	}
+	if (g_str_has_prefix(request->path, prefix))
+		for (i = 0; i < th->delayed->len; i++)
+			if (strcmp(th->delayed->pdata[i], request->path + strlen(prefix)) == 0)
+			{
+				g_ptr_array_remove_index(th->delayed, i);
+				th_respond(msg, 200, "{}");
+				return;
+			}
+	th_respond(msg, 404, "{\"errcode\":\"M_NOT_FOUND\",\"error\":\"no such delayed event\"}");
 }
 
 /* Lets a send held by hold_sends answer. */
@@ -498,6 +547,7 @@ th_server_new(
 	th = g_new0(ThServer, 1);
 	th->mock = mock_homeserver_new();
 	th->sync = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, th_sync_queue_free);
+	th->delayed = g_ptr_array_new_with_free_func(g_free);
 	th->oidc = oidc;
 	base = mock_homeserver_get_url(th->mock);
 
@@ -516,6 +566,10 @@ th_server_new(
 	mock_homeserver_add_response(th->mock, "PUT", "/_matrix/client/v3/profile/*", 200, "{}", NULL, NULL);
 	mock_homeserver_add_handler(th->mock, "GET", TH_SYNC_PATH, th_sync_handler, th);
 	mock_homeserver_add_handler(th->mock, "PUT", "/_matrix/client/v3/rooms/*", th_rooms_put_handler, th);
+	mock_homeserver_add_handler(th->mock, "GET", "/_matrix/client/unstable/org.matrix.msc4140/delayed_events",
+	                            th_delayed_handler, th);
+	mock_homeserver_add_handler(th->mock, "POST", "/_matrix/client/unstable/org.matrix.msc4140/delayed_events/*",
+	                            th_delayed_handler, th);
 	mock_homeserver_add_handler(th->mock, "POST", "/_matrix/client/v3/rooms/*", th_rooms_post_handler, th);
 	mock_homeserver_add_handler(th->mock, "GET", "/_matrix/client/v3/rooms/*", th_rooms_get_handler, th);
 	mock_homeserver_add_response(th->mock, "POST", "/_matrix/client/v3/join/*", 200,
@@ -586,6 +640,7 @@ th_server_free(
 	g_free(th->members_body);
 	g_free(th->context_body);
 	g_free(th->versions_body);
+	g_ptr_array_unref(th->delayed);
 	g_clear_pointer(&th->last_upload, g_bytes_unref);
 	g_free(th);
 }

@@ -52,6 +52,7 @@ struct _LatticeChatController
 	LatticeComposerSyntax syntax;    /* what formatting reads (composer.syntax, /org-on) */
 	gboolean              encrypted;
 	gchar                *reply_to;
+	gint64                schedule_at; /* while scheduling: unix ms, else 0 */
 	gchar                *editing;
 	gchar                *own_name;
 	guint                 txn_counter;
@@ -96,6 +97,7 @@ enum
 	SIGNAL_POLL,
 	SIGNAL_LOCATION,
 	SIGNAL_GAME,
+	SIGNAL_SCHEDULE,
 	N_SIGNALS
 };
 
@@ -120,6 +122,7 @@ typedef enum
 	BUILTIN_END_POLL,  /* /endpoll: lattice-chat-actions.c */
 	BUILTIN_GAME,      /* /game: lattice-chat-actions.c */
 	BUILTIN_REACT,     /* /react: the reply target, else the newest message of someone else */
+	BUILTIN_LATER,     /* /later: send later */
 	BUILTIN_HOOK       /* /group, /ungroup, /groups: the app's command hook */
 } Builtin;
 
@@ -130,6 +133,7 @@ static const struct
 	const gchar *description;
 } builtins[] = {
 	{ "me", BUILTIN_ME, "Send an action: /me waves" },
+	{ "later", BUILTIN_LATER, "Send later: /later 30m text, /later tomorrow 9:00 text, /later mon 18:30 text (M-x scheduled-messages lists them)" },
 	{ "react", BUILTIN_REACT, "React: /react \xf0\x9f\x91\x8d or /react :thumbs_up: (to the message you reply to, else the newest one)" },
 	{ "shrug", BUILTIN_SHRUG, "Put " LATTICE_CHAT_SHRUG " in front of the message" },
 	{ "plain", BUILTIN_PLAIN, "Send the text as typed, without formatting" },
@@ -396,6 +400,24 @@ lattice_chat_controller_class_init(
 	                                        NULL, NULL, NULL, G_TYPE_NONE, 2,
 	                                        LATTICE_TYPE_EVENT_DATA | G_SIGNAL_TYPE_STATIC_SCOPE,
 	                                        G_TYPE_STRING);
+
+	/**
+	 * LatticeChatController::schedule:
+	 * @self: the controller
+	 * @data: the message as it would be sent now (body, formatting, kind,
+	 *   reply, thread, mentions); no echo is in the timeline
+	 * @send_at: when to send it, in milliseconds since the Unix epoch
+	 *
+	 * lattice_chat_controller_schedule_text() prepared a message to send
+	 * later.  The sync bridge keeps it (lattice_app_get_scheduled_messages())
+	 * and returns %TRUE; with no handler scheduling fails.
+	 *
+	 * Returns: %TRUE if the message is now scheduled
+	 */
+	signals[SIGNAL_SCHEDULE] = g_signal_new("schedule", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                        g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 2,
+	                                        LATTICE_TYPE_EVENT_DATA | G_SIGNAL_TYPE_STATIC_SCOPE,
+	                                        G_TYPE_INT64);
 
 	/**
 	 * LatticeChatController::discard:
@@ -935,6 +957,21 @@ queue_message(
 	/* a thread controller's messages are replies in its thread */
 	if (self->thread_root != NULL && data->thread_root == NULL)
 		lattice_event_data_set_reply(data, data->reply_to, self->thread_root);
+	/* send later: the bridge keeps it (or hands it to the server); no echo */
+	if (self->schedule_at > 0)
+	{
+		gboolean handled = FALSE;
+
+		g_signal_emit(self, signals[SIGNAL_SCHEDULE], 0, data, self->schedule_at, &handled);
+		if (!handled)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+			                    "sending later needs a signed-in account");
+			return FALSE;
+		}
+		set_string_prop(self, &self->reply_to, NULL, PROP_REPLY_TO);
+		return TRUE;
+	}
 	if (!lattice_timeline_model_add_local_echo(self->timeline, data))
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "could not queue the message");
@@ -1337,6 +1374,120 @@ lattice_chat_controller_describe_mode(
 	return g_strdup_printf("Replying to %s: %s", lattice_timeline_item_get_sender_name(item), first);
 }
 
+/* ── send later ──────────────────────────────────────────────────────── */
+
+/* (lattice-chat-actions-private.h) */
+gboolean
+lattice_chat_controller_queue_prepared_internal(
+	LatticeChatController  *self,
+	LatticeEventData       *data,
+	GError                **error
+){
+	g_autofree gchar *txn = new_txn_id(self);
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	lattice_event_data_set_txn_id(data, txn);
+	lattice_event_data_set_sender_profile(data, self->own_name, NULL);
+	lattice_event_data_set_encryption(data, self->encrypted, LATTICE_VERIFICATION_NONE);
+	return queue_message(self, data, NULL, error);
+}
+
+/**
+ * lattice_chat_controller_schedule_text:
+ * @self: a #LatticeChatController
+ * @text: the message, as typed in the composer (Markdown, mentions;
+ *   /me, /shrug and /plain work, other commands do not)
+ * @send_at: when to send it, in milliseconds since the Unix epoch (at
+ *   least a minute ahead)
+ * @error: return location for a #GError
+ *
+ * Prepares @text exactly as lattice_chat_controller_send_text() would
+ * (formatting, mentions, the plugins' before_send, the reply or thread it
+ * belongs to, the unverified-session check), then schedules it instead of
+ * sending it: #LatticeChatController::schedule.  The account keeps it on
+ * the homeserver when it supports delayed events (sent even while lattice
+ * is closed), else in its encrypted store (sent while lattice runs).
+ *
+ * |[<!-- language="C" -->
+ * gint64 in_an_hour = g_get_real_time () / 1000 + 60 * 60 * 1000;
+ * if (!lattice_chat_controller_schedule_text (controller, "stand-up moved to 9", in_an_hour, &error))
+ *   g_warning ("%s", error->message);
+ * ]|
+ *
+ * Returns: %TRUE if it was scheduled
+ */
+gboolean
+lattice_chat_controller_schedule_text(
+	LatticeChatController  *self,
+	const gchar            *text,
+	gint64                  send_at,
+	GError                **error
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *args = NULL;
+	g_autofree gchar *line = NULL;
+	gboolean ok;
+
+	g_return_val_if_fail(LATTICE_IS_CHAT_CONTROLLER(self), FALSE);
+	g_return_val_if_fail(text != NULL, FALSE);
+	if (self->editing != NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "an edit cannot be sent later");
+		return FALSE;
+	}
+	if (send_at < g_get_real_time() / 1000 + 59 * 1000)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "pick a time at least a minute ahead");
+		return FALSE;
+	}
+	line = trimmed(text);
+	if (*line == '\0')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "nothing to send later");
+		return FALSE;
+	}
+	/* messages only: a command would run now, not later */
+	if (!(line[0] == '/' && line[1] == '/') && parse_command(line, &name, &args) &&
+	    lookup_builtin(name) != BUILTIN_ME && lookup_builtin(name) != BUILTIN_SHRUG &&
+	    lookup_builtin(name) != BUILTIN_PLAIN)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/%s cannot be sent later: only messages can", name);
+		return FALSE;
+	}
+	self->schedule_at = send_at;
+	ok = lattice_chat_controller_send_text(self, line, NULL, error);
+	self->schedule_at = 0;
+	return ok;
+}
+
+/* /later WHEN TEXT */
+static gboolean
+run_later(
+	LatticeChatController  *self,
+	const gchar            *args,
+	gchar                 **feedback,
+	GError                **error
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	g_autoptr(GDateTime) at = NULL;
+	g_autofree gchar *message = NULL;
+	g_autofree gchar *when = NULL;
+
+	if (!lattice_when_parse(args, now, &at, &message, error))
+		return FALSE;
+	if (message == NULL || *message == '\0')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "/later WHEN TEXT: what should be sent?");
+		return FALSE;
+	}
+	if (!lattice_chat_controller_schedule_text(self, message, g_date_time_to_unix(at) * 1000, error))
+		return FALSE;
+	when = lattice_when_describe(at, now);
+	if (feedback != NULL)
+		*feedback = g_strdup_printf("Scheduled for %s (M-x scheduled-messages lists them)", when);
+	return TRUE;
+}
+
 /**
  * lattice_chat_controller_send_text:
  * @self: a #LatticeChatController
@@ -1512,6 +1663,8 @@ lattice_chat_controller_send_text(
 			return lattice_chat_controller_run_end_poll_command_internal(self, args, feedback, error);
 		case BUILTIN_REACT:
 			return run_react(self, args, feedback, error);
+		case BUILTIN_LATER:
+			return run_later(self, args, feedback, error);
 		case BUILTIN_NONE:
 		default:
 			if (self->plugins != NULL && lattice_plugin_manager_is_command(self->plugins, line))

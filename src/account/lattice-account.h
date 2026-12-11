@@ -301,6 +301,25 @@ lattice_account_set_typing(
 	gboolean        typing
 );
 
+GListModel *
+lattice_account_get_scheduled_messages(
+	LatticeAccount *self
+);
+
+gboolean
+lattice_account_send_scheduled_now(
+	LatticeAccount *self,
+	const gchar    *id,
+	GError        **error
+);
+
+gchar *
+lattice_account_cancel_scheduled(
+	LatticeAccount *self,
+	const gchar    *id,
+	GError        **error
+);
+
 gboolean
 lattice_account_retry_decryption(
 	LatticeAccount *self,

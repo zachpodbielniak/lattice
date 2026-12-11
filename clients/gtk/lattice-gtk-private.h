@@ -249,6 +249,7 @@ struct _LatticeGtkChat
 	gboolean                   programmatic;
 	/* older history (back-pagination) this chat asked for */
 	GCancellable              *older_cancel;    /* the open room's; cancelled when it closes */
+	GtkWidget                 *scheduled_button; /* "Scheduled (N)" beside Send; holds the list it follows */
 	gboolean                   older_loading;
 	guint                      older_before;    /* items before the running page */
 	guint                      older_empty;     /* pages in a row that added no row */
@@ -1515,6 +1516,12 @@ void
 lattice_gtk_composer_set_text(
 	LatticeGtkChat *chat,
 	const gchar    *text
+);
+
+/* the Scheduled button follows the active account's list */
+void
+lattice_gtk_composer_follow_scheduled(
+	LatticeGtkChat *chat
 );
 
 gchar *

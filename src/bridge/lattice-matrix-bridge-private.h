@@ -141,6 +141,25 @@ lattice_matrix_bridge_retry_decryption(
 	const gchar         *event_id
 );
 
+GListModel *
+lattice_matrix_bridge_get_scheduled(
+	LatticeMatrixBridge *self
+);
+
+gboolean
+lattice_matrix_bridge_send_scheduled_now(
+	LatticeMatrixBridge *self,
+	const gchar         *id,
+	GError             **error
+);
+
+gchar *
+lattice_matrix_bridge_cancel_scheduled(
+	LatticeMatrixBridge *self,
+	const gchar         *id,
+	GError             **error
+);
+
 gboolean
 lattice_matrix_bridge_can_paginate(
 	LatticeMatrixBridge *self,

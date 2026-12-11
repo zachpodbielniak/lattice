@@ -884,6 +884,207 @@ send_text(
 		lattice_gtk_toast(chat->backend, feedback);
 }
 
+/* ── send later ──────────────────────────────────────────────────────── */
+
+/*
+ * schedule_at:
+ *
+ * The composer's text, sent later at @at: prepared like a typed message
+ * by liblattice (lattice_chat_controller_schedule_text()), kept on the
+ * homeserver or by lattice.  The composer empties as after a send.
+ */
+static void
+schedule_at(
+	LatticeGtkChat *chat,
+	GDateTime      *at
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	g_autofree gchar *text = buffer_text(chat);
+	g_autofree gchar *when = NULL;
+	g_autofree gchar *line = NULL;
+	g_autoptr(GError) error = NULL;
+
+	if (*g_strstrip(text) == '\0')
+	{
+		lattice_gtk_toast(chat->backend, "Write the message first, then choose when to send it");
+		return;
+	}
+	completion_hide(chat);
+	if (!lattice_chat_controller_schedule_text(chat->controller, text, g_date_time_to_unix(at) * 1000, &error))
+	{
+		lattice_gtk_toast(chat->backend, error->message);
+		return;
+	}
+	lattice_gtk_composer_set_text(chat, "");
+	lattice_app_set_typing(chat->backend->app, chat->room_id, FALSE);
+	when = lattice_when_describe(at, now);
+	line = g_strdup_printf("Scheduled for %s", when);
+	lattice_gtk_toast(chat->backend, line);
+}
+
+/* A preset of the Send later menu: its "when" is on the button. */
+static void
+on_later_preset(
+	GtkButton      *button,
+	LatticeGtkChat *chat
+){
+	const gchar *spec = g_object_get_data(G_OBJECT(button), "lattice-when");
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	g_autoptr(GDateTime) at = NULL;
+	g_autoptr(GError) error = NULL;
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(button), GTK_TYPE_POPOVER);
+
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	if (!lattice_when_parse(spec, now, &at, NULL, &error))
+	{
+		lattice_gtk_toast(chat->backend, error->message);
+		return;
+	}
+	schedule_at(chat, at);
+}
+
+/* The Send later menu's own time: "18:30", "fri 9:00", "2026-12-24 18:00". */
+static void
+on_later_custom(
+	GtkEntry       *entry,
+	LatticeGtkChat *chat
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	g_autoptr(GDateTime) at = NULL;
+	g_autofree gchar *rest = NULL;
+	g_autoptr(GError) error = NULL;
+	GtkWidget *popover = gtk_widget_get_ancestor(GTK_WIDGET(entry), GTK_TYPE_POPOVER);
+
+	if (!lattice_when_parse(gtk_editable_get_text(GTK_EDITABLE(entry)), now, &at, &rest, &error) ||
+	    (rest != NULL && *rest != '\0'))
+	{
+		lattice_gtk_toast(chat->backend, error != NULL ? error->message
+		                                               : "just the time here: the message is in the composer");
+		return;
+	}
+	gtk_editable_set_text(GTK_EDITABLE(entry), "");
+	if (popover != NULL)
+		gtk_popover_popdown(GTK_POPOVER(popover));
+	schedule_at(chat, at);
+}
+
+/* "Scheduled (N)": M-x scheduled-messages, as the keys run it. */
+static void
+on_scheduled_clicked(
+	GtkButton      *button,
+	LatticeGtkChat *chat
+){
+	(void)button;
+	if (chat->backend->commands != NULL)
+		lattice_commands_run(chat->backend->commands, "scheduled-messages");
+}
+
+/* The account's scheduled list changed: the button says how many. */
+static void
+on_scheduled_changed(
+	GListModel *list,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	GtkWidget *button = user_data;
+	guint n = g_list_model_get_n_items(list);
+	g_autofree gchar *label = g_strdup_printf("Scheduled (%u)", n);
+
+	(void)position;
+	(void)removed;
+	(void)added;
+	gtk_button_set_label(GTK_BUTTON(button), label);
+	gtk_widget_set_visible(button, n > 0);
+}
+
+/**
+ * lattice_gtk_composer_follow_scheduled:
+ * @chat: a pane
+ *
+ * Points the "Scheduled (N)" button at the active account's list (after
+ * a sign-in or an account switch; the pane calls it when a room opens).
+ */
+void
+lattice_gtk_composer_follow_scheduled(
+	LatticeGtkChat *chat
+){
+	GListModel *list;
+	GListModel *old;
+
+	if (chat->scheduled_button == NULL)
+		return;
+	list = lattice_app_get_scheduled_messages(chat->backend->app);
+	old = g_object_get_data(G_OBJECT(chat->scheduled_button), "lattice-scheduled-list");
+	if (list == old)
+		return;
+	/* the button holds the list it follows; both go with the button */
+	if (old != NULL)
+		g_signal_handlers_disconnect_by_func(old, on_scheduled_changed, chat->scheduled_button);
+	if (list != NULL)
+		g_object_set_data_full(G_OBJECT(chat->scheduled_button), "lattice-scheduled-list", g_object_ref(list),
+		                       g_object_unref);
+	else
+		g_object_set_data(G_OBJECT(chat->scheduled_button), "lattice-scheduled-list", NULL);
+	gtk_widget_set_visible(chat->scheduled_button, FALSE);
+	if (list == NULL)
+		return;
+	g_signal_connect_object(list, "items-changed", G_CALLBACK(on_scheduled_changed), chat->scheduled_button, 0);
+	on_scheduled_changed(list, 0, 0, 0, chat->scheduled_button);
+}
+
+/*
+ * later_menu_button:
+ *
+ * The menu beside Send: in 30 minutes, in an hour, tomorrow at 9:00,
+ * Monday at 9:00, or a time typed in (lattice_when_parse()).
+ */
+static GtkWidget *
+later_menu_button(
+	LatticeGtkChat *chat
+){
+	static const gchar *const presets[][2] = {
+		{ "In 30 minutes", "30m" },
+		{ "In an hour", "1h" },
+		{ "Tomorrow at 9:00", "tomorrow 9:00" },
+		{ "Monday at 9:00", "mon 9:00" },
+	};
+	GtkWidget *menu = gtk_menu_button_new();
+	GtkWidget *popover = gtk_popover_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+	GtkWidget *title = gtk_label_new("Send later");
+	GtkWidget *entry = gtk_entry_new();
+	guint i;
+
+	gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(menu), "alarm-symbolic");
+	gtk_widget_set_tooltip_text(menu, "Send later");
+	gtk_widget_add_css_class(menu, "flat");
+	gtk_widget_set_valign(menu, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(menu, 6);
+	gtk_menu_button_set_direction(GTK_MENU_BUTTON(menu), GTK_ARROW_UP);
+	gtk_widget_add_css_class(title, "heading");
+	gtk_widget_set_halign(title, GTK_ALIGN_START);
+	gtk_box_append(GTK_BOX(box), title);
+	for (i = 0; i < G_N_ELEMENTS(presets); i++)
+	{
+		GtkWidget *b = gtk_button_new_with_label(presets[i][0]);
+
+		gtk_widget_add_css_class(b, "flat");
+		gtk_widget_set_halign(gtk_button_get_child(GTK_BUTTON(b)), GTK_ALIGN_START);
+		g_object_set_data(G_OBJECT(b), "lattice-when", (gpointer)presets[i][1]);
+		g_signal_connect(b, "clicked", G_CALLBACK(on_later_preset), chat);
+		gtk_box_append(GTK_BOX(box), b);
+	}
+	gtk_entry_set_placeholder_text(GTK_ENTRY(entry), "Or: 18:30, fri 9:00, 2026-12-24 18:00");
+	g_signal_connect(entry, "activate", G_CALLBACK(on_later_custom), chat);
+	gtk_box_append(GTK_BOX(box), entry);
+	gtk_popover_set_child(GTK_POPOVER(popover), box);
+	gtk_menu_button_set_popover(GTK_MENU_BUTTON(menu), popover);
+	return menu;
+}
+
 /*
  * AttachSend:
  * The attachments on their way out, one after another: liblattice looks
@@ -1813,6 +2014,18 @@ lattice_gtk_composer_new(
 
 	/* voice messages: the microphone button and the recording bar (GST=1) */
 	lattice_gtk_voice_composer_button(chat, outer, row);
+
+	/* send later: the menu, and how many wait (M-x scheduled-messages) */
+	gtk_box_append(GTK_BOX(row), later_menu_button(chat));
+	chat->scheduled_button = gtk_button_new_with_label("Scheduled");
+	gtk_widget_add_css_class(chat->scheduled_button, "flat");
+	gtk_widget_set_valign(chat->scheduled_button, GTK_ALIGN_END);
+	gtk_widget_set_margin_bottom(chat->scheduled_button, 6);
+	gtk_widget_set_tooltip_text(chat->scheduled_button, "Messages waiting to be sent later");
+	gtk_widget_set_visible(chat->scheduled_button, FALSE);
+	g_signal_connect(chat->scheduled_button, "clicked", G_CALLBACK(on_scheduled_clicked), chat);
+	gtk_box_append(GTK_BOX(row), chat->scheduled_button);
+	lattice_gtk_composer_follow_scheduled(chat);
 
 	send = gtk_button_new_from_icon_name("go-up-symbolic");
 	gtk_widget_add_css_class(send, "circular");

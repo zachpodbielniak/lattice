@@ -116,6 +116,14 @@ static const LatticeConfigOption schema[] = {
 	  "What formatted messages are written in: `markdown` (CommonMark with tables and strikethrough) or "
 	  "`org` (org-mode markup: emphasis, code, links, lists, headings, src and quote blocks, tables). "
 	  "Per room: /org-on and /org-off." },
+	{ "composer.send_later", S, NF, NULL, NULL, 0, 0, NULL,
+	  "Send later: /later 30m text, the Send later menu beside Send, M-x scheduled-messages "
+	  "(docs/frontends/send-later.org)." },
+	{ "composer.send_later.server", E, NF, "auto", "auto|never", 0, 0, NULL,
+	  "Where a message sent later waits. auto: on your homeserver when it supports delayed events (MSC4140), "
+	  "so it is sent even while lattice is closed (in an encrypted room it is encrypted now and the server "
+	  "keeps ciphertext); never: in this account's encrypted store, sent by lattice while it runs (a message "
+	  "due while lattice was closed waits for you to send or cancel it)." },
 	{ "composer.emoji_completion", B, NF, "true", NULL, 0, 0, NULL,
 	  "Complete :shortcodes: to emoji while typing." },
 	{ "composer.spellcheck", B, NF, "true", NULL, 0, 0, NULL,

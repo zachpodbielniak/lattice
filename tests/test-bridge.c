@@ -131,12 +131,15 @@ push_fixture(
 
 /* Signs alice in through a LatticeApp and delivers the initial fixture. */
 static void
-fixture_init(
-	Fixture *f
+fixture_init_versions(
+	Fixture     *f,
+	const gchar *versions
 ){
 	LatticeAccountManager *manager;
 
 	f->th = th_server_new(FALSE);
+	if (versions != NULL)
+		f->th->versions_body = g_strdup(versions);
 	f->config = th_config_new();
 	f->app = lattice_app_new(f->config);
 	f->notifier = g_object_new(TEST_TYPE_NOTIFIER, NULL);
@@ -148,6 +151,13 @@ fixture_init(
 	f->account = th_login(f->th, manager, "alice", "correct horse", TH_ALICE_TOKEN);
 	g_assert_true(lattice_app_get_active_account(f->app) == f->account);
 	push_fixture(f, "bridge-sync-initial.json");
+}
+
+static void
+fixture_init(
+	Fixture *f
+){
+	fixture_init_versions(f, NULL);
 }
 
 static void
@@ -1799,6 +1809,169 @@ test_server_search(void)
 	fixture_clear(&f);
 }
 
+/*
+ * Send later.  On a homeserver that holds delayed events (MSC4140) the
+ * message is handed to it with the delay, kept in the list as "on the
+ * server", and cancel / send now reach the server; elsewhere lattice
+ * keeps it and "send now" sends it through the room's controller.
+ * Commands, edits and times under a minute are refused; the list is kept
+ * in the account's store across a restart.
+ */
+#define VERSIONS_4140 "{\"versions\":[\"v1.11\"],\"unstable_features\":{\"org.matrix.msc4140\":true}}"
+
+static LatticeScheduledMessage *
+scheduled_at(
+	Fixture *f,
+	guint    i
+){
+	GListModel *list = lattice_app_get_scheduled_messages(f->app);
+	LatticeScheduledMessage *m;
+
+	if (list == NULL || i >= g_list_model_get_n_items(list))
+		return NULL;
+	m = g_list_model_get_item(list, i);
+	g_object_unref(m);   /* the list keeps it */
+	return m;
+}
+
+static guint
+n_scheduled(
+	Fixture *f
+){
+	GListModel *list = lattice_app_get_scheduled_messages(f->app);
+
+	return list != NULL ? g_list_model_get_n_items(list) : 0;
+}
+
+static void
+test_send_later_server(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *text = NULL;
+	LatticeChatController *controller;
+	gint64 in_two_hours = g_get_real_time() / 1000 + 2 * 3600 * 1000;
+	guint puts;
+
+	fixture_init_versions(&f, VERSIONS_4140);
+	TH_WAIT_UNTIL(room_item(&f, MAIN_ROOM) != NULL);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+
+	/* refused: a command, too soon */
+	g_assert_false(lattice_chat_controller_schedule_text(controller, "/leave", in_two_hours, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+	g_assert_false(lattice_chat_controller_schedule_text(controller, "hi", g_get_real_time() / 1000 + 5000, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
+
+	/* handed to the server, with the delay; no echo in the timeline */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/");
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "later **bold**", in_two_hours, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 && lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
+	g_assert_cmpuint(f.th->delayed->len, ==, 1);
+	g_assert_cmpuint(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/"), ==, puts + 1);
+	g_assert_nonnull(strstr(lattice_scheduled_message_get_formatted_body(scheduled_at(&f, 0)), "<strong>bold</strong>"));
+	g_assert_cmpint(lattice_scheduled_message_get_state(scheduled_at(&f, 0)), ==, LATTICE_SCHEDULED_STATE_WAITING);
+
+	/* cancel: the server lets it go; the text comes back */
+	text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)), &error);
+	g_assert_no_error(error);
+	g_assert_nonnull(strstr(text, "later"));
+	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(f.th->delayed->len == 0);
+
+	/* send now: the server is asked to */
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "now please", in_two_hours, &error));
+	TH_WAIT_UNTIL(n_scheduled(&f) == 1 && lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
+	g_assert_true(lattice_app_send_scheduled_now(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
+	                                             &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(f.th->delayed->len == 0);
+
+	/* composer.send_later.server never: kept here even so */
+	g_assert_true(lattice_config_set_string(f.config, "composer.send_later.server", "never", &error));
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "kept here", in_two_hours, &error));
+	th_spin(20);
+	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	g_assert_false(lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
+	g_assert_cmpuint(f.th->delayed->len, ==, 0);
+	fixture_clear(&f);
+}
+
+static void
+test_send_later_local(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	LatticeChatController *controller;
+	LatticeTimelineModel *timeline;
+	gint64 in_an_hour = g_get_real_time() / 1000 + 3600 * 1000;
+	guint puts;
+	guint i;
+	gboolean seen;
+
+	fixture_init(&f);
+	TH_WAIT_UNTIL(room_item(&f, MAIN_ROOM) != NULL);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+
+	/* /later: parsed, prepared, kept here (no MSC4140) */
+	{
+		g_autofree gchar *feedback = NULL;
+
+		g_assert_true(lattice_chat_controller_send_text(controller, "/later 1h /me waves later", &feedback, &error));
+		g_assert_no_error(error);
+		g_assert_true(g_str_has_prefix(feedback, "Scheduled for "));
+	}
+	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	g_assert_false(lattice_scheduled_message_get_on_server(scheduled_at(&f, 0)));
+	g_assert_cmpint(lattice_scheduled_message_get_kind(scheduled_at(&f, 0)), ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
+	{
+		g_autofree gchar *line = lattice_scheduled_message_describe(scheduled_at(&f, 0));
+
+		g_assert_nonnull(strstr(line, "kept by lattice"));
+	}
+
+	/* a second one, earliest first */
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "sooner", in_an_hour - 600 * 1000, &error));
+	g_assert_cmpuint(n_scheduled(&f), ==, 2);
+	g_assert_cmpstr(lattice_scheduled_message_get_body(scheduled_at(&f, 0)), ==, "sooner");
+
+	/* send now: through the controller, into the room */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/");
+	g_assert_true(lattice_app_send_scheduled_now(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
+	                                             &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/!main:mock.test/send/") == puts + 1);
+	timeline = lattice_app_get_timeline(f.app, MAIN_ROOM);
+	seen = FALSE;
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+
+		seen = seen || g_strcmp0(lattice_timeline_item_get_body(item), "sooner") == 0;
+	}
+	g_assert_true(seen);
+
+	/* the other one waits on */
+	g_assert_cmpint(lattice_scheduled_message_get_kind(scheduled_at(&f, 0)), ==, LATTICE_TIMELINE_ITEM_KIND_EMOTE);
+	g_assert_cmpint(lattice_scheduled_message_get_state(scheduled_at(&f, 0)), ==, LATTICE_SCHEDULED_STATE_WAITING);
+	/* cancel: nothing left, nothing sent */
+	{
+		g_autofree gchar *text = lattice_app_cancel_scheduled(f.app, lattice_scheduled_message_get_id(scheduled_at(&f, 0)),
+		                                                      &error);
+
+		g_assert_cmpstr(text, ==, "waves later");
+	}
+	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	g_assert_false(lattice_app_send_scheduled_now(f.app, "no-such-id", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	fixture_clear(&f);
+}
+
 static void
 test_search_index(void)
 {
@@ -1900,6 +2073,8 @@ main(
 	g_test_add_func("/bridge/room-list", test_room_list);
 	g_test_add_func("/bridge/full-member-list", test_full_member_list);
 	g_test_add_func("/bridge/search-index", test_search_index);
+	g_test_add_func("/bridge/send-later-server", test_send_later_server);
+	g_test_add_func("/bridge/send-later-local", test_send_later_local);
 	g_test_add_func("/bridge/server-search", test_server_search);
 	g_test_add_func("/bridge/timeline-kinds", test_timeline_kinds);
 	g_test_add_func("/bridge/updates-propagate", test_updates_propagate);

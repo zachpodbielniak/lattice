@@ -812,6 +812,7 @@ lattice_gtk_chat_open_room(
 	chat->older_cancel = g_cancellable_new();
 	chat->controller = g_object_ref(lattice_app_get_chat_controller(app, room_id));
 	read_options(chat);
+	lattice_gtk_composer_follow_scheduled(chat);
 
 	/* header */
 	adw_window_title_set_title(chat->title, lattice_room_list_item_get_name(room));

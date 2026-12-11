@@ -55,6 +55,8 @@
 #include "bridge/lattice-bridge-threads-private.h"
 #include "bridge/lattice-bridge-polls-private.h"
 #include "bridge/lattice-bridge-games-private.h"
+#include "bridge/lattice-bridge-scheduled-private.h"
+#include "model/lattice-chat-actions-private.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
 #include "security/lattice-security-private.h"
@@ -121,6 +123,7 @@ struct _LatticeMatrixBridge
 	GHashTable           *preview_waiting; /* url -> GPtrArray of "room id\nevent id" */
 	gboolean              no_async_upload; /* the server lacks /media/v1/create (MSC2246) */
 	GPtrArray            *controllers;     /* weak */
+	LatticeBridgeScheduled *scheduled;     /* send later */
 	gboolean              live;
 	gboolean              shut_down;
 	gulong                room_added_id;
@@ -2727,6 +2730,7 @@ lattice_matrix_bridge_new(
 	self->account = account;
 	self->client = g_object_ref(client);
 	self->config = g_object_ref(lattice_account_manager_get_config(lattice_account_get_manager_internal(account)));
+	self->scheduled = lattice_bridge_scheduled_new(self, client, self->config);
 	self->room_added_id = g_signal_connect(client, "room-added", G_CALLBACK(on_room_added), self);
 	self->room_removed_id = g_signal_connect(client, "room-removed", G_CALLBACK(on_room_removed), self);
 	self->account_data_id = g_signal_connect(client, "account-data-changed",
@@ -2792,6 +2796,7 @@ lattice_matrix_bridge_shutdown(
 		g_clear_signal_handler(&self->identity_id, self->security);
 		g_clear_object(&self->security);
 	}
+	g_clear_pointer(&self->scheduled, lattice_bridge_scheduled_free);
 	g_hash_table_remove_all(self->room_bridges);
 	g_clear_object(&self->client);
 }
@@ -3020,6 +3025,128 @@ on_controller_gone(
 	g_ptr_array_remove(self->controllers, where);
 }
 
+static void send_message(RoomBridge *rb, LatticeEventData *data);
+static JsonObject *mention_content(RoomBridge *rb, const LatticeEventData *data, const gchar *body);
+static void report(LatticeMatrixBridge *self, const gchar *what, const GError *error);
+
+/* ── send later ──────────────────────────────────────────────────────── */
+
+/* A controller prepared a message to send later: kept by the scheduler. */
+static gboolean
+on_schedule(
+	LatticeChatController *controller,
+	LatticeEventData      *data,
+	gint64                 send_at,
+	gpointer               user_data
+){
+	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
+	g_autoptr(GError) error = NULL;
+
+	if (self->scheduled == NULL)
+		return FALSE;
+	if (!lattice_bridge_scheduled_add(self->scheduled, lattice_chat_controller_get_room_id(controller), data, send_at,
+	                                  &error))
+	{
+		report(self, "Could not schedule the message", error);
+		return TRUE;   /* handled: said why */
+	}
+	return TRUE;
+}
+
+/* The content a scheduled message is sent with (the server keeps it). */
+JsonObject *
+lattice_matrix_bridge_scheduled_content_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	LatticeEventData    *data
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+
+	if (rb == NULL)
+		return NULL;
+	return mention_content(rb, data, data->body != NULL ? data->body : "");
+}
+
+/*
+ * lattice_matrix_bridge_send_scheduled_internal:
+ *
+ * A scheduled message's time came (or "send now"): through the room's
+ * chat controller when one is open (its echo, the unverified-session
+ * check), else straight to the send queue.
+ */
+gboolean
+lattice_matrix_bridge_send_scheduled_internal(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id,
+	LatticeEventData    *data,
+	GError             **error
+){
+	RoomBridge *rb = lookup_room(self, room_id);
+	guint i;
+
+	if (rb == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "you are no longer in that room");
+		return FALSE;
+	}
+	for (i = 0; i < self->controllers->len; i++)
+	{
+		LatticeChatController *c = self->controllers->pdata[i];
+
+		if (g_strcmp0(lattice_chat_controller_get_room_id(c), room_id) == 0 &&
+		    lattice_chat_controller_get_thread_root(c) == NULL)
+			return lattice_chat_controller_queue_prepared_internal(c, data, error);
+	}
+	if (data->txn_id == NULL)
+	{
+		g_autofree gchar *txn = g_uuid_string_random();
+
+		lattice_event_data_set_txn_id(data, txn);
+	}
+	send_message(rb, data);
+	return TRUE;
+}
+
+/*
+ * lattice_matrix_bridge_get_scheduled:
+ *
+ * Returns: (transfer none) (nullable): the account's scheduled messages
+ */
+GListModel *
+lattice_matrix_bridge_get_scheduled(
+	LatticeMatrixBridge *self
+){
+	return self->scheduled != NULL ? lattice_bridge_scheduled_get_model(self->scheduled) : NULL;
+}
+
+gboolean
+lattice_matrix_bridge_send_scheduled_now(
+	LatticeMatrixBridge *self,
+	const gchar         *id,
+	GError             **error
+){
+	if (self->scheduled == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return lattice_bridge_scheduled_send_now(self->scheduled, id, error);
+}
+
+gchar *
+lattice_matrix_bridge_cancel_scheduled(
+	LatticeMatrixBridge *self,
+	const gchar         *id,
+	GError             **error
+){
+	if (self->scheduled == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return NULL;
+	}
+	return lattice_bridge_scheduled_cancel(self->scheduled, id, error);
+}
+
 /*
  * lattice_matrix_bridge_attach_controller:
  *
@@ -3045,6 +3172,7 @@ lattice_matrix_bridge_attach_controller(
 	g_signal_connect(controller, "poll", G_CALLBACK(on_poll_action), self);
 	g_signal_connect(controller, "location", G_CALLBACK(on_location_action), self);
 	g_signal_connect(controller, "game", G_CALLBACK(on_game_action), self);
+	g_signal_connect(controller, "schedule", G_CALLBACK(on_schedule), self);
 	rb = lookup_room(self, lattice_chat_controller_get_room_id(controller));
 	if (rb != NULL)
 	{

@@ -3477,6 +3477,69 @@ lattice_account_set_typing(
 }
 
 /**
+ * lattice_account_get_scheduled_messages:
+ * @self: a #LatticeAccount
+ *
+ * Returns: (transfer none) (nullable): the account's messages waiting to
+ *   be sent later (#LatticeScheduledMessage, earliest first), or %NULL
+ *   when not signed in
+ */
+GListModel *
+lattice_account_get_scheduled_messages(
+	LatticeAccount *self
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	return self->bridge != NULL ? lattice_matrix_bridge_get_scheduled(self->bridge) : NULL;
+}
+
+/**
+ * lattice_account_send_scheduled_now:
+ * @self: a #LatticeAccount
+ * @id: a scheduled message's id
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE if it was sent (or the server was asked to send it)
+ */
+gboolean
+lattice_account_send_scheduled_now(
+	LatticeAccount *self,
+	const gchar    *id,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), FALSE);
+	if (self->bridge == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return FALSE;
+	}
+	return lattice_matrix_bridge_send_scheduled_now(self->bridge, id, error);
+}
+
+/**
+ * lattice_account_cancel_scheduled:
+ * @self: a #LatticeAccount
+ * @id: a scheduled message's id
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the cancelled message's text, or
+ *   %NULL on error
+ */
+gchar *
+lattice_account_cancel_scheduled(
+	LatticeAccount *self,
+	const gchar    *id,
+	GError        **error
+){
+	g_return_val_if_fail(LATTICE_IS_ACCOUNT(self), NULL);
+	if (self->bridge == NULL)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "not signed in");
+		return NULL;
+	}
+	return lattice_matrix_bridge_cancel_scheduled(self->bridge, id, error);
+}
+
+/**
  * lattice_account_retry_decryption:
  * @self: a #LatticeAccount
  * @room_id: a room

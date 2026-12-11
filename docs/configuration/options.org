@@ -107,6 +107,13 @@ Message composer behaviour.
 - =composer.syntax= :: What formatted messages are written in: `markdown` (CommonMark with tables and strikethrough) or `org` (org-mode markup: emphasis, code, links, lists, headings, src and quote blocks, tables). Per room: /org-on and /org-off.
   - One of =markdown|org=; default =markdown=
 
+** =composer.send_later=
+
+Send later: /later 30m text, the Send later menu beside Send, M-x scheduled-messages (docs/frontends/send-later.org).
+
+- =composer.send_later.server= :: Where a message sent later waits. auto: on your homeserver when it supports delayed events (MSC4140), so it is sent even while lattice is closed (in an encrypted room it is encrypted now and the server keeps ciphertext); never: in this account's encrypted store, sent by lattice while it runs (a message due while lattice was closed waits for you to send or cancel it).
+  - One of =auto|never=; default =auto=
+
 - =composer.emoji_completion= :: Complete :shortcodes: to emoji while typing.
   - Type: boolean; default =true=
 

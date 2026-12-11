@@ -1,0 +1,101 @@
+#+title: Send later
+#+description: Scheduling a message for later: /later, the composer's Send later menu, M-x scheduled-messages; kept on the homeserver (MSC4140) or by lattice
+#+authors: Zach Podbielniak
+#+created: 2026-12-11
+
+* Overview
+
+Write a message now, have it sent at a time you choose: "remind the team at 9:00", "wish them a good morning tomorrow". Lattice prepares it exactly as if you pressed Send (formatting, mentions, the plugins' before_send, the reply or thread it belongs to, the unverified-session check), then holds it until its time.
+
+Where it waits:
+
+| Where | When | What it guarantees |
+|-------+------+--------------------|
+| *On your homeserver* (MSC4140 delayed events) | the server advertises =org.matrix.msc4140= in =/versions= and =composer.send_later.server= is =auto= (the default) | sent at its time even while lattice is closed and the computer is off. In an encrypted room the message is encrypted now, with the room's current key; the server keeps ciphertext only |
+| *By lattice*, in the account's encrypted store | the server has no delayed events, refused this one (a delay over its limit, an error), or =composer.send_later.server: never= | sent while lattice runs. If its time passes while lattice is closed it becomes *due while lattice was closed* and waits for you: send it now or cancel it. It is never sent by surprise, late |
+
+The list survives restarts either way; at start lattice asks the server which of its held messages are still waiting and forgets the ones it sent meanwhile.
+
+* Scheduling
+
+** /later
+
+#+begin_example
+/later 30m remember the stand-up moved
+/later 2h /me is back
+/later 18:30 dinner?
+/later tomorrow good morning
+/later tomorrow 8:30 good morning
+/later mon 9:00 weekly notes are in the doc
+/later 2026-12-24 18:00 Merry Christmas!
+/later 2026-12-24T07:15 early one
+#+end_example
+
+The first word (or two) is the time, in your local time zone; the rest is the message.
+
+| You write | Means |
+|-----------+-------|
+| =30m=, =2h=, =1d=, =1h30m= | that long from now |
+| =18:30= | today, or tomorrow if that has passed |
+| =tomorrow= [=HH:MM=] | tomorrow, at 9:00 unless a time follows |
+| =mon=..=sun= or =monday=..=sunday= [=HH:MM=] | the next such day (never today), at 9:00 unless a time follows |
+| =YYYY-MM-DD= [=HH:MM=], =YYYY-MM-DDTHH:MM= | that day, at 9:00 unless a time is given |
+
+It must be at least a minute ahead and at most a year away. Only messages can be sent later: =/me=, =/shrug= and =/plain= work inside the text; other commands are refused (they would run now). An edit cannot be scheduled. The answer reads "Scheduled for tomorrow 09:00".
+
+** GTK
+
+Beside the Send button, the alarm button opens *Send later*: in 30 minutes, in an hour, tomorrow at 9:00, Monday at 9:00, or a time typed into the field (the same forms as =/later=; just the time, the message is in the composer). The composer empties as after a send and a toast says when it goes.
+
+While messages wait, a *Scheduled (N)* button appears beside Send; it opens the list.
+
+** Terminal and web
+
+=/later= works in both (it is part of the composer). The terminal has the list as =M-x scheduled-messages=.
+
+* The list: M-x scheduled-messages
+
+Every waiting message of the account, earliest first, as "tomorrow 09:00 · on the server · good morning" ("kept by lattice", "due while lattice was closed", or why it failed). Choose one, then:
+
+- *Send now*: lattice sends one it keeps; for one on the server it asks the server to send it now.
+- *Edit*: cancels it and puts its text back in the composer of its room, to change and schedule again.
+- *Cancel*: never send it (the server forgets it too).
+
+* When the time comes
+
+A message kept by lattice goes through the room's normal send path: its echo appears, it is encrypted for an encrypted room, and if someone in the room has a new unverified session it is not sent and shows as failed with the reason, as Send would ask first. A room you left fails it ("you are no longer in that room"). The timer wakes at least once a minute, so a computer that slept still sends on time when it wakes.
+
+A message on the server arrives through sync like any other when the server sends it.
+
+* Privacy and security
+
+- A message on the server is held as the content of a normal event: in an encrypted room, encrypted now; people who join before it goes out cannot read it, as with any message sent before they joined.
+- A message kept by lattice is stored in the account's encrypted store (=store.db=, key =lattice.scheduled=), read and written on lattice's I/O thread.
+- At most 200 messages wait per account.
+
+* Settings
+
+#+begin_src yaml
+composer:
+  send_later:
+    # auto: on the homeserver when it supports delayed events; never: kept by lattice
+    server: auto
+#+end_src
+
+* For developers
+
+| API | What |
+|-----+------|
+| =lattice_chat_controller_schedule_text(controller, text, send_at_ms, &error)= | prepare and schedule; =::schedule(data, send_at)= is the signal the bridge answers |
+| =lattice_app_get_scheduled_messages(app)= | =GListModel= of =LatticeScheduledMessage= (id, room, =send_at= in Unix ms, body, formatted body, kind, reply, thread, mentions, =on_server=, state, error; =lattice_scheduled_message_describe()=) |
+| =lattice_app_send_scheduled_now(app, id, &error)=, =lattice_app_cancel_scheduled(app, id, &error)= | the list's actions (cancel returns the text) |
+| =lattice_when_parse(text, now, &at, &rest, &error)=, =lattice_when_describe(at, now)= | the =/later= time forms, and how a time reads |
+
+matrix-glib (0.16.0) provides =matrix_client_send_delayed_event_async()=, =matrix_client_update_delayed_event_async()=, =matrix_client_get_delayed_events_async()= and =matrix_client_supports_delayed_events()=. The bridge keeps the list (=src/bridge/lattice-bridge-scheduled.c=).
+
+* Tests
+
+- =tests/test-when.c=: every time form against a fixed now, the message after it, the refusals, =lattice_when_describe()=.
+- =/bridge/send-later-server= (=tests/test-bridge.c=): a homeserver advertising MSC4140 gets the message with the delay, it is listed "on the server", cancel and send now reach the server, a command and a time under a minute are refused, =composer.send_later.server: never= keeps it here.
+- =/bridge/send-later-local=: =/later 1h /me ...= is parsed and kept here as an emote, the list is earliest first, send now goes into the room, cancel returns the text, an unknown id is refused.
+- Not covered by an automated test: the list surviving a restart (the test homeserver cannot sign the same session in twice) and the due-while-closed state (it needs a clock that moves); both are read back from the same JSON the tests write.

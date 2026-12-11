@@ -15,6 +15,15 @@
 
 G_BEGIN_DECLS
 
+/* A scheduled message's time came: queue the prepared @data like a typed
+ * one (a new transaction id, the local echo, the unverified check). */
+G_GNUC_INTERNAL gboolean
+lattice_chat_controller_queue_prepared_internal(
+	LatticeChatController  *self,
+	LatticeEventData       *data,
+	GError                **error
+);
+
 G_GNUC_INTERNAL gboolean
 lattice_chat_controller_run_poll_command_internal(
 	LatticeChatController  *self,
