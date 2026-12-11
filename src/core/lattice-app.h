@@ -278,6 +278,22 @@ lattice_app_load_older(
 	const gchar *room_id
 );
 
+void
+lattice_app_load_older_async(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_app_load_older_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
 LatticeSecurityCenter *
 lattice_app_get_security(
 	LatticeApp *self

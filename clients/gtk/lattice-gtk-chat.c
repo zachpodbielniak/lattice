@@ -28,6 +28,11 @@
 /* How long after a wheel, drag or key a scroll counts as the reader's. */
 #define USER_SCROLL_WINDOW_US (400 * 1000)
 
+/* Pages in a row that may add no visible row (reactions, edits, hidden
+ * events) before filling the view gives up; the reader scrolling up
+ * still asks for more. */
+#define OLDER_EMPTY_PAGES_MAX (10)
+
 /* ── following the bottom ────────────────────────────────────────────── */
 
 static GtkAdjustment *
@@ -63,6 +68,80 @@ lattice_gtk_chat_scroll_to_bottom(
 	chat->programmatic = FALSE;
 }
 
+/* ── older history ───────────────────────────────────────────────────── */
+
+static void load_older_page(LatticeGtkChat *chat);
+
+/*
+ * fill_history:
+ *
+ * A transcript shorter than its view has no scrollbar, so the reader
+ * cannot reach the top to ask for older messages: after a gap (a night
+ * offline gives a `limited` sync) a room would show only what came since.
+ * While the rows do not fill the view, the next older page is loaded.
+ * Room chats only: a thread chat's history is its thread's.
+ */
+static void
+fill_history(
+	LatticeGtkChat *chat
+){
+	GtkAdjustment *adj;
+	gdouble page;
+
+	if (chat->widgets_gone || chat->room_id == NULL || chat->thread_root != NULL || chat->timeline == NULL ||
+	    chat->older_cancel == NULL || chat->older_loading || chat->older_empty >= OLDER_EMPTY_PAGES_MAX)
+		return;
+	adj = vadjustment(chat);
+	page = gtk_adjustment_get_page_size(adj);
+	/* not laid out yet; notify::page-size comes back here */
+	if (page <= 0.0)
+		return;
+	if (gtk_adjustment_get_upper(adj) > page + 1.0)
+		return;
+	load_older_page(chat);
+}
+
+/* One page finished: count whether it added rows, then fill on. */
+static void
+on_older_page(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+	LatticeGtkChat *chat;
+	guint now;
+
+	/* cancelled: the room closed or the chat is gone; touch nothing */
+	if (!lattice_app_load_older_finish(LATTICE_APP(source), result, &error) &&
+	    g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		return;
+	chat = user_data;
+	chat->older_loading = FALSE;
+	if (error != NULL)
+	{
+		/* the library logged why; filling stops, scrolling up retries */
+		chat->older_empty = OLDER_EMPTY_PAGES_MAX;
+		return;
+	}
+	now = chat->timeline != NULL ? g_list_model_get_n_items(G_LIST_MODEL(chat->timeline)) : 0;
+	chat->older_empty = (now > chat->older_before) ? 0 : chat->older_empty + 1;
+	fill_history(chat);
+}
+
+/* Asks the library for one older page of the open room, if one can come. */
+static void
+load_older_page(
+	LatticeGtkChat *chat
+){
+	if (chat->room_id == NULL || chat->older_cancel == NULL || chat->older_loading ||
+	    !lattice_app_can_load_older(chat->backend->app, chat->room_id))
+		return;
+	chat->older_loading = TRUE;
+	chat->older_before = g_list_model_get_n_items(G_LIST_MODEL(chat->timeline));
+	lattice_app_load_older_async(chat->backend->app, chat->room_id, chat->older_cancel, on_older_page, chat);
+}
+
 static void
 on_value_changed(
 	GtkAdjustment *adj,
@@ -86,7 +165,15 @@ on_value_changed(
 	/* the reader reached the top: older history (back-pagination) */
 	if (chat->room_id != NULL && gtk_adjustment_get_value(adj) < gtk_adjustment_get_page_size(adj) / 4 &&
 	    g_get_monotonic_time() < chat->user_scroll_until)
-		lattice_app_load_older(chat->backend->app, chat->room_id);
+	{
+		if (chat->thread_root == NULL)
+		{
+			chat->older_empty = 0;
+			load_older_page(chat);
+		}
+		else
+			lattice_app_load_older(chat->backend->app, chat->room_id);
+	}
 }
 
 static void
@@ -103,7 +190,8 @@ on_layout_changed(
 	adj = GTK_ADJUSTMENT(object);
 	if (lattice_follow_layout_changed(chat->follow, gtk_adjustment_get_value(adj),
 	                                  gtk_adjustment_get_page_size(adj), gtk_adjustment_get_upper(adj)))
-		lattice_gtk_chat_scroll_to_bottom(chat);
+		lattice_gtk_chat_scroll_to_bottom(chat);	/* still shorter than the view: older history until it is not */
+	fill_history(chat);
 }
 
 /* The reader's own input: a wheel or touchpad scroll, a scrollbar drag, a key. */
@@ -115,12 +203,21 @@ on_user_scroll(
 	gpointer                  user_data
 ){
 	LatticeGtkChat *chat;
+	GtkAdjustment *adj;
 
 	(void)controller;
 	(void)dx;
-	(void)dy;
 	chat = user_data;
 	chat->user_scroll_until = g_get_monotonic_time() + USER_SCROLL_WINDOW_US;
+	/* up while already at the top: the value cannot change, so
+	 * value-changed never asks for older history; ask here */
+	adj = vadjustment(chat);
+	if (dy < 0.0 && chat->thread_root == NULL &&
+	    gtk_adjustment_get_value(adj) < gtk_adjustment_get_page_size(adj) / 4)
+	{
+		chat->older_empty = 0;
+		load_older_page(chat);
+	}
 	return FALSE;
 }
 
@@ -621,6 +718,12 @@ close_room(
 	LatticeGtkChat *chat
 ){
 	chat->toolbar_menus = 0;
+	/* a page still loading for this room must not reach the next one */
+	if (chat->older_cancel != NULL)
+		g_cancellable_cancel(chat->older_cancel);
+	g_clear_object(&chat->older_cancel);
+	chat->older_loading = FALSE;
+	chat->older_empty = 0;
 	lattice_gtk_cursor_clear(chat);
 	lattice_gtk_chat_smooth_stop(chat);
 	lattice_gtk_message_toolbar_clear(chat);
@@ -706,6 +809,7 @@ lattice_gtk_chat_open_room(
 
 	chat->room_id = g_strdup(room_id);
 	chat->timeline = g_object_ref(timeline);
+	chat->older_cancel = g_cancellable_new();
 	chat->controller = g_object_ref(lattice_app_get_chat_controller(app, room_id));
 	read_options(chat);
 
@@ -750,6 +854,8 @@ lattice_gtk_chat_open_room(
 	if (chat->call_banner != NULL)
 		lattice_gtk_call_bind(chat, room_id);
 	lattice_gtk_chat_scroll_to_bottom(chat);
+	/* a room whose loaded messages do not fill the view loads older ones */
+	fill_history(chat);
 	/* the room_opened hook and the read marker */
 	lattice_app_open_room(app, room_id);
 	/* the threads pane follows the open room */

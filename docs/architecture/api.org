@@ -189,7 +189,8 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 | =lattice_app_mark_all_read(self, space_id)= | the number of rooms marked | "Mark all as read": every room with unread messages or mentions in a space (sub-spaces included), or every room for =NULL=; spaces and invitations are skipped |
 | =lattice_call_get_focus(call)= | | whom picture-in-picture shows (see [[file:../calls/index.org][calls]]) |
 | =lattice_app_set_typing(self, room_id, typing)= / =lattice_app_get_typing_label(self, room_id)= | / transfer full, nullable | debounced typing notifications; "Alice is typing…" |
-| =lattice_app_can_load_older(self, room_id)= / =lattice_app_load_older(self, room_id)= | | back-pagination when a frontend scrolls to the top |
+| =lattice_app_can_load_older(self, room_id)= / =lattice_app_load_older(self, room_id)= | | back-pagination when a frontend scrolls to the top (fire and forget) |
+| =lattice_app_load_older_async(self, room_id, cancellable, cb, data)= / =_finish()= | | one page of back-pagination with a completion, so a frontend can keep loading until its view is full; completes at once with =TRUE= when nothing older can load now |
 
 =LatticeSyncState= (=SIGNED_OUT=, =OFFLINE=, =CONNECTING=, =SYNCING=, =ONLINE=; append-only) and =lattice_sync_state_get_label(state)= ("Offline", "Online", …) for status lines.
 

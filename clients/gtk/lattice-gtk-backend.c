@@ -2167,6 +2167,18 @@ smoke_tick(
 			        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
 			g_print("gui-smoke: connection %s\n", lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));
 			/* signed in: the page for "no room open" must not ask to sign in */
+			/* the first sync was limited: the rows above its batch came by
+			 * back-pagination, because the batch did not fill the view */
+			if (self->chat->timeline != NULL)
+			{
+				GListModel *rows = G_LIST_MODEL(self->chat->timeline);
+				g_autoptr(LatticeTimelineItem) oldest = g_list_model_get_n_items(rows) > 0
+				                                        ? g_list_model_get_item(rows, 0) : NULL;
+
+				g_print("gui-smoke: history: %u rows, oldest \"%s\"\n", g_list_model_get_n_items(rows),
+				        oldest != NULL && lattice_timeline_item_get_body(oldest) != NULL
+				        ? lattice_timeline_item_get_body(oldest) : "");
+			}
 			g_print("gui-smoke: welcome offers sign-in: %s\n",
 			        self->chat->welcome_actions != NULL && gtk_widget_get_visible(self->chat->welcome_actions)
 			        ? "yes" : "no");

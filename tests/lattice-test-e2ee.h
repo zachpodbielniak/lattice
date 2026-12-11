@@ -77,6 +77,7 @@ struct _E2Server
 	guint       logins;
 	guint       uia_rounds;
 	gboolean    hold_to_device;
+	guint       timeline_limit; /* sync sends at most this many events of a room (0: all), limited */
 };
 
 /* ── JSON helpers ────────────────────────────────────────────────────── */
@@ -953,6 +954,69 @@ h_rooms_put(
 	e2_kick(server);
 }
 
+/*
+ * e2_messages:
+ *
+ * GET /rooms/{room}/messages?dir=b&from=b<index>&limit=n: the events
+ * before <index>, newest first, and "end" for the page before them
+ * (none at the start of the room).  Only backwards, only the tokens the
+ * limited sync above hands out.
+ */
+static void
+e2_messages(
+	E2Server          *server,
+	SoupServerMessage *msg,
+	const MockRequest *request,
+	const gchar       *room_id
+){
+	g_autoptr(GHashTable) query = NULL;
+	g_autoptr(JsonObject) reply = NULL;
+	JsonArray *events;
+	JsonArray *chunk;
+	const gchar *from;
+	const gchar *limit_str;
+	guint64 index;
+	guint64 limit;
+	guint start;
+	guint i;
+
+	query = request->query != NULL ? soup_form_decode(request->query) : NULL;
+	from = query != NULL ? g_hash_table_lookup(query, "from") : NULL;
+	limit_str = query != NULL ? g_hash_table_lookup(query, "limit") : NULL;
+	if (query == NULL || g_strcmp0(g_hash_table_lookup(query, "dir"), "b") != 0 || from == NULL ||
+	    from[0] != 'b' || !g_ascii_string_to_unsigned(from + 1, 10, 0, G_MAXUINT, &index, NULL))
+	{
+		th_respond(msg, 400, "{\"errcode\":\"M_INVALID_PARAM\",\"error\":\"bad pagination\"}");
+		return;
+	}
+	if (limit_str == NULL || !g_ascii_string_to_unsigned(limit_str, 10, 1, 1000, &limit, NULL))
+		limit = 10;
+	events = e2_array(e2_child(server->rooms, room_id), "events");
+	index = MIN(index, (guint64)json_array_get_length(events));
+	start = (guint)(index > limit ? index - limit : 0);
+	reply = json_object_new();
+	chunk = json_array_new();
+	for (i = (guint)index; i > start; i--)
+	{
+		JsonObject *event = e2_copy(json_array_get_object_element(events, i - 1));
+
+		if (json_object_has_member(event, "x-txn"))
+			json_object_remove_member(event, "x-txn");
+		if (json_object_has_member(event, "x-device"))
+			json_object_remove_member(event, "x-device");
+		json_array_add_object_element(chunk, event);
+	}
+	json_object_set_string_member(reply, "start", from);
+	if (start > 0)
+	{
+		g_autofree gchar *end = g_strdup_printf("b%u", start);
+
+		json_object_set_string_member(reply, "end", end);
+	}
+	json_object_set_array_member(reply, "chunk", chunk);
+	e2_reply(msg, 200, reply);
+}
+
 static void
 h_rooms_get(
 	MockHomeserver    *mock,
@@ -969,6 +1033,12 @@ h_rooms_get(
 
 	server = user_data;
 	parts = g_strsplit(request->path, "/", -1);
+	if (g_strv_length(parts) >= 7 && g_strcmp0(parts[6], "messages") == 0 &&
+	    json_object_has_member(server->rooms, parts[5]))
+	{
+		e2_messages(server, msg, request, parts[5]);
+		return;
+	}
 	if (g_strv_length(parts) < 7 || g_strcmp0(parts[6], "members") != 0 ||
 	    !json_object_has_member(server->rooms, parts[5]))
 	{
@@ -1239,10 +1309,12 @@ e2_build(
 		JsonArray *events = e2_array(room, "events");
 		g_autofree gchar *cursor_key = g_strconcat(pair, "|", (const gchar *)l->data, NULL);
 		JsonArray *out;
+		JsonArray *state_out;
 		JsonObject *entry;
 		JsonObject *timeline;
 		gboolean member;
 		gint64 from;
+		guint start;
 		guint i;
 
 		member = FALSE;
@@ -1255,8 +1327,20 @@ e2_build(
 		                                                                                         cursor_key) : 0;
 		if ((guint)from >= json_array_get_length(events))
 			continue;
+		/* more than the limit: a limited batch of the newest, the state of
+		 * what it skips, and a token for /messages ("b<index>") */
+		start = (guint)from;
+		state_out = NULL;
+		if (server->timeline_limit > 0 && json_array_get_length(events) - start > server->timeline_limit)
+		{
+			start = json_array_get_length(events) - server->timeline_limit;
+			state_out = json_array_new();
+			for (i = (guint)from; i < start; i++)
+				if (json_object_has_member(json_array_get_object_element(events, i), "state_key"))
+					json_array_add_object_element(state_out, e2_copy(json_array_get_object_element(events, i)));
+		}
 		out = json_array_new();
-		for (i = (guint)from; i < json_array_get_length(events); i++)
+		for (i = start; i < json_array_get_length(events); i++)
 		{
 			JsonObject *event = e2_copy(json_array_get_object_element(events, i));
 
@@ -1275,7 +1359,16 @@ e2_build(
 		entry = json_object_new();
 		timeline = json_object_new();
 		json_object_set_array_member(timeline, "events", out);
-		json_object_set_boolean_member(timeline, "limited", FALSE);
+		json_object_set_boolean_member(timeline, "limited", state_out != NULL);
+		if (state_out != NULL)
+		{
+			g_autofree gchar *batch = g_strdup_printf("b%u", start);
+			JsonObject *state = json_object_new();
+
+			json_object_set_string_member(timeline, "prev_batch", batch);
+			json_object_set_array_member(state, "events", state_out);
+			json_object_set_object_member(entry, "state", state);
+		}
 		json_object_set_object_member(entry, "timeline", timeline);
 		json_object_set_object_member(join, l->data, entry);
 		any = TRUE;

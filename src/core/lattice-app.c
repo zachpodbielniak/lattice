@@ -2072,7 +2072,7 @@ on_older_loaded(
 
 	(void)user_data;
 	if (!lattice_account_load_older_finish(LATTICE_ACCOUNT(source), result, &error))
-		g_debug("older history not loaded: %s", error->message);
+		g_warning("older history not loaded: %s", error->message);
 }
 
 /**
@@ -2094,6 +2094,91 @@ lattice_app_load_older(
 	account = lattice_app_get_active_account(self);
 	if (account != NULL && lattice_account_can_load_older(account, room_id))
 		lattice_account_load_older_async(account, room_id, 0, NULL, on_older_loaded, NULL);
+}
+
+/* The account's page finished: the app's task reports it. */
+static void
+on_older_loaded_task(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	GError *error = NULL;
+
+	if (!lattice_account_load_older_finish(LATTICE_ACCOUNT(source), result, &error))
+	{
+		g_warning("older history not loaded: %s", error->message);
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+/**
+ * lattice_app_load_older_async:
+ * @self: a #LatticeApp
+ * @room_id: a room of the active account
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): completed with lattice_app_load_older_finish()
+ * @user_data: data for @callback
+ *
+ * Back-pagination with a completion: one page of older events (the store
+ * first, then the homeserver) appears at the start of the room's
+ * timeline, then @callback runs.  A frontend whose transcript does not
+ * fill its view calls it again from @callback until it does, or until
+ * lattice_app_can_load_older() is %FALSE; a page may add no visible
+ * message (reactions, edits), so it bounds how many such pages it asks for.
+ *
+ * Example: |[<!-- language="C" -->
+ * lattice_app_load_older_async(app, room_id, cancellable, on_page, view);
+ * ]|
+ *
+ * When no account is signed in, or nothing older can be loaded right now
+ * (none exists, or a page is already loading), it completes at once with
+ * %TRUE and changes nothing.
+ */
+void
+lattice_app_load_older_async(
+	LatticeApp          *self,
+	const gchar         *room_id,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	LatticeAccount *account;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(room_id != NULL);
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_load_older_async);
+	account = lattice_app_get_active_account(self);
+	if (account == NULL || !lattice_account_can_load_older(account, room_id))
+	{
+		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	lattice_account_load_older_async(account, room_id, 0, cancellable, on_older_loaded_task,
+	                                 g_steal_pointer(&task));
+}
+
+/**
+ * lattice_app_load_older_finish:
+ * @self: a #LatticeApp
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the page loaded (or there was nothing to load)
+ */
+gboolean
+lattice_app_load_older_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 /* ── end-to-end encryption and media ─────────────────────────────────── */

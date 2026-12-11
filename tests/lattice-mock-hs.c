@@ -18,6 +18,12 @@
 #include <glib-unix.h>
 #include <stdio.h>
 
+/* Messages seeded before the lobby's newest, and the sync batch size:
+ * a limited first sync shows MOCK_SYNC_LIMIT events, the rest comes
+ * from /messages when the frontend asks for older history. */
+#define MOCK_HISTORY    (40)
+#define MOCK_SYNC_LIMIT (5)
+
 static gboolean
 on_signal(
 	gpointer user_data
@@ -61,6 +67,7 @@ main(
 	E2Server *server;
 	g_autoptr(GMainLoop) loop = NULL;
 	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+	guint i;
 
 	server = e2_server_new();
 	e2_create_room(server, "!lobby:mock.test", both);
@@ -69,8 +76,18 @@ main(
 	          "{\"topic\":\"A scripted room on a mock homeserver\"}");
 	add_event(server, "!lobby:mock.test", "m.room.message", NULL, TH_BOB,
 	          "{\"msgtype\":\"m.text\",\"body\":\"Welcome! This room lives on 127.0.0.1.\"}");
+	/* the first sync is limited, as after a night offline: the rest is history */
+	server->timeline_limit = MOCK_SYNC_LIMIT;
 	e2_create_room(server, "!design:mock.test", both);
 	add_event(server, "!design:mock.test", "m.room.name", "", TH_ALICE, "{\"name\":\"Design review\"}");
+	/* the room the frontend opens first: history older than the first
+	 * sync's batch, which only /messages has */
+	for (i = 1; i <= MOCK_HISTORY; i++)
+	{
+		g_autofree gchar *content = g_strdup_printf("{\"msgtype\":\"m.text\",\"body\":\"Earlier message %u\"}", i);
+
+		add_event(server, "!design:mock.test", "m.room.message", NULL, TH_BOB, content);
+	}
 	printf("url %s\n", th_url(server->th));
 	fflush(stdout);
 

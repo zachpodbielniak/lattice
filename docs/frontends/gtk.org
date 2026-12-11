@@ -145,7 +145,13 @@ A room created or joined is opened once it reaches the room list.
 
 =AdwWindowTitle= with the room's name and topic (or alias), replaced by "Alice is typing…" (=lattice_app_get_typing_label()=, with =ui.show_typing=) while someone types (the same line also fades in just above the composer, where the eye is while writing); the room's shield for encrypted rooms (green: every session verified, amber: some are not, red: an identity changed); the call buttons (see Calls); a gear button for the room settings; and, rightmost, the "Room info" button (=dialog-information-symbolic=) that shows or hides the room info pane (see Room info).
 
-Opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook and the read marker); new messages arriving while the room is visible at the bottom of the focused window call =lattice_app_mark_read()=. Scrolling to the top by hand calls =lattice_app_load_older()= (back-pagination; older rows appear at the start).
+Opening a room calls =lattice_app_open_room()= (the =room_opened= plugin hook and the read marker); new messages arriving while the room is visible at the bottom of the focused window call =lattice_app_mark_read()=. Older history comes by back-pagination (=lattice_app_load_older_async()=; older rows appear at the start, from the store first, then the homeserver), in three cases:
+
+- *The rows do not fill the view.* A room whose loaded messages are shorter than the window has no scrollbar, so it could never be scrolled up. After a night offline the first sync is =limited= (a gap): the timeline starts over from that batch, and a quiet room would show only today. The chat loads one page after another until the rows fill the view, nothing older exists, or 10 pages in a row added no visible row (reactions, edits and other hidden events). It runs when the room opens and whenever the layout changes.
+- *The reader scrolls near the top.* A wheel, touchpad, scrollbar or key move that brings the view to the top quarter asks for the next page.
+- *The reader scrolls up while already at the top.* The position cannot change there, so the scroll itself asks for the next page.
+
+A page still loading when the room closes is cancelled. A failed page is logged as a warning (=older history not loaded: …=), filling stops, and scrolling up tries again. A thread chat loads its thread's history (=lattice_app_load_older_thread()=).
 
 ** Transcript (=LatticeTimelineModel=)
 

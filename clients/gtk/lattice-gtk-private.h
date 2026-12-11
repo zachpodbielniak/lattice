@@ -247,6 +247,11 @@ struct _LatticeGtkChat
 	gulong                     edit_notify_id;
 	gint64                     user_scroll_until; /* monotonic us */
 	gboolean                   programmatic;
+	/* older history (back-pagination) this chat asked for */
+	GCancellable              *older_cancel;    /* the open room's; cancelled when it closes */
+	gboolean                   older_loading;
+	guint                      older_before;    /* items before the running page */
+	guint                      older_empty;     /* pages in a row that added no row */
 
 	/* how rows are drawn, read from the config when a room opens */
 	gboolean                   compact;

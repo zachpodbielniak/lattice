@@ -14,6 +14,9 @@
 # list, saves <build dir>/gui-smoke.png and exits.  Fails unless it
 # printed "gui-smoke: signed in", the welcome page no longer offers to
 # sign in ("gui-smoke: welcome offers sign-in: no"), and the PNG exists.
+# The mock's first sync of the room that opens is limited (5 of its 45
+# events, as after a night offline); the run fails unless the frontend
+# loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
 # Then the call view: the offline demo (no network, no devices) joins its
 # call with video (LATTICE_SCREENSHOT_CALL=video) and saves
@@ -110,6 +113,15 @@ main () {
 	then
 		grep '^gui-smoke: welcome' "${log}" >&2
 		echo 'gui-smoke: signed in, but the welcome page still asks to sign in' >&2
+		exit 1
+	fi
+	# the first sync was limited (5 of 45 events): the room's history
+	# above it must have come back by itself, since 5 rows do not fill
+	# the view and a view with no scrollbar cannot be scrolled up
+	if ! grep -Eq '^gui-smoke: history: ([4-9][0-9]|[1-9][0-9]{2,}) rows' "${log}"
+	then
+		grep '^gui-smoke: history' "${log}" >&2
+		echo 'gui-smoke: a room whose first batch does not fill the view did not load its older history' >&2
 		exit 1
 	fi
 	if [[ ! -s "${out}" ]]
