@@ -2467,10 +2467,7 @@ mark_room_encrypted(
  * A summary starts in an unencrypted room (summaries allowed in
  * unencrypted rooms only, the default), and the room turns encrypted
  * while its messages are still being gathered, before anything is sent.
- * It should be refused when it is about to be sent.  lattice_ai_run_async()
- * decides the room's kind once, at the gate, and never looks again: the
- * request goes to the unencrypted section's model.  That is pinned here,
- * and the test is marked incomplete until a re-check at send time exists.
+ * The kind is judged again just before sending: refused, nothing sent.
  */
 static void
 test_room_encrypted_mid_request(
@@ -2478,11 +2475,8 @@ test_room_encrypted_mid_request(
 	gconstpointer  data
 ){
 	g_autoptr(LatticeAiRequest) request = lattice_ai_request_new(LATTICE_AI_FEATURE_SUMMARIZE);
-	g_autoptr(LatticeAiResult) result = NULL;
 	g_autofree gchar *event_id = first_event(f, DEMO_RELEASES);
-	g_autofree gchar *why = NULL;
 	Wait w = { FALSE, NULL, NULL };
-	gboolean gate_sees_it;
 
 	set_string(f, "ai.unencrypted.model", "plain-model");
 	set_string(f, "ai.encrypted.model", "secret-model");
@@ -2496,28 +2490,13 @@ test_room_encrypted_mid_request(
 	g_assert_false(w.done);
 	g_assert_cmpuint(f->fake->calls->len, ==, 0);
 	mark_room_encrypted(f, DEMO_RELEASES);
-	gate_sees_it = !lattice_ai_feature_allowed_in_room(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, DEMO_RELEASES);
+	/* the gate sees the new kind at once */
+	g_assert_false(lattice_ai_feature_allowed_in_room(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, DEMO_RELEASES));
 	spin_until_done(&w);
-	result = w.result;
-
-	if (result == NULL)
-	{
-		/* refused before sending: the protection this test asks for */
-		g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
-		g_clear_error(&w.error);
-		g_assert_cmpuint(f->fake->calls->len, ==, 0);
-		return;
-	}
-	/* sent, under the kind the gate saw at the start: the unencrypted section */
-	g_assert_no_error(w.error);
-	g_assert_cmpuint(f->fake->calls->len, ==, 1);
-	g_assert_cmpstr(lattice_ai_call_get_model(last_call(f->fake)), ==, "plain-model");
-	g_assert_cmpstr(lattice_ai_result_get_model(result), ==, "plain-model");
-	why = g_strdup_printf("no re-check at send time: a room that turns encrypted while a request gathers "
-	                      "its messages is still sent under the unencrypted section%s",
-	                      gate_sees_it ? "" : " (and the offline demo's LatticeRoom does not follow the "
-	                                          "room list's flags, so even the gate still says unencrypted)");
-	g_test_incomplete(why);
+	g_assert_null(w.result);
+	g_assert_error(w.error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&w.error);
+	g_assert_cmpuint(f->fake->calls->len, ==, 0);
 }
 
 /* a run that also records in which order it finished */

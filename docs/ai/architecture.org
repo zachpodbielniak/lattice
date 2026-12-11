@@ -58,7 +58,7 @@ A =LatticeAiCall= carries the destination (provider, model, effort, server, key)
 3. the feature's switch for the room's kind (else =DENIED=); a request's own "encrypted" can only make it stricter, and an unknown room is encrypted;
 4. the destination agreed to (else =NEEDS_CONFIRMATION=; =lattice_ai_get_pending_confirmation()= says what to ask).
 
-The room's kind is read once, here, and not again before the call is sent: a room that turns encrypted while its messages are being gathered still goes to the unencrypted section's model. This is a known gap, pinned by =/ai/gate/room-encrypted-mid-request= (marked incomplete until there is a re-check at send time).
+The room's kind (the room's own flag or the room list's, whichever says encrypted) is read here, and again just before the call is sent: a room that turned encrypted while its messages were being gathered is refused with =LATTICE_ERROR_DENIED= and nothing is sent; asking again applies the encrypted rules (=/ai/gate/room-encrypted-mid-request=). Encryption never turns off in Matrix, so the second look can only be stricter. A catch-up sorts its rooms by kind while gathering.
 
 Locality is decided twice and both must agree: the policy reads the URL and the model name (=lattice_ai_profile_is_local()=), the backend asks ai-glib (=ai_provider_is_local()=).
 

@@ -841,6 +841,13 @@ room_is_encrypted(
 	room = lattice_app_get_room(self->app, room_id);
 	if (room == NULL)
 		return fallback;
+	/* the room, or the room list, saying encrypted is enough: encryption only ever turns on */
+	{
+		LatticeRoomListItem *item = lattice_room_list_model_lookup(lattice_app_get_rooms(self->app), room_id);
+
+		if (item != NULL && (lattice_room_list_item_get_flags(item) & LATTICE_ROOM_FLAGS_ENCRYPTED) != 0)
+			return TRUE;
+	}
 	return lattice_room_get_encrypted(room) || fallback;
 }
 
@@ -2595,6 +2602,16 @@ ask_backend(
 		                                   "this lattice was built without AI (make AI=1)"));
 		return;
 	}
+	/* the room may have turned encrypted while its messages were gathered:
+	 * judged again before anything leaves, and refused rather than sent
+	 * under the unencrypted rules (encryption never turns off again) */
+	if (run->request->room_id != NULL && !run->encrypted && request_encrypted(run->ai, run->request))
+	{
+		run_fail(task, g_error_new_literal(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                                   "the room became encrypted while this was being prepared; nothing was "
+		                                   "sent (ask again for the encrypted rules)"));
+		return;
+	}
 	if (!lattice_ai_backend_can_use(backend, run->call, &error))
 	{
 		run_fail(task, g_steal_pointer(&error));
@@ -2724,7 +2741,7 @@ on_answer(
 	GTask *task = data;
 	Run *run = task_run(task);
 	g_autoptr(GError) error = NULL;
-	g_autofree gchar *raw = lattice_ai_backend_chat_finish(LATTICE_AI_BACKEND(source), result, &error);
+	g_autofree gchar *raw = lattice_ai_backend_chat_stream_finish(LATTICE_AI_BACKEND(source), result, &error);
 	g_autofree gchar *text = NULL;
 	LatticeAiResult *out;
 

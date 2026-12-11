@@ -19,7 +19,7 @@ make AI=1 tests
 
 * The ai-glib submodule
 
-AI goes through [[https://git.podbielniak.com/zachpodbielniak/ai-glib][ai-glib]], vendored at =deps/ai-glib= and pinned to a release tag (v0.19.1 at 0.38.0).
+AI goes through [[https://git.podbielniak.com/zachpodbielniak/ai-glib][ai-glib]], vendored at =deps/ai-glib= and pinned to a release tag (v0.21.0 at 0.40.0).
 
 #+begin_src bash
 git submodule update --init --recursive deps/ai-glib

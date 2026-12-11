@@ -794,7 +794,7 @@ tui-smoke: $(BIN_TARGET)
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'M-x' --text 'ai-catch-up' --keys 'Enter' \
 		--expect 'What did I miss' --expect 'Echo backend: this is where' --expect 'y copy' --expect '(local)' \
 		--keys 'Escape Escape S /' --text 'ai.unencrypted.provider' --keys 'Enter Enter' \
-		--expect 'Choose ai.unencrypted.provider' --expect 'claude-code' --text 'gem' --expect 'gemini' \
+		--expect 'Choose ai.unencrypted.provider' --expect 'claude-code' --expect 'opencode' --expect 'grok-build' --text 'gem' --expect 'gemini' \
 		--keys 'Escape /' --text 'ai.unencrypted.model' --keys 'Enter Enter' \
 		--expect 'Choose ai.unencrypted.model' --expect "Default (the provider's)" --keys 'Escape Escape' \
 		$(SMOKE_TMP)-ai/capture.txt -- \

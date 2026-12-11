@@ -560,6 +560,7 @@ backend_iface_init(
 	iface->is_local = backend_is_local;
 	iface->can_use = backend_can_use;
 	iface->offers = backend_offers;
+	iface->chat_stream_finish = backend_chat_finish;
 	iface->decide_async = backend_decide_async;
 	iface->decide_finish = backend_decide_finish;
 	iface->chat_stream_async = backend_chat_stream_async;

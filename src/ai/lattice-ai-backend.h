@@ -164,11 +164,13 @@ G_DECLARE_INTERFACE(LatticeAiBackend, lattice_ai_backend, LATTICE, AI_BACKEND, G
  *   answers with the probability of yes
  * @decide_finish: finishes @decide_async
  * @chat_stream_async: as @chat_async, calling @delta with each piece of
- *   the answer as it arrives; finished with @chat_finish.  Optional: a
+ *   the answer as it arrives; finished with @chat_stream_finish.  Optional: a
  *   backend without it answers in one piece
  * @offers: whether settings should offer the provider named at all (a CLI
  *   agent the backend cannot run with every tool off is not).  Optional:
  *   without it every provider is offered
+ * @chat_stream_finish: finishes @chat_stream_async.  Optional: without it
+ *   @chat_finish finishes a streamed answer too
  *
  * What #LatticeAi asks a model through.  A build with AI=1 has one made
  * on ai-glib (the default); tests and embedders can give their own with
@@ -220,9 +222,12 @@ struct _LatticeAiBackendInterface
 
 	gboolean  (*offers)            (LatticeAiBackend    *self,
 	                                const gchar         *provider);
+	gchar *   (*chat_stream_finish)(LatticeAiBackend    *self,
+	                                GAsyncResult        *result,
+	                                GError             **error);
 
 	/*< private >*/
-	gpointer padding[6];
+	gpointer padding[5];
 };
 
 void
@@ -247,6 +252,13 @@ lattice_ai_backend_chat_stream_async(
 
 gchar *
 lattice_ai_backend_chat_finish(
+	LatticeAiBackend  *self,
+	GAsyncResult      *result,
+	GError           **error
+);
+
+gchar *
+lattice_ai_backend_chat_stream_finish(
 	LatticeAiBackend  *self,
 	GAsyncResult      *result,
 	GError           **error

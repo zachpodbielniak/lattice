@@ -403,7 +403,7 @@ lattice_ai_backend_chat_async(
  * lattice_ai_backend_chat_async(), with the answer handed over piece by
  * piece as the model writes it.  @delta and @delta_data must stay valid
  * until @callback runs.  A backend that cannot stream answers in one
- * piece (no @delta calls); finish with lattice_ai_backend_chat_finish().
+ * piece (no @delta calls); finish with lattice_ai_backend_chat_stream_finish().
  */
 void
 lattice_ai_backend_chat_stream_async(
@@ -426,6 +426,32 @@ lattice_ai_backend_chat_stream_async(
 		return;
 	}
 	iface->chat_stream_async(self, call, delta, delta_data, cancellable, callback, user_data);
+}
+
+/**
+ * lattice_ai_backend_chat_stream_finish:
+ * @self: a #LatticeAiBackend
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Finishes lattice_ai_backend_chat_stream_async().
+ *
+ * Returns: (transfer full): the whole answer, or %NULL with @error set
+ */
+gchar *
+lattice_ai_backend_chat_stream_finish(
+	LatticeAiBackend  *self,
+	GAsyncResult      *result,
+	GError           **error
+){
+	LatticeAiBackendInterface *iface;
+
+	g_return_val_if_fail(LATTICE_IS_AI_BACKEND(self), NULL);
+	iface = LATTICE_AI_BACKEND_GET_IFACE(self);
+	/* a backend that streams and finishes the same way, or answered in one piece */
+	if (iface->chat_stream_finish != NULL && iface->chat_stream_async != NULL)
+		return iface->chat_stream_finish(self, result, error);
+	return lattice_ai_backend_chat_finish(self, result, error);
 }
 
 /**
