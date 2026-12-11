@@ -117,7 +117,12 @@ on_folder_menu_activate(
 
 	if (popover != NULL)
 		gtk_popover_popdown(GTK_POPOVER(popover));
-	if (line != NULL && self->commands != NULL)
+	if (self->commands == NULL)
+		return;
+	/* Open goes straight to the folder (its id may read as a /folder verb) */
+	if (g_object_get_data(G_OBJECT(button), "lattice-folder-open") != NULL)
+		lattice_commands_open_smart_folder(self->commands, g_object_get_data(G_OBJECT(button), "lattice-folder-open"));
+	else if (line != NULL)
 		lattice_commands_run(self->commands, line);
 }
 
@@ -140,9 +145,9 @@ folder_menu_fill(
 		const gchar *command;
 	} items[] = {
 		{ "Open", "smart-folder" },
-		{ "Watchâ¦", "smart-folder-watch" },
-		{ "Editâ¦", "smart-folder-edit" },
-		{ "Deleteâ¦", "smart-folder-delete" },
+		{ "Watch\xe2\x80\xa6", "smart-folder-watch" },
+		{ "Edit\xe2\x80\xa6", "smart-folder-edit" },
+		{ "Delete\xe2\x80\xa6", "smart-folder-delete" },
 	};
 	guint i;
 
@@ -153,8 +158,11 @@ folder_menu_fill(
 		gtk_widget_add_css_class(button, "flat");
 		if (GTK_IS_LABEL(gtk_button_get_child(GTK_BUTTON(button))))
 			gtk_label_set_xalign(GTK_LABEL(gtk_button_get_child(GTK_BUTTON(button))), 0.0f);
-		g_object_set_data_full(G_OBJECT(button), "lattice-command", g_strconcat(items[i].command, " ", id, NULL),
-		                       g_free);
+		if (strcmp(items[i].command, "smart-folder") == 0)
+			g_object_set_data_full(G_OBJECT(button), "lattice-folder-open", g_strdup(id), g_free);
+		else
+			g_object_set_data_full(G_OBJECT(button), "lattice-command", g_strconcat(items[i].command, " ", id, NULL),
+			                       g_free);
 		g_signal_connect(button, "clicked", G_CALLBACK(on_folder_menu_activate), self);
 		gtk_box_append(GTK_BOX(box), button);
 	}

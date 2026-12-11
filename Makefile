@@ -870,11 +870,14 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'C-c' --keys 'C-f' --expect 'Smart folder name:' --text 'Photos' --keys 'Enter' \
 		--expect 'Smart folder “Photos” added' --keys 'Escape' --expect 'Smart folders' \
 		--keys 'C-c' --keys 'F' --expect 'Smart folder:' --text 'Photos' --keys 'Enter' \
-		--expect 'ridge-at-dusk.png' --expect 'timeline-redesign.png' \
+		--expect 'timeline-redesign.png' \
 		$(SMOKE_TMP)/folders.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
+	@awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF 'attachments | filter kind == "image"' \
+		&& awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF '2 rows' \
+		|| { echo "tui-smoke: the smart folder did not open in the query pane with its query and rows" >&2; exit 1; }
 	# an incoming verification request opens its prompt at once (keys are
 	# ignored for half a second, so F12 then a lands on the second key)
 	tools/lattice-tui-capture.sh --size 120x36 --expect 'wants to verify you' \

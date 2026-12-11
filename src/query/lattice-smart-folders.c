@@ -547,6 +547,8 @@ lattice_smart_folders_init(
 	self->cancellable = g_cancellable_new();
 	self->interval = LATTICE_SMART_FOLDER_WATCH_INTERVAL;
 	self->attached_at = g_get_real_time();
+	/* in memory (the demo, no account): nothing to read */
+	self->seen_loaded = TRUE;
 }
 
 /* ── the list ────────────────────────────────────────────────────────── */
@@ -1091,6 +1093,7 @@ lattice_smart_folders_load_json(
 	JsonNode *node;
 	JsonNode *list;
 	JsonNode *version;
+	gboolean added_seen = FALSE;
 	guint n;
 	guint i;
 
@@ -1165,6 +1168,15 @@ lattice_smart_folders_load_json(
 		}
 		else if (g_hash_table_contains(self->seen, folder->id))
 			folder->seen = *(gint64 *)g_hash_table_lookup(self->seen, folder->id);
+		else if (self->seen_loaded)
+		{
+			/* new to this device (made on another one): nothing new in it yet */
+			gint64 *time = g_new(gint64, 1);
+
+			folder->seen = *time = g_get_real_time();
+			g_hash_table_replace(self->seen, g_strdup(folder->id), time);
+			added_seen = TRUE;
+		}
 		if (folder->watch && folder->checked == 0)
 			folder->checked = self->attached_at;
 		g_ptr_array_add(kept, folder);
@@ -1175,6 +1187,8 @@ lattice_smart_folders_load_json(
 	self->quiet--;
 	self->dirty = FALSE;
 	emit_changed(self);
+	if (added_seen)
+		save_seen(self);
 	/* what changed is counted again */
 	for (i = 0; i < kept->len; i++)
 		enqueue(self, ((LatticeSmartFolder *)g_ptr_array_index(kept, i))->id, FALSE);
@@ -1365,6 +1379,44 @@ seen_in_thread(
 	g_task_return_pointer(task, value, g_free);
 }
 
+/*
+ * fill_missing_seen:
+ *
+ * Folders this device has no seen time for (new here, or the store had
+ * none) start with nothing new: seen now (attached_at for those that came
+ * with the account), kept; then every folder is counted.
+ */
+static void
+fill_missing_seen(
+	LatticeSmartFolders *self,
+	gint64               when
+){
+	gboolean missing = FALSE;
+	guint n = g_list_model_get_n_items(G_LIST_MODEL(self->folders));
+	guint i;
+
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeSmartFolder) folder = g_list_model_get_item(G_LIST_MODEL(self->folders), i);
+		gint64 *time = g_hash_table_lookup(self->seen, folder->id);
+
+		if (time != NULL)
+			folder->seen = *time;
+		else
+		{
+			if (folder->seen == 0)
+				folder->seen = when;
+			time = g_new(gint64, 1);
+			*time = folder->seen;
+			g_hash_table_replace(self->seen, g_strdup(folder->id), time);
+			missing = TRUE;
+		}
+		enqueue(self, folder->id, FALSE);
+	}
+	if (missing)
+		save_seen(self);
+}
+
 static void
 on_seen_read(
 	GObject      *source,
@@ -1375,9 +1427,6 @@ on_seen_read(
 	SeenJob *job = g_task_get_task_data(G_TASK(result));
 	g_autofree gchar *json = g_task_propagate_pointer(G_TASK(result), NULL);
 	g_autoptr(JsonNode) root = NULL;
-	gboolean missing = FALSE;
-	guint n;
-	guint i;
 
 	(void)user_data;
 	if (job->generation != self->generation)
@@ -1404,27 +1453,7 @@ on_seen_read(
 		}
 	}
 	/* folders this device has not opened yet start with nothing new */
-	n = g_list_model_get_n_items(G_LIST_MODEL(self->folders));
-	for (i = 0; i < n; i++)
-	{
-		g_autoptr(LatticeSmartFolder) folder = g_list_model_get_item(G_LIST_MODEL(self->folders), i);
-		gint64 *time = g_hash_table_lookup(self->seen, folder->id);
-
-		if (time != NULL)
-			folder->seen = *time;
-		else
-		{
-			if (folder->seen == 0)
-				folder->seen = self->attached_at;
-			time = g_new(gint64, 1);
-			*time = folder->seen;
-			g_hash_table_replace(self->seen, g_strdup(folder->id), time);
-			missing = TRUE;
-		}
-		enqueue(self, folder->id, FALSE);
-	}
-	if (missing)
-		save_seen(self);
+	fill_missing_seen(self, self->attached_at);
 }
 
 static void
@@ -1438,6 +1467,7 @@ load_seen(
 	if (store == NULL)
 	{
 		self->seen_loaded = TRUE;
+		fill_missing_seen(self, self->attached_at);
 		return;
 	}
 	job = g_new0(SeenJob, 1);

@@ -124,9 +124,10 @@ lattice_tui_query_open(
 		self->query = lattice_query_pane_new(lattice_app_get_query_engine(self->app));
 		self->query_changed_id = g_signal_connect(self->query, "changed", G_CALLBACK(on_pane_changed), self);
 	}
+	/* the overlay first: opening one empties the editor */
+	lattice_tui_overlay_open(self, TUI_OVERLAY_QUERY);
 	g_string_assign(self->ov_edit, query != NULL ? query : "");
 	lattice_query_pane_set_text(self->query, self->ov_edit->str);
-	lattice_tui_overlay_open(self, TUI_OVERLAY_QUERY);
 	if (self->ov_edit->len > 0)
 	{
 		g_free(self->query_ran);
