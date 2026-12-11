@@ -50,7 +50,19 @@ typedef struct
 	gboolean           pending;    /* a scroll position waits for the new size */
 	gdouble            pending_h;
 	gdouble            pending_v;
+	gchar             *mxc;        /* the image, for Copy image before the original is in */
+	LatticeTimelineItem *item;     /* ref: Save as */
+	GtkWidget         *menu;       /* the right-click popover, or NULL */
 } Viewer;
+
+static void
+viewer_free(
+	Viewer *v
+){
+	g_free(v->mxc);
+	g_clear_object(&v->item);
+	g_free(v);
+}
 
 /* The image's own size, or FALSE before it arrived. */
 static gboolean
@@ -372,7 +384,112 @@ on_click(
 		fit(v);
 }
 
-/* + - 0 1, as in image viewers. */
+/* ── the right-click menu: Copy image, Save as ─────────────────────────── */
+
+/* the original once it is shown, else fetched for the clipboard */
+static void
+copy_shown(
+	Viewer *v
+){
+	GdkPaintable *paintable = gtk_picture_get_paintable(GTK_PICTURE(v->picture));
+
+	if (GDK_IS_TEXTURE(paintable))
+		lattice_gtk_media_copy_texture(v->backend, GDK_TEXTURE(paintable));
+	else
+		lattice_gtk_media_copy_image(v->backend, v->mxc);
+}
+
+static void
+on_menu_copy(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Viewer *v = user_data;
+
+	(void)button;
+	gtk_popover_popdown(GTK_POPOVER(v->menu));
+	copy_shown(v);
+}
+
+static void
+on_menu_save(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Viewer *v = user_data;
+
+	(void)button;
+	gtk_popover_popdown(GTK_POPOVER(v->menu));
+	if (v->item != NULL)
+		lattice_gtk_media_save(v->backend, v->item);
+}
+
+static GtkWidget *
+menu_button(
+	const gchar *label,
+	const gchar *icon,
+	GCallback    callback,
+	Viewer      *v
+){
+	GtkWidget *button = gtk_button_new();
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+
+	gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(icon));
+	gtk_box_append(GTK_BOX(box), gtk_label_new(label));
+	gtk_button_set_child(GTK_BUTTON(button), box);
+	gtk_widget_add_css_class(button, "flat");
+	g_signal_connect(button, "clicked", callback, v);
+	return button;
+}
+
+/* A right click (or a long press): the menu, at the pointer. */
+static void
+on_secondary_click(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	Viewer *v = user_data;
+	GdkRectangle at = { (gint)x, (gint)y, 1, 1 };
+
+	(void)gesture;
+	(void)n_press;
+	if (v->menu == NULL)
+	{
+		GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+
+		gtk_box_append(GTK_BOX(box), menu_button("Copy image", "edit-copy-symbolic", G_CALLBACK(on_menu_copy), v));
+		gtk_box_append(GTK_BOX(box), menu_button("Save as\xe2\x80\xa6", "folder-download-symbolic",
+		                                         G_CALLBACK(on_menu_save), v));
+		v->menu = gtk_popover_new();
+		gtk_popover_set_has_arrow(GTK_POPOVER(v->menu), FALSE);
+		gtk_popover_set_child(GTK_POPOVER(v->menu), box);
+		gtk_widget_set_parent(v->menu, v->scroller);
+		gtk_widget_set_halign(v->menu, GTK_ALIGN_START);
+	}
+	gtk_popover_set_pointing_to(GTK_POPOVER(v->menu), &at);
+	gtk_popover_popup(GTK_POPOVER(v->menu));
+}
+
+/* the popover is parented to the scroller: unparented before it goes */
+static void
+on_scroller_destroy(
+	GtkWidget *widget,
+	gpointer   user_data
+){
+	Viewer *v = user_data;
+
+	(void)widget;
+	if (v->menu != NULL)
+	{
+		gtk_widget_unparent(v->menu);
+		v->menu = NULL;
+	}
+}
+
+/* + - 0 1, and Ctrl+C (copy the image), as in image viewers. */
 static gboolean
 on_key(
 	GtkEventControllerKey *controller,
@@ -387,6 +504,11 @@ on_key(
 	(void)keycode;
 	if ((state & (GDK_ALT_MASK | GDK_SUPER_MASK)) != 0)
 		return FALSE;
+	if ((state & GDK_CONTROL_MASK) != 0 && (keyval == GDK_KEY_c || keyval == GDK_KEY_C))
+	{
+		copy_shown(v);
+		return TRUE;
+	}
 	switch (keyval)
 	{
 	case GDK_KEY_plus:
@@ -503,12 +625,21 @@ lattice_gtk_media_view(
 	v->backend = self;
 	v->fit = TRUE;
 	v->scale = 1.0;
+	v->mxc = g_strdup(lattice_timeline_item_get_media_mxc(item));
+	v->item = g_object_ref(item);
 	name = lattice_timeline_item_get_media_filename(item);
 	dialog = adw_dialog_new();
 	adw_dialog_set_title(dialog, name != NULL ? name : "Image");
-	adw_dialog_set_content_width(dialog, 960);
-	adw_dialog_set_content_height(dialog, 720);
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-viewer", v, g_free);
+	/* most of the window (a dialog never grows past it): the image has
+	 * room; a small window still gets the old 960 x 720 at least */
+	{
+		gint win_w = gtk_widget_get_width(GTK_WIDGET(self->window));
+		gint win_h = gtk_widget_get_height(GTK_WIDGET(self->window));
+
+		adw_dialog_set_content_width(dialog, win_w > 0 ? MAX(960, win_w * 92 / 100) : 1280);
+		adw_dialog_set_content_height(dialog, win_h > 0 ? MAX(720, win_h * 92 / 100) : 900);
+	}
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-viewer", v, (GDestroyNotify)viewer_free);
 	view = adw_toolbar_view_new();
 	header = adw_header_bar_new();
 
@@ -565,6 +696,12 @@ lattice_gtk_media_view(
 	gesture = gtk_gesture_click_new();
 	g_signal_connect(gesture, "pressed", G_CALLBACK(on_click), v);
 	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	/* right click: Copy image, Save as */
+	gesture = gtk_gesture_click_new();
+	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_SECONDARY);
+	g_signal_connect(gesture, "pressed", G_CALLBACK(on_secondary_click), v);
+	gtk_widget_add_controller(v->scroller, GTK_EVENT_CONTROLLER(gesture));
+	g_signal_connect(v->scroller, "destroy", G_CALLBACK(on_scroller_destroy), v);
 	controller = gtk_event_controller_key_new();
 	g_signal_connect(controller, "key-pressed", G_CALLBACK(on_key), v);
 	gtk_widget_add_controller(GTK_WIDGET(dialog), controller);
@@ -606,6 +743,22 @@ lattice_gtk_viewer_describe(
 		return g_strdup_printf("loaded %dx%d, fit, pannable %s", iw, ih, pannable ? "yes" : "no");
 	return g_strdup_printf("loaded %dx%d, %d %%, pannable %s", iw, ih, (gint)(v->scale * 100.0 + 0.5),
 	                       pannable ? "yes" : "no");
+}
+
+/**
+ * lattice_gtk_viewer_copy:
+ * @dialog: a dialog from lattice_gtk_media_view()
+ *
+ * What Copy image (the right-click menu) and Ctrl+C do.
+ */
+void
+lattice_gtk_viewer_copy(
+	AdwDialog *dialog
+){
+	Viewer *v = g_object_get_data(G_OBJECT(dialog), "lattice-viewer");
+
+	if (v != NULL)
+		copy_shown(v);
 }
 
 /**

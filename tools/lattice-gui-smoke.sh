@@ -353,8 +353,9 @@ EDITOR
 	fi
 	grep '^gui-smoke: tab stop' "${receipts_log}"
 
-	# the image viewer: the original opens fitted, zooms 4x (and can be
-	# panned then), fits again
+	# the image viewer: most of the window; the original opens fitted,
+	# zooms 4x (and can be panned then), fits again; Copy image puts it on
+	# the clipboard
 	local viewer_log="${build}/gui-smoke-viewer.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
@@ -365,10 +366,12 @@ EDITOR
 	if ! grep -qE '^gui-smoke: viewer opened: loaded [0-9]+x[0-9]+, fit, pannable no$' "${viewer_log}" ||
 		! grep -qE '^gui-smoke: viewer zoomed: loaded [0-9]+x[0-9]+, 400 %, pannable yes$' "${viewer_log}" ||
 		! grep -qE '^gui-smoke: viewer fitted again: loaded [0-9]+x[0-9]+, fit, pannable no$' "${viewer_log}" ||
-		! grep -qE '^gui-smoke: viewer ctrl\+scroll: wheel notch x1\.25, 400 px flick x1\.25, 20 px x1\.09$' "${viewer_log}"
+		! grep -qE '^gui-smoke: viewer ctrl\+scroll: wheel notch x1\.25, 400 px flick x1\.25, 20 px x1\.09$' "${viewer_log}" ||
+		! grep -qE '^gui-smoke: viewer size (1[0-9]{3}|[2-9][0-9]{3})x[0-9]+ in a 1280x800 window$' "${viewer_log}" ||
+		! grep -qE '^gui-smoke: viewer copied: an image [0-9]+x[0-9]+$' "${viewer_log}"
 	then
 		grep '^gui-smoke:' "${viewer_log}" >&2
-		echo 'gui-smoke: the image viewer does not zoom and pan as it should' >&2
+		echo 'gui-smoke: the image viewer does not size, zoom, pan or copy as it should' >&2
 		exit 1
 	fi
 	grep '^gui-smoke: viewer' "${viewer_log}"

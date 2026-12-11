@@ -407,6 +407,95 @@ lattice_gtk_media_load_original(
 	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_original, load);
 }
 
+/* ── copying an image ────────────────────────────────────────────────── */
+
+static void
+on_copy_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+
+	(void)source;
+	texture = texture_from_result(result, &error);
+	if (texture == NULL)
+	{
+		g_autofree gchar *line = g_strdup_printf("Could not copy the image: %s",
+		                                         error != NULL ? error->message : "it could not be read");
+
+		lattice_gtk_toast(self, line);
+		return;
+	}
+	lattice_gtk_media_copy_texture(self, texture);
+}
+
+static void
+on_copy_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	if (bytes == NULL)
+	{
+		g_autofree gchar *line = g_strdup_printf("Could not copy the image: %s",
+		                                         error != NULL ? error->message : "it could not be downloaded");
+
+		lattice_gtk_toast(self, line);
+		return;
+	}
+	lattice_media_decode_image_async(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
+	                                 on_copy_decoded, self);
+}
+
+/**
+ * lattice_gtk_media_copy_texture:
+ * @self: the backend
+ * @texture: an image
+ *
+ * Puts @texture on the clipboard (other programs paste it as PNG).
+ */
+void
+lattice_gtk_media_copy_texture(
+	LatticeGtkBackend *self,
+	GdkTexture        *texture
+){
+	GdkClipboard *clipboard = gtk_widget_get_clipboard(GTK_WIDGET(self->window));
+
+	gdk_clipboard_set_texture(clipboard, texture);
+	lattice_gtk_toast(self, "Image copied");
+}
+
+/**
+ * lattice_gtk_media_copy_image:
+ * @self: the backend
+ * @mxc: an image's media
+ *
+ * Copies the original image (downloaded and decrypted, decoded on a
+ * worker thread, at most LATTICE_GTK_VIEWER_MAX_PX on a side) to the
+ * clipboard; a toast says when it is there.
+ */
+void
+lattice_gtk_media_copy_image(
+	LatticeGtkBackend *self,
+	const gchar       *mxc
+){
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || self->app == NULL)
+	{
+		lattice_gtk_toast(self, "This image cannot be copied");
+		return;
+	}
+	lattice_gtk_toast(self, "Copying the image\xe2\x80\xa6");
+	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_copy_downloaded, self);
+}
+
 /* ── saving ──────────────────────────────────────────────────────────── */
 
 typedef struct

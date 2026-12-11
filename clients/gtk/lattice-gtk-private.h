@@ -1247,6 +1247,18 @@ lattice_gtk_media_auto_ok(
 );
 
 void
+lattice_gtk_media_copy_image(
+	LatticeGtkBackend *self,
+	const gchar       *mxc
+);
+
+void
+lattice_gtk_media_copy_texture(
+	LatticeGtkBackend *self,
+	GdkTexture        *texture
+);
+
+void
 lattice_gtk_media_load_original(
 	LatticeGtkBackend *self,
 	GtkWidget         *picture,
@@ -1259,6 +1271,11 @@ AdwDialog *
 lattice_gtk_media_view(
 	LatticeGtkBackend   *self,
 	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_viewer_copy(
+	AdwDialog *dialog
 );
 
 gchar *

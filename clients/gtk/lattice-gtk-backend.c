@@ -1030,6 +1030,24 @@ on_window_buttons_changed(
 	apply_window_buttons(user_data);
 }
 
+/* gui-smoke: what the clipboard holds after Copy image */
+static void
+on_smoke_viewer_clipboard(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), result, &error);
+
+	(void)user_data;
+	if (texture == NULL)
+		g_print("gui-smoke: viewer copied: nothing (%s)\n", error != NULL ? error->message : "empty");
+	else
+		g_print("gui-smoke: viewer copied: an image %dx%d\n", gdk_texture_get_width(texture),
+		        gdk_texture_get_height(texture));
+}
+
 /*
  * smoke_viewer:
  *
@@ -1079,6 +1097,10 @@ smoke_viewer(
 			return G_SOURCE_REMOVE;
 		}
 		g_print("gui-smoke: viewer opened: %s\n", state);
+		/* most of the window, not a fixed small box */
+		g_print("gui-smoke: viewer size %dx%d in a %dx%d window\n", adw_dialog_get_content_width(dialog),
+		        adw_dialog_get_content_height(dialog), gtk_widget_get_width(GTK_WIDGET(self->window)),
+		        gtk_widget_get_height(GTK_WIDGET(self->window)));
 		/* Ctrl+scroll: a wheel notch and a long touchpad flick zoom one
 		 * step each (a flick once went from the fit to the limit) */
 		g_print("gui-smoke: viewer ctrl+scroll: wheel notch x%.2f, 400 px flick x%.2f, 20 px x%.2f\n",
@@ -1096,6 +1118,10 @@ smoke_viewer(
 	{
 		g_print("gui-smoke: viewer fitted again: %s\n", state);
 		lattice_gtk_viewer_zoom(dialog, 2.0);
+		/* Copy image (the right-click menu, Ctrl+C): the original on the clipboard */
+		lattice_gtk_viewer_copy(dialog);
+		gdk_clipboard_read_texture_async(gtk_widget_get_clipboard(GTK_WIDGET(self->window)), NULL,
+		                                 on_smoke_viewer_clipboard, NULL);
 		return G_SOURCE_REMOVE;
 	}
 	step++;

@@ -588,6 +588,8 @@ message_action(
 		show_forward(chat, item);
 	else if (strcmp(action, "share") == 0)
 		show_share(chat, item);
+	else if (strcmp(action, "copy-image") == 0)
+		lattice_gtk_media_copy_image(chat->backend, lattice_timeline_item_get_media_mxc(item));
 	else if (strcmp(action, "copy-plain") == 0)
 		copy_as(chat, item, LATTICE_COPY_FORMAT_PLAIN);
 	else if (strcmp(action, "copy-markdown") == 0)
@@ -864,6 +866,10 @@ build_menu(
 		menu_item(m, main_box, "Forward\xe2\x80\xa6", "mail-forward-symbolic", "forward");
 	if (is_sent(item))
 		menu_item(m, main_box, "Share\xe2\x80\xa6", "send-to-symbolic", "share");
+	if ((lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE ||
+	     lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_STICKER) &&
+	    lattice_timeline_item_get_media_mxc(item) != NULL)
+		menu_item(m, main_box, "Copy image", "image-x-generic-symbolic", "copy-image");
 	menu_item(m, main_box, "Copy text as", "edit-copy-symbolic", "copy-page");
 	/* the AI actions this room allows for this message, on a page of their own */
 	n_ai = is_sent(item) ? ai_items(m, ai_box, chat, item) : 0;

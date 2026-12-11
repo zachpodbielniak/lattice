@@ -45,8 +45,9 @@
 #include <gst/video/video.h>
 #endif
 
-#define VIDEO_CARD_WIDTH   (480)
-#define VIDEO_CARD_HEIGHT  (270)
+/* the card at most (16:9); a narrower pane shrinks it, keeping the shape */
+#define VIDEO_CARD_WIDTH   (640)
+#define VIDEO_CARD_HEIGHT  (360)
 #define POLL_MS            (250)
 #define SEEK_STEP_NS       (G_GINT64_CONSTANT(10) * GST_SECOND_NS)
 #define GST_SECOND_NS      (G_GINT64_CONSTANT(1000000000))
@@ -2557,7 +2558,7 @@ card_heading(
 }
 
 /* The card's contents, for the state the video is in now. */
-/* the picture's place: 480 x 270 when there is room, narrower (16:9
+/* the picture's place: 640 x 360 when there is room, narrower (16:9
  * still) in a narrow pane, never a minimum the panes must make room for */
 static GtkWidget *
 video_bin(
