@@ -713,7 +713,7 @@ fill_rooms(
 	tl = add_room(self, LATTICE_DEMO_GAMES_ROOM_ID, "Game night", NULL, "Chess, Battleship and cards, end to end",
 	              LATTICE_ROOM_FLAGS_ENCRYPTED | LATTICE_ROOM_FLAGS_VERIFIED, games);
 	post(tl, message("$g-1", &user_alice, today + span * 30 / 100, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	                 "Rematch? I'm white this time â", TRUE));
+	                 "Rematch? I'm white this time \xe2\x99\x9f", TRUE));
 	lattice_demo_games_fill_showcase(self->games, LATTICE_DEMO_GAMES_ROOM_ID, tl, self->now_ms);
 	publish_room(self, LATTICE_DEMO_GAMES_ROOM_ID, today + span * 31 / 100, "Alice Chen started a game: Chess", 4, 0);
 

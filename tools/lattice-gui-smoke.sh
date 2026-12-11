@@ -516,7 +516,7 @@ EDITOR
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-g' LATTICE_GUI_SMOKE_WAIT_MS=300 \
 		LATTICE_GUI_SMOKE_QUERY='messages | summarize n = count(), by: {room} | sort n DESC | chart bar, x: room, y: n' \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-query.png")"
-	keys_expect 'gui-smoke: query pane "7 rows'
+	keys_expect 'gui-smoke: query pane "8 rows'
 	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream

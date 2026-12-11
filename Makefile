@@ -855,7 +855,7 @@ tui-smoke: $(BIN_TARGET)
 		--keys 'Enter' --expect 'found' --expect 'ridge-at-dusk.png' \
 		--keys 'C-c' --keys 'q' --expect 'Query' \
 		--text 'messages | summarize n = count(), by: {room} | sort n DESC | chart hbar, x: room, y: n' \
-		--keys 'Enter' --expect '7 rows' --expect 'Lattice Dev' --expect '█' \
+		--keys 'Enter' --expect '8 rows' --expect 'Lattice Dev' --expect '█' \
 		$(SMOKE_TMP)/search.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
