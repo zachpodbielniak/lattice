@@ -386,6 +386,47 @@ test_room_encrypted_mid_request(
 	g_assert_cmpuint(f->fake->calls->len, ==, 0);
 }
 
+/*
+ * test_hand_written_records:
+ *
+ * An agreement is bound to the room kind, the provider and the server: an
+ * ai.confirmed entry written into config.yaml by hand for another kind,
+ * provider or server (or garbage) agrees to nothing, and an agreement to
+ * one server does not carry over when the server changes.
+ */
+static void
+test_hand_written_records(
+	Fixture       *f,
+	gconstpointer  data
+){
+	static const gchar * const forged[] = {
+		"unencrypted:openai-compatible@http://10.0.0.9:8080",   /* another server */
+		"unencrypted:claude",                                    /* another provider */
+		"encrypted:openai-compatible@http://10.0.0.5:8080",      /* the other room kind */
+		"unencrypted:openai-compatible",                         /* no server */
+		"unencrypted:openai-compatible@http://10.0.0.5:8080 ",   /* near miss */
+		"garbage", "", ":", NULL
+	};
+	g_autoptr(LatticeAiConfirmation) needed = NULL;
+	g_autoptr(LatticeAiConfirmation) again = NULL;
+
+	set_string(f, "ai.unencrypted.provider", "openai-compatible");
+	set_string(f, "ai.openai_compatible_url", "http://10.0.0.5:8080");
+	g_assert_true(lattice_config_set_string_list(f->config, "ai.confirmed", forged, NULL));
+	needed = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE);
+	g_assert_nonnull(needed);
+	g_assert_cmpuint(lattice_ai_confirmation_get_n_steps(needed), ==, 1);
+
+	/* agreed through the flow: no question */
+	lattice_ai_confirmation_accept(needed, f->config);
+	g_assert_null(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE));
+
+	/* another server: asked again */
+	set_string(f, "ai.openai_compatible_url", "http://10.0.0.6:8080");
+	again = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE);
+	g_assert_nonnull(again);
+}
+
 int
 main(
 	int   argc,
@@ -404,6 +445,7 @@ main(
 	ADD("/ai/gate/encrypted-room-refused", test_encrypted_room_refused);
 	ADD("/ai/gate/needs-confirmation-then-runs", test_needs_confirmation_then_runs);
 	ADD("/ai/gate/room-encrypted-mid-request", test_room_encrypted_mid_request);
+	ADD("/ai/gate/hand-written-records", test_hand_written_records);
 #undef ADD
 	return g_test_run();
 }

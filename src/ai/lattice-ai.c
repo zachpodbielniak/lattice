@@ -2602,6 +2602,15 @@ ask_backend(
 		                                   "this lattice was built without AI (make AI=1)"));
 		return;
 	}
+	/* a provider settings would not offer (a CLI agent that cannot run with
+	 * every tool off), named by hand in config.yaml: refused, not run */
+	if (!lattice_ai_backend_offers(backend, lattice_ai_call_get_provider(run->call)))
+	{
+		run_fail(task, g_error_new(LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                           "%s cannot be run with its tools turned off, so lattice does not use it",
+		                           lattice_ai_provider_label(lattice_ai_call_get_provider(run->call))));
+		return;
+	}
 	/* the room may have turned encrypted while its messages were gathered:
 	 * judged again before anything leaves, and refused rather than sent
 	 * under the unencrypted rules (encryption never turns off again) */
