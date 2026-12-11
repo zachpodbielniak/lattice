@@ -282,6 +282,8 @@ static const gchar structure_css[] =
 	".lattice-unread-badge.highlight { background-color: @destructive_bg_color; color: @destructive_fg_color; }\n"
 	".lattice-invite-badge { color: @accent_color; border: 1px solid @accent_color; border-radius: 999px;"
 	" padding: 0 7px; font-size: smaller; font-weight: bold; }\n"
+	".lattice-ai-mark { color: @accent_color; font-size: smaller; font-style: italic; }\n"
+	".lattice-ai-mark.spam { color: @warning_color; }\n"
 	".lattice-room-row { padding: 6px 4px; border-radius: 8px; }\n"
 	".lattice-room-row .lattice-room-preview, .lattice-room-row .lattice-room-time"
 	" { color: @lattice_dim_fg; font-size: smaller; }\n"

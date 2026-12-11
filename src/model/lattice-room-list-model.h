@@ -106,6 +106,13 @@ lattice_room_list_model_get_space(
 	LatticeRoomListModel *self
 );
 
+gboolean
+lattice_room_list_model_set_ai_mark(
+	LatticeRoomListModel *self,
+	const gchar          *room_id,
+	const gchar          *mark
+);
+
 guint
 lattice_room_list_model_get_total_unread(
 	LatticeRoomListModel *self

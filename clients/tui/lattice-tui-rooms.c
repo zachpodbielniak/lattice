@@ -96,6 +96,8 @@ draw_room(
 	gint when_w;
 	gint badge_w;
 	gshort badge_pair;
+	const gchar *ai = NULL;
+	gint ai_w;
 
 	flags = lattice_room_list_item_get_flags(room);
 	unread = lattice_room_list_item_get_unread_count(room);
@@ -138,11 +140,24 @@ draw_room(
 	else
 		badge_pair = PAIR_BADGE;
 	badge_w = (badge != NULL) ? lattice_tui_text_width(badge) : 0;
+	/* AI triage's guess, left of the badge, until the room is read */
+	{
+		const gchar *mark = lattice_room_list_item_get_ai_mark(room);
+
+		if (mark != NULL && strstr(mark, "spam") != NULL)
+			ai = "spam? ";
+		else if (mark != NULL && strstr(mark, "reply") != NULL)
+			ai = "reply? ";
+	}
+	ai_w = (ai != NULL && width > 30) ? lattice_tui_text_width(ai) : 0;
 	last = lattice_room_list_item_get_last_message(room);
 	if (last == NULL)
 		last = lattice_room_list_item_get_topic(room);
-	preview = lattice_tui_ellipsize(last != NULL ? last : "", width - 3 - badge_w - 1);
+	preview = lattice_tui_ellipsize(last != NULL ? last : "", width - 3 - badge_w - ai_w - 1);
 	lattice_tui_draw_text(y + 1, 2, width - 3, preview, A_NORMAL, name_attr == A_BOLD ? base : dim);
+	if (ai_w > 0)
+		lattice_tui_draw_text(y + 1, width - badge_w - ai_w - 1, ai_w, ai, A_BOLD,
+		                      strstr(ai, "spam") != NULL ? PAIR_WARNING : dim);
 	if (badge != NULL)
 		lattice_tui_draw_text(y + 1, width - badge_w - 1, badge_w, badge, A_BOLD, badge_pair);
 }

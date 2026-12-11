@@ -31,6 +31,7 @@ typedef struct
 	GtkWidget *time;
 	GtkWidget *preview;
 	GtkWidget *badge;
+	GtkWidget *ai_mark;   /* AI triage: "reply?" / "spam?" */
 } RoomRow;
 
 /* ── "Mark as read" menus (room rows, the space rail) ───────────────── */
@@ -258,6 +259,11 @@ on_setup(
 	gtk_widget_set_hexpand(r->preview, TRUE);
 	gtk_widget_add_css_class(r->preview, "lattice-room-preview");
 	gtk_box_append(GTK_BOX(bottom), r->preview);
+	r->ai_mark = gtk_label_new(NULL);
+	gtk_widget_set_valign(r->ai_mark, GTK_ALIGN_CENTER);
+	gtk_widget_add_css_class(r->ai_mark, "lattice-ai-mark");
+	gtk_widget_set_visible(r->ai_mark, FALSE);
+	gtk_box_append(GTK_BOX(bottom), r->ai_mark);
 	r->badge = gtk_label_new(NULL);
 	gtk_widget_set_valign(r->badge, GTK_ALIGN_CENTER);
 	gtk_box_append(GTK_BOX(bottom), r->badge);
@@ -343,6 +349,27 @@ on_bind(
 	if (preview == NULL)
 		preview = lattice_room_list_item_get_topic(room);
 	gtk_label_set_text(GTK_LABEL(r->preview), preview != NULL ? preview : "");
+
+	/* AI triage's guess about the latest notified message, until it is read */
+	{
+		const gchar *mark = lattice_room_list_item_get_ai_mark(room);
+		gboolean spam = mark != NULL && strstr(mark, "spam") != NULL;
+		gboolean reply = mark != NULL && strstr(mark, "reply") != NULL;
+
+		gtk_widget_set_visible(r->ai_mark, spam || reply);
+		gtk_widget_remove_css_class(r->ai_mark, "spam");
+		if (spam)
+		{
+			gtk_label_set_text(GTK_LABEL(r->ai_mark), "spam?");
+			gtk_widget_add_css_class(r->ai_mark, "spam");
+			gtk_widget_set_tooltip_text(r->ai_mark, "AI triage: the latest message looks like spam or a scam");
+		}
+		else if (reply)
+		{
+			gtk_label_set_text(GTK_LABEL(r->ai_mark), "reply?");
+			gtk_widget_set_tooltip_text(r->ai_mark, "AI triage: the latest message seems to need your reply");
+		}
+	}
 
 	/* the pill: mentions first (red), then unread; invitations get a tag */
 	gtk_widget_remove_css_class(r->badge, "lattice-unread-badge");

@@ -102,6 +102,10 @@ gchar *lattice_ai_transcribe_finish(GAsyncResult *result, GError **error);
 LatticeConfig   *lattice_ai_get_config_internal(LatticeAi *self);
 LatticeNotifier *lattice_ai_triage_notifier_new_internal(LatticeAi *ai, LatticeNotifier *wrapped);
 
+/* triage's verdict on the room list of the account it came for */
+void lattice_ai_mark_room_internal(LatticeAi *self, const gchar *account_id, const gchar *room_id,
+                                   const gchar *mark);
+
 G_END_DECLS
 
 #endif /* LATTICE_AI_PRIVATE_H */

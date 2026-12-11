@@ -2291,6 +2291,31 @@ on_triage_spam(
 	g_object_unref(task);
 }
 
+/*
+ * lattice_ai_mark_room_internal:
+ *
+ * Puts triage's mark on the room in the room list, when the list shown is
+ * the account the notification came for (or the demo).  The mark clears
+ * itself when the room is read.
+ */
+void
+lattice_ai_mark_room_internal(
+	LatticeAi   *self,
+	const gchar *account_id,
+	const gchar *room_id,
+	const gchar *mark
+){
+	LatticeAccount *active;
+
+	if (self->app == NULL || room_id == NULL || mark == NULL || *mark == '\0')
+		return;
+	active = lattice_account_manager_get_active(lattice_app_get_accounts(self->app));
+	if (!lattice_app_get_demo(self->app) &&
+	    (active == NULL || g_strcmp0(lattice_account_get_user_id(active), account_id) != 0))
+		return;
+	lattice_room_list_model_set_ai_mark(lattice_app_get_rooms(self->app), room_id, mark);
+}
+
 /* ── asking the model ────────────────────────────────────────────────── */
 
 static void

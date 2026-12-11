@@ -1763,6 +1763,9 @@ test_triage_notifications(
 	wait_shown(frontend, 2);
 	g_assert_cmpstr(lattice_notification_get_mark(b), ==, "reply");
 	g_assert_true(g_str_has_prefix(lattice_notification_get_title(b), "\xe2\x86\xa9 "));
+	/* and the room list says so until the room is read */
+	g_assert_cmpstr(lattice_room_list_item_get_ai_mark(
+		lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_RELEASES)), ==, "reply");
 
 	/* an encrypted room is not triaged while only unencrypted is allowed */
 	g_assert_true(lattice_notifier_show(notifier, c, &error));
@@ -1775,6 +1778,10 @@ test_triage_notifications(
 	g_assert_true(lattice_notifier_show(notifier, d, &error));
 	wait_shown(frontend, 4);
 	g_assert_cmpstr(lattice_notification_get_mark(d), ==, "spam");
+	g_assert_cmpstr(lattice_room_list_item_get_ai_mark(
+		lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_RELEASES)), ==, "spam");
+	g_assert_null(lattice_room_list_item_get_ai_mark(
+		lattice_room_list_model_lookup(lattice_app_get_rooms(f->app), DEMO_DEV)));
 	g_assert_true(g_str_has_prefix(lattice_notification_get_title(d), "\xe2\x9a\xa0 spam? "));
 
 	lattice_app_set_notifier(f->app, NULL);

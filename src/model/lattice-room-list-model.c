@@ -547,6 +547,38 @@ lattice_room_list_model_update_room(
 }
 
 /**
+ * lattice_room_list_model_set_ai_mark:
+ * @self: a #LatticeRoomListModel
+ * @room_id: a room id
+ * @mark: (nullable): the AI triage mark ("reply", "spam", "reply,spam"),
+ *   or %NULL to clear it
+ *
+ * Marks a room with what AI notification triage made of its latest
+ * notified message.  The mark clears itself when the room is read.
+ *
+ * Returns: %FALSE if the room is not in the list
+ */
+gboolean
+lattice_room_list_model_set_ai_mark(
+	LatticeRoomListModel *self,
+	const gchar          *room_id,
+	const gchar          *mark
+){
+	LatticeRoomListItem *item;
+
+	g_return_val_if_fail(LATTICE_IS_ROOM_LIST_MODEL(self), FALSE);
+	item = room_id != NULL ? g_hash_table_lookup(self->rooms, room_id) : NULL;
+	if (item == NULL)
+		return FALSE;
+	if (lattice_room_list_item_set_ai_mark_internal(item, mark))
+	{
+		g_hash_table_add(self->dirty, item);
+		rebuild(self);
+	}
+	return TRUE;
+}
+
+/**
  * lattice_room_list_model_remove_room:
  * @self: a #LatticeRoomListModel
  * @room_id: a room id
