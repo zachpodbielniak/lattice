@@ -157,6 +157,8 @@ The dashboard's bar holds the dashboard switcher (a drop-down), "Add widget", th
 
 The dashboard takes the conversation's place while no room is open: box-drawn cards on the board's grid (stacked when the terminal is narrow), drawn with =lattice_widget_data_render_text()=. Enter opens a card in the widget overlay (its rows, Enter on one acts), =e= its settings, =a= adds; =m= starts moving: =h= =j= =k= =l= move the card a cell, =<= =>= =+= =-= size it, Esc ends. Boards are managed by command: =dashboard-next=, =dashboard-new NAME=, =dashboard-rename NAME=, =dashboard-columns N=, =dashboard-remove=, =dashboard-reset=. Details: [[file:../frontends/tui.org][tui.org]].
 
+The web frontend (=/dashboard=, =/room/info=; [[file:../frontends/web.org][web.org]]) draws every kind as HTML and a chart (or progress) with =lattice_widget_data_render_svg(data, width, height)=: one =<svg>= whose attributes are numbers and fixed class names (=series-0= … =series-7=, =axis=, =label=, =progress-track=, =progress-fill=) for the page's stylesheet, every label and series name escaped character data (repeated in each mark's =<title>=), non-finite values drawn as 0, so a strict Content-Security-Policy with no inline style allows it and a hostile label cannot become markup (=/widget/data/render-svg=).
+
 ** Keys (doom and vim, the normal state)
 
 On the dashboard the message keys act on cards (=lattice-gtk-keys.c=):

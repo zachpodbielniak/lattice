@@ -2125,3 +2125,294 @@ lattice_widget_data_render_text(
 done:
 	return g_string_free(out, FALSE);
 }
+
+/* ── SVG charts for a web page ───────────────────────────────────────── */
+
+/* the chart's inner margins, in viewBox units */
+#define SVG_MARGIN_LEFT   (44)
+#define SVG_MARGIN_RIGHT  (8)
+#define SVG_MARGIN_TOP    (8)
+#define SVG_MARGIN_BOTTOM (22)
+
+/* the most characters of a label drawn under a bar (the title has all) */
+#define SVG_LABEL_CHARS   (12)
+
+/* a horizontal chart's labels sit left of the bars: a wider margin */
+#define SVG_HBAR_LEFT     (120)
+#define SVG_HBAR_CHARS    (16)
+
+/* a coordinate as an integer: printf's %f would follow the locale */
+#define SVG_N(v) ((gint)lround(v))
+
+/* a value a chart can draw: NaN and infinities count as zero */
+static gdouble
+svg_value(
+	LatticeWidgetData *self,
+	guint              series,
+	guint              index
+){
+	gdouble v = lattice_widget_data_get_value(self, series, index);
+
+	return isfinite(v) ? v : 0.0;
+}
+
+/*
+ * svg_text:
+ *
+ * Appends @text escaped for SVG character data (g_markup_escape_text():
+ * &, <, >, ' and " become entities), cut to @max_chars characters with
+ * an ellipsis when @max_chars is not 0.  Untrusted labels reach the
+ * markup only through here.
+ */
+static void
+svg_text(
+	GString     *svg,
+	const gchar *text,
+	guint        max_chars
+){
+	g_autofree gchar *cut = NULL;
+	g_autofree gchar *escaped = NULL;
+
+	if (text == NULL)
+		return;
+	if (!g_utf8_validate(text, -1, NULL))
+		text = "\xef\xbf\xbd";
+	if (max_chars > 0 && g_utf8_strlen(text, -1) > (glong)max_chars)
+	{
+		g_autofree gchar *head = g_utf8_substring(text, 0, max_chars - 1);
+
+		cut = g_strconcat(head, "\xe2\x80\xa6", NULL);
+		text = cut;
+	}
+	escaped = g_markup_escape_text(text, -1);
+	g_string_append(svg, escaped);
+}
+
+/* "<title>@label: @series @value</title>", the tooltip of one mark */
+static void
+svg_title(
+	GString     *svg,
+	const gchar *label,
+	const gchar *series,
+	gdouble      value
+){
+	gchar number[G_ASCII_DTOSTR_BUF_SIZE];
+
+	g_string_append(svg, "<title>");
+	svg_text(svg, label, 0);
+	if (series != NULL && *series != '\0')
+	{
+		g_string_append(svg, " \xc2\xb7 ");
+		svg_text(svg, series, 0);
+	}
+	g_string_append_printf(svg, ": %s</title>", g_ascii_formatd(number, sizeof number, "%g", value));
+}
+
+/**
+ * lattice_widget_data_render_svg:
+ * @self: chart or progress data
+ * @width: the drawing's width in viewBox units (at least 200)
+ * @height: its height in viewBox units (at least 80)
+ *
+ * The data drawn as SVG for a web page that forbids inline style (a
+ * strict Content-Security-Policy): a chart's bars ("bar", "hbar") or
+ * lines ("line") of every series, the zero line and the largest value
+ * as an axis label, a label under each point; a progress bar.  Colours
+ * are classes only (`series-0` … `series-7`, `axis`, `label`,
+ * `progress-track`, `progress-fill`), for the page's stylesheet.
+ *
+ * Every attribute value is a number or one of those fixed names; every
+ * label and series name is character data escaped with
+ * g_markup_escape_text() (and repeated, uncut, in each mark's
+ * `<title>`), so a hostile label can neither close the markup nor add an
+ * attribute.  Non-finite values are drawn as 0.
+ *
+ * |[<!-- language="C" -->
+ * const gchar *labels[] = { "Mon", "Tue", NULL };
+ * const gdouble sent[] = { 3, 5 };
+ * g_autoptr(LatticeWidgetData) chart = lattice_widget_data_new_chart ("bar", labels);
+ * g_autofree gchar *svg = NULL;
+ *
+ * lattice_widget_data_add_series (chart, "sent", sent, 2);
+ * svg = lattice_widget_data_render_svg (chart, 480, 200);
+ * ]|
+ *
+ * Returns: (transfer full) (nullable): the markup (one `<svg>` element),
+ *   or %NULL for data that is neither a chart nor progress
+ */
+gchar *
+lattice_widget_data_render_svg(
+	LatticeWidgetData *self,
+	guint              width,
+	guint              height
+){
+	GString *svg;
+	guint n_labels;
+	guint n_series;
+	guint s;
+	guint i;
+	gdouble lo = 0.0;
+	gdouble hi = 0.0;
+	gdouble plot_w;
+	gdouble plot_h;
+	gboolean horizontal;
+	gboolean line;
+	gchar number[G_ASCII_DTOSTR_BUF_SIZE];
+
+	g_return_val_if_fail(LATTICE_IS_WIDGET_DATA(self), NULL);
+	width = CLAMP(width, 200, 4096);
+	height = CLAMP(height, 80, 4096);
+
+	/* progress: a track and its filled part */
+	if (self->kind == LATTICE_WIDGET_DATA_PROGRESS)
+	{
+		gdouble fraction = isfinite(self->fraction) ? CLAMP(self->fraction, 0.0, 1.0) : 0.0;
+
+		svg = g_string_new(NULL);
+		g_string_append_printf(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"widget-chart progress\" "
+		                            "viewBox=\"0 0 %u 16\" role=\"img\" aria-label=\"%d percent\">",
+		                       width, SVG_N(fraction * 100.0));
+		g_string_append_printf(svg, "<rect class=\"progress-track\" x=\"0\" y=\"0\" width=\"%u\" height=\"16\" "
+		                            "rx=\"4\"/>", width);
+		g_string_append_printf(svg, "<rect class=\"progress-fill\" x=\"0\" y=\"0\" width=\"%d\" height=\"16\" "
+		                            "rx=\"4\"/></svg>", SVG_N(fraction * (gdouble)width));
+		return g_string_free(svg, FALSE);
+	}
+	if (self->kind != LATTICE_WIDGET_DATA_CHART)
+		return NULL;
+
+	n_labels = lattice_widget_data_get_n_labels(self);
+	n_series = MIN(lattice_widget_data_get_n_series(self), LATTICE_WIDGET_DATA_MAX_SERIES);
+	horizontal = g_strcmp0(self->chart_kind, "hbar") == 0;
+	line = g_strcmp0(self->chart_kind, "line") == 0;
+
+	/* the value range always includes zero */
+	for (s = 0; s < n_series; s++)
+	{
+		for (i = 0; i < n_labels; i++)
+		{
+			gdouble v = svg_value(self, s, i);
+
+			lo = MIN(lo, v);
+			hi = MAX(hi, v);
+		}
+	}
+	if (hi - lo <= 0.0)
+		hi = lo + 1.0;
+
+	svg = g_string_new(NULL);
+	g_string_append_printf(svg, "<svg xmlns=\"http://www.w3.org/2000/svg\" class=\"widget-chart %s\" "
+	                            "viewBox=\"0 0 %u %u\" role=\"img\" aria-label=\"chart\">",
+	                       horizontal ? "hbar" : line ? "line" : "bar", width, height);
+	plot_w = (gdouble)(width - SVG_MARGIN_LEFT - SVG_MARGIN_RIGHT);
+	plot_h = (gdouble)(height - SVG_MARGIN_TOP - SVG_MARGIN_BOTTOM);
+	if (n_labels == 0 || n_series == 0)
+	{
+		g_string_append_printf(svg, "<text class=\"label\" x=\"%u\" y=\"%u\" text-anchor=\"middle\">no data</text>"
+		                            "</svg>", width / 2, height / 2);
+		return g_string_free(svg, FALSE);
+	}
+
+	if (horizontal)
+	{
+		/* one band per label, a bar per series in it, growing right */
+		gdouble band = plot_h / (gdouble)n_labels;
+		gdouble hbar_w = (gdouble)(width - SVG_HBAR_LEFT - SVG_MARGIN_RIGHT);
+		gdouble bar = band * 0.8 / (gdouble)n_series;
+		gdouble zero = SVG_HBAR_LEFT + (0.0 - lo) / (hi - lo) * hbar_w;
+
+		for (i = 0; i < n_labels; i++)
+		{
+			gdouble top = SVG_MARGIN_TOP + band * (gdouble)i + band * 0.1;
+
+			g_string_append_printf(svg, "<text class=\"label\" x=\"%u\" y=\"%d\" text-anchor=\"end\">",
+			                       SVG_HBAR_LEFT - 4, SVG_N(top + band * 0.4 + 4.0));
+			svg_text(svg, lattice_widget_data_get_label(self, i), SVG_HBAR_CHARS);
+			g_string_append(svg, "</text>");
+			for (s = 0; s < n_series; s++)
+			{
+				gdouble v = svg_value(self, s, i);
+				gdouble x = SVG_HBAR_LEFT + (MIN(v, 0.0) - lo) / (hi - lo) * hbar_w;
+				gdouble w = fabs(v) / (hi - lo) * hbar_w;
+
+				g_string_append_printf(svg, "<rect class=\"series-%u\" x=\"%d\" y=\"%d\" width=\"%d\" "
+				                            "height=\"%d\">", s, SVG_N(x), SVG_N(top + bar * (gdouble)s), SVG_N(w),
+				                       SVG_N(MAX(bar - 1.0, 1.0)));
+				svg_title(svg, lattice_widget_data_get_label(self, i), lattice_widget_data_get_series_name(self, s), v);
+				g_string_append(svg, "</rect>");
+			}
+		}
+		g_string_append_printf(svg, "<line class=\"axis\" x1=\"%d\" y1=\"%u\" x2=\"%d\" y2=\"%d\"/>", SVG_N(zero),
+		                       SVG_MARGIN_TOP, SVG_N(zero), SVG_N(SVG_MARGIN_TOP + plot_h));
+		g_string_append_printf(svg, "<text class=\"label\" x=\"%d\" y=\"%u\" text-anchor=\"end\">%s</text>",
+		                       SVG_N(SVG_HBAR_LEFT + hbar_w), height - 6, g_ascii_formatd(number, sizeof number, "%g", hi));
+	}
+	else
+	{
+		/* one band per label along the bottom, values up */
+		gdouble band = plot_w / (gdouble)n_labels;
+		gdouble zero = SVG_MARGIN_TOP + plot_h - (0.0 - lo) / (hi - lo) * plot_h;
+
+		for (s = 0; s < n_series; s++)
+		{
+			if (line)
+			{
+				/* a polyline through the points, and a dot with a title at each */
+				g_string_append_printf(svg, "<polyline class=\"series-%u\" fill=\"none\" stroke-width=\"2\" points=\"", s);
+				for (i = 0; i < n_labels; i++)
+				{
+					gdouble v = svg_value(self, s, i);
+
+					g_string_append_printf(svg, "%s%d,%d", i > 0 ? " " : "",
+					                       SVG_N(SVG_MARGIN_LEFT + band * ((gdouble)i + 0.5)),
+					                       SVG_N(SVG_MARGIN_TOP + plot_h - (v - lo) / (hi - lo) * plot_h));
+				}
+				g_string_append(svg, "\"/>");
+				for (i = 0; i < n_labels; i++)
+				{
+					gdouble v = svg_value(self, s, i);
+
+					g_string_append_printf(svg, "<circle class=\"series-%u\" cx=\"%d\" cy=\"%d\" r=\"3\">", s,
+					                       SVG_N(SVG_MARGIN_LEFT + band * ((gdouble)i + 0.5)),
+					                       SVG_N(SVG_MARGIN_TOP + plot_h - (v - lo) / (hi - lo) * plot_h));
+					svg_title(svg, lattice_widget_data_get_label(self, i),
+					          lattice_widget_data_get_series_name(self, s), v);
+					g_string_append(svg, "</circle>");
+				}
+				continue;
+			}
+			for (i = 0; i < n_labels; i++)
+			{
+				gdouble v = svg_value(self, s, i);
+				gdouble bar = band * 0.8 / (gdouble)n_series;
+				gdouble x = SVG_MARGIN_LEFT + band * (gdouble)i + band * 0.1 + bar * (gdouble)s;
+				gdouble top = SVG_MARGIN_TOP + plot_h - (MAX(v, 0.0) - lo) / (hi - lo) * plot_h;
+				gdouble h = fabs(v) / (hi - lo) * plot_h;
+
+				g_string_append_printf(svg, "<rect class=\"series-%u\" x=\"%d\" y=\"%d\" width=\"%d\" "
+				                            "height=\"%d\">", s, SVG_N(x), SVG_N(top), SVG_N(MAX(bar - 1.0, 1.0)), SVG_N(h));
+				svg_title(svg, lattice_widget_data_get_label(self, i), lattice_widget_data_get_series_name(self, s), v);
+				g_string_append(svg, "</rect>");
+			}
+		}
+		/* the labels under the bands (every one, or every few when crowded) */
+		{
+			guint step = MAX(1, n_labels / MAX(1u, (guint)(plot_w / 48.0)));
+
+			for (i = 0; i < n_labels; i += step)
+			{
+				g_string_append_printf(svg, "<text class=\"label\" x=\"%d\" y=\"%u\" text-anchor=\"middle\">",
+				                       SVG_N(SVG_MARGIN_LEFT + band * ((gdouble)i + 0.5)), height - 6);
+				svg_text(svg, lattice_widget_data_get_label(self, i), SVG_LABEL_CHARS);
+				g_string_append(svg, "</text>");
+			}
+		}
+		g_string_append_printf(svg, "<line class=\"axis\" x1=\"%u\" y1=\"%d\" x2=\"%d\" y2=\"%d\"/>",
+		                       SVG_MARGIN_LEFT, SVG_N(zero), SVG_N(SVG_MARGIN_LEFT + plot_w), SVG_N(zero));
+		g_string_append_printf(svg, "<text class=\"label\" x=\"%u\" y=\"%u\" text-anchor=\"end\">%s</text>",
+		                       SVG_MARGIN_LEFT - 4, SVG_MARGIN_TOP + 10,
+		                       g_ascii_formatd(number, sizeof number, "%g", hi));
+	}
+	g_string_append(svg, "</svg>");
+	return g_string_free(svg, FALSE);
+}

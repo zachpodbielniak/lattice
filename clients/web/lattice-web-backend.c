@@ -31,7 +31,10 @@
  *
  * Live updates are server-sent events on /events (HtmxSseConnection):
  * "rooms" when the room list changes, "timeline" with a room id when
- * that room's timeline does, "theme" when the theme changes.  The page's
+ * that room's timeline does, "theme" when the theme changes, "widgets"
+ * when a shown widget or the room info changed, "query" when the query
+ * pane's state did, "ai" when the AI pane's did and "ai-delta" with
+ * each piece of an answer being written (text, appended as text).  The page's
  * own script (data/web/lattice.js, served from here) turns them into
  * htmx refreshes; nothing is ever evaluated from the stream.
  */
@@ -146,6 +149,12 @@ push_now(
 		broadcast(self, "theme", "1");
 	if (self->security_dirty)
 		broadcast(self, "security", "1");
+	if (self->widgets_dirty)
+		broadcast(self, "widgets", "1");
+	if (self->query_dirty)
+		broadcast(self, "query", "1");
+	if (self->ai_dirty)
+		broadcast(self, "ai", "1");
 	g_hash_table_iter_init(&iter, self->dirty);
 	while (g_hash_table_iter_next(&iter, &key, NULL))
 		broadcast(self, "timeline", key);
@@ -153,6 +162,9 @@ push_now(
 	self->rooms_dirty = FALSE;
 	self->theme_dirty = FALSE;
 	self->security_dirty = FALSE;
+	self->widgets_dirty = FALSE;
+	self->query_dirty = FALSE;
+	self->ai_dirty = FALSE;
 	return G_SOURCE_REMOVE;
 }
 
@@ -183,6 +195,9 @@ on_stream_closed(
 	self = LATTICE_WEB_BACKEND(user_data);
 	g_signal_handlers_disconnect_by_data(conn, self);
 	g_ptr_array_remove(self->streams, conn);
+	/* no page left open: its widgets stop refreshing */
+	if (self->streams->len == 0)
+		lattice_web_widgets_hide(self);
 }
 
 /* GET /events: one stream per open page; it owns nothing but itself. */
@@ -753,10 +768,39 @@ handle_page(
 	(void)params;
 	self = LATTICE_WEB_BACKEND(user_data);
 	return lattice_web_html(lattice_web_render_page(self, lattice_web_request_csrf(self, request),
-	                                                lattice_web_valid_id(htmx_request_get_query_param(request, "room"))));
+	                                                lattice_web_valid_id(htmx_request_get_query_param(request, "room")),
+	                                                htmx_request_get_query_param(request, "pane")));
 }
 
 /* ── the guard ───────────────────────────────────────────────────────── */
+
+/*
+ * lattice_web_upload_bound:
+ *
+ * The largest body POST /upload may have: web.max_upload_mb, or the
+ * homeserver's m.upload.size when that is smaller, plus the multipart
+ * framing.  Every other route keeps web.max_request_kb.
+ */
+gsize
+lattice_web_upload_bound(
+	LatticeWebBackend *self
+){
+	guint64 server = (self->app != NULL) ? lattice_app_get_upload_limit(self->app) : 0;
+	guint64 bound = self->max_upload;
+
+	if (server > 0 && server < bound)
+		bound = server;
+	return (gsize)MAX(bound + LATTICE_WEB_UPLOAD_SLACK, self->max_body);
+}
+
+/* The body limit of a request for @path. */
+static gsize
+body_limit(
+	LatticeWebBackend *self,
+	const gchar       *path
+){
+	return g_strcmp0(path, "/upload") == 0 ? lattice_web_upload_bound(self) : self->max_body;
+}
 
 /* Headers every answer carries, set on the message before anything runs. */
 static void
@@ -871,7 +915,7 @@ guard_middleware(
 
 	/* the body size again, for anything got-headers could not see */
 	body = htmx_request_get_body_bytes(request);
-	if (body != NULL && g_bytes_get_size(body) > self->max_body)
+	if (body != NULL && g_bytes_get_size(body) > body_limit(self, path))
 	{
 		htmx_context_set_response(context, plain_status(413, "request too large"));
 		return;
@@ -914,9 +958,22 @@ guard_middleware(
 		/* CSRF: every POST of a session carries the session's token */
 		if (!safe && g_strcmp0(path, "/login") != 0)
 		{
+			g_autoptr(GHashTable) multipart = NULL;
+			g_autoptr(GPtrArray) parts = NULL;
+
 			submitted = soup_message_headers_get_one(soup_server_message_get_request_headers(msg), "X-CSRF-Token");
 			if (submitted == NULL)
 				submitted = htmx_request_get_form_value(request, "_csrf");
+			/* an upload without script: the token is a multipart field */
+			if (submitted == NULL && g_strcmp0(path, "/upload") == 0 && body != NULL &&
+			    htmx_request_get_content_type(request) != NULL &&
+			    g_str_has_prefix(htmx_request_get_content_type(request), "multipart/form-data"))
+			{
+				parts = htmx_uploaded_file_parse_multipart(htmx_request_get_content_type(request), body, &multipart,
+				                                           NULL);
+				if (multipart != NULL)
+					submitted = g_hash_table_lookup(multipart, "_csrf");
+			}
 			if (!htmx_csrf_validate_token(self->csrf, sid, submitted))
 			{
 				htmx_context_set_response(context, plain_status(403, "CSRF token validation failed"));
@@ -938,9 +995,10 @@ guard_middleware(
 /*
  * on_got_headers:
  *
- * Before a body is read: a declared length over the limit, or a chunked
- * body (no browser form uses one), is answered 413 and closed, so a huge
- * upload is never buffered.
+ * Before a body is read: a declared length over the limit (POST /upload:
+ * lattice_web_upload_bound(); everything else: web.max_request_kb), or a
+ * chunked body (no browser form uses one), is answered 413 and closed, so
+ * a huge upload is never buffered.
  */
 static void
 on_got_headers(
@@ -949,13 +1007,16 @@ on_got_headers(
 ){
 	LatticeWebBackend *self;
 	SoupMessageHeaders *headers;
+	GUri *uri;
 	goffset length;
 
 	self = LATTICE_WEB_BACKEND(user_data);
 	headers = soup_server_message_get_request_headers(msg);
 	length = soup_message_headers_get_content_length(headers);
+	/* only /upload may be larger, and only up to its own bound */
+	uri = soup_server_message_get_uri(msg);
 	if (soup_message_headers_get_encoding(headers) == SOUP_ENCODING_CHUNKED ||
-	    (length > 0 && (guint64)length > self->max_body))
+	    (length > 0 && (guint64)length > body_limit(self, uri != NULL ? g_uri_get_path(uri) : NULL)))
 	{
 		add_security_headers(msg);
 		soup_message_headers_replace(soup_server_message_get_response_headers(msg), "Connection", "close");
@@ -1125,6 +1186,26 @@ web_shutdown(
 	self->idle_id = 0;
 	if (self->app != NULL)
 		lattice_web_accounts_stop(self);
+	lattice_web_widgets_hide(self);
+	lattice_web_ai_stop(self);
+	if (self->ai_delta_id != 0 && self->app != NULL)
+		g_signal_handler_disconnect(lattice_app_get_ai(self->app), self->ai_delta_id);
+	self->ai_delta_id = 0;
+	g_clear_pointer(&self->ai_pending, lattice_ai_request_unref);
+	g_clear_pointer(&self->ai_confirm, lattice_ai_confirmation_unref);
+	if (self->quick_cancel != NULL)
+		g_cancellable_cancel(self->quick_cancel);
+	g_clear_object(&self->quick_cancel);
+	if (self->query != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->query, self);
+		lattice_query_pane_cancel(self->query);
+	}
+	g_clear_object(&self->query);
+	if (self->commands != NULL)
+		g_signal_handlers_disconnect_by_data(self->commands, self);
+	g_clear_object(&self->commands);
+	lattice_web_actions_stop(self);
 	while (self->streams->len > 0)
 	{
 		HtmxSseConnection *conn = g_ptr_array_index(self->streams, self->streams->len - 1);
@@ -1199,6 +1280,7 @@ web_run(
 	}
 	port = lattice_config_get_int(config, "web.port");
 	self->max_body = (gsize)lattice_config_get_int(config, "web.max_request_kb") * 1024;
+	self->max_upload = (gsize)lattice_config_get_int(config, "web.max_upload_mb") * 1024 * 1024;
 	self->session_seconds = lattice_config_get_int(config, "web.session_hours") * 3600;
 
 	/* the per-launch access token and the session store */
@@ -1305,6 +1387,17 @@ lattice_web_backend_finalize(
 	g_free(self->signin_idp);
 	g_free(self->signin_uri);
 	g_free(self->unlock_error);
+	g_clear_pointer(&self->shown, g_ptr_array_unref);
+	g_hash_table_unref(self->pins);
+	g_ptr_array_unref(self->upload_dirs);
+	if (self->ai_text != NULL)
+		g_string_free(self->ai_text, TRUE);
+	g_free(self->ai_title);
+	g_free(self->ai_room);
+	g_free(self->ai_notice);
+	g_free(self->ai_source);
+	g_free(self->ai_lql);
+	g_free(self->focus_event);
 	G_OBJECT_CLASS(lattice_web_backend_parent_class)->finalize(object);
 }
 
@@ -1332,7 +1425,10 @@ lattice_web_backend_init(
 	self->dirty = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
 	self->expiry = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
 	self->max_body = 64 * 1024;
+	self->max_upload = 100 * 1024 * 1024;
 	self->session_seconds = 12 * 3600;
+	self->pins = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	self->upload_dirs = g_ptr_array_new_with_free_func(g_free);
 }
 
 /**

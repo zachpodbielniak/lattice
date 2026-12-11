@@ -170,6 +170,7 @@ Library side done; the frontend presentations remain.
 - [X] The web frontend's room settings (name, topic, notifications, encryption, who can join, history, members, leave).
 - [X] The web frontend's single sign-on and OAuth 2.0 (OIDC) sign-in, through the library's loopback listener.
 - [X] The web frontend's QR sign-in (this side shows the code; the library's flow, SVG rendering).
+- [X] Parity with GTK in the browser: the dashboard and room info with every widget kind (charts as the library's SVG, =lattice_widget_data_render_svg()=), widget actions (commands through =lattice_commands_new_headless()=, prompt-free ones only), the query pane and quick search, AI with the library's confirmation steps and a streamed answer, message actions (thread, pin, forward, copy as, source, report, remove), pins, attachment uploads (=web.max_upload_mb=), poll creation and export. Calls, the spaces browser, preferences and several accounts stay with the desktop and terminal apps.
 - [X] =deps/htmx-glib= pinned to its release tag v1.0.0 (commit 728baca, the version its =config.mk= declares).
 
 * DONE Search (v0.25.0)
@@ -196,7 +197,8 @@ Library side done; the frontend presentations remain.
 - [X] The =ai.catch_up= dashboard widget (asks a model only when pressed) (v0.40.0).
 - [X] Every ai-glib CLI agent as a provider, offered when ai-glib can run it with every tool off (v0.40.0).
 - [X] =lattice --version= says =ai:= and =calls:=; the =ai= CI job (v0.40.0).
-- [ ] AI in the web frontend; a plugin capability for AI.
+- [X] AI in the web frontend: every feature but describe-on-attach and call notes, the double confirmation for encrypted rooms, the answer streamed over server-sent events.
+- [ ] A plugin capability for AI.
 
 * DONE Games
 - [X] Chess, Battleship, blackjack and Texas hold'em over room events (=org.lattice.game.start= / =.action=), every client its own referee ([[file:docs/games/index.org][games]]).
@@ -215,7 +217,7 @@ Library side done; the frontend presentations remain.
 - [X] GTK: the room info pane, the dashboard (edit, drag, keys), Pin to dashboard.
 - [X] The terminal: the room info column, the dashboard, the widget overlay, =make tui-smoke= runs.
 - [X] VENTURE widgets: any dashboard card or report, and approvals, agenda, receivables, open invoices, pipeline, tickets, factory, alert hits, inbox, records and one record (=docs/plugins/venture.org=).
-- [ ] The web frontend.
+- [X] The web frontend: =/dashboard= (boards, add, move, remove), =/room/info=, Pin to dashboard.
 - [X] Private forge projects (tokens through the secret store): an access token per forge plugin, sent by lattice to its host only (0.40.8).
 
 * TODO Later
@@ -224,8 +226,8 @@ Library side done; the frontend presentations remain.
 - [ ] Search: watches: a saved query that notifies on new matches (a keyword alert with real filters).
 - [ ] Search: an LQL filter on export (=lattice --export --query=).
 - [ ] Search: a plugin capability to run queries (=query:read=).
-- [ ] Search: the query pane in the web frontend.
-- [X] Search: the server's =/search= as a source for rooms this device never synced (=server_messages=, =search.server=; 0.41.0).
+- [X] Search: the query pane in the web frontend (table or SVG chart, history, save, pin, rows open the room at the message) and quick search in its sidebar.
+- [X] Search: the server's =/search= as a source for rooms this device never synced (=server_messages=, =search.server=; 0.42.0).
 - [ ] Search: FTS5 in matrix-glib's event index for very large histories.
 
 - [X] Sliding sync (simplified sliding sync, MSC4186) through matrix-glib's provider selection.

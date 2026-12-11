@@ -638,5 +638,8 @@ The browser frontend (`lattice --backend web`): a server-rendered HTMX interface
 - =web.max_request_kb= :: Largest request body the web frontend reads, in KiB; a bigger one is refused (413) before it is read.
   - Type: integer 4..1024; default =64=
 
+- =web.max_upload_mb= :: The largest attachment the browser may upload (POST /upload), in MiB; the homeserver's own limit (m.upload.size) applies first when it is smaller. Only /upload takes a body larger than web.max_request_kb.
+  - Type: integer 1..1024; default =100=
+
 - =web.session_hours= :: How long a browser stays signed in to the web frontend after it presented the access token, in hours. Sessions end when lattice exits.
   - Type: integer 1..720; default =12=

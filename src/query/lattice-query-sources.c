@@ -259,7 +259,7 @@ field_name(
 	if (node == NULL || lql_node_get_kind(node) != LQL_NODE_FIELD)
 		return NULL;
 	/* a bare field has a path of one segment (itself); a.b does not name
-	 * a column (until 0.41.0 every field was refused here, so no
+	 * a column (until 0.42.0 every field was refused here, so no
 	 * condition ever reached the index: every query read max_rows) */
 	path = lql_node_get_path(node);
 	if (path != NULL && (path[0] == NULL || path[1] != NULL))

@@ -17,6 +17,16 @@
  *   lattice-web-routes.c   what a request does: open a room, send, reply,
  *                          react, edit, cancel; sign-in, the passphrase
  *                          prompt and the app lock; the notifier
+ *   lattice-web-widgets.c  widgets (every LatticeWidgetData kind, charts as
+ *                          the library's SVG), the dashboard, room info,
+ *                          widget actions (commands through a headless
+ *                          LatticeCommands, prompt-free ones only)
+ *   lattice-web-query.c    the query pane (LatticeQueryPane), quick search
+ *   lattice-web-ai.c       the AI pane: LatticeAi's gate and confirmation
+ *                          steps, the answer streamed over /events
+ *   lattice-web-actions.c  message actions (thread, pin, forward, copy as,
+ *                          source, report, remove), attachments, polls,
+ *                          export
  *
  * Presentation only: rooms, rows, runs, the sanitized message HTML, what
  * Send does and every security decision about addresses come from
@@ -63,6 +73,20 @@ G_BEGIN_DECLS
 
 /* the most members a room settings page lists */
 #define LATTICE_WEB_MAX_MEMBERS (200)
+
+/* the most result rows the query pane shows, and quick search */
+#define LATTICE_WEB_MAX_RESULT_ROWS (200)
+#define LATTICE_WEB_MAX_QUICK_ROWS (12)
+
+/* the longest query, question or AI text accepted from a request */
+#define LATTICE_WEB_MAX_QUERY (16384)
+
+/* the multipart framing allowed on top of an upload's file */
+#define LATTICE_WEB_UPLOAD_SLACK (64 * 1024)
+
+/* the size widgets' charts are drawn at (viewBox units) */
+#define LATTICE_WEB_CHART_WIDTH (480)
+#define LATTICE_WEB_CHART_HEIGHT (200)
 
 #define LATTICE_TYPE_WEB_BACKEND (lattice_web_backend_get_type ())
 G_DECLARE_FINAL_TYPE(LatticeWebBackend, lattice_web_backend, LATTICE, WEB_BACKEND, LatticeBackend)
@@ -127,6 +151,40 @@ struct _LatticeWebBackend
 	/* the app lock */
 	gboolean         unlock_busy;
 	gchar           *unlock_error;
+
+	/* widgets: the ones a page shows are visible (they refresh) */
+	GPtrArray       *shown;            /* LatticeWidgetInstance (ref) */
+	LatticeRoomSidebar *sidebar;       /* the room info shown (ref), or NULL */
+	gboolean         widgets_dirty;
+	LatticeCommands *commands;         /* headless, for widget commands (lazy) */
+
+	/* the query pane */
+	LatticeQueryPane *query;           /* lazy */
+	gboolean         query_dirty;
+	GCancellable    *quick_cancel;     /* the quick search in flight */
+	GHashTable      *pins;             /* room id -> LatticePinnedMessages (ref) */
+
+	/* the AI pane: one request at a time */
+	LatticeAiRequest *ai_pending;      /* waiting for the user's agreement */
+	LatticeAiConfirmation *ai_confirm;
+	guint            ai_step;          /* the step the page asks now */
+	LatticeAiRequest *ai_current;      /* the running request */
+	GCancellable    *ai_running;
+	GString         *ai_text;          /* the answer so far, as text */
+	gchar           *ai_title;         /* the feature's label */
+	gchar           *ai_room;          /* the room it is about, or NULL */
+	gchar           *ai_notice;        /* what happened: a refusal, a stop */
+	gchar           *ai_source;        /* where the answer came from */
+	gchar           *ai_lql;           /* ask-history: the query written */
+	gboolean         ai_done;
+	gboolean         ai_dirty;
+	gulong           ai_delta_id;
+
+	/* uploads */
+	GPtrArray       *upload_dirs;      /* private directories, wiped at the end */
+	gsize            max_upload;       /* web.max_upload_mb, bytes */
+
+	gchar           *focus_event;      /* the next chat pane scrolls to this message */
 };
 
 /* lattice-web-backend.c */
@@ -171,7 +229,8 @@ gchar *
 lattice_web_render_page(
 	LatticeWebBackend *self,
 	const gchar       *csrf,
-	const gchar       *room_id
+	const gchar       *room_id,
+	const gchar       *pane
 );
 
 gchar *
@@ -274,6 +333,225 @@ void
 lattice_web_set_verification(
 	LatticeWebBackend          *self,
 	LatticeVerificationSession *session
+);
+
+gsize
+lattice_web_upload_bound(
+	LatticeWebBackend *self
+);
+
+/* lattice-web-render.c: the builders the other files share */
+HtmxNode *
+lattice_web_dress(
+	gpointer     element,
+	const gchar *cls,
+	const gchar *text
+);
+
+void
+lattice_web_adopt(
+	gpointer parent,
+	gpointer child
+);
+
+HtmxSpan *
+lattice_web_span(
+	const gchar *cls,
+	const gchar *text
+);
+
+gchar *
+lattice_web_url_with(
+	const gchar *path,
+	const gchar *key,
+	const gchar *value
+);
+
+HtmxA *
+lattice_web_pane_link(
+	const gchar *href,
+	const gchar *url,
+	const gchar *cls,
+	const gchar *text
+);
+
+HtmxButton *
+lattice_web_action_button(
+	const gchar *label,
+	const gchar *cls,
+	const gchar *action,
+	const gchar *vals,
+	const gchar *target,
+	const gchar *title
+);
+
+HtmxInput *
+lattice_web_csrf_field(
+	const gchar *csrf
+);
+
+gchar *
+lattice_web_finish(
+	gpointer element
+);
+
+gchar *
+lattice_web_vals(
+	const gchar *first_key,
+	...
+) G_GNUC_NULL_TERMINATED;
+
+gchar *
+lattice_web_render_pane(
+	LatticeWebBackend *self,
+	const gchar       *cls,
+	const gchar       *title,
+	const gchar       *room_id,
+	gchar             *part
+);
+
+/* lattice-web-routes.c */
+const gchar *
+lattice_web_param(
+	HtmxRequest *request,
+	const gchar *name
+);
+
+const gchar *
+lattice_web_request_room(
+	LatticeWebBackend *self,
+	HtmxRequest       *request
+);
+
+const gchar *
+lattice_web_request_thread(
+	LatticeWebBackend *self,
+	HtmxRequest       *request,
+	const gchar       *room_id
+);
+
+LatticeChatController *
+lattice_web_controller_for(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *root
+);
+
+HtmxResponse *
+lattice_web_not_found(void);
+
+HtmxResponse *
+lattice_web_gated(
+	LatticeWebBackend *self
+);
+
+LatticeTimelineItem *
+lattice_web_lookup_item(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id
+);
+
+HtmxResponse *
+lattice_web_composer_and_timeline(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *thread,
+	const gchar       *draft,
+	const gchar       *notice
+);
+
+gchar *
+lattice_web_attachment_disposition(
+	const gchar *name
+);
+
+/* lattice-web-widgets.c */
+gchar *
+lattice_web_render_widget(
+	LatticeWebBackend *self,
+	LatticeWidgetData *data,
+	const gchar       *scope_key,
+	const gchar       *scope,
+	const gchar       *widget_id
+);
+
+gchar *
+lattice_web_render_dashboard(
+	LatticeWebBackend *self,
+	const gchar       *board_id,
+	gboolean           pane,
+	const gchar       *notice
+);
+
+gchar *
+lattice_web_render_room_info(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	gboolean           pane,
+	const gchar       *notice
+);
+
+void
+lattice_web_widgets_hide(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_widgets_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+);
+
+/* lattice-web-query.c */
+gchar *
+lattice_web_render_query(
+	LatticeWebBackend *self,
+	gboolean           pane,
+	const gchar       *notice
+);
+
+HtmxResponse *
+lattice_web_open_event(
+	LatticeWebBackend *self,
+	const gchar       *room_id,
+	const gchar       *event_id
+);
+
+void
+lattice_web_query_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+);
+
+/* lattice-web-ai.c */
+gchar *
+lattice_web_render_ai(
+	LatticeWebBackend *self,
+	gboolean           pane
+);
+
+void
+lattice_web_ai_stop(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_ai_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+);
+
+/* lattice-web-actions.c */
+void
+lattice_web_actions_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
+);
+
+void
+lattice_web_actions_stop(
+	LatticeWebBackend *self
 );
 
 /* lattice-web-routes.c */
