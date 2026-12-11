@@ -45,6 +45,7 @@
  */
 
 #include "lattice.h"
+#include "keys/lattice-commands-private.h"
 
 #include <string.h>
 
@@ -83,6 +84,8 @@ enum
 	SIGNAL_COPY_TEXT,
 	SIGNAL_SHOW_TEXT,
 	SIGNAL_OPEN_THREAD,
+	SIGNAL_AI_CONFIRM,
+	SIGNAL_AI_RESULT,
 	N_SIGNALS
 };
 
@@ -240,6 +243,40 @@ lattice_commands_class_init(
 	 */
 	signals[SIGNAL_OPEN_THREAD] = g_signal_new("open-thread", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
 	                                           NULL, NULL, G_TYPE_NONE, 2, G_TYPE_STRING, G_TYPE_STRING);
+
+	/**
+	 * LatticeCommands::ai-confirm:
+	 * @self: the registry
+	 * @confirmation: what to ask, in one or two steps
+	 *
+	 * An AI request needs the user's agreement first.  A frontend shows
+	 * each step (the second, for an encrypted room and a remote model,
+	 * headed "ARE YOU REALLY SURE!?") as a dialog with its accept button
+	 * and a Cancel that is the default, then calls
+	 * lattice_commands_ai_answer() once, and returns %TRUE.  Unhandled,
+	 * the steps are asked in the minibuffer.
+	 *
+	 * Returns: %TRUE when the frontend asks
+	 */
+	signals[SIGNAL_AI_CONFIRM] = g_signal_new("ai-confirm", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                          g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 1,
+	                                          LATTICE_TYPE_AI_CONFIRMATION);
+
+	/**
+	 * LatticeCommands::ai-result:
+	 * @self: the registry
+	 * @result: the answer
+	 *
+	 * An AI request answered.  A frontend shows the text (as text, never
+	 * markup) with where it came from (lattice_ai_result_describe_source())
+	 * and any notice, and offers Copy; a rephrased draft also Replace,
+	 * action items Capture.  Unhandled, it is shown as ::show-text.
+	 *
+	 * Returns: %TRUE when the frontend shows it
+	 */
+	signals[SIGNAL_AI_RESULT] = g_signal_new("ai-result", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                         g_signal_accumulator_true_handled, NULL, NULL, G_TYPE_BOOLEAN, 1,
+	                                         LATTICE_TYPE_AI_RESULT);
 }
 
 static void
@@ -1729,7 +1766,11 @@ cmd_keyboard_quit(
 	(void)argument;
 	(void)user_data;
 	lattice_keymap_reset(self->keymap);
-	say(self, "Quit");
+	/* a running AI request stops too */
+	if (lattice_commands_ai_cancel_internal(self))
+		say(self, "Stopped the AI request");
+	else
+		say(self, "Quit");
 }
 
 /* ── message actions ─────────────────────────────────────────────────── */
@@ -1920,6 +1961,9 @@ message_action_choices(
 		add_action(choices, "Report\xe2\x80\xa6", "to your server's admins", "report");
 	if (c != NULL && lattice_chat_controller_can_redact(c, item))
 		add_action(choices, "Remove\xe2\x80\xa6", "for everyone, with a reason", "remove");
+	/* the AI actions this room allows (none without AI or with it off) */
+	if (sent)
+		lattice_commands_ai_add_actions_internal(self, room_id, item, choices);
 	return choices;
 }
 
@@ -2194,6 +2238,8 @@ on_message_action(
 
 	(void)candidate;
 	if (value == NULL || *value == '\0' || a->self->app == NULL || (item = msg_item(a)) == NULL)
+		return;
+	if (lattice_commands_ai_run_action_internal(a->self, a->room_id, a->event_id, value))
 		return;
 	c = lattice_app_get_chat_controller(a->self->app, a->room_id);
 	if (strcmp(value, "react") == 0)
@@ -2892,6 +2938,8 @@ lattice_commands_run_slash(
 	guint i;
 
 	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	if (lattice_commands_ai_run_slash_internal(self, command, argument))
+		return TRUE;
 	for (i = 0; i < G_N_ELEMENTS(map); i++)
 	{
 		if (g_strcmp0(command, map[i].slash) != 0)
@@ -2967,6 +3015,7 @@ lattice_commands_new(
 	                          NULL);
 	lattice_commands_register(self, "backfill-room", "Fetch older history of the open room for search (days)",
 	                          cmd_backfill_room, NULL, NULL);
+	lattice_commands_register_ai_internal(self);
 	return self;
 }
 
@@ -3162,4 +3211,68 @@ lattice_commands_get_keymap(
 ){
 	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
 	return self->keymap;
+}
+
+/* ── for lattice-commands-ai.c ───────────────────────────────────────── */
+
+LatticeApp *
+lattice_commands_get_app_internal(
+	LatticeCommands *self
+){
+	return self->app;
+}
+
+void
+lattice_commands_say_internal(
+	LatticeCommands *self,
+	const gchar     *text
+){
+	say(self, text);
+}
+
+gboolean
+lattice_commands_emit_ai_confirm_internal(
+	LatticeCommands       *self,
+	LatticeAiConfirmation *confirmation
+){
+	gboolean handled = FALSE;
+
+	g_signal_emit(self, signals[SIGNAL_AI_CONFIRM], 0, confirmation, &handled);
+	return handled;
+}
+
+gboolean
+lattice_commands_emit_ai_result_internal(
+	LatticeCommands *self,
+	LatticeAiResult *result
+){
+	gboolean handled = FALSE;
+
+	g_signal_emit(self, signals[SIGNAL_AI_RESULT], 0, result, &handled);
+	return handled;
+}
+
+void
+lattice_commands_emit_show_text_internal(
+	LatticeCommands *self,
+	const gchar     *title,
+	const gchar     *text
+){
+	g_signal_emit(self, signals[SIGNAL_SHOW_TEXT], 0, title, text);
+}
+
+void
+lattice_commands_emit_open_query_internal(
+	LatticeCommands *self,
+	const gchar     *query
+){
+	g_signal_emit(self, signals[SIGNAL_OPEN_QUERY], 0, query);
+}
+
+GPtrArray *
+lattice_commands_recent_messages_internal(
+	LatticeCommands *self,
+	guint            max
+){
+	return recent_message_choices(self, max);
 }

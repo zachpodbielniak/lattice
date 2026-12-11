@@ -18,11 +18,13 @@ suite: "venture"
 modules:
   - "venture-lib/venture.tlw"
 capabilities:
+  - "widgets"
   - "commands"
   - "network"
   - "storage"
   - "notify"
 hooks:
+  - "widget"
   - "command"
   - "http_response"
   - "timer"
@@ -62,3 +64,22 @@ settings:
     description: "How often to look for new inbox items (a notification for each)."
     choices: ["never", "every 5 minutes", "every 15 minutes", "every hour"]
     default: "every 15 minutes"
+widgets:
+  - id: "inbox"
+    name: "VENTURE inbox"
+    description: "Your VENTURE notifications: mentions, assignments, alerts."
+    icon: "mail-unread-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "120"
+    size: "2x1"
+    config:
+      - key: "all"
+        type: "toggle"
+        label: "Read ones too"
+        default: "false"
+      - key: "rows"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "50"
+        default: "8"

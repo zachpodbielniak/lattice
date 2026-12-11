@@ -90,6 +90,11 @@ lattice_tui_overlay_close(
 	g_clear_pointer(&self->ov_confirm, g_free);
 	g_clear_pointer(&self->ov_pending_key, g_free);
 	g_clear_pointer(&self->ov_pending_value, g_free);
+	g_clear_pointer(&self->ov_ai_confirm, lattice_ai_confirmation_unref);
+	if (self->ov_choices_cancel != NULL)
+		g_cancellable_cancel(self->ov_choices_cancel);
+	g_clear_object(&self->ov_choices_cancel);
+	g_clear_pointer(&self->ov_choices, g_hash_table_unref);
 	lattice_tui_queue_redraw(self);
 }
 
@@ -608,9 +613,137 @@ apply_setting(
 		set_ov_status(self, error->message);
 		return;
 	}
+	/* a provider or server changed: the model and effort lists are asked again */
+	if (g_str_has_prefix(key, "ai.") && !g_str_has_suffix(key, ".effort") && self->ov_choices != NULL)
+		g_hash_table_remove_all(self->ov_choices);
 	done = g_strdup_printf("%s saved%s", key, (opt->flags & LATTICE_CONFIG_FLAG_RESTART) ? " (restart to apply)" : "");
 	set_ov_status(self, "Saving\xe2\x80\xa6");
 	lattice_tui_save_config(self, done);
+}
+
+/* The y/n line for the AI confirmation's current step: its heading, its
+ * text, and what y does.  The second step's heading is "ARE YOU REALLY
+ * SURE!?". */
+static void
+ai_confirm_text(
+	LatticeTuiBackend *self
+){
+	LatticeAiConfirmation *c = self->ov_ai_confirm;
+	guint n = lattice_ai_confirmation_get_n_steps(c);
+
+	g_free(self->ov_confirm);
+	self->ov_confirm = g_strdup_printf("%s%s %s \xe2\x80\x94 y: %s, n: cancel",
+	                                   n > 1 ? (self->ov_ai_step == 0 ? "(1/2) " : "(2/2) ") : "",
+	                                   lattice_ai_confirmation_get_heading(c, self->ov_ai_step),
+	                                   lattice_ai_confirmation_get_body(c, self->ov_ai_step),
+	                                   lattice_ai_confirmation_get_accept_label(c, self->ov_ai_step));
+}
+
+static void request_setting(LatticeTuiBackend *self, const gchar *key, const gchar *value);
+
+/* the next (or previous) of @choices after @current */
+static const gchar *
+choice_after(
+	GStrv        choices,
+	const gchar *current,
+	gboolean     forward
+){
+	guint n = choices != NULL ? g_strv_length(choices) : 0;
+	guint i;
+
+	if (n == 0)
+		return NULL;
+	for (i = 0; i < n; i++)
+		if (g_strcmp0(choices[i], current) == 0)
+			return choices[forward ? (i + 1) % n : (i + n - 1) % n];
+	return choices[0];
+}
+
+typedef struct
+{
+	LatticeTuiBackend *self;
+	gchar             *key;
+} ChoiceAsk;
+
+static void
+on_tui_choices(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      data
+){
+	ChoiceAsk *a = data;
+	g_autoptr(GError) error = NULL;
+	GStrv choices = lattice_ai_list_choices_finish(LATTICE_AI(source), result, &error);
+
+	if (choices == NULL)
+	{
+		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		{
+			g_autofree gchar *why = g_strdup_printf("%s (kept as it is)", error->message);
+
+			set_ov_status(a->self, why);
+		}
+	}
+	else if (a->self->ov_choices != NULL)
+	{
+		/* a model can always go back to the provider's default */
+		if (g_str_has_suffix(a->key, ".model") && !g_strv_contains((const gchar * const *)choices, ""))
+		{
+			GStrvBuilder *b = g_strv_builder_new();
+
+			g_strv_builder_add(b, "");
+			g_strv_builder_addv(b, (const gchar **)choices);
+			g_strfreev(choices);
+			choices = g_strv_builder_end(b);
+			g_strv_builder_unref(b);
+		}
+		g_hash_table_replace(a->self->ov_choices, g_strdup(a->key), choices);
+		set_ov_status(a->self, "Enter: next choice \xc2\xb7 Backspace: previous");
+	}
+	else
+		g_strfreev(choices);
+	lattice_tui_queue_redraw(a->self);
+	g_free(a->key);
+	g_free(a);
+}
+
+/*
+ * dynamic_cycle:
+ *
+ * A dynamic option (an AI model or effort) is a drop-down in GTK; here
+ * Enter moves to the next of the choices the provider lists, Backspace
+ * to the previous, never free text.  The list is fetched on first use
+ * (off the main loop), and again after any AI setting changes.
+ */
+static void
+dynamic_cycle(
+	LatticeTuiBackend         *self,
+	const LatticeConfigOption *opt,
+	const gchar               *current,
+	gboolean                   forward
+){
+	GStrv choices;
+	const gchar *next;
+	ChoiceAsk *a;
+
+	if (self->ov_choices == NULL)
+		self->ov_choices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_strfreev);
+	choices = g_hash_table_lookup(self->ov_choices, opt->key);
+	if (choices == NULL)
+	{
+		if (self->ov_choices_cancel == NULL)
+			self->ov_choices_cancel = g_cancellable_new();
+		a = g_new0(ChoiceAsk, 1);
+		a->self = self;
+		a->key = g_strdup(opt->key);
+		set_ov_status(self, "Asking the provider for its list\xe2\x80\xa6");
+		lattice_ai_list_choices_async(lattice_app_get_ai(self->app), opt->key, self->ov_choices_cancel,
+		                              on_tui_choices, a);
+		return;
+	}
+	next = choice_after(choices, current, forward);
+	if (next != NULL)
+		request_setting(self, opt->key, next);
 }
 
 /* Applies at once, or first asks when it loosens a protection. */
@@ -620,6 +753,22 @@ request_setting(
 	const gchar       *key,
 	const gchar       *value
 ){
+	LatticeAiConfirmation *ai = lattice_ai_confirmation_for_change(lattice_app_get_config(self->app), key, value);
+
+	/* an AI destination or switch: its own one or two steps first */
+	if (ai != NULL)
+	{
+		g_free(self->ov_pending_key);
+		g_free(self->ov_pending_value);
+		self->ov_pending_key = g_strdup(key);
+		self->ov_pending_value = g_strdup(value);
+		g_clear_pointer(&self->ov_ai_confirm, lattice_ai_confirmation_unref);
+		self->ov_ai_confirm = ai;
+		self->ov_ai_step = 0;
+		ai_confirm_text(self);
+		lattice_tui_queue_redraw(self);
+		return;
+	}
 	if (lattice_config_needs_confirmation(lattice_app_get_config(self->app), key, value))
 	{
 		g_free(self->ov_pending_key);
@@ -738,6 +887,28 @@ settings_key(
 	self->ov_sel = CLAMP(self->ov_sel, 0, (gint)options->len - 1);
 	opt = lattice_config_schema_get_option(g_array_index(options, guint, self->ov_sel));
 
+	/* an AI confirmation: y goes to the next step, then applies; anything else drops it */
+	if (self->ov_confirm != NULL && self->ov_ai_confirm != NULL)
+	{
+		if (!function_key && (ch == 'y' || ch == 'Y'))
+		{
+			self->ov_ai_step++;
+			if (self->ov_ai_step < lattice_ai_confirmation_get_n_steps(self->ov_ai_confirm))
+			{
+				ai_confirm_text(self);
+				return;
+			}
+			lattice_ai_confirmation_accept(self->ov_ai_confirm, lattice_app_get_config(self->app));
+			apply_setting(self, self->ov_pending_key, self->ov_pending_value);
+		}
+		else
+			set_ov_status(self, "kept as it was");
+		g_clear_pointer(&self->ov_confirm, g_free);
+		g_clear_pointer(&self->ov_ai_confirm, lattice_ai_confirmation_unref);
+		g_clear_pointer(&self->ov_pending_key, g_free);
+		g_clear_pointer(&self->ov_pending_value, g_free);
+		return;
+	}
 	/* a pending question: y applies, anything else drops it */
 	if (self->ov_confirm != NULL)
 	{
@@ -780,12 +951,21 @@ settings_key(
 		self->ov_sel = 0;
 	else if ((function_key && ch == KEY_END) || (!function_key && ch == 'G'))
 		self->ov_sel = (gint)options->len - 1;
+	else if ((opt->flags & LATTICE_CONFIG_FLAG_DYNAMIC) != 0 &&
+	         ((function_key && ch == KEY_BACKSPACE) || (!function_key && (ch == 127 || ch == 8))))
+	{
+		g_autofree gchar *current = setting_value(self, opt);
+
+		dynamic_cycle(self, opt, current, FALSE);
+	}
 	else if (is_enter(ch, function_key) || (!function_key && ch == ' '))
 	{
 		g_autofree gchar *current = setting_value(self, opt);
 
 		g_clear_pointer(&self->ov_status, g_free);
-		if (opt->type == LATTICE_CONFIG_TYPE_BOOLEAN)
+		if ((opt->flags & LATTICE_CONFIG_FLAG_DYNAMIC) != 0)
+			dynamic_cycle(self, opt, current, TRUE);
+		else if (opt->type == LATTICE_CONFIG_TYPE_BOOLEAN)
 			request_setting(self, opt->key, g_strcmp0(current, "true") == 0 ? "false" : "true");
 		else if (opt->type == LATTICE_CONFIG_TYPE_ENUM)
 		{

@@ -1,0 +1,25 @@
+#+title: What did I miss
+#+description: AI: one digest of every room with unread messages
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Reads every room with unread messages (not spaces or invitations) and writes one digest: each room with something worth knowing, by name, with one to three bullet points, the rooms that need you (a question, a decision, a deadline) first.
+
+* What is sent
+
+Each room's unread messages, at most 60 a room, from the 40 most recently active rooms. Rooms are grouped by kind: unencrypted rooms go to =ai.unencrypted='s model, encrypted rooms (only where =ai.features.catch_up.encrypted= is on and agreed to) to =ai.encrypted='s, as two calls; the answer has a part for each. Rooms left out are counted in the notice under the answer.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.catch_up=).
+
+* Keys
+
+=C-c a m=, =SPC a m=, =g a m=; =/catchup=; =M-x ai-catch-up=.

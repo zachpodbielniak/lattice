@@ -347,6 +347,91 @@ cmd_editor(
 		lattice_tui_composer_edit_externally(self);
 }
 
+/* ai-rephrase: the composer's line, rephrased (the library asks how) */
+static void
+cmd_ai_rephrase(
+	LatticeCommands *commands,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	LatticeTuiBackend *self = BACKEND(commands);
+
+	(void)user_data;
+	if (argument != NULL && *argument != '\0')
+	{
+		lattice_commands_ai_rephrase(commands, argument);
+		return;
+	}
+	if (self == NULL || self->room_id == NULL)
+		return;
+	lattice_commands_set_room_id(commands, self->room_id);
+	lattice_commands_ai_rephrase(commands, self->line->str);
+}
+
+typedef struct
+{
+	LatticeTuiBackend *self;
+	gchar             *room_id;
+	gchar             *text;
+} Rephrased;
+
+static void
+rephrased_free(
+	gpointer data
+){
+	Rephrased *r = data;
+
+	g_free(r->room_id);
+	g_free(r->text);
+	g_free(r);
+}
+
+static void
+on_rephrase_choice(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Rephrased *r = user_data;
+
+	(void)candidate;
+	/* only into the room the draft came from */
+	if (g_strcmp0(value, "replace") == 0 && g_strcmp0(r->self->room_id, r->room_id) == 0)
+		lattice_tui_composer_set_text(r->self, r->text);
+}
+
+/*
+ * An AI answer: a rephrased draft is offered as a choice (keep the
+ * draft first, so Enter changes nothing); anything else is left to the
+ * library's fallback, the text overlay (::show-text).
+ */
+static gboolean
+on_ai_result(
+	LatticeCommands *commands,
+	LatticeAiResult *result,
+	gpointer         user_data
+){
+	LatticeTuiBackend *self = user_data;
+	g_autoptr(GPtrArray) choices = NULL;
+	g_autofree gchar *source = NULL;
+	Rephrased *r;
+
+	if (lattice_ai_result_get_feature(result) != LATTICE_AI_FEATURE_REPHRASE)
+		return FALSE;
+	source = lattice_ai_result_describe_source(result);
+	choices = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "Keep my draft", source, "keep"));
+	g_ptr_array_add(choices, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, lattice_ai_result_get_text(result),
+	                                               "replace the draft with this", "replace"));
+	r = g_new0(Rephrased, 1);
+	r->self = self;
+	r->room_id = g_strdup(self->room_id);
+	r->text = g_strdup(lattice_ai_result_get_text(result));
+	lattice_minibuffer_read(lattice_commands_get_minibuffer(commands), "Rephrased:", NULL, choices, NULL, NULL,
+	                        NULL, TRUE, on_rephrase_choice, r, rephrased_free);
+	return TRUE;
+}
+
 static void
 cmd_quit(
 	LatticeCommands *commands,
@@ -589,6 +674,7 @@ register_commands(
 	lattice_commands_register(c, "threads", "The room's threads", cmd_threads, NULL, NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in $EDITOR (composer.editor)", cmd_editor,
 	                          NULL, NULL);
+	lattice_commands_register(c, "ai-rephrase", "AI: rephrase the composer's text", cmd_ai_rephrase, NULL, NULL);
 	lattice_commands_register(c, "quit", "Quit lattice", cmd_quit, NULL, NULL);
 	lattice_commands_register(c, "keyboard-quit", "Cancel: keys, a reply, an edit", cmd_keyboard_quit, NULL, NULL);
 	/* the dashboard, widgets and the room info column (lattice-tui-dashboard.c) */
@@ -657,6 +743,7 @@ lattice_tui_keys_init(
 	g_signal_connect(self->commands, "copy-text", G_CALLBACK(on_copy_text), self);
 	g_signal_connect(self->commands, "show-text", G_CALLBACK(on_show_text), self);
 	g_signal_connect(self->commands, "open-thread", G_CALLBACK(on_open_thread), self);
+	g_signal_connect(self->commands, "ai-result", G_CALLBACK(on_ai_result), self);
 }
 
 /**

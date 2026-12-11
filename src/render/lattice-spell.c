@@ -134,8 +134,7 @@ lattice_spell_list_languages(void)
 }
 
 #ifdef LATTICE_HAVE_SPELL
-/* The two helpers below only feed enchant: without SPELL=1 nothing calls
- * them (and -Wunused-function would say so). */
+/* only a build with enchant (SPELL=1) picks a dictionary */
 
 /* `en_US.UTF-8@euro` -> `en_US`; NULL when the locale names no language. */
 static gchar *

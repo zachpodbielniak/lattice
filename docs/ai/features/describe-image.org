@@ -1,0 +1,29 @@
+#+title: Describe image
+#+description: AI: describe an image message, or suggest alt text for one you send
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Describes an image (what it shows, and any text in it, word for word), for someone who cannot see it, or to read an image in the terminal.
+
+* What is sent
+
+The image (downloaded, decrypted in an encrypted room; at most 20 MiB) and its file name or caption, to =ai.vision.*='s model. Use a vision model (=qwen2.5vl=, =gemma3=, =llava=).
+
+* Alt text for images you send
+
+A request with the image's bytes (=lattice_ai_request_set_image()=) asks for one sentence of alt text instead, never sent by itself. The library supports it; a *Describe* button in the attach dialogs, putting the sentence in the caption for you to edit, is not in 0.38.0 yet.
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.describe_image=).
+
+* Keys
+
+=C-c a i=, =SPC a i=, =g a i=; ⋯ → AI → Describe the image; =/describe=.

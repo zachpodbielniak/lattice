@@ -399,6 +399,9 @@ lattice_account_sync_status_label_internal(
 	guint           total
 );
 
+/* AI triage (lattice-ai-triage.c): the message's text, never shown, and the verdict */
+void        lattice_notification_set_mark_internal(LatticeNotification *self, const gchar *mark);
+
 G_END_DECLS
 
 #endif /* LATTICE_ACCOUNT_PRIVATE_H */

@@ -1,0 +1,29 @@
+#+title: Ask your history
+#+description: AI: turn a question into an LQL query over your history
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Turns a plain-English question ("every PDF Alice sent last month", "who talked most this week") into an LQL query and opens it in the query pane. You read it, edit it if needed, and run it.
+
+* What is sent
+
+Your question and the description of lattice's search sources (=messages=, =attachments=, =rooms=, =members=, their columns and functions), with a few examples. No message, and never the results.
+
+* The answer
+
+Only a query that checks out as LQL is shown; anything else is refused ("the model did not write a valid query"). It is never run for you, and the query engine can reach no file, program or network anyway ([[file:../../search/privacy-security.org][search privacy]]).
+
+* Default
+
+Allowed in unencrypted rooms, refused in encrypted ones (=ai.features.ask_history=). Without a room it follows the unencrypted rules.
+
+* Keys
+
+=C-c a a=, =SPC a a=, =g a a=; =/ask QUESTION=.

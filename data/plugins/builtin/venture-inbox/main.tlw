@@ -60,6 +60,26 @@ fn item(body: str, i: i64) -> own str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -122,4 +142,55 @@ fn on_http_response(ev: Event) -> own ?str {
 		storage_set("last", "${newest}");
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* inbox: the token's user's notifications, unread (or all) (GET /inbox) */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let rows = V.count_in(settings, "rows", 8, 50);
+			var q = "limit=${rows}".dup();
+			if V.setting_in(settings, "all") == "true" {
+				q = "${q}&unread=0".dup();
+			}
+			V.wget("/inbox", q, org, widget, instance, "");
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let n = json_count(body, "notifications");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let r = "notifications.${i}";
+		var subtitle = V.s(body, "${r}.target_label");
+		let actor = V.s(body, "${r}.actor");
+		if actor != "" {
+			if subtitle != "" {
+				subtitle = "${actor} · ${subtitle}".dup();
+			} else {
+				subtitle = actor.dup();
+			}
+		}
+		var badge = V.s(body, "${r}.kind");
+		if V.s(body, "${r}.read") == "false" {
+			badge = "new".dup();
+		}
+		rows.push(V.w_item(V.s(body, "${r}.title"), subtitle, badge, V.s(body, "${r}.url")));
+	}
+	let unread = V.s(body, "unread");
+	var footer = "".dup();
+	if unread != "" && unread != "0" {
+		footer = "${unread} unread".dup();
+	}
+	return V.w_rows("list", rows, "Nothing in the inbox", footer);
 }

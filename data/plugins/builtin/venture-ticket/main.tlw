@@ -92,6 +92,26 @@ fn row(body: str, path: str) -> own str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -152,4 +172,69 @@ fn on_http_response(ev: Event) -> own ?str {
 		show("/venture-ticket-new", "Ticket #${id} opened: ${title}");
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* tickets: open tickets, newest change first (GET /ticket); by assignee,
+ * customer (company ID), venture (ID) and status, so a room can show a
+ * customer's or a project's tickets */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let rows = V.count_in(settings, "rows", 8, 25);
+			var q = "order=-updated_at&limit=${rows}".dup();
+			var status = V.setting_in(settings, "status");
+			if status == "" || status == "open" {
+				q = "${q}&status__not_in=done,cancelled".dup();
+			} else {
+				if status != "all" {
+					q = "${q}&status=${status}".dup();
+				}
+			}
+			let assignee = V.setting_in(settings, "assignee").trim();
+			if assignee != "" {
+				let a = uri_escape(assignee);
+				q = "${q}&assignee=${a}".dup();
+			}
+			let company = V.setting_in(settings, "company").trim();
+			if V.is_number(company) {
+				q = "${q}&company_id=${company}".dup();
+			}
+			let venture = V.setting_in(settings, "venture").trim();
+			if V.is_number(venture) {
+				q = "${q}&venture_id=${venture}".dup();
+			}
+			V.wget("/ticket", q, org, widget, instance, "");
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let n = json_count(body, "records");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let r = "records.${i}";
+		let id = V.s(body, "${r}.id");
+		let status = V.s(body, "${r}.status").replace("_", " ");
+		var subtitle = "#${id} · ${status}".dup();
+		let assignee = V.s(body, "${r}.assignee");
+		if assignee != "" {
+			subtitle = "${subtitle} · ${assignee}".dup();
+		}
+		rows.push(V.w_item(V.s(body, "${r}.title"), subtitle, V.s(body, "${r}.priority"), "/e/ticket/${id}"));
+	}
+	let total = V.s(body, "total");
+	var footer = "".dup();
+	if total != "" && total != "${n}" {
+		footer = "${total} in all".dup();
+	}
+	return V.w_rows("list", rows, "No tickets", footer);
 }

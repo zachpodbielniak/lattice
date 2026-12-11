@@ -181,6 +181,19 @@ Library side done; the frontend presentations remain.
 - [X] =lattice -q= (read-only, no network), =--format text|csv|json|chart=, =--describe-query=.
 - [X] Docs with 100+ examples checked by the test suite (=docs/search/=).
 
+* DONE AI (v0.38.0, =AI=1=)
+
+- [X] ai-glib (=deps/ai-glib=, v0.19.1): reasoning effort for the HTTP providers, Claude Code with every tool off (other agents refused), a hermetic config, local versus remote (Ollama cloud models remote).
+- [X] =src/ai/=: =LatticeAi=, the =LatticeAiBackend= interface (ai-glib by default), the gate (per feature, per room kind; local Ollama first; one confirmation, two for encrypted rooms and a remote model), nonce-fenced prompts, cleaned answers, local transcription (emacsctl, whisper.cpp, a command).
+- [X] Summarize (a thread whole), a time range, what did I miss, rephrase, audio and video summaries, ask history (LQL), action items, image descriptions, notification triage, call notes.
+- [X] Commands, keys (=C-c a=, =SPC a=, =g a=), slash commands, message actions; GTK dialogs and an AI page in Preferences (drop-downs from the provider, API keys, a wider dialog); the terminal's settings and rephrase.
+- [X] =docs/ai/=, =tests/test-ai.c= (31 tests through a recording fake backend), =make AI=1 ai-smoke=, the gui-smoke confirmation check.
+- [ ] A Describe button in the attach dialogs (alt text for images being sent; the library has it).
+- [ ] A priority mark for triaged notifications in the room list (notifications are marked).
+- [ ] Recording a call for call notes (call notes work on a recording file).
+- [ ] Streaming answers as they are written.
+- [ ] AI in the web frontend; a plugin capability for AI.
+
 * DONE Games
 - [X] Chess, Battleship, blackjack and Texas hold'em over room events (=org.lattice.game.start= / =.action=), every client its own referee ([[file:docs/games/index.org][games]]).
 - [X] Battleship boards behind salted commitments; a mental-poker deck (SRA) with a post-hand audit; the primitives in matrix-glib v0.14.0.
@@ -197,6 +210,7 @@ Library side done; the frontend presentations remain.
 - [X] Plugin widgets: the =widgets= capability, the =widget= / =widget_action= hooks, =widget_update=, =feed_parse=; forge, reminder and feed plugins.
 - [X] GTK: the room info pane, the dashboard (edit, drag, keys), Pin to dashboard.
 - [X] The terminal: the room info column, the dashboard, the widget overlay, =make tui-smoke= runs.
+- [X] VENTURE widgets: any dashboard card or report, and approvals, agenda, receivables, open invoices, pipeline, tickets, factory, alert hits, inbox, records and one record (=docs/plugins/venture.org=).
 - [ ] The web frontend.
 - [ ] Private forge projects (tokens through the secret store).
 

@@ -473,6 +473,271 @@ calls:
   # video_device: "Integrated Camera"
 
 # ────────────────────────────────────────────────────────────────────
+# AI features through ai-glib (a build with AI=1). Off until ai.enabled. Local Ollama is the default everywhere.
+# A provider other than a local Ollama sends the text it works on to that provider: lattice warns first, and for an encrypted room asks twice.
+# Each feature is allowed or refused separately for unencrypted and encrypted rooms (ai.features). See docs/ai/index.org.
+ai:
+
+  # The master switch. Off: no AI action is offered and nothing is sent to any model.
+  # type: boolean, default: false
+  enabled: false
+
+  # The Ollama server. Only a loopback address (localhost, 127.0.0.1, ::1) counts as local; any other host is remote and warned about like a hosted provider.
+  # type: string, default: "http://localhost:11434"
+  ollama_host: "http://localhost:11434"
+
+  # Base URL of an OpenAI-compatible server (llama.cpp, vLLM, LM Studio), for the openai-compatible provider. Local only on a loopback address.
+  # type: string, default: ""
+  # openai_compatible_url: "http://localhost:8080/v1"
+
+  # The most messages one request sends to the model; a longer thread or range is cut to its newest messages, and the answer says so.
+  # type: integer 1..5000, default: 500
+  max_input_messages: 500
+
+  # The longest answer to ask for, in tokens.
+  # type: integer 64..16384, default: 1024
+  max_output_tokens: 1024
+
+  # Give up on a model that has not answered after this many seconds.
+  # type: integer 5..3600, default: 120
+  timeout: 120
+
+  # The model that works on messages from an unencrypted room.
+  unencrypted:
+
+    # Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it.
+    # claude-code is offered only because ai-glib can run it with every tool off.
+    # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: ollama
+    provider: ollama
+
+    # Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
+    # type: string, default: ""
+    model: ""
+
+    # How hard the model thinks. Only the levels the chosen model takes are offered; default sends none.
+    # one of: default|low|medium|high|xhigh|max, default: default
+    effort: default
+
+  # The model that works on messages from an encrypted room (its decrypted text).
+  encrypted:
+
+    # Which provider. ollama (and openai-compatible) on a loopback address is local; every other choice is remote, and lattice asks before sending to it, twice for an encrypted room.
+    # claude-code is offered only because ai-glib can run it with every tool off.
+    # one of: ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: ollama
+    provider: ollama
+
+    # Which model, chosen from the provider's list. Empty: the provider's default (Ollama: gpt-oss:20b).
+    # type: string, default: ""
+    model: ""
+
+    # How hard the model thinks. Only the levels the chosen model takes are offered; default sends none.
+    # one of: default|low|medium|high|xhigh|max, default: default
+    effort: default
+
+  # The model for audio and video summaries (after transcription). same: the room's model (ai.unencrypted / ai.encrypted).
+  media:
+
+    # Which provider, or same for the room's.
+    # one of: same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: same
+    provider: same
+
+    # Which model, from the provider's list. Empty: the provider's default.
+    # type: string, default: ""
+    model: ""
+
+    # How hard the model thinks; only the levels the model takes are offered.
+    # one of: default|low|medium|high|xhigh|max, default: default
+    effort: default
+
+  # The model for image descriptions (needs a vision model, e.g. qwen2.5vl, gemma3, llava). same: the room's model (ai.unencrypted / ai.encrypted).
+  vision:
+
+    # Which provider, or same for the room's.
+    # one of: same|ollama|openai-compatible|claude|openai|gemini|grok|claude-code, default: same
+    provider: same
+
+    # Which model, from the provider's list. Empty: the provider's default.
+    # type: string, default: ""
+    model: ""
+
+    # How hard the model thinks; only the levels the model takes are offered.
+    # one of: default|low|medium|high|xhigh|max, default: default
+    effort: default
+
+  # Notification triage (ai.features.triage): a typed yes/no decision model on the local Ollama, never a hosted provider.
+  triage:
+
+    # The Ollama decision model.
+    # type: string, default: "tev1"
+    model: "tev1"
+
+    # A notification is never held longer than this for triage; one not decided in time is shown unmarked.
+    # type: integer 200..30000, default: 3000
+    timeout_ms: 3000
+
+  # Each AI feature, allowed or refused separately for unencrypted and encrypted rooms. Refused features are not offered there, and the library refuses them even if asked.
+  features:
+
+    # Summarize a message; for a message in a thread (or a thread's root) the whole thread, root and every reply.
+    summarize:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Summarize a room's messages between two times (the last hour, today, since you last read, a range you pick).
+    summarize_range:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # "What did I miss": one digest of every room with unread messages.
+    catch_up:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Rephrase the text in the composer (clearer, shorter, friendlier, more formal, or grammar only). Replaces the draft only when you accept; never sends.
+    rephrase:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Summarize an audio or video message, or a video link, from a local transcription (see ai.transcribe).
+    media_summary:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Turn a plain-English question into an LQL query over your history. The query is shown for you to run; the model never sees the results.
+    ask_history:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # List the to-dos, questions for you and dates in a message, thread or range as org TODO lines, to copy or capture.
+    action_items:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Describe an image you received, or suggest a caption (alt text) for one you send.
+    describe_image:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: true
+      unencrypted: true
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Mark incoming notifications that need a reply from you, or look like spam or a scam. Runs on every notification while enabled; local Ollama only.
+    triage:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: false
+      unencrypted: false
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+    # Speaker-labelled transcript and notes of a call, from a recording made only on your action.
+    call_notes:
+
+      # Allowed in unencrypted rooms.
+      # type: boolean, default: false
+      unencrypted: false
+
+      # Allowed in encrypted rooms. Turning this on with a remote provider asks twice.
+      # type: boolean, default: false
+      encrypted: false
+
+  # The destinations you have agreed to send to, written only by the confirmation dialogs: "unencrypted:claude", "encrypted:ollama@http://localhost:11434".
+  # An entry names the room kind and the provider (with its host for Ollama and openai-compatible); changing the provider or host needs a new confirmation. Remove an entry to be asked again.
+  # type: list of strings, default: empty
+  # confirmed:
+  #   - "unencrypted:claude"
+
+  # Local speech-to-text for ai.features.media_summary and call_notes. Audio never goes to a model; only the transcript does.
+  transcribe:
+
+    # auto: emacsctl when it is on PATH (cmacs' speech engine), else whisper. command: ai.transcribe.command.
+    # one of: auto|emacsctl|whisper|command, default: auto
+    backend: auto
+
+    # The emacsctl command. {path} is replaced by the audio file's absolute path (never a relative one); {language} by ai.transcribe.language. Split like a shell would, never run through one.
+    # type: string, default: "emacsctl tool audio transcribe --audio_path {path}"
+    emacsctl: "emacsctl tool audio transcribe --audio_path {path}"
+
+    # The whisper.cpp command (any binary path: your own build works). {model} is ai.transcribe.whisper_model, {wav} the 16 kHz mono WAV made with ffmpeg, {out} the output path without .txt.
+    # type: string, default: "whisper-cli -m {model} -f {wav} -otxt -of {out} -np"
+    whisper: "whisper-cli -m {model} -f {wav} -otxt -of {out} -np"
+
+    # The whisper.cpp model file (ggml). Needed by the whisper backend.
+    # type: string, default: ""
+    # whisper_model: "~/.local/share/whisper.cpp/ggml-base.en.bin"
+
+    # ffmpeg, to turn audio or video into the WAV whisper.cpp reads.
+    # type: string, default: "ffmpeg"
+    ffmpeg: "ffmpeg"
+
+    # Your own transcriber for the command backend: {path} is the absolute path of the audio or video file; the transcript is read from its standard output.
+    # type: string, default: ""
+    # command: "my-transcriber --input {path}"
+
+    # An ISO 639-1 language hint. Empty: detected.
+    # type: string, default: ""
+    # language: "en"
+
+    # Label who spoke when (emacsctl --diarize).
+    # type: boolean, default: false
+    diarize: false
+
+    # Refuse media longer than this many minutes.
+    # type: integer 1..1440, default: 120
+    max_minutes: 120
+
+    # Stop a transcription that has not finished after this many seconds.
+    # type: integer 10..86400, default: 1800
+    timeout: 1800
+
+# ────────────────────────────────────────────────────────────────────
 # Diagnostics. Logs never contain tokens, keys or message content.
 logging:
 

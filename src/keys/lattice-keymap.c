@@ -280,6 +280,9 @@ static const struct
 	{ "o v", "open-video" },       { "r p", "pinned-messages" }, { "r m", "message-actions" },
 	{ "r w", "widget-add" },       { "d d", "dashboard" },       { "d a", "widget-add" },
 	{ "d e", "dashboard-edit" },   { "d n", "dashboard-next" },  { "d r", "widget-refresh" },
+	{ "a s", "ai-summarize" },     { "a r", "ai-summarize-range" }, { "a m", "ai-catch-up" },
+	{ "a p", "ai-rephrase" },      { "a a", "ai-ask" },          { "a t", "ai-action-items" },
+	{ "a v", "ai-media-summary" }, { "a i", "ai-describe-image" }, { "a n", "ai-call-notes" },
 	{ "q q", "quit" },
 };
 
@@ -290,6 +293,7 @@ static const struct
 } doom_leader_labels[] = {
 	{ "b", "+room" }, { "f", "+file" }, { "w", "+window" }, { "t", "+toggle" }, { "r", "+room-info" },
 	{ "o", "+open" }, { "h", "+help" }, { "q", "+quit" }, { "s", "+search" }, { "d", "+dashboard" },
+	{ "a", "+ai" },
 };
 
 /* Emacs's chords: doom and emacs. */
@@ -310,6 +314,9 @@ static const struct
 	{ "C-c s", "search-room" },       { "C-c S", "search-all" },      { "C-c q", "query" },
 	{ "C-c f", "find-attachments" },  { "C-c v", "open-video" },    { "C-c p", "pinned-messages" },
 	{ "C-c m", "message-actions" },   { "C-c d", "dashboard" },     { "C-c w", "widget-add" },
+	{ "C-c a s", "ai-summarize" },    { "C-c a r", "ai-summarize-range" }, { "C-c a m", "ai-catch-up" },
+	{ "C-c a p", "ai-rephrase" },     { "C-c a a", "ai-ask" },      { "C-c a t", "ai-action-items" },
+	{ "C-c a v", "ai-media-summary" }, { "C-c a i", "ai-describe-image" }, { "C-c a n", "ai-call-notes" },
 };
 
 static const struct
@@ -317,7 +324,7 @@ static const struct
 	const gchar *prefix;
 	const gchar *label;
 } emacs_labels[] = {
-	{ "C-x", "+ctl-x" }, { "C-c", "+room" }, { "C-h", "+help" },
+	{ "C-x", "+ctl-x" }, { "C-c", "+room" }, { "C-h", "+help" }, { "C-c a", "+ai" },
 };
 
 /* The profile's own bindings and prefix labels. */
@@ -341,6 +348,16 @@ load_profile(
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g m", "message-actions");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g d", "dashboard");
 		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g i", "room-info");
+		/* AI under g a, the same second keys as C-c a and SPC a */
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a s", "ai-summarize");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a r", "ai-summarize-range");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a m", "ai-catch-up");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a p", "ai-rephrase");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a a", "ai-ask");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a t", "ai-action-items");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a v", "ai-media-summary");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a i", "ai-describe-image");
+		put(self->profile_bindings, LATTICE_KEYMAP_STATE_NORMAL, "g a n", "ai-call-notes");
 		return;
 	}
 	for (i = 0; i < G_N_ELEMENTS(emacs_chords); i++)

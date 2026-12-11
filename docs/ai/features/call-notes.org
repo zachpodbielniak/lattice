@@ -1,0 +1,25 @@
+#+title: Call notes
+#+description: AI: speaker-labelled transcript and notes from a recording
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+[[file:../index.org][← AI]]
+
+* What it does
+
+Transcribes a recording with speaker labels (emacsctl =--diarize=) and writes notes: a short summary, then decisions, then action items with their owners.
+
+* Using it
+
+=M-x ai-call-notes /path/to/recording.ogg= (or =/callnotes PATH=, =C-c a n=). The recording is a file you made; lattice does not record calls itself.
+
+* What is sent
+
+The transcript only, to =ai.media.*='s model.
+
+* Default
+
+Off in both room kinds (=ai.features.call_notes=). Without a room, the unencrypted rules apply.

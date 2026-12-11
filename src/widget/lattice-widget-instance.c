@@ -315,7 +315,15 @@ on_rendered(
 	}
 	g_clear_object(&self->cancellable);
 	g_clear_pointer(&self->error, g_free);
-	if (data != NULL)
+	if (data != NULL && lattice_widget_data_get_kind(data) == LATTICE_WIDGET_DATA_ERROR)
+	{
+		/* the provider answered with an error: the same as pushed error data */
+		g_clear_object(&self->data);
+		self->data = data;
+		self->error = g_strdup(lattice_widget_data_get_text(data));
+		set_state(self, LATTICE_WIDGET_STATE_ERROR);
+	}
+	else if (data != NULL)
 	{
 		g_clear_object(&self->data);
 		self->data = data;

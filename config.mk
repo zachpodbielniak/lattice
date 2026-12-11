@@ -11,8 +11,8 @@
 # ── Project ────────────────────────────────────────────────────────────
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
-VERSION_MINOR = 37
-VERSION_MICRO = 3
+VERSION_MINOR = 38
+VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -205,6 +205,30 @@ ifeq ($(CALLS),1)
     CALLS_LIBS  = -l:libmatrix-glib-rtc-1.0.so.0 $(shell pkg-config --libs $(CALLS_LIB_PKGS) 2>/dev/null)
 endif
 
+# AI=0|1  AI features (src/ai/: summaries, rephrasing, media summaries,
+#         history questions, triage, ...) through deps/ai-glib, linked
+#         into liblattice privately like liblql.  An explicit opt-in, never
+#         auto-detected: `make AI=1`.  Without it the LatticeAi API stays,
+#         lattice_ai_is_supported() is FALSE and every request fails with
+#         LATTICE_ERROR_NOT_SUPPORTED.  ai-glib builds against our
+#         deps/yaml-glib, so there is one yaml-glib in the tree; its own
+#         mcp-glib comes along (nothing else here uses one).
+AI ?= 0
+AI_GLIB_DIR      = $(DEPS_DIR)/ai-glib
+AI_GLIB_OUT      = $(AI_GLIB_DIR)/build/release
+AI_GLIB_LIB      = $(AI_GLIB_OUT)/libai-glib-1.0.a
+AI_MCP_GLIB_LIB  = $(AI_GLIB_DIR)/deps/mcp-glib/build/libmcp-glib-1.0.a
+AI_GLIB_MAKEFLAGS = DEBUG=0 ASAN=0 UBSAN=0 GIR=0 HAVE_ONNXRUNTIME=0 \
+                    YAML_GLIB_DIR=$(abspath $(YAML_GLIB_DIR))
+AI_PKG_DEPS      = libxml-2.0 libdex-1 gstreamer-1.0 gstreamer-app-1.0 yaml-0.1
+ifeq ($(AI),1)
+    OPT_CFLAGS += -DLATTICE_HAVE_AI=1 -isystem $(AI_GLIB_DIR)/src -isystem $(AI_GLIB_OUT) \
+                  -isystem $(AI_GLIB_DIR)/deps/mcp-glib/src \
+                  $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(AI_PKG_DEPS) 2>/dev/null))
+    AI_LINK     = $(AI_GLIB_LIB) $(AI_MCP_GLIB_LIB)
+    AI_LIBS     = $(shell pkg-config --libs $(AI_PKG_DEPS) 2>/dev/null)
+endif
+
 # ── Frontends (binary only) ────────────────────────────────────────────
 #
 # Auto-detected; GTK=0 / TUI=0 turn one off.  A build with both off still
@@ -318,11 +342,12 @@ MVZ_NATIVE_LIBS    = -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
 BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
-                     -Wl,--start-group $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) \
+                     -Wl,--start-group $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(AI_LINK) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
                      $(TALLOW_LINK) -Wl,--end-group
 BIN_SYSTEM_LIBS   := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null) \
-                     $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null))
+                     $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null)) \
+                     $(AI_LIBS)
 GENCONFIG    = $(OUTDIR)/lattice-genconfig
 
 # ── Introspection ──────────────────────────────────────────────────────
@@ -361,4 +386,4 @@ CLIENT_ALL_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS)
                     -Isrc -I$(OUTDIR)
 
 LIB_LDFLAGS = $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(TALLOW_LINK) $(LIB_PKG_LIBS) $(OPT_LIBS) \
-              -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 $(CALLS_LIBS) -lm
+              -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 $(CALLS_LIBS) $(AI_LIBS) -lm

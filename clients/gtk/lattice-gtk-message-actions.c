@@ -547,6 +547,15 @@ message_action(
 
 	if (chat->controller == NULL || action == NULL)
 		return;
+	if (g_str_has_prefix(action, "ai-") && chat->backend->commands != NULL && chat->room_id != NULL)
+	{
+		/* the library's command, for this pane's room */
+		g_autofree gchar *line = g_strdup_printf("%s %s", action, event_id);
+
+		lattice_commands_set_room_id(chat->backend->commands, chat->room_id);
+		lattice_commands_run(chat->backend->commands, line);
+		return;
+	}
 	if (strcmp(action, "reply") == 0)
 	{
 		lattice_chat_controller_set_reply_to(chat->controller, event_id);
@@ -657,6 +666,11 @@ on_menu_item(
 		gtk_stack_set_visible_child_name(GTK_STACK(m->stack), "copy");
 		return;
 	}
+	if (g_strcmp0(action, "ai-page") == 0)
+	{
+		gtk_stack_set_visible_child_name(GTK_STACK(m->stack), "ai");
+		return;
+	}
 	if (g_strcmp0(action, "main-page") == 0)
 	{
 		gtk_stack_set_visible_child_name(GTK_STACK(m->stack), "main");
@@ -685,7 +699,7 @@ menu_item(
 	gtk_label_set_xalign(GTK_LABEL(text), 0.0f);
 	gtk_widget_set_hexpand(text, TRUE);
 	gtk_box_append(GTK_BOX(row), text);
-	if (g_strcmp0(action, "copy-page") == 0)
+	if (g_strcmp0(action, "copy-page") == 0 || g_strcmp0(action, "ai-page") == 0)
 		gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name("go-next-symbolic"));
 	gtk_button_set_child(GTK_BUTTON(button), row);
 	gtk_widget_add_css_class(button, "flat");
@@ -728,6 +742,70 @@ on_menu_closed(
  * (what the toolbar does not show itself).  Which entries appear is
  * liblattice's decision.
  */
+
+/*
+ * ai_items:
+ *
+ * The AI page of a message's menu: what the room's kind allows
+ * (lattice_ai_feature_allowed_in_room()) for what the message is.  The
+ * entries run the library's commands ("ai-summarize $event"), which ask
+ * for agreement and show the answer.  Returns how many there are.
+ */
+static guint
+ai_items(
+	Menu                *m,
+	GtkWidget           *box,
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+	LatticeAi *ai = chat->backend->app != NULL ? lattice_app_get_ai(chat->backend->app) : NULL;
+	LatticeTimelineItemKind kind = lattice_timeline_item_get_kind(item);
+	gboolean thread = lattice_timeline_item_get_thread(item) != NULL ||
+	                  lattice_timeline_item_get_thread_root(item) != NULL;
+	gboolean link = FALSE;
+	guint n = 0;
+	GtkWidget *back;
+
+	if (ai == NULL || chat->room_id == NULL || !lattice_ai_get_enabled(ai))
+		return 0;
+	back = menu_item(m, box, "AI", "go-previous-symbolic", "main-page");
+	gtk_widget_add_css_class(back, "lattice-menu-back");
+	menu_separator(box);
+	if (lattice_timeline_item_get_body(item) != NULL)
+	{
+		g_auto(GStrv) sites = lattice_config_get_string_list(lattice_app_get_config(chat->backend->app),
+		                                                     "media.video.sites");
+		g_autofree gchar *found = lattice_video_link_find(lattice_timeline_item_get_body(item),
+		                                                  (const gchar * const *)sites);
+
+		link = found != NULL;
+	}
+	if (lattice_ai_feature_allowed_in_room(ai, LATTICE_AI_FEATURE_SUMMARIZE, chat->room_id))
+	{
+		menu_item(m, box, thread ? "Summarize the thread" : "Summarize", "view-list-symbolic", "ai-summarize");
+		n++;
+	}
+	if (lattice_ai_feature_allowed_in_room(ai, LATTICE_AI_FEATURE_ACTION_ITEMS, chat->room_id))
+	{
+		menu_item(m, box, "Action items", "object-select-symbolic", "ai-action-items");
+		n++;
+	}
+	if ((kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO || kind == LATTICE_TIMELINE_ITEM_KIND_VIDEO || link) &&
+	    lattice_ai_feature_allowed_in_room(ai, LATTICE_AI_FEATURE_MEDIA_SUMMARY, chat->room_id))
+	{
+		menu_item(m, box, kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO ? "Summarize the audio" : "Summarize the video",
+		          "audio-x-generic-symbolic", "ai-media-summary");
+		n++;
+	}
+	if ((kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER) &&
+	    lattice_ai_feature_allowed_in_room(ai, LATTICE_AI_FEATURE_DESCRIBE_IMAGE, chat->room_id))
+	{
+		menu_item(m, box, "Describe the image", "image-x-generic-symbolic", "ai-describe-image");
+		n++;
+	}
+	return n;
+}
+
 static GtkWidget *
 build_menu(
 	LatticeGtkChat      *chat,
@@ -740,6 +818,8 @@ build_menu(
 	Menu *m = g_new0(Menu, 1);
 	GtkWidget *main_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	GtkWidget *copy_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	GtkWidget *ai_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	guint n_ai;
 	GtkWidget *remove;
 	GtkWidget *popover;
 	LatticeChatController *c = chat->controller;
@@ -785,6 +865,10 @@ build_menu(
 	if (is_sent(item))
 		menu_item(m, main_box, "Share\xe2\x80\xa6", "send-to-symbolic", "share");
 	menu_item(m, main_box, "Copy text as", "edit-copy-symbolic", "copy-page");
+	/* the AI actions this room allows for this message, on a page of their own */
+	n_ai = is_sent(item) ? ai_items(m, ai_box, chat, item) : 0;
+	if (n_ai > 0)
+		menu_item(m, main_box, "AI", "starred-symbolic", "ai-page");
 	menu_item(m, main_box, "View source", "text-x-generic-symbolic", "source");
 	if (!lattice_timeline_item_get_is_own(item) && is_sent(item))
 		menu_item(m, main_box, "Report\xe2\x80\xa6", "dialog-warning-symbolic", "report");
@@ -807,6 +891,7 @@ build_menu(
 	}
 	gtk_stack_add_named(GTK_STACK(m->stack), main_box, "main");
 	gtk_stack_add_named(GTK_STACK(m->stack), copy_box, "copy");
+	gtk_stack_add_named(GTK_STACK(m->stack), ai_box, "ai");
 
 	popover = lattice_gtk_chat_popover_at(chat, anchor, x, y, m->stack);
 	m->popover = popover;

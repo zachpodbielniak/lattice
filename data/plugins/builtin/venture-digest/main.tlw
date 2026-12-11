@@ -198,7 +198,7 @@ fn on_http_response(ev: Event) -> own ?str {
 			}
 		}
 		let day = V.today();
-		V.get("/calendar", "view=day&date=${day}", org, next);
+		V.get("/calendar", "on=${day}", org, next);
 		return none;
 	}
 	if step == 5 {

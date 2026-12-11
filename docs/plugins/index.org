@@ -68,7 +68,7 @@ lattice --list-plugins
 | =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify=, =widgets= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own); widgets: a public repository's issues and pull requests |
 | =feed= | Lua | =network= (the feed sites you set), =widgets= | widgets: the headlines of an RSS or Atom feed on one of up to four sites you name |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it |
-| =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest; see [[file:venture.org][venture.org]] |
+| =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages=, =widgets= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest, and twelve widgets; see [[file:venture.org][venture.org]] |
 
 They live in =data/plugins/builtin/=: each is short and commented, so they double as a reference for writing your own. =hello-lua= and =hello-tallow= are the smallest possible plugins: turn one on to check that plugins (and that runtime) work. The three issue plugins show settings: each has a host you fill in (there is no default site), a drop-down for how much to show and a check box for labels; the host is the only site the plugin can reach, and it is part of what you approve.
 

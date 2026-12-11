@@ -816,6 +816,15 @@ notify_message(
 	notification = lattice_notification_new(lattice_account_get_user_id(rb->bridge->account), rb->room_id,
 	                                         event_id, title, body, reason);
 	lattice_notification_set_sound(notification, rule_sound && config_bool(rb->bridge, "notifications.sound"));
+	/* the text for AI triage (when it is on for this room's kind), whether
+	 * or not the notification shows it; never shown, wiped with it */
+	if (MATRIX_IS_MESSAGE_EVENT(effective) && matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)) != NULL)
+	{
+		g_autofree gchar *text = lattice_convert_clean_line(
+			matrix_message_event_get_body(MATRIX_MESSAGE_EVENT(effective)), 2000);
+
+		lattice_notification_set_triage_text(notification, text);
+	}
 	if (!lattice_notifier_show(notifier, notification, &error))
 		g_debug("notification not shown: %s", error->message);
 }

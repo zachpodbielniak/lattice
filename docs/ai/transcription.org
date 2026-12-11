@@ -1,0 +1,97 @@
+#+title: Transcription
+#+description: How lattice turns audio and video into text on this computer: emacsctl, whisper.cpp, ffmpeg, yt-dlp and your own command
+#+authors: Zach Podbielniak
+#+categories: lattice docs ai media
+#+created: 2026-12-10T00:00:00-05:00
+#+updated: 2026-12-10T00:00:00-05:00
+#+version: 0.38.0
+
+* Overview
+
+Audio and video summaries ([[file:features/media-summary.org][media-summary.org]]) and call notes ([[file:features/call-notes.org][call-notes.org]]) start with a transcript made on this computer. The audio itself never goes to a model.
+
+[[file:index.org][← AI]]
+
+* Where the media comes from
+
+| Source                   | How it is fetched                                                                 |
+|--------------------------+-----------------------------------------------------------------------------------|
+| an audio or video message | downloaded from the homeserver (decrypted for an encrypted room)                 |
+| a video link in a message | yt-dlp, the program in =media.video.ytdlp= (the same as video playback)          |
+| a file you name           | read in place (=ai-media-summary /path/to/file=, =ai-call-notes /path=)          |
+
+Downloads go into a private directory (=$XDG_RUNTIME_DIR/lattice-ai-XXXXXX=, mode 0700, files 0600) that is wiped when the request ends.
+
+* Backends
+
+=ai.transcribe.backend= chooses:
+
+| Backend    | When                                                         | What runs                                                  |
+|------------+--------------------------------------------------------------+------------------------------------------------------------|
+| =auto=     | the default                                                  | =emacsctl= when its program is on =PATH=, else =whisper=    |
+| =emacsctl= | cmacs is running                                             | =ai.transcribe.emacsctl=                                   |
+| =whisper=  | whisper.cpp is installed                                     | ffmpeg, then =ai.transcribe.whisper=                       |
+| =command=  | anything else                                                | =ai.transcribe.command=; the transcript is its stdout      |
+
+** emacsctl (cmacs)
+
+#+begin_src yaml
+ai:
+  transcribe:
+    emacsctl: "emacsctl tool audio transcribe --audio_path {path}"
+    diarize: true     # adds --diarize: "who spoke when"
+    language: en      # adds --language en
+#+end_src
+
+cmacs' speech engine (whisper.cpp or sherpa-onnx, as =M-x cmacs-speech= chose) reads anything ffmpeg reads, so no conversion is needed. The flag is =--audio_path=, with an underscore, and the path must be absolute: lattice always passes the full path. The command needs a running cmacs; when cmacs is not reachable, emacsctl fails with "Remote peer disconnected" and the request says so.
+
+** whisper.cpp
+
+#+begin_src yaml
+ai:
+  transcribe:
+    backend: whisper
+    whisper: "/home/me/src/whisper.cpp/build/bin/whisper-cli -m {model} -f {wav} -otxt -of {out} -np"
+    whisper_model: "~/.local/share/whisper.cpp/ggml-base.en.bin"
+    ffmpeg: ffmpeg
+#+end_src
+
+lattice first runs ffmpeg to make the 16 kHz mono 16-bit WAV whisper.cpp reads (=-nostdin -i FILE -t MAX -vn -ac 1 -ar 16000 -c:a pcm_s16le audio.wav=), cut at =ai.transcribe.max_minutes=, then whisper-cli, then reads =<out>.txt=. Any whisper.cpp build works: put its full path in the command. Download models from the whisper.cpp project (=ggml-base.en.bin= is a good start; =for-tests-ggml-tiny.bin= is only for its own tests).
+
+** Your own command
+
+#+begin_src yaml
+ai:
+  transcribe:
+    backend: command
+    command: "my-transcriber --input {path} --lang {language}"
+#+end_src
+
+The transcript is read from its standard output.
+
+* Placeholders and the no-shell rule
+
+A command is split into words the way a shell would split it, but no shell is run. Placeholders are replaced inside a single word, so a file named =voice note; rm -rf ~.ogg= stays one argument.
+
+| Placeholder  | Replaced by                                                         |
+|--------------+---------------------------------------------------------------------|
+| ={path}=     | the media file's absolute path (a relative one is refused)          |
+| ={wav}=      | the WAV ffmpeg made (whisper)                                       |
+| ={out}=      | the output path without =.txt= (whisper)                            |
+| ={model}=    | =ai.transcribe.whisper_model=, =~= expanded                         |
+| ={language}= | =ai.transcribe.language=; a word that is only ={language}= is dropped with the option before it when the language is empty |
+
+* Limits
+
+- =ai.transcribe.max_minutes= (120): longer media is refused when ffprobe (beside ffmpeg) can tell its length; whisper's WAV is cut there in any case.
+- =ai.transcribe.timeout= (1800 s): the transcriber is killed after that.
+- =C-g= (keyboard-quit) stops the request and kills the transcriber.
+- A transcript is at most 4 MiB.
+
+* Trying it
+
+#+begin_src bash
+espeak-ng -w /tmp/note.wav "We will release on Friday."
+lattice            # then M-x ai-media-summary /tmp/note.wav
+make AI=1 ai-smoke # does the same with the configured backend
+#+end_src
