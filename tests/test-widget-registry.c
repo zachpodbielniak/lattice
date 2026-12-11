@@ -33,6 +33,7 @@ struct _TestProvider
 	gchar   *prefix;        /* type ids: "<prefix>.counter", "<prefix>.room" */
 	gboolean offer;         /* whether types are listed */
 	gboolean fail;          /* render fails */
+	gboolean answer_error;  /* render succeeds with error data (a plugin's "kind": "error") */
 	guint    delay_ms;      /* answer after this long (ignores cancellation) */
 	guint    renders;       /* how many renders started */
 	guint    counter;       /* the value the next render shows */
@@ -107,6 +108,12 @@ provider_render_async(
 	{
 		g_task_set_check_cancellable(task, FALSE);
 		g_timeout_add(self->delay_ms, on_late_answer, task);
+		return;
+	}
+	if (self->answer_error)
+	{
+		g_task_return_pointer(task, lattice_widget_data_new_error("the server refused"), g_object_unref);
+		g_object_unref(task);
 		return;
 	}
 	if (self->fail)
@@ -380,6 +387,18 @@ test_refresh(void)
 	lattice_widget_instance_set_visible(fresh, TRUE);
 	settle(fresh);
 	g_assert_cmpint(lattice_widget_instance_get_state(fresh), ==, LATTICE_WIDGET_STATE_READY);
+
+	/* a render that answers error data is an error, as pushed error data is */
+	p->answer_error = TRUE;
+	lattice_widget_instance_refresh(fresh);
+	settle(fresh);
+	g_assert_cmpint(lattice_widget_instance_get_state(fresh), ==, LATTICE_WIDGET_STATE_ERROR);
+	g_assert_cmpstr(lattice_widget_instance_get_error(fresh), ==, "the server refused");
+	p->answer_error = FALSE;
+	lattice_widget_instance_refresh(fresh);
+	settle(fresh);
+	g_assert_cmpint(lattice_widget_instance_get_state(fresh), ==, LATTICE_WIDGET_STATE_READY);
+	g_assert_null(lattice_widget_instance_get_error(fresh));
 }
 
 static void

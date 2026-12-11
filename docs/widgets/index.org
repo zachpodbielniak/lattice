@@ -65,7 +65,7 @@ A =LatticeWidgetInstance= is one widget on a dashboard or in a sidebar: an id (=
 | =LOADING= | a refresh is running | the last data, if any, with a spinner |
 | =READY= | the data is fresh | the data |
 | =STALE= | the last refresh failed | the last good data, with a warning showing the error |
-| =ERROR= | it failed and there is no data | the error message (the data is an =error= shape) |
+| =ERROR= | it failed and there is no data, or its provider answered with an =error= shape (a plugin's ="kind": "error"=, now or later: VENTURE refused, a setting is wrong) | the error message (the data is an =error= shape) |
 | =UNAVAILABLE= | its type is gone: a plugin that is off, missing on this device, or not granted =widgets= | a placeholder naming the type; the settings are kept unchanged |
 
 An =UNAVAILABLE= widget is never removed and never turns a plugin on by itself. When the type comes back (you turn the plugin on, or install it on this device), the widget binds again with its settings and draws.

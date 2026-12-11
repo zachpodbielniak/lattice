@@ -81,6 +81,26 @@ fn describe(body: str, i: i64) -> own str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -137,4 +157,54 @@ fn on_http_response(ev: Event) -> own ?str {
 		storage_set("seen", seen);
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* waiting: the writes waiting for approval (GET /confirmations) */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let rows = V.count_in(settings, "rows", 8, 50);
+			V.wget("/confirmations", "", org, widget, instance, "${rows}");
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let n = json_count(body, "");
+	let max = extra.parse_i64() ?? 8;
+	var rows: [str] = [];
+
+	for i in 0..n {
+		if i >= max {
+			break;
+		}
+		let who = V.s(body, "${i}.origin.name");
+		let when = V.day_of(V.s(body, "${i}.created_at"));
+		let type_name = V.s(body, "${i}.type");
+		let record = V.s(body, "${i}.record_id");
+		var path = "".dup();
+		if record != "" && record != "0" && V.is_word(type_name) {
+			path = "/e/${type_name}/${record}".dup();
+		}
+		var subtitle = who.dup();
+		if when != "" {
+			subtitle = "${who} · ${when}".dup();
+		}
+		let id = V.s(body, "${i}.id");
+		let short = V.cut(id, 8);
+		rows.push(V.w_item(V.s(body, "${i}.summary"), "${subtitle} · /venture-approve ${short}", V.s(body, "${i}.action"), path));
+	}
+	var footer = "".dup();
+	if n > 0 {
+		footer = "${n} waiting".dup();
+	}
+	return V.w_rows("list", rows, "Nothing waits for approval", footer);
 }

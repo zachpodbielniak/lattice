@@ -18,10 +18,12 @@ suite: "venture"
 modules:
   - "venture-lib/venture.tlw"
 capabilities:
+  - "widgets"
   - "commands"
   - "network"
   - "storage"
 hooks:
+  - "widget"
   - "command"
   - "http_response"
 settings:
@@ -54,3 +56,39 @@ settings:
     description: "On: records, reminders and removals are proposed (staged) and wait for /venture-approve; off: they are done at once."
     default: "true"
     shared: true
+widgets:
+  - id: "tickets"
+    name: "VENTURE tickets"
+    description: "Tickets, newest change first; by assignee, customer, venture or status, so a room can show a customer's or a project's."
+    icon: "emblem-documents-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "300"
+    size: "2x2"
+    config:
+      - key: "status"
+        type: "choice"
+        label: "Status"
+        choices: ["open", "all", "triage", "todo", "in_progress", "blocked", "review", "done"]
+        default: "open"
+      - key: "assignee"
+        type: "text"
+        label: "Assignee"
+        description: "A username; empty: anyone's."
+      - key: "company"
+        type: "text"
+        label: "Customer ID"
+        description: "Only this company's tickets (its ID); empty: every customer's."
+      - key: "venture"
+        type: "text"
+        label: "Venture ID"
+        description: "Only this venture's tickets (its ID)."
+      - key: "rows"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "25"
+        default: "8"
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."

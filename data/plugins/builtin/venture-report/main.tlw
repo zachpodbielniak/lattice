@@ -12,6 +12,17 @@
  * PERIOD as VENTURE takes it: today, this_week, this_month (the
  * default), last_month, this_quarter, this_year, ytd, last_30_days,
  * 2026-01-01..2026-03-31.  One figure per currency, as VENTURE gives them.
+ *
+ * Widgets (capability `widgets`):
+ *
+ *   card     one card of a VENTURE dashboard, as VENTURE evaluated it
+ *            (GET /dashboards/SLUG): count and metric as a number, list,
+ *            upcoming, agenda, confirmations and the market cards as
+ *            rows, breakdown and chart as a chart, report as a table,
+ *            sum and the accounts cards as name and value rows, progress
+ *            and milestone as a bar, note as text
+ *   report   any report: its figures (tiles), its table, or a chart of
+ *            one of its columns (GET /reports/NAME)
  */
 import lattice;
 import venture as V;
@@ -99,6 +110,23 @@ fn on_http_response(ev: Event) -> own ?str {
 	let name = V.line(state, 1);
 	let p = V.problem(ev.args, ev.body);
 
+	if kind == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if kind == "w" {
+		let instance = V.line(state, 2);
+		if p != "" {
+			widget_update(instance, V.w_error(p));
+			return none;
+		}
+		widget_update(instance, widget_data(name, ev.body, V.line(state, 3)));
+		return none;
+	}
 	if kind == "entity" {
 		resumed(state, ev.args, ev.body);
 		return none;
@@ -112,4 +140,490 @@ fn on_http_response(ev: Event) -> own ?str {
 	}
 	show("VENTURE report ${name}", V.report_text(ev.body, 40));
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* asks VENTURE for what @widget (placed as @instance) shows */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			if widget == "card" {
+				let slug = V.setting_in(settings, "dashboard").trim();
+				let card = V.setting_in(settings, "card").trim();
+				if slug == "" || card == "" {
+					widget_update(instance, V.w_empty("Set the dashboard (its slug, e.g. today) and the card (its title or ID)"));
+					return;
+				}
+				let sl = uri_escape(slug);
+				V.wget("/dashboards/${sl}", "", org, widget, instance, card);
+				return;
+			}
+			let name = V.setting_in(settings, "report").trim();
+			if !V.is_word(name) {
+				widget_update(instance, V.w_empty("Set the report's name (e.g. pnl, receivables, pipeline; /venture-report lists what it shows)"));
+				return;
+			}
+			var period = V.setting_in(settings, "period");
+			if period == "" {
+				period = "this_month".dup();
+			}
+			let q = uri_escape(period);
+			let show_as = V.setting_in(settings, "show");
+			let rows = V.count_in(settings, "rows", 8, 50);
+			let column = V.setting_in(settings, "column").trim();
+			V.wget("/reports/${name}", "period=${q}", org, widget, instance, "${show_as}|${rows}|${column}");
+		}
+		none => {}
+	}
+}
+
+/* the data of @widget from VENTURE's answer @body */
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	if widget == "card" {
+		return card_data(body, extra);
+	}
+	let parts = V.fields(extra);
+	let rows = V.at(parts, 1).parse_i64() ?? 8;
+	return report_data(body, "", V.at(parts, 0), rows, V.at(parts, 2));
+}
+
+/* ── a report as widget data ──────────────────────────────────────────── */
+
+/* a report column's value at row @r as a number (money in major units) */
+fn number_at(body: str, path: str) -> own str {
+	match json_get(body, "${path}.amount") {
+		some amount => {
+			var n = amount.parse_f64() ?? 0.0;
+			var e = (json_get(body, "${path}.exponent") ?? "2").parse_i64() ?? 2;
+			while e > 0 {
+				n = n / 10.0;
+				e = e - 1;
+			}
+			return str_from_f64(n);
+		}
+		none => return V.s(body, path),
+	}
+}
+
+/*
+ * report_data:
+ *
+ * A report answer at @base in @body ({title, period, metrics, columns,
+ * rows, note}) shown as @show_as: "tiles" its figures (one as a number,
+ * several as name and value rows), "chart" @column (else the first
+ * number or money column) by the first text column, else a table of at
+ * most @rows rows.  A report with no figures falls back to its table,
+ * one with no rows to its figures.
+ */
+fn report_data(body: str, base: str, show_as: str, rows: i64, column: str) -> own str {
+	let metrics = json_count(body, "${base}metrics");
+	let columns = json_count(body, "${base}columns");
+	let n = json_count(body, "${base}rows");
+	let note = V.s(body, "${base}note");
+	let period = V.s(body, "${base}period.label");
+
+	if (show_as == "tiles" && metrics > 0) || (n <= 0 && metrics > 0) {
+		if metrics == 1 {
+			let m = "${base}metrics.0";
+			var trend = "".dup();
+			let d = V.s(body, "${m}.direction");
+			if d == "1" {
+				trend = "up".dup();
+			}
+			if d == "-1" {
+				trend = "down".dup();
+			}
+			return V.w_stat(V.shown(body, "${m}.value"), V.s(body, "${m}.label"), V.s(body, "${m}.change_formatted"), trend, period);
+		}
+		var pairs: [str] = [];
+		for i in 0..metrics {
+			let m = "${base}metrics.${i}";
+			var value = V.s(body, "${m}.formatted");
+			if value == "" {
+				value = V.shown(body, "${m}.value");
+			}
+			pairs.push(V.w_pair(V.s(body, "${m}.label"), value));
+		}
+		var foot = period.dup();
+		if note != "" {
+			foot = note.dup();
+		}
+		return V.w_rows("key_value", pairs, "No figures", foot);
+	}
+	if columns <= 0 || n <= 0 {
+		var empty = "Nothing in this report".dup();
+		if note != "" {
+			empty = note.dup();
+		}
+		return V.w_empty(empty);
+	}
+	if show_as == "chart" {
+		var label_key = "".dup();
+		var value_key = column.dup();
+		for c in 0..columns {
+			let key = V.s(body, "${base}columns.${c}.key");
+			let kind = V.s(body, "${base}columns.${c}.kind");
+			if label_key == "" && (kind == "text" || kind == "date") {
+				label_key = key.dup();
+			}
+			if value_key == "" && (kind == "number" || kind == "money" || kind == "percent") {
+				value_key = key.dup();
+			}
+		}
+		if label_key == "" {
+			label_key = V.s(body, "${base}columns.0.key");
+		}
+		var labels: [str] = [];
+		var values: [str] = [];
+		for r in 0..n {
+			if r >= 50 {
+				break;
+			}
+			var label = V.s(body, "${base}rows.${r}.${label_key}_formatted");
+			if label == "" {
+				label = V.s(body, "${base}rows.${r}.${label_key}");
+			}
+			labels.push(label);
+			values.push(number_at(body, "${base}rows.${r}.${value_key}"));
+		}
+		var name = value_key.dup();
+		for c in 0..columns {
+			if V.s(body, "${base}columns.${c}.key") == value_key {
+				name = V.s(body, "${base}columns.${c}.label");
+			}
+		}
+		return V.w_chart("bar", name, labels, values, "Nothing in this report", period);
+	}
+	var heads: [str] = [];
+	var keys: [str] = [];
+	for c in 0..columns {
+		if c >= 16 {
+			break;
+		}
+		heads.push(V.s(body, "${base}columns.${c}.label"));
+		keys.push(V.s(body, "${base}columns.${c}.key"));
+	}
+	var lines: [str] = [];
+	for r in 0..n {
+		if r >= rows {
+			break;
+		}
+		var cells: [str] = [];
+		for k in keys {
+			var value = V.s(body, "${base}rows.${r}.${k}_formatted");
+			if value == "" {
+				value = V.shown(body, "${base}rows.${r}.${k}");
+			}
+			cells.push(value);
+		}
+		lines.push(V.w_cells(cells));
+	}
+	var foot = period.dup();
+	if n > rows {
+		let more = n - rows;
+		foot = "${more} more rows".dup();
+	}
+	if note != "" {
+		foot = note.dup();
+	}
+	return V.w_table(heads, lines, "Nothing in this report", foot);
+}
+
+/* ── a dashboard card as widget data ──────────────────────────────────── */
+
+/* the index of the card @card (its ID, or its title in any case) in a
+ * dashboard answer; -1 when there is none */
+fn card_index(body: str, card: str) -> i64 {
+	let n = json_count(body, "widgets");
+
+	for i in 0..n {
+		if V.s(body, "widgets.${i}.id") == card {
+			return i;
+		}
+		let title = V.s(body, "widgets.${i}.resolved_title");
+		let own_title = V.s(body, "widgets.${i}.title");
+		if title.lower() == card.lower() || own_title.lower() == card.lower() {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/* rows of a list-like card: each element of @path's array as a row */
+fn card_rows(body: str, path: str, title_key: str, sub_keys: [str], badge_key: str, link_key: str, fallback_link: str,
+             empty: str, footer: str) -> own str {
+	let n = json_count(body, path);
+	var rows: [str] = [];
+
+	for i in 0..n {
+		if i >= 50 {
+			break;
+		}
+		let row = "${path}.${i}";
+		var subs: [str] = [];
+		for k in sub_keys {
+			let v = V.shown(body, "${row}.${k}");
+			if v != "" {
+				subs.push(v);
+			}
+		}
+		var link = V.s(body, "${row}.${link_key}");
+		if link == "" {
+			link = fallback_link.dup();
+		}
+		rows.push(V.w_item(V.shown(body, "${row}.${title_key}"), subs.join(" · "), V.shown(body, "${row}.${badge_key}"), link));
+	}
+	return V.w_rows("list", rows, empty, footer);
+}
+
+/*
+ * card_data:
+ *
+ * The card @card of a dashboard answer as widget data, by the kind of
+ * the card (VENTURE's 26 widget kinds; a kind lattice cannot draw says
+ * so and opens the card in VENTURE).
+ */
+fn card_data(body: str, card: str) -> own str {
+	let n = json_count(body, "widgets");
+	if n < 0 {
+		return V.w_error("VENTURE's answer for this dashboard is not complete JSON (over 64 KiB?): put this card on a smaller dashboard");
+	}
+	let i = card_index(body, card);
+	if i < 0 {
+		return V.w_error("This dashboard has no card \"${card}\" (its title or ID)");
+	}
+	let w = "widgets.${i}";
+	let d = "${w}.data";
+	let kind = V.s(body, "${w}.kind");
+	let link = V.s(body, "${w}.link");
+	let title = V.s(body, "${w}.resolved_title");
+	let error = V.s(body, "${w}.error");
+
+	if error != "" {
+		return V.w_error(error);
+	}
+	if json_get(body, d) == none {
+		return V.w_empty("Nothing to show");
+	}
+	if kind == "count" {
+		return V.w_stat(V.s(body, "${d}.count"), title, "", "", "");
+	}
+	if kind == "metric" {
+		var trend = "".dup();
+		let dir = V.s(body, "${d}.direction");
+		if dir == "1" {
+			trend = "up".dup();
+		}
+		if dir == "-1" {
+			trend = "down".dup();
+		}
+		return V.w_stat(V.s(body, "${d}.formatted"), V.s(body, "${d}.label"), V.s(body, "${d}.change_formatted"), trend, V.s(body, "${d}.note"));
+	}
+	if kind == "list" {
+		return list_card(body, d, link);
+	}
+	if kind == "upcoming" {
+		return upcoming_card(body, d, link);
+	}
+	if kind == "agenda" {
+		return agenda_card(body, d, link);
+	}
+	if kind == "breakdown" {
+		let g = json_count(body, "${d}.groups");
+		var labels: [str] = [];
+		var values: [str] = [];
+		for k in 0..g {
+			labels.push(V.s(body, "${d}.groups.${k}.label"));
+			values.push(V.s(body, "${d}.groups.${k}.count"));
+		}
+		let total = V.s(body, "${d}.total");
+		return V.w_chart("hbar", title, labels, values, "Nothing to count", "${total} in all");
+	}
+	if kind == "chart" {
+		let b = json_count(body, "${d}.bars");
+		var labels: [str] = [];
+		var values: [str] = [];
+		for k in 0..b {
+			labels.push(V.s(body, "${d}.bars.${k}.label"));
+			values.push(V.s(body, "${d}.bars.${k}.value"));
+		}
+		return V.w_chart("bar", title, labels, values, "Nothing to chart", "");
+	}
+	if kind == "report" {
+		return report_data(body, "${d}.", "table", 12, "");
+	}
+	if kind == "sum" {
+		let t = json_count(body, "${d}.totals");
+		var pairs: [str] = [];
+		for k in 0..t {
+			var currency = V.s(body, "${d}.totals.${k}.currency");
+			if currency == "" {
+				currency = "Total".dup();
+			}
+			pairs.push(V.w_pair(currency, V.s(body, "${d}.totals.${k}.display")));
+		}
+		let records = V.s(body, "${d}.records");
+		return V.w_rows("key_value", pairs, "Nothing to add up", "${records} records");
+	}
+	if kind == "progress" {
+		var percent = V.s(body, "${d}.lines.0.percent");
+		if percent == "" {
+			percent = "0".dup();
+		}
+		return V.w_progress(percent, title);
+	}
+	if kind == "milestone" {
+		let name = V.s(body, "${d}.name");
+		let done = V.s(body, "${d}.done");
+		let all = V.s(body, "${d}.tickets");
+		return V.w_progress(V.s(body, "${d}.percent"), "${name}: ${done} of ${all} done");
+	}
+	if kind == "confirmations" {
+		let pending = V.s(body, "${d}.pending");
+		return card_rows(body, "${d}.items", "summary", ["origin.name", "created_at"], "action", "", link, "Nothing waits for approval", "${pending} waiting");
+	}
+	if kind == "activity" {
+		return card_rows(body, d, "target_label", ["actor", "action", "when"], "", "", link, "No activity", "");
+	}
+	if kind == "links" {
+		return card_rows(body, d, "other_label", ["kind_label", "other_type"], "", "", link, "No links", "");
+	}
+	if kind == "actions" {
+		let a = json_count(body, d);
+		var rows: [str] = [];
+		for k in 0..a {
+			rows.push(V.w_item(V.s(body, "${d}.${k}.label"), "", "", V.s(body, "${d}.${k}.href")));
+		}
+		return V.w_rows("links", rows, "No actions", "");
+	}
+	if kind == "environments" {
+		return card_rows(body, d, "name", ["release", "deployed_at"], "kind", "", link, "No environments", "");
+	}
+	if kind == "watchlist" {
+		return card_rows(body, d, "instrument", ["venue", "signal"], "price_formatted", "", link, "Nothing on the watchlist", "");
+	}
+	if kind == "market_alerts" {
+		return card_rows(body, d, "message", ["rule", "observed_at"], "", "", link, "No alert hits", "");
+	}
+	if kind == "source_health" {
+		return card_rows(body, d, "name", ["rows"], "status", "", link, "No sources", "");
+	}
+	if kind == "opportunities" {
+		return card_rows(body, d, "title", ["roi"], "net_formatted", "", link, "No opportunities", "");
+	}
+	if kind == "accounts_attention" {
+		return card_rows(body, d, "title", ["reasons.0", "due_at"], "severity", "", link, "Nothing needs attention", "");
+	}
+	if kind == "holdings_value" {
+		return card_rows(body, d, "instrument", ["quantity"], "value_formatted", "", link, "Nothing held", "");
+	}
+	if kind == "external_pnl" {
+		var pairs: [str] = [];
+		pairs.push(V.w_pair("Net", V.s(body, "${d}.net_formatted")));
+		pairs.push(V.w_pair("Sales", V.s(body, "${d}.sales_formatted")));
+		pairs.push(V.w_pair("Purchases", V.s(body, "${d}.purchases_formatted")));
+		return V.w_rows("key_value", pairs, "No figures", V.s(body, "${d}.period"));
+	}
+	if kind == "accounts_summary" {
+		var pairs: [str] = [];
+		let names = ["balances", "inventory_value", "positions_value", "inbound_money", "net_30d"];
+		let labels = ["Balances", "Inventory", "Positions", "Inbound", "Net, 30 days"];
+		for k in 0..names.len() {
+			let v = V.s(body, "${d}.${names[k]}_formatted");
+			if v != "" {
+				pairs.push(V.w_pair(labels[k], v));
+			}
+		}
+		return V.w_rows("key_value", pairs, "No figures", "");
+	}
+	if kind == "record" {
+		return record_card(body, d);
+	}
+	if kind == "note" {
+		return V.w_text(V.s(body, d));
+	}
+	var rows: [str] = [];
+	rows.push(V.w_item("Open in VENTURE", kind, "", link));
+	return V.w_rows("links", rows, "VENTURE's ${kind} card is not drawn here", "");
+}
+
+/* a list card: {rows: [{id, label, path, COLUMN...}]}; the members
+ * after path are the card's columns, as display text: the subtitle */
+fn list_card(body: str, d: str, link: str) -> own str {
+	let n = json_count(body, "${d}.rows");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let row = "${d}.rows.${i}";
+		let keys = V.keys_of(json_get(body, row) ?? "{}");
+		var subs: [str] = [];
+		for k in keys {
+			if k == "id" || k == "label" || k == "path" {
+				continue;
+			}
+			let v = V.s(body, "${row}.${k}");
+			if v != "" {
+				subs.push(v);
+			}
+		}
+		var path = V.s(body, "${row}.path");
+		if path == "" {
+			path = link.dup();
+		}
+		rows.push(V.w_item(V.s(body, "${row}.label"), subs.join(" · "), "", path));
+	}
+	return V.w_rows("list", rows, "Nothing here", "");
+}
+
+fn upcoming_card(body: str, d: str, link: str) -> own str {
+	let n = json_count(body, "${d}.rows");
+	let type_name = V.s(body, "${d}.entity_type");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let row = "${d}.rows.${i}";
+		var badge = "".dup();
+		if V.s(body, "${row}.overdue") == "true" {
+			badge = "overdue".dup();
+		}
+		let id = V.s(body, "${row}.id");
+		rows.push(V.w_item(V.s(body, "${row}.label"), V.day_of(V.s(body, "${row}.when")), badge, "/e/${type_name}/${id}"));
+	}
+	return V.w_rows("list", rows, "Nothing coming up", "");
+}
+
+fn agenda_card(body: str, d: str, link: str) -> own str {
+	let n = json_count(body, "${d}.items");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let row = "${d}.items.${i}";
+		var badge = "".dup();
+		if V.s(body, "${row}.overdue") == "true" {
+			badge = "overdue".dup();
+		}
+		let day = V.s(body, "${row}.day");
+		let kind = V.s(body, "${row}.kind");
+		rows.push(V.w_item(V.s(body, "${row}.title"), "${day} ${kind}", badge, V.s(body, "${row}.url")));
+	}
+	let total = V.s(body, "${d}.total");
+	return V.w_rows("list", rows, "Nothing coming up", "${total} in all");
+}
+
+/* a record card: {label, fields: {name: text}}: every field VENTURE chose */
+fn record_card(body: str, d: str) -> own str {
+	var pairs: [str] = [];
+	let keys = V.keys_of(json_get(body, "${d}.fields") ?? "{}");
+
+	pairs.push(V.w_pair("Name", V.s(body, "${d}.label")));
+	for k in keys {
+		pairs.push(V.w_pair(k.replace("_", " "), V.s(body, "${d}.fields.${k}")));
+	}
+	return V.w_rows("key_value", pairs, "No fields", "");
 }

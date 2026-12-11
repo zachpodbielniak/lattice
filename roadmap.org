@@ -203,6 +203,7 @@ Library side done; the frontend presentations remain.
 - [X] Plugin widgets: the =widgets= capability, the =widget= / =widget_action= hooks, =widget_update=, =feed_parse=; forge, reminder and feed plugins.
 - [X] GTK: the room info pane, the dashboard (edit, drag, keys), Pin to dashboard.
 - [X] The terminal: the room info column, the dashboard, the widget overlay, =make tui-smoke= runs.
+- [X] VENTURE widgets: any dashboard card or report, and approvals, agenda, receivables, open invoices, pipeline, tickets, factory, alert hits, inbox, records and one record (=docs/plugins/venture.org=).
 - [ ] The web frontend.
 - [ ] Private forge projects (tokens through the secret store).
 

@@ -18,10 +18,12 @@ suite: "venture"
 modules:
   - "venture-lib/venture.tlw"
 capabilities:
+  - "widgets"
   - "commands"
   - "network"
   - "storage"
 hooks:
+  - "widget"
   - "command"
   - "http_response"
 settings:
@@ -54,3 +56,21 @@ settings:
     description: "On: records, reminders and removals are proposed (staged) and wait for /venture-approve; off: they are done at once."
     default: "true"
     shared: true
+widgets:
+  - id: "pipeline"
+    name: "VENTURE pipeline"
+    description: "Open deals by stage, as a chart of their number or value."
+    icon: "view-continuous-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "900"
+    size: "2x1"
+    config:
+      - key: "measure"
+        type: "choice"
+        label: "Chart"
+        choices: ["deals", "value"]
+        default: "deals"
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."

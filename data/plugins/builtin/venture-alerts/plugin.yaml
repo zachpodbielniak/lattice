@@ -18,12 +18,14 @@ suite: "venture"
 modules:
   - "venture-lib/venture.tlw"
 capabilities:
+  - "widgets"
   - "commands"
   - "network"
   - "storage"
   - "notify"
   - "send_messages"
 hooks:
+  - "widget"
   - "command"
   - "http_response"
   - "timer"
@@ -68,3 +70,22 @@ settings:
     label: "Post hits to a room"
     description: "A room ID (!abc:server) to post new hits to, as you; empty: a notification instead."
     placeholder: "!abc:example.org"
+widgets:
+  - id: "hits"
+    name: "VENTURE alert hits"
+    description: "The newest market alert hits, with the price seen."
+    icon: "dialog-warning-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "120"
+    size: "2x1"
+    config:
+      - key: "rows"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "25"
+        default: "8"
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."

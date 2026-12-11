@@ -18,10 +18,12 @@ suite: "venture"
 modules:
   - "venture-lib/venture.tlw"
 capabilities:
+  - "widgets"
   - "commands"
   - "network"
   - "storage"
 hooks:
+  - "widget"
   - "command"
   - "http_response"
 settings:
@@ -54,3 +56,40 @@ settings:
     description: "On: records, reminders and removals are proposed (staged) and wait for /venture-approve; off: they are done at once."
     default: "true"
     shared: true
+widgets:
+  - id: "actions"
+    name: "VENTURE next actions"
+    description: "What the software factory needs next, most urgent first: incidents, red builds, releases to ship."
+    icon: "applications-engineering-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "300"
+    size: "2x1"
+    config:
+      - key: "rows"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "25"
+        default: "8"
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."
+  - id: "environments"
+    name: "VENTURE environments"
+    description: "Each environment and the release it runs."
+    icon: "network-server-symbolic"
+    contexts: ["dashboard", "room"]
+    refresh: "300"
+    size: "2x1"
+    config:
+      - key: "rows"
+        type: "int"
+        label: "Rows"
+        min: "1"
+        max: "25"
+        default: "8"
+      - key: "entity"
+        type: "text"
+        label: "Entity"
+        description: "The entity (organization) by ID or name; empty: the suite's default entity."

@@ -493,3 +493,447 @@ fn report_text(body: str, max_rows: i64) -> own str {
 	}
 	return out.join("\n");
 }
+
+/* ── widgets (capability `widgets`) ───────────────────────────────────── */
+/*
+ * A venture widget answers on_widget(ev) later: it sends one request
+ * (wget()) remembered as "w\nWIDGET\nINSTANCE\nEXTRA", and the answer,
+ * in on_http_response, becomes the widget's data as JSON, handed over
+ * with widget_update(INSTANCE, JSON).  The JSON is built here, small and
+ * valid: every string a JSON string (j()), cut to WIDGET_TEXT_MAX bytes
+ * on a character boundary (lattice refuses data with a longer one).
+ *
+ * A widget's settings arrive as ev.body (a JSON object of strings): its
+ * "entity" (ID or name, "" for the suite's default) is resolved like a
+ * command's @entity; a name never looked up before is looked up first
+ * (widget_org() returns none), and the widget is drawn again when the
+ * answer comes (widget_resume(), widget_settings()).
+ */
+
+/* the longest string a venture widget puts in its data */
+fn widget_text_max() -> i64 {
+	return 400;
+}
+
+/* @text cut to at most @max bytes, never inside a UTF-8 character */
+fn cut(text: str, max: i64) -> own str {
+	if text.len() <= max {
+		return text.dup();
+	}
+	let b = text.bytes();
+	var end = max;
+	/* back off continuation bytes (10xxxxxx) */
+	while end > 0 && b[end] >= 128 && b[end] < 192 {
+		end = end - 1;
+	}
+	let head = text[0..end];
+	return "${head}...".dup();
+}
+
+/* @text as a JSON string, one line, cut for a widget */
+fn wj(text: str) -> own str {
+	let one = text.replace("\r", " ").replace("\n", " ");
+	let short = cut(one, widget_text_max());
+	return j(short);
+}
+
+/* the VENTURE web page at @path ("/e/ticket/12"): server + path; "" when
+ * there is no path or no server, or @path is not a site path */
+fn site(path: str) -> own str {
+	let server = opt("server");
+
+	if path == "" || server == "" || !path.starts_with("/") || path.starts_with("//") {
+		return "".dup();
+	}
+	return "${server}${path}".dup();
+}
+
+/* ", \"action\": {...}" opening @path on the server (asked first by
+ * lattice); "" when there is nothing to open */
+fn open_action(path: str) -> own str {
+	let uri = site(path);
+
+	if uri == "" || uri.len() > 2000 {
+		return "".dup();
+	}
+	let quoted = j(uri);
+	return ", \"action\": {\"type\": \"uri\", \"uri\": ${quoted}}".dup();
+}
+
+/* one list row: title, subtitle and badge ("" leaves one out), opening @path */
+fn w_item(title: str, subtitle: str, badge: str, path: str) -> own str {
+	let t = wj(title);
+	var out = "{\"title\": ${t}".dup();
+
+	if subtitle != "" {
+		let sub = wj(subtitle);
+		out = "${out}, \"subtitle\": ${sub}".dup();
+	}
+	if badge != "" {
+		let b = wj(badge);
+		out = "${out}, \"badge\": ${b}".dup();
+	}
+	let action = open_action(path);
+	return "${out}${action}}".dup();
+}
+
+/* one name and value row */
+fn w_pair(title: str, value: str) -> own str {
+	let t = wj(title);
+	let v = wj(value);
+	return "{\"title\": ${t}, \"value\": ${v}}".dup();
+}
+
+/* ", \"footer\": ..." or "" */
+fn footer_member(footer: str) -> own str {
+	if footer == "" {
+		return "".dup();
+	}
+	let f = wj(footer);
+	return ", \"footer\": ${f}".dup();
+}
+
+/* nothing to show */
+fn w_empty(text: str) -> own str {
+	let t = wj(text);
+	return "{\"kind\": \"empty\", \"text\": ${t}}".dup();
+}
+
+/* the widget failed: @text says why */
+fn w_error(text: str) -> own str {
+	let t = wj(text);
+	return "{\"kind\": \"error\", \"text\": ${t}}".dup();
+}
+
+/* a paragraph (newlines kept) */
+fn w_text(text: str) -> own str {
+	let short = cut(text, 4000);
+	let t = j(short);
+	return "{\"kind\": \"text\", \"text\": ${t}}".dup();
+}
+
+/* rows of @kind ("list", "key_value", "links"); @empty when there are none */
+fn w_rows(kind: str, rows: [str], empty: str, footer: str) -> own str {
+	if rows.len() == 0 {
+		return w_empty(empty);
+	}
+	let items = rows.join(", ");
+	let f = footer_member(footer);
+	return "{\"kind\": \"${kind}\", \"items\": [${items}]${f}}".dup();
+}
+
+/* one big value with a caption; @trend "up", "down" or "" */
+fn w_stat(value: str, label: str, delta: str, trend: str, footer: str) -> own str {
+	let v = wj(value);
+	let l = wj(label);
+	var out = "{\"kind\": \"stat\", \"value\": ${v}, \"label\": ${l}".dup();
+
+	if delta != "" {
+		let d = wj(delta);
+		out = "${out}, \"delta\": ${d}".dup();
+	}
+	if trend == "up" || trend == "down" {
+		out = "${out}, \"trend\": \"${trend}\"".dup();
+	}
+	let f = footer_member(footer);
+	return "${out}${f}}".dup();
+}
+
+/* a bar from 0 to 1 (@percent 0 to 100, as text) */
+fn w_progress(percent: str, label: str) -> own str {
+	var p = percent.parse_f64() ?? 0.0;
+	if p < 0.0 {
+		p = 0.0;
+	}
+	if p > 100.0 {
+		p = 100.0;
+	}
+	let ratio = str_from_f64(p / 100.0);
+	let l = wj(label);
+	return "{\"kind\": \"progress\", \"value\": ${ratio}, \"label\": ${l}}".dup();
+}
+
+/* a table: @columns (plain names), @rows (each a JSON array of strings, w_cells()) */
+fn w_table(columns: [str], rows: [str], empty: str, footer: str) -> own str {
+	if rows.len() == 0 {
+		return w_empty(empty);
+	}
+	var names: [str] = [];
+	for c in columns {
+		names.push(wj(c));
+	}
+	let cols = names.join(", ");
+	let body = rows.join(", ");
+	let f = footer_member(footer);
+	return "{\"kind\": \"table\", \"columns\": [${cols}], \"rows\": [${body}]${f}}".dup();
+}
+
+/* a table row: the cells as a JSON array of strings */
+fn w_cells(cells: [str]) -> own str {
+	var out: [str] = [];
+	for c in cells {
+		out.push(wj(c));
+	}
+	let all = out.join(", ");
+	return "[${all}]".dup();
+}
+
+/*
+ * w_chart:
+ *
+ * @kind ("bar", "hbar"), one series @name over @labels with @values
+ * (numbers as text: a value that is not a number counts as 0).
+ */
+fn w_chart(kind: str, name: str, labels: [str], values: [str], empty: str, footer: str) -> own str {
+	if labels.len() == 0 {
+		return w_empty(empty);
+	}
+	var ls: [str] = [];
+	var vs: [str] = [];
+	for l in labels {
+		ls.push(wj(l));
+	}
+	for v in values {
+		let n = v.parse_f64() ?? 0.0;
+		vs.push(str_from_f64(n));
+	}
+	let labs = ls.join(", ");
+	let vals = vs.join(", ");
+	let n = wj(name);
+	let f = footer_member(footer);
+	return "{\"kind\": \"chart\", \"chart\": \"${kind}\", \"labels\": [${labs}], \"series\": [{\"name\": ${n}, \"values\": [${vals}]}]${f}}".dup();
+}
+
+/* a widget setting from @settings (ev.body), "" when not set */
+fn setting_in(settings: str, key: str) -> own str {
+	return json_get(settings, key) ?? "".dup();
+}
+
+/* a whole-number setting, @fallback when missing, kept in 1..@max */
+fn count_in(settings: str, key: str, fallback: i64, max: i64) -> i64 {
+	var n = setting_in(settings, key).parse_i64() ?? fallback;
+	if n < 1 {
+		n = 1;
+	}
+	if n > max {
+		n = max;
+	}
+	return n;
+}
+
+/* the @entity word for a widget's "entity" setting ("" for the default) */
+fn entity_args(settings: str) -> own str {
+	let entity = setting_in(settings, "entity").trim();
+
+	if entity == "" {
+		return "".dup();
+	}
+	let word = entity.replace(" ", "_");
+	return "@${word}".dup();
+}
+
+/*
+ * widget_org:
+ *
+ * The entity of a widget's settings as an id now ("" for the default);
+ * none when its name is being looked up (the widget is drawn again
+ * then: widget_resume()).  A missing server is said in the widget.
+ */
+fn widget_org(widget: str, instance: str, settings: str) -> own ?str {
+	if api_root() == "" {
+		widget_update(instance, w_error(no_server()));
+		return none;
+	}
+	let args = entity_args(settings);
+	match org_now(args) {
+		some org => return some org.dup(),
+		none => {}
+	}
+	let entity = entity_of(args);
+	let name = uri_escape(entity);
+	storage_set("wcfg:${instance}", settings);
+	let sent = get("/organization", "search=${name}&limit=50", "", "wentity\n${widget}\n${instance}\n${entity}");
+	if sent != "" {
+		widget_update(instance, w_error(sent));
+	}
+	return none;
+}
+
+/*
+ * widget_resume:
+ *
+ * The answer to a widget's entity lookup (@state from take(), kind
+ * "wentity"): the id remembered; returns "WIDGET\nINSTANCE" to draw
+ * again (settings: widget_settings()), or "" with the problem shown in
+ * the widget.
+ */
+fn widget_resume(state: str, status: str, body: str) -> own str {
+	let widget = line(state, 1);
+	let instance = line(state, 2);
+	let name = line(state, 3);
+	let p = problem(status, body);
+
+	if p != "" {
+		storage_delete("wcfg:${instance}");
+		widget_update(instance, w_error(p));
+		return "".dup();
+	}
+	let id = pick(body, "name", name, "entity");
+	if id == "" {
+		storage_delete("wcfg:${instance}");
+		let w = why();
+		widget_update(instance, w_error(w));
+		return "".dup();
+	}
+	storage_set("entity:${name.lower()}", id);
+	return "${widget}\n${instance}".dup();
+}
+
+/* the settings a widget had when its entity was looked up (and forgets them) */
+fn widget_settings(instance: str) -> own str {
+	match storage_get("wcfg:${instance}") {
+		some s => {
+			storage_delete("wcfg:${instance}");
+			return s.dup();
+		}
+		none => return "{}".dup(),
+	}
+}
+
+/*
+ * wget:
+ *
+ * GET @path?@query for entity @org on behalf of a widget: the answer
+ * comes to on_http_response as state "w\n@widget\n@instance\n@extra".
+ */
+fn wget(path: str, query: str, org: str, widget: str, instance: str, extra: str) {
+	let sent = get(path, query, org, "w\n${widget}\n${instance}\n${extra}");
+
+	if sent != "" {
+		widget_update(instance, w_error(sent));
+	}
+}
+
+/* a JSON number or string member as text: money as .formatted */
+fn shown(body: str, path: str) -> own str {
+	match json_get(body, "${path}.formatted") {
+		some f => return f.dup(),
+		none => {}
+	}
+	match json_get(body, "${path}.display") {
+		some d => return d.dup(),
+		none => {}
+	}
+	return s(body, path);
+}
+
+/* the date of an ISO instant ("2026-12-10T14:03:00Z" -> "2026-12-10") */
+fn day_of(iso: str) -> own str {
+	if iso.len() >= 10 {
+		return iso[0..10];
+	}
+	return iso.dup();
+}
+
+/* whether @key is a safe query key or record type: [a-z0-9_]+ */
+fn is_word(key: str) -> bool {
+	if key.len() == 0 || key.len() > 64 {
+		return false;
+	}
+	let b = key.bytes();
+	for i in 0..key.len() {
+		let c = b[i];
+		let ok = (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95;
+		if !ok {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+ * filter_query:
+ *
+ * A list filter as typed ("status=open&priority__in=high,urgent") made
+ * safe for a URL: each key a word (organization_id, limit, offset and
+ * order are refused: those are the widget's own), each value escaped.
+ * none, with why() set, when a part is not KEY=VALUE.
+ */
+fn filter_query(filter: str) -> own ?str {
+	var out: [str] = [];
+	let parts = filter.trim().split("&");
+
+	for part in parts {
+		let p = part.trim();
+		if p == "" {
+			continue;
+		}
+		match p.find("=") {
+			some at_eq => {
+				let key = p[0..at_eq].trim();
+				let value = p[at_eq + 1..].trim();
+				let base = key.split("__");
+				let field = at(base, 0);
+				if !is_word(key.replace("__", "_")) || field == "organization_id" || field == "limit" ||
+				   field == "offset" || field == "order" || field == "page" {
+					storage_set("why", "The filter's \"${key}\" is not a field this widget may set");
+					return none;
+				}
+				let v = uri_escape(value);
+				out.push("${key}=${v}".dup());
+			}
+			none => {
+				storage_set("why", "The filter's \"${p}\" is not FIELD=VALUE");
+				return none;
+			}
+		}
+	}
+	return some out.join("&");
+}
+
+/*
+ * keys_of:
+ *
+ * The member names of the JSON object @obj (compact, as json_get()
+ * gives one), in order; nested objects' members are not included.
+ */
+fn keys_of(obj: str) -> own [str] {
+	var out: [str] = [];
+	let b = obj.bytes();
+	let n = obj.len();
+	var depth = 0;
+	var i = 0;
+
+	while i < n {
+		let c = b[i];
+		if c == 34 {
+			/* a string: find its end, skipping escapes */
+			var k = i + 1;
+			while k < n && b[k] != 34 {
+				if b[k] == 92 {
+					k = k + 1;
+				}
+				k = k + 1;
+			}
+			if depth == 1 && k < n {
+				var m = k + 1;
+				while m < n && b[m] == 32 {
+					m = m + 1;
+				}
+				if m < n && b[m] == 58 {
+					out.push(obj[i + 1..k]);
+				}
+			}
+			i = k + 1;
+			continue;
+		}
+		if c == 123 || c == 91 {
+			depth = depth + 1;
+		}
+		if c == 125 || c == 93 {
+			depth = depth - 1;
+		}
+		i = i + 1;
+	}
+	return out;
+}

@@ -92,6 +92,26 @@ fn hit(body: str, path: str) -> own str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -140,4 +160,40 @@ fn on_http_response(ev: Event) -> own ?str {
 		}
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* hits: the newest market alert hits (GET /alert_hit, newest first) */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let rows = V.count_in(settings, "rows", 8, 25);
+			V.wget("/alert_hit", "order=-observed_at&limit=${rows}", org, widget, instance, "");
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let n = json_count(body, "records");
+	var rows: [str] = [];
+
+	for i in 0..n {
+		let r = "records.${i}";
+		let id = V.s(body, "${r}.id");
+		let when = V.s(body, "${r}.observed_at");
+		var day = V.day_of(when);
+		if when.len() >= 16 {
+			let clock = when[11..16];
+			day = "${day} ${clock}".dup();
+		}
+		rows.push(V.w_item(V.s(body, "${r}.message"), day, V.money(body, "${r}.observed"), "/e/alert_hit/${id}"));
+	}
+	return V.w_rows("list", rows, "No alert hits", "");
 }

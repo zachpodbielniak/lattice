@@ -6,7 +6,7 @@
  *
  * /venture-agenda [today|week]: VENTURE's one calendar over every dated
  * record (events, due invoices and tickets, visits, ...) for today (the
- * default) or this week, from GET /calendar (view=day or week).
+ * default) or this week, from GET /calendar (on=DATE, or view=week).
  */
 import lattice;
 import venture as V;
@@ -16,13 +16,13 @@ fn plugin_register() {
 }
 
 fn go(command: str, args: str, org: str) -> own str {
-	var view = "day".dup();
 	let day = V.today();
 
+	/* VENTURE's views are month, week and agenda: one day is on=DATE */
 	if args.trim() == "week" {
-		view = "week".dup();
+		return V.get("/calendar", "view=week&date=${day}", org, "agenda\nweek");
 	}
-	return V.get("/calendar", "view=${view}&date=${day}", org, "agenda\n${view}");
+	return V.get("/calendar", "on=${day}", org, "agenda\nday");
 }
 
 fn on_command(ev: Event) -> own ?str {
@@ -65,6 +65,26 @@ fn resumed(state: str, status: str, body: str) {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let view = V.line(state, 1);
 	let p = V.problem(ev.args, ev.body);
@@ -110,4 +130,61 @@ fn on_http_response(ev: Event) -> own ?str {
 	}
 	show(title, out.join("\n"));
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/* agenda: today's or this week's calendar (GET /calendar) */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			let day = V.today();
+			let rows = V.count_in(settings, "rows", 8, 50);
+			if V.setting_in(settings, "range") == "week" {
+				V.wget("/calendar", "view=week&date=${day}", org, widget, instance, "${rows}");
+			} else {
+				V.wget("/calendar", "on=${day}", org, widget, instance, "${rows}");
+			}
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	let n = json_count(body, "items");
+	let max = extra.parse_i64() ?? 8;
+	var rows: [str] = [];
+
+	for i in 0..n {
+		if i >= max {
+			break;
+		}
+		let item = "items.${i}";
+		var start = V.s(body, "${item}.start");
+		if V.s(body, "${item}.all_day") == "true" {
+			start = "all day".dup();
+		} else {
+			if start.len() >= 16 {
+				start = start[11..16];
+			}
+		}
+		let day = V.s(body, "${item}.day");
+		let kind = V.s(body, "${item}.kind");
+		var badge = "".dup();
+		if V.s(body, "${item}.overdue") == "true" {
+			badge = "overdue".dup();
+		}
+		rows.push(V.w_item(V.s(body, "${item}.title"), "${day} ${start} · ${kind}", badge, V.s(body, "${item}.url")));
+	}
+	var footer = "".dup();
+	if n > max {
+		let more = n - max;
+		footer = "${more} more".dup();
+	}
+	return V.w_rows("list", rows, "Nothing on the calendar", footer);
 }

@@ -80,6 +80,26 @@ fn the_invoice(how: str, body: str, given: str, title: str) -> own str {
 
 fn on_http_response(ev: Event) -> own ?str {
 	let state = V.take(ev.name);
+
+	/* a widget's answer (venture-lib: widget_org(), wget()) */
+	if V.line(state, 0) == "wentity" {
+		let again = V.widget_resume(state, ev.args, ev.body);
+		if again != "" {
+			let instance = V.line(again, 1);
+			widget_draw(V.line(again, 0), instance, V.widget_settings(instance));
+		}
+		return none;
+	}
+	if V.line(state, 0) == "w" {
+		let instance = V.line(state, 2);
+		let failed = V.problem(ev.args, ev.body);
+		if failed != "" {
+			widget_update(instance, V.w_error(failed));
+			return none;
+		}
+		widget_update(instance, widget_data(V.line(state, 1), ev.body, V.line(state, 3)));
+		return none;
+	}
 	let kind = V.line(state, 0);
 	let p = V.problem(ev.args, ev.body);
 
@@ -188,4 +208,96 @@ fn on_http_response(ev: Event) -> own ?str {
 		}
 	}
 	return none;
+}
+
+/* ── widgets ──────────────────────────────────────────────────────────── */
+
+fn on_widget(ev: Event) -> own ?str {
+	widget_draw(ev.name, ev.args, ev.body);
+	return none;
+}
+
+/*
+ * receivables: what is owed and overdue (GET /reports/receivables,
+ * period all: as of now; one currency, the default or the one set).
+ * open_invoices: the open invoices, overdue first, optionally one
+ * customer's (GET /reports/open_invoices; the customer by name, matched
+ * here because the report takes none).
+ */
+fn widget_draw(widget: str, instance: str, settings: str) {
+	match V.widget_org(widget, instance, settings) {
+		some org => {
+			if widget == "receivables" {
+				let currency = V.setting_in(settings, "currency").trim().upper();
+				var q = "period=all".dup();
+				if currency != "" {
+					let c = uri_escape(currency);
+					q = "period=all&currency=${c}".dup();
+				}
+				V.wget("/reports/receivables", q, org, widget, instance, "");
+				return;
+			}
+			let rows = V.count_in(settings, "rows", 8, 50);
+			let customer = V.setting_in(settings, "customer").trim();
+			let plain = customer.replace("|", " ");
+			V.wget("/reports/open_invoices", "", org, widget, instance, "${rows}|${plain}");
+		}
+		none => {}
+	}
+}
+
+fn widget_data(widget: str, body: str, extra: str) -> own str {
+	if widget == "receivables" {
+		let metrics = json_count(body, "metrics");
+		var pairs: [str] = [];
+		for i in 0..metrics {
+			pairs.push(V.w_pair(V.s(body, "metrics.${i}.label"), V.s(body, "metrics.${i}.formatted")));
+		}
+		return V.w_rows("key_value", pairs, "Nothing is owed", V.s(body, "note"));
+	}
+	let parts = V.fields(extra);
+	let max = V.at(parts, 0).parse_i64() ?? 8;
+	let customer = V.at(parts, 1).lower();
+	let today = V.today();
+	let n = json_count(body, "rows");
+	var late: [str] = [];
+	var due: [str] = [];
+	var shown = 0;
+
+	/* two passes: the overdue ones, then the rest */
+	for pass in 0..2 {
+		for i in 0..n {
+			let row = "rows.${i}";
+			let name = V.s(body, "${row}.customer_name");
+			if customer != "" && !name.lower().contains(customer) {
+				continue;
+			}
+			let at = V.s(body, "${row}.due_at");
+			let overdue = at != "" && at.cmp(today) < 0;
+			if (pass == 0) != overdue {
+				continue;
+			}
+			if shown >= max {
+				continue;
+			}
+			shown = shown + 1;
+			let number = V.s(body, "${row}.number");
+			let id = V.s(body, "${row}.id");
+			var badge = "".dup();
+			if overdue {
+				badge = "overdue".dup();
+			}
+			let balance = V.s(body, "${row}.open_balance_formatted");
+			let item = V.w_item("${number} · ${balance}", "${name} · due ${at}", badge, "/e/invoice/${id}");
+			if overdue {
+				late.push(item);
+			} else {
+				due.push(item);
+			}
+		}
+	}
+	for d in due {
+		late.push(d.dup());
+	}
+	return V.w_rows("list", late, "No open invoices", "");
 }
