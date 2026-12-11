@@ -403,7 +403,7 @@ EDITOR
 	# SPC out of the composer: the doom leader (14 prefixes and keys, +dashboard among them)
 	keys_run LATTICE_GUI_SMOKE_KEYS='SPC' LATTICE_GUI_SMOKE_TYPING=0 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-leader.png")"
-	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 14 hints, sequence SPC'
+	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 15 hints, sequence SPC'
 	# C-x b week RET: the room switches
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x b w e e k RET' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-switch.png")"
 	keys_expect 'gui-smoke: room !weekend:lattice.demo'

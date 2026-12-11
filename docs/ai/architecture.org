@@ -16,8 +16,8 @@ The AI features follow lattice's library-first rule: everything but drawing is i
 
 | File                                  | Role                                                                                     | Needs ai-glib |
 |---------------------------------------+------------------------------------------------------------------------------------------+---------------|
-| =src/ai/lattice-ai.h=                 | the public API: =LatticeAi=, requests, results, confirmations, features, tones           | no            |
-| =src/ai/lattice-ai-backend.[ch]=      | =LatticeAiCall= and the =LatticeAiBackend= interface                                     | no            |
+| =src/ai/lattice-ai.h=, =src/ai/lattice-ai-private.h= | the public API (and what =src/ai/= shares inside liblattice): =LatticeAi=, requests, results, confirmations, features, tones           | no            |
+| =src/ai/lattice-ai-backend.h=, =lattice-ai-backend.c= | =LatticeAiCall= and the =LatticeAiBackend= interface                                     | no            |
 | =src/ai/lattice-ai-policy.c=          | profiles, locality, the per-kind switches, confirmations                                 | no            |
 | =src/ai/lattice-ai-prompts.c=         | system prompts, the nonce-fenced data block, cleaning answers, extracting LQL            | no            |
 | =src/ai/lattice-ai-transcribe.c=      | argv building and running emacsctl, whisper.cpp, ffmpeg, a command                       | no            |

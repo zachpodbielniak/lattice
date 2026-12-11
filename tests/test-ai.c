@@ -1547,7 +1547,11 @@ test_commands(
 	lattice_commands_ai_answer(cmds, FALSE);
 	g_assert_cmpuint(f->fake->calls->len, ==, 0);
 	g_assert_null(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, FALSE) );
-	g_assert_nonnull(lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE));
+	{
+		g_autoptr(LatticeAiConfirmation) still = lattice_ai_get_confirmation(f->ai, LATTICE_AI_FEATURE_SUMMARIZE, TRUE);
+
+		g_assert_nonnull(still);
+	}
 	sink_clear(&k);
 
 	/* accepting records it and runs the request */
