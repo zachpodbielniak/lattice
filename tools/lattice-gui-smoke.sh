@@ -112,6 +112,16 @@ main () {
 		echo 'gui-smoke: the frontend did not reach the room list' >&2
 		exit 1
 	fi
+	# Send later, signed in: the menu's presets, and "In 30 minutes" kept
+	# (the server's or lattice's) shows "Scheduled (1)" beside Send
+	if ! grep -qE '^gui-smoke: send later menu: In 30 minutes, In an hour, Tomorrow at 9:00, Monday at 9:00$' "${log}" ||
+		! grep -qE '^gui-smoke: scheduled button: Scheduled \(1\)$' "${log}"
+	then
+		grep -E '^gui-smoke: (send later|scheduled)' "${log}" >&2
+		echo 'gui-smoke: the Send later menu or the Scheduled button is wrong' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: (send later|scheduled)' "${log}"
 	if ! grep -q '^gui-smoke: welcome offers sign-in: no' "${log}"
 	then
 		grep '^gui-smoke: welcome' "${log}" >&2

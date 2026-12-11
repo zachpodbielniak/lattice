@@ -335,12 +335,13 @@ lattice_web_render_query(
 
 		htmx_input_set_name(name, "name");
 		htmx_element_set_attribute(HTMX_ELEMENT(name), "maxlength", "64");
-		htmx_element_set_attribute(HTMX_ELEMENT(name), "placeholder", "Name (Save, Pin)");
-		htmx_element_set_attribute(HTMX_ELEMENT(name), "aria-label", "Name for Save or Pin");
+		htmx_element_set_attribute(HTMX_ELEMENT(name), "placeholder", "Name (Save, Pin, Folder)");
+		htmx_element_set_attribute(HTMX_ELEMENT(name), "aria-label", "Name for Save, Pin or Smart folder");
 		adopt(buttons, name);
 	}
 	adopt(buttons, editor_button("Save", "/query/save", "#query", NULL));
 	adopt(buttons, editor_button("\xf0\x9f\x93\x8c Pin to dashboard", "/query/pin", "#query", NULL));
+	adopt(buttons, editor_button("Save as smart folder", "/query/folder", "#query", NULL));
 	adopt(form, buttons);
 	adopt(part, form);
 
@@ -400,7 +401,9 @@ request_query(
  * GET /query[?q=TEXT][&room=ID][&part=1]: the pane (part=1: the result
  * part only).  q fills the editor (quick-search words become the query
  * lattice_query_quick_to_lql() makes, inside @room when given); nothing
- * runs until Run.
+ * runs until Run.  GET /query?folder=ID opens a smart folder as a click
+ * on its row does in GTK: marked seen, its query in the editor and run
+ * (an unknown id is a 404).
  */
 static HtmxResponse *
 handle_query(
@@ -412,6 +415,7 @@ handle_query(
 	HtmxResponse *gate;
 	const gchar *q;
 	const gchar *room_id;
+	const gchar *folder_id;
 
 	(void)params;
 	if ((gate = lattice_web_gated(self)) != NULL)
@@ -423,6 +427,20 @@ handle_query(
 		return lattice_web_html(finish(part));
 	}
 	lattice_web_widgets_hide(self);
+	/* a smart folder opens as GTK's does: seen now, its query run */
+	folder_id = htmx_request_get_query_param(request, "folder");
+	if (folder_id != NULL)
+	{
+		LatticeSmartFolders *folders = lattice_app_get_smart_folders(self->app);
+		LatticeSmartFolder *folder = folders != NULL ? lattice_smart_folders_lookup(folders, folder_id) : NULL;
+
+		if (folder == NULL)
+			return lattice_web_not_found();
+		lattice_smart_folders_mark_seen(folders, lattice_smart_folder_get_id(folder));
+		lattice_query_pane_set_text(query_pane(self), lattice_smart_folder_get_query(folder));
+		lattice_query_pane_run(query_pane(self));
+		return lattice_web_html(lattice_web_render_query(self, TRUE, NULL));
+	}
 	q = request_query(request);
 	room_id = lattice_web_request_room(self, request);
 	if (q != NULL || room_id != NULL)
@@ -438,7 +456,8 @@ handle_query(
  * handle_query_action:
  *
  * POST /query/run (q), /query/cancel, /query/history (dir=prev|next),
- * /query/save (q, name), /query/pin (q, name): what the editor's
+ * /query/save (q, name), /query/pin (q, name), /query/folder (q, name:
+ * a smart folder, lattice_smart_folders_add()): what the editor's
  * buttons do, by the library.  Run answers with the whole pane (the
  * editor shows the query quick search made); the others with the part
  * they change.
@@ -512,6 +531,16 @@ handle_query_action(
 			return lattice_web_not_found();
 		notice = g_strdup(lattice_dashboard_pin_query(dashboard, text, name, &error) != NULL
 		                  ? "Pinned to the dashboard." : error->message);
+	}
+	else if (g_strcmp0(path, "/query/folder") == 0)
+	{
+		/* checked by the library: messages or attachments, bounded */
+		LatticeSmartFolders *folders = lattice_app_get_smart_folders(self->app);
+
+		if (folders == NULL)
+			return lattice_web_not_found();
+		notice = g_strdup(lattice_smart_folders_add(folders, name, text, &error) != NULL
+		                  ? "Saved as a smart folder (in the room list)." : error->message);
 	}
 	else
 		return lattice_web_not_found();
@@ -682,6 +711,7 @@ lattice_web_query_register(
 	htmx_router_post(router, "/query/cancel", handle_query_action, self);
 	htmx_router_post(router, "/query/history", handle_query_action, self);
 	htmx_router_post(router, "/query/save", handle_query_action, self);
+	htmx_router_post(router, "/query/folder", handle_query_action, self);
 	htmx_router_post(router, "/query/pin", handle_query_action, self);
 	htmx_router_post(router, "/query/open", handle_query_open, self);
 }
