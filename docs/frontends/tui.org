@@ -140,6 +140,8 @@ The answer opens the *AI overlay* (=lattice-tui-ai.c=): the feature as its title
 
 In the settings overlay, =/= jumps to the next option whose key holds what you type. An AI provider, model or effort option (and any AI choice) opens the *list picker*: the provider's models or the levels the chosen model takes, fetched when it opens; type to filter, =j= / =k= (with an empty filter), arrows, =C-n= / =C-p=, Enter to choose, Esc back to the settings. Never free text. AI changes that need agreeing ask step by step (y / n), the second step for encrypted rooms and a remote model headed "ARE YOU REALLY SURE!?".
 
+The room list starts with the smart folders, when there are any: Enter on one opens the query pane with its query (moving onto it does not), and =C-c C-f= in the query pane makes one ([[file:../search/smart-folders.org][smart folders]]).
+
 The room list shows triage's =reply?= / =spam?= left of the unread badge, and the call status line says =RECORDING for AI notes= while a call is recorded.
 
 =make tui-smoke= runs =ai-catch-up= on the demo's echo backend into the overlay, and opens the provider and model pickers.

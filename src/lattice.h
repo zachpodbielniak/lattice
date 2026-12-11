@@ -101,6 +101,7 @@
 #include "query/lattice-query-result.h"
 #include "query/lattice-query-engine.h"
 #include "query/lattice-query-pane.h"
+#include "query/lattice-smart-folders.h"
 #include "ai/lattice-ai-backend.h"
 #include "ai/lattice-ai.h"
 #include "widget/lattice-widget-action.h"

@@ -126,6 +126,7 @@ LIB_SOURCES = \
 	src/query/lattice-query-engine.c \
 	src/query/lattice-query-reveal.c \
 	src/query/lattice-query-pane.c \
+	src/query/lattice-smart-folders.c \
 	src/ai/lattice-ai-policy.c \
 	src/ai/lattice-ai-prompts.c \
 	src/ai/lattice-ai-transcribe.c \
@@ -246,6 +247,7 @@ PUBLIC_HEADERS = \
 	src/query/lattice-query-result.h \
 	src/query/lattice-query-engine.h \
 	src/query/lattice-query-pane.h \
+	src/query/lattice-smart-folders.h \
 	src/ai/lattice-ai-backend.h \
 	src/ai/lattice-ai.h \
 	src/widget/lattice-widget-action.h \
@@ -860,6 +862,22 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# smart folders: C-c C-f in the query pane makes one of its query; it
+	# shows above the groups in the room list, and C-c F opens it in the
+	# query pane with its rows
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-c' --keys 'q' --expect 'Query' \
+		--text 'attachments | filter kind == "image" | sort ts DESC' --keys 'Enter' --expect '2 rows' \
+		--keys 'C-c' --keys 'C-f' --expect 'Smart folder name:' --text 'Photos' --keys 'Enter' \
+		--expect 'Smart folder “Photos” added' --keys 'Escape' --expect 'Smart folders' \
+		--keys 'C-c' --keys 'F' --expect 'Smart folder:' --text 'Photos' --keys 'Enter' \
+		--expect 'timeline-redesign.png' \
+		$(SMOKE_TMP)/folders.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	@awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF 'attachments | filter kind == "image"' \
+		&& awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF '2 rows' \
+		|| { echo "tui-smoke: the smart folder did not open in the query pane with its query and rows" >&2; exit 1; }
 	# an incoming verification request opens its prompt at once (keys are
 	# ignored for half a second, so F12 then a lands on the second key)
 	tools/lattice-tui-capture.sh --size 120x36 --expect 'wants to verify you' \

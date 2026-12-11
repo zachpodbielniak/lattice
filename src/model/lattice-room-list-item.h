@@ -33,6 +33,8 @@ G_BEGIN_DECLS
  *   reset
  * @LATTICE_ROOM_FLAGS_CALL: a call is in progress (someone holds a
  *   MatrixRTC membership)
+ * @LATTICE_ROOM_FLAGS_SMART_FOLDER: not a room: a smart folder's row
+ *   (lattice_room_list_item_get_smart_folder_id())
  *
  * Room properties, combined bitwise.  Values are append-only.
  */
@@ -48,7 +50,8 @@ typedef enum /*< flags >*/
 	LATTICE_ROOM_FLAGS_UNVERIFIED   = 1 << 6,
 	LATTICE_ROOM_FLAGS_VERIFIED     = 1 << 7,
 	LATTICE_ROOM_FLAGS_IDENTITY_CHANGED = 1 << 8,
-	LATTICE_ROOM_FLAGS_CALL         = 1 << 9
+	LATTICE_ROOM_FLAGS_CALL         = 1 << 9,
+	LATTICE_ROOM_FLAGS_SMART_FOLDER = 1 << 10
 } LatticeRoomFlags;
 
 GType
@@ -224,6 +227,11 @@ lattice_room_list_item_get_flags(
 
 const gchar * const *
 lattice_room_list_item_get_spaces(
+	LatticeRoomListItem *self
+);
+
+const gchar *
+lattice_room_list_item_get_smart_folder_id(
 	LatticeRoomListItem *self
 );
 

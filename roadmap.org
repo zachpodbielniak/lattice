@@ -222,8 +222,8 @@ Library side done; the frontend presentations remain.
 
 * TODO Later
 
-- [ ] Search: saved queries as virtual rooms ("smart folders") in the room list.
-- [ ] Search: watches: a saved query that notifies on new matches (a keyword alert with real filters).
+- [X] Search: saved queries as virtual rooms ("smart folders") in the room list (=docs/search/smart-folders.org=).
+- [X] Search: watches: a saved query that notifies on new matches (a keyword alert with real filters).
 - [ ] Search: an LQL filter on export (=lattice --export --query=).
 - [ ] Search: a plugin capability to run queries (=query:read=).
 - [X] Search: the query pane in the web frontend (table or SVG chart, history, save, pin, rows open the room at the message) and quick search in its sidebar.

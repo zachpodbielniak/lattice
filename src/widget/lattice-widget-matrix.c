@@ -168,8 +168,9 @@ room_items(
 	{
 		GObject *item = g_list_model_get_item(rooms, i);
 
-		/* the list may hold group headers too: rooms only */
-		if (LATTICE_IS_ROOM_LIST_ITEM(item))
+		/* the list may hold group headers and smart folders too: rooms only */
+		if (LATTICE_IS_ROOM_LIST_ITEM(item) &&
+		    lattice_room_list_item_get_smart_folder_id(LATTICE_ROOM_LIST_ITEM(item)) == NULL)
 			g_ptr_array_add(items, item);
 		else
 			g_object_unref(item);

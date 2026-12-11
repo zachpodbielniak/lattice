@@ -1,0 +1,195 @@
+#+title: Smart folders and watches
+#+description: Saved LQL queries shown in the room list with a count of their new matches, stored with the account on every device, and watched folders that notify of new matches after each sync
+#+authors: Zach Podbielniak
+#+categories: lattice docs search lql notifications
+#+created: 2026-12-11T00:00:00-05:00
+#+updated: 2026-12-11T00:00:00-05:00
+#+version: 0.42.0
+
+* Overview
+
+A *smart folder* is a query with a name that lives in the room list. It sits in its own section, *Smart folders*, above every group, and shows how many new messages match it, the way a room shows its unread messages. Choosing it opens the query pane with the query run: a table of what matches, newest first if the query sorts that way, and RET on a row jumps to the message in its room.
+
+A folder can be *watched*. After every sync, lattice runs a watched folder's query for what just arrived, and each new match becomes a notification, titled with the folder's name. It is a keyword alert with real filters: one room or many, some senders, only images, only messages that mention a ticket number.
+
+Folders are stored with your account, so every device signed in to it shows the same folders and the same watches. When you last looked at each folder belongs to the device: a folder you read on your laptop still counts its new matches on your phone.
+
+Everything runs on your own computer, on the same encrypted index as the rest of search ([[file:privacy-security.org][privacy and security]]). The homeserver stores the folders' definitions (names and queries, as account data), never what they match.
+
+* Making a folder
+
+There are four ways; all of them ask for a name.
+
+- In the query pane, write the query, then press =C-c C-f= ("save as smart folder"). =Ctrl+S= still saves the query in =search.saved= instead.
+- =C-c C-f= (doom =SPC s n=, vim =g N=, =M-x smart-folder-new=) anywhere else asks for the query first, offering the one you ran last.
+- =/folder new QUERY= in the composer, then the name.
+- In GTK, the *Smart folders* header's menu has "New smart folder…".
+
+A folder's query is an LQL pipeline over =messages= or =attachments=: the rows must be messages, so they can be counted, opened and notified. It may filter, sort, limit and add fields. Two kinds of query are refused with a message: one over another source (=rooms=, =members=), and one LQL cannot run.
+
+#+begin_src lql :expect rows
+attachments | filter kind == "image" | sort ts DESC
+#+end_src
+
+Keep =event_id= and =room_id= in the rows (do not end the query with =fields= that drop them, nor =summarize=): a row without them still counts, but it cannot be opened or notified.
+
+* Using folders
+
+| Where     | How                                                                                     |
+|-----------+-----------------------------------------------------------------------------------------|
+| GTK       | click a folder in the room list; right click (or long press) for Open, Watch, Edit, Delete |
+| terminal  | move to a folder and press Enter (moving onto it does not open it)                      |
+| any       | =C-c F= (doom =SPC s o=, vim =g F=, =M-x smart-folder=, =/folder [NAME]=) picks one by name |
+| web       | folders are listed, read only, with their counts (opening one is GTK's and the terminal's) |
+
+Opening a folder marks it seen on this device: its count drops to zero, and only messages that arrive later count again. The count leaves out your own messages.
+
+The *Smart folders* section collapses like any group (its header's menu, or =/groups collapse Smart folders=), and its folders keep the order you made them in. The room list filters treat folders as rows of their own: they show with "All", with "Unread" while they have new matches, and when the search box matches their name; a space does not hide them. Rooms cannot be put in the section.
+
+** Editing and deleting
+
+- =M-x smart-folder-edit= (=SPC s e=, =/folder edit [NAME]=): the name, then the query; the count is made again.
+- =M-x smart-folder-delete= (=SPC s d=, =/folder delete [NAME]=): asks first, and removes the folder from every device of the account.
+
+* Watches
+
+=M-x smart-folder-watch= (=SPC s w=, =/folder watch [NAME]=, or Watch… in the folder's menu in GTK) chooses:
+
+| Answer  | What happens                                                    |
+|---------+-----------------------------------------------------------------|
+| =on=    | new matches notify, with a sound when =notifications.sound= is on |
+| =quiet= | new matches notify without a sound                              |
+| =off=   | the folder only counts                                          |
+
+How a watch behaves:
+
+- It looks at what arrives after it is turned on, and after this device started: it never notifies for history.
+- It runs after a sync batch has been indexed, and at most once every 30 seconds (=LATTICE_SMART_FOLDER_WATCH_INTERVAL=); messages that arrive in between are picked up by the next run.
+- Each message notifies once. One run shows at most three notifications per folder (=LATTICE_SMART_FOLDER_WATCH_MAX_SHOWN=), then one "and N more".
+- A notification's title is the folder's name; its body says who wrote in which room, and the text only with =notifications.show_content= (off by default, as for every notification). Clicking it opens the message, like any notification.
+- =notifications.enabled= off turns watches off too. While the app lock is closed (=security.app_lock=) nothing runs and nothing notifies; folders are counted again when it opens.
+- Your own messages never notify.
+- Watches follow the active account.
+
+The keyword-alert plugin (=/alert word=, [[file:../plugins/index.org][plugins]]) did a little of this; a watched folder replaces it without a plugin, and narrows by room, sender, kind or anything else LQL can say.
+
+* How it is stored
+
+The folders are the account data event =org.lattice.smart_folders= (=LATTICE_SMART_FOLDERS_EVENT=):
+
+#+begin_src json
+{
+  "version": 1,
+  "folders": [
+    {
+      "id": "photos",
+      "name": "Photos",
+      "icon": "image-x-generic",
+      "query": "attachments | filter kind == \"image\" | sort ts DESC",
+      "watch": {"enabled": false}
+    },
+    {
+      "id": "deploys",
+      "name": "Deploys",
+      "query": "messages | filter room == \"Ops\" and contains(body, \"deploy\", TRUE) | sort ts DESC",
+      "watch": {"enabled": true, "quiet": true}
+    }
+  ]
+}
+#+end_src
+
+| Member          | What                                                                                |
+|-----------------+-------------------------------------------------------------------------------------|
+| =version=       | the format; lattice writes 1 and does not read, nor write over, a newer one          |
+| =folders=       | in the user's order, at most 32 (=LATTICE_SMART_FOLDERS_MAX=)                        |
+| =id=            | =[a-z0-9_-]=, 1 to 32 characters, unique; made from the name (=photos=, =photos-2=)  |
+| =name=          | one line, at most 64 characters (=LATTICE_SMART_FOLDER_NAME_MAX=)                    |
+| =query=         | LQL over =messages= or =attachments=, at most 4 KiB (=LATTICE_SMART_FOLDER_QUERY_MAX=) |
+| =icon=          | optional, an icon name =[a-z0-9-]=, at most 64                                      |
+| =watch.enabled= | whether new matches notify                                                          |
+| =watch.quiet=   | optional: notify without a sound                                                    |
+
+Edits are written half a second after the last change. A list that arrives from another device replaces this one, unless an edit made here is still waiting to be written (the last writer wins). The whole event is at most 60000 bytes (=LATTICE_SMART_FOLDERS_JSON_MAX=); a list that would be larger is not written, and lattice says so.
+
+The stored list is read as untrusted, because another client or the homeserver may have written it: text that is not a JSON object, larger than the limit, nested too deep or of a newer version is refused, and nothing changes; a folder with a bad or repeated id, no name, a query that is not a =messages= or =attachments= pipeline LQL accepts, or members of the wrong type is skipped, and the rest is read. An icon that is not an icon name is dropped.
+
+When each folder was last opened is not account data: it is kept per device, in the account's encrypted local store (key =lattice.smart_folders.seen=), read and written on lattice's I/O thread. The offline demo keeps folders and times in memory.
+
+* How counting works
+
+A folder's new matches are its query, restricted to messages that others sent after a time. lattice adds the restriction right after the source, where the event index answers it instead of reading all of history ([[file:sources.org][fast filters]]):
+
+#+begin_example
+attachments | filter ts > timestamp("2026-12-11T09:30:00.000000Z") and mine == FALSE | filter kind == "image" | sort ts DESC
+#+end_example
+
+The count uses the time the folder was last opened on this device; a watch uses the time of its last run, less a minute for messages indexed late, and each message notifies once. The queries run one at a time on the query engine's threads, never on the main loop.
+
+* Keys
+
+| Keys (emacs, doom) | doom leader | vim     | Command                | Does                                   |
+|--------------------+-------------+---------+------------------------+----------------------------------------|
+| =C-c F=            | =SPC s o=   | =g F=   | =smart-folder=         | open a folder (or =/folder NAME=)      |
+| =C-c C-f=          | =SPC s n=   | =g N=   | =smart-folder-new=     | a folder from a query                  |
+|                    | =SPC s e=   |         | =smart-folder-edit=    | rename, change the query               |
+|                    | =SPC s d=   |         | =smart-folder-delete=  | delete (asks first)                    |
+|                    | =SPC s w=   |         | =smart-folder-watch=   | watch: on, quiet, off                  |
+
+In the query pane, =C-c C-f= (or =C-c f=) saves the pane's query as a folder, in GTK and in the terminal; =Ctrl+C= with text selected in GTK's editor still copies. Every command also runs from =M-x= and from the composer as =/folder new|edit|delete|watch [ARGUMENT]=. The full key list is in [[file:../keys/index.org][keys]].
+
+* Recipes
+
+Every image anyone shares:
+
+#+begin_src lql :expect rows
+attachments | filter kind == "image" | sort ts DESC
+#+end_src
+
+What one person writes, in any room:
+
+#+begin_src lql :expect rows
+messages | filter sender == user("alice") | sort ts DESC
+#+end_src
+
+Mentions of a ticket number, watched (=M-x smart-folder-watch=):
+
+#+begin_src lql
+messages | filter contains(body, "LAT-", TRUE) | sort ts DESC
+#+end_src
+
+PDFs and other documents:
+
+#+begin_src lql
+attachments | filter kind == "file" and mimetype == "application/pdf" | sort ts DESC
+#+end_src
+
+Links people post:
+
+#+begin_src lql
+messages | filter contains(body, "https://", TRUE) | fields_add links = urls(body) | sort ts DESC
+#+end_src
+
+Questions in one room, unanswered or not:
+
+#+begin_src lql
+messages | filter room == "Release notes" and contains(body, "?", TRUE) | sort ts DESC
+#+end_src
+
+* For programs
+
+=lattice_app_get_smart_folders()= returns the =LatticeSmartFolders= that follows the active account. It lists the folders (=lattice_smart_folders_get_folders()=, a =GListModel= of =LatticeSmartFolder=), changes them (=_add()=, =_rename()=, =_update()=, =_set_icon()=, =_set_watch()=, =_remove()=), checks a query (=_check_query()=), runs one (=_run_async()=) and marks one seen (=_mark_seen()=); =::changed=, =::unread-changed= and =::save-failed= say what happened. It keeps the folders' rows in =lattice_app_get_rooms()= through =lattice_room_list_model_set_smart_folders()=: a row has the flag =LATTICE_ROOM_FLAGS_SMART_FOLDER=, the room id =folder:= and the folder's id (=lattice_room_list_item_get_smart_folder_id()=) and the group =smart_folders= (=LATTICE_ROOM_GROUP_SMART_FOLDERS=, kind =LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS=). A frontend opens a row with =lattice_commands_open_smart_folder()=, which marks it seen and emits =::open-query= with its query. Watches notify through the frontend's =LatticeNotifier= with =LATTICE_NOTIFICATION_REASON_WATCH=.
+
+#+begin_src c
+LatticeSmartFolders *folders = lattice_app_get_smart_folders(app);
+g_autoptr(GError) error = NULL;
+LatticeSmartFolder *deploys;
+
+deploys = lattice_smart_folders_add(folders, "Deploys",
+                                    "messages | filter contains(body, \"deploy\", TRUE) | sort ts DESC", &error);
+if (deploys != NULL)
+	lattice_smart_folders_set_watch(folders, lattice_smart_folder_get_id(deploys), TRUE, FALSE, &error);
+#+end_src
+
+* Tests
+
+=tests/test-smart-folders.c= covers the round trip through JSON, the limits, refused queries, stored lists from a stranger, the room list's section (order, sections, filters, collapse, totals), and, against the in-process mock homeserver: the account data written once after an edit, counts after the seen time without old messages or your own, a watch notifying once per new match, three then "and N more", the text only with =notifications.show_content=, nothing while the app lock is closed, and a list from another device replacing this one. =make gui-smoke= and =make tui-smoke= open a folder and check that its rows show.

@@ -18,7 +18,8 @@
  * Keys: typing edits, Enter runs (or, with the result of this very
  * query shown, jumps to the selected message), Up/Down and PgUp/PgDn
  * select, Ctrl+P / Ctrl+N (or Alt+P / Alt+N) step through past queries,
- * Tab completes, Ctrl+S saves (a name, then Enter), Ctrl+G stops a
+ * Tab completes, Ctrl+S saves (a name, then Enter), C-c C-f saves as a
+ * smart folder (a name, then Enter), Ctrl+G stops a
  * running query, Esc closes.  State and decisions live in
  * LatticeQueryPane (liblattice); this file draws.
  */
@@ -123,9 +124,10 @@ lattice_tui_query_open(
 		self->query = lattice_query_pane_new(lattice_app_get_query_engine(self->app));
 		self->query_changed_id = g_signal_connect(self->query, "changed", G_CALLBACK(on_pane_changed), self);
 	}
+	/* the overlay first: opening one empties the editor */
+	lattice_tui_overlay_open(self, TUI_OVERLAY_QUERY);
 	g_string_assign(self->ov_edit, query != NULL ? query : "");
 	lattice_query_pane_set_text(self->query, self->ov_edit->str);
-	lattice_tui_overlay_open(self, TUI_OVERLAY_QUERY);
 	if (self->ov_edit->len > 0)
 	{
 		g_free(self->query_ran);
@@ -298,7 +300,8 @@ lattice_tui_query_draw(
 	/* the query, or the name it is being saved as */
 	if (self->query_name != NULL)
 	{
-		g_autofree gchar *line = g_strdup_printf("Save as: %s_", self->query_name->str);
+		g_autofree gchar *line = g_strdup_printf(self->query_folder ? "Smart folder name: %s_" : "Save as: %s_",
+		                                         self->query_name->str);
 
 		lattice_tui_fill(row, x + 2, 1, w - 4, PAIR_COMPOSER);
 		lattice_tui_draw_text(row, x + 2, w - 4, line, A_BOLD, PAIR_COMPOSER);
@@ -366,7 +369,7 @@ lattice_tui_query_draw(
 	}
 	lattice_tui_draw_text(y + h - 2, x + 2, w - 4,
 	                      "Enter run/jump \xc2\xb7 \xe2\x86\x91\xe2\x86\x93 select \xc2\xb7 ^P/^N history \xc2\xb7 Tab complete "
-	                      "\xc2\xb7 ^S save \xc2\xb7 ^G stop \xc2\xb7 Esc close",
+	                      "\xc2\xb7 ^S save \xc2\xb7 ^C^F folder \xc2\xb7 ^G stop \xc2\xb7 Esc close",
 	                      A_NORMAL, PAIR_POPUP_DIM);
 }
 
@@ -430,6 +433,21 @@ save_key(
 		g_string_free(self->query_name, TRUE);
 		self->query_name = NULL;
 	}
+	else if (((function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n'))) &&
+	         self->query_folder)
+	{
+		/* C-c C-f: a smart folder of this query, in the room list */
+		LatticeSmartFolder *folder = lattice_smart_folders_add(lattice_app_get_smart_folders(self->app),
+		                                                       self->query_name->str, self->ov_edit->str, &error);
+
+		g_free(self->ov_status);
+		self->ov_status = folder != NULL
+		                  ? g_strdup_printf("Smart folder \xe2\x80\x9c%s\xe2\x80\x9d added to the room list",
+		                                    lattice_smart_folder_get_name(folder))
+		                  : g_strdup(error->message);
+		g_string_free(self->query_name, TRUE);
+		self->query_name = NULL;
+	}
 	else if ((function_key && ch == KEY_ENTER) || (!function_key && (ch == '\r' || ch == '\n')))
 	{
 		g_free(self->ov_status);
@@ -457,6 +475,33 @@ lattice_tui_query_key(
 	if (self->query_name != NULL)
 		return save_key(self, ch, function_key);
 	g_clear_pointer(&self->ov_status, g_free);
+	/* C-c C-f (or C-c f): save as a smart folder, the query checked first */
+	if (self->query_prefix)
+	{
+		self->query_prefix = FALSE;
+		if (!function_key && (ch == 6 || ch == 'f'))
+		{
+			g_autoptr(GError) error = NULL;
+
+			if (lattice_smart_folders_check_query(lattice_app_get_smart_folders(self->app), self->ov_edit->str,
+			                                      &error))
+			{
+				self->query_name = g_string_new(NULL);
+				self->query_folder = TRUE;
+			}
+			else
+				self->ov_status = g_strdup(error->message);
+			lattice_tui_queue_redraw(self);
+			return TRUE;
+		}
+	}
+	if (!function_key && ch == 3)   /* Ctrl+C */
+	{
+		self->query_prefix = TRUE;
+		self->ov_status = g_strdup("C-c-  (C-f: save as a smart folder)");
+		lattice_tui_queue_redraw(self);
+		return TRUE;
+	}
 	if (!function_key && ch == 27 && !alt)
 	{
 		lattice_query_pane_cancel(self->query);
@@ -487,7 +532,10 @@ lattice_tui_query_key(
 	else if (!function_key && ch == '\t')
 		complete(self);
 	else if (!function_key && ch == 19)   /* Ctrl+S */
+	{
 		self->query_name = g_string_new(NULL);
+		self->query_folder = FALSE;
+	}
 	else if (!alt)
 	{
 		lattice_tui_field_key(self->ov_edit, ch, function_key, 16 * 1024);

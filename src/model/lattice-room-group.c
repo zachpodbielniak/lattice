@@ -63,6 +63,7 @@ static const GEnumValue kind_values[] = {
 	{ LATTICE_ROOM_GROUP_KIND_ROOMS, "LATTICE_ROOM_GROUP_KIND_ROOMS", "rooms" },
 	{ LATTICE_ROOM_GROUP_KIND_LOW_PRIORITY, "LATTICE_ROOM_GROUP_KIND_LOW_PRIORITY", "low-priority" },
 	{ LATTICE_ROOM_GROUP_KIND_CUSTOM, "LATTICE_ROOM_GROUP_KIND_CUSTOM", "custom" },
+	{ LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS, "LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS", "smart-folders" },
 	{ 0, NULL, NULL }
 };
 
@@ -259,7 +260,7 @@ lattice_room_group_id_is_valid(
 		return FALSE;
 	if (strcmp(id, LATTICE_ROOM_GROUP_INVITES) == 0 || strcmp(id, LATTICE_ROOM_GROUP_FAVOURITES) == 0 ||
 	    strcmp(id, LATTICE_ROOM_GROUP_PEOPLE) == 0 || strcmp(id, LATTICE_ROOM_GROUP_ROOMS) == 0 ||
-	    strcmp(id, LATTICE_ROOM_GROUP_LOW_PRIORITY) == 0)
+	    strcmp(id, LATTICE_ROOM_GROUP_LOW_PRIORITY) == 0 || strcmp(id, LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
 		return TRUE;
 	return g_str_has_prefix(id, "u.") && strlen(id) <= 255 && name_is_valid(id + 2) &&
 	       !g_unichar_isspace(g_utf8_get_char(id + 2));
@@ -283,6 +284,8 @@ lattice_room_group_kind_for_id(
 		return LATTICE_ROOM_GROUP_KIND_PEOPLE;
 	if (g_strcmp0(id, LATTICE_ROOM_GROUP_LOW_PRIORITY) == 0)
 		return LATTICE_ROOM_GROUP_KIND_LOW_PRIORITY;
+	if (g_strcmp0(id, LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
+		return LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS;
 	if (id != NULL && g_str_has_prefix(id, "u."))
 		return LATTICE_ROOM_GROUP_KIND_CUSTOM;
 	return LATTICE_ROOM_GROUP_KIND_ROOMS;
@@ -311,6 +314,8 @@ lattice_room_group_name_for_id(
 		return g_strdup("Low priority");
 	case LATTICE_ROOM_GROUP_KIND_CUSTOM:
 		return g_strdup(id + 2);
+	case LATTICE_ROOM_GROUP_KIND_SMART_FOLDERS:
+		return g_strdup("Smart folders");
 	case LATTICE_ROOM_GROUP_KIND_ROOMS:
 	default:
 		return g_strdup("Rooms");
@@ -366,8 +371,8 @@ lattice_room_group_id_for_name(
  * @ids: (array zero-terminated=1) (nullable): an order, e.g. read from
  *   the account (untrusted)
  *
- * Makes an order safe and whole: ids that are no group, duplicates and
- * `invites` (always first, never ordered) are dropped, at most
+ * Makes an order safe and whole: ids that are no group, duplicates,
+ * `invites` and `smart_folders` (always first, never ordered) are dropped, at most
  * %LATTICE_ROOM_GROUP_MAX_GROUPS are kept, and a built-in that is
  * missing goes back where the default order has it (after the built-in
  * before it, else first).
@@ -387,7 +392,8 @@ lattice_room_group_normalize_order(
 	{
 		gboolean seen = FALSE;
 
-		if (!lattice_room_group_id_is_valid(ids[i]) || strcmp(ids[i], LATTICE_ROOM_GROUP_INVITES) == 0)
+		if (!lattice_room_group_id_is_valid(ids[i]) || strcmp(ids[i], LATTICE_ROOM_GROUP_INVITES) == 0 ||
+		    strcmp(ids[i], LATTICE_ROOM_GROUP_SMART_FOLDERS) == 0)
 			continue;
 		for (j = 0; j < out->len && !seen; j++)
 			seen = strcmp(g_ptr_array_index(out, j), ids[i]) == 0;

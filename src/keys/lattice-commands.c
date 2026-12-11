@@ -30,6 +30,9 @@
  *   query-history      a past query in the pane
  *   reindex-room       rebuild the open room's search index
  *   backfill-room      fetch older history of the open room, then index
+ *   smart-folder       open a smart folder (/folder; lattice-smart-folders.c)
+ *   smart-folder-new   a smart folder from a query (C-c C-f in the query pane)
+ *   smart-folder-edit, smart-folder-delete, smart-folder-watch
  *
  * The frontends register the rest (send-message, clear-message, scroll
  * keys, panes, preferences, quit, ...) with lattice_commands_register(),
@@ -475,7 +478,9 @@ lattice_commands_room_candidates(
 	{
 		g_autoptr(GObject) item = g_list_model_get_item(G_LIST_MODEL(rooms), i);
 
-		if (LATTICE_IS_ROOM_LIST_ITEM(item))
+		/* rooms only: a smart folder's row is not one (C-c F opens those) */
+		if (LATTICE_IS_ROOM_LIST_ITEM(item) &&
+		    lattice_room_list_item_get_smart_folder_id(LATTICE_ROOM_LIST_ITEM(item)) == NULL)
 			g_ptr_array_add(items, g_steal_pointer(&item));
 	}
 	g_ptr_array_sort(items, compare_rooms);
@@ -2933,6 +2938,445 @@ cmd_backfill_room(
 	index_room(self, (guint)CLAMP(days, 1, 3650));
 }
 
+/* ── smart folders ───────────────────────────────────────────────────── */
+
+/**
+ * lattice_commands_open_smart_folder:
+ * @self: a #LatticeCommands
+ * @id: a smart folder's id (lattice_room_list_item_get_smart_folder_id())
+ *
+ * Opens a smart folder: nothing in it is new any more
+ * (lattice_smart_folders_mark_seen()) and ::open-query shows its query in
+ * the frontend's query pane, run, with rows that jump to their messages.
+ * The frontends call it when a folder's row is chosen in the room list.
+ *
+ * |[<!-- language="C" -->
+ * const gchar *folder = lattice_room_list_item_get_smart_folder_id(item);
+ *
+ * if (folder != NULL)
+ *     lattice_commands_open_smart_folder(commands, folder);
+ * ]|
+ *
+ * Returns: %FALSE if there is no such folder
+ */
+gboolean
+lattice_commands_open_smart_folder(
+	LatticeCommands *self,
+	const gchar     *id
+){
+	LatticeSmartFolders *folders;
+	LatticeSmartFolder *folder;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
+	if (self->app == NULL)
+		return FALSE;
+	folders = lattice_app_get_smart_folders(self->app);
+	folder = lattice_smart_folders_lookup(folders, id);
+	if (folder == NULL)
+		return FALSE;
+	lattice_smart_folders_mark_seen(folders, lattice_smart_folder_get_id(folder));
+	g_signal_emit(self, signals[SIGNAL_OPEN_QUERY], 0, lattice_smart_folder_get_query(folder));
+	return TRUE;
+}
+
+typedef void (*FolderNext)(LatticeCommands *self, const gchar *id);
+
+typedef struct
+{
+	LatticeCommands *self;     /* ref */
+	FolderNext       next;
+	gchar           *id;       /* the folder being edited, or NULL */
+	gchar           *text;     /* what an earlier prompt gave */
+} FolderPrompt;
+
+static FolderPrompt *
+folder_prompt_new(
+	LatticeCommands *self,
+	FolderNext       next,
+	const gchar     *id,
+	const gchar     *text
+){
+	FolderPrompt *prompt = g_new0(FolderPrompt, 1);
+
+	prompt->self = g_object_ref(self);
+	prompt->next = next;
+	prompt->id = g_strdup(id);
+	prompt->text = g_strdup(text);
+	return prompt;
+}
+
+static void
+folder_prompt_free(
+	gpointer data
+){
+	FolderPrompt *prompt = data;
+
+	g_object_unref(prompt->self);
+	g_free(prompt->id);
+	g_free(prompt->text);
+	g_free(prompt);
+}
+
+static void
+on_folder_picked(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+
+	(void)candidate;
+	if (value != NULL && *value != '\0')
+		prompt->next(prompt->self, value);
+}
+
+/*
+ * pick_folder:
+ *
+ * The folder a command acts on: the one @argument names (its name or id),
+ * else one chosen in the minibuffer; then @next with its id.
+ */
+static void
+pick_folder(
+	LatticeCommands *self,
+	const gchar     *prompt,
+	const gchar     *argument,
+	FolderNext       next
+){
+	g_autoptr(GPtrArray) candidates = NULL;
+	LatticeSmartFolders *folders;
+	LatticeSmartFolder *folder;
+	GListModel *list;
+	guint n;
+	guint i;
+
+	if (self->app == NULL)
+		return;
+	folders = lattice_app_get_smart_folders(self->app);
+	if (argument != NULL && *argument != '\0')
+	{
+		folder = lattice_smart_folders_find(folders, argument);
+		if (folder == NULL)
+		{
+			say(self, "There is no such smart folder");
+			return;
+		}
+		next(self, lattice_smart_folder_get_id(folder));
+		return;
+	}
+	list = lattice_smart_folders_get_folders(folders);
+	n = g_list_model_get_n_items(list);
+	if (n == 0)
+	{
+		say(self, "No smart folders yet: C-c C-f in the query pane, or M-x smart-folder-new");
+		return;
+	}
+	candidates = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(LatticeSmartFolder) item = g_list_model_get_item(list, i);
+
+		g_ptr_array_add(candidates,
+		                lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, lattice_smart_folder_get_name(item),
+		                                      lattice_smart_folder_get_query(item), lattice_smart_folder_get_id(item)));
+	}
+	lattice_minibuffer_read(self->minibuffer, prompt, NULL, candidates, NULL, NULL, NULL, TRUE, on_folder_picked,
+	                        folder_prompt_new(self, next, NULL, NULL), folder_prompt_free);
+}
+
+static void
+open_folder_next(
+	LatticeCommands *self,
+	const gchar     *id
+){
+	lattice_commands_open_smart_folder(self, id);
+}
+
+/* smart-folder-new: the name, once the query is known */
+static void
+on_new_folder_name(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+	g_autoptr(GError) error = NULL;
+	LatticeSmartFolder *folder;
+	g_autofree gchar *text = NULL;
+
+	(void)candidate;
+	if (value == NULL || prompt->self->app == NULL)
+		return;
+	folder = lattice_smart_folders_add(lattice_app_get_smart_folders(prompt->self->app), value, prompt->text, &error);
+	if (folder == NULL)
+	{
+		say(prompt->self, error->message);
+		return;
+	}
+	text = g_strdup_printf("Smart folder \xe2\x80\x9c%s\xe2\x80\x9d added: M-x smart-folder-watch notifies of new matches",
+	                       lattice_smart_folder_get_name(folder));
+	say(prompt->self, text);
+}
+
+static void
+ask_new_folder_name(
+	LatticeCommands *self,
+	const gchar     *query
+){
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_smart_folders_check_query(lattice_app_get_smart_folders(self->app), query, &error))
+	{
+		say(self, error->message);
+		return;
+	}
+	lattice_minibuffer_read(self->minibuffer, "Smart folder name:", NULL, NULL, NULL, NULL, NULL, FALSE,
+	                        on_new_folder_name, folder_prompt_new(self, NULL, NULL, query), folder_prompt_free);
+}
+
+static void
+on_new_folder_query(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+
+	(void)candidate;
+	if (value != NULL && *value != '\0' && prompt->self->app != NULL)
+		ask_new_folder_name(prompt->self, value);
+}
+
+/* smart-folder-new [QUERY]: the query (the newest past one offered),
+ * then a name */
+static void
+cmd_smart_folder_new(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	g_auto(GStrv) history = NULL;
+
+	(void)user_data;
+	if (self->app == NULL)
+		return;
+	if (argument != NULL && *argument != '\0')
+	{
+		ask_new_folder_name(self, argument);
+		return;
+	}
+	history = lattice_query_engine_get_history(lattice_app_get_query_engine(self->app));
+	lattice_minibuffer_read(self->minibuffer, "Smart folder query:",
+	                        history[0] != NULL ? history[0] : "messages | filter ", NULL, NULL, NULL, NULL, FALSE,
+	                        on_new_folder_query, folder_prompt_new(self, NULL, NULL, NULL), folder_prompt_free);
+}
+
+/* smart-folder-edit: the name, then the query */
+static void
+on_edit_folder_query(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+	LatticeSmartFolders *folders;
+	g_autoptr(GError) error = NULL;
+
+	(void)candidate;
+	if (value == NULL || prompt->self->app == NULL)
+		return;
+	folders = lattice_app_get_smart_folders(prompt->self->app);
+	if (!lattice_smart_folders_rename(folders, prompt->id, prompt->text, &error) ||
+	    !lattice_smart_folders_update(folders, prompt->id, value, &error))
+	{
+		say(prompt->self, error->message);
+		return;
+	}
+	say(prompt->self, "Smart folder changed");
+}
+
+static void
+on_edit_folder_name(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+	LatticeSmartFolder *folder;
+
+	(void)candidate;
+	if (value == NULL || prompt->self->app == NULL)
+		return;
+	folder = lattice_smart_folders_lookup(lattice_app_get_smart_folders(prompt->self->app), prompt->id);
+	if (folder == NULL)
+		return;
+	lattice_minibuffer_read(prompt->self->minibuffer, "Query:", lattice_smart_folder_get_query(folder), NULL, NULL,
+	                        NULL, NULL, FALSE, on_edit_folder_query,
+	                        folder_prompt_new(prompt->self, NULL, prompt->id, value), folder_prompt_free);
+}
+
+static void
+edit_folder_next(
+	LatticeCommands *self,
+	const gchar     *id
+){
+	LatticeSmartFolder *folder = lattice_smart_folders_lookup(lattice_app_get_smart_folders(self->app), id);
+
+	if (folder == NULL)
+		return;
+	lattice_minibuffer_read(self->minibuffer, "Name:", lattice_smart_folder_get_name(folder), NULL, NULL, NULL, NULL,
+	                        FALSE, on_edit_folder_name, folder_prompt_new(self, NULL, id, NULL), folder_prompt_free);
+}
+
+static void
+cmd_smart_folder_edit(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	pick_folder(self, "Edit smart folder:", argument, edit_folder_next);
+}
+
+/* smart-folder-delete: asks first */
+static void
+on_delete_folder_answer(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+
+	(void)candidate;
+	if (g_strcmp0(value, "yes") != 0 || prompt->self->app == NULL)
+		return;
+	if (lattice_smart_folders_remove(lattice_app_get_smart_folders(prompt->self->app), prompt->id))
+		say(prompt->self, "Smart folder deleted");
+}
+
+static void
+delete_folder_next(
+	LatticeCommands *self,
+	const gchar     *id
+){
+	g_autoptr(GPtrArray) answers = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	LatticeSmartFolder *folder = lattice_smart_folders_lookup(lattice_app_get_smart_folders(self->app), id);
+	g_autofree gchar *question = NULL;
+
+	if (folder == NULL)
+		return;
+	g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "no", "keep it", "no"));
+	g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "yes",
+	                                               "delete it on every device of the account", "yes"));
+	question = g_strdup_printf("Delete \xe2\x80\x9c%s\xe2\x80\x9d?", lattice_smart_folder_get_name(folder));
+	lattice_minibuffer_read(self->minibuffer, question, NULL, answers, NULL, NULL, NULL, TRUE,
+	                        on_delete_folder_answer, folder_prompt_new(self, NULL, id, NULL), folder_prompt_free);
+}
+
+static void
+cmd_smart_folder_delete(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	pick_folder(self, "Delete smart folder:", argument, delete_folder_next);
+}
+
+/* smart-folder-watch: on, on quietly, or off */
+static void
+on_watch_folder_answer(
+	const gchar            *value,
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	FolderPrompt *prompt = user_data;
+	g_autoptr(GError) error = NULL;
+	gboolean on;
+	gboolean quiet;
+
+	(void)candidate;
+	if (value == NULL || prompt->self->app == NULL)
+		return;
+	on = strcmp(value, "off") != 0;
+	quiet = strcmp(value, "quiet") == 0;
+	if (!lattice_smart_folders_set_watch(lattice_app_get_smart_folders(prompt->self->app), prompt->id, on, quiet,
+	                                     &error))
+	{
+		say(prompt->self, error->message);
+		return;
+	}
+	say(prompt->self, !on ? "No longer watched"
+	                      : quiet ? "Watched quietly: new matches notify without a sound"
+	                              : "Watched: new matches notify");
+}
+
+static void
+watch_folder_next(
+	LatticeCommands *self,
+	const gchar     *id
+){
+	g_autoptr(GPtrArray) answers = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	LatticeSmartFolder *folder = lattice_smart_folders_lookup(lattice_app_get_smart_folders(self->app), id);
+
+	if (folder == NULL)
+		return;
+	g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "on", "notify of new matches", "on"));
+	g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "quiet", "notify without a sound",
+	                                               "quiet"));
+	g_ptr_array_add(answers, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "off", "stop watching", "off"));
+	lattice_minibuffer_read(self->minibuffer, lattice_smart_folder_get_watch(folder) ? "Watch (now on):"
+	                                                                                 : "Watch (now off):",
+	                        NULL, answers, NULL, NULL, NULL, TRUE, on_watch_folder_answer,
+	                        folder_prompt_new(self, NULL, id, NULL), folder_prompt_free);
+}
+
+static void
+cmd_smart_folder_watch(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	(void)user_data;
+	pick_folder(self, "Watch smart folder:", argument, watch_folder_next);
+}
+
+/* smart-folder [NAME], and /folder [new QUERY | edit | delete | watch | NAME] */
+static void
+cmd_smart_folder(
+	LatticeCommands *self,
+	const gchar     *argument,
+	gpointer         user_data
+){
+	static const struct
+	{
+		const gchar     *word;
+		LatticeCommandFunc func;
+	} verbs[] = {
+		{ "new", cmd_smart_folder_new },
+		{ "edit", cmd_smart_folder_edit },
+		{ "delete", cmd_smart_folder_delete },
+		{ "watch", cmd_smart_folder_watch },
+	};
+	guint i;
+
+	for (i = 0; argument != NULL && i < G_N_ELEMENTS(verbs); i++)
+	{
+		gsize len = strlen(verbs[i].word);
+
+		if (strncmp(argument, verbs[i].word, len) == 0 && (argument[len] == '\0' || argument[len] == ' '))
+		{
+			const gchar *rest = argument + len;
+
+			while (*rest == ' ')
+				rest++;
+			verbs[i].func(self, rest, user_data);
+			return;
+		}
+	}
+	pick_folder(self, "Smart folder:", argument, open_folder_next);
+}
+
 /* The slash command a search command stands for, run after the composer
  * finished with the line (the minibuffer then takes the keyboard). */
 typedef struct
@@ -2961,8 +3405,9 @@ run_slash_later(
  * @argument: (nullable): what followed it
  *
  * Runs the search slash commands as their key commands: `/search` is
- * search-room, `/searchall` search-all, `/find` find-attachments and
- * `/query` query, each with the argument as its starting text.  The
+ * search-room, `/searchall` search-all, `/find` find-attachments,
+ * `/query` query and `/folder` smart-folder (`/folder new QUERY`, `/folder
+ * watch NAME`, ...), each with the argument as its starting text.  The
  * frontends call it from their room-command handler.
  *
  * Returns: whether @command was one of them
@@ -2979,6 +3424,7 @@ lattice_commands_run_slash(
 		const gchar *command;
 	} map[] = {
 		{ "search", "search-room" }, { "searchall", "search-all" }, { "find", "find-attachments" }, { "query", "query" },
+		{ "folder", "smart-folder" },
 	};
 	SlashLater *later;
 	guint i;
@@ -3061,6 +3507,16 @@ lattice_commands_new(
 	                          NULL);
 	lattice_commands_register(self, "backfill-room", "Fetch older history of the open room for search (days)",
 	                          cmd_backfill_room, NULL, NULL);
+	lattice_commands_register(self, "smart-folder", "Open a smart folder (a saved query in the room list)",
+	                          cmd_smart_folder, NULL, NULL);
+	lattice_commands_register(self, "smart-folder-new", "Make a smart folder from a query", cmd_smart_folder_new,
+	                          NULL, NULL);
+	lattice_commands_register(self, "smart-folder-edit", "Rename a smart folder or change its query",
+	                          cmd_smart_folder_edit, NULL, NULL);
+	lattice_commands_register(self, "smart-folder-delete", "Delete a smart folder", cmd_smart_folder_delete, NULL,
+	                          NULL);
+	lattice_commands_register(self, "smart-folder-watch", "Notify of a smart folder's new matches (on, quiet, off)",
+	                          cmd_smart_folder_watch, NULL, NULL);
 	lattice_commands_register_ai_internal(self);
 	return self;
 }

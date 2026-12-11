@@ -62,6 +62,17 @@ lattice_room_list_model_remove_room(
 	const gchar          *room_id
 );
 
+void
+lattice_room_list_model_set_smart_folders(
+	LatticeRoomListModel *self,
+	GPtrArray            *folders
+);
+
+guint
+lattice_room_list_model_get_n_smart_folders(
+	LatticeRoomListModel *self
+);
+
 LatticeRoomListItem *
 lattice_room_list_model_lookup(
 	LatticeRoomListModel *self,
