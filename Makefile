@@ -739,8 +739,10 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
-	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config
+	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash $(SMOKE_TMP)-ai && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config \
+		$(SMOKE_TMP)-ai/.config/lattice
 	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)/.config/lattice/config.yaml
+	@printf 'ui:\n  start_page: first-room\nai:\n  enabled: true\n' > $(SMOKE_TMP)-ai/.config/lattice/config.yaml
 	# the dashboard (the default start page): its cards, a card's rows
 	# (RET), the add list (a); a room's info column (I): its entries and
 	# widgets, Files (f); M-x dashboard goes home
@@ -786,6 +788,18 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
+	# AI (the demo's echo backend, no model): M-x ai-catch-up opens the AI
+	# overlay, the answer streams in, its keys are offered, Esc closes
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'M-x' --text 'ai-catch-up' --keys 'Enter' \
+		--expect 'What did I miss' --expect 'Echo backend: this is where' --expect 'y copy' --expect '(local)' \
+		--keys 'Escape Escape S /' --text 'ai.unencrypted.provider' --keys 'Enter Enter' \
+		--expect 'Choose ai.unencrypted.provider' --expect 'claude-code' --text 'gem' --expect 'gemini' \
+		--keys 'Escape /' --text 'ai.unencrypted.model' --keys 'Enter Enter' \
+		--expect 'Choose ai.unencrypted.model' --expect "Default (the provider's)" --keys 'Escape Escape' \
+		$(SMOKE_TMP)-ai/capture.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP))-ai XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))-ai/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))-ai/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))-ai/.local/share \
+		LATTICE_AI_SMOKE_ECHO=1 $(abspath $(BIN_TARGET)) --demo --backend tui
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'a' --expect 'In call (video' \
 		--keys 'i' --text '/mute' --keys 'Enter Enter' --expect 'You [muted]' \
 		--keys 'Escape i' --text '/screenshare' --keys 'Enter Enter' --expect 'You are sharing your' \
