@@ -1026,6 +1026,88 @@ test_deck_hostile(void)
 	table_free(t);
 }
 
+/* ── The demo ────────────────────────────────────────────────────────── */
+
+static LatticeGame *
+demo_game(
+	LatticeTimelineModel *timeline,
+	LatticeGameKind       kind
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(timeline)); i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
+		LatticeGame *game = lattice_timeline_item_get_game(item);
+
+		if (game != NULL && lattice_game_get_kind(game) == kind)
+			return game;
+	}
+	return NULL;
+}
+
+static gboolean
+demo_ready(
+	gpointer data
+){
+	LatticeTimelineModel *timeline = data;
+	LatticeGame *sea = demo_game(timeline, LATTICE_GAME_KIND_BATTLESHIP);
+	LatticeGame *poker = demo_game(timeline, LATTICE_GAME_KIND_POKER);
+
+	/* the bots shot first (our client answered) and the deck was dealt */
+	return sea != NULL && lattice_game_is_own_turn(sea)
+	       && poker != NULL && lattice_game_cards_get_n_cards(poker, 1) == 2
+	       && lattice_game_cards_get_card(poker, 1, 0) >= 0;
+}
+
+/*
+ * test_demo:
+ *
+ * "Game night": a game of each kind on its row, the bots playing the
+ * real protocol in-process, and /game starting another one.
+ */
+static void
+test_demo(void)
+{
+	g_autoptr(LatticeConfig) config = lattice_config_new();
+	g_autoptr(LatticeApp) app = lattice_app_new(config);
+	LatticeTimelineModel *timeline;
+	LatticeChatController *controller;
+	LatticeGame *chess;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *feedback = NULL;
+	gint64 deadline;
+
+	lattice_app_activate_demo(app);
+	timeline = lattice_app_get_timeline(app, LATTICE_DEMO_GAMES_ROOM_ID);
+	g_assert_nonnull(timeline);
+	chess = demo_game(timeline, LATTICE_GAME_KIND_CHESS);
+	g_assert_nonnull(chess);
+	g_assert_nonnull(demo_game(timeline, LATTICE_GAME_KIND_BLACKJACK));
+	/* three moves in: our move as black */
+	g_assert_true(lattice_game_is_own_turn(chess));
+	g_assert_cmpint(lattice_game_get_own_seat(chess), ==, 1);
+
+	deadline = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+	while (!demo_ready(timeline) && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_true(demo_ready(timeline));
+
+	/* our move; Alice's bot answers */
+	g_assert_true(lattice_game_chess_move(chess, "b8c6", &error));
+	g_assert_no_error(error);
+	deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+	while (lattice_game_get_n_actions(chess) < 6 && g_get_monotonic_time() < deadline)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_cmpuint(lattice_game_get_n_actions(chess), >=, 6);
+
+	/* /game against the demo's people */
+	controller = lattice_app_get_chat_controller(app, LATTICE_DEMO_GAMES_ROOM_ID);
+	g_assert_true(lattice_chat_controller_send_text(controller, "/game chess", &feedback, &error));
+	g_assert_no_error(error);
+	g_assert_cmpstr(feedback, ==, "Chess started");
+}
+
 int
 main(
 	int   argc,
@@ -1047,6 +1129,7 @@ main(
 	g_test_add_func("/games/poker/heads-up", test_poker_heads_up);
 	g_test_add_func("/games/poker/fold-and-allin", test_poker_fold_and_allin);
 	g_test_add_func("/games/deck/hostile", test_deck_hostile);
+	g_test_add_func("/games/demo", test_demo);
 
 	return g_test_run();
 }

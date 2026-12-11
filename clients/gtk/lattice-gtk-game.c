@@ -925,7 +925,8 @@ cards_view(
 		if ((gint)seat == turn)
 			gtk_widget_add_css_class(row, "turn");
 		who = g_strdup_printf("%s%s%s", (gint)seat == button ? "Ⓑ " : "", seat_name(v, (gint)seat),
-		                      (gint)seat == lattice_game_get_own_seat(v->game) ? " (you)" : "");
+		                      (gint)seat == lattice_game_get_own_seat(v->game)
+		                      && g_ascii_strcasecmp(seat_name(v, (gint)seat), "you") != 0 ? " (you)" : "");
 		name = plain_label(who, (gint)seat == turn ? "lattice-game-turn" : NULL);
 		gtk_widget_set_size_request(name, v->large ? 160 : 110, -1);
 		gtk_box_append(GTK_BOX(row), name);

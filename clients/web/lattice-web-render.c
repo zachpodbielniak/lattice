@@ -717,6 +717,13 @@ message_body(
 		adopt(body, dress(htmx_div_new(), "content", text != NULL ? text : ""));
 	if (kind == LATTICE_TIMELINE_ITEM_KIND_POLL && room_id != NULL)
 		adopt(body, poll_card(room_id, item));
+	/* where a game stands (it is played in the GTK frontend); escaped text */
+	if (kind == LATTICE_TIMELINE_ITEM_KIND_GAME && lattice_timeline_item_get_game(item) != NULL)
+	{
+		g_autofree gchar *status = lattice_game_dup_status_text(lattice_timeline_item_get_game(item));
+
+		adopt(body, dress(htmx_div_new(), "dim", status));
+	}
 	return body;
 }
 

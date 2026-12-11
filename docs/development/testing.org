@@ -223,6 +223,10 @@ Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child r
 | =/calls/rtc/unencrypted-refusal= | an encrypted room while this session's keys never reached the server: =DENIED= and nothing published, then =NEEDS_CONFIRMATION= with =calls.allow_unencrypted=, then an unencrypted call after confirming ("Not encrypted: this session cannot encrypt calls"), the confirmation forgotten after it |
 | =/calls/rtc/disabled= | =calls.enabled= off: the call is unavailable and joining is refused |
 
+** test-chess, test-games, test-games-bridge — games
+
+=test-chess= checks the chess engine (perft of four reference positions, SAN, FEN, endings, automatic draws, hostile FEN); =test-games= plays whole games of every kind through a pretend server that feeds every seat's actions to every seat, with hostile starts, actions, boards, decks and keys; =test-games-bridge= runs games through a real =MatrixClient= and the mock homeserver. The table is in [[file:../games/index.org][games/index.org]] ("Tests").
+
 ** test-polls — polls (MSC3381)
 
 | Test path | Checks |

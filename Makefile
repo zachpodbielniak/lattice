@@ -563,6 +563,15 @@ screenshots: $(BIN_TARGET)
 	@rm -f $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_LOGIN=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-login.png $(BIN_TARGET)
+	tools/lattice-headless.sh --size 1280x1000 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x1000 \
+		LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=7000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-game-room.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1280x1000 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x1000 \
+		LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' LATTICE_SCREENSHOT_GAME=chess LATTICE_SCREENSHOT_WAIT_MS=4000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-game-chess.png $(BIN_TARGET) --demo
+	tools/lattice-headless.sh --size 1280x1000 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x1000 \
+		LATTICE_SCREENSHOT_ROOM='!games:lattice.demo' LATTICE_SCREENSHOT_GAME=battleship LATTICE_SCREENSHOT_WAIT_MS=7000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-game-battleship.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x860 LATTICE_SCREENSHOT_ROOM_SETTINGS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-room-settings.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh --size 1400x860 env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1400x860 LATTICE_SCREENSHOT_DASHBOARD=1 \

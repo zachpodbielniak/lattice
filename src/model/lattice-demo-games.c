@@ -91,6 +91,9 @@ queued_free(
 	g_free(q);
 }
 
+static void on_seat_send(LatticeGame *game, const gchar *json, gpointer user_data);
+static void on_seat_changed(LatticeGame *game, gpointer user_data);
+
 static void
 demo_game_free(
 	gpointer data
@@ -103,7 +106,12 @@ demo_game_free(
 	g_clear_handle_id(&dg->bot_id, g_source_remove);
 	for (i = 0; i < dg->n; i++)
 	{
-		g_signal_handlers_disconnect_by_data(dg->seats[i], dg);
+		/* a seat may outlive us (the timeline holds the own one, a worker
+		 * thread any of them): nothing of ours may run from it again */
+		g_signal_handlers_disconnect_matched(dg->seats[i], G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
+		                                     (gpointer)on_seat_send, NULL);
+		g_signal_handlers_disconnect_matched(dg->seats[i], G_SIGNAL_MATCH_FUNC, 0, 0, NULL,
+		                                     (gpointer)on_seat_changed, NULL);
 		g_object_unref(dg->seats[i]);
 		g_free(dg->players[i]);
 	}

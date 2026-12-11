@@ -75,6 +75,9 @@
 | =lattice-follow.h= | =src/model/= | =LatticeFollow= |
 | =lattice-event-data.h= | =src/model/= | =LatticeEventData= (boxed), =LatticeTimelineItemKind=, =LatticeSendState=, =LatticeVerification= (+ =lattice_verification_describe()=), =LatticeTrustLevel= (+ =lattice_trust_level_describe()=), =LatticeEventRelation= |
 | =lattice-poll.h= | =src/model/= | =LatticePoll=, =LatticePollAnswer=, =LatticePollKind=, =LatticePollAction=: the tally and every poll decision |
+| =lattice-game.h= | =src/game/= | =LatticeGame= (a game over room events: seats, status, turn, join/decline/resign, the chess, Battleship and card accessors and actions), =LatticeGameKind=, =LatticeGameStatus=, =LatticeBattleshipCell=, =LatticeCardAction=, =lattice_game_build_start()=, Battleship layouts ([[file:../games/index.org][games]]) |
+| =lattice-chess.h= | =src/game/= | =LatticeChessPosition= (legal moves, SAN, FEN, mate, stalemate, automatic draws), =LatticeChessColor=, =LatticeChessStatus=, square names, piece symbols |
+| =lattice-cards.h= | =src/game/= | card ranks, suits and names, =lattice_blackjack_hand_value()=, =lattice_poker_evaluate()= / =_score_hand()=, =LatticePokerHand= |
 | =lattice-thread.h= | =src/model/= | =LatticeThread= (one thread: root, reply count, newest reply, participation, unread counts; =lattice_thread_describe()=) |
 | =lattice-timeline-item.h= | =src/model/= | =LatticeTimelineItem= (=get_thread()= on a thread root), =LatticeReaction= |
 | =lattice-timeline-model.h= | =src/model/= | =LatticeTimelineModel= |
@@ -684,6 +687,23 @@ Final, live =GObject= per poll (MSC3381), made by its source (the sync bridge fr
 | =lattice_poll_check_new(question, answers, max, error)= | a new poll's validity (=LATTICE_POLL_MIN_ANSWERS= .. =_MAX_ANSWERS=, =_MAX_QUESTION=, =_MAX_ANSWER=) |
 
 =LatticePollAction= (=START=, =VOTE=, =END=) is the first argument of =LatticeChatController::poll=. =lattice_timeline_item_get_poll()=, =lattice_timeline_model_set_poll()= / =_lookup_poll()= tie polls to rows. Details: [[file:../models/polls-location.org][polls-location.org]].
+
+* lattice-game.h, lattice-chess.h, lattice-cards.h — games
+
+Games played over room events ([[file:../games/index.org][games]]). =LatticeGame= (final =GObject=, one per game start, made by its source: the sync bridge, the demo, a test): =::changed= whenever anything moves, =::send= (JSON text) with each action this client sends. Accessors: =get_event_id()=, =get_kind()=, =get_status()=, =get_n_players()=, =get_player(seat)=, =get_joined(seat)=, =get_own_seat()= (-1 for a spectator), =get_turn()=, =is_own_turn()=, =get_busy()= (the protocol is working), =is_computing()= (a worker thread is), =get_n_actions()=, =dup_status_text()= (the row's line), =dup_result()=.
+
+| Function | Notes |
+|----------+-------|
+| =lattice_game_build_start(kind, players, error)= | a start event's content (JSON text); =INVALID= for a seat count outside the game's bounds or a bad player list |
+| =lattice_game_new_from_start(event_id, sender, content_json, own_user_id, error)= | for sources; =NOT_SUPPORTED= for an unknown game or a newer protocol, =INVALID= for anything malformed |
+| =lattice_game_feed(event_id, sender, content_json, origin_server_ts, error)= | for sources: an action, in any order (ordered by timestamp, then event id); a duplicate is ignored |
+| =lattice_game_set_player_name(seat, name)= | for sources: the room's name for a seat (one line, at most 64 characters) |
+| =_join()=, =_decline()=, =_resign()= | the core actions |
+| =_chess_get_position()=, =_chess_dup_moves()=, =_chess_move(uci)= | chess |
+| =_battleship_needs_layout()=, =_place(layout)=, =_fire(cell)=, =_get_cell(seat, cell)=, =_get_ships_left(seat)= | Battleship; =lattice_battleship_layout_is_valid()=, =_layout_random()=, =_layout_ship_at()=, =_ship_length()=, =_cell_name()= |
+| =_cards_get_actions()=, =_cards_act(action, amount)=, =_get_chips()=, =_get_bet()=, =_get_n_cards()=, =_get_card()=, =_dup_seat_note()=, =_get_n_table_cards()=, =_get_table_card()=, =_get_pot()=, =_get_to_call()=, =_get_min_raise()=, =_get_button()=, =_get_audit()=, =_get_hand_number()= | blackjack and hold'em; a card the client cannot see is =LATTICE_CARD_NONE= |
+
+Every action function refuses what the rules refuse (=LATTICE_ERROR_INVALID=; =DENIED= for a spectator) before anything is sent. =LatticeChessPosition=: =new()=, =new_from_fen()=, =copy()=, =to_fen()=, =get_piece(square)=, =get_side_to_move()=, =get_fullmove_number()=, =in_check()=, =get_status()=, =list_moves()=, =list_moves_from(square)=, =is_legal(uci)=, =move_to_san(uci)=, =play(uci)=, =get_last_move()=. The enums =LatticeGameKind=, =LatticeGameStatus=, =LatticeBattleshipCell=, =LatticeCardAction=, =LatticeChessColor=, =LatticeChessStatus= and =LatticePokerHand= are append-only. =lattice_chat_controller_start_game()= and =/game= start a game; =lattice_timeline_item_get_game()= and =lattice_timeline_model_set_game()= / =_lookup_game()= tie games to rows.
 
 * lattice-call.h — LatticeCall, LatticeCallParticipant, LatticeCallDevice, LatticeScreenCast
 

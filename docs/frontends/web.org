@@ -128,6 +128,10 @@ Tab (or a click) takes the first (or that) suggestion: =POST /complete/apply= se
 
 The cursor travels in characters (code points), as the library counts them: the script converts from the textarea's UTF-16 offset (=Array.from()=), so emoji before the trigger do not shift it. A cursor past the end is the end; a position past the list leaves the text as it was.
 
+** Games
+
+A GAME row shows the game and its players, then the library's status line as escaped text. Games are played in the GTK frontend ([[file:../games/index.org][games]]).
+
 ** Polls
 
 A POLL row shows the question, then one button per answer: the own vote marked (◉/○ for single choice, ☑/☐ for multiple), the library's label (=lattice_poll_dup_answer_label()=: counts and shares only while results are visible) and, then, a =<progress>= bar (the policy allows no inline style, so no width is set from the page). The library's summary follows, and "End poll" for whoever may end it (=lattice_poll_get_can_end()=). A click posts =/vote=, which runs =lattice_chat_controller_vote_poll()=: a single-choice poll replaces the vote, a multiple-choice one toggles the answer. Answers are disabled when the poll takes no vote (=lattice_poll_can_vote()=: ended, or results hidden until it ends and already voted). A refusal (an ended poll, an unknown answer) is the library's message in the status line.
