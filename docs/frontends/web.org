@@ -73,6 +73,9 @@ The frontend is compiled into the =lattice= binary when =WEB=1= (auto-detected: 
 | AI | =LatticeAi= (=check()=, =get_pending_confirmation()=, =run_async()=, =::delta=), =LatticeAiConfirmation= (steps, headings, bodies, accept labels, =accept()=), =LatticeAiRequest=, =lattice_commands_ai_parse_since()= | =/ai=: features, confirmation pages, the streamed answer |
 | message actions | =LatticeChatController= (=can_forward()=, =forward()=, =can_redact()=, =redact()=, =send_attachment_async()=, =send_poll()=), =LatticeRoom= (=set_pinned_async()=, =is_pinned()=, =get_pinned_events()=, =report_event_async()=, =can()=), =LatticePinnedMessages=, =lattice_message_copy_text()=, =lattice_timeline_item_describe_source()= | =/message=, =/pins=, =/forward=, =/copy=, =/source=, =/report=, =/remove=, =/upload=, =/poll/*= |
 | export | =lattice_room_export_async()=, =lattice_room_export_needs_confirmation()=, =LatticeExportOptions= (=confirmed=), =lattice_room_export_suggest_filename()=, =lattice_file_make_private_dir()=, =lattice_file_wipe_dir_async()=, =lattice_media_check_upload_size()= | =/export=: the agreement, a one-time download |
+| presence | =lattice_room_list_item_get_presence()=, =_get_status_message()=, =lattice_member_get_presence()=, =lattice_presence_describe()= | the room list's =<span class="presence online">= / =away= dot with the words as its title; members' presence in the room info |
+| smart folders | =LatticeSmartFolders= (=lookup()=, =add()=, =mark_seen()=), =lattice_smart_folder_get_query()=, =lattice_room_list_item_get_smart_folder_id()= | folder rows linking to =GET /query?folder=ID= (seen, its query run in the query pane); *Save as smart folder* (=POST /query/folder=) |
+| undecryptable messages | =lattice_app_retry_decryption()= | Retry decryption on the message page of an undecryptable message (=POST /retry-decrypt=) |
 
 * The page
 

@@ -129,7 +129,9 @@ class Drive(object):
         if not self.check("composer found", composer is not None):
             return
         Atspi.EditableText.set_text_contents(composer, msg)
-        send: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s.startswith("Send"))
+        # "Send (Enter)", not the "Send later" menu beside it
+        send: Optional[Atspi.Accessible] = find(self.app, "button",
+                                                lambda s: s.startswith("Send") and not s.startswith("Send later"))
         if not self.check("send button found", send is not None):
             return
         press(send)
