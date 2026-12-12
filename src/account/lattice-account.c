@@ -220,6 +220,24 @@ cfg_int(
 
 /* ── GObject ─────────────────────────────────────────────────────────── */
 
+/*
+ * drop_machine:
+ *
+ * The account lets its crypto machine go: stopped first
+ * (matrix_crypto_machine_stop()), so a request still in flight, which
+ * holds the machine, is cancelled instead of being sent to a server the
+ * account no longer talks to.
+ */
+static void
+drop_machine(
+	LatticeAccount *self
+){
+	if (self->machine == NULL)
+		return;
+	matrix_crypto_machine_stop(self->machine);
+	g_clear_object(&self->machine);
+}
+
 static void
 release_client(
 	LatticeAccount *self
@@ -256,7 +274,7 @@ release_client(
 		g_clear_signal_handler(&self->provider_id, self->client);
 		g_clear_signal_handler(&self->progress_id, matrix_client_get_sync_progress(self->client));
 		g_clear_handle_id(&self->resync_id, g_source_remove);
-		g_clear_object(&self->machine);
+		drop_machine(self);
 		g_clear_object(&self->client);
 	}
 	self->matrix_sync_state = MATRIX_SYNC_STATE_STOPPED;
@@ -270,7 +288,7 @@ release_client(
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_SYNC_STATUS]);
 		g_object_thaw_notify(G_OBJECT(self));
 	}
-	g_clear_object(&self->machine);
+	drop_machine(self);
 	g_clear_object(&self->store);
 }
 
@@ -1414,7 +1432,7 @@ start_crypto(
 ){
 	g_autoptr(MatrixCryptoPolicy) policy = NULL;
 
-	g_clear_object(&self->machine);
+	drop_machine(self);
 	self->machine = matrix_crypto_machine_new(self->client, NULL);
 	policy = lattice_security_policy_from_config(account_config(self));
 	matrix_crypto_machine_set_policy(self->machine, policy);
