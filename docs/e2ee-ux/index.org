@@ -83,7 +83,7 @@ A new session has no room keys for what was said before it existed. Element read
 
 After a restore the search index is brought up to date: the stored history of encrypted rooms is walked again (=matrix_client_reindex_encrypted_history_async()=), so the messages the restored keys opened can be searched. A message whose key is in no backup and on none of your sessions cannot be read by any client: the sender never shared it with an account you can reach.
 
-Tests: gui-smoke (=LATTICE_GUI_SMOKE_PRESENCE=1=) checks that the demo's undecryptable message offers Retry decryption in GTK's menu; =/web/message-actions= that the web offers it only on undecryptable messages and answers it. =/e2ee/history-before-session= (=tests/test-e2ee.c=): the reason before the key is there, verification bringing the backup key and the automatic restore, and with the automatic restore off, Retry decryption fetching the one key from the backup.
+Tests: a new session's undecryptable message becoming readable with no action once its key arrives (verification brings the backup key, the backup restores by itself) is checked at the library level by =/e2ee/history-before-session=; the GTK smoke run does not repeat it (its mock homeserver holds no key backup), by decision on 2026-12-12. gui-smoke (=LATTICE_GUI_SMOKE_PRESENCE=1=) checks that the demo's undecryptable message offers Retry decryption in GTK's menu; =/web/message-actions= that the web offers it only on undecryptable messages and answers it. =/e2ee/history-before-session= (=tests/test-e2ee.c=): the reason before the key is there, verification bringing the backup key and the automatic restore, and with the automatic restore off, Retry decryption fetching the one key from the backup.
 
 *** Restore progress and cancel
 

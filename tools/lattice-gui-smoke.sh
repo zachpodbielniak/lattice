@@ -427,13 +427,14 @@ EDITOR
 	if ! grep -qE '^gui-smoke: presence dots: online yes, away yes$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: presence header: Away$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: undecryptable menu: .*retry-decrypt' "${presence_log}" ||
-		! grep -qE '^gui-smoke: send later button: yes$' "${presence_log}"
+		! grep -qE '^gui-smoke: send later button: yes$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: locked: presence dots shown no, header shown no, lock page shown yes$' "${presence_log}"
 	then
 		grep '^gui-smoke:' "${presence_log}" >&2
-		echo 'gui-smoke: presence, Retry decryption or Send later is missing' >&2
+		echo 'gui-smoke: presence, Retry decryption or Send later is missing, or the app lock shows presence' >&2
 		exit 1
 	fi
-	grep -E '^gui-smoke: (presence|undecryptable|send later)' "${presence_log}"
+	grep -E '^gui-smoke: (presence|undecryptable|send later|locked)' "${presence_log}"
 
 	# closing the viewer after its right-click menu was opened: the
 	# dialog is finalized before its sheet, so the viewer's state must

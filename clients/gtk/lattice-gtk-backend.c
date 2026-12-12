@@ -1238,6 +1238,57 @@ smoke_row_for(
 	return NULL;
 }
 
+/* gui-smoke: whether a mapped (on screen) widget under @widget has the class */
+static gboolean
+smoke_has_mapped_class(
+	GtkWidget   *widget,
+	const gchar *cls
+){
+	GtkWidget *child;
+
+	if (!gtk_widget_get_mapped(widget))
+		return FALSE;
+	if (gtk_widget_has_css_class(widget, cls))
+		return TRUE;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+		if (smoke_has_mapped_class(child, cls))
+			return TRUE;
+	return FALSE;
+}
+
+/* gui-smoke (presence run): locked, nothing of a person's presence or
+ * status may be on screen; the lock page is */
+static gboolean
+smoke_locked_check(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	g_print("gui-smoke: locked: presence dots shown %s, header shown %s, lock page shown %s\n",
+	        smoke_has_mapped_class(GTK_WIDGET(self->window), "lattice-presence-dot") ? "yes" : "no",
+	        gtk_widget_get_mapped(GTK_WIDGET(self->chat->title)) ? "yes" : "no",
+	        self->lock_page != NULL && gtk_widget_get_mapped(self->lock_page) ? "yes" : "no");
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_smoke_lock_set(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_app_lock_set_secret_finish(LATTICE_APP_LOCK(source), result, &error) ||
+	    !lattice_app_lock_lock(LATTICE_APP_LOCK(source), &error))
+	{
+		g_print("gui-smoke: locked: could not lock: %s\n", error->message);
+		return;
+	}
+	g_timeout_add(300, smoke_locked_check, self);
+}
+
 /*
  * smoke_presence:
  *
@@ -1276,6 +1327,12 @@ smoke_presence(
 	gtk_popover_popdown(GTK_POPOVER(menu));
 	g_print("gui-smoke: send later button: %s\n",
 	        smoke_has_visible_class(GTK_WIDGET(self->window), "lattice-send-later", NULL) ? "yes" : "no");
+	/* then the app lock: nothing of anyone's presence or status shows
+	 * (the offline demo opens no secret store: an in-memory one holds
+	 * the smoke PIN, never the keyring) */
+	if (lattice_account_manager_get_secret_store(lattice_app_get_accounts(self->app)) == NULL)
+		lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(self->app));
+	lattice_app_lock_set_secret_async(lattice_app_get_app_lock(self->app), "2468", NULL, on_smoke_lock_set, self);
 	return G_SOURCE_REMOVE;
 }
 
