@@ -1969,6 +1969,132 @@ test_room_groups(void)
 	}
 }
 
+/* ── the event stream ────────────────────────────────────────────────── */
+
+typedef struct
+{
+	GMutex   lock;
+	GString *seen;     /* what /events sent so far */
+	gboolean stop;
+	gchar   *cookie;
+	gchar   *url;
+} EventReader;
+
+/* reads /events on its own session until told to stop (or 20 s) */
+static gpointer
+event_reader_run(
+	gpointer data
+){
+	EventReader *r = data;
+	g_autoptr(SoupSession) session = soup_session_new();
+	g_autoptr(SoupMessage) msg = soup_message_new("GET", r->url);
+	g_autoptr(GInputStream) stream = NULL;
+	gint64 until = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+	gchar buffer[4096];
+
+	soup_message_headers_replace(soup_message_get_request_headers(msg), "Cookie", r->cookie);
+	soup_session_set_timeout(session, 2);
+	stream = soup_session_send(session, msg, NULL, NULL);
+	while (stream != NULL && g_get_monotonic_time() < until)
+	{
+		gssize n;
+
+		g_mutex_lock(&r->lock);
+		if (r->stop)
+		{
+			g_mutex_unlock(&r->lock);
+			break;
+		}
+		g_mutex_unlock(&r->lock);
+		n = g_input_stream_read(stream, buffer, sizeof(buffer), NULL, NULL);
+		if (n == 0)
+			break;
+		if (n < 0)
+			continue;
+		g_mutex_lock(&r->lock);
+		g_string_append_len(r->seen, buffer, n);
+		g_mutex_unlock(&r->lock);
+	}
+	return NULL;
+}
+
+/* whether /events has sent @needle yet (polls for up to 10 s) */
+static gboolean
+event_reader_wait(
+	EventReader *r,
+	const gchar *needle
+){
+	gint64 until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+	while (g_get_monotonic_time() < until)
+	{
+		gboolean found;
+
+		g_mutex_lock(&r->lock);
+		found = strstr(r->seen->str, needle) != NULL;
+		g_mutex_unlock(&r->lock);
+		if (found)
+			return TRUE;
+		g_usleep(20 * 1000);
+	}
+	return FALSE;
+}
+
+/*
+ * test_ai_stream:
+ *
+ * The AI pane is live over server-sent events: an answer being written
+ * arrives as "ai-delta" events carrying its text, and "ai" when the
+ * pane's state changes.  (The summary was agreed to in /web/ai.)
+ */
+static void
+test_ai_stream(void)
+{
+	EventReader reader = { 0 };
+	g_autofree gchar *event = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *form = NULL;
+	GThread *thread;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	if (!lattice_ai_is_supported())
+	{
+		g_test_skip("built without AI (AI=0)");
+		return;
+	}
+	g_mutex_init(&reader.lock);
+	reader.seen = g_string_new(NULL);
+	reader.cookie = g_strdup(server.cookie);
+	reader.url = g_strconcat(server.origin, "/events", NULL);
+	thread = g_thread_new("events", event_reader_run, &reader);
+	/* the stream is open before anything happens */
+	g_usleep(300 * 1000);
+
+	event = first_event("room=%21dm-alice%3Alattice.demo");
+	escaped = g_uri_escape_string(event, NULL, FALSE);
+	form = g_strdup_printf("feature=summarize&room=%%21dm-alice%%3Alattice.demo&event=%s", escaped);
+	{
+		g_autoptr(Reply) r = post_csrf("/ai/run", form);
+
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_null(strstr(r->body, "data-state=\"confirm\""));
+	}
+	g_assert_true(event_reader_wait(&reader, "event: ai-delta"));
+	g_assert_true(event_reader_wait(&reader, "Echo"));
+	g_assert_true(event_reader_wait(&reader, "event: ai\n"));
+	g_free(wait_for("/ai?part=1", "data-state=\"done\""));
+
+	g_mutex_lock(&reader.lock);
+	reader.stop = TRUE;
+	g_mutex_unlock(&reader.lock);
+	g_thread_join(thread);
+	g_string_free(reader.seen, TRUE);
+	g_free(reader.cookie);
+	g_free(reader.url);
+	g_mutex_clear(&reader.lock);
+}
+
 int
 main(
 	int   argc,
@@ -2001,6 +2127,7 @@ main(
 	g_test_add_func("/web/dashboard", test_dashboard);
 	g_test_add_func("/web/query", test_query);
 	g_test_add_func("/web/ai", test_ai);
+	g_test_add_func("/web/ai-stream", test_ai_stream);
 	g_test_add_func("/web/message-actions", test_message_actions);
 	g_test_add_func("/web/upload", test_upload);
 	g_test_add_func("/web/polls-and-export", test_polls_and_export);

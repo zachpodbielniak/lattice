@@ -1901,6 +1901,100 @@ test_send_later_server(void)
 	fixture_clear(&f);
 }
 
+/* the minibuffer: @text typed key by key, then RET */
+static void
+answer_with(
+	LatticeMinibuffer *mb,
+	const gchar       *text
+){
+	const gchar *p;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gchar one[8] = { 0 };
+
+		g_unichar_to_utf8(g_utf8_get_char(p), one);
+		g_assert_true(lattice_minibuffer_handle_key(mb, *p == ' ' ? "SPC" : one));
+	}
+	g_assert_true(lattice_minibuffer_handle_key(mb, "RET"));
+}
+
+static void
+on_composer_text(
+	LatticeCommands *cmds,
+	const gchar     *text,
+	gpointer         user_data
+){
+	gchar **out = user_data;
+
+	(void)cmds;
+	g_free(*out);
+	*out = g_strdup(text);
+}
+
+/*
+ * test_scheduled_messages_command:
+ *
+ * M-x scheduled-messages (the GTK "Scheduled (N)" button runs it): the
+ * list, then Send now, Edit (cancelled, the text back in the composer)
+ * and Cancel; an empty list says how to schedule.
+ */
+static void
+test_scheduled_messages_command(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_DOOM);
+	g_autoptr(LatticeCommands) cmds = NULL;
+	g_autofree gchar *composer = NULL;
+	LatticeChatController *controller;
+	gint64 later = g_get_real_time() / 1000 + 3600 * 1000;
+	guint puts;
+
+	fixture_init(&f);
+	TH_WAIT_UNTIL(room_item(&f, MAIN_ROOM) != NULL);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	cmds = lattice_commands_new(f.app, mb, map);
+	g_signal_connect(cmds, "composer-text", G_CALLBACK(on_composer_text), &composer);
+
+	g_assert_true(lattice_commands_run(cmds, "scheduled-messages"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Nothing is scheduled: /later 30m text sends a message later");
+
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "first one", later, &error));
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "second one", later + 60000, &error));
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "third one", later + 120000, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(n_scheduled(&f), ==, 3);
+
+	/* Edit: cancelled, the text back in the composer */
+	g_assert_true(lattice_commands_run(cmds, "scheduled-messages"));
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 3);
+	answer_with(mb, "first");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(mb), ==, "Scheduled message:");
+	answer_with(mb, "Edit");
+	g_assert_cmpstr(composer, ==, "first one");
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Cancelled; the text is back in the composer");
+	g_assert_cmpuint(n_scheduled(&f), ==, 2);
+
+	/* Cancel: gone, nothing sent */
+	puts = th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/");
+	g_assert_true(lattice_commands_run(cmds, "scheduled-messages"));
+	answer_with(mb, "second");
+	answer_with(mb, "Cancel");
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Cancelled");
+	g_assert_cmpuint(n_scheduled(&f), ==, 1);
+
+	/* Send now: sent, and off the list */
+	g_assert_true(lattice_commands_run(cmds, "scheduled-messages"));
+	answer_with(mb, "third");
+	answer_with(mb, "Send now");
+	g_assert_cmpstr(lattice_minibuffer_get_message(mb), ==, "Sent");
+	g_assert_cmpuint(n_scheduled(&f), ==, 0);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/") > puts);
+	fixture_clear(&f);
+}
+
 static void
 test_send_later_local(void)
 {
@@ -2204,6 +2298,7 @@ main(
 	g_test_add_func("/bridge/presence", test_presence);
 	g_test_add_func("/bridge/send-later-server", test_send_later_server);
 	g_test_add_func("/bridge/send-later-local", test_send_later_local);
+	g_test_add_func("/bridge/scheduled-messages-command", test_scheduled_messages_command);
 	g_test_add_func("/bridge/server-search", test_server_search);
 	g_test_add_func("/bridge/timeline-kinds", test_timeline_kinds);
 	g_test_add_func("/bridge/updates-propagate", test_updates_propagate);
