@@ -122,6 +122,16 @@ main () {
 		exit 1
 	fi
 	grep -E '^gui-smoke: (send later|scheduled)' "${log}"
+	# the Profile dialog's Status row: refused while presence is not
+	# shared, set once it is
+	if ! grep -qE '^gui-smoke: status row: sharing off: refused$' "${log}" ||
+		! grep -qE '^gui-smoke: status row: sharing on: at lunch$' "${log}"
+	then
+		grep -E '^gui-smoke: status row' "${log}" >&2
+		echo 'gui-smoke: the Status row did not follow security.send_presence' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: status row' "${log}"
 	if ! grep -q '^gui-smoke: welcome offers sign-in: no' "${log}"
 	then
 		grep '^gui-smoke: welcome' "${log}" >&2

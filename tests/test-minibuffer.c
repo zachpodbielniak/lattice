@@ -1091,6 +1091,87 @@ test_headless(void)
 	}
 }
 
+/* ::open-query: the query the commands asked the frontend to open */
+static void
+on_open_query(
+	LatticeCommands *cmds,
+	const gchar     *query,
+	gpointer         user_data
+){
+	gchar **out = user_data;
+
+	(void)cmds;
+	g_free(*out);
+	*out = g_strdup(query);
+}
+
+/*
+ * test_smart_folder_commands:
+ *
+ * M-x smart-folder-watch picks the folder and asks on, quiet or off;
+ * M-x smart-folder opens one (marked seen, ::open-query with its query);
+ * M-x smart-folder-delete asks first, and "no" keeps it.
+ */
+static void
+test_smart_folder_commands(void)
+{
+	Fixture f = { 0 };
+	g_autofree gchar *opened = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeSmartFolders *folders;
+	LatticeSmartFolder *photos;
+
+	fixture_setup(&f);
+	g_signal_connect(f.cmds, "open-query", G_CALLBACK(on_open_query), &opened);
+	folders = lattice_app_get_smart_folders(f.app);
+	g_assert_true(lattice_commands_run(f.cmds, "smart-folder-watch"));
+	g_assert_cmpstr(lattice_minibuffer_get_message(f.mb), ==,
+	                "No smart folders yet: C-c C-f in the query pane, or M-x smart-folder-new");
+	photos = lattice_smart_folders_add(folders, "Photos", "attachments | filter kind == \"image\"", &error);
+	g_assert_no_error(error);
+	g_assert_false(lattice_smart_folder_get_watch(photos));
+
+	/* watched quietly */
+	g_assert_true(lattice_commands_run(f.cmds, "smart-folder-watch"));
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Watch smart folder:");
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Watch (now off):");
+	type(f.mb, "quiet");
+	keys(f.mb, "RET");
+	wait_message(f.mb, "Watched quietly: new matches notify without a sound");
+	g_assert_true(lattice_smart_folder_get_watch(photos));
+	g_assert_true(lattice_smart_folder_get_quiet(photos));
+
+	/* and off again */
+	g_assert_true(lattice_commands_run(f.cmds, "smart-folder-watch"));
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Watch (now on):");
+	type(f.mb, "off");
+	keys(f.mb, "RET");
+	wait_message(f.mb, "No longer watched");
+	g_assert_false(lattice_smart_folder_get_watch(photos));
+
+	/* opened: its query goes to the query pane */
+	g_assert_true(lattice_commands_open_smart_folder(f.cmds, "photos"));
+	g_assert_cmpstr(opened, ==, "attachments | filter kind == \"image\"");
+	g_assert_false(lattice_commands_open_smart_folder(f.cmds, "nope"));
+
+	/* delete asks; "no" keeps it, "yes" deletes it */
+	g_assert_true(lattice_commands_run(f.cmds, "smart-folder-delete"));
+	keys(f.mb, "RET");
+	g_assert_cmpstr(lattice_minibuffer_get_prompt(f.mb), ==, "Delete \xe2\x80\x9cPhotos\xe2\x80\x9d?");
+	type(f.mb, "no");
+	keys(f.mb, "RET");
+	g_assert_nonnull(lattice_smart_folders_lookup(folders, "photos"));
+	g_assert_true(lattice_commands_run(f.cmds, "smart-folder-delete"));
+	keys(f.mb, "RET");
+	type(f.mb, "yes");
+	keys(f.mb, "RET");
+	wait_message(f.mb, "Smart folder deleted");
+	g_assert_null(lattice_smart_folders_lookup(folders, "photos"));
+	fixture_teardown(&f);
+}
+
 int
 main(
 	int    argc,
@@ -1110,5 +1191,6 @@ main(
 	g_test_add_func("/commands/message-actions", test_message_actions);
 	g_test_add_func("/commands/search-waits", test_search_waits);
 	g_test_add_func("/commands/headless", test_headless);
+	g_test_add_func("/commands/smart-folders", test_smart_folder_commands);
 	return g_test_run();
 }

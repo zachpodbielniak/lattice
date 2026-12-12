@@ -1160,6 +1160,43 @@ smoke_send_later(
 	return TRUE;
 }
 
+/*
+ * smoke_status:
+ *
+ * make gui-smoke, signed in: the Profile dialog's Status row.  With
+ * security.send_presence off its apply is refused and nothing is set;
+ * with it on, the status is set.  Prints both, closes the dialog.
+ */
+static void
+smoke_status(
+	LatticeGtkBackend *self
+){
+	LatticeConfig *config = lattice_app_get_config(self->app);
+	LatticeAccount *account = lattice_app_get_active_account(self->app);
+	GtkWidget *row;
+	GtkWidget *dialog;
+
+	lattice_gtk_profile_dialog(self);
+	row = smoke_find_class(GTK_WIDGET(self->window), "lattice-status-row");
+	if (row == NULL || account == NULL)
+	{
+		g_print("gui-smoke: status row: not shown\n");
+		return;
+	}
+	gtk_editable_set_text(GTK_EDITABLE(row), "at lunch");
+	g_signal_emit_by_name(row, "apply");
+	g_print("gui-smoke: status row: sharing off: %s\n",
+	        lattice_account_get_status_message(account) == NULL ? "refused" : "set");
+	(void)lattice_config_set_boolean(config, "security.send_presence", TRUE, NULL);
+	g_signal_emit_by_name(row, "apply");
+	g_print("gui-smoke: status row: sharing on: %s\n",
+	        lattice_account_get_status_message(account) != NULL ? lattice_account_get_status_message(account) : "-");
+	(void)lattice_config_set_boolean(config, "security.send_presence", FALSE, NULL);
+	dialog = gtk_widget_get_ancestor(row, ADW_TYPE_DIALOG);
+	if (dialog != NULL)
+		adw_dialog_force_close(ADW_DIALOG(dialog));
+}
+
 static void smoke_find_rows(GtkWidget *w, GPtrArray *out);
 
 /* gui-smoke: whether a visible widget under @widget has every class */
@@ -2370,6 +2407,7 @@ smoke_tick(
 			/* the Send later menu and the "Scheduled (N)" button first */
 			if (self->chat != NULL && !smoke_send_later(self))
 				return G_SOURCE_CONTINUE;
+			smoke_status(self);
 			g_print("gui-smoke: signed in as %s, %u rooms\n",
 			        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
 			g_print("gui-smoke: connection %s\n", lattice_sync_state_get_label(lattice_app_get_sync_state(self->app)));

@@ -38,7 +38,7 @@ function on_command(ev)
 end
 
 -- what an HTTP status means for the reader: the token, the spelling
-local function http_hint(status)
+local function http_hint(status, body)
 	if status == "401" then
 		return "the server refused the access token (check it in the plugin's settings)"
 	elseif status == "403" then
@@ -46,6 +46,11 @@ local function http_hint(status)
 	elseif status == "404" then
 		return "not found: check the spelling; a private project needs an access token in the plugin's settings"
 	elseif status == "0" then
+		-- lattice's own reason about the token (none saved, its store
+		-- locked) is shown; a network error stays generic
+		if body ~= nil and string.find(body, "token", 1, true) ~= nil then
+			return body
+		end
 		return "no answer from the server"
 	end
 	return "HTTP " .. status .. " from the server"
@@ -55,7 +60,7 @@ local function command_response(ev)
 	local which = asked[ev.name] or "issue"
 	asked[ev.name] = nil
 	if ev.args ~= "200" then
-		lattice.notify(which, http_hint(ev.args))
+		lattice.notify(which, http_hint(ev.args, ev.body))
 		return
 	end
 	local title = string.match(ev.body, '"title":"(.-)","') or "?"
@@ -160,7 +165,7 @@ end
 local function widget_answer(ask, ev)
 	if ev.args ~= "200" then
 		lattice.widget_update(ask.instance, widget_text("error",
-			http_hint(ev.args)))
+			http_hint(ev.args, ev.body)))
 		return
 	end
 	local answer = lattice.json_decode(ev.body)

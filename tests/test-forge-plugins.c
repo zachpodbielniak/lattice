@@ -352,6 +352,69 @@ test_token_header(void)
 	fixture_teardown(&f);
 }
 
+/*
+ * test_token_store_locked:
+ *
+ * The tokens are saved (the configuration says so) but the secret store
+ * is the passphrase one, not unlocked yet: each command fails, saying
+ * the store is locked, and no request leaves without the token the
+ * plugin was promised.
+ */
+static void
+test_token_store_locked(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GPtrArray) entries = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = g_build_filename(LATTICE_SRCDIR, "data", "plugins", "builtin", NULL);
+	const gchar *path[] = { dir, NULL };
+	guint i;
+
+	if (!lattice_plugin_runtime_is_supported("lua"))
+	{
+		g_test_skip("no Lua runtime");
+		return;
+	}
+	f.mock = mock_new();
+	f.notes = g_ptr_array_new_with_free_func(g_free);
+	f.config = lattice_config_new();
+	g_assert_true(lattice_config_set_string(f.config, "security.secret_backend", "passphrase", &error));
+	g_assert_no_error(error);
+	entries = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < G_N_ELEMENTS(FORGES); i++)
+	{
+		g_ptr_array_add(entries, g_strdup_printf("%s:host=%s", FORGES[i].plugin, f.mock->base));
+		g_ptr_array_add(entries, g_strdup_printf("%s:token=saved", FORGES[i].plugin));
+	}
+	g_ptr_array_add(entries, NULL);
+	g_assert_true(lattice_config_set_string_list(f.config, "plugins.settings",
+	                                             (const gchar *const *)entries->pdata, &error));
+	g_assert_no_error(error);
+	f.app = lattice_app_new(f.config);
+	f.plugins = lattice_app_get_plugins(f.app);
+	g_signal_connect(f.plugins, "notification", G_CALLBACK(on_notification), &f);
+	lattice_plugin_manager_set_search_path(f.plugins, path);
+	lattice_plugin_manager_load_all(f.plugins);
+	for (i = 0; i < G_N_ELEMENTS(FORGES); i++)
+	{
+		g_assert_true(lattice_plugin_manager_approve(f.plugins, lattice_plugin_manager_lookup(f.plugins,
+		                                                                                   FORGES[i].plugin), &error));
+		g_assert_no_error(error);
+	}
+	lattice_plugin_manager_load_all(f.plugins);
+	for (i = 0; i < G_N_ELEMENTS(FORGES); i++)
+	{
+		LatticePlugin *plugin = lattice_plugin_manager_lookup(f.plugins, FORGES[i].plugin);
+
+		g_assert_cmpint(lattice_plugin_get_state(plugin), ==, LATTICE_PLUGIN_STATE_LOADED);
+		g_assert_cmpstr(lattice_plugin_get_setting(plugin, "token"), ==, "saved");
+		mock_answer(f.mock, FORGES[i].route, ISSUE);
+		assert_says(run_and_wait(&f, FORGES[i].command), "locked");
+		g_assert_null(mock_find(f.mock, FORGES[i].route));
+	}
+	fixture_teardown(&f);
+}
+
 /* a widget's requests carry the token too */
 static void
 test_widget_token(void)
@@ -440,6 +503,7 @@ main(
 	g_test_add_func("/forge/token-header", test_token_header);
 	g_test_add_func("/forge/widget-token", test_widget_token);
 	g_test_add_func("/forge/token-bound-to-host", test_token_bound_to_host);
+	g_test_add_func("/forge/token-store-locked", test_token_store_locked);
 	g_test_add_func("/forge/errors-explained", test_errors_explained);
 	return g_test_run();
 }
