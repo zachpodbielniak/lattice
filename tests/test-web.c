@@ -2148,6 +2148,67 @@ test_ai_stop(void)
 	}
 }
 
+/*
+ * test_query_history_cancel:
+ *
+ * The query pane's ↑ Older / ↓ Newer walk the pane's history (two runs:
+ * back to the first, forward to the second), an unknown direction is
+ * refused, and Cancel leaves the pane not running.
+ */
+static void
+test_query_history_cancel(void)
+{
+	gint tries;
+	gboolean found;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	{
+		g_autoptr(Reply) a = post_csrf("/query/run", "q=rooms%20%7C%20limit%201");
+		g_autofree gchar *da = wait_for("/query?part=1", "data-state=\"done\"");
+		g_autoptr(Reply) b = post_csrf("/query/run", "q=members%20%7C%20limit%202");
+		g_autofree gchar *db = wait_for("/query?part=1", "data-state=\"done\"");
+
+		g_assert_cmpuint(a->status, ==, 200);
+		g_assert_cmpuint(b->status, ==, 200);
+	}
+	/* older, until the first run's text is in the editor */
+	found = FALSE;
+	for (tries = 0; tries < 4 && !found; tries++)
+	{
+		g_autoptr(Reply) prev = post_csrf("/query/history", "dir=prev");
+
+		g_assert_cmpuint(prev->status, ==, 200);
+		found = strstr(prev->body, "rooms | limit 1") != NULL;
+	}
+	g_assert_true(found);
+	/* newer, back to the second */
+	found = FALSE;
+	for (tries = 0; tries < 4 && !found; tries++)
+	{
+		g_autoptr(Reply) next = post_csrf("/query/history", "dir=next");
+
+		g_assert_cmpuint(next->status, ==, 200);
+		found = strstr(next->body, "members | limit 2") != NULL;
+	}
+	g_assert_true(found);
+	{
+		g_autoptr(Reply) bad = post_csrf("/query/history", "dir=sideways");
+
+		g_assert_cmpuint(bad->status, ==, 404);
+	}
+	/* Cancel: the result part, not running */
+	{
+		g_autoptr(Reply) run = post_csrf("/query/run", "q=messages%20%7C%20limit%2050");
+		g_autoptr(Reply) cancel = post_csrf("/query/cancel", "");
+
+		g_assert_cmpuint(run->status, ==, 200);
+		g_assert_cmpuint(cancel->status, ==, 200);
+		g_assert_nonnull(strstr(cancel->body, "id=\"query-result\""));
+		g_assert_null(strstr(cancel->body, "data-state=\"running\""));
+	}
+}
+
 int
 main(
 	int   argc,
@@ -2179,6 +2240,7 @@ main(
 	g_test_add_func("/web/panes-guarded", test_panes_guarded);
 	g_test_add_func("/web/dashboard", test_dashboard);
 	g_test_add_func("/web/query", test_query);
+	g_test_add_func("/web/query-history-cancel", test_query_history_cancel);
 	g_test_add_func("/web/ai", test_ai);
 	g_test_add_func("/web/ai-stream", test_ai_stream);
 	g_test_add_func("/web/ai-stop", test_ai_stop);
