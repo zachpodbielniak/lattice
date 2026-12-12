@@ -1809,7 +1809,7 @@ save_accepted(
 	while (g_hash_table_iter_next(&iter, &session, NULL))
 		json_array_add_string_element(array, session);
 	node = json_node_new(JSON_NODE_ARRAY);
-	json_node_set_array(node, g_steal_pointer(&array));
+	json_node_take_array(node, g_steal_pointer(&array));
 	job = g_new0(AcceptedJob, 1);
 	job->store = g_object_ref(store);
 	job->json = json_to_string(node, FALSE);
