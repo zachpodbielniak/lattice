@@ -77,13 +77,27 @@ lattice_gtk_size_bin_measure(
 	}
 	if (self->ratio > 0.0)
 	{
-		gint width = for_size < 0 ? self->natural_width : CLAMP(for_size, self->min_width, MAX(self->natural_width, 1));
+		gint width;
 
-		/* the shape at that width, minimum and natural alike: a list
-		 * view (the timeline) gives a row its minimum height, so a
-		 * minimum of the shape at the narrowest drew a 340 px wide
-		 * image only as tall as a 160 px wide one, and the picture,
-		 * covering its frame, was cut off */
+		/* no width given (a box asking for a height in general): the
+		 * minimum is the shape at the narrowest width, the natural the
+		 * shape at the natural width, as GTK's height-for-width contract
+		 * says.  Answering the natural shape for both made a box's
+		 * minimum (from this answer) exceed its natural height (from the
+		 * answer at its real, narrower width): GTK warned, and gui-drive
+		 * failed, on every video card in a narrow pane */
+		if (for_size < 0)
+		{
+			*minimum = MAX(1, (gint)(self->min_width * self->ratio + 0.5));
+			*natural = MAX(*minimum, (gint)(MAX(self->natural_width, 1) * self->ratio + 0.5));
+			return;
+		}
+		width = CLAMP(for_size, self->min_width, MAX(self->natural_width, 1));
+		/* at a given width the shape at that width, minimum and natural
+		 * alike: a list view (the timeline) gives a row its minimum
+		 * height for its width, so a minimum of the shape at the
+		 * narrowest drew a 340 px wide image only as tall as a 160 px
+		 * wide one, and the picture, covering its frame, was cut off */
 		*natural = MAX(1, (gint)(width * self->ratio + 0.5));
 		*minimum = *natural;
 		return;
