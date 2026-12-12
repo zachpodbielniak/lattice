@@ -1421,6 +1421,7 @@ struct _TestResolver
 G_DEFINE_FINAL_TYPE(TestResolver, test_resolver, G_TYPE_RESOLVER)
 
 static guint foreign_lookups;
+static gboolean foreign_served;   /* FOREIGN_HOST answers with 127.0.0.1 (the TLS mock) */
 
 static GList *
 test_resolver_answer(
@@ -1435,7 +1436,11 @@ test_resolver_answer(
 	if (address != NULL)
 		return g_list_append(NULL, address);
 	if (g_ascii_strcasecmp(hostname, FOREIGN_HOST) == 0)
+	{
 		foreign_lookups++;
+		if (foreign_served)
+			return g_list_append(NULL, g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4));
+	}
 	g_set_error(error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND, "%s: no network in tests", hostname);
 	return NULL;
 }
@@ -1674,6 +1679,156 @@ test_rtc_call_server(void)
 	fixture_clear(&f);
 }
 
+/*
+ * The other server's call service, for real: its JWT service and its SFU
+ * on one TLS server on 127.0.0.1, under FOREIGN_HOST (the test resolver
+ * answers it with loopback, the test CA in tests/fixtures/tls signed its
+ * certificate, and this process trusts that CA alone for the test).
+ */
+static void
+h_foreign_sfu_get(
+	SoupServer        *server,
+	SoupServerMessage *msg,
+	const char        *path,
+	GHashTable        *query,
+	gpointer           user_data
+){
+	MockSfu *sfu = user_data;
+	g_autofree gchar *body = g_strdup_printf("{\"url\":\"%s\",\"jwt\":\"foreign-jwt\"}", sfu->url);
+
+	(void)server;
+	(void)path;
+	(void)query;
+	soup_server_message_set_status(msg, 200, NULL);
+	soup_server_message_set_response(msg, "application/json", SOUP_MEMORY_COPY, body, strlen(body));
+}
+
+static MockSfu *
+mock_foreign_service_new(
+	gchar **service_url
+){
+	MockSfu *sfu;
+	GSList *uris;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GTlsCertificate) cert = NULL;
+	g_autofree gchar *cert_path = g_build_filename(LATTICE_TEST_FIXTURES, "tls", "calls.pem", NULL);
+	g_autofree gchar *key_path = g_build_filename(LATTICE_TEST_FIXTURES, "tls", "calls-key.pem", NULL);
+	gint port;
+
+	cert = g_tls_certificate_new_from_files(cert_path, key_path, &error);
+	g_assert_no_error(error);
+	sfu = g_new0(MockSfu, 1);
+	sfu->server = soup_server_new("tls-certificate", cert, NULL);
+	soup_server_add_websocket_handler(sfu->server, "/sfu/rtc", NULL, NULL, sfu_on_connection, sfu, NULL);
+	soup_server_add_handler(sfu->server, "/livekit/jwt/sfu/get", h_foreign_sfu_get, sfu, NULL);
+	g_assert_true(soup_server_listen_local(sfu->server, 0,
+	                                       SOUP_SERVER_LISTEN_IPV4_ONLY | SOUP_SERVER_LISTEN_HTTPS, &error));
+	g_assert_no_error(error);
+	uris = soup_server_get_uris(sfu->server);
+	port = g_uri_get_port(uris->data);
+	g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+	sfu->url = g_strdup_printf("wss://" FOREIGN_HOST ":%d/sfu", port);
+	*service_url = g_strdup_printf("https://" FOREIGN_HOST ":%d/livekit/jwt", port);
+	return sfu;
+}
+
+/*
+ * Agreeing to the other server's call service joins through it: the
+ * OpenID token goes to its JWT service (over TLS, by name), its token
+ * reaches its SFU, the call connects, and our own JWT service is never
+ * asked.
+ */
+static void
+test_rtc_call_server_join(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	MockSfu *foreign;
+	g_autoptr(GResolver) previous = NULL;
+	g_autoptr(TestResolver) resolver = NULL;
+	g_autoptr(GTlsDatabase) previous_db = NULL;
+	g_autoptr(GTlsDatabase) test_db = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sync = NULL;
+	g_autofree gchar *service = NULL;
+	g_autofree gchar *ca_path = g_build_filename(LATTICE_TEST_FIXTURES, "tls", "ca.pem", NULL);
+	GTlsBackend *backend;
+	GAsyncResult *result;
+	guint own_before;
+	gint64 now;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	/* only the test CA is trusted while this runs */
+	backend = g_tls_backend_get_default();
+	previous_db = g_tls_backend_get_default_database(backend);
+	test_db = g_tls_file_database_new(ca_path, &error);
+	g_assert_no_error(error);
+	g_tls_backend_set_default_database(backend, test_db);
+
+	fixture_init(&f, FALSE);
+	previous = g_resolver_get_default();
+	resolver = g_object_new(test_resolver_get_type(), NULL);
+	g_resolver_set_default(G_RESOLVER(resolver));
+	foreign_lookups = 0;
+	foreign_served = TRUE;
+	foreign = mock_foreign_service_new(&service);
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	g_assert_nonnull(call);
+	lattice_call_set_media_enabled(call, FALSE);
+
+	now = g_get_real_time() / 1000;
+	sync = g_strdup_printf(
+		"{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_" TH_BOB "_" BOB_DEVICE "_m.call\","
+		"\"sender\":\"" TH_BOB "\",\"event_id\":\"$member\",\"origin_server_ts\":%" G_GINT64_FORMAT ","
+		"\"content\":{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"" BOB_DEVICE
+		"\",\"created_ts\":%" G_GINT64_FORMAT ",\"expires\":14400000,"
+		"\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"%s\","
+		"\"livekit_alias\":\"" DM_ROOM "\"}]}}"
+		"],\"limited\":false}}}}}",
+		now - 60000, now - 60000, service);
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	TH_WAIT_UNTIL(call_ongoing(call));
+	TH_WAIT_UNTIL(foreign_known(call));
+	g_assert_cmpstr(lattice_call_get_foreign_call_server(call), ==, FOREIGN_HOST);
+	g_assert_cmpuint(foreign_lookups, ==, 0);
+
+	/* agreed: through the other server, end to end */
+	lattice_call_confirm_call_server(call);
+	own_before = mock_homeserver_count(f.th->mock, "/jwt/sfu/get");
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_CONNECTED));
+	g_assert_cmpstr(foreign->last_token, ==, "foreign-jwt");
+	g_assert_cmpuint(foreign->connections, ==, 1);
+	g_assert_cmpuint(foreign_lookups, >, 0);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/jwt/sfu/get"), ==, own_before);
+	g_assert_null(f.sfu->last_token);
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+
+	/* and that consent is gone with the call */
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+
+	foreign_served = FALSE;
+	g_resolver_set_default(previous);
+	fixture_clear(&f);
+	mock_sfu_free(foreign);
+	g_tls_backend_set_default_database(backend, previous_db);
+}
+
 /* calls.enabled off: no call buttons, nothing watched. */
 static void
 test_rtc_disabled(void)
@@ -1742,6 +1897,7 @@ main(
 	g_test_add_func("/calls/rtc/outgoing-ring", test_rtc_outgoing_ring);
 	g_test_add_func("/calls/rtc/unencrypted-refusal", test_rtc_unencrypted_refusal);
 	g_test_add_func("/calls/rtc/call-server-consent", test_rtc_call_server);
+	g_test_add_func("/calls/rtc/call-server-join", test_rtc_call_server_join);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
 	return g_test_run();

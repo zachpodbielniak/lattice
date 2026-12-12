@@ -1,0 +1,9 @@
+#+title: Test TLS fixtures
+#+description: A throwaway certificate authority and a server certificate for calls.elsewhere.example, for tests only
+
+These files exist only for =/calls/rtc/call-server-join= (=tests/test-calls.c=): a TLS server on 127.0.0.1 plays another homeserver's call service under the name =calls.elsewhere.example= (the test's resolver answers that name with loopback), and the test process trusts =ca.pem= alone while it runs (=g_tls_backend_set_default_database()=).
+
+- =ca.pem=: the test certificate authority (its key was discarded after signing).
+- =calls.pem=, =calls-key.pem=: the server certificate for =calls.elsewhere.example= (P-256, valid 100 years) and its key. The key is public by design: it protects nothing and is trusted nowhere outside this test.
+
+To make them again: a self-signed CA (=openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1=), a CSR for =CN=calls.elsewhere.example=, signed with =subjectAltName=DNS:calls.elsewhere.example=, =extendedKeyUsage=serverAuth=.
