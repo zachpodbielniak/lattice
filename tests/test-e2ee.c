@@ -1338,8 +1338,12 @@ test_send_later_restart(void)
 	list = lattice_account_get_scheduled_messages(alice->account);
 	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 2);
 
-	/* closed, then started three hours later */
-	th_spin(30);
+	/* closed, then started three hours later: once the list was written
+	 * (its save waits 200 ms to coalesce, then goes to the I/O thread);
+	 * waiting only 30 ms left the write to the scheduler's shutdown
+	 * flush, which under load intermittently lost the race with the
+	 * restarted account's read */
+	th_spin(400);
 	lattice_io_flush();
 	dir = g_strdup(alice->dir);
 	g_clear_object(&controller);
@@ -1359,8 +1363,19 @@ test_send_later_restart(void)
 	g_object_unref(result);
 	account = lattice_account_manager_get_active(again);
 	g_assert_nonnull(account);
-	TH_WAIT_UNTIL((list = lattice_account_get_scheduled_messages(account)) != NULL &&
-	              g_list_model_get_n_items(list) == 2);
+	{
+		gint64 until = g_get_monotonic_time() + TH_WAIT_US;
+
+		while (((list = lattice_account_get_scheduled_messages(account)) == NULL ||
+		        g_list_model_get_n_items(list) < 2) && g_get_monotonic_time() < until)
+		{
+			if (!g_main_context_iteration(NULL, FALSE))
+				g_usleep(500);
+		}
+		if (list == NULL || g_list_model_get_n_items(list) != 2)
+			g_error("after the restart %u scheduled messages came back, not 2",
+			        list != NULL ? g_list_model_get_n_items(list) : 0);
+	}
 	{
 		g_autoptr(LatticeScheduledMessage) due = g_list_model_get_item(list, 0);
 		g_autoptr(LatticeScheduledMessage) ahead = g_list_model_get_item(list, 1);
