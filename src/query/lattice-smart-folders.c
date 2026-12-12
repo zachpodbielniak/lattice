@@ -392,6 +392,56 @@ split_source(
 	return 0;
 }
 
+/*
+ * reads_other_sources:
+ *
+ * Whether @query uses a command that runs a pipeline of its own
+ * (`append`, `diff`, `lookup`): such a pipeline names any source,
+ * `server_messages` too, and its rows escape the watch's "after the
+ * last check" restriction.  Words inside string literals do not count.
+ */
+static gboolean
+reads_other_sources(
+	const gchar *query
+){
+	static const gchar *const nested[] = { "append", "diff", "lookup" };
+	const gchar *p = query;
+	gboolean in_string = FALSE;
+
+	for (; *p != '\0'; p++)
+	{
+		guint i;
+
+		if (in_string)
+		{
+			if (*p == '\\' && p[1] != '\0')
+				p++;
+			else if (*p == '"')
+				in_string = FALSE;
+			continue;
+		}
+		if (*p == '"')
+		{
+			in_string = TRUE;
+			continue;
+		}
+		if (*p != '|')
+			continue;
+		/* a command starts after the pipe */
+		while (g_ascii_isspace(p[1]))
+			p++;
+		for (i = 0; i < G_N_ELEMENTS(nested); i++)
+		{
+			gsize len = strlen(nested[i]);
+
+			if (g_ascii_strncasecmp(p + 1, nested[i], len) == 0 &&
+			    !g_ascii_isalnum(p[1 + len]) && p[1 + len] != '_')
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 static gboolean
 check_query(
 	LatticeSmartFolders  *self,
@@ -411,6 +461,12 @@ check_query(
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
 		                    "A smart folder's query starts with messages or attachments");
+		return FALSE;
+	}
+	if (reads_other_sources(query))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		                    "A smart folder's query reads only its own source (no append, diff or lookup)");
 		return FALSE;
 	}
 	if (self->app != NULL && !lattice_query_engine_check(lattice_app_get_query_engine(self->app), query, &local))

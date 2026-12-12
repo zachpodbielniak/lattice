@@ -18,9 +18,15 @@
  *     itself is in no file lattice wrote
  *   - /app-lock/passphrase: with security.secret_backend: passphrase
  *     the start-up passphrase unlocks (its verifier is memory-only)
+ *   - /app-lock/start-locked: with the option on, lattice starts locked
+ *     (closing and starting it again is no way around a PIN); with no
+ *     PIN stored it opens again; the wrong-try count and its wait are
+ *     kept in the secret store and apply after a restart; a right PIN
+ *     clears them
  */
 
 #include <lattice.h>
+#include <matrix-glib.h>
 #include <string.h>
 
 /* ── a prompt that answers the start-up passphrase ───────────────────── */
@@ -395,6 +401,113 @@ test_unlock(void)
 	fixture_clear(&f);
 }
 
+/* ── starting locked ─────────────────────────────────────────────────── */
+
+static void
+store_secret(
+	MatrixSecretStore *store,
+	const gchar       *name,
+	const gchar       *value
+){
+	GAsyncResult *result = NULL;
+	g_autoptr(GBytes) bytes = g_bytes_new(value, strlen(value));
+	g_autoptr(GError) error = NULL;
+
+	matrix_secret_store_store_async(store, "lattice", name, bytes, NULL, store_result, &result);
+	await(&result);
+	g_assert_true(matrix_secret_store_store_finish(store, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+}
+
+static gchar *
+lookup_secret_text(
+	MatrixSecretStore *store,
+	const gchar       *name
+){
+	GAsyncResult *result = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+
+	matrix_secret_store_lookup_async(store, "lattice", name, NULL, store_result, &result);
+	await(&result);
+	bytes = matrix_secret_store_lookup_finish(store, result, NULL);
+	g_object_unref(result);
+	return bytes != NULL ? g_strndup(g_bytes_get_data(bytes, NULL), g_bytes_get_size(bytes)) : NULL;
+}
+
+/* A fresh app with the lock on, as at start-up; memory secrets. */
+static void
+fixture_init_locked(
+	Fixture *f
+){
+	LatticeAccountManager *manager;
+	g_autoptr(GError) error = NULL;
+
+	f->config = lattice_config_new();
+	g_assert_true(lattice_config_set_boolean(f->config, "security.app_lock", TRUE, &error));
+	g_assert_no_error(error);
+	f->app = lattice_app_new(f->config);
+	manager = lattice_app_get_accounts(f->app);
+	f->dir = g_build_filename(g_get_user_data_dir(), "app-lock-test", NULL);
+	lattice_account_manager_set_data_dir(manager, f->dir);
+	lattice_account_manager_use_memory_secrets(manager);
+}
+
+static void
+test_start_locked(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *verifier = NULL;
+	g_autofree gchar *kept = NULL;
+	g_autofree gchar *attempts = NULL;
+	MatrixSecretStore *store;
+	LatticeAppLock *lock;
+	guint i;
+
+	/* nothing stored: closed at start, open once the lookup answers */
+	fixture_init_locked(&f);
+	lock = lattice_app_get_app_lock(f.app);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	while (lattice_app_lock_get_locked(lock))
+		g_main_context_iteration(NULL, TRUE);
+	fixture_clear(&f);
+
+	/* a PIN stored (as a previous run left it), and a wait in force */
+	fixture_init_locked(&f);
+	lock = lattice_app_get_app_lock(f.app);
+	store = MATRIX_SECRET_STORE(lattice_account_manager_get_secret_store(lattice_app_get_accounts(f.app)));
+	verifier = lattice_app_lock_hash_secret("5813", &error);
+	g_assert_no_error(error);
+	store_secret(store, "lattice.app-lock", verifier);
+	attempts = g_strdup_printf("4:%" G_GINT64_FORMAT, g_get_real_time() + 2 * G_USEC_PER_SEC);
+	store_secret(store, "lattice.app-lock-attempts", attempts);
+	for (i = 0; i < 20; i++)
+		g_main_context_iteration(NULL, FALSE);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_assert_cmpint(lattice_app_lock_get_method(lock), ==, LATTICE_APP_LOCK_METHOD_SECRET);
+	/* the kept wait holds even for the right PIN */
+	g_assert_false(unlock(lock, "5813", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_assert_nonnull(strstr(error->message, "wait"));
+	g_clear_error(&error);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_usleep(2100 * 1000);
+	/* a wrong try now adds to the kept count (5 > 3 free: a wait again) */
+	g_assert_false(unlock(lock, "0000", &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED);
+	g_clear_error(&error);
+	for (i = 0; i < 20; i++)
+		g_main_context_iteration(NULL, FALSE);
+	kept = lookup_secret_text(store, "lattice.app-lock-attempts");
+	g_assert_nonnull(kept);
+	g_assert_true(g_str_has_prefix(kept, "5:"));
+	g_assert_false(unlock(lock, "5813", &error));
+	g_assert_nonnull(strstr(error->message, "wait"));
+	g_clear_error(&error);
+	fixture_clear(&f);
+}
+
 /* ── the start-up passphrase unlocks ─────────────────────────────────── */
 
 static void
@@ -450,5 +563,6 @@ main(
 	g_test_add_func("/app-lock/idle", test_idle);
 	g_test_add_func("/app-lock/unlock", test_unlock);
 	g_test_add_func("/app-lock/passphrase", test_passphrase);
+	g_test_add_func("/app-lock/start-locked", test_start_locked);
 	return g_test_run();
 }

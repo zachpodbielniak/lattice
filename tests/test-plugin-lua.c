@@ -55,6 +55,7 @@ static const gchar *escape_source =
 	"  gc_stop = function() return collectgarbage('stop') end,\n"
 	"  lattice_overwrite = function() lattice.send_message = function() end end,\n"
 	"  module = function() return module('x') end,\n"
+	"  newproxy = function() return newproxy(true) end,\n"
 	"}\n"
 	"local allowed = {\n"
 	"  os_time = function() return os.time() > 0 and os.clock() >= 0 and os.date('%Y') ~= nil end,\n"
@@ -82,7 +83,7 @@ test_sandbox_escapes(void)
 	                            "require", "package", "dofile", "loadfile", "load_bytecode", "load_reader",
 	                            "loadstring_bytecode", "string_dump", "string_dump_meta", "debug",
 	                            "debug_registry", "ffi", "jit", "getfenv", "setfenv", "gc_stop",
-	                            "lattice_overwrite", "module", NULL };
+	                            "lattice_overwrite", "module", "newproxy", NULL };
 	const gchar *allowed[] = { "os_time", "load_text", "string_ok", "gc_count", NULL };
 	guint i;
 
@@ -109,6 +110,39 @@ test_sandbox_escapes(void)
 			g_error("%s should work: %s", allowed[i], out);
 	}
 	expect_state(manager, "escape", LATTICE_PLUGIN_STATE_LOADED);
+}
+
+/*
+ * A plugin that removes its hook function and puts an __index on _G: the
+ * next event must not run that metamethod outside the protected call (an
+ * error there would end the whole process, a loop would hang it).  The
+ * plugin fails alone.
+ */
+static void
+test_global_index_hook(void)
+{
+	g_autofree gchar *root = test_plugin_root("gindex");
+	g_autofree gchar *dir = write_plugin(root, "gindex", "lua", "[\"commands\"]", "[\"command\"]",
+		"lattice.register_command('arm', 'x')\n"
+		"function on_command(ev)\n"
+		"  on_command = nil\n"
+		"  setmetatable(_G, { __index = function(t, k) error('ran outside the sandbox call') end })\n"
+		"  return 'armed'\n"
+		"end\n");
+	const gchar *grants[] = { "gindex:commands", NULL };
+	g_autoptr(LatticePluginManager) manager = test_manager(root, grants, 0, 0);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *out = NULL;
+	g_autofree gchar *again = NULL;
+
+	expect_state(manager, "gindex", LATTICE_PLUGIN_STATE_LOADED);
+	out = run_command(manager, "/arm", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(out, ==, "armed");
+	/* the hook is gone: a plain "no on_command()", the process alive */
+	again = run_command(manager, "/arm", &error);
+	g_assert_nonnull(error);
+	g_assert_null(strstr(error->message, "outside the sandbox"));
 }
 
 /* a bytecode entry file is never loaded (text-only mode) */
@@ -1227,6 +1261,7 @@ main(
 	}
 	g_test_add_func("/plugin/lua/sandbox-escapes", test_sandbox_escapes);
 	g_test_add_func("/plugin/lua/bytecode-entry", test_bytecode_entry);
+	g_test_add_func("/plugin/lua/global-index-hook", test_global_index_hook);
 	g_test_add_func("/plugin/lua/instruction-limit", test_instruction_limit);
 	g_test_add_func("/plugin/lua/memory-limit", test_memory_limit);
 	g_test_add_func("/plugin/lua/error-isolation", test_error_isolation);

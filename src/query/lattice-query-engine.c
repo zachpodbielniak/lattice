@@ -423,6 +423,7 @@ prepare_run(
 	const gchar        *query,
 	const gchar        *here,
 	gboolean            with_data,
+	gboolean            allow_server,
 	GCancellable       *cancellable,
 	GError            **error
 ){
@@ -433,7 +434,7 @@ prepare_run(
 	data = g_new0(RunData, 1);
 	data->query = g_strdup(query);
 	data->started = g_get_monotonic_time();
-	context = with_data && self->app != NULL ? lattice_query_context_new_internal(self->app, cancellable) : NULL;
+	context = with_data && self->app != NULL ? lattice_query_context_new_internal(self->app, allow_server, cancellable) : NULL;
 	data->run = lattice_query_run_new_internal(context, (guint)config_int(self, "search.max_rows", 50000));
 	data->run->here = g_strdup(here);
 	data->environment = new_environment(self, data->run);
@@ -481,6 +482,9 @@ execute_in_thread(
 	                      g_object_unref);
 }
 
+static void start_run(LatticeQueryEngine *self, const gchar *query, const gchar *room_id, gboolean allow_server,
+                      GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data);
+
 /**
  * lattice_query_engine_run_async:
  * @self: a #LatticeQueryEngine
@@ -503,7 +507,9 @@ lattice_query_engine_run_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
-	lattice_query_engine_run_in_room_async(self, query, NULL, cancellable, callback, user_data);
+	g_return_if_fail(LATTICE_IS_QUERY_ENGINE(self));
+	g_return_if_fail(query != NULL);
+	start_run(self, query, NULL, TRUE, cancellable, callback, user_data);
 }
 
 /**
@@ -519,6 +525,12 @@ lattice_query_engine_run_async(
  * lattice_query_engine_run_async() for a room: the query's `here()` is
  * @room_id (and NULL without one), so `filter room_id == here()` keeps
  * one room's history and reaches the index directly.
+ *
+ * This is the run for saved queries (dashboard widgets, smart folders,
+ * watches): they run without the user choosing to, so the
+ * `server_messages` source refuses here whatever search.server says, and
+ * no search words ever leave the computer.  A query the user starts goes
+ * through lattice_query_engine_run_async().
  */
 void
 lattice_query_engine_run_in_room_async(
@@ -529,16 +541,34 @@ lattice_query_engine_run_in_room_async(
 	GAsyncReadyCallback  callback,
 	gpointer             user_data
 ){
+	g_return_if_fail(LATTICE_IS_QUERY_ENGINE(self));
+	g_return_if_fail(query != NULL);
+	start_run(self, query, room_id, FALSE, cancellable, callback, user_data);
+}
+
+/*
+ * start_run:
+ *
+ * Both runs: @allow_server says whether `server_messages` may ask the
+ * homeserver (a run the user started) or always refuses (a saved query).
+ */
+static void
+start_run(
+	LatticeQueryEngine  *self,
+	const gchar         *query,
+	const gchar         *room_id,
+	gboolean             allow_server,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
 	g_autoptr(GTask) task = NULL;
 	GError *error = NULL;
 	RunData *data;
 
-	g_return_if_fail(LATTICE_IS_QUERY_ENGINE(self));
-	g_return_if_fail(query != NULL);
-
 	task = g_task_new(self, cancellable, callback, user_data);
 	g_task_set_source_tag(task, lattice_query_engine_run_async);
-	data = prepare_run(self, query, room_id, TRUE, cancellable, &error);
+	data = prepare_run(self, query, room_id, TRUE, allow_server, cancellable, &error);
 	if (data == NULL)
 	{
 		g_task_return_error(task, error);
@@ -659,7 +689,7 @@ lattice_query_engine_check(
 
 	g_return_val_if_fail(LATTICE_IS_QUERY_ENGINE(self), FALSE);
 	g_return_val_if_fail(query != NULL, FALSE);
-	data = prepare_run(self, query, NULL, FALSE, NULL, error);
+	data = prepare_run(self, query, NULL, FALSE, FALSE, NULL, error);
 	if (data == NULL)
 		return FALSE;
 	run_data_free(data);

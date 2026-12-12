@@ -683,6 +683,57 @@ test_multi_account(void)
 	fixture_clear(&f);
 }
 
+/*
+ * A signed-out account listed with one homeserver is not taken over by a
+ * sign-in through another, even when that server answers with the same
+ * user id: the id comes from the server, and the listed entry's store
+ * and secrets are not its to inherit.
+ */
+static void
+test_takeover_refused(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAccount) other = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *after = NULL;
+	LatticeAccount *listed;
+	GAsyncResult *result;
+	static const gchar listed_yaml[] =
+		"accounts:\n"
+		"  - user_id: \"" TH_ALICE "\"\n    homeserver: \"https://elsewhere.example\"\n";
+
+	fixture_init(&f, FALSE);
+	path = accounts_file(f.manager);
+	g_assert_cmpint(g_mkdir_with_parents(lattice_account_manager_get_data_dir(f.manager), 0700), ==, 0);
+	g_assert_true(g_file_set_contents(path, listed_yaml, -1, NULL));
+	result = NULL;
+	lattice_account_manager_load_async(f.manager, NULL, mock_store_result, &result);
+	mock_await(&result);
+	(void)lattice_account_manager_load_finish(f.manager, result, NULL);
+	g_object_unref(result);
+	listed = lattice_account_manager_lookup(f.manager, TH_ALICE);
+	g_assert_nonnull(listed);
+	g_assert_false(lattice_account_get_signed_in(listed));
+
+	/* the mock homeserver answers "@alice:mock.test" too */
+	other = lattice_account_manager_new_account(f.manager, th_url(f.th), NULL);
+	result = NULL;
+	lattice_account_login_password_async(other, "alice", "correct horse", NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_account_login_finish(other, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_assert_nonnull(strstr(error->message, "another homeserver"));
+	g_clear_error(&error);
+	g_object_unref(result);
+
+	/* the listed entry is untouched: same homeserver, still signed out */
+	g_assert_true(lattice_account_manager_lookup(f.manager, TH_ALICE) == listed);
+	g_assert_cmpstr(lattice_account_get_homeserver(listed), ==, "https://elsewhere.example");
+	g_assert_false(lattice_account_get_signed_in(listed));
+	fixture_clear(&f);
+}
+
 /* A damaged account list is reported and left alone. */
 static void
 test_damaged_list(void)
@@ -1204,6 +1255,7 @@ main(
 	g_test_add_func("/account/restore", test_restore);
 	g_test_add_func("/account/logout", test_logout);
 	g_test_add_func("/account/multi-account", test_multi_account);
+	g_test_add_func("/account/takeover-refused", test_takeover_refused);
 	g_test_add_func("/account/damaged-list", test_damaged_list);
 	g_test_add_func("/account/sso", test_sso);
 	g_test_add_func("/account/sso-cancel", test_sso_cancel);

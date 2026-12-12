@@ -1199,7 +1199,7 @@ render_html(
 		{
 			g_autoptr(LatticeRichText) rich = lattice_html_sanitize(r->formatted_body, -1, job->monospace);
 
-			g_string_append(out, lattice_rich_text_get_html(rich));
+			g_string_append(out, lattice_rich_text_get_display_html(rich));
 		}
 		else
 			html_text(out, r->body, TRUE);

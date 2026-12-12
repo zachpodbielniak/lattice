@@ -897,6 +897,35 @@ add_device_section(
 }
 
 /* The devices popover is filled when it opens (listing opens no device). */
+static void on_devices_changed(GListModel *model, guint position, guint removed, guint added, gpointer user_data);
+
+/*
+ * follow_devices:
+ *
+ * The device lists are probed on a worker thread and fill after the menu
+ * opens: the menu is redrawn when they change.  Connected once per list,
+ * and only for as long as the box exists.
+ */
+static void
+follow_devices(
+	LatticeGtkCallView *view,
+	GListModel         *devices
+){
+	const gchar *key = "lattice-gtk-call-follows";
+	GPtrArray *followed = g_object_get_data(G_OBJECT(view->devices_box), key);
+
+	if (followed == NULL)
+	{
+		followed = g_ptr_array_new();
+		g_object_set_data_full(G_OBJECT(view->devices_box), key, followed, (GDestroyNotify)g_ptr_array_unref);
+		g_object_set_data(G_OBJECT(view->devices_box), "lattice-gtk-call-view", view);
+	}
+	if (g_ptr_array_find(followed, devices, NULL))
+		return;
+	g_ptr_array_add(followed, devices);
+	g_signal_connect_object(devices, "items-changed", G_CALLBACK(on_devices_changed), view->devices_box, 0);
+}
+
 static void
 on_devices_activate(
 	GtkMenuButton *button,
@@ -911,9 +940,33 @@ on_devices_activate(
 		gtk_box_remove(GTK_BOX(view->devices_box), child);
 	if (view->call == NULL)
 		return;
+	follow_devices(view, lattice_call_get_microphones(view->call));
 	add_device_section(view, "Microphone", lattice_call_get_microphones(view->call));
 	if (lattice_call_get_intent(view->call) == LATTICE_CALL_INTENT_VIDEO)
+	{
+		follow_devices(view, lattice_call_get_cameras(view->call));
 		add_device_section(view, "Camera", lattice_call_get_cameras(view->call));
+	}
+}
+
+/* A device list filled (or changed): the menu again. */
+static void
+on_devices_changed(
+	GListModel *model,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	LatticeGtkCallView *view;
+
+	(void)model;
+	(void)position;
+	(void)removed;
+	(void)added;
+	view = g_object_get_data(G_OBJECT(user_data), "lattice-gtk-call-view");
+	if (view != NULL)
+		on_devices_activate(NULL, view);
 }
 
 static void
@@ -1606,6 +1659,9 @@ call_view_free(
 	if (view == NULL)
 		return;
 	view_bind(view, NULL);
+	/* a device list that fills later finds no view */
+	if (view->devices_box != NULL)
+		g_object_set_data(G_OBJECT(view->devices_box), "lattice-gtk-call-view", NULL);
 	g_ptr_array_unref(view->tiles);
 	g_free(view);
 	chat->call_view = NULL;

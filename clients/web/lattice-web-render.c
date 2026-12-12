@@ -898,10 +898,10 @@ message_body(
 
 	/* the content: the sanitizer's HTML, or the plain body escaped */
 	rich = lattice_timeline_item_get_rich_text(item);
-	if (rich != NULL && lattice_rich_text_get_html(rich) != NULL)
+	if (rich != NULL && lattice_rich_text_get_display_html(rich) != NULL)
 	{
 		HtmxDiv *content = htmx_div_new();
-		g_autofree gchar *html = inline_images(lattice_rich_text_get_html(rich), room_id,
+		g_autofree gchar *html = inline_images(lattice_rich_text_get_display_html(rich), room_id,
 		                                       lattice_timeline_item_get_event_id(item));
 
 		dress(content, lattice_timeline_item_get_big_emoji(item) ? "content big-emoji" : "content", NULL);

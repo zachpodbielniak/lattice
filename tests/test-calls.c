@@ -1025,18 +1025,19 @@ test_rtc_join_leave(void)
 	TH_WAIT_UNTIL(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" GROUP_ROOM
 	                                          "/send/org.matrix.msc4075.rtc.notification/") != NULL);
 
-	/* participants: us first, then Bob, named by identity's user (Bob is
-	 * no member of this room: the SFU's name is never used) */
+	/* participants: us first, then the one the SFU announces.  Bob has no
+	 * call membership in this room, so neither the SFU's identity nor its
+	 * name is believed: an unknown participant, the unverified shield */
 	TH_WAIT_UNTIL(two_participants(call));
 	g_assert_true(lattice_call_participant_get_is_local(nth_participant(call, 0)));
 	bob = nth_participant(call, 1);
-	g_assert_cmpstr(lattice_call_participant_get_user_id(bob), ==, TH_BOB);
-	g_assert_cmpstr(lattice_call_participant_get_device_id(bob), ==, BOB_DEVICE);
-	g_assert_cmpstr(lattice_call_participant_get_display_name(bob), ==, TH_BOB);
+	g_assert_cmpstr(lattice_call_participant_get_user_id(bob), ==, "");
+	g_assert_null(lattice_call_participant_get_device_id(bob));
+	g_assert_cmpstr(lattice_call_participant_get_display_name(bob), ==, "Unknown participant (not in the call)");
 	g_assert_true(lattice_call_participant_get_has_audio(bob));
 	g_assert_false(lattice_call_participant_get_audio_muted(bob));
 	g_assert_false(lattice_call_participant_get_encrypted(bob));
-	g_assert_cmpint(lattice_call_participant_get_trust(bob), ==, LATTICE_TRUST_LEVEL_NONE);
+	g_assert_cmpint(lattice_call_participant_get_trust(bob), ==, LATTICE_TRUST_LEVEL_UNVERIFIED);
 
 	/* SpeakersChanged { speakers: [{ sid: PA_bob, level: 0.9, active }] } */
 	{
@@ -1132,9 +1133,10 @@ test_rtc_screen_share(void)
 	g_assert_true(lattice_call_participant_get_has_audio(bob));
 	g_assert_true(lattice_call_get_presenter(call) == bob);
 	notice = lattice_call_dup_screen_share_notice(call);
-	g_assert_cmpstr(notice, ==, TH_BOB " is sharing their screen");
+	g_assert_cmpstr(notice, ==, "Unknown participant (not in the call) is sharing their screen");
 	line = lattice_call_dup_status_line(call);
-	g_assert_nonnull(strstr(line, TH_BOB " [sharing screen]"));
+	g_assert_nonnull(strstr(line, "Unknown participant (not in the call) ["));
+	g_assert_nonnull(strstr(line, "sharing screen \xc2\xb7 unverified]"));
 	/* his screen has no frames yet (media is off): nothing stale drawn */
 	g_assert_false(lattice_call_participant_get_has_screen_frame(bob));
 
@@ -1372,6 +1374,21 @@ test_rtc_unencrypted_refusal(void)
 	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
 
 	/* the confirmation was for that call only */
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+
+	/* a call that fails ends it as well: the next join asks again */
+	lattice_call_confirm_unencrypted(call);
+	g_free(f.jwt_answer);
+	f.jwt_answer = g_strdup("{\"nothing\":\"useful\"}");
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	(void)lattice_call_join_finish(call, result, &error);
+	g_clear_error(&error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(lattice_call_get_state(call) == LATTICE_CALL_STATE_FAILED);
 	g_assert_false(lattice_call_check_join(call, &error));
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
 	fixture_clear(&f);

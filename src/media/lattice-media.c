@@ -1045,6 +1045,7 @@ lattice_media_prepare_sync(
 	gchar *contents;
 	gsize length;
 	gboolean is_inline_type;
+	const gchar *magic;
 
 	g_return_val_if_fail(path != NULL, NULL);
 
@@ -1081,13 +1082,19 @@ lattice_media_prepare_sync(
 	upload->is_image = lattice_media_probe_image(upload->data, NULL, &upload->width, &upload->height, NULL);
 	is_inline_type = upload->is_image && g_strcmp0(upload->mimetype, "image/gif") != 0;
 
-	/* metadata first: a parse failure refuses the upload */
-	if (strip_metadata && is_inline_type)
+	/* metadata first: a parse failure refuses the upload.  Whatever the
+	 * bytes say they are decides, not whether the size probe could read
+	 * them: a JPEG, PNG or WebP the probe rejects (stray bytes between
+	 * segments, a panorama past 65535 px) still carries EXIF and GPS,
+	 * and goes out stripped or not at all (fail closed) */
+	magic = magic_image_type(g_bytes_get_data(upload->data, NULL), g_bytes_get_size(upload->data));
+	if (strip_metadata && (is_inline_type || (magic != NULL && g_strcmp0(magic, "image/gif") != 0)))
 	{
 		GBytes *clean;
 		gboolean changed;
 
-		clean = lattice_media_strip_metadata(upload->data, upload->mimetype, &changed, error);
+		clean = lattice_media_strip_metadata(upload->data, magic != NULL ? magic : upload->mimetype, &changed,
+		                                     error);
 		if (clean == NULL)
 			return NULL;
 		g_bytes_unref(upload->data);

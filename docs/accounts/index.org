@@ -64,7 +64,7 @@ The result, a =LatticeHomeserver=, carries the base URL and the login types of =
 
 ** After any sign-in
 
-1. If the user is already signed in here, the new device is logged out again and the sign-in fails with =LATTICE_ERROR_CONFLICT=. A listed account whose session expired is replaced by the new one in place.
+1. If the user is already signed in here, the new device is logged out again and the sign-in fails with =LATTICE_ERROR_CONFLICT=. A listed account whose session expired is replaced by the new one in place, but only when the sign-in went through the homeserver it is listed with: the user id is the server's answer, so a sign-in through another server that names a listed id fails with =LATTICE_ERROR_CONFLICT= ("listed with another homeserver") and the listed account keeps its store and secrets (=/account/takeover-refused=).
 2. The store key is read from the secret store, or (first sign-in) made with =matrix_secure_random()= (32 bytes) and stored.
 3. The account's SQLCipher store is opened, the =MatrixClient= made and the session (tokens included) saved in the secret store under the user id.
 4. The account joins the list, becomes active and =accounts.yaml= is written; the profile is fetched, the encrypted media cache enabled and the sync bridge built.

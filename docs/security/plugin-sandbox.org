@@ -32,6 +32,7 @@ Never reachable, whatever is granted: tokens, passwords, keys, the store or its 
 | instruction budget | JIT off, count hook; once over, the hook fires every instruction and the call fails even if the error was caught | =/plugin/lua/instruction-limit= (plain loop, loop inside =pcall=, loop in the chunk) |
 | memory limit | custom allocator over the whole state; a call that hit it fails even if caught | =/plugin/lua/memory-limit= (growing table, one 64 MiB string under =pcall=) |
 | no unwinding into lattice | every call under =lua_pcall= with a traceback handler; C functions free before raising | ASan/UBSan release gate |
+| no plugin code outside a protected, budgeted call | hook functions are looked up raw (=rawget= on the globals, so an =__index= on =_G= never runs from lattice), and the event payload is converted under =lua_cpcall=, so neither a plugin metamethod nor the memory limit can raise where nothing catches it (which would end the whole process); =newproxy= is removed, so a plugin cannot make a userdata whose =__gc= runs during a collection outside the budget | =/plugin/lua/global-index-hook=; =newproxy= in =/plugin/lua/sandbox-escapes= |
 
 ** suet (Tallow)
 

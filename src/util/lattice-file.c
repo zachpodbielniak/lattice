@@ -83,6 +83,68 @@ lattice_file_sha256(
 	return g_compute_checksum_for_data(G_CHECKSUM_SHA256, (const guchar *)data, len);
 }
 
+/* Runs lattice_file_sha256() on a worker thread. */
+static void
+sha256_in_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	(void)source;
+	(void)cancellable;
+	g_task_return_pointer(task, lattice_file_sha256(task_data), g_free);
+}
+
+/**
+ * lattice_file_sha256_async:
+ * @path: a file path
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async) (closure user_data): called on the caller's main
+ *   context when done
+ * @user_data: data for @callback
+ *
+ * Like lattice_file_sha256(), but reads and hashes the file on a worker
+ * thread, so a large file or slow storage never blocks the main loop.
+ * Finish with lattice_file_sha256_finish().
+ *
+ * |[<!-- language="C" -->
+ * lattice_file_sha256_async(path, NULL, on_hashed, self);
+ * ]|
+ */
+void
+lattice_file_sha256_async(
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_file_sha256_async);
+	g_task_set_task_data(task, g_strdup(path), g_free);
+	g_task_run_in_thread(task, sha256_in_thread);
+}
+
+/**
+ * lattice_file_sha256_finish:
+ * @result: the #GAsyncResult passed to the callback
+ * @error: return location for a #GError, or %NULL
+ *
+ * Returns: (transfer full) (nullable): the hex SHA-256 of the file's
+ *   contents, or %NULL if it could not be read (no error is set for an
+ *   unreadable file, as with lattice_file_sha256())
+ */
+gchar *
+lattice_file_sha256_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
 /**
  * lattice_path_expand:
  * @path: a path, possibly starting with `~/`

@@ -759,16 +759,35 @@ sync_from_call(
 		const gchar *user;
 		const gchar *device;
 		gboolean local;
+		gboolean member;
 		gboolean seen;
 		guint j;
 
 		local = matrix_rtc_participant_is_local(mp);
-		user = matrix_rtc_participant_get_user_id(mp);
-		device = matrix_rtc_participant_get_device_id(mp);
-		/* a participant whose identity names no Matrix user is shown by
-		 * identity; the SFU's name is never trusted */
-		p = participant_for(self, matrix_rtc_participant_get_identity(mp),
-		                    user != NULL ? user : matrix_rtc_participant_get_identity(mp), device, local);
+		member = local || matrix_rtc_participant_is_member(mp);
+		user = member ? matrix_rtc_participant_get_user_id(mp) : NULL;
+		device = member ? matrix_rtc_participant_get_device_id(mp) : NULL;
+		if (member)
+			p = participant_for(self, matrix_rtc_participant_get_identity(mp), user, device, local);
+		else
+		{
+			/*
+			 * Someone the SFU announces but no call membership of the room
+			 * names (a joining member not yet seen, or anyone the SFU
+			 * likes): never shown under a Matrix name or with a trust of
+			 * a real session.  Kept apart by key, so the tile is made
+			 * anew, with the real person, once the membership arrives.
+			 */
+			g_autofree gchar *key = g_strconcat("nonmember:", matrix_rtc_participant_get_identity(mp), NULL);
+
+			p = g_hash_table_lookup(self->by_identity, key);
+			if (p == NULL)
+			{
+				p = lattice_call_participant_new_internal(key, NULL, NULL, FALSE);
+				g_hash_table_insert(self->by_identity, g_strdup(key), p);
+			}
+			lattice_call_participant_set_profile_internal(p, "Unknown participant (not in the call)", NULL);
+		}
 		if (local)
 			lattice_call_participant_set_media_internal(p, TRUE, self->call->intent == LATTICE_CALL_INTENT_VIDEO,
 			                                            self->call->mic_muted, !self->call->camera_enabled,
@@ -785,6 +804,7 @@ sync_from_call(
 		                                                              !matrix_rtc_participant_is_screen_share_muted(mp));
 		lattice_call_participant_set_speaking_internal(p, matrix_rtc_participant_is_speaking(mp));
 		lattice_call_participant_set_trust_internal(p, local ? LATTICE_TRUST_LEVEL_NONE
+		                                                     : !member ? LATTICE_TRUST_LEVEL_UNVERIFIED
 		                                                     : device_trust(self, user, device, encrypted));
 		seen = FALSE;
 		for (j = 0; j < self->watched->len; j++)
@@ -1209,6 +1229,8 @@ on_left(
  * nothing cached.  The answer is remembered; a failure is reported to the
  * action that needed media, not logged per room.
  */
+static gint media_done = 0;   /* atomic: media_init() has finished once */
+
 static gboolean
 media_init(
 	GError **error
@@ -1224,11 +1246,101 @@ media_init(
 		if (!ok)
 			g_warning("calls: MatrixRTC is unavailable: %s", local_error->message);
 		g_once_init_leave(&inited, 1);
+		g_atomic_int_set(&media_done, 1);
 	}
 	if (!ok)
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
 		                    "Calls are unavailable: GStreamer could not be started");
 	return ok;
+}
+
+typedef struct
+{
+	LatticeCallIntent  intent;
+	gboolean           allow_unencrypted;
+	GTask             *task;
+} JoinArgs;
+
+typedef struct
+{
+	gchar *parent_window;
+	GTask *task;
+} ShareArgs;
+
+/*
+ * with_media:
+ *
+ * Runs @ready on the main loop once GStreamer is started.  The first time
+ * the start (a scan of the plugin registry, most of a second cold) runs
+ * on a worker thread, never on the main loop; later calls go straight on.
+ * The task holds @call, so it outlives the wait; the call's LatticeCallRtc
+ * may not (lattice_call_get_rtc_internal() says whether it is still there).
+ */
+typedef void (*MediaReady)(LatticeCall *call, gpointer data, const GError *error);
+
+typedef struct
+{
+	MediaReady ready;
+	gpointer   data;
+} MediaWait;
+
+static void join_media_ready(LatticeCall *call, gpointer data, const GError *init_error);
+static void share_media_ready(LatticeCall *call, gpointer data, const GError *init_error);
+
+static void
+media_init_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	GError *error = NULL;
+
+	(void)source;
+	(void)task_data;
+	(void)cancellable;
+	if (media_init(&error))
+		g_task_return_boolean(task, TRUE);
+	else
+		g_task_return_error(task, error);
+}
+
+static void
+on_media_inited(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	MediaWait *wait = user_data;
+	g_autoptr(GError) error = NULL;
+
+	(void)g_task_propagate_boolean(G_TASK(result), &error);
+	wait->ready(LATTICE_CALL(source), wait->data, error);
+	g_free(wait);
+}
+
+static void
+with_media(
+	LatticeCall *call,
+	MediaReady   ready,
+	gpointer     data
+){
+	g_autoptr(GTask) task = NULL;
+	MediaWait *wait;
+
+	if (g_atomic_int_get(&media_done))
+	{
+		g_autoptr(GError) error = NULL;
+
+		(void)media_init(&error);
+		ready(call, data, error);
+		return;
+	}
+	wait = g_new0(MediaWait, 1);
+	wait->ready = ready;
+	wait->data = data;
+	task = g_task_new(call, NULL, on_media_inited, wait);
+	g_task_run_in_thread(task, media_init_thread);
 }
 
 LatticeCallRtc *
@@ -1306,15 +1418,36 @@ lattice_call_rtc_join(
 	gboolean           allow_unencrypted,
 	GTask             *task
 ){
-	LatticeCall *call;
-	GError *init_error;
+	JoinArgs *args;
 
-	call = self->call;
-	init_error = NULL;
-	if (!media_init(&init_error))
+	args = g_new0(JoinArgs, 1);
+	args->intent = intent;
+	args->allow_unencrypted = allow_unencrypted;
+	args->task = task;
+	with_media(self->call, join_media_ready, args);
+}
+
+/* GStreamer is up (or failed): the join proper. */
+static void
+join_media_ready(
+	LatticeCall  *call,
+	gpointer      data,
+	const GError *init_error
+){
+	JoinArgs *args = data;
+	LatticeCallRtc *self = lattice_call_get_rtc_internal(call);
+	LatticeCallIntent intent = args->intent;
+	gboolean allow_unencrypted = args->allow_unencrypted;
+	GTask *task = args->task;
+
+	g_free(args);
+	if (init_error != NULL || self == NULL)
 	{
-		lattice_call_set_state_internal(call, LATTICE_CALL_STATE_FAILED, init_error->message);
-		g_task_return_error(task, init_error);
+		const gchar *why = init_error != NULL ? init_error->message : "The call was closed";
+
+		lattice_call_set_state_internal(call, LATTICE_CALL_STATE_FAILED, why);
+		g_task_return_new_error(task, LATTICE_ERROR, init_error != NULL ? LATTICE_ERROR_NOT_SUPPORTED
+		                                                                 : LATTICE_ERROR_FAILED, "%s", why);
 		g_object_unref(task);
 		return;
 	}
@@ -1485,13 +1618,35 @@ lattice_call_rtc_start_screen_share(
 	const gchar    *parent_window,
 	GTask          *task
 ){
+	ShareArgs *args;
+
+	args = g_new0(ShareArgs, 1);
+	args->parent_window = g_strdup(parent_window);
+	args->task = task;
+	with_media(self->call, share_media_ready, args);
+}
+
+/* GStreamer is up (or failed): the screen share proper. */
+static void
+share_media_ready(
+	LatticeCall  *call,
+	gpointer      data,
+	const GError *init_error
+){
+	ShareArgs *args = data;
+	LatticeCallRtc *self = lattice_call_get_rtc_internal(call);
+	g_autofree gchar *parent_window = args->parent_window;
+	GTask *task = args->task;
 	g_autoptr(GstElementFactory) pipewire = NULL;
 	GError *error;
 
+	g_free(args);
 	error = NULL;
-	if (!media_init(&error))
+	if (init_error != NULL || self == NULL)
 	{
-		g_task_return_error(task, error);
+		g_task_return_new_error(task, LATTICE_ERROR, init_error != NULL ? LATTICE_ERROR_NOT_SUPPORTED
+		                                                                 : LATTICE_ERROR_FAILED, "%s",
+		                        init_error != NULL ? init_error->message : "The call was closed");
 		g_object_unref(task);
 		return;
 	}
@@ -1577,27 +1732,103 @@ lattice_call_rtc_decline(
 	return TRUE;
 }
 
+typedef struct
+{
+	GListStore *microphones;  /* ref */
+	GListStore *cameras;      /* ref */
+	GList      *devices;      /* GstDevice refs, from the worker */
+} DeviceProbe;
+
+static void
+device_probe_free(
+	gpointer data
+){
+	DeviceProbe *probe = data;
+
+	g_object_unref(probe->microphones);
+	g_object_unref(probe->cameras);
+	g_list_free_full(probe->devices, gst_object_unref);
+	g_free(probe);
+}
+
+/* The worker: starts GStreamer if needed and probes the devices. */
+static void
+probe_devices_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	DeviceProbe *probe = task_data;
+	g_autoptr(GstDeviceMonitor) monitor = NULL;
+
+	(void)source;
+	(void)cancellable;
+	if (media_init(NULL))
+	{
+		monitor = gst_device_monitor_new();
+		gst_device_monitor_add_filter(monitor, "Audio/Source", NULL);
+		gst_device_monitor_add_filter(monitor, "Video/Source", NULL);
+		/* lists (probes) the devices; none is opened */
+		probe->devices = gst_device_monitor_get_devices(monitor);
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+static void fill_devices(LatticeCallRtc *self, GList *devices, GListStore *microphones, GListStore *cameras);
+
+/* Back on the main loop: the stores fill (and their views follow). */
+static void
+on_devices_probed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	DeviceProbe *probe = g_task_get_task_data(G_TASK(result));
+	LatticeCallRtc *self = lattice_call_get_rtc_internal(LATTICE_CALL(source));
+
+	(void)user_data;
+	if (self != NULL)
+		fill_devices(self, probe->devices, probe->microphones, probe->cameras);
+}
+
+/*
+ * lattice_call_rtc_list_devices:
+ *
+ * Fills @microphones and @cameras once the probe (on a worker thread:
+ * starting GStreamer and asking PipeWire, Pulse and V4L2 can take a
+ * while) has answered; they start empty.
+ */
 void
 lattice_call_rtc_list_devices(
 	LatticeCallRtc *self,
 	GListStore     *microphones,
 	GListStore     *cameras
 ){
-	g_autoptr(GstDeviceMonitor) monitor = NULL;
+	g_autoptr(GTask) task = NULL;
+	DeviceProbe *probe;
+
+	probe = g_new0(DeviceProbe, 1);
+	probe->microphones = g_object_ref(microphones);
+	probe->cameras = g_object_ref(cameras);
+	task = g_task_new(self->call, NULL, on_devices_probed, NULL);
+	g_task_set_task_data(task, probe, device_probe_free);
+	g_task_run_in_thread(task, probe_devices_thread);
+}
+
+static void
+fill_devices(
+	LatticeCallRtc *self,
+	GList          *devices,
+	GListStore     *microphones,
+	GListStore     *cameras
+){
 	g_autofree gchar *want_audio = NULL;
 	g_autofree gchar *want_video = NULL;
-	GList *devices;
 	GList *l;
 
-	if (!media_init(NULL))
-		return;   /* no GStreamer: no devices to offer */
 	want_audio = lattice_config_get_string(self->call->config, "calls.audio_device");
 	want_video = lattice_config_get_string(self->call->config, "calls.video_device");
-	monitor = gst_device_monitor_new();
-	gst_device_monitor_add_filter(monitor, "Audio/Source", NULL);
-	gst_device_monitor_add_filter(monitor, "Video/Source", NULL);
-	/* lists (probes) the devices; none is opened */
-	devices = gst_device_monitor_get_devices(monitor);
 	for (l = devices; l != NULL; l = l->next)
 	{
 		GstDevice *device = l->data;
@@ -1618,7 +1849,6 @@ lattice_call_rtc_list_devices(
 		}
 		g_list_store_append(camera ? cameras : microphones, entry);
 	}
-	g_list_free_full(devices, gst_object_unref);
 }
 
 gboolean

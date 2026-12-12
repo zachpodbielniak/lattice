@@ -298,6 +298,7 @@ Final =GObject=. =LATTICE_DEFAULT_BACKEND= is ="gtk4"=.
 |----------+-------|
 | =lattice_file_write_atomic(path, contents, length, mode, error)= | temp file beside =path=, fsync (=G_FILE_SET_CONTENTS_CONSISTENT= and =G_FILE_SET_CONTENTS_DURABLE=), rename; missing parent directories created =0700=; =LATTICE_ERROR_IO= |
 | =lattice_file_sha256(path)= | transfer full, nullable: hex SHA-256 of the contents |
+| =lattice_file_sha256_async(path, cancellable, cb, data)= / =_finish()= | the same, read and hashed on a worker thread; for any caller on the main loop |
 | =lattice_path_expand(path)= | expands a leading =~= or =~/= only; no =~user=, no environment variables |
 | =lattice_path_resolve_inside(base_dir, relative, error)= | transfer full, nullable: =relative= resolved (symlinks included) and checked to lie strictly inside =base_dir=; absolute paths, =~=, =..= and =.= refused (=LATTICE_ERROR_DENIED=), missing files =LATTICE_ERROR_IO= |
 
@@ -480,6 +481,7 @@ Details: [[file:../rendering/index.org][rendering]]. =LatticeTextStyle= flags (=
 |----------+-------|
 | =lattice_rich_text_new_from_plain(text, length, monospace_family)= | transfer full; a plain =body=: UTF-8 repaired, controls and bidi overrides dropped, =http(s)= links |
 | =lattice_rich_text_get_text= / =_get_html= / =_get_markup= | transfer none; plain text, sanitized HTML, balanced Pango markup |
+| =lattice_rich_text_get_display_html= | transfer none; the sanitized HTML with the anti-phishing link targets, to show (never to send on) |
 | =lattice_rich_text_get_spans(self)= | transfer none, a =GListModel= of =LatticeTextSpan= in text order |
 | =lattice_rich_text_get_truncated(self)= | a size cap was hit |
 | =lattice_rich_text_get_n_blocks(self)= | quote blocks: 0 for a text with no quote |

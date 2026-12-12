@@ -43,6 +43,9 @@
 #define VERIFIER_HASH_LEN   (64)
 #define SECRET_ACCOUNT      "lattice"
 #define SECRET_NAME         "lattice.app-lock"
+/* the wrong-try count and its wait, kept beside the verifier so a restart
+ * does not reset them: "failures:retry_after" (wall clock, microseconds) */
+#define ATTEMPTS_NAME       "lattice.app-lock-attempts"
 #define FREE_ATTEMPTS       (3)
 #define MAX_BACKOFF_S       (300)
 /* the idle check runs at least this often (seconds) */
@@ -62,10 +65,16 @@ struct _LatticeAppLock
 	gboolean               secret_known;
 	gboolean               has_secret;
 	gboolean               looking_up;
+	/* the lock was closed at start-up until the lookup says whether a
+	 * secret is stored (none: nothing to open it with, so it opens) */
+	gboolean               start_pending;
+	guint                  start_id;        /* the first lookup, once the app is set up */
 	/* unlock attempts */
 	gboolean               unlocking;
 	guint                  failures;
 	gint64                 retry_after;     /* monotonic, microseconds */
+	gboolean               attempts_known;  /* the stored count has been read */
+	gboolean               attempts_reading;
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAppLock, lattice_app_lock, G_TYPE_OBJECT)
@@ -106,6 +115,9 @@ lattice_app_lock_method_get_type(void)
 
 static void schedule_check(LatticeAppLock *self);
 static void lookup_secret(LatticeAppLock *self);
+static void read_attempts(LatticeAppLock *self);
+static void apply_attempts(LatticeAppLock *self, GBytes *value);
+static void set_locked(LatticeAppLock *self, gboolean locked);
 
 /* ── verifiers ───────────────────────────────────────────────────────── */
 
@@ -364,6 +376,11 @@ lattice_app_lock_dispose(
 		g_source_remove(self->timer_id);
 		self->timer_id = 0;
 	}
+	if (self->start_id != 0)
+	{
+		g_source_remove(self->start_id);
+		self->start_id = 0;
+	}
 	if (self->config != NULL && self->config_id != 0)
 		g_signal_handler_disconnect(self->config, self->config_id);
 	self->config_id = 0;
@@ -441,6 +458,19 @@ lattice_app_lock_init(
 	self->last_activity = g_get_monotonic_time();
 }
 
+/* The first lookups of a lock closed at start-up. */
+static gboolean
+on_start_lookup(
+	gpointer user_data
+){
+	LatticeAppLock *self = LATTICE_APP_LOCK(user_data);
+
+	self->start_id = 0;
+	lookup_secret(self);
+	read_attempts(self);
+	return G_SOURCE_REMOVE;
+}
+
 /*
  * lattice_app_lock_new_internal:
  *
@@ -460,6 +490,22 @@ lattice_app_lock_new_internal(
 	self->accounts = accounts;
 	if (self->config != NULL)
 		self->config_id = g_signal_connect(self->config, "changed", G_CALLBACK(on_config_changed), self);
+	/*
+	 * With a stored PIN the app starts locked: otherwise closing and
+	 * starting lattice again would open a locked window without the PIN.
+	 * The passphrase backend needs no help (the start-up passphrase is
+	 * the gate).  The lookup decides: no stored secret opens it again.
+	 */
+	if (config_enabled(self) && !uses_passphrase(self))
+	{
+		self->start_pending = TRUE;
+		self->locked = TRUE;
+		if (self->accounts != NULL)
+			lattice_account_manager_set_content_locked_internal(self->accounts, TRUE);
+		/* on the first idle: the frontend (or a test) chooses its
+		 * secret store right after making the app */
+		self->start_id = g_idle_add(on_start_lookup, self);
+	}
 	schedule_check(self);
 	return self;
 }
@@ -488,7 +534,135 @@ on_secret_looked_up(
 	}
 	if (had != self->has_secret)
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_METHOD]);
+	/* closed at start-up, and there is no secret to open it with: open
+	 * (a failed lookup keeps it closed; unlocking looks again) */
+	if (self->start_pending && self->secret_known)
+	{
+		self->start_pending = FALSE;
+		if (!self->has_secret && !uses_passphrase(self))
+			set_locked(self, FALSE);
+	}
 	g_object_unref(self);
+}
+
+/* ── the stored wrong-try count ──────────────────────────────────────── */
+
+/* The kept "failures:retry_after" merged into this run's count. */
+static void
+apply_attempts(
+	LatticeAppLock *self,
+	GBytes         *value
+){
+	g_autofree gchar *text = NULL;
+	g_auto(GStrv) parts = NULL;
+
+	self->attempts_known = TRUE;
+	if (value == NULL || g_bytes_get_size(value) == 0 || g_bytes_get_size(value) >= 64)
+		return;
+	text = g_strndup(g_bytes_get_data(value, NULL), g_bytes_get_size(value));
+	parts = g_strsplit(text, ":", 3);
+	if (g_strv_length(parts) == 2 && g_ascii_isdigit(parts[0][0]) && g_ascii_isdigit(parts[1][0]))
+	{
+		guint64 failures = g_ascii_strtoull(parts[0], NULL, 10);
+		gint64 until = (gint64)g_ascii_strtoull(parts[1], NULL, 10);
+		gint64 left = until - g_get_real_time();
+
+		/* the larger of what this run counted and what was kept */
+		self->failures = MAX(self->failures, (guint)MIN(failures, 1000u));
+		if (left > 0)
+			self->retry_after = MAX(self->retry_after, g_get_monotonic_time() +
+			                                           MIN(left, (gint64)MAX_BACKOFF_S * G_USEC_PER_SEC));
+	}
+}
+
+static void
+on_attempts_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeAppLock *self;
+	g_autoptr(GBytes) value = NULL;
+	g_autoptr(GError) error = NULL;
+
+	self = LATTICE_APP_LOCK(user_data);
+	value = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	self->attempts_reading = FALSE;
+	if (error != NULL)
+	{
+		/* the store failed: unlocking tries the read again first */
+		g_object_unref(self);
+		return;
+	}
+	apply_attempts(self, value);
+	g_object_unref(self);
+}
+
+/* Reads the kept wrong-try count once the secret store is open. */
+static void
+read_attempts(
+	LatticeAppLock *self
+){
+	MatrixSecretStore *store;
+
+	if (self->attempts_known || self->attempts_reading || self->accounts == NULL)
+		return;
+	store = lattice_account_manager_open_secret_store_internal(self->accounts);
+	if (store == NULL)
+		return;
+	self->attempts_reading = TRUE;
+	matrix_secret_store_lookup_async(store, SECRET_ACCOUNT, ATTEMPTS_NAME, NULL, on_attempts_read,
+	                                 g_object_ref(self));
+}
+
+static void
+on_attempts_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_secret_store_store_finish(MATRIX_SECRET_STORE(source), result, &error))
+		g_warning("Could not keep the app-lock wrong-try count: %s", error->message);
+}
+
+static void
+on_attempts_cleared(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	(void)user_data;
+	if (!matrix_secret_store_clear_finish(MATRIX_SECRET_STORE(source), result, &error))
+		g_debug("Could not clear the app-lock wrong-try count: %s", error->message);
+}
+
+/* Keeps the current count (or clears it at zero) in the secret store. */
+static void
+write_attempts(
+	LatticeAppLock *self
+){
+	MatrixSecretStore *store;
+	g_autofree gchar *text = NULL;
+	g_autoptr(GBytes) value = NULL;
+	gint64 left;
+
+	store = (self->accounts != NULL) ? lattice_account_manager_get_secret_store_internal(self->accounts) : NULL;
+	if (store == NULL)
+		return;
+	if (self->failures == 0)
+	{
+		matrix_secret_store_clear_async(store, SECRET_ACCOUNT, ATTEMPTS_NAME, NULL, on_attempts_cleared, NULL);
+		return;
+	}
+	left = MAX(self->retry_after - g_get_monotonic_time(), 0);
+	text = g_strdup_printf("%u:%" G_GINT64_FORMAT, self->failures, g_get_real_time() + left);
+	value = g_bytes_new(text, strlen(text));
+	matrix_secret_store_store_async(store, SECRET_ACCOUNT, ATTEMPTS_NAME, value, NULL, on_attempts_written, NULL);
 }
 
 /* Starts a lookup of the stored verifier once the secret store is open. */
@@ -500,7 +674,9 @@ lookup_secret(
 
 	if (self->looking_up || self->accounts == NULL)
 		return;
-	store = lattice_account_manager_get_secret_store_internal(self->accounts);
+	/* opened if need be (the keyring needs nothing from the user): a
+	 * lock closed at start-up must find its secret */
+	store = lattice_account_manager_open_secret_store_internal(self->accounts);
 	if (store == NULL)
 		return;
 	self->looking_up = TRUE;
@@ -707,11 +883,17 @@ on_unlock_checked(
 		wait = (self->failures < FREE_ATTEMPTS) ? 0 : MIN(1u << MIN(self->failures - FREE_ATTEMPTS, 9u),
 		                                                 (guint)MAX_BACKOFF_S);
 		self->retry_after = g_get_monotonic_time() + (gint64)wait * G_USEC_PER_SEC;
+		write_attempts(self);
 		g_task_return_new_error(outer, LATTICE_ERROR, LATTICE_ERROR_DENIED, "wrong PIN or passphrase");
 		return;
 	}
-	self->failures = 0;
-	self->retry_after = 0;
+	if (self->failures > 0)
+	{
+		self->failures = 0;
+		self->retry_after = 0;
+		write_attempts(self);
+	}
+	self->start_pending = FALSE;
 	set_locked(self, FALSE);
 	g_task_return_boolean(outer, TRUE);
 }
@@ -782,6 +964,47 @@ on_unlock_lookup(
 	start_check(task, p->secret, verifier);
 }
 
+/*
+ * on_unlock_attempts:
+ *
+ * The kept wrong-try count arrived (the first unlock of a run): its wait
+ * applies to this try too, then the verifier is looked up.
+ */
+static void
+on_unlock_attempts(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);
+	LatticeAppLock *self = g_task_get_source_object(task);
+	g_autoptr(GBytes) value = NULL;
+	g_autoptr(GError) error = NULL;
+	gint64 now;
+
+	value = matrix_secret_store_lookup_finish(MATRIX_SECRET_STORE(source), result, &error);
+	if (error != NULL)
+	{
+		self->unlocking = FALSE;
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+		                        "the secret store could not be read: %s", error->message);
+		g_object_unref(task);
+		return;
+	}
+	apply_attempts(self, value);
+	now = g_get_monotonic_time();
+	if (now < self->retry_after)
+	{
+		self->unlocking = FALSE;
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "too many wrong tries: wait %d s",
+		                        (gint)((self->retry_after - now) / G_USEC_PER_SEC + 1));
+		g_object_unref(task);
+		return;
+	}
+	matrix_secret_store_lookup_async(MATRIX_SECRET_STORE(source), SECRET_ACCOUNT, SECRET_NAME,
+	                                 g_task_get_cancellable(task), on_unlock_lookup, task);
+}
+
 /**
  * lattice_app_lock_unlock_async:
  * @self: a #LatticeAppLock
@@ -838,7 +1061,7 @@ lattice_app_lock_unlock_async(
 		start_check(task, secret, lattice_account_manager_get_passphrase_verifier_internal(self->accounts));
 		return;
 	}
-	store = (self->accounts != NULL) ? lattice_account_manager_get_secret_store_internal(self->accounts) : NULL;
+	store = (self->accounts != NULL) ? lattice_account_manager_open_secret_store_internal(self->accounts) : NULL;
 	if (store == NULL)
 	{
 		self->unlocking = FALSE;
@@ -849,6 +1072,14 @@ lattice_app_lock_unlock_async(
 	p = g_new0(PendingUnlock, 1);
 	p->secret = g_strdup(secret);
 	g_task_set_task_data(task, p, pending_unlock_free);
+	/* the kept wrong-try count first: no guess is checked before the
+	 * wait a previous run imposed is known */
+	if (!self->attempts_known)
+	{
+		matrix_secret_store_lookup_async(store, SECRET_ACCOUNT, ATTEMPTS_NAME, cancellable, on_unlock_attempts,
+		                                 task);
+		return;
+	}
 	matrix_secret_store_lookup_async(store, SECRET_ACCOUNT, SECRET_NAME, cancellable, on_unlock_lookup, task);
 }
 

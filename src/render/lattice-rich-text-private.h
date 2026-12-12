@@ -116,6 +116,12 @@ lattice_rich_builder_peek_text(
 	LatticeRichBuilder *builder
 );
 
+void
+lattice_rich_text_set_display_html_internal(
+	LatticeRichText *self,
+	gchar           *display
+);
+
 /* Consumes the builder. */
 LatticeRichText *
 lattice_rich_builder_finish(

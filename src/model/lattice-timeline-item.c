@@ -871,11 +871,28 @@ lattice_timeline_item_apply_edit(
 ){
 	if (self->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
 		return FALSE;
+	/* an encrypted message is only edited by an encrypted edit: the
+	 * sender of a plaintext event cannot be authenticated, so a server
+	 * could otherwise put words in a verified message */
+	if (self->encrypted && !edit->encrypted)
+		return FALSE;
 	if (self->edited && edit->timestamp_ms < self->edit_ts)
 		return FALSE;
 	render_content(self, edit->body, edit->formatted_body, monospace_family);
 	self->edited = TRUE;
 	self->edit_ts = edit->timestamp_ms;
+	/* the badge shows the weaker trust: what is on screen now came from
+	 * the edit's device, so a verified original keeps "verified" only
+	 * when the edit is verified too */
+	if (self->encrypted && self->verification == LATTICE_VERIFICATION_VERIFIED &&
+	    edit->verification != LATTICE_VERIFICATION_VERIFIED)
+	{
+		self->verification = edit->verification;
+		set_string(&self->verification_detail, edit->verification_detail != NULL
+		                                       ? edit->verification_detail : "The edit came from a session that is not verified");
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_VERIFICATION]);
+		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_VERIFICATION_DETAIL]);
+	}
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_BODY]);
 	g_object_notify_by_pspec(G_OBJECT(self), props[PROP_EDITED]);
 	return TRUE;

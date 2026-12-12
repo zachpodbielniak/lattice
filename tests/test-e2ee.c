@@ -1374,6 +1374,58 @@ test_send_later_gate(void)
 	e2_server_free(server);
 }
 
+/*
+ * test_send_later_gate_closed:
+ *
+ * A scheduled message whose room has no composer open when it goes out
+ * passes the same gate: scheduled while the warning was off, sent ("send
+ * now") with it on and Bob's session unverified, it fails with the
+ * question instead of going out.
+ */
+static void
+test_send_later_gate_closed(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(LatticeScheduledMessage) message = NULL;
+	g_autoptr(GError) error = NULL;
+	GListModel *list;
+	Party *alice;
+	Party *bob;
+	guint sends;
+	gint64 later = g_get_real_time() / 1000 + 2 * 3600 * 1000;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", FALSE, &error));
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	controller = party_controller(alice, E2_ROOM);
+	list = lattice_account_get_scheduled_messages(alice->account);
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "held back", later, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(list) == 1);
+	g_clear_object(&controller);
+
+	g_assert_true(lattice_config_set_boolean(config, "security.warn_unverified_devices", TRUE, &error));
+	message = g_list_model_get_item(list, 0);
+	sends = th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/");
+	(void)lattice_account_send_scheduled_now(alice->account, lattice_scheduled_message_get_id(message), &error);
+	g_clear_error(&error);
+	TH_WAIT_UNTIL(lattice_scheduled_message_get_state(message) == LATTICE_SCHEDULED_STATE_FAILED);
+	th_spin(50);
+	g_assert_cmpuint(th_count_prefix(server->th, "PUT", "/_matrix/client/v3/rooms/"), ==, sends);
+
+	party_free(bob);
+	party_free(alice);
+	e2_server_free(server);
+}
+
 /* ── send later across a restart ─────────────────────────────────────── */
 
 /*
@@ -2404,6 +2456,7 @@ main(
 	g_test_add_func("/e2ee/recovery", test_recovery);
 	g_test_add_func("/e2ee/send-later-restart", test_send_later_restart);
 	g_test_add_func("/e2ee/send-later-gate", test_send_later_gate);
+	g_test_add_func("/e2ee/send-later-gate-closed", test_send_later_gate_closed);
 	g_test_add_func("/e2ee/send-later-quit", test_send_later_quit);
 	g_test_add_func("/e2ee/history-before-session", test_history_before_session);
 	g_test_add_func("/e2ee/restore-progress", test_restore_progress);

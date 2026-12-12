@@ -63,7 +63,7 @@ Every waiting message of the account, earliest first, as "tomorrow 09:00 · on t
 
 * When the time comes
 
-A message kept by lattice goes through the room's normal send path: its echo appears, it is encrypted for an encrypted room, and if someone in the room has a new unverified session it is not sent and shows as failed with the reason, as Send would ask first. A room you left fails it ("you are no longer in that room"). The timer wakes at least once a minute, so a computer that slept still sends on time when it wakes.
+A message kept by lattice goes through the room's normal send path: its echo appears, it is encrypted for an encrypted room, and if someone in the room has a new unverified session it is not sent and shows as failed with the reason, as Send would ask first. That holds whether or not the room is open when the time comes: with no composer for it the bridge runs the same check itself (=/e2ee/send-later-gate-closed=). A room you left fails it ("you are no longer in that room"). The timer wakes at least once a minute, so a computer that slept still sends on time when it wakes.
 
 A message on the server arrives through sync like any other when the server sends it.
 

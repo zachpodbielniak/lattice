@@ -408,6 +408,7 @@ struct _LatticeRichText
 
 	gchar      *text;
 	gchar      *html;
+	gchar      *display_html;  /* html with the link-target notes, or NULL: the same */
 	gchar      *markup;
 	gchar      *object_markup;  /* custom emoji as U+FFFC, or NULL without any */
 	GListStore *spans;
@@ -439,6 +440,7 @@ lattice_rich_text_finalize(
 	self = LATTICE_RICH_TEXT(object);
 	g_free(self->text);
 	g_free(self->html);
+	g_free(self->display_html);
 	g_free(self->markup);
 	g_free(self->object_markup);
 	g_clear_object(&self->spans);
@@ -552,6 +554,40 @@ lattice_rich_text_get_html(
 ){
 	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
 	return self->html;
+}
+
+/**
+ * lattice_rich_text_get_display_html:
+ * @self: a #LatticeRichText
+ *
+ * The sanitized HTML for showing: lattice_rich_text_get_html() with the
+ * anti-phishing note after every link whose text is not its target
+ * ("https://paypal.com (https://evil.example/login)"), as plain text
+ * after the closed link.  Draw this; reuse lattice_rich_text_get_html()
+ * (a forward, a copy, an edit) so the note is never sent on.
+ *
+ * |[<!-- language="C" -->
+ * gtk_label_set_text(label, lattice_rich_text_get_display_html(rich));
+ * ]|
+ *
+ * Returns: (transfer none): the HTML to display
+ */
+const gchar *
+lattice_rich_text_get_display_html(
+	LatticeRichText *self
+){
+	g_return_val_if_fail(LATTICE_IS_RICH_TEXT(self), NULL);
+	return self->display_html != NULL ? self->display_html : self->html;
+}
+
+/* The sanitizer's display HTML (takes @display; NULL: the same as html). */
+void
+lattice_rich_text_set_display_html_internal(
+	LatticeRichText *self,
+	gchar           *display
+){
+	g_free(self->display_html);
+	self->display_html = display;
 }
 
 /**

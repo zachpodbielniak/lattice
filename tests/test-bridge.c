@@ -759,6 +759,43 @@ write_leaky_png(void)
 	return path;
 }
 
+/*
+ * A PNG the size probe refuses (wider than 65535 pixels: a panorama) still
+ * carries its text and EXIF chunks: it is stripped all the same (or not
+ * sent at all), never uploaded with them.
+ */
+static void
+test_attachment_stripped_unprobed(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+	g_autofree gchar *png = NULL;
+	gsize png_len;
+	const gchar *data;
+	gsize len;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = write_leaky_png();
+	/* IHDR width 70000 (0x00011170) */
+	g_assert_true(g_file_get_contents(path, &png, &png_len, NULL));
+	png[16] = 0x00;
+	png[17] = 0x01;
+	png[18] = 0x11;
+	png[19] = 0x70;
+	g_assert_true(g_file_set_contents(path, png, (gssize)png_len, NULL));
+	g_assert_true(lattice_chat_controller_send_attachment(controller, path, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(f.th->uploads == 1);
+	data = g_bytes_get_data(f.th->last_upload, &len);
+	g_assert_null(memmem(data, len, "GPS52", 5));
+	g_assert_null(memmem(data, len, "SERIAL99", 8));
+	g_assert_nonnull(memmem(data, len, "PIXELS", 6));
+	fixture_clear(&f);
+}
+
 static void
 test_attachment_stripped(void)
 {
@@ -2306,6 +2343,7 @@ main(
 	g_test_add_func("/bridge/failed-send", test_failed_send);
 	g_test_add_func("/bridge/encrypted-refused", test_encrypted_refused);
 	g_test_add_func("/bridge/attachment-stripped", test_attachment_stripped);
+	g_test_add_func("/bridge/attachment-stripped-unprobed", test_attachment_stripped_unprobed);
 	g_test_add_func("/bridge/caption-received", test_caption_received);
 	g_test_add_func("/bridge/room-groups", test_room_groups);
 	g_test_add_func("/bridge/voice-message", test_voice_message);

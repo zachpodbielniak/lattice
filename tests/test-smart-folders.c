@@ -177,11 +177,18 @@ test_invalid_query(void)
 		"messages | frobnicate",
 		"data {a: 1}",
 		"\xff\xfe",
+		/* a pipeline of its own names any source, the server's too */
+		"messages | append (server_messages | filter contains(body, \"marker\"))",
+		"messages |append(messages)",
+		"messages | LOOKUP (rooms) on room_id",
+		"messages | diff (messages)",
 	};
 	static const gchar *const good[] = {
 		"messages",
 		"  attachments| filter kind == \"image\"",
 		"messages | filter sender == \"@bob:lattice.demo\" | sort ts DESC | limit 50",
+		/* the words inside a string are not commands */
+		"messages | filter contains(body, \"| append (x)\")",
 	};
 	guint i;
 
@@ -204,6 +211,37 @@ test_invalid_query(void)
 		g_assert_no_error(error);
 	}
 	g_assert_cmpuint(g_list_model_get_n_items(lattice_smart_folders_get_folders(folders)), ==, 0);
+}
+
+static void
+store_run(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+/* A saved query's run (dashboards, folders, watches) never asks the server. */
+static void
+test_no_server_search(void)
+{
+	g_autoptr(LatticeApp) app = demo_app();
+	LatticeQueryEngine *engine = lattice_app_get_query_engine(app);
+	const gchar *query = "server_messages | filter contains(body, \"marker\")";
+	GAsyncResult *result = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeQueryResult) rows = NULL;
+
+	lattice_query_engine_run_in_room_async(engine, query, NULL, NULL, store_run, &result);
+	while (result == NULL)
+		g_main_context_iteration(NULL, TRUE);
+	rows = lattice_query_engine_run_in_room_finish(engine, result, &error);
+	g_object_unref(result);
+	g_assert_null(rows);
+	g_assert_nonnull(error);
+	g_assert_nonnull(strstr(error->message, "saved query"));
 }
 
 static void
@@ -792,6 +830,7 @@ main(
 	g_test_add_func("/smart-folders/limits", test_limits);
 	g_test_add_func("/smart-folders/invalid-query", test_invalid_query);
 	g_test_add_func("/smart-folders/untrusted", test_untrusted);
+	g_test_add_func("/smart-folders/no-server-search", test_no_server_search);
 	g_test_add_func("/smart-folders/room-list-section", test_room_list_section);
 	g_test_add_func("/smart-folders/demo-rows", test_demo_rows);
 	g_test_add_func("/smart-folders/account-watch", test_account_watch);

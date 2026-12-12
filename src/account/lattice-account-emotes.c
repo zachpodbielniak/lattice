@@ -578,6 +578,7 @@ typedef struct
 	gchar              *state_key;
 	guint               next;       /* the next sticker to add */
 	gchar              *sha;        /* the image being uploaded */
+	gboolean            hashed;     /* sha is computed for sticker @next */
 	LatticeMediaUpload *upload;
 	gboolean            strip;
 } PublishData;
@@ -598,6 +599,28 @@ publish_data_free(
 }
 
 static void publish_next(GTask *task);
+
+/* The current image's hash is known: back into the loop. */
+static void
+on_image_hashed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = G_TASK(user_data);   /* the chain's one reference */
+	PublishData *p = g_task_get_task_data(task);
+
+	(void)source;
+	g_free(p->sha);
+	p->sha = lattice_file_sha256_finish(result, NULL);
+	p->hashed = TRUE;
+	if (g_task_return_error_if_cancelled(task))
+	{
+		g_object_unref(task);
+		return;
+	}
+	publish_next(task);
+}
 
 /* The image's ImageInfo for the pack content. */
 static JsonObject *
@@ -773,7 +796,15 @@ publish_next(
 			p->next++;
 			continue;
 		}
-		p->sha = lattice_file_sha256(lattice_sticker_get_path(sticker));
+		/* the hash names an earlier upload of the same file; it is read
+		 * on a worker thread, and the loop comes back here with it */
+		if (!p->hashed)
+		{
+			lattice_file_sha256_async(lattice_sticker_get_path(sticker), g_task_get_cancellable(task),
+			                          on_image_hashed, task);
+			return;
+		}
+		p->hashed = FALSE;
 		bridge = lattice_account_get_bridge_internal(p->account);
 		known = (bridge != NULL && p->sha != NULL) ? lattice_matrix_bridge_lookup_upload(bridge, p->sha) : NULL;
 		if (known != NULL)

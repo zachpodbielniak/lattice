@@ -57,6 +57,7 @@
 #include "bridge/lattice-bridge-games-private.h"
 #include "bridge/lattice-bridge-scheduled-private.h"
 #include "model/lattice-chat-actions-private.h"
+#include "util/lattice-io.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
 #include "security/lattice-security-private.h"
@@ -140,7 +141,9 @@ struct _LatticeMatrixBridge
 	gchar                *own_status;      /* the status we set (/status), re-sent with presence */
 	LatticeSecurityCenter *security;       /* ref */
 	GHashTable           *trust_cache;     /* user id -> LatticeTrustLevel + 1 */
-	GHashTable           *accepted;        /* "user|device|ed25519" sessions "send anyway" took, or NULL until read */
+	GHashTable           *accepted;        /* "user|device|ed25519" sessions "send anyway" took, or NULL until first used */
+	gboolean              accepted_loaded; /* the stored set has been read (or there is no store) */
+	gboolean              accepted_dirty;  /* accepted before the read finished: write after merging */
 	gulong                devices_id;
 	gulong                identity_id;
 	gulong                lookup_id;
@@ -1714,10 +1717,12 @@ unverified_sessions(
  * accepted_sessions:
  *
  * The sessions the user accepted with "send anyway", "user|device|ed25519"
- * strings, read once from the account's store (encrypted at rest, beside
- * the rest of the account's state).  A file of our own would let anyone
- * who can write to it silence the warning; the store is the account's.
- * Without a store (a test client), memory only.
+ * strings, kept in the account's store (encrypted at rest, beside the rest
+ * of the account's state).  A file of our own would let anyone who can
+ * write to it silence the warning; the store is the account's.  The set is
+ * read on lattice's I/O thread when the bridge starts (load_accepted());
+ * until then it holds only what was accepted this run, so the gate asks
+ * rather than stays quiet.  Without a store (a test client), memory only.
  *
  * Returns: (transfer none): the set
  */
@@ -1725,39 +1730,162 @@ static GHashTable *
 accepted_sessions(
 	LatticeMatrixBridge *self
 ){
-	MatrixStore *store;
-	g_autofree gchar *json = NULL;
-	g_autoptr(JsonNode) root = NULL;
-	g_autoptr(GError) error = NULL;
-	guint i;
+	if (self->accepted == NULL)
+		self->accepted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+	return self->accepted;
+}
 
-	if (self->accepted != NULL)
-		return self->accepted;
-	self->accepted = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+/* One read or write of the accepted set on the I/O thread. */
+typedef struct
+{
+	MatrixStore *store;
+	gchar       *json;   /* to write; NULL to read */
+} AcceptedJob;
+
+static void
+accepted_job_free(
+	gpointer data
+){
+	AcceptedJob *job = data;
+
+	g_clear_object(&job->store);
+	g_free(job->json);
+	g_free(job);
+}
+
+/* Runs on lattice's I/O thread with its own store handle. */
+static void
+accepted_in_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      task_data,
+	GCancellable *cancellable
+){
+	AcceptedJob *job = task_data;
+	g_autoptr(MatrixStore) handle = NULL;
+	g_autoptr(GError) error = NULL;
+	gchar *json;
+
+	(void)source;
+	(void)cancellable;
+	handle = matrix_store_open_thread_handle(job->store, &error);
+	if (handle == NULL)
+	{
+		/* a memory store (tests, the demo): nothing kept across starts */
+		g_task_return_pointer(task, NULL, NULL);
+		return;
+	}
+	if (job->json != NULL)
+	{
+		if (!matrix_store_set_value(handle, ACCEPTED_SESSIONS_KEY, job->json, &error))
+			g_warning("Could not store the accepted sessions: %s", error->message);
+		g_task_return_pointer(task, NULL, NULL);
+		return;
+	}
+	json = matrix_store_get_value(handle, ACCEPTED_SESSIONS_KEY, &error);
+	if (json == NULL && error != NULL)
+		g_warning("Could not read the accepted sessions: %s", error->message);
+	g_task_return_pointer(task, json, g_free);
+}
+
+/* Writes the whole set on the I/O thread; ordered after any earlier job. */
+static void
+save_accepted(
+	LatticeMatrixBridge *self
+){
+	MatrixStore *store;
+	g_autoptr(JsonArray) array = NULL;
+	g_autoptr(JsonNode) node = NULL;
+	g_autoptr(GTask) task = NULL;
+	GHashTableIter iter;
+	gpointer session;
+	AcceptedJob *job;
+
 	store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
 	if (store == NULL)
-		return self->accepted;
-	json = matrix_store_get_value(store, ACCEPTED_SESSIONS_KEY, &error);
-	if (json == NULL)
-	{
-		if (error != NULL)
-			g_warning("Could not read the accepted sessions: %s", error->message);
-		return self->accepted;
-	}
-	root = json_from_string(json, NULL);
-	if (root == NULL || !JSON_NODE_HOLDS_ARRAY(root))
-		return self->accepted;
-	for (i = 0; i < json_array_get_length(json_node_get_array(root)) && i < MAX_ACCEPTED_SESSIONS; i++)
-	{
-		JsonNode *item = json_array_get_element(json_node_get_array(root), i);
-		const gchar *session = JSON_NODE_HOLDS_VALUE(item) ? json_node_get_string(item) : NULL;
+		return;
+	array = json_array_new();
+	g_hash_table_iter_init(&iter, accepted_sessions(self));
+	while (g_hash_table_iter_next(&iter, &session, NULL))
+		json_array_add_string_element(array, session);
+	node = json_node_new(JSON_NODE_ARRAY);
+	json_node_set_array(node, g_steal_pointer(&array));
+	job = g_new0(AcceptedJob, 1);
+	job->store = g_object_ref(store);
+	job->json = json_to_string(node, FALSE);
+	task = g_task_new(NULL, NULL, NULL, NULL);
+	g_task_set_task_data(task, job, accepted_job_free);
+	lattice_io_run_in_thread(task, accepted_in_thread);
+}
 
-		/* "user|device|key", no separators inside the parts */
-		if (session != NULL && strlen(session) < 1024 && g_utf8_validate(session, -1, NULL) &&
-		    strchr(session, ',') == NULL)
-			g_hash_table_add(self->accepted, g_strdup(session));
+static void on_check_trust(LatticeChatController *controller, gpointer user_data);
+
+/*
+ * on_accepted_loaded:
+ *
+ * The stored set arrived: merged with anything accepted meanwhile (which
+ * is then written back, so the early acceptances are not lost), and the
+ * open composers re-check their gate.
+ */
+static void
+on_accepted_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(LatticeMatrixBridge) self = user_data;
+	g_autofree gchar *json = NULL;
+	g_autoptr(JsonNode) root = NULL;
+	GHashTable *set;
+	guint i;
+
+	(void)source;
+	json = g_task_propagate_pointer(G_TASK(result), NULL);
+	self->accepted_loaded = TRUE;
+	if (self->shut_down)
+		return;
+	set = accepted_sessions(self);
+	root = json != NULL ? json_from_string(json, NULL) : NULL;
+	if (root != NULL && JSON_NODE_HOLDS_ARRAY(root))
+		for (i = 0; i < json_array_get_length(json_node_get_array(root)) &&
+		            g_hash_table_size(set) < MAX_ACCEPTED_SESSIONS; i++)
+		{
+			JsonNode *item = json_array_get_element(json_node_get_array(root), i);
+			const gchar *session = JSON_NODE_HOLDS_VALUE(item) ? json_node_get_string(item) : NULL;
+
+			/* "user|device|key", no separators inside the parts */
+			if (session != NULL && strlen(session) < 1024 && g_utf8_validate(session, -1, NULL) &&
+			    strchr(session, ',') == NULL)
+				g_hash_table_add(set, g_strdup(session));
+		}
+	if (self->accepted_dirty)
+		save_accepted(self);
+	self->accepted_dirty = FALSE;
+	for (i = 0; i < self->controllers->len; i++)
+		if (self->controllers->pdata[i] != NULL)
+			on_check_trust(self->controllers->pdata[i], self);
+}
+
+/* Starts the read of the stored set (once, when the bridge is made). */
+static void
+load_accepted(
+	LatticeMatrixBridge *self
+){
+	MatrixStore *store;
+	g_autoptr(GTask) task = NULL;
+	AcceptedJob *job;
+
+	store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
+	if (store == NULL)
+	{
+		self->accepted_loaded = TRUE;
+		return;
 	}
-	return self->accepted;
+	job = g_new0(AcceptedJob, 1);
+	job->store = g_object_ref(store);
+	task = g_task_new(NULL, NULL, on_accepted_loaded, g_object_ref(self));
+	g_task_set_task_data(task, job, accepted_job_free);
+	lattice_io_run_in_thread(task, accepted_in_thread);
 }
 
 /*
@@ -1765,7 +1893,8 @@ accepted_sessions(
  *
  * LatticeChatController::unverified-accepted: the sessions in @key (the
  * "," joined list unverified_sessions() made) no longer ask, now and
- * after a restart.  Stored at once.
+ * after a restart.  Written at once on the I/O thread (after the stored
+ * set has been read, so nothing stored is overwritten).
  */
 static void
 on_unverified_accepted(
@@ -1776,13 +1905,6 @@ on_unverified_accepted(
 	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
 	GHashTable *set = accepted_sessions(self);
 	g_auto(GStrv) sessions = NULL;
-	g_autoptr(JsonArray) array = NULL;
-	g_autoptr(JsonNode) node = NULL;
-	g_autofree gchar *json = NULL;
-	g_autoptr(GError) error = NULL;
-	GHashTableIter iter;
-	gpointer session;
-	MatrixStore *store;
 	guint i;
 
 	(void)controller;
@@ -1792,18 +1914,10 @@ on_unverified_accepted(
 	for (i = 0; sessions[i] != NULL; i++)
 		if (*sessions[i] != '\0' && g_hash_table_size(set) < MAX_ACCEPTED_SESSIONS)
 			g_hash_table_add(set, g_strdup(sessions[i]));
-	store = self->client != NULL ? matrix_client_get_store(self->client) : NULL;
-	if (store == NULL)
-		return;
-	array = json_array_new();
-	g_hash_table_iter_init(&iter, set);
-	while (g_hash_table_iter_next(&iter, &session, NULL))
-		json_array_add_string_element(array, session);
-	node = json_node_new(JSON_NODE_ARRAY);
-	json_node_set_array(node, array);
-	json = json_to_string(node, FALSE);
-	if (!matrix_store_set_value(store, ACCEPTED_SESSIONS_KEY, json, &error))
-		g_warning("Could not store the accepted sessions: %s", error != NULL ? error->message : "unknown error");
+	if (self->accepted_loaded)
+		save_accepted(self);
+	else
+		self->accepted_dirty = TRUE;
 }
 
 /* LatticeChatController::check-trust: refresh the gate for its room. */
@@ -3021,6 +3135,7 @@ lattice_matrix_bridge_new(
 	self->client = g_object_ref(client);
 	self->config = g_object_ref(lattice_account_manager_get_config(lattice_account_get_manager_internal(account)));
 	self->scheduled = lattice_bridge_scheduled_new(self, client, self->config);
+	load_accepted(self);
 	self->room_added_id = g_signal_connect(client, "room-added", G_CALLBACK(on_room_added), self);
 	self->room_removed_id = g_signal_connect(client, "room-removed", G_CALLBACK(on_room_removed), self);
 	self->account_data_id = g_signal_connect(client, "account-data-changed",
@@ -3409,6 +3524,23 @@ lattice_matrix_bridge_send_scheduled_internal(
 		if (g_strcmp0(lattice_chat_controller_get_room_id(c), room_id) == 0 &&
 		    lattice_chat_controller_get_thread_root(c) == NULL)
 			return lattice_chat_controller_queue_prepared_internal(c, data, error);
+	}
+	/* no composer open for the room: the same unverified-session gate
+	 * the composer applies, so which room is open never decides whether
+	 * a new session gets the room key without the user being asked */
+	if (config_bool(self, "security.warn_unverified_devices"))
+	{
+		g_autofree gchar *key = NULL;
+		g_autofree gchar *description = NULL;
+
+		unverified_sessions(rb, &key, &description);
+		if (key != NULL)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+			                    description != NULL ? description
+			                                        : "This room has sessions you have not verified");
+			return FALSE;
+		}
 	}
 	if (data->txn_id == NULL)
 	{
@@ -3862,8 +3994,13 @@ report(
 	const GError        *error
 ){
 	g_autofree gchar *line = lattice_convert_clean_line(error != NULL ? error->message : "failed", 160);
-	g_autofree gchar *text = g_strdup_printf("%s: %s", what, line);
+	g_autofree gchar *text = NULL;
 
+	/* a reply that lands after sign-out: the account may be gone, and
+	 * the bridge holds no reference to it */
+	if (self->shut_down)
+		return;
+	text = g_strdup_printf("%s: %s", what, line);
 	lattice_account_report_internal(self->account, text);
 }
 
@@ -4572,6 +4709,29 @@ on_prepared(
 		                                  on_uploaded, a);
 }
 
+/* Reads, sniffs and strips the attachment on a worker thread. */
+static void
+attach_prepare(
+	AttachData *a
+){
+	lattice_media_prepare_async(a->path, config_bool(a->self, "media.strip_metadata"),
+	                            config_bool(a->self, "media.compress_images"), NULL, on_prepared, a);
+}
+
+/* The sticker's hash is known: on to preparing it. */
+static void
+on_attach_hashed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AttachData *a = user_data;
+
+	(void)source;
+	a->sha = lattice_file_sha256_finish(result, NULL);
+	attach_prepare(a);
+}
+
 /*
  * send_attachment:
  *
@@ -4603,10 +4763,14 @@ send_attachment(
 	a->data = lattice_event_data_copy(data);
 	a->path = g_strdup(path);
 	a->encrypted = matrix_room_is_encrypted(rb->room);
+	/* a sticker in a plain room is uploaded once per file: its hash
+	 * names the earlier upload (read on a worker thread, never here) */
 	if (data->kind == LATTICE_TIMELINE_ITEM_KIND_STICKER && !a->encrypted)
-		a->sha = lattice_file_sha256(path);
-	lattice_media_prepare_async(path, config_bool(self, "media.strip_metadata"),
-	                            config_bool(self, "media.compress_images"), NULL, on_prepared, a);
+	{
+		lattice_file_sha256_async(path, NULL, on_attach_hashed, a);
+		return;
+	}
+	attach_prepare(a);
 }
 
 static void

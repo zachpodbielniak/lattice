@@ -394,6 +394,10 @@ lattice_call_set_state_internal(
 		joined_call = self;
 	else if (joined_call == self)
 		joined_call = NULL;
+	/* agreeing to an unencrypted call holds for that call only: however
+	 * it ends (left, or failed), the next join asks again */
+	if (state == LATTICE_CALL_STATE_ENDED || state == LATTICE_CALL_STATE_FAILED)
+		self->unencrypted_confirmed = FALSE;
 	/* a share never outlives the call */
 	if (!state_is_joined(state) && self->screen_sharing)
 	{
@@ -1678,6 +1682,20 @@ lattice_call_decline(
 	return TRUE;
 }
 
+/*
+ * lattice_call_get_rtc_internal:
+ *
+ * Returns: (transfer none) (nullable): the call's MatrixRTC side, NULL
+ *   once the call was shut down (or in a build without calls / the demo)
+ */
+LatticeCallRtc *
+lattice_call_get_rtc_internal(
+	LatticeCall *self
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	return self->rtc;
+}
+
 /* ── public: devices ─────────────────────────────────────────────────── */
 
 static void
@@ -1699,7 +1717,8 @@ ensure_devices(
  * @self: a #LatticeCall
  *
  * The microphones calls can use, listed on first call (listing opens no
- * device).  The one matching `calls.audio_device` is selected; with
+ * device).  The list is probed on a worker thread, so it starts empty
+ * and fills shortly after: follow #GListModel::items-changed.  The one matching `calls.audio_device` is selected; with
  * that option empty, the system default is used and none is marked.
  *
  * Returns: (transfer none): a #GListModel of #LatticeCallDevice

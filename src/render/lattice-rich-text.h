@@ -187,6 +187,11 @@ lattice_rich_text_get_html(
 );
 
 const gchar *
+lattice_rich_text_get_display_html(
+	LatticeRichText *self
+);
+
+const gchar *
 lattice_rich_text_get_markup(
 	LatticeRichText *self
 );

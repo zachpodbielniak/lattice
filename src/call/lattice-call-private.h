@@ -281,6 +281,11 @@ lattice_call_rtc_e2ee_available(
 	LatticeCallRtc *self
 );
 
+G_GNUC_INTERNAL LatticeCallRtc *
+lattice_call_get_rtc_internal(
+	LatticeCall *self
+);
+
 G_GNUC_INTERNAL void
 lattice_call_rtc_join(
 	LatticeCallRtc    *self,

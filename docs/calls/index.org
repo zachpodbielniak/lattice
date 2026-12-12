@@ -27,7 +27,7 @@ lattice makes group voice and video calls, with screen sharing, the way Element 
 
 - =deps/matrix-glib= is built with =RTC=1= (=MATRIX_GLIB_MAKEFLAGS=) and =libmatrix-glib-rtc-1.0.so.0= is copied beside liblattice, like =libmatrix-glib-1.0.so.0=, and found through =$ORIGIN=; =make install= installs it too.
 - liblattice is compiled with =-DLATTICE_HAVE_CALLS= and links the RTC library and =gstreamer-1.0=, =gstreamer-app-1.0=, =gstreamer-video-1.0=.  GStreamer is a media framework, not a toolkit; =make layering-check= still forbids GTK and ncurses in =src/=.
-- GStreamer (=matrix_rtc_init()=) starts on first use: joining a call, listing devices, sharing the screen.  Every joined room has a call watcher (=matrix_rtc_session_new()=, memberships only), and starting GStreamer for the first of them scanned the plugin registry on the main loop in the middle of a first sync.  When GStreamer cannot start, that action fails with =LATTICE_ERROR_NOT_SUPPORTED= (a join also puts the call in =FAILED=) and the device lists stay empty.
+- GStreamer (=matrix_rtc_init()=) starts on first use: joining a call, listing devices, sharing the screen.  Every joined room has a call watcher (=matrix_rtc_session_new()=, memberships only), and starting GStreamer for the first of them scanned the plugin registry on the main loop in the middle of a first sync.  When GStreamer cannot start, that action fails with =LATTICE_ERROR_NOT_SUPPORTED= (a join also puts the call in =FAILED=) and the device lists stay empty.  The start itself, and the device probe (PipeWire, Pulse, V4L2), run on a worker thread, never on the main loop: =lattice_call_get_microphones()= / =_get_cameras()= return lists that start empty and fill when the probe answers (=GListModel::items-changed=; the GTK device menu redraws), and a join or screen share continues once GStreamer is up.
 
 With =CALLS=0= the whole =LatticeCall= API stays (the GIR is the same): =lattice_call_is_supported()= is =FALSE=, every signed-in account's calls are unavailable (=lattice_call_get_available()= is =FALSE=, joining fails with =LATTICE_ERROR_NOT_SUPPORTED=), call rows still show in timelines, and the offline demo still shows its call (avatars instead of video).
 
@@ -48,6 +48,8 @@ Fedora packages: build =gstreamer1-devel=, =gstreamer1-plugins-base-devel=, =gst
 =lattice_call_get_participants()= is a =GListModel= of =LatticeCallParticipant=:
 
 - not joined: one entry per member holding a call membership (other than this session), without media state; the banner's "Alice and Carol are in the call";
+- who is shown: only someone a call membership of the room names (whose sender is still joined; matrix-glib 0.20.0) gets a Matrix name, an avatar and a session's trust. Anyone else the SFU announces is an "Unknown participant (not in the call)" tile with the unverified shield, made anew under the real name once their membership arrives.
+- which SFU: lattice connects only to this account's own MatrixRTC service (or one that shares its JWT service) and sends its OpenID token nowhere else. In an older-style call whose first member names another server's service, lattice does not yet ask to use that one: it joins on its own SFU, where members of that other server may not be.
 - joined: every device in the call, this session first (=lattice_call_get_local_participant()=), with =has-audio=, =has-video=, =audio-muted=, =video-muted=, =has-screen-share=, =speaking=, =encrypted= (this session holds their media key) and =trust=.
 
 Names and avatars come from the room's members (=lattice_convert_sender_name()=, cleaned to one bounded line without control or bidi characters), never from the SFU's self-declared participant name: an SFU is not trusted to say who someone is.  Avatars are =mxc://= only.  =trust= is =LATTICE_TRUST_LEVEL_VERIFIED= only when matrix-glib reports the device verified, =UNVERIFIED= otherwise, =NONE= in an unencrypted call; frontends draw a shield.
@@ -124,7 +126,7 @@ This session can encrypt a call only when its end-to-end encryption is fully up 
 | not encrypted | any | any | joins; the call is not encrypted ("Not encrypted: the room is not encrypted") |
 | encrypted | yes | any | joins; end-to-end encrypted |
 | encrypted | no | =false= (default) | refused: =LATTICE_ERROR_DENIED=, nothing is published |
-| encrypted | no | =true= | =LATTICE_ERROR_NEEDS_CONFIRMATION= until the user confirms this call (=lattice_call_confirm_unencrypted()=, forgotten when the call ends); then an unencrypted call that says so |
+| encrypted | no | =true= | =LATTICE_ERROR_NEEDS_CONFIRMATION= until the user confirms this call (=lattice_call_confirm_unencrypted()=, forgotten when the call ends, whether left or failed); then an unencrypted call that says so |
 
 =calls.allow_unencrypted= carries =LATTICE_CONFIG_FLAG_SECURITY=: a frontend asks before turning it on (=docs/security/secure-defaults.org=).  The call view always shows the encryption line, and every remote tile of an encrypted call a shield (verified, or a warning for an unverified session).
 

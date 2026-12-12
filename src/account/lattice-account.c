@@ -1818,6 +1818,41 @@ on_logged_in(
 }
 
 /*
+ * same_homeserver:
+ *
+ * Whether two homeserver base URLs name the same server: scheme, host
+ * (case-insensitive) and port, the default port spelled or not; the path
+ * and a trailing slash do not matter.  Anything unparsable is different.
+ */
+static gboolean
+same_homeserver(
+	const gchar *a,
+	const gchar *b
+){
+	g_autoptr(GUri) ua = NULL;
+	g_autoptr(GUri) ub = NULL;
+	gint pa;
+	gint pb;
+
+	if (a == NULL || b == NULL)
+		return FALSE;
+	ua = g_uri_parse(a, G_URI_FLAGS_NONE, NULL);
+	ub = g_uri_parse(b, G_URI_FLAGS_NONE, NULL);
+	if (ua == NULL || ub == NULL || g_uri_get_host(ua) == NULL || g_uri_get_host(ub) == NULL)
+		return FALSE;
+	if (g_ascii_strcasecmp(g_uri_get_scheme(ua), g_uri_get_scheme(ub)) != 0 ||
+	    g_ascii_strcasecmp(g_uri_get_host(ua), g_uri_get_host(ub)) != 0)
+		return FALSE;
+	pa = g_uri_get_port(ua);
+	pb = g_uri_get_port(ub);
+	if (pa == -1)
+		pa = g_ascii_strcasecmp(g_uri_get_scheme(ua), "http") == 0 ? 80 : 443;
+	if (pb == -1)
+		pb = g_ascii_strcasecmp(g_uri_get_scheme(ub), "http") == 0 ? 80 : 443;
+	return pa == pb;
+}
+
+/*
  * logged_in:
  *
  * A sign-in produced login->session (a flow, or sign-in with QR).
@@ -1854,6 +1889,22 @@ logged_in(
 		}
 		login_fail(task, g_error_new(LATTICE_ERROR, LATTICE_ERROR_CONFLICT, "%s is already signed in",
 		                             matrix_session_get_user_id(login->session)));
+		return;
+	}
+	/* a listed account (signed out) is taken over only from the
+	 * homeserver it was listed with: the user id comes from the server's
+	 * login answer, and a hostile server could otherwise name someone
+	 * else's id and inherit their encrypted store and secrets */
+	if (existing != NULL && existing != self &&
+	    !same_homeserver(lattice_account_get_homeserver(existing), self->homeserver))
+	{
+		login_fail(task, g_error_new(LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+		                             "%s is listed with another homeserver (%s); remove it before signing in "
+		                             "through %s",
+		                             matrix_session_get_user_id(login->session),
+		                             lattice_account_get_homeserver(existing) != NULL
+		                             ? lattice_account_get_homeserver(existing) : "unknown",
+		                             self->homeserver != NULL ? self->homeserver : "unknown"));
 		return;
 	}
 	g_free(self->user_id);

@@ -277,6 +277,55 @@ test_edits(void)
 	spy_clear(&spy);
 }
 
+/*
+ * An encrypted, verified message: a plaintext edit is refused (its sender
+ * cannot be authenticated), and an encrypted edit from an unverified
+ * session is shown with that session's trust, not the original's.
+ */
+static void
+test_edit_trust(void)
+{
+	g_autoptr(LatticeTimelineModel) m = lattice_timeline_model_new(ME);
+	LatticeTimelineItem *item;
+
+	setup();
+	{
+		g_autoptr(LatticeEventData) e = message("$v", ALICE, utc_ms(7, 11, 0), "verified words");
+
+		lattice_event_data_set_encryption(e, TRUE, LATTICE_VERIFICATION_VERIFIED);
+		lattice_timeline_model_append_event(m, e);
+	}
+	item = lattice_timeline_model_lookup(m, "$v", NULL);
+	g_assert_nonnull(item);
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_VERIFIED);
+
+	/* a plaintext m.replace claiming Alice (a server can send one) */
+	{
+		g_autoptr(LatticeEventData) e = lattice_event_data_new("$p", ALICE, utc_ms(7, 11, 1),
+		                                                       LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_body(e, "server words", NULL);
+		lattice_event_data_set_relation(e, LATTICE_EVENT_RELATION_REPLACE, "$v", NULL);
+		lattice_timeline_model_append_event(m, e);
+	}
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "verified words");
+	g_assert_false(lattice_timeline_item_get_edited(item));
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_VERIFIED);
+
+	/* an encrypted edit from an unverified session: applied, badge lowered */
+	{
+		g_autoptr(LatticeEventData) e = lattice_event_data_new("$u", ALICE, utc_ms(7, 11, 2),
+		                                                       LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_body(e, "new words", NULL);
+		lattice_event_data_set_encryption(e, TRUE, LATTICE_VERIFICATION_UNVERIFIED);
+		lattice_event_data_set_relation(e, LATTICE_EVENT_RELATION_REPLACE, "$v", NULL);
+		lattice_timeline_model_append_event(m, e);
+	}
+	g_assert_cmpstr(lattice_timeline_item_get_body(item), ==, "new words");
+	g_assert_true(lattice_timeline_item_get_edited(item));
+	g_assert_cmpint(lattice_timeline_item_get_verification(item), ==, LATTICE_VERIFICATION_UNVERIFIED);
+	g_assert_nonnull(lattice_timeline_item_get_verification_detail(item));
+}
+
 static void
 test_redactions(void)
 {
@@ -842,6 +891,7 @@ main(
 	g_test_add_func("/timeline/prepend-dividers", test_prepend_and_dividers);
 	g_test_add_func("/timeline/duplicates", test_duplicates_and_lookup);
 	g_test_add_func("/timeline/edits", test_edits);
+	g_test_add_func("/timeline/edit-trust", test_edit_trust);
 	g_test_add_func("/timeline/redactions", test_redactions);
 	g_test_add_func("/timeline/reactions", test_reactions);
 	g_test_add_func("/timeline/pending-bounded", test_pending_is_bounded);

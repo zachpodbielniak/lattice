@@ -777,8 +777,19 @@ lattice_convert_edit(
 	if (replacement == NULL || matrix_event_get_event_id(event) == NULL)
 		return NULL;
 	message = MATRIX_MESSAGE_EVENT(effective);
-	data = lattice_event_data_new(matrix_event_get_event_id(replacement), matrix_event_get_sender(event),
+	/* the edit's own sender and its own encryption: the model checks the
+	 * sender, and the row's trust badge is the weaker of the original's
+	 * and the edit's (an unverified or plaintext edit must not wear the
+	 * original's "verified") */
+	data = lattice_event_data_new(matrix_event_get_event_id(replacement), matrix_event_get_sender(replacement),
 	                              matrix_event_get_origin_server_ts(replacement), kind_for_msgtype(message));
+	{
+		/* the edit as it arrived: its encrypted envelope carries the
+		 * verification (the replacement itself is the decrypted content) */
+		MatrixEvent *envelope = matrix_event_get_replacement_envelope(effective);
+
+		lattice_convert_verification(envelope != NULL ? envelope : replacement, data);
+	}
 	formatted = NULL;
 	if (g_strcmp0(matrix_message_event_get_format(message), LATTICE_MARKDOWN_FORMAT) == 0)
 		formatted = matrix_message_event_get_formatted_body(message);

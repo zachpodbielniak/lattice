@@ -668,7 +668,10 @@ open_sandbox(
 ){
 	static const char * const base_removed[] = {
 		"dofile", "loadfile", "load", "loadstring", "getfenv", "setfenv", "gcinfo",
-		"require", "module", "collectgarbage", NULL
+		"require", "module", "collectgarbage",
+		/* a userdata with a __gc of the plugin's: its finalizer would run
+		 * during a collection outside any budget */
+		"newproxy", NULL
 	};
 	static const char * const os_kept[] = { "time", "clock", "date", NULL };
 	guint i;
@@ -1432,13 +1435,79 @@ lua_runtime_unload(
 	self->prepared = FALSE;
 }
 
+typedef struct
+{
+	GVariant *payload;
+} PayloadCall;
+
+/* in protected mode: the payload into the registry */
+static int
+push_payload_protected(
+	lua_State *L
+){
+	PayloadCall *call = lua_touserdata(L, 1);
+
+	push_variant(L, call->payload, 0);
+	lua_setfield(L, LUA_REGISTRYINDEX, "lattice.payload");
+	return 0;
+}
+
+/*
+ * push_payload:
+ *
+ * @payload converted and pushed.  Converting allocates and may hit the
+ * plugin's memory limit: done protected (an error with no protected call
+ * around it would end the whole process), then taken from the registry.
+ * Returns FALSE (nothing pushed) when it failed.
+ */
+static gboolean
+push_payload(
+	lua_State *L,
+	GVariant  *payload
+){
+	PayloadCall call = { payload };
+
+	if (lua_cpcall(L, push_payload_protected, &call) != 0)
+	{
+		lua_pop(L, 1);   /* the error object */
+		return FALSE;
+	}
+	lua_getfield(L, LUA_REGISTRYINDEX, "lattice.payload");
+	lua_pushnil(L);
+	lua_setfield(L, LUA_REGISTRYINDEX, "lattice.payload");
+	return TRUE;
+}
+
 /* the global function @name, pushed, or FALSE (nothing pushed) */
+/* in protected mode: the raw global @name into the registry */
+static int
+lookup_global_protected(
+	lua_State *L
+){
+	const gchar *name = lua_touserdata(L, 1);
+
+	lua_pushstring(L, name);
+	lua_rawget(L, LUA_GLOBALSINDEX);
+	lua_setfield(L, LUA_REGISTRYINDEX, "lattice.global");
+	return 0;
+}
+
 static gboolean
 push_global_function(
 	lua_State   *L,
 	const gchar *name
 ){
-	lua_getglobal(L, name);
+	/* raw: a plugin's __index on _G must not run here, outside the
+	 * protected call and its instruction budget; and protected, since
+	 * even the name's string may meet the memory limit */
+	if (lua_cpcall(L, lookup_global_protected, (void *)name) != 0)
+	{
+		lua_pop(L, 1);
+		return FALSE;
+	}
+	lua_getfield(L, LUA_REGISTRYINDEX, "lattice.global");
+	lua_pushnil(L);
+	lua_setfield(L, LUA_REGISTRYINDEX, "lattice.global");
 	if (lua_isfunction(L, -1))
 		return TRUE;
 	lua_pop(L, 1);
@@ -1587,7 +1656,14 @@ lua_runtime_call_hook(
 		            lattice_plugin_get_id(self->plugin));
 		return FALSE;
 	}
-	push_variant(self->L, payload, 0);
+	if (!push_payload(self->L, payload))
+	{
+		lua_pop(self->L, 1);
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN, "%s: memory limit of %" G_GSIZE_FORMAT
+		            " MiB exceeded passing the event", lattice_plugin_get_id(self->plugin),
+		            self->max_memory / (1024 * 1024));
+		return FALSE;
+	}
 	if (!protected_call(self, 1, 1, function, error))
 		return FALSE;
 	if (result != NULL)

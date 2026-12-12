@@ -1251,6 +1251,62 @@ comparable(
 }
 
 /*
+ * The link-target note in the HTML, between markers no input can produce
+ * (the attribute is not on the allowlist, and text is always escaped).
+ */
+#define TARGET_OPEN  "<span data-lattice-link-target>"
+#define TARGET_CLOSE "</span>"
+
+/*
+ * split_display:
+ *
+ * The finished HTML twice: @html without the link-target notes (as the
+ * sender wrote it, safe to reuse as a formatted_body) and @display with
+ * them as plain text after each link (to show).  @display is NULL when
+ * there are no notes.
+ */
+static void
+split_display(
+	GString  *marked,
+	gchar   **html,
+	gchar   **display
+){
+	GString *clean;
+	GString *shown;
+	const gchar *p;
+	const gchar *mark;
+
+	if (strstr(marked->str, TARGET_OPEN) == NULL)
+	{
+		*html = g_strndup(marked->str, marked->len);
+		*display = NULL;
+		return;
+	}
+	clean = g_string_sized_new(marked->len);
+	shown = g_string_sized_new(marked->len);
+	p = marked->str;
+	while ((mark = strstr(p, TARGET_OPEN)) != NULL)
+	{
+		const gchar *note = mark + strlen(TARGET_OPEN);
+		const gchar *end = strstr(note, TARGET_CLOSE);
+
+		g_string_append_len(clean, p, mark - p);
+		g_string_append_len(shown, p, mark - p);
+		if (end == NULL)
+		{
+			p = note;
+			break;
+		}
+		g_string_append_len(shown, note, end - note);
+		p = end + strlen(TARGET_CLOSE);
+	}
+	g_string_append(clean, p);
+	g_string_append(shown, p);
+	*html = g_string_free(clean, FALSE);
+	*display = g_string_free(shown, FALSE);
+}
+
+/*
  * close_link:
  *
  * The anti-phishing rule: when the visible text of a link is not its
@@ -1285,6 +1341,18 @@ close_link(
 	note = (*a == '\0') ? g_strdup(shown) : g_strdup_printf("(%s)", shown);
 	s->pending_space = (*a != '\0');
 	emit_decoration(s, note);
+	/* the display HTML (the web frontend, HTML export) says it too:
+	 * plain escaped text after the closed link, never part of it.  It
+	 * goes in marked, and split_display() keeps it out of the HTML that
+	 * is reused as a formatted_body (forwards, copies, edits) */
+	if (s->html != NULL)
+	{
+		g_string_append(s->html, TARGET_OPEN);
+		if (*a != '\0')
+			g_string_append_c(s->html, ' ');
+		html_escape(s->html, note);
+		g_string_append(s->html, TARGET_CLOSE);
+	}
 }
 
 /* ── tables ──────────────────────────────────────────────────────────── */
@@ -2156,5 +2224,15 @@ lattice_html_sanitize(
 	g_array_unref(s.stack);
 	g_clear_pointer(&s.table_rows, g_ptr_array_unref);
 	g_clear_pointer(&s.table_row, table_row_free);
-	return lattice_rich_builder_finish(s.b, g_string_free(s.html, FALSE), monospace_family, truncated);
+	{
+		gchar *clean = NULL;
+		gchar *display = NULL;
+		LatticeRichText *rich;
+
+		split_display(s.html, &clean, &display);
+		g_string_free(s.html, TRUE);
+		rich = lattice_rich_builder_finish(s.b, clean, monospace_family, truncated);
+		lattice_rich_text_set_display_html_internal(rich, display);
+		return rich;
+	}
 }

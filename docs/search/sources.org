@@ -109,6 +109,7 @@ server_messages | filter contains(body, "brisket") and room_id == "!abc:example.
 #+end_src
 
 - The words leave this computer, so this source is a choice: =search.server= =never= turns it off (it then refuses); quick search only offers it (see [[file:quick-search.org][quick search]]).
+- Only a query you run asks the server (=lattice_query_engine_run_async()=: the query pane, quick search, =lattice query=). Saved queries (smart folders, watches, dashboard widgets: =lattice_query_engine_run_in_room_async()=) never do; there it refuses.
 - The server cannot search encrypted rooms: they never match, and an encrypted event the server sends anyway is dropped.
 - One page of results per account, at most 100 rows; nothing is stored, nothing reaches the index.
 - In the offline demo it returns no rows.

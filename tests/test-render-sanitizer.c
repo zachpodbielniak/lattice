@@ -398,10 +398,20 @@ test_link_kept_and_anti_phishing(void)
 	g_assert_cmpstr(text, ==, "https://paypal.com (https://evil.example/login)");
 	g_assert_cmpuint(style_at(differ, strlen("https://paypal.com ") + 1), ==, LATTICE_TEXT_STYLE_DIM);
 	g_assert_nonnull(strstr(lattice_rich_text_get_markup(differ), "(https://evil.example/login)"));
+	/* and in the display HTML (the web frontend, HTML export): after the
+	 * link, as plain text, never part of it; the reusable HTML (a forward,
+	 * a copy, an edit) stays as the sender wrote it */
+	g_assert_cmpstr(lattice_rich_text_get_display_html(differ), ==,
+	                "<a href=\"https://evil.example/login\">https://paypal.com</a> (https://evil.example/login)");
+	g_assert_cmpstr(lattice_rich_text_get_html(differ), ==,
+	                "<a href=\"https://evil.example/login\">https://paypal.com</a>");
+	g_assert_cmpstr(lattice_rich_text_get_display_html(same), ==, lattice_rich_text_get_html(same));
 
 	g_assert_cmpstr(lattice_rich_text_get_text(words), ==, "click (https://example.org/a)");
 	g_assert_cmpstr(lattice_rich_text_get_html(words), ==,
 	                "<a href=\"https://example.org/a\" target=\"_blank\">click</a>");
+	g_assert_cmpstr(lattice_rich_text_get_display_html(words), ==,
+	                "<a href=\"https://example.org/a\" target=\"_blank\">click</a> (https://example.org/a)");
 	g_assert_cmpstr(lattice_rich_text_get_html(target), ==, "<a href=\"https://example.org\">t</a>");
 
 	/* a pill shows the user id it really points at */

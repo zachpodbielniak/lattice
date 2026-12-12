@@ -422,6 +422,7 @@ copy_demo_rows(
 LatticeQueryContext *
 lattice_query_context_new_internal(
 	LatticeApp   *app,
+	gboolean      allow_server,
 	GCancellable *cancellable
 ){
 	LatticeQueryContext *self;
@@ -440,7 +441,10 @@ lattice_query_context_new_internal(
 		g_autofree gchar *server = lattice_app_get_config(app) != NULL
 		                           ? lattice_config_get_string(lattice_app_get_config(app), "search.server") : NULL;
 
-		self->server_search = g_strcmp0(server, "never") != 0;
+		/* only a query the user runs (typed, or chosen from quick
+		 * search) may ask the server; stored ones (smart folders,
+		 * dashboards, watches) run on their own and never do */
+		self->server_search = allow_server && g_strcmp0(server, "never") != 0;
 	}
 	self->demo_rows = g_ptr_array_new_with_free_func((GDestroyNotify)matrix_indexed_event_unref);
 	self->accounts = g_ptr_array_new_with_free_func((GDestroyNotify)query_account_free);
@@ -1006,8 +1010,9 @@ query_servers_on_main(
  * conditions of @query are applied to what comes back.  The search
  * words leave this computer; encrypted rooms never match (the server
  * cannot read them, and encrypted events are dropped if it sends any).
- * Refused when search.server is never, without a text to search for,
- * and in the demo (no server).
+ * Refused when search.server is never, for a saved query (a smart
+ * folder, a dashboard widget: only a run the user starts may ask the
+ * server), without a text to search for, and in the demo (no server).
  *
  * Returns: (element-type LatticeQueryHit): the hits, newest first
  */
@@ -1025,7 +1030,8 @@ lattice_query_context_search_server_internal(
 	if (!self->server_search)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
-		                    "Searching the server is turned off (search.server is never)");
+		                    "Searching the server is turned off (search.server is never), or this is a "
+		                    "saved query: smart folders and dashboards never ask the server");
 		return NULL;
 	}
 	if (matrix_event_query_get_text(query) == NULL)

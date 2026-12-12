@@ -11,7 +11,7 @@
 #error "Only <lattice.h> can be included directly."
 #endif
 
-#include <glib-object.h>
+#include <gio/gio.h>
 
 G_BEGIN_DECLS
 
@@ -27,6 +27,20 @@ lattice_file_write_atomic(
 gchar *
 lattice_file_sha256(
 	const gchar *path
+);
+
+void
+lattice_file_sha256_async(
+	const gchar         *path,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gchar *
+lattice_file_sha256_finish(
+	GAsyncResult  *result,
+	GError       **error
 );
 
 gchar *

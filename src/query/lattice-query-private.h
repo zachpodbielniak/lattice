@@ -91,6 +91,7 @@ typedef struct _LatticeQueryContext LatticeQueryContext;
 G_GNUC_INTERNAL LatticeQueryContext *
 lattice_query_context_new_internal(
 	LatticeApp   *app,
+	gboolean      allow_server,
 	GCancellable *cancellable
 );
 

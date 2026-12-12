@@ -32,7 +32,8 @@ A =LatticeRichText= (final, immutable =GObject=) holds:
 
 | Output | Getter | For |
 |--------+--------+-----|
-| sanitized HTML | =lattice_rich_text_get_html()= | an HTML view or export; only allowlisted tags and checked attributes |
+| sanitized HTML | =lattice_rich_text_get_html()= | reuse (forward, copy, edit); only allowlisted tags and checked attributes |
+| display HTML | =lattice_rich_text_get_display_html()= | an HTML view or export: the sanitized HTML plus the anti-phishing link targets |
 | plain text | =lattice_rich_text_get_text()= | the terminal frontend, previews, search, copy; list bullets, quote bars, table separators, image placeholders and shown link targets included |
 | styled runs | =lattice_rich_text_get_spans()= | a =GListModel= of =LatticeTextSpan=: byte offsets =start=..=end= into the plain text, =LatticeTextStyle= flags, optional =#rrggbb= foreground and background, optional link |
 | Pango markup | =lattice_rich_text_get_markup()= | =gtk_label_set_markup()= |
@@ -106,7 +107,7 @@ Custom emoji (=data-mx-emoticon=) are the exception to the placeholder: their sh
 
 ** Links and the anti-phishing rule
 
-When the visible text of a link is not its target, the target follows it in the plain text and markup, dimmed: =<a href="https://evil.example/login">https://paypal.com</a>= displays as "https://paypal.com (https://evil.example/login)". Text equal to the target (ignoring surrounding whitespace and a trailing =/=) adds nothing. For a =https://matrix.to/#/...= permalink the shown target is the decoded Matrix id ("Alice (@alice:example.org)"); for =mailto:= it is the address. Links to users, rooms and aliases carry =LATTICE_TEXT_STYLE_MENTION=. The rule is applied only to the text and markup: the sanitized HTML keeps the link as sent.
+When the visible text of a link is not its target, the target follows it in the plain text and markup, dimmed: =<a href="https://evil.example/login">https://paypal.com</a>= displays as "https://paypal.com (https://evil.example/login)". Text equal to the target (ignoring surrounding whitespace and a trailing =/=) adds nothing. For a =https://matrix.to/#/...= permalink the shown target is the decoded Matrix id ("Alice (@alice:example.org)"); for =mailto:= it is the address. Links to users, rooms and aliases carry =LATTICE_TEXT_STYLE_MENTION=. The display HTML says it too (=lattice_rich_text_get_display_html()=, which the web frontend and the HTML export draw): the link is kept as sent and the target follows the closed =</a>= as plain escaped text, never inside the link, so "https://paypal.com" pointing elsewhere shows where it goes without hovering. =lattice_rich_text_get_html()= (the formatted body a forward, a copy or an edit reuses) stays as the sender wrote it, so the note is never sent on.
 
 ** Layout in text and markup
 
