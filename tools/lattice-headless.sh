@@ -41,18 +41,30 @@ usage () {
 
 # find_xvfb_run:
 # Prints the xvfb-run to use: $LATTICE_XVFB_RUN, else the one on PATH,
-# else the copy in tools/.  Only the headless-mutter xvfb-run (the one
-# from Zach's dotfiles, vendored as tools/xvfb-run) is accepted: Debian's
-# Xvfb-based script takes no --size and gives no private runtime dir.
+# else the copy in tools/.  Only the headless-Wayland xvfb-run (the one
+# from Zach's dotfiles, vendored as tools/xvfb-run; its help says
+# "headless mutter", or since its --compositor option "headless Wayland
+# compositor") is accepted: Debian's Xvfb-based script takes no --size
+# and gives no private runtime dir.
 find_xvfb_run () {
 	local candidate
+	local help
 	local here
 
-	here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	# CDPATH cleared: with one set, cd prints the directory it chose,
+	# and that line would end up in here
+	here="$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 	for candidate in "${LATTICE_XVFB_RUN:-}" "$(command -v xvfb-run 2>/dev/null || true)" "${here}/xvfb-run"
 	do
-		if [[ -n "${candidate}" && -x "${candidate}" ]] &&
-			"${candidate}" --help 2>/dev/null | grep -q 'headless mutter'
+		[[ -n "${candidate}" && -x "${candidate}" ]] || continue
+		# the whole help read first: piped into grep -q, which stops at
+		# the first match, xvfb-run could die of SIGPIPE mid-write and,
+		# under pipefail, a good candidate was refused now and then
+		help="$("${candidate}" --help 2>/dev/null || true)"
+		# the headless-Wayland one ("headless mutter" before 2026-12-11,
+		# "headless Wayland compositor" since --compositor), never
+		# Debian's Xvfb script
+		if [[ "${help}" == *'headless mutter'* || "${help}" == *'headless Wayland'* ]]
 		then
 			printf '%s\n' "${candidate}"
 			return 0
