@@ -1,0 +1,10 @@
+# tests/lsan.supp - LeakSanitizer suppressions for the ASAN test runs
+#
+# Only leaks inside third-party libraries lattice cannot fix go here, each
+# with its reason.  Passed by `make tests` (LSAN_OPTIONS); harmless in
+# builds without ASAN.
+
+# GStreamer's PulseAudio device provider (gst_pulse_device_provider_probe)
+# leaks its pa_context when no PulseAudio server answers, as in the test
+# sandbox; /calls/rtc/devices-async probes devices there.
+leak:libpulse.so

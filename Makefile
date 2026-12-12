@@ -495,6 +495,7 @@ tests test: $(TEST_BINS)
 			XDG_CONFIG_HOME="$$sandbox/home/.config" XDG_DATA_HOME="$$sandbox/home/.local/share" \
 			XDG_CACHE_HOME="$$sandbox/home/.cache" XDG_CONFIG_DIRS="$$sandbox/etc-xdg" \
 			XDG_RUNTIME_DIR="$$sandbox/tmp" G_DEBUG=fatal-criticals \
+			LSAN_OPTIONS="suppressions=$(CURDIR)/tests/lsan.supp" \
 			LATTICE_TEST_SRCDIR="$(CURDIR)" $$t ); then :; else failed=$$((failed + 1)); echo "FAIL: $$t"; fi; \
 		ran=$$((ran + 1)); rm -rf "$$sandbox"; \
 	done; \

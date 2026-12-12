@@ -1860,9 +1860,12 @@ test_rtc_devices_async(void)
 	g_assert_cmpuint(g_list_model_get_n_items(microphones), ==, 0);
 	g_assert_cmpuint(g_list_model_get_n_items(cameras), ==, 0);
 	g_assert_cmpint(g_get_monotonic_time() - started, <, 2 * G_USEC_PER_SEC);
-	/* gone at once, the probe perhaps still running */
+	/* gone at once, the probe perhaps still running: the probe holds the
+	 * call until it has answered, then lets it go (nothing touched after) */
+	g_object_add_weak_pointer(G_OBJECT(call), (gpointer *)&call);
 	fixture_clear(&f);
-	th_spin(200);
+	while (call != NULL)
+		g_main_context_iteration(NULL, TRUE);
 }
 
 /* calls.enabled off: no call buttons, nothing watched. */
