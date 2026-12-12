@@ -766,12 +766,16 @@ echo_stream_async(
 	gpointer             user_data
 ){
 	Echo *e = g_new0(Echo, 1);
+	const gchar *delay = g_getenv("LATTICE_AI_SMOKE_ECHO_DELAY_MS");
+	guint64 ms = delay != NULL ? g_ascii_strtoull(delay, NULL, 10) : 0;
 
 	(void)call;
 	e->task = g_task_new(backend, cancellable, callback, user_data);
 	e->delta = delta;
 	e->delta_data = delta_data;
-	g_timeout_add(20, echo_next, e);
+	/* a piece every 20 ms; slower for a test that must press Stop
+	 * mid-answer (LATTICE_AI_SMOKE_ECHO_DELAY_MS, 1 to 2000) */
+	g_timeout_add(ms >= 1 && ms <= 2000 ? (guint)ms : 20, echo_next, e);
 }
 
 static void
