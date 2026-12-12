@@ -8,7 +8,7 @@
 
 * Overview
 
-Search is local: no query and no search term ever leaves your computer. Searching does not use the homeserver's =/search= API, which cannot see into encrypted rooms and which would tell the server what you look for. The cost is a second copy of your message text on disk, the index. This page says where that copy is, who can read it, and how a query is kept within its bounds. The general threat model is [[file:../security/threat-model.org][threat-model.org]].
+Search is local: no query and no search term leaves your computer unless you ask for the server's help ("Search the server too", or a =server_messages= query; see below, and =search.server: never= turns that off). Searching your own history never uses the homeserver's =/search= API, which cannot see into encrypted rooms and which would tell the server what you look for. The cost is a second copy of your message text on disk, the index. This page says where that copy is, who can read it, and how a query is kept within its bounds. The general threat model is [[file:../security/threat-model.org][threat-model.org]].
 
 * The index
 
