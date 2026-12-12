@@ -2455,21 +2455,29 @@ on_presence_fetched(
  */
 #define LATTICE_PRESENCE_POLL_MAX (50)
 
-static gboolean
-poll_presence(
-	gpointer user_data
+/*
+ * lattice_matrix_bridge_poll_presence_internal:
+ *
+ * One round of the poll (the minute timer's, and the test suite's): asks
+ * for the presence of the other people of up to LATTICE_PRESENCE_POLL_MAX
+ * direct chats.  Returns how many it asked: 0 off sliding sync or with
+ * security.show_presence off.
+ */
+guint
+lattice_matrix_bridge_poll_presence_internal(
+	LatticeMatrixBridge *self
 ){
-	LatticeMatrixBridge *self = LATTICE_MATRIX_BRIDGE(user_data);
 	MatrixSyncProvider *provider;
 	GHashTableIter iter;
 	gpointer value;
 	guint asked = 0;
 
+	g_return_val_if_fail(LATTICE_IS_MATRIX_BRIDGE(self), 0);
 	if (self->client == NULL || self->shut_down)
-		return G_SOURCE_CONTINUE;
+		return 0;
 	provider = matrix_client_get_sync_provider(self->client);
 	if (!config_bool(self, "security.show_presence") || provider == NULL || !MATRIX_IS_SLIDING_SYNC(provider))
-		return G_SOURCE_CONTINUE;
+		return 0;
 	g_hash_table_iter_init(&iter, self->room_bridges);
 	while (g_hash_table_iter_next(&iter, NULL, &value) && asked < LATTICE_PRESENCE_POLL_MAX)
 	{
@@ -2482,6 +2490,14 @@ poll_presence(
 		                                   on_presence_fetched, NULL);
 		asked++;
 	}
+	return asked;
+}
+
+static gboolean
+poll_presence(
+	gpointer user_data
+){
+	(void)lattice_matrix_bridge_poll_presence_internal(LATTICE_MATRIX_BRIDGE(user_data));
 	return G_SOURCE_CONTINUE;
 }
 
@@ -3005,7 +3021,14 @@ lattice_matrix_bridge_new(
 	self->show_presence_id = g_signal_connect(bridge_config(self), "changed::security.show_presence",
 	                                          G_CALLBACK(on_presence_option), self);
 	apply_own_presence(self);
-	self->presence_poll = g_timeout_add_seconds(60, poll_presence, self);
+	/* every minute; the test suite shortens it (LATTICE_TEST_PRESENCE_POLL_MS) */
+	{
+		const gchar *poll_ms = g_getenv("LATTICE_TEST_PRESENCE_POLL_MS");
+
+		self->presence_poll = poll_ms != NULL && g_ascii_strtoull(poll_ms, NULL, 10) > 0
+		                      ? g_timeout_add((guint)g_ascii_strtoull(poll_ms, NULL, 10), poll_presence, self)
+		                      : g_timeout_add_seconds(60, poll_presence, self);
+	}
 	self->config_id = g_signal_connect(bridge_config(self), "changed::ui.show_hidden_events",
 	                                   G_CALLBACK(on_show_hidden_changed), self);
 	self->security = g_object_ref(lattice_account_get_security(account));

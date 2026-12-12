@@ -60,4 +60,4 @@ matrix-glib (0.17.0) provides =matrix_client_get_user_presence()=, =matrix_clien
 
 Also in =/bridge/presence=: the member list's presence and status and its words, =lattice_app_set_status_message()= refused while off and sent while on, =/presence away= and =/presence offline= (sharing turned off). =/web/message-actions= checks the web room list's dots and their words; gui-smoke (=LATTICE_GUI_SMOKE_PRESENCE=1=, the demo: Alice online "Out on the trail", Bob away) checks GTK's dots and the header's "Away".
 
-Not covered by an automated test: the once-a-minute poll under sliding sync (the test homeserver speaks sync v2).
+=/sync-mode/sliding-presence-poll= (=tests/test-sync-mode.c=) covers the poll under sliding sync: a direct chat arrives by the =m.direct= account data extension, a round of the poll (its interval shortened by =LATTICE_TEST_PRESENCE_POLL_MS=, which only the test suite sets) asks for Bob's presence alone and his answer reaches the row, and with =security.show_presence= off nobody is asked any more.
