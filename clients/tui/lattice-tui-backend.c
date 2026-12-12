@@ -205,6 +205,7 @@ apply_theme(
 
 static void draw(LatticeTuiBackend *self);
 static gboolean on_stdin(gint fd, GIOCondition condition, gpointer user_data);
+static void apply_start_page(LatticeTuiBackend *self);
 
 static gboolean
 redraw_idle(
@@ -291,6 +292,27 @@ lattice_tui_reclaim_terminal(
 	refresh();
 	self->stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
 	lattice_tui_queue_redraw(self);
+	lattice_tui_content_shown(self);
+}
+
+/*
+ * lattice_tui_content_shown:
+ *
+ * The room is on screen again (the app lock opened, or the external
+ * editor gave the terminal back): what waited for that happens now.  The
+ * open room at its bottom is marked read (new messages that came while
+ * nothing was shown were not), and a start page held back by a lock at
+ * start-up opens.
+ */
+void
+lattice_tui_content_shown(
+	LatticeTuiBackend *self
+){
+	if (lattice_tui_lock_hides(self))
+		return;
+	apply_start_page(self);
+	if (self->scroll == 0 && self->room_id != NULL)
+		lattice_app_mark_read(self->app, self->room_id);
 }
 
 void
@@ -334,8 +356,10 @@ on_timeline_changed(
 
 		if (lattice_follow_items_added(self->follow, added - removed, lattice_timeline_item_get_is_own(last)))
 			self->scroll = 0;
-		/* new messages in view: the read marker follows */
-		if (self->scroll == 0 && self->room_id != NULL)
+		/* new messages in view: the read marker follows; not behind
+		 * the lock page or while the editor has the terminal (nothing
+		 * is in view then: lattice_tui_content_shown() catches up) */
+		if (self->scroll == 0 && self->room_id != NULL && !lattice_tui_lock_hides(self))
 			lattice_app_mark_read(self->app, self->room_id);
 	}
 	lattice_tui_queue_redraw(self);
@@ -387,6 +411,10 @@ apply_start_page(
 ){
 	g_autofree gchar *start = NULL;
 
+	/* opening a room marks it read: not behind the lock page (unlocking
+	 * comes back here through lattice_tui_content_shown()) */
+	if (lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)))
+		return;
 	if (self->started || self->room_id != NULL || self->rooms == NULL ||
 	    g_list_model_get_n_items(G_LIST_MODEL(self->rooms)) == 0)
 		return;
@@ -1169,7 +1197,10 @@ handle_key(
 	}
 	if (function_key && ch == KEY_RESIZE)
 		return TRUE;
-	/* the app lock: every key restarts its clock; locked, it takes them all */
+	/* the app lock: every key restarts its clock; locked, it takes them
+	 * all, and the mouse does nothing (no click reaches the room list) */
+	if (function_key && ch == KEY_MOUSE && lattice_tui_lock_mouse(self))
+		return TRUE;
 	if (!(function_key && ch == KEY_MOUSE) && lattice_tui_lock_key(self, ch, function_key))
 		return TRUE;
 	/* a voice message being recorded or previewed has the keys */

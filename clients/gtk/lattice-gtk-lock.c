@@ -7,9 +7,11 @@
  * decides when to lock and checks the PIN or passphrase.  This file
  * reports input to it (a capture-phase legacy controller on the window:
  * keys, clicks, scrolls, touches), swaps the whole window content for a
- * lock page while it is locked (every open dialog is closed first, so
- * nothing of a room stays on screen), and offers "App lock…" (set the
- * PIN or passphrase, lock now).  Entries holding a secret are cleared
+ * lock page while it is locked (every open dialog is closed first, a
+ * dialog presented while locked is closed too, and every other window is
+ * hidden until unlock, so nothing of a room stays on screen), and offers
+ * "App lock…" (set the PIN or passphrase, lock now).  A window created
+ * locked starts on the lock page.  Entries holding a secret are cleared
  * as soon as the library has it.
  */
 
@@ -24,21 +26,129 @@ lock_status(
 	gtk_widget_set_visible(self->lock_error, text != NULL);
 }
 
-/* Closes every dialog over the window: nothing of a room may stay visible. */
+/*
+ * close_dialogs:
+ *
+ * Closes every dialog over the window: nothing of a room may stay
+ * visible.  A recovery key not yet confirmed as saved is kept to show
+ * again after unlocking (it is shown only once).  A dialog marked
+ * "lattice-lock-exempt" (the start-up passphrase prompt, which shows
+ * nothing of a room) stays, and so does whatever is under it.
+ */
 static void
 close_dialogs(
 	LatticeGtkBackend *self
 ){
 	AdwDialog *dialog;
+	gchar *key;
 	guint guard;
 
 	for (guard = 0; guard < 16; guard++)
 	{
 		dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
-		if (dialog == NULL)
+		if (dialog == NULL || g_object_get_data(G_OBJECT(dialog), "lattice-lock-exempt") != NULL)
 			break;
+		key = lattice_gtk_recovery_key_take(dialog);
+		if (key != NULL)
+			g_ptr_array_add(self->lock_keys, key);
 		adw_dialog_force_close(dialog);
 	}
+}
+
+/* A dialog presented while locked (an async result arriving behind the
+ * lock page) is closed before it is drawn: G_PRIORITY_HIGH runs ahead of
+ * the frame clock's paint. */
+static gboolean
+lock_sweep(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	self->lock_sweep_id = 0;
+	if (self->window != NULL && lattice_gtk_is_locked(self))
+		close_dialogs(self);
+	return G_SOURCE_REMOVE;
+}
+
+static void
+on_visible_dialog(
+	GObject    *window,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	(void)window;
+	(void)pspec;
+	if (self->lock_sweep_id == 0 && lattice_gtk_is_locked(self) &&
+	    adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) != NULL)
+		self->lock_sweep_id = g_idle_add_full(G_PRIORITY_HIGH, lock_sweep, self, NULL);
+}
+
+/*
+ * hide_other_windows:
+ *
+ * Every other toplevel (a game, video or audio pop-out, a fullscreen
+ * player, the shortcuts window) is hidden while locked and kept, to come
+ * back on unlock: the lock page covers the main window only, and a
+ * mapped pop-out would still show and act (a game move still sends).
+ */
+static void
+hide_other_windows(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GList) toplevels = gtk_window_list_toplevels();
+	GList *l;
+
+	for (l = toplevels; l != NULL; l = l->next)
+	{
+		GtkWidget *window = l->data;
+
+		if (window == self->window || !gtk_widget_get_visible(window))
+			continue;
+		g_ptr_array_add(self->lock_hidden, g_object_ref(window));
+		gtk_widget_set_visible(window, FALSE);
+	}
+}
+
+/* The windows hidden by the lock, back; one closed meanwhile stays gone. */
+static void
+restore_other_windows(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GList) toplevels = gtk_window_list_toplevels();
+	guint i;
+
+	for (i = 0; i < self->lock_hidden->len; i++)
+	{
+		GtkWidget *window = g_ptr_array_index(self->lock_hidden, i);
+
+		if (g_list_find(toplevels, window) != NULL)
+			gtk_window_present(GTK_WINDOW(window));
+	}
+	g_ptr_array_set_size(self->lock_hidden, 0);
+}
+
+/*
+ * after_unlock:
+ *
+ * What waited for the lock to open: recovery keys made while locked (or
+ * whose dialog the lock closed) are shown, and every pane at its bottom
+ * marks its room read (nothing was marked behind the lock page).
+ */
+static void
+after_unlock(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GPtrArray) keys = NULL;
+	guint i;
+
+	keys = g_steal_pointer(&self->lock_keys);
+	self->lock_keys = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_secret_free);
+	for (i = 0; i < keys->len; i++)
+		lattice_gtk_recovery_key_show(self, g_steal_pointer(&g_ptr_array_index(keys, i)));
+	for (i = 0; self->panes != NULL && i < self->panes->len; i++)
+		lattice_gtk_chat_mark_seen(g_ptr_array_index(self->panes, i));
 }
 
 /*
@@ -106,6 +216,7 @@ show_locked(
 	{
 		lock = lattice_app_get_app_lock(self->app);
 		close_dialogs(self);
+		hide_other_windows(self);
 		adw_status_page_set_description(ADW_STATUS_PAGE(self->lock_page),
 		                                lattice_app_lock_get_method(lock) == LATTICE_APP_LOCK_METHOD_PASSPHRASE
 		                                ? "Enter your passphrase to continue."
@@ -113,14 +224,19 @@ show_locked(
 		gtk_editable_set_text(GTK_EDITABLE(self->lock_entry), "");
 		lock_status(self, NULL);
 		gtk_stack_set_visible_child_name(GTK_STACK(self->lock_stack), "locked");
-		gtk_widget_grab_focus(self->lock_entry);
+		/* a window still being built has no focus to give yet: on_activate
+		 * shows the page again once the window is presented */
+		if (gtk_widget_get_root(self->lock_entry) != NULL)
+			gtk_widget_grab_focus(self->lock_entry);
 	}
 	else
 	{
 		gtk_editable_set_text(GTK_EDITABLE(self->lock_entry), "");
 		gtk_stack_set_visible_child_name(GTK_STACK(self->lock_stack), "app");
+		restore_other_windows(self);
 		if (self->chat != NULL)
 			lattice_gtk_composer_focus(self->chat);
+		after_unlock(self);
 	}
 }
 
@@ -283,6 +399,10 @@ lattice_gtk_lock_wrap(
 	adw_status_page_set_child(ADW_STATUS_PAGE(self->lock_page), clamp);
 	gtk_stack_add_named(GTK_STACK(self->lock_stack), self->lock_page, "locked");
 	gtk_stack_set_visible_child_name(GTK_STACK(self->lock_stack), "app");
+	if (self->lock_hidden == NULL)
+		self->lock_hidden = g_ptr_array_new_with_free_func(g_object_unref);
+	if (self->lock_keys == NULL)
+		self->lock_keys = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_secret_free);
 
 	/* every input restarts the idle clock */
 	legacy = gtk_event_controller_legacy_new();
@@ -290,18 +410,64 @@ lattice_gtk_lock_wrap(
 	g_signal_connect(legacy, "event", G_CALLBACK(on_any_event), self);
 	gtk_widget_add_controller(self->window, legacy);
 
+	/* a dialog an async result presents behind the lock page is closed */
+	g_signal_connect(self->window, "notify::visible-dialog", G_CALLBACK(on_visible_dialog), self);
+
 	lock = lattice_app_get_app_lock(self->app);
 	g_signal_connect_object(lock, "notify::locked", G_CALLBACK(on_locked_notify), self, 0);
 	g_signal_connect_object(lattice_app_get_config(self->app), "changed::security.app_lock",
 	                        G_CALLBACK(on_app_lock_option), self, 0);
+	/* locked already (security.app_lock with a stored PIN locks at
+	 * start-up): the lock page is the first thing the window shows */
+	if (lattice_app_lock_get_locked(lock))
+		show_locked(self, TRUE);
 	return self->lock_stack;
+}
+
+/**
+ * lattice_gtk_lock_defer_recovery_key:
+ * @self: the backend
+ * @key: (transfer full): a recovery key about to be shown
+ *
+ * While locked a new recovery key (a set-up finishing behind the lock
+ * page) waits, and is shown once unlocked.
+ *
+ * Returns: %TRUE when @key was taken to show later; %FALSE when unlocked
+ *   (show it now; @key is untouched)
+ */
+gboolean
+lattice_gtk_lock_defer_recovery_key(
+	LatticeGtkBackend *self,
+	gchar             *key
+){
+	if (!lattice_gtk_is_locked(self) || self->lock_keys == NULL)
+		return FALSE;
+	g_ptr_array_add(self->lock_keys, key);
+	return TRUE;
+}
+
+/*
+ * lattice_gtk_lock_teardown:
+ *
+ * The frontend closes: windows kept hidden are released, keys still
+ * waiting are wiped.
+ */
+void
+lattice_gtk_lock_teardown(
+	LatticeGtkBackend *self
+){
+	g_clear_handle_id(&self->lock_sweep_id, g_source_remove);
+	g_clear_pointer(&self->lock_hidden, g_ptr_array_unref);
+	g_clear_pointer(&self->lock_keys, g_ptr_array_unref);
 }
 
 /*
  * lattice_gtk_lock_show_page:
  *
- * Screenshots only (LATTICE_SCREENSHOT_APP_LOCK): the lock page as it
- * looks when locked, without locking the demo.
+ * The lock page, its entry focused.  Screenshots
+ * (LATTICE_SCREENSHOT_APP_LOCK) use it to show the page without locking
+ * the demo; on_activate calls it once the window is presented when the
+ * app started locked.
  */
 void
 lattice_gtk_lock_show_page(

@@ -747,7 +747,9 @@ on_key_saved(
  *   owns and wipes it
  *
  * Shows the recovery key exactly once: selectable, with Copy, and the
- * dialog closes only after "I saved my recovery key".
+ * dialog closes only after "I saved my recovery key".  While the app
+ * lock is closed nothing may appear over the lock page: the key waits
+ * (lattice_gtk_lock_defer_recovery_key()) and is shown once unlocked.
  */
 void
 lattice_gtk_recovery_key_show(
@@ -761,6 +763,8 @@ lattice_gtk_recovery_key_show(
 	GtkWidget *check;
 	GtkWidget *text;
 
+	if (lattice_gtk_lock_defer_recovery_key(self, key))
+		return;
 	view = g_new0(KeyView, 1);
 	view->key = key;
 	dialog = adw_alert_dialog_new("Save your recovery key",
@@ -791,6 +795,30 @@ lattice_gtk_recovery_key_show(
 	g_signal_connect(check, "toggled", G_CALLBACK(on_key_saved), dialog);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-key-view", view, key_view_free);
 	adw_dialog_present(dialog, self->window);
+}
+
+/**
+ * lattice_gtk_recovery_key_take:
+ * @dialog: a dialog about to be closed by the app lock
+ *
+ * The app lock closes every dialog; a recovery key not yet confirmed as
+ * saved must not go with it (it is shown only once).  Takes the key out
+ * of @dialog (which then wipes nothing) so it can be shown again after
+ * unlocking.
+ *
+ * Returns: (transfer full) (nullable): the key, to free with
+ *   lattice_secret_free(), or %NULL when @dialog shows no key or the user
+ *   already confirmed saving it
+ */
+gchar *
+lattice_gtk_recovery_key_take(
+	AdwDialog *dialog
+){
+	KeyView *view = g_object_get_data(G_OBJECT(dialog), "lattice-key-view");
+
+	if (view == NULL || adw_dialog_get_can_close(dialog))
+		return NULL;
+	return g_steal_pointer(&view->key);
 }
 
 /* ── the Security & Privacy dialog ───────────────────────────────────── */

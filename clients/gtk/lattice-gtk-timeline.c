@@ -29,43 +29,28 @@
 
 /* ── small builders ──────────────────────────────────────────────────── */
 
-/*
- * markup_parses:
+/**
+ * lattice_gtk_markup_parses:
+ * @markup: library markup
  *
  * The markup came from liblattice, balanced and escaped by construction;
  * this is the belt to that braces.  GtkLabel handles <a href> itself and
  * pango_parse_markup() does not know it, so the link tags are taken out
- * before asking Pango.
+ * (lattice_gtk_markup_strip_links()) before asking Pango.  Every label
+ * given library markup checks it this way, the custom-emoji body too.
+ *
+ * Returns: whether a #GtkLabel can show @markup
  */
-static gboolean
-markup_parses(
+gboolean
+lattice_gtk_markup_parses(
 	const gchar *markup
 ){
-	g_autoptr(GString) plain = NULL;
-	const gchar *p;
+	g_autofree gchar *plain = NULL;
 
-	plain = g_string_sized_new(strlen(markup));
-	p = markup;
-	while (*p != '\0')
-	{
-		if (g_str_has_prefix(p, "<a href=\""))
-		{
-			const gchar *close = strstr(p, "\">");
-
-			if (close == NULL)
-				return FALSE;
-			p = close + 2;
-			continue;
-		}
-		if (g_str_has_prefix(p, "</a>"))
-		{
-			p += 4;
-			continue;
-		}
-		g_string_append_c(plain, *p);
-		p++;
-	}
-	return pango_parse_markup(plain->str, -1, 0, NULL, NULL, NULL, NULL);
+	if (markup == NULL)
+		return FALSE;
+	plain = lattice_gtk_markup_strip_links(markup);
+	return plain != NULL && pango_parse_markup(plain, -1, 0, NULL, NULL, NULL, NULL);
 }
 
 /*
@@ -132,7 +117,7 @@ lattice_gtk_markup_label(
 	GtkWidget *label;
 
 	label = gtk_label_new(NULL);
-	if (markup != NULL && markup_parses(markup))
+	if (lattice_gtk_markup_parses(markup))
 		gtk_label_set_markup(GTK_LABEL(label), markup);
 	else
 		gtk_label_set_text(GTK_LABEL(label), plain != NULL ? plain : "");

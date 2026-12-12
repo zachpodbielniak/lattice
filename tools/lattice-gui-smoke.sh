@@ -416,25 +416,50 @@ EDITOR
 	# presence, retry decryption, send later (the demo, Bob's direct chat):
 	# Alice's row shows an online dot, Bob's an away dot and the header
 	# says Away; Bob's undecryptable message offers Retry decryption; the
-	# composer has the Send later button
+	# composer has the Send later button.  Then the app lock: nothing of
+	# anyone's presence shows, a pop-out window is hidden, a dialog
+	# presented while locked does not stay over the lock page and a
+	# recovery key made while locked waits; after unlocking the pop-out is
+	# back and the key is shown (two PIN hashes: a longer wait)
 	local presence_log="${build}/gui-smoke-presence.log"
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_PRESENCE=1 \
-		LATTICE_SCREENSHOT_ROOM='!dm-bob:lattice.demo' \
+		LATTICE_SCREENSHOT_ROOM='!dm-bob:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=8000 \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-presence.png")" \
 		"${build}/lattice" --demo --backend gtk > "${presence_log}" 2>&1 || { tail -20 "${presence_log}" >&2; exit 1; }
 	if ! grep -qE '^gui-smoke: presence dots: online yes, away yes$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: presence header: Away$' "${presence_log}" ||
 		! grep -qE '^gui-smoke: undecryptable menu: .*retry-decrypt' "${presence_log}" ||
 		! grep -qE '^gui-smoke: send later button: yes$' "${presence_log}" ||
-		! grep -qE '^gui-smoke: locked: presence dots shown no, header shown no, lock page shown yes$' "${presence_log}"
+		! grep -qE '^gui-smoke: locked: presence dots shown no, header shown no, lock page shown yes$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: locked: pop-out shown no$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: locked: late dialog shown no, recovery keys waiting 1$' "${presence_log}" ||
+		! grep -qE '^gui-smoke: unlocked: pop-out shown yes, recovery key shown yes, lock page shown no$' "${presence_log}"
 	then
 		grep '^gui-smoke:' "${presence_log}" >&2
-		echo 'gui-smoke: presence, Retry decryption or Send later is missing, or the app lock shows presence' >&2
+		echo 'gui-smoke: presence, Retry decryption or Send later is missing, or the app lock shows something it hides' >&2
 		exit 1
 	fi
-	grep -E '^gui-smoke: (presence|undecryptable|send later|locked)' "${presence_log}"
+	grep -E '^gui-smoke: (presence|undecryptable|send later|locked|unlocked)' "${presence_log}"
+
+	# the app lock closed at start-up (a stored PIN): the window's first
+	# frame is the lock page, never a room, and the PIN entry has the keys
+	local start_locked_log="${build}/gui-smoke-start-locked.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_START_LOCKED=1 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-start-locked.png")" \
+		"${build}/lattice" --demo --backend gtk > "${start_locked_log}" 2>&1 \
+		|| { tail -20 "${start_locked_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: start locked: first shown page locked$' "${start_locked_log}" ||
+		! grep -qE '^gui-smoke: start locked: lock page shown yes, room list shown no, entry focused yes$' "${start_locked_log}"
+	then
+		grep '^gui-smoke:' "${start_locked_log}" >&2
+		echo 'gui-smoke: a lattice started locked showed something before its lock page' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: start locked' "${start_locked_log}"
 
 	# closing the viewer after its right-click menu was opened: the
 	# dialog is finalized before its sheet, so the viewer's state must

@@ -12,6 +12,8 @@
  *   lattice-gtk-chat.c      the conversation: header, transcript,
  *                           follow-the-bottom, the message menu
  *   lattice-gtk-timeline.c  one transcript row per LatticeTimelineItem
+ *   lattice-gtk-markup.c    GLib only: library markup checked before a
+ *                           label gets it (tests/test-gtk-markup.c)
  *   lattice-gtk-composer.c  the composer: completion, attachments,
  *                           emoji and stickers, reply/edit banner, drafts
  *   lattice-gtk-accounts.c  accounts: start-up loading, the notifier and
@@ -47,6 +49,7 @@
 
 #include <adwaita.h>
 #include <lattice.h>
+#include "lattice-gtk-markup.h"
 
 G_BEGIN_DECLS
 
@@ -191,6 +194,9 @@ struct _LatticeGtkBackend
 	GtkWidget           *lock_entry;
 	GtkWidget           *lock_error;
 	GtkWidget           *lock_unlock;
+	GPtrArray           *lock_hidden;      /* GtkWindow refs: the other windows, hidden while locked */
+	GPtrArray           *lock_keys;        /* recovery keys to show once unlocked (wiped on free) */
+	guint                lock_sweep_id;    /* idle closing a dialog presented while locked */
 
 	/* make gui-smoke (headless only) */
 	gboolean             smoke;
@@ -284,6 +290,7 @@ struct _LatticeGtkChat
 	gboolean                   attachments_sending; /* the attachments are on their way out */
 	GHashTable                *attachment_sizes;    /* path -> guint64*: sizes, found off the UI thread */
 	gboolean                   widgets_gone;    /* the window was destroyed */
+	GObject                   *alive;           /* held only by the chat: async callbacks keep a GWeakRef to it */
 	GtkWidget                 *placeholder;
 	GtkWidget                 *sticker_box;
 	gboolean                   suppress_completion;
@@ -565,6 +572,17 @@ lattice_gtk_lock_settings_show(
 
 void
 lattice_gtk_lock_now(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_lock_defer_recovery_key(
+	LatticeGtkBackend *self,
+	gchar             *key
+);
+
+void
+lattice_gtk_lock_teardown(
 	LatticeGtkBackend *self
 );
 
@@ -983,6 +1001,22 @@ lattice_gtk_chat_free(
 );
 
 void
+lattice_gtk_chat_weak_init(
+	LatticeGtkChat *chat,
+	GWeakRef       *ref
+);
+
+LatticeGtkChat *
+lattice_gtk_chat_weak_get(
+	GWeakRef *ref
+);
+
+void
+lattice_gtk_chat_mark_seen(
+	LatticeGtkChat *chat
+);
+
+void
 lattice_gtk_chat_open_room(
 	LatticeGtkChat *chat,
 	const gchar    *room_id
@@ -1114,6 +1148,11 @@ lattice_gtk_markup_label(
 	const gchar *plain
 );
 
+gboolean
+lattice_gtk_markup_parses(
+	const gchar *markup
+);
+
 
 /* lattice-gtk-security.c */
 void
@@ -1143,6 +1182,11 @@ void
 lattice_gtk_recovery_key_show(
 	LatticeGtkBackend *self,
 	gchar             *key
+);
+
+gchar *
+lattice_gtk_recovery_key_take(
+	AdwDialog *dialog
 );
 
 void

@@ -119,7 +119,8 @@ enter_fullscreen(
 ){
 	g_autoptr(GtkMediaStream) stream = NULL;
 
-	if (p->fullscreen != NULL || p->audio || gtk_video_get_media_stream(GTK_VIDEO(p->video)) == NULL)
+	if (p->fullscreen != NULL || p->audio || gtk_video_get_media_stream(GTK_VIDEO(p->video)) == NULL ||
+	    lattice_gtk_is_locked(p->backend))
 		return;
 	stream = g_object_ref(gtk_video_get_media_stream(GTK_VIDEO(p->video)));
 	gtk_video_set_media_stream(GTK_VIDEO(p->video), NULL);
@@ -451,6 +452,9 @@ pop_out(
 ){
 	g_autoptr(GtkMediaStream) stream = NULL;
 
+	/* no window of its own while the app lock is closed */
+	if (lattice_gtk_is_locked(p->backend))
+		return;
 	if (p->fullscreen != NULL)
 		leave_fullscreen(p);
 	if (gtk_video_get_media_stream(GTK_VIDEO(p->video)) == NULL)

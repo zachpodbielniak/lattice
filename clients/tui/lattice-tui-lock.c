@@ -5,12 +5,16 @@
  *
  * Presentation only: LatticeAppLock (liblattice) keeps the idle clock,
  * decides when to lock and checks the secret.  Every key restarts the
- * clock (lattice-tui-backend.c reports it).  While locked the whole
- * screen is a lock page with one masked field: no room, message, draft
- * or image is drawn (images are cleared), and every key goes to the
- * field.  /lockpin opens the same kind of page to set the app-lock PIN
- * or passphrase (typed twice); /lock locks at once.  Typed secrets are
- * wiped from memory as soon as the library has a copy.
+ * clock (lattice-tui-backend.c reports it; a mouse event does too).
+ * While locked the whole screen is a lock page with one masked field: no
+ * room, message, draft or image is drawn (images are cleared), every key
+ * goes to the field and every mouse event is dropped.  Nothing is marked
+ * read while locked; unlocking marks the open room read if it is at its
+ * bottom.  A lock closed at start-up is drawn from the first frame (every
+ * draw asks the lock first) and holds the start page back.  /lockpin
+ * opens the same kind of page to set the app-lock PIN or passphrase
+ * (typed twice); /lock locks at once.  Typed secrets are wiped from
+ * memory as soon as the library has a copy.
  */
 
 #include "lattice-tui-private.h"
@@ -48,6 +52,47 @@ on_locked_notify(
 	lattice_tui_wipe_string(self->lock_buf2);
 	g_clear_pointer(&self->lock_error, g_free);
 	lattice_tui_queue_redraw(self);
+	/* unlocked: the read marker and the start page catch up */
+	if (!lattice_app_lock_get_locked(LATTICE_APP_LOCK(object)))
+		lattice_tui_content_shown(self);
+}
+
+/*
+ * lattice_tui_lock_hides:
+ *
+ * Whether no room is in view: the app lock is closed, or the external
+ * editor has the terminal.  Nothing is marked read then.
+ */
+gboolean
+lattice_tui_lock_hides(
+	LatticeTuiBackend *self
+){
+	return self->terminal_lent || lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app));
+}
+
+/*
+ * lattice_tui_lock_mouse:
+ *
+ * A mouse event (KEY_MOUSE).  While locked, or while the PIN page is
+ * up, it is read and dropped: no click or wheel reaches the room list or
+ * the timeline behind the page.  Otherwise it restarts the idle clock and
+ * is left for the caller.  Returns TRUE when the event was consumed.
+ */
+gboolean
+lattice_tui_lock_mouse(
+	LatticeTuiBackend *self
+){
+	LatticeAppLock *lock;
+	MEVENT ignored;
+
+	lock = lattice_app_get_app_lock(self->app);
+	if (!lattice_app_lock_get_locked(lock) && !self->lock_setting)
+	{
+		lattice_app_lock_report_activity(lock);
+		return FALSE;
+	}
+	(void)getmouse(&ignored);
+	return TRUE;
 }
 
 /*

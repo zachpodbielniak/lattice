@@ -823,6 +823,22 @@ lattice_tui_lock_command(
 	const gchar       *command
 );
 
+gboolean
+lattice_tui_lock_mouse(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_lock_hides(
+	LatticeTuiBackend *self
+);
+
+/* lattice-tui-backend.c: what waited for the lock (or the terminal) to come back */
+void
+lattice_tui_content_shown(
+	LatticeTuiBackend *self
+);
+
 void
 lattice_tui_draw_box(
 	LatticeTuiBackend *self,

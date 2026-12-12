@@ -26,6 +26,9 @@
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy (=restore: with the
  * demo's key backup restore in progress),
  * LATTICE_SCREENSHOT_APP_LOCK=1 the app lock's page (the demo is not locked),
+ * LATTICE_GUI_SMOKE_START_LOCKED=1 (with LATTICE_SCREENSHOT, --demo) locks
+ * before the window exists, with an in-memory PIN, and reports what the
+ * window first showed,
  * LATTICE_GUI_SMOKE=1 (make gui-smoke) signs in to a scripted mock
  * homeserver (LATTICE_GUI_SMOKE_SERVER, _USER, _PASSWORD; secrets kept in
  * memory only), waits for the room list, takes the screenshot and exits
@@ -1256,18 +1259,106 @@ smoke_has_mapped_class(
 	return FALSE;
 }
 
+/* gui-smoke (presence run): the stand-in pop-out (a game's, a video's) */
+static GtkWidget *
+smoke_popout(
+	LatticeGtkBackend *self
+){
+	return g_object_get_data(G_OBJECT(self->window), "lattice-smoke-popout");
+}
+
+/* gui-smoke (presence run): unlocked again, the pop-out is back and the
+ * recovery key that arrived while locked is shown now */
+static gboolean
+smoke_unlocked_check(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+
+	/* the stack's page, not mapped-ness: its crossfade maps both a while */
+	g_print("gui-smoke: unlocked: pop-out shown %s, recovery key shown %s, lock page shown %s\n",
+	        smoke_popout(self) != NULL && gtk_widget_get_visible(smoke_popout(self)) ? "yes" : "no",
+	        dialog != NULL && g_object_get_data(G_OBJECT(dialog), "lattice-key-view") != NULL ? "yes" : "no",
+	        self->lock_stack != NULL &&
+	        g_strcmp0(gtk_stack_get_visible_child_name(GTK_STACK(self->lock_stack)), "locked") == 0 ? "yes" : "no");
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean smoke_unlock(gpointer user_data);
+
+static void
+on_smoke_unlocked(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	LatticeGtkBackend *self = user_data;
+	g_autoptr(GError) error = NULL;
+	static guint tries;
+
+	if (!lattice_app_lock_unlock_finish(LATTICE_APP_LOCK(source), result, &error))
+	{
+		/* the lock may still be reading what it keeps: try again a few
+		 * times before calling it a failure */
+		if (++tries < 10)
+		{
+			g_timeout_add(300, smoke_unlock, self);
+			return;
+		}
+		g_print("gui-smoke: unlocked: could not unlock: %s\n", error->message);
+		return;
+	}
+	g_timeout_add(300, smoke_unlocked_check, self);
+}
+
+/* gui-smoke (presence run): the PIN smoke_presence() set */
+static gboolean
+smoke_unlock(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	lattice_app_lock_unlock_async(lattice_app_get_app_lock(self->app), "2468", NULL, on_smoke_unlocked, self);
+	return G_SOURCE_REMOVE;
+}
+
+/* gui-smoke (presence run): dialogs that async results presented behind
+ * the lock page are not over it; the recovery key waits; then unlock */
+static gboolean
+smoke_locked_dialogs(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	g_print("gui-smoke: locked: late dialog shown %s, recovery keys waiting %u\n",
+	        adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window)) != NULL ? "yes" : "no",
+	        self->lock_keys != NULL ? self->lock_keys->len : 0);
+	return smoke_unlock(self);
+}
+
 /* gui-smoke (presence run): locked, nothing of a person's presence or
- * status may be on screen; the lock page is */
+ * status may be on screen; the lock page is; the pop-out is hidden */
 static gboolean
 smoke_locked_check(
 	gpointer user_data
 ){
 	LatticeGtkBackend *self = user_data;
+	AdwDialog *late;
 
 	g_print("gui-smoke: locked: presence dots shown %s, header shown %s, lock page shown %s\n",
 	        smoke_has_mapped_class(GTK_WIDGET(self->window), "lattice-presence-dot") ? "yes" : "no",
 	        gtk_widget_get_mapped(GTK_WIDGET(self->chat->title)) ? "yes" : "no",
 	        self->lock_page != NULL && gtk_widget_get_mapped(self->lock_page) ? "yes" : "no");
+	g_print("gui-smoke: locked: pop-out shown %s\n",
+	        smoke_popout(self) != NULL && gtk_widget_get_visible(smoke_popout(self)) ? "yes" : "no");
+	/* what async completions do behind the lock page: present a dialog,
+	 * or (a recovery set-up finishing) show the recovery key */
+	late = adw_alert_dialog_new("gui-smoke", "a dialog presented while locked");
+	adw_alert_dialog_add_response(ADW_ALERT_DIALOG(late), "ok", "OK");
+	adw_dialog_present(late, self->window);
+	lattice_gtk_recovery_key_show(self, g_strdup("EsTs moke reco very key0"));
+	g_timeout_add(300, smoke_locked_dialogs, self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -1279,14 +1370,97 @@ on_smoke_lock_set(
 ){
 	LatticeGtkBackend *self = user_data;
 	g_autoptr(GError) error = NULL;
+	GtkWidget *popout;
 
-	if (!lattice_app_lock_set_secret_finish(LATTICE_APP_LOCK(source), result, &error) ||
-	    !lattice_app_lock_lock(LATTICE_APP_LOCK(source), &error))
+	if (!lattice_app_lock_set_secret_finish(LATTICE_APP_LOCK(source), result, &error))
+	{
+		g_print("gui-smoke: locked: could not lock: %s\n", error->message);
+		return;
+	}
+	/* a window of the app's own beside the main one, as a game's or a
+	 * video's pop-out is: the lock must hide it */
+	popout = gtk_window_new();
+	gtk_window_set_application(GTK_WINDOW(popout), GTK_APPLICATION(self->adw_app));
+	gtk_window_set_title(GTK_WINDOW(popout), "gui-smoke pop-out");
+	gtk_window_set_child(GTK_WINDOW(popout), gtk_label_new("a pop-out"));
+	gtk_window_present(GTK_WINDOW(popout));
+	g_object_set_data(G_OBJECT(self->window), "lattice-smoke-popout", popout);
+	if (!lattice_app_lock_lock(LATTICE_APP_LOCK(source), &error))
 	{
 		g_print("gui-smoke: locked: could not lock: %s\n", error->message);
 		return;
 	}
 	g_timeout_add(300, smoke_locked_check, self);
+}
+
+static void
+on_smoke_start_secret(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	gint *state = user_data;
+	g_autoptr(GError) error = NULL;
+
+	*state = lattice_app_lock_set_secret_finish(LATTICE_APP_LOCK(source), result, &error) ? 1 : -1;
+	if (error != NULL)
+		g_print("gui-smoke: start locked: could not set the PIN: %s\n", error->message);
+}
+
+/*
+ * smoke_lock_before_window:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_START_LOCKED=1, --demo): the lock is
+ * closed before the window exists, as security.app_lock with a stored
+ * PIN does at start-up.  The demo has no secret store across runs, so
+ * an in-memory one takes the PIN here; the main loop turns (the hash
+ * runs on a worker) until it is set.  Test knob only.
+ */
+static void
+smoke_lock_before_window(
+	LatticeGtkBackend *self
+){
+	g_autoptr(GError) error = NULL;
+	gint state = 0;
+
+	if (lattice_account_manager_get_secret_store(lattice_app_get_accounts(self->app)) == NULL)
+		lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(self->app));
+	lattice_app_lock_set_secret_async(lattice_app_get_app_lock(self->app), "2468", NULL, on_smoke_start_secret,
+	                                  &state);
+	while (state == 0)
+		g_main_context_iteration(NULL, TRUE);
+	if (state > 0 && !lattice_app_lock_lock(lattice_app_get_app_lock(self->app), &error))
+		g_print("gui-smoke: start locked: could not lock: %s\n", error->message);
+}
+
+/* gui-smoke (start-locked run): what the window showed when it first appeared */
+static void
+on_smoke_first_map(
+	GtkWidget *window,
+	gpointer   user_data
+){
+	LatticeGtkBackend *self = user_data;
+
+	g_print("gui-smoke: start locked: first shown page %s\n",
+	        self->lock_stack != NULL ? gtk_stack_get_visible_child_name(GTK_STACK(self->lock_stack)) : "-");
+	g_signal_handlers_disconnect_by_func(window, on_smoke_first_map, user_data);
+}
+
+/* gui-smoke (start-locked run): the lock page is up, no room is, the
+ * keyboard is in the PIN entry */
+static gboolean
+smoke_start_locked_check(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *focus = gtk_window_get_focus(GTK_WINDOW(self->window));
+
+	g_print("gui-smoke: start locked: lock page shown %s, room list shown %s, entry focused %s\n",
+	        self->lock_page != NULL && gtk_widget_get_mapped(self->lock_page) ? "yes" : "no",
+	        self->room_view != NULL && gtk_widget_get_mapped(GTK_WIDGET(self->room_view)) ? "yes" : "no",
+	        focus != NULL && self->lock_entry != NULL &&
+	        (focus == self->lock_entry || gtk_widget_is_ancestor(focus, self->lock_entry)) ? "yes" : "no");
+	return G_SOURCE_REMOVE;
 }
 
 /*
@@ -2671,6 +2845,9 @@ first_room_tick(
 	LatticeGtkBackend *self = user_data;
 	static guint ticks = 0;
 
+	/* not behind the lock page: opening a room marks it read */
+	if (lattice_gtk_is_locked(self))
+		return G_SOURCE_CONTINUE;
 	if (self->chat == NULL || self->chat->room_id != NULL || ++ticks > 240)
 		return G_SOURCE_REMOVE;
 	if (lattice_app_get_rooms(self->app) != NULL &&
@@ -2748,7 +2925,14 @@ on_activate(
 	g_signal_connect_object(lattice_app_get_config(self->app), "changed::ui.window_buttons",
 	                        G_CALLBACK(on_window_buttons_changed), self, 0);
 
+	/* make gui-smoke: the app lock closed before the window exists */
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0 && lattice_app_get_demo(self->app) &&
+	    g_getenv("LATTICE_SCREENSHOT") != NULL)
+		smoke_lock_before_window(self);
+
 	self->window = adw_application_window_new(GTK_APPLICATION(self->adw_app));
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL)
+		g_signal_connect(self->window, "map", G_CALLBACK(on_smoke_first_map), self);
 	/* presence follows the window's focus (shared only with security.send_presence) */
 	g_signal_connect(self->window, "notify::is-active", G_CALLBACK(on_window_active), self);
 	gtk_window_set_title(GTK_WINDOW(self->window), "lattice");
@@ -2875,6 +3059,10 @@ on_activate(
 		lattice_gtk_composer_focus(self->chat);
 	else if (self->chat->room_id == NULL)
 		adw_window_title_set_title(self->chat->title, "Home");
+	/* started locked: the page was set before the window was shown; now
+	 * its entry can take the keyboard */
+	if (lattice_gtk_is_locked(self))
+		lattice_gtk_lock_show_page(self);
 
 	if (self->smoke)
 	{
@@ -2940,6 +3128,8 @@ on_activate(
 			g_timeout_add(300, smoke_viewer, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PRESENCE"), "1") == 0)
 			g_timeout_add(500, smoke_presence, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_START_LOCKED"), "1") == 0)
+			g_timeout_add(500, smoke_start_locked_check, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_FOCUS"), "1") == 0)
 			g_timeout_add(300, smoke_focus, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PLAYER"), "1") == 0)
@@ -3086,6 +3276,7 @@ gtk_backend_run(
 	g_clear_object(&self->room_selection);
 	g_clear_object(&self->adw_app);
 	g_signal_handlers_disconnect_by_data(lattice_app_get_app_lock(app), self);
+	lattice_gtk_lock_teardown(self);
 	self->lock_stack = self->lock_page = self->lock_entry = self->lock_error = self->lock_unlock = NULL;
 	self->window = NULL;
 	self->app = NULL;

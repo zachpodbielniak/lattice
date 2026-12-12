@@ -1135,6 +1135,9 @@ popout(
 	GtkWidget *clamp;
 	GameView *v;
 
+	/* nothing opens over (or beside) the lock page */
+	if (lattice_gtk_is_locked(from->backend))
+		return;
 	existing = g_object_get_data(G_OBJECT(from->game), WINDOW_KEY);
 	if (existing != NULL)
 	{

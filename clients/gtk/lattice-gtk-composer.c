@@ -703,6 +703,39 @@ attach_files(
 	return n;
 }
 
+/*
+ * Clipboard reads finish after the paste started, and the pane may have
+ * closed (its chat freed) by then: each read holds a weak reference to
+ * the chat (lattice_gtk_chat_weak_init()), never the bare pointer.
+ */
+static GWeakRef *
+paste_ref_new(
+	LatticeGtkChat *chat
+){
+	GWeakRef *ref = g_new0(GWeakRef, 1);
+
+	lattice_gtk_chat_weak_init(chat, ref);
+	return ref;
+}
+
+static void
+paste_ref_free(
+	GWeakRef *ref
+){
+	g_weak_ref_clear(ref);
+	g_free(ref);
+}
+
+/* The chat @ref points at, if it and its widgets are still there. */
+static LatticeGtkChat *
+paste_ref_chat(
+	GWeakRef *ref
+){
+	LatticeGtkChat *chat = lattice_gtk_chat_weak_get(ref);
+
+	return chat != NULL && !chat->widgets_gone ? chat : NULL;
+}
+
 /* A paste that turned out to be no file and no image: the text, as GTK
  * would have pasted it. */
 static void
@@ -712,11 +745,14 @@ on_paste_text(
 	gpointer      user_data
 ){
 	g_autofree gchar *text = NULL;
-	LatticeGtkChat *chat = user_data;
+	GWeakRef *ref = user_data;
+	LatticeGtkChat *chat;
 
 	text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(source), result, NULL);
-	if (text != NULL && !chat->widgets_gone)
+	chat = paste_ref_chat(ref);
+	if (text != NULL && chat != NULL)
 		gtk_text_buffer_insert_at_cursor(chat->buffer, text, -1);
+	paste_ref_free(ref);
 }
 
 static void
@@ -725,15 +761,23 @@ on_paste_files(
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	LatticeGtkChat *chat = user_data;
+	GWeakRef *ref = user_data;
+	LatticeGtkChat *chat;
 	const GValue *value;
 
 	value = gdk_clipboard_read_value_finish(GDK_CLIPBOARD(source), result, NULL);
-	if (chat->widgets_gone)
+	chat = paste_ref_chat(ref);
+	if (chat == NULL)
+	{
+		paste_ref_free(ref);
 		return;
-	/* links (a browser's "Copy link" offers a URI list too) paste as text */
+	}
+	/* links (a browser's "Copy link" offers a URI list too) paste as
+	 * text; the text read takes the reference over */
 	if (value == NULL || attach_files(chat, g_value_get_boxed(value)) == 0)
-		gdk_clipboard_read_text_async(GDK_CLIPBOARD(source), NULL, on_paste_text, chat);
+		gdk_clipboard_read_text_async(GDK_CLIPBOARD(source), NULL, on_paste_text, ref);
+	else
+		paste_ref_free(ref);
 }
 
 static void
@@ -744,10 +788,13 @@ on_paste_texture(
 ){
 	g_autoptr(GdkTexture) texture = NULL;
 	g_autoptr(GError) error = NULL;
-	LatticeGtkChat *chat = user_data;
+	GWeakRef *ref = user_data;
+	LatticeGtkChat *chat;
 
 	texture = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(source), result, &error);
-	if (chat->widgets_gone)
+	chat = paste_ref_chat(ref);
+	paste_ref_free(ref);
+	if (chat == NULL)
 		return;
 	if (texture == NULL || !lattice_gtk_composer_attach_texture(chat, texture, &error))
 		lattice_gtk_toast(chat->backend, error != NULL ? error->message : "the pasted image could not be read");
@@ -786,13 +833,14 @@ on_paste_clipboard(
 	    gdk_content_formats_contain_gtype(formats, GDK_TYPE_FILE_LIST))
 	{
 		g_signal_stop_emission_by_name(view, "paste-clipboard");
-		gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, NULL, on_paste_files, chat);
+		gdk_clipboard_read_value_async(clipboard, GDK_TYPE_FILE_LIST, G_PRIORITY_DEFAULT, NULL, on_paste_files,
+		                               paste_ref_new(chat));
 		return;
 	}
 	if (!text && gdk_content_formats_contain_gtype(formats, GDK_TYPE_TEXTURE))
 	{
 		g_signal_stop_emission_by_name(view, "paste-clipboard");
-		gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture, chat);
+		gdk_clipboard_read_texture_async(clipboard, NULL, on_paste_texture, paste_ref_new(chat));
 	}
 }
 
@@ -1409,11 +1457,51 @@ on_sticker_menu(
 
 /* ── the external editor (composer.editor, Ctrl+G) ───────────────────── */
 
+/*
+ * EditorJob: the editor may run for minutes, and the pane may close (its
+ * chat freed by lattice_gtk_tiles_close()) meanwhile.  The job holds a
+ * weak reference to the chat and a strong one to the backend, so an
+ * editor exiting after the pane went still keeps the text as the room's
+ * draft and touches no freed memory.
+ */
 typedef struct
 {
-	LatticeGtkChat *chat;
-	gchar          *room_id;  /* the room the draft belongs to */
+	GWeakRef           chat;     /* LatticeGtkChat (lattice_gtk_chat_weak_init()) */
+	LatticeGtkBackend *backend;  /* ref */
+	gchar             *room_id;  /* the room the draft belongs to */
 } EditorJob;
+
+static void
+editor_job_free(
+	EditorJob *job
+){
+	g_weak_ref_clear(&job->chat);
+	g_object_unref(job->backend);
+	g_free(job->room_id);
+	g_free(job);
+}
+
+/* The edited text kept as @room_id's draft (the pane is elsewhere or gone). */
+static void
+editor_keep_draft(
+	LatticeGtkBackend *backend,
+	const gchar       *room_id,
+	const gchar       *text
+){
+	g_autoptr(GError) save_error = NULL;
+	LatticeDraftStore *drafts;
+
+	if (backend->app == NULL)
+		return;
+	drafts = lattice_app_get_drafts(backend->app);
+	if (!lattice_draft_store_set(drafts, room_id, text, &save_error))
+		lattice_gtk_toast(backend, save_error->message);
+	else
+	{
+		lattice_draft_store_save_in_background(drafts);
+		lattice_gtk_toast(backend, "The edited text was kept as that room's draft");
+	}
+}
 
 static void
 on_editor_done(
@@ -1424,13 +1512,17 @@ on_editor_done(
 	EditorJob *job = user_data;
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *text = NULL;
-	LatticeGtkChat *chat = job->chat;
+	LatticeGtkChat *chat;
 
 	text = lattice_editor_edit_finish(result, &error);
-	if (chat->widgets_gone)
+	chat = lattice_gtk_chat_weak_get(&job->chat);
+	/* the pane closed (or the window went) while the editor ran: the
+	 * text is not lost, it becomes the room's draft */
+	if (chat == NULL || chat->widgets_gone)
 	{
-		g_free(job->room_id);
-		g_free(job);
+		if (text != NULL && job->backend->window != NULL)
+			editor_keep_draft(job->backend, job->room_id, text);
+		editor_job_free(job);
 		return;
 	}
 	if (text == NULL)
@@ -1438,22 +1530,10 @@ on_editor_done(
 	else if (g_strcmp0(chat->room_id, job->room_id) == 0)
 		lattice_gtk_composer_set_text(chat, text);
 	else
-	{
 		/* the user moved on: the text becomes that room's draft */
-		g_autoptr(GError) save_error = NULL;
-		LatticeDraftStore *drafts = lattice_app_get_drafts(chat->backend->app);
-
-		if (!lattice_draft_store_set(drafts, job->room_id, text, &save_error))
-			lattice_gtk_toast(chat->backend, save_error->message);
-		else
-		{
-			lattice_draft_store_save_in_background(drafts);
-			lattice_gtk_toast(chat->backend, "The edited text was kept as that room's draft");
-		}
-	}
+		editor_keep_draft(chat->backend, job->room_id, text);
 	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), TRUE);
-	g_free(job->room_id);
-	g_free(job);
+	editor_job_free(job);
 }
 
 /* Ctrl+G (vim) or C-c ' (doom, emacs): the draft goes to the external
@@ -1468,7 +1548,8 @@ edit_externally(
 	if (chat->room_id == NULL)
 		return;
 	job = g_new0(EditorJob, 1);
-	job->chat = chat;
+	lattice_gtk_chat_weak_init(chat, &job->chat);
+	job->backend = g_object_ref(chat->backend);
 	job->room_id = g_strdup(chat->room_id);
 	text = buffer_text(chat);
 	gtk_widget_set_sensitive(GTK_WIDGET(chat->text), FALSE);

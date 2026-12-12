@@ -248,6 +248,9 @@ pop_out(
 	GtkWidget *sound;
 	Bar *bar;
 
+	/* no window of its own while the app lock is closed */
+	if (lattice_gtk_is_locked(s->backend))
+		return;
 	if (s->window != NULL)
 	{
 		gtk_window_present(GTK_WINDOW(s->window));

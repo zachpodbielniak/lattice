@@ -221,6 +221,9 @@ prompt_ask_async(
 	g_object_set_data(G_OBJECT(dialog), "lattice-first", first);
 	g_object_set_data(G_OBJECT(dialog), "lattice-second", second);
 	g_signal_connect(dialog, "response", G_CALLBACK(on_prompt_response), task);
+	/* the start-up passphrase prompt shows nothing of a room: the app
+	 * lock leaves it up (lattice-gtk-lock.c closes every other dialog) */
+	g_object_set_data(G_OBJECT(dialog), "lattice-lock-exempt", GINT_TO_POINTER(TRUE));
 	adw_dialog_present(dialog, self->backend != NULL ? self->backend->window : NULL);
 }
 
@@ -264,9 +267,10 @@ lattice_gtk_window_shows_room(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
 ){
-	/* any pane showing it (lattice-gtk-tiles.c) */
+	/* any pane showing it (lattice-gtk-tiles.c); behind the lock page
+	 * nothing is shown (not marked read, and its notifications appear) */
 	return self->window != NULL && gtk_window_is_active(GTK_WINDOW(self->window)) && room_id != NULL &&
-	       lattice_gtk_tiles_find(self, room_id) != NULL;
+	       !lattice_gtk_is_locked(self) && lattice_gtk_tiles_find(self, room_id) != NULL;
 }
 
 static void

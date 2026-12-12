@@ -179,7 +179,8 @@ lattice_gtk_emote_label_init(
  * wrapping, selectable label, a square reserved for each emoji, the
  * images (fetched through the authenticated media path at that size)
  * laid over them.  Falls back to the plain label if the markup does not
- * parse or does not match the emoji runs.
+ * parse (checked as every body label is, links allowed:
+ * lattice_gtk_markup_parses()) or does not match the emoji runs.
  */
 GtkWidget *
 lattice_gtk_emote_text(
@@ -199,7 +200,7 @@ lattice_gtk_emote_text(
 
 	rich = lattice_timeline_item_get_rich_text(item);
 	markup = (rich != NULL) ? lattice_rich_text_get_object_markup(rich) : NULL;
-	if (markup == NULL || !pango_parse_markup(markup, -1, 0, NULL, NULL, NULL, NULL))
+	if (!lattice_gtk_markup_parses(markup))
 		return lattice_gtk_markup_label(lattice_timeline_item_get_markup(item), lattice_timeline_item_get_body(item));
 
 	self = g_object_new(LATTICE_TYPE_GTK_EMOTE_LABEL, NULL);
@@ -257,17 +258,20 @@ lattice_gtk_emote_text(
 
 /* ── pack actions in the sticker picker ──────────────────────────────── */
 
+/* The backend, not the pane: a pane may close (and its chat be freed)
+ * before the homeserver answers. */
 typedef struct
 {
-	LatticeGtkChat *chat;
-	gchar          *what;
-	gboolean        publish;  /* which call this completes */
+	LatticeGtkBackend *backend;  /* ref */
+	gchar             *what;
+	gboolean           publish;  /* which call this completes */
 } ActionData;
 
 static void
 action_data_free(
 	ActionData *a
 ){
+	g_object_unref(a->backend);
 	g_free(a->what);
 	g_free(a);
 }
@@ -284,22 +288,22 @@ on_emotes_done(
 	a = user_data;
 	if (a->publish ? lattice_account_publish_sticker_pack_finish(LATTICE_ACCOUNT(source), result, &error)
 	               : lattice_account_set_emote_room_enabled_finish(LATTICE_ACCOUNT(source), result, &error))
-		lattice_gtk_toast(a->chat->backend, a->what);
+		lattice_gtk_toast(a->backend, a->what);
 	else
-		lattice_gtk_toast(a->chat->backend, error->message);
+		lattice_gtk_toast(a->backend, error->message);
 	action_data_free(a);
 }
 
 static ActionData *
 action_new(
-	LatticeGtkChat *chat,
-	const gchar    *what,
-	gboolean        publish
+	LatticeGtkBackend *backend,
+	const gchar       *what,
+	gboolean           publish
 ){
 	ActionData *a;
 
 	a = g_new0(ActionData, 1);
-	a->chat = chat;
+	a->backend = g_object_ref(backend);
 	a->what = g_strdup(what);
 	a->publish = publish;
 	return a;
@@ -327,7 +331,7 @@ on_publish_clicked(
 		return;
 	lattice_account_publish_sticker_pack_async(account, pack, room, lattice_sticker_pack_get_id(pack), NULL,
 	                                           on_emotes_done,
-	                                           action_new(chat, room != NULL ? "Pack published in this room"
+	                                           action_new(chat->backend, room != NULL ? "Pack published in this room"
 	                                                                         : "Pack published to your account", TRUE));
 }
 
@@ -337,15 +341,18 @@ on_delete_pack_response(
 	const gchar    *response,
 	gpointer        user_data
 ){
-	LatticeGtkChat *chat = user_data;
-	LatticeAccount *account = lattice_app_get_active_account(chat->backend->app);
+	LatticeGtkBackend *backend = user_data;
+	LatticeAccount *account;
 	LatticeStickerPack *pack = g_object_get_data(G_OBJECT(dialog), "lattice-pack");
 
-	if (g_strcmp0(response, "delete") != 0 || account == NULL || pack == NULL)
+	if (g_strcmp0(response, "delete") != 0 || pack == NULL || backend->app == NULL)
+		return;
+	account = lattice_app_get_active_account(backend->app);
+	if (account == NULL)
 		return;
 	lattice_account_delete_room_pack_async(account, lattice_sticker_pack_get_room_id(pack),
 	                                       lattice_sticker_pack_get_state_key(pack), NULL, on_emotes_done,
-	                                       action_new(chat, "Pack deleted from the room", TRUE));
+	                                       action_new(backend, "Pack deleted from the room", TRUE));
 }
 
 /* Deleting a room's pack removes it for everyone there: ask first. */
@@ -368,7 +375,8 @@ on_delete_pack_clicked(
 	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "delete", ADW_RESPONSE_DESTRUCTIVE);
 	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-pack", g_object_ref(pack), g_object_unref);
-	g_signal_connect(dialog, "response", G_CALLBACK(on_delete_pack_response), chat);
+	/* the dialog may outlive the pane: it answers to the backend */
+	g_signal_connect(dialog, "response", G_CALLBACK(on_delete_pack_response), chat->backend);
 	adw_dialog_present(dialog, chat->backend->window);
 }
 
@@ -390,7 +398,7 @@ on_everywhere_toggled(
 	on = gtk_toggle_button_get_active(button);
 	lattice_account_set_emote_room_enabled_async(account, lattice_sticker_pack_get_room_id(pack),
 	                                             lattice_sticker_pack_get_state_key(pack), on, NULL, on_emotes_done,
-	                                             action_new(chat, on ? "Pack offered in every room"
+	                                             action_new(chat->backend, on ? "Pack offered in every room"
 	                                                                 : "Pack offered in its room only", FALSE));
 }
 

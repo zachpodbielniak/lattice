@@ -1694,6 +1694,9 @@ show_in(
 	VideoSession *s,
 	Where         where
 ){
+	/* no window of its own while the app lock is closed */
+	if ((where == WHERE_POPOUT || where == WHERE_FULLSCREEN) && lattice_gtk_is_locked(s->backend))
+		return;
 	switch (where)
 	{
 	case WHERE_POPOUT:
