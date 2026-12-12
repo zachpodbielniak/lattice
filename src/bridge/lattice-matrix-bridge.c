@@ -2502,6 +2502,21 @@ poll_presence(
 }
 
 /*
+ * lattice_matrix_bridge_flush_internal:
+ *
+ * What the bridge still holds back for a moment goes out now: the
+ * scheduled messages' list, written to the store.  For an account that
+ * stops (signing out, quitting), whose bridge may outlive the stop.
+ */
+void
+lattice_matrix_bridge_flush_internal(
+	LatticeMatrixBridge *self
+){
+	g_return_if_fail(LATTICE_IS_MATRIX_BRIDGE(self));
+	lattice_bridge_scheduled_flush(self->scheduled);
+}
+
+/*
  * lattice_matrix_bridge_set_user_active:
  *
  * The user is at lattice (a focused window) or away: with

@@ -159,6 +159,11 @@ lattice_matrix_bridge_poll_presence_internal(
 );
 
 void
+lattice_matrix_bridge_flush_internal(
+	LatticeMatrixBridge *self
+);
+
+void
 lattice_matrix_bridge_set_user_active(
 	LatticeMatrixBridge *self,
 	gboolean             active
