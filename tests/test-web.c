@@ -184,6 +184,8 @@ start_server(void)
 	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_VERIFY_REQUEST", "1", TRUE);
 	/* the AI pane's answers come from the echo backend, never a model */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_AI_SMOKE_ECHO", "1", TRUE);
+	/* slow enough (6 pieces, 1.2 s) that /web/ai-stop can press Stop mid-answer */
+	g_subprocess_launcher_setenv(launcher, "LATTICE_AI_SMOKE_ECHO_DELAY_MS", "200", TRUE);
 	server.process = g_subprocess_launcher_spawn(launcher, &error, LATTICE_TEST_BIN, "--demo", "--backend", "web",
 	                                             "-c", config, NULL);
 	g_assert_no_error(error);
@@ -2095,6 +2097,57 @@ test_ai_stream(void)
 	g_mutex_clear(&reader.lock);
 }
 
+/*
+ * test_ai_stop:
+ *
+ * Stop mid-answer: the request is cancelled (the whole answer never
+ * arrives), the pane says "Stopped." and offers no Stop any more.
+ * (The summary was agreed to in /web/ai.)
+ */
+static void
+test_ai_stop(void)
+{
+	g_autofree gchar *event = NULL;
+	g_autofree gchar *escaped = NULL;
+	g_autofree gchar *form = NULL;
+
+	REQUIRE_SERVER();
+	ensure_session();
+	if (!lattice_ai_is_supported())
+	{
+		g_test_skip("built without AI (AI=0)");
+		return;
+	}
+	event = first_event("room=%21dm-alice%3Alattice.demo");
+	escaped = g_uri_escape_string(event, NULL, FALSE);
+	form = g_strdup_printf("feature=summarize&room=%%21dm-alice%%3Alattice.demo&event=%s", escaped);
+	{
+		g_autoptr(Reply) run = post_csrf("/ai/run", form);
+		g_autoptr(Reply) stop = NULL;
+		g_autoptr(Reply) after = NULL;
+
+		g_assert_cmpuint(run->status, ==, 200);
+		g_assert_nonnull(strstr(run->body, "data-state=\"running\""));
+		g_assert_nonnull(strstr(run->body, "hx-post=\"/ai/stop\""));
+		stop = post_csrf("/ai/stop", "");
+		g_assert_cmpuint(stop->status, ==, 200);
+		g_assert_nonnull(strstr(stop->body, "Stopped."));
+		g_assert_null(strstr(stop->body, "hx-post=\"/ai/stop\""));
+		g_assert_null(strstr(stop->body, "data-state=\"running\""));
+		/* well past the 1.2 s the whole answer takes: it never came */
+		g_usleep(1600 * 1000);
+		after = get("/ai?part=1");
+		g_assert_nonnull(strstr(after->body, "Stopped."));
+		g_assert_null(strstr(after->body, "Nothing was sent anywhere."));
+	}
+	/* Stop with nothing running changes nothing */
+	{
+		g_autoptr(Reply) idle = post_csrf("/ai/stop", "");
+
+		g_assert_cmpuint(idle->status, ==, 200);
+	}
+}
+
 int
 main(
 	int   argc,
@@ -2128,6 +2181,7 @@ main(
 	g_test_add_func("/web/query", test_query);
 	g_test_add_func("/web/ai", test_ai);
 	g_test_add_func("/web/ai-stream", test_ai_stream);
+	g_test_add_func("/web/ai-stop", test_ai_stop);
 	g_test_add_func("/web/message-actions", test_message_actions);
 	g_test_add_func("/web/upload", test_upload);
 	g_test_add_func("/web/polls-and-export", test_polls_and_export);

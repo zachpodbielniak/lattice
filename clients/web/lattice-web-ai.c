@@ -657,7 +657,13 @@ handle_ai_confirm(
 	return lattice_web_html(lattice_web_render_ai(self, FALSE));
 }
 
-/* POST /ai/stop: stops the running request. */
+/*
+ * POST /ai/stop: stops the running request.  The pane then says
+ * "Stopped." under what had come so far.  (lattice_web_ai_stop() forgets
+ * the request at once, so the run's own end, a cancellation, found it
+ * replaced and said nothing: before 0.46.16 Stop left half an answer
+ * with no word of why.)
+ */
 static HtmxResponse *
 handle_ai_stop(
 	HtmxRequest *request,
@@ -671,7 +677,13 @@ handle_ai_stop(
 	(void)params;
 	if ((gate = lattice_web_gated(self)) != NULL)
 		return gate;
-	lattice_web_ai_stop(self);
+	if (self->ai_current != NULL)
+	{
+		lattice_web_ai_stop(self);
+		self->ai_done = TRUE;
+		g_free(self->ai_notice);
+		self->ai_notice = g_strdup("Stopped.");
+	}
 	return lattice_web_html(lattice_web_render_ai(self, FALSE));
 }
 
