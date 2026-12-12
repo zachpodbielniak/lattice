@@ -153,6 +153,11 @@ lattice_matrix_bridge_get_status(
 	LatticeMatrixBridge *self
 );
 
+guint
+lattice_matrix_bridge_poll_presence_internal(
+	LatticeMatrixBridge *self
+);
+
 void
 lattice_matrix_bridge_set_user_active(
 	LatticeMatrixBridge *self,

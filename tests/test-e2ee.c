@@ -1247,6 +1247,54 @@ test_history_before_session(void)
 	e2_server_free(server);
 }
 
+/*
+ * test_send_later_gate:
+ *
+ * Scheduling goes through the same unverified-session gate as sending:
+ * with Bob's session unverified it asks first and keeps nothing; once
+ * accepted, the message is scheduled.
+ */
+static void
+test_send_later_gate(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	GListModel *list;
+	Party *alice;
+	Party *bob;
+	gint64 later = g_get_real_time() / 1000 + 2 * 3600 * 1000;
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, both);
+	config = e2_config_new(NULL);
+	alice = party_login(server, config, "alice", "correct horse", NULL);
+	bob = party_login(server, config, "bob", "battery staple", NULL);
+	party_wait_ready(alice, E2_ROOM);
+	party_wait_ready(bob, E2_ROOM);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(lattice_security_center_get_devices(alice->security, TH_BOB)) == 1);
+	controller = party_controller(alice, E2_ROOM);
+	list = lattice_account_get_scheduled_messages(alice->account);
+
+	g_assert_false(lattice_chat_controller_schedule_text(controller, "held back", later, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	g_assert_nonnull(lattice_chat_controller_get_unverified(controller));
+	th_spin(50);
+	g_assert_cmpuint(g_list_model_get_n_items(list), ==, 0);
+
+	lattice_chat_controller_accept_unverified(controller);
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "held back", later, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(g_list_model_get_n_items(list) == 1);
+
+	g_clear_object(&controller);
+	party_free(bob);
+	party_free(alice);
+	e2_server_free(server);
+}
+
 /* ── send later across a restart ─────────────────────────────────────── */
 
 /*
@@ -2261,6 +2309,7 @@ main(
 	g_test_add_func("/e2ee/identity-reset", test_identity_reset);
 	g_test_add_func("/e2ee/recovery", test_recovery);
 	g_test_add_func("/e2ee/send-later-restart", test_send_later_restart);
+	g_test_add_func("/e2ee/send-later-gate", test_send_later_gate);
 	g_test_add_func("/e2ee/history-before-session", test_history_before_session);
 	g_test_add_func("/e2ee/restore-progress", test_restore_progress);
 	g_test_add_func("/e2ee/devices", test_devices);

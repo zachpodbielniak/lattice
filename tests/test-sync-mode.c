@@ -37,12 +37,29 @@
 	"\"origin_server_ts\":1700000000100,\"content\":{\"msgtype\":\"m.text\",\"body\":\"over sliding sync\"}}]," \
 	"\"joined_count\":2,\"invited_count\":0,\"notification_count\":1,\"highlight_count\":0}}}"
 
+/* The poll's answer: a direct chat with Bob (m.direct by the account
+ * data extension; Bob's membership in its state), presence never sent. */
+#define DM_ROOM "!dm:mock.test"
+#define SLIDING_DM_BODY \
+	"{\"pos\":\"p1\",\"lists\":{\"all\":{\"count\":1,\"ops\":[{\"op\":\"SYNC\",\"range\":[0,0]," \
+	"\"room_ids\":[\"" DM_ROOM "\"]}]}},\"rooms\":{\"" DM_ROOM "\":{" \
+	"\"required_state\":[{\"type\":\"m.room.create\",\"state_key\":\"\",\"sender\":\"" TH_ALICE "\"," \
+	"\"event_id\":\"$dcreate\",\"origin_server_ts\":1700000000000,\"content\":{\"room_version\":\"11\"}}," \
+	"{\"type\":\"m.room.member\",\"state_key\":\"" TH_ALICE "\",\"sender\":\"" TH_ALICE "\"," \
+	"\"event_id\":\"$dme\",\"origin_server_ts\":1700000000002,\"content\":{\"membership\":\"join\"}}," \
+	"{\"type\":\"m.room.member\",\"state_key\":\"" TH_BOB "\",\"sender\":\"" TH_BOB "\"," \
+	"\"event_id\":\"$dbob\",\"origin_server_ts\":1700000000003,\"content\":{\"membership\":\"join\"," \
+	"\"displayname\":\"Bob\"}}],\"timeline\":[],\"joined_count\":2,\"invited_count\":0}}," \
+	"\"extensions\":{\"account_data\":{\"global\":[{\"type\":\"m.direct\",\"content\":{\"" TH_BOB "\":" \
+	"[\"" DM_ROOM "\"]}}]}}}"
+
 /* ── a simplified sliding sync endpoint ──────────────────────────────── */
 
 typedef struct
 {
 	guint              requests;
 	SoupServerMessage *pending;  /* a held long poll */
+	const gchar       *first;    /* the first answer (NULL: SLIDING_BODY) */
 } SlidingServer;
 
 static void
@@ -77,7 +94,7 @@ sliding_handler(
 	ss->requests++;
 	if (ss->requests == 1)
 	{
-		th_respond(msg, 200, SLIDING_BODY);
+		th_respond(msg, 200, ss->first != NULL ? ss->first : SLIDING_BODY);
 		return;
 	}
 	if (ss->pending != NULL)
@@ -279,6 +296,50 @@ test_invalid_value(void)
 	g_assert_cmpstr(mode, ==, "auto");
 }
 
+/*
+ * test_sliding_presence_poll:
+ *
+ * Sliding sync brings no presence, so lattice asks for the other person
+ * of each direct chat (bounded, every minute; here one round by hand):
+ * Bob's GET /presence answer reaches his direct chat's row.  With
+ * security.show_presence off nobody is asked.
+ */
+static void
+test_sliding_presence_poll(void)
+{
+	Fixture f;
+	LatticeRoomListItem *row;
+	g_autoptr(GError) error = NULL;
+	guint asked;
+
+	g_setenv("LATTICE_TEST_PRESENCE_POLL_MS", "200", TRUE);
+	fixture_init(&f, "sliding", VERSIONS_SLIDING);
+	f.sliding.first = SLIDING_DM_BODY;
+	mock_homeserver_add_response(f.th->mock, "GET", "/_matrix/client/v3/presence/" TH_BOB "/status", 200,
+	                             "{\"presence\":\"online\",\"status_msg\":\"polled\"}", NULL, NULL);
+	fixture_login(&f);
+	TH_WAIT_UNTIL((row = lattice_room_list_model_lookup(lattice_account_get_rooms(f.account), DM_ROOM)) != NULL &&
+	              (lattice_room_list_item_get_flags(row) & LATTICE_ROOM_FLAGS_DM) != 0);
+
+	/* a round of the poll: Bob's answer reaches his direct chat's row */
+	TH_WAIT_UNTIL(lattice_room_list_item_get_presence(row) == LATTICE_PRESENCE_ONLINE);
+	g_assert_cmpstr(lattice_room_list_item_get_status_message(row), ==, "polled");
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/" TH_BOB), >=, 1);
+	/* only the direct chat's other person is asked */
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/"), ==,
+	                 th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/" TH_BOB));
+
+	/* not shown: not asked any more */
+	g_assert_true(lattice_config_set_boolean(f.config, "security.show_presence", FALSE, &error));
+	g_assert_no_error(error);
+	th_spin(100);
+	asked = th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/");
+	th_spin(600);
+	g_assert_cmpuint(th_count_prefix(f.th, "GET", "/_matrix/client/v3/presence/"), ==, asked);
+	fixture_clear(&f);
+	g_unsetenv("LATTICE_TEST_PRESENCE_POLL_MS");
+}
+
 int
 main(
 	int    argc,
@@ -290,5 +351,6 @@ main(
 	g_test_add_func("/sync-mode/auto-sliding", test_auto_sliding);
 	g_test_add_func("/sync-mode/auto-v2", test_auto_v2);
 	g_test_add_func("/sync-mode/invalid-value", test_invalid_value);
+	g_test_add_func("/sync-mode/sliding-presence-poll", test_sliding_presence_poll);
 	return g_test_run();
 }
