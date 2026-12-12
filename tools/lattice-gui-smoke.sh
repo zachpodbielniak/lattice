@@ -480,6 +480,27 @@ EDITOR
 	fi
 	grep '^gui-smoke: viewer closed' "${viewer_close_log}"
 
+	# the external editor and a paste outliving their pane: the pane closes
+	# while the editor runs and a clipboard read is under way; when they
+	# finish, nothing of the freed pane is touched
+	# (0.46.19 read freed memory) and the text is kept as the draft
+	local editor_close_log="${build}/gui-smoke-editor-close.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1920x1080 LATTICE_GUI_SMOKE_EDITOR_CLOSE=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=10000 \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-editor-close.png")" \
+		"${build}/lattice" --demo --backend gtk > "${editor_close_log}" 2>&1 ||
+		{ tail -20 "${editor_close_log}" >&2; echo 'gui-smoke: lattice died when the editor of a closed pane exited' >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: editor running and a paste reading, their pane closed$' "${editor_close_log}" ||
+		! grep -qE '^gui-smoke: editor after its pane closed: draft kept, panes 1$' "${editor_close_log}"
+	then
+		grep '^gui-smoke:' "${editor_close_log}" >&2
+		echo 'gui-smoke: the edited text of a closed pane was lost' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: editor after its pane closed' "${editor_close_log}"
+
 	# choosing a room (Enter on its row; a click takes the same path)
 	# puts the cursor in its composer
 	local focus_log="${build}/gui-smoke-focus.log"

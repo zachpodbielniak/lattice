@@ -1651,6 +1651,75 @@ smoke_tiles(
 }
 
 /*
+ * smoke_editor_close_check / smoke_editor_close:
+ *
+ * make gui-smoke (LATTICE_GUI_SMOKE_EDITOR_CLOSE=1, --demo): a second pane
+ * (Alice) opens the external editor (composer.editor: a shell that waits a
+ * second, then writes the text), and the pane closes while the editor
+ * runs, as does a paste whose clipboard read has not finished.  When they
+ * finish the pane's chat is gone: nothing of it may be touched (0.46.19
+ * read freed memory here), and the edited text is kept as Alice's draft.
+ */
+static gint64 smoke_editor_deadline;
+
+static gboolean
+smoke_editor_close_check(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	const gchar *draft = lattice_draft_store_get(lattice_app_get_drafts(self->app), "!dm-alice:lattice.demo");
+
+	/* the editor takes a second, the read-back a moment more: wait for it */
+	if (g_strcmp0(draft, "edited after close") != 0 && g_get_monotonic_time() < smoke_editor_deadline)
+		return G_SOURCE_CONTINUE;
+
+	g_print("gui-smoke: editor after its pane closed: draft %s, panes %u\n",
+	        g_strcmp0(draft, "edited after close") == 0 ? "kept" : "missing", self->panes->len);
+	if (g_strcmp0(draft, "edited after close") != 0)
+		g_print("gui-smoke: editor: the draft is \"%s\"\n", draft != NULL ? draft : "(none)");
+	return G_SOURCE_REMOVE;
+}
+
+static gboolean
+smoke_editor_close(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	LatticeGtkChat *alice;
+	g_autoptr(GError) error = NULL;
+
+	if (!lattice_config_set_string(lattice_app_get_config(self->app), "composer.editor",
+	                               "sh -c 'sleep 1; printf \"edited after close\" > \"$0\"'", &error))
+	{
+		g_print("gui-smoke: editor: %s\n", error->message);
+		return G_SOURCE_REMOVE;
+	}
+	lattice_gtk_tiles_open(self, "!dm-alice:lattice.demo", self->chat);
+	alice = lattice_gtk_tiles_find(self, "!dm-alice:lattice.demo");
+	if (alice == NULL)
+	{
+		g_print("gui-smoke: editor: no pane for Alice\n");
+		return G_SOURCE_REMOVE;
+	}
+	lattice_gtk_composer_edit_externally(alice);
+	/* and a paste whose clipboard read is still under way (an image, read
+	 * asynchronously) when the pane closes */
+	{
+		static const guint8 pixel[4] = { 0x20, 0x40, 0x80, 0xff };
+		g_autoptr(GBytes) bytes = g_bytes_new_static(pixel, sizeof pixel);
+		g_autoptr(GdkTexture) texture = gdk_memory_texture_new(1, 1, GDK_MEMORY_R8G8B8A8, bytes, 4);
+
+		gdk_clipboard_set_texture(gtk_widget_get_clipboard(GTK_WIDGET(alice->text)), texture);
+		g_signal_emit_by_name(alice->text, "paste-clipboard");
+	}
+	lattice_gtk_tiles_close(self, alice);
+	g_print("gui-smoke: editor running and a paste reading, their pane closed\n");
+	smoke_editor_deadline = g_get_monotonic_time() + 8 * G_USEC_PER_SEC;
+	g_timeout_add(200, smoke_editor_close_check, self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
  * smoke_groups:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_GROUPS=1, --demo): Matrix HQ goes to a
@@ -3123,6 +3192,8 @@ on_activate(
 			smoke_groups(self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_TILES"), "1") == 0)
 			g_timeout_add(300, smoke_tiles, self);
+		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_EDITOR_CLOSE"), "1") == 0)
+			g_timeout_add(300, smoke_editor_close, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0 ||
 		         g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "close") == 0)
 			g_timeout_add(300, smoke_viewer, self);

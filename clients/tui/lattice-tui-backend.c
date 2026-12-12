@@ -1606,6 +1606,11 @@ tui_run(
 	lattice_tui_keys_init(self);
 	self->mode = self->vi ? TUI_MODE_NORMAL : TUI_MODE_INSERT;
 	self->mouse = lattice_config_get_boolean(config, "ui.tui.mouse");
+	/* make tui-smoke (LATTICE_TUI_SMOKE_MEMORY_SECRETS=1, --demo): an
+	 * app-lock PIN in memory, as no keyring is reachable from the test's
+	 * private terminal */
+	if (g_strcmp0(g_getenv("LATTICE_TUI_SMOKE_MEMORY_SECRETS"), "1") == 0 && lattice_app_get_demo(app))
+		lattice_account_manager_use_memory_secrets(lattice_app_get_accounts(app));
 	images = lattice_config_get_string(config, "ui.tui.images");
 
 	/* ask the terminal about graphics before curses owns it (bounded wait) */

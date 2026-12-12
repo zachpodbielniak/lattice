@@ -5,13 +5,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Usage: lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]...
-#                               [--expect TEXT]... OUT -- COMMAND [ARGS...]
+#                               [--mouse COL,ROW]... [--expect TEXT]... OUT -- COMMAND [ARGS...]
 #
 # Starts COMMAND in a detached tmux session on a private server socket
 # (tmux -L lattice-capture-<pid>, no user tmux.conf), waits until it has
 # drawn, optionally types TEXT into it (vi keymap: "i", TEXT, Enter),
 # then runs the --keys (tmux key names, space-separated) and --text
-# (literal text) steps in the order given, saving the pane after each
+# (literal text) steps in the order given, and --mouse steps (a left
+# click at a 1-based column and row, sent as the X10 mouse sequence a
+# terminal reports), saving the pane after each
 # step, writes those snapshots and the final pane as plain text to OUT,
 # kills that private server and nothing else, then checks every
 # --expect string is somewhere in OUT.
@@ -22,12 +24,13 @@
 #   tools/lattice-tui-capture.sh shot.txt -- env HOME=/tmp/h build/release/lattice --demo --backend tui
 #   tools/lattice-tui-capture.sh --type 'hello' --expect 'hello' out.txt -- build/release/lattice --demo -b tui
 #   tools/lattice-tui-capture.sh --keys 'Escape S' --expect 'Sync timeout' out.txt -- build/release/lattice --demo -b tui
+#   tools/lattice-tui-capture.sh --mouse 5,8 out.txt -- build/release/lattice --demo -b tui
 
 set -euo pipefail
 
 usage () {
 	echo 'lattice-tui-capture.sh requires an output file and a command'
-	echo 'lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]... [--expect TEXT]... OUT -- COMMAND [ARGS...]'
+	echo 'lattice-tui-capture.sh [--size WxH] [--type TEXT] [--keys KEYS]... [--text TEXT]... [--mouse COL,ROW]... [--expect TEXT]... OUT -- COMMAND [ARGS...]'
 	exit 2
 }
 
@@ -65,6 +68,7 @@ main () {
 			--expect) expect+=("${2}"); shift 2 ;;
 			--keys) steps+=("k:${2}"); shift 2 ;;
 			--text) steps+=("t:${2}"); shift 2 ;;
+			--mouse) steps+=("m:${2}"); shift 2 ;;
 			--) shift; break ;;
 			-*) usage ;;
 			*) out="${1}"; shift ;;
@@ -132,6 +136,20 @@ main () {
 				done
 				;;
 			t:*) tmux -L "${socket}" send-keys -t capture -l -- "${step#t:}" ;;
+			m:*)
+				# X10 mouse: ESC [ M, then button, column and row, each
+				# plus 32 (1-based column and row): press, then release
+				local col="${step#m:}"
+				local row="${col#*,}"
+				local press
+				local release
+				col="${col%,*}"
+				printf -v press '\033[M%b%b%b' "\\x$(printf '%x' 32)" "\\x$(printf '%x' $(( 32 + col )))" \
+					"\\x$(printf '%x' $(( 32 + row )))"
+				printf -v release '\033[M%b%b%b' "\\x$(printf '%x' 35)" "\\x$(printf '%x' $(( 32 + col )))" \
+					"\\x$(printf '%x' $(( 32 + row )))"
+				tmux -L "${socket}" send-keys -t capture -l -- "${press}${release}"
+				;;
 		esac
 		sleep 0.6
 		{

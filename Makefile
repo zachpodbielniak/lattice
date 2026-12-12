@@ -769,7 +769,7 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
-	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash $(SMOKE_TMP)-ai && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config \
+	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash $(SMOKE_TMP)-ai $(SMOKE_TMP)-lock && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config \
 		$(SMOKE_TMP)-ai/.config/lattice
 	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)/.config/lattice/config.yaml
 	@printf 'ui:\n  start_page: first-room\nai:\n  enabled: true\n' > $(SMOKE_TMP)-ai/.config/lattice/config.yaml
@@ -818,6 +818,22 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
+	# the app lock and the mouse: a PIN (in memory: no keyring in tmux),
+	# /lock, a click on Matrix HQ's row, then the PIN.  The click must be
+	# dropped while locked: unlocked, Lattice Dev is still the open room
+	# (unlocked, the same click opens Matrix HQ)
+	@mkdir -p $(SMOKE_TMP)-lock/.config/lattice
+	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)-lock/.config/lattice/config.yaml
+	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text '/lockpin' --keys 'Enter Enter' \
+		--text '2468' --keys 'Enter' --text '2468' --keys 'Enter' --keys 'Escape i' --text '/lock' \
+		--keys 'Enter Enter' --expect 'App lock' --mouse 5,21 --text '2468' --keys 'Enter' \
+		$(SMOKE_TMP)-lock/capture.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP))-lock XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))-lock/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))-lock/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))-lock/.local/share \
+		LATTICE_TUI_SMOKE_MEMORY_SECRETS=1 $(abspath $(BIN_TARGET)) --demo --backend tui
+	@sed -n '/^----- final/,$$p' $(SMOKE_TMP)-lock/capture.txt | grep -q 'Lattice Dev —' \
+		&& ! grep -q 'Matrix HQ —' $(SMOKE_TMP)-lock/capture.txt \
+		|| { echo "tui-smoke: a mouse click reached the rooms behind the app lock" >&2; exit 1; }
 	# AI (AI=1 builds; the demo's echo backend, no model): M-x ai-catch-up opens the AI
 	# overlay, the answer streams in, its keys are offered, Esc closes
 	@if [ "$(AI)" = 1 ]; then \
