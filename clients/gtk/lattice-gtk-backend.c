@@ -224,6 +224,9 @@ lattice_gtk_toast(
 	g_autofree gchar *escaped = NULL;
 
 	escaped = g_markup_escape_text(text != NULL ? text : "", -1);
+	/* the editor-close smoke run reports what the user would have read */
+	if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_EDITOR_CLOSE"), "1") == 0)
+		g_print("gui-smoke: toast: %s\n", text != NULL ? text : "");
 	adw_toast_overlay_add_toast(self->toasts, adw_toast_new(escaped));
 }
 
@@ -1676,7 +1679,15 @@ smoke_editor_close_check(
 	g_print("gui-smoke: editor after its pane closed: draft %s, panes %u\n",
 	        g_strcmp0(draft, "edited after close") == 0 ? "kept" : "missing", self->panes->len);
 	if (g_strcmp0(draft, "edited after close") != 0)
-		g_print("gui-smoke: editor: the draft is \"%s\"\n", draft != NULL ? draft : "(none)");
+	{
+		g_autofree gchar *editor = lattice_config_get_string(lattice_app_get_config(self->app), "composer.editor");
+
+		g_print("gui-smoke: editor: the draft is \"%s\", locked %s, drafts loaded %s, editor %s\n",
+		        draft != NULL ? draft : "(none)",
+		        lattice_app_lock_get_locked(lattice_app_get_app_lock(self->app)) ? "yes" : "no",
+		        lattice_draft_store_get_loaded(lattice_app_get_drafts(self->app)) ? "yes" : "no",
+		        editor != NULL ? editor : "(none)");
+	}
 	return G_SOURCE_REMOVE;
 }
 
@@ -1696,9 +1707,11 @@ smoke_editor_close(
 	}
 	lattice_gtk_tiles_open(self, "!dm-alice:lattice.demo", self->chat);
 	alice = lattice_gtk_tiles_find(self, "!dm-alice:lattice.demo");
-	if (alice == NULL)
+	/* a pane of its own, or there is nothing to close (a small window
+	 * opens the room in the one pane) */
+	if (alice == NULL || self->panes->len < 2)
 	{
-		g_print("gui-smoke: editor: no pane for Alice\n");
+		g_print("gui-smoke: editor: no second pane for Alice (%u panes)\n", self->panes->len);
 		return G_SOURCE_REMOVE;
 	}
 	lattice_gtk_composer_edit_externally(alice);

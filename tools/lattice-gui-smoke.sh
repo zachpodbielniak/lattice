@@ -485,7 +485,7 @@ EDITOR
 	# finish, nothing of the freed pane is touched
 	# (0.46.19 read freed memory) and the text is kept as the draft
 	local editor_close_log="${build}/gui-smoke-editor-close.log"
-	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+	tools/lattice-headless.sh --size 1920x1080 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
 		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
 		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1920x1080 LATTICE_GUI_SMOKE_EDITOR_CLOSE=1 \
 		LATTICE_SCREENSHOT_WAIT_MS=10000 \
