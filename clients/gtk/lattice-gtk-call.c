@@ -28,7 +28,10 @@
  * the user asking for it); turning it on shows a privacy toast.  Joining
  * an encrypted room's call that this session cannot encrypt asks first
  * (LATTICE_ERROR_NEEDS_CONFIRMATION) and is refused outright with
- * calls.allow_unencrypted off.
+ * calls.allow_unencrypted off.  An older-style call that runs on another
+ * server's call service asks first too (Join through <host> / Use my
+ * server / Cancel); each answer checks again, so both questions can
+ * follow one another.
  *
  * Screen sharing asks the desktop's ScreenCast portal through liblattice,
  * with this window as the picker's parent (an exported xdg-foreign handle
@@ -110,21 +113,36 @@ join_request_free(
 	g_free(r);
 }
 
+static void ask_or_join(JoinRequest *r);
+
 static void
 on_joined(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
+	JoinRequest *r;
 	LatticeGtkBackend *self;
 	g_autoptr(GError) error = NULL;
 
-	self = user_data;
-	if (!lattice_call_join_finish(LATTICE_CALL(source), result, &error) &&
-	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED) && self->window != NULL)
-		lattice_gtk_toast(self, error->message);
+	r = user_data;
+	self = r->self;
+	if (!lattice_call_join_finish(LATTICE_CALL(source), result, &error) && self->window != NULL)
+	{
+		/* the library learned whose call server the call uses only now
+		 * (nothing was sent, the call is still idle): ask */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+		{
+			ask_or_join(r);
+			return;
+		}
+		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			lattice_gtk_toast(self, error->message);
+	}
+	join_request_free(r);
 }
 
+/* Starts the join; @r goes to its callback. */
 static void
 start_join(
 	JoinRequest *r
@@ -134,9 +152,9 @@ start_join(
 	self = r->self;
 	lattice_gtk_call_track(self, r->call);
 	if (r->accept)
-		lattice_call_accept_async(r->call, NULL, on_joined, self);
+		lattice_call_accept_async(r->call, NULL, on_joined, r);
 	else
-		lattice_call_join_async(r->call, r->intent, NULL, on_joined, self);
+		lattice_call_join_async(r->call, r->intent, NULL, on_joined, r);
 	lattice_gtk_tiles_foreach(self, lattice_gtk_call_update);
 }
 
@@ -153,16 +171,120 @@ on_unencrypted_answer(
 	if (g_strcmp0(response, "join") == 0)
 	{
 		lattice_call_confirm_unencrypted(r->call);
-		start_join(r);
+		ask_or_join(r);
+		return;
 	}
 	join_request_free(r);
+}
+
+static void
+on_call_server_answer(
+	AdwAlertDialog *dialog,
+	const gchar    *response,
+	gpointer        user_data
+){
+	JoinRequest *r;
+
+	(void)dialog;
+	r = user_data;
+	if (g_strcmp0(response, "through") == 0)
+		lattice_call_confirm_call_server(r->call);
+	else if (g_strcmp0(response, "own") == 0)
+		lattice_call_use_own_call_server(r->call);
+	else
+	{
+		join_request_free(r);
+		return;
+	}
+	/* the next question (encryption) may follow */
+	ask_or_join(r);
+}
+
+/* The call server question: the host comes from a room event, so it is
+ * shown as plain text (the dialog's body is not markup) and its
+ * underscores are doubled in the button's mnemonic label. */
+static void
+ask_call_server(
+	JoinRequest *r,
+	const gchar *host
+){
+	LatticeGtkBackend *self;
+	AdwDialog *dialog;
+	g_autofree gchar *heading = NULL;
+	g_autofree gchar *body = NULL;
+	g_autofree gchar *label = NULL;
+	g_auto(GStrv) parts = NULL;
+	g_autofree gchar *escaped = NULL;
+
+	self = r->self;
+	parts = g_strsplit(host, "_", -1);
+	escaped = g_strjoinv("__", parts);
+	heading = g_strdup_printf("Join through %s?", host);
+	body = g_strdup_printf("The people in this call use a call server at %s. Joining through it sends that "
+	                       "server a token proving your Matrix ID. Your own server keeps it private, but the "
+	                       "others may not hear or see you there.", host);
+	label = g_strdup_printf("_Join Through %s", escaped);
+	dialog = adw_alert_dialog_new(heading, body);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "own", "_Use My Server",
+	                               "through", label, NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "through", ADW_RESPONSE_SUGGESTED);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_signal_connect(dialog, "response", G_CALLBACK(on_call_server_answer), r);
+	adw_dialog_present(dialog, self->window);
+}
+
+/*
+ * ask_or_join:
+ *
+ * Asks liblattice whether the join may go ahead; each question it asks
+ * (the call server first, then encryption) is put to the user, and the
+ * answer leads back here.  Takes @r.
+ */
+static void
+ask_or_join(
+	JoinRequest *r
+){
+	LatticeGtkBackend *self;
+	g_autoptr(GError) error = NULL;
+	AdwDialog *dialog;
+
+	self = r->self;
+	if (lattice_call_check_join(r->call, &error))
+	{
+		start_join(r);
+		return;
+	}
+	if (!g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		join_request_free(r);
+		lattice_gtk_toast(self, error->message);
+		return;
+	}
+	if (lattice_call_get_foreign_call_server(r->call) != NULL)
+	{
+		ask_call_server(r, lattice_call_get_foreign_call_server(r->call));
+		return;
+	}
+	dialog = adw_alert_dialog_new("Join without encryption?",
+	                              "This room is end-to-end encrypted, but this session cannot encrypt calls "
+	                              "(encryption is not set up yet). Your voice and video would reach the call "
+	                              "server unencrypted, and the others could not tell it was really you.");
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "join",
+	                               "_Join Unencrypted", NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "join", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
+	g_signal_connect(dialog, "response", G_CALLBACK(on_unencrypted_answer), r);
+	adw_dialog_present(dialog, self->window);
 }
 
 /*
  * lattice_gtk_call_join:
  *
- * Joins @call (or answers it with @accept), asking first when liblattice
- * says the call cannot be encrypted, and opening its room.
+ * Joins @call (or answers it with @accept), asking first whatever
+ * liblattice says must be asked (another call server, a call that
+ * cannot be encrypted), and opening its room.
  */
 void
 lattice_gtk_call_join(
@@ -171,7 +293,6 @@ lattice_gtk_call_join(
 	LatticeCallIntent  intent,
 	gboolean           accept
 ){
-	g_autoptr(GError) error = NULL;
 	JoinRequest *r;
 
 	if (call == NULL)
@@ -186,31 +307,7 @@ lattice_gtk_call_join(
 	r->call = g_object_ref(call);
 	r->intent = intent;
 	r->accept = accept;
-	if (lattice_call_check_join(call, &error))
-	{
-		start_join(r);
-		join_request_free(r);
-		return;
-	}
-	if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
-	{
-		AdwDialog *dialog;
-
-		dialog = adw_alert_dialog_new("Join without encryption?",
-		                              "This room is end-to-end encrypted, but this session cannot encrypt calls "
-		                              "(encryption is not set up yet). Your voice and video would reach the call "
-		                              "server unencrypted, and the others could not tell it was really you.");
-		adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(dialog), "cancel", "_Cancel", "join",
-		                               "_Join Unencrypted", NULL);
-		adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(dialog), "join", ADW_RESPONSE_DESTRUCTIVE);
-		adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(dialog), "cancel");
-		adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(dialog), "cancel");
-		g_signal_connect(dialog, "response", G_CALLBACK(on_unencrypted_answer), r);
-		adw_dialog_present(dialog, self->window);
-		return;
-	}
-	join_request_free(r);
-	lattice_gtk_toast(self, error->message);
+	ask_or_join(r);
 }
 
 /* ── tiles ───────────────────────────────────────────────────────────── */

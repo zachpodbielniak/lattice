@@ -58,6 +58,11 @@ struct _LatticeCall
 	gboolean          screen_sharing;  /* this session shares a screen */
 	gboolean          media_enabled;
 	gboolean          unencrypted_confirmed;
+	gchar            *foreign_service;  /* the JWT service the call's oldest member proposes when it is
+	                                     * not ours (known once our own was discovered), or NULL */
+	gchar            *foreign_host;     /* its host, cleaned for display, or NULL */
+	gchar            *call_server_confirmed; /* the service the user accepted for this call, or NULL */
+	gboolean          call_server_declined;  /* "use my server" for this call */
 	GListStore       *participants;    /* LatticeCallParticipant */
 	GListStore       *microphones;     /* LatticeCallDevice, lazy */
 	GListStore       *cameras;         /* LatticeCallDevice, lazy */
@@ -294,6 +299,17 @@ lattice_call_rtc_join(
 	GTask             *task
 );
 
+G_GNUC_INTERNAL gboolean
+lattice_call_rtc_needs_discovery(
+	LatticeCallRtc *self
+);
+
+G_GNUC_INTERNAL void
+lattice_call_rtc_discover(
+	LatticeCallRtc *self,
+	GTask          *task
+);
+
 G_GNUC_INTERNAL void
 lattice_call_rtc_leave(
 	LatticeCallRtc *self,
@@ -413,6 +429,18 @@ lattice_call_demo_ring(
 
 G_GNUC_INTERNAL LatticeCall *
 lattice_call_get_joined_internal(void);
+
+G_GNUC_INTERNAL void
+lattice_call_set_foreign_service_internal(
+	LatticeCall *self,
+	const gchar *service
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_call_service_url_equal_internal(
+	const gchar *a,
+	const gchar *b
+);
 
 /* lattice-demo-source.c: the demo's calls */
 G_GNUC_INTERNAL LatticeCall *

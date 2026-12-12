@@ -23,7 +23,10 @@
  *   the call box    an overlay for an incoming ring (a answer, d
  *                   decline, Esc later) and for the question liblattice
  *                   asks before an unencrypted call in an encrypted room
- *                   (y join unencrypted, Esc cancel)
+ *                   (y join unencrypted, Esc cancel) or before an
+ *                   older-style call on another server's call service
+ *                   (y join through it, o use my server, Esc cancel);
+ *                   each answer checks again, so one may follow the other
  */
 
 #include "lattice-tui-private.h"
@@ -32,7 +35,8 @@
 typedef enum
 {
 	CALL_BOX_RING,
-	CALL_BOX_UNENCRYPTED
+	CALL_BOX_UNENCRYPTED,
+	CALL_BOX_CALL_SERVER
 } CallBox;
 
 static void share_screen(LatticeTuiBackend *self, LatticeCall *call, const gchar *argument);
@@ -146,21 +150,38 @@ follow(
 	                        G_CALLBACK(lattice_tui_queue_redraw), self, G_CONNECT_SWAPPED);
 }
 
+static void join(LatticeTuiBackend *self, LatticeCall *call, LatticeCallIntent intent, gboolean accept);
+
+/* A join in flight: what to ask again with if the library asks late. */
+typedef struct
+{
+	LatticeTuiBackend *self;     /* ref */
+	LatticeCallIntent  intent;
+	gboolean           accept;
+} JoinRun;
+
 static void
 on_joined(
 	GObject      *source,
 	GAsyncResult *result,
 	gpointer      user_data
 ){
-	LatticeTuiBackend *self;
+	JoinRun *run;
 	g_autoptr(GError) error = NULL;
 
-	self = user_data;
-	if (!lattice_call_join_finish(LATTICE_CALL(source), result, &error) &&
-	    !g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
-		lattice_tui_set_status(self, error->message);
-	lattice_tui_queue_redraw(self);
-	g_object_unref(self);
+	run = user_data;
+	if (!lattice_call_join_finish(LATTICE_CALL(source), result, &error))
+	{
+		/* whose call server the call uses was learned only now (nothing
+		 * was sent, the call is still idle): the question box */
+		if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+			join(run->self, LATTICE_CALL(source), run->intent, run->accept);
+		else if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+			lattice_tui_set_status(run->self, error->message);
+	}
+	lattice_tui_queue_redraw(run->self);
+	g_object_unref(run->self);
+	g_free(run);
 }
 
 /* Joins (or answers), asking first when liblattice says it must. */
@@ -173,6 +194,7 @@ join(
 ){
 	g_autoptr(GError) error = NULL;
 	CallState *s;
+	JoinRun *run;
 
 	follow(self, call);
 	if (!lattice_call_check_join(call, &error))
@@ -185,16 +207,20 @@ join(
 		state_clear(self);
 		s = state_of(self);
 		s->call = g_object_ref(call);
-		s->box = CALL_BOX_UNENCRYPTED;
+		s->box = lattice_call_get_foreign_call_server(call) != NULL ? CALL_BOX_CALL_SERVER : CALL_BOX_UNENCRYPTED;
 		s->intent = accept ? lattice_call_get_ring_intent(call) : intent;
 		s->question = g_strdup(error->message);
 		lattice_tui_overlay_open(self, TUI_OVERLAY_CALL);
 		return;
 	}
+	run = g_new0(JoinRun, 1);
+	run->self = g_object_ref(self);
+	run->intent = intent;
+	run->accept = accept;
 	if (accept)
-		lattice_call_accept_async(call, NULL, on_joined, g_object_ref(self));
+		lattice_call_accept_async(call, NULL, on_joined, run);
 	else
-		lattice_call_join_async(call, intent, NULL, on_joined, g_object_ref(self));
+		lattice_call_join_async(call, intent, NULL, on_joined, run);
 	if (intent == LATTICE_CALL_INTENT_VIDEO && lattice_call_get_camera_enabled(call))
 		status_later(self, "Video call: your camera is on (the others see you; video shows as names here)");
 	else
@@ -450,7 +476,8 @@ lattice_tui_call_line(
 /*
  * lattice_tui_call_draw:
  *
- * The call box: an incoming ring, or the unencrypted-call question.
+ * The call box: an incoming ring, or a question liblattice asks before a
+ * join (another call server, or a call that cannot be encrypted).
  */
 void
 lattice_tui_call_draw(
@@ -483,7 +510,9 @@ lattice_tui_call_draw(
 		                      A_BOLD, PAIR_SUCCESS);
 		return;
 	}
-	lattice_tui_draw_box(self, &y, &x, &h, &w, "\xe2\x9a\xa0 Join without encryption?");
+	lattice_tui_draw_box(self, &y, &x, &h, &w, s->box == CALL_BOX_CALL_SERVER
+	                                           ? "\xe2\x9a\xa0 Join through another call server?"
+	                                           : "\xe2\x9a\xa0 Join without encryption?");
 	{
 		g_autoptr(GPtrArray) wrapped = g_ptr_array_new_with_free_func(lattice_tui_line_free);
 		g_autoptr(GPtrArray) segs = g_ptr_array_new();
@@ -498,7 +527,12 @@ lattice_tui_call_draw(
 		for (i = 0; i < wrapped->len && i < 4; i++)
 			lattice_tui_draw_line(g_ptr_array_index(wrapped, i), y + 2 + (gint)i, x + 3, w - 6);
 	}
-	lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "y join unencrypted \xc2\xb7 Esc cancel", A_BOLD, PAIR_WARNING);
+	if (s->box == CALL_BOX_CALL_SERVER)
+		lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "y join through it \xc2\xb7 o use my server \xc2\xb7 Esc cancel",
+		                      A_BOLD, PAIR_WARNING);
+	else
+		lattice_tui_draw_text(y + h - 2, x + 3, w - 6, "y join unencrypted \xc2\xb7 Esc cancel", A_BOLD,
+		                      PAIR_WARNING);
 }
 
 /*
@@ -554,10 +588,25 @@ lattice_tui_call_key(
 	{
 		LatticeCallIntent intent = s->intent;
 		gboolean accept = lattice_call_get_ringing(call);
+		CallBox box = s->box;
 
 		state_clear(self);
 		lattice_tui_overlay_close(self);
-		lattice_call_confirm_unencrypted(call);
+		if (box == CALL_BOX_CALL_SERVER)
+			lattice_call_confirm_call_server(call);
+		else
+			lattice_call_confirm_unencrypted(call);
+		/* checks again: the next question may follow */
+		join(self, call, intent, accept);
+	}
+	else if (s->box == CALL_BOX_CALL_SERVER && (ch == 'o' || ch == 'O'))
+	{
+		LatticeCallIntent intent = s->intent;
+		gboolean accept = lattice_call_get_ringing(call);
+
+		state_clear(self);
+		lattice_tui_overlay_close(self);
+		lattice_call_use_own_call_server(call);
 		join(self, call, intent, accept);
 	}
 	else if (ch == 27 || ch == 'n' || ch == 'N' || ch == 'q')

@@ -191,6 +191,21 @@ lattice_call_confirm_unencrypted(
 	LatticeCall *self
 );
 
+const gchar *
+lattice_call_get_foreign_call_server(
+	LatticeCall *self
+);
+
+void
+lattice_call_confirm_call_server(
+	LatticeCall *self
+);
+
+void
+lattice_call_use_own_call_server(
+	LatticeCall *self
+);
+
 gboolean
 lattice_call_check_join(
 	LatticeCall  *self,

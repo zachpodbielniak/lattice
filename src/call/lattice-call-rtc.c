@@ -78,6 +78,10 @@ struct _LatticeCallRtc
 	LatticeScreenCast    *cast;          /* the portal's screen while asking or sharing, or NULL */
 	GCancellable         *share_cancel;  /* the portal request in progress, or NULL */
 	struct _RecordTap    *tap;           /* the recorder remote audio feeds (shared, locked) */
+	gchar                *own_service;   /* our homeserver's JWT service, once looked up, or NULL */
+	gboolean              discovered;    /* the lookup finished (own_service NULL: it found none) */
+	GCancellable         *discovery;     /* the lookup in progress, or NULL */
+	GPtrArray            *discover_waiters; /* GTask (owned) of joins waiting for the lookup */
 };
 
 /*
@@ -858,6 +862,151 @@ unwatch_participants(
 
 /* ── the watching session ────────────────────────────────────────────── */
 
+/* ── whose call server ───────────────────────────────────────────────── */
+
+static void update_foreign(LatticeCallRtc *self);
+
+/* The proposed transport's JWT service (oldest_membership), or NULL. */
+static const gchar *
+proposed_service(
+	LatticeCallRtc *self
+){
+	MatrixRtcTransport *proposed;
+
+	proposed = matrix_rtc_session_get_proposed_transport(self->watch);
+	return proposed != NULL ? matrix_rtc_transport_get_livekit_service_url(proposed) : NULL;
+}
+
+typedef struct
+{
+	LatticeCall  *call;     /* ref */
+	GCancellable *cancel;   /* ref: cancelled when the glue is freed */
+} DiscoverOp;
+
+/* Completes every join waiting for the lookup. */
+static void
+release_waiters(
+	LatticeCallRtc *self,
+	const gchar    *failure
+){
+	g_autoptr(GPtrArray) waiters = NULL;
+	guint i;
+
+	waiters = g_steal_pointer(&self->discover_waiters);
+	self->discover_waiters = g_ptr_array_new();
+	for (i = 0; i < waiters->len; i++)
+	{
+		GTask *task = g_ptr_array_index(waiters, i);
+
+		if (failure != NULL)
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "%s", failure);
+		else
+			g_task_return_boolean(task, TRUE);
+		g_object_unref(task);
+	}
+}
+
+static void
+on_transports_discovered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	DiscoverOp *op;
+	LatticeCallRtc *self;
+	g_autoptr(GPtrArray) transports = NULL;
+	guint i;
+
+	op = user_data;
+	transports = matrix_rtc_discover_transports_finish(MATRIX_CLIENT(source), result, NULL);
+	if (g_cancellable_is_cancelled(op->cancel))
+		goto out;
+	self = lattice_call_get_rtc_internal(op->call);
+	g_clear_object(&self->discovery);
+	/* ours is what matrix-glib's session joins with: the first legacy
+	 * (JWT service) transport the homeserver advertises */
+	g_clear_pointer(&self->own_service, g_free);
+	for (i = 0; transports != NULL && i < transports->len && self->own_service == NULL; i++)
+	{
+		MatrixRtcTransport *t = g_ptr_array_index(transports, i);
+
+		if (!matrix_rtc_transport_uses_hashed_identity(t) && matrix_rtc_transport_get_livekit_service_url(t) != NULL)
+			self->own_service = g_strdup(matrix_rtc_transport_get_livekit_service_url(t));
+	}
+	self->discovered = TRUE;
+	update_foreign(self);
+	release_waiters(self, NULL);
+out:
+	g_object_unref(op->call);
+	g_object_unref(op->cancel);
+	g_free(op);
+}
+
+/* Looks up our own call server (once at a time). */
+static void
+start_discovery(
+	LatticeCallRtc *self
+){
+	DiscoverOp *op;
+
+	if (self->discovery != NULL)
+		return;
+	self->discovery = g_cancellable_new();
+	op = g_new0(DiscoverOp, 1);
+	op->call = g_object_ref(self->call);
+	op->cancel = g_object_ref(self->discovery);
+	matrix_rtc_discover_transports_async(self->client, self->discovery, on_transports_discovered, op);
+}
+
+/*
+ * update_foreign:
+ *
+ * Tells the call whether the call's oldest member proposes a call server
+ * other than ours.  A proposal from a room event never reaches the
+ * network here: it is only compared with ours, which is looked up first
+ * when not known yet.  When the lookup found none, any proposal is
+ * another server (and the only one the call can run on).
+ */
+static void
+update_foreign(
+	LatticeCallRtc *self
+){
+	const gchar *service;
+
+	service = proposed_service(self);
+	if (service != NULL && !self->discovered)
+	{
+		lattice_call_set_foreign_service_internal(self->call, NULL);
+		start_discovery(self);
+		return;
+	}
+	lattice_call_set_foreign_service_internal(self->call,
+		service != NULL && !lattice_call_service_url_equal_internal(service, self->own_service) ? service : NULL);
+}
+
+gboolean
+lattice_call_rtc_needs_discovery(
+	LatticeCallRtc *self
+){
+	/* a lookup that found nothing is tried again on the next join */
+	return proposed_service(self) != NULL && (!self->discovered || self->own_service == NULL);
+}
+
+/*
+ * lattice_call_rtc_discover:
+ * @task: (transfer full): completed (TRUE) when our call server was
+ *   looked up, whatever the lookup found
+ */
+void
+lattice_call_rtc_discover(
+	LatticeCallRtc *self,
+	GTask          *task
+){
+	g_ptr_array_add(self->discover_waiters, task);
+	self->discovered = self->discovered && self->own_service != NULL;
+	start_discovery(self);
+}
+
 static void
 on_memberships_changed(
 	MatrixRtcSession *session,
@@ -865,6 +1014,7 @@ on_memberships_changed(
 ){
 	(void)session;
 	sync_participants(user_data);
+	update_foreign(user_data);
 }
 
 static void
@@ -1364,7 +1514,9 @@ lattice_call_rtc_new(
 	g_signal_connect(self->watch, "memberships-changed", G_CALLBACK(on_memberships_changed), self);
 	g_signal_connect(self->watch, "notification-received", G_CALLBACK(on_notification_received), self);
 	g_signal_connect(self->watch, "declined", G_CALLBACK(on_declined), self);
+	self->discover_waiters = g_ptr_array_new();
 	sync_from_memberships(self);
+	update_foreign(self);
 	return self;
 }
 
@@ -1384,6 +1536,14 @@ lattice_call_rtc_free(
 		g_object_unref(rtc);
 	}
 	stop_share(self);
+	if (self->discovery != NULL)
+	{
+		g_cancellable_cancel(self->discovery);
+		g_clear_object(&self->discovery);
+	}
+	release_waiters(self, "The call was closed");
+	g_ptr_array_unref(self->discover_waiters);
+	g_free(self->own_service);
 	if (self->sync_id != 0)
 		g_source_remove(self->sync_id);
 	if (self->drop_id != 0)
@@ -1454,6 +1614,23 @@ join_media_ready(
 	drop_call(self);
 	g_clear_pointer(&self->end_message, g_free);
 	self->rtc = matrix_rtc_call_new(self->client, self->room, machine_of(self));
+	/* the call server the user accepted for this call (asked by
+	 * lattice_call_check_join()): trusted on this join's session only,
+	 * so it goes with the session when the call ends */
+	if (call->call_server_confirmed != NULL)
+	{
+		g_autoptr(MatrixRtcTransport) accepted = matrix_rtc_transport_new_livekit(call->call_server_confirmed);
+		g_autoptr(GError) error = NULL;
+
+		if (!matrix_rtc_session_trust_transport(matrix_rtc_call_get_session(self->rtc), accepted, &error))
+		{
+			drop_call(self);
+			lattice_call_set_state_internal(call, LATTICE_CALL_STATE_FAILED, error->message);
+			g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "%s", error->message);
+			g_object_unref(task);
+			return;
+		}
+	}
 	matrix_rtc_call_set_allow_unencrypted(self->rtc, allow_unencrypted);
 	matrix_rtc_call_set_media_enabled(self->rtc, call->media_enabled);
 	if (call->media_enabled)
@@ -1936,6 +2113,24 @@ lattice_call_rtc_join(
 	(void)intent;
 	(void)allow_unencrypted;
 	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED, "This build has no calls (CALLS=0)");
+	g_object_unref(task);
+}
+
+gboolean
+lattice_call_rtc_needs_discovery(
+	LatticeCallRtc *self
+){
+	(void)self;
+	return FALSE;
+}
+
+void
+lattice_call_rtc_discover(
+	LatticeCallRtc *self,
+	GTask          *task
+){
+	(void)self;
+	g_task_return_boolean(task, TRUE);
 	g_object_unref(task);
 }
 

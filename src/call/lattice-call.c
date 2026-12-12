@@ -17,6 +17,13 @@
  *                  then needs a per-call confirmation
  *                  (LATTICE_ERROR_NEEDS_CONFIRMATION until
  *                  lattice_call_confirm_unencrypted())
+ *   call server    a legacy call whose oldest member names another JWT
+ *                  service (MSC4143 oldest_membership) is joined through
+ *                  it only after the user agreed, per call
+ *                  (LATTICE_ERROR_NEEDS_CONFIRMATION naming the host until
+ *                  lattice_call_confirm_call_server(), or
+ *                  lattice_call_use_own_call_server() to stay on ours):
+ *                  that service learns the user's Matrix ID
  *   one call       at most one joined call per process
  *                  (LATTICE_ERROR_CONFLICT)
  *   camera         never on by itself: a video join turns it on because
@@ -152,6 +159,9 @@ lattice_call_finalize(
 	g_free(self->caller_id);
 	g_free(self->caller_name);
 	g_free(self->ring_event_id);
+	g_free(self->foreign_service);
+	g_free(self->foreign_host);
+	g_free(self->call_server_confirmed);
 	G_OBJECT_CLASS(lattice_call_parent_class)->finalize(object);
 }
 
@@ -369,6 +379,80 @@ state_is_joined(
 	       state == LATTICE_CALL_STATE_RECONNECTING;
 }
 
+/* Every per-call answer the user gave is forgotten. */
+static void
+forget_consent(
+	LatticeCall *self
+){
+	self->unencrypted_confirmed = FALSE;
+	g_clear_pointer(&self->call_server_confirmed, g_free);
+	self->call_server_declined = FALSE;
+}
+
+/*
+ * lattice_call_service_url_equal_internal:
+ *
+ * Whether two JWT service URLs name the same service: equal but for
+ * trailing slashes (matrix-glib compares them the same way).
+ */
+gboolean
+lattice_call_service_url_equal_internal(
+	const gchar *a,
+	const gchar *b
+){
+	gsize la;
+	gsize lb;
+
+	if (a == NULL || b == NULL)
+		return FALSE;
+	la = strlen(a);
+	lb = strlen(b);
+	while (la > 0 && a[la - 1] == '/')
+		la--;
+	while (lb > 0 && b[lb - 1] == '/')
+		lb--;
+	return la == lb && strncmp(a, b, la) == 0;
+}
+
+/*
+ * lattice_call_set_foreign_service_internal:
+ * @service: (nullable): the JWT service the call's oldest member
+ *   proposes, when it is not ours; %NULL when there is none, it is ours,
+ *   or ours is not known yet
+ *
+ * Kept with its host (from a room event: cleaned to one short line
+ * before anyone shows it).
+ */
+void
+lattice_call_set_foreign_service_internal(
+	LatticeCall *self,
+	const gchar *service
+){
+	g_autoptr(GUri) uri = NULL;
+
+	if (g_strcmp0(self->foreign_service, service) == 0)
+		return;
+	g_clear_pointer(&self->foreign_service, g_free);
+	g_clear_pointer(&self->foreign_host, g_free);
+	if (service == NULL)
+		return;
+	uri = g_uri_parse(service, G_URI_FLAGS_NONE, NULL);
+	if (uri == NULL || g_uri_get_host(uri) == NULL || *g_uri_get_host(uri) == '\0')
+		return;
+	self->foreign_service = g_strdup(service);
+	self->foreign_host = lattice_convert_clean_line(g_uri_get_host(uri), LATTICE_CALL_NAME_MAX);
+}
+
+/* The call-server question is open: another service is proposed and the
+ * user has not answered for it in this call. */
+static gboolean
+call_server_pending(
+	LatticeCall *self
+){
+	return self->foreign_service != NULL && !self->call_server_declined &&
+	       !lattice_call_service_url_equal_internal(self->call_server_confirmed, self->foreign_service);
+}
+
 void
 lattice_call_set_state_internal(
 	LatticeCall      *self,
@@ -394,10 +478,11 @@ lattice_call_set_state_internal(
 		joined_call = self;
 	else if (joined_call == self)
 		joined_call = NULL;
-	/* agreeing to an unencrypted call holds for that call only: however
-	 * it ends (left, or failed), the next join asks again */
+	/* agreeing to an unencrypted call, or to another call server (or to
+	 * staying on ours), holds for that call only: however it ends (left,
+	 * or failed), the next join asks again */
 	if (state == LATTICE_CALL_STATE_ENDED || state == LATTICE_CALL_STATE_FAILED)
-		self->unencrypted_confirmed = FALSE;
+		forget_consent(self);
 	/* a share never outlives the call */
 	if (!state_is_joined(state) && self->screen_sharing)
 	{
@@ -1396,6 +1481,94 @@ lattice_call_confirm_unencrypted(
 	self->unencrypted_confirmed = TRUE;
 }
 
+/**
+ * lattice_call_get_foreign_call_server:
+ * @self: a #LatticeCall
+ *
+ * The host of the call server to ask about, while that question is open:
+ * the room's call (an older-style, `org.matrix.msc3401.call.member`
+ * one) runs on a server the call's first member named, which is not this
+ * account's own, and the user has not yet answered for this call with
+ * lattice_call_confirm_call_server() or lattice_call_use_own_call_server().
+ * lattice_call_check_join() then fails with
+ * %LATTICE_ERROR_NEEDS_CONFIRMATION, and a frontend tells this question
+ * from the unencrypted-call one by this being non-%NULL.
+ *
+ * |[<!-- language="C" -->
+ * if (!lattice_call_check_join (call, &error) &&
+ *     g_error_matches (error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION) &&
+ *     lattice_call_get_foreign_call_server (call) != NULL)
+ *   ask ("Join through %s?", lattice_call_get_foreign_call_server (call));
+ * ]|
+ *
+ * Returns: (nullable): the host (cleaned text from a room event), or
+ *   %NULL when there is nothing to ask
+ */
+const gchar *
+lattice_call_get_foreign_call_server(
+	LatticeCall *self
+){
+	g_return_val_if_fail(LATTICE_IS_CALL(self), NULL);
+	return call_server_pending(self) ? self->foreign_host : NULL;
+}
+
+/**
+ * lattice_call_confirm_call_server:
+ * @self: a #LatticeCall
+ *
+ * The user agreed to join this room's call through the call server
+ * lattice_call_get_foreign_call_server() named (asked after
+ * lattice_call_check_join() failed with
+ * %LATTICE_ERROR_NEEDS_CONFIRMATION): the next join sends that server an
+ * OpenID token, which proves the user's Matrix ID to it, and connects to
+ * the SFU it names.  Good for that server and this call only: it is
+ * forgotten when the call ends (left or failed), and a call that moves
+ * to yet another server asks again.  Does nothing when nothing is asked.
+ *
+ * |[<!-- language="C" -->
+ * lattice_call_confirm_call_server (call);
+ * if (lattice_call_check_join (call, &error))   // may ask the next question
+ *   lattice_call_join_async (call, LATTICE_CALL_INTENT_AUDIO, NULL, on_joined, NULL);
+ * ]|
+ */
+void
+lattice_call_confirm_call_server(
+	LatticeCall *self
+){
+	g_return_if_fail(LATTICE_IS_CALL(self));
+	if (self->foreign_service == NULL)
+		return;
+	g_free(self->call_server_confirmed);
+	self->call_server_confirmed = g_strdup(self->foreign_service);
+	self->call_server_declined = FALSE;
+}
+
+/**
+ * lattice_call_use_own_call_server:
+ * @self: a #LatticeCall
+ *
+ * The user declined the call server lattice_call_get_foreign_call_server()
+ * named but wants to join anyway: the next join goes through this
+ * account's own call server, which the others in the call may not be
+ * using (then nobody is heard or seen until they move).  Nothing goes
+ * to the other server.  Good for this call only: forgotten when the call
+ * ends.
+ *
+ * |[<!-- language="C" -->
+ * lattice_call_use_own_call_server (call);
+ * if (lattice_call_check_join (call, &error))
+ *   lattice_call_join_async (call, LATTICE_CALL_INTENT_AUDIO, NULL, on_joined, NULL);
+ * ]|
+ */
+void
+lattice_call_use_own_call_server(
+	LatticeCall *self
+){
+	g_return_if_fail(LATTICE_IS_CALL(self));
+	g_clear_pointer(&self->call_server_confirmed, g_free);
+	self->call_server_declined = TRUE;
+}
+
 static gboolean
 e2ee_available(
 	LatticeCall *self
@@ -1414,9 +1587,17 @@ e2ee_available(
  * %LATTICE_ERROR_NOT_SUPPORTED (no calls here), %LATTICE_ERROR_CONFLICT
  * (already in another room's call), %LATTICE_ERROR_DENIED (an encrypted
  * room this session cannot encrypt a call for, with
- * `calls.allow_unencrypted` off) or %LATTICE_ERROR_NEEDS_CONFIRMATION
- * (the same with the option on: ask, then
- * lattice_call_confirm_unencrypted()).
+ * `calls.allow_unencrypted` off) or %LATTICE_ERROR_NEEDS_CONFIRMATION,
+ * one question at a time: first when the call runs on another server
+ * (lattice_call_get_foreign_call_server() is then non-%NULL: ask, then
+ * lattice_call_confirm_call_server() or lattice_call_use_own_call_server()),
+ * then for an encrypted room this session cannot encrypt a call for with
+ * the option on (ask, then lattice_call_confirm_unencrypted()).  After an
+ * answer, check again: the next question may follow.  Whose call server
+ * the call uses is known only once this account's own was looked up
+ * (the library does so as soon as a call shows up); before that, this
+ * passes and lattice_call_join_async() asks the same question by failing
+ * with %LATTICE_ERROR_NEEDS_CONFIRMATION, the call still idle.
  *
  * Returns: %TRUE if a join may start
  */
@@ -1440,29 +1621,91 @@ lattice_call_check_join(
 		                    "You are already in a call in another room: hang up first");
 		return FALSE;
 	}
-	if (self->room_encrypted && !e2ee_available(self))
+	if (self->room_encrypted && !e2ee_available(self) &&
+	    !lattice_config_get_boolean(self->config, "calls.allow_unencrypted"))
 	{
-		if (!lattice_config_get_boolean(self->config, "calls.allow_unencrypted"))
-		{
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
-			                    "This room is end-to-end encrypted, but this session cannot encrypt calls "
-			                    "(encryption is not ready); calls.allow_unencrypted is off");
-			return FALSE;
-		}
-		if (!self->unencrypted_confirmed)
-		{
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
-			                    "This session cannot encrypt calls: join this encrypted room's call "
-			                    "WITHOUT end-to-end encryption?");
-			return FALSE;
-		}
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "This room is end-to-end encrypted, but this session cannot encrypt calls "
+		                    "(encryption is not ready); calls.allow_unencrypted is off");
+		return FALSE;
+	}
+	/* the questions, one at a time: the call server, then encryption */
+	if (call_server_pending(self))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+		            "This call uses a call server at %s, which will learn your Matrix ID. Join through it?",
+		            self->foreign_host);
+		return FALSE;
+	}
+	if (self->room_encrypted && !e2ee_available(self) && !self->unencrypted_confirmed)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION,
+		                    "This session cannot encrypt calls: join this encrypted room's call "
+		                    "WITHOUT end-to-end encryption?");
+		return FALSE;
 	}
 	return TRUE;
 }
 
-/* Starts a join with @intent and the camera as decided by the caller. */
+/* A join waiting for this account's own call server to be looked up. */
+typedef struct
+{
+	LatticeCallIntent  intent;
+	gboolean           camera;
+	GTask             *task;
+} JoinWait;
+
+static void start_join_now(LatticeCall *self, LatticeCallIntent intent, gboolean camera, GTask *task);
+
+static void
+on_join_discovered(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	JoinWait *w;
+	GError *error;
+
+	w = user_data;
+	error = NULL;
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+	{
+		g_task_return_error(w->task, error);
+		g_object_unref(w->task);
+	}
+	else
+		start_join_now(LATTICE_CALL(source), w->intent, w->camera, w->task);
+	g_free(w);
+}
+
+/* Starts a join with @intent and the camera as decided by the caller;
+ * when another member proposes a call server and ours is not known yet,
+ * looks ours up first, so the call-server question is asked before
+ * anything is published or sent. */
 static void
 start_join(
+	LatticeCall       *self,
+	LatticeCallIntent  intent,
+	gboolean           camera,
+	GTask             *task
+){
+	JoinWait *w;
+
+	if (!state_is_joined(self->state) && !self->demo && self->rtc != NULL &&
+	    lattice_call_rtc_needs_discovery(self->rtc))
+	{
+		w = g_new0(JoinWait, 1);
+		w->intent = intent;
+		w->camera = camera;
+		w->task = task;
+		lattice_call_rtc_discover(self->rtc, g_task_new(self, NULL, on_join_discovered, w));
+		return;
+	}
+	start_join_now(self, intent, camera, task);
+}
+
+static void
+start_join_now(
 	LatticeCall       *self,
 	LatticeCallIntent  intent,
 	gboolean           camera,
@@ -1603,7 +1846,7 @@ lattice_call_leave_async(
 
 	g_return_if_fail(LATTICE_IS_CALL(self));
 	task = g_task_new(self, cancellable, callback, user_data);
-	self->unencrypted_confirmed = FALSE;
+	forget_consent(self);
 	if (!state_is_joined(self->state))
 	{
 		g_task_return_boolean(task, TRUE);
@@ -2160,8 +2403,10 @@ parse_toggle(
  *
  * What the call commands do, for both frontends.  `/call` and
  * `/videocall` check first (lattice_call_check_join()): a
- * %LATTICE_ERROR_NEEDS_CONFIRMATION error means the frontend asks,
- * calls lattice_call_confirm_unencrypted() and runs the command again.
+ * %LATTICE_ERROR_NEEDS_CONFIRMATION error means the frontend asks (the
+ * call-server question while lattice_call_get_foreign_call_server() is
+ * non-%NULL, else the unencrypted-call one), records the answer and runs
+ * the command again.
  * `/mute` mutes the microphone, `/mute off` unmutes, `/mute` alone
  * toggles; `/camera` works the same, and so does `/screenshare`, which
  * asks the desktop which screen to share (without a parent window: a

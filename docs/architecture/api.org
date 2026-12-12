@@ -733,8 +733,10 @@ Calls ([[file:../calls/index.org][calls]]). =LatticeCall= (final =GObject=, one 
 | =_dup_summary()=, =_dup_status_line()= | banner and terminal text (transfer full) |
 | =_set_microphone_muted()=, =_set_camera_enabled()= | toggles; the camera only in a video call |
 | =_set_media_enabled(FALSE)= | membership, keys and signalling only (tests, headless) |
-| =_check_join(error)= | =NOT_SUPPORTED=, =CONFLICT= (another call joined), =DENIED= (encrypted room, no E2EE, =calls.allow_unencrypted= off), =NEEDS_CONFIRMATION= (the same with the option on) |
+| =_check_join(error)= | =NOT_SUPPORTED=, =CONFLICT= (another call joined), =DENIED= (encrypted room, no E2EE, =calls.allow_unencrypted= off), =NEEDS_CONFIRMATION= (another server's call service, or the unencrypted case with the option on) |
 | =_confirm_unencrypted()= | the user said yes, for this call |
+| =_get_foreign_call_server()= | transfer none, nullable: the other call service's host while that question is open |
+| =_confirm_call_server()= / =_use_own_call_server()= | join through it / on this account's own call service, for this call |
 | =_join_async(intent)= / =_join_finish()=, =_accept_async()= / =_accept_finish()= | join (a video join turns the camera on); answer a ring (camera only with =calls.default_camera_on=) |
 | =_leave_async()= / =_leave_finish()=, =_hang_up()= | leave |
 | =_decline(error)= | MSC4310; =NOT_FOUND= when nothing rings |

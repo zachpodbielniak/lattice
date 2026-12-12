@@ -16,11 +16,16 @@
  * (LatticeApp::incoming-call, declining), the outgoing ring of a direct
  * chat, call rows in the timeline, and the refusal of an unencrypted call
  * in an encrypted room unless calls.allow_unencrypted is on and the user
- * confirmed.  Screen sharing: the demo (Carol Diaz presents a test
+ * confirmed, and the question before an older-style call whose first
+ * member names another server's call service (no request goes there
+ * before the user agrees; "use my server" stays on ours; the answer is
+ * forgotten when the call ends).  Screen sharing: the demo (Carol Diaz presents a test
  * pattern; sharing our own screen shares one too, no portal), and with
  * MatrixRTC a remote screen share told apart from the camera and the
  * refusal to share without media.  No device, screen or portal is
- * opened, nothing leaves 127.0.0.1.
+ * opened, nothing leaves 127.0.0.1: the call-server test installs a
+ * resolver that refuses every name (and counts the other server's), so
+ * a request to it fails at the lookup.
  *
  * The media path (webrtcbin, frame encryption) is matrix-glib's and is
  * tested there (test-rtc-frame's webrtcbin loopback); MatrixRtcCall has
@@ -1394,6 +1399,281 @@ test_rtc_unencrypted_refusal(void)
 	fixture_clear(&f);
 }
 
+/* ── another server's call service (legacy oldest_membership) ────────── */
+
+#define FOREIGN_HOST    "calls.elsewhere.example"
+#define FOREIGN_SERVICE "https://" FOREIGN_HOST "/livekit/jwt"
+#define OPENID_PATH     "/_matrix/client/v3/user/" TH_ALICE "/openid/request_token"
+
+/*
+ * TestResolver: the process's resolver during the call-server test.
+ * Answers IP literals and localhost, refuses every other name, and
+ * counts the lookups of FOREIGN_HOST: a request to the other call server
+ * shows up here and never leaves this machine.
+ */
+G_DECLARE_FINAL_TYPE(TestResolver, test_resolver, TEST, RESOLVER, GResolver)
+
+struct _TestResolver
+{
+	GResolver parent_instance;
+};
+
+G_DEFINE_FINAL_TYPE(TestResolver, test_resolver, G_TYPE_RESOLVER)
+
+static guint foreign_lookups;
+
+static GList *
+test_resolver_answer(
+	const gchar  *hostname,
+	GError      **error
+){
+	GInetAddress *address;
+
+	address = g_inet_address_new_from_string(hostname);
+	if (address == NULL && g_ascii_strcasecmp(hostname, "localhost") == 0)
+		address = g_inet_address_new_loopback(G_SOCKET_FAMILY_IPV4);
+	if (address != NULL)
+		return g_list_append(NULL, address);
+	if (g_ascii_strcasecmp(hostname, FOREIGN_HOST) == 0)
+		foreign_lookups++;
+	g_set_error(error, G_RESOLVER_ERROR, G_RESOLVER_ERROR_NOT_FOUND, "%s: no network in tests", hostname);
+	return NULL;
+}
+
+static GList *
+test_resolver_lookup_by_name(
+	GResolver     *resolver,
+	const gchar   *hostname,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	(void)resolver;
+	(void)cancellable;
+	return test_resolver_answer(hostname, error);
+}
+
+static GList *
+test_resolver_lookup_by_name_with_flags(
+	GResolver                 *resolver,
+	const gchar               *hostname,
+	GResolverNameLookupFlags   flags,
+	GCancellable              *cancellable,
+	GError                   **error
+){
+	(void)resolver;
+	(void)flags;
+	(void)cancellable;
+	return test_resolver_answer(hostname, error);
+}
+
+static void
+test_resolver_lookup_by_name_async(
+	GResolver           *resolver,
+	const gchar         *hostname,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	GTask *task;
+	GList *addresses;
+	GError *error;
+
+	error = NULL;
+	task = g_task_new(resolver, cancellable, callback, user_data);
+	addresses = test_resolver_answer(hostname, &error);
+	if (addresses != NULL)
+		g_task_return_pointer(task, addresses, (GDestroyNotify)g_resolver_free_addresses);
+	else
+		g_task_return_error(task, error);
+	g_object_unref(task);
+}
+
+static void
+test_resolver_lookup_by_name_with_flags_async(
+	GResolver                *resolver,
+	const gchar              *hostname,
+	GResolverNameLookupFlags  flags,
+	GCancellable             *cancellable,
+	GAsyncReadyCallback       callback,
+	gpointer                  user_data
+){
+	(void)flags;
+	test_resolver_lookup_by_name_async(resolver, hostname, cancellable, callback, user_data);
+}
+
+static GList *
+test_resolver_lookup_by_name_finish(
+	GResolver     *resolver,
+	GAsyncResult  *result,
+	GError       **error
+){
+	(void)resolver;
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+test_resolver_class_init(
+	TestResolverClass *klass
+){
+	GResolverClass *resolver_class = G_RESOLVER_CLASS(klass);
+
+	resolver_class->lookup_by_name = test_resolver_lookup_by_name;
+	resolver_class->lookup_by_name_async = test_resolver_lookup_by_name_async;
+	resolver_class->lookup_by_name_finish = test_resolver_lookup_by_name_finish;
+	resolver_class->lookup_by_name_with_flags = test_resolver_lookup_by_name_with_flags;
+	resolver_class->lookup_by_name_with_flags_async = test_resolver_lookup_by_name_with_flags_async;
+	resolver_class->lookup_by_name_with_flags_finish = test_resolver_lookup_by_name_finish;
+}
+
+static void
+test_resolver_init(
+	TestResolver *self
+){
+	(void)self;
+}
+
+static gboolean
+foreign_known(
+	LatticeCall *call
+){
+	return lattice_call_get_foreign_call_server(call) != NULL;
+}
+
+/*
+ * Bob's older-style membership is the oldest and names another server's
+ * JWT service: joining asks first (naming the host), nothing goes there
+ * before the user agrees; "use my server" joins on ours; agreeing sends
+ * the OpenID token and the SFU request there; every answer is forgotten
+ * when the call ends.
+ */
+static void
+test_rtc_call_server(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	g_autoptr(GResolver) previous = NULL;
+	g_autoptr(TestResolver) resolver = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *sync = NULL;
+	GAsyncResult *result;
+	guint openid_before;
+	guint sfu_before;
+	gint64 now;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	previous = g_resolver_get_default();
+	resolver = g_object_new(test_resolver_get_type(), NULL);
+	g_resolver_set_default(G_RESOLVER(resolver));
+	foreign_lookups = 0;
+	call = lattice_app_get_call(f.app, DM_ROOM);
+	g_assert_nonnull(call);
+	lattice_call_set_media_enabled(call, FALSE);
+	g_assert_null(lattice_call_get_foreign_call_server(call));
+
+	/* Bob's membership, a minute old: the oldest, naming his service */
+	now = g_get_real_time() / 1000;
+	sync = g_strdup_printf(
+		"{\"next_batch\":\"s2\",\"rooms\":{\"join\":{\"" DM_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"org.matrix.msc3401.call.member\",\"state_key\":\"_" TH_BOB "_" BOB_DEVICE "_m.call\","
+		"\"sender\":\"" TH_BOB "\",\"event_id\":\"$member\",\"origin_server_ts\":%" G_GINT64_FORMAT ","
+		"\"content\":{\"application\":\"m.call\",\"call_id\":\"\",\"scope\":\"m.room\",\"device_id\":\"" BOB_DEVICE
+		"\",\"created_ts\":%" G_GINT64_FORMAT ",\"expires\":14400000,"
+		"\"focus_active\":{\"type\":\"livekit\",\"focus_selection\":\"oldest_membership\"},"
+		"\"foci_preferred\":[{\"type\":\"livekit\",\"livekit_service_url\":\"" FOREIGN_SERVICE "\","
+		"\"livekit_alias\":\"" DM_ROOM "\"}]}}"
+		"],\"limited\":false}}}}}",
+		now - 60000, now - 60000);
+	th_push_sync(f.th, TH_ALICE_TOKEN, sync);
+	TH_WAIT_UNTIL(th_sync_idle(f.th, TH_ALICE_TOKEN));
+	TH_WAIT_UNTIL(call_ongoing(call));
+
+	/* joining at once (our own call server may not be looked up yet):
+	 * the join asks, the call stays idle, nothing published or sent */
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_join_finish(call, result, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_assert_nonnull(strstr(error->message, FOREIGN_HOST));
+	g_clear_error(&error);
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_IDLE);
+
+	/* the question names the host; the command asks the same */
+	TH_WAIT_UNTIL(foreign_known(call));
+	g_assert_cmpstr(lattice_call_get_foreign_call_server(call), ==, FOREIGN_HOST);
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_assert_cmpstr(error->message, ==, "This call uses a call server at " FOREIGN_HOST
+	                                    ", which will learn your Matrix ID. Join through it?");
+	g_clear_error(&error);
+	g_assert_false(lattice_call_run_command(call, "call", NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+	th_spin(20);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, OPENID_PATH), ==, 0);
+	g_assert_cmpuint(foreign_lookups, ==, 0);
+	g_assert_null(th_last_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" DM_ROOM
+	                                          "/state/org.matrix.msc3401.call.member/"));
+
+	/* "use my server": our own SFU, nothing to the other one */
+	lattice_call_use_own_call_server(call);
+	g_assert_null(lattice_call_get_foreign_call_server(call));
+	g_assert_true(lattice_call_check_join(call, &error));
+	g_assert_no_error(error);
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_call_join_finish(call, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_cmpint(lattice_call_get_state(call), ==, LATTICE_CALL_STATE_CONNECTED);
+	g_assert_cmpstr(f.sfu->last_token, ==, "sfu-jwt");
+	g_assert_cmpuint(foreign_lookups, ==, 0);
+	lattice_call_hang_up(call);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_ENDED));
+
+	/* that answer was for that call only */
+	g_assert_cmpstr(lattice_call_get_foreign_call_server(call), ==, FOREIGN_HOST);
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+
+	/* "join through it": the OpenID token is requested and the SFU
+	 * request goes to the other service (which this test's resolver
+	 * refuses, so the join fails there), not to ours */
+	lattice_call_confirm_call_server(call);
+	g_assert_null(lattice_call_get_foreign_call_server(call));
+	g_assert_true(lattice_call_check_join(call, &error));
+	g_assert_no_error(error);
+	openid_before = mock_homeserver_count(f.th->mock, OPENID_PATH);
+	sfu_before = mock_homeserver_count(f.th->mock, "/jwt/sfu/get");
+	result = NULL;
+	lattice_call_join_async(call, LATTICE_CALL_INTENT_AUDIO, NULL, store_result, &result);
+	mock_await(&result);
+	g_assert_false(lattice_call_join_finish(call, result, &error));
+	g_clear_error(&error);
+	g_clear_object(&result);
+	TH_WAIT_UNTIL(call_in_state(call, LATTICE_CALL_STATE_FAILED));
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, OPENID_PATH), >, openid_before);
+	g_assert_cmpuint(foreign_lookups, >, 0);
+	g_assert_cmpuint(mock_homeserver_count(f.th->mock, "/jwt/sfu/get"), ==, sfu_before);
+
+	/* a failed call forgets the answer too */
+	g_assert_cmpstr(lattice_call_get_foreign_call_server(call), ==, FOREIGN_HOST);
+	g_assert_false(lattice_call_check_join(call, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
+	g_clear_error(&error);
+
+	g_resolver_set_default(previous);
+	fixture_clear(&f);
+}
+
 /* calls.enabled off: no call buttons, nothing watched. */
 static void
 test_rtc_disabled(void)
@@ -1461,6 +1741,7 @@ main(
 	g_test_add_func("/calls/rtc/incoming-ring-decline", test_rtc_incoming);
 	g_test_add_func("/calls/rtc/outgoing-ring", test_rtc_outgoing_ring);
 	g_test_add_func("/calls/rtc/unencrypted-refusal", test_rtc_unencrypted_refusal);
+	g_test_add_func("/calls/rtc/call-server-consent", test_rtc_call_server);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
 	return g_test_run();
