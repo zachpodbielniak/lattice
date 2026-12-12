@@ -59,8 +59,10 @@ m.set_search_path(["data/plugins/builtin"])
 m.load_all()
 assert all(p.get_state().value_nick == "disabled" for p in m.get_plugins())
 gl = m.lookup("glab-issue")
-assert gl.get_setting_keys() == ["host", "detail", "labels"]
+assert gl.get_setting_keys() == ["host", "token", "detail", "labels"]
 assert gl.get_setting_type("detail").value_nick == "choice"
+# the access token is a secret setting: the plugin only ever sees "saved"
+assert gl.get_setting_type("token").value_nick == "secret"
 assert m.set_setting("glab-issue", "host", "https://gitlab.com")
 assert gl.get_capability_scope("network") == ["https://gitlab.com"]
 assert m.get_unapproved(m.lookup("hello-lua")) == ["commands"]
