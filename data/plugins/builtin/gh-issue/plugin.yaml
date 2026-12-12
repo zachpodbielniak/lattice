@@ -9,7 +9,7 @@
 # network permission: change it and lattice asks you to approve it again.
 id: "gh-issue"
 name: "GitHub issue"
-version: "1.1.0"
+version: "1.1.1"
 description: "/gh owner/repo#12 looks the issue up on GitHub and shows it."
 runtime: "lua"
 entry: "main.lua"

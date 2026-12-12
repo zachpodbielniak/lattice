@@ -13,7 +13,7 @@
 # you to approve the new site before the plugin can use it.
 id: "glab-issue"
 name: "GitLab issue"
-version: "1.1.0"
+version: "1.1.1"
 description: "/glab group/project#12 looks the issue up on your GitLab and shows it."
 runtime: "lua"
 entry: "main.lua"

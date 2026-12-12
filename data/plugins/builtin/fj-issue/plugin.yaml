@@ -8,7 +8,7 @@
 # network permission: change it and lattice asks you to approve it again.
 id: "fj-issue"
 name: "Forgejo issue"
-version: "1.1.0"
+version: "1.1.1"
 description: "/fj owner/repo#12 looks the issue up on your Forgejo (or Gitea) and shows it."
 runtime: "lua"
 entry: "main.lua"

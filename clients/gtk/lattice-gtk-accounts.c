@@ -677,6 +677,7 @@ lattice_gtk_profile_dialog(
 		const gchar *current = lattice_account_get_status_message(account);
 
 		adw_preferences_row_set_title(ADW_PREFERENCES_ROW(status), "Status");
+		gtk_widget_add_css_class(status, "lattice-status-row");
 		if (current != NULL)
 			gtk_editable_set_text(GTK_EDITABLE(status), current);
 		adw_entry_row_set_show_apply_button(ADW_ENTRY_ROW(status), TRUE);
