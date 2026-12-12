@@ -113,10 +113,10 @@ test_sandbox_escapes(void)
 }
 
 /*
- * A plugin that removes its hook function and puts an __index on _G: the
- * next event must not run that metamethod outside the protected call (an
- * error there would end the whole process, a loop would hang it).  The
- * plugin fails alone.
+ * A plugin that removes its hook function and puts an __index on _G that
+ * loops forever: the next event must not run that metamethod (outside
+ * any budget it would hang lattice).  The lookup is raw; the plugin fails
+ * alone with "no on_command()".
  */
 static void
 test_global_index_hook(void)
@@ -126,7 +126,7 @@ test_global_index_hook(void)
 		"lattice.register_command('arm', 'x')\n"
 		"function on_command(ev)\n"
 		"  on_command = nil\n"
-		"  setmetatable(_G, { __index = function(t, k) error('ran outside the sandbox call') end })\n"
+		"  setmetatable(_G, { __index = function(t, k) while true do end end })\n"
 		"  return 'armed'\n"
 		"end\n");
 	const gchar *grants[] = { "gindex:commands", NULL };
@@ -136,13 +136,17 @@ test_global_index_hook(void)
 	g_autofree gchar *again = NULL;
 
 	expect_state(manager, "gindex", LATTICE_PLUGIN_STATE_LOADED);
+	/* a hook looked up through __index would loop with no budget and
+	 * never return: the alarm turns that hang into a failure */
+	alarm(30);
 	out = run_command(manager, "/arm", &error);
 	g_assert_no_error(error);
 	g_assert_cmpstr(out, ==, "armed");
 	/* the hook is gone: a plain "no on_command()", the process alive */
 	again = run_command(manager, "/arm", &error);
+	alarm(0);
 	g_assert_nonnull(error);
-	g_assert_null(strstr(error->message, "outside the sandbox"));
+	g_assert_nonnull(strstr(error->message, "on_command"));
 }
 
 /* a bytecode entry file is never loaded (text-only mode) */

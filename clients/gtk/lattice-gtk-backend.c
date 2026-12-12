@@ -1665,6 +1665,39 @@ smoke_tiles(
  */
 static gint64 smoke_editor_deadline;
 
+/*
+ * smoke_emoji_with_link:
+ *
+ * A message with a custom emoji and a link: its body is the emoji label
+ * (the image laid over the text), not the plain fallback (0.46.19 fell
+ * back whenever a link was there, as the markup check refused <a>).
+ */
+static void
+smoke_emoji_with_link(
+	LatticeGtkBackend *self
+){
+	g_autoptr(LatticeTimelineModel) model = lattice_timeline_model_new("@you:lattice.demo");
+	g_autoptr(LatticeEventData) data = NULL;
+	LatticeTimelineItem *item;
+	GtkWidget *body;
+
+	data = lattice_event_data_new("$smoke-emoji", "@alice:lattice.demo", 1000, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	lattice_event_data_set_body(data, ":party: see https://example.org",
+	                            "<img data-mx-emoticon src=\"mxc://lattice.demo/party\" alt=\":party:\" "
+	                            "height=\"32\"> see <a href=\"https://example.org\">example</a>");
+	lattice_timeline_model_append_event(model, data);
+	item = lattice_timeline_model_lookup(model, "$smoke-emoji", NULL);
+	if (item == NULL || self->chat == NULL)
+	{
+		g_print("gui-smoke: emoji with a link: no item\n");
+		return;
+	}
+	body = g_object_ref_sink(lattice_gtk_emote_text(self->chat, item));
+	g_print("gui-smoke: emoji with a link: emoji label %s\n",
+	        g_strcmp0(G_OBJECT_TYPE_NAME(body), "LatticeGtkEmoteLabel") == 0 ? "yes" : "no");
+	g_object_unref(body);
+}
+
 static gboolean
 smoke_editor_close_check(
 	gpointer user_data
@@ -1727,6 +1760,7 @@ smoke_editor_close(
 	}
 	lattice_gtk_tiles_close(self, alice);
 	g_print("gui-smoke: editor running and a paste reading, their pane closed\n");
+	smoke_emoji_with_link(self);
 	smoke_editor_deadline = g_get_monotonic_time() + 8 * G_USEC_PER_SEC;
 	g_timeout_add(200, smoke_editor_close_check, self);
 	return G_SOURCE_REMOVE;

@@ -493,10 +493,11 @@ EDITOR
 		"${build}/lattice" --demo --backend gtk > "${editor_close_log}" 2>&1 ||
 		{ tail -20 "${editor_close_log}" >&2; echo 'gui-smoke: lattice died when the editor of a closed pane exited' >&2; exit 1; }
 	if ! grep -qE '^gui-smoke: editor running and a paste reading, their pane closed$' "${editor_close_log}" ||
-		! grep -qE '^gui-smoke: editor after its pane closed: draft kept, panes 1$' "${editor_close_log}"
+		! grep -qE '^gui-smoke: editor after its pane closed: draft kept, panes 1$' "${editor_close_log}" ||
+		! grep -qE '^gui-smoke: emoji with a link: emoji label yes$' "${editor_close_log}"
 	then
 		grep '^gui-smoke:' "${editor_close_log}" >&2
-		echo 'gui-smoke: the edited text of a closed pane was lost' >&2
+		echo 'gui-smoke: the edited text of a closed pane was lost, or a custom emoji lost its image beside a link' >&2
 		exit 1
 	fi
 	grep '^gui-smoke: editor after its pane closed' "${editor_close_log}"
