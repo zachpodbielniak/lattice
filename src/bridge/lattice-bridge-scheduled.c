@@ -534,6 +534,23 @@ lattice_bridge_scheduled_new(
 	return self;
 }
 
+/*
+ * lattice_bridge_scheduled_flush:
+ *
+ * A write still waiting out its 200 ms goes to the I/O thread now (the
+ * account is stopping or lattice is quitting; lattice_io_flush() then
+ * waits for it).  Nothing waiting: nothing happens.
+ */
+void
+lattice_bridge_scheduled_flush(
+	LatticeBridgeScheduled *self
+){
+	if (self == NULL || self->save_id == 0)
+		return;
+	g_clear_handle_id(&self->save_id, g_source_remove);
+	on_save_timeout(self);
+}
+
 void
 lattice_bridge_scheduled_free(
 	LatticeBridgeScheduled *self
@@ -541,11 +558,7 @@ lattice_bridge_scheduled_free(
 	if (self == NULL)
 		return;
 	/* a pending write goes out now: nothing scheduled is lost on quit */
-	if (self->save_id != 0)
-	{
-		g_clear_handle_id(&self->save_id, g_source_remove);
-		on_save_timeout(self);
-	}
+	lattice_bridge_scheduled_flush(self);
 	g_clear_handle_id(&self->timer, g_source_remove);
 	g_object_set_data(G_OBJECT(self->cancel), "lattice-scheduled", NULL);
 	g_cancellable_cancel(self->cancel);

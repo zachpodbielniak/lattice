@@ -2945,6 +2945,12 @@ lattice_account_stop_sync(
 	/* on purpose: no automatic restart */
 	self->sync_stopped = TRUE;
 	g_clear_handle_id(&self->resync_id, g_source_remove);
+	/* what the bridge still holds back (a scheduled message's list,
+	 * written 200 ms after a change) goes out now: the account may live
+	 * on after this, but quitting does not wait for it (before 0.46.18 a
+	 * message scheduled just before quitting could be lost) */
+	if (self->bridge != NULL)
+		lattice_matrix_bridge_flush_internal(self->bridge);
 	if (self->client == NULL)
 		return;
 	matrix_client_stop_sync(self->client);

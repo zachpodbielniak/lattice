@@ -28,6 +28,11 @@ lattice_bridge_scheduled_free(
 	LatticeBridgeScheduled *self
 );
 
+G_GNUC_INTERNAL void
+lattice_bridge_scheduled_flush(
+	LatticeBridgeScheduled *self
+);
+
 G_GNUC_INTERNAL GListModel *
 lattice_bridge_scheduled_get_model(
 	LatticeBridgeScheduled *self

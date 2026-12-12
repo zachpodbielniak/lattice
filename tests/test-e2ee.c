@@ -1248,6 +1248,85 @@ test_history_before_session(void)
 }
 
 /*
+ * test_send_later_quit:
+ *
+ * A message scheduled just before quitting is not lost: the list is
+ * written when the account stops, even though its 200 ms save had not
+ * run yet and something still holds the account (so it is not disposed,
+ * which used to be the only other moment it was written).
+ */
+static void
+test_send_later_quit(void)
+{
+	E2Server *server;
+	g_autoptr(LatticeConfig) config = NULL;
+	g_autoptr(GObject) secrets = NULL;
+	g_autoptr(LatticeChatController) controller = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *dir = NULL;
+	LatticeAccountManager *again;
+	LatticeAccount *lingering;
+	LatticeAccount *account;
+	GListModel *list;
+	GAsyncResult *result;
+	Party *alice;
+	gint64 until;
+	static const gchar *const only_alice[] = { TH_ALICE, NULL };
+
+	server = e2_server_new();
+	e2_create_room(server, E2_ROOM, only_alice);
+	config = e2_config_new(NULL);
+	secrets = G_OBJECT(matrix_secret_store_memory_new());
+	alice = party_login(server, config, "alice", "correct horse", secrets);
+	party_wait_ready(alice, E2_ROOM);
+	controller = party_controller(alice, E2_ROOM);
+	g_assert_true(lattice_chat_controller_schedule_text(controller, "last thing before quitting",
+	                                                    g_get_real_time() / 1000 + 3 * 3600 * 1000, &error));
+	g_assert_no_error(error);
+
+	/* quit at once: no time for the save, and the account lives on */
+	dir = g_strdup(alice->dir);
+	lingering = g_object_ref(alice->account);
+	g_clear_object(&controller);
+	lattice_account_manager_stop_all(alice->manager);
+	g_clear_object(&alice->account);
+	g_clear_object(&alice->manager);
+	lattice_io_flush();
+
+	again = lattice_account_manager_new(config);
+	lattice_account_manager_set_data_dir(again, dir);
+	g_assert_true(lattice_account_manager_set_secret_store(again, secrets, &error));
+	result = NULL;
+	lattice_account_manager_load_async(again, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_manager_load_finish(again, result, &error));
+	g_object_unref(result);
+	account = lattice_account_manager_get_active(again);
+	g_assert_nonnull(account);
+	until = g_get_monotonic_time() + TH_WAIT_US;
+	while (((list = lattice_account_get_scheduled_messages(account)) == NULL || g_list_model_get_n_items(list) < 1) &&
+	       g_get_monotonic_time() < until)
+	{
+		if (!g_main_context_iteration(NULL, FALSE))
+			g_usleep(500);
+	}
+	if (list == NULL || g_list_model_get_n_items(list) != 1)
+		g_error("after quitting %u scheduled messages came back, not 1", list != NULL ? g_list_model_get_n_items(list) : 0);
+	{
+		g_autoptr(LatticeScheduledMessage) kept = g_list_model_get_item(list, 0);
+
+		g_assert_cmpstr(lattice_scheduled_message_get_body(kept), ==, "last thing before quitting");
+	}
+	lattice_account_manager_stop_all(again);
+	g_object_unref(again);
+	g_object_unref(lingering);
+	g_free(alice->dir);
+	alice->dir = NULL;
+	party_free(alice);
+	e2_server_free(server);
+}
+
+/*
  * test_send_later_gate:
  *
  * Scheduling goes through the same unverified-session gate as sending:
@@ -2325,6 +2404,7 @@ main(
 	g_test_add_func("/e2ee/recovery", test_recovery);
 	g_test_add_func("/e2ee/send-later-restart", test_send_later_restart);
 	g_test_add_func("/e2ee/send-later-gate", test_send_later_gate);
+	g_test_add_func("/e2ee/send-later-quit", test_send_later_quit);
 	g_test_add_func("/e2ee/history-before-session", test_history_before_session);
 	g_test_add_func("/e2ee/restore-progress", test_restore_progress);
 	g_test_add_func("/e2ee/devices", test_devices);
