@@ -55,6 +55,7 @@ The complete column lists are in [[file:sources.org][Sources and columns]]. latt
 - [[file:functions.org][Functions]]: lattice's own functions, with their signatures and examples.
 - [[file:cookbook.org][Cookbook]]: more than 30 worked examples on the demo, covering attachments, people, rooms, content and charts.
 - [[file:query-pane.org][The query pane]]: GTK and the terminal, keys, history, saved queries, completion, charts and copying.
+- [[file:quick-search.org::*Searching the server too][Searching the server]]: what this device never synced, from the homeserver's =/search= (=server_messages=, =search.server=: =ask= by default, =always=, =never=). Only the plain words are sent, encrypted rooms cannot be searched there, and the results are never stored; see [[file:sources.org::*server_messages][server_messages]] and [[file:privacy-security.org][Privacy and security]].
 - [[file:smart-folders.org][Smart folders and watches]]: a query kept in the room list with a count of its new matches, on every device, and watched folders that notify.
 - [[file:cli.org][The command line]]: =lattice -q=, its output formats, and how to use it from scripts, org-babel and cmacs.
 - [[file:indexing.org][Indexing]]: what is indexed and when, backfilling older history, rebuilding a room, and disk use.
