@@ -46,6 +46,8 @@
 /* the wrong-try count and its wait, kept beside the verifier so a restart
  * does not reset them: "failures:retry_after" (wall clock, microseconds) */
 #define ATTEMPTS_NAME       "lattice.app-lock-attempts"
+/* lookups of a lock closed at start-up before an unreadable keyring opens it */
+#define START_RETRIES       (3)
 #define FREE_ATTEMPTS       (3)
 #define MAX_BACKOFF_S       (300)
 /* the idle check runs at least this often (seconds) */
@@ -69,6 +71,7 @@ struct _LatticeAppLock
 	 * secret is stored (none: nothing to open it with, so it opens) */
 	gboolean               start_pending;
 	guint                  start_id;        /* the first lookup, once the app is set up */
+	guint                  start_retries;   /* failed lookups of a lock closed at start-up */
 	/* unlock attempts */
 	gboolean               unlocking;
 	guint                  failures;
@@ -118,6 +121,7 @@ static void lookup_secret(LatticeAppLock *self);
 static void read_attempts(LatticeAppLock *self);
 static void apply_attempts(LatticeAppLock *self, GBytes *value);
 static void set_locked(LatticeAppLock *self, gboolean locked);
+static gboolean on_start_lookup(gpointer user_data);
 
 /* ── verifiers ───────────────────────────────────────────────────────── */
 
@@ -534,13 +538,34 @@ on_secret_looked_up(
 	}
 	if (had != self->has_secret)
 		g_object_notify_by_pspec(G_OBJECT(self), props[PROP_METHOD]);
-	/* closed at start-up, and there is no secret to open it with: open
-	 * (a failed lookup keeps it closed; unlocking looks again) */
+	/* closed at start-up, and there is no secret to open it with: open */
 	if (self->start_pending && self->secret_known)
 	{
 		self->start_pending = FALSE;
 		if (!self->has_secret && !uses_passphrase(self))
 			set_locked(self, FALSE);
+	}
+	/*
+	 * The keyring could not be read (it may still be starting): try again
+	 * a few times.  If it stays unreadable no PIN can be checked at all,
+	 * and a lock nobody can open would only lock the user out of their
+	 * own client: it opens, and says why.
+	 */
+	else if (self->start_pending && error != NULL)
+	{
+		if (++self->start_retries < START_RETRIES)
+		{
+			if (self->start_id == 0)
+				self->start_id = g_timeout_add_seconds(1, on_start_lookup, self);
+		}
+		else
+		{
+			g_warning("app lock: the keyring could not be read (%s); no PIN can be checked, so lattice "
+			          "starts unlocked", error->message);
+			self->start_pending = FALSE;
+			if (!uses_passphrase(self))
+				set_locked(self, FALSE);
+		}
 	}
 	g_object_unref(self);
 }

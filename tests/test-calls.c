@@ -1829,6 +1829,42 @@ test_rtc_call_server_join(void)
 	g_tls_backend_set_default_database(backend, previous_db);
 }
 
+/*
+ * The device lists are probed on a worker thread: asking returns at once
+ * with lists that fill later (here, with no devices, stay empty), and
+ * the app going away while the probe still runs is safe.
+ */
+static void
+test_rtc_devices_async(void)
+{
+	Fixture f;
+	LatticeCall *call;
+	GListModel *microphones;
+	GListModel *cameras;
+	gint64 started;
+
+	if (!lattice_call_is_supported())
+	{
+		g_test_skip("built without calls (CALLS=0)");
+		return;
+	}
+	fixture_init(&f, FALSE);
+	call = lattice_app_get_call(f.app, GROUP_ROOM);
+	g_assert_nonnull(call);
+	started = g_get_monotonic_time();
+	microphones = lattice_call_get_microphones(call);
+	cameras = lattice_call_get_cameras(call);
+	g_assert_nonnull(microphones);
+	g_assert_nonnull(cameras);
+	/* nothing listed yet: the probe has not answered on this thread */
+	g_assert_cmpuint(g_list_model_get_n_items(microphones), ==, 0);
+	g_assert_cmpuint(g_list_model_get_n_items(cameras), ==, 0);
+	g_assert_cmpint(g_get_monotonic_time() - started, <, 2 * G_USEC_PER_SEC);
+	/* gone at once, the probe perhaps still running */
+	fixture_clear(&f);
+	th_spin(200);
+}
+
 /* calls.enabled off: no call buttons, nothing watched. */
 static void
 test_rtc_disabled(void)
@@ -1898,6 +1934,7 @@ main(
 	g_test_add_func("/calls/rtc/unencrypted-refusal", test_rtc_unencrypted_refusal);
 	g_test_add_func("/calls/rtc/call-server-consent", test_rtc_call_server);
 	g_test_add_func("/calls/rtc/call-server-join", test_rtc_call_server_join);
+	g_test_add_func("/calls/rtc/devices-async", test_rtc_devices_async);
 	g_test_add_func("/calls/rtc/disabled", test_rtc_disabled);
 	g_test_add_func("/calls/rtc/screen-share", test_rtc_screen_share);
 	return g_test_run();

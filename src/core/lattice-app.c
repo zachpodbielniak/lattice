@@ -1938,7 +1938,10 @@ lattice_app_open_room(
  * @self: a #LatticeApp
  * @room_id: a room on screen with new messages
  *
- * Moves the read marker (see lattice_account_mark_read()).
+ * Moves the read marker (see lattice_account_mark_read()).  Does
+ * nothing while the app lock is closed: nothing is on screen then, and
+ * a read marker (and receipt) would tell the sender a message was seen
+ * that nobody saw.  Frontends mark the open room read again on unlock.
  */
 void
 lattice_app_mark_read(
@@ -1948,6 +1951,8 @@ lattice_app_mark_read(
 	LatticeAccount *account;
 
 	g_return_if_fail(LATTICE_IS_APP(self));
+	if (lattice_app_get_app_lock(self) != NULL && lattice_app_lock_get_locked(lattice_app_get_app_lock(self)))
+		return;
 	if (self->demo != NULL)
 	{
 		lattice_demo_source_mark_read(self->demo, room_id);

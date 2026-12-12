@@ -25,13 +25,13 @@ Wrong attempts fail with =LATTICE_ERROR_DENIED=. After three wrong tries each fu
 
 * Starting locked
 
-With =security.app_lock= on and the keyring backend, lattice starts locked: closing a locked window and starting lattice again is no way past the PIN. On the first idle after the app is made (so the frontend can choose its secret store first) the library looks the stored PIN up; with none stored it opens again (there is nothing to unlock with, as with =NONE= above), and with one it stays closed until the PIN is given. GTK and the terminal draw the lock page from their first frame. The passphrase backend needs none of this: the start-up passphrase is the gate.
+With =security.app_lock= on and the keyring backend, lattice starts locked: closing a locked window and starting lattice again is no way past the PIN. On the first idle after the app is made (so the frontend can choose its secret store first) the library looks the stored PIN up; with none stored it opens again (there is nothing to unlock with, as with =NONE= above), and with one it stays closed until the PIN is given. A keyring that cannot be read is asked three times, a second apart (it may still be starting); if it stays unreadable no PIN can be checked at all, so the lock opens and lattice logs a warning, rather than locking the user out of their own client (=/app-lock/start-locked-no-keyring=). GTK and the terminal draw the lock page from their first frame. The passphrase backend needs none of this: the start-up passphrase is the gate.
 
 * What is hidden while locked
 
 - GTK: the window content is swapped for a lock page (a status page, one password row, Unlock); every open dialog is force-closed first so nothing of a room stays on screen (an unconfirmed recovery key is kept and shown after unlocking), every other window (pop-outs, a fullscreen player) is hidden until unlock and pop-outs do not open, and a dialog presented by an async result while locked is closed before it is drawn. A window created while locked starts on the lock page.
 - Terminal: the whole screen is the lock page with one masked field; no room, message, draft or image is drawn, every key goes to the field and every mouse event is dropped.
-- Read markers: neither frontend marks a room read while locked (nor the terminal while the external editor has it); unlocking marks the open room read if it is scrolled to its bottom. The start page's first room is not opened behind the lock.
+- Read markers: neither frontend marks a room read while locked (nor the terminal while the external editor has it), and the library refuses too: =lattice_app_mark_read()= does nothing while the lock is closed, whatever a frontend asks (=/bridge/no-read-while-locked=); unlocking marks the open room read if it is scrolled to its bottom. The start page's first room is not opened behind the lock.
 - Notifications: the bridge sends "New message" with no sender, room or body, whatever =notifications.show_content= says; plugin notifications lose their text too.
 
 Syncing continues underneath, so nothing is missed.

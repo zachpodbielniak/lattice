@@ -508,6 +508,144 @@ test_start_locked(void)
 	fixture_clear(&f);
 }
 
+/* A keyring that cannot be read: every call fails. */
+#define TEST_TYPE_BROKEN_STORE (test_broken_store_get_type())
+G_DECLARE_FINAL_TYPE(TestBrokenStore, test_broken_store, TEST, BROKEN_STORE, GObject)
+
+struct _TestBrokenStore
+{
+	GObject parent_instance;
+	guint   lookups;
+};
+
+static void test_broken_store_iface_init(MatrixSecretStoreInterface *iface);
+
+G_DEFINE_FINAL_TYPE_WITH_CODE(TestBrokenStore, test_broken_store, G_TYPE_OBJECT,
+                              G_IMPLEMENT_INTERFACE(MATRIX_TYPE_SECRET_STORE, test_broken_store_iface_init))
+
+static void
+broken_fail(
+	gpointer             source,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = g_task_new(source, NULL, callback, user_data);
+
+	g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_NOT_CONNECTED, "the keyring is not running");
+}
+
+static void
+broken_store_async(
+	MatrixSecretStore   *self,
+	const gchar         *account,
+	const gchar         *name,
+	GBytes              *value,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	broken_fail(self, callback, user_data);
+}
+
+static gboolean
+broken_bool_finish(
+	MatrixSecretStore  *self,
+	GAsyncResult       *result,
+	GError            **error
+){
+	return g_task_propagate_boolean(G_TASK(result), error);
+}
+
+static void
+broken_lookup_async(
+	MatrixSecretStore   *self,
+	const gchar         *account,
+	const gchar         *name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	TEST_BROKEN_STORE(self)->lookups++;
+	broken_fail(self, callback, user_data);
+}
+
+static GBytes *
+broken_lookup_finish(
+	MatrixSecretStore  *self,
+	GAsyncResult       *result,
+	GError            **error
+){
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+static void
+broken_clear_async(
+	MatrixSecretStore   *self,
+	const gchar         *account,
+	const gchar         *name,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	broken_fail(self, callback, user_data);
+}
+
+static void
+test_broken_store_iface_init(
+	MatrixSecretStoreInterface *iface
+){
+	iface->store_async = broken_store_async;
+	iface->store_finish = broken_bool_finish;
+	iface->lookup_async = broken_lookup_async;
+	iface->lookup_finish = broken_lookup_finish;
+	iface->clear_async = broken_clear_async;
+	iface->clear_finish = broken_bool_finish;
+}
+
+static void
+test_broken_store_class_init(
+	TestBrokenStoreClass *klass
+){
+	(void)klass;
+}
+
+static void
+test_broken_store_init(
+	TestBrokenStore *self
+){
+	(void)self;
+}
+
+/*
+ * The lock is on but the keyring cannot be read at start-up: no PIN can
+ * be checked, so after a few tries the lock opens (and warns) rather
+ * than shutting the user out of their own client for good.
+ */
+static void
+test_start_locked_no_keyring(void)
+{
+	Fixture f = { 0 };
+	g_autoptr(GError) error = NULL;
+	g_autoptr(TestBrokenStore) broken = g_object_new(TEST_TYPE_BROKEN_STORE, NULL);
+	LatticeAppLock *lock;
+
+	f.config = lattice_config_new();
+	g_assert_true(lattice_config_set_boolean(f.config, "security.app_lock", TRUE, &error));
+	f.app = lattice_app_new(f.config);
+	f.dir = g_build_filename(g_get_user_data_dir(), "app-lock-test", NULL);
+	lattice_account_manager_set_data_dir(lattice_app_get_accounts(f.app), f.dir);
+	g_assert_true(lattice_account_manager_set_secret_store(lattice_app_get_accounts(f.app), G_OBJECT(broken),
+	                                                       &error));
+	lock = lattice_app_get_app_lock(f.app);
+	g_assert_true(lattice_app_lock_get_locked(lock));
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "*keyring could not be read*starts unlocked*");
+	while (lattice_app_lock_get_locked(lock))
+		g_main_context_iteration(NULL, TRUE);
+	g_test_assert_expected_messages();
+	g_assert_cmpuint(broken->lookups, >=, 3);
+	fixture_clear(&f);
+}
+
 /* ── the start-up passphrase unlocks ─────────────────────────────────── */
 
 static void
@@ -564,5 +702,6 @@ main(
 	g_test_add_func("/app-lock/unlock", test_unlock);
 	g_test_add_func("/app-lock/passphrase", test_passphrase);
 	g_test_add_func("/app-lock/start-locked", test_start_locked);
+	g_test_add_func("/app-lock/start-locked-no-keyring", test_start_locked_no_keyring);
 	return g_test_run();
 }

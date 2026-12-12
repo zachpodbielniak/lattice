@@ -760,6 +760,37 @@ write_leaky_png(void)
 }
 
 /*
+ * A sticker from a local pack, sent twice to a plain room: its file is
+ * hashed (on a worker thread) and the second send reuses the first
+ * upload instead of uploading again.
+ */
+static void
+test_sticker_upload_reused(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(LatticeSticker) sticker = NULL;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *path = NULL;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	path = write_leaky_png();
+	sticker = lattice_sticker_new("wave", &error);
+	g_assert_no_error(error);
+	lattice_sticker_set_path(sticker, path);
+	g_assert_true(lattice_chat_controller_send_sticker(controller, sticker, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.sticker/") == 1);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	g_assert_true(lattice_chat_controller_send_sticker(controller, sticker, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "PUT", "/_matrix/client/v3/rooms/" MAIN_ROOM "/send/m.sticker/") == 2);
+	g_assert_cmpuint(f.th->uploads, ==, 1);
+	fixture_clear(&f);
+}
+
+/*
  * A PNG the size probe refuses (wider than 65535 pixels: a panorama) still
  * carries its text and EXIF chunks: it is stripped all the same (or not
  * sent at all), never uploaded with them.
@@ -1476,6 +1507,96 @@ on_action_failed(
 ){
 	(void)account;
 	g_ptr_array_add(user_data, g_strdup(message));
+}
+
+static void
+store_lock_result(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	(void)source;
+	*(GAsyncResult **)user_data = g_object_ref(result);
+}
+
+/*
+ * Nothing is marked read while the app lock is closed (nobody can see
+ * the room), whatever a frontend asks; once it is open again, it is.
+ */
+static void
+test_no_read_while_locked(void)
+{
+	Fixture f = { 0 };
+	LatticeAppLock *lock;
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+	guint markers;
+
+	fixture_init(&f);
+	lock = lattice_app_get_app_lock(f.app);
+	result = NULL;
+	lattice_app_lock_set_secret_async(lock, "2468", NULL, store_lock_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_app_lock_set_secret_finish(lock, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	g_assert_true(lattice_app_lock_lock(lock, &error));
+	g_assert_no_error(error);
+
+	markers = th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers");
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	th_spin(100);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers"), ==,
+	                 markers);
+
+	result = NULL;
+	lattice_app_lock_unlock_async(lock, "2468", NULL, store_lock_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_app_lock_unlock_finish(lock, result, &error));
+	g_assert_no_error(error);
+	g_clear_object(&result);
+	lattice_app_mark_read(f.app, MAIN_ROOM);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" MAIN_ROOM "/read_markers") > markers);
+	fixture_clear(&f);
+}
+
+/*
+ * A command whose answer comes after sign-out: the account's bridge was
+ * shut down, so the late refusal reports nothing (0.46.19 reported through
+ * the account, which may be freed by then: a use-after-free).
+ */
+static void
+test_report_after_signout(void)
+{
+	Fixture f = { 0 };
+	LatticeChatController *controller;
+	g_autoptr(GPtrArray) failures = g_ptr_array_new_with_free_func(g_free);
+	g_autoptr(GError) error = NULL;
+	GAsyncResult *result;
+
+	fixture_init(&f);
+	controller = lattice_app_get_chat_controller(f.app, MAIN_ROOM);
+	g_signal_connect(f.account, "action-failed", G_CALLBACK(on_action_failed), failures);
+	f.th->hold_posts = TRUE;
+	g_assert_true(lattice_chat_controller_send_text(controller, "/invite @carol:mock.test", NULL, &error));
+	g_assert_no_error(error);
+	TH_WAIT_UNTIL(f.th->held_post != NULL);
+
+	/* signed out while the server still holds the answer */
+	result = NULL;
+	lattice_account_logout_async(f.account, TRUE, NULL, mock_store_result, &result);
+	mock_await(&result);
+	g_assert_true(lattice_account_logout_finish(f.account, result, &error));
+	g_assert_no_error(error);
+	g_object_unref(result);
+	g_assert_false(lattice_account_get_signed_in(f.account));
+
+	/* the refusal arrives: nothing is reported for a gone account */
+	th_release_post(f.th);
+	th_spin(100);
+	g_assert_cmpuint(failures->len, ==, 0);
+	g_signal_handlers_disconnect_by_data(f.account, failures);
+	fixture_clear(&f);
 }
 
 /* forwarding: the original content again (an image's url kept, a
@@ -2356,5 +2477,8 @@ main(
 	g_test_add_func("/bridge/forward-and-pin", test_forward_and_pin);
 	g_test_add_func("/bridge/pinned-far", test_pinned_far);
 	g_test_add_func("/bridge/dm-avatar", test_dm_avatar);
+	g_test_add_func("/bridge/report-after-signout", test_report_after_signout);
+	g_test_add_func("/bridge/no-read-while-locked", test_no_read_while_locked);
+	g_test_add_func("/bridge/sticker-upload-reused", test_sticker_upload_reused);
 	return g_test_run();
 }

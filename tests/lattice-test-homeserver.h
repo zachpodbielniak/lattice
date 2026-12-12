@@ -57,6 +57,8 @@ typedef struct
 	gchar          *expired_token; /* sync with this token answers a soft logout */
 	gboolean        hold_sends;    /* keep the next send's answer back (th_release_send()) */
 	SoupServerMessage *held_send;  /* that send, paused */
+	gboolean        hold_posts;    /* keep the next POST /rooms/... back, then refuse it (th_release_post()) */
+	SoupServerMessage *held_post;  /* that request, paused, answered 403 */
 	GPtrArray      *delayed;       /* MSC4140: delay ids the server holds */
 } ThServer;
 
@@ -409,6 +411,17 @@ th_release_send(
 	g_clear_object(&th->held_send);
 }
 
+/* Lets the held POST's refusal go. */
+static G_GNUC_UNUSED void
+th_release_post(
+	ThServer *th
+){
+	if (th->held_post == NULL)
+		return;
+	soup_server_message_unpause(th->held_post);
+	g_clear_object(&th->held_post);
+}
+
 /* POST /rooms/...: read markers, leave, invite, kick, ban, receipts. */
 static void
 th_rooms_post_handler(
@@ -421,6 +434,16 @@ th_rooms_post_handler(
 
 	(void)mock;
 	th = user_data;
+	/* a slow server that then refuses: the answer waits for the test */
+	if (th->hold_posts && !g_str_has_suffix(request->path, "/read_markers") &&
+	    !g_str_has_suffix(request->path, "/receipt/m.read") && strstr(request->path, "/receipt/") == NULL)
+	{
+		th->hold_posts = FALSE;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"too late\"}");
+		soup_server_message_pause(msg);
+		th->held_post = g_object_ref(msg);
+		return;
+	}
 	if (th->fail_read_markers > 0 && g_str_has_suffix(request->path, "/read_markers"))
 	{
 		th->fail_read_markers--;
@@ -631,6 +654,7 @@ th_server_free(
 		}
 	}
 	th_release_send(th);
+	th_release_post(th);
 	th_spin(20);
 	mock_homeserver_free(th->mock);
 	g_hash_table_unref(th->sync);
