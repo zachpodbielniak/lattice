@@ -85,6 +85,9 @@
 | =lattice-composer-completion.h= | =src/model/= | =LatticeComposerCompletion=, =LatticeCompletionItem=, =LatticeCompletionKind= |
 | =lattice-draft-store.h= | =src/model/= | =LatticeDraftStore= |
 | =lattice-room-list-item.h= | =src/model/= | =LatticeRoomData= (boxed), =LatticeRoomFlags=, =LatticeRoomListItem= |
+| =lattice-presence.h= | =src/model/= | =LatticePresence= (unknown, offline, unavailable, online) and =lattice_presence_describe()= ("Online · at lunch"), shared by room-list items and members; see [[file:../accounts/presence.org][presence]] |
+| =lattice-scheduled.h= | =src/model/= | =LatticeScheduledMessage= (a message to send later: id, room, time, body, kind, on the server or kept by lattice, state, =_describe()=); the list is =lattice_app_get_scheduled_messages()=; see [[file:../frontends/send-later.org][send later]] |
+| =lattice-when.h= | =src/util/= | =lattice_when_parse()= ("30m", "tomorrow 9:00", "fri 18:30", "2026-12-24 18:00", then the rest of the line) and =lattice_when_describe()=, for =/later= and the Send later menu; see [[file:../frontends/send-later.org][send later]] |
 | =lattice-room-list-model.h= | =src/model/= | =LatticeRoomListModel=, =LatticeRoomFilter= |
 | =lattice-member.h= | =src/model/= | =LatticeMember= |
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
