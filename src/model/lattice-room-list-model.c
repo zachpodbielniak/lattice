@@ -253,6 +253,62 @@ group_of(
 	return (flags & LATTICE_ROOM_FLAGS_DM) ? LATTICE_ROOM_GROUP_PEOPLE : LATTICE_ROOM_GROUP_ROOMS;
 }
 
+/*
+ * The group each row was last announced in.  Items change in place before
+ * the list reports them, so the sections (lattice_room_list_model_get_section())
+ * are read from this, set for the rows of each items-changed just before
+ * it is emitted (on_reported()): a list widget must never see a section
+ * change under a row it was not told about (GtkListView loses track of its
+ * headers and crashes).  A change of the groups themselves refreshes every
+ * row before ::groups-changed, which frontends answer by redrawing every
+ * header (GtkSectionModel::sections-changed).
+ */
+static GQuark
+shown_group_quark(void)
+{
+	static GQuark quark = 0;
+
+	if (quark == 0)
+		quark = g_quark_from_static_string("lattice-room-list-shown-group");
+	return quark;
+}
+
+/* Records @item's current group as the one it is shown in. */
+static void
+show_group(
+	LatticeRoomListModel *self,
+	LatticeRoomListItem  *item
+){
+	g_object_set_qdata_full(G_OBJECT(item), shown_group_quark(), g_strdup(group_of(self, item)), g_free);
+}
+
+/* The group @item was last announced in (its current one if never). */
+static const gchar *
+shown_group(
+	LatticeRoomListModel *self,
+	LatticeRoomListItem  *item
+){
+	const gchar *group = g_object_get_qdata(G_OBJECT(item), shown_group_quark());
+
+	return group != NULL ? group : group_of(self, item);
+}
+
+/* lattice_list_diff_apply(): rows about to be announced take their groups. */
+static void
+on_reported(
+	GListModel *model,
+	GPtrArray  *items,
+	guint       position,
+	guint       n,
+	gpointer    user_data
+){
+	guint i;
+
+	(void)user_data;
+	for (i = position; i < position + n && i < items->len; i++)
+		show_group(LATTICE_ROOM_LIST_MODEL(model), items->pdata[i]);
+}
+
 /* g_ptr_array_sort() on strings */
 static gint
 compare_strings(
@@ -542,10 +598,16 @@ rebuild(
 	else
 		g_string_free(signature, TRUE);
 	g_ptr_array_sort_with_data(next, compare_rooms, self);
-	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty);
+	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty, on_reported, NULL);
 	g_hash_table_remove_all(self->dirty);
 	if (groups_changed)
+	{
+		/* every header is redrawn: rows a new group order moved to
+		 * another group without moving them take it now */
+		for (i = 0; i < self->items->len; i++)
+			show_group(self, self->items->pdata[i]);
 		g_signal_emit(self, signals[SIGNAL_GROUPS_CHANGED], 0);
+	}
 }
 
 /* ── public API ──────────────────────────────────────────────────────── */
@@ -1228,7 +1290,10 @@ lattice_room_list_model_get_group_id(
  *
  * The group the row at @position belongs to, and where the group starts
  * and ends in the list as shown: where a frontend draws its header (GTK
- * through #GtkSectionModel).  Past the end, both are the length.
+ * through #GtkSectionModel).  Groups are read as items-changed last
+ * announced them (or #LatticeRoomListModel::groups-changed), so a row's
+ * section never changes without a signal covering it.  Past the end,
+ * both are the length.
  *
  * Returns: (transfer none) (nullable): the group's id, or %NULL past the
  *   end
@@ -1253,12 +1318,13 @@ lattice_room_list_model_get_section(
 			*out_end = self->items->len;
 		return NULL;
 	}
-	group = group_of(self, g_ptr_array_index(self->items, position));
+	/* the groups as announced, not as the items read now (shown_group()) */
+	group = shown_group(self, g_ptr_array_index(self->items, position));
 	start = position;
-	while (start > 0 && g_strcmp0(group_of(self, g_ptr_array_index(self->items, start - 1)), group) == 0)
+	while (start > 0 && g_strcmp0(shown_group(self, g_ptr_array_index(self->items, start - 1)), group) == 0)
 		start--;
 	end = position + 1;
-	while (end < self->items->len && g_strcmp0(group_of(self, g_ptr_array_index(self->items, end)), group) == 0)
+	while (end < self->items->len && g_strcmp0(shown_group(self, g_ptr_array_index(self->items, end)), group) == 0)
 		end++;
 	if (out_start != NULL)
 		*out_start = start;

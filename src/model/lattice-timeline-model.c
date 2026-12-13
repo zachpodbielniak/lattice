@@ -381,7 +381,7 @@ rebuild(
 			g_hash_table_iter_remove(&it);
 	}
 
-	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty);
+	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty, NULL, NULL);
 	g_hash_table_remove_all(self->dirty);
 }
 

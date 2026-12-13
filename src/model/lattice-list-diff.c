@@ -27,16 +27,44 @@
  * Content changes keep the same object at the same position.  GtkListView
  * keeps a row's widgets in that case, so its rows also follow their
  * items' notify; the (i, 1, 1) is for every other consumer.
+ *
+ * Objects are mutated before the diff runs, so a dirty object outside the
+ * span already reads differently while the structural signal is heard.
+ * Whatever a model derives from its rows for its listeners (the room
+ * list's sections) must therefore follow the signals, not the objects:
+ * the @reported hook runs before every signal with the rows it brings in
+ * or changes.  GtkListView rebuilt its section headers from a section that
+ * changed under a row it was not told about, and its tile tree lost a
+ * footer: v0.46.24 crashed choosing a space.
  */
+
+/* Runs the model's hook for the rows [@position, @position + @n), then
+ * emits (@position, @removed, @n). */
+static void
+announce(
+	GListModel              *model,
+	GPtrArray               *items,
+	guint                    position,
+	guint                    removed,
+	guint                    n,
+	LatticeListDiffReported  reported,
+	gpointer                 user_data
+){
+	if (reported != NULL && n > 0)
+		reported(model, items, position, n, user_data);
+	g_list_model_items_changed(model, position, removed, n);
+}
 
 /* Emits (@position, 1, 1) for each dirty object of @items in [@from, @to). */
 static void
 emit_dirty(
-	GListModel *model,
-	GPtrArray  *items,
-	GHashTable *dirty,
-	guint       from,
-	guint       to
+	GListModel              *model,
+	GPtrArray               *items,
+	GHashTable              *dirty,
+	guint                    from,
+	guint                    to,
+	LatticeListDiffReported  reported,
+	gpointer                 user_data
 ){
 	guint i;
 
@@ -44,7 +72,7 @@ emit_dirty(
 		return;
 	for (i = from; i < to; i++)
 		if (g_hash_table_contains(dirty, items->pdata[i]))
-			g_list_model_items_changed(model, i, 1, 1);
+			announce(model, items, i, 1, 1, reported, user_data);
 }
 
 /*
@@ -100,10 +128,12 @@ moved_one(
 
 void
 lattice_list_diff_apply(
-	GListModel  *model,
-	GPtrArray  **items,
-	GPtrArray   *next,
-	GHashTable  *dirty
+	GListModel               *model,
+	GPtrArray               **items,
+	GPtrArray                *next,
+	GHashTable               *dirty,
+	LatticeListDiffReported   reported,
+	gpointer                  user_data
 ){
 	GPtrArray *old;
 	guint old_n;
@@ -131,7 +161,7 @@ lattice_list_diff_apply(
 	if (prefix == old_n && old_n == new_n)
 	{
 		*items = next;
-		emit_dirty(model, next, dirty, 0, new_n);
+		emit_dirty(model, next, dirty, 0, new_n, reported, user_data);
 		g_ptr_array_unref(old);
 		return;
 	}
@@ -154,23 +184,23 @@ lattice_list_diff_apply(
 
 		/* the model must show each state before anyone hears about it */
 		*items = between;
-		g_list_model_items_changed(model, from, 1, 0);
+		announce(model, between, from, 1, 0, reported, user_data);
 		*items = next;
-		g_list_model_items_changed(model, to, 0, 1);
+		announce(model, next, to, 0, 1, reported, user_data);
 		g_ptr_array_unref(between);
 
 		/* the moved row was re-inserted whole; the others changed in place */
 		if (dirty != NULL)
 			g_hash_table_remove(dirty, moved);
-		emit_dirty(model, next, dirty, 0, new_n);
+		emit_dirty(model, next, dirty, 0, new_n, reported, user_data);
 		g_ptr_array_unref(old);
 		return;
 	}
 
 	/* anything else: the middle span, then content changes around it */
 	*items = next;
-	g_list_model_items_changed(model, prefix, old_n - prefix - suffix, new_n - prefix - suffix);
-	emit_dirty(model, next, dirty, 0, prefix);
-	emit_dirty(model, next, dirty, new_n - suffix, new_n);
+	announce(model, next, prefix, old_n - prefix - suffix, new_n - prefix - suffix, reported, user_data);
+	emit_dirty(model, next, dirty, 0, prefix, reported, user_data);
+	emit_dirty(model, next, dirty, new_n - suffix, new_n, reported, user_data);
 	g_ptr_array_unref(old);
 }
