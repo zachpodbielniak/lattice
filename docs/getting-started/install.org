@@ -93,6 +93,18 @@ make uninstall PREFIX=/usr/local
 | =lattice-1.0.pc= | =/usr/local/lib64/pkgconfig/= |
 | public headers (keeping =core/=, =config/=, ... subdirectories) and =lattice-version-generated.h= | =/usr/local/include/lattice-1.0/= |
 | =default-config.yaml= | =/usr/local/share/lattice/= |
+| =org.lattice.Client.desktop= (=Exec= points at =/usr/local/bin/lattice=) | =/usr/local/share/applications/= |
+| =org.lattice.Client.png= (256x256) | =/usr/local/share/icons/hicolor/256x256/apps/= |
+
+* Installing for one user
+
+#+begin_src sh
+make install-local                           # ~/bin/lattice, desktop entry and icon in ~/.local/share
+make install-local LOCAL_BINDIR=~/.local/bin # another bin directory
+make uninstall-local                         # same overrides
+#+end_src
+
+Only the binary is installed (it is self-contained); no libraries, headers or GIR. The desktop entry (=org.lattice.Client.desktop= in =$XDG_DATA_HOME/applications=, or =~/.local/share/applications=) launches the GTK frontend from the absolute path the binary was installed to, and the icon goes to =icons/hicolor/256x256/apps/= beside it. =LOCAL_DATADIR= overrides that directory. Details: [[file:../development/building.org][building.org]].
 | =Lattice-1.0.gir= | =/usr/local/share/gir-1.0/= |
 | =Lattice-1.0.typelib= | =/usr/local/lib64/girepository-1.0/= |
 

@@ -997,6 +997,40 @@ install-plugins:
 	cd ./data/plugins/builtin >/dev/null && find . -type f -exec install -D -m 0644 {} "$$dest/{}" \; && \
 	echo "install-plugins: the built-in plugins are in $$dest (all off until you turn them on)"
 
+# The desktop entry: data/org.lattice.Client.desktop.in with @BIN@ replaced
+# by the absolute path of the installed binary, written to $(2) through a
+# temporary file and a rename.  $(1) is a shell word that expands to that path
+# (the caller quotes it).  A path holding a character the Exec key would have
+# to escape (" ` $ \ %, a newline) is refused rather than half-escaped; '|' and
+# '&' are escaped for sed.  The file and icon names are the GTK application
+# id, so the shell matches the running window to its launcher.
+define lattice_desktop_file
+	@bin=$(1); nl=$$(printf '\nx'); nl=$${nl%x}; \
+	case "$$bin" in *[\"\`\$$\\%]*|*"$$nl"*) \
+		echo "lattice: cannot write a desktop entry for '$$bin': the path holds a character the Exec key cannot carry" >&2; exit 1;; \
+	esac; \
+	esc=$$(printf '%s' "$$bin" | sed 's/[|&]/\\&/g'); \
+	install -d "$$(dirname "$(2)")" && \
+	sed "s|@BIN@|$$esc|g" data/org.lattice.Client.desktop.in > "$(2).tmp" && \
+	chmod 0644 "$(2).tmp" && mv -f "$(2).tmp" "$(2)" && \
+	echo "desktop entry: $(2) -> $$bin"
+endef
+
+.PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry and icon, no libraries
+install-local: all
+	install -d "$(LOCAL_BINDIR)"
+	install -m 0755 $(BIN_TARGET) "$(LOCAL_BINDIR)/lattice"
+	$(call lattice_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop)
+	install -D -m 0644 data/logo-256x256.png "$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
+	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
+	@echo "install-local: $(LOCAL_BINDIR)/lattice, $(LOCAL_DATADIR)/applications/org.lattice.Client.desktop"
+
+.PHONY: uninstall-local  ## Remove what install-local put in LOCAL_BINDIR and LOCAL_DATADIR
+uninstall-local:
+	rm -f "$(LOCAL_BINDIR)/lattice" "$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop" \
+		"$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
+	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
+
 .PHONY: install  ## Install lattice, liblattice, headers, .pc, GIR and data under PREFIX
 install: all
 	install -d $(DESTDIR)$(BINDIR) $(DESTDIR)$(LIBDIR) $(DESTDIR)$(PKGCONFIGDIR) \
@@ -1026,6 +1060,9 @@ ifeq ($(GIR),1)
 	install -D -m 0644 $(GIR_FILE) $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE))
 	install -D -m 0644 $(TYPELIB_FILE) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
 endif
+	# the desktop entry points at $(BINDIR) (without DESTDIR: where it runs)
+	$(call lattice_desktop_file,"$(BINDIR)/lattice",$(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop)
+	install -D -m 0644 data/logo-256x256.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
 
 .PHONY: uninstall  ## Remove what install put under PREFIX
 uninstall:
@@ -1034,6 +1071,8 @@ uninstall:
 		$(DESTDIR)$(PKGCONFIGDIR)/$(notdir $(PC_FILE))
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
 	rm -f $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE)) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
+	rm -f $(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop \
+		$(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
 
 include rules.mk
 

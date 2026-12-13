@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=lattice
+GenericName=Matrix Client
+Comment=Encrypted Matrix chat for GLib/GObject
+Exec="@BIN@" --backend gtk4
+TryExec=@BIN@
+Icon=org.lattice.Client
+Terminal=false
+Categories=Network;InstantMessaging;Chat;GTK;
+Keywords=matrix;chat;messaging;encrypted;e2ee;
+StartupNotify=true
+StartupWMClass=org.lattice.Client
