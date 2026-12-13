@@ -39,7 +39,8 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =web-smoke= | drive =lattice --demo --backend web= on an ephemeral loopback port with =curl= (token, Host, CSRF, a send round-trip) and, with =WEBKIT=1=, render =docs/screenshots/web-chat-demo.png= in a WebKitGTK view on the private headless display (=tools/lattice-web-smoke.sh=; opt-in; see [[file:../frontends/web.org][web.org]]) |
 | =version= | print the version from =config.mk= |
 | =run= | build and run =lattice $(ARGS)= on *your* display; interactive use by a human only |
-| =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured) |
+| =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured), including the desktop entry and icon |
+| =install-local= / =uninstall-local= | install or remove the self-contained =lattice= binary in =LOCAL_BINDIR= (=~/bin=) plus its desktop entry and icon in =LOCAL_DATADIR= (=$XDG_DATA_HOME=, else =~/.local/share=); no libraries, headers or GIR |
 | =install-plugins= | copies the built-in plugins (=data/plugins/builtin/=) to =~/.local/share/lattice/plugins/= (=$XDG_DATA_HOME=), or as root (=sudo make install-plugins=) to =$(DESTDIR)/usr/share/lattice/plugins/=; every plugin stays off until it is turned on ([[file:../plugins/index.org][plugins]]) |
 | =install-deps= / =list-deps= | install or print the distribution's build packages (=DISTRO=fedora=, =debian=, =arch=); =install-deps= runs the package manager directly as root, through =sudo= otherwise, and refuses on ostree/bootc hosts; checked in fresh =fedora:45=, =debian:trixie=, =ubuntu:24.04= and =archlinux= containers (every listed package installed, every pkg-config module found) |
 | =clean= | remove this build type's output (=build/release= or =build/debug=); deps kept |
@@ -68,6 +69,8 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =ASAN=1= | 0 | AddressSanitizer |
 | =UBSAN=1= | 0 | UndefinedBehaviorSanitizer, non-recoverable |
 | =PREFIX= | =/usr/local= | install prefix; also =BINDIR=, =LIBDIR= (=$(PREFIX)/lib64=), =INCLUDEDIR=, =DATADIR=, =SYSCONFDIR= (=/etc=) |
+| =LOCAL_BINDIR= | =$(HOME)/bin= | where =make install-local= puts the binary (relative paths are from the source tree) |
+| =LOCAL_DATADIR= | =$XDG_DATA_HOME=, else =$(HOME)/.local/share= | where =make install-local= puts =applications/org.lattice.Client.desktop= and =icons/hicolor/256x256/apps/org.lattice.Client.png= |
 | =ARGS= | empty | arguments for =make run= |
 
 Objects depend on a flags stamp (=build/<type>/.build-flags=) holding the compiler, the library and client flags and the =GTK= / =TUI= choice, so switching any option rebuilds what it affects. Header dependencies come from =-MMD -MP=.
@@ -129,4 +132,8 @@ Why matrix-glib is shared and yaml-glib private: [[file:../architecture/index.or
 
 * Install layout
 
-=make install= installs the binary, the shared and static libraries, =libmatrix-glib-1.0.so.0=, the =.pc= file into =$(LIBDIR)/pkgconfig=, the public headers under =$(INCLUDEDIR)/lattice-1.0/= keeping their subdirectories (=core/=, =config/=, =theme/=, =backend/=, =util/=) plus =lattice-version-generated.h=, =default-config.yaml= into =$(DATADIR)/lattice/=, and (with =GIR=1=) the GIR into =$(DATADIR)/gir-1.0/= and the typelib into =$(LIBDIR)/girepository-1.0/=. =make uninstall= removes the same set.
+=make install= installs the binary, the shared and static libraries, =libmatrix-glib-1.0.so.0=, the =.pc= file into =$(LIBDIR)/pkgconfig=, the public headers under =$(INCLUDEDIR)/lattice-1.0/= keeping their subdirectories (=core/=, =config/=, =theme/=, =backend/=, =util/=) plus =lattice-version-generated.h=, =default-config.yaml= into =$(DATADIR)/lattice/=, (with =GIR=1=) the GIR into =$(DATADIR)/gir-1.0/= and the typelib into =$(LIBDIR)/girepository-1.0/=, and the desktop entry =$(DATADIR)/applications/org.lattice.Client.desktop= (its =Exec= is =$(BINDIR)/lattice=, without =DESTDIR=) with the icon =$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png=. =make uninstall= removes the same set.
+
+=make install-local= installs only the =lattice= binary (it is self-contained, so it needs no library beside it) into =LOCAL_BINDIR= (=~/bin= by default), and the desktop entry and icon under =LOCAL_DATADIR= (=$XDG_DATA_HOME= or =~/.local/share=), then refreshes the desktop database when =update-desktop-database= is installed. =make uninstall-local= removes those three files. Both take the same overrides: =make install-local LOCAL_BINDIR=~/.local/bin=.
+
+The desktop entry is generated from =data/org.lattice.Client.desktop.in=: =@BIN@= becomes the absolute path of the installed binary, written through a temporary file and a rename. The file and icon are named after the GTK application id (=org.lattice.Client=), so the shell matches the running window to its launcher, and =Exec= passes =--backend gtk4= so a configured =ui.backend: tui= does not start a terminal program without a terminal. A binary path holding a character the =Exec= key would need to escape (="=, =`=, =$=, =\=, =%=, a newline) is refused with an error rather than escaped halfway. The icon is =data/logo-256x256.png=, cut from the full logo =data/logo.png= (1024x1024, transparent).

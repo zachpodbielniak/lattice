@@ -12,7 +12,7 @@
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
 VERSION_MINOR = 46
-VERSION_MICRO = 25
+VERSION_MICRO = 26
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -22,6 +22,10 @@ BINDIR     ?= $(PREFIX)/bin
 LIBDIR     ?= $(PREFIX)/lib64
 INCLUDEDIR ?= $(PREFIX)/include
 DATADIR    ?= $(PREFIX)/share
+# make install-local: the binary only (self-contained, no libraries) into the
+# user's own bin directory, the desktop entry and icon into XDG_DATA_HOME
+LOCAL_BINDIR  ?= $(HOME)/bin
+LOCAL_DATADIR ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)
 SYSCONFDIR ?= /etc
 PKGCONFIGDIR = $(LIBDIR)/pkgconfig
 GIRDIR       = $(DATADIR)/gir-1.0

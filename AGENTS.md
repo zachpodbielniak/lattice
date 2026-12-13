@@ -154,6 +154,8 @@ make check-submodules                    # warn when a submodule is not at the r
 make version                             # print VERSION from config.mk
 make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
 make uninstall PREFIX=/usr/local
+make install-local                       # ~/bin/lattice (LOCAL_BINDIR=), desktop entry + icon in ~/.local/share (LOCAL_DATADIR=)
+make uninstall-local
 ci/lattice-ci.sh <job>                   # a CI job by hand (build-tests, sanitizers, no-toolkit, checks, screenshots, ...)
 make list-deps [DISTRO=fedora|debian|arch]     # print the distro build packages
 make install-deps [DISTRO=fedora|debian|arch]  # install them; refuses on ostree/bootc hosts
@@ -237,6 +239,8 @@ tools/lattice-install-deps.sh distro package lists / installer
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
 .forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
+data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local)
+data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon
 data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night), installed to $(DATADIR)/lattice/themes
 data/web/                    the web frontend's static files (htmx.min.js 2.0.4, lattice.js, lattice.css; PROVENANCE.org), compiled in
 data/plugins/builtin/        built-in plugins (installed, all off until turned on): the issue lookups, org-capture, reminder, keyword-alert, shout; hello-lua and hello-tallow check that plugins work
