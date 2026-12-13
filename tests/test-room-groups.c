@@ -21,6 +21,11 @@
  *     change in a folded room signals, junk ids are dropped; on the demo
  *     through the app and /groups collapse|expand; People and Rooms
  *     refuse the wrong kind of room
+ *   - /room-groups/sections-follow-signals: a row's section changes only
+ *     inside the range of an items-changed (or with ::groups-changed),
+ *     over thousands of random updates, moves, spaces, folds, searches,
+ *     removals and new orders; a room whose update changes its group and
+ *     swaps with its neighbour (GtkListView crashed on that, v0.46.24)
  */
 
 #include <lattice.h>
@@ -420,6 +425,214 @@ test_collapse(void)
 	g_assert_cmpstr(lattice_room_list_model_get_group_id(demo_rooms, "!weekend:lattice.demo"), ==, "rooms");
 }
 
+/* ── sections follow the signals ─────────────────────────────────────── */
+
+/*
+ * What a GtkListView knows: the section id of every row as of the last
+ * signal.  On every items-changed the rows outside the range must read
+ * the same section as before (GtkListView keeps their headers and finds
+ * out about nothing else); ::groups-changed redraws every header.
+ */
+typedef struct
+{
+	LatticeRoomListModel *model;
+	GPtrArray            *ids;
+	guint                 violations;
+	guint                 signals;
+} SectionSpy;
+
+static void
+section_spy_take(
+	SectionSpy *spy
+){
+	guint i;
+
+	g_ptr_array_set_size(spy->ids, 0);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(spy->model)); i++)
+		g_ptr_array_add(spy->ids, g_strdup(lattice_room_list_model_get_section(spy->model, i, NULL, NULL)));
+}
+
+static void
+on_spy_items_changed(
+	GListModel *list,
+	guint       position,
+	guint       removed,
+	guint       added,
+	gpointer    user_data
+){
+	SectionSpy *spy = user_data;
+	guint n = g_list_model_get_n_items(list);
+	guint j;
+
+	spy->signals++;
+	g_assert_cmpuint(n, ==, spy->ids->len - removed + added);
+	for (j = 0; j < n; j++)
+	{
+		guint before;
+		guint start;
+		guint end;
+
+		if (j >= position && j < position + added)
+			continue;
+		before = j < position ? j : j - added + removed;
+		if (g_strcmp0(lattice_room_list_model_get_section(spy->model, j, &start, &end),
+		              g_ptr_array_index(spy->ids, before)) != 0)
+			spy->violations++;
+		/* sections are runs: every row of the run reads its id */
+		g_assert_cmpuint(start, <=, j);
+		g_assert_cmpuint(end, >, j);
+		g_assert_cmpuint(end, <=, n);
+	}
+	section_spy_take(spy);
+}
+
+static void
+on_spy_groups_changed(
+	LatticeRoomListModel *model,
+	gpointer              user_data
+){
+	section_spy_take(user_data);
+}
+
+static void
+section_spy_init(
+	SectionSpy           *spy,
+	LatticeRoomListModel *model
+){
+	spy->model = model;
+	spy->ids = g_ptr_array_new_with_free_func(g_free);
+	spy->violations = 0;
+	spy->signals = 0;
+	section_spy_take(spy);
+	g_signal_connect(model, "items-changed", G_CALLBACK(on_spy_items_changed), spy);
+	g_signal_connect(model, "groups-changed", G_CALLBACK(on_spy_groups_changed), spy);
+}
+
+static void
+section_spy_clear(
+	SectionSpy *spy
+){
+	g_signal_handlers_disconnect_by_data(spy->model, spy);
+	g_ptr_array_unref(spy->ids);
+}
+
+/* One random room update: activity, DM, invite, a space, zero to two tags. */
+static void
+random_update(
+	LatticeRoomListModel *model,
+	GRand                *rand,
+	gint64               *now
+){
+	static const gchar *pool[] = { "u.work", "u.play", "m.favourite", "m.lowpriority", "u.zeta" };
+	g_autofree gchar *id = g_strdup_printf("!r%d:x", g_rand_int_range(rand, 0, 60));
+	g_autofree gchar *space = g_strdup_printf("!s%d:x", g_rand_int_range(rand, 0, 3));
+	g_autoptr(LatticeRoomData) data = lattice_room_data_new(id, id);
+	const gchar *tags[3] = { NULL, NULL, NULL };
+	const gchar *spaces[2] = { NULL, NULL };
+	LatticeRoomFlags flags = LATTICE_ROOM_FLAGS_NONE;
+	gint pick = g_rand_int_range(rand, 0, 8);
+
+	*now += g_rand_int_range(rand, 1, 1000);
+	lattice_room_data_set_activity(data, *now, NULL);
+	if (g_rand_int_range(rand, 0, 5) == 0)
+		flags |= LATTICE_ROOM_FLAGS_DM;
+	if (g_rand_int_range(rand, 0, 20) == 0)
+		flags |= LATTICE_ROOM_FLAGS_INVITE;
+	lattice_room_data_set_flags(data, flags);
+	if (pick < (gint)G_N_ELEMENTS(pool))
+	{
+		tags[0] = pool[pick];
+		pick = g_rand_int_range(rand, 0, G_N_ELEMENTS(pool));
+		if (g_rand_int_range(rand, 0, 3) == 0 && strcmp(pool[pick], tags[0]) != 0)
+			tags[1] = pool[pick];
+		lattice_room_data_set_tags(data, tags);
+	}
+	if (g_rand_boolean(rand))
+	{
+		spaces[0] = space;
+		lattice_room_data_set_spaces(data, spaces);
+	}
+	lattice_room_list_model_update_room(model, data);
+}
+
+static void
+test_sections_follow_signals(void)
+{
+	g_autoptr(LatticeRoomListModel) model = lattice_room_list_model_new();
+	g_autoptr(GRand) rand = g_rand_new_with_seed(1);
+	SectionSpy spy;
+	gint64 now = 1000;
+	guint op;
+	gint i;
+
+	for (i = 0; i < 3; i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("!s%d:x", i);
+
+		add(model, id, 1, LATTICE_ROOM_FLAGS_SPACE, NULL);
+	}
+	section_spy_init(&spy, model);
+
+	/* the swap: x and y side by side in Rooms; y turns into a direct
+	 * chat and moves to People, which the diff may report as x moving
+	 * the other way, y's new group heard only afterwards */
+	add(model, "!x:x", 200, LATTICE_ROOM_FLAGS_NONE, NULL);
+	add(model, "!y:x", 100, LATTICE_ROOM_FLAGS_NONE, NULL);
+	add(model, "!y:x", 300, LATTICE_ROOM_FLAGS_DM, NULL);
+	add(model, "!x:x", 50, LATTICE_ROOM_FLAGS_DM, NULL);
+	g_assert_cmpuint(spy.violations, ==, 0);
+
+	for (op = 0; op < 4000; op++)
+	{
+		gint k = g_rand_int_range(rand, 0, 100);
+
+		if (k < 60)
+			random_update(model, rand, &now);
+		else if (k < 70)
+		{
+			g_autofree gchar *space = g_strdup_printf("!s%d:x", g_rand_int_range(rand, 0, 3));
+
+			lattice_room_list_model_set_space(model, g_rand_int_range(rand, 0, 3) == 0 ? NULL : space);
+		}
+		else if (k < 78)
+		{
+			static const gchar *none[] = { NULL };
+			static const gchar *rooms[] = { "rooms", NULL };
+			static const gchar *some[] = { "u.work", "people", "favourites", NULL };
+			const gchar * const *choice[] = { none, rooms, some };
+
+			lattice_room_list_model_set_collapsed_groups(model, choice[g_rand_int_range(rand, 0, 3)]);
+		}
+		else if (k < 85)
+		{
+			static const gchar *texts[] = { NULL, "r1", "r", "2" };
+
+			lattice_room_list_model_set_filter_text(model, texts[g_rand_int_range(rand, 0, 4)]);
+		}
+		else if (k < 93)
+		{
+			g_autofree gchar *id = g_strdup_printf("!r%d:x", g_rand_int_range(rand, 0, 60));
+
+			lattice_room_list_model_remove_room(model, id);
+		}
+		else
+		{
+			g_auto(GStrv) order = g_strdupv((gchar **)lattice_room_list_model_get_group_order(model));
+			guint n = g_strv_length(order);
+			guint a = g_rand_int_range(rand, 0, n);
+			guint b = g_rand_int_range(rand, 0, n);
+			gchar *swap = order[a];
+
+			order[a] = order[b];
+			order[b] = swap;
+			lattice_room_list_model_set_group_order(model, (const gchar * const *)order);
+		}
+		g_assert_cmpuint(spy.violations, ==, 0);
+	}
+	g_assert_cmpuint(spy.signals, >, 1000);
+	section_spy_clear(&spy);
+}
+
 int
 main(
 	int   argc,
@@ -431,5 +644,6 @@ main(
 	g_test_add_func("/room-groups/app", test_app);
 	g_test_add_func("/room-groups/commands", test_commands);
 	g_test_add_func("/room-groups/collapse", test_collapse);
+	g_test_add_func("/room-groups/sections-follow-signals", test_sections_follow_signals);
 	return g_test_run();
 }
