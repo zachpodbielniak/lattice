@@ -1004,6 +1004,20 @@ install-plugins:
 # to escape (" ` $ \ %, a newline) is refused rather than half-escaped; '|' and
 # '&' are escaped for sed.  The file and icon names are the GTK application
 # id, so the shell matches the running window to its launcher.
+# Refresh the hicolor icon theme under $(1) after an icon was added or
+# removed.  GTK and GNOME Shell trust an icon-theme.cache that is newer than
+# the theme directory itself, and adding a file under 256x256/apps does not
+# change that directory's time: a stale cache hides the new icon.  Touch the
+# directory (any cache becomes stale) and, when a cache exists, rebuild it.
+define lattice_icon_cache
+	-@dir="$(1)/icons/hicolor"; [ -d "$$dir" ] || exit 0; touch "$$dir"; \
+	if [ -f "$$dir/icon-theme.cache" ]; then \
+		for t in gtk4-update-icon-cache gtk-update-icon-cache; do \
+			command -v $$t >/dev/null 2>&1 && { $$t -q -f -t "$$dir" || true; break; }; \
+		done; \
+	fi
+endef
+
 define lattice_desktop_file
 	@bin=$(1); nl=$$(printf '\nx'); nl=$${nl%x}; \
 	case "$$bin" in *[\"\`\$$\\%]*|*"$$nl"*) \
@@ -1022,6 +1036,7 @@ install-local: all
 	install -m 0755 $(BIN_TARGET) "$(LOCAL_BINDIR)/lattice"
 	$(call lattice_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop)
 	install -D -m 0644 data/logo-256x256.png "$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
+	$(call lattice_icon_cache,$(LOCAL_DATADIR))
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
 	@echo "install-local: $(LOCAL_BINDIR)/lattice, $(LOCAL_DATADIR)/applications/org.lattice.Client.desktop"
 
@@ -1029,6 +1044,7 @@ install-local: all
 uninstall-local:
 	rm -f "$(LOCAL_BINDIR)/lattice" "$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop" \
 		"$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
+	$(call lattice_icon_cache,$(LOCAL_DATADIR))
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
 
 .PHONY: install  ## Install lattice, liblattice, headers, .pc, GIR and data under PREFIX
@@ -1063,6 +1079,7 @@ endif
 	# the desktop entry points at $(BINDIR) (without DESTDIR: where it runs)
 	$(call lattice_desktop_file,"$(BINDIR)/lattice",$(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop)
 	install -D -m 0644 data/logo-256x256.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
+	$(call lattice_icon_cache,$(DESTDIR)$(DATADIR))
 
 .PHONY: uninstall  ## Remove what install put under PREFIX
 uninstall:
@@ -1073,6 +1090,7 @@ uninstall:
 	rm -f $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE)) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
 	rm -f $(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop \
 		$(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
+	$(call lattice_icon_cache,$(DESTDIR)$(DATADIR))
 
 include rules.mk
 
