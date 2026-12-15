@@ -253,14 +253,16 @@ lattice_media_can_decode_animation(void)
  * lattice_media_is_animatable_mime:
  * @mimetype: (nullable): a media type, as an event's `info.mimetype` says
  *
- * Whether the timeline should treat an image of this type as an
- * animation: `image/gif` and `image/apng`, the types senders use for one.
- * Those are fetched as the original (a server thumbnail is a still) and
- * decoded frame by frame.  WebP and PNG can be animated too, but are
- * mostly photos and screenshots, so the timeline keeps their (cheap)
- * thumbnails; the image viewer, which loads the original anyway, plays
- * any animated image.  The claim comes from the sender; the bytes are
- * sniffed again before they are decoded.
+ * Whether the timeline should treat an image of this type as a possible
+ * animation: `image/gif`, `image/apng` and `image/webp`.  Those are
+ * fetched as the original (a server thumbnail is a still), within
+ * media.auto_download_max_mb, and decoded frame by frame; a still one
+ * decodes as one frame and is shown as a still.  WebP is included because
+ * GIF services (and the gif-search plugin) send most of their GIFs as
+ * animated WebP.  PNG stays out: almost every PNG is a screenshot, and an
+ * APNG is sent as `image/apng`.  The image viewer, which loads the
+ * original anyway, plays any animated image.  The claim comes from the
+ * sender; the bytes are sniffed again before they are decoded.
  *
  * Returns: %TRUE for a type sent as an animation
  */
@@ -270,7 +272,8 @@ lattice_media_is_animatable_mime(
 ){
 	if (mimetype == NULL)
 		return FALSE;
-	return g_ascii_strcasecmp(mimetype, "image/gif") == 0 || g_ascii_strcasecmp(mimetype, "image/apng") == 0;
+	return g_ascii_strcasecmp(mimetype, "image/gif") == 0 || g_ascii_strcasecmp(mimetype, "image/apng") == 0 ||
+	       g_ascii_strcasecmp(mimetype, "image/webp") == 0;
 }
 
 /* ── decoding ────────────────────────────────────────────────────────── */

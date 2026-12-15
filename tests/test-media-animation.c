@@ -664,8 +664,10 @@ test_animatable_mime(void)
 	g_assert_true(lattice_media_is_animatable_mime("image/gif"));
 	g_assert_true(lattice_media_is_animatable_mime("IMAGE/GIF"));
 	g_assert_true(lattice_media_is_animatable_mime("image/apng"));
-	/* possible, but mostly stills: thumbnails in the timeline */
-	g_assert_false(lattice_media_is_animatable_mime("image/webp"));
+	/* GIF services send most GIFs as animated WebP */
+	g_assert_true(lattice_media_is_animatable_mime("image/webp"));
+	g_assert_true(lattice_media_is_animatable_mime("Image/WebP"));
+	/* mostly screenshots: thumbnails in the timeline */
 	g_assert_false(lattice_media_is_animatable_mime("image/png"));
 	g_assert_false(lattice_media_is_animatable_mime("image/jpeg"));
 	g_assert_false(lattice_media_is_animatable_mime("image/svg+xml"));

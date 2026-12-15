@@ -11,6 +11,7 @@
  *
  *   - each provider alone fills its group: titles, sizes, previews that
  *     fetch; urGIF's NSFW entries are dropped;
+ *   - GifSnap's preview is the GIF itself (its preview_url is a still);
  *   - all five at once: the fifth waits for a free request slot, then
  *     arrives;
  *   - paging per provider: GifSnap's next_page, GifJif's cursor, GIPHY's
@@ -74,7 +75,7 @@ typedef struct
 	SoupServer *server;
 	gchar      *base;
 	GBytes     *gif;
-	GPtrArray  *log;        /* "path?query" per search */
+	GPtrArray  *log;        /* "path?query" per search, the path per picture */
 	GHashTable *overrides;  /* path -> "STATUS\nbody" */
 } Mock;
 
@@ -121,6 +122,7 @@ on_request(
 	(void)server;
 	if (g_str_has_prefix(path, "/media/"))
 	{
+		g_ptr_array_add(m->log, g_strdup(path));
 		soup_server_message_set_status(msg, 200, NULL);
 		soup_server_message_set_response(msg, "image/gif", SOUP_MEMORY_COPY, g_bytes_get_data(m->gif, NULL),
 		                                 g_bytes_get_size(m->gif));
@@ -562,6 +564,23 @@ test_each_provider(void)
 	fixture_teardown(&f);
 }
 
+/* GifSnap's preview_url is a one-frame still: the wall shows the GIF itself */
+static void
+test_gifsnap_preview_plays(void)
+{
+	Fixture f = { 0 };
+	LatticeMediaPicker *picker;
+
+	if (!fixture_setup(&f))
+		return;
+	set_providers(&f, "gifsnap", TRUE);
+	picker = search(&f, "/gif-search cats");
+	assert_preview(picker, "GifSnap", 0);
+	g_assert_cmpuint(searches(f.mock, "/media/gifsnap-1.gif"), ==, 1);
+	g_assert_cmpuint(searches(f.mock, "/media/gifsnap-1-thumb"), ==, 0);
+	fixture_teardown(&f);
+}
+
 /* all five at once: the fifth waits for a slot and still arrives */
 static void
 test_all_at_once(void)
@@ -727,6 +746,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/gif-search/each-provider", test_each_provider);
+	g_test_add_func("/gif-search/gifsnap-preview-plays", test_gifsnap_preview_plays);
 	g_test_add_func("/gif-search/all-at-once", test_all_at_once);
 	g_test_add_func("/gif-search/paging", test_paging);
 	g_test_add_func("/gif-search/query", test_query);
