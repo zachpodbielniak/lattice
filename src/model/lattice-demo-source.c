@@ -28,6 +28,7 @@
  */
 
 #include "lattice.h"
+#include "plugin/lattice-media-picker-private.h"
 #include "account/lattice-account-private.h"
 #include "sticker/lattice-sticker-private.h"
 #include "model/lattice-demo-threads-private.h"
@@ -609,6 +610,19 @@ demo_wav(
 static GBytes *
 demo_gif(void)
 {
+	return lattice_demo_gif_internal(0);
+}
+
+/*
+ * lattice_demo_gif_internal:
+ *
+ * demo_gif() in a variant: @seed shifts the palette and the drift, so the
+ * demo media picker shows different (generated, offline) GIFs.
+ */
+GBytes *
+lattice_demo_gif_internal(
+	guint seed
+){
 	GByteArray *out;
 	guint8 hdr[13];
 	guint i;
@@ -631,15 +645,15 @@ demo_gif(void)
 
 		if (i < 64)
 		{
-			rgb[0] = (guint8)(30 + t);
-			rgb[1] = (guint8)(24 + t / 2);
-			rgb[2] = (guint8)(60 + t * 2);
+			rgb[0] = (guint8)(30 + t + (seed * 37) % 90);
+			rgb[1] = (guint8)(24 + t / 2 + (seed * 11) % 60);
+			rgb[2] = (guint8)(60 + t * 2 - (seed * 7) % 40);
 		}
 		else
 		{
-			rgb[0] = (guint8)(40 + t);
-			rgb[1] = (guint8)(150 + t);
-			rgb[2] = (guint8)(140 + t);
+			rgb[0] = (guint8)(40 + t + (seed * 53) % 120);
+			rgb[1] = (guint8)(150 + t - (seed * 29) % 100);
+			rgb[2] = (guint8)(140 + t - (seed * 17) % 90);
 		}
 		g_byte_array_append(out, rgb, 3);
 	}
@@ -667,7 +681,7 @@ demo_gif(void)
 		for (y = 0; y < DEMO_GIF_H; y++)
 			for (x = 0; x < DEMO_GIF_W; x++, p++)
 			{
-				gint cx = (gint)((x + k * 30 / DEMO_GIF_FRAMES) % 30) - 15;
+				gint cx = (gint)((x + (seed % 2 == 0 ? k : DEMO_GIF_FRAMES - k) * 30 / DEMO_GIF_FRAMES) % 30) - 15;
 				gint cy = (gint)(y % 30) - 15;
 
 				if (p % 126 == 0)

@@ -6,7 +6,8 @@
  * The functions behind `lattice.log`, `lattice.register_command`,
  * `lattice.send_message`, `lattice.notify`, `lattice.storage_get`,
  * `lattice.storage_set`, `lattice.config_get`, `lattice.veto`,
- * `lattice.set_timer`, `lattice.cancel_timer` and `lattice.http_get`, for
+ * `lattice.set_timer`, `lattice.cancel_timer`, `lattice.http_get` and the
+ * rest (the media pickers' `lattice.media_picker_*` at the end), for
  * Lua and Tallow alike.  Every one is a gate out of the sandbox, so every one:
  *
  * - checks the plugin's grants first and refuses with LATTICE_ERROR_DENIED
@@ -946,4 +947,110 @@ lattice_plugin_host_veto(
 	clean = lattice_plugin_sanitize_text(reason, LATTICE_PLUGIN_DESCRIPTION_MAX);
 	lattice_plugin_set_veto(plugin, clean);
 	return TRUE;
+}
+
+/* ── media pickers (the `media` capability) ──────────────────────────── */
+
+/* the manager of a loaded plugin, or NULL with @error set */
+static LatticePluginManager *
+loaded_manager(
+	LatticePlugin  *plugin,
+	GError        **error
+){
+	LatticePluginManager *manager = lattice_plugin_get_manager(plugin);
+
+	if (manager == NULL)
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the plugin is not loaded");
+	return manager;
+}
+
+/*
+ * lattice_plugin_host_media_picker_open:
+ *
+ * lattice.media_picker_open(title) with the `media` capability: a picker
+ * for the room the user's /command was typed in, only inside
+ * on_command.  Returns its id (the plugin's earlier picker closes).
+ */
+gchar *
+lattice_plugin_host_media_picker_open(
+	LatticePlugin  *plugin,
+	const gchar    *title,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "media", "media_picker_open", error))
+		return NULL;
+	manager = loaded_manager(plugin, error);
+	if (manager == NULL)
+		return NULL;
+	return lattice_plugin_manager_picker_open_internal(manager, plugin, title, error);
+}
+
+/* lattice.media_picker_group(id, group): a group (tab) shown loading */
+gboolean
+lattice_plugin_host_media_picker_group(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "media", "media_picker_group", error))
+		return FALSE;
+	manager = loaded_manager(plugin, error);
+	if (manager == NULL)
+		return FALSE;
+	return lattice_plugin_manager_picker_group_internal(manager, plugin, id, group, error);
+}
+
+/*
+ * lattice.media_picker_add(id, group, title, preview_url, url, width,
+ * height): a picture; both URLs must be in the network scope (checked
+ * by the manager), the texts are cleaned, at most
+ * LATTICE_MEDIA_PICKER_MAX_ITEMS per picker.
+ */
+gboolean
+lattice_plugin_host_media_picker_add(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	const gchar    *title,
+	const gchar    *preview_url,
+	const gchar    *url,
+	gint64          width,
+	gint64          height,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "media", "media_picker_add", error) ||
+	    !require_capability(plugin, "network", "media_picker_add", error))
+		return FALSE;
+	manager = loaded_manager(plugin, error);
+	if (manager == NULL)
+		return FALSE;
+	return lattice_plugin_manager_picker_add_internal(manager, plugin, id, group, title, preview_url, url, width,
+	                                                  height, error);
+}
+
+/* lattice.media_picker_done(id, group, status, next): the group is done */
+gboolean
+lattice_plugin_host_media_picker_done(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	const gchar    *status,
+	const gchar    *next,
+	GError        **error
+){
+	LatticePluginManager *manager;
+
+	if (!require_capability(plugin, "media", "media_picker_done", error))
+		return FALSE;
+	manager = loaded_manager(plugin, error);
+	if (manager == NULL)
+		return FALSE;
+	return lattice_plugin_manager_picker_done_internal(manager, plugin, id, group, status, next, error);
 }

@@ -47,6 +47,7 @@ LIB_SOURCES = \
 	src/plugin/lattice-plugin.c \
 	src/plugin/lattice-plugin-runtime.c \
 	src/plugin/lattice-plugin-host.c \
+	src/plugin/lattice-media-picker.c \
 	src/plugin/lattice-lua-runtime.c \
 	src/plugin/lattice-suet-runtime.c \
 	src/plugin/lattice-plugin-manager.c \
@@ -190,6 +191,7 @@ PUBLIC_HEADERS = \
 	src/plugin/lattice-lua-runtime.h \
 	src/plugin/lattice-suet-runtime.h \
 	src/plugin/lattice-plugin-manager.h \
+	src/plugin/lattice-media-picker.h \
 	src/sticker/lattice-sticker.h \
 	src/sticker/lattice-sticker-pack.h \
 	src/sticker/lattice-sticker-store.h \
@@ -591,6 +593,10 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-mocha.png $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-demo.png $(BIN_TARGET) --demo
+	# a plugin's media picker (the demo's generated GIFs)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_GIF_PICKER=1 \
+		LATTICE_SCREENSHOT_WAIT_MS=3500 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-gif-picker.png $(BIN_TARGET) --demo
 	# ui.gif_autoplay click: the demo GIF in Alice's room with its play badge
 	sed -i 's/^  gif_autoplay: always/  gif_autoplay: click/' $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1000x600 \
@@ -830,6 +836,14 @@ tui-smoke: $(BIN_TARGET)
 		--expect '[GIF: lattice-drift.gif' \
 		$(SMOKE_TMP)/capture-gif.txt -- \
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# a plugin's media picker (the demo's): tabs, the pictures, Tab to the
+	# next provider, Enter sends the selected one
+	tools/lattice-tui-capture.sh --size 120x36 --expect 'GIFs: lattice' --expect 'GifSnap' \
+		--keys 'Tab' --expect 'Paper lanterns' --keys 'Tab' --expect 'Lattice drift' --keys 'Enter' --expect 'Sent.' \
+		$(SMOKE_TMP)/capture-picker.txt -- \
+		env LATTICE_SCREENSHOT_GIF_PICKER=1 HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \

@@ -341,3 +341,26 @@ assert Lattice.media_gif_autoplay_effective(gc, False) == Lattice.GifAutoplay.CL
 gc.set_string("ui.gif_autoplay", "never")
 assert Lattice.media_gif_autoplay_effective(gc, True) == Lattice.GifAutoplay.NEVER
 print("animation:", Lattice.media_can_decode_animation(), Lattice.GifAutoplay.HOVER.value_nick)
+
+# media pickers: the demo's (no network): groups, items (a GListModel),
+# a preview's bytes (transfer full) and the sniffed type (out)
+picker = Lattice.MediaPicker.new_demo()
+assert list(picker.dup_groups()) == ["GifSnap", "GifJif"]
+items = picker.get_items("GifSnap")
+assert items.get_n_items() == 7 and items.get_item(0).get_title() == "Lattice drift"
+assert picker.lookup("GifSnap", 0).get_width() == 240 and picker.get_room_id() == Lattice.DEMO_ROOM_ID
+loop = GLib.MainLoop()
+got = {}
+
+
+def on_preview(source, result):
+    got["bytes"], got["mime"] = source.load_preview_finish(result)
+    loop.quit()
+
+
+picker.load_preview_async(picker.lookup("GifSnap", 1), None, on_preview)
+loop.run()
+assert got["mime"] == "image/gif" and got["bytes"].get_data()[:6] == b"GIF89a"
+picker.close()
+assert picker.get_closed()
+print("picker:", picker.get_title(), len(got["bytes"].get_data()), "bytes")

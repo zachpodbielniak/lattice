@@ -21,7 +21,8 @@
  * the window size; LATTICE_SCREENSHOT_PREFS=1 opens the preferences
  * (LATTICE_SCREENSHOT_PREFS_PAGE=<section> picks the page;
  * LATTICE_SCREENSHOT_NOTIFICATIONS=1 scrolls to the push-rule groups),
- * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog and
+ * LATTICE_SCREENSHOT_LOGIN=1 the sign-in dialog,
+ * LATTICE_SCREENSHOT_GIF_PICKER=1 the demo's media picker (generated GIFs) and
  * LATTICE_SCREENSHOT_ROOM_SETTINGS=1 the open room's settings,
  * LATTICE_SCREENSHOT_SECURITY=1 Security & Privacy (=restore: with the
  * demo's key backup restore in progress),
@@ -185,6 +186,17 @@ on_plugin_show(
 	lattice_gtk_show_text(user_data, title, text);
 }
 
+/* a plugin's media picker (/gif-search): a dialog over the window */
+static void
+on_plugin_media_picker(
+	LatticeApp         *app,
+	LatticeMediaPicker *picker,
+	gpointer            user_data
+){
+	(void)app;
+	(void)lattice_gtk_media_picker_present(user_data, picker);
+}
+
 static void
 install_css(
 	LatticeGtkBackend *self
@@ -205,6 +217,7 @@ install_css(
 	apply_theme(self);
 	g_signal_connect_object(self->app, "notify::theme", G_CALLBACK(on_theme_notify), self, 0);
 	g_signal_connect_object(self->app, "plugin-show", G_CALLBACK(on_plugin_show), self, 0);
+	g_signal_connect_object(self->app, "plugin-media-picker", G_CALLBACK(on_plugin_media_picker), self, 0);
 }
 
 /* ── toasts and errors ───────────────────────────────────────────────── */
@@ -3180,6 +3193,10 @@ on_activate(
 	if (lattice_gtk_is_locked(self))
 		lattice_gtk_lock_show_page(self);
 
+	/* the demo's media picker, open (screenshots, make gui-drive) */
+	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
+		lattice_app_open_demo_media_picker(self->app, self->chat->room_id != NULL ? self->chat->room_id
+		                                                                         : LATTICE_DEMO_ROOM_ID);
 	if (self->smoke)
 	{
 		lattice_gtk_login_autopilot(self);
@@ -3195,6 +3212,7 @@ on_activate(
 			lattice_gtk_show_preferences(self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_LOGIN"), "1") == 0)
 			lattice_gtk_login_show(self);
+
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_ROOM_SETTINGS"), "1") == 0 && self->chat->room_id != NULL)
 			lattice_gtk_room_settings_show(self, self->chat->room_id);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SECURITY"), "1") == 0)

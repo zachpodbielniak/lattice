@@ -106,7 +106,7 @@ main () {
 	# the server, on an ephemeral loopback port, in the scratch HOME
 	env -u DISPLAY -u WAYLAND_DISPLAY HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
 		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
-		XDG_CACHE_HOME="${scratch}/home/.cache" LATTICE_AI_SMOKE_ECHO=1 \
+		XDG_CACHE_HOME="${scratch}/home/.cache" LATTICE_AI_SMOKE_ECHO=1 LATTICE_WEB_DEMO_PICKER=1 \
 		"${bin}" --demo --backend web < /dev/null > "${scratch}/out.txt" 2> "${scratch}/err.txt" &
 	server_pid=$!
 
@@ -172,6 +172,13 @@ main () {
 	http -b "${scratch}/jar.txt" -o "${scratch}/drift.gif" \
 		"${origin}/media?room=%21dm-alice%3Alattice.demo&event=%24a-4g"
 	[[ "$(head -c 6 "${scratch}/drift.gif")" == 'GIF89a' ]] || fail 'the demo GIF is not a GIF'
+
+	# 3c. a plugin's media picker (the demo's, open: LATTICE_WEB_DEMO_PICKER):
+	# the pane, a preview served same-origin
+	http -b "${scratch}/jar.txt" -o "${scratch}/picker.html" "${origin}/picker"
+	grep -q 'picker-grid' "${scratch}/picker.html" || fail 'the picker pane shows no pictures'
+	http -b "${scratch}/jar.txt" -o "${scratch}/pick.gif" "${origin}/picker/preview?id=pick-demo&group=GifSnap&i=0"
+	[[ "$(head -c 6 "${scratch}/pick.gif")" == 'GIF89a' ]] || fail 'the picker preview is not a GIF'
 
 	# 4. without the CSRF token: refused
 	code="$(http -o /dev/null -w '%{http_code}' -b "${scratch}/jar.txt" \

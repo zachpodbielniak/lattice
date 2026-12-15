@@ -81,6 +81,7 @@ static const GEnumValue hook_values[] = {
 	{ LATTICE_PLUGIN_HOOK_FILE_RESULT, "LATTICE_PLUGIN_HOOK_FILE_RESULT", "file-result" },
 	{ LATTICE_PLUGIN_HOOK_WIDGET, "LATTICE_PLUGIN_HOOK_WIDGET", "widget" },
 	{ LATTICE_PLUGIN_HOOK_WIDGET_ACTION, "LATTICE_PLUGIN_HOOK_WIDGET_ACTION", "widget-action" },
+	{ LATTICE_PLUGIN_HOOK_MEDIA_MORE, "LATTICE_PLUGIN_HOOK_MEDIA_MORE", "media-more" },
 	{ 0, NULL, NULL }
 };
 
@@ -115,6 +116,7 @@ static const struct
 	{ "file_result", "on_file_result" },
 	{ "widget", "on_widget" },
 	{ "widget_action", "on_widget_action" },
+	{ "media_more", "on_media_more" },
 };
 
 /**
@@ -179,7 +181,7 @@ lattice_plugin_hook_from_string(
 }
 
 static const gchar * const known_capabilities[] = {
-	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", "widgets", NULL
+	"read_messages", "send_messages", "notify", "storage", "network", "commands", "files", "widgets", "media", NULL
 };
 
 /**
@@ -187,8 +189,9 @@ static const gchar * const known_capabilities[] = {
  * @capability: a capability name
  *
  * The capabilities are `read_messages`, `send_messages`, `notify`,
- * `storage`, `network`, `commands` and `files`.  `network` and `files`
- * are scoped: the manifest lists the origins and paths they reach.
+ * `storage`, `network`, `commands`, `files`, `widgets` and `media`.
+ * `network` and `files` are scoped: the manifest lists the origins and
+ * paths they reach; `media` reaches only what `network` does.
  *
  * Returns: %TRUE if @capability is one lattice knows
  */
@@ -238,6 +241,7 @@ struct _LatticePlugin
 
 	/* per-call context (lattice_plugin_begin_call) */
 	gint                  call_hook;
+	gchar                *call_room;  /* the room of the /command running now (media pickers) */
 	gboolean              registering;
 	guint                 sends;
 	gboolean              vetoed;
@@ -309,6 +313,7 @@ lattice_plugin_finalize(
 	g_clear_pointer(&self->widget_types, g_ptr_array_unref);
 	g_free(self->reason);
 	g_free(self->veto_reason);
+	g_free(self->call_room);
 	g_clear_pointer(&self->storage, json_object_unref);
 	g_clear_error(&self->storage_error);
 	g_ptr_array_unref(self->commands);
@@ -601,6 +606,7 @@ typedef struct
 	gchar                    *for_key;      /* SECRET: the origin setting whose site gets it */
 	gchar                    *header;       /* SECRET: the request header (Authorization) */
 	gchar                    *scheme;       /* SECRET: before the value in it ("Bearer"; "" none) */
+	gchar                    *as;           /* SECRET: "header", "query:NAME" or "path" */
 } PluginSetting;
 
 static void
@@ -618,12 +624,13 @@ plugin_setting_free(
 	g_free(s->for_key);
 	g_free(s->header);
 	g_free(s->scheme);
+	g_free(s->as);
 	g_free(s);
 }
 
 static const gchar * const setting_keys[] = {
 	"key", "type", "label", "description", "placeholder", "default", "choices", "origin", "shared", "for",
-	"header", "scheme", NULL
+	"header", "scheme", "as", NULL
 };
 
 static PluginSetting *
@@ -788,12 +795,29 @@ header_name_ok(
 	return !g_strv_contains(refused, lower);
 }
 
+/* a query parameter name a secret may go in: [A-Za-z0-9_-]{1,32} */
+static gboolean
+setting_query_name_ok(
+	const gchar *name
+){
+	const gchar *p;
+
+	if (name == NULL || *name == '\0' || strlen(name) > 32)
+		return FALSE;
+	for (p = name; *p != '\0'; p++)
+		if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_')
+			return FALSE;
+	return TRUE;
+}
+
 /*
  * setting_secret_ok:
  *
  * A secret setting's own members: `for` (required: an origin setting's
  * key, checked once every setting is read), `header` (Authorization by
- * default) and `scheme` (Bearer by default; "" sends the value alone);
+ * default) and `scheme` (Bearer by default; "" sends the value alone),
+ * or `as` (`header`, the default; `query:NAME`: a query parameter;
+ * `path`: in place of the URL's `{key}` path segment);
  * no default and no choices.  Other types may not have them.
  */
 static gboolean
@@ -806,13 +830,42 @@ setting_secret_ok(
 
 	if (s->type != LATTICE_PLUGIN_SETTING_SECRET)
 	{
-		if (s->for_key != NULL || s->header != NULL || s->scheme != NULL)
+		if (s->for_key != NULL || s->header != NULL || s->scheme != NULL || s->as != NULL)
 		{
 			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
-			            "manifest: settings: %s: for, header and scheme belong to a secret", where);
+			            "manifest: settings: %s: for, header, scheme and as belong to a secret", where);
 			return FALSE;
 		}
 		return TRUE;
+	}
+	/* where the value goes: a header (the default), a query parameter or
+	 * the URL's {key} path segment; header and scheme only for a header */
+	if (s->as == NULL)
+		s->as = g_strdup("header");
+	if (g_str_has_prefix(s->as, "query:"))
+	{
+		if (!setting_query_name_ok(s->as + strlen("query:")) || s->header != NULL || s->scheme != NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: as: query:NAME takes a name of letters, digits, - and _ "
+			            "(at most 32), and no header or scheme", where);
+			return FALSE;
+		}
+	}
+	else if (strcmp(s->as, "path") == 0)
+	{
+		if (s->header != NULL || s->scheme != NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+			            "manifest: settings: %s: as: path takes no header or scheme", where);
+			return FALSE;
+		}
+	}
+	else if (strcmp(s->as, "header") != 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		            "manifest: settings: %s: as: is header, query:NAME or path", where);
+		return FALSE;
 	}
 	if (s->for_key == NULL || s->def != NULL)
 	{
@@ -933,6 +986,7 @@ manifest_settings(
 		    !setting_string(entry, "for", FALSE, 32, &s->for_key, where, error) ||
 		    !setting_string(entry, "header", FALSE, 64, &s->header, where, error) ||
 		    !setting_string(entry, "scheme", FALSE, 32, &s->scheme, where, error) ||
+		    !setting_string(entry, "as", FALSE, 48, &s->as, where, error) ||
 		    !manifest_list(entry, "choices", choices, error))
 			return FALSE;
 		if (strcmp(type, "text") == 0)
@@ -1966,6 +2020,23 @@ parse_manifest(
 		}
 		self->hooks |= 1u << hook;
 	}
+	/* media pickers show pictures from the network scope, opened by a command */
+	if (g_strv_contains((const gchar * const *)self->requested, "media") &&
+	    (!g_strv_contains((const gchar * const *)self->requested, "network") ||
+	     !g_strv_contains((const gchar * const *)self->requested, "commands")))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the media capability needs network (where the pictures are) and commands "
+		                    "(what opens a picker)");
+		return FALSE;
+	}
+	if ((self->hooks & (1u << LATTICE_PLUGIN_HOOK_MEDIA_MORE)) != 0 &&
+	    !g_strv_contains((const gchar * const *)self->requested, "media"))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
+		                    "manifest: the media_more hook needs the media capability");
+		return FALSE;
+	}
 	if (self->widget_types->len > 0 && (self->hooks & (1u << LATTICE_PLUGIN_HOOK_WIDGET)) == 0)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_PLUGIN,
@@ -2672,15 +2743,16 @@ lattice_plugin_get_modules_internal(
  *
  * The secret setting that goes with a request to @url: the first whose
  * `for` origin setting holds @url's origin now (and is saved).  @header
- * and @scheme get its header and scheme.  NULL when none does: the
- * request goes without.
+ * and @scheme get its header and scheme, @as where it goes ("header",
+ * "query:NAME", "path").  NULL when none does: the request goes without.
  */
 const gchar *
 lattice_plugin_secret_for_url_internal(
 	LatticePlugin  *self,
 	const gchar    *url,
 	const gchar   **header,
-	const gchar   **scheme
+	const gchar   **scheme,
+	const gchar   **as
 ){
 	g_autofree gchar *origin = lattice_plugin_origin_from_url(url, FALSE);
 	guint i;
@@ -2698,6 +2770,8 @@ lattice_plugin_secret_for_url_internal(
 			continue;
 		*header = s->header;
 		*scheme = s->scheme;
+		if (as != NULL)
+			*as = s->as;
 		return s->key;
 	}
 	return NULL;
@@ -2996,6 +3070,25 @@ lattice_plugin_end_call(
 ){
 	self->call_hook = -1;
 	self->registering = FALSE;
+	g_clear_pointer(&self->call_room, g_free);
+}
+
+/* the room of the /command about to run (set by the manager, cleared at the end of the call) */
+void
+lattice_plugin_set_call_room_internal(
+	LatticePlugin *self,
+	const gchar   *room_id
+){
+	g_free(self->call_room);
+	self->call_room = g_strdup(room_id);
+}
+
+/* (nullable) the room of the /command running now */
+const gchar *
+lattice_plugin_get_call_room_internal(
+	LatticePlugin *self
+){
+	return self->call_room;
 }
 
 gboolean

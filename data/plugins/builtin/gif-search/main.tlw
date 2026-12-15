@@ -1,0 +1,412 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+/*
+ * main.tlw - gif-search: a wall of GIFs to pick one from and send
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ *
+ *   /gif-search penguins     a picker with a tab per provider turned on
+ *   /gif penguins            the same
+ *
+ * The command opens a media picker (media_picker_open), names a group
+ * per provider (media_picker_group) and asks each provider at once; as
+ * the answers come (on_http_response) their GIFs are added
+ * (media_picker_add) and the group is done, with the next page's token
+ * (media_picker_done).  "More" in a tab asks again (on_media_more).
+ * lattice fetches, checks and sends the picture the user picks; this
+ * plugin only reads the providers' JSON.
+ *
+ * At most four requests are in flight per plugin: a fifth provider waits
+ * in storage ("wait:<picker>") until an answer frees a slot.  What a
+ * request was for is kept under its id ("req:<id>": the picker, the
+ * provider, the page it asked for); the words searched for under
+ * "q:<picker>".  Nothing else is kept.
+ */
+import lattice;
+
+/* the providers, in the order their tabs show */
+let PROVIDERS = "gifsnap gifjif urgif giphy klipy";
+
+/* ── settings ─────────────────────────────────────────────────────────── */
+
+/* a setting's value, "" when not set */
+fn opt(key: str) -> own str {
+	match setting(key) {
+		some v => return v.dup(),
+		none => return "".dup(),
+	}
+}
+
+/* results per provider (12, 24 or 48), capped at what @provider allows */
+fn per_page(provider: str) -> i64 {
+	var n = opt("results").parse_i64() ?? 24;
+	if provider == "gifjif" && n > 30 {
+		n = 30;
+	}
+	return n;
+}
+
+/* the tab's name */
+fn group_of(provider: str) -> own str {
+	if provider == "gifsnap" {
+		return "GifSnap".dup();
+	}
+	if provider == "gifjif" {
+		return "GifJif".dup();
+	}
+	if provider == "urgif" {
+		return "urGIF".dup();
+	}
+	if provider == "giphy" {
+		return "GIPHY".dup();
+	}
+	return "Klipy".dup();
+}
+
+/* the provider of a tab's name ("" for none) */
+fn provider_of(group: str) -> own str {
+	for p in PROVIDERS.split(" ") {
+		if group_of(p) == group {
+			return p.dup();
+		}
+	}
+	return "".dup();
+}
+
+/* "" when @provider can be asked; else why not, for its tab */
+fn not_ready(provider: str) -> own str {
+	if provider == "giphy" && opt("giphy_key") != "saved" {
+		return "Set your GIPHY API key in the plugin's settings (Preferences, Plugins).".dup();
+	}
+	if provider == "klipy" && opt("klipy_key") != "saved" {
+		return "Set your Klipy app key in the plugin's settings (Preferences, Plugins).".dup();
+	}
+	return "".dup();
+}
+
+/* ── requests ─────────────────────────────────────────────────────────── */
+
+/* the search URL for @provider, page @page ("" the first; the token the last answer gave) */
+fn search_url(provider: str, query: str, page: str) -> own str {
+	let q = uri_escape(query);
+	let n = per_page(provider);
+	let rating = opt("rating");
+
+	if provider == "gifsnap" {
+		var p = page.dup();
+		if p == "" {
+			p = "1".dup();
+		}
+		return "https://gifsnap.com/api/v1/gifs/search?q=${q}&limit=${n}&page=${uri_escape(p)}".dup();
+	}
+	if provider == "gifjif" {
+		if page == "" {
+			return "https://gifjif.com/api/search?q=${q}&limit=${n}".dup();
+		}
+		return "https://gifjif.com/api/search?q=${q}&limit=${n}&cursor=${uri_escape(page)}".dup();
+	}
+	if provider == "urgif" {
+		return "https://api.urgif.com/v1/search?q=${q}&limit=${n}".dup();
+	}
+	if provider == "giphy" {
+		var offset = page.dup();
+		if offset == "" {
+			offset = "0".dup();
+		}
+		/* lattice adds api_key (the saved key) to requests to this site */
+		return "${opt("giphy_site")}/v1/gifs/search?q=${q}&limit=${n}&offset=${uri_escape(offset)}&rating=${rating}".dup();
+	}
+	var kp = page.dup();
+	if kp == "" {
+		kp = "1".dup();
+	}
+	var filter = "medium".dup();
+	if rating == "g" {
+		filter = "high".dup();
+	}
+	if rating == "r" {
+		filter = "off".dup();
+	}
+	/* lattice puts the saved app key in place of {key} for this site only */
+	return "${opt("klipy_site")}/api/v1/{key}/gifs/search?q=${q}&per_page=${n}&page=${uri_escape(kp)}&content_filter=${filter}".dup();
+}
+
+/* requests in flight now (kept as "inflight") */
+fn inflight() -> i64 {
+	return (storage_get("inflight") ?? "0".dup()).parse_i64() ?? 0;
+}
+
+fn set_inflight(n: i64) {
+	var m = n;
+	if m < 0 {
+		m = 0;
+	}
+	storage_set("inflight", "${m}");
+}
+
+/* asks @provider for page @page of @picker's search, or waits for a slot */
+fn ask(picker: str, provider: str, page: str) {
+	let why = not_ready(provider);
+	if why != "" {
+		media_picker_done(picker, group_of(provider), why, "");
+		return;
+	}
+	if inflight() >= 4 {
+		let waiting = storage_get("wait:${picker}") ?? "".dup();
+		storage_set("wait:${picker}", "${waiting}${provider} ${page}\n");
+		return;
+	}
+	let query = storage_get("q:${picker}") ?? "".dup();
+	let id = http_get(search_url(provider, query, page));
+	set_inflight(inflight() + 1);
+	storage_set("req:${id}", "${picker}\n${provider}\n${page}");
+}
+
+/* an answer came: the next waiting request of @picker goes out */
+fn next_waiting(picker: str) {
+	let waiting = storage_get("wait:${picker}") ?? "".dup();
+	if waiting == "" {
+		return;
+	}
+	let lines = waiting.lines();
+	var rest = "".dup();
+	var i = 0;
+	for l in lines {
+		if i > 0 && l != "" {
+			rest = "${rest}${l}\n".dup();
+		}
+		i = i + 1;
+	}
+	if rest == "" {
+		storage_delete("wait:${picker}");
+	} else {
+		storage_set("wait:${picker}", rest);
+	}
+	let first = lines[0].dup();
+	let parts = first.split(" ");
+	var page = "".dup();
+	if parts.len() > 1 {
+		page = parts[1].dup();
+	}
+	ask(picker, parts[0], page);
+}
+
+/* ── the command ──────────────────────────────────────────────────────── */
+
+fn plugin_register() {
+	register_command("gif-search", "Search GIFs and send one: /gif-search penguins");
+	register_command("gif", "Search GIFs and send one: /gif penguins");
+}
+
+fn on_command(ev: Event) -> own ?str {
+	let query = ev.args.trim();
+
+	if query == "" {
+		return some "Usage: /${ev.command} words to search for".dup();
+	}
+	var providers: [str] = [];
+	for p in PROVIDERS.split(" ") {
+		if opt(p) == "true" {
+			providers.push(p.dup());
+		}
+	}
+	if providers.len() == 0 {
+		return some "Every GIF provider is off: turn one on in the plugin's settings (Preferences, Plugins).".dup();
+	}
+
+	/* a picker in this room; an earlier one of ours closes */
+	let picker = media_picker_open("GIFs: ${query}");
+	storage_set("q:${picker}", query);
+	storage_delete("wait:${picker}");
+	set_inflight(0);
+	for p in providers {
+		media_picker_group(picker, group_of(p));
+	}
+	for p in providers {
+		ask(picker, p, "");
+	}
+	return none;
+}
+
+/* "More" in a tab: the provider's next page */
+fn on_media_more(ev: Event) -> own ?str {
+	let provider = provider_of(ev.args);
+	if provider == "" {
+		return none;
+	}
+	ask(ev.name, provider, ev.body);
+	return none;
+}
+
+/* ── answers ──────────────────────────────────────────────────────────── */
+
+/* a JSON value as text, "" when missing */
+fn val(body: str, path: str) -> own str {
+	return json_get(body, path) ?? "".dup();
+}
+
+fn num(body: str, path: str) -> i64 {
+	return val(body, path).parse_i64() ?? 0;
+}
+
+/* adds one GIF when it has a URL; returns 1 when it did */
+fn add(picker: str, group: str, title: str, preview: str, url: str, w: i64, h: i64) -> i64 {
+	if url == "" {
+		return 0;
+	}
+	var p = preview.dup();
+	if p == "" {
+		p = url.dup();
+	}
+	media_picker_add(picker, group, title, p, url, w, h);
+	return 1;
+}
+
+/* GifSnap: data[].{title,url,preview_url,width,height}, pagination.next_page */
+fn read_gifsnap(picker: str, group: str, body: str) -> own str {
+	var added = 0;
+	let n = json_count(body, "data");
+	for i in 0..n {
+		let b = "data.${i}.";
+		added = added + add(picker, group, val(body, "${b}title"), val(body, "${b}preview_url"), val(body, "${b}url"),
+		    num(body, "${b}width"), num(body, "${b}height"));
+	}
+	if val(body, "pagination.has_next") == "true" {
+		return "${added}\n${val(body, "pagination.next_page")}".dup();
+	}
+	return "${added}\n".dup();
+}
+
+/* GifJif: items[].{title,media.gif,media.tinygif,width,height}, cursor */
+fn read_gifjif(picker: str, group: str, body: str) -> own str {
+	var added = 0;
+	let n = json_count(body, "items");
+	for i in 0..n {
+		let b = "items.${i}.";
+		added = added + add(picker, group, val(body, "${b}title"), val(body, "${b}media.tinygif"), val(body, "${b}media.gif"),
+		    num(body, "${b}width"), num(body, "${b}height"));
+	}
+	if val(body, "hasMore") == "true" {
+		return "${added}\n${val(body, "cursor")}".dup();
+	}
+	return "${added}\n".dup();
+}
+
+/* urGIF: data[].{url,tags,width,height,is_nsfw}; the preview is a data: URL, so the GIF itself; one page */
+fn read_urgif(picker: str, group: str, body: str) -> own str {
+	var added = 0;
+	let n = json_count(body, "data");
+	for i in 0..n {
+		let b = "data.${i}.";
+		if val(body, "${b}is_nsfw") != "true" {
+			let tags = json_count(body, "${b}tags");
+			var title = "".dup();
+			var k = 0;
+			while k < tags && k < 4 {
+				title = "${title} ${val(body, "${b}tags.${k}")}".dup();
+				k = k + 1;
+			}
+			added = added + add(picker, group, title.trim(), val(body, "${b}url"), val(body, "${b}url"),
+			    num(body, "${b}width"), num(body, "${b}height"));
+		}
+	}
+	return "${added}\n".dup();
+}
+
+/* GIPHY: data[].{title, images.fixed_width_small (preview), images.downsized (sent)}; offset paging */
+fn read_giphy(picker: str, group: str, body: str) -> own str {
+	var added = 0;
+	let n = json_count(body, "data");
+	for i in 0..n {
+		let b = "data.${i}.";
+		added = added + add(picker, group, val(body, "${b}title"), val(body, "${b}images.fixed_width_small.url"),
+		    val(body, "${b}images.downsized.url"), num(body, "${b}images.downsized.width"),
+		    num(body, "${b}images.downsized.height"));
+	}
+	let next = num(body, "pagination.offset") + num(body, "pagination.count");
+	if n > 0 && next < num(body, "pagination.total_count") && next < 4999 {
+		return "${added}\n${next}".dup();
+	}
+	return "${added}\n".dup();
+}
+
+/* Klipy: data.data[].{title, file.xs.gif (preview), file.md.gif (sent)}; data.has_next, data.current_page */
+fn read_klipy(picker: str, group: str, body: str) -> own str {
+	var added = 0;
+	let n = json_count(body, "data.data");
+	for i in 0..n {
+		let b = "data.data.${i}.";
+		added = added + add(picker, group, val(body, "${b}title"), val(body, "${b}file.xs.gif.url"), val(body, "${b}file.md.gif.url"),
+		    num(body, "${b}file.md.gif.width"), num(body, "${b}file.md.gif.height"));
+	}
+	if val(body, "data.has_next") == "true" {
+		return "${added}\n${num(body, "data.current_page") + 1}".dup();
+	}
+	return "${added}\n".dup();
+}
+
+/* why an answer failed, for its tab; "" when it did not */
+fn problem(status: str, body: str) -> own str {
+	if status == "200" {
+		if json_get(body, "") == none {
+			return "The provider's answer could not be read.".dup();
+		}
+		return "".dup();
+	}
+	if status == "0" {
+		return "No answer from the provider.".dup();
+	}
+	if status == "401" || status == "403" {
+		return "The provider refused the key (HTTP ${status}).".dup();
+	}
+	if status == "429" {
+		return "The provider says: too many searches for now (HTTP 429).".dup();
+	}
+	return "The provider answered HTTP ${status}.".dup();
+}
+
+fn on_http_response(ev: Event) -> own ?str {
+	let state = storage_get("req:${ev.name}") ?? "".dup();
+	if state == "" {
+		return none;
+	}
+	storage_delete("req:${ev.name}");
+	set_inflight(inflight() - 1);
+	let parts = state.lines();
+	let picker = parts[0].dup();
+	let provider = parts[1].dup();
+	let group = group_of(provider);
+
+	let p = problem(ev.args, ev.body);
+	if p != "" {
+		media_picker_done(picker, group, p, "");
+		next_waiting(picker);
+		return none;
+	}
+	var got = "".dup();
+	if provider == "gifsnap" {
+		got = read_gifsnap(picker, group, ev.body);
+	} else if provider == "gifjif" {
+		got = read_gifjif(picker, group, ev.body);
+	} else if provider == "urgif" {
+		got = read_urgif(picker, group, ev.body);
+	} else if provider == "giphy" {
+		got = read_giphy(picker, group, ev.body);
+	} else {
+		got = read_klipy(picker, group, ev.body);
+	}
+	/* the reader said how many it added, then the next page's token */
+	let lines = got.split("\n");
+	let added = lines[0].parse_i64() ?? 0;
+	var next = "".dup();
+	if lines.len() > 1 {
+		next = lines[1].dup();
+	}
+	var status = "".dup();
+	if added == 0 && ev.body != "" {
+		status = "No GIFs found.".dup();
+		next = "".dup();
+	}
+	media_picker_done(picker, group, status, next);
+	next_waiting(picker);
+	return none;
+}

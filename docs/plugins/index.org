@@ -67,6 +67,7 @@ lattice --list-plugins
 | =gh-issue= | Lua | =commands=, =network= (the GitHub API host you set), =notify=, =widgets= | =/gh owner/repo#12=: a GitHub issue (api.github.com or GitHub Enterprise); widgets: a repository's issues, pull requests, workflow runs; private ones with an access token |
 | =fj-issue= | Lua | =commands=, =network= (the Forgejo host you set), =notify=, =widgets= | =/fj owner/repo#12=: a Forgejo or Gitea issue (Codeberg or your own); widgets: a repository's issues and pull requests; private ones with an access token |
 | =feed= | Lua | =network= (the feed sites you set), =widgets= | widgets: the headlines of an RSS or Atom feed on one of up to four sites you name |
+| =gif-search= | Tallow | =commands=, =network= (the GIF providers and their picture sites), =media=, =storage= | =/gif-search penguins= (or =/gif=): a wall of GIFs from the providers you turn on (GifSnap, GifJif, urGIF; GIPHY and Klipy with a key); a click sends one ([[file:gif-search.org][gif-search]]) |
 | =keyword-alert= | Tallow | =commands=, =read_messages=, =notify=, =storage= | =/alert word=: a notification whenever a message mentions it; a watched [[file:../search/smart-folders.org][smart folder]] does the same with real filters (rooms, senders, kinds) and needs no plugin |
 | =venture-*= (13) | Tallow | =commands=, =network= (your VENTURE server), =storage=; some =notify=, =send_messages=, =widgets= | the VENTURE suite: entities, expenses and sales, approvals, invoices, CRM, tickets, reports, agenda, inbox, alerts, factory, a daily digest, and twelve widgets; see [[file:venture.org][venture.org]] |
 
@@ -243,6 +244,18 @@ A =secret= setting holds a credential, such as an API token, that a plugin's req
 - =lattice_plugin_manager_set_secret_async()= saves it (=NULL= forgets it); GTK shows a password row ("saved; type a new one to replace it, or apply empty to forget"), the terminal a line typed as dots. The text typed is wiped from the widget at once.
 
 
+** Where a secret goes (=as=)
+
+By default lattice puts a secret into its site's requests as a header (=HEADER: SCHEME VALUE=, =header= and =scheme= above). A provider that wants its key elsewhere says so with =as=:
+
+| =as= | Where | Used by |
+|------+-------+---------|
+| =header= (default) | the header named by =header= (=Authorization=), with =scheme= before the value | the forge plugins |
+| =query:NAME= | the query parameter =NAME= (letters, digits, =-= and =_=, at most 32), percent-encoded, appended to the plugin's query | =gif-search= (GIPHY's =api_key=) |
+| =path= | in place of every literal ={key}= segment of the URL's path, percent-encoded | =gif-search= (Klipy's app key) |
+
+=header= and =scheme= belong to =as: header= only. The rules of the =for= site still hold: the value goes to that site only, the plugin never sees it, and changing the site forgets it. A URL with ={key}= is sent only when its site has a saved =path= secret: to another site, or before the key is saved, =http_get= / =http_post= refuse it (=LATTICE_ERROR_DENIED=) and nothing is sent, so the placeholder never travels. The URL with the value in it exists only in the request: lattice's record of it and every log keep the plugin's URL. Tests: =tests/test-plugin-secrets.c=.
+
 ** Forge tokens
 
 The three forge plugins (=glab-issue=, =gh-issue=, =fj-issue=) read public projects with no setup. For a private project, give the plugin an access token: Preferences > Plugins > the plugin > *Access token* (GTK, a password row), or the plugin's settings in the terminal (typed as dots). The token is a =secret= setting (since 0.40.8): it is kept in lattice's secret store, the configuration only records =token=saved=, the plugin never sees it, and lattice adds it to the plugin's requests for the host setting only. Change the host and the token is forgotten, so it can never reach the new site; when the secret store is locked a request fails instead of going out without it, and the plugin says why (since 1.1.1 lattice's own reason about the token, =ev.body= with =ev.args= ="0"=, is shown; a network failure stays "no answer from the server": "the token is in lattice's secret store, which is locked: unlock lattice first"). Tests (=tests/test-forge-plugins.c=): no token, each forge's header and scheme, a widget's requests, the token kept to its host (another host gets nothing, a changed host forgets it), a locked passphrase store (=/forge/token-store-locked=: each command fails saying so and no request is made), and the status codes explained.
@@ -268,6 +281,7 @@ Deny by default. A plugin holds a capability only when its manifest requests it 
 | =commands= | =lattice.register_command()= and the =command= hook |
 | =network= | =lattice.http_get()= and =http_post()= to the sites in the manifest's =network:= list and in its =origin= settings, and the =http_response= hook |
 | =files= | =lattice.file_read/write/append/list()= inside the folders in the manifest's =files:= list (writing only where =access: write=), and the =file_result= hook |
+| =media= | media pickers: =lattice.media_picker_open/group/add/done()= and the =media_more= hook; lattice fetches, checks and sends the picture the user picks, from the sites =network= reaches, to the room the command was typed in (needs =network= and =commands=; see Media pickers) |
 | =widgets= | the widgets in the manifest's =widgets:= list on dashboards and in room sidebars: the =widget= and =widget_action= hooks and =lattice.widget_update()=; data is plain text, links are confirmed by the user, no commands (see [[file:../widgets/plugin-widgets.org][plugin-widgets.org]]) |
 
 ** Scoped capabilities: files and network
@@ -315,6 +329,10 @@ The same names in both runtimes. In Lua they are fields of the global =lattice= 
 | =widget_update(instance, data)= | =widgets= | a widget's data: Lua a table (sent as JSON) or JSON text; Tallow JSON text. For one of this plugin's widgets only (another's is ignored); checked like any widget data |
 | =json_decode(text)= | none | Lua only: JSON text (at most 256 KiB, nested at most 16 deep) as a table, or =nil= and a reason |
 | =feed_parse(text)= | none | an RSS or Atom document as ={title, truncated, items = {{title, link, time, summary}}}= (Lua a table, Tallow JSON text); at most 512 KiB, a cut feed gives its complete items (=lattice_feed_parse()=) |
+| =media_picker_open(title)= | =media= | only inside =on_command=: opens a picker for the room the command was typed in (the plugin cannot name another) and returns its id; the plugin's earlier picker closes. The frontends show it once the call returned (=LatticeApp::plugin-media-picker=) |
+| =media_picker_group(id, group)= | =media= | a group (a tab: one provider) shown at once, loading; at most 16 per picker; the name is cleaned to one line of at most 32 characters |
+| =media_picker_add(id, group, title, preview_url, url, width, height)= | =media=, =network= | a picture: both URLs checked like a request's (https, http only to this computer, no credentials, no ={key}=, at most 2048 bytes, an origin in the network scope), the title cleaned to one line (controls, line breaks, bidi overrides gone; 200 characters), the size 0 (unknown) to 65535; at most 200 per picker. Lua: =width= and =height= optional |
+| =media_picker_done(id, group, status, next)= | =media= | the group is done: =status= one line (an error, "No GIFs found."; =""= none), =next= the token =on_media_more= gets back (printable ASCII without spaces, at most 256 bytes; =""= no more). Lua: =status= and =next= optional |
 
 Storage is one JSON object per plugin in =$XDG_DATA_HOME/lattice/plugin-data/<id>.json=, written atomically, mode =0600= in a =0700= directory, at most 256 KiB (=LATTICE_PLUGIN_STORAGE_MAX_BYTES=). A write that would exceed the cap is refused (=LATTICE_ERROR_IO=) and the old file kept; a corrupt file is an error, never silently replaced.
 
@@ -336,6 +354,7 @@ A plugin declares the hooks it handles in its manifest and defines one function 
 | =http_response= | =on_http_response(ev)= | a =lattice.http_get()= or =http_post()= answered | =network= | ignored |
 | =file_result= | =on_file_result(ev)= | a =lattice.file_*()= call finished | =files= | ignored |
 | =widget= | =on_widget(ev)= | one of the plugin's widgets is drawn: =ev.name= the widget id, =ev.args= the placed widget's id, =ev.room_id= its room (=""= on a dashboard), =ev.body= its settings as JSON (Lua also =ev.config=, a table) | =widgets= | the data as JSON text, or nothing and =lattice.widget_update()= later (within 60 s) |
+| =media_more= | =on_media_more(ev)= | the user asked one of the plugin's media pickers for more of a group: =ev.name= the picker, =ev.args= the group, =ev.body= the token =media_picker_done= gave, =ev.room_id= the picker's room | =media= | ignored |
 | =widget_action= | =on_widget_action(ev)= | the user activated a plugin action of one of its widgets: =ev.command= the action id, =ev.body= its payload | =widgets= | ignored |
 
 The event is an =a{sv}= =GVariant= on the C side. Fields: =hook= (the hook's name), =room_id=, =sender=, =event_id=, =body=, =command=, =args= (the command line after the name; a request's status; a file call's ="ok"= or ="error"=), =name= (a timer's name; a request's or file call's id).
@@ -446,6 +465,32 @@ function on_file_result(ev)
 	if ev.args ~= "ok" then lattice.notify("save failed", ev.body) end
 end
 #+end_src
+
+* Media pickers
+
+A plugin holding =media= turns one of its commands into a wall of pictures to choose from: =/gif-search penguins= in =gif-search=. The plugin only ever handles text (a provider's JSON, URLs, titles); lattice does everything that touches a picture (=src/plugin/lattice-media-picker.c=, public =LatticeMediaPicker=):
+
+1. =on_command= opens a picker (=media_picker_open=). It belongs to the room the command was typed in; a second one of the same plugin closes the first.
+2. The plugin names its groups (=media_picker_group=, a provider each) and asks its sites (=http_get=).
+3. In =on_http_response= it adds pictures (=media_picker_add=: a title, a preview URL, the picture's URL, a size) and says the group is done (=media_picker_done=, with a status line and a next-page token).
+4. The frontend shows the picker (=LatticeApp::plugin-media-picker=): GTK a dialog with a tab per group, the terminal an overlay, the web page a pane. "More" calls the plugin's =on_media_more= with the group and the token, from the main loop.
+5. A click sends: =lattice_media_picker_choose_async()= fetches the picture, checks it, writes it to a private =0700= directory under a name lattice chose (the title's letters and digits, the sniffed type's extension) and sends it to the room through the room's chat controller, as any attachment (=m.upload.size=, encryption in an encrypted room). The picker closes.
+
+What lattice checks:
+
+| What | Check |
+|------+-------|
+| URLs | when added: https (http only to this computer), a host, no credentials, no ={key}=, at most 2048 bytes, an origin in the plugin's network scope (manifest =network:= and origin settings) |
+| fetches | through the plugins' session: =matrix.proxy= (fail closed), no redirects, only a 200, never a credential; the plugin must still be loaded and hold =media= and =network= |
+| sizes | a preview at most 2 MiB (=LATTICE_MEDIA_PICKER_MAX_PREVIEW_BYTES=), a picture at most 16 MiB (=LATTICE_MEDIA_PICKER_MAX_PICK_BYTES=), by =Content-Length= and by reading one byte more; then the server's =m.upload.size= |
+| bytes | a PNG, JPEG, GIF or WebP by its magic bytes, with a header size of at most 4096 a side; HTML, SVG and anything else are refused before a frontend decodes them or anything is sent |
+| text | titles, group names and status lines cleaned to one line: controls, line and paragraph separators, bidi overrides and isolates become spaces |
+| counts | 16 groups, 200 pictures per picker; next tokens printable ASCII, 256 bytes |
+| who and where | only inside =on_command=, only for the command's room, only the plugin's own picker id (another plugin's is =LATTICE_ERROR_DENIED=); behind a closed app lock the picker is closed and nothing is shown or sent |
+
+Previews are decoded by the frontends through the library's bounded decoders (=lattice_media_decode_animation_async()=, at cell size; see [[file:../media/animated-images.org][animated images]]); the web page gets them same-origin from =/picker/preview=, never from the provider. Tests: =tests/test-media-picker.c= (every refusal above, hostile text, untrusted bytes, sending to the demo room), =tests/test-gif-search-plugin.c=.
+
+The demo has a picker of its own (=lattice_media_picker_new_demo()=, generated GIFs, no network), opened with =LATTICE_SCREENSHOT_GIF_PICKER=1= (GTK, terminal) for screenshots and =make gui-drive= / =make tui-smoke=.
 
 * Failure isolation
 

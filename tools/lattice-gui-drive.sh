@@ -12,7 +12,9 @@
 # message from the composer, vote in the poll, open the threads pane,
 # switch rooms, open room settings, watch the demo GIF play and pause out
 # of view; then a second run with ui.gif_autoplay: click, whose GIF waits
-# for its play badge.  Each step checks what the window then shows.
+# for its play badge; a third with the demo's media picker open (a GIF
+# search): a click on a picture sends it to the room.  Each step checks
+# what the window then shows.
 # Fails when any check fails or GTK logs a warning.
 #
 # The headless session starts no helper services of its own (its bus has
@@ -67,6 +69,17 @@ inside () {
 		"${binary}" --demo --backend gtk >> "${scratch}/lattice.log" 2>&1 &
 	pid=$!
 	python3 -I "${ROOT}/tests/gi/gui-drive.py" --gif-click || rc=$?
+	kill "${pid}" 2> /dev/null || true
+	wait "${pid}" 2> /dev/null || true
+
+	# and with the demo's media picker open (a GIF search), back to the defaults
+	rm -f "${scratch}/home/.config/lattice/config.yaml"
+	LATTICE_SCREENSHOT_GIF_PICKER=1 HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
+		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
+		XDG_CACHE_HOME="${scratch}/home/.cache" \
+		"${binary}" --demo --backend gtk >> "${scratch}/lattice.log" 2>&1 &
+	pid=$!
+	python3 -I "${ROOT}/tests/gi/gui-drive.py" --gif-picker || rc=$?
 	kill "${pid}" 2> /dev/null || true
 	wait "${pid}" 2> /dev/null || true
 	return "${rc}"

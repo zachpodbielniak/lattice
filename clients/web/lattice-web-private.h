@@ -178,6 +178,8 @@ struct _LatticeWebBackend
 	gchar           *ai_lql;           /* ask-history: the query written */
 	gboolean         ai_done;
 	gboolean         ai_dirty;
+	LatticeMediaPicker *picker;        /* a plugin's open media picker (ref), or NULL (lattice-web-picker.c) */
+	gboolean         picker_dirty;     /* the page should load /picker again */
 	gulong           ai_delta_id;
 
 	/* uploads */
@@ -579,6 +581,30 @@ lattice_web_valid_id(
 guint64
 lattice_web_animate_max(
 	LatticeConfig *config
+);
+
+/* lattice-web-picker.c */
+gchar *
+lattice_web_render_picker(
+	LatticeWebBackend *self,
+	const gchar       *group
+);
+
+void
+lattice_web_picker_show(
+	LatticeWebBackend  *self,
+	LatticeMediaPicker *picker
+);
+
+void
+lattice_web_picker_stop(
+	LatticeWebBackend *self
+);
+
+void
+lattice_web_picker_register(
+	LatticeWebBackend *self,
+	HtmxRouter        *router
 );
 
 G_END_DECLS

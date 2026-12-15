@@ -67,7 +67,7 @@ The build enforces the same from the other side: client objects are compiled wit
 - the =LatticeConfig= (property =config=, construct-only);
 - the =LatticeBackendRegistry= (empty until the binary or a downstream program registers frontends);
 - the active =LatticeTheme= (property =theme=, read-only, notifies on change);
-- the =LatticePluginManager= (=lattice_app_get_plugins()=, made lazily; plugins load on =lattice_plugin_manager_load_all()=), whose outbound messages and notifications the app re-emits as =plugin-send-message= and =plugin-notification= for the sync layer and the frontends;
+- the =LatticePluginManager= (=lattice_app_get_plugins()=, made lazily; plugins load on =lattice_plugin_manager_load_all()=), whose outbound messages and notifications the app re-emits as =plugin-send-message= and =plugin-notification= for the sync layer and the frontends, and whose media pickers it hands to the frontends as =plugin-media-picker= (sending a chosen picture through the room's chat controller, from a private directory kept until the app goes);
 - the =LatticeStickerStore= (=lattice_app_get_stickers()=, made lazily; local packs load on first use);
 - later: accounts.
 

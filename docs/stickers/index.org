@@ -147,3 +147,7 @@ Publishing builds a =MatrixEmotePack= image by image: an image with an =mxc://= 
 
 - [[file:../configuration/options.org][options.org]], section =stickers=.
 - [[file:../../roadmap.org][roadmap.org]], M4.
+
+* GIF search
+
+GIFs found by a plugin (=/gif-search=, [[file:../plugins/gif-search.org][gif-search]]) are not stickers: they come from a plugin's media picker and are sent as images (=m.image=), not =m.sticker= events, and nothing is stored in a pack. The picker's wall looks like the sticker picker; its rules are the plugins' ([[file:../plugins/index.org][plugins]], Media pickers).

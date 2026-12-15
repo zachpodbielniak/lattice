@@ -1,0 +1,106 @@
+# gif-search - /gif-search penguins: a wall of GIFs from the providers you
+# turn on; click one and lattice sends it to the room.
+#
+# Copyright (C) 2026 Zach Podbielniak
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Where your data goes: the words you search for, and your address (or
+# your proxy's: matrix.proxy), go to each provider turned on below and to
+# the site its pictures come from; nothing else does.  The plugin handles
+# text only (the providers' JSON): lattice fetches, checks and sends the
+# pictures (the media capability), into the room the command was typed
+# in.  GifSnap and GifJif need no key; urGIF is small and community-made;
+# GIPHY and Klipy need an API key, kept in lattice's secret store and put
+# into requests to their site by lattice (the plugin never sees it).
+# All of them are proprietary services.  Details: docs/plugins/gif-search.org.
+id: "gif-search"
+name: "GIF search"
+version: "1.0.0"
+description: "/gif-search penguins (or /gif): pick a GIF from the providers you turn on and send it."
+runtime: "tallow"
+entry: "main.tlw"
+capabilities:
+  - "commands"
+  - "network"
+  - "media"
+  - "storage"
+hooks:
+  - "command"
+  - "http_response"
+  - "media_more"
+network:
+  - "https://gifsnap.com"
+  - "https://media.gifsnap.com"
+  - "https://gifjif.com"
+  - "https://api.urgif.com"
+  - "https://share.urgif.com"
+  - "https://media0.giphy.com"
+  - "https://media1.giphy.com"
+  - "https://media2.giphy.com"
+  - "https://media3.giphy.com"
+  - "https://media4.giphy.com"
+  - "https://i.giphy.com"
+  - "https://static.klipy.com"
+settings:
+  - key: "gifsnap"
+    type: "toggle"
+    label: "GifSnap"
+    description: "Keyless; mainstream reaction GIFs (from Klipy's library). 50 a page at most."
+    default: "true"
+  - key: "gifjif"
+    type: "toggle"
+    label: "GifJif"
+    description: "Keyless; adult content filtered out by the provider; 60 searches a minute per address."
+    default: "true"
+  - key: "urgif"
+    type: "toggle"
+    label: "urGIF"
+    description: "Keyless; a small, user-uploaded library (entries it marks NSFW are dropped)."
+    default: "false"
+  - key: "giphy"
+    type: "toggle"
+    label: "GIPHY"
+    description: "Needs a GIPHY API key (free keys allow 100 searches an hour)."
+    default: "false"
+  - key: "giphy_site"
+    type: "text"
+    label: "GIPHY API site"
+    description: "Where GIPHY searches go: https://api.giphy.com, or a GIPHY-compatible service. Changing it forgets the key."
+    placeholder: "https://api.giphy.com"
+    default: "https://api.giphy.com"
+    origin: true
+  - key: "giphy_key"
+    type: "secret"
+    label: "GIPHY API key"
+    description: "Kept in lattice's secret store and added by lattice, as api_key, to requests to the GIPHY site only; the plugin never sees it."
+    for: "giphy_site"
+    as: "query:api_key"
+  - key: "klipy"
+    type: "toggle"
+    label: "Klipy"
+    description: "Needs a Klipy app key (free)."
+    default: "false"
+  - key: "klipy_site"
+    type: "text"
+    label: "Klipy API site"
+    description: "Where Klipy searches go: https://api.klipy.com. Changing it forgets the key."
+    placeholder: "https://api.klipy.com"
+    default: "https://api.klipy.com"
+    origin: true
+  - key: "klipy_key"
+    type: "secret"
+    label: "Klipy app key"
+    description: "Kept in lattice's secret store and put by lattice into the path of requests to the Klipy site only; the plugin never sees it."
+    for: "klipy_site"
+    as: "path"
+  - key: "results"
+    type: "choice"
+    label: "Results per provider"
+    choices: ["12", "24", "48"]
+    default: "24"
+  - key: "rating"
+    type: "choice"
+    label: "Content rating"
+    description: "Asked of the providers that take one (GIPHY, Klipy); the keyless ones apply their own."
+    choices: ["g", "pg", "pg-13", "r"]
+    default: "pg"

@@ -274,6 +274,31 @@ class Drive(object):
         self.check("the badge starts it", self.gif_node("playing") is not None)
 
 
+    def gif_picker(self) -> None:
+        """A plugin's media picker (the demo's): tabs per provider, a click on a picture sends it, the dialog closes."""
+        # GtkGridView is a "table" to AT-SPI, its cells "table cell"
+        grid: Optional[Atspi.Accessible] = find(self.app, "table", lambda s: s == "GifSnap", 10.0)
+        if not self.check("the picker's GifSnap grid shows", grid is not None):
+            return
+        self.check("the GifJif tab shows", find(self.app, "page tab", lambda s: s == "GifJif") is not None)
+        # each picture is a button named by its title
+        cell: Optional[Atspi.Accessible] = find(grid, "button", lambda s: s == "Lattice drift")
+        if not self.check("a picture titled Lattice drift is in the grid", cell is not None):
+            return
+        press(cell)
+        self.check("the dialog closes once it is sent",
+                   self.wait_gone(lambda: find(self.app, "table", lambda s: s == "GifSnap", 0.3) is not None))
+        self.check("Lattice Dev selected in the room list", open_room(self.app, "Lattice Dev"))
+        self.check("the GIF shows in the room", shows(self.app, "lattice-drift.gif", 8.0))
+
+    def wait_gone(self, present: Callable[[], bool], wait: float = 8.0) -> bool:
+        end: float = time.monotonic() + wait
+        while time.monotonic() < end:
+            if not present():
+                return True
+            time.sleep(0.3)
+        return False
+
 
 def main() -> int:
     app: Optional[Atspi.Accessible] = find_app("lattice")
@@ -282,6 +307,11 @@ def main() -> int:
         return 1
     time.sleep(2)
     drive: Drive = Drive(app)
+    # the third run (the demo's media picker open from the start)
+    if "--gif-picker" in sys.argv[1:]:
+        drive.gif_picker()
+        print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
+        return 0 if drive.failed == 0 else 1
     # the second run (ui.gif_autoplay: click): the GIF checks only
     if "--gif-click" in sys.argv[1:]:
         drive.gif_click()
