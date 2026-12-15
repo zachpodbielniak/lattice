@@ -281,6 +281,8 @@ class Drive(object):
         if not self.check("the picker's GifSnap grid shows", grid is not None):
             return
         self.check("the GifJif tab shows", find(self.app, "page tab", lambda s: s == "GifJif") is not None)
+        # its pictures play (ui.gif_autoplay always): a cell's picture says so
+        self.check("a picture in the picker plays", self.picker_playing(grid))
         # each picture is a button named by its title
         cell: Optional[Atspi.Accessible] = find(grid, "button", lambda s: s == "Lattice drift")
         if not self.check("a picture titled Lattice drift is in the grid", cell is not None):
@@ -290,6 +292,24 @@ class Drive(object):
                    self.wait_gone(lambda: find(self.app, "table", lambda s: s == "GifSnap", 0.3) is not None))
         self.check("Lattice Dev selected in the room list", open_room(self.app, "Lattice Dev"))
         self.check("the GIF shows in the room", shows(self.app, "lattice-drift.gif", 8.0))
+
+    def picker_playing(self, grid: Atspi.Accessible, wait: float = 10.0) -> bool:
+        """Whether some picture in the picker's grid says it is playing."""
+        end: float = time.monotonic() + wait
+        while time.monotonic() < end:
+            seen: list[str] = []
+            for _role, _name, node in nodes(grid):
+                try:
+                    desc: str = node.get_description() or ""
+                except Exception:
+                    continue
+                if desc:
+                    seen.append(desc)
+                if desc.endswith(", playing"):
+                    return True
+            time.sleep(0.3)
+        print(f"  (picker pictures: {seen})", flush=True)
+        return False
 
     def wait_gone(self, present: Callable[[], bool], wait: float = 8.0) -> bool:
         end: float = time.monotonic() + wait

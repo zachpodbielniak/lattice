@@ -275,4 +275,4 @@ MSC2448 puts a BlurHash in =info["xyz.amorgan.blurhash"]=; lattice decodes it fo
 
 * Animated images
 
-An image message is drawn from the media path, not from this page's rendering: its BlurHash first, then the decoded image. GIF and APNG images (and any image in the GTK viewer) are decoded frame by frame and play as =ui.gif_autoplay= says; see [[file:../media/animated-images.org][animated images]].
+An image message is drawn from the media path, not from this page's rendering: its BlurHash first, then the decoded image. GIF, APNG and WebP images (and any image in the GTK viewer) are decoded frame by frame and play as =ui.gif_autoplay= says; see [[file:../media/animated-images.org][animated images]].

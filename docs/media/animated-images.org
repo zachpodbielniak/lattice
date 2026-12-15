@@ -11,7 +11,7 @@ An =m.image= whose type is =image/gif= (or =image/apng=) plays in the timeline a
 | Where | What it shows |
 |-------+---------------|
 | GTK timeline | the animation, played as =ui.gif_autoplay= says; paused while scrolled out of view |
-| GTK image viewer | the animation, always playing (the viewer was opened on purpose); any image type is tried, so animated WebP and PNG play here too |
+| GTK image viewer | the animation, always playing (the viewer was opened on purpose); any image type is tried, so an animated PNG sent as =image/png= plays here too |
 | terminal | the first frame (kitty/sixel) and the word =GIF= in the marker: =[GIF: name.gif 437.8 kB]= |
 | web page | under =always=, the original as the inline =<img>= (the browser plays it); any other mode, the still thumbnail, with the original one click away |
 
@@ -46,7 +46,7 @@ gdk-pixbuf (=PIXBUF=1=) also decodes GIF frames (through glycin since 2.44), but
 
 ** Which images are animations
 
-=lattice_media_is_animatable_mime()= is true for =image/gif= and =image/apng=, the types senders use for an animation. The timeline fetches those as the original (a server's thumbnail of a GIF is a still image) and decodes their frames. WebP and PNG can be animated too, but are mostly photos and screenshots, so the timeline keeps their cheaper server thumbnails; the viewer, which loads the original anyway, tries frames for every image and plays any animation it finds. The mimetype is the sender's claim; the bytes are sniffed again before they are decoded.
+=lattice_media_is_animatable_mime()= is true for =image/gif=, =image/apng= and =image/webp=. The timeline fetches those as the original (a server's thumbnail of a GIF is a still image), within =media.auto_download_max_mb=, and decodes their frames; a still one decodes as a single frame and is shown as a still, with no badge. WebP is on the list because GIF services send most of their "GIFs" as animated WebP: GifSnap's results, and so most pictures sent from =/gif-search=, are =image/webp= (before 0.47.1 they showed their first frame until opened in the viewer). PNG is not: almost every PNG is a screenshot, and an animated PNG is sent as =image/apng=. The viewer, which loads the original anyway, tries frames for every image and plays any animation it finds. The mimetype is the sender's claim; the bytes are sniffed again before they are decoded.
 
 * The setting: =ui.gif_autoplay=
 

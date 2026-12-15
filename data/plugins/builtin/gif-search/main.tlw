@@ -261,13 +261,17 @@ fn add(picker: str, group: str, title: str, preview: str, url: str, w: i64, h: i
 	return 1;
 }
 
-/* GifSnap: data[].{title,url,preview_url,width,height}, pagination.next_page */
+/*
+ * GifSnap: data[].{title,url,width,height}, pagination.next_page.  Its
+ * preview_url is a one-frame WebP still, so the GIF itself (a few hundred
+ * KiB, under the picker's preview cap) is the preview: the wall plays.
+ */
 fn read_gifsnap(picker: str, group: str, body: str) -> own str {
 	var added = 0;
 	let n = json_count(body, "data");
 	for i in 0..n {
 		let b = "data.${i}.";
-		added = added + add(picker, group, val(body, "${b}title"), val(body, "${b}preview_url"), val(body, "${b}url"),
+		added = added + add(picker, group, val(body, "${b}title"), val(body, "${b}url"), val(body, "${b}url"),
 		    num(body, "${b}width"), num(body, "${b}height"));
 	}
 	if val(body, "pagination.has_next") == "true" {

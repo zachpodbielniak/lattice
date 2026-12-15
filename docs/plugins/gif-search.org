@@ -22,7 +22,7 @@ All of them are proprietary services; turn on only the ones you are content to s
 
 | Provider | Key | On by default | What it is |
 |----------+-----+---------------+------------|
-| GifSnap | none | yes | a keyless API over Klipy's library: mainstream reaction GIFs; up to 50 a page |
+| GifSnap | none | yes | a keyless API over Klipy's library: mainstream reaction GIFs; up to 50 a page. Its =preview_url= is a one-frame still, so the wall shows the GIF itself (a few hundred KiB each); most of its files are animated WebP, which the timeline plays as it plays GIFs |
 | GifJif | none | yes | a keyless API; adult content filtered out by the provider; 60 searches a minute per address |
 | urGIF | none | no | a small, user-uploaded library; entries it marks NSFW are dropped by the plugin |
 | GIPHY | an API key | no | GIPHY's search API; free keys allow 100 searches an hour |
