@@ -1,0 +1,104 @@
+#+title: Animated images
+#+description: GIF, animated WebP and APNG: decoding, ui.gif_autoplay, and what each frontend does
+#+authors: Zach Podbielniak
+#+created: 2026-12-14
+#+updated: 2026-12-14
+
+An =m.image= whose type is =image/gif= (or =image/apng=) plays in the timeline and in the image viewer, as =ui.gif_autoplay= says. This page covers how the frames are decoded and bounded, the setting, and what the GTK, terminal and web frontends do with it.
+
+* Overview
+
+| Where | What it shows |
+|-------+---------------|
+| GTK timeline | the animation, played as =ui.gif_autoplay= says; paused while scrolled out of view |
+| GTK image viewer | the animation, always playing (the viewer was opened on purpose); any image type is tried, so animated WebP and PNG play here too |
+| terminal | the first frame (kitty/sixel) and the word =GIF= in the marker: =[GIF: name.gif 437.8 kB]= |
+| web page | under =always=, the original as the inline =<img>= (the browser plays it); any other mode, the still thumbnail, with the original one click away |
+
+Before 0.46.28 every frontend showed the first frame only: the media path made one still texture per image (VENTURE ticket #432).
+
+* Decoding: =LatticeAnimation=
+
+The library decodes; frontends only draw. =lattice_media_decode_animation_async()= (=src/media/lattice-animation.c=, public header =lattice-animation.h=) runs on a worker thread and returns a =LatticeAnimation=: every frame the same size, RGBA with 8 bits per channel, not premultiplied, rows of width × 4 bytes (the format =lattice_media_decode_image()= returns), with a delay per frame. A still image is an animation of one frame (=lattice_animation_is_animated()= is false).
+
+** Bounds
+
+An animated image is a stranger's data handed to a multi-frame decoder, so it is bounded before and while it is decoded:
+
+| Bound | Value | When it is checked | Over it |
+|-------+-------+--------------------+---------|
+| encoded input | =LATTICE_MEDIA_MAX_DECODE_BYTES= (32 MiB) | before anything parses it | =LATTICE_ERROR_INVALID= |
+| type | GIF, WebP, PNG, JPEG by magic bytes (=lattice_media_sniff_mimetype()=) | before decoding | =LATTICE_ERROR_INVALID= |
+| source size | =LATTICE_MEDIA_MAX_DIMENSION= per side, =LATTICE_MEDIA_MAX_DECODE_PIXELS= in all | from the header, before any frame | =LATTICE_ERROR_TOO_LARGE= |
+| frames | =LATTICE_ANIMATION_MAX_FRAMES= (500) | before each frame is kept | =LATTICE_ERROR_TOO_LARGE=, nothing kept |
+| decoded bytes | =LATTICE_ANIMATION_MAX_BYTES= (64 MiB, every frame at the size drawn) | before each frame is kept | =LATTICE_ERROR_TOO_LARGE=, nothing kept |
+| frame delay | at least =LATTICE_ANIMATION_MIN_DELAY_MS= (20 ms) | after decoding | raised to it, as browsers do |
+
+An image over a frame or byte bound is refused whole, never shown cut short; the frontends then show its first frame (=lattice_media_decode_image()=), as before.
+
+** glycin
+
+Frames come from [[https://gitlab.gnome.org/GNOME/glycin][glycin]] (=glycin-2=, build option =GLYCIN=1=, auto-detected): its loaders run in a sandboxed process (bubblewrap, seccomp), not in lattice. lattice asks for 8-bit RGBA only and checks every frame it gets back (format, size within the header's, stride and buffer length) before reading it. Each frame is scaled down by lattice to the size it is drawn at (a box filter, alpha-weighted so transparent edges do not darken): glycin's own scaling request is a hint most loaders ignore. glycin's error messages are never shown (they may quote the loader); the error is "the image could not be read".
+
+glycin keeps loader processes for reuse. One that a hostile image has just killed (one asking for a giant canvas, say) fails the next requests sent to it although those images are fine; glycin reports that as a D-Bus i/o error. lattice retries such a decode from the start (the load and every frame) on a fresh loader, at most six times with a growing wait (25 ms, doubling, about 1.5 s in all) so glycin has noticed the dead process; an image glycin cannot read is never retried. =/animation/recovers-after-hostile= pins this.
+
+gdk-pixbuf (=PIXBUF=1=) also decodes GIF frames (through glycin since 2.44), but its animation API is deprecated: lattice's zero-warnings rule rules it out. Without glycin (=GLYCIN=0=) =lattice_media_decode_animation()= fails with =LATTICE_ERROR_NOT_SUPPORTED= (=lattice_media_can_decode_animation()= says so first) and every frontend shows the first frame.
+
+** Which images are animations
+
+=lattice_media_is_animatable_mime()= is true for =image/gif= and =image/apng=, the types senders use for an animation. The timeline fetches those as the original (a server's thumbnail of a GIF is a still image) and decodes their frames. WebP and PNG can be animated too, but are mostly photos and screenshots, so the timeline keeps their cheaper server thumbnails; the viewer, which loads the original anyway, tries frames for every image and plays any animation it finds. The mimetype is the sender's claim; the bytes are sniffed again before they are decoded.
+
+* The setting: =ui.gif_autoplay=
+
+| Value | In the timeline |
+|-------+-----------------|
+| =always= (default) | plays on its own, looping |
+| =hover= | plays while the pointer is over it |
+| =click= | shows a play badge; the badge starts it, a click on the playing image stops it (a click on a still one opens the viewer) |
+| =never= | the first frame only (the original is not fetched: the server thumbnail, as for any image) |
+
+=lattice_media_gif_autoplay_effective()= decides, in the library, for every frontend: with =ui.animations= off, or the desktop's animations off (GTK's =gtk-enable-animations=), =always= and =hover= act as =click=, so nothing moves on its own; =never= stays. The image viewer does not ask: it always plays. The option is not security-flagged. It applies to images shown after it changed; reopen the room to apply it to those already on screen.
+
+Animated images are still subject to =media.auto_download_max_mb=: one larger than that waits for a click like any image, and then the viewer plays it.
+
+* GTK
+
+=clients/gtk/lattice-gtk-animation.c= is a =GdkPaintable= (=LatticeGtkAnimation=) over a =LatticeAnimation=: each frame becomes a =GdkMemoryTexture= once, over the library's bytes (no copy), and a timeout steps through them. It never decodes.
+
+- *Votes.* One paintable may be shown by several pictures (the cache shares it). It plays only while at least one picture's watch (=lattice_gtk_animation_watch()=) wants it to: the picture is mapped, some of it is inside its scrolled window's viewport, and its mode says so. With no votes the timeout is removed, so an image nobody sees costs no CPU.
+- *Off screen.* =GtkListView= unmaps the rows it recycles, and keeps a few rows outside the viewport mapped; the watch follows the scrolled window's adjustment and stops voting as soon as the picture has left the viewport, before its row is recycled.
+- *Accessible description.* The picture says whether it plays: "lattice-drift.gif, playing" or "..., paused" (the file name, else "Animated image"). Screen readers read it; =make gui-drive= checks it.
+- *Cache.* Animations are cached apart from still textures (=mxc@anim@WxH=), decoded at the size drawn times the display's scale, up to 256 MiB of decoded frames; the cache is emptied when that would be exceeded (widgets keep what they show).
+- *Viewer.* =lattice_gtk_media_load_original()= tries the frames first and plays them whatever =ui.gif_autoplay= says; Copy image copies the frame on screen.
+- *Preferences.* Interface > "Gif autoplay", a drop-down the schema makes (no GTK code of its own); the terminal's settings (=S=) list it the same way.
+
+* Terminal
+
+Inline images in a terminal are stills: kitty and sixel draw the first frame, and the marker says =GIF= instead of =image= for an =image/gif= (=lattice_tui_media_word()=), so the reader knows there is more to it. Open it with the viewer of your choice through the download.
+
+* Web
+
+The page cannot run our hover or click modes, so only =always= animates: an animatable image no larger than =media.auto_download_max_mb= is shown as its original (=/media?room=...&event=...= without =thumb=1=), which the browser plays; every other mode, =ui.animations= off, or a larger image shows the still thumbnail (=thumb=1=), and the link around it opens the original either way. The original goes through the same route as any media: the address comes from the event, never the request, and =/media= serves it inline only when its magic bytes are an image, with =nosniff= and =no-store= ([[file:../security/web-frontend.org][web-frontend.org]]). No script is involved, so the page's CSP is unchanged.
+
+* Tests
+
+| Test | What it pins |
+|------+--------------|
+| =test-media-animation= | frames, delays and colours of built GIFs; still GIF and PNG; scaling; animated WebP and APNG; the delay floor; empty, truncated, random, HTML, SVG and ELF input; a 65535 × 65535 header; recovery after a hostile image; 500 frames kept, 501 refused; the 64 MiB budget; input over the cap; the async form and its cancellation; =GLYCIN=0=; =lattice_media_is_animatable_mime()=; the enum |
+| =test-config= | =/config/gif-autoplay-default=, =/config/gif-autoplay-invalid= (wrong values and types read as the default, with a warning; writes validated), =/config/gif-autoplay-effective= (every mode × =ui.animations= × the desktop) |
+| =test-demo-source= | =/demo/gif=: the demo's animated GIF in Alice's room, 12 frames of 80 ms |
+| =test-tui-text= | =/tui/media-word= |
+| =test-web= | =/web/media= (the original inline under =always=, as =image/gif= with the usual headers), =/web/gif-autoplay-modes= (=click=, =hover=, =never=, =ui.animations= off, the cap at 0: the thumbnail, the link kept) |
+| =make gui-drive= | the GIF plays; it pauses once scrolled out of view while its row is still kept; it stops when its row is recycled; with =click= it waits for its badge, which starts it |
+| =make tui-smoke=, =make web-smoke= | =[GIF: lattice-drift.gif= in the terminal; the page's preview is the original, a =GIF89a= |
+
+* The demo's GIF
+
+=lattice --demo= has an animated GIF in the chat with Alice Chen (=mxc://lattice.demo/lattice-drift=, 240 × 150, 12 frames): diamonds drifting by, written by =lattice-demo-source.c= itself (an uncompressed GIF: a 128-colour palette, every LZW code one byte, a clear code every 126 pixels), so the demo needs no image encoder and no network. The screenshots, =make gui-drive= and the smoke runs use it.
+
+* Packages
+
+| Fedora | For |
+|--------+-----|
+| =glycin-devel= | building with =GLYCIN=1= |
+| =glycin-loaders= | running: the sandboxed loaders (GIF, WebP, PNG, JPEG, ...) |

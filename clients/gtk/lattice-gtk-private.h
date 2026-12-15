@@ -31,6 +31,8 @@
  *                           session" banner, the unverified-send dialog
  *   lattice-gtk-media.c     thumbnails, avatars, the image viewer,
  *                           downloads and playback
+ *   lattice-gtk-animation.c animated images: a GdkPaintable over the
+ *                           library's frames, played only while on screen
  *   lattice-gtk-export.c    "Export chat…" (org, JSON, HTML) and its
  *                           plaintext question
  *   lattice-gtk-scan.c      scanning a verification QR code: an image
@@ -176,6 +178,8 @@ struct _LatticeGtkBackend
 	GtkWidget           *banner;           /* AdwBanner: verify this session */
 	LatticeSecurityCenter *security;       /* the followed center, ref */
 	GHashTable          *textures;         /* "mxc@WxH" -> GdkTexture */
+	GHashTable          *animations;       /* "mxc@anim@WxH" -> LatticeGtkAnimation (lattice-gtk-animation.c) */
+	guint64              animation_bytes;  /* decoded bytes the animation cache holds */
 	GHashTable          *audio_sessions;   /* event id -> an audio file's state (lattice-gtk-audio.c) */
 	GHashTable          *video_sessions;   /* "event id\nurl" -> a video link's state (lattice-gtk-video.c) */
 	GListModel          *video_players;    /* LatticeExternalPlayer: found at start-up, off the UI thread */
@@ -1267,7 +1271,62 @@ lattice_gtk_video_describe(
 	LatticeGtkBackend *self
 );
 
+/* lattice-gtk-animation.c */
+#define LATTICE_TYPE_GTK_ANIMATION (lattice_gtk_animation_get_type ())
+G_DECLARE_FINAL_TYPE(LatticeGtkAnimation, lattice_gtk_animation, LATTICE, GTK_ANIMATION, GObject)
+
+LatticeGtkAnimation *
+lattice_gtk_animation_new(
+	LatticeAnimation *animation
+);
+
+GdkTexture *
+lattice_gtk_animation_get_current_texture(
+	LatticeGtkAnimation *self
+);
+
+gboolean
+lattice_gtk_animation_is_playing(
+	LatticeGtkAnimation *self
+);
+
+gboolean
+lattice_gtk_animation_is_animated(
+	LatticeGtkAnimation *self
+);
+
+void
+lattice_gtk_animation_watch(
+	GtkWidget           *picture,
+	LatticeGtkAnimation *animation,
+	LatticeGifAutoplay   mode,
+	GtkWidget           *badge_parent,
+	const gchar         *what
+);
+
+gboolean
+lattice_gtk_animation_watch_stop(
+	GtkWidget *picture
+);
+
 /* lattice-gtk-media.c */
+LatticeGifAutoplay
+lattice_gtk_media_gif_autoplay(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_media_load_animated(
+	LatticeGtkBackend  *self,
+	GtkWidget          *picture,
+	const gchar        *mxc,
+	guint               w,
+	guint               h,
+	LatticeGifAutoplay  mode,
+	GtkWidget          *badge_parent,
+	const gchar        *what
+);
+
 void
 lattice_gtk_media_load_picture(
 	LatticeGtkBackend *self,
@@ -1314,6 +1373,7 @@ lattice_gtk_media_load_original(
 	LatticeGtkBackend *self,
 	GtkWidget         *picture,
 	const gchar       *mxc,
+	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
 	gpointer           data
 );

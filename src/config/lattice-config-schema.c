@@ -86,6 +86,12 @@ static const LatticeConfigOption schema[] = {
 	  "Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message." },
 	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enable interface animations (GTK)." },
+	{ "ui.gif_autoplay", E, NF, "always", "always|hover|click|never", 0, 0, NULL,
+	  "Animated images (GIF, animated WebP and PNG) in the timeline: `always` plays them, looping; `hover` while "
+	  "the pointer is over one; `click` shows a play badge and plays on a click; `never` shows the first frame. "
+	  "The image viewer always plays. With ui.animations off (or the desktop's animations off) `always` and "
+	  "`hover` act as `click`. GTK plays them; the web page plays them under `always`; the terminal shows the "
+	  "first frame (docs/media/index.org)." },
 	{ "ui.start_page", E, NF, "dashboard", "dashboard|first-room", 0, 0, NULL,
 	  "What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or "
 	  "`first-room` (the first room of the list)." },

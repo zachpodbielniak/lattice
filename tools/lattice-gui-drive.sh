@@ -10,8 +10,10 @@
 # tools/lattice-headless.sh (never the real display) and drives it the
 # way a person would, through AT-SPI (tests/gi/gui-drive.py): send a
 # message from the composer, vote in the poll, open the threads pane,
-# switch rooms, open room settings.  Each step checks what the window
-# then shows.  Fails when any check fails or GTK logs a warning.
+# switch rooms, open room settings, watch the demo GIF play and pause out
+# of view; then a second run with ui.gif_autoplay: click, whose GIF waits
+# for its play badge.  Each step checks what the window then shows.
+# Fails when any check fails or GTK logs a warning.
 #
 # The headless session starts no helper services of its own (its bus has
 # no service directories), so this script starts the accessibility bus
@@ -53,6 +55,18 @@ inside () {
 	pid=$!
 	rc=0
 	python3 -I "${ROOT}/tests/gi/gui-drive.py" || rc=$?
+	kill "${pid}" 2> /dev/null || true
+	wait "${pid}" 2> /dev/null || true
+
+	# again with ui.gif_autoplay: click (a scratch config of its own)
+	mkdir -p "${scratch}/home/.config/lattice"
+	printf 'ui:\n  gif_autoplay: click\n' > "${scratch}/home/.config/lattice/config.yaml"
+	HOME="${scratch}/home" XDG_CONFIG_HOME="${scratch}/home/.config" \
+		XDG_DATA_HOME="${scratch}/home/.local/share" XDG_STATE_HOME="${scratch}/home/.local/state" \
+		XDG_CACHE_HOME="${scratch}/home/.cache" \
+		"${binary}" --demo --backend gtk >> "${scratch}/lattice.log" 2>&1 &
+	pid=$!
+	python3 -I "${ROOT}/tests/gi/gui-drive.py" --gif-click || rc=$?
 	kill "${pid}" 2> /dev/null || true
 	wait "${pid}" 2> /dev/null || true
 	return "${rc}"

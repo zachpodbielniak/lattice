@@ -17,7 +17,8 @@
  * and send states are the model's; the body is the item's LatticeRichText
  * (plain text plus style spans), so bold, italic, code, links (with their
  * target shown when it differs from the text) and mentions keep their
- * meaning.  Media are "[image: name 1.2 MB]" placeholders, plus the
+ * meaning.  Media are "[image: name 1.2 MB]" placeholders ("[GIF: ...]"
+ * for a GIF, whose first frame is all a terminal shows), plus the
  * BlurHash drawn inline on kitty or sixel terminals.
  *
  * Only the rows needed for the screen are laid out, walking back from the
@@ -300,16 +301,13 @@ body_segs(
 	case LATTICE_TIMELINE_ITEM_KIND_FILE:
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
 	{
-		static const gchar *const names[] = { "image", "video", "file", "audio", "sticker" };
 		const gchar *what;
 		const gchar *name;
 		g_autofree gchar *size = NULL;
 		g_autofree gchar *text = NULL;
 
-		what = (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE) ? names[0] :
-		       (kind == LATTICE_TIMELINE_ITEM_KIND_VIDEO) ? names[1] :
-		       (kind == LATTICE_TIMELINE_ITEM_KIND_FILE) ? names[2] :
-		       (kind == LATTICE_TIMELINE_ITEM_KIND_AUDIO) ? names[3] : names[4];
+		/* "GIF" for a GIF: the terminal draws its first frame only */
+		what = lattice_tui_media_word(kind, lattice_timeline_item_get_media_mimetype(item));
 		size = lattice_timeline_item_get_media_size(item) > 0
 		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(item)) : NULL;
 		/* the file's name in the marker; a caption (spec v1.10) after it */

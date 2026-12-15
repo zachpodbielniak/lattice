@@ -12,7 +12,7 @@
 PROJECT_NAME  = lattice
 VERSION_MAJOR = 0
 VERSION_MINOR = 46
-VERSION_MICRO = 27
+VERSION_MICRO = 28
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
@@ -150,6 +150,14 @@ ARCHIVE ?= $(shell pkg-config --exists $(ARCHIVE_PKG_DEPS) 2>/dev/null && echo 1
 PIXBUF_PKG_DEPS  = gdk-pixbuf-2.0
 PIXBUF ?= $(shell pkg-config --exists $(PIXBUF_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
+# GLYCIN=0|1  animated images (GIF, animated WebP, APNG) decoded frame by
+#             frame through glycin-2, whose loaders run in a sandbox; an
+#             image library, not a toolkit.  Without it animated images
+#             show their first frame (lattice_media_decode_animation()
+#             fails with LATTICE_ERROR_NOT_SUPPORTED).  Auto-detected.
+GLYCIN_PKG_DEPS = glycin-2
+GLYCIN ?= $(shell pkg-config --exists $(GLYCIN_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
+
 # QRENCODE=0|1  QR codes for verification (libqrencode); without it the
 #               verification dialogs offer emoji comparison only.
 QRENCODE_PKG_DEPS = libqrencode
@@ -168,11 +176,12 @@ ZBAR ?= $(shell pkg-config --exists $(ZBAR_PKG_DEPS) 2>/dev/null && echo 1 || ec
 SPELL_PKG_DEPS = enchant-2
 SPELL ?= $(shell pkg-config --exists $(SPELL_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 
-OPT_PKG_DEPS = $(if $(filter 1,$(SPELL)),$(SPELL_PKG_DEPS)) $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(ZBAR)),$(ZBAR_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
+OPT_PKG_DEPS = $(if $(filter 1,$(SPELL)),$(SPELL_PKG_DEPS)) $(if $(filter 1,$(QRENCODE)),$(QRENCODE_PKG_DEPS)) $(if $(filter 1,$(ZBAR)),$(ZBAR_PKG_DEPS)) $(if $(filter 1,$(PIXBUF)),$(PIXBUF_PKG_DEPS)) $(if $(filter 1,$(GLYCIN)),$(GLYCIN_PKG_DEPS)) $(if $(filter 1,$(LUA)),$(LUA_PKG_DEPS)) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_PKGS)) \
                $(if $(filter 1,$(ARCHIVE)),$(ARCHIVE_PKG_DEPS))
 OPT_CFLAGS  := $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(OPT_PKG_DEPS) 2>/dev/null)) \
                $(if $(filter 1,$(LUA)),-DLATTICE_HAVE_LUA=1) \
                $(if $(filter 1,$(PIXBUF)),-DLATTICE_HAVE_PIXBUF=1) \
+               $(if $(filter 1,$(GLYCIN)),-DLATTICE_HAVE_GLYCIN=1) \
                $(if $(filter 1,$(QRENCODE)),-DLATTICE_HAVE_QRENCODE=1) \
                $(if $(filter 1,$(ZBAR)),-DLATTICE_HAVE_ZBAR=1) \
                $(if $(filter 1,$(ARCHIVE)),-DLATTICE_HAVE_ARCHIVE=1) \

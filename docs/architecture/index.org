@@ -255,6 +255,7 @@ The main loop draws, handles keys and runs plugin and sync callbacks. Anything t
 | plugin discovery, manifests, entry scripts, Lua and Tallow compilation | a worker (=lattice_plugin_manager_load_all_async()=, =lattice_plugin_runtime_prepare()=); only the registration runs on the main loop |
 | log lines (file and stderr), opening the log file           | the logger thread (bounded queue; a fatal message flushes it first)                            |
 | image decoding (thumbnails, avatars, the viewer, stickers, the terminal's images) | a worker (=lattice_media_decode_image_async()=); the main loop only wraps the RGBA in a texture |
+| animated images (GIF, APNG; any image in the viewer) | a worker (=lattice_media_decode_animation_async()=, glycin's loaders in their own sandboxed process); the main loop wraps each frame in a texture once and steps through them on a timeout, only while one is on screen |
 | QR codes from image files                                   | a worker (=lattice_qr_decode_file_async()=, =lattice_qr_decode_image_async()=)                  |
 | sticker packs (folders, manifests, every image probed)      | a worker (=lattice_sticker_store_load_async()=), swapped in on the main loop                    |
 | theme files                                                 | read once at start-up, before any loop; read again on a worker when the user theme folder changes |

@@ -61,6 +61,110 @@ test_defaults(void)
 	}
 }
 
+/* ui.gif_autoplay: always by default; nothing plays by itself when motion is off */
+static void
+test_gif_autoplay_default(void)
+{
+	g_autoptr(LatticeConfig) c = lattice_config_new();
+	g_autofree gchar *mode = lattice_config_get_string(c, "ui.gif_autoplay");
+
+	g_assert_cmpstr(mode, ==, "always");
+	g_assert_cmpint(lattice_media_gif_autoplay_effective(c, TRUE), ==, LATTICE_GIF_AUTOPLAY_ALWAYS);
+	g_assert_cmpint(lattice_media_gif_autoplay_effective(NULL, TRUE), ==, LATTICE_GIF_AUTOPLAY_ALWAYS);
+	g_assert_cmpint(lattice_media_gif_autoplay_effective(NULL, FALSE), ==, LATTICE_GIF_AUTOPLAY_CLICK);
+}
+
+/* a wrong value or a wrong type: the default, a warning, never an error */
+static void
+test_gif_autoplay_invalid(void)
+{
+	static const gchar *const bad[] = {
+		"ui:\n  gif_autoplay: sometimes\n",
+		"ui:\n  gif_autoplay: [always, never]\n",
+		"ui:\n  gif_autoplay: 1\n",
+		"ui:\n  gif_autoplay: \"always never\"\n",
+		"ui:\n  gif_autoplay: {play: always}\n",
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(bad); i++)
+	{
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *path = write_tmp("gif.yaml", bad[i]);
+		g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+		g_autofree gchar *mode = NULL;
+
+		g_assert_no_error(error);
+		mode = lattice_config_get_string(c, "ui.gif_autoplay");
+		g_assert_cmpstr(mode, ==, "always");
+		g_assert_cmpuint(lattice_config_get_warnings(c)->len, >=, 1);
+	}
+
+	/* empty reads as the default, as for every choice */
+	{
+		g_autoptr(GError) error = NULL;
+		g_autofree gchar *path = write_tmp("gif.yaml", "ui:\n  gif_autoplay: \"\"\n");
+		g_autoptr(LatticeConfig) c = lattice_config_new_from_file(path, &error);
+		g_autofree gchar *mode = NULL;
+
+		g_assert_no_error(error);
+		mode = lattice_config_get_string(c, "ui.gif_autoplay");
+		g_assert_cmpstr(mode, ==, "always");
+	}
+
+	/* writes are validated against the schema */
+	{
+		g_autoptr(LatticeConfig) c = lattice_config_new();
+		g_autoptr(GError) error = NULL;
+
+		g_assert_false(lattice_config_set_string(c, "ui.gif_autoplay", "loud", &error));
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
+	}
+}
+
+/* the full table: 4 modes x ui.animations x the desktop's animations */
+static void
+test_gif_autoplay_effective(void)
+{
+	static const struct
+	{
+		const gchar        *mode;
+		gboolean            animations;
+		gboolean            desktop;
+		LatticeGifAutoplay  expect;
+	} rows[] = {
+		{ "always", TRUE, TRUE, LATTICE_GIF_AUTOPLAY_ALWAYS },
+		{ "always", FALSE, TRUE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "always", TRUE, FALSE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "always", FALSE, FALSE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "hover", TRUE, TRUE, LATTICE_GIF_AUTOPLAY_HOVER },
+		{ "hover", FALSE, TRUE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "hover", TRUE, FALSE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "hover", FALSE, FALSE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "click", TRUE, TRUE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "click", FALSE, TRUE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "click", TRUE, FALSE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "click", FALSE, FALSE, LATTICE_GIF_AUTOPLAY_CLICK },
+		{ "never", TRUE, TRUE, LATTICE_GIF_AUTOPLAY_NEVER },
+		{ "never", FALSE, TRUE, LATTICE_GIF_AUTOPLAY_NEVER },
+		{ "never", TRUE, FALSE, LATTICE_GIF_AUTOPLAY_NEVER },
+		{ "never", FALSE, FALSE, LATTICE_GIF_AUTOPLAY_NEVER },
+	};
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(rows); i++)
+	{
+		g_autoptr(LatticeConfig) c = lattice_config_new();
+		g_autoptr(GError) error = NULL;
+
+		g_assert_true(lattice_config_set_string(c, "ui.gif_autoplay", rows[i].mode, &error));
+		g_assert_no_error(error);
+		g_assert_true(lattice_config_set_boolean(c, "ui.animations", rows[i].animations, &error));
+		g_assert_no_error(error);
+		g_assert_cmpint(lattice_media_gif_autoplay_effective(c, rows[i].desktop), ==, rows[i].expect);
+	}
+}
+
 /* Security-relevant defaults are the strict ones. */
 static void
 test_secure_defaults(void)
@@ -433,6 +537,9 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/config/defaults", test_defaults);
 	g_test_add_func("/config/secure-defaults", test_secure_defaults);
+	g_test_add_func("/config/gif-autoplay-default", test_gif_autoplay_default);
+	g_test_add_func("/config/gif-autoplay-invalid", test_gif_autoplay_invalid);
+	g_test_add_func("/config/gif-autoplay-effective", test_gif_autoplay_effective);
 	g_test_add_func("/config/invalid-values-fall-back", test_invalid_values_fall_back);
 	g_test_add_func("/config/malformed-files", test_malformed_files);
 	g_test_add_func("/config/search-order", test_search_order);

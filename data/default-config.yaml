@@ -103,6 +103,10 @@ ui:
   # type: boolean, default: true
   animations: true
 
+  # Animated images (GIF, animated WebP and PNG) in the timeline: `always` plays them, looping; `hover` while the pointer is over one; `click` shows a play badge and plays on a click; `never` shows the first frame. The image viewer always plays. With ui.animations off (or the desktop's animations off) `always` and `hover` act as `click`. GTK plays them; the web page plays them under `always`; the terminal shows the first frame (docs/media/index.org).
+  # one of: always|hover|click|never, default: always
+  gif_autoplay: always
+
   # What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
   # one of: dashboard|first-room, default: dashboard
   start_page: dashboard

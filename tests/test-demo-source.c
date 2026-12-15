@@ -165,6 +165,50 @@ test_showcase(void)
 }
 
 /* The pretend server: a message is confirmed in place, a reaction echoed. */
+/*
+ * The animated GIF in Alice's room: an image/gif item whose media the
+ * demo makes itself, decoding (with glycin) into several frames.  The
+ * screenshots and make gui-drive use it.
+ */
+static void
+test_gif(void)
+{
+	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
+	LatticeTimelineModel *tl = lattice_demo_source_get_timeline(demo, "!dm-alice:lattice.demo");
+	LatticeTimelineItem *gif = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	g_assert_nonnull(tl);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(tl)) && gif == NULL; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(tl), i);
+
+		if (g_strcmp0(lattice_timeline_item_get_media_mimetype(item), "image/gif") == 0)
+			gif = g_steal_pointer(&item);
+	}
+	g_assert_nonnull(gif);
+	g_assert_cmpint(lattice_timeline_item_get_kind(gif), ==, LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+	g_assert_cmpuint(lattice_timeline_item_get_media_width(gif), ==, 240);
+	g_assert_cmpuint(lattice_timeline_item_get_media_height(gif), ==, 150);
+	g_assert_true(lattice_blurhash_is_valid(lattice_timeline_item_get_media_blurhash(gif)));
+
+	bytes = lattice_demo_source_get_media(demo, lattice_timeline_item_get_media_mxc(gif), &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_bytes_get_size(bytes), ==, lattice_timeline_item_get_media_size(gif));
+	g_assert_cmpint(memcmp(g_bytes_get_data(bytes, NULL), "GIF89a", 6), ==, 0);
+	if (lattice_media_can_decode_animation())
+	{
+		g_autoptr(LatticeAnimation) anim = lattice_media_decode_animation(bytes, 240, 150, &error);
+
+		g_assert_no_error(error);
+		g_assert_cmpuint(lattice_animation_get_n_frames(anim), ==, 12);
+		g_assert_cmpuint(lattice_animation_get_delay_ms(anim, 0), ==, 80);
+	}
+	g_object_unref(gif);
+}
+
 static void
 test_server(void)
 {
@@ -347,6 +391,7 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/demo/rooms", test_rooms);
 	g_test_add_func("/demo/showcase", test_showcase);
+	g_test_add_func("/demo/gif", test_gif);
 	g_test_add_func("/demo/server", test_server);
 	g_test_add_func("/demo/pins", test_pins);
 	g_test_add_func("/demo/app", test_app);

@@ -593,6 +593,111 @@ demo_wav(
 	return g_bytes_new_take(wav, size);
 }
 
+/* the demo's animated GIF (a lattice of diamonds drifting by), no file behind it */
+#define DEMO_GIF_MXC    "mxc://lattice.demo/lattice-drift"
+#define DEMO_GIF_W      (240)
+#define DEMO_GIF_H      (150)
+#define DEMO_GIF_FRAMES (12)
+
+/*
+ * A looping GIF89a written here: a 128-colour palette and, per frame,
+ * an uncompressed LZW stream (7-bit minimum code size, so every code is
+ * one byte, with a clear code every 126 pixels so the table never grows).
+ * Large for its size, but simple and dependency-free; the demo shows
+ * animated images without a network or an image encoder.
+ */
+static GBytes *
+demo_gif(void)
+{
+	GByteArray *out;
+	guint8 hdr[13];
+	guint i;
+	guint k;
+
+	out = g_byte_array_new();
+	memcpy(hdr, "GIF89a", 6);
+	put_le(hdr + 6, DEMO_GIF_W, 2);
+	put_le(hdr + 8, DEMO_GIF_H, 2);
+	hdr[10] = 0xF6; /* a global table of 128 colours */
+	hdr[11] = 0;
+	hdr[12] = 0;
+	g_byte_array_append(out, hdr, 13);
+
+	/* the palette: a dusk gradient (0-63) and a teal one (64-127) */
+	for (i = 0; i < 128; i++)
+	{
+		guint8 rgb[3];
+		guint t = i % 64;
+
+		if (i < 64)
+		{
+			rgb[0] = (guint8)(30 + t);
+			rgb[1] = (guint8)(24 + t / 2);
+			rgb[2] = (guint8)(60 + t * 2);
+		}
+		else
+		{
+			rgb[0] = (guint8)(40 + t);
+			rgb[1] = (guint8)(150 + t);
+			rgb[2] = (guint8)(140 + t);
+		}
+		g_byte_array_append(out, rgb, 3);
+	}
+	g_byte_array_append(out, (const guint8 *)"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00", 19);
+
+	for (k = 0; k < DEMO_GIF_FRAMES; k++)
+	{
+		static const guint8 gce[8] = { 0x21, 0xF9, 0x04, 0x00, 8, 0, 0x00, 0x00 }; /* 80 ms */
+		g_autoptr(GByteArray) lzw = g_byte_array_new();
+		guint8 desc[10] = { 0x2C, 0, 0, 0, 0, 0, 0, 0, 0, 0x00 };
+		guint8 code;
+		guint x;
+		guint y;
+		gsize p;
+
+		g_byte_array_append(out, gce, 8);
+		put_le(desc + 5, DEMO_GIF_W, 2);
+		put_le(desc + 7, DEMO_GIF_H, 2);
+		g_byte_array_append(out, desc, 10);
+		code = 7;
+		g_byte_array_append(out, &code, 1);
+
+		/* diamonds (|dx| + |dy| inside a 30 px cell) drifting right */
+		p = 0;
+		for (y = 0; y < DEMO_GIF_H; y++)
+			for (x = 0; x < DEMO_GIF_W; x++, p++)
+			{
+				gint cx = (gint)((x + k * 30 / DEMO_GIF_FRAMES) % 30) - 15;
+				gint cy = (gint)(y % 30) - 15;
+
+				if (p % 126 == 0)
+				{
+					code = 128;
+					g_byte_array_append(lzw, &code, 1);
+				}
+				if (ABS(cx) + ABS(cy) < 11)
+					code = (guint8)(64 + (y * 63) / DEMO_GIF_H);
+				else
+					code = (guint8)((y * 63) / DEMO_GIF_H);
+				g_byte_array_append(lzw, &code, 1);
+			}
+		code = 129;
+		g_byte_array_append(lzw, &code, 1);
+
+		/* as sub-blocks of at most 255 bytes, then the terminator */
+		for (p = 0; p < lzw->len; p += code)
+		{
+			code = (guint8)MIN((gsize)255, lzw->len - p);
+			g_byte_array_append(out, &code, 1);
+			g_byte_array_append(out, lzw->data + p, code);
+		}
+		code = 0;
+		g_byte_array_append(out, &code, 1);
+	}
+	g_byte_array_append(out, (const guint8 *)"\x3b", 1);
+	return g_byte_array_free_to_bytes(out);
+}
+
 /* The other rooms: a few lines each, so switching rooms shows something. */
 static void
 fill_rooms(
@@ -633,6 +738,19 @@ fill_rooms(
 		lattice_event_data_set_media(data, "mxc://lattice.demo/ridge-at-dusk", "image/png", 412337, 1600, 1000,
 		                             DEMO_BLURHASH_B);
 		lattice_event_data_set_media_filename(data, "ridge-at-dusk.png");
+		post(tl, data);
+	}
+	{
+		LatticeEventData *data;
+		g_autoptr(GBytes) gif = demo_gif();
+
+		/* an animated GIF (ui.gif_autoplay): plays in GTK and the web page */
+		data = message("$a-4g", &user_alice, today + span * 62 / 100 + 1, LATTICE_TIMELINE_ITEM_KIND_IMAGE, NULL,
+		               TRUE);
+		lattice_event_data_set_body(data, "lattice-drift.gif", NULL);
+		lattice_event_data_set_media(data, DEMO_GIF_MXC, "image/gif", g_bytes_get_size(gif), DEMO_GIF_W, DEMO_GIF_H,
+		                             DEMO_BLURHASH_A);
+		lattice_event_data_set_media_filename(data, "lattice-drift.gif");
 		post(tl, data);
 	}
 	{
@@ -1216,7 +1334,8 @@ paint_avatar(
  * @error: return location for a #GError
  *
  * The demo's media, generated on the spot as PNG: the image in the
- * showcase room and the avatars; the release file is a short stand-in
+ * showcase room and the avatars; the animated GIF (written here, needs
+ * no image library); the release file is a short stand-in
  * (an xz header and a note).  Unknown addresses fail with
  * %LATTICE_ERROR_NOT_FOUND; without gdk-pixbuf every address does
  * (%LATTICE_ERROR_NOT_SUPPORTED).
@@ -1234,6 +1353,8 @@ lattice_demo_source_get_media(
 	/* the release "tarball": an xz header and a note, not a real archive */
 	if (g_strcmp0(mxc_uri, DEMO_AUDIO_MXC) == 0)
 		return demo_wav(DEMO_AUDIO_SECONDS, 0);
+	if (g_strcmp0(mxc_uri, DEMO_GIF_MXC) == 0)
+		return demo_gif();
 	if (g_str_has_prefix(mxc_uri, "mxc://lattice.demo/voice-note-"))
 	{
 		guint64 seconds = g_ascii_strtoull(mxc_uri + strlen("mxc://lattice.demo/voice-note-"), NULL, 10);

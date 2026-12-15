@@ -15,7 +15,8 @@
  *   - pan: drag it, or scroll (without Ctrl) as in any scrolled view.
  *
  * The image is the original, not a server thumbnail, decoded at most
- * LATTICE_GTK_VIEWER_MAX_PX on a side (lattice_gtk_media_load_original()).
+ * LATTICE_GTK_VIEWER_MAX_PX on a side (lattice_gtk_media_load_original()); an
+ * animated GIF, WebP or APNG plays here whatever ui.gif_autoplay says.
  *
  * Layout: a GtkScrolledWindow around a GtkPicture.  Fitted, the picture
  * scales itself down into the view (GTK_CONTENT_FIT_SCALE_DOWN, no
@@ -409,6 +410,9 @@ copy_shown(
 
 	if (GDK_IS_TEXTURE(paintable))
 		lattice_gtk_media_copy_texture(v->backend, GDK_TEXTURE(paintable));
+	else if (LATTICE_IS_GTK_ANIMATION(paintable))
+		lattice_gtk_media_copy_texture(v->backend,
+		                               lattice_gtk_animation_get_current_texture(LATTICE_GTK_ANIMATION(paintable)));
 	else
 		lattice_gtk_media_copy_image(v->backend, v->mxc);
 }
@@ -744,7 +748,10 @@ lattice_gtk_media_view(
 	adw_toolbar_view_set_content(ADW_TOOLBAR_VIEW(view), v->scroller);
 	adw_dialog_set_child(dialog, view);
 	apply(v);
-	lattice_gtk_media_load_original(self, v->picture, lattice_timeline_item_get_media_mxc(item), on_loaded, v);
+	/* any image may be animated (WebP and PNG too): the viewer tries frames */
+	lattice_gtk_media_load_original(self, v->picture, lattice_timeline_item_get_media_mxc(item),
+	                                lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE,
+	                                on_loaded, v);
 	adw_dialog_present(dialog, self->window);
 	return dialog;
 }
