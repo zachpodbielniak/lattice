@@ -735,13 +735,13 @@ test_nothing_to_do(void)
 	g_clear_pointer(&said, g_free);
 
 	set_providers(&f, "", FALSE);
-	g_assert_true(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/gif cats", &said, &error));
+	g_assert_true(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/gif-search cats", &said, &error));
 	g_assert_nonnull(strstr(said, "Every GIF provider is off"));
 	g_assert_cmpuint(f.pickers->len, ==, 0);
 
 	/* GIPHY and Klipy on, no keys saved: they say so, nothing is asked */
 	set_providers(&f, "giphy klipy", FALSE);
-	picker = search(&f, "/gif cats");
+	picker = search(&f, "/gif-search cats");
 	g_assert_nonnull(strstr(lattice_media_picker_get_group_status(picker, "GIPHY"), "GIPHY API key"));
 	g_assert_nonnull(strstr(lattice_media_picker_get_group_status(picker, "Klipy"), "Klipy app key"));
 	g_assert_cmpuint(searches(f.mock, "/"), ==, 0);
