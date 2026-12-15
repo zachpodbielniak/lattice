@@ -1207,6 +1207,94 @@ api_widget_update(
  * `lattice`, a read-only proxy over the host functions, and print() as
  * lattice.log().
  */
+/*
+ * The media pickers' functions.  Arguments are read (luaL_check*, which
+ * may raise) before anything is allocated, and the host's result freed
+ * before an error is raised: nothing g_auto* lives across a lua_error.
+ */
+static int
+api_media_picker_open(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const gchar *title;
+	gchar *id;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	title = luaL_checkstring(L, 1);
+	id = lattice_plugin_host_media_picker_open(self->plugin, title, &error);
+	if (id == NULL)
+		return raise_host_error(L, self, error);
+	return push_request_id(L, id);
+}
+
+static int
+api_media_picker_group(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const gchar *id;
+	const gchar *group;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = luaL_checkstring(L, 1);
+	group = luaL_checkstring(L, 2);
+	if (!lattice_plugin_host_media_picker_group(self->plugin, id, group, &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
+static int
+api_media_picker_add(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const gchar *id;
+	const gchar *group;
+	const gchar *title;
+	const gchar *preview;
+	const gchar *url;
+	lua_Integer width;
+	lua_Integer height;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = luaL_checkstring(L, 1);
+	group = luaL_checkstring(L, 2);
+	title = luaL_checkstring(L, 3);
+	preview = luaL_checkstring(L, 4);
+	url = luaL_checkstring(L, 5);
+	width = luaL_optinteger(L, 6, 0);
+	height = luaL_optinteger(L, 7, 0);
+	if (!lattice_plugin_host_media_picker_add(self->plugin, id, group, title, preview, url, (gint64)width,
+	                                          (gint64)height, &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
+static int
+api_media_picker_done(
+	lua_State *L
+){
+	LatticeLuaRuntime *self;
+	const gchar *id;
+	const gchar *group;
+	const gchar *status;
+	const gchar *next;
+	GError *error = NULL;
+
+	self = runtime_from_state(L);
+	id = luaL_checkstring(L, 1);
+	group = luaL_checkstring(L, 2);
+	status = luaL_optstring(L, 3, "");
+	next = luaL_optstring(L, 4, "");
+	if (!lattice_plugin_host_media_picker_done(self->plugin, id, group, status, next, &error))
+		return raise_host_error(L, self, error);
+	return 0;
+}
+
 static void
 open_api(
 	lua_State *L
@@ -1238,6 +1326,10 @@ open_api(
 		{ "widget_update", api_widget_update },
 		{ "json_decode", api_json_decode },
 		{ "feed_parse", api_feed_parse },
+		{ "media_picker_open", api_media_picker_open },
+		{ "media_picker_group", api_media_picker_group },
+		{ "media_picker_add", api_media_picker_add },
+		{ "media_picker_done", api_media_picker_done },
 		{ NULL, NULL }
 	};
 	guint i;

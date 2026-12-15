@@ -289,6 +289,44 @@ lattice_plugin_host_file(
 	GError        **error
 );
 
+G_GNUC_INTERNAL gchar *
+lattice_plugin_host_media_picker_open(
+	LatticePlugin  *plugin,
+	const gchar    *title,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_media_picker_group(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_media_picker_add(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	const gchar    *title,
+	const gchar    *preview_url,
+	const gchar    *url,
+	gint64          width,
+	gint64          height,
+	GError        **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_host_media_picker_done(
+	LatticePlugin  *plugin,
+	const gchar    *id,
+	const gchar    *group,
+	const gchar    *status,
+	const gchar    *next,
+	GError        **error
+);
+
 G_GNUC_INTERNAL gboolean
 lattice_plugin_host_widget_update(
 	LatticePlugin  *plugin,
@@ -379,6 +417,89 @@ lattice_plugin_manager_cancel_timer_internal(
 	LatticePluginManager *self,
 	LatticePlugin        *plugin,
 	const gchar          *name
+);
+
+/* the room of the /command running now (media pickers open there only) */
+G_GNUC_INTERNAL void
+lattice_plugin_set_call_room_internal(
+	LatticePlugin *self,
+	const gchar   *room_id
+);
+
+G_GNUC_INTERNAL const gchar *
+lattice_plugin_get_call_room_internal(
+	LatticePlugin *self
+);
+
+/* media pickers (lattice-media-picker.c): opened, filled and asked for
+ * more through the manager, which checks every URL against the plugin's
+ * network scope and fetches the bytes */
+G_GNUC_INTERNAL gchar *
+lattice_plugin_manager_picker_open_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *title,
+	GError               **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_picker_group_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	GError               **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_picker_add_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	const gchar           *title,
+	const gchar           *preview_url,
+	const gchar           *url,
+	gint64                 width,
+	gint64                 height,
+	GError               **error
+);
+
+G_GNUC_INTERNAL gboolean
+lattice_plugin_manager_picker_done_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	const gchar           *status,
+	const gchar           *next,
+	GError               **error
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_picker_more_internal(
+	LatticePluginManager *self,
+	LatticeMediaPicker   *picker,
+	const gchar          *group,
+	const gchar          *token
+);
+
+G_GNUC_INTERNAL void
+lattice_plugin_manager_fetch_media_async_internal(
+	LatticePluginManager *self,
+	const gchar          *plugin_id,
+	const gchar          *url,
+	gsize                 max_bytes,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+);
+
+G_GNUC_INTERNAL GBytes *
+lattice_plugin_manager_fetch_media_finish_internal(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
 );
 
 /* lattice.widget_update(): a widget's data later, emitted after the call */
@@ -488,7 +609,8 @@ lattice_plugin_secret_for_url_internal(
 	LatticePlugin  *self,
 	const gchar    *url,
 	const gchar   **header,
-	const gchar   **scheme
+	const gchar   **scheme,
+	const gchar   **as
 );
 
 /* where secret settings are kept: the account manager's store (a

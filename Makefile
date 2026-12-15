@@ -47,6 +47,7 @@ LIB_SOURCES = \
 	src/plugin/lattice-plugin.c \
 	src/plugin/lattice-plugin-runtime.c \
 	src/plugin/lattice-plugin-host.c \
+	src/plugin/lattice-media-picker.c \
 	src/plugin/lattice-lua-runtime.c \
 	src/plugin/lattice-suet-runtime.c \
 	src/plugin/lattice-plugin-manager.c \
@@ -190,6 +191,7 @@ PUBLIC_HEADERS = \
 	src/plugin/lattice-lua-runtime.h \
 	src/plugin/lattice-suet-runtime.h \
 	src/plugin/lattice-plugin-manager.h \
+	src/plugin/lattice-media-picker.h \
 	src/sticker/lattice-sticker.h \
 	src/sticker/lattice-sticker-pack.h \
 	src/sticker/lattice-sticker-store.h \

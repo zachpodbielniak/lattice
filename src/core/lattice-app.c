@@ -15,6 +15,7 @@
  */
 
 #include "lattice.h"
+#include "plugin/lattice-media-picker-private.h"
 #include "ai/lattice-ai-private.h"
 #include "core/lattice-app-groups-private.h"
 #include "model/lattice-chat-actions-private.h"
@@ -43,6 +44,7 @@ struct _LatticeApp
 	guint                    theme_rescan; /* debounce source */
 	guint                    theme_gen;  /* bumped per rescan: a stale one is dropped */
 	LatticePluginManager    *plugins;   /* lazy */
+	GPtrArray               *picked_dirs; /* private dirs of pictures sent from media pickers (wiped at dispose) */
 	LatticeStickerStore     *stickers;  /* lazy */
 	LatticeDemoSource       *demo;      /* the offline demo account, or NULL */
 	LatticeSecurityCenter   *demo_security; /* the demo's, or NULL */
@@ -83,6 +85,7 @@ enum
 	SIGNAL_PLUGIN_SEND_MESSAGE,
 	SIGNAL_PLUGIN_NOTIFICATION,
 	SIGNAL_PLUGIN_SHOW,
+	SIGNAL_PLUGIN_MEDIA_PICKER,
 	SIGNAL_ROOMS_CHANGED,
 	SIGNAL_INCOMING_CALL,
 	N_SIGNALS
@@ -312,6 +315,16 @@ lattice_app_dispose(
 	g_clear_object(&self->demo_notifications);
 	g_clear_object(&self->rooms);
 	g_clear_object(&self->plugins);
+	/* pictures sent from media pickers: wiped on the ordered I/O thread
+	 * (an upload or a retry may have read them until now; main() flushes it) */
+	if (self->picked_dirs != NULL)
+	{
+		guint i;
+
+		for (i = 0; i < self->picked_dirs->len; i++)
+			lattice_file_wipe_dir_async(g_ptr_array_index(self->picked_dirs, i), NULL, NULL, NULL);
+		g_clear_pointer(&self->picked_dirs, g_ptr_array_unref);
+	}
 	g_clear_object(&self->stickers);
 	g_clear_object(&self->config);
 	g_clear_object(&self->backends);
@@ -550,6 +563,21 @@ lattice_app_class_init(
 	signals[SIGNAL_PLUGIN_SHOW] = g_signal_new("plugin-show", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0, NULL,
 	                                           NULL, NULL, G_TYPE_NONE, 3, G_TYPE_STRING, G_TYPE_STRING,
 	                                           G_TYPE_STRING);
+	/**
+	 * LatticeApp::plugin-media-picker:
+	 * @self: the app
+	 * @picker: a #LatticeMediaPicker
+	 *
+	 * A plugin holding `media` opened a picker from one of its commands
+	 * (a GIF search): frontends show its groups and pictures
+	 * (lattice_media_picker_load_preview_async()), send the one the user
+	 * picks (lattice_media_picker_choose_async()), and close what shows
+	 * it on #LatticeMediaPicker::closed.  Not emitted while the app lock
+	 * is closed (the picker is closed instead).
+	 */
+	signals[SIGNAL_PLUGIN_MEDIA_PICKER] = g_signal_new("plugin-media-picker", G_TYPE_FROM_CLASS(klass),
+	                                                   G_SIGNAL_RUN_LAST, 0, NULL, NULL, NULL, G_TYPE_NONE, 1,
+	                                                   LATTICE_TYPE_MEDIA_PICKER);
 	/**
 	 * LatticeApp::rooms-changed:
 	 * @self: the app
@@ -791,6 +819,205 @@ on_plugin_show(
 	g_signal_emit(self, signals[SIGNAL_PLUGIN_SHOW], 0, plugin_id, title, text);
 }
 
+/* ── media pickers: sending the chosen picture ───────────────────────── */
+
+typedef struct
+{
+	GWeakRef  app;
+	gchar    *room_id;
+	GBytes   *bytes;
+	gchar    *filename;
+	gchar    *dir;      /* the private directory written, for the app to keep */
+	gchar    *path;
+} PickSend;
+
+static void
+pick_send_free(
+	gpointer data
+){
+	PickSend *p = data;
+
+	g_weak_ref_clear(&p->app);
+	g_free(p->room_id);
+	g_clear_pointer(&p->bytes, g_bytes_unref);
+	g_free(p->filename);
+	g_free(p->dir);
+	g_free(p->path);
+	g_free(p);
+}
+
+/* the picture into a file of its own, 0600, in a fresh 0700 directory (I/O thread) */
+static void
+pick_write_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	PickSend *p = data;
+	GError *error = NULL;
+
+	(void)source;
+	(void)cancellable;
+	p->dir = lattice_file_make_private_dir("lattice-picked", &error);
+	if (p->dir == NULL)
+	{
+		g_task_return_error(task, error);
+		return;
+	}
+	p->path = g_build_filename(p->dir, p->filename, NULL);
+	if (!lattice_file_write_atomic(p->path, g_bytes_get_data(p->bytes, NULL), g_bytes_get_size(p->bytes), 0600,
+	                               &error))
+	{
+		lattice_file_wipe_dir(p->dir);
+		g_clear_pointer(&p->dir, g_free);
+		g_task_return_error(task, error);
+		return;
+	}
+	g_task_return_boolean(task, TRUE);
+}
+
+/* queued (or refused) by the room's chat controller: the picker's answer */
+static void
+on_pick_attached(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	GError *error = NULL;
+
+	if (!lattice_chat_controller_send_file_finish(LATTICE_CHAT_CONTROLLER(source), result, &error))
+		g_task_return_error(task, error);
+	else
+		g_task_return_boolean(task, TRUE);
+	g_object_unref(task);
+}
+
+/* the file is written: the directory is the app's to keep, the file the controller's to send */
+static void
+on_pick_written(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	PickSend *p = g_task_get_task_data(G_TASK(result));
+	g_autoptr(LatticeApp) self = NULL;
+	LatticeChatController *controller;
+	GError *error = NULL;
+
+	(void)source;
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+	{
+		g_task_return_error(task, error);
+		g_object_unref(task);
+		return;
+	}
+	self = g_weak_ref_get(&p->app);
+	if (self == NULL)
+	{
+		lattice_file_wipe_dir_async(p->dir, NULL, NULL, NULL);
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "lattice is closing");
+		g_object_unref(task);
+		return;
+	}
+	/* an upload reads the file later, and a retry may read it again:
+	 * the directory lives as long as the app (wiped at dispose) */
+	if (self->picked_dirs == NULL)
+		self->picked_dirs = g_ptr_array_new_with_free_func(g_free);
+	g_ptr_array_add(self->picked_dirs, g_strdup(p->dir));
+	controller = lattice_app_get_chat_controller(self, p->room_id);
+	if (controller == NULL)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "the room is not open in this account");
+		g_object_unref(task);
+		return;
+	}
+	lattice_chat_controller_send_attachment_async(controller, p->path, NULL, g_task_get_cancellable(task),
+	                                              on_pick_attached, task);
+}
+
+/*
+ * pick_send:
+ *
+ * A media picker's LatticeMediaPickerSendFunc: the picture (checked image
+ * bytes, a name lattice chose) is written to a private file off the main
+ * loop and sent to the picker's room as an attachment of the active
+ * account, so the upload's own rules (metadata stripping where it
+ * applies, m.upload.size, encryption) are the same as any attachment's.
+ * Refused while the app lock is closed.
+ */
+static void
+pick_send(
+	gpointer            data,
+	LatticeMediaPicker *picker,
+	GBytes             *bytes,
+	const gchar        *filename,
+	GTask              *task
+){
+	LatticeApp *self = data;
+	g_autoptr(GTask) write = NULL;
+	PickSend *p;
+
+	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice is locked");
+		return;
+	}
+	p = g_new0(PickSend, 1);
+	g_weak_ref_init(&p->app, self);
+	p->room_id = g_strdup(lattice_media_picker_get_room_id(picker));
+	p->bytes = g_bytes_ref(bytes);
+	p->filename = g_strdup(filename);
+	write = g_task_new(NULL, g_task_get_cancellable(task), on_pick_written, g_object_ref(task));
+	g_task_set_task_data(write, p, pick_send_free);
+	lattice_io_run_in_thread(write, pick_write_thread);
+}
+
+static void
+on_plugin_media_picker(
+	LatticePluginManager *manager,
+	LatticeMediaPicker   *picker,
+	gpointer              user_data
+){
+	LatticeApp *self = LATTICE_APP(user_data);
+
+	(void)manager;
+	/* behind a closed app lock nothing is shown, and nothing is left open */
+	if (self->app_lock != NULL && lattice_app_lock_get_locked(self->app_lock))
+	{
+		lattice_media_picker_close(picker);
+		return;
+	}
+	lattice_media_picker_set_sender_internal(picker, pick_send, self, NULL);
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_MEDIA_PICKER], 0, picker);
+}
+
+/**
+ * lattice_app_open_demo_media_picker:
+ * @self: a #LatticeApp
+ * @room_id: the room a chosen picture goes to
+ *
+ * Opens lattice_media_picker_new_demo() as if a plugin had (generated
+ * GIFs, no network): #LatticeApp::plugin-media-picker is emitted (the
+ * frontends keep it), and a chosen picture is sent to @room_id.  For the
+ * demo and the screenshots.
+ */
+void
+lattice_app_open_demo_media_picker(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	g_autoptr(LatticeMediaPicker) picker = NULL;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(room_id != NULL);
+	picker = lattice_media_picker_new_demo_internal(room_id);
+	lattice_media_picker_set_sender_internal(picker, pick_send, self, NULL);
+	g_signal_emit(self, signals[SIGNAL_PLUGIN_MEDIA_PICKER], 0, picker);
+}
+
 /**
  * lattice_app_get_plugins:
  * @self: a #LatticeApp
@@ -814,6 +1041,7 @@ lattice_app_get_plugins(
 		g_signal_connect(self->plugins, "send-message", G_CALLBACK(on_plugin_send_message), self);
 		g_signal_connect(self->plugins, "notification", G_CALLBACK(on_plugin_notification), self);
 		g_signal_connect(self->plugins, "show", G_CALLBACK(on_plugin_show), self);
+		g_signal_connect(self->plugins, "media-picker", G_CALLBACK(on_plugin_media_picker), self);
 		lattice_account_manager_set_plugins(self->accounts, self->plugins);
 	}
 	return self->plugins;

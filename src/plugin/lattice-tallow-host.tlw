@@ -110,3 +110,17 @@ extern fn widget_update(instance: str, json: str) = "lattice_tlw_widget_update";
 /* an RSS or Atom document as JSON: {"title", "truncated", "items":
  * [{"title", "link", "time", "summary"}]}; no capability */
 extern fn feed_parse(text: str) -> own str = "lattice_tlw_feed_parse";
+
+/* a media picker (capability `media`, with `network` and `commands`):
+ * media_picker_open only inside on_command, for the command's room
+ * (returns its id; an earlier picker of this plugin closes); groups are
+ * tabs (one per provider), shown loading until done; both URLs must be
+ * in the network scope; width and height 0 when unknown; done's next is
+ * the token on_media_more(ev) gets back (ev.name = the picker, ev.args
+ * = the group, ev.body = the token), "" when there is no more.
+ * lattice fetches, checks and sends the picture; the plugin never sees
+ * its bytes. */
+extern fn media_picker_open(title: str) -> own str = "lattice_tlw_media_picker_open";
+extern fn media_picker_group(id: str, group: str) = "lattice_tlw_media_picker_group";
+extern fn media_picker_add(id: str, group: str, title: str, preview_url: str, url: str, width: i64, height: i64) = "lattice_tlw_media_picker_add";
+extern fn media_picker_done(id: str, group: str, status: str, next: str) = "lattice_tlw_media_picker_done";

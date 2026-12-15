@@ -32,6 +32,7 @@
 
 #include "lattice.h"
 #include "plugin/lattice-plugin-private.h"
+#include "plugin/lattice-media-picker-private.h"
 #include "matrix-glib.h"
 
 #include <stdlib.h>
@@ -66,7 +67,8 @@ typedef enum
 	EFFECT_SEND,
 	EFFECT_NOTIFY,
 	EFFECT_SHOW,
-	EFFECT_WIDGET      /* a widget's data (a: instance id, b: JSON) */
+	EFFECT_WIDGET,     /* a widget's data (a: instance id, b: JSON) */
+	EFFECT_PICKER      /* a media picker opened (object) */
 } EffectKind;
 
 typedef struct
@@ -75,6 +77,7 @@ typedef struct
 	gchar      *plugin_id;
 	gchar      *a;           /* room id or title */
 	gchar      *b;           /* text or body */
+	GObject    *object;      /* EFFECT_PICKER: the picker (ref) */
 } PendingEffect;
 
 static void
@@ -86,6 +89,7 @@ pending_effect_free(
 	g_free(effect->plugin_id);
 	g_free(effect->a);
 	g_free(effect->b);
+	g_clear_object(&effect->object);
 	g_free(effect);
 }
 
@@ -307,6 +311,8 @@ struct _LatticePluginManager
 	GHashTable     *requests;     /* request id -> PluginRequest (network) */
 	SoupSession    *http;         /* plugins' network capability, lazy */
 	guint           next_request;
+	GHashTable     *pickers;      /* picker id -> LatticeMediaPicker (open ones) */
+	guint           next_picker;
 	StorageWriter  *storage;      /* plugin storage files, written off the main loop */
 	guint           generation;   /* bumped by every (un)load: stale async loads stop */
 
@@ -327,6 +333,7 @@ enum
 	SIGNAL_LOADED,
 	SIGNAL_SHOW,
 	SIGNAL_WIDGET_UPDATE,
+	SIGNAL_MEDIA_PICKER,
 	N_SIGNALS
 };
 
@@ -420,6 +427,8 @@ plugin_request_free(
 }
 
 /* Timers and requests of @plugin (NULL: every plugin's) are dropped. */
+static void close_pickers(LatticePluginManager *self, const gchar *plugin_id);
+
 static void
 forget_plugin_work(
 	LatticePluginManager *self,
@@ -428,6 +437,8 @@ forget_plugin_work(
 	GHashTableIter iter;
 	gpointer value;
 
+	/* its media pickers close with it */
+	close_pickers(self, plugin != NULL ? lattice_plugin_get_id(plugin) : NULL);
 	g_hash_table_iter_init(&iter, self->timers);
 	while (g_hash_table_iter_next(&iter, NULL, &value))
 		if (plugin == NULL || g_strcmp0(((PluginTimer *)value)->plugin, lattice_plugin_get_id(plugin)) == 0)
@@ -485,6 +496,7 @@ lattice_plugin_manager_finalize(
 	g_hash_table_unref(self->commands);
 	g_hash_table_unref(self->timers);
 	g_hash_table_unref(self->requests);
+	g_hash_table_unref(self->pickers);
 	g_hash_table_unref(self->secrets);
 	g_ptr_array_unref(self->warnings);
 	g_ptr_array_unref(self->pending);
@@ -579,6 +591,18 @@ lattice_plugin_manager_class_init(
 	signals[SIGNAL_WIDGET_UPDATE] = g_signal_new("widget-update", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST,
 	                                             0, NULL, NULL, NULL, G_TYPE_NONE, 3,
 	                                             G_TYPE_STRING, G_TYPE_STRING, G_TYPE_STRING);
+	/**
+	 * LatticePluginManager::media-picker:
+	 * @self: the manager
+	 * @picker: the picker a plugin's command opened
+	 *
+	 * A plugin holding `media` opened a picker from one of its /commands
+	 * (lattice.media_picker_open()); the app hands it to the frontends
+	 * (LatticeApp::plugin-media-picker).  Emitted after the plugin's call
+	 * returned; the plugin fills the picker as its answers arrive.
+	 */
+	signals[SIGNAL_MEDIA_PICKER] = g_signal_new("media-picker", G_TYPE_FROM_CLASS(klass), G_SIGNAL_RUN_LAST, 0,
+	                                            NULL, NULL, NULL, G_TYPE_NONE, 1, LATTICE_TYPE_MEDIA_PICKER);
 }
 
 static void
@@ -591,6 +615,7 @@ lattice_plugin_manager_init(
 	self->pending = g_ptr_array_new_with_free_func(pending_effect_free);
 	self->timers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_timer_free);
 	self->requests = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, plugin_request_free);
+	self->pickers = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
 	self->secrets = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, secret_free);
 	self->storage = storage_writer_new();
 }
@@ -769,7 +794,13 @@ flush_effects(
 	{
 		PendingEffect *e = g_ptr_array_index(effects, i);
 
-		if (e->kind == EFFECT_WIDGET)
+		if (e->kind == EFFECT_PICKER)
+		{
+			/* the plugin may have closed it (opened another) meanwhile */
+			if (!lattice_media_picker_get_closed(LATTICE_MEDIA_PICKER(e->object)))
+				g_signal_emit(self, signals[SIGNAL_MEDIA_PICKER], 0, e->object);
+		}
+		else if (e->kind == EFFECT_WIDGET)
 			g_signal_emit(self, signals[SIGNAL_WIDGET_UPDATE], 0, e->plugin_id, e->a, e->b);
 		else if (e->kind == EFFECT_NOTIFY)
 			g_signal_emit(self, signals[SIGNAL_NOTIFY], 0, e->plugin_id, e->a, e->b);
@@ -911,6 +942,7 @@ fail_plugin(
 ){
 	LatticePluginRuntime *runtime;
 
+	close_pickers(self, lattice_plugin_get_id(plugin));
 	runtime = lattice_plugin_get_runtime_object(plugin);
 	if (runtime != NULL)
 		lattice_plugin_runtime_unload(runtime);
@@ -2684,6 +2716,8 @@ hook_allowed(
 	case LATTICE_PLUGIN_HOOK_WIDGET:
 	case LATTICE_PLUGIN_HOOK_WIDGET_ACTION:
 		return lattice_plugin_has_capability(plugin, "widgets");
+	case LATTICE_PLUGIN_HOOK_MEDIA_MORE:
+		return lattice_plugin_has_capability(plugin, "media");
 	case LATTICE_PLUGIN_HOOK_ROOM_OPENED:
 	case LATTICE_PLUGIN_HOOK_TIMER:
 	default:
@@ -2979,6 +3013,8 @@ lattice_plugin_manager_run_command(
 	g_variant_dict_insert_value(&dict, "args", g_variant_new_string(args));
 	payload = g_variant_ref_sink(g_variant_dict_end(&dict));
 
+	/* a media picker opens in this room only (lattice.media_picker_open()) */
+	lattice_plugin_set_call_room_internal(entry->plugin, room_id);
 	if (!call_plugin(self, entry->plugin, LATTICE_PLUGIN_HOOK_COMMAND, payload, &result, NULL, NULL, error))
 		return FALSE;
 	if (output != NULL && result != NULL && g_variant_lookup(result, "text", "&s", &text))
@@ -3369,6 +3405,7 @@ typedef struct
 	gchar                *secret;
 	gchar                *header;
 	gchar                *scheme;
+	gchar                *as;       /* "header", "query:NAME" or "path" */
 } Fetch;
 
 static void
@@ -3385,6 +3422,7 @@ fetch_free(
 	g_free(f->secret);
 	g_free(f->header);
 	g_free(f->scheme);
+	g_free(f->as);
 	g_free(f);
 }
 
@@ -3464,16 +3502,68 @@ on_fetch_sent(
 
 /* ── credentials (secret settings) ───────────────────────────────────── */
 
-/* "<scheme> <value>" (the value alone without a scheme) on the request */
+/* wipes and frees a string that held a credential (NULL-safe) */
+static void
+wipe_free(
+	gchar *text
+){
+	if (text == NULL)
+		return;
+	explicit_bzero(text, strlen(text));
+	g_free(text);
+}
+
+/*
+ * fetch_add_secret:
+ *
+ * Puts the credential where its setting says (`as`): "<scheme> <value>"
+ * (the value alone without a scheme) in its header; or, percent-encoded,
+ * as the query parameter NAME (`query:NAME`, appended), or in place of
+ * every `{key}` path segment (`path`).  The URL with the value in it is
+ * the message's only: the request's record (and any log) keeps the
+ * plugin's URL, and the strings are wiped.
+ */
 static void
 fetch_add_secret(
 	Fetch       *f,
 	const gchar *value
 ){
-	g_autofree gchar *line = *f->scheme != '\0' ? g_strdup_printf("%s %s", f->scheme, value) : g_strdup(value);
+	GUri *old;
+	g_autoptr(GUri) uri = NULL;
+	gchar *escaped;
+	gchar *line;
 
-	soup_message_headers_replace(soup_message_get_request_headers(f->message), f->header, line);
-	explicit_bzero(line, strlen(line));
+	if (f->as == NULL || strcmp(f->as, "header") == 0)
+	{
+		line = *f->scheme != '\0' ? g_strdup_printf("%s %s", f->scheme, value) : g_strdup(value);
+		soup_message_headers_replace(soup_message_get_request_headers(f->message), f->header, line);
+		wipe_free(line);
+		return;
+	}
+	old = soup_message_get_uri(f->message);
+	escaped = g_uri_escape_string(value, NULL, FALSE);
+	if (g_str_has_prefix(f->as, "query:"))
+	{
+		const gchar *query = g_uri_get_query(old);
+
+		line = (query != NULL && *query != '\0')
+		       ? g_strdup_printf("%s&%s=%s", query, f->as + strlen("query:"), escaped)
+		       : g_strdup_printf("%s=%s", f->as + strlen("query:"), escaped);
+		uri = g_uri_build(G_URI_FLAGS_ENCODED, g_uri_get_scheme(old), NULL, g_uri_get_host(old), g_uri_get_port(old),
+		                  g_uri_get_path(old), line, NULL);
+	}
+	else
+	{
+		gchar **parts = g_strsplit(g_uri_get_path(old), "{key}", -1);
+
+		line = g_strjoinv(escaped, parts);
+		g_strfreev(parts);
+		uri = g_uri_build(G_URI_FLAGS_ENCODED, g_uri_get_scheme(old), NULL, g_uri_get_host(old), g_uri_get_port(old),
+		                  line, g_uri_get_query(old), NULL);
+	}
+	soup_message_set_uri(f->message, uri);
+	wipe_free(line);
+	wipe_free(escaped);
 }
 
 static gboolean
@@ -3538,7 +3628,8 @@ fetch_start(
 ){
 	const gchar *header = NULL;
 	const gchar *scheme = NULL;
-	const gchar *key = lattice_plugin_secret_for_url_internal(plugin, url, &header, &scheme);
+	const gchar *as = NULL;
+	const gchar *key = lattice_plugin_secret_for_url_internal(plugin, url, &header, &scheme, &as);
 	const gchar *cached;
 	MatrixSecretStore *store;
 
@@ -3551,6 +3642,7 @@ fetch_start(
 	f->secret = secret_name(plugin, key, f->origin);
 	f->header = g_strdup(header);
 	f->scheme = g_strdup(scheme);
+	f->as = g_strdup(as);
 	cached = g_hash_table_lookup(self->secrets, f->secret);
 	if (cached != NULL)
 	{
@@ -3698,6 +3790,22 @@ lattice_plugin_manager_http_request_internal(
 		            function, origin != NULL ? origin : "the site");
 		return NULL;
 	}
+	/* a {key} placeholder goes out only replaced by the site's own secret */
+	if (strstr(url, "{key}") != NULL || strstr(url, "%7Bkey%7D") != NULL || strstr(url, "%7bkey%7d") != NULL)
+	{
+		const gchar *header = NULL;
+		const gchar *scheme = NULL;
+		const gchar *as = NULL;
+
+		if (lattice_plugin_secret_for_url_internal(plugin, url, &header, &scheme, &as) == NULL ||
+		    g_strcmp0(as, "path") != 0 || strstr(url, "{key}") == NULL)
+		{
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+			            "plugin %s: lattice.%s: the URL asks for a {key} no saved secret of this site fills (set "
+			            "it in the plugin's settings)", lattice_plugin_get_id(plugin), function);
+			return NULL;
+		}
+	}
 	if (body != NULL && strlen(body) > LATTICE_PLUGIN_HTTP_MAX_BYTES)
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: the body is over %d bytes", function,
@@ -3736,6 +3844,510 @@ lattice_plugin_manager_http_request_internal(
 	soup_message_headers_replace(soup_message_get_request_headers(f->message), "Accept", "application/json");
 	fetch_start(self, plugin, url, f, r);
 	return g_strdup(r->id);
+}
+
+/* ── media pickers ───────────────────────────────────────────────────── */
+
+/* the picker's "closed": it leaves the open ones */
+static void
+on_picker_closed(
+	LatticeMediaPicker *picker,
+	gpointer            user_data
+){
+	LatticePluginManager *self = user_data;
+
+	g_hash_table_remove(self->pickers, lattice_media_picker_get_id(picker));
+}
+
+/* Closes @plugin_id's pickers (every one when NULL). */
+static void
+close_pickers(
+	LatticePluginManager *self,
+	const gchar          *plugin_id
+){
+	g_autoptr(GPtrArray) doomed = g_ptr_array_new_with_free_func(g_object_unref);
+	GHashTableIter iter;
+	gpointer value;
+	guint i;
+
+	if (self->pickers == NULL)
+		return;
+	g_hash_table_iter_init(&iter, self->pickers);
+	while (g_hash_table_iter_next(&iter, NULL, &value))
+		if (plugin_id == NULL || g_strcmp0(lattice_media_picker_get_plugin_id(value), plugin_id) == 0)
+			g_ptr_array_add(doomed, g_object_ref(value));
+	/* closing emits ::closed, which removes it from the table */
+	for (i = 0; i < doomed->len; i++)
+		lattice_media_picker_close(g_ptr_array_index(doomed, i));
+}
+
+/* @plugin's open picker @id, or NULL with @error set */
+static LatticeMediaPicker *
+find_picker(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *function,
+	GError               **error
+){
+	LatticeMediaPicker *picker = id != NULL ? g_hash_table_lookup(self->pickers, id) : NULL;
+
+	if (picker == NULL || g_strcmp0(lattice_media_picker_get_plugin_id(picker), lattice_plugin_get_id(plugin)) != 0)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED, "lattice.%s: not one of this plugin's open pickers",
+		            function);
+		return NULL;
+	}
+	return picker;
+}
+
+/* a group name: one clean line of 1 to 32 bytes */
+static gchar *
+picker_group_name(
+	const gchar  *group,
+	const gchar  *function,
+	GError      **error
+){
+	g_autofree gchar *clean = NULL;
+
+	if (group == NULL || !g_utf8_validate(group, -1, NULL) || strlen(group) > 256)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: a group is a name of text", function);
+		return NULL;
+	}
+	clean = g_strstrip(lattice_plugin_sanitize_text(group, 32));
+	if (*clean == '\0')
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: a group needs a name", function);
+		return NULL;
+	}
+	return g_steal_pointer(&clean);
+}
+
+/*
+ * lattice_plugin_manager_picker_open_internal:
+ *
+ * lattice.media_picker_open(title): only inside on_command, for the room
+ * the command was typed in.  The plugin's earlier picker closes (one per
+ * plugin).  The frontends hear of it once the call returned
+ * (::media-picker).  Returns the picker's id.
+ */
+gchar *
+lattice_plugin_manager_picker_open_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *title,
+	GError               **error
+){
+	g_autoptr(LatticeMediaPicker) picker = NULL;
+	g_autofree gchar *clean = NULL;
+	g_autofree gchar *id = NULL;
+	const gchar *room;
+	PendingEffect *effect;
+
+	room = lattice_plugin_get_call_room_internal(plugin);
+	if (lattice_plugin_get_call_hook(plugin) != LATTICE_PLUGIN_HOOK_COMMAND || room == NULL || *room == '\0')
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                    "lattice.media_picker_open is only available in on_command (a picker opens for the "
+		                    "user's command, in its room)");
+		return NULL;
+	}
+	if (title == NULL || !g_utf8_validate(title, -1, NULL) || strlen(title) > 1024)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.media_picker_open: a title of text");
+		return NULL;
+	}
+	clean = lattice_plugin_sanitize_text(title, 120);
+	close_pickers(self, lattice_plugin_get_id(plugin));
+	id = g_strdup_printf("pick-%u", ++self->next_picker);
+	picker = lattice_media_picker_new_internal(self, id, lattice_plugin_get_id(plugin), room, clean);
+	g_signal_connect_object(picker, "closed", G_CALLBACK(on_picker_closed), self, G_CONNECT_DEFAULT);
+	g_hash_table_replace(self->pickers, g_strdup(id), g_object_ref(picker));
+
+	effect = g_new0(PendingEffect, 1);
+	effect->kind = EFFECT_PICKER;
+	effect->plugin_id = g_strdup(lattice_plugin_get_id(plugin));
+	effect->object = G_OBJECT(g_steal_pointer(&picker));
+	g_ptr_array_add(self->pending, effect);
+	flush_effects(self);
+	return g_steal_pointer(&id);
+}
+
+/* lattice.media_picker_group(id, group): a tab shown at once, loading */
+gboolean
+lattice_plugin_manager_picker_group_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	GError               **error
+){
+	g_autofree gchar *name = NULL;
+	LatticeMediaPicker *picker;
+
+	picker = find_picker(self, plugin, id, "media_picker_group", error);
+	if (picker == NULL)
+		return FALSE;
+	name = picker_group_name(group, "media_picker_group", error);
+	if (name == NULL)
+		return FALSE;
+	return lattice_media_picker_open_group_internal(picker, name, error);
+}
+
+/*
+ * picker_url_ok:
+ *
+ * A picture's URL as a request's: https (http only to this computer), a
+ * host, no credentials, at most 2048 bytes, no {key} placeholder, and an
+ * origin in the plugin's network scope.
+ */
+static gboolean
+picker_url_ok(
+	LatticePlugin  *plugin,
+	const gchar    *url,
+	const gchar    *what,
+	GError        **error
+){
+	g_autoptr(GUri) uri = NULL;
+	g_autofree gchar *origin = NULL;
+
+	uri = (url != NULL && strlen(url) <= 2048 && g_utf8_validate(url, -1, NULL))
+	      ? g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL) : NULL;
+	origin = uri != NULL ? lattice_plugin_origin_from_url(url, FALSE) : NULL;
+	if (uri == NULL || origin == NULL || g_uri_get_host(uri) == NULL || *g_uri_get_host(uri) == '\0' ||
+	    g_uri_get_userinfo(uri) != NULL || strstr(url, "{key}") != NULL || strstr(url, "%7Bkey%7D") != NULL ||
+	    strstr(url, "%7bkey%7d") != NULL)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "lattice.media_picker_add: the %s is an https:// URL (http:// only to this computer) of at most "
+		            "2048 bytes, without credentials", what);
+		return FALSE;
+	}
+	if (!lattice_plugin_network_allows_internal(plugin, url))
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		            "plugin %s: lattice.media_picker_add: %s is not in the manifest's network: list",
+		            lattice_plugin_get_id(plugin), origin);
+		return FALSE;
+	}
+	return TRUE;
+}
+
+/*
+ * lattice_plugin_manager_picker_add_internal:
+ *
+ * lattice.media_picker_add(id, group, title, preview_url, url, width,
+ * height): both URLs checked like a request's (picker_url_ok()), the
+ * title and group cleaned to one line, the size 0 to 65535.
+ */
+gboolean
+lattice_plugin_manager_picker_add_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	const gchar           *title,
+	const gchar           *preview_url,
+	const gchar           *url,
+	gint64                 width,
+	gint64                 height,
+	GError               **error
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *clean = NULL;
+	LatticeMediaPicker *picker;
+
+	picker = find_picker(self, plugin, id, "media_picker_add", error);
+	if (picker == NULL)
+		return FALSE;
+	name = picker_group_name(group, "media_picker_add", error);
+	if (name == NULL)
+		return FALSE;
+	if (title == NULL || !g_utf8_validate(title, -1, NULL) || strlen(title) > 4096)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.media_picker_add: a title of text");
+		return FALSE;
+	}
+	if (width < 0 || height < 0 || width > LATTICE_MEDIA_MAX_DIMENSION || height > LATTICE_MEDIA_MAX_DIMENSION)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "lattice.media_picker_add: width and height are 0 (unknown) to %d", LATTICE_MEDIA_MAX_DIMENSION);
+		return FALSE;
+	}
+	if (!picker_url_ok(plugin, preview_url, "preview", error) || !picker_url_ok(plugin, url, "picture", error))
+		return FALSE;
+	clean = g_strstrip(lattice_plugin_sanitize_text(title, 200));
+	return lattice_media_picker_add_internal(picker, name, clean, preview_url, url, (guint)width, (guint)height,
+	                                         error);
+}
+
+/*
+ * lattice_plugin_manager_picker_done_internal:
+ *
+ * lattice.media_picker_done(id, group, status, next): the group is done;
+ * @status one clean line (at most 200 bytes), @next a token of at most
+ * LATTICE_MEDIA_PICKER_MAX_TOKEN printable bytes ("" no more).
+ */
+gboolean
+lattice_plugin_manager_picker_done_internal(
+	LatticePluginManager  *self,
+	LatticePlugin         *plugin,
+	const gchar           *id,
+	const gchar           *group,
+	const gchar           *status,
+	const gchar           *next,
+	GError               **error
+){
+	g_autofree gchar *name = NULL;
+	g_autofree gchar *clean = NULL;
+	LatticeMediaPicker *picker;
+	const gchar *p;
+
+	picker = find_picker(self, plugin, id, "media_picker_done", error);
+	if (picker == NULL)
+		return FALSE;
+	name = picker_group_name(group, "media_picker_done", error);
+	if (name == NULL)
+		return FALSE;
+	if (status == NULL || !g_utf8_validate(status, -1, NULL) || strlen(status) > 4096)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.media_picker_done: a status of text");
+		return FALSE;
+	}
+	if (next == NULL || strlen(next) > LATTICE_MEDIA_PICKER_MAX_TOKEN)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+		            "lattice.media_picker_done: the next token is at most %d bytes", LATTICE_MEDIA_PICKER_MAX_TOKEN);
+		return FALSE;
+	}
+	for (p = next; *p != '\0'; p++)
+		if ((guchar)*p < 0x21 || (guchar)*p > 0x7e)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID,
+			                    "lattice.media_picker_done: the next token is printable ASCII without spaces");
+			return FALSE;
+		}
+	clean = g_strstrip(lattice_plugin_sanitize_text(status, 200));
+	return lattice_media_picker_done_internal(picker, name, clean, next, error);
+}
+
+typedef struct
+{
+	LatticePluginManager *self;    /* ref */
+	LatticeMediaPicker   *picker;  /* ref */
+	gchar                *group;
+	gchar                *token;
+} PickerMore;
+
+static void
+picker_more_free(
+	PickerMore *m
+){
+	g_object_unref(m->self);
+	g_object_unref(m->picker);
+	g_free(m->group);
+	g_free(m->token);
+	g_free(m);
+}
+
+/* on_media_more(ev), from the main loop; again later while a plugin runs */
+static gboolean
+on_picker_more(
+	gpointer data
+){
+	PickerMore *m = data;
+	GVariantDict dict;
+
+	if (lattice_media_picker_get_closed(m->picker))
+		return G_SOURCE_REMOVE;
+	if (m->self->depth > 0)
+		return G_SOURCE_CONTINUE;
+	g_variant_dict_init(&dict, NULL);
+	g_variant_dict_insert(&dict, "name", "s", lattice_media_picker_get_id(m->picker));
+	g_variant_dict_insert(&dict, "args", "s", m->group);
+	g_variant_dict_insert(&dict, "body", "s", m->token != NULL ? m->token : "");
+	g_variant_dict_insert(&dict, "room_id", "s", lattice_media_picker_get_room_id(m->picker));
+	if (!deliver(m->self, lattice_media_picker_get_plugin_id(m->picker), LATTICE_PLUGIN_HOOK_MEDIA_MORE,
+	             g_variant_dict_end(&dict)))
+		/* refused or failed: the group is not left loading for ever */
+		(void)lattice_media_picker_done_internal(m->picker, m->group, "the plugin could not load more", NULL, NULL);
+	return G_SOURCE_REMOVE;
+}
+
+/* lattice_media_picker_load_more(): the plugin's on_media_more, soon */
+void
+lattice_plugin_manager_picker_more_internal(
+	LatticePluginManager *self,
+	LatticeMediaPicker   *picker,
+	const gchar          *group,
+	const gchar          *token
+){
+	PickerMore *m = g_new0(PickerMore, 1);
+
+	m->self = g_object_ref(self);
+	m->picker = g_object_ref(picker);
+	m->group = g_strdup(group);
+	m->token = g_strdup(token);
+	g_timeout_add_full(G_PRIORITY_DEFAULT, 10, on_picker_more, m, (GDestroyNotify)picker_more_free);
+}
+
+/* ── media fetches (pickers' pictures) ───────────────────────────────── */
+
+typedef struct
+{
+	SoupMessage  *message;
+	GInputStream *stream;
+	guint8       *buffer;
+	gsize         max;
+} MediaFetch;
+
+static void
+media_fetch_free(
+	gpointer data
+){
+	MediaFetch *f = data;
+
+	g_clear_object(&f->message);
+	g_clear_object(&f->stream);
+	g_free(f->buffer);
+	g_free(f);
+}
+
+static void
+on_media_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	MediaFetch *f = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	gsize n = 0;
+
+	if (!g_input_stream_read_all_finish(G_INPUT_STREAM(source), result, &n, &error))
+		g_task_return_error(task, g_steal_pointer(&error));
+	else if (n > f->max)
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the picture is over %" G_GSIZE_FORMAT
+		                        " bytes", f->max);
+	else
+		g_task_return_pointer(task, g_bytes_new_take(g_steal_pointer(&f->buffer), n), (GDestroyNotify)g_bytes_unref);
+	g_object_unref(task);
+}
+
+static void
+on_media_sent(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	GTask *task = user_data;
+	MediaFetch *f = g_task_get_task_data(task);
+	g_autoptr(GError) error = NULL;
+	goffset length;
+	guint status;
+
+	f->stream = soup_session_send_finish(SOUP_SESSION(source), result, &error);
+	if (f->stream == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	/* only a 200; a redirect is not followed (it could leave the approved sites) */
+	status = soup_message_get_status(f->message);
+	if (status != SOUP_STATUS_OK)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_FAILED, "the site answered %u", status);
+		g_object_unref(task);
+		return;
+	}
+	length = soup_message_headers_get_content_length(soup_message_get_response_headers(f->message));
+	if (length > 0 && (guint64)length > f->max)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the picture is over %" G_GSIZE_FORMAT
+		                        " bytes", f->max);
+		g_object_unref(task);
+		return;
+	}
+	/* one byte more than allowed tells a body that is too large */
+	f->buffer = g_malloc(f->max + 1);
+	g_input_stream_read_all_async(f->stream, f->buffer, f->max + 1, G_PRIORITY_DEFAULT,
+	                              g_task_get_cancellable(task), on_media_read, task);
+}
+
+/*
+ * lattice_plugin_manager_fetch_media_async_internal:
+ *
+ * A picker's picture (lattice-media-picker.c): fetched for @plugin_id,
+ * which must still be loaded and hold `media` and `network`, from a URL
+ * its network scope allows (https, http only to this computer, no
+ * credentials, no {key}), through the plugins' session (matrix.proxy,
+ * fail closed), redirects not followed, only a 200, at most @max_bytes
+ * (LATTICE_ERROR_TOO_LARGE past it, by Content-Length or by reading one
+ * byte more).  No credential is ever added: pictures are public.
+ */
+void
+lattice_plugin_manager_fetch_media_async_internal(
+	LatticePluginManager *self,
+	const gchar          *plugin_id,
+	const gchar          *url,
+	gsize                 max_bytes,
+	GCancellable         *cancellable,
+	GAsyncReadyCallback   callback,
+	gpointer              user_data
+){
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GUri) uri = NULL;
+	LatticePlugin *plugin;
+	SoupSession *session;
+	MediaFetch *f;
+	GTask *task;
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_plugin_manager_fetch_media_async_internal);
+	plugin = lattice_plugin_manager_lookup(self, plugin_id);
+	if (plugin == NULL || lattice_plugin_get_state(plugin) != LATTICE_PLUGIN_STATE_LOADED ||
+	    !lattice_plugin_has_capability(plugin, "media") || !lattice_plugin_has_capability(plugin, "network"))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                        "the plugin is gone, or no longer holds the media and network permissions");
+		g_object_unref(task);
+		return;
+	}
+	if (!picker_url_ok(plugin, url, "picture", &error))
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	session = plugin_session(self, &error);
+	if (session == NULL)
+	{
+		g_task_return_error(task, g_steal_pointer(&error));
+		g_object_unref(task);
+		return;
+	}
+	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+	f = g_new0(MediaFetch, 1);
+	f->max = max_bytes;
+	f->message = soup_message_new_from_uri("GET", uri);
+	soup_message_add_flags(f->message, SOUP_MESSAGE_NO_REDIRECT);
+	soup_message_headers_replace(soup_message_get_request_headers(f->message), "Accept",
+	                             "image/gif, image/webp, image/png, image/jpeg");
+	g_task_set_task_data(task, f, media_fetch_free);
+	soup_session_send_async(session, f->message, G_PRIORITY_DEFAULT, cancellable, on_media_sent, task);
+}
+
+/* Returns: (transfer full): the bytes, or NULL with @error set */
+GBytes *
+lattice_plugin_manager_fetch_media_finish_internal(
+	LatticePluginManager  *self,
+	GAsyncResult          *result,
+	GError               **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
 }
 
 /* ── files ───────────────────────────────────────────────────────────── */

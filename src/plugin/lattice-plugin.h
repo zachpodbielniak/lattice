@@ -134,6 +134,9 @@ lattice_plugin_setting_type_get_type(void) G_GNUC_CONST;
  *   calls lattice.widget_update() later
  * @LATTICE_PLUGIN_HOOK_WIDGET_ACTION: the user activated a plugin action
  *   in one of the plugin's widgets (needs `widgets`)
+ * @LATTICE_PLUGIN_HOOK_MEDIA_MORE: the user asked one of the plugin's
+ *   media pickers for more of a group (needs `media`); `ev.name` the
+ *   picker, `ev.args` the group, `ev.body` the group's next-page token
  *   (needs the `files` capability)
  *
  * The typed hooks a plugin can declare in its manifest.  Each is a
@@ -150,11 +153,12 @@ typedef enum
 	LATTICE_PLUGIN_HOOK_HTTP_RESPONSE,
 	LATTICE_PLUGIN_HOOK_FILE_RESULT,
 	LATTICE_PLUGIN_HOOK_WIDGET,
-	LATTICE_PLUGIN_HOOK_WIDGET_ACTION
+	LATTICE_PLUGIN_HOOK_WIDGET_ACTION,
+	LATTICE_PLUGIN_HOOK_MEDIA_MORE
 } LatticePluginHook;
 
 /* the last hook, for loops over all of them */
-#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_WIDGET_ACTION
+#define LATTICE_PLUGIN_HOOK_LAST LATTICE_PLUGIN_HOOK_MEDIA_MORE
 
 GType
 lattice_plugin_hook_get_type(void) G_GNUC_CONST;
