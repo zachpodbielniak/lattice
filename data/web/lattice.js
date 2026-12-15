@@ -77,6 +77,20 @@
 		source.addEventListener("ai", function () {
 			refresh("ai");
 		});
+		/* a plugin's media picker (/gif-search) opened or moved on: the
+		 * chat pane shows it (only from the server, same origin) */
+		source.addEventListener("picker", function () {
+			var chat = document.getElementById("chat");
+			if (chat && window.htmx) {
+				var picker = document.getElementById("picker");
+				var group = picker ? picker.querySelector(".picker-tab.selected") : null;
+				var url = "/picker";
+				if (group) {
+					url += "?group=" + encodeURIComponent(group.textContent);
+				}
+				window.htmx.ajax("GET", url, {target: "#chat", swap: "outerHTML"});
+			}
+		});
 		/* a piece of the answer being written: text, appended as text */
 		source.addEventListener("ai-delta", function (event) {
 			var pane = document.getElementById("ai");

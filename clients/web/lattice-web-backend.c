@@ -155,6 +155,8 @@ push_now(
 		broadcast(self, "query", "1");
 	if (self->ai_dirty)
 		broadcast(self, "ai", "1");
+	if (self->picker_dirty)
+		broadcast(self, "picker", "1");
 	g_hash_table_iter_init(&iter, self->dirty);
 	while (g_hash_table_iter_next(&iter, &key, NULL))
 		broadcast(self, "timeline", key);
@@ -165,6 +167,7 @@ push_now(
 	self->widgets_dirty = FALSE;
 	self->query_dirty = FALSE;
 	self->ai_dirty = FALSE;
+	self->picker_dirty = FALSE;
 	return G_SOURCE_REMOVE;
 }
 
@@ -1219,6 +1222,7 @@ web_shutdown(
 	g_clear_object(&self->server);
 	for (l = self->app_handlers; l != NULL && self->app != NULL; l = l->next)
 		g_signal_handler_disconnect(self->app, (gulong)GPOINTER_TO_SIZE(l->data));
+	lattice_web_picker_stop(self);
 	g_clear_pointer(&self->app_handlers, g_slist_free);
 	if (self->security != NULL)
 		g_signal_handlers_disconnect_by_data(self->security, self);
@@ -1335,11 +1339,16 @@ web_run(
 		g_signal_connect(app, "notify::sync-status", G_CALLBACK(on_app_notify), self)));
 	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
 		g_signal_connect(app, "notify::active-account", G_CALLBACK(on_active_account), self)));
+	self->app_handlers = g_slist_prepend(self->app_handlers, GSIZE_TO_POINTER(
+		g_signal_connect_swapped(app, "plugin-media-picker", G_CALLBACK(lattice_web_picker_show), self)));
 	follow_security(self);
 	/* tests and captures of the demo only: Alice asks to verify us */
 	if (self->security != NULL && lattice_app_get_demo(self->app) &&
 	    g_strcmp0(g_getenv("LATTICE_WEB_VERIFY_REQUEST"), "1") == 0)
 		lattice_security_center_demo_request(self->security, "@alice:lattice.demo", "ALICEPHONE");
+	/* tests and captures of the demo only: the demo's media picker, open */
+	if (lattice_app_get_demo(self->app) && g_strcmp0(g_getenv("LATTICE_WEB_DEMO_PICKER"), "1") == 0)
+		lattice_app_open_demo_media_picker(self->app, LATTICE_DEMO_ROOM_ID);
 	lattice_web_accounts_start(self);
 	self->idle_id = g_timeout_add_seconds(5, check_idle, self);
 

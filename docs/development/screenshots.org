@@ -16,6 +16,7 @@ This rebuilds =lattice= if needed and writes:
 | =docs/screenshots/gtk-welcome.png= | the main window with the default config (theme =system=), no account |
 | =docs/screenshots/gtk-preferences-mocha.png= | the preferences dialog over the main window with =ui.theme: catppuccin-mocha= |
 | =docs/screenshots/gtk-chat-demo.png= | the offline demo (=--demo=), the showcase room open, =catppuccin-mocha=, 1280x800 |
+| =docs/screenshots/gtk-gif-picker.png= | the demo's media picker (=LATTICE_SCREENSHOT_GIF_PICKER=1=: generated GIFs, no network), 1100x760 ([[file:../plugins/gif-search.org][gif-search]]) |
 | =docs/screenshots/gtk-gif-click.png= | the demo, Alice Chen's chat, =ui.gif_autoplay: click=: the animated GIF with its play badge, 1000x600 ([[file:../media/animated-images.org][animated images]]) |
 | =docs/screenshots/gtk-chat-demo-latte.png= | the same with =catppuccin-latte= |
 | =docs/screenshots/gtk-chat-compact.png= | the same with =ui.compact: true= (theme =system=) |

@@ -193,6 +193,8 @@ start_server(
 	g_subprocess_launcher_set_child_setup(launcher, die_with_parent, NULL, NULL);
 	/* the demo's Alice asks to verify us at start (/web/security) */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_VERIFY_REQUEST", "1", TRUE);
+	/* the demo's media picker is open from the start (/web/picker) */
+	g_subprocess_launcher_setenv(launcher, "LATTICE_WEB_DEMO_PICKER", "1", TRUE);
 	/* the AI pane's answers come from the echo backend, never a model */
 	g_subprocess_launcher_setenv(launcher, "LATTICE_AI_SMOKE_ECHO", "1", TRUE);
 	/* slow enough (6 pieces, 1.2 s) that /web/ai-stop can press Stop mid-answer */
@@ -2245,6 +2247,77 @@ test_query_history_cancel(void)
 }
 
 /*
+ * A plugin's media picker (the demo's, open from the start): the pane
+ * needs the session; its previews come same-origin through the library,
+ * as checked images with the usual headers; ids and positions it does
+ * not have are 404s; sending needs the CSRF token and lands the GIF in
+ * the room.
+ */
+static void
+test_picker(void)
+{
+	g_autoptr(Reply) gated = NULL;
+	g_autoptr(Reply) pane = NULL;
+	g_autoptr(Reply) preview = NULL;
+	g_autoptr(Reply) forged = NULL;
+	g_autoptr(Reply) sent = NULL;
+	g_autoptr(Reply) timeline = NULL;
+	static const gchar *const missing[] = {
+		"/picker/preview?id=pick-nope&group=GifSnap&i=0",
+		"/picker/preview?id=pick-demo&group=GifSnap&i=999",
+		"/picker/preview?id=pick-demo&group=Nope&i=0",
+		"/picker/preview?id=pick-demo&group=GifSnap&i=-1",
+		"/picker/preview?id=pick-demo&group=GifSnap",
+	};
+	guint i;
+
+	REQUIRE_SERVER();
+	gated = request("GET", "/picker", NULL, FALSE, NULL);
+	g_assert_cmpuint(gated->status, !=, 200);
+	ensure_session();
+
+	pane = request("GET", "/picker", NULL, TRUE, NULL);
+	g_assert_cmpuint(pane->status, ==, 200);
+	g_assert_nonnull(strstr(pane->body, "picker-grid"));
+	g_assert_nonnull(strstr(pane->body, "Lattice drift"));
+	g_assert_nonnull(strstr(pane->body, "src=\"/picker/preview?id=pick-demo&amp;group=GifSnap&amp;i=0\""));
+	g_assert_null(strstr(pane->body, "http://"));
+	g_assert_null(strstr(pane->body, "https://"));
+
+	{
+		preview = request("GET", "/picker/preview?id=pick-demo&group=GifSnap&i=0", NULL, TRUE, NULL);
+		g_assert_cmpuint(preview->status, ==, 200);
+		g_assert_cmpstr(soup_message_headers_get_content_type(preview->headers, NULL), ==, "image/gif");
+		g_assert_true(g_str_has_prefix(preview->body, "GIF89a"));
+		g_assert_cmpstr(soup_message_headers_get_one(preview->headers, "Content-Disposition"), ==, "inline");
+		g_assert_cmpstr(soup_message_headers_get_one(preview->headers, "X-Content-Type-Options"), ==, "nosniff");
+		g_assert_cmpstr(soup_message_headers_get_one(preview->headers, "Cache-Control"), ==, "no-store");
+	}
+	for (i = 0; i < G_N_ELEMENTS(missing); i++)
+	{
+		g_autoptr(Reply) r = request("GET", missing[i], NULL, TRUE, NULL);
+
+		g_assert_cmpuint(r->status, ==, 404);
+	}
+
+	/* without the CSRF token: refused */
+	forged = request("POST", "/picker/choose", "id=pick-demo&group=GifSnap&i=0", TRUE, NULL);
+	g_assert_cmpuint(forged->status, ==, 403);
+
+	sent = post_csrf("/picker/choose", "id=pick-demo&group=GifSnap&i=0");
+	g_assert_cmpuint(sent->status, ==, 200);
+	timeline = request("GET", "/timeline?room=%21lattice-dev%3Alattice.demo", NULL, TRUE, NULL);
+	g_assert_nonnull(strstr(timeline->body, "lattice-drift.gif"));
+
+	/* closed once sent */
+	{
+		g_autoptr(Reply) after = request("GET", "/picker/preview?id=pick-demo&group=GifSnap&i=0", NULL, TRUE, NULL);
+
+		g_assert_cmpuint(after->status, ==, 404);
+	}
+}
+
+/*
  * ui.gif_autoplay other than always, ui.animations off, or a GIF over
  * media.auto_download_max_mb: the page shows the still thumbnail (the
  * browser has no hover or click mode of ours) and links the original.
@@ -2316,6 +2389,7 @@ main(
 	g_test_add_func("/web/message-actions", test_message_actions);
 	g_test_add_func("/web/upload", test_upload);
 	g_test_add_func("/web/polls-and-export", test_polls_and_export);
+	g_test_add_func("/web/picker", test_picker);
 	g_test_add_func("/web/logout", test_logout);
 	g_test_add_func("/web/gif-autoplay-modes", test_gif_autoplay_modes);
 	status = g_test_run();

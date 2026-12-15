@@ -33,6 +33,8 @@
  *                           downloads and playback
  *   lattice-gtk-animation.c animated images: a GdkPaintable over the
  *                           library's frames, played only while on screen
+ *   lattice-gtk-media-picker.c  a plugin's media picker (/gif-search): a
+ *                           dialog, a tab per group, a grid of previews
  *   lattice-gtk-export.c    "Export chat…" (org, JSON, HTML) and its
  *                           plaintext question
  *   lattice-gtk-scan.c      scanning a verification QR code: an image
@@ -1307,6 +1309,13 @@ lattice_gtk_animation_watch(
 gboolean
 lattice_gtk_animation_watch_stop(
 	GtkWidget *picture
+);
+
+/* lattice-gtk-media-picker.c */
+AdwDialog *
+lattice_gtk_media_picker_present(
+	LatticeGtkBackend  *self,
+	LatticeMediaPicker *picker
 );
 
 /* lattice-gtk-media.c */

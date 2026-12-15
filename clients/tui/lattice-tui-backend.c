@@ -1481,6 +1481,17 @@ on_plugin_show(
 	lattice_tui_reader_open(user_data, title, text);
 }
 
+/* a plugin's media picker (/gif-search): the picker overlay */
+static void
+on_plugin_media_picker(
+	LatticeApp         *app,
+	LatticeMediaPicker *picker,
+	gpointer            user_data
+){
+	(void)app;
+	lattice_tui_media_picker_open(user_data, picker);
+}
+
 static void
 on_theme_notify(
 	GObject    *object,
@@ -1590,6 +1601,7 @@ tui_run(
 	guint term_id;
 	gulong theme_id;
 	gulong show_id;
+	gulong picker_id;
 	GLogFunc log_handler;
 	gint saved_stderr;
 
@@ -1662,6 +1674,7 @@ tui_run(
 	apply_theme(self);
 	theme_id = g_signal_connect(app, "notify::theme", G_CALLBACK(on_theme_notify), self);
 	show_id = g_signal_connect(app, "plugin-show", G_CALLBACK(on_plugin_show), self);
+	picker_id = g_signal_connect(app, "plugin-media-picker", G_CALLBACK(on_plugin_media_picker), self);
 
 	/* the start page: the dashboard, or the first room (not an invitation) */
 	apply_start_page(self);
@@ -1674,6 +1687,9 @@ tui_run(
 	lattice_tui_call_start(self);
 	lattice_tui_call_screenshot(self);
 	lattice_tui_verify_demo_hook(self);
+	/* the demo's media picker, for make tui-smoke and the screenshots */
+	if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_GIF_PICKER"), "1") == 0)
+		lattice_app_open_demo_media_picker(app, self->room_id != NULL ? self->room_id : LATTICE_DEMO_ROOM_ID);
 
 	self->loop = g_main_loop_new(NULL, FALSE);
 	self->stdin_id = g_unix_fd_add(STDIN_FILENO, G_IO_IN, on_stdin, self);
@@ -1711,6 +1727,13 @@ tui_run(
 
 	g_signal_handler_disconnect(app, theme_id);
 	g_signal_handler_disconnect(app, show_id);
+	g_signal_handler_disconnect(app, picker_id);
+	if (self->media_picker != NULL)
+	{
+		g_signal_handlers_disconnect_by_data(self->media_picker, self);
+		lattice_media_picker_close(self->media_picker);
+		g_clear_object(&self->media_picker);
+	}
 	g_signal_handler_disconnect(self->rooms, self->rooms_changed_id);
 	g_signal_handlers_disconnect_by_func(lattice_app_get_plugins(app), lattice_tui_queue_redraw, self);
 	g_signal_handlers_disconnect_by_func(lattice_app_get_stickers(app), lattice_tui_queue_redraw, self);

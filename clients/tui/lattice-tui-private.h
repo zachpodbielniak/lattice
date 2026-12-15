@@ -111,7 +111,8 @@ typedef enum
 	TUI_OVERLAY_ROOM_SIDEBAR,      /* the room info column, boxed on a narrow terminal (lattice-tui-dashboard.c) */
 	TUI_OVERLAY_WIDGET,            /* one widget: its rows, settings, or adding one (lattice-tui-dashboard.c) */
 	TUI_OVERLAY_AI,                /* an AI answer as it streams in (lattice-tui-ai.c) */
-	TUI_OVERLAY_PICK               /* a list to choose a setting's value from (lattice-tui-ai.c) */
+	TUI_OVERLAY_PICK,              /* a list to choose a setting's value from (lattice-tui-ai.c) */
+	TUI_OVERLAY_MEDIA_PICKER       /* a plugin's media picker, /gif-search (lattice-tui-media-picker.c) */
 } TuiOverlay;
 
 /* What the widget overlay shows (lattice-tui-dashboard.c). */
@@ -264,6 +265,8 @@ struct _LatticeTuiBackend
 	/* overlays */
 	TuiOverlay              overlay;
 	gint                    ov_sel;        /* selected row */
+	LatticeMediaPicker     *media_picker;  /* the one shown (ref), or NULL (lattice-tui-media-picker.c) */
+	guint                   picker_tab;    /* its group shown */
 	gint                    ov_top;        /* first row shown */
 	GString                *ov_edit;       /* inline editor / search text */
 	gboolean                ov_editing;    /* the editor has the keys */
@@ -699,6 +702,24 @@ lattice_tui_query_free(
 );
 
 /* lattice-tui-stickers.c: the sticker picker */
+void
+lattice_tui_media_picker_open(
+	LatticeTuiBackend  *self,
+	LatticeMediaPicker *picker
+);
+
+void
+lattice_tui_media_picker_draw(
+	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_media_picker_key(
+	LatticeTuiBackend *self,
+	wint_t             ch,
+	gboolean           function_key
+);
+
 void
 lattice_tui_stickers_draw(
 	LatticeTuiBackend *self

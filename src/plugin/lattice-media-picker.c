@@ -1188,7 +1188,7 @@ lattice_media_picker_new_demo_internal(
 	for (i = 0; i < G_N_ELEMENTS(titles); i++)
 		(void)lattice_media_picker_add_internal(self, i < 7 ? "GifSnap" : "GifJif", titles[i], "demo:preview",
 		                                        "demo:picture", 240, 150, NULL);
-	(void)lattice_media_picker_done_internal(self, "GifSnap", NULL, "2", NULL);
+	(void)lattice_media_picker_done_internal(self, "GifSnap", NULL, NULL, NULL);
 	(void)lattice_media_picker_done_internal(self, "GifJif", NULL, NULL, NULL);
 	return self;
 }

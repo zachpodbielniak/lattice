@@ -2159,5 +2159,6 @@ lattice_web_routes_register(
 	lattice_web_widgets_register(self, router);
 	lattice_web_query_register(self, router);
 	lattice_web_ai_register(self, router);
+	lattice_web_picker_register(self, router);
 	lattice_web_actions_register(self, router);
 }
