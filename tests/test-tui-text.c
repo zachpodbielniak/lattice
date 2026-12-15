@@ -79,6 +79,21 @@ test_wrap_quote(void)
 	g_assert_cmpstr(spaces, ==, "  aaa|bbb ccc");
 }
 
+/* the media marker's word: "GIF" for a GIF (first frame only here) */
+static void
+test_media_word(void)
+{
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_IMAGE, "image/gif"), ==, "GIF");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_IMAGE, "IMAGE/GIF"), ==, "GIF");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_IMAGE, "image/png"), ==, "image");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_IMAGE, NULL), ==, "image");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_IMAGE, "image/gif; evil"), ==, "image");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_VIDEO, "image/gif"), ==, "video");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_FILE, "image/gif"), ==, "file");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_AUDIO, NULL), ==, "audio");
+	g_assert_cmpstr(lattice_tui_media_word(LATTICE_TIMELINE_ITEM_KIND_STICKER, "image/gif"), ==, "sticker");
+}
+
 int
 main(
 	int    argc,
@@ -88,5 +103,6 @@ main(
 	setlocale(LC_ALL, "C.UTF-8");
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/tui/wrap-quote", test_wrap_quote);
+	g_test_add_func("/tui/media-word", test_media_word);
 	return g_test_run();
 }

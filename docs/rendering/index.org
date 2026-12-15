@@ -272,3 +272,7 @@ MSC2448 puts a BlurHash in =info["xyz.amorgan.blurhash"]=; lattice decodes it fo
 * Link previews
 
 =security.url_previews= is off by default and security-flagged (frontends ask before turning it on): previews reveal the links a user receives to their homeserver. When on, the bridge asks matrix-glib (=MatrixUrlPreview=, =GET /_matrix/client/v1/media/preview_url=) about the first link of each text, notice or emote in an *unencrypted* room (=lattice_url_preview_find_link()=: the first http(s) URL, never a matrix.to permalink or a link inside inline code), once per link per session (answers and failures are cached, at most 256), and hangs the result on the row (=lattice_timeline_model_set_url_preview()=). In an encrypted room nothing is asked, and matrix-glib would refuse anyway. =LatticeUrlPreview= cleans every string to one bounded line and keeps the image only as =mxc://=, which frontends fetch through the authenticated media path at thumbnail size. Tests: =tests/test-bridge.c= (=/bridge/url-preview=: off asks nothing, on asks once, cleans, never in an encrypted room or for a permalink) and =tests/test-model-timeline.c= (=/timeline/url-preview-values=).
+
+* Animated images
+
+An image message is drawn from the media path, not from this page's rendering: its BlurHash first, then the decoded image. GIF and APNG images (and any image in the GTK viewer) are decoded frame by frame and play as =ui.gif_autoplay= says; see [[file:../media/animated-images.org][animated images]].

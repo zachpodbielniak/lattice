@@ -576,6 +576,11 @@ lattice_web_valid_id(
 	const gchar *value
 );
 
+guint64
+lattice_web_animate_max(
+	LatticeConfig *config
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_WEB_PRIVATE_H */

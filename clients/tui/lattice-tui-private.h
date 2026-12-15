@@ -964,6 +964,12 @@ lattice_tui_text_width(
 	const gchar *text
 );
 
+const gchar *
+lattice_tui_media_word(
+	LatticeTimelineItemKind  kind,
+	const gchar             *mimetype
+);
+
 gint
 lattice_tui_line_width(
 	TuiLine *line

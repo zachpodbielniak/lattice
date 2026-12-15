@@ -97,6 +97,30 @@ media_url(
 	return g_strdup_printf("/media?room=%s&event=%s%s", room, event, thumb ? "&thumb=1" : "");
 }
 
+/**
+ * lattice_web_animate_max:
+ * @config: the configuration
+ *
+ * The largest animated image (GIF, WebP, APNG) the page shows as its
+ * original, which the browser plays: `media.auto_download_max_mb` when
+ * the effective ui.gif_autoplay is `always`, else 0 (every image is a
+ * still thumbnail; the link still opens the original).  A browser has no
+ * hover or click mode of ours, so those keep it still.
+ *
+ * Returns: a size in bytes, or 0
+ */
+guint64
+lattice_web_animate_max(
+	LatticeConfig *config
+){
+	gint64 mb;
+
+	if (lattice_media_gif_autoplay_effective(config, TRUE) != LATTICE_GIF_AUTOPLAY_ALWAYS)
+		return 0;
+	mb = lattice_config_get_int(config, "media.auto_download_max_mb");
+	return mb > 0 ? (guint64)mb * 1024 * 1024 : 0;
+}
+
 /* "/thread?room=...&root=...": a thread in the chat pane. */
 static gchar *
 thread_url(
@@ -783,7 +807,8 @@ poll_card(
 static HtmxDiv *
 message_body(
 	const gchar         *room_id,
-	LatticeTimelineItem *item
+	LatticeTimelineItem *item,
+	guint64              animate_max
 ){
 	HtmxDiv *body;
 	LatticeTimelineItemKind kind;
@@ -843,7 +868,14 @@ message_body(
 		 * everything else downloads (the route never renders it inline) */
 		if (kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE || kind == LATTICE_TIMELINE_ITEM_KIND_STICKER)
 		{
-			g_autofree gchar *thumb = media_url(room_id, event_id, TRUE);
+			/* ui.gif_autoplay always: an animated type under the
+			 * auto-download cap shows the original, which the browser
+			 * plays (a server thumbnail is a still); else the thumbnail */
+			gboolean animate = kind == LATTICE_TIMELINE_ITEM_KIND_IMAGE && animate_max > 0 &&
+			                   lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(item)) &&
+			                   lattice_timeline_item_get_media_size(item) > 0 &&
+			                   lattice_timeline_item_get_media_size(item) <= animate_max;
+			g_autofree gchar *thumb = media_url(room_id, event_id, !animate);
 			HtmxImg *img = htmx_img_new_with_src(thumb, name != NULL ? name : what);
 			guint w = lattice_timeline_item_get_media_width(item);
 			guint h = lattice_timeline_item_get_media_height(item);
@@ -1028,7 +1060,8 @@ timeline_row(
 	LatticeTimelineItem   *item,
 	LatticeChatController *controller,
 	const gchar           *room_id,
-	LatticeTimeFormat      time_format
+	LatticeTimeFormat      time_format,
+	guint64                animate_max
 ){
 	HtmxLi *row;
 	LatticeTimelineItemKind kind;
@@ -1089,7 +1122,7 @@ timeline_row(
 
 		adopt(row, dress(htmx_blockquote_new(), "reply-quote", preview != NULL ? preview : "an earlier message"));
 	}
-	adopt(row, message_body(room_id, item));
+	adopt(row, message_body(room_id, item, animate_max));
 	adopt(row, message_meta(item));
 	/* a thread started here: its summary, which opens it */
 	{
@@ -1126,6 +1159,7 @@ lattice_web_render_timeline(
 	LatticeTimelineModel *timeline;
 	LatticeChatController *controller;
 	LatticeTimeFormat time_format;
+	guint64 animate_max;
 	g_autofree gchar *format = NULL;
 	g_autofree gchar *refresh = NULL;
 	guint n;
@@ -1159,6 +1193,7 @@ lattice_web_render_timeline(
 	                              : lattice_app_get_chat_controller(self->app, room_id);
 	format = lattice_config_get_string(lattice_app_get_config(self->app), "ui.time_format");
 	time_format = lattice_time_format_from_string(format);
+	animate_max = lattice_web_animate_max(lattice_app_get_config(self->app));
 	if (thread != NULL)
 		lattice_web_watch_thread(self, room_id, thread);
 	else
@@ -1187,7 +1222,7 @@ lattice_web_render_timeline(
 	{
 		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(timeline), i);
 
-		adopt(list, timeline_row(item, controller, room_id, time_format));
+		adopt(list, timeline_row(item, controller, room_id, time_format, animate_max));
 	}
 	adopt(pane, list);
 	return finish(pane);

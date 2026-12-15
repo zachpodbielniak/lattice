@@ -14,6 +14,13 @@
  *
  *   thumbnails  replace the BlurHash placeholder in place; images bigger
  *               than media.auto_download_max_mb wait for a click
+ *   animations  GIF, WebP and APNG in the timeline: the original (server
+ *               thumbnails are still images) decoded frame by frame by
+ *               lattice_media_decode_animation_async() at the size drawn,
+ *               played by a LatticeGtkAnimation as ui.gif_autoplay says;
+ *               an image that cannot be animated falls back to its first
+ *               frame.  Cached apart from the textures, up to
+ *               ANIMATION_CACHE_BYTES of decoded frames
  *   avatars     AdwAvatar custom images, 64 px
  *   viewer      a dialog with the image at up to 1600 px (SCALE_DOWN)
  *   download    a save dialog, then the original bytes to the file
@@ -27,6 +34,10 @@
 
 /* Cache entries kept before the cache is emptied (textures are small). */
 #define MEDIA_CACHE_MAX (256)
+
+/* Decoded animation frames kept before that cache is emptied (256 MiB):
+ * an animation may hold LATTICE_ANIMATION_MAX_BYTES on its own. */
+#define ANIMATION_CACHE_BYTES (G_GUINT64_CONSTANT(256) * 1024 * 1024)
 
 typedef struct
 {
@@ -182,6 +193,243 @@ load_into(
 	lattice_app_download_media_async(self->app, mxc, w, h, NULL, on_downloaded, load);
 }
 
+/* ── animated images ─────────────────────────────────────────────────── */
+
+/**
+ * lattice_gtk_media_gif_autoplay:
+ * @self: the backend
+ *
+ * Returns: how the timeline plays animated images now: ui.gif_autoplay
+ *   as lattice_media_gif_autoplay_effective() reads it, with the desktop's
+ *   `gtk-enable-animations`
+ */
+LatticeGifAutoplay
+lattice_gtk_media_gif_autoplay(
+	LatticeGtkBackend *self
+){
+	gboolean desktop;
+
+	desktop = TRUE;
+	g_object_get(gtk_settings_get_default(), "gtk-enable-animations", &desktop, NULL);
+	return lattice_media_gif_autoplay_effective(lattice_app_get_config(self->app), desktop);
+}
+
+static GHashTable *
+animation_cache(
+	LatticeGtkBackend *self
+){
+	if (self->animations == NULL)
+		self->animations = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_object_unref);
+	return self->animations;
+}
+
+/* An animation on its way into a picture (or the still fallback). */
+typedef struct
+{
+	LatticeGtkBackend  *backend;
+	GWeakRef            target;       /* GtkPicture */
+	GWeakRef            badge_parent; /* GtkOverlay for click mode, or empty */
+	gchar              *key;          /* "mxc@anim@WxH" */
+	gchar              *what;
+	guint               w;
+	guint               h;
+	LatticeGifAutoplay  mode;
+	GBytes             *bytes;        /* kept for the still fallback */
+} AnimLoad;
+
+static void
+anim_load_free(
+	AnimLoad *load
+){
+	g_weak_ref_clear(&load->target);
+	g_weak_ref_clear(&load->badge_parent);
+	g_free(load->key);
+	g_free(load->what);
+	g_clear_pointer(&load->bytes, g_bytes_unref);
+	g_free(load);
+}
+
+/* Shows @anim in @target if it still asks for @key, and starts its watch. */
+static void
+apply_animation(
+	GObject             *target,
+	const gchar         *key,
+	LatticeGtkAnimation *anim,
+	LatticeGifAutoplay   mode,
+	GtkWidget           *badge_parent,
+	const gchar         *what
+){
+	if (g_strcmp0(g_object_get_data(target, "lattice-media-key"), key) != 0 || !GTK_IS_PICTURE(target))
+		return;
+	gtk_picture_set_paintable(GTK_PICTURE(target), GDK_PAINTABLE(anim));
+	lattice_gtk_animation_watch(GTK_WIDGET(target), anim, mode, badge_parent, what);
+}
+
+/* the first frame, when the frames could not be had */
+static void
+on_still_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AnimLoad *load = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(GdkTexture) texture = NULL;
+	g_autoptr(GObject) target = NULL;
+
+	(void)source;
+	texture = texture_from_result(result, &error);
+	target = g_weak_ref_get(&load->target);
+	if (texture != NULL)
+	{
+		if (g_hash_table_size(cache(load->backend)) >= MEDIA_CACHE_MAX)
+			g_hash_table_remove_all(cache(load->backend));
+		g_hash_table_replace(cache(load->backend), g_strdup(load->key), g_object_ref(texture));
+		if (target != NULL)
+			apply(target, load->key, texture);
+	}
+	else if (error != NULL)
+		g_debug("media animation (still): %s", error->message);
+	anim_load_free(load);
+}
+
+static void
+on_animation_decoded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AnimLoad *load = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAnimation) frames = NULL;
+	g_autoptr(LatticeGtkAnimation) anim = NULL;
+	g_autoptr(GObject) target = NULL;
+	g_autoptr(GtkWidget) badge_parent = NULL;
+	guint64 bytes;
+
+	(void)source;
+	frames = lattice_media_decode_animation_finish(result, &error);
+	if (frames == NULL)
+	{
+		GBytes *data;
+
+		/* too many frames, no glycin, a format only gdk-pixbuf reads:
+		 * the first frame, as before */
+		g_debug("media animation: %s; showing the first frame", error != NULL ? error->message : "?");
+		data = g_steal_pointer(&load->bytes);
+		lattice_media_decode_image_async(data, load->w, load->h, NULL, on_still_decoded, load);
+		g_bytes_unref(data);
+		return;
+	}
+
+	/* the cache holds a byte budget, emptied (not trimmed) when full */
+	anim = lattice_gtk_animation_new(frames);
+	bytes = (guint64)lattice_animation_get_width(frames) * lattice_animation_get_height(frames) * 4 *
+	        lattice_animation_get_n_frames(frames);
+	if (load->backend->animation_bytes + bytes > ANIMATION_CACHE_BYTES)
+	{
+		g_hash_table_remove_all(animation_cache(load->backend));
+		load->backend->animation_bytes = 0;
+	}
+	g_hash_table_replace(animation_cache(load->backend), g_strdup(load->key), g_object_ref(anim));
+	load->backend->animation_bytes += bytes;
+
+	target = g_weak_ref_get(&load->target);
+	badge_parent = g_weak_ref_get(&load->badge_parent);
+	if (target != NULL)
+		apply_animation(target, load->key, anim, load->mode, badge_parent, load->what);
+	anim_load_free(load);
+}
+
+/* the original's bytes are in: frames decoded on a worker thread */
+static void
+on_animation_downloaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	AnimLoad *load = user_data;
+	g_autoptr(GError) error = NULL;
+
+	load->bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	if (load->bytes == NULL)
+	{
+		if (error != NULL)
+			g_debug("media animation: %s", error->message);
+		anim_load_free(load);
+		return;
+	}
+	lattice_media_decode_animation_async(load->bytes, load->w, load->h, NULL, on_animation_decoded, load);
+}
+
+/**
+ * lattice_gtk_media_load_animated:
+ * @self: the backend
+ * @picture: a GtkPicture showing a placeholder
+ * @mxc: the media (an image whose type may be animated)
+ * @w: the width it is drawn at
+ * @h: the height it is drawn at
+ * @mode: how it plays (lattice_gtk_media_gif_autoplay(); the viewer
+ *   passes LATTICE_GIF_AUTOPLAY_ALWAYS)
+ * @badge_parent: (nullable): the GtkOverlay the `click` badge goes on
+ * @what: (nullable): its accessible name ("Animated image" when %NULL)
+ *
+ * The original (a server's thumbnail of a GIF is a still image), decoded
+ * frame by frame at @w x @h times the display's scale and played as
+ * @mode says; one that cannot be animated shows its first frame.  The
+ * caller has already checked media.auto_download_max_mb.
+ */
+void
+lattice_gtk_media_load_animated(
+	LatticeGtkBackend  *self,
+	GtkWidget          *picture,
+	const gchar        *mxc,
+	guint               w,
+	guint               h,
+	LatticeGifAutoplay  mode,
+	GtkWidget          *badge_parent,
+	const gchar        *what
+){
+	g_autofree gchar *key = NULL;
+	LatticeGtkAnimation *cached;
+	GdkTexture *still;
+	AnimLoad *load;
+	gint scale;
+
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://") || self->app == NULL)
+		return;
+	scale = MAX(1, gtk_widget_get_scale_factor(picture));
+	w = MAX(1u, w) * (guint)scale;
+	h = MAX(1u, h) * (guint)scale;
+	key = g_strdup_printf("%s@anim@%ux%u", mxc, w, h);
+	g_object_set_data_full(G_OBJECT(picture), "lattice-media-key", g_strdup(key), g_free);
+
+	/* decoded before: an animation, or the still that stood in for one */
+	cached = self->animations != NULL ? g_hash_table_lookup(self->animations, key) : NULL;
+	if (cached != NULL)
+	{
+		apply_animation(G_OBJECT(picture), key, cached, mode, badge_parent, what);
+		return;
+	}
+	still = g_hash_table_lookup(cache(self), key);
+	if (still != NULL)
+	{
+		apply(G_OBJECT(picture), key, still);
+		return;
+	}
+
+	load = g_new0(AnimLoad, 1);
+	load->backend = self;
+	g_weak_ref_init(&load->target, picture);
+	g_weak_ref_init(&load->badge_parent, badge_parent);
+	load->key = g_steal_pointer(&key);
+	load->what = g_strdup(what);
+	load->w = w;
+	load->h = h;
+	load->mode = mode;
+	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_animation_downloaded, load);
+}
+
 /**
  * lattice_gtk_media_load_picture:
  * @self: the backend
@@ -323,9 +571,20 @@ lattice_gtk_media_auto_ok(
 typedef struct
 {
 	GWeakRef  target;
+	gboolean  animate;
+	GBytes   *bytes;   /* kept while frames are tried, for the still fallback */
 	void    (*done)(GtkWidget *picture, gpointer data);
 	gpointer  data;
 } Original;
+
+static void
+original_free(
+	Original *load
+){
+	g_weak_ref_clear(&load->target);
+	g_clear_pointer(&load->bytes, g_bytes_unref);
+	g_free(load);
+}
 
 static void
 on_original_decoded(
@@ -348,8 +607,44 @@ on_original_decoded(
 	}
 	else if (error != NULL)
 		g_debug("media original: %s", error->message);
-	g_weak_ref_clear(&load->target);
-	g_free(load);
+	original_free(load);
+}
+
+/* the viewer's frames: it always plays (the user opened it) */
+static void
+on_original_animation(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	Original *load = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeAnimation) frames = NULL;
+	g_autoptr(LatticeGtkAnimation) anim = NULL;
+	g_autoptr(GtkWidget) target = NULL;
+
+	(void)source;
+	frames = lattice_media_decode_animation_finish(result, &error);
+	if (frames == NULL)
+	{
+		GBytes *data = g_steal_pointer(&load->bytes);
+
+		g_debug("media original animation: %s; showing the first frame", error != NULL ? error->message : "?");
+		lattice_media_decode_image_async(data, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
+		                                 on_original_decoded, load);
+		g_bytes_unref(data);
+		return;
+	}
+	target = g_weak_ref_get(&load->target);
+	if (target != NULL)
+	{
+		anim = lattice_gtk_animation_new(frames);
+		gtk_picture_set_paintable(GTK_PICTURE(target), GDK_PAINTABLE(anim));
+		lattice_gtk_animation_watch(target, anim, LATTICE_GIF_AUTOPLAY_ALWAYS, NULL, "Animated image");
+		if (load->done != NULL)
+			load->done(target, load->data);
+	}
+	original_free(load);
 }
 
 /* the original's bytes are in: decoded on a worker thread */
@@ -368,8 +663,14 @@ on_original(
 	{
 		if (error != NULL)
 			g_debug("media original: %s", error->message);
-		g_weak_ref_clear(&load->target);
-		g_free(load);
+		original_free(load);
+		return;
+	}
+	if (load->animate && lattice_media_can_decode_animation())
+	{
+		load->bytes = g_bytes_ref(bytes);
+		lattice_media_decode_animation_async(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
+		                                     on_original_animation, load);
 		return;
 	}
 	lattice_media_decode_image_async(bytes, LATTICE_GTK_VIEWER_MAX_PX, LATTICE_GTK_VIEWER_MAX_PX, NULL,
@@ -381,6 +682,9 @@ on_original(
  * @self: the backend
  * @picture: a GtkPicture
  * @mxc: the media
+ * @animate: whether to try its frames first (any image: a still one is one
+ *   frame); an animation plays whatever ui.gif_autoplay says: the viewer
+ *   was opened on purpose
  * @done: (nullable) (scope async): called once the image is shown
  * @data: for @done
  *
@@ -393,6 +697,7 @@ lattice_gtk_media_load_original(
 	LatticeGtkBackend *self,
 	GtkWidget         *picture,
 	const gchar       *mxc,
+	gboolean           animate,
 	void             (*done)(GtkWidget *picture, gpointer data),
 	gpointer           data
 ){
@@ -402,6 +707,7 @@ lattice_gtk_media_load_original(
 		return;
 	load = g_new0(Original, 1);
 	g_weak_ref_init(&load->target, picture);
+	load->animate = animate;
 	load->done = done;
 	load->data = data;
 	lattice_app_download_media_async(self->app, mxc, 0, 0, NULL, on_original, load);
@@ -621,11 +927,13 @@ lattice_gtk_media_save_clicked(
  * lattice_gtk_media_clear:
  * @self: the backend
  *
- * Forgets cached textures (account switch, shutdown).
+ * Forgets cached textures and animations (account switch, shutdown).
  */
 void
 lattice_gtk_media_clear(
 	LatticeGtkBackend *self
 ){
 	g_clear_pointer(&self->textures, g_hash_table_unref);
+	g_clear_pointer(&self->animations, g_hash_table_unref);
+	self->animation_bytes = 0;
 }

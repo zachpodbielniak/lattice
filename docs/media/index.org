@@ -2,10 +2,11 @@
 #+description: Images, files, voice and video messages, and video links played in the chat
 #+authors: Zach Podbielniak
 #+created: 2026-12-09
-#+updated: 2026-12-09
+#+updated: 2026-12-14
 
-Media in lattice: what is downloaded and when (=media.auto_download_max_mb=), the encrypted media cache, uploads (metadata stripped, images compressed), voice messages, video messages and video links.
+Media in lattice: what is downloaded and when (=media.auto_download_max_mb=), the encrypted media cache, uploads (metadata stripped, images compressed), animated images, voice messages, video messages and video links.
 
+- [[file:animated-images.org][animated-images.org]] — animated GIF (and APNG, and in the viewer WebP and PNG) in the timeline and the viewer: =LatticeAnimation=, glycin and the bounds, =ui.gif_autoplay=, what GTK, the terminal and the web page do.
 - [[file:video.org][video.org]] — video links (YouTube, X, Odysee, ...) played in the chat with yt-dlp, the player and its controls, pop-out and fullscreen, external players (mpv, Clapper, ... as programs or Flatpaks), video messages, the =media.video= options, privacy and security.
 
 The options are in Preferences > Media and in [[file:../configuration/options.org][options.org]] (section =media=).

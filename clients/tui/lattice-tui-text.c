@@ -70,6 +70,38 @@ lattice_tui_text_width(
 	return total;
 }
 
+/**
+ * lattice_tui_media_word:
+ * @kind: the item's kind
+ * @mimetype: (nullable): its `info.mimetype`
+ *
+ * The word a media marker starts with ("[image: ...]").  An image the
+ * sender says is a GIF reads "GIF": the terminal shows its first frame
+ * only (inline images are stills), and the word says there is more to it.
+ *
+ * Returns: (transfer none): "image", "GIF", "video", "file", "audio" or
+ *   "sticker"
+ */
+const gchar *
+lattice_tui_media_word(
+	LatticeTimelineItemKind  kind,
+	const gchar             *mimetype
+){
+	switch (kind)
+	{
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
+		return (mimetype != NULL && g_ascii_strcasecmp(mimetype, "image/gif") == 0) ? "GIF" : "image";
+	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+		return "video";
+	case LATTICE_TIMELINE_ITEM_KIND_FILE:
+		return "file";
+	case LATTICE_TIMELINE_ITEM_KIND_AUDIO:
+		return "audio";
+	default:
+		return "sticker";
+	}
+}
+
 TuiLine *
 lattice_tui_line_new(
 	gint indent

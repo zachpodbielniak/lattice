@@ -158,10 +158,12 @@ die_with_parent(
 	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
 }
 
-/* Reads the printed address and token (bounded: 20 s). */
+/* Reads the printed address and token (bounded: 20 s); @extra is more
+ * config (YAML sections the base config does not have), or NULL. */
 static gboolean
-start_server(void)
-{
+start_server(
+	const gchar *extra
+){
 	g_autoptr(GError) error = NULL;
 	g_autofree gchar *config = NULL;
 	g_autoptr(GDataInputStream) out = NULL;
@@ -178,6 +180,15 @@ start_server(void)
 	                                  "  unencrypted:\n    provider: claude\n"
 	                                  "  encrypted:\n    provider: claude\n"
 	                                  "  features:\n    summarize:\n      encrypted: true\n", -1, NULL));
+	if (extra != NULL)
+	{
+		g_autofree gchar *base = NULL;
+		g_autofree gchar *joined = NULL;
+
+		g_assert_true(g_file_get_contents(config, &base, NULL, NULL));
+		joined = g_strconcat(base, extra, NULL);
+		g_assert_true(g_file_set_contents(config, joined, -1, NULL));
+	}
 	launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDIN_PIPE);
 	g_subprocess_launcher_set_child_setup(launcher, die_with_parent, NULL, NULL);
 	/* the demo's Alice asks to verify us at start (/web/security) */
@@ -226,10 +237,10 @@ stop_server(void)
 	}
 	g_clear_object(&server.process);
 	g_clear_object(&server.session);
-	g_free(server.origin);
-	g_free(server.token);
-	g_free(server.cookie);
-	g_free(server.csrf);
+	g_clear_pointer(&server.origin, g_free);
+	g_clear_pointer(&server.token, g_free);
+	g_clear_pointer(&server.cookie, g_free);
+	g_clear_pointer(&server.csrf, g_free);
 }
 
 /* Signs in once with the token; keeps the cookie and the CSRF token. */
@@ -751,6 +762,30 @@ test_media(void)
 			g_assert_cmpstr(soup_message_headers_get_one(r->headers, "X-Content-Type-Options"), ==, "nosniff");
 			g_assert_cmpstr(soup_message_headers_get_one(r->headers, "Cache-Control"), ==, "no-store");
 		}
+	}
+
+	/*
+	 * an animated GIF under ui.gif_autoplay: always (the default): the
+	 * preview is the original (a server thumbnail would be a still), which
+	 * the browser plays; it is served inline only because its bytes are a
+	 * GIF, with the same headers as any image
+	 */
+	{
+		static const gchar alice[] = "room=%21dm-alice%3Alattice.demo";
+		g_autoptr(Reply) dm = request("GET", "/timeline?room=%21dm-alice%3Alattice.demo", NULL, TRUE, NULL);
+		g_autofree gchar *path = g_strdup_printf("/media?%s&event=%%24a-4g", alice);
+		g_autoptr(Reply) r = NULL;
+
+		g_assert_cmpuint(dm->status, ==, 200);
+		g_assert_nonnull(strstr(dm->body, "src=\"/media?room=%21dm-alice%3Alattice.demo&amp;event=%24a-4g\""));
+		g_assert_null(strstr(dm->body, "event=%24a-4g&amp;thumb=1"));
+		r = request("GET", path, NULL, TRUE, NULL);
+		g_assert_cmpuint(r->status, ==, 200);
+		g_assert_cmpstr(soup_message_headers_get_content_type(r->headers, NULL), ==, "image/gif");
+		g_assert_true(g_str_has_prefix(r->body, "GIF89a"));
+		g_assert_cmpstr(soup_message_headers_get_one(r->headers, "Content-Disposition"), ==, "inline");
+		g_assert_cmpstr(soup_message_headers_get_one(r->headers, "X-Content-Type-Options"), ==, "nosniff");
+		g_assert_cmpstr(soup_message_headers_get_one(r->headers, "Cache-Control"), ==, "no-store");
 	}
 
 	/* a file: never inline, a name with nothing that could break a header */
@@ -2209,6 +2244,40 @@ test_query_history_cancel(void)
 	}
 }
 
+/*
+ * ui.gif_autoplay other than always, ui.animations off, or a GIF over
+ * media.auto_download_max_mb: the page shows the still thumbnail (the
+ * browser has no hover or click mode of ours) and links the original.
+ * Each case restarts the server with its config; this runs last.
+ */
+static void
+test_gif_autoplay_modes(void)
+{
+	static const gchar *const configs[] = {
+		"ui:\n  gif_autoplay: click\n",
+		"ui:\n  gif_autoplay: hover\n",
+		"ui:\n  gif_autoplay: never\n",
+		"ui:\n  animations: false\n",
+		"media:\n  auto_download_max_mb: 0\n",
+	};
+	guint i;
+
+	REQUIRE_SERVER();
+	for (i = 0; i < G_N_ELEMENTS(configs); i++)
+	{
+		g_autoptr(Reply) dm = NULL;
+
+		stop_server();
+		g_assert_true(start_server(configs[i]));
+		ensure_session();
+		dm = request("GET", "/timeline?room=%21dm-alice%3Alattice.demo", NULL, TRUE, NULL);
+		g_assert_cmpuint(dm->status, ==, 200);
+		g_assert_nonnull(strstr(dm->body, "event=%24a-4g&amp;thumb=1"));
+		/* the link to the original stays */
+		g_assert_nonnull(strstr(dm->body, "href=\"/media?room=%21dm-alice%3Alattice.demo&amp;event=%24a-4g\""));
+	}
+}
+
 int
 main(
 	int   argc,
@@ -2218,7 +2287,7 @@ main(
 
 	g_test_init(&argc, &argv, NULL);
 #ifdef LATTICE_TEST_WEB
-	if (!start_server())
+	if (!start_server(NULL))
 		g_error("the web frontend did not print its address");
 #endif
 	g_test_add_func("/web/auth-required", test_auth_required);
@@ -2248,6 +2317,7 @@ main(
 	g_test_add_func("/web/upload", test_upload);
 	g_test_add_func("/web/polls-and-export", test_polls_and_export);
 	g_test_add_func("/web/logout", test_logout);
+	g_test_add_func("/web/gif-autoplay-modes", test_gif_autoplay_modes);
 	status = g_test_run();
 	stop_server();
 	return status;

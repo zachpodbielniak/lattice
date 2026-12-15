@@ -11,6 +11,11 @@
 #
 # It found a real bug on its first run: a vote changed the poll's counts
 # but the card kept showing the old ones until the room was reopened.
+#
+# Animated images are checked through the picture's accessible
+# description ("lattice-drift.gif, playing" / "..., paused"): the demo GIF
+# plays under ui.gif_autoplay always and pauses once scrolled out of view;
+# run with --gif-click (ui.gif_autoplay click) it waits for its play badge.
 
 import sys
 import time
@@ -209,6 +214,66 @@ class Drive(object):
         press(button)
         self.check("the room settings dialog opened", find(self.app, "dialog", lambda s: True) is not None)
 
+    def gif_node(self, state: str, wait: float = WAIT_S) -> Optional[Atspi.Accessible]:
+        """The demo GIF's picture once its accessible description says @state (playing or paused)."""
+        end: float = time.monotonic() + wait
+        while time.monotonic() < end:
+            for _role, _name, node in nodes(self.app):
+                try:
+                    desc: str = node.get_description() or ""
+                except Exception:
+                    continue
+                if desc.startswith("lattice-drift.gif, ") and desc.endswith(state):
+                    return node
+            time.sleep(0.3)
+        return None
+
+    def gif_always(self) -> None:
+        """ui.gif_autoplay always: the GIF plays in view, pauses scrolled out of it, plays again in view."""
+        self.check("Alice Chen selected in the room list", open_room(self.app, "Alice Chen"))
+        self.check("the GIF plays in the timeline", self.gif_node("playing", 10.0) is not None)
+        # enough messages below it that the timeline (following the end) scrolls it out of view
+        composer: Optional[Atspi.Accessible] = find(self.app, "text", lambda s: True)
+        send: Optional[Atspi.Accessible] = find(self.app, "button",
+                                                lambda s: s.startswith("Send") and not s.startswith("Send later"))
+        if not self.check("composer and send found", composer is not None and send is not None):
+            return
+        sent: int = 0
+        paused_seen: bool = False
+        for i in range(30):
+            Atspi.EditableText.set_text_contents(composer, f"line {i} pushing the GIF up")
+            press(send)
+            # one at a time: the composer takes the next once this one is in
+            if shows(self.app, f"line {i} pushing the GIF up"):
+                sent += 1
+            # once it has left the viewport but the list still keeps its row
+            paused_seen = paused_seen or self.gif_node("paused", 1.0) is not None
+        self.check("the lines were sent", sent == 30)
+        self.check("just out of view (its row still kept), the GIF pauses", paused_seen)
+        # out of view it pauses (or its row is recycled, which stops it too): never still playing
+        time.sleep(1.0)
+        found: list[str] = []
+        for _role, _name, node in nodes(self.app):
+            try:
+                desc: str = node.get_description() or ""
+            except Exception:
+                continue
+            if desc.startswith("lattice-drift.gif, "):
+                found.append(desc)
+        print(f"  (the GIF's state now: {found or 'its row recycled'})", flush=True)
+        self.check("the GIF stops once scrolled out of view", "lattice-drift.gif, playing" not in found)
+
+    def gif_click(self) -> None:
+        """ui.gif_autoplay click: still with a play badge; the badge starts it; a click on it stops it."""
+        self.check("Alice Chen selected in the room list", open_room(self.app, "Alice Chen"))
+        self.check("the GIF waits for a click", self.gif_node("paused", 10.0) is not None)
+        badge: Optional[Atspi.Accessible] = find(self.app, "button", lambda s: s == "Play the animation")
+        if not self.check("the play badge shows", badge is not None):
+            return
+        press(badge)
+        self.check("the badge starts it", self.gif_node("playing") is not None)
+
+
 
 def main() -> int:
     app: Optional[Atspi.Accessible] = find_app("lattice")
@@ -217,6 +282,11 @@ def main() -> int:
         return 1
     time.sleep(2)
     drive: Drive = Drive(app)
+    # the second run (ui.gif_autoplay: click): the GIF checks only
+    if "--gif-click" in sys.argv[1:]:
+        drive.gif_click()
+        print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
+        return 0 if drive.failed == 0 else 1
     drive.dashboard()
     drive.open_showcase()
     drive.send_message()
@@ -224,6 +294,8 @@ def main() -> int:
     drive.threads()
     drive.room_info()
     drive.switch_room()
+    # before room settings, whose dialog stays open over the window
+    drive.gif_always()
     drive.room_settings()
     print(f"{drive.passed}/{drive.passed + drive.failed} checks passed", flush=True)
     return 0 if drive.failed == 0 else 1

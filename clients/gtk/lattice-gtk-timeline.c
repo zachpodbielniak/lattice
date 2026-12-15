@@ -387,6 +387,7 @@ on_media_pressed(
 ){
 	LatticeGtkChat *chat;
 	LatticeTimelineItem *item;
+	GtkWidget *frame;
 
 	chat = user_data;
 	item = g_object_get_data(G_OBJECT(gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture))),
@@ -394,6 +395,11 @@ on_media_pressed(
 	if (item == NULL)
 		return;
 	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	frame = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	/* ui.gif_autoplay click: a click on a playing image stops it */
+	if (GTK_IS_OVERLAY(frame) && gtk_overlay_get_child(GTK_OVERLAY(frame)) != NULL &&
+	    lattice_gtk_animation_watch_stop(gtk_overlay_get_child(GTK_OVERLAY(frame))))
+		return;
 	if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
 		lattice_gtk_media_play(chat->backend, item);
 	else
@@ -482,12 +488,25 @@ media_block(
 	/* connected after the BlurHash went in: the next paintable is the
 	 * real image (a cached one arrives inside load_picture) */
 	g_signal_connect_object(picture, "notify::paintable", G_CALLBACK(on_media_paintable), bin, G_CONNECT_DEFAULT);
-	/* the real image, through the library's authenticated (and decrypted) media path */
+	/* the real image, through the library's authenticated (and decrypted)
+	 * media path; a GIF, WebP or APNG image plays as ui.gif_autoplay says
+	 * (its frames from the original: a server thumbnail is a still) */
 	if (lattice_timeline_item_get_media_mxc(item) != NULL &&
 	    lattice_timeline_item_get_kind(item) != LATTICE_TIMELINE_ITEM_KIND_VIDEO &&
 	    lattice_gtk_media_auto_ok(chat->backend, lattice_timeline_item_get_media_size(item)))
-		lattice_gtk_media_load_picture(chat->backend, picture, lattice_timeline_item_get_media_mxc(item), (guint)w,
-		                               (guint)h);
+	{
+		LatticeGifAutoplay mode = lattice_gtk_media_gif_autoplay(chat->backend);
+
+		if (!sticker && lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE &&
+		    lattice_media_is_animatable_mime(lattice_timeline_item_get_media_mimetype(item)) &&
+		    lattice_media_can_decode_animation() && mode != LATTICE_GIF_AUTOPLAY_NEVER)
+			lattice_gtk_media_load_animated(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),
+			                                (guint)w, (guint)h, mode, frame,
+			                                lattice_timeline_item_get_media_filename(item));
+		else
+			lattice_gtk_media_load_picture(chat->backend, picture, lattice_timeline_item_get_media_mxc(item),
+			                               (guint)w, (guint)h);
+	}
 	g_object_set_data_full(G_OBJECT(frame), "lattice-item", g_object_ref(item), g_object_unref);
 	click = gtk_gesture_click_new();
 	gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);

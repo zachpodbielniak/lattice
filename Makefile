@@ -97,6 +97,7 @@ LIB_SOURCES = \
 	src/model/lattice-demo-polls.c \
 	src/model/lattice-demo-games.c \
 	src/media/lattice-media.c \
+	src/media/lattice-animation.c \
 	src/media/lattice-voice.c \
 	src/media/lattice-video.c \
 	src/media/lattice-external-player.c \
@@ -226,6 +227,7 @@ PUBLIC_HEADERS = \
 	src/model/lattice-demo-source.h \
 	src/model/lattice-pinned-messages.h \
 	src/media/lattice-media.h \
+	src/media/lattice-animation.h \
 	src/media/lattice-voice.h \
 	src/media/lattice-video.h \
 	src/media/lattice-external-player.h \
@@ -589,6 +591,12 @@ screenshots: $(BIN_TARGET)
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-mocha.png $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-chat-demo.png $(BIN_TARGET) --demo
+	# ui.gif_autoplay click: the demo GIF in Alice's room with its play badge
+	sed -i 's/^  gif_autoplay: always/  gif_autoplay: click/' $(SHOT_CONFIG)
+	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1000x600 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' LATTICE_SCREENSHOT_WAIT_MS=3000 \
+		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-gif-click.png $(BIN_TARGET) --demo
+	sed -i 's/^  gif_autoplay: click/  gif_autoplay: always/' $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT_PREFS_PAGE=notifications LATTICE_SCREENSHOT_NOTIFICATIONS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-notifications-settings.png $(BIN_TARGET) --demo
@@ -817,6 +825,13 @@ tui-smoke: $(BIN_TARGET)
 		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
+	# a GIF in a terminal: its first frame (kitty/sixel) and the word "GIF"
+	tools/lattice-tui-capture.sh --size 120x36 --keys '/' --text 'Alice' --keys 'Enter' \
+		--expect '[GIF: lattice-drift.gif' \
+		$(SMOKE_TMP)/capture-gif.txt -- \
+		env HOME=$(abspath $(SMOKE_TMP)) XDG_CONFIG_HOME=$(abspath $(SMOKE_TMP))/.config \
+		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
+		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@test "$$(stat -c %a $(SMOKE_TMP)/smoke-export.org 2>/dev/null)" = 600 \
 		|| { echo "tui-smoke: /export wrote no 0600 file" >&2; exit 1; }
 	# the app lock and the mouse: a PIN (in memory: no keyring in tmux),
@@ -889,7 +904,7 @@ tui-smoke: $(BIN_TARGET)
 	# shows above the groups in the room list, and C-c F opens it in the
 	# query pane with its rows
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'C-c' --keys 'q' --expect 'Query' \
-		--text 'attachments | filter kind == "image" | sort ts DESC' --keys 'Enter' --expect '2 rows' \
+		--text 'attachments | filter kind == "image" | sort ts DESC' --keys 'Enter' --expect '3 rows' \
 		--keys 'C-c' --keys 'C-f' --expect 'Smart folder name:' --text 'Photos' --keys 'Enter' \
 		--expect 'Smart folder “Photos” added' --keys 'Escape' --expect 'Smart folders' \
 		--keys 'C-c' --keys 'F' --expect 'Smart folder:' --text 'Photos' --keys 'Enter' \
@@ -899,7 +914,7 @@ tui-smoke: $(BIN_TARGET)
 		XDG_STATE_HOME=$(abspath $(SMOKE_TMP))/.local/state XDG_DATA_HOME=$(abspath $(SMOKE_TMP))/.local/share \
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	@awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF 'attachments | filter kind == "image"' \
-		&& awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF '2 rows' \
+		&& awk '/^----- final$$/{s=1;next} s' $(SMOKE_TMP)/folders.txt | grep -qF '3 rows' \
 		|| { echo "tui-smoke: the smart folder did not open in the query pane with its query and rows" >&2; exit 1; }
 	# an incoming verification request opens its prompt at once (keys are
 	# ignored for half a second, so F12 then a lands on the second key)

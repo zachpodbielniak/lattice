@@ -1,0 +1,788 @@
+/* lattice-animation.c - animated images (GIF, animated WebP, APNG) decoded for display
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * lattice_media_decode_image() keeps the first frame of an image; this
+ * file keeps all of them, for frontends that can play them (GTK's
+ * timeline and viewer).  An animated image is a stranger's data, so:
+ *
+ *   - the input is bounded before anything parses it
+ *     (LATTICE_MEDIA_MAX_DECODE_BYTES) and its type is sniffed from magic
+ *     bytes (GIF, WebP, PNG, JPEG; anything else is refused);
+ *   - decoding is glycin's (GLYCIN=1): its loaders run in a sandboxed
+ *     process, not in lattice;
+ *   - the source size is checked from the header before any frame is
+ *     decoded (LATTICE_MEDIA_MAX_DIMENSION, LATTICE_MEDIA_MAX_DECODE_PIXELS);
+ *   - every frame is scaled down here to the size it is drawn at (glycin's
+ *     own scaling is only a hint most loaders ignore), and the frames kept
+ *     are bounded in number (LATTICE_ANIMATION_MAX_FRAMES) and in decoded
+ *     bytes (LATTICE_ANIMATION_MAX_BYTES): an image over either is refused
+ *     whole, never shown cut short;
+ *   - frame delays below LATTICE_ANIMATION_MIN_DELAY_MS are raised to it.
+ *
+ * Decoding is CPU work: frontends use lattice_media_decode_animation_async(),
+ * which runs on a worker thread.  `ui.gif_autoplay` (how the timeline plays
+ * them) is decided here too, by lattice_media_gif_autoplay_effective(), so
+ * every frontend reads the same answer.
+ */
+
+#include "lattice.h"
+#include "media/lattice-media-private.h"
+
+#ifdef LATTICE_HAVE_GLYCIN
+#include <glycin.h>
+#endif
+
+#include <string.h>
+
+/* ── the enum ────────────────────────────────────────────────────────── */
+
+static const GEnumValue gif_autoplay_values[] = {
+	{ LATTICE_GIF_AUTOPLAY_ALWAYS, "LATTICE_GIF_AUTOPLAY_ALWAYS", "always" },
+	{ LATTICE_GIF_AUTOPLAY_HOVER, "LATTICE_GIF_AUTOPLAY_HOVER", "hover" },
+	{ LATTICE_GIF_AUTOPLAY_CLICK, "LATTICE_GIF_AUTOPLAY_CLICK", "click" },
+	{ LATTICE_GIF_AUTOPLAY_NEVER, "LATTICE_GIF_AUTOPLAY_NEVER", "never" },
+	{ 0, NULL, NULL }
+};
+
+/**
+ * lattice_gif_autoplay_get_type:
+ *
+ * Returns: the #GType of #LatticeGifAutoplay
+ */
+GType
+lattice_gif_autoplay_get_type(void)
+{
+	static gsize type_id = 0;
+
+	if (g_once_init_enter(&type_id))
+		g_once_init_leave(&type_id, g_enum_register_static(g_intern_static_string("LatticeGifAutoplay"),
+		                                                  gif_autoplay_values));
+	return type_id;
+}
+
+/* ── LatticeAnimation ────────────────────────────────────────────────── */
+
+/**
+ * LatticeAnimation:
+ *
+ * The frames of a decoded image, ready to draw: every frame is the same
+ * size (lattice_animation_get_width() x lattice_animation_get_height()),
+ * RGBA with 8 bits per channel, not premultiplied, rows of width x 4
+ * bytes, the format lattice_media_decode_image() returns.  A still image
+ * is an animation of one frame.  Immutable once decoded, so it may be
+ * shared between threads and widgets.
+ */
+struct _LatticeAnimation
+{
+	GObject    parent_instance;
+
+	guint      width;
+	guint      height;
+	GPtrArray *frames;     /* GBytes, RGBA */
+	GArray    *delays;     /* guint, milliseconds */
+};
+
+G_DEFINE_FINAL_TYPE(LatticeAnimation, lattice_animation, G_TYPE_OBJECT)
+
+static void
+lattice_animation_finalize(
+	GObject *object
+){
+	LatticeAnimation *self = LATTICE_ANIMATION(object);
+
+	g_clear_pointer(&self->frames, g_ptr_array_unref);
+	g_clear_pointer(&self->delays, g_array_unref);
+	G_OBJECT_CLASS(lattice_animation_parent_class)->finalize(object);
+}
+
+static void
+lattice_animation_class_init(
+	LatticeAnimationClass *klass
+){
+	G_OBJECT_CLASS(klass)->finalize = lattice_animation_finalize;
+}
+
+static void
+lattice_animation_init(
+	LatticeAnimation *self
+){
+	self->frames = g_ptr_array_new_with_free_func((GDestroyNotify)g_bytes_unref);
+	self->delays = g_array_new(FALSE, TRUE, sizeof(guint));
+}
+
+/**
+ * lattice_animation_get_n_frames:
+ * @self: a #LatticeAnimation
+ *
+ * Returns: how many frames it has (1 for a still image)
+ */
+guint
+lattice_animation_get_n_frames(
+	LatticeAnimation *self
+){
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), 0);
+	return self->frames->len;
+}
+
+/**
+ * lattice_animation_get_width:
+ * @self: a #LatticeAnimation
+ *
+ * Returns: the width of every frame, in pixels
+ */
+guint
+lattice_animation_get_width(
+	LatticeAnimation *self
+){
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), 0);
+	return self->width;
+}
+
+/**
+ * lattice_animation_get_height:
+ * @self: a #LatticeAnimation
+ *
+ * Returns: the height of every frame, in pixels
+ */
+guint
+lattice_animation_get_height(
+	LatticeAnimation *self
+){
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), 0);
+	return self->height;
+}
+
+/**
+ * lattice_animation_get_frame:
+ * @self: a #LatticeAnimation
+ * @index: the frame, from 0
+ *
+ * Returns: (transfer none) (nullable): the frame's pixels (RGBA, not
+ *   premultiplied, rows of width x 4 bytes), or %NULL past the last frame
+ */
+GBytes *
+lattice_animation_get_frame(
+	LatticeAnimation *self,
+	guint             index
+){
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), NULL);
+	if (index >= self->frames->len)
+		return NULL;
+	return g_ptr_array_index(self->frames, index);
+}
+
+/**
+ * lattice_animation_get_delay_ms:
+ * @self: a #LatticeAnimation
+ * @index: the frame, from 0
+ *
+ * Returns: how long the frame is shown, in milliseconds (at least
+ *   %LATTICE_ANIMATION_MIN_DELAY_MS for an animated image; 0 for a still
+ *   image or past the last frame)
+ */
+guint
+lattice_animation_get_delay_ms(
+	LatticeAnimation *self,
+	guint             index
+){
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), 0);
+	if (index >= self->delays->len)
+		return 0;
+	return g_array_index(self->delays, guint, index);
+}
+
+/**
+ * lattice_animation_get_duration_ms:
+ * @self: a #LatticeAnimation
+ *
+ * Returns: one loop's length, in milliseconds (0 for a still image)
+ */
+guint64
+lattice_animation_get_duration_ms(
+	LatticeAnimation *self
+){
+	guint64 total;
+	guint i;
+
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), 0);
+	total = 0;
+	for (i = 0; i < self->delays->len; i++)
+		total += g_array_index(self->delays, guint, i);
+	return total;
+}
+
+/**
+ * lattice_animation_is_animated:
+ * @self: a #LatticeAnimation
+ *
+ * Returns: %TRUE when it has more than one frame
+ */
+gboolean
+lattice_animation_is_animated(
+	LatticeAnimation *self
+){
+	g_return_val_if_fail(LATTICE_IS_ANIMATION(self), FALSE);
+	return self->frames->len > 1;
+}
+
+/* ── capability and type checks ──────────────────────────────────────── */
+
+/**
+ * lattice_media_can_decode_animation:
+ *
+ * Whether this build decodes animated images (glycin, `GLYCIN=1`).
+ * Without it lattice_media_decode_animation() fails with
+ * %LATTICE_ERROR_NOT_SUPPORTED and frontends show the first frame
+ * (lattice_media_decode_image()).
+ *
+ * Returns: %TRUE when animations can be decoded
+ */
+gboolean
+lattice_media_can_decode_animation(void)
+{
+#ifdef LATTICE_HAVE_GLYCIN
+	return TRUE;
+#else
+	return FALSE;
+#endif
+}
+
+/**
+ * lattice_media_is_animatable_mime:
+ * @mimetype: (nullable): a media type, as an event's `info.mimetype` says
+ *
+ * Whether the timeline should treat an image of this type as an
+ * animation: `image/gif` and `image/apng`, the types senders use for one.
+ * Those are fetched as the original (a server thumbnail is a still) and
+ * decoded frame by frame.  WebP and PNG can be animated too, but are
+ * mostly photos and screenshots, so the timeline keeps their (cheap)
+ * thumbnails; the image viewer, which loads the original anyway, plays
+ * any animated image.  The claim comes from the sender; the bytes are
+ * sniffed again before they are decoded.
+ *
+ * Returns: %TRUE for a type sent as an animation
+ */
+gboolean
+lattice_media_is_animatable_mime(
+	const gchar *mimetype
+){
+	if (mimetype == NULL)
+		return FALSE;
+	return g_ascii_strcasecmp(mimetype, "image/gif") == 0 || g_ascii_strcasecmp(mimetype, "image/apng") == 0;
+}
+
+/* ── decoding ────────────────────────────────────────────────────────── */
+
+#ifdef LATTICE_HAVE_GLYCIN
+/*
+ * Scales one RGBA frame (rows of src_stride bytes) down to dst_w x dst_h
+ * with a box filter: each output pixel is the alpha-weighted average of
+ * the source pixels it covers, so transparent edges do not darken.  The
+ * caller guarantees dst <= src in both directions.
+ */
+static GBytes *
+scale_frame(
+	const guint8 *src,
+	gsize         src_stride,
+	guint         src_w,
+	guint         src_h,
+	guint         dst_w,
+	guint         dst_h
+){
+	guint8 *out;
+	guint dx;
+	guint dy;
+
+	if (dst_w == src_w && dst_h == src_h)
+	{
+		guint y;
+
+		out = g_malloc((gsize)dst_w * dst_h * 4);
+		for (y = 0; y < src_h; y++)
+			memcpy(out + (gsize)y * dst_w * 4, src + (gsize)y * src_stride, (gsize)src_w * 4);
+		return g_bytes_new_take(out, (gsize)dst_w * dst_h * 4);
+	}
+	out = g_malloc((gsize)dst_w * dst_h * 4);
+	for (dy = 0; dy < dst_h; dy++)
+	{
+		guint y0 = (guint)(((guint64)dy * src_h) / dst_h);
+		guint y1 = (guint)(((guint64)(dy + 1) * src_h) / dst_h);
+
+		if (y1 <= y0)
+			y1 = y0 + 1;
+		for (dx = 0; dx < dst_w; dx++)
+		{
+			guint x0 = (guint)(((guint64)dx * src_w) / dst_w);
+			guint x1 = (guint)(((guint64)(dx + 1) * src_w) / dst_w);
+			guint64 sum_r = 0;
+			guint64 sum_g = 0;
+			guint64 sum_b = 0;
+			guint64 sum_a = 0;
+			guint64 count;
+			guint8 *o;
+			guint x;
+			guint y;
+
+			if (x1 <= x0)
+				x1 = x0 + 1;
+			for (y = y0; y < y1; y++)
+			{
+				const guint8 *p = src + (gsize)y * src_stride + (gsize)x0 * 4;
+
+				for (x = x0; x < x1; x++, p += 4)
+				{
+					sum_r += (guint64)p[0] * p[3];
+					sum_g += (guint64)p[1] * p[3];
+					sum_b += (guint64)p[2] * p[3];
+					sum_a += p[3];
+				}
+			}
+			count = (guint64)(x1 - x0) * (y1 - y0);
+			o = out + ((gsize)dy * dst_w + dx) * 4;
+			if (sum_a == 0)
+			{
+				o[0] = 0;
+				o[1] = 0;
+				o[2] = 0;
+				o[3] = 0;
+			}
+			else
+			{
+				o[0] = (guint8)(sum_r / sum_a);
+				o[1] = (guint8)(sum_g / sum_a);
+				o[2] = (guint8)(sum_b / sum_a);
+				o[3] = (guint8)(sum_a / count);
+			}
+		}
+	}
+	return g_bytes_new_take(out, (gsize)dst_w * dst_h * 4);
+}
+
+/* how many times a load is tried when the loader process died under it */
+#define LOADER_ATTEMPTS (4)
+
+/*
+ * Whether a load failed because the loader process went away (glycin
+ * reports its D-Bus connection's i/o error), not because of the image.
+ * glycin keeps loader processes for reuse; one a hostile image has just
+ * killed (one asking for a giant canvas, say) fails the next requests
+ * sent to it although those images are fine.  glycin has no error code
+ * of its own for this, so the transport's name in the message is what
+ * tells it apart; at worst a load is not retried.
+ */
+static gboolean
+loader_died(
+	const GError *error
+){
+	return g_error_matches(error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_FAILED) && error->message != NULL &&
+	       strstr(error->message, "zbus.Error") != NULL;
+}
+
+/*
+ * Opens the image in a glycin loader (its own sandboxed process),
+ * retrying on a fresh loader while the failure is a dead loader process
+ * (loader_died()), at most LOADER_ATTEMPTS times; an image glycin cannot
+ * read is never retried.
+ */
+static GlyImage *
+load_image(
+	GBytes     *data,
+	GlyLoader **out_loader
+){
+	guint attempt;
+
+	for (attempt = 0; attempt < LOADER_ATTEMPTS; attempt++)
+	{
+		g_autoptr(GlyLoader) loader = NULL;
+		g_autoptr(GError) load_error = NULL;
+		GlyImage *image;
+
+		loader = gly_loader_new_for_bytes(data);
+		gly_loader_set_accepted_memory_formats(loader, GLY_MEMORY_SELECTION_R8G8B8A8);
+		image = gly_loader_load(loader, &load_error);
+		if (image != NULL)
+		{
+			*out_loader = g_steal_pointer(&loader);
+			return image;
+		}
+		if (!loader_died(load_error))
+			break;
+	}
+	return NULL;
+}
+
+/* Whether a decode should stop: the caller cancelled it. */
+static gboolean
+cancellable_is_cancelled(
+	GCancellable  *cancellable,
+	GError       **error
+){
+	return cancellable != NULL && g_cancellable_set_error_if_cancelled(cancellable, error);
+}
+
+/* Fits w x h inside max_w x max_h, keeping the aspect ratio; never grows. */
+static void
+fit_size(
+	guint  w,
+	guint  h,
+	guint  max_w,
+	guint  max_h,
+	guint *out_w,
+	guint *out_h
+){
+	gdouble scale;
+
+	scale = MIN((gdouble)max_w / w, (gdouble)max_h / h);
+	if (scale >= 1.0)
+	{
+		*out_w = w;
+		*out_h = h;
+		return;
+	}
+	*out_w = MAX(1, (guint)(w * scale));
+	*out_h = MAX(1, (guint)(h * scale));
+}
+#endif
+
+/* lattice_media_decode_animation(), stopping between frames when cancelled */
+static LatticeAnimation *
+decode_animation_internal(
+	GBytes        *data,
+	guint          max_width,
+	guint          max_height,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autofree gchar *mimetype = NULL;
+
+	g_return_val_if_fail(data != NULL, NULL);
+	if (g_bytes_get_size(data) == 0 || (gint64)g_bytes_get_size(data) > LATTICE_MEDIA_MAX_DECODE_BYTES)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image is empty or too large");
+		return NULL;
+	}
+	mimetype = lattice_media_sniff_mimetype(data, NULL);
+	if (mimetype == NULL || (g_strcmp0(mimetype, "image/png") != 0 && g_strcmp0(mimetype, "image/jpeg") != 0 &&
+	                         g_strcmp0(mimetype, "image/gif") != 0 && g_strcmp0(mimetype, "image/webp") != 0))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not an image lattice draws");
+		return NULL;
+	}
+#ifdef LATTICE_HAVE_GLYCIN
+	{
+		g_autoptr(LatticeAnimation) anim = NULL;
+		g_autoptr(GlyLoader) loader = NULL;
+		g_autoptr(GlyImage) image = NULL;
+		g_autoptr(GlyFrameRequest) request = NULL;
+		gboolean still_first;
+		guint src_w;
+		guint src_h;
+		guint dst_w;
+		guint dst_h;
+		gsize frame_bytes;
+
+		/* the loader runs in glycin's sandbox; only 8-bit RGBA comes back */
+		image = load_image(data, &loader);
+		if (image == NULL)
+		{
+			/* glycin's message is not shown: it may quote the loader */
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+
+		/* the header's size, checked before any frame is decoded */
+		src_w = gly_image_get_width(image);
+		src_h = gly_image_get_height(image);
+		if (src_w == 0 || src_h == 0 || src_w > LATTICE_MEDIA_MAX_DIMENSION || src_h > LATTICE_MEDIA_MAX_DIMENSION ||
+		    (gint64)src_w * (gint64)src_h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the image is too large to show");
+			return NULL;
+		}
+		fit_size(src_w, src_h, CLAMP(max_width, 1, 4096), CLAMP(max_height, 1, 4096), &dst_w, &dst_h);
+		frame_bytes = (gsize)dst_w * dst_h * 4;
+
+		still_first = FALSE;
+		anim = g_object_new(LATTICE_TYPE_ANIMATION, NULL);
+		anim->width = dst_w;
+		anim->height = dst_h;
+
+		/* frames in order until glycin says there are no more (no looping) */
+		request = gly_frame_request_new();
+		gly_frame_request_set_scale(request, dst_w, dst_h);
+		gly_frame_request_set_loop_animation(request, FALSE);
+		for (;;)
+		{
+			g_autoptr(GlyFrame) frame = NULL;
+			g_autoptr(GError) frame_error = NULL;
+			GBytes *buf;
+			gint64 delay_us;
+			guint delay_ms;
+			guint fw;
+			guint fh;
+			gsize stride;
+
+			if (cancellable_is_cancelled(cancellable, error))
+				return NULL;
+			frame = gly_image_get_specific_frame(image, request, &frame_error);
+			if (frame == NULL)
+			{
+				/*
+				 * the end: NO_MORE_FRAMES after the last frame of an
+				 * animation; a still image (its one frame had no delay)
+				 * may refuse a second frame with any error
+				 */
+				if (anim->frames->len > 1 &&
+				    g_error_matches(frame_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_NO_MORE_FRAMES))
+					break;
+				if (anim->frames->len == 1 && (still_first ||
+				    g_error_matches(frame_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_NO_MORE_FRAMES)))
+					break;
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+				return NULL;
+			}
+
+			/* the budget, before this frame is kept */
+			if (anim->frames->len + 1 > LATTICE_ANIMATION_MAX_FRAMES ||
+			    (gint64)frame_bytes * (anim->frames->len + 1) > LATTICE_ANIMATION_MAX_BYTES)
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
+				                    "the animation has too many frames to show");
+				return NULL;
+			}
+
+			/* a frame must be what was asked for: 8-bit RGBA, within the header's size */
+			fw = gly_frame_get_width(frame);
+			fh = gly_frame_get_height(frame);
+			stride = gly_frame_get_stride(frame);
+			buf = gly_frame_get_buf_bytes(frame);
+			if (gly_frame_get_memory_format(frame) != GLY_MEMORY_R8G8B8A8 || fw == 0 || fh == 0 ||
+			    fw > src_w || fh > src_h || stride < (gsize)fw * 4 || buf == NULL ||
+			    g_bytes_get_size(buf) < stride * (fh - 1) + (gsize)fw * 4)
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+				return NULL;
+			}
+
+			/* a loader that did scale: refit from what the first frame gave */
+			if (anim->frames->len == 0 && (fw != src_w || fh != src_h))
+			{
+				fit_size(fw, fh, dst_w, dst_h, &anim->width, &anim->height);
+				frame_bytes = (gsize)anim->width * anim->height * 4;
+			}
+			if (anim->width > fw || anim->height > fh)
+			{
+				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+				return NULL;
+			}
+			g_ptr_array_add(anim->frames,
+			                scale_frame(g_bytes_get_data(buf, NULL), stride, fw, fh, anim->width, anim->height));
+
+			/*
+			 * the delay: zero on the first frame may be a still image
+			 * (decided by whether a second frame follows); in an
+			 * animation it is raised to the floor, as is anything shorter
+			 */
+			delay_us = gly_frame_get_delay(frame);
+			if (anim->frames->len == 1)
+				still_first = delay_us <= 0;
+			delay_ms = delay_us <= 0 ? 0 : (guint)MIN(delay_us / 1000, (gint64)(G_MAXUINT / 2));
+			g_array_append_val(anim->delays, delay_ms);
+		}
+
+		/* an animation's delays get the floor; a still image keeps 0 */
+		if (anim->frames->len > 1)
+		{
+			guint i;
+
+			for (i = 0; i < anim->delays->len; i++)
+				if (g_array_index(anim->delays, guint, i) < LATTICE_ANIMATION_MIN_DELAY_MS)
+					g_array_index(anim->delays, guint, i) = LATTICE_ANIMATION_MIN_DELAY_MS;
+		}
+		else
+			g_array_index(anim->delays, guint, 0) = 0;
+		return g_steal_pointer(&anim);
+	}
+#else
+	(void)max_width;
+	(void)max_height;
+	(void)cancellable;
+	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_NOT_SUPPORTED,
+	                    "this build cannot decode animated images (built without glycin)");
+	return NULL;
+#endif
+}
+
+/**
+ * lattice_media_decode_animation:
+ * @data: an encoded image from a stranger (GIF, WebP, PNG/APNG, JPEG)
+ * @max_width: the widest it is drawn, in pixels (1-4096)
+ * @max_height: the tallest it is drawn, in pixels (1-4096)
+ * @error: return location for a #GError
+ *
+ * Decodes every frame of an image for display, bounded before and while
+ * it is decoded: at most %LATTICE_MEDIA_MAX_DECODE_BYTES of input, a
+ * source of at most %LATTICE_MEDIA_MAX_DIMENSION per side and
+ * %LATTICE_MEDIA_MAX_DECODE_PIXELS (checked from the header), each frame
+ * scaled to fit @max_width x @max_height, and at most
+ * %LATTICE_ANIMATION_MAX_FRAMES frames and %LATTICE_ANIMATION_MAX_BYTES
+ * of decoded pixels (over either: %LATTICE_ERROR_TOO_LARGE, nothing
+ * kept).  The type is sniffed from magic bytes; anything else is
+ * %LATTICE_ERROR_INVALID, as is an image glycin cannot read.  A still
+ * image gives one frame.  Blocks: a frontend calls
+ * lattice_media_decode_animation_async() instead.  Without glycin
+ * (`GLYCIN=0`) it fails with %LATTICE_ERROR_NOT_SUPPORTED.
+ *
+ * Returns: (transfer full): the frames, or %NULL with @error set
+ */
+LatticeAnimation *
+lattice_media_decode_animation(
+	GBytes  *data,
+	guint    max_width,
+	guint    max_height,
+	GError **error
+){
+	g_return_val_if_fail(data != NULL, NULL);
+	return decode_animation_internal(data, max_width, max_height, NULL, error);
+}
+
+/* ── decoding off the main loop ─────────────────────────────────────── */
+
+typedef struct
+{
+	GBytes *data;
+	guint   max_width;
+	guint   max_height;
+} AnimationJob;
+
+static void
+animation_job_free(
+	gpointer data
+){
+	AnimationJob *job = data;
+
+	g_bytes_unref(job->data);
+	g_free(job);
+}
+
+static void
+animation_thread(
+	GTask        *task,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	AnimationJob *job = data;
+	GError *error = NULL;
+	LatticeAnimation *anim;
+
+	(void)source;
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	anim = decode_animation_internal(job->data, job->max_width, job->max_height, cancellable, &error);
+	if (anim == NULL)
+		g_task_return_error(task, error);
+	else
+		g_task_return_pointer(task, anim, g_object_unref);
+}
+
+/**
+ * lattice_media_decode_animation_async:
+ * @data: an encoded image from a stranger (GIF, WebP, PNG/APNG, JPEG)
+ * @max_width: the widest it is drawn, in pixels (1-4096)
+ * @max_height: the tallest it is drawn, in pixels (1-4096)
+ * @cancellable: (nullable): a #GCancellable
+ * @callback: (scope async): called with the frames
+ * @user_data: data for @callback
+ *
+ * lattice_media_decode_animation() on a worker thread: decoding is CPU
+ * work a frontend never does on its UI thread.  A cancelled request
+ * finishes with %G_IO_ERROR_CANCELLED.
+ */
+void
+lattice_media_decode_animation_async(
+	GBytes              *data,
+	guint                max_width,
+	guint                max_height,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	AnimationJob *job;
+
+	g_return_if_fail(data != NULL);
+	task = g_task_new(NULL, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_media_decode_animation_async);
+	g_task_set_return_on_cancel(task, TRUE);
+	job = g_new0(AnimationJob, 1);
+	job->data = g_bytes_ref(data);
+	job->max_width = max_width;
+	job->max_height = max_height;
+	g_task_set_task_data(task, job, animation_job_free);
+	g_task_run_in_thread(task, animation_thread);
+}
+
+/**
+ * lattice_media_decode_animation_finish:
+ * @result: the #GAsyncResult
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full): the frames, or %NULL with @error set
+ */
+LatticeAnimation *
+lattice_media_decode_animation_finish(
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, NULL), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/* ── ui.gif_autoplay ─────────────────────────────────────────────────── */
+
+/**
+ * lattice_media_gif_autoplay_effective:
+ * @config: (nullable): the configuration (%NULL: the defaults)
+ * @desktop_animations: whether the desktop wants animations (GTK's
+ *   `gtk-enable-animations`; %TRUE where there is no such setting)
+ *
+ * How the timeline plays animated images: `ui.gif_autoplay`, except that
+ * with `ui.animations` off or @desktop_animations %FALSE nothing plays on
+ * its own (`always` and `hover` become `click`; `never` stays).  The
+ * image viewer always plays and does not ask.
+ *
+ * Returns: the mode to apply
+ */
+LatticeGifAutoplay
+lattice_media_gif_autoplay_effective(
+	LatticeConfig *config,
+	gboolean       desktop_animations
+){
+	g_autofree gchar *value = NULL;
+	LatticeGifAutoplay mode;
+	gboolean animations;
+
+	/* the configured mode (the schema's default without a config) */
+	mode = LATTICE_GIF_AUTOPLAY_ALWAYS;
+	animations = TRUE;
+	if (config != NULL)
+	{
+		value = lattice_config_get_string(config, "ui.gif_autoplay");
+		animations = lattice_config_get_boolean(config, "ui.animations");
+		if (g_strcmp0(value, "hover") == 0)
+			mode = LATTICE_GIF_AUTOPLAY_HOVER;
+		else if (g_strcmp0(value, "click") == 0)
+			mode = LATTICE_GIF_AUTOPLAY_CLICK;
+		else if (g_strcmp0(value, "never") == 0)
+			mode = LATTICE_GIF_AUTOPLAY_NEVER;
+	}
+
+	/* motion turned off anywhere: nothing starts by itself */
+	if ((!animations || !desktop_animations) &&
+	    (mode == LATTICE_GIF_AUTOPLAY_ALWAYS || mode == LATTICE_GIF_AUTOPLAY_HOVER))
+		mode = LATTICE_GIF_AUTOPLAY_CLICK;
+	return mode;
+}

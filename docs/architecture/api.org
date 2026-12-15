@@ -93,6 +93,7 @@
 | =lattice-chat-controller.h= | =src/model/= | =LatticeChatController=, =LATTICE_CHAT_MAX_MESSAGE_BYTES=, =LATTICE_CHAT_SHRUG= |
 | =lattice-demo-source.h= | =src/model/= | =LatticeDemoSource=, =LATTICE_DEMO_OWN_USER_ID=, =LATTICE_DEMO_ROOM_ID=, =LATTICE_DEMO_ACK_DELAY_MS= |
 | =lattice-media.h= | =src/media/= | attachment preparation: =lattice_media_sniff_mimetype()=, =lattice_media_probe_image()=, =lattice_media_strip_metadata()=, =lattice_media_has_metadata()=, =lattice_media_can_decode()=, the upload caps, =lattice_media_check_upload_size()= (the server's limit, =LATTICE_ERROR_TOO_LARGE=); decoding for display: =lattice_media_decode_image()= |
+| =lattice-animation.h= | =src/media/= | animated images for display: =LatticeAnimation= (frames, delays), =lattice_media_decode_animation()= / =_async()= (glycin, bounded: =LATTICE_ANIMATION_MAX_FRAMES=, =LATTICE_ANIMATION_MAX_BYTES=, =LATTICE_ANIMATION_MIN_DELAY_MS=), =lattice_media_can_decode_animation()=, =lattice_media_is_animatable_mime()=, =LatticeGifAutoplay= and =lattice_media_gif_autoplay_effective()= (=ui.gif_autoplay=) |
 | =lattice-qr.h= | =src/security/= | =lattice_qr_encode()=, =lattice_qr_is_supported()=, =LATTICE_QR_MAX_INPUT=; decoding: =lattice_qr_can_decode()=, =lattice_qr_decode_image()=, =lattice_qr_decode_gray()=, =lattice_qr_payload_from_scanner()=, =LATTICE_QR_DECODE_MAX_BYTES=, =LATTICE_QR_DECODE_MAX_SIDE= |
 | =lattice-device.h= | =src/security/= | =LatticeDevice= |
 | =lattice-verification-session.h= | =src/security/= | =LatticeVerificationSession=, =LatticeVerificationState= |

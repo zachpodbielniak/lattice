@@ -164,6 +164,15 @@ main () {
 	http -b "${scratch}/jar.txt" -o "${scratch}/timeline.html" "${origin}/timeline?room=%21lattice-dev%3Alattice.demo"
 	grep -q "${nonce}" "${scratch}/timeline.html" || fail 'the sent message is not in the timeline'
 
+	# 3b. an animated GIF (ui.gif_autoplay always, the default): the page's
+	# preview is the original, which is a GIF served inline
+	http -b "${scratch}/jar.txt" -o "${scratch}/alice.html" "${origin}/timeline?room=%21dm-alice%3Alattice.demo"
+	grep -q 'src="/media?room=%21dm-alice%3Alattice.demo&amp;event=%24a-4g"' "${scratch}/alice.html" ||
+		fail 'the demo GIF is not shown as its original'
+	http -b "${scratch}/jar.txt" -o "${scratch}/drift.gif" \
+		"${origin}/media?room=%21dm-alice%3Alattice.demo&event=%24a-4g"
+	[[ "$(head -c 6 "${scratch}/drift.gif")" == 'GIF89a' ]] || fail 'the demo GIF is not a GIF'
+
 	# 4. without the CSRF token: refused
 	code="$(http -o /dev/null -w '%{http_code}' -b "${scratch}/jar.txt" \
 		--data-urlencode 'room=!lattice-dev:lattice.demo' --data-urlencode 'body=forged' "${origin}/send")"

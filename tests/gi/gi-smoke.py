@@ -315,3 +315,29 @@ assert app.get_call("!gtk:lattice.demo") is None
 assert app.demo_ring("!dm-alice:lattice.demo") and app.get_call("!dm-alice:lattice.demo").get_ringing()
 assert app.get_call("!dm-alice:lattice.demo").decline()
 print("calls:", call.dup_summary(), "|", call.get_encryption_label(), "| supported:", Lattice.Call.is_supported())
+
+# animated images: the demo's GIF decoded into frames (GLYCIN=1), the
+# frames' bytes (transfer none) readable after the call, delays, and the
+# ui.gif_autoplay decision from a config
+gif = demo.get_media("mxc://lattice.demo/lattice-drift")
+assert gif.get_data()[:6] == b"GIF89a"
+assert Lattice.media_is_animatable_mime("image/gif") and not Lattice.media_is_animatable_mime("image/png")
+if Lattice.media_can_decode_animation():
+    anim = Lattice.media_decode_animation(gif, 120, 120)
+    assert anim.get_n_frames() == 12 and anim.is_animated()
+    assert anim.get_width() == 120 and anim.get_height() == 75
+    frame = anim.get_frame(3)
+    assert frame.get_size() == 120 * 75 * 4
+    assert anim.get_frame(12) is None
+    assert anim.get_delay_ms(0) == 80 and anim.get_duration_ms() == 960
+    try:
+        Lattice.media_decode_animation(GLib.Bytes.new(b"<svg/>"), 64, 64)
+        raise AssertionError("an SVG decoded")
+    except GLib.Error as e:
+        assert e.matches(Lattice.error_quark(), Lattice.Error.INVALID), e
+gc = Lattice.Config.new()
+assert Lattice.media_gif_autoplay_effective(gc, True) == Lattice.GifAutoplay.ALWAYS
+assert Lattice.media_gif_autoplay_effective(gc, False) == Lattice.GifAutoplay.CLICK
+gc.set_string("ui.gif_autoplay", "never")
+assert Lattice.media_gif_autoplay_effective(gc, True) == Lattice.GifAutoplay.NEVER
+print("animation:", Lattice.media_can_decode_animation(), Lattice.GifAutoplay.HOVER.value_nick)
