@@ -4,7 +4,7 @@
 #+created: 2026-12-14
 #+updated: 2026-12-14
 
-An =m.image= whose type is =image/gif= (or =image/apng=) plays in the timeline and in the image viewer, as =ui.gif_autoplay= says. This page covers how the frames are decoded and bounded, the setting, and what the GTK, terminal and web frontends do with it.
+An =m.image= whose type is =image/gif= (or =image/apng=, =image/webp=) plays in the timeline and in the image viewer, as =ui.gif_autoplay= says. This page covers how the frames are decoded and bounded, the setting, and what the GTK, terminal and web frontends do with it.
 
 * Overview
 

@@ -10,7 +10,7 @@
 
 * Using it
 
-- =/gif-search penguins= or =/gif penguins= in any room. A picker opens with a tab per provider you turned on; each fills as its provider answers.
+- =/gif-search penguins= in any room. A picker opens with a tab per provider you turned on; each fills as its provider answers.
 - GTK: a dialog; click a picture to send it, "More" for the next page of a tab. The previews play as =ui.gif_autoplay= says (in =click= mode they stay still: the click there sends).
 - Terminal: an overlay listing titles and sizes; Tab and Shift+Tab change provider, j/k or the arrows move, Enter sends, =m= loads more, Esc closes.
 - Web page: the picker replaces the chat pane; a tab per provider, click a picture to send it.
@@ -50,7 +50,7 @@ Klipy's answer is read from its documented sizes (=file.md.gif= sent, =file.xs.g
 
 | Capability | Why |
 |------------+-----|
-| =commands= | =/gif-search= and =/gif= |
+| =commands= | =/gif-search= |
 | =network= | the providers' API sites and the sites their pictures come from (the =network:= list in =plugin.yaml=, plus =giphy_site= and =klipy_site=) |
 | =media= | the picker: lattice shows the pictures from those sites and sends the one you pick, as you |
 | =storage= | what each request was for, and the queue of providers waiting (four requests at a time per plugin); nothing else |

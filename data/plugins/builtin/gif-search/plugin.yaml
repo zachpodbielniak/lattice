@@ -16,7 +16,7 @@
 id: "gif-search"
 name: "GIF search"
 version: "1.0.0"
-description: "/gif-search penguins (or /gif): pick a GIF from the providers you turn on and send it."
+description: "/gif-search penguins: pick a GIF from the providers you turn on and send it."
 runtime: "tallow"
 entry: "main.tlw"
 capabilities:

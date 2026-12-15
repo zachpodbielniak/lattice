@@ -100,7 +100,7 @@ make uninstall PREFIX=/usr/local
 * Installing for one user
 
 #+begin_src sh
-make install-local                           # ~/bin/lattice, desktop entry and icon in ~/.local/share
+make install-local                           # ~/bin/lattice, desktop entry, icon and built-in plugins in ~/.local/share
 make install-local LOCAL_BINDIR=~/.local/bin # another bin directory
 make uninstall-local                         # same overrides
 #+end_src

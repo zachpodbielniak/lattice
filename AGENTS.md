@@ -157,7 +157,7 @@ make check-submodules                    # warn when a submodule is not at the r
 make version                             # print VERSION from config.mk
 make install PREFIX=/usr/local           # binary, library, headers, .pc, GIR, default config
 make uninstall PREFIX=/usr/local
-make install-local                       # ~/bin/lattice (LOCAL_BINDIR=), desktop entry + icon in ~/.local/share (LOCAL_DATADIR=)
+make install-local                       # ~/bin/lattice (LOCAL_BINDIR=), desktop entry + icon in ~/.local/share (LOCAL_DATADIR=), + install-plugins
 make uninstall-local
 ci/lattice-ci.sh <job>                   # a CI job by hand (build-tests, sanitizers, no-toolkit, checks, screenshots, ...)
 make list-deps [DISTRO=fedora|debian|arch]     # print the distro build packages

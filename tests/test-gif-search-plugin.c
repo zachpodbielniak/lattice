@@ -17,7 +17,7 @@
  *   - paging per provider: GifSnap's next_page, GifJif's cursor, GIPHY's
  *     offset, Klipy's page;
  *   - the results and rating settings reach the query string, and the
- *     words are escaped; /gif is /gif-search;
+ *     words are escaped; there is no /gif (only /gif-search);
  *   - failures stay in their group: an HTTP 500, a 429, a non-JSON
  *     answer, an empty one; the others still fill;
  *   - no words: usage, no picker; every provider off: said so; GIPHY or
@@ -632,7 +632,7 @@ test_paging(void)
 	fixture_teardown(&f);
 }
 
-/* settings and words in the query string; /gif is /gif-search */
+/* settings and words in the query string; /gif is not a command */
 static void
 test_query(void)
 {
@@ -646,13 +646,22 @@ test_query(void)
 	g_assert_true(lattice_plugin_manager_set_setting(f.plugins, "gif-search", "rating", "g", &error));
 	g_assert_no_error(error);
 	lattice_plugin_manager_load_all(f.plugins);
-	(void)search(&f, "/gif penguins & \"ice\"");
+	(void)search(&f, "/gif-search penguins & \"ice\"");
 	g_assert_nonnull(strstr(last_search(f.mock, "/api/v1/gifs/search"), "q=penguins%20%26%20%22ice%22"));
 	g_assert_nonnull(strstr(last_search(f.mock, "/api/v1/gifs/search"), "limit=12"));
 	g_assert_nonnull(strstr(last_search(f.mock, "/v1/gifs/search"), "rating=g"));
 	g_assert_nonnull(strstr(last_search(f.mock, "/v1/gifs/search"), "api_key=giphy-k"));
 	g_assert_nonnull(strstr(last_search(f.mock, "/api/v1/klipy-k/gifs/search"), "content_filter=high"));
 	g_assert_nonnull(strstr(last_search(f.mock, "/api/v1/klipy-k/gifs/search"), "per_page=12"));
+	/* only /gif-search: /gif is left for other plugins (or nobody) */
+	{
+		g_autoptr(GError) unknown = NULL;
+		g_autofree gchar *said = NULL;
+
+		g_assert_false(lattice_plugin_manager_run_command(f.plugins, LATTICE_DEMO_ROOM_ID, "/gif penguins", &said,
+		                                                  &unknown));
+		g_assert_error(unknown, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND);
+	}
 	fixture_teardown(&f);
 }
 

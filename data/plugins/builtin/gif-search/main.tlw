@@ -5,7 +5,6 @@
  * Copyright (C) 2026 Zach Podbielniak
  *
  *   /gif-search penguins     a picker with a tab per provider turned on
- *   /gif penguins            the same
  *
  * The command opens a media picker (media_picker_open), names a group
  * per provider (media_picker_group) and asks each provider at once; as
@@ -194,7 +193,6 @@ fn next_waiting(picker: str) {
 
 fn plugin_register() {
 	register_command("gif-search", "Search GIFs and send one: /gif-search penguins");
-	register_command("gif", "Search GIFs and send one: /gif penguins");
 }
 
 fn on_command(ev: Event) -> own ?str {
