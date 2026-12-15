@@ -23,12 +23,13 @@
  *     cap read before the body (LATTICE_MEDIA_PICKER_MAX_PREVIEW_BYTES,
  *     LATTICE_MEDIA_PICKER_MAX_PICK_BYTES);
  *   - the bytes must be a PNG, JPEG, GIF or WebP by their magic bytes,
- *     with a header size lattice_media_probe_image() accepts, before a
+ *     with a header size of at most 4096 a side, before a
  *     frontend decodes them or the app sends them;
  *   - the room is the command's, recorded when the picker was opened:
  *     the plugin cannot name another;
  *   - titles, group names and status lines are cleaned to one line of
- *     plain text (lattice_plugin_sanitize_text()).
+ *     plain text, bidi overrides and isolates removed (picker_clean()
+ *     in the manager).
  *
  * A picker is one /command's: a second one from the same plugin closes
  * the first, and choosing a picture closes it.  Closing cancels its
@@ -41,6 +42,9 @@
 #include "plugin/lattice-media-picker-private.h"
 
 #include <string.h>
+
+/* the widest or tallest picture a picker takes (the header says) */
+#define PICK_MAX_SIDE (4096)
 
 /* ── items ───────────────────────────────────────────────────────────── */
 
@@ -761,7 +765,8 @@ lattice_media_picker_load_more(
  *
  * The bytes must be an image lattice draws (PNG, JPEG, GIF, WebP by their
  * magic bytes) whose header gives a size lattice_media_probe_image()
- * accepts.  @mimetype (optional) gets the sniffed type.
+ * accepts, at most PICK_MAX_SIDE a side and LATTICE_MEDIA_MAX_DECODE_PIXELS
+ * in all.  @mimetype (optional) gets the sniffed type.
  */
 gboolean
 lattice_media_picker_check_image_internal(
@@ -785,7 +790,9 @@ lattice_media_picker_check_image_internal(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "not a picture lattice shows");
 		return FALSE;
 	}
-	if (!lattice_media_probe_image(bytes, NULL, &w, &h, NULL) || w == 0 || h == 0)
+	/* a picker's picture is small: at most 4096 a side and the decode budget */
+	if (!lattice_media_probe_image(bytes, NULL, &w, &h, NULL) || w == 0 || h == 0 || w > PICK_MAX_SIDE ||
+	    h > PICK_MAX_SIDE || (gint64)w * (gint64)h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
 	{
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the picture could not be read");
 		return FALSE;
@@ -1062,8 +1069,11 @@ on_sent(
 		g_task_return_error(outer, g_steal_pointer(&error));
 	else
 	{
-		lattice_media_picker_close(self);
+		/* the answer first: closing cancels the picker's cancellable,
+		 * which a GTask would otherwise report instead */
+		g_task_set_check_cancellable(outer, FALSE);
 		g_task_return_boolean(outer, TRUE);
+		lattice_media_picker_close(self);
 	}
 	g_object_unref(outer);
 }

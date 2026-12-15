@@ -1,0 +1,14 @@
+#+title: GIF provider fixtures
+#+description: Where tests/fixtures/gif/*.json come from, for test-gif-search-plugin
+#+authors: Zach Podbielniak
+#+created: 2026-12-14
+
+Answers of the GIF search APIs the =gif-search= plugin reads, trimmed to a few entries, with every media URL rewritten to =BASE/media/...= (the test serves them from its mock site on 127.0.0.1).
+
+| File | Source |
+|------+--------|
+| =gifsnap-search.json= | a real answer of =https://gifsnap.com/api/v1/gifs/search?q=cat&limit=2=, 2026-12-14 |
+| =gifjif-search.json= | a real answer of =https://gifjif.com/api/search?q=cat&limit=2=, 2026-12-14 (one item's media trimmed) |
+| =urgif-search.json= | a real answer of =https://api.urgif.com/v1/search?q=cat&limit=2=, 2026-12-14; the =preview= data: URLs shortened, and a third entry marked =is_nsfw: true= added to test the filter |
+| =giphy-search.json= | written from GIPHY's documented search schema (developers.giphy.com/docs/api/endpoint#search, schema): =data[].title=, =images.downsized= and =images.fixed_width_small= (width and height are strings), =pagination.{total_count,count,offset}= |
+| =klipy-search.json= | written from Klipy's documented sizes (=hd=, =md=, =sm=, =xs= with =gif=) and the plugin's reading of its search answer (=data.data[]=, =file.<size>.gif.{url,width,height}=, =data.has_next=, =data.current_page=); not checked against a live answer: no key was used |

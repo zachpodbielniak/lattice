@@ -2339,6 +2339,9 @@ lattice_plugin_capability_describe(
 		return "Use these files and folders on this computer";
 	if (g_strcmp0(capability, "widgets") == 0)
 		return "Show widgets on your dashboards and in room sidebars (plain text, links you confirm)";
+	if (g_strcmp0(capability, "media") == 0)
+		return "Show pictures and GIFs from these sites for you to choose from (your search goes to them); the one "
+		       "you choose is downloaded from there and sent to the room as you";
 	return "";
 }
 
@@ -3901,7 +3904,55 @@ find_picker(
 	return picker;
 }
 
-/* a group name: one clean line of 1 to 32 bytes */
+/*
+ * picker_clean:
+ *
+ * One line of at most @max characters for a picker (a title, a group, a
+ * status): valid UTF-8; control characters, line and paragraph
+ * separators and bidi overrides and isolates as spaces (a stranger's
+ * title cannot reorder what is drawn after it), spaces collapsed and
+ * trimmed; "" when nothing is left.  As LatticeUrlPreview cleans.
+ */
+static gchar *
+picker_clean(
+	const gchar *text,
+	glong        max
+){
+	g_autofree gchar *valid = NULL;
+	GString *out;
+	const gchar *p;
+	gboolean space;
+	glong n;
+
+	valid = g_utf8_make_valid(text != NULL ? text : "", -1);
+	out = g_string_new(NULL);
+	space = TRUE;
+	n = 0;
+	for (p = valid; *p != '\0' && n < max; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (g_unichar_iscntrl(c) || g_unichar_isspace(c) || c == 0x2028 || c == 0x2029 ||
+		    (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c == 0x200e || c == 0x200f)
+		{
+			if (!space)
+			{
+				g_string_append_c(out, ' ');
+				n++;
+			}
+			space = TRUE;
+			continue;
+		}
+		g_string_append_unichar(out, c);
+		n++;
+		space = FALSE;
+	}
+	while (out->len > 0 && out->str[out->len - 1] == ' ')
+		g_string_truncate(out, out->len - 1);
+	return g_string_free(out, FALSE);
+}
+
+/* a group name: one clean line of 1 to 32 characters */
 static gchar *
 picker_group_name(
 	const gchar  *group,
@@ -3915,7 +3966,7 @@ picker_group_name(
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: a group is a name of text", function);
 		return NULL;
 	}
-	clean = g_strstrip(lattice_plugin_sanitize_text(group, 32));
+	clean = picker_clean(group, 32);
 	if (*clean == '\0')
 	{
 		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.%s: a group needs a name", function);
@@ -3958,7 +4009,7 @@ lattice_plugin_manager_picker_open_internal(
 		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "lattice.media_picker_open: a title of text");
 		return NULL;
 	}
-	clean = lattice_plugin_sanitize_text(title, 120);
+	clean = picker_clean(title, 120);
 	close_pickers(self, lattice_plugin_get_id(plugin));
 	id = g_strdup_printf("pick-%u", ++self->next_picker);
 	picker = lattice_media_picker_new_internal(self, id, lattice_plugin_get_id(plugin), room, clean);
@@ -4077,7 +4128,7 @@ lattice_plugin_manager_picker_add_internal(
 	}
 	if (!picker_url_ok(plugin, preview_url, "preview", error) || !picker_url_ok(plugin, url, "picture", error))
 		return FALSE;
-	clean = g_strstrip(lattice_plugin_sanitize_text(title, 200));
+	clean = picker_clean(title, 200);
 	return lattice_media_picker_add_internal(picker, name, clean, preview_url, url, (guint)width, (guint)height,
 	                                         error);
 }
@@ -4128,7 +4179,7 @@ lattice_plugin_manager_picker_done_internal(
 			                    "lattice.media_picker_done: the next token is printable ASCII without spaces");
 			return FALSE;
 		}
-	clean = g_strstrip(lattice_plugin_sanitize_text(status, 200));
+	clean = picker_clean(status, 200);
 	return lattice_media_picker_done_internal(picker, name, clean, next, error);
 }
 
