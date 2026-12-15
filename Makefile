@@ -1059,8 +1059,8 @@ define lattice_desktop_file
 	echo "desktop entry: $(2) -> $$bin"
 endef
 
-.PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry and icon, no libraries
-install-local: all
+.PHONY: install-local  ## Install the lattice binary to ~/bin (LOCAL_BINDIR=...) with a desktop entry, icon and the built-in plugins, no libraries
+install-local: all install-plugins
 	install -d "$(LOCAL_BINDIR)"
 	install -m 0755 $(BIN_TARGET) "$(LOCAL_BINDIR)/lattice"
 	$(call lattice_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop)
