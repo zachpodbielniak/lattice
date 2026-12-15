@@ -360,8 +360,11 @@ scale_frame(
 	return g_bytes_new_take(out, (gsize)dst_w * dst_h * 4);
 }
 
-/* how many times a load is tried when the loader process died under it */
-#define LOADER_ATTEMPTS (4)
+/* how many times a load is tried when the loader process died under it,
+ * and the first wait before another try (doubled each time: 25 ms to
+ * 800 ms, about 1.5 s in all), so glycin has noticed the dead process */
+#define LOADER_ATTEMPTS (6)
+#define LOADER_RETRY_US (25000)
 
 /*
  * Whether a load failed because the loader process went away (glycin
@@ -381,36 +384,29 @@ loader_died(
 }
 
 /*
- * Opens the image in a glycin loader (its own sandboxed process),
- * retrying on a fresh loader while the failure is a dead loader process
- * (loader_died()), at most LOADER_ATTEMPTS times; an image glycin cannot
- * read is never retried.
+ * Opens the image in a glycin loader (its own sandboxed process); *died
+ * says the loader process went away under it (loader_died()).
  */
 static GlyImage *
 load_image(
 	GBytes     *data,
-	GlyLoader **out_loader
+	GlyLoader **out_loader,
+	gboolean   *died
 ){
-	guint attempt;
+	g_autoptr(GlyLoader) loader = NULL;
+	g_autoptr(GError) load_error = NULL;
+	GlyImage *image;
 
-	for (attempt = 0; attempt < LOADER_ATTEMPTS; attempt++)
+	loader = gly_loader_new_for_bytes(data);
+	gly_loader_set_accepted_memory_formats(loader, GLY_MEMORY_SELECTION_R8G8B8A8);
+	image = gly_loader_load(loader, &load_error);
+	if (image == NULL)
 	{
-		g_autoptr(GlyLoader) loader = NULL;
-		g_autoptr(GError) load_error = NULL;
-		GlyImage *image;
-
-		loader = gly_loader_new_for_bytes(data);
-		gly_loader_set_accepted_memory_formats(loader, GLY_MEMORY_SELECTION_R8G8B8A8);
-		image = gly_loader_load(loader, &load_error);
-		if (image != NULL)
-		{
-			*out_loader = g_steal_pointer(&loader);
-			return image;
-		}
-		if (!loader_died(load_error))
-			break;
+		*died = loader_died(load_error);
+		return NULL;
 	}
-	return NULL;
+	*out_loader = g_steal_pointer(&loader);
+	return image;
 }
 
 /* Whether a decode should stop: the caller cancelled it. */
@@ -446,6 +442,159 @@ fit_size(
 }
 #endif
 
+#ifdef LATTICE_HAVE_GLYCIN
+/*
+ * One decode through glycin (see lattice_media_decode_animation()).  On
+ * failure *died says glycin's loader process went away under it, which
+ * the caller retries; anything else is the image's fault.
+ */
+static LatticeAnimation *
+decode_glycin(
+	GBytes        *data,
+	guint          max_width,
+	guint          max_height,
+	GCancellable  *cancellable,
+	gboolean      *died,
+	GError       **error
+)
+{
+	g_autoptr(LatticeAnimation) anim = NULL;
+	g_autoptr(GlyLoader) loader = NULL;
+	g_autoptr(GlyImage) image = NULL;
+	g_autoptr(GlyFrameRequest) request = NULL;
+	gboolean still_first;
+	guint src_w;
+	guint src_h;
+	guint dst_w;
+	guint dst_h;
+	gsize frame_bytes;
+
+	/* the loader runs in glycin's sandbox; only 8-bit RGBA comes back */
+	*died = FALSE;
+	image = load_image(data, &loader, died);
+	if (image == NULL)
+	{
+		/* glycin's message is not shown: it may quote the loader */
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+		return NULL;
+	}
+
+	/* the header's size, checked before any frame is decoded */
+	src_w = gly_image_get_width(image);
+	src_h = gly_image_get_height(image);
+	if (src_w == 0 || src_h == 0 || src_w > LATTICE_MEDIA_MAX_DIMENSION || src_h > LATTICE_MEDIA_MAX_DIMENSION ||
+	    (gint64)src_w * (gint64)src_h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the image is too large to show");
+		return NULL;
+	}
+	fit_size(src_w, src_h, CLAMP(max_width, 1, 4096), CLAMP(max_height, 1, 4096), &dst_w, &dst_h);
+	frame_bytes = (gsize)dst_w * dst_h * 4;
+
+	still_first = FALSE;
+	anim = g_object_new(LATTICE_TYPE_ANIMATION, NULL);
+	anim->width = dst_w;
+	anim->height = dst_h;
+
+	/* frames in order until glycin says there are no more (no looping) */
+	request = gly_frame_request_new();
+	gly_frame_request_set_scale(request, dst_w, dst_h);
+	gly_frame_request_set_loop_animation(request, FALSE);
+	for (;;)
+	{
+		g_autoptr(GlyFrame) frame = NULL;
+		g_autoptr(GError) frame_error = NULL;
+		GBytes *buf;
+		gint64 delay_us;
+		guint delay_ms;
+		guint fw;
+		guint fh;
+		gsize stride;
+
+		if (cancellable_is_cancelled(cancellable, error))
+			return NULL;
+		frame = gly_image_get_specific_frame(image, request, &frame_error);
+		if (frame == NULL)
+		{
+			/*
+			 * the end: NO_MORE_FRAMES after the last frame of an
+			 * animation; a still image (its one frame had no delay)
+			 * may refuse a second frame with any error
+			 */
+			if (anim->frames->len > 1 &&
+			    g_error_matches(frame_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_NO_MORE_FRAMES))
+				break;
+			if (anim->frames->len == 1 && (still_first ||
+			    g_error_matches(frame_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_NO_MORE_FRAMES)))
+				break;
+			*died = loader_died(frame_error);
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+
+		/* the budget, before this frame is kept */
+		if (anim->frames->len + 1 > LATTICE_ANIMATION_MAX_FRAMES ||
+		    (gint64)frame_bytes * (anim->frames->len + 1) > LATTICE_ANIMATION_MAX_BYTES)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
+			                    "the animation has too many frames to show");
+			return NULL;
+		}
+
+		/* a frame must be what was asked for: 8-bit RGBA, within the header's size */
+		fw = gly_frame_get_width(frame);
+		fh = gly_frame_get_height(frame);
+		stride = gly_frame_get_stride(frame);
+		buf = gly_frame_get_buf_bytes(frame);
+		if (gly_frame_get_memory_format(frame) != GLY_MEMORY_R8G8B8A8 || fw == 0 || fh == 0 ||
+		    fw > src_w || fh > src_h || stride < (gsize)fw * 4 || buf == NULL ||
+		    g_bytes_get_size(buf) < stride * (fh - 1) + (gsize)fw * 4)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+
+		/* a loader that did scale: refit from what the first frame gave */
+		if (anim->frames->len == 0 && (fw != src_w || fh != src_h))
+		{
+			fit_size(fw, fh, dst_w, dst_h, &anim->width, &anim->height);
+			frame_bytes = (gsize)anim->width * anim->height * 4;
+		}
+		if (anim->width > fw || anim->height > fh)
+		{
+			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
+			return NULL;
+		}
+		g_ptr_array_add(anim->frames,
+		                scale_frame(g_bytes_get_data(buf, NULL), stride, fw, fh, anim->width, anim->height));
+
+		/*
+		 * the delay: zero on the first frame may be a still image
+		 * (decided by whether a second frame follows); in an
+		 * animation it is raised to the floor, as is anything shorter
+		 */
+		delay_us = gly_frame_get_delay(frame);
+		if (anim->frames->len == 1)
+			still_first = delay_us <= 0;
+		delay_ms = delay_us <= 0 ? 0 : (guint)MIN(delay_us / 1000, (gint64)(G_MAXUINT / 2));
+		g_array_append_val(anim->delays, delay_ms);
+	}
+
+	/* an animation's delays get the floor; a still image keeps 0 */
+	if (anim->frames->len > 1)
+	{
+		guint i;
+
+		for (i = 0; i < anim->delays->len; i++)
+			if (g_array_index(anim->delays, guint, i) < LATTICE_ANIMATION_MIN_DELAY_MS)
+				g_array_index(anim->delays, guint, i) = LATTICE_ANIMATION_MIN_DELAY_MS;
+	}
+	else
+		g_array_index(anim->delays, guint, 0) = 0;
+	return g_steal_pointer(&anim);
+}
+#endif
+
 /* lattice_media_decode_animation(), stopping between frames when cancelled */
 static LatticeAnimation *
 decode_animation_internal(
@@ -472,138 +621,32 @@ decode_animation_internal(
 	}
 #ifdef LATTICE_HAVE_GLYCIN
 	{
-		g_autoptr(LatticeAnimation) anim = NULL;
-		g_autoptr(GlyLoader) loader = NULL;
-		g_autoptr(GlyImage) image = NULL;
-		g_autoptr(GlyFrameRequest) request = NULL;
-		gboolean still_first;
-		guint src_w;
-		guint src_h;
-		guint dst_w;
-		guint dst_h;
-		gsize frame_bytes;
+		guint attempt;
 
-		/* the loader runs in glycin's sandbox; only 8-bit RGBA comes back */
-		image = load_image(data, &loader);
-		if (image == NULL)
+		/*
+		 * glycin reuses loader processes; one a hostile image killed fails
+		 * the next requests sent to it (while loading or between frames)
+		 * although those images are fine.  Such a failure is retried from
+		 * the start on a fresh loader, after a growing wait, at most
+		 * LOADER_ATTEMPTS times; an image glycin cannot read is not.
+		 */
+		for (attempt = 0;; attempt++)
 		{
-			/* glycin's message is not shown: it may quote the loader */
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
-			return NULL;
+			g_autoptr(GError) local = NULL;
+			LatticeAnimation *anim;
+			gboolean died = FALSE;
+
+			anim = decode_glycin(data, max_width, max_height, cancellable, &died, &local);
+			if (anim != NULL)
+				return anim;
+			if (!died || attempt + 1 >= LOADER_ATTEMPTS)
+			{
+				g_propagate_error(error, g_steal_pointer(&local));
+				return NULL;
+			}
+			/* a worker thread (or a blocking caller that asked for it) waits */
+			g_usleep((gulong)LOADER_RETRY_US << attempt);
 		}
-
-		/* the header's size, checked before any frame is decoded */
-		src_w = gly_image_get_width(image);
-		src_h = gly_image_get_height(image);
-		if (src_w == 0 || src_h == 0 || src_w > LATTICE_MEDIA_MAX_DIMENSION || src_h > LATTICE_MEDIA_MAX_DIMENSION ||
-		    (gint64)src_w * (gint64)src_h > LATTICE_MEDIA_MAX_DECODE_PIXELS)
-		{
-			g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE, "the image is too large to show");
-			return NULL;
-		}
-		fit_size(src_w, src_h, CLAMP(max_width, 1, 4096), CLAMP(max_height, 1, 4096), &dst_w, &dst_h);
-		frame_bytes = (gsize)dst_w * dst_h * 4;
-
-		still_first = FALSE;
-		anim = g_object_new(LATTICE_TYPE_ANIMATION, NULL);
-		anim->width = dst_w;
-		anim->height = dst_h;
-
-		/* frames in order until glycin says there are no more (no looping) */
-		request = gly_frame_request_new();
-		gly_frame_request_set_scale(request, dst_w, dst_h);
-		gly_frame_request_set_loop_animation(request, FALSE);
-		for (;;)
-		{
-			g_autoptr(GlyFrame) frame = NULL;
-			g_autoptr(GError) frame_error = NULL;
-			GBytes *buf;
-			gint64 delay_us;
-			guint delay_ms;
-			guint fw;
-			guint fh;
-			gsize stride;
-
-			if (cancellable_is_cancelled(cancellable, error))
-				return NULL;
-			frame = gly_image_get_specific_frame(image, request, &frame_error);
-			if (frame == NULL)
-			{
-				/*
-				 * the end: NO_MORE_FRAMES after the last frame of an
-				 * animation; a still image (its one frame had no delay)
-				 * may refuse a second frame with any error
-				 */
-				if (anim->frames->len > 1 &&
-				    g_error_matches(frame_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_NO_MORE_FRAMES))
-					break;
-				if (anim->frames->len == 1 && (still_first ||
-				    g_error_matches(frame_error, GLY_LOADER_ERROR, GLY_LOADER_ERROR_NO_MORE_FRAMES)))
-					break;
-				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
-				return NULL;
-			}
-
-			/* the budget, before this frame is kept */
-			if (anim->frames->len + 1 > LATTICE_ANIMATION_MAX_FRAMES ||
-			    (gint64)frame_bytes * (anim->frames->len + 1) > LATTICE_ANIMATION_MAX_BYTES)
-			{
-				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_TOO_LARGE,
-				                    "the animation has too many frames to show");
-				return NULL;
-			}
-
-			/* a frame must be what was asked for: 8-bit RGBA, within the header's size */
-			fw = gly_frame_get_width(frame);
-			fh = gly_frame_get_height(frame);
-			stride = gly_frame_get_stride(frame);
-			buf = gly_frame_get_buf_bytes(frame);
-			if (gly_frame_get_memory_format(frame) != GLY_MEMORY_R8G8B8A8 || fw == 0 || fh == 0 ||
-			    fw > src_w || fh > src_h || stride < (gsize)fw * 4 || buf == NULL ||
-			    g_bytes_get_size(buf) < stride * (fh - 1) + (gsize)fw * 4)
-			{
-				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
-				return NULL;
-			}
-
-			/* a loader that did scale: refit from what the first frame gave */
-			if (anim->frames->len == 0 && (fw != src_w || fh != src_h))
-			{
-				fit_size(fw, fh, dst_w, dst_h, &anim->width, &anim->height);
-				frame_bytes = (gsize)anim->width * anim->height * 4;
-			}
-			if (anim->width > fw || anim->height > fh)
-			{
-				g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_INVALID, "the image could not be read");
-				return NULL;
-			}
-			g_ptr_array_add(anim->frames,
-			                scale_frame(g_bytes_get_data(buf, NULL), stride, fw, fh, anim->width, anim->height));
-
-			/*
-			 * the delay: zero on the first frame may be a still image
-			 * (decided by whether a second frame follows); in an
-			 * animation it is raised to the floor, as is anything shorter
-			 */
-			delay_us = gly_frame_get_delay(frame);
-			if (anim->frames->len == 1)
-				still_first = delay_us <= 0;
-			delay_ms = delay_us <= 0 ? 0 : (guint)MIN(delay_us / 1000, (gint64)(G_MAXUINT / 2));
-			g_array_append_val(anim->delays, delay_ms);
-		}
-
-		/* an animation's delays get the floor; a still image keeps 0 */
-		if (anim->frames->len > 1)
-		{
-			guint i;
-
-			for (i = 0; i < anim->delays->len; i++)
-				if (g_array_index(anim->delays, guint, i) < LATTICE_ANIMATION_MIN_DELAY_MS)
-					g_array_index(anim->delays, guint, i) = LATTICE_ANIMATION_MIN_DELAY_MS;
-		}
-		else
-			g_array_index(anim->delays, guint, 0) = 0;
-		return g_steal_pointer(&anim);
 	}
 #else
 	(void)max_width;
