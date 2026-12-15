@@ -242,6 +242,10 @@ on_member_bind(
 	adw_avatar_set_text(ADW_AVATAR(avatar), name != NULL ? name : lattice_member_get_user_id(member));
 	if (lattice_member_get_avatar_mxc(member) != NULL)
 		lattice_gtk_media_load_avatar(info->backend, avatar, lattice_member_get_avatar_mxc(member));
+	/* a click on the picture opens it in the viewer (rows are recycled:
+	 * one without a picture is plain again) */
+	lattice_gtk_avatar_make_viewable(info->backend, avatar, lattice_member_get_avatar_mxc(member),
+	                                 name != NULL && name[0] != '\0' ? name : lattice_member_get_user_id(member));
 	gtk_label_set_text(GTK_LABEL(power), level >= 100 ? "admin" : level >= 50 ? "moderator" : "");
 	gtk_widget_set_visible(power, level >= 50);
 }

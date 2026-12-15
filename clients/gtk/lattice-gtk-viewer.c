@@ -14,6 +14,9 @@
  *     an image smaller than the window);
  *   - pan: drag it, or scroll (without Ctrl) as in any scrolled view.
  *
+ * A sender's or member's avatar opens here too
+ * (lattice_gtk_media_view_avatar(), lattice_gtk_avatar_make_viewable()).
+ *
  * The image is the original, not a server thumbnail, decoded at most
  * LATTICE_GTK_VIEWER_MAX_PX on a side (lattice_gtk_media_load_original()); an
  * animated GIF, WebP or APNG plays here whatever ui.gif_autoplay says.
@@ -51,8 +54,8 @@ typedef struct
 	gboolean           pending;    /* a scroll position waits for the new size */
 	gdouble            pending_h;
 	gdouble            pending_v;
-	gchar             *mxc;        /* the image, for Copy image before the original is in */
-	LatticeTimelineItem *item;     /* ref: Save as */
+	gchar             *mxc;        /* the image: Copy image before the original is in, Save as */
+	gchar             *filename;   /* Save as's suggestion (a stranger's: only its basename is used), or NULL */
 	GtkWidget         *menu;       /* the right-click popover, or NULL */
 	AdwDialog         *dialog;     /* weak: cleared when the dialog goes */
 } Viewer;
@@ -75,7 +78,7 @@ viewer_free(
 		g_object_set_data(G_OBJECT(v->dialog), "lattice-viewer", NULL);
 	}
 	g_free(v->mxc);
-	g_clear_object(&v->item);
+	g_free(v->filename);
 	g_free(v);
 }
 
@@ -438,8 +441,7 @@ on_menu_save(
 
 	(void)button;
 	gtk_popover_popdown(GTK_POPOVER(v->menu));
-	if (v->item != NULL)
-		lattice_gtk_media_save(v->backend, v->item);
+	lattice_gtk_media_save_mxc(v->backend, v->mxc, v->filename);
 }
 
 static GtkWidget *
@@ -617,6 +619,18 @@ on_loaded(
 }
 
 /* A flat header button with an icon and a tooltip. */
+/* the header's Save as */
+static void
+on_save(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Viewer *v = user_data;
+
+	(void)button;
+	lattice_gtk_media_save_mxc(v->backend, v->mxc, v->filename);
+}
+
 static GtkWidget *
 tool(
 	const gchar *icon,
@@ -631,20 +645,20 @@ tool(
 	return button;
 }
 
-/**
- * lattice_gtk_media_view:
- * @self: the backend
- * @item: an image or sticker row
+/*
+ * viewer_open:
  *
- * The image viewer (see the top of this file), with Save as… in the
- * header.
- *
- * Returns: (transfer none): the dialog
+ * The image viewer (see the top of this file) for @mxc, titled @title,
+ * with Save as… in the header (@filename the suggested name).  @animate
+ * tries its frames first.
  */
-AdwDialog *
-lattice_gtk_media_view(
-	LatticeGtkBackend   *self,
-	LatticeTimelineItem *item
+static AdwDialog *
+viewer_open(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *title,
+	const gchar       *filename,
+	gboolean           animate
 ){
 	AdwDialog *dialog;
 	GtkWidget *view;
@@ -653,18 +667,16 @@ lattice_gtk_media_view(
 	GtkWidget *zoom;
 	GtkEventController *controller;
 	GtkGesture *gesture;
-	const gchar *name;
 	Viewer *v;
 
 	v = g_new0(Viewer, 1);
 	v->backend = self;
 	v->fit = TRUE;
 	v->scale = 1.0;
-	v->mxc = g_strdup(lattice_timeline_item_get_media_mxc(item));
-	v->item = g_object_ref(item);
-	name = lattice_timeline_item_get_media_filename(item);
+	v->mxc = g_strdup(mxc);
+	v->filename = g_strdup(filename);
 	dialog = adw_dialog_new();
-	adw_dialog_set_title(dialog, name != NULL ? name : "Image");
+	adw_dialog_set_title(dialog, title);
 	/* most of the window (a dialog never grows past it): the image has
 	 * room; a small window still gets the old 960 x 720 at least */
 	{
@@ -680,10 +692,7 @@ lattice_gtk_media_view(
 	view = adw_toolbar_view_new();
 	header = adw_header_bar_new();
 
-	save = gtk_button_new_from_icon_name("folder-download-symbolic");
-	gtk_widget_set_tooltip_text(save, "Save as\xe2\x80\xa6");
-	g_object_set_data_full(G_OBJECT(save), "lattice-item", g_object_ref(item), g_object_unref);
-	g_signal_connect_swapped(save, "clicked", G_CALLBACK(lattice_gtk_media_save_clicked), self);
+	save = tool("folder-download-symbolic", "Save as\xe2\x80\xa6", G_CALLBACK(on_save), v);
 	adw_header_bar_pack_start(ADW_HEADER_BAR(header), save);
 
 	/* the zoom: out, the level (fits again), in, the image's own size */
@@ -749,11 +758,111 @@ lattice_gtk_media_view(
 	adw_dialog_set_child(dialog, view);
 	apply(v);
 	/* any image may be animated (WebP and PNG too): the viewer tries frames */
-	lattice_gtk_media_load_original(self, v->picture, lattice_timeline_item_get_media_mxc(item),
-	                                lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE,
-	                                on_loaded, v);
+	lattice_gtk_media_load_original(self, v->picture, mxc, animate, on_loaded, v);
 	adw_dialog_present(dialog, self->window);
 	return dialog;
+}
+
+/**
+ * lattice_gtk_media_view:
+ * @self: the backend
+ * @item: an image or sticker row
+ *
+ * The image viewer for a message's image (its file name as the title and
+ * the download name).
+ *
+ * Returns: (transfer none): the dialog
+ */
+AdwDialog *
+lattice_gtk_media_view(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+){
+	const gchar *name = lattice_timeline_item_get_media_filename(item);
+
+	return viewer_open(self, lattice_timeline_item_get_media_mxc(item), name != NULL ? name : "Image", name,
+	                   lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_IMAGE);
+}
+
+/**
+ * lattice_gtk_media_view_avatar:
+ * @self: the backend
+ * @mxc: the avatar (mxc:// only)
+ * @name: (nullable): whose it is (the title; set as plain text)
+ *
+ * The image viewer for a profile picture: the original, through the
+ * authenticated media path like any image; an animated avatar plays.
+ *
+ * Returns: (transfer none) (nullable): the dialog, or NULL for no
+ *   mxc:// avatar
+ */
+AdwDialog *
+lattice_gtk_media_view_avatar(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *name
+){
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://"))
+		return NULL;
+	return viewer_open(self, mxc, name != NULL && *name != '\0' ? name : "Profile picture", "avatar", TRUE);
+}
+
+/* a click on a viewable avatar: claimed, so the row under it does nothing */
+static void
+on_avatar_pressed(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *avatar = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	const gchar *mxc = g_object_get_data(G_OBJECT(avatar), "lattice-avatar-mxc");
+
+	(void)n_press;
+	(void)x;
+	(void)y;
+	if (mxc == NULL)
+		return;
+	gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+	lattice_gtk_media_view_avatar(self, mxc, g_object_get_data(G_OBJECT(avatar), "lattice-avatar-name"));
+}
+
+/**
+ * lattice_gtk_avatar_make_viewable:
+ * @self: the backend
+ * @avatar: an AdwAvatar
+ * @mxc: (nullable): its picture; NULL (or not mxc://) makes it a plain
+ *   avatar again
+ * @name: (nullable): whose it is, for the viewer's title
+ *
+ * A primary click on @avatar opens its picture in the viewer.  Safe to
+ * call again on a recycled list row: the gesture is added once, the
+ * picture and name are replaced.
+ */
+void
+lattice_gtk_avatar_make_viewable(
+	LatticeGtkBackend *self,
+	GtkWidget         *avatar,
+	const gchar       *mxc,
+	const gchar       *name
+){
+	gboolean viewable = mxc != NULL && g_str_has_prefix(mxc, "mxc://");
+
+	if (g_object_get_data(G_OBJECT(avatar), "lattice-avatar-click") == NULL)
+	{
+		GtkGesture *click = gtk_gesture_click_new();
+
+		gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), GDK_BUTTON_PRIMARY);
+		g_signal_connect(click, "pressed", G_CALLBACK(on_avatar_pressed), self);
+		gtk_widget_add_controller(avatar, GTK_EVENT_CONTROLLER(click));
+		g_object_set_data(G_OBJECT(avatar), "lattice-avatar-click", click);
+	}
+	g_object_set_data_full(G_OBJECT(avatar), "lattice-avatar-mxc", viewable ? g_strdup(mxc) : NULL, g_free);
+	g_object_set_data_full(G_OBJECT(avatar), "lattice-avatar-name", viewable ? g_strdup(name) : NULL, g_free);
+	gtk_widget_set_cursor_from_name(avatar, viewable ? "pointer" : NULL);
+	gtk_widget_set_tooltip_text(avatar, viewable ? "View profile picture" : NULL);
 }
 
 /* ── for make gui-smoke ──────────────────────────────────────────────── */

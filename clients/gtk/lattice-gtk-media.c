@@ -870,6 +870,41 @@ on_save_chosen(
 }
 
 /**
+ * lattice_gtk_media_save_mxc:
+ * @self: the backend
+ * @mxc: the media
+ * @filename: (nullable): the suggested name (a stranger's: only its last
+ *   path component is used)
+ *
+ * Asks where to save the original, then downloads it there.
+ */
+void
+lattice_gtk_media_save_mxc(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *filename
+){
+	GtkFileDialog *dialog;
+	g_autofree gchar *name = NULL;
+
+	if (mxc == NULL || !g_str_has_prefix(mxc, "mxc://"))
+		return;
+	/* only the last path component, never a directory a stranger chose */
+	name = (filename != NULL && *filename != '\0') ? g_path_get_basename(filename) : g_strdup("download");
+	if (g_strcmp0(name, ".") == 0 || g_strcmp0(name, "..") == 0 || g_strcmp0(name, "/") == 0)
+	{
+		g_free(name);
+		name = g_strdup("download");
+	}
+	dialog = gtk_file_dialog_new();
+	gtk_file_dialog_set_title(dialog, "Save as");
+	gtk_file_dialog_set_initial_name(dialog, name);
+	g_object_set_data_full(G_OBJECT(dialog), "lattice-mxc", g_strdup(mxc), g_free);
+	gtk_file_dialog_save(dialog, GTK_WINDOW(self->window), NULL, on_save_chosen, self);
+	g_object_unref(dialog);
+}
+
+/**
  * lattice_gtk_media_save:
  * @self: the backend
  * @item: a media row
@@ -882,27 +917,8 @@ lattice_gtk_media_save(
 	LatticeGtkBackend   *self,
 	LatticeTimelineItem *item
 ){
-	GtkFileDialog *dialog;
-	g_autofree gchar *name = NULL;
-	const gchar *body;
-
-	if (lattice_timeline_item_get_media_mxc(item) == NULL)
-		return;
-	body = lattice_timeline_item_get_media_filename(item);
-	/* only the last path component, never a directory a stranger chose */
-	name = (body != NULL && *body != '\0') ? g_path_get_basename(body) : g_strdup("download");
-	if (g_strcmp0(name, ".") == 0 || g_strcmp0(name, "..") == 0 || g_strcmp0(name, "/") == 0)
-	{
-		g_free(name);
-		name = g_strdup("download");
-	}
-	dialog = gtk_file_dialog_new();
-	gtk_file_dialog_set_title(dialog, "Save as");
-	gtk_file_dialog_set_initial_name(dialog, name);
-	g_object_set_data_full(G_OBJECT(dialog), "lattice-mxc", g_strdup(lattice_timeline_item_get_media_mxc(item)),
-	                       g_free);
-	gtk_file_dialog_save(dialog, GTK_WINDOW(self->window), NULL, on_save_chosen, self);
-	g_object_unref(dialog);
+	lattice_gtk_media_save_mxc(self, lattice_timeline_item_get_media_mxc(item),
+	                           lattice_timeline_item_get_media_filename(item));
 }
 
 /**

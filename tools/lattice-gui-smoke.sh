@@ -413,6 +413,26 @@ EDITOR
 	fi
 	grep '^gui-smoke: viewer' "${viewer_log}"
 
+	# a sender's avatar: a click opens the profile picture in the same
+	# viewer (titled with the sender's name), which loads and zooms
+	local avatar_log="${build}/gui-smoke-avatar.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_GUI_SMOKE_VIEWER=avatar \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-avatar.png")" \
+		"${build}/lattice" --demo --backend gtk > "${avatar_log}" 2>&1 || { tail -20 "${avatar_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: viewer: avatar tooltip "View profile picture"$' "${avatar_log}" ||
+		! grep -qE '^gui-smoke: viewer: avatar opened "[^"]+"$' "${avatar_log}" ||
+		! grep -qE '^gui-smoke: viewer opened: loaded [0-9]+x[0-9]+, fit, pannable no$' "${avatar_log}" ||
+		! grep -qE '^gui-smoke: viewer zoomed: loaded [0-9]+x[0-9]+, 400 %, pannable (yes|no)$' "${avatar_log}"
+	then
+		grep '^gui-smoke:' "${avatar_log}" >&2
+		echo 'gui-smoke: clicking an avatar does not open its picture in the viewer' >&2
+		exit 1
+	fi
+	grep '^gui-smoke: viewer' "${avatar_log}"
+
 	# presence, retry decryption, send later (the demo, Bob's direct chat):
 	# Alice's row shows an online dot, Bob's an away dot and the header
 	# says Away; Bob's undecryptable message offers Retry decryption; the

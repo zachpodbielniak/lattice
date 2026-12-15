@@ -491,6 +491,9 @@ member_row(
 		GtkWidget *avatar = adw_avatar_new(32, lattice_member_get_display_name(member), TRUE);
 
 		lattice_gtk_media_load_avatar(s->self, avatar, lattice_member_get_avatar_mxc(member));
+		/* a click on the picture opens it in the viewer */
+		lattice_gtk_avatar_make_viewable(s->self, avatar, lattice_member_get_avatar_mxc(member),
+		                                 lattice_member_get_display_name(member));
 		adw_action_row_add_prefix(ADW_ACTION_ROW(row), avatar);
 	}
 

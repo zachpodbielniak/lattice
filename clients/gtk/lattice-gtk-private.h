@@ -1393,6 +1393,21 @@ lattice_gtk_media_view(
 	LatticeTimelineItem *item
 );
 
+AdwDialog *
+lattice_gtk_media_view_avatar(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *name
+);
+
+void
+lattice_gtk_avatar_make_viewable(
+	LatticeGtkBackend *self,
+	GtkWidget         *avatar,
+	const gchar       *mxc,
+	const gchar       *name
+);
+
 /* gui-smoke: pops up the right-click menu */
 void
 lattice_gtk_viewer_open_menu(
@@ -1425,6 +1440,13 @@ void
 lattice_gtk_media_save(
 	LatticeGtkBackend   *self,
 	LatticeTimelineItem *item
+);
+
+void
+lattice_gtk_media_save_mxc(
+	LatticeGtkBackend *self,
+	const gchar       *mxc,
+	const gchar       *filename
 );
 
 void

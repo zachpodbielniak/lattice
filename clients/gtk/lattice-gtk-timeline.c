@@ -1356,6 +1356,9 @@ build_other(
 		                                   lattice_timeline_item_get_sender_name(item), TRUE);
 
 		lattice_gtk_media_load_avatar(chat->backend, avatar, lattice_timeline_item_get_avatar_mxc(item));
+		/* a click opens the picture in the viewer */
+		lattice_gtk_avatar_make_viewable(chat->backend, avatar, lattice_timeline_item_get_avatar_mxc(item),
+		                                 lattice_timeline_item_get_sender_name(item));
 		gtk_widget_set_valign(avatar, GTK_ALIGN_START);
 		gtk_widget_set_margin_top(avatar, 2);
 		gtk_box_append(GTK_BOX(gutter), avatar);

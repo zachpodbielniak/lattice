@@ -1526,6 +1526,25 @@ smoke_presence(
 	return G_SOURCE_REMOVE;
 }
 
+/* the first viewable avatar (lattice_gtk_avatar_make_viewable()) under @widget */
+static GtkWidget *
+find_viewable_avatar(
+	GtkWidget *widget
+){
+	GtkWidget *child;
+
+	if (ADW_IS_AVATAR(widget) && g_object_get_data(G_OBJECT(widget), "lattice-avatar-mxc") != NULL)
+		return widget;
+	for (child = gtk_widget_get_first_child(widget); child != NULL; child = gtk_widget_get_next_sibling(child))
+	{
+		GtkWidget *found = find_viewable_avatar(child);
+
+		if (found != NULL)
+			return found;
+	}
+	return NULL;
+}
+
 /*
  * smoke_viewer:
  *
@@ -1533,7 +1552,9 @@ smoke_presence(
  * room's image opens in the viewer; once the original is in, it reports
  * the fit, a 4x zoom (which must scroll) and the fit again, then zooms in
  * once more for the screenshot.  The steps wait for the image and for
- * the layout between zooms (a timeout each).
+ * the layout between zooms (a timeout each).  LATTICE_GUI_SMOKE_VIEWER=avatar
+ * clicks a sender's avatar in the transcript instead (its click gesture,
+ * as a press would) and runs the same steps on the profile picture.
  */
 static gboolean
 smoke_viewer(
@@ -1545,6 +1566,29 @@ smoke_viewer(
 	static guint waited = 0;
 	g_autofree gchar *state = NULL;
 
+	if (dialog == NULL && g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "avatar") == 0)
+	{
+		GtkWidget *avatar = find_viewable_avatar(GTK_WIDGET(self->window));
+		GtkEventController *click = avatar != NULL ? g_object_get_data(G_OBJECT(avatar), "lattice-avatar-click")
+		                                           : NULL;
+
+		if (click == NULL)
+		{
+			g_print("gui-smoke: viewer: no viewable avatar in the room\n");
+			return G_SOURCE_REMOVE;
+		}
+		g_print("gui-smoke: viewer: avatar tooltip \"%s\"\n", gtk_widget_get_tooltip_text(avatar));
+		g_signal_emit_by_name(click, "pressed", 1, 0.0, 0.0);
+		dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+		if (dialog == NULL)
+		{
+			g_print("gui-smoke: viewer: the avatar click opened nothing\n");
+			return G_SOURCE_REMOVE;
+		}
+		g_print("gui-smoke: viewer: avatar opened \"%s\"\n", adw_dialog_get_title(dialog));
+		g_timeout_add(100, smoke_viewer, self);
+		return G_SOURCE_REMOVE;
+	}
 	if (dialog == NULL)
 	{
 		GListModel *items = G_LIST_MODEL(self->chat->timeline);
@@ -3260,7 +3304,8 @@ on_activate(
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_EDITOR_CLOSE"), "1") == 0)
 			g_timeout_add(300, smoke_editor_close, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "1") == 0 ||
-		         g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "close") == 0)
+		         g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "close") == 0 ||
+		         g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_VIEWER"), "avatar") == 0)
 			g_timeout_add(300, smoke_viewer, self);
 		else if (g_strcmp0(g_getenv("LATTICE_GUI_SMOKE_PRESENCE"), "1") == 0)
 			g_timeout_add(500, smoke_presence, self);
