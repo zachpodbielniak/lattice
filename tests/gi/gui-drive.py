@@ -280,9 +280,19 @@ class Drive(object):
         grid: Optional[Atspi.Accessible] = find(self.app, "table", lambda s: s == "GifSnap", 10.0)
         if not self.check("the picker's GifSnap grid shows", grid is not None):
             return
-        self.check("the GifJif tab shows", find(self.app, "page tab", lambda s: s == "GifJif") is not None)
+        tab: Optional[Atspi.Accessible] = find(self.app, "page tab", lambda s: s == "GifJif")
+        self.check("the GifJif tab shows", tab is not None)
         # its pictures play (ui.gif_autoplay always): a cell's picture says so
         self.check("a picture in the picker plays", self.picker_playing(grid))
+        # a tab opened for the first time, its pictures loaded while it was
+        # hidden: they play without a scroll
+        time.sleep(3)
+        if tab is not None:
+            press(tab)
+            other: Optional[Atspi.Accessible] = find(self.app, "table", lambda s: s == "GifJif")
+            self.check("a picture in a tab opened later plays", other is not None and self.picker_playing(other, 4.0))
+            press(find(self.app, "page tab", lambda s: s == "GifSnap"))
+            grid = find(self.app, "table", lambda s: s == "GifSnap")
         # each picture is a button named by its title
         cell: Optional[Atspi.Accessible] = find(grid, "button", lambda s: s == "Lattice drift")
         if not self.check("a picture titled Lattice drift is in the grid", cell is not None):
