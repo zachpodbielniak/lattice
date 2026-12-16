@@ -303,6 +303,7 @@ The AI features ([[file:../ai/index.org][docs/ai]]) are the library's; GTK draws
 | Key | Action |
 |-----+--------|
 | Ctrl+K | focus the room search |
+| Ctrl+F | search the open room's messages (=search-room=, as =C-c s=); =keys.bindings= can give it to something else |
 | Alt+Up / Alt+Down | previous / next room |
 | Alt+End | jump to the latest message |
 | Enter | send (=composer.send_on_enter=; with it off, Ctrl+Enter sends) |

@@ -2903,6 +2903,7 @@ on_action_shortcuts(
 	GtkWidget *label;
 	static const gchar text[] =
 		"Ctrl+K\tsearch rooms\n"
+		"Ctrl+F\tsearch the open room's messages\n"
 		"Alt+Up / Alt+Down\tprevious / next room\n"
 		"Enter\tsend (composer.send_on_enter)\n"
 		"Shift+Enter\tnew line\n"

@@ -1251,6 +1251,18 @@ bind_normal_keys(
 		lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_NORMAL, normal[i].keys, normal[i].command, NULL);
 }
 
+/*
+ * Ctrl+F, in every profile and also while writing: search the open room,
+ * where desktop applications have their search.  GTK only: in a terminal
+ * Ctrl+F is the line editor's and the pager's.
+ */
+static void
+bind_desktop_keys(
+	LatticeGtkBackend *self
+){
+	lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_GLOBAL, "C-f", "search-room", NULL);
+}
+
 /* The user's keys.bindings, over everything. */
 static void
 bind_user_keys(
@@ -1280,6 +1292,7 @@ apply_profile(
 	/* a new keymap: the frontend's normal keys depend on the profile */
 	self->keymap = g_steal_pointer(&fresh);
 	bind_normal_keys(self);
+	bind_desktop_keys(self);
 	bind_user_keys(self);
 	if (old != NULL)
 		g_object_unref(old);

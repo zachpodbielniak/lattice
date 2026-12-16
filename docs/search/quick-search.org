@@ -12,7 +12,7 @@ Quick search is the search box: you type, and the newest 200 matching messages a
 
 | Keys (doom, emacs) | Keys (doom leader) | Keys (vim) | Searches                          |
 |--------------------+--------------------+------------+-----------------------------------|
-| =C-c s=            | =SPC s s=          | =g /=      | the open room                     |
+| =C-c s=            | =SPC s s=          | =g /=      | the open room (GTK: also Ctrl+F)  |
 | =C-c S=            | =SPC s S=          | =?=        | every room                        |
 | =C-c f=            | =SPC s f=          |            | attachments only (=has:media=)    |
 | =C-c q=            | =SPC s q=          | =g q=      | opens the [[file:query-pane.org][query pane]] instead |

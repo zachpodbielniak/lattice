@@ -563,6 +563,9 @@ EDITOR
 			exit 1
 		fi
 	}
+	# C-f (GTK, every profile, also while writing): search the open room
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-f' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-search.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Search '
 	# C-x: the which-key list
 	keys_run LATTICE_GUI_SMOKE_KEYS='C-x' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-keys-which.png")"
 	keys_expect 'gui-smoke: minibuffer echo, prompt "", input "", 0 matches (), 14 hints, sequence C-x'

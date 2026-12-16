@@ -105,7 +105,7 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =C-h b= | describe-bindings | every key in force, fuzzy; choosing one runs it |
 | =M-w= | copy-selection | copy the selected text (Emacs's =kill-ring-save=); see Copying |
 | =C-g= | keyboard-quit | cancel: keys, a reply, an edit; a second =C-g= while "Quit" shows hides it at once |
-| =C-c s= | search-room | search the open room as you type; RET jumps to the message ([[file:../search/quick-search.org][quick search]]) |
+| =C-c s= | search-room | search the open room as you type; RET jumps to the message ([[file:../search/quick-search.org][quick search]]); in GTK also =C-f=, in every profile |
 | =C-c S= | search-all | the same, over every room |
 | =C-c f= | find-attachments | the same, attachments only (starts with =has:media=) |
 | =C-c m= | message-actions | a message, then what to do with it: react, reply, thread, edit, pin, forward, share, copy as, source, report, remove (doom =SPC r m=, vim =g m=) |
