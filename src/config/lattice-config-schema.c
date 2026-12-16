@@ -95,6 +95,12 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.start_page", E, NF, "dashboard", "dashboard|first-room", 0, 0, NULL,
 	  "What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or "
 	  "`first-room` (the first room of the list)." },
+	{ "ui.tray", B, NF, "false", NULL, 0, 0, NULL,
+	  "Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, "
+	  "GNOME with the AppIndicator extension. The count stays away while the app is locked." },
+	{ "ui.close_to_tray", B, NF, "false", NULL, 0, 0, NULL,
+	  "Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); "
+	  "without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit." },
 	{ "ui.tui", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Terminal backend settings." },
 	{ "ui.tui.keymap", E, NF, "vi", "vi|emacs", 0, 0, NULL,

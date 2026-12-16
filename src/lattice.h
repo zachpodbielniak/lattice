@@ -121,6 +121,8 @@
 #include "call/lattice-call-participant.h"
 #include "call/lattice-call.h"
 #include "call/lattice-screen-cast.h"
+#include "core/lattice-instance.h"
+#include "tray/lattice-tray.h"
 
 #undef LATTICE_INSIDE
 

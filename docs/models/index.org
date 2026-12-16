@@ -88,7 +88,7 @@ The raw, untrusted =formatted_body= never leaves the model: it is sanitized when
 
 A sorted, filtered =GListModel= of =LatticeRoomListItem=.
 
-- *Input.* =update_room(data)= adds a room or updates it in place (nothing is reported if nothing visible changed); =remove_room(room_id)=; =lookup(room_id)= finds a room whether shown or filtered out; =get_n_rooms()=; =get_total_unread()= sums notifications over every room for a badge.
+- *Input.* =update_room(data)= adds a room or updates it in place (nothing is reported if nothing visible changed); =remove_room(room_id)=; =lookup(room_id)= finds a room whether shown or filtered out; =get_n_rooms()=; =get_total_unread()= sums notifications over every room for a badge, and the property =total-unread= tells when it changes (the tray icon follows it).
 - *Order.* By group, in the user's order of groups, then latest activity first; ties by case-folded collation of the name, then by room id, so the order is total and stable. The groups (=lattice-room-group.h=, =LatticeRoomGroup=):
   | Id | Name | Which rooms |
   |----+------+-------------|
