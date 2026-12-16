@@ -1305,6 +1305,7 @@ render_export(
 	adopt(format, htmx_option_new_with_value("org", "org-mode"));
 	adopt(format, htmx_option_new_with_value("json", "JSON"));
 	adopt(format, htmx_option_new_with_value("html", "HTML"));
+	adopt(format, htmx_option_new_with_value("text", "Plain text (one line per message)"));
 	adopt(wrap, span("field-label", "Format"));
 	adopt(wrap, format);
 	adopt(form, wrap);

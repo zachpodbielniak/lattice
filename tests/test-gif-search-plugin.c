@@ -104,6 +104,15 @@ answer(
 	soup_server_message_set_response(msg, "application/json", SOUP_MEMORY_COPY, body, strlen(body));
 }
 
+/* valid JSON, longer than the 64 KiB a plugin reads of an answer */
+static gchar *
+long_answer(void)
+{
+	g_autofree gchar *pad = g_strnfill(70 * 1024, 'x');
+
+	return g_strdup_printf("{\"data\":[{\"title\":\"%s\"}],\"pagination\":{}}", pad);
+}
+
 static void
 on_request(
 	SoupServer        *server,
@@ -134,7 +143,9 @@ on_request(
 	{
 		g_auto(GStrv) parts = g_strsplit(override, "\n", 2);
 
-		answer(msg, (guint)g_ascii_strtoull(parts[0], NULL, 10), parts[1]);
+		if (strcmp(parts[1], "LONG") == 0)
+			body = long_answer();
+		answer(msg, (guint)g_ascii_strtoull(parts[0], NULL, 10), body != NULL ? body : parts[1]);
 		return;
 	}
 	page = query != NULL ? g_hash_table_lookup(query, "page") : NULL;
@@ -162,6 +173,14 @@ on_request(
 		if (query == NULL || g_strcmp0(g_hash_table_lookup(query, "api_key"), "giphy-k") != 0)
 		{
 			answer(msg, 401, "{\"message\":\"No API key found in request.\"}");
+			return;
+		}
+		/* as GIPHY does: whole records (far over the 64 KiB a plugin
+		 * reads) unless the request names the fields it wants */
+		if (g_strcmp0(g_hash_table_lookup(query, "fields"), "title,images.fixed_width_small,images.downsized") != 0)
+		{
+			body = long_answer();
+			answer(msg, 200, body);
 			return;
 		}
 		body = fixture("giphy-search.json", m->base);
@@ -677,6 +696,7 @@ test_failures(void)
 		{ "500\n{}", "The provider answered HTTP 500." },
 		{ "429\n{}", "The provider says: too many searches for now (HTTP 429)." },
 		{ "200\n<html>not json</html>", "The provider's answer could not be read." },
+		{ "200\nLONG", "The provider's answer was too long to read (64 KiB). Show fewer results in the plugin's settings." },
 		{ "200\n{}", "No GIFs found." },
 	};
 	Fixture f = { 0 };

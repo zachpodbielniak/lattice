@@ -1,5 +1,5 @@
 #+title: Quick search
-#+description: Searching as you type: words, phrases and prefixes (from:, in:, has:, type:, since:, before:, is:, -word), the keys in every profile, jumping to a result, and the LQL each search becomes
+#+description: Searching as you type: words, phrases and prefixes (from:, in:, has:, type:, since:, before:, is:, -word), the keys in every profile, jumping to a result, how far back a search reached and fetching older messages, and the LQL each search becomes
 #+authors: Zach Podbielniak
 #+categories: lattice docs search
 #+created: 2026-12-09T00:00:00-05:00
@@ -102,6 +102,44 @@ attachments | filter size > 100000
 
 A query whose rows are not messages (a summary) shows its rows as lines. RET then opens the [[file:query-pane.org][query pane]] with the query, where you can see the whole table and the chart.
 
+* How far back a search reached
+
+A search can only read the messages this computer has: what arrived while lattice ran, what you scrolled back to, and what was fetched for search. A chat usually goes back further on the homeserver. So a search in one room (=C-c s=) says, under the results, what it covered:
+
+| Under the results | When |
+|-------------------+------|
+| "Searched back to 3 December. Older messages are on the homeserver and were not searched." | the usual case: only the newer part of the chat is here |
+| "Searched the whole chat, back to its start on 19 July." | every message from the room's creation is here |
+| "Searched back to 3 December. Your homeserver has nothing older to give." | the homeserver stops there (history from before you joined, for example) |
+| "Nothing was searched: search is turned off (search.enabled)." | =search.enabled: false= |
+| "The encrypted messages of this chat were not searched: keeping them for search is turned off (search.index_encrypted)." | an encrypted room with =search.index_encrypted: false= |
+
+The day reads "today, 14:32", "yesterday, 14:32", "3 December" this year, "3 December 2025" before it. It is the start of the unbroken stretch of messages that ends with the newest one. After time offline the homeserver can skip messages, so older ones may be here with a hole between them and the newer ones; the date then stops at the hole, because what lies in it was not searched (the older messages are still found).
+
+The same line counts what could not be read: "4 messages could not be read on this computer, so they were not searched." (encrypted messages whose keys this computer does not have; restoring the key backup in Security & Privacy makes them readable, and searchable). For the part of the chat that was here before you searched, it says "At least 4", because messages that were never shown were never counted. When the room has a predecessor it adds "Older messages are in the room this one replaced." While messages already here are still being added to the search after a start (the history walk of [[file:indexing.org][indexing]]) it says so, because some may be missing.
+
+A search of every room (=C-c S=) reads all rooms at once and fetches nothing; it says "Only messages that are on this computer were searched. To look further back, open the chat and search in it."
+
+** Fetching older messages and searching on
+
+When older messages exist, the last line of the list is an offer:
+
+#+begin_example
+Fetch older messages and keep searching   from your homeserver, a bit at a time; you can stop it
+#+end_example
+
+Choose it with the mouse, or with =Up= from the first result (or =C-k=, =C-p=) and =RET=. When nothing matched it is selected already, so =RET= alone does it. Nothing is fetched until you choose it.
+
+Then the prompt stays open with your words, and the search runs again as older messages arrive: new results appear in the list while the line under it counts ("Searched back to 5 November. Fetching older messages: 300 so far…") and the offer becomes "Stop fetching older messages" (it keeps what was found). You can keep typing: other words search what is here so far, and the fetching goes on. It ends by itself at the start of the chat ("Searched the whole chat, back to its start on …"), or pauses after 10,000 messages ("Paused after 10000 messages; older ones were not searched.", with the offer to go on). =C-g=, or choosing a result, closes the prompt and stops fetching; what was fetched stays, in the chat and in the search.
+
+Older messages are fetched the way scrolling up fetches them, 100 at a time with half a second between requests, so the homeserver never sees a burst; 10,000 messages take about a minute. If the homeserver refuses, the line says why ("Older messages could not be fetched: …") and the offer stays, to try again.
+
+What was fetched is remembered: a search after a restart still says how far back it reached, without asking the homeserver anything, as long as those messages are still in the index.
+
+The results are the newest 200 matches. When a fetch brings more, the line says "Only the newest 200 matches are listed: add a word to see fewer."
+
+Choosing a result shows it in its chat. One that is further back than the chat has loaded is loaded first (the minibuffer says "Going back to that message…"); a message from very far back, past what loads in one go, says "That message is far back and is not loaded yet: choose it again to go on from here".
+
 * Searching the server too
 
 What this device never synced is not in its index. When a search with words in it finds fewer than five messages here, the list ends with "Search the server too: “words”" (=search.server: ask=, the default; =always= offers it with every search; =never= never). Choosing it opens the query pane with =server_messages | filter contains(body, "words")= (and the room, for =C-c s=). Only the plain words are sent: =from:=, =in:=, =has:=, =since:= and =-word= stay here. Encrypted rooms cannot be searched by the server. The offline demo has no server, so it never offers this. See [[file:sources.org::*server_messages][server_messages]].
@@ -109,5 +147,5 @@ What this device never synced is not in its index. When a search with words in i
 * Notes
 
 - The list holds the newest 200 matches. Narrow with words or prefixes to see older ones, or use the query pane, which has no such cap (=search.max_rows= still applies).
-- Search covers what lattice has indexed: every message this device has seen since the index existed, plus older stored history and whatever was backfilled ([[file:indexing.org][indexing]]).
+- Search covers what lattice has indexed: every message this device has seen since the index existed, plus older stored history and whatever was fetched or backfilled ([[file:indexing.org][indexing]]). The line under a room's results says how far back that is.
 - Text matching is case-insensitive and Unicode-aware (=STRASSE= finds =Straße=).

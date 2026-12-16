@@ -1,4 +1,4 @@
-/* lattice-export.h - exporting a room's history: org, JSON or HTML
+/* lattice-export.h - exporting a room's history: org, JSON, HTML or text
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -25,6 +25,9 @@ G_BEGIN_DECLS
  *   decrypted event beside each encrypted one, under a plaintext warning
  * @LATTICE_EXPORT_FORMAT_HTML: one self-contained HTML page, message HTML
  *   through the allowlist sanitizer, no remote resources
+ * @LATTICE_EXPORT_FORMAT_TEXT: plain text, one line per message: date and
+ *   time, sender, text (a line break inside a message is shown as a sign),
+ *   for any editor and for grep
  *
  * What lattice_room_export_async() writes.  Values are append-only.
  */
@@ -32,7 +35,8 @@ typedef enum
 {
 	LATTICE_EXPORT_FORMAT_ORG,
 	LATTICE_EXPORT_FORMAT_JSON,
-	LATTICE_EXPORT_FORMAT_HTML
+	LATTICE_EXPORT_FORMAT_HTML,
+	LATTICE_EXPORT_FORMAT_TEXT
 } LatticeExportFormat;
 
 GType

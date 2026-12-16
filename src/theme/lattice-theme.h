@@ -39,6 +39,28 @@ GType
 lattice_theme_variant_get_type(void) G_GNUC_CONST;
 #define LATTICE_TYPE_THEME_VARIANT (lattice_theme_variant_get_type ())
 
+/**
+ * LatticeThemeImportFlags:
+ * @LATTICE_THEME_IMPORT_NONE: nothing was confirmed yet
+ * @LATTICE_THEME_IMPORT_ALLOW_STYLES: the user agreed to a CSS theme that
+ *   holds more than colours
+ * @LATTICE_THEME_IMPORT_REPLACE: the user agreed to replace their theme of
+ *   the same name
+ *
+ * What the user has agreed to, for lattice_app_import_theme_async().  Set
+ * one only after asking.
+ */
+typedef enum
+{
+	LATTICE_THEME_IMPORT_NONE         = 0,
+	LATTICE_THEME_IMPORT_ALLOW_STYLES = 1 << 0,
+	LATTICE_THEME_IMPORT_REPLACE      = 1 << 1
+} LatticeThemeImportFlags;
+
+GType
+lattice_theme_import_flags_get_type(void) G_GNUC_CONST;
+#define LATTICE_TYPE_THEME_IMPORT_FLAGS (lattice_theme_import_flags_get_type ())
+
 LatticeTheme *
 lattice_theme_new_from_css(
 	const gchar          *nick,
@@ -79,6 +101,11 @@ lattice_theme_get_label(
 
 LatticeThemeVariant
 lattice_theme_get_variant(
+	LatticeTheme *self
+);
+
+gboolean
+lattice_theme_is_user_theme(
 	LatticeTheme *self
 );
 

@@ -66,7 +66,7 @@ A =GListModel= of =LatticeTimelineItem= for one room.
 ** What the model decides
 
 - *Rows the model adds.* A =DAY_DIVIDER= before the first event of each local day (its body is the day label from =lattice_text_day_label()=, refreshed on every rebuild, so "Today" becomes "Yesterday"); one =UNREAD_MARKER= ("New messages") after the fully-read event. =lattice_timeline_item_is_virtual()= tells them apart. Dividers keep their identity while their day is shown.
-- *Runs.* =run-start= from =lattice_chat_run_is_start()= over the event rows in order, recomputed on every change (a prepended message can join the old first row's run).
+- *Runs.* =run-start= from =lattice_chat_run_is_start()='s rule over the event rows in order, recomputed on every change (a prepended message can join the old first row's run). One rebuild looks up the local time zone once, not per row, and the bridge hands over a page of older history (and a whole timeline when a room opens) as one batch (=lattice-timeline-model-private.h=), so a page costs one pass over the chat, not one per event: with 10,000 messages loaded a page of 100 holds the main loop for about 30 ms.
 - *Relations are not rows.* An event whose =relation= is not =NONE= changes another row:
   - =REPLACE= (an edit, =m.new_content= in =body= / =formatted_body=): applied only if the editor is the original sender; edits apply in timestamp order, so an older edit arriving late does not undo a newer one; a redacted message cannot be edited back; sets =edited=.
   - =ANNOTATION= (a reaction): aggregated per key into =LatticeReaction= objects (=key=, =count= of *distinct senders*, =mine=), in order of first use; the same sender or the same reaction event twice counts once; keys are control-stripped and capped.
@@ -131,6 +131,7 @@ The "stick to the bottom" behaviour of a transcript, as a small state machine. =
 | content or viewport resized (GTK: =notify::upper=, =notify::page-size=) | =lattice_follow_layout_changed(...)= | =TRUE=: scroll to the end now; never disarms |
 | items arrived at the live end | =lattice_follow_items_added(n, own)= | =TRUE=: scroll to the end. Sending re-arms; a disarmed follower counts =unseen= (saturating) |
 | the pill or End was pressed | =lattice_follow_jump_to_bottom()= | armed, =unseen= cleared; the frontend scrolls |
+| the view goes to a message on purpose (a search result) | =lattice_follow_leave_bottom()=, then =_user_scrolled()= where it came to rest | disarmed, so that rows measured on the way do not pull it back to the end; re-armed if it came to rest at the bottom |
 
 Properties: =following=, =unseen=, =pill-visible= (= not following), =threshold= (default =LATTICE_FOLLOW_THRESHOLD=, 32 pixels; a terminal sets rows). Only the reader's own scrolling disarms: content growing under a reader at the bottom is the classic way a chat view stops following.
 

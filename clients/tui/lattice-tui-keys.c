@@ -699,6 +699,7 @@ lattice_tui_keys_free(
 		lattice_minibuffer_cancel(self->minibuffer);
 	}
 	g_clear_object(&self->minibuffer);
+	g_clear_pointer(&self->mb_rows, g_array_unref);
 	g_clear_object(&self->keymap);
 }
 
@@ -768,12 +769,77 @@ hint_lines(
 	return lines;
 }
 
+/* Match @index on screen row @row, remembered for a click. */
+static void
+draw_match(
+	LatticeTuiBackend *self,
+	gint               row,
+	guint              index
+){
+	LatticeMinibuffer *mb = self->minibuffer;
+	const LatticeCandidate *c = lattice_minibuffer_get_match(mb, index);
+	const gchar *detail = lattice_candidate_get_detail(c);
+	gboolean action = lattice_candidate_get_kind(c) == LATTICE_CANDIDATE_ACTION;
+	gboolean selected = (gint)index == lattice_minibuffer_get_selected(mb);
+	gshort pair = selected ? PAIR_POPUP_SEL : PAIR_POPUP;
+	gint label_w = MIN(32, self->cols / 2);
+	gint at = (gint)index;
+
+	if (row < 0)
+		return;
+	g_array_append_val(self->mb_rows, row);
+	g_array_append_val(self->mb_rows, at);
+	/* an action is read in full, a message as far as its room and date
+	 * leave room; the other matches line up in a column */
+	if (action)
+		label_w = MIN(lattice_tui_text_width(lattice_candidate_get_label(c)), self->cols - 2);
+	else if (lattice_candidate_get_kind(c) == LATTICE_CANDIDATE_MESSAGE)
+		label_w = MAX(label_w, self->cols - 4 - (detail != NULL ? lattice_tui_text_width(detail) : 0));
+	lattice_tui_fill(row, 0, 1, self->cols, pair);
+	draw_highlighted(row, 1, label_w, lattice_candidate_get_label(c),
+	                 lattice_minibuffer_get_match_positions(mb, index, FALSE), selected || action ? A_BOLD : A_NORMAL,
+	                 pair);
+	if (detail != NULL && self->cols - label_w - 4 > 0)
+		draw_highlighted(row, label_w + 3, self->cols - label_w - 4, detail,
+		                 lattice_minibuffer_get_match_positions(mb, index, TRUE), A_NORMAL,
+		                 selected ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
+}
+
+/**
+ * lattice_tui_minibuffer_click:
+ * @self: the backend
+ * @y: the screen row clicked
+ *
+ * A click on a match or an action chooses it, as RET on it does.
+ *
+ * Returns: whether the row was one
+ */
+gboolean
+lattice_tui_minibuffer_click(
+	LatticeTuiBackend *self,
+	gint               y
+){
+	guint i;
+
+	if (self->minibuffer == NULL || self->mb_rows == NULL ||
+	    lattice_minibuffer_get_state(self->minibuffer) != LATTICE_MINIBUFFER_PROMPT)
+		return FALSE;
+	for (i = 0; i + 1 < self->mb_rows->len; i += 2)
+		if (g_array_index(self->mb_rows, gint, i) == y)
+		{
+			lattice_minibuffer_choose(self->minibuffer, (guint)g_array_index(self->mb_rows, gint, i + 1));
+			return TRUE;
+		}
+	return FALSE;
+}
+
 /**
  * lattice_tui_minibuffer_draw:
  * @self: the backend
  *
  * The minibuffer over the bottom rows, the status line's included, while
- * it has something to show.
+ * it has something to show: the matches, the prompt's note and its
+ * actions, the status line, the hints.
  */
 void
 lattice_tui_minibuffer_draw(
@@ -783,7 +849,9 @@ lattice_tui_minibuffer_draw(
 	LatticeMinibufferState state;
 	g_autoptr(GPtrArray) hints = NULL;
 	g_autoptr(GString) status = g_string_new(NULL);
+	g_autoptr(GPtrArray) note = NULL;
 	guint n;
+	guint actions;
 	guint first;
 	guint shown;
 	gint y;
@@ -792,13 +860,19 @@ lattice_tui_minibuffer_draw(
 	if (mb == NULL)
 		return;
 	state = lattice_minibuffer_get_state(mb);
+	if (self->mb_rows == NULL)
+		self->mb_rows = g_array_new(FALSE, FALSE, sizeof(gint));
+	g_array_set_size(self->mb_rows, 0);
 	if (state == LATTICE_MINIBUFFER_HIDDEN)
 		return;
 	hints = hint_lines(self, self->cols - 1);
 	n = state == LATTICE_MINIBUFFER_PROMPT ? lattice_minibuffer_get_n_matches(mb) : 0;
+	actions = n > 0 ? lattice_minibuffer_get_n_actions(mb) : 0;
+	n -= actions;
 	first = lattice_minibuffer_get_first_visible(mb, MB_ROWS);
 	shown = MIN(n - MIN(first, n), (guint)MB_ROWS);
-	/* bottom up: the hints, the status line, the matches */
+	/* bottom up: the hints, the status line, the actions, the note, the
+	 * matches */
 	y = self->rows - (gint)hints->len;
 	for (i = 0; i < hints->len; i++)
 	{
@@ -833,22 +907,30 @@ lattice_tui_minibuffer_draw(
 	}
 	else
 		lattice_tui_draw_text(y, 1, self->cols - 1, lattice_minibuffer_get_message(mb), A_NORMAL, PAIR_STATUS);
-	/* the matches above it */
-	for (i = 0; i < shown; i++)
+	/* what the prompt offers to do, always in view */
+	y -= (gint)actions;
+	for (i = 0; i < actions; i++)
+		draw_match(self, y + (gint)i, n + i);
+	/* what it says about the matches, in full */
+	if (state == LATTICE_MINIBUFFER_PROMPT && lattice_minibuffer_get_note(mb) != NULL && self->cols > 4)
 	{
-		guint index = first + i;
-		const LatticeCandidate *c = lattice_minibuffer_get_match(mb, index);
-		gboolean selected = (gint)index == lattice_minibuffer_get_selected(mb);
-		gshort pair = selected ? PAIR_POPUP_SEL : PAIR_POPUP;
-		gint row = y - (gint)shown + (gint)i;
-		gint label_w = MIN(32, self->cols / 2);
+		g_autoptr(GPtrArray) segs = g_ptr_array_new();
+		TuiSeg seg = { (gchar *)lattice_minibuffer_get_note(mb), A_NORMAL, PAIR_POPUP };
 
-		lattice_tui_fill(row, 0, 1, self->cols, pair);
-		draw_highlighted(row, 1, label_w, lattice_candidate_get_label(c),
-		                 lattice_minibuffer_get_match_positions(mb, index, FALSE), selected ? A_BOLD : A_NORMAL, pair);
-		if (lattice_candidate_get_detail(c) != NULL)
-			draw_highlighted(row, label_w + 3, self->cols - label_w - 4, lattice_candidate_get_detail(c),
-			                 lattice_minibuffer_get_match_positions(mb, index, TRUE), A_NORMAL,
-			                 selected ? PAIR_POPUP_SEL : PAIR_POPUP_DIM);
+		/* a copy of the text goes into the lines: the segment is ours */
+		g_ptr_array_add(segs, &seg);
+		note = g_ptr_array_new_with_free_func(lattice_tui_line_free);
+		lattice_tui_wrap(note, segs, self->cols - 2, 0, 0);
+		y -= (gint)note->len;
+		for (i = 0; i < note->len; i++)
+		{
+			if (y + (gint)i < 0)
+				continue;
+			lattice_tui_fill(y + (gint)i, 0, 1, self->cols, PAIR_POPUP);
+			lattice_tui_draw_line(g_ptr_array_index(note, i), y + (gint)i, 1, self->cols - 2);
+		}
 	}
+	/* the matches above them */
+	for (i = 0; i < shown; i++)
+		draw_match(self, y - (gint)shown + (gint)i, first + i);
 }

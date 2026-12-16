@@ -29,6 +29,7 @@
 #include "lattice.h"
 #include "model/lattice-timeline-item-private.h"
 #include "model/lattice-list-diff-private.h"
+#include "model/lattice-timeline-model-private.h"
 
 #include <string.h>
 
@@ -56,13 +57,15 @@ struct _LatticeTimelineModel
 	guint                 n_pending;
 	GHashTable           *replies;   /* replied-to id -> GPtrArray of items */
 	GHashTable           *receipts;  /* user id -> event id */
-	GHashTable           *dividers;  /* "YYYY-MM-DD" -> divider item */
+	GHashTable           *dividers;  /* "YYYYMMDD" -> divider item */
 	LatticeTimelineItem  *marker;
 	gchar                *fully_read;
 	GHashTable           *dirty;     /* items changed in place since the last rebuild */
 	GHashTable           *threads;   /* root event id -> LatticeThread (summaries) */
 	GHashTable           *polls;     /* poll start event id -> LatticePoll */
 	GHashTable           *games;     /* game start event id -> LatticeGame */
+	guint                 frozen;    /* freezes not thawed yet: the rows wait */
+	gboolean              stale;     /* a rebuild was asked for meanwhile */
 };
 
 static void lattice_timeline_model_list_init(GListModelInterface *iface);
@@ -270,16 +273,20 @@ on_render_style_changed(
 	rebuild(self);
 }
 
-static gchar *
-day_key(
-	gint64 ms
+/* The calendar day of @ms in @zone as one number (20251203), 0 for a time
+ * no calendar has.  @zone is looked up once per rebuild: GLib reads the
+ * system's zone again for every local time it is asked for. */
+static gint
+day_number(
+	GTimeZone *zone,
+	gint64     ms
 ){
-	g_autoptr(GDateTime) dt = g_date_time_new_from_unix_local_usec(ms * 1000);
+	g_autoptr(GDateTime) utc = g_date_time_new_from_unix_utc_usec(ms * 1000);
+	g_autoptr(GDateTime) dt = utc != NULL ? g_date_time_to_timezone(utc, zone) : NULL;
 
 	if (dt == NULL)
-		return g_strdup("invalid");
-	return g_strdup_printf("%04d-%02d-%02d", g_date_time_get_year(dt), g_date_time_get_month(dt),
-	                       g_date_time_get_day_of_month(dt));
+		return 0;
+	return g_date_time_get_year(dt) * 10000 + g_date_time_get_month(dt) * 100 + g_date_time_get_day_of_month(dt);
 }
 
 /* The code font: the render style's (the app's ui.monospace_font), else
@@ -316,7 +323,8 @@ breaks_runs(
  * rebuild:
  *
  * The visible rows from the events: dividers where the local day
- * changes, run flags, the unread marker; then one items-changed.
+ * changes, run flags, the unread marker; then one items-changed.  While
+ * the model is frozen it waits for the thaw.
  */
 static void
 rebuild(
@@ -327,10 +335,19 @@ rebuild(
 	GHashTableIter it;
 	gpointer key;
 	LatticeTimelineItem *prev;
+	g_autoptr(GTimeZone) zone = NULL;
+	gint prev_day = 0;
 	guint i;
 
+	if (self->frozen > 0)
+	{
+		self->stale = TRUE;
+		return;
+	}
+	self->stale = FALSE;
 	next = g_ptr_array_new_with_free_func(g_object_unref);
 	used = g_hash_table_new(g_str_hash, g_str_equal);
+	zone = g_time_zone_new_local();
 	prev = NULL;
 	for (i = 0; i < self->events->len; i++)
 	{
@@ -338,17 +355,22 @@ rebuild(
 		gboolean new_day;
 		gboolean run;
 		gint64 ts;
+		gint day;
 
 		item = self->events->pdata[i];
 		ts = lattice_timeline_item_get_timestamp(item);
-		run = lattice_chat_run_is_start((prev != NULL) ? lattice_timeline_item_get_sender_id(prev) : NULL,
-		                                (prev != NULL) ? lattice_timeline_item_get_timestamp(prev) : 0,
-		                                lattice_timeline_item_get_sender_id(item), ts, self->gap_ms, &new_day);
+		day = day_number(zone, ts);
+		/* without a sender before it, a message starts a day as well */
+		new_day = prev == NULL || lattice_timeline_item_get_sender_id(prev) == NULL || day == 0 || day != prev_day;
+		prev_day = day;
+		run = lattice_chat_run_is_start_internal((prev != NULL) ? lattice_timeline_item_get_sender_id(prev) : NULL,
+		                                         (prev != NULL) ? lattice_timeline_item_get_timestamp(prev) : 0,
+		                                         lattice_timeline_item_get_sender_id(item), ts, self->gap_ms, new_day);
 		if (prev != NULL && (breaks_runs(item) || breaks_runs(prev)))
 			run = TRUE;
 		if (new_day)
 		{
-			g_autofree gchar *k = day_key(ts);
+			g_autofree gchar *k = g_strdup_printf("%d", day);
 			g_autofree gchar *label = lattice_text_day_label(ts, 0);
 			LatticeTimelineItem *div;
 			gchar *stored;
@@ -383,6 +405,35 @@ rebuild(
 
 	lattice_list_diff_apply(G_LIST_MODEL(self), &self->items, next, self->dirty, NULL, NULL);
 	g_hash_table_remove_all(self->dirty);
+}
+
+/*
+ * lattice_timeline_model_freeze_internal:
+ *
+ * Events are taken in from now on, but the rows stay as they are until
+ * lattice_timeline_model_thaw_internal(), which is called as often as
+ * this.  Not across a return to the main loop: the list shows old rows.
+ */
+void
+lattice_timeline_model_freeze_internal(
+	LatticeTimelineModel *self
+){
+	self->frozen++;
+}
+
+/*
+ * lattice_timeline_model_thaw_internal:
+ *
+ * The end of lattice_timeline_model_freeze_internal(): the rows of
+ * everything taken in meanwhile, reported as one change.
+ */
+void
+lattice_timeline_model_thaw_internal(
+	LatticeTimelineModel *self
+){
+	g_return_if_fail(self->frozen > 0);
+	if (--self->frozen == 0 && self->stale)
+		rebuild(self);
 }
 
 /* ── replies and receipts ────────────────────────────────────────────── */

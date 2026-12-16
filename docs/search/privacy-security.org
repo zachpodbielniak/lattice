@@ -32,6 +32,10 @@ One source does reach the network: =server_messages= asks your homeserver (=POST
 
 Plugins cannot run queries in this release.
 
+* Fetching older messages from a search
+
+"Fetch older messages and keep searching" asks the homeserver for the chat's older messages, the same requests scrolling up makes (=GET /rooms/{id}/messages=), 100 at a time with half a second between requests, and only after you choose it. The search words never leave the computer: the messages come here and are searched here. A homeserver sees that you read a chat's history, as it would if you scrolled. How far back each fetch got is remembered in the account's encrypted store (event ids and times, no text), and believed only while those messages are still in the index. The dates and counts shown are built from strangers' data (timestamps, the events a server sends): the date is the median of the five oldest events, so one false timestamp cannot move it, and the reason a homeserver gives for refusing is shown on one line without control characters.
+
 * Limits on every query
 
 A query is text a person typed, so it is bounded like untrusted input:

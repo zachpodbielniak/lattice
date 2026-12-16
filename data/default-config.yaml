@@ -67,6 +67,10 @@ ui:
   # type: integer 40..100, default: 90
   chat_fill: 90
 
+  # Width of the room list (GTK) in pixels at 100 % text size: 0 follows the window (a quarter of it, 300 to 400). Dragging the list's edge sets it and a double click there goes back to 0; a list too wide for the window gives way to the conversation.
+  # type: integer 0..2000, default: 0
+  sidebar_width: 0
+
   # Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI).
   # type: integer 0..64, default: 12
   message_spacing: 12

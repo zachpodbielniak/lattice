@@ -111,8 +111,10 @@ fn search_url(provider: str, query: str, page: str) -> own str {
 		if offset == "" {
 			offset = "0".dup();
 		}
-		/* lattice adds api_key (the saved key) to requests to this site */
-		return "${opt("giphy_site")}/v1/gifs/search?q=${q}&limit=${n}&offset=${uri_escape(offset)}&rating=${rating}".dup();
+		/* Only the fields read_giphy() uses: a GIF's whole record is over 5 KiB, and a plugin reads
+		 * 64 KiB of an answer.  lattice adds api_key (the saved key) to requests to this site. */
+		let fields = "title,images.fixed_width_small,images.downsized";
+		return "${opt("giphy_site")}/v1/gifs/search?q=${q}&limit=${n}&offset=${uri_escape(offset)}&rating=${rating}&fields=${fields}".dup();
 	}
 	var kp = page.dup();
 	if kp == "" {
@@ -350,6 +352,9 @@ fn read_klipy(picker: str, group: str, body: str) -> own str {
 fn problem(status: str, body: str) -> own str {
 	if status == "200" {
 		if json_get(body, "") == none {
+			if body.len() >= 65536 {
+				return "The provider's answer was too long to read (64 KiB). Show fewer results in the plugin's settings.".dup();
+			}
 			return "The provider's answer could not be read.".dup();
 		}
 		return "".dup();

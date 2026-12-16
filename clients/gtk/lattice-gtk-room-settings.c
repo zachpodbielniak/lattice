@@ -86,6 +86,22 @@ on_topic_apply(
 	lattice_room_set_topic_async(s->room, gtk_editable_get_text(GTK_EDITABLE(row)), NULL, on_action_done, s->self);
 }
 
+/* The room's picture, now and whenever it changes; initials without one. */
+static void
+on_room_avatar(
+	LatticeRoom *room,
+	GParamSpec  *pspec,
+	gpointer     user_data
+){
+	GtkWidget *avatar = user_data;
+
+	(void)pspec;
+	if (lattice_room_get_avatar_mxc(room) == NULL)
+		adw_avatar_set_custom_image(ADW_AVATAR(avatar), NULL);
+	lattice_gtk_media_load_avatar(g_object_get_data(G_OBJECT(avatar), "lattice-backend"), avatar,
+	                              lattice_room_get_avatar_mxc(room));
+}
+
 static void
 on_avatar_chosen(
 	GObject      *source,
@@ -291,6 +307,7 @@ general_page(
 	GtkWidget *group;
 	GtkWidget *row;
 	GtkWidget *button;
+	GtkWidget *avatar;
 	guint i;
 	guint selected;
 
@@ -318,7 +335,11 @@ general_page(
 	adw_preferences_group_add(ADW_PREFERENCES_GROUP(group), row);
 	row = adw_action_row_new();
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Avatar");
-	adw_action_row_add_prefix(ADW_ACTION_ROW(row), adw_avatar_new(32, lattice_room_get_display_name(room), TRUE));
+	avatar = adw_avatar_new(32, lattice_room_get_display_name(room), TRUE);
+	g_object_set_data(G_OBJECT(avatar), "lattice-backend", s->self);
+	g_signal_connect_object(room, "notify::avatar-mxc", G_CALLBACK(on_room_avatar), avatar, G_CONNECT_DEFAULT);
+	on_room_avatar(room, NULL, avatar);
+	adw_action_row_add_prefix(ADW_ACTION_ROW(row), avatar);
 	button = gtk_button_new_with_label("Change\xe2\x80\xa6");
 	gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
 	g_signal_connect(button, "clicked", G_CALLBACK(on_avatar_clicked), s);

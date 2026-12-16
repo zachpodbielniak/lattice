@@ -364,3 +364,29 @@ assert got["mime"] == "image/gif" and got["bytes"].get_data()[:6] == b"GIF89a"
 picker.close()
 assert picker.get_closed()
 print("picker:", picker.get_title(), len(got["bytes"].get_data()), "bytes")
+
+# a theme imported and removed through the typelib (a scratch XDG_CONFIG_HOME)
+from gi.repository import Gio  # noqa: E402
+theme_path = os.path.join(GLib.get_user_config_dir(), "chosen.json")
+with open(theme_path, "w", encoding="utf-8") as f:
+    f.write('{"name": "Plum Night", "variant": "dark", "colors": {"window_bg_color": "#1b1030"}}')
+
+
+def on_theme(source, result):
+    got["theme"] = source.import_theme_finish(result)
+    loop.quit()
+
+
+def on_theme_gone(source, result):
+    got["removed"] = source.remove_theme_finish(result)
+    loop.quit()
+
+
+app.import_theme_async(Gio.File.new_for_path(theme_path), Lattice.ThemeImportFlags.NONE, None, on_theme)
+loop.run()
+assert got["theme"] == "plum-night" and app.get_theme().props.label == "Plum Night"
+assert app.get_theme().is_user_theme()
+app.remove_theme_async(got["theme"], None, on_theme_gone)
+loop.run()
+assert got["removed"] and app.get_theme().props.nick == "system"
+print("theme import:", got["theme"])

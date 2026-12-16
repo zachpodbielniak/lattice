@@ -8,8 +8,10 @@
  * the homeserver) until the message is in the timeline model, so a
  * frontend can scroll to its row.  It gives up when history ends, when
  * the oldest loaded message is already older than the result (it was
- * redacted, or is in a thread), after LATTICE_REVEAL_MAX_PAGES pages,
- * or after LATTICE_REVEAL_TIMEOUT_S seconds.
+ * redacted, or is in a thread), after LATTICE_REVEAL_MAX_PAGES pages of
+ * LATTICE_REVEAL_PAGE events, or after LATTICE_REVEAL_TIMEOUT_S seconds.
+ * What was loaded until then stays loaded, so revealing the message
+ * again goes on from there.
  */
 
 #include "lattice.h"
@@ -17,8 +19,14 @@
 
 #include <string.h>
 
+#define LATTICE_REVEAL_PAGE       (100)
 #define LATTICE_REVEAL_MAX_PAGES  (40)
 #define LATTICE_REVEAL_TIMEOUT_S  (30)
+#define LATTICE_REVEAL_BUSY_MS    (100)
+
+/* Not there yet, but not missing either. */
+#define REVEAL_FAR_BACK \
+	"That message is far back and is not loaded yet: choose it again to go on from here"
 
 typedef struct
 {
@@ -69,6 +77,23 @@ oldest_ts(
 	return G_MAXINT64;
 }
 
+/*
+ * has_older:
+ *
+ * Whether the room has history that is not loaded, also while a page of it
+ * is on its way (lattice_app_can_load_older() is FALSE then).
+ */
+static gboolean
+has_older(
+	Reveal *reveal
+){
+	LatticeAccount *account = lattice_app_get_active_account(reveal->app);
+	MatrixClient *client = account != NULL ? lattice_account_get_client_internal(account) : NULL;
+	MatrixRoom *room = client != NULL ? matrix_client_get_room(client, reveal->room_id) : NULL;
+
+	return room != NULL && matrix_timeline_can_paginate_backwards(matrix_room_get_timeline(room));
+}
+
 /* Finishes @task if the event is here, or if it cannot come; TRUE when done. */
 static gboolean
 reveal_check(
@@ -84,11 +109,15 @@ reveal_check(
 		g_task_return_int(task, position);
 		return TRUE;
 	}
-	if (!lattice_app_can_load_older(reveal->app, reveal->room_id) || reveal->pages >= LATTICE_REVEAL_MAX_PAGES ||
-	    (reveal->ts_ms > 0 && oldest_ts(reveal->timeline) < reveal->ts_ms))
+	if (!has_older(reveal) || (reveal->ts_ms > 0 && oldest_ts(reveal->timeline) < reveal->ts_ms))
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND,
 		                        "That message is not in the room's history any more");
+		return TRUE;
+	}
+	if (reveal->pages >= LATTICE_REVEAL_MAX_PAGES)
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, REVEAL_FAR_BACK);
 		return TRUE;
 	}
 	return FALSE;
@@ -116,7 +145,39 @@ reveal_done(
 	g_object_unref(task);
 }
 
-/* Asks for one more page (the model's items-changed answers). */
+static gboolean on_reveal_start(gpointer user_data);
+static void reveal_next(GTask *task);
+
+/* A page landed (or failed): look, and ask for the next one.  A page may
+ * hold nothing that shows, so the model's items-changed is not enough. */
+static void
+on_reveal_page(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = G_TASK(user_data);
+	Reveal *reveal = g_task_get_task_data(task);
+	GError *error = NULL;
+	gboolean ok;
+
+	ok = lattice_account_load_older_finish(LATTICE_ACCOUNT(source), result, &error);
+	if (reveal->changed_id == 0)
+	{
+		/* answered meanwhile */
+		g_clear_error(&error);
+		return;
+	}
+	if (!ok)
+	{
+		g_task_return_error(task, error);
+		reveal_done(task);
+		return;
+	}
+	reveal_next(task);
+}
+
+/* Asks for one more page, unless the message is here or cannot come. */
 static void
 reveal_next(
 	GTask *task
@@ -128,10 +189,20 @@ reveal_next(
 		reveal_done(task);
 		return;
 	}
+	if (!lattice_app_can_load_older(reveal->app, reveal->room_id))
+	{
+		/* the chat loads a page itself: after it */
+		if (reveal->idle_id == 0)
+			reveal->idle_id = g_timeout_add(LATTICE_REVEAL_BUSY_MS, on_reveal_start, task);
+		return;
+	}
 	reveal->pages++;
-	lattice_app_load_older(reveal->app, reveal->room_id);
+	lattice_account_load_older_async(lattice_app_get_active_account(reveal->app), reveal->room_id,
+	                                 LATTICE_REVEAL_PAGE, g_task_get_cancellable(task), on_reveal_page,
+	                                 g_object_ref(task));
 }
 
+/* The message may have arrived, from a page of ours or any other. */
 static void
 on_timeline_changed(
 	GListModel *model,
@@ -140,11 +211,15 @@ on_timeline_changed(
 	guint       added,
 	gpointer    user_data
 ){
+	GTask *task = G_TASK(user_data);
+	Reveal *reveal = g_task_get_task_data(task);
+
 	(void)model;
 	(void)position;
 	(void)removed;
-	if (added > 0)
-		reveal_next(G_TASK(user_data));
+	if (added > 0 && lattice_timeline_model_lookup(reveal->timeline, reveal->event_id, NULL) != NULL &&
+	    reveal_check(task))
+		reveal_done(task);
 }
 
 static gboolean
@@ -155,7 +230,7 @@ on_reveal_timeout(
 	Reveal *reveal = g_task_get_task_data(task);
 
 	reveal->timeout_id = 0;
-	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, "Loading the room's history took too long");
+	g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_NOT_FOUND, REVEAL_FAR_BACK);
 	reveal_done(task);
 	return G_SOURCE_REMOVE;
 }

@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
- * `/export [org|json|html] [PATH] [--media] [--no-state] [--days N]
+ * `/export [org|json|html|text] [PATH] [--media] [--no-state] [--days N]
  * [--since DATE] [--until DATE]` exports the open room.  The arguments
  * are the library's to parse (lattice_export_parse_arguments()); without
  * a path the file goes to the documents directory (else home) under

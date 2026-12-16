@@ -1,4 +1,4 @@
-/* lattice-export.c - exporting a room's history: org, JSON or HTML
+/* lattice-export.c - exporting a room's history: org, JSON, HTML or text
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -17,6 +17,8 @@
  *   HTML   one page, inline CSS, a Content-Security-Policy that forbids
  *          every remote resource, message HTML through the allowlist
  *          sanitizer, everything else escaped
+ *   text   one line per message: "YYYY-MM-DD HH:MM Sender: text", a line
+ *          break inside a message shown as a sign
  *
  * Every string in a timeline came from a stranger and is escaped for the
  * format it lands in.  Org is the subtle one: a body is a hostile org
@@ -26,7 +28,10 @@
  * inside is markup or a link; one-line values (titles, names, property
  * values) lose their control characters and get a zero-width space (org's
  * documented escape character) inside every link, macro, target and
- * inline-code opener.
+ * inline-code opener.  In the text format the line is the structure, so a
+ * message never ends one: everything an editor may break a line at becomes
+ * the sign, and the other control characters (terminal escapes) and the
+ * bidi overrides, which reorder a line as it is shown, are removed.
  *
  * The export is plaintext.  For an end-to-end encrypted room the library
  * refuses with %LATTICE_ERROR_NEEDS_CONFIRMATION until the frontend has
@@ -61,6 +66,7 @@ lattice_export_format_get_type(void)
 		{ LATTICE_EXPORT_FORMAT_ORG, "LATTICE_EXPORT_FORMAT_ORG", "org" },
 		{ LATTICE_EXPORT_FORMAT_JSON, "LATTICE_EXPORT_FORMAT_JSON", "json" },
 		{ LATTICE_EXPORT_FORMAT_HTML, "LATTICE_EXPORT_FORMAT_HTML", "html" },
+		{ LATTICE_EXPORT_FORMAT_TEXT, "LATTICE_EXPORT_FORMAT_TEXT", "text" },
 		{ 0, NULL, NULL }
 	};
 
@@ -74,7 +80,7 @@ lattice_export_format_get_type(void)
  * @format: a #LatticeExportFormat
  *
  * Returns: (transfer none): the file extension, without the dot ("org",
- *   "json", "html")
+ *   "json", "html", "txt")
  */
 const gchar *
 lattice_export_format_get_extension(
@@ -86,6 +92,8 @@ lattice_export_format_get_extension(
 		return "json";
 	case LATTICE_EXPORT_FORMAT_HTML:
 		return "html";
+	case LATTICE_EXPORT_FORMAT_TEXT:
+		return "txt";
 	case LATTICE_EXPORT_FORMAT_ORG:
 	default:
 		return "org";
@@ -94,8 +102,8 @@ lattice_export_format_get_extension(
 
 /**
  * lattice_export_format_from_string:
- * @name: (nullable): "org", "json" or "html" (any case); %NULL or empty
- *   means org
+ * @name: (nullable): "org", "json", "html" or "text" (any case; "htm" and
+ *   "txt" too); %NULL or empty means org
  * @format: (out): the format
  *
  * Parses a format name as typed in `/export`.
@@ -119,6 +127,11 @@ lattice_export_format_from_string(
 	if (g_ascii_strcasecmp(name, "html") == 0 || g_ascii_strcasecmp(name, "htm") == 0)
 	{
 		*format = LATTICE_EXPORT_FORMAT_HTML;
+		return TRUE;
+	}
+	if (g_ascii_strcasecmp(name, "text") == 0 || g_ascii_strcasecmp(name, "txt") == 0)
+	{
+		*format = LATTICE_EXPORT_FORMAT_TEXT;
 		return TRUE;
 	}
 	return FALSE;
@@ -466,7 +479,7 @@ parse_day(
  *   "choose one" (lattice_room_export_suggest_filename())
  * @error: return location for a #GError
  *
- * Parses `/export [org|json|html] [PATH] [--media] [--no-state]
+ * Parses `/export [org|json|html|text] [PATH] [--media] [--no-state]
  * [--days N] [--since YYYY-MM-DD] [--until YYYY-MM-DD]` (quotes group a
  * path with spaces; nothing is expanded but a leading `~/`, later).  The
  * plaintext confirmation is never an argument: the frontend asks.
@@ -1107,6 +1120,202 @@ render_org(
 	}
 }
 
+/* ── text ────────────────────────────────────────────────────────────── */
+
+/* What a line break inside a message is shown as. */
+#define TEXT_LINE_BREAK " \xe2\x86\xb5 "
+
+/* Whether @c is something an editor or a terminal may break a line at. */
+static gboolean
+breaks_line(
+	gunichar c
+){
+	return (c >= 0x0a && c <= 0x0d) || c == 0x85 || c == 0x2028 || c == 0x2029;
+}
+
+/*
+ * text_line:
+ *
+ * An untrusted string as part of one line of the text format: valid
+ * UTF-8, every run of line breaks (with the blanks around it)
+ * TEXT_LINE_BREAK, tabs spaces, every other control character and the
+ * bidi overrides and isolates dropped.  Nothing is cut short: the export
+ * is searched for what it holds.
+ */
+static void
+text_line(
+	GString     *out,
+	const gchar *s
+){
+	g_autofree gchar *valid = NULL;
+	const gchar *p;
+	gsize start = out->len;
+	gboolean pending = FALSE;
+
+	if (s == NULL)
+		return;
+	valid = g_utf8_make_valid(s, -1);
+	for (p = valid; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		if (breaks_line(c))
+		{
+			pending = TRUE;
+			continue;
+		}
+		if (c == '\t')
+			c = ' ';
+		if (c < 0x20 || (c >= 0x7f && c < 0xa0) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069))
+			continue;
+		/* blanks at the start and after a break say nothing */
+		if (c == ' ' && (pending || out->len == start))
+			continue;
+		if (pending)
+		{
+			while (out->len > start && out->str[out->len - 1] == ' ')
+				g_string_truncate(out, out->len - 1);
+			if (out->len > start)
+				g_string_append(out, TEXT_LINE_BREAK);
+			pending = FALSE;
+		}
+		g_string_append_unichar(out, c);
+	}
+	while (out->len > start && out->str[out->len - 1] == ' ')
+		g_string_truncate(out, out->len - 1);
+}
+
+/* A colon, or a character drawn like one: after a name it reads as the
+ * start of that person's message. */
+static gboolean
+text_has_colon(
+	const gchar *text
+){
+	static const gunichar colons[] = {
+		':', 0xff1a /* fullwidth */, 0x2236 /* ratio */, 0xa789 /* modifier colon */,
+		0xfe13 /* vertical */, 0xfe55 /* small */, 0x02d0 /* triangular */, 0x0589 /* Armenian */,
+		0x05c3 /* Hebrew sof pasuq */, 0x16ec /* runic */, 0x1803 /* Mongolian */, 0x205a /* two dots */,
+		0x2e2c /* squared four dots */, 0xa4fd /* Lisu */,
+	};
+	const gchar *p;
+	guint i;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		for (i = 0; i < G_N_ELEMENTS(colons); i++)
+			if (c == colons[i])
+				return TRUE;
+	}
+	return FALSE;
+}
+
+/*
+ * text_sender:
+ *
+ * Who a message is from: the name the room shows, which matrix-glib has
+ * already told apart from other members' names.  A name that would read
+ * as the start of somebody else's message ("Alice: I agree", also with a
+ * look-alike colon such as U+FF1A) or as a row of the room's own ("* ...")
+ * is followed by the sender's id.
+ */
+static void
+text_sender(
+	GString            *out,
+	const ExportRecord *r
+){
+	gsize start = out->len;
+	gboolean odd;
+
+	text_line(out, r->sender_name);
+	if (out->len == start)
+	{
+		text_line(out, r->sender);
+		return;
+	}
+	odd = out->str[start] == '*' || text_has_colon(out->str + start);
+	if (odd && g_strcmp0(out->str + start, r->sender) != 0)
+	{
+		g_string_append(out, " (");
+		text_line(out, r->sender);
+		g_string_append_c(out, ')');
+	}
+}
+
+/*
+ * render_text:
+ *
+ * One line per message.  The lines that are lattice's own start with "#";
+ * a message's with its date, so neither can be taken for the other.
+ */
+static void
+render_text(
+	ExportJob *job,
+	GString   *out
+){
+	g_autoptr(GDateTime) now = g_date_time_new_now_local();
+	g_autofree gchar *today = g_date_time_format(now, "%Y-%m-%d %H:%M");
+	guint i;
+
+	g_string_append(out, "# ");
+	text_line(out, job->room_name);
+	g_string_append_printf(out, "\n# %s Saved %s.\n", EXPORT_NOTE, today);
+	if (job->encrypted)
+		g_string_append_printf(out, "# WARNING: %s\n", PLAINTEXT_WARNING);
+	g_string_append(out, "\n");
+
+	for (i = 0; i < job->records->len; i++)
+	{
+		ExportRecord *r = g_ptr_array_index(job->records, i);
+		g_autoptr(GDateTime) dt = local_time(r->timestamp_ms);
+		g_autofree gchar *when = g_date_time_format(dt, "%Y-%m-%d %H:%M");
+
+		g_string_append_printf(out, "%s ", when);
+		/* "Alice changed the topic": the text already says who */
+		if (r->kind == LATTICE_TIMELINE_ITEM_KIND_STATE || r->kind == LATTICE_TIMELINE_ITEM_KIND_CALL)
+		{
+			g_string_append(out, "* ");
+			text_line(out, r->body);
+			g_string_append_c(out, '\n');
+			continue;
+		}
+		text_sender(out, r);
+		g_string_append(out, ": ");
+		if (r->kind == LATTICE_TIMELINE_ITEM_KIND_REDACTED)
+			g_string_append(out, "[deleted]");
+		else if (r->kind == LATTICE_TIMELINE_ITEM_KIND_ENCRYPTED_UNDECRYPTABLE)
+			g_string_append(out, "[could not be decrypted on this computer]");
+		else
+		{
+			if (r->media_mxc != NULL)
+			{
+				g_string_append_printf(out, "[%s", kind_name(r->kind));
+				if (r->media_filename != NULL && *r->media_filename != '\0')
+				{
+					g_string_append(out, ": ");
+					text_line(out, r->media_filename);
+				}
+				if (r->media_file != NULL)
+				{
+					g_string_append(out, ", saved as ");
+					text_line(out, r->media_file);
+				}
+				g_string_append_c(out, ']');
+			}
+			/* a caption, or the message; an attachment's bare name once */
+			if (r->media_mxc == NULL)
+				text_line(out, r->body);
+			else if (r->body != NULL && *r->body != '\0' && g_strcmp0(r->body, r->media_filename) != 0)
+			{
+				g_string_append_c(out, ' ');
+				text_line(out, r->body);
+			}
+		}
+		g_string_append_c(out, '\n');
+	}
+}
+
 /* ── HTML ────────────────────────────────────────────────────────────── */
 
 static const gchar html_css[] =
@@ -1418,6 +1627,9 @@ export_write_thread(
 		break;
 	case LATTICE_EXPORT_FORMAT_HTML:
 		render_html(job, out);
+		break;
+	case LATTICE_EXPORT_FORMAT_TEXT:
+		render_text(job, out);
 		break;
 	case LATTICE_EXPORT_FORMAT_ORG:
 	default:
@@ -1881,7 +2093,7 @@ lattice_room_export_async(
 		g_object_unref(task);
 		return;
 	}
-	if (format > LATTICE_EXPORT_FORMAT_HTML)
+	if (format > LATTICE_EXPORT_FORMAT_TEXT)
 	{
 		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_INVALID, "unknown export format");
 		g_object_unref(task);

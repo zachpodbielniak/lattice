@@ -76,7 +76,8 @@ A frontend receives the app in =run()= and never constructs these itself. Theme 
 1. At construction the app resolves =ui.theme= with =lattice_theme_lookup()=. An unknown nick (a deleted user theme, a typo) logs a warning and falls back to =system=.
 2. The app connects to the config's =changed::ui.theme= signal, so any writer (the GTK dialog, the TUI key, a test, a plugin later) causes a reload and a =notify::theme=.
 3. =lattice_app_set_theme()= checks the nick exists (=LATTICE_ERROR_THEME= if not), stores =ui.theme= (which notifies) and saves the config. The theme is applied even if the save fails, and the error says why.
-4. The GTK frontend reloads its palette CSS on =notify::theme=; the terminal frontend re-reads the colours after its own switch.
+4. =lattice_app_import_theme_async()= and =lattice_app_remove_theme_async()= change the theme folder: the chosen file is read on a worker thread, checked and written on the I/O thread, and the folder read again on a worker thread before the main loop takes the new list and =ui.theme=.
+5. The GTK frontend reloads its palette CSS on =notify::theme=; the terminal frontend re-reads the colours after its own switch.
 
 =lattice_app_set_theme_dir()= points user-theme lookup at another directory (tests, portable installs). =lattice_app_select_backend()= applies the registry's selection rules to this app's inputs; see [[file:../backends/index.org][backends]].
 

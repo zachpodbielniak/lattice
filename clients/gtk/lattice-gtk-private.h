@@ -9,6 +9,8 @@
  *   lattice-gtk-backend.c   the LatticeBackend, theming, window,
  *                           preferences, shortcuts, screenshots
  *   lattice-gtk-sidebar.c   the room list (LatticeRoomListModel)
+ *   lattice-gtk-sidebar-width.c  the room list's width, dragged by its
+ *                           edge (ui.sidebar_width)
  *   lattice-gtk-chat.c      the conversation: header, transcript,
  *                           follow-the-bottom, the message menu
  *   lattice-gtk-timeline.c  one transcript row per LatticeTimelineItem
@@ -128,6 +130,8 @@ struct _LatticeGtkBackend
 	LatticeCommands     *commands;
 	GtkWidget           *mb_root;
 	GtkWidget           *mb_list;
+	GtkWidget           *mb_note;
+	GtkWidget           *mb_actions;
 	GtkWidget           *mb_status;
 	GtkWidget           *mb_hints;
 	gulong               mb_changed_id;
@@ -157,6 +161,9 @@ struct _LatticeGtkBackend
 	gint                       zoom;            /* ui.zoom, percent (lattice-gtk-zoom.c) */
 	gint                       base_dpi;        /* the desktop's gtk-xft-dpi, before the zoom */
 	GtkCssProvider            *zoom_css;        /* icon sizes at the zoom */
+	GtkWidget                 *sidebar_handle;  /* the room list's edge, to drag (lattice-gtk-sidebar-width.c) */
+	gint                       sidebar_drag_width; /* where the drag is, sp */
+	gboolean                   sidebar_dragged; /* the pointer moved: a drag, not a click */
 	GPtrArray                 *group_headers;   /* GtkListHeader: the bound group headers, refilled on change */
 	GtkWidget                 *group_footer;    /* collapsed groups after the last shown one */
 	gulong                     groups_changed_id; /* LatticeRoomListModel::groups-changed */
@@ -306,6 +313,7 @@ struct _LatticeGtkChat
 	/* the normal state's message cursor and smooth scrolling (lattice-gtk-cursor.c) */
 	gchar                     *cursor_id;       /* the selected message's event (or transaction) id */
 	guint                      cursor_toolbar_id;
+	guint                      jump_id;           /* a jump to a message coming to rest */
 	guint                      smooth_tick_id;
 	gdouble                    smooth_target;   /* where the glide is going */
 	gdouble                    smooth_set;      /* what it set last (to see the user scroll) */
@@ -667,6 +675,17 @@ lattice_gtk_zoom_px(
 
 void
 lattice_gtk_zoom_init(
+	LatticeGtkBackend *self
+);
+
+GtkWidget *
+lattice_gtk_sidebar_width_wrap(
+	LatticeGtkBackend *self,
+	GtkWidget         *content
+);
+
+void
+lattice_gtk_sidebar_width_init(
 	LatticeGtkBackend *self
 );
 
@@ -1041,6 +1060,12 @@ lattice_gtk_chat_update_subtitle(
 void
 lattice_gtk_chat_scroll_to_bottom(
 	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_chat_scroll_to_message(
+	LatticeGtkChat *chat,
+	guint           position
 );
 
 GtkWidget *

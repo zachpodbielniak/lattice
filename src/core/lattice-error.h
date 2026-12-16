@@ -29,7 +29,8 @@ G_BEGIN_DECLS
  * @LATTICE_ERROR_CONFIG: invalid configuration file or value
  * @LATTICE_ERROR_IO: a file could not be read or written
  * @LATTICE_ERROR_CONFLICT: the config file changed on disk since it was
- *   loaded; saving would overwrite someone else's edit
+ *   loaded; saving would overwrite someone else's edit.  Also: the user
+ *   already has a theme with the name of the one to import
  * @LATTICE_ERROR_BACKEND: no usable frontend backend
  * @LATTICE_ERROR_THEME: invalid theme file
  * @LATTICE_ERROR_PLUGIN: a plugin failed to load or run

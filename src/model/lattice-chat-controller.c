@@ -185,7 +185,7 @@ static const struct
 	{ "searchall", BUILTIN_ROOM, "Search every room's messages: /searchall words" },
 	{ "find", BUILTIN_ROOM, "Find attachments: /find [words] (images, files, audio, video)" },
 	{ "query", BUILTIN_ROOM, "Open the query pane: /query [LQL], e.g. /query attachments | filter kind == \"image\"" },
-	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html] [path] [--media] [--no-state] [--days N]" },
+	{ "export", BUILTIN_ROOM, "Export this room: /export [org|json|html|text] [path] [--media] [--no-state] [--days N]" },
 	{ "call", BUILTIN_ROOM, "Start or join this room's voice call" },
 	{ "videocall", BUILTIN_ROOM, "Start or join this room's video call (the camera turns on)" },
 	{ "hangup", BUILTIN_ROOM, "Leave the call" },

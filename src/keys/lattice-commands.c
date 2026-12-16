@@ -22,7 +22,9 @@
  *   reply-last         reply to the newest message from someone else
  *   edit-last          edit your newest editable message
  *   keyboard-quit      C-g: "Quit"
- *   search-room        C-c s: search the open room as you type; RET jumps
+ *   search-room        C-c s: search the open room as you type; RET jumps;
+ *                      says how far back it reached and offers to fetch older
+ *                      messages while the prompt stays open
  *   search-all         C-c S: the same over every room
  *   find-attachments   C-c f: the same, attachments only
  *   query              C-c q: the query pane (::open-query)
@@ -847,6 +849,8 @@ save_chat(
 	                                               "one self-contained web page", "html"));
 	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "json",
 	                                               "the Matrix events as received", "json"));
+	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "text",
+	                                               "plain text, one line per message: for any text editor", "text"));
 	s = g_new0(SaveChat, 1);
 	s->self = g_object_ref(self);
 	s->room_id = g_strdup(self->room_id);
@@ -2479,11 +2483,19 @@ cmd_message_actions(
 /* How long typing must pause before a search runs. */
 #define SEARCH_DEBOUNCE_MS (150)
 
+/* What a search prompt shows before anything is typed. */
+#define SEARCH_HELP "Words, \"phrases\", from:alice in:room has:image since:7d -word, or LQL"
+/* The candidate value that fetches older messages, or stops that. */
+#define SEARCH_OLDER_VALUE "lattice:search-older"
+
 /*
  * Search:
  * One search prompt: what is typed is searched in the background (quick
  * search, or LQL when it is a query), the newest run cancelling the one
- * before; the results become the prompt's candidates as they arrive.
+ * before; the results become the prompt's candidates as they arrive.  In
+ * one room the prompt also says how far back it reached and offers to
+ * fetch older messages (LatticeSearchReach), searching again after each
+ * page; the prompt stays open with the typed words meanwhile.
  */
 typedef struct
 {
@@ -2494,7 +2506,14 @@ typedef struct
 	guint            debounce_id;
 	GCancellable    *cancel;
 	gboolean         running;      /* a run is in flight for @input */
-	GPtrArray       *results;      /* LatticeCandidate* */
+	gboolean         again;        /* more messages came since it started */
+	gboolean         answered;     /* @rows are the answer to @input */
+	guint            n_rows;       /* how many messages matched */
+	GPtrArray       *rows;         /* LatticeCandidate*: what the search found */
+	GPtrArray       *results;      /* LatticeCandidate*: the same and the offers */
+	LatticeSearchReach *reach;     /* how far back @room_id is searched, or NULL */
+	gulong           reach_changed_id;
+	gulong           reach_fetched_id;
 } Search;
 
 static void
@@ -2507,10 +2526,19 @@ search_free(
 	if (search->cancel != NULL)
 		g_cancellable_cancel(search->cancel);
 	g_clear_object(&search->cancel);
+	if (search->reach != NULL)
+	{
+		g_signal_handler_disconnect(search->reach, search->reach_changed_id);
+		g_signal_handler_disconnect(search->reach, search->reach_fetched_id);
+		/* the prompt is gone: nothing more is fetched */
+		lattice_search_reach_stop(search->reach);
+		g_clear_object(&search->reach);
+	}
 	g_clear_object(&search->commands);
 	g_free(search->room_id);
 	g_free(search->input);
 	g_free(search->pending);
+	g_ptr_array_unref(search->rows);
 	g_ptr_array_unref(search->results);
 	g_free(search);
 }
@@ -2708,15 +2736,109 @@ search_offer_server(
 	                                                  SEARCH_SERVER_VALUE));
 }
 
+/* Whether what was searched is @room_id's messages: not for a query, nor
+ * for a quick search that names a room itself (in:). */
+static gboolean
+searches_its_room(
+	Search *search
+){
+	const gchar *at;
+
+	if (search->room_id == NULL || search->input == NULL || lattice_query_is_lql(search->input))
+		return FALSE;
+	for (at = strstr(search->input, "in:"); at != NULL; at = strstr(at + 1, "in:"))
+		if (at == search->input || g_ascii_isspace(at[-1]) || at[-1] == '-')
+			return FALSE;
+	return TRUE;
+}
+
+/*
+ * search_dup_note:
+ *
+ * The line under the results: how many there are, how far back the search
+ * reached and what it left out.  NULL before there is an answer, and for
+ * queries, which say for themselves what they read.
+ */
+static gchar *
+search_dup_note(
+	Search *search
+){
+	g_autofree gchar *reached = NULL;
+	GString *out;
+
+	if (!search->answered || (search->input != NULL && lattice_query_is_lql(search->input)))
+	{
+		/* the words are being changed while older messages come in */
+		if (search->reach != NULL && lattice_search_reach_get_fetching(search->reach))
+			return lattice_search_reach_dup_status(search->reach);
+		return NULL;
+	}
+	out = g_string_new(NULL);
+	if (search->n_rows >= LATTICE_QUERY_QUICK_LIMIT)
+		g_string_append_printf(out, "Only the newest %u matches are listed: add a word to see fewer. ",
+		                       LATTICE_QUERY_QUICK_LIMIT);
+	else if (search->n_rows > 0)
+		g_string_append_printf(out, "%u match%s. ", search->n_rows, search->n_rows == 1 ? "" : "es");
+	if (search->reach != NULL && searches_its_room(search))
+		reached = lattice_search_reach_dup_status(search->reach);
+	else if (search->room_id == NULL && !lattice_app_get_demo(search->commands->app))
+		reached = g_strdup("Only messages that are on this computer were searched. To look further back, open the chat "
+		                   "and search in it.");
+	if (reached != NULL)
+		g_string_append(out, reached);
+	return g_strchomp(g_string_free(out, FALSE));
+}
+
+/*
+ * search_compose:
+ *
+ * The prompt's candidates again: what was found, then the offer to fetch
+ * older messages (or to stop that), and the note.
+ */
+static void
+search_compose(
+	Search *search
+){
+	LatticeMinibuffer *mb = search->commands->minibuffer;
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	g_autofree gchar *note = search_dup_note(search);
+	g_autofree gchar *offer = NULL;
+	g_autofree gchar *detail = NULL;
+	guint i;
+
+	for (i = 0; i < search->rows->len; i++)
+		g_ptr_array_add(out, lattice_candidate_copy(g_ptr_array_index(search->rows, i)));
+	/* a fetch that runs can always be stopped, whatever is typed now */
+	if (search->reach != NULL && ((search->answered && searches_its_room(search)) ||
+	                              lattice_search_reach_get_fetching(search->reach)))
+		offer = lattice_search_reach_dup_action(search->reach, &detail);
+	if (offer != NULL)
+		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_ACTION, offer, detail, SEARCH_OLDER_VALUE));
+	g_ptr_array_unref(search->results);
+	search->results = out;
+	lattice_minibuffer_set_note(mb, note);
+	lattice_minibuffer_refresh(mb);
+	/* nothing found: the offer is what RET does, without looking for it */
+	if (offer != NULL && search->answered && search->n_rows == 0 && lattice_minibuffer_get_selected(mb) == 0)
+		lattice_minibuffer_select(mb, SEARCH_OLDER_VALUE);
+}
+
+/* Shows @candidates (taken); @answered: they are the answer to @input. */
 static void
 search_show(
 	Search    *search,
-	GPtrArray *candidates
+	GPtrArray *candidates,
+	gboolean   answered,
+	guint      n_rows
 ){
-	g_ptr_array_unref(search->results);
-	search->results = candidates;
-	lattice_minibuffer_refresh(search->commands->minibuffer);
+	g_ptr_array_unref(search->rows);
+	search->rows = candidates;
+	search->answered = answered;
+	search->n_rows = n_rows;
+	search_compose(search);
 }
+
+static void search_run(Search *search);
 
 static void
 on_search_done(
@@ -2737,15 +2859,53 @@ on_search_done(
 		/* the first line of the message: the rest points at a column */
 		g_auto(GStrv) lines = g_strsplit(error->message, "\n", 2);
 
-		search_show(search, search_note(lines[0]));
+		search->again = FALSE;
+		search_show(search, search_note(lines[0]), FALSE, 0);
 		return;
 	}
 	{
 		GPtrArray *candidates = search_candidates(answer);
 
 		search_offer_server(search, candidates, lattice_query_result_get_n_rows(answer));
-		search_show(search, candidates);
+		search_show(search, candidates, TRUE, lattice_query_result_get_n_rows(answer));
 	}
+	/* a page arrived while this ran: it may hold more matches */
+	if (search->again)
+		search_run(search);
+}
+
+/*
+ * search_run:
+ *
+ * Searches @input.  Used for new words and, with the same words, when
+ * older messages arrived: the results stay on screen until the new ones
+ * are in.
+ */
+static void
+search_run(
+	Search *search
+){
+	LatticeApp *app = search->commands->app;
+	g_autofree gchar *query = NULL;
+	g_autoptr(GError) error = NULL;
+
+	search->again = FALSE;
+	if (app == NULL || search->input == NULL || *search->input == '\0')
+		return;
+	query = lattice_query_quick_to_lql(search->input, search->room_id, &error);
+	if (query == NULL)
+	{
+		search_show(search, search_note(error->message), FALSE, 0);
+		return;
+	}
+	if (search->cancel != NULL)
+		g_cancellable_cancel(search->cancel);
+	g_clear_object(&search->cancel);
+	search->cancel = g_cancellable_new();
+	search->running = TRUE;
+	/* the cancellable outlives @search's use: a cancelled run never
+	 * touches it (on_search_done returns first) */
+	lattice_query_engine_run_async(lattice_app_get_query_engine(app), query, search->cancel, on_search_done, search);
 }
 
 /* The debounce passed: search what is typed now. */
@@ -2754,36 +2914,67 @@ on_search_debounce(
 	gpointer user_data
 ){
 	Search *search = user_data;
-	LatticeApp *app = search->commands->app;
-	g_autofree gchar *query = NULL;
-	g_autoptr(GError) error = NULL;
 
 	search->debounce_id = 0;
 	search->running = FALSE;
+	search->again = FALSE;
 	g_free(search->input);
 	search->input = g_steal_pointer(&search->pending);
 	if (search->cancel != NULL)
 		g_cancellable_cancel(search->cancel);
 	g_clear_object(&search->cancel);
-	if (app == NULL)
-		return G_SOURCE_REMOVE;
 	if (search->input == NULL || *g_strstrip(search->input) == '\0')
-	{
-		search_show(search, search_note("Words, \"phrases\", from:alice in:room has:image since:7d -word, or LQL"));
-		return G_SOURCE_REMOVE;
-	}
-	query = lattice_query_quick_to_lql(search->input, search->room_id, &error);
-	if (query == NULL)
-	{
-		search_show(search, search_note(error->message));
-		return G_SOURCE_REMOVE;
-	}
-	search->cancel = g_cancellable_new();
-	search->running = TRUE;
-	/* the cancellable outlives @search's use: a cancelled run never
-	 * touches it (on_search_done returns first) */
-	lattice_query_engine_run_async(lattice_app_get_query_engine(app), query, search->cancel, on_search_done, search);
+		search_show(search, search_note(SEARCH_HELP), FALSE, 0);
+	else
+		search_run(search);
 	return G_SOURCE_REMOVE;
+}
+
+/* The reach was worked out, a fetch started, ended or moved on. */
+static void
+on_reach_changed(
+	LatticeSearchReach *reach,
+	gpointer            user_data
+){
+	(void)reach;
+	search_compose(user_data);
+}
+
+/*
+ * on_reach_fetched:
+ *
+ * Older messages can be searched now.  A search that runs is let finish
+ * (cancelling it for every page would show nothing until the fetch ends)
+ * and runs again after.
+ */
+static void
+on_reach_fetched(
+	LatticeSearchReach *reach,
+	gpointer            user_data
+){
+	Search *search = user_data;
+
+	(void)reach;
+	if (search->running || search->debounce_id != 0)
+		search->again = search->running;
+	else
+		search_run(search);
+}
+
+/* The offer under the results was chosen: the prompt stays open. */
+static void
+on_search_action(
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Search *search = user_data;
+
+	if (search->reach == NULL || g_strcmp0(lattice_candidate_get_value(candidate), SEARCH_OLDER_VALUE) != 0)
+		return;
+	if (lattice_search_reach_get_fetching(search->reach))
+		lattice_search_reach_stop(search->reach);
+	else
+		lattice_search_reach_fetch(search->reach);
 }
 
 /* The prompt's completer: the latest results; a new input searches. */
@@ -2837,8 +3028,15 @@ on_search_chosen(
 		g_auto(GStrv) parts = g_strsplit(lattice_candidate_get_value(candidate), "\n", 3);
 
 		if (g_strv_length(parts) == 3)
+		{
+			LatticeTimelineModel *timeline = app != NULL ? lattice_app_get_timeline(app, parts[0]) : NULL;
+
+			/* far back: the history between here and there loads first */
+			if (timeline != NULL && lattice_timeline_model_lookup(timeline, parts[1], NULL) == NULL)
+				say(self, "Going back to that message\xe2\x80\xa6");
 			g_signal_emit(self, signals[SIGNAL_OPEN_EVENT], 0, parts[0], parts[1],
 			              g_ascii_strtoll(parts[2], NULL, 10));
+		}
 		return;
 	}
 	/* a summary, or RET on a query: the query pane shows the whole result */
@@ -2865,13 +3063,21 @@ search_prompt(
 	search = g_new0(Search, 1);
 	search->commands = g_object_ref(self);
 	search->room_id = g_strdup(room_id);
-	search->results = search_note("Words, \"phrases\", from:alice in:room has:image since:7d -word, or LQL");
-	self->search = search;
+	search->rows = search_note(SEARCH_HELP);
+	search->results = search_note(SEARCH_HELP);
 	/* the completer and the done callback share @search: the done
 	 * callback's destroy frees it, as it runs last (the minibuffer lets go
 	 * of the completer's data before it answers) */
 	lattice_minibuffer_read(self->minibuffer, prompt, initial, NULL, search_complete, search, NULL, FALSE,
 	                        on_search_chosen, search, (GDestroyNotify)search_free);
+	/* after the prompt opened: that closes an earlier search first */
+	self->search = search;
+	lattice_minibuffer_set_action(self->minibuffer, on_search_action, search, NULL);
+	if (room_id == NULL)
+		return;
+	search->reach = lattice_search_reach_new(self->app, room_id);
+	search->reach_changed_id = g_signal_connect(search->reach, "changed", G_CALLBACK(on_reach_changed), search);
+	search->reach_fetched_id = g_signal_connect(search->reach, "fetched", G_CALLBACK(on_reach_fetched), search);
 }
 
 static void
@@ -4119,6 +4325,27 @@ lattice_commands_get_searching(
 	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), FALSE);
 	search = self->search;
 	return search != NULL && (search->debounce_id != 0 || search->running);
+}
+
+/**
+ * lattice_commands_get_search_reach:
+ * @self: a #LatticeCommands
+ *
+ * How far back the open search prompt reaches, and its fetch of older
+ * messages.
+ *
+ * Returns: (transfer none) (nullable): the reach, or %NULL without an
+ *   open search of one room
+ */
+LatticeSearchReach *
+lattice_commands_get_search_reach(
+	LatticeCommands *self
+){
+	Search *search;
+
+	g_return_val_if_fail(LATTICE_IS_COMMANDS(self), NULL);
+	search = self->search;
+	return search != NULL ? search->reach : NULL;
 }
 
 /* ── for lattice-commands-ai.c ───────────────────────────────────────── */

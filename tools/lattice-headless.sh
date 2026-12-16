@@ -106,9 +106,11 @@ main () {
 	# names) must not leak in and change what lattice draws (window
 	# buttons, ui.window_buttons auto); a run that wants a tiling session
 	# passes GOWL_SOCKET or the like with its command.  The whole run is
-	# bounded.
+	# bounded.  LATTICE_HEADLESS=1 (the child only) lets the scripts that
+	# inject real input (tests/gi/real-keys.py, real-drag.py) refuse to
+	# run anywhere else.
 	exec env -u GOWL_SOCKET -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u NIRI_SOCKET -u I3SOCK \
-		XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome DESKTOP_SESSION=gnome \
+		XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_DESKTOP=gnome DESKTOP_SESSION=gnome LATTICE_HEADLESS=1 \
 		timeout --kill-after=5 120 \
 		"${xvfb}" --size "${size}" -- "$@"
 }

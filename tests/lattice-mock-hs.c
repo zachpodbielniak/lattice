@@ -10,7 +10,14 @@
  * until SIGINT or SIGTERM.  tools/lattice-gui-smoke.sh points a headless
  * lattice at it.  Nothing leaves 127.0.0.1.
  *
- * Usage: lattice-mock-hs
+ * Usage: lattice-mock-hs [--long N]
+ *
+ * --long N adds "Old friends", a chat of N messages spread over the past
+ * months (one every three hours), of which the first sync brings only the
+ * newest MOCK_LONG_SYNC: what searching back is tried on.  The word
+ * "dentist" is in one recent message, in the one worth finding six weeks
+ * back, and in the second; every 150th message is encrypted with a key
+ * nobody has.
  */
 
 #include "lattice-test-e2ee.h"
@@ -24,6 +31,13 @@
 #define MOCK_HISTORY    (40)
 #define MOCK_SYNC_LIMIT (5)
 
+/* --long: the sync batch, how far apart its messages are, which one (from
+ * the newest) is the one to find, and the most it makes. */
+#define MOCK_LONG_SYNC    (30)
+#define MOCK_LONG_STEP_MS (G_GINT64_CONSTANT(3) * 3600 * 1000)
+#define MOCK_LONG_FIND    (340)
+#define MOCK_LONG_MAX     (200000)
+
 static gboolean
 on_signal(
 	gpointer user_data
@@ -32,15 +46,16 @@ on_signal(
 	return G_SOURCE_REMOVE;
 }
 
-/* A state or message event appended to @room_id's timeline. */
+/* A state or message event appended to @room_id's timeline, sent at @ts. */
 static void
-add_event(
+add_event_at(
 	E2Server    *server,
 	const gchar *room_id,
 	const gchar *type,
 	const gchar *state_key,
 	const gchar *sender,
-	const gchar *content_json
+	const gchar *content_json,
+	gint64       ts
 ){
 	JsonObject *room;
 	JsonObject *event;
@@ -54,9 +69,77 @@ add_event(
 		json_object_set_string_member(event, "state_key", state_key);
 	json_object_set_string_member(event, "event_id", id);
 	json_object_set_string_member(event, "sender", sender);
-	json_object_set_int_member(event, "origin_server_ts", g_get_real_time() / 1000 - 60000);
+	json_object_set_int_member(event, "origin_server_ts", ts);
 	json_object_set_object_member(event, "content", e2_parse(content_json));
 	json_array_add_object_element(e2_array(room, "events"), event);
+}
+
+/* add_event_at(), a minute ago. */
+static void
+add_event(
+	E2Server    *server,
+	const gchar *room_id,
+	const gchar *type,
+	const gchar *state_key,
+	const gchar *sender,
+	const gchar *content_json
+){
+	add_event_at(server, room_id, type, state_key, sender, content_json, g_get_real_time() / 1000 - 60000);
+}
+
+/* --long: a chat with months of history (see the top of this file). */
+static void
+add_long_room(
+	E2Server *server,
+	guint     n
+){
+	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+	static const gchar *const talk[] = {
+		"Morning! Did you sleep at all?", "The train is late again", "Soup is on, come over whenever",
+		"I left your umbrella in the hall", "Are we still on for Thursday?", "That film was longer than I remembered",
+		"Found the receipt, it was in the blue folder", "The cat has opinions about the new chair",
+		"Can you send me the recipe later?", "Back home now", "Rain until Friday, they say",
+		"Happy to drive if you bring snacks", "The bakery on the corner has closed",
+	};
+	gint64 now = g_get_real_time() / 1000 - 5 * 60 * 1000;
+	JsonArray *events;
+	guint i;
+
+	e2_create_room(server, "!friends:mock.test", both);
+	/* created when its history says, not at the start of the epoch */
+	events = e2_array(e2_child(server->rooms, "!friends:mock.test"), "events");
+	for (i = 0; i < json_array_get_length(events); i++)
+		json_object_set_int_member(json_array_get_object_element(events, i), "origin_server_ts",
+		                           now - (gint64)n * MOCK_LONG_STEP_MS);
+	add_event_at(server, "!friends:mock.test", "m.room.member", TH_BOB, TH_BOB,
+	             "{\"membership\":\"join\",\"displayname\":\"Bob Moreno\"}", now - (gint64)n * MOCK_LONG_STEP_MS);
+	add_event_at(server, "!friends:mock.test", "m.room.name", "", TH_BOB, "{\"name\":\"Old friends\"}",
+	             now - (gint64)n * MOCK_LONG_STEP_MS);
+	for (i = 0; i < n; i++)
+	{
+		guint left = n - 1 - i;   /* messages after this one */
+		const gchar *sender = i % 3 == 0 ? TH_ALICE : TH_BOB;
+		gint64 ts = now - (gint64)left * MOCK_LONG_STEP_MS;
+		const gchar *body = talk[(i * 7 + i / 13) % G_N_ELEMENTS(talk)];
+		g_autofree gchar *content = NULL;
+
+		if (left == MOCK_LONG_FIND)
+			body = "My dentist is Dr. Okafor on Maple Street, ask for a morning slot";
+		else if (left == 12)
+			body = "Long day, the dentist ran an hour late";
+		else if (i == 1)
+			body = "Never going back to that dentist";
+		if (i % 150 == 149)
+		{
+			add_event_at(server, "!friends:mock.test", "m.room.encrypted", NULL, sender,
+			             "{\"algorithm\":\"m.megolm.v1.aes-sha2\",\"ciphertext\":\"AwgAEnACgAkLmt6qF84IK\","
+			             "\"session_id\":\"gone\",\"device_id\":\"OLD\",\"sender_key\":\"k\"}", ts);
+			continue;
+		}
+		content = g_strdup_printf("{\"msgtype\":\"m.text\",\"body\":\"%s\"}", body);
+		add_event_at(server, "!friends:mock.test", "m.room.message", NULL, sender, content, ts);
+	}
+	server->timeline_limit = MOCK_LONG_SYNC;
 }
 
 int
@@ -67,8 +150,15 @@ main(
 	E2Server *server;
 	g_autoptr(GMainLoop) loop = NULL;
 	static const gchar *const both[] = { TH_ALICE, TH_BOB, NULL };
+	guint64 n_long = 0;
 	guint i;
 
+	if (argc != 1 && (argc != 3 || g_strcmp0(argv[1], "--long") != 0 ||
+	                  !g_ascii_string_to_unsigned(argv[2], 10, 1, MOCK_LONG_MAX, &n_long, NULL)))
+	{
+		fprintf(stderr, "usage: lattice-mock-hs [--long N]\n");
+		return 2;
+	}
 	server = e2_server_new();
 	e2_create_room(server, "!lobby:mock.test", both);
 	add_event(server, "!lobby:mock.test", "m.room.name", "", TH_BOB, "{\"name\":\"Smoke test lobby\"}");
@@ -88,6 +178,8 @@ main(
 
 		add_event(server, "!design:mock.test", "m.room.message", NULL, TH_BOB, content);
 	}
+	if (n_long > 0)
+		add_long_room(server, (guint)n_long);
 	printf("url %s\n", th_url(server->th));
 	fflush(stdout);
 

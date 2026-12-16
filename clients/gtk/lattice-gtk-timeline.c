@@ -255,6 +255,19 @@ media_size(
 	*h = MAX(48, (gint)(media_h * scale));
 }
 
+/* The picture itself replaced its stand-in: the label over it, which would
+ * cover a part of it for good, goes. */
+static void
+on_media_shown(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)pspec;
+	gtk_widget_set_visible(GTK_WIDGET(user_data),
+	                       gtk_picture_get_paintable(GTK_PICTURE(object)) == NULL);
+}
+
 /*
  * on_media_paintable:
  *
@@ -449,6 +462,10 @@ media_block(
 	GtkWidget *label;
 	GtkWidget *bin;
 	g_autoptr(GdkTexture) texture = NULL;
+	g_autofree gchar *size = NULL;
+	g_autofree gchar *tooltip = NULL;
+	GdkPaintable *stand_in;
+	const gchar *filename;
 	const gchar *hash;
 	gint max_w;
 	gint max_h;
@@ -481,7 +498,8 @@ media_block(
 	if (hash != NULL)
 		texture = blurhash_texture(hash, lattice_timeline_item_get_media_width(item),
 		                           lattice_timeline_item_get_media_height(item));
-	picture = gtk_picture_new_for_paintable(texture != NULL ? GDK_PAINTABLE(texture) : NULL);
+	stand_in = texture != NULL ? GDK_PAINTABLE(texture) : NULL;
+	picture = gtk_picture_new_for_paintable(stand_in);
 	gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
 	gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
 	gtk_overlay_set_child(GTK_OVERLAY(frame), picture);
@@ -524,21 +542,24 @@ media_block(
 		gtk_overlay_add_overlay(GTK_OVERLAY(frame), play);
 	}
 
+	/* what is coming and how big it is, until the picture is there to see */
 	badge = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
 	gtk_widget_add_css_class(badge, "lattice-media-badge");
 	gtk_box_append(GTK_BOX(badge), gtk_image_new_from_icon_name(sticker ? "face-smile-symbolic"
 	                                                                     : "image-x-generic-symbolic"));
 	if (!sticker && lattice_timeline_item_get_media_size(item) > 0)
-	{
-		g_autofree gchar *size = lattice_text_format_size(lattice_timeline_item_get_media_size(item));
-
+		size = lattice_text_format_size(lattice_timeline_item_get_media_size(item));
+	if (size != NULL)
 		gtk_box_append(GTK_BOX(badge), gtk_label_new(size));
-	}
 	gtk_widget_set_halign(badge, GTK_ALIGN_START);
 	gtk_widget_set_valign(badge, GTK_ALIGN_END);
 	gtk_widget_set_margin_start(badge, 8);
 	gtk_widget_set_margin_bottom(badge, 8);
 	gtk_overlay_add_overlay(GTK_OVERLAY(frame), badge);
+	if (gtk_picture_get_paintable(GTK_PICTURE(picture)) != stand_in)
+		gtk_widget_set_visible(badge, FALSE); /* cached: it is there already */
+	else
+		g_signal_connect_object(picture, "notify::paintable", G_CALLBACK(on_media_shown), badge, G_CONNECT_DEFAULT);
 
 	/* the caption when there is one (the name is then the tooltip), else
 	 * the file name, dim */
@@ -553,8 +574,14 @@ media_block(
 		gtk_label_set_max_width_chars(GTK_LABEL(name), 40);
 		gtk_box_append(GTK_BOX(box), name);
 	}
-	gtk_widget_set_tooltip_text(frame, sticker ? lattice_timeline_item_get_body(item)
-	                                           : lattice_timeline_item_get_media_filename(item));
+	/* the size is in the tooltip too: its label goes with the stand-in */
+	filename = lattice_timeline_item_get_media_filename(item);
+	if (filename != NULL && size != NULL)
+		tooltip = g_strdup_printf("%s (%s)", filename, size);
+	if (sticker)
+		gtk_widget_set_tooltip_text(frame, lattice_timeline_item_get_body(item));
+	else
+		gtk_widget_set_tooltip_text(frame, tooltip != NULL ? tooltip : filename != NULL ? filename : size);
 	return box;
 }
 

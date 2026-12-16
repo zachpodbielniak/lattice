@@ -1,0 +1,113 @@
+/* lattice-theme: label="Christmas Light" variant=light */
+/* christmas-light.css - a theme shipped with lattice (installed to $(DATADIR)/lattice/themes)
+ *
+ * Copyright (C) 2026 Zach Podbielniak
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Pale evergreen panes under dark evergreen header bars.
+ *
+ * Copy it to ~/.config/lattice/themes/ to change it: a user theme with the
+ * same file name replaces the shipped one.
+ */
+@define-color window_bg_color #e1eee5;
+@define-color window_fg_color #17251d;
+@define-color view_bg_color #edf6f0;
+@define-color view_fg_color #17251d;
+@define-color headerbar_bg_color #17603a;
+@define-color headerbar_fg_color #f4efe2;
+@define-color sidebar_bg_color #d4e5d9;
+@define-color sidebar_fg_color #17251d;
+@define-color card_bg_color #fafdfb;
+@define-color card_fg_color #17251d;
+@define-color popover_bg_color #f7fbf8;
+@define-color popover_fg_color #17251d;
+@define-color dialog_bg_color #f7fbf8;
+@define-color dialog_fg_color #17251d;
+@define-color accent_bg_color #1a6e43;
+@define-color accent_fg_color #ffffff;
+@define-color accent_color #17663e;
+@define-color destructive_bg_color #b8323c;
+@define-color destructive_color #b3262f;
+@define-color success_color #17663e;
+@define-color warning_color #80520a;
+@define-color error_color #b3262f;
+@define-color lattice_bubble_own_bg #1a6e43;
+@define-color lattice_bubble_own_fg #ffffff;
+@define-color lattice_bubble_other_bg #d4e5d9;
+@define-color lattice_link #17663e;
+@define-color lattice_mention_bg #f6e3b0;
+@define-color lattice_dim_fg #586b5f;
+
+/*
+ * The decorations, on the window's own header bars (not the dialogs'): a
+ * sky, three depths of falling snow, a candy-cane stripe along the bottom,
+ * and a string of lights along the top whose colours move on by one bulb
+ * at a time.  All of it is gradients behind the title and the buttons, so
+ * nothing covers text or takes a click.  With the desktop's animations
+ * turned off (Settings, Accessibility, Reduce Animation) it holds still.
+ */
+.sidebar-pane headerbar, .content-pane headerbar {
+	color: @headerbar_fg_color;
+	background-color: @headerbar_bg_color;
+	/* the stripe, then each depth of snow (near, middle, far), then the sky */
+	background-image:
+		repeating-linear-gradient(-60deg, #d42a35 0, #d42a35 5px, #f4efe2 5px, #f4efe2 10px),
+		radial-gradient(circle at 34px 22px, alpha(white, 0.85) 1.4px, transparent 2.4px),
+		radial-gradient(circle at 121px 88px, alpha(white, 0.85) 1.7px, transparent 2.7px),
+		radial-gradient(circle at 78px 131px, alpha(white, 0.85) 1.3px, transparent 2.3px),
+		radial-gradient(circle at 18px 64px, alpha(white, 0.6) 1px, transparent 1.9px),
+		radial-gradient(circle at 92px 12px, alpha(white, 0.6) 1.1px, transparent 2px),
+		radial-gradient(circle at 57px 101px, alpha(white, 0.6) 0.9px, transparent 1.8px),
+		radial-gradient(circle at 44px 41px, alpha(white, 0.4) 0.7px, transparent 1.5px),
+		radial-gradient(circle at 9px 83px, alpha(white, 0.4) 0.8px, transparent 1.6px),
+		linear-gradient(#0d3f24, @headerbar_bg_color);
+	background-size: 100% 3px, 150px 150px, 150px 150px, 150px 150px, 110px 110px, 110px 110px, 110px 110px,
+		90px 90px, 90px 90px, 100% 100%;
+	background-repeat: no-repeat, repeat, repeat, repeat, repeat, repeat, repeat, repeat, repeat, no-repeat;
+	background-position: 0 100%, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0;
+	animation: lattice-snow 20s linear infinite;
+}
+
+/* every depth falls a whole number of its tiles, so the loop has no seam */
+@keyframes lattice-snow {
+	to {
+		background-position: 0 100%, 0 450px, 0 450px, 0 450px, 0 220px, 0 220px, 0 220px, 0 90px, 0 90px, 0 0;
+	}
+}
+
+/* a header bar with bars under it is inset by 3px: out to the edges again,
+ * so the stripes and the lights of neighbouring panes line up */
+.collapse-spacing headerbar {
+	margin-top: -3px;
+	margin-bottom: -3px;
+	min-height: 46px;
+}
+
+/* the shields, on the dark evergreen */
+headerbar .lattice-shield-verified { color: #6fd39a; }
+headerbar .lattice-shield-unverified { color: #f2c46b; }
+headerbar .lattice-shield-changed { color: #ff7b74; }
+
+.sidebar-pane headerbar > windowhandle, .content-pane headerbar > windowhandle {
+	/* four bulbs, 30px apart, then the wire they hang from */
+	background-image:
+		radial-gradient(7px 8px at 15px 7px, #ff4b55 38%, alpha(#ff4b55, 0.35) 44%, alpha(#ff4b55, 0)),
+		radial-gradient(7px 8px at 45px 7px, #ffcf40 38%, alpha(#ffcf40, 0.35) 44%, alpha(#ffcf40, 0)),
+		radial-gradient(7px 8px at 75px 7px, #36d06a 38%, alpha(#36d06a, 0.35) 44%, alpha(#36d06a, 0)),
+		radial-gradient(7px 8px at 105px 7px, #4a9dff 38%, alpha(#4a9dff, 0.35) 44%, alpha(#4a9dff, 0)),
+		radial-gradient(17px 4px at 15px 0, transparent 84%, #5d806a 90%, #5d806a 98%, transparent);
+	background-size: 120px 17px, 120px 17px, 120px 17px, 120px 17px, 30px 6px;
+	background-repeat: repeat-x;
+	background-position: 0 0, 0 0, 0 0, 0 0, 0 0;
+	animation: lattice-lights 6s steps(4) infinite;
+}
+
+@keyframes lattice-lights {
+	to { background-position: 120px 0, 120px 0, 120px 0, 120px 0, 0 0; }
+}
+
+/* a window in the background holds still: no frames drawn for it */
+.sidebar-pane headerbar:backdrop, .content-pane headerbar:backdrop,
+.sidebar-pane headerbar:backdrop > windowhandle, .content-pane headerbar:backdrop > windowhandle {
+	animation-play-state: paused;
+}

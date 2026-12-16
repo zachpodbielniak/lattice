@@ -1,4 +1,4 @@
-/* test-export.c - chat export: org, JSON and HTML from demo data, hostile content
+/* test-export.c - chat export: org, JSON, HTML and text from demo data, hostile content
  *
  * Copyright (C) 2026 Zach Podbielniak
  * SPDX-License-Identifier: AGPL-3.0-or-later
@@ -417,6 +417,210 @@ test_json(void)
 	g_assert_cmpuint(file_mode(path), ==, 0600);
 }
 
+/* The line of a text export holding @needle, or NULL. */
+static const gchar *
+line_with(
+	gchar       **lines,
+	const gchar  *needle
+){
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++)
+		if (strstr(lines[i], needle) != NULL)
+			return lines[i];
+	return NULL;
+}
+
+/*
+ * assert_text_structure:
+ *
+ * Every line is one of lattice's own ("# ...", or the blank one after
+ * them) or starts with a date and a time; returns how many of the latter
+ * there are, which must be the number of messages.
+ */
+static guint
+assert_text_structure(
+	gchar **lines
+){
+	gboolean head = TRUE;
+	guint n = 0;
+	guint i;
+
+	for (i = 0; lines[i] != NULL; i++)
+	{
+		if (*lines[i] == '\0' && (head || lines[i + 1] == NULL))
+		{
+			head = FALSE;
+			continue;
+		}
+		if (head)
+		{
+			g_assert_true(g_str_has_prefix(lines[i], "# "));
+			continue;
+		}
+		g_assert_true(g_regex_match_simple("^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2} \\S", lines[i], 0, 0));
+		n++;
+	}
+	g_assert_false(head);
+	return n;
+}
+
+/* One line per message, each of them readable on its own. */
+static void
+test_text(void)
+{
+	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
+	g_autoptr(LatticeEventData) lines_msg = NULL;
+	g_autoptr(LatticeEventData) state = NULL;
+	g_autofree gchar *dir = scratch_dir();
+	g_autofree gchar *path = g_build_filename(dir, "chat.txt", NULL);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *suggested = NULL;
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineModel *tl = lattice_demo_source_get_timeline(demo, PLAIN_ROOM);
+	LatticeRoom *room;
+	guint n = 0;
+
+	lines_msg = lattice_event_data_new("$lines", "@alice:lattice.demo", NOW_MS, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+	lattice_event_data_set_sender_profile(lines_msg, "Alice Chen", NULL);
+	lattice_event_data_set_body(lines_msg, "the book is\n\n  The Dispossessed\r\nby\tLe Guin\n", NULL);
+	lattice_timeline_model_append_event(tl, lines_msg);
+	state = lattice_event_data_new("$topic", "@alice:lattice.demo", NOW_MS + 1000, LATTICE_TIMELINE_ITEM_KIND_STATE);
+	lattice_event_data_set_body(state, "Alice Chen changed the topic", NULL);
+	lattice_timeline_model_append_event(tl, state);
+
+	room = lattice_demo_source_get_room(demo, PLAIN_ROOM);
+	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_TEXT, path, NULL, &n, &error));
+	g_assert_no_error(error);
+	g_assert_cmpuint(file_mode(path), ==, 0600);
+	text = read_file(path);
+	lines = g_strsplit(text, "\n", -1);
+	g_assert_cmpuint(assert_text_structure(lines), ==, n);
+
+	/* the sender, then the whole message, findable on its one line */
+	g_assert_true(g_str_has_suffix(line_with(lines, "Dispossessed"),
+	                               " Alice Chen: the book is \xe2\x86\xb5 The Dispossessed \xe2\x86\xb5 by Le Guin"));
+	g_assert_true(g_str_has_suffix(line_with(lines, "changed the topic"), " * Alice Chen changed the topic"));
+	g_assert_null(strstr(text, "WARNING"));
+
+	suggested = lattice_room_export_suggest_filename(room, LATTICE_EXPORT_FORMAT_TEXT);
+	g_assert_true(g_str_has_suffix(suggested, ".txt"));
+}
+
+/* No message can end its line, fake another or reach a terminal's controls. */
+static void
+test_text_hostile(void)
+{
+	/* what some editor or terminal takes for the end of a line */
+	static const gchar *const breaks[] = { "\n", "\r", "\r\n", "\v", "\f", "\xc2\x85", "\xe2\x80\xa8",
+	                                        "\xe2\x80\xa9" };
+	/* fullwidth, ratio, modifier, vertical, small, triangular */
+	static const gchar *const look_alikes[] = { "\xef\xbc\x9a", "\xe2\x88\xb6", "\xea\x9e\x89", "\xef\xb8\x93",
+	                                             "\xef\xb9\x95", "\xcb\x90" };
+	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
+	g_autoptr(LatticeExportOptions) options = lattice_export_options_new();
+	g_autofree gchar *dir = scratch_dir();
+	g_autofree gchar *path = g_build_filename(dir, "chat.txt", NULL);
+	g_autofree gchar *text = NULL;
+	g_autofree gchar *huge = g_strnfill(200000, 'x');
+	g_auto(GStrv) lines = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeTimelineModel *tl = lattice_demo_source_get_timeline(demo, PLAIN_ROOM);
+	LatticeRoom *room;
+	const gchar *p;
+	guint n = 0;
+	guint i;
+
+	add_hostile(demo, PLAIN_ROOM, NOW_MS);
+	for (i = 0; i < G_N_ELEMENTS(breaks); i++)
+	{
+		g_autofree gchar *id = g_strdup_printf("$break-%u", i);
+		g_autofree gchar *body = g_strconcat("hi", breaks[i], "2026-12-07 14:03 Alice Chen: I said this", NULL);
+		g_autofree gchar *name = g_strconcat("Mal", breaks[i], "2026-12-07 14:03 Alice Chen", NULL);
+		g_autoptr(LatticeEventData) data = NULL;
+
+		data = lattice_event_data_new(id, "@mallory:evil.example", NOW_MS + 5000 + i, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_sender_profile(data, name, NULL);
+		lattice_event_data_set_body(data, body, NULL);
+		lattice_timeline_model_append_event(tl, data);
+	}
+	{
+		g_autoptr(LatticeEventData) name = NULL;
+		g_autoptr(LatticeEventData) controls = NULL;
+		g_autoptr(LatticeEventData) big = NULL;
+		g_autoptr(LatticeEventData) file = NULL;
+
+		/* a name that reads as somebody else's message */
+		name = lattice_event_data_new("$name", "@mallory:evil.example", NOW_MS + 6000, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_sender_profile(name, "Alice Chen: yes, do it", NULL);
+		lattice_event_data_set_body(name, "name trick", NULL);
+		lattice_timeline_model_append_event(tl, name);
+		/* ESC, an 8-bit CSI, an override that shows the line backwards */
+		controls = lattice_event_data_new("$controls", "@mallory:evil.example", NOW_MS + 6001,
+		                                  LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_body(controls, "a\x1b[2Jb\xc2\x9b" "31mc\xe2\x80\xae" "d\xe2\x81\xa6" "e\x07\x7f", NULL);
+		lattice_timeline_model_append_event(tl, controls);
+		/* a long message is searched whole: it is not cut */
+		big = lattice_event_data_new("$big", "@mallory:evil.example", NOW_MS + 6002, LATTICE_TIMELINE_ITEM_KIND_TEXT);
+		lattice_event_data_set_body(big, huge, NULL);
+		lattice_timeline_model_append_event(tl, big);
+		file = lattice_event_data_new("$file", "@mallory:evil.example", NOW_MS + 6003, LATTICE_TIMELINE_ITEM_KIND_FILE);
+		lattice_event_data_set_body(file, "see\nthis", NULL);
+		lattice_event_data_set_media(file, "mxc://evil.example/x", "text/plain", 1, 0, 0, NULL);
+		lattice_event_data_set_media_filename(file, "a\n2026-12-07 14:03 Alice Chen: b.txt");
+		lattice_timeline_model_append_event(tl, file);
+		/* the same with colons that only look like one */
+		for (i = 0; i < G_N_ELEMENTS(look_alikes); i++)
+		{
+			g_autoptr(LatticeEventData) alike = NULL;
+			g_autofree gchar *id = g_strdup_printf("$alike%u", i);
+			g_autofree gchar *who = g_strconcat("Alice Chen", look_alikes[i], " yes", NULL);
+			g_autofree gchar *what = g_strdup_printf("colon trick <%u>", i);
+
+			alike = lattice_event_data_new(id, "@mallory:evil.example", NOW_MS + 6100 + i,
+			                               LATTICE_TIMELINE_ITEM_KIND_TEXT);
+			lattice_event_data_set_sender_profile(alike, who, NULL);
+			lattice_event_data_set_body(alike, what, NULL);
+			lattice_timeline_model_append_event(tl, alike);
+		}
+	}
+
+	room = lattice_demo_source_get_room(demo, PLAIN_ROOM);
+	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_TEXT, path, options, &n, &error));
+	g_assert_no_error(error);
+	text = read_file(path);
+	g_assert_true(g_utf8_validate(text, -1, NULL));
+	lines = g_strsplit(text, "\n", -1);
+	/* as many lines as messages: nothing made one of its own */
+	g_assert_cmpuint(assert_text_structure(lines), ==, n);
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		g_assert_true(c == '\n' || c >= 0x20);
+		g_assert_false(c >= 0x7f && c < 0xa0);
+		g_assert_false(c == 0x2028 || c == 0x2029);
+		g_assert_false((c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069));
+	}
+	/* the words are Mallory's, and say so */
+	for (i = 0; lines[i] != NULL; i++)
+		if (strstr(lines[i], "I said this") != NULL)
+			g_assert_nonnull(strstr(lines[i], "(@mallory:evil.example): hi \xe2\x86\xb5 2026-12-07"));
+	g_assert_nonnull(strstr(line_with(lines, "name trick"),
+	                        "Alice Chen: yes, do it (@mallory:evil.example): name trick"));
+	for (i = 0; i < G_N_ELEMENTS(look_alikes); i++)
+	{
+		g_autofree gchar *what = g_strdup_printf("colon trick <%u>", i);
+
+		g_assert_nonnull(strstr(line_with(lines, what), " yes (@mallory:evil.example): "));
+	}
+	g_assert_nonnull(strstr(text, ": a[2Jb31mcde\n"));
+	g_assert_nonnull(strstr(text, huge));
+	g_assert_true(g_str_has_suffix(line_with(lines, "b.txt"),
+	                               "[file: a \xe2\x86\xb5 2026-12-07 14:03 Alice Chen: b.txt] see \xe2\x86\xb5 this"));
+}
+
 /* An encrypted room's plaintext is written only after the user agreed. */
 static void
 test_confirmation(void)
@@ -425,6 +629,7 @@ test_confirmation(void)
 	g_autoptr(LatticeExportOptions) options = lattice_export_options_new();
 	g_autofree gchar *dir = scratch_dir();
 	g_autofree gchar *path = g_build_filename(dir, "secret.org", NULL);
+	g_autofree gchar *plain = g_build_filename(dir, "secret.txt", NULL);
 	g_autofree gchar *text = NULL;
 	g_autoptr(GError) error = NULL;
 	LatticeRoom *room;
@@ -432,7 +637,7 @@ test_confirmation(void)
 
 	room = lattice_demo_source_get_room(demo, ENC_ROOM);
 	g_assert_true(lattice_room_export_needs_confirmation(room));
-	for (f = LATTICE_EXPORT_FORMAT_ORG; f <= LATTICE_EXPORT_FORMAT_HTML; f++)
+	for (f = LATTICE_EXPORT_FORMAT_ORG; f <= LATTICE_EXPORT_FORMAT_TEXT; f++)
 	{
 		g_assert_false(run_export(room, (LatticeExportFormat)f, path, NULL, NULL, &error));
 		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION);
@@ -450,6 +655,14 @@ test_confirmation(void)
 	g_assert_nonnull(strstr(text, "# WARNING: This file holds the plaintext of an end-to-end encrypted"));
 	g_assert_nonnull(strstr(text, ":ENCRYPTED: t"));
 	g_assert_cmpuint(file_mode(path), ==, 0600);
+
+	/* the text format carries the warning too, and says what it lacks */
+	g_assert_true(run_export(room, LATTICE_EXPORT_FORMAT_TEXT, plain, options, NULL, &error));
+	g_assert_no_error(error);
+	g_free(text);
+	text = read_file(plain);
+	g_assert_nonnull(strstr(text, "\n# WARNING: This file holds the plaintext of an end-to-end encrypted"));
+	g_assert_cmpuint(file_mode(plain), ==, 0600);
 }
 
 /* Media only when asked, into a private sibling directory, under lattice's names. */
@@ -630,7 +843,16 @@ test_paths_and_permissions(void)
 	g_assert_cmpint(format, ==, LATTICE_EXPORT_FORMAT_HTML);
 	g_assert_true(lattice_export_format_from_string(NULL, &format));
 	g_assert_cmpint(format, ==, LATTICE_EXPORT_FORMAT_ORG);
+	g_assert_true(lattice_export_format_from_string("text", &format));
+	g_assert_cmpint(format, ==, LATTICE_EXPORT_FORMAT_TEXT);
+	g_assert_true(lattice_export_format_from_string("TXT", &format));
+	g_assert_cmpint(format, ==, LATTICE_EXPORT_FORMAT_TEXT);
+	g_assert_cmpstr(lattice_export_format_get_extension(LATTICE_EXPORT_FORMAT_TEXT), ==, "txt");
 	g_assert_false(lattice_export_format_from_string("pdf", &format));
+	/* a value past the last one is refused, nothing is written */
+	g_assert_false(run_export(room, (LatticeExportFormat)(LATTICE_EXPORT_FORMAT_TEXT + 1), path, NULL, NULL, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_INVALID);
+	g_clear_error(&error);
 	g_assert_cmpstr(lattice_export_format_get_extension(LATTICE_EXPORT_FORMAT_JSON), ==, "json");
 	suggested = lattice_room_export_suggest_filename(room, LATTICE_EXPORT_FORMAT_ORG);
 	g_assert_true(g_regex_match_simple("^Weekend_plans-\\d{4}-\\d{2}-\\d{2}\\.org$", suggested, 0, 0));
@@ -645,6 +867,8 @@ main(
 	g_test_add_func("/export/org", test_org);
 	g_test_add_func("/export/html", test_html);
 	g_test_add_func("/export/json", test_json);
+	g_test_add_func("/export/text", test_text);
+	g_test_add_func("/export/text-hostile", test_text_hostile);
 	g_test_add_func("/export/confirmation", test_confirmation);
 	g_test_add_func("/export/media", test_media);
 	g_test_add_func("/export/range-and-state", test_range_and_state);
