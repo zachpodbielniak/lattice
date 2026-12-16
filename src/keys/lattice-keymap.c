@@ -75,6 +75,7 @@ lattice_keymap_profile_get_type(void)
 		{ LATTICE_KEYMAP_PROFILE_DOOM, "LATTICE_KEYMAP_PROFILE_DOOM", "doom" },
 		{ LATTICE_KEYMAP_PROFILE_EMACS, "LATTICE_KEYMAP_PROFILE_EMACS", "emacs" },
 		{ LATTICE_KEYMAP_PROFILE_VIM, "LATTICE_KEYMAP_PROFILE_VIM", "vim" },
+		{ LATTICE_KEYMAP_PROFILE_NONE, "LATTICE_KEYMAP_PROFILE_NONE", "none" },
 		{ 0, NULL, NULL }
 	};
 
@@ -332,6 +333,25 @@ static const struct
 	{ "C-x", "+ctl-x" }, { "C-c", "+room" }, { "C-h", "+help" }, { "C-c a", "+ai" },
 };
 
+/*
+ * none: no modes and no prefixes, so every key types unless it is one of
+ * these, the shortcuts desktop applications use.  Ctrl+Shift chords are
+ * GTK's (a terminal cannot tell them from Ctrl alone): the terminal gets
+ * Ctrl+F, Ctrl+P and F1.  Ctrl+Shift+U is left alone: it is GTK's
+ * Unicode input in text fields.
+ */
+static const struct
+{
+	const gchar *sequence;
+	const gchar *command;
+} desktop_keys[] = {
+	{ "C-f", "search-room" },        { "C-F", "search-all" },
+	{ "C-P", "execute-command" },    { "C-p", "execute-command" },
+	{ "C-,", "preferences" },        { "C-A", "attach-file" },
+	{ "C-I", "room-info" },          { "C-T", "threads" },
+	{ "F1", "describe-bindings" },
+};
+
 /* The profile's own bindings and prefix labels. */
 static void
 load_profile(
@@ -341,6 +361,13 @@ load_profile(
 
 	g_ptr_array_set_size(self->profile_bindings, 0);
 	g_hash_table_remove_all(self->labels);
+	if (self->profile == LATTICE_KEYMAP_PROFILE_NONE)
+	{
+		for (i = 0; i < G_N_ELEMENTS(desktop_keys); i++)
+			put(self->profile_bindings, LATTICE_KEYMAP_STATE_GLOBAL, desktop_keys[i].sequence,
+			    desktop_keys[i].command);
+		return;
+	}
 	if (self->profile == LATTICE_KEYMAP_PROFILE_VIM)
 	{
 		/* vim has no chords: search is ? (every room) and g / (this
@@ -514,19 +541,52 @@ lattice_keymap_new(
 
 /**
  * lattice_keymap_profile_from_string:
- * @value: (nullable): "doom", "emacs" or "vim" (`ui.keymap`)
+ * @value: (nullable): "none", "doom", "emacs" or "vim" (`ui.keymap`)
  *
- * Returns: the profile; doom for anything else
+ * Returns: the profile; none (the default) for anything else
  */
 LatticeKeymapProfile
 lattice_keymap_profile_from_string(
 	const gchar *value
 ){
+	if (g_strcmp0(value, "doom") == 0)
+		return LATTICE_KEYMAP_PROFILE_DOOM;
 	if (g_strcmp0(value, "emacs") == 0)
 		return LATTICE_KEYMAP_PROFILE_EMACS;
 	if (g_strcmp0(value, "vim") == 0)
 		return LATTICE_KEYMAP_PROFILE_VIM;
-	return LATTICE_KEYMAP_PROFILE_DOOM;
+	return LATTICE_KEYMAP_PROFILE_NONE;
+}
+
+/**
+ * lattice_keymap_profile_is_modal:
+ * @profile: a #LatticeKeymapProfile
+ *
+ * Whether the profile has a normal state out of the composer, where
+ * letters are commands (j, k, r, SPC ...): doom and vim.  Frontends ask
+ * this rather than naming profiles.
+ *
+ * Returns: %TRUE for doom and vim
+ */
+gboolean
+lattice_keymap_profile_is_modal(
+	LatticeKeymapProfile profile
+){
+	return profile == LATTICE_KEYMAP_PROFILE_DOOM || profile == LATTICE_KEYMAP_PROFILE_VIM;
+}
+
+/**
+ * lattice_keymap_is_modal:
+ * @self: a #LatticeKeymap
+ *
+ * Returns: whether its profile is modal (lattice_keymap_profile_is_modal())
+ */
+gboolean
+lattice_keymap_is_modal(
+	LatticeKeymap *self
+){
+	g_return_val_if_fail(LATTICE_IS_KEYMAP(self), FALSE);
+	return lattice_keymap_profile_is_modal(self->profile);
 }
 
 /**

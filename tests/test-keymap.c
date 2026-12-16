@@ -5,7 +5,8 @@
  *
  * lattice-key.c (canonical names, sequence checks, orderless fuzzy
  * matching) and LatticeKeymap (profiles, pending sequences, undefined
- * keys, C-g, typing, overrides, the which-key list), all headless.
+ * keys, C-g, typing, overrides, the which-key list, the none profile),
+ * all headless.
  */
 
 #include <lattice.h>
@@ -275,7 +276,85 @@ test_profiles_and_overrides(void)
 	g_assert_cmpstr(command, ==, "next-theme");
 	g_assert_cmpint(lattice_keymap_profile_from_string("vim"), ==, LATTICE_KEYMAP_PROFILE_VIM);
 	g_assert_cmpint(lattice_keymap_profile_from_string("emacs"), ==, LATTICE_KEYMAP_PROFILE_EMACS);
-	g_assert_cmpint(lattice_keymap_profile_from_string("anything"), ==, LATTICE_KEYMAP_PROFILE_DOOM);
+	g_assert_cmpint(lattice_keymap_profile_from_string("doom"), ==, LATTICE_KEYMAP_PROFILE_DOOM);
+	g_assert_cmpint(lattice_keymap_profile_from_string("none"), ==, LATTICE_KEYMAP_PROFILE_NONE);
+	/* anything else (or nothing) is the default, none */
+	g_assert_cmpint(lattice_keymap_profile_from_string("anything"), ==, LATTICE_KEYMAP_PROFILE_NONE);
+	g_assert_cmpint(lattice_keymap_profile_from_string(NULL), ==, LATTICE_KEYMAP_PROFILE_NONE);
+	g_assert_cmpint(lattice_keymap_profile_from_string("DOOM"), ==, LATTICE_KEYMAP_PROFILE_NONE);
+}
+
+/*
+ * test_none:
+ *
+ * The none profile: a desktop application's shortcuts, also while
+ * typing; no chord prefix, no leader and no normal state, so C-x, C-c,
+ * M-x, SPC and letters pass on to the text.  Only doom and vim are modal.
+ */
+static void
+test_none(void)
+{
+	static const struct
+	{
+		const gchar *key;
+		const gchar *command;
+	} desktop[] = {
+		{ "C-f", "search-room" },     { "C-F", "search-all" },  { "C-P", "execute-command" },
+		{ "C-p", "execute-command" }, { "C-,", "preferences" }, { "C-A", "attach-file" },
+		{ "C-I", "room-info" },       { "C-T", "threads" },     { "F1", "describe-bindings" },
+	};
+	static const gchar *const passes[] = { "C-x", "C-c", "M-x", "SPC", "M-SPC", "j", "g", "C-g", "ESC", "C-u",
+	                                       "C-a", "C-e", "C-w", "C-k" };
+	g_autoptr(LatticeKeymap) map = lattice_keymap_new(LATTICE_KEYMAP_PROFILE_NONE);
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *command = NULL;
+	g_autofree gchar *where = NULL;
+	guint i;
+
+	g_assert_cmpint(lattice_keymap_get_profile(map), ==, LATTICE_KEYMAP_PROFILE_NONE);
+	g_assert_false(lattice_keymap_is_modal(map));
+	g_assert_true(lattice_keymap_profile_is_modal(LATTICE_KEYMAP_PROFILE_DOOM));
+	g_assert_true(lattice_keymap_profile_is_modal(LATTICE_KEYMAP_PROFILE_VIM));
+	g_assert_false(lattice_keymap_profile_is_modal(LATTICE_KEYMAP_PROFILE_EMACS));
+	g_assert_false(lattice_keymap_profile_is_modal(LATTICE_KEYMAP_PROFILE_NONE));
+
+	for (i = 0; i < G_N_ELEMENTS(desktop); i++)
+	{
+		/* in the composer and out of it */
+		g_assert_cmpint(feed_one(map, desktop[i].key, TRUE, &command), ==, LATTICE_KEY_RESULT_COMMAND);
+		g_assert_cmpstr(command, ==, desktop[i].command);
+		g_clear_pointer(&command, g_free);
+		g_assert_cmpint(feed_one(map, desktop[i].key, FALSE, &command), ==, LATTICE_KEY_RESULT_COMMAND);
+		g_assert_cmpstr(command, ==, desktop[i].command);
+		g_clear_pointer(&command, g_free);
+	}
+	for (i = 0; i < G_N_ELEMENTS(passes); i++)
+	{
+		g_assert_cmpint(feed_one(map, passes[i], TRUE, &command), ==, LATTICE_KEY_RESULT_PASS);
+		g_assert_null(lattice_keymap_get_pending(map));
+		g_clear_pointer(&command, g_free);
+	}
+	where = lattice_keymap_where_is(map, "search-room");
+	g_assert_cmpstr(where, ==, "C-f");
+
+	/* the user's keys still go over it, chords included */
+	g_assert_true(lattice_keymap_bind_from_string(map, "C-f = none", &error));
+	g_assert_true(lattice_keymap_bind_from_string(map, "C-c s = search-room", &error));
+	g_assert_no_error(error);
+	/* unbound, a single key goes on to the text again */
+	g_assert_cmpint(feed_one(map, "C-f", TRUE, &command), ==, LATTICE_KEY_RESULT_PASS);
+	g_clear_pointer(&command, g_free);
+	g_assert_cmpint(feed_all(map, "C-c s", TRUE, &command), ==, LATTICE_KEY_RESULT_COMMAND);
+	g_assert_cmpstr(command, ==, "search-room");
+	g_clear_pointer(&command, g_free);
+
+	/* another profile drops none's keys, and back */
+	lattice_keymap_set_profile(map, LATTICE_KEYMAP_PROFILE_EMACS);
+	g_assert_cmpint(feed_one(map, "C-F", TRUE, &command), ==, LATTICE_KEY_RESULT_PASS);
+	g_clear_pointer(&command, g_free);
+	lattice_keymap_set_profile(map, LATTICE_KEYMAP_PROFILE_NONE);
+	g_assert_cmpint(feed_one(map, "C-F", TRUE, &command), ==, LATTICE_KEY_RESULT_COMMAND);
+	g_assert_cmpstr(command, ==, "search-all");
 }
 
 /*
@@ -337,6 +416,7 @@ main(
 	g_test_add_func("/keys/fuzzy", test_fuzzy);
 	g_test_add_func("/keys/doom", test_doom);
 	g_test_add_func("/keys/profiles-and-overrides", test_profiles_and_overrides);
+	g_test_add_func("/keys/none", test_none);
 	g_test_add_func("/keys/dashboard", test_dashboard_keys);
 	return g_test_run();
 }

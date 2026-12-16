@@ -21,14 +21,18 @@ G_BEGIN_DECLS
  *   composer, Emacs chords (C-x, C-c, M-x) everywhere, a SPC leader
  * @LATTICE_KEYMAP_PROFILE_EMACS: GNU Emacs: the chords, no modes
  * @LATTICE_KEYMAP_PROFILE_VIM: vim navigation only, no chords
+ * @LATTICE_KEYMAP_PROFILE_NONE: no editor style: no modes and no chord
+ *   prefixes, only a desktop application's usual shortcuts (Ctrl+F,
+ *   Ctrl+Shift+P, F1, ...); the default
  *
- * A complete style of keys (`ui.keymap`).
+ * A complete style of keys (`ui.keymap`).  Append-only.
  */
 typedef enum
 {
 	LATTICE_KEYMAP_PROFILE_DOOM,
 	LATTICE_KEYMAP_PROFILE_EMACS,
-	LATTICE_KEYMAP_PROFILE_VIM
+	LATTICE_KEYMAP_PROFILE_VIM,
+	LATTICE_KEYMAP_PROFILE_NONE
 } LatticeKeymapProfile;
 
 GType
@@ -135,6 +139,16 @@ lattice_keymap_new(
 LatticeKeymapProfile
 lattice_keymap_profile_from_string(
 	const gchar *value
+);
+
+gboolean
+lattice_keymap_profile_is_modal(
+	LatticeKeymapProfile profile
+);
+
+gboolean
+lattice_keymap_is_modal(
+	LatticeKeymap *self
 );
 
 LatticeKeymapProfile

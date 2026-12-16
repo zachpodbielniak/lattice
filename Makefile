@@ -596,7 +596,7 @@ screenshots: $(BIN_TARGET)
 	@rm -rf $(SHOT_TMP) && mkdir -p $(SHOT_TMP)/.config/lattice docs/screenshots
 	tools/lattice-headless.sh env $(SHOT_ENV) \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-welcome.png $(BIN_TARGET)
-	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' > $(SHOT_CONFIG)
+	$(BIN_TARGET) --generate-yaml-config | sed -e 's/^  theme: "system"/  theme: "catppuccin-mocha"/' -e 's/^  keymap: none$$/  keymap: doom/' > $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-mocha.png $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1280x800 \
@@ -641,7 +641,7 @@ screenshots: $(BIN_TARGET)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_PREFS=1 \
 		LATTICE_SCREENSHOT_PREFS_PAGE=security \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-preferences-all.png $(BIN_TARGET)
-	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' > $(SHOT_CONFIG)
+	$(BIN_TARGET) --generate-yaml-config | sed -e 's/^  theme: "system"/  theme: "catppuccin-mocha"/' -e 's/^  keymap: none$$/  keymap: doom/' > $(SHOT_CONFIG)
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x760 LATTICE_SCREENSHOT_VERIFICATION=1 \
 		LATTICE_SCREENSHOT=$(CURDIR)/docs/screenshots/gtk-verification-sas.png $(BIN_TARGET) --demo
 	tools/lattice-headless.sh env $(SHOT_ENV) LATTICE_SCREENSHOT_SIZE=1100x860 LATTICE_SCREENSHOT_SECURITY=1 \
@@ -758,7 +758,7 @@ $(TUI_SHOT): tools/lattice-tui-shot.c | $(OBJ_DIRS_STAMP)
 .PHONY: tui-screenshots  ## Render the terminal frontend to docs/screenshots/tui-*.png (headless, needs VTE)
 tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 	@rm -rf $(TUI_SHOT_TMP) && mkdir -p $(TUI_SHOT_TMP)/.config/lattice docs/screenshots
-	$(BIN_TARGET) --generate-yaml-config | sed 's/^  theme: "system"/  theme: "catppuccin-mocha"/' \
+	$(BIN_TARGET) --generate-yaml-config | sed -e 's/^  theme: "system"/  theme: "catppuccin-mocha"/' -e 's/^  keymap: none$$/  keymap: doom/' \
 		> $(TUI_SHOT_TMP)/.config/lattice/config.yaml
 	$(TUI_SHOT_RUN) -o $(CURDIR)/docs/screenshots/tui-chat-demo.png \
 		-- $(abspath $(BIN_TARGET)) --demo --backend tui
@@ -792,10 +792,11 @@ tui-screenshots: $(BIN_TARGET) $(TUI_SHOT)
 SMOKE_TMP = $(OUTDIR)/tui-smoke-home
 .PHONY: tui-smoke  ## Drive `lattice --demo --backend tui` in a private tmux and check what it draws
 tui-smoke: $(BIN_TARGET)
-	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash $(SMOKE_TMP)-ai $(SMOKE_TMP)-lock && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config \
+	@rm -rf $(SMOKE_TMP) $(SMOKE_TMP)-dash $(SMOKE_TMP)-ai $(SMOKE_TMP)-lock && mkdir -p $(SMOKE_TMP)/.config/lattice $(SMOKE_TMP)-dash/.config/lattice \
 		$(SMOKE_TMP)-ai/.config/lattice
-	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)/.config/lattice/config.yaml
-	@printf 'ui:\n  start_page: first-room\nai:\n  enabled: true\n' > $(SMOKE_TMP)-ai/.config/lattice/config.yaml
+	@printf 'ui:\n  keymap: doom\n' > $(SMOKE_TMP)-dash/.config/lattice/config.yaml
+	@printf 'ui:\n  start_page: first-room\n  keymap: doom\n' > $(SMOKE_TMP)/.config/lattice/config.yaml
+	@printf 'ui:\n  start_page: first-room\n  keymap: doom\nai:\n  enabled: true\n' > $(SMOKE_TMP)-ai/.config/lattice/config.yaml
 	# the dashboard (the default start page): its cards, a card's rows
 	# (RET), the add list (a); a room's info column (I): its entries and
 	# widgets, Files (f); M-x dashboard goes home
@@ -811,7 +812,7 @@ tui-smoke: $(BIN_TARGET)
 		$(abspath $(BIN_TARGET)) --demo --backend tui
 	# every run below starts in the first room (ui.start_page first-room)
 	tools/lattice-tui-capture.sh --size 120x36 --type 'hello from the smoke test' \
-		--keys 'Escape S NPage NPage NPage NPage' --keys 'q I p' --keys 'Escape I I i' --text '/directory' --keys 'Enter Enter' \
+		--keys 'Escape S NPage NPage NPage NPage NPage' --keys 'q I p' --keys 'Escape I I i' --text '/directory' --keys 'Enter Enter' \
 		--expect 'Lattice Dev' --expect 'Alice Chen' --expect 'Weekend plans' --expect 'New messages' \
 		--expect '[file: lattice-0.2.0.tar.xz' --expect 'not sent' --expect '(edited)' \
 		--expect 'hello from the smoke test' --expect 'Demo account' --expect 'Offline' \
@@ -861,7 +862,7 @@ tui-smoke: $(BIN_TARGET)
 	# dropped while locked: unlocked, Lattice Dev is still the open room
 	# (unlocked, the same click opens Matrix HQ)
 	@mkdir -p $(SMOKE_TMP)-lock/.config/lattice
-	@printf 'ui:\n  start_page: first-room\n' > $(SMOKE_TMP)-lock/.config/lattice/config.yaml
+	@printf 'ui:\n  start_page: first-room\n  keymap: doom\n' > $(SMOKE_TMP)-lock/.config/lattice/config.yaml
 	tools/lattice-tui-capture.sh --size 120x36 --keys 'i' --text '/lockpin' --keys 'Enter Enter' \
 		--text '2468' --keys 'Enter' --text '2468' --keys 'Enter' --keys 'Escape i' --text '/lock' \
 		--keys 'Enter Enter' --expect 'App lock' --mouse 5,21 --text '2468' --keys 'Enter' \

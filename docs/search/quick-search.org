@@ -10,7 +10,7 @@
 
 Quick search is the search box: you type, and the newest 200 matching messages are listed under what you typed. Results come back about 150 ms after you stop typing, and each keystroke cancels the search before it. Each result reads =Sender: text= (with =[image]= and similar for attachments), with the room and the time beside it. RET opens the room at that message: lattice loads older history until the message is there, scrolls to it and highlights it. C-g closes the list.
 
-| Keys (doom, emacs) | Keys (doom leader) | Keys (vim) | Searches                          |
+| Keys (doom, emacs) | Keys (doom leader) | Keys (vim) | Searches (none: Ctrl+F the room, Ctrl+Shift+F every room) |
 |--------------------+--------------------+------------+-----------------------------------|
 | =C-c s=            | =SPC s s=          | =g /=      | the open room (GTK: also Ctrl+F)  |
 | =C-c S=            | =SPC s S=          | =?=        | every room                        |

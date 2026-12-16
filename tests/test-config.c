@@ -45,6 +45,13 @@ test_defaults(void)
 	g_auto(GStrv) dirs = lattice_config_get_string_list(c, "plugins.dirs");
 
 	g_assert_cmpstr(backend, ==, "gtk4");
+	/* no editor-style keys out of the box: desktop shortcuts only */
+	{
+		g_autofree gchar *keymap = lattice_config_get_string(c, "ui.keymap");
+
+		g_assert_cmpstr(keymap, ==, "none");
+		g_assert_cmpint(lattice_keymap_profile_from_string(keymap), ==, LATTICE_KEYMAP_PROFILE_NONE);
+	}
 	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 0);
 	g_assert_true(lattice_config_get_boolean(c, "ui.show_avatars"));
 	g_assert_false(lattice_config_get_boolean(c, "notifications.show_content"));
@@ -224,6 +231,13 @@ test_invalid_values_fall_back(void)
 	backend = lattice_config_get_string(c, "ui.backend");
 	theme = lattice_config_get_string(c, "ui.theme");
 	g_assert_cmpstr(backend, ==, "gtk4");
+	/* no editor-style keys out of the box: desktop shortcuts only */
+	{
+		g_autofree gchar *keymap = lattice_config_get_string(c, "ui.keymap");
+
+		g_assert_cmpstr(keymap, ==, "none");
+		g_assert_cmpint(lattice_keymap_profile_from_string(keymap), ==, LATTICE_KEYMAP_PROFILE_NONE);
+	}
 	g_assert_cmpint(lattice_config_get_int(c, "ui.chat_width"), ==, 0);
 	g_assert_false(lattice_config_get_boolean(c, "ui.compact"));
 	g_assert_true(lattice_config_get_boolean(c, "ui.show_avatars")); /* case-insensitive */

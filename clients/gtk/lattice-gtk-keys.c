@@ -462,12 +462,14 @@ lattice_gtk_keys_feed_name(
 	}
 	/*
 	 * y on selected message text copies it (yank, as in vim), in the
-	 * profiles where Ctrl+C starts a key sequence instead of copying.
+	 * profiles where Ctrl+C starts a key sequence instead of copying
+	 * (doom, emacs; in none Ctrl+C copies as everywhere else).
 	 * Not while typing: y is a letter there.  Without a selection the
 	 * key goes on (doom's normal state binds y to copy-selection too).
 	 */
 	if (!typing && strcmp(key, "y") == 0 && lattice_keymap_get_pending(self->keymap) == NULL &&
-	    lattice_keymap_get_profile(self->keymap) != LATTICE_KEYMAP_PROFILE_VIM)
+	    (lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_DOOM ||
+	     lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS))
 	{
 		glong copied = copy_selection(self);
 
@@ -481,7 +483,7 @@ lattice_gtk_keys_feed_name(
 	}
 	/* a count before a key in the normal state: 5k, 12 C-e */
 	if (!typing && lattice_keymap_get_pending(self->keymap) == NULL &&
-	    lattice_keymap_get_profile(self->keymap) != LATTICE_KEYMAP_PROFILE_EMACS && key[0] >= '0' &&
+	    lattice_keymap_is_modal(self->keymap) && key[0] >= '0' &&
 	    key[0] <= '9' && key[1] == '\0' && (key[0] != '0' || self->key_count > 0))
 	{
 		g_autofree gchar *shown = NULL;
@@ -562,7 +564,7 @@ on_key_pressed(
  * on_key_bubbled:
  *
  * Escape that nobody took (the composer had no reply, edit or
- * completion to cancel): in doom and vim, the normal state: the
+ * completion to cancel): in the modal profiles (doom, vim), the normal state: the
  * transcript of the composer's own pane gets the keyboard (the thread's,
  * from the thread's composer: j / k then move in the thread).
  */
@@ -579,7 +581,7 @@ on_key_bubbled(
 	(void)controller;
 	(void)keycode;
 	if (keyval != GDK_KEY_Escape || (state & (GDK_CONTROL_MASK | GDK_ALT_MASK)) != 0 || self->chat == NULL ||
-	    lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS || !is_typing(self))
+	    !lattice_keymap_is_modal(self->keymap) || !is_typing(self))
 		return FALSE;
 	{
 		GtkWidget *focus = gtk_root_get_focus(GTK_ROOT(self->window));
@@ -1324,7 +1326,7 @@ bind_normal_keys(
 	};
 	gsize i;
 
-	if (lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS)
+	if (!lattice_keymap_is_modal(self->keymap))
 		return;
 	for (i = 0; i < G_N_ELEMENTS(normal); i++)
 		lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_NORMAL, normal[i].keys, normal[i].command, NULL);
@@ -1332,8 +1334,10 @@ bind_normal_keys(
 
 /*
  * Ctrl+F, in every profile and also while writing: search the open room,
- * where desktop applications have their search.  GTK only: in a terminal
- * Ctrl+F is the line editor's and the pager's.
+ * where desktop applications have their search.  The none profile has it
+ * in the library already (for the terminal too); doom, emacs and vim get
+ * it here, in GTK only: in their terminal Ctrl+F is the line editor's and
+ * the pager's.
  */
 static void
 bind_desktop_keys(

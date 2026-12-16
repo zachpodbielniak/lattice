@@ -498,7 +498,7 @@ lattice_tui_cursor_bind_keys(
 	};
 	guint i;
 
-	if (lattice_keymap_get_profile(self->keymap) == LATTICE_KEYMAP_PROFILE_EMACS)
+	if (!lattice_keymap_is_modal(self->keymap))
 		return;
 	for (i = 0; i < G_N_ELEMENTS(keys); i++)
 		lattice_keymap_bind(self->keymap, LATTICE_KEYMAP_STATE_NORMAL, keys[i].keys, keys[i].command, NULL);

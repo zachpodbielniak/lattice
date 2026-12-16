@@ -2940,6 +2940,9 @@ on_action_shortcuts(
 	static const gchar text[] =
 		"Ctrl+K\tsearch rooms\n"
 		"Ctrl+F\tsearch the open room's messages\n"
+		"Ctrl+Shift+F\tsearch every room (ui.keymap none)\n"
+		"Ctrl+Shift+P\tthe command palette (ui.keymap none)\n"
+		"F1\tevery key in force (ui.keymap none)\n"
 		"Alt+Up / Alt+Down\tprevious / next room\n"
 		"Enter\tsend (composer.send_on_enter)\n"
 		"Shift+Enter\tnew line\n"

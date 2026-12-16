@@ -24,7 +24,8 @@
 # gui-smoke-search-back.png, gui-smoke-search-fetched.png).
 #
 # The demo runs also make a smart folder and choose its row in the room
-# list (LATTICE_GUI_SMOKE_FOLDER): the query pane must show its 2 rows.
+# list (LATTICE_GUI_SMOKE_FOLDER): the query pane must show its 3 rows (the
+# demo's images: two photos and the GIF).
 #
 # Then the call view: the offline demo (no network, no devices) joins its
 # call with video (LATTICE_SCREENSHOT_CALL=video) and saves
@@ -102,7 +103,7 @@ search_back () {
 	stop_mock
 	start_mock "${build}" "${shome}" --long 700
 	"${build}/lattice" --generate-yaml-config \
-		| sed 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' -e 's/^  keymap: none$/  keymap: doom/' \
 		> "${shome}/.config/lattice/config.yaml"
 	search_run () {
 		tools/lattice-headless.sh env HOME="${shome}" XDG_CONFIG_HOME="${shome}/.config" \
@@ -165,7 +166,7 @@ main () {
 	start_mock "${build}" "${home}"
 
 	"${build}/lattice" --generate-yaml-config \
-		| sed 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		| sed -e 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' -e 's/^  keymap: none$/  keymap: doom/' \
 		> "${home}/.config/lattice/config.yaml"
 
 	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
@@ -720,6 +721,23 @@ EDITOR
 		exit 1
 	fi
 	echo 'gui-smoke: message cursor: k, 5k, g g, G, l j h, r, e, RET, C-y and 3 C-y: as expected'
+	# ui.keymap none (the default; this run pins doom above): desktop keys,
+	# no chords and no normal state
+	sed -i 's/^  keymap: doom$/  keymap: none/' "${home}/.config/lattice/config.yaml"
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-F' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-none-search-all.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Search all rooms:"'
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-P' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-none-palette.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "M-x"'
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-f' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-none-search.png")"
+	keys_expect 'gui-smoke: minibuffer prompt, prompt "Search '
+	keys_run LATTICE_GUI_SMOKE_KEYS='C-x' LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-none-cx.png")"
+	if grep -qF 'sequence C-x' "${keys_log}"
+	then
+		echo 'gui-smoke: keys: C-x started a chord under ui.keymap none' >&2
+		exit 1
+	fi
+	sed -i 's/^  keymap: none$/  keymap: doom/' "${home}/.config/lattice/config.yaml"
+	echo 'gui-smoke: ui.keymap none: C-F, C-P, C-f, and no C-x chord: as expected'
 	# real keys, through GTK's controllers (tests/gi/real-keys.py): in a
 	# window narrow enough that the thread pane covers the room, Escape
 	# in the thread's composer is the normal state in the thread: j
@@ -774,7 +792,7 @@ EDITOR
 		LATTICE_GUI_SMOKE_FOLDER='Photos=attachments | filter kind == "image" | sort ts DESC' \
 		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-folder.png")"
 	keys_expect 'gui-smoke: smart folder "Photos" is row 0 of the room list'
-	keys_expect 'gui-smoke: query pane "2 rows'
+	keys_expect 'gui-smoke: query pane "3 rows'
 	echo 'gui-smoke: keys: which-key, switch-room, find-file, the leader, C-x b RET, undefined, y and M-w copy, search, the query pane, a smart folder: as expected'
 
 	# the video player: a fullscreen button, volume control, the stream
