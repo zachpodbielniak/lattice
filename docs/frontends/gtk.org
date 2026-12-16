@@ -323,7 +323,7 @@ In doom and vim, Escape leaves the composer for the normal state, in the compose
 
 - one page per top-level section (Interface, Composer, Notifications, Network, Privacy, Media, Plugins, Stickers, Logging), one group per section and sub-section (=ui.tui=), described by the section's documentation; the interface group says where the config is saved (as =~/...=);
 - a row per option, titled by =lattice_config_option_get_title()= and subtitled by =lattice_config_option_get_summary()= (plus "(applies after restart)" for =RESTART= options): booleans are =AdwSwitchRow=, ints =AdwSpinRow= with the schema's range, enums =AdwComboRow= of =lattice_config_option_get_choices()=, strings =AdwEntryRow= applied with their apply button (the documentation is the tooltip), string lists an =AdwExpanderRow= with a row per entry (remove button) and an entry row that adds one;
-- =ui.theme= stays a combo of the known themes (=lattice_app_set_theme()=);
+- =ui.theme= stays a combo of the known themes (=lattice_app_set_theme()=), each with a swatch drawn from its colours (=lattice_theme_get_rgb()=);
 - the Privacy page ends with the account's ignored users, each with "Stop ignoring" (=lattice_account_get_ignored_users()=).
 
 The dialog asks for 1040 x 900 (=adw_dialog_set_content_width()= / =_height()=): an =AdwDialog= floats over the window and cannot be dragged larger, so it starts wide enough for every page's name in the bar at the bottom, and shrinks itself to fit a smaller window.

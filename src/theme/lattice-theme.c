@@ -201,6 +201,8 @@ static const gchar structure_css[] =
 	".lattice-quote { border-left: 3px solid alpha(currentColor, 0.35); padding-left: 8px; }\n"
 	".lattice-bubble.own .lattice-quote { border-left-color: alpha(currentColor, 0.6); }\n"
 	".lattice-bubble.own .lattice-reply-quote .lattice-reply-sender { color: inherit; }\n"
+	/* a theme's swatch in the preferences */
+	".lattice-theme-swatch { border-radius: 5px; box-shadow: 0 0 0 1px alpha(currentColor, 0.25); }\n"
 	".lattice-media { border-radius: 12px; background-color: @card_bg_color; }\n"
 	".lattice-media-badge { background-color: alpha(black, 0.45); color: white; border-radius: 999px;"
 	" padding: 2px 8px; font-size: smaller; }\n"

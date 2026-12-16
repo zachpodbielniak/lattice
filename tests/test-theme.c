@@ -286,7 +286,7 @@ test_shipped(void)
 		g_assert_true(listed);
 		shipped++;
 	}
-	g_assert_cmpuint(shipped, >=, 4);
+	g_assert_cmpuint(shipped, >=, 6);
 }
 
 /*
