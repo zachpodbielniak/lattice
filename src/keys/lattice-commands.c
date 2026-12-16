@@ -847,6 +847,8 @@ save_chat(
 	                                               "one self-contained web page", "html"));
 	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "json",
 	                                               "the Matrix events as received", "json"));
+	g_ptr_array_add(formats, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, "text",
+	                                               "plain text, one line per message: for any text editor", "text"));
 	s = g_new0(SaveChat, 1);
 	s->self = g_object_ref(self);
 	s->room_id = g_strdup(self->room_id);

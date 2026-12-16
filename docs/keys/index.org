@@ -84,7 +84,7 @@ There is no timeout, as in Emacs. The keymap is skipped while a dialog (GTK) or 
 | =M-x= | execute-command | every command by name, fuzzy, each with its keys |
 | =C-x C-f= | find-file | a file name from =~/=, completed; the file is attached to the room (GTK: to the composer, where its caption is typed; the terminal sends it) |
 | =C-x b=, =C-x C-b= | switch-room | the rooms, most recent first (the one shown last), with their unread count and last message |
-| =C-x C-s=, =C-x C-w= | save | what to save: *Chat history* (then the format: org, html or json; then the file, =~/Documents/<room>-<date>.<ext>= offered; an encrypted room asks first, the file being plaintext) or an *Attachment* (the room's, newest first, with sender, time and size; then the file, =~/Downloads/<name>= offered). An existing file asks before it is overwritten; files are written private (0600) |
+| =C-x C-s=, =C-x C-w= | save | what to save: *Chat history* (then the format: org, html, json or text; then the file, =~/Documents/<room>-<date>.<ext>= offered; an encrypted room asks first, the file being plaintext) or an *Attachment* (the room's, newest first, with sender, time and size; then the file, =~/Downloads/<name>= offered). An existing file asks before it is overwritten; files are written private (0600) |
 | =C-x k=, =C-x 0= | close-pane | close this pane (GTK tiles) |
 | =C-x 1= | close-other-panes | |
 | =C-x 2= / =C-x 3= | split-below / split-right | pick a room to open below / beside (GTK) |

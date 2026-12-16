@@ -110,7 +110,7 @@ On success the dialog closes with a toast; on failure the method page shows the 
 
 ** Export chat
 
-The room info pane's "Export chat" entry and =/export= open =lattice-gtk-export.c=: Format (Org, JSON, HTML), Days back, Include media, Include room events, and a warning row in an encrypted room; "Export…" opens a save dialog with =lattice_room_export_suggest_filename()=, then the library's plaintext question (an alert: Cancel / Export) when the room is encrypted, then a toast with the number of events. Details: [[file:../export/index.org][export]]. Screenshot: [[file:../screenshots/gtk-export.png][gtk-export.png]].
+The room info pane's "Export chat" entry and =/export= open =lattice-gtk-export.c=: Format (Org, JSON, HTML, Plain text), Days back, Include media, Include room events, and a warning row in an encrypted room; "Export…" opens a save dialog with =lattice_room_export_suggest_filename()=, then the library's plaintext question (an alert: Cancel / Export) when the room is encrypted, then a toast with the number of events. Details: [[file:../export/index.org][export]]. Screenshot: [[file:../screenshots/gtk-export.png][gtk-export.png]].
 
 ** Room settings
 

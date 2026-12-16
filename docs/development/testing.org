@@ -317,7 +317,7 @@ Codes from =lattice_qr_encode()= drawn into grayscale pixels (with and without a
 
 ** test-export — chat export
 
-Org, JSON and HTML exports of the offline demo's rooms with hostile events (org markup injection, HTML injection, invalid UTF-8, control characters, a path-traversing attachment name), the plaintext gate for encrypted rooms, opt-in media, date ranges, state events, file modes (=0600= files, =0700= media directory) and bad paths. Details: [[file:../export/index.org][export]] (Tests).
+Org, JSON, HTML and text exports of the offline demo's rooms with hostile events (org markup injection, HTML injection, invalid UTF-8, control characters, a path-traversing attachment name), the plaintext gate for encrypted rooms, opt-in media, date ranges, state events, file modes (=0600= files, =0700= media directory) and bad paths. Details: [[file:../export/index.org][export]] (Tests).
 
 ** test-media — attachment preparation
 

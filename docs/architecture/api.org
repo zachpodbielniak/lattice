@@ -954,7 +954,7 @@ The format, the escaping and the security rules are in [[file:../export/index.or
 
 | Symbol | Notes |
 |--------+-------|
-| =LatticeExportFormat= | =ORG= (default), =JSON=, =HTML=; append-only; =lattice_export_format_get_extension()=, =lattice_export_format_from_string()= |
+| =LatticeExportFormat= | =ORG= (default), =JSON=, =HTML=, =TEXT=; append-only; =lattice_export_format_get_extension()=, =lattice_export_format_from_string()= |
 | =LatticeExportOptions= | final; properties =since= / =until= (ms; 0 unbounded; =until= exclusive), =include-media= (off), =include-state= (on), =confirmed= (off; set only after asking); =_new()= and a getter and setter each |
 | =lattice_export_parse_arguments(args, format, path, error)= | the =/export= grammar: =[FORMAT] [PATH] [--media] [--no-state] [--days N] [--since DATE] [--until DATE]= (FORMAT: org, json or html); transfer full options, =path= transfer full nullable |
 | =lattice_room_export_needs_confirmation(room)= | the room is end-to-end encrypted: ask before a plaintext export |

@@ -94,7 +94,7 @@ Remaining:
 
 * DONE Chat export and CI
 
-- [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them) and self-contained HTML (sanitized, no remote resources); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
+- [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them), self-contained HTML (sanitized, no remote resources) and plain text (one line per message); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
 - [X] CI on Forgejo (=.forgejo/workflows/ci.yml=) and GitLab (=.gitlab-ci.yml=) in a Fedora image (=ci/Containerfile=), one script for both (=ci/lattice-ci.sh=): build and tests, sanitizers, the toolkit-free library, layering/docs/GIR/gi-check, screenshots, tui-smoke, gui-smoke, and the integration run ([[file:docs/development/ci.org][ci]]).
 - A first green run on each forge — *not doable from a worktree*: it needs the branch pushed to the Forgejo and GitLab remotes and their runners (nested rootless podman for the integration job); pushing waits for the maintainer. Every job runs locally through =ci/lattice-ci.sh <job>= (the same script both forges call).
 
