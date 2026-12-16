@@ -17,6 +17,7 @@
 # connection, so one connection is kept for all of them.  Exits with
 # COMMAND's status.
 
+import os
 import subprocess
 import sys
 import time
@@ -39,6 +40,11 @@ def keysym(name: str) -> int:
 
 
 def main() -> int:
+    # real input goes to whatever session bus this is: only the private
+    # headless one (tools/lattice-headless.sh), never the developer's display
+    if os.environ.get('LATTICE_HEADLESS') != '1':
+        print('real-keys.py: only under tools/lattice-headless.sh', file=sys.stderr)
+        return 2
     if len(sys.argv) < 4 or sys.argv[2] != '--':
         print('usage: real-keys.py KEYS -- COMMAND [ARGS...]', file=sys.stderr)
         return 2

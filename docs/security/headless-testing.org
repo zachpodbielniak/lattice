@@ -50,6 +50,7 @@ What =xvfb-run= provides:
 What =lattice-headless.sh= adds:
 
 - The developer's tiling session must not change what lattice draws (window buttons follow =ui.window_buttons= =auto=): =GOWL_SOCKET=, =SWAYSOCK=, =HYPRLAND_INSTANCE_SIGNATURE=, =NIRI_SOCKET= and =I3SOCK= are removed and the desktop is named GNOME (=XDG_CURRENT_DESKTOP=, =XDG_SESSION_DESKTOP=, =DESKTOP_SESSION=). A run that wants a tiling session passes the variable with its command.
+- =LATTICE_HEADLESS=1= for the child only: =tests/gi/real-keys.py= and =tests/gi/real-drag.py= inject real keys and pointer presses through mutter's =org.gnome.Mutter.RemoteDesktop= on whatever session bus they find, so they refuse to run (exit 2) without it, and never reach the developer's display when started by hand.
 - The 120-second bound.
 
 * What it deliberately never does

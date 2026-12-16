@@ -16,6 +16,7 @@
 #
 # Exits with COMMAND's status.
 
+import os
 import subprocess
 import sys
 import time
@@ -65,6 +66,11 @@ def point(text: str) -> tuple[float, float]:
 
 
 def main() -> int:
+    # real input goes to whatever session bus this is: only the private
+    # headless one (tools/lattice-headless.sh), never the developer's display
+    if os.environ.get('LATTICE_HEADLESS') != '1':
+        print('real-drag.py: only under tools/lattice-headless.sh', file=sys.stderr)
+        return 2
     if len(sys.argv) < 4 or sys.argv[2] != '--':
         print('usage: real-drag.py STEPS -- COMMAND [ARGS...]', file=sys.stderr)
         return 2

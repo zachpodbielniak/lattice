@@ -90,7 +90,13 @@ set_width(
 ){
 	g_autoptr(GError) error = NULL;
 	LatticeConfig *config = lattice_app_get_config(self->app);
+	const LatticeConfigOption *option = lattice_config_schema_lookup("ui.sidebar_width");
 
+	/* within what the option takes: a wide window, or text smaller than
+	 * 100 %, can drag past its maximum, which is clamped, not refused
+	 * (0 stays "the default") */
+	if (option != NULL && width != 0)
+		width = (gint)CLAMP((gint64)width, MAX(option->min, 1), option->max);
 	if (width == configured_width(self))
 		return;
 	if (!lattice_config_set_int(config, "ui.sidebar_width", width, &error))
