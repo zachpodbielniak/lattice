@@ -619,7 +619,8 @@ register_commands(
 
 /* ── set up ──────────────────────────────────────────────────────────── */
 
-/* The profile: ui.keymap, or (not in the file) the older ui.tui.keymap. */
+/* The profile: ui.keymap, or (it not in the file, the older one is) the
+ * older ui.tui.keymap; else ui.keymap's default (none). */
 static LatticeKeymapProfile
 choose_profile(
 	LatticeTuiBackend *self
@@ -627,7 +628,7 @@ choose_profile(
 	LatticeConfig *config = lattice_app_get_config(self->app);
 	g_autofree gchar *value = NULL;
 
-	if (lattice_config_is_set(config, "ui.keymap"))
+	if (lattice_config_is_set(config, "ui.keymap") || !lattice_config_is_set(config, "ui.tui.keymap"))
 	{
 		value = lattice_config_get_string(config, "ui.keymap");
 		return lattice_keymap_profile_from_string(value);
@@ -641,7 +642,7 @@ choose_profile(
  * @self: the backend
  *
  * The keymap (ui.keymap, keys.bindings), the minibuffer, the commands.
- * Sets self->vi: modal for doom and vim.
+ * Sets self->vi: modal for doom and vim (lattice_keymap_is_modal()).
  */
 void
 lattice_tui_keys_init(
@@ -651,7 +652,7 @@ lattice_tui_keys_init(
 	guint i;
 
 	self->keymap = lattice_keymap_new(choose_profile(self));
-	self->vi = lattice_keymap_get_profile(self->keymap) != LATTICE_KEYMAP_PROFILE_EMACS;
+	self->vi = lattice_keymap_is_modal(self->keymap);
 	lattice_tui_cursor_bind_keys(self);
 	lines = lattice_config_get_string_list(lattice_app_get_config(self->app), "keys.bindings");
 	for (i = 0; lines != NULL && lines[i] != NULL; i++)

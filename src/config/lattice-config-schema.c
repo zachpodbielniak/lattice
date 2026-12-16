@@ -52,10 +52,12 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.zoom", I, NF, "100", NULL, 50, 300, NULL,
 	  "Zoom of the GTK window in percent: text, icons and avatars, the room list as well as the messages "
 	  "(Ctrl+= in, Ctrl+- out, Ctrl+0 back to 100)." },
-	{ "ui.keymap", E, NF, "doom", "doom|emacs|vim", 0, 0, NULL,
-	  "The style of keys (GTK and terminal): doom is vim navigation out of the composer with Emacs chords "
-	  "everywhere (C-x C-f, C-x b, C-x C-s, M-x, C-c C-c) and a SPC leader; emacs is the chords without modes; vim "
-	  "is navigation only. Half-typed chords list what may follow at the bottom of the window." },
+	{ "ui.keymap", E, NF, "none", "none|doom|emacs|vim", 0, 0, NULL,
+	  "The style of keys (GTK and terminal): none is a desktop application's usual shortcuts and nothing else "
+	  "(Ctrl+F searches the room, Ctrl+Shift+F every room, Ctrl+Shift+P runs any command, F1 lists the keys); "
+	  "doom is vim navigation out of the composer with Emacs chords everywhere (C-x C-f, C-x b, C-x C-s, M-x, "
+	  "C-c C-c) and a SPC leader; emacs is the chords without modes; vim is navigation only. Half-typed chords "
+	  "list what may follow at the bottom of the window." },
 	{ "ui.tab_width", I, NF, "4", NULL, 1, 16, NULL,
 	  "How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: "
 	  "copying gives them back." },
@@ -110,8 +112,8 @@ static const LatticeConfigOption schema[] = {
 	{ "ui.tui", S, NF, NULL, NULL, 0, 0, NULL,
 	  "Terminal backend settings." },
 	{ "ui.tui.keymap", E, NF, "vi", "vi|emacs", 0, 0, NULL,
-	  "Replaced by ui.keymap (the terminal is modal for doom and vim, always typing for emacs); still read when "
-	  "ui.keymap is not in the file." },
+	  "Replaced by ui.keymap (the terminal is modal for doom and vim, always typing for emacs and none); still "
+	  "read when ui.keymap is not in the file and this one is." },
 	{ "ui.tui.images", E, NF, "auto", "auto|kitty|sixel|none", 0, 0, NULL,
 	  "Inline image protocol. `auto` detects kitty or sixel support and falls back to `none`." },
 	{ "ui.tui.mouse", B, NF, "true", NULL, 0, 0, NULL,

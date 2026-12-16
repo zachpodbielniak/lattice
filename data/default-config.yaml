@@ -47,9 +47,9 @@ ui:
   # type: integer 50..300, default: 100
   zoom: 100
 
-  # The style of keys (GTK and terminal): doom is vim navigation out of the composer with Emacs chords everywhere (C-x C-f, C-x b, C-x C-s, M-x, C-c C-c) and a SPC leader; emacs is the chords without modes; vim is navigation only. Half-typed chords list what may follow at the bottom of the window.
-  # one of: doom|emacs|vim, default: doom
-  keymap: doom
+  # The style of keys (GTK and terminal): none is a desktop application's usual shortcuts and nothing else (Ctrl+F searches the room, Ctrl+Shift+F every room, Ctrl+Shift+P runs any command, F1 lists the keys); doom is vim navigation out of the composer with Emacs chords everywhere (C-x C-f, C-x b, C-x C-s, M-x, C-c C-c) and a SPC leader; emacs is the chords without modes; vim is navigation only. Half-typed chords list what may follow at the bottom of the window.
+  # one of: none|doom|emacs|vim, default: none
+  keymap: none
 
   # How many columns a tab advances in messages and code blocks (GTK, terminal, web). The text keeps its tabs: copying gives them back.
   # type: integer 1..16, default: 4
@@ -126,7 +126,7 @@ ui:
   # Terminal backend settings.
   tui:
 
-    # Replaced by ui.keymap (the terminal is modal for doom and vim, always typing for emacs); still read when ui.keymap is not in the file.
+    # Replaced by ui.keymap (the terminal is modal for doom and vim, always typing for emacs and none); still read when ui.keymap is not in the file and this one is.
     # one of: vi|emacs, default: vi
     keymap: vi
 
