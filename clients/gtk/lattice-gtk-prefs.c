@@ -17,7 +17,8 @@
  *     string list  AdwExpanderRow: a row per entry with a remove button,
  *                  and an entry row that adds one
  *
- * `ui.theme` stays a combo of the known themes (lattice_app_set_theme()).
+ * `ui.theme` stays a combo of the known themes (lattice_app_set_theme()),
+ * each with a swatch of its colours.
  * Every change goes through lattice_config_set_*() and is saved at once
  * (lattice_config_save()); when lattice_config_needs_confirmation() says
  * the change loosens a security default, an alert asks first and the row
@@ -495,13 +496,222 @@ row_subtitle(
 	return g_string_free(out, FALSE);
 }
 
-/* The theme picker: the library's theme list, labelled by LatticeTheme:label. */
+/* ── the theme picker ────────────────────────────────────────────────── */
+
+/* a swatch's size, px */
+#define SWATCH_W (42)
+#define SWATCH_H (26)
+
+/* Fills a rounded rectangle with @theme's colour @name, when it has one
+ * (a user's palette may be partial). */
+static void
+swatch_fill(
+	cairo_t      *cr,
+	LatticeTheme *theme,
+	const gchar  *name,
+	gdouble       x,
+	gdouble       y,
+	gdouble       w,
+	gdouble       h,
+	gdouble       radius
+){
+	guint8 r;
+	guint8 g;
+	guint8 b;
+
+	if (!lattice_theme_get_rgb(theme, name, &r, &g, &b))
+		return;
+	cairo_set_source_rgb(cr, r / 255.0, g / 255.0, b / 255.0);
+	cairo_new_sub_path(cr);
+	cairo_arc(cr, x + w - radius, y + radius, radius, -G_PI_2, 0);
+	cairo_arc(cr, x + w - radius, y + h - radius, radius, 0, G_PI_2);
+	cairo_arc(cr, x + radius, y + h - radius, radius, G_PI_2, G_PI);
+	cairo_arc(cr, x + radius, y + radius, radius, G_PI, 3 * G_PI_2);
+	cairo_close_path(cr);
+	cairo_fill(cr);
+}
+
+/*
+ * swatch_paint:
+ *
+ * @theme as a tiny lattice window: the header bar, the room list with a
+ * room in the accent colour, and the conversation with a message from
+ * someone else and one's own.  Bare stripes of colour say less about how
+ * a theme looks, and some read as flags.
+ */
+static void
+swatch_paint(
+	cairo_t      *cr,
+	LatticeTheme *theme
+){
+	swatch_fill(cr, theme, "view_bg_color", 0, 0, SWATCH_W, SWATCH_H, 0);
+	swatch_fill(cr, theme, "sidebar_bg_color", 0, 0, 14, SWATCH_H, 0);
+	swatch_fill(cr, theme, "headerbar_bg_color", 0, 0, SWATCH_W, 6, 0);
+	swatch_fill(cr, theme, "accent_color", 3, 9, 8, 3, 1.5);
+	swatch_fill(cr, theme, "lattice_dim_fg", 3, 15, 8, 2, 1);
+	swatch_fill(cr, theme, "lattice_dim_fg", 3, 20, 6, 2, 1);
+	swatch_fill(cr, theme, "lattice_bubble_other_bg", 17, 9, 14, 6, 2);
+	swatch_fill(cr, theme, "lattice_bubble_own_bg", 24, 17, 15, 6, 2);
+}
+
+/* The theme @nick of the picker's list, or NULL. */
+static LatticeTheme *
+swatch_theme(
+	GListModel  *themes,
+	const gchar *nick
+){
+	guint i;
+
+	for (i = 0; i < g_list_model_get_n_items(themes); i++)
+	{
+		g_autoptr(LatticeTheme) t = g_list_model_get_item(themes, i);
+
+		if (g_strcmp0(lattice_theme_get_nick(t), nick) == 0)
+			return g_steal_pointer(&t);
+	}
+	return NULL;
+}
+
+static void
+swatch_draw(
+	GtkDrawingArea *area,
+	cairo_t        *cr,
+	gint            width,
+	gint            height,
+	gpointer        user_data
+){
+	LatticeTheme *theme = g_object_get_data(G_OBJECT(area), "lattice-theme");
+
+	(void)width;
+	(void)height;
+	if (theme == NULL)
+		return;
+	if (lattice_theme_get_variant(theme) == LATTICE_THEME_VARIANT_SYSTEM)
+	{
+		/* follows the desktop: half light, half dark */
+		g_autoptr(LatticeTheme) light = swatch_theme(user_data, "light");
+		g_autoptr(LatticeTheme) dark = swatch_theme(user_data, "dark");
+
+		if (light != NULL)
+			swatch_paint(cr, light);
+		cairo_move_to(cr, SWATCH_W, 0);
+		cairo_line_to(cr, SWATCH_W, SWATCH_H);
+		cairo_line_to(cr, 0, SWATCH_H);
+		cairo_close_path(cr);
+		cairo_clip(cr);
+		if (dark != NULL)
+			swatch_paint(cr, dark);
+		return;
+	}
+	swatch_paint(cr, theme);
+}
+
+/* The mark on the chosen theme of the open list. */
+static void
+on_theme_mark(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	GtkListItem *item = user_data;
+	GtkWidget *mark = g_object_get_data(G_OBJECT(item), "lattice-mark");
+
+	(void)pspec;
+	gtk_widget_set_opacity(mark, adw_combo_row_get_selected_item(ADW_COMBO_ROW(object)) == gtk_list_item_get_item(item)
+	                             ? 1.0 : 0.0);
+}
+
+/* One theme: its swatch and its label, and in the open list the mark. */
+static void
+on_theme_setup(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+	GtkWidget *area = gtk_drawing_area_new();
+	GtkWidget *label = gtk_label_new(NULL);
+
+	gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(area), SWATCH_W);
+	gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(area), SWATCH_H);
+	gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), swatch_draw,
+	                               g_object_ref(adw_combo_row_get_model(ADW_COMBO_ROW(user_data))), g_object_unref);
+	gtk_widget_set_valign(area, GTK_ALIGN_CENTER);
+	gtk_widget_set_overflow(area, GTK_OVERFLOW_HIDDEN);
+	gtk_widget_add_css_class(area, "lattice-theme-swatch");
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	gtk_box_append(GTK_BOX(box), area);
+	gtk_box_append(GTK_BOX(box), label);
+	g_object_set_data(G_OBJECT(item), "lattice-swatch", area);
+	g_object_set_data(G_OBJECT(item), "lattice-label", label);
+	if (g_object_get_data(G_OBJECT(factory), "lattice-list") != NULL)
+	{
+		GtkWidget *mark = gtk_image_new_from_icon_name("object-select-symbolic");
+
+		gtk_widget_set_hexpand(label, TRUE);
+		gtk_box_append(GTK_BOX(box), mark);
+		g_object_set_data(G_OBJECT(item), "lattice-mark", mark);
+	}
+	gtk_list_item_set_child(item, box);
+}
+
+static void
+on_theme_bind(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	LatticeTheme *theme = gtk_list_item_get_item(item);
+	GtkWidget *area = g_object_get_data(G_OBJECT(item), "lattice-swatch");
+
+	(void)factory;
+	g_object_set_data_full(G_OBJECT(area), "lattice-theme", g_object_ref(theme), g_object_unref);
+	gtk_widget_queue_draw(area);
+	gtk_label_set_text(g_object_get_data(G_OBJECT(item), "lattice-label"), lattice_theme_get_label(theme));
+	if (g_object_get_data(G_OBJECT(item), "lattice-mark") != NULL)
+	{
+		g_signal_connect_object(user_data, "notify::selected", G_CALLBACK(on_theme_mark), item, G_CONNECT_DEFAULT);
+		on_theme_mark(user_data, NULL, item);
+	}
+}
+
+static void
+on_theme_unbind(
+	GtkSignalListItemFactory *factory,
+	GtkListItem              *item,
+	gpointer                  user_data
+){
+	(void)factory;
+	g_signal_handlers_disconnect_by_func(user_data, on_theme_mark, item);
+}
+
+/* The factory of the row itself, or of its open list (@list). */
+static GtkListItemFactory *
+theme_factory(
+	AdwComboRow *row,
+	gboolean     list
+){
+	GtkListItemFactory *factory = gtk_signal_list_item_factory_new();
+
+	if (list)
+		g_object_set_data(G_OBJECT(factory), "lattice-list", GINT_TO_POINTER(1));
+	/* the factories are the row's: they never outlive it */
+	g_signal_connect(factory, "setup", G_CALLBACK(on_theme_setup), row);
+	g_signal_connect(factory, "bind", G_CALLBACK(on_theme_bind), row);
+	g_signal_connect(factory, "unbind", G_CALLBACK(on_theme_unbind), row);
+	return factory;
+}
+
+/* The theme picker: the library's theme list, each with a swatch of its
+ * colours and its LatticeTheme:label. */
 static GtkWidget *
 theme_row(
 	Prefs *prefs
 ){
 	AdwComboRow *row;
 	g_autoptr(GListModel) themes = NULL;
+	g_autoptr(GtkListItemFactory) shown = NULL;
+	g_autoptr(GtkListItemFactory) listed = NULL;
 	LatticeTheme *active;
 	guint i;
 
@@ -510,6 +720,10 @@ theme_row(
 	row = ADW_COMBO_ROW(adw_combo_row_new());
 	adw_combo_row_set_expression(row, gtk_property_expression_new(LATTICE_TYPE_THEME, NULL, "label"));
 	adw_combo_row_set_model(row, themes);
+	shown = theme_factory(row, FALSE);
+	listed = theme_factory(row, TRUE);
+	adw_combo_row_set_factory(row, shown);
+	adw_combo_row_set_list_factory(row, listed);
 	for (i = 0; i < g_list_model_get_n_items(themes); i++)
 	{
 		g_autoptr(LatticeTheme) t = g_list_model_get_item(themes, i);
