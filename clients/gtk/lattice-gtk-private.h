@@ -125,6 +125,7 @@ struct _LatticeGtkBackend
 	LatticeInstance     *instance;     /* this store is ours until the process ends */
 	LatticeTray         *tray;         /* NULL without a session bus */
 	guint                app_name_id;  /* org.lattice.Client, for notification clicks */
+	gboolean             default_store; /* the user's default store: only it takes app_name_id */
 	gboolean             call_noted;   /* a notification about a call is out */
 	gboolean             quitting;     /* closing the window quits, whatever the option says */
 	gboolean             closing;      /* the window is going: do not touch it */

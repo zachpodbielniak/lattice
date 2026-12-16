@@ -224,7 +224,6 @@ Library side done; the frontend presentations remain.
 
 - [X] Animated images (VENTURE #432, 0.46.28): GIF and APNG play in the GTK timeline as =ui.gif_autoplay= says (always, hover, click, never; =ui.animations= off means click), paused off screen; the viewer plays any animated image; frames from glycin's sandboxed loaders, bounded (=LatticeAnimation=); the terminal says =GIF=; the web page shows the original under =always= ([[file:docs/media/animated-images.org][animated images]]).
 - [X] Tray icon with the unread count (=ui.tray=) and closing to it (=ui.close_to_tray=) in GTK, both off by default; one window per account store: starting lattice again shows the running one ([[file:docs/frontends/gtk.org][GTK frontend]]).
-- [ ] The terminal and web frontends claim their account store too, so a window started after them notices (only the other way round works today).
 - [ ] Animated stickers (GIF, WebP, APNG sticker packs) through the same =LatticeAnimation= path.
 - [X] GIF search (0.47.0): plugins' media pickers (the =media= capability, =LatticeMediaPicker=; lattice fetches, checks and sends the picture) in GTK, the terminal and the web page, secret settings placed in a query parameter or the path (=as=), and the built-in =gif-search= plugin in Tallow (GifSnap, GifJif, urGIF; GIPHY and Klipy with a key) ([[file:docs/plugins/gif-search.org][gif-search]]).
 - [X] Search: saved queries as virtual rooms ("smart folders") in the room list (=docs/search/smart-folders.org=).

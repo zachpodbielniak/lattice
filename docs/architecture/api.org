@@ -214,20 +214,23 @@ Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), emitted for plu
 
 * lattice-instance.h — LatticeInstance
 
-One window per account store. Two copies of lattice on one data directory are two copies of one Matrix device: both load the same Olm and Megolm sessions at start and write them back, so they would encrypt different messages with the same key and index (which the other side refuses as a replay), and a room key sent to the device would reach only one of them. A window therefore claims its store on the session bus while it runs.
+One window per account store. Two copies of lattice on one data directory are two copies of one Matrix device: both load the same Olm and Megolm sessions at start and write them back, so they would encrypt different messages with the same key and index (which the other side refuses as a replay), and a room key sent to the device would reach only one of them. Every frontend therefore locks the store while it runs, and a window also claims it on the session bus so that a second start can show it.
 
 | Function | Meaning |
 |----------+---------|
 | =lattice_instance_new(data_dir)= | for the store in =data_dir= (=lattice_account_manager_get_data_dir()=); links are followed, the directory need not exist yet |
 | =lattice_instance_claim(self, bus, activation_token)= | claims the store, or shows the window that has it; =LatticeInstanceResult= |
-| =lattice_instance_check(self, bus)= / =_check_session(self)= | whether a window has the store; claims and shows nothing (the second over a connection of its own): for the terminal and web frontends |
+| =lattice_instance_lock(self, wait_ms, error)= | takes the store: an exclusive =flock(2)= on =lattice.lock= in its directory (made =0700=, the file =0600=, never through a link), held until the object goes or the process ends; =LATTICE_ERROR_CONFLICT= when another copy holds it (after waiting up to =wait_ms= for one that is quitting). Every frontend takes it before opening the accounts; it needs no bus and never goes stale |
+| =lattice_instance_is_locked(self)= | whether this process holds the store |
+| =lattice_instance_is_default_store(self)= | whether the store is =~/.local/share/lattice= of the password database's home: only that copy takes the application id (notification clicks) |
+| =lattice_instance_check(self, bus)= / =_check_session(self)= | whether a window has the store on the bus; claims and shows nothing (the second over a connection of its own) |
 | =lattice_instance_result_describe(result)= | one line for the terminal, or =NULL= for =ALONE= |
 | =lattice_instance_release(self)= | gives the store back (also when the object goes) |
 | =lattice_instance_get_bus_name(self)=, =_set_timeout(self, ms)= | the name on the bus; how long a running copy may take to answer (15 s; tests shorten it) |
 
 =LatticeInstanceResult= (append-only): =ALONE= (go on), =SHOWN= (another window has the store and is on screen now: leave), =RUNNING= (=check= only: a window has the store: leave, and say so), =SILENT= (one has it and does not answer: leave, and say so; it may still be writing). The signal =::show(activation_token)= is emitted in the copy that holds the store; the token (nullable) lets the compositor give the window the focus. Showing never opens the app lock.
 
-The name is =org.lattice.Client.Copy.x= and the first 32 hex digits of the SHA-256 of the directory, so profiles never meet and no path is on the bus. The bus gives a name to one program only, so two starts at the same moment cannot both win. Without a session bus, or with a program that is no lattice on the name, lattice starts as it would alone. =claim= and =check= block, for at most the timeout: they run before the main loop does, never on it. Tests: =tests/test-instance.c= on a private =GTestDBus= bus.
+The name is =org.lattice.Client.Copy.x= and the first 32 hex digits of the SHA-256 of the directory, so profiles never meet and no path is spelled out on the bus (a peer that guesses the path can hash it). The bus gives a name to one program only, so two starts at the same moment cannot both win. Without a session bus, or with a program that is no lattice on the name, lattice starts as it would alone. =claim=, =check= and =lock= block, for at most the timeout (or =wait_ms=): they run before the main loop does, never on it. When every try to claim meets an owner that left as it was asked (starts racing a quitting copy), =claim= answers =SILENT=, not =ALONE=. Tests: =tests/test-instance.c= on a private =GTestDBus= bus.
 
 * lattice-tray.h — LatticeTray
 

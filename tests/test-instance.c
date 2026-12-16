@@ -20,11 +20,17 @@
  *     that hangs, one that quits while it is asked, something that is no
  *     lattice on the name
  *   - /instance/no-bus: lattice starts as usual
+ *   - /instance/lock: the store's flock: one holder per directory, the
+ *     directory 0700 and the file 0600, refused at once or after a wait,
+ *     taken once a quitting copy lets go; /instance/lock-link: a planted
+ *     link is not followed; /instance/default-store: only the password
+ *     database's ~/.local/share/lattice takes the application id
  */
 
 #include <lattice.h>
 #include <glib/gstdio.h>
 
+#include <pwd.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -451,6 +457,113 @@ test_stranger(void)
 	g_dbus_connection_close_sync(conn, NULL, NULL);
 }
 
+/* A lock taken by the other copy, given back after @ms on its own thread. */
+typedef struct
+{
+	LatticeInstance *holder;
+	guint            ms;
+} LetGo;
+
+static gpointer
+let_go(
+	gpointer data
+){
+	LetGo *go = data;
+
+	g_usleep((gulong)go->ms * 1000);
+	g_clear_object(&go->holder);
+	return NULL;
+}
+
+/* The store's lock: one holder per directory, with or without a bus. */
+static void
+test_lock(void)
+{
+	g_autofree gchar *dir = fresh_dir();
+	g_autofree gchar *other = fresh_dir();
+	g_autofree gchar *later = g_build_filename(dir, "not", "yet", NULL);
+	g_autofree gchar *file = g_build_filename(later, "lattice.lock", NULL);
+	g_autoptr(LatticeInstance) first = lattice_instance_new(later);
+	g_autoptr(LatticeInstance) second = lattice_instance_new(later);
+	g_autoptr(LatticeInstance) elsewhere = lattice_instance_new(other);
+	g_autoptr(GError) error = NULL;
+	GStatBuf st;
+	gint64 start;
+	LetGo go;
+	GThread *thread;
+
+	/* a first start makes the directory 0700 and the file 0600 */
+	g_assert_false(lattice_instance_is_locked(first));
+	g_assert_true(lattice_instance_lock(first, 0, &error));
+	g_assert_no_error(error);
+	g_assert_true(lattice_instance_is_locked(first));
+	g_assert_true(lattice_instance_lock(first, 0, &error));
+	g_assert_cmpint(g_stat(later, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0700);
+	g_assert_cmpint(g_stat(file, &st), ==, 0);
+	g_assert_cmpint(st.st_mode & 0777, ==, 0600);
+
+	/* a second copy (a terminal, a web server, a window) is refused, also
+	 * after waiting a little, and the message names no secret */
+	g_assert_false(lattice_instance_lock(second, 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_clear_error(&error);
+	start = g_get_monotonic_time();
+	g_assert_false(lattice_instance_lock(second, 200, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_assert_cmpint(g_get_monotonic_time() - start, >=, 150 * 1000);
+	g_clear_error(&error);
+	g_assert_false(lattice_instance_is_locked(second));
+
+	/* another store is independent */
+	g_assert_true(lattice_instance_lock(elsewhere, 0, &error));
+	g_assert_no_error(error);
+
+	/* a copy that is quitting lets go while the next one waits */
+	go.holder = g_steal_pointer(&first);
+	go.ms = 100;
+	thread = g_thread_new("let-go", let_go, &go);
+	g_assert_true(lattice_instance_lock(second, 5000, &error));
+	g_assert_no_error(error);
+	g_thread_join(thread);
+}
+
+/* The lock file is never followed through a link (a planted one fails). */
+static void
+test_lock_link(void)
+{
+	g_autofree gchar *dir = fresh_dir();
+	g_autofree gchar *target = g_build_filename(dir, "elsewhere", NULL);
+	g_autofree gchar *file = g_build_filename(dir, "lattice.lock", NULL);
+	g_autoptr(LatticeInstance) instance = lattice_instance_new(dir);
+	g_autoptr(GError) error = NULL;
+
+	g_assert_cmpint(symlink(target, file), ==, 0);
+	g_assert_false(lattice_instance_lock(instance, 0, &error));
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED);
+	g_assert_false(g_file_test(target, G_FILE_TEST_EXISTS));
+	g_assert_false(lattice_instance_is_locked(instance));
+}
+
+/* Only ~/.local/share/lattice of the password database's home is the
+ * default store, whatever $HOME says (the tests run with a private one). */
+static void
+test_default_store(void)
+{
+	g_autofree gchar *dir = fresh_dir();
+	g_autoptr(LatticeInstance) profile = lattice_instance_new(dir);
+	struct passwd *pw = getpwuid(getuid());
+
+	g_assert_false(lattice_instance_is_default_store(profile));
+	if (pw != NULL && pw->pw_dir != NULL && pw->pw_dir[0] == '/')
+	{
+		g_autofree gchar *home = g_build_filename(pw->pw_dir, ".local", "share", "lattice", NULL);
+		g_autoptr(LatticeInstance) main_store = lattice_instance_new(home);
+
+		g_assert_true(lattice_instance_is_default_store(main_store));
+	}
+}
+
 static void
 test_no_bus(void)
 {
@@ -480,6 +593,9 @@ main(
 	g_test_add_func("/instance/silent", test_silent);
 	g_test_add_func("/instance/leaving", test_leaving);
 	g_test_add_func("/instance/stranger", test_stranger);
+	g_test_add_func("/instance/lock", test_lock);
+	g_test_add_func("/instance/lock-link", test_lock_link);
+	g_test_add_func("/instance/default-store", test_default_store);
 	/* a private bus of our own; never the session's */
 	daemon = g_find_program_in_path("dbus-daemon");
 	if (daemon != NULL)

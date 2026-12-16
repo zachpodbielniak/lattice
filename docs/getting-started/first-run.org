@@ -14,7 +14,7 @@
 5. Create the =LatticeApp= and register the frontends compiled into the binary: =gtk4= first, then =tui=.
 6. Handle =--list-themes= and =--list-backends= (they need the app and the registry), then exit.
 7. Select a frontend with =lattice_app_select_backend()=. A fallback prints =lattice: default backend "gtk4" is unavailable (...); using "tui"=; an error prints the reason and exits 1.
-8. For the terminal and the web frontend: when a lattice window runs on the same data directory already (it may be hidden in the tray), say so and exit 1. The GTK frontend asks for itself: it has the running window shown and exits 0, or exits 1 when that copy does not answer within 15 seconds. The demo never asks ([[file:../frontends/gtk.org][GTK frontend]], "The tray icon, closing and quitting").
+8. Take the data directory's lock (=lattice_instance_lock()=): when another lattice runs on the same data directory (a window, perhaps hidden in the tray, a terminal or a web server), say so and exit 1. The GTK frontend first asks a running window on the session bus to show itself and exits 0 when it did (1 when that copy does not answer within 15 seconds), then takes the lock, waiting up to 5 seconds for a window that is quitting. The demo takes no lock ([[file:../frontends/gtk.org][GTK frontend]], "The tray icon, closing and quitting").
 9. Run the frontend; its return value is the exit status.
 
 * Which frontend runs

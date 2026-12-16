@@ -86,6 +86,23 @@ lattice_instance_release(
 	LatticeInstance *self
 );
 
+gboolean
+lattice_instance_lock(
+	LatticeInstance  *self,
+	guint             wait_ms,
+	GError          **error
+);
+
+gboolean
+lattice_instance_is_locked(
+	LatticeInstance *self
+);
+
+gboolean
+lattice_instance_is_default_store(
+	LatticeInstance *self
+);
+
 G_END_DECLS
 
 #endif /* LATTICE_INSTANCE_H */

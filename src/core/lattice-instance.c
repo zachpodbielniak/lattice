@@ -11,17 +11,23 @@
  * claims its store while it runs, and a later start shows that window
  * instead of opening the store again.
  *
+ *   lock     every frontend (the window, the terminal, the web server)
+ *            takes an exclusive flock(2) on <data dir>/lattice.lock before
+ *            it opens anything of the store, and holds it until the
+ *            process ends.  This is the guarantee: it needs no bus, and
+ *            the kernel drops it when a copy crashes, so it never goes
+ *            stale.  The bus name below only lets a window show itself.
+ *
  *   claim    the window asks the session bus for a name made from the
  *            store's directory.  The bus gives it to one program only, so
  *            two starts at the same moment cannot both win.
  *   show     a start that does not get the name calls Show on its owner,
  *            which presents its window (from the tray too, ui.close_to_tray)
- *   check    a frontend without a window (the terminal, the web server)
- *            calls Ping: is there a window on this store?
+ *   check    Ping: is there a window on this store?  (Claims nothing.)
  *
  * The name comes from the directory, so other profiles ($HOME,
- * $XDG_DATA_HOME) never meet, and it is a hash: the path is not on the
- * bus.  Show takes the launcher's activation token and does nothing but
+ * $XDG_DATA_HOME) never meet, and it is a hash: the path is not spelled
+ * out on the bus (it can still be guessed and hashed by a peer).  Show takes the launcher's activation token and does nothing but
  * emit ::show; it never opens the app lock.  Without a session bus, or
  * with something that is no lattice on the name, lattice starts as usual.
  *
@@ -31,8 +37,14 @@
 
 #include "lattice.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <pwd.h>
 
 #define INSTANCE_PATH  "/org/lattice/Client/Copy"
 #define INSTANCE_IFACE "org.lattice.Client.Copy"
@@ -49,6 +61,11 @@
 /* the longest activation token passed on */
 #define TOKEN_MAX (512)
 
+/* the lock file in the store's directory, and how often a locked one is
+ * tried again while waiting */
+#define LOCK_NAME     "lattice.lock"
+#define LOCK_RETRY_MS (50)
+
 /**
  * LatticeInstance:
  *
@@ -60,6 +77,8 @@ struct _LatticeInstance
 	GObject          parent_instance;
 
 	gchar           *name;        /* the well-known name of the store's window */
+	gchar           *dir;         /* the store's directory, links resolved */
+	gint             lock_fd;     /* holds the flock, or -1 */
 	GDBusConnection *bus;         /* while claimed */
 	guint            object_id;
 	guint            timeout_ms;
@@ -95,7 +114,13 @@ static void
 lattice_instance_finalize(
 	GObject *object
 ){
-	g_free(LATTICE_INSTANCE(object)->name);
+	LatticeInstance *self = LATTICE_INSTANCE(object);
+
+	/* closing the descriptor drops the lock */
+	if (self->lock_fd >= 0)
+		close(self->lock_fd);
+	g_free(self->dir);
+	g_free(self->name);
 	G_OBJECT_CLASS(lattice_instance_parent_class)->finalize(object);
 }
 
@@ -127,6 +152,7 @@ lattice_instance_init(
 	LatticeInstance *self
 ){
 	self->timeout_ms = LATTICE_INSTANCE_TIMEOUT_MS;
+	self->lock_fd = -1;
 }
 
 /*
@@ -202,6 +228,7 @@ lattice_instance_new(
 	dir = resolve_dir(data_dir);
 	hash = g_compute_checksum_for_string(G_CHECKSUM_SHA256, dir, -1);
 	self->name = g_strdup_printf(NAME_PREFIX "%.32s", hash);
+	self->dir = g_steal_pointer(&dir);
 	return self;
 }
 
@@ -383,8 +410,12 @@ lattice_instance_claim(
 		if (!gone)
 			break;
 	}
-	/* no name to be had: start as if there were no bus */
 	lattice_instance_release(self);
+	/* every try met an owner that left as it was asked: others are racing
+	 * for the name, so do not pretend to be alone (the lock decides) */
+	if (tries == CLAIM_TRIES)
+		return LATTICE_INSTANCE_SILENT;
+	/* no name to be had: start as if there were no bus */
 	return LATTICE_INSTANCE_ALONE;
 }
 
@@ -496,4 +527,126 @@ lattice_instance_release(
 	                       "ReleaseName", g_variant_new("(s)", self->name), NULL, G_DBUS_CALL_FLAGS_NONE, -1, NULL,
 	                       NULL, NULL);
 	g_clear_object(&self->bus);
+}
+
+/**
+ * lattice_instance_lock:
+ * @self: a #LatticeInstance
+ * @wait_ms: how long to wait for a copy that is quitting to let go (0: do
+ *   not wait)
+ * @error: return location for a #GError
+ *
+ * Takes the store for this process: an exclusive flock(2) on
+ * `lattice.lock` in the store's directory (made 0700 when missing; the
+ * file 0600, never through a symbolic link), held until @self is
+ * finalized or the process ends.  Every frontend takes it before opening
+ * anything of the accounts: it is what keeps two copies of one Matrix
+ * device apart, with or without a session bus, and the kernel drops it
+ * when a copy crashes.  Blocks (the disk, and up to @wait_ms): call it at
+ * start-up, before the main loop runs.  Taking it twice is a no-op.
+ *
+ * Returns: %TRUE when this process holds the store; %FALSE with
+ *   %LATTICE_ERROR_CONFLICT when another copy of lattice holds it, or
+ *   %LATTICE_ERROR_FAILED when the lock file cannot be opened
+ */
+gboolean
+lattice_instance_lock(
+	LatticeInstance  *self,
+	guint             wait_ms,
+	GError          **error
+){
+	g_autofree gchar *path = NULL;
+	gint64 deadline;
+	gint fd;
+
+	g_return_val_if_fail(LATTICE_IS_INSTANCE(self), FALSE);
+	g_return_val_if_fail(error == NULL || *error == NULL, FALSE);
+	if (self->lock_fd >= 0)
+		return TRUE;
+	if (g_mkdir_with_parents(self->dir, 0700) != 0)
+	{
+		gint saved = errno;
+
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "Cannot make the data directory %s: %s",
+		            self->dir, g_strerror(saved));
+		return FALSE;
+	}
+	path = g_build_filename(self->dir, LOCK_NAME, NULL);
+	fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+	if (fd < 0)
+	{
+		gint saved = errno;
+
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "Cannot open %s: %s", path, g_strerror(saved));
+		return FALSE;
+	}
+	/* a copy that is quitting still writes its store: give it a moment */
+	deadline = g_get_monotonic_time() + (gint64)wait_ms * 1000;
+	while (flock(fd, LOCK_EX | LOCK_NB) != 0)
+	{
+		gint saved = errno;
+
+		if (saved == EINTR)
+			continue;
+		if ((saved == EWOULDBLOCK || saved == EAGAIN) && g_get_monotonic_time() < deadline)
+		{
+			g_usleep(LOCK_RETRY_MS * 1000);
+			continue;
+		}
+		close(fd);
+		if (saved == EWOULDBLOCK || saved == EAGAIN)
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT,
+			            "Another lattice is running with these accounts (%s); a window may be hidden in the "
+			            "tray. Quit it first (Ctrl+Q, or Quit in the icon's menu)", self->dir);
+		else
+			g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_FAILED, "Cannot lock %s: %s", path,
+			            g_strerror(saved));
+		return FALSE;
+	}
+	self->lock_fd = fd;
+	return TRUE;
+}
+
+/**
+ * lattice_instance_is_locked:
+ * @self: a #LatticeInstance
+ *
+ * Returns: whether this process holds the store (lattice_instance_lock())
+ */
+gboolean
+lattice_instance_is_locked(
+	LatticeInstance *self
+){
+	g_return_val_if_fail(LATTICE_IS_INSTANCE(self), FALSE);
+	return self->lock_fd >= 0;
+}
+
+/**
+ * lattice_instance_is_default_store:
+ * @self: a #LatticeInstance
+ *
+ * Whether the store is the user's default one: `~/.local/share/lattice`
+ * of the home directory in the password database, whatever `$HOME` and
+ * `$XDG_DATA_HOME` say.  Only that copy takes the application id on the
+ * session bus, where the desktop sends a click on a notification, so a
+ * click never lands in another profile's window.  Reads the password
+ * database and follows links: call it at start-up.
+ *
+ * Returns: %TRUE for the default store
+ */
+gboolean
+lattice_instance_is_default_store(
+	LatticeInstance *self
+){
+	g_autofree gchar *home_store = NULL;
+	g_autofree gchar *resolved = NULL;
+	struct passwd *pw;
+
+	g_return_val_if_fail(LATTICE_IS_INSTANCE(self), FALSE);
+	pw = getpwuid(getuid());
+	if (pw == NULL || pw->pw_dir == NULL || pw->pw_dir[0] != '/')
+		return FALSE;
+	home_store = g_build_filename(pw->pw_dir, ".local", "share", "lattice", NULL);
+	resolved = resolve_dir(home_store);
+	return g_strcmp0(resolved, self->dir) == 0;
 }

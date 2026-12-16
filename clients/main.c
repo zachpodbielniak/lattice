@@ -305,27 +305,28 @@ on_accounts_opened(
 /*
  * may_run:
  *
- * The terminal and the web frontend have no window to show, so with a
- * window already running on these accounts (it may be hidden in the tray)
- * they say so and end: two copies of one Matrix device would encrypt with
- * the same keys.  The window frontend claims the accounts itself
- * (LatticeInstance); the demo opens none.
+ * Every frontend but the window takes the store here, before anything of
+ * the accounts is opened (lattice_instance_lock(): two copies of one
+ * Matrix device would encrypt with the same keys).  The window takes it
+ * itself, after asking a running window to show (LatticeInstance on the
+ * session bus).  The demo opens no store.  @instance keeps the lock until
+ * main() ends, after the store was flushed.
  */
 static gboolean
 may_run(
-	LatticeApp     *app,
-	LatticeBackend *backend
+	LatticeApp       *app,
+	LatticeBackend   *backend,
+	LatticeInstance **instance
 ){
-	g_autoptr(LatticeInstance) instance = NULL;
-	const gchar *why;
+	g_autoptr(GError) error = NULL;
 
 	if (lattice_app_get_demo(app) || g_strcmp0(lattice_backend_get_name(backend), "gtk4") == 0)
 		return TRUE;
-	instance = lattice_instance_new(lattice_account_manager_get_data_dir(lattice_app_get_accounts(app)));
-	why = lattice_instance_result_describe(lattice_instance_check_session(instance));
-	if (why != NULL)
-		g_printerr("lattice: %s\n", why);
-	return why == NULL;
+	*instance = lattice_instance_new(lattice_account_manager_get_data_dir(lattice_app_get_accounts(app)));
+	if (lattice_instance_lock(*instance, 0, &error))
+		return TRUE;
+	g_printerr("lattice: %s\n", error->message);
+	return FALSE;
 }
 
 /*
@@ -457,6 +458,9 @@ main(
 ){
 	g_autoptr(GOptionContext) ctx = NULL;
 	g_autoptr(GError) error = NULL;
+	/* declared before the app, so its lock outlives everything the app
+	 * still writes as it goes (cleanups run in reverse order) */
+	g_autoptr(LatticeInstance) instance = NULL;
 	g_autoptr(LatticeConfig) config = NULL;
 	g_autoptr(LatticeApp) app = NULL;
 	g_autofree gchar *notice = NULL;
@@ -569,7 +573,7 @@ main(
 	}
 	if (notice != NULL)
 		g_printerr("lattice: %s\n", notice);
-	if (!may_run(app, backend))
+	if (!may_run(app, backend, &instance))
 		return EXIT_FAILURE;
 	status = lattice_backend_run(backend, app, argc, argv);
 	/* the frontend is gone: wait for the plugin storage writes still

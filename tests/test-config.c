@@ -181,6 +181,10 @@ test_secure_defaults(void)
 	g_assert_false(lattice_config_get_boolean(c, "calls.allow_unencrypted"));
 	g_assert_false(lattice_config_get_boolean(c, "calls.default_camera_on"));
 	g_assert_true(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "true"));
+	/* the tray puts an unread count (encrypted rooms too) on the session bus */
+	g_assert_false(lattice_config_get_boolean(c, "ui.tray"));
+	g_assert_true(lattice_config_needs_confirmation(c, "ui.tray", "true"));
+	g_assert_false(lattice_config_needs_confirmation(c, "ui.tray", "false"));
 	g_assert_false(lattice_config_needs_confirmation(c, "calls.allow_unencrypted", "false"));
 	/* the web frontend stays on loopback unless the user confirms otherwise */
 	{

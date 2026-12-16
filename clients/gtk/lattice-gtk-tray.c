@@ -315,9 +315,11 @@ lattice_gtk_tray_start(
 	 * The desktop answers a click on a notification by calling the
 	 * program at its application id.  A non-unique GApplication exports
 	 * the objects for that and never takes the name, so the click reached
-	 * nobody.  In line behind another profile's copy, which has it then.
+	 * nobody.  Only the user's default store takes it (worked out before
+	 * the main loop ran): another profile's copy would otherwise get the
+	 * clicks on this one's notifications, with room ids it does not know.
 	 */
-	if (!lattice_app_get_demo(self->app) && self->app_name_id == 0)
+	if (!lattice_app_get_demo(self->app) && self->default_store && self->app_name_id == 0)
 		self->app_name_id = g_bus_own_name_on_connection(bus, g_application_get_application_id(G_APPLICATION(self->adw_app)),
 		                                                 G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
 
@@ -342,6 +344,9 @@ lattice_gtk_tray_stop(
 	g_clear_handle_id(&self->app_name_id, g_bus_unown_name);
 }
 
+/* how long a start waits for a copy that is quitting to let go of the store */
+#define LATTICE_GTK_LOCK_WAIT_MS (5000)
+
 /* ── one window per account store ────────────────────────────────────── */
 
 static void
@@ -361,11 +366,14 @@ on_instance_show(
  * copy with, for the window that is shown instead: without it a compositor
  * may leave that window behind the others.  GTK takes it out of the
  * environment as it is loaded, before main(), so it is read from the
- * environment the process was started with.  Returns: (nullable)
+ * environment the process was started with (which may carry a stale token
+ * inherited from a terminal: the compositor refuses that one, harmlessly).
+ * Returns: (nullable)
  */
 static gchar *
-launcher_token(void)
-{
+launcher_token(
+	void
+){
 	static const gchar name[] = "XDG_ACTIVATION_TOKEN=";
 	g_autofree gchar *env = NULL;
 	gsize length = 0;
@@ -385,8 +393,12 @@ launcher_token(void)
  *
  * Before anything of the accounts is opened: whether this copy may run.
  * Otherwise the running window is shown and @status is what to exit with.
- * The demo opens no store, so any number of demos run at once.  The claim
- * lasts until the process ends: the store is still written after run().
+ * Then the store is locked (lattice_instance_lock(), waiting a little for
+ * a copy that is quitting): that, not the bus name, keeps two copies of
+ * one device apart, also against a terminal or web copy and without a
+ * session bus.  The demo opens no store, so any number of demos run at
+ * once.  The lock lasts until the backend goes, after main() has flushed
+ * the store; the bus name is given back when the window closes.
  */
 gboolean
 lattice_gtk_instance_claim(
@@ -394,6 +406,7 @@ lattice_gtk_instance_claim(
 	gint              *status
 ){
 	g_autoptr(GDBusConnection) bus = NULL;
+	g_autoptr(GError) error = NULL;
 	g_autofree gchar *token = launcher_token();
 	LatticeInstanceResult result;
 	const gchar *why;
@@ -408,7 +421,19 @@ lattice_gtk_instance_claim(
 	result = lattice_instance_claim(self->instance, bus, token);
 	why = lattice_instance_result_describe(result);
 	if (why == NULL)
-		return TRUE;
+	{
+		if (lattice_instance_lock(self->instance, LATTICE_GTK_LOCK_WAIT_MS, &error))
+		{
+			self->default_store = lattice_instance_is_default_store(self->instance);
+			return TRUE;
+		}
+		/* a terminal or web copy has it (or the window that had the name
+		 * is still writing its store after quitting) */
+		g_printerr("lattice: %s\n", error->message);
+		g_clear_object(&self->instance);
+		*status = 1;
+		return FALSE;
+	}
 	g_printerr("lattice: %s\n", why);
 	g_clear_object(&self->instance);
 	/* shown: what was asked for has happened */

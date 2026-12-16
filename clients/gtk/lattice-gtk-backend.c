@@ -3020,6 +3020,10 @@ on_close_request(
 	/* every pane's draft */
 	lattice_gtk_tiles_foreach(self, lattice_gtk_composer_unbind);
 	self->closing = TRUE;
+	/* a start from now on would ask a window that is going away to show:
+	 * give the name back, so it waits for the store's lock instead */
+	if (self->instance != NULL)
+		lattice_instance_release(self->instance);
 	g_application_quit(G_APPLICATION(self->adw_app));
 	return FALSE;
 }
@@ -3486,6 +3490,10 @@ gtk_backend_run(
 	lattice_gtk_video_init(self);
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
 	self->closing = TRUE;
+	/* no window to show any more: a start from now on gets the name and
+	 * waits for the store's lock instead of being told "shown" */
+	if (self->instance != NULL)
+		lattice_instance_release(self->instance);
 	lattice_gtk_tray_stop(self);
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
@@ -3542,6 +3550,8 @@ lattice_gtk_backend_finalize(
 	LatticeGtkBackend *self;
 
 	self = LATTICE_GTK_BACKEND(object);
+	/* the store's lock: held until here, after main() flushed the store */
+	g_clear_object(&self->instance);
 	g_clear_object(&self->structure_css);
 	g_clear_object(&self->zoom_css);
 	g_clear_object(&self->palette_css);

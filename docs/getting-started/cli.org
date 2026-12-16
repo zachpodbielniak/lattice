@@ -53,7 +53,7 @@ The early-exit options are handled in the order =--license=, =--version=, =--gen
 
 =0= on success (or whatever the frontend returns), =1= for an option error, an unreadable or malformed config file, or no usable frontend.
 
-When a lattice window runs on the same data directory already, =lattice= shows it and returns =0=; =--backend tui= and =--backend web= (and a running copy that does not answer) return =1= with the reason on stderr.
+Only one copy of lattice runs on a data directory at a time: every frontend takes an exclusive lock on =lattice.lock= in it (=lattice_instance_lock()=, released by the kernel when the process ends, even by a crash). When a lattice window runs there already, =lattice= (GTK) shows it and returns =0=. Any other copy already running there (a terminal or web frontend, or a window that does not answer) makes the start return =1= with the reason on stderr; a window that is just quitting is waited for, up to 5 seconds. =--demo= and =--query= take no lock.
 
 * Examples
 

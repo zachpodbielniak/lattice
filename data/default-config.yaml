@@ -115,7 +115,7 @@ ui:
   # one of: dashboard|first-room, default: dashboard
   start_page: dashboard
 
-  # Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked.
+  # Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked. Turning it on asks first: the unread total, encrypted rooms included, is then readable by the panel and any program on the session bus, whatever notifications.show_content says.
   # type: boolean, default: false
   tray: false
 
