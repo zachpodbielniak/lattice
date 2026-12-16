@@ -1848,6 +1848,33 @@ drafts_wait_stop(
 }
 
 /*
+ * lattice_gtk_composer_save_draft:
+ *
+ * Keeps what was typed as the room's draft and writes it on the I/O
+ * thread; the composer stays as it is (the window is being hidden).  A
+ * thread's composer keeps no draft (drafts are per room), and an edit in
+ * progress is none.
+ */
+void
+lattice_gtk_composer_save_draft(
+	LatticeGtkChat *chat
+){
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) error = NULL;
+	LatticeDraftStore *drafts;
+
+	if (!chat->composer_bound || chat->controller == NULL || chat->room_id == NULL || chat->thread_root != NULL)
+		return;
+	text = buffer_text(chat);
+	if (lattice_chat_controller_get_editing(chat->controller) != NULL)
+		g_clear_pointer(&text, g_free);
+	drafts = lattice_app_get_drafts(chat->backend->app);
+	if (!lattice_draft_store_set(drafts, chat->room_id, text, &error))
+		g_warning("draft: %s", error->message);
+	lattice_draft_store_save_in_background(drafts);
+}
+
+/*
  * lattice_gtk_composer_unbind:
  *
  * Keeps what was typed as the room's draft (saved now), and lets go of
@@ -1857,12 +1884,9 @@ void
 lattice_gtk_composer_unbind(
 	LatticeGtkChat *chat
 ){
-	g_autofree gchar *text = NULL;
-	g_autoptr(GError) error = NULL;
-	LatticeDraftStore *drafts;
-
 	if (!chat->composer_bound || chat->controller == NULL || chat->room_id == NULL)
 		return;
+	lattice_gtk_composer_save_draft(chat);
 	chat->composer_bound = FALSE;
 	drafts_wait_stop(chat);
 	if (chat->reply_notify_id != 0)
@@ -1872,23 +1896,6 @@ lattice_gtk_composer_unbind(
 	chat->reply_notify_id = 0;
 	chat->edit_notify_id = 0;
 
-	/* a thread composer keeps no draft (drafts are per room) */
-	if (chat->thread_root != NULL)
-	{
-		lattice_gtk_composer_set_text(chat, "");
-		if (!chat->widgets_gone)
-			completion_hide(chat);
-		return;
-	}
-	/* an edit in progress is not a draft */
-	text = buffer_text(chat);
-	if (lattice_chat_controller_get_editing(chat->controller) != NULL)
-		g_clear_pointer(&text, g_free);
-	drafts = lattice_app_get_drafts(chat->backend->app);
-	/* kept in memory now, written on the I/O thread */
-	if (!lattice_draft_store_set(drafts, chat->room_id, text, &error))
-		g_warning("draft: %s", error->message);
-	lattice_draft_store_save_in_background(drafts);
 	lattice_gtk_composer_set_text(chat, "");
 	if (!chat->widgets_gone)
 		completion_hide(chat);

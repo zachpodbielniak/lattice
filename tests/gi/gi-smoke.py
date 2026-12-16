@@ -364,3 +364,14 @@ assert got["mime"] == "image/gif" and got["bytes"].get_data()[:6] == b"GIF89a"
 picker.close()
 assert picker.get_closed()
 print("picker:", picker.get_title(), len(got["bytes"].get_data()), "bytes")
+
+# the tray icon and one window per account store: what comes back owned
+assert [Lattice.Tray.format_count(n) for n in (0, 7, 99, 100)] == ["", "7", "99", "99+"]
+pixel = Lattice.Tray.make_pixmap(bytes(range(16)), 2, 2, 8)
+assert pixel.get_type_string() == "(iiay)" and pixel.unpack()[:2] == (2, 2)
+instance = Lattice.Instance.new(os.path.join(os.environ.get("TMPDIR", "/tmp"), "gi-store"))
+name = instance.get_bus_name()
+assert name.startswith("org.lattice.Client.Copy.x") and len(name) == len("org.lattice.Client.Copy.x") + 32, name
+assert Lattice.Instance.result_describe(Lattice.InstanceResult.ALONE) is None
+print("tray:", Lattice.Tray.format_count(1234), "| instance:", name[:28] + "...",
+      Lattice.Instance.result_describe(Lattice.InstanceResult.SHOWN))

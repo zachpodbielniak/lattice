@@ -134,7 +134,7 @@ restore_other_windows(
  *
  * What waited for the lock to open: recovery keys made while locked (or
  * whose dialog the lock closed) are shown, and every pane at its bottom
- * marks its room read (nothing was marked behind the lock page).
+ * marks its room (or thread) read: nothing was marked behind the lock page.
  */
 static void
 after_unlock(
@@ -147,8 +147,7 @@ after_unlock(
 	self->lock_keys = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_secret_free);
 	for (i = 0; i < keys->len; i++)
 		lattice_gtk_recovery_key_show(self, g_steal_pointer(&g_ptr_array_index(keys, i)));
-	for (i = 0; self->panes != NULL && i < self->panes->len; i++)
-		lattice_gtk_chat_mark_seen(g_ptr_array_index(self->panes, i));
+	lattice_gtk_mark_all_seen(self);
 }
 
 /*
@@ -174,13 +173,16 @@ lattice_gtk_is_locked(
  * The application's actions (Preferences and its Ctrl+, , Security,
  * Shortcuts, About) off while locked and on again after: Preferences over
  * the lock page showed the account's settings and let the lock itself be
- * switched off.
+ * switched off.  Showing the window and quitting stay.
  */
 static void
 set_actions_enabled(
 	LatticeGtkBackend *self,
 	gboolean           enabled
 ){
+	/* these reveal nothing: the window comes up with its lock page, and a
+	 * locked lattice can be quit */
+	static const gchar *const always[] = { "quit", "show-window", "open-room", NULL };
 	g_auto(GStrv) names = NULL;
 	guint i;
 
@@ -191,7 +193,7 @@ set_actions_enabled(
 	{
 		GAction *action = g_action_map_lookup_action(G_ACTION_MAP(self->adw_app), names[i]);
 
-		if (action != NULL && G_IS_SIMPLE_ACTION(action))
+		if (action != NULL && G_IS_SIMPLE_ACTION(action) && !g_strv_contains(always, names[i]))
 			g_simple_action_set_enabled(G_SIMPLE_ACTION(action), enabled);
 	}
 }

@@ -693,6 +693,31 @@ lattice_gtk_audio_clear(
 	g_clear_pointer(&self->audio_sessions, g_hash_table_unref);
 }
 
+/*
+ * lattice_gtk_audio_pause_inline:
+ *
+ * The window is being hidden: what plays in its cards pauses; a file in a
+ * window of its own plays on.
+ */
+void
+lattice_gtk_audio_pause_inline(
+	LatticeGtkBackend *self
+){
+	GHashTableIter it;
+	gpointer value;
+
+	if (self->audio_sessions == NULL)
+		return;
+	g_hash_table_iter_init(&it, self->audio_sessions);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		AudioSession *s = value;
+
+		if (s->window == NULL && session_playing(s))
+			gtk_media_stream_pause(s->stream);
+	}
+}
+
 /* ── for make gui-smoke ──────────────────────────────────────────────── */
 
 /*

@@ -119,6 +119,13 @@ struct _LatticeGtkBackend
 	LatticeApp          *app;          /* borrowed for the duration of run() */
 	AdwApplication      *adw_app;
 	GtkWidget           *window;
+	/* the tray and the window's life (lattice-gtk-tray.c) */
+	LatticeInstance     *instance;     /* this store is ours until the process ends */
+	LatticeTray         *tray;         /* NULL without a session bus */
+	guint                app_name_id;  /* org.lattice.Client, for notification clicks */
+	gboolean             call_noted;   /* a notification about a call is out */
+	gboolean             quitting;     /* closing the window quits, whatever the option says */
+	gboolean             closing;      /* the window is going: do not touch it */
 	AdwToastOverlay     *toasts;
 	AdwOverlaySplitView *split;
 	/* keys and the minibuffer (lattice-gtk-keys.c) */
@@ -296,6 +303,7 @@ struct _LatticeGtkChat
 	gboolean                   attachments_sending; /* the attachments are on their way out */
 	GHashTable                *attachment_sizes;    /* path -> guint64*: sizes, found off the UI thread */
 	gboolean                   widgets_gone;    /* the window was destroyed */
+	GtkWidget                 *voice_button;    /* the microphone, or NULL (no GStreamer) */
 	GObject                   *alive;           /* held only by the chat: async callbacks keep a GWeakRef to it */
 	GtkWidget                 *placeholder;
 	GtkWidget                 *sticker_box;
@@ -422,6 +430,11 @@ lattice_gtk_profile_dialog(
 );
 
 gboolean
+lattice_gtk_window_in_use(
+	LatticeGtkBackend *self
+);
+
+gboolean
 lattice_gtk_window_shows_room(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
@@ -476,6 +489,11 @@ void
 lattice_gtk_scan_camera(
 	LatticeGtkBackend *self,
 	GObject           *target
+);
+
+void
+lattice_gtk_scan_close(
+	LatticeGtkBackend *self
 );
 
 /* lattice-gtk-security.c: a QR code as a paintable */
@@ -1023,6 +1041,11 @@ lattice_gtk_chat_mark_seen(
 );
 
 void
+lattice_gtk_mark_all_seen(
+	LatticeGtkBackend *self
+);
+
+void
 lattice_gtk_chat_open_room(
 	LatticeGtkChat *chat,
 	const gchar    *room_id
@@ -1244,6 +1267,11 @@ lattice_gtk_video_card(
 
 void
 lattice_gtk_video_clear(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_video_pause_inline(
 	LatticeGtkBackend *self
 );
 
@@ -1558,6 +1586,11 @@ lattice_gtk_audio_card(
 
 void
 lattice_gtk_audio_clear(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_audio_pause_inline(
 	LatticeGtkBackend *self
 );
 
@@ -1996,6 +2029,84 @@ lattice_gtk_room_info_show(
 gboolean
 lattice_gtk_room_info_showing(
 	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_player_pause_dialog(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_voice_stop_recording(
+	LatticeGtkChat *chat
+);
+
+void
+lattice_gtk_composer_save_draft(
+	LatticeGtkChat *chat
+);
+
+/* lattice-gtk-tray.c: the window shown, hidden in the tray, quit */
+gboolean
+lattice_gtk_window_is_shown(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_window_show(
+	LatticeGtkBackend *self,
+	const gchar       *token
+);
+
+void
+lattice_gtk_window_hide(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_quit(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_tray_close_hides(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_tray_call_rings(
+	LatticeGtkBackend *self,
+	gboolean           rings
+);
+
+void
+lattice_gtk_tray_start(
+	LatticeGtkBackend *self
+);
+
+void
+lattice_gtk_tray_stop(
+	LatticeGtkBackend *self
+);
+
+gboolean
+lattice_gtk_instance_claim(
+	LatticeGtkBackend *self,
+	gint              *status
+);
+
+void
+lattice_gtk_tray_follow_row(
+	LatticeGtkBackend *self,
+	GtkWidget         *row,
+	const gchar       *key,
+	const gchar       *subtitle
+);
+
+/* lattice-gtk-tray-icon.c */
+GVariant *
+lattice_gtk_tray_icon_new(
+	const gchar *count
 );
 
 #endif /* LATTICE_GTK_PRIVATE_H */

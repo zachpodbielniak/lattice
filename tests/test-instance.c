@@ -470,6 +470,8 @@ main(
 	g_autofree gchar *daemon = NULL;
 	gint status;
 
+	/* with a bus GIO would load GVfs, which asks it for a daemon */
+	g_setenv("GIO_USE_VFS", "local", TRUE);
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/instance/name", test_name);
 	g_test_add_func("/instance/no-bus", test_no_bus);

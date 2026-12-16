@@ -1581,6 +1581,7 @@ hide_incoming(
 	{
 		g_signal_handlers_disconnect_by_data(self->incoming_call, self);
 		g_clear_object(&self->incoming_call);
+		lattice_gtk_tray_call_rings(self, FALSE);
 	}
 	if (self->incoming != NULL)
 		gtk_revealer_set_reveal_child(GTK_REVEALER(self->incoming), FALSE);
@@ -1678,6 +1679,7 @@ on_incoming_call(
 	                         lattice_call_get_ring_intent(call) == LATTICE_CALL_INTENT_VIDEO
 	                         ? "camera-video-symbolic" : "call-start-symbolic");
 	gtk_revealer_set_reveal_child(GTK_REVEALER(self->incoming), TRUE);
+	lattice_gtk_tray_call_rings(self, TRUE);
 }
 
 /*

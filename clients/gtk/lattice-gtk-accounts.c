@@ -261,6 +261,16 @@ lattice_gtk_prompt_init(
 
 /* ── following the active account ────────────────────────────────────── */
 
+/* Whether the user is at the window right now: it is open (not hidden in
+ * the tray), has the focus, and no lock page covers it. */
+gboolean
+lattice_gtk_window_in_use(
+	LatticeGtkBackend *self
+){
+	return self->window != NULL && !self->closing && gtk_widget_get_visible(self->window) &&
+	       gtk_window_is_active(GTK_WINDOW(self->window)) && !lattice_gtk_is_locked(self);
+}
+
 /* Whether the user is looking at @room_id right now. */
 gboolean
 lattice_gtk_window_shows_room(
@@ -269,8 +279,7 @@ lattice_gtk_window_shows_room(
 ){
 	/* any pane showing it (lattice-gtk-tiles.c); behind the lock page
 	 * nothing is shown (not marked read, and its notifications appear) */
-	return self->window != NULL && gtk_window_is_active(GTK_WINDOW(self->window)) && room_id != NULL &&
-	       !lattice_gtk_is_locked(self) && lattice_gtk_tiles_find(self, room_id) != NULL;
+	return room_id != NULL && lattice_gtk_window_in_use(self) && lattice_gtk_tiles_find(self, room_id) != NULL;
 }
 
 static void
@@ -417,9 +426,10 @@ on_action_open_room(
 
 	(void)action;
 	self = user_data;
-	if (self->window != NULL)
-		gtk_window_present(GTK_WINDOW(self->window));
-	lattice_gtk_sidebar_select_room(self, g_variant_get_string(param, NULL));
+	lattice_gtk_window_show(self, NULL);
+	/* locked: the lock page is all there is to show */
+	if (!lattice_gtk_is_locked(self))
+		lattice_gtk_sidebar_select_room(self, g_variant_get_string(param, NULL));
 }
 
 /*
