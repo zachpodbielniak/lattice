@@ -20,6 +20,8 @@
 | =lattice-version.h= | =src/core/= | =LATTICE_CHECK_VERSION()=, =lattice_get_version()=, =lattice_get_git_sha()=; includes the generated =lattice-version-generated.h= |
 | =lattice-error.h= | =src/core/= | =LATTICE_ERROR=, =LatticeError=, =lattice_error_quark()=, =LATTICE_TYPE_ERROR= |
 | =lattice-app.h= | =src/core/= | =LatticeApp=, =LatticeSyncState= |
+| =lattice-instance.h= | =src/core/= | =LatticeInstance=: one running window per account store; a second start shows it |
+| =lattice-tray.h= | =src/tray/= | =LatticeTray=: the icon in the desktop's tray, its unread count and menu (StatusNotifierItem) |
 | =lattice-file.h= | =src/util/= | =lattice_file_write_atomic()=, =lattice_file_sha256()=, =lattice_path_expand()=, =lattice_path_resolve_inside()= |
 | =lattice-io.h= | =src/util/= | the ordered I/O thread: =lattice_io_run_in_thread()=, =lattice_io_flush()=, =lattice_file_write_async()=, =lattice_file_wipe_dir_async()= |
 | =lattice-video.h= | =src/media/= | video links: =lattice_video_link_find()=, =lattice_video_resolve_async()= (yt-dlp), =LatticeVideoInfo=, =LatticeVideoFormat= (qualities), =lattice_video_fetch_thumbnail_async()=, =LatticeVideoStream= (a stream read in bounded ranges, for a streaming thread; =lattice_video_stream_load_index()=, =_find_fragment()=, =_get_init()=: a fragmented MP4's segment index, for seeking) and =lattice_video_uri_wants_chunks()=; see [[file:../media/video.org][videos]] |
@@ -209,6 +211,47 @@ Final =GObject=. Properties: =config= (=LatticeConfig=, construct-only), =theme=
 =LatticeSyncState= (=SIGNED_OUT=, =OFFLINE=, =CONNECTING=, =SYNCING=, =ONLINE=; append-only) and =lattice_sync_state_get_label(state)= ("Offline", "Online", …) for status lines.
 
 Signals: =plugin-send-message= (=plugin_id=, =room_id=, =text=), emitted for plugin messages, which the app then sends from the account that has the room (=lattice_account_send_text()=); =plugin-notification= (=plugin_id=, =title=, =body=); =plugin-show= (=plugin_id=, =title=, =text=: a plugin's answer to read, not emitted behind a closed app lock). All are re-emitted from the plugin manager after the plugin's call returned. =rooms-changed= (no arguments): =lattice_app_get_rooms()= returns a different list now (demo, sign-in or out, another active account).
+
+* lattice-instance.h — LatticeInstance
+
+One window per account store. Two copies of lattice on one data directory are two copies of one Matrix device: both load the same Olm and Megolm sessions at start and write them back, so they would encrypt different messages with the same key and index (which the other side refuses as a replay), and a room key sent to the device would reach only one of them. Every frontend therefore locks the store while it runs, and a window also claims it on the session bus so that a second start can show it.
+
+| Function | Meaning |
+|----------+---------|
+| =lattice_instance_new(data_dir)= | for the store in =data_dir= (=lattice_account_manager_get_data_dir()=); links are followed, the directory need not exist yet |
+| =lattice_instance_claim(self, bus, activation_token)= | claims the store, or shows the window that has it; =LatticeInstanceResult= |
+| =lattice_instance_lock(self, wait_ms, error)= | takes the store: an exclusive =flock(2)= on =lattice.lock= in its directory (made =0700=, the file =0600=, never through a link), held until the object goes or the process ends; =LATTICE_ERROR_CONFLICT= when another copy holds it (after waiting up to =wait_ms= for one that is quitting). Every frontend takes it before opening the accounts; it needs no bus and never goes stale |
+| =lattice_instance_is_locked(self)= | whether this process holds the store |
+| =lattice_instance_is_default_store(self)= | whether the store is =~/.local/share/lattice= of the password database's home: only that copy takes the application id (notification clicks) |
+| =lattice_instance_check(self, bus)= / =_check_session(self)= | whether a window has the store on the bus; claims and shows nothing (the second over a connection of its own) |
+| =lattice_instance_result_describe(result)= | one line for the terminal, or =NULL= for =ALONE= |
+| =lattice_instance_release(self)= | gives the store back (also when the object goes) |
+| =lattice_instance_get_bus_name(self)=, =_set_timeout(self, ms)= | the name on the bus; how long a running copy may take to answer (15 s; tests shorten it) |
+
+=LatticeInstanceResult= (append-only): =ALONE= (go on), =SHOWN= (another window has the store and is on screen now: leave), =RUNNING= (=check= only: a window has the store: leave, and say so), =SILENT= (one has it and does not answer: leave, and say so; it may still be writing). The signal =::show(activation_token)= is emitted in the copy that holds the store; the token (nullable) lets the compositor give the window the focus. Showing never opens the app lock.
+
+The name is =org.lattice.Client.Copy.x= and the first 32 hex digits of the SHA-256 of the directory, so profiles never meet and no path is spelled out on the bus (a peer that guesses the path can hash it). The bus gives a name to one program only, so two starts at the same moment cannot both win. Without a session bus, or with a program that is no lattice on the name, lattice starts as it would alone. =claim=, =check= and =lock= block, for at most the timeout (or =wait_ms=): they run before the main loop does, never on it. When every try to claim meets an owner that left as it was asked (starts racing a quitting copy), =claim= answers =SILENT=, not =ALONE=. Tests: =tests/test-instance.c= on a private =GTestDBus= bus.
+
+* lattice-tray.h — LatticeTray
+
+The KDE StatusNotifierItem interface and its menu (=com.canonical.dbusmenu=) over GIO, so there is no toolkit and no GTK3 indicator library in it. What it looks like to the user is in [[file:../frontends/gtk.org][gtk.org]] ("Tray icon").
+
+| Function | Meaning |
+|----------+---------|
+| =lattice_tray_new(app, bus)= | follows =ui.tray=, the desktop's tray, every account's unread messages (or the demo's) and the app lock |
+| =lattice_tray_get_available(self)= / =_get_shown(self)= | the desktop has a tray with something that draws icons; ours is in it now |
+| =lattice_tray_get_close_hides(self)= | what closing the window does: =TRUE= to hide it (=ui.close_to_tray= and =shown=), =FALSE= to quit |
+| =lattice_tray_get_count_label(self)= / =_get_tooltip(self)= | "" / "3" / "99+" to draw into the icon; "3 unread messages"; both empty while locked |
+| =lattice_tray_set_window_state(self, visible, active)= | what the frontend's window does now |
+| =lattice_tray_set_icon(self, pixmaps)= | the icon, =a(iiay)=, in up to 16 sizes; =FALSE= for a malformed one |
+| =lattice_tray_make_pixmap(data, length, width, height, stride)= | one size from cairo's =ARGB32= pixels; =NULL= when the sizes do not fit |
+| =lattice_tray_get_option_notice(self, key)= | why =ui.tray= or =ui.close_to_tray= does nothing now, for the preferences; nullable |
+| =lattice_tray_format_count(unread)= | the count's text |
+| =lattice_tray_set_grace(self, ms)= | how long a hidden window waits for a lost tray (5 s; tests shorten it) |
+
+Properties =available=, =shown=, =count-label=, =tooltip= (read-only, notified). Signals: =::show-window(activation_token)=, =::hide-window= (only while the icon is shown), =::quit=.
+
+The icon registers with =org.kde.StatusNotifierWatcher= as =org.kde.StatusNotifierItem-PID-N=, again whenever that name gets a new owner, and again after 2, 10, 30 and then every 60 seconds when the watcher refuses or does not answer. It is =shown= only once the watcher took it *and* says that a host draws icons. When the icon is lost while the window is hidden, =::show-window= follows after the grace period, unless the icon is back by then. GNOME switches its extensions off behind the lock screen, and the AppIndicator extension's tray with them, so before showing anything =LatticeTray= asks =org.gnome.ScreenSaver= (else =org.freedesktop.ScreenSaver=) whether the screen is locked and, if so, waits for the unlock and one more grace period. Tests: =tests/test-tray.c=, a fake watcher, host and screen locker on a private =GTestDBus= bus.
 
 * lattice-config-schema.h — the option schema
 
@@ -665,7 +708,7 @@ Final =GObject= implementing =GListModel= (item type =LATTICE_TYPE_ROOM_LIST_ITE
 | =_update_room(data)= / =_remove_room(room_id)= | add or update in place; remove |
 | =_lookup(room_id)= | transfer none, nullable, shown or not |
 | =_set_filter(filter)= / =_set_space(space_id)= / =_set_filter_text(text)= and their getters | combined |
-| =_get_n_rooms()= / =_get_total_unread()= | filters ignored |
+| =_get_n_rooms()= / =_get_total_unread()= | filters ignored; the total is also the read-only property =total-unread=, notified when it changes |
 | =_set_group_order(ids)= / =_get_group_order()= | the order of the groups (normalized; transfer none) |
 | =_list_groups()= | transfer full: =GListModel= of =LatticeRoomGroup= (=id=, =name=, =kind=), invitations excluded |
 | =_get_group_id(room_id)= / =_get_section(position, &start, &end)= | a room's group; a row's group and its range as shown; =::groups-changed= |

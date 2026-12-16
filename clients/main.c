@@ -303,6 +303,33 @@ on_accounts_opened(
 }
 
 /*
+ * may_run:
+ *
+ * Every frontend but the window takes the store here, before anything of
+ * the accounts is opened (lattice_instance_lock(): two copies of one
+ * Matrix device would encrypt with the same keys).  The window takes it
+ * itself, after asking a running window to show (LatticeInstance on the
+ * session bus).  The demo opens no store.  @instance keeps the lock until
+ * main() ends, after the store was flushed.
+ */
+static gboolean
+may_run(
+	LatticeApp       *app,
+	LatticeBackend   *backend,
+	LatticeInstance **instance
+){
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_app_get_demo(app) || g_strcmp0(lattice_backend_get_name(backend), "gtk4") == 0)
+		return TRUE;
+	*instance = lattice_instance_new(lattice_account_manager_get_data_dir(lattice_app_get_accounts(app)));
+	if (lattice_instance_lock(*instance, 0, &error))
+		return TRUE;
+	g_printerr("lattice: %s\n", error->message);
+	return FALSE;
+}
+
+/*
  * run_query:
  *
  * `--query`: liblattice opens the accounts read-only (or the demo) and
@@ -431,6 +458,9 @@ main(
 ){
 	g_autoptr(GOptionContext) ctx = NULL;
 	g_autoptr(GError) error = NULL;
+	/* declared before the app, so its lock outlives everything the app
+	 * still writes as it goes (cleanups run in reverse order) */
+	g_autoptr(LatticeInstance) instance = NULL;
 	g_autoptr(LatticeConfig) config = NULL;
 	g_autoptr(LatticeApp) app = NULL;
 	g_autofree gchar *notice = NULL;
@@ -543,6 +573,8 @@ main(
 	}
 	if (notice != NULL)
 		g_printerr("lattice: %s\n", notice);
+	if (!may_run(app, backend, &instance))
+		return EXIT_FAILURE;
 	status = lattice_backend_run(backend, app, argc, argv);
 	/* the frontend is gone: wait for the plugin storage writes still
 	 * queued, so nothing a plugin stored is lost at exit */

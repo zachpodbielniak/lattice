@@ -2763,6 +2763,35 @@ lattice_gtk_video_clear(
 }
 
 /*
+ * lattice_gtk_video_pause_inline:
+ *
+ * The window is being hidden: a video playing in the timeline pauses; one
+ * in a window of its own plays on.
+ */
+void
+lattice_gtk_video_pause_inline(
+	LatticeGtkBackend *self
+){
+#ifdef LATTICE_HAVE_GST
+	GHashTableIter it;
+	gpointer value;
+
+	if (self->video_sessions == NULL)
+		return;
+	g_hash_table_iter_init(&it, self->video_sessions);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		VideoSession *s = value;
+
+		if (s->where == WHERE_INLINE && s->playback != NULL && s->playback->playing)
+			playback_set_playing(s->playback, FALSE);
+	}
+#else
+	(void)self;
+#endif
+}
+
+/*
  * lattice_gtk_video_play_first:
  *
  * For make gui-smoke: plays the first video card's video inline.

@@ -33,6 +33,8 @@ The =gtk4= backend (=clients/gtk/=). Presentation only: every value comes from =
 | =lattice-gtk-moderation.c= | room previews before joining and knocking, report dialogs, the Moderation page of room settings (server access, joining from spaces, upgrade, report), tombstone banners, ignoring and the ignored-users group |
 | =lattice-gtk-poll.c= | the poll card (answer buttons with the library's labels and bars, the summary, "End poll"), the location card ("Open map", "Copy geo: link"), the live-location bar above the transcript, the "New poll" and "Share location" dialogs and their composer buttons |
 | =lattice-gtk-game.c= | the GAME row's card (chess board, Battleship seas, card table), the pop-out window, the promotion and resignation dialogs, "New game" |
+| =lattice-gtk-tray.c= | the window shown, hidden in the tray and quit, the tray's signals, one window per account store, the notice on the two tray options in the preferences |
+| =lattice-gtk-tray-icon.c= | the tray icon's pictures (cairo): a hexagon of the logo on a dark tile, with the count in a red badge |
 | =lattice-gtk-notifications.c= | the account's notification rules (switches and keywords) on the Notifications page, and a room's notification level in its settings |
 
 * Layout
@@ -230,7 +232,7 @@ The conversation reports the three events =LatticeFollow= asks for and scrolls w
 - Send hands the text to =lattice_chat_controller_send_text()=: on =TRUE= the composer clears and any feedback (a command's output, "Org is on in this room", "Formatting is off in this room") is a toast; on =FALSE= the text stays and the error is a toast (unknown command, a plugin veto, too long, nothing to send).
 - Typing: every edit calls =lattice_app_set_typing()= (=TRUE= while there is text, =FALSE= when emptied or sent); the library debounces and honours =security.send_typing=.
 - A message that failed to send shows the library's reason (=LatticeTimelineItem:send-error=) with Retry (=lattice_chat_controller_retry()=) and Discard (=lattice_chat_controller_discard()=).
-- Drafts: the text is kept per room in =lattice_app_get_drafts()= and saved when another room opens and when the window closes (an edit in progress is not a draft).
+- Drafts: the text is kept per room in =lattice_app_get_drafts()= and saved when another room opens and when the window closes or is hidden (an edit in progress is not a draft).
 
 ** Polls and locations (=LatticePoll=, =LatticeLocation=, =lattice-gtk-poll.c=)
 
@@ -286,6 +288,18 @@ With an account signed in and no room open, the main pane shows the dashboard in
 - =ui.font= and =ui.monospace_font= are applied through the structure provider (=lattice_theme_get_font_css()=: no rule for an empty option; the code font's size applies too). Preferences shows each as a font row, like clawtilla's appearance page: the family as the subtitle ("The desktop's font" when empty), a size in points (0: the desktop's size), "Choose…" (a =GtkFontDialog= choosing a family; only monospaced families for the code font) and a reset button. The value stays Pango's "Family Size". The code font also reaches the messages: the markup names it as a Pango description (it used to be passed as a family, so "JetBrains Mono 10" named no family and fell back), and changing it renders every open room again.
 - Zoom (=lattice-gtk-zoom.c=): Ctrl+= (also Ctrl+Shift+= and the keypad's +) zooms in by 10 %, Ctrl+- out, Ctrl+0 back to 100 %; =ui.zoom= (50 to 300) keeps it and a toast says where it is. It scales the whole window: =GtkSettings:gtk-xft-dpi= is the desktop's own resolution times the zoom (so every label, the room list and headers included, follows, and the desktop's text scaling still counts), a CSS provider sets =-gtk-icon-size= for images (16 px at 100 %), and avatars and the transcript's gutter are sized through =lattice_gtk_zoom_px()= (the room list and the transcript are redrawn on a change). =make gui-smoke= zooms in twice and checks 120 %, the text resolution and the avatar size.
 
+** The tray icon, closing and quitting (=LatticeTray=, =LatticeInstance=, =lattice-gtk-tray.c=)
+
+Two options, both off by default: =ui.tray= puts an icon in the desktop's tray, and =ui.close_to_tray= makes closing the window hide it there while lattice keeps running. Both apply at once.
+
+- *The icon* is a StatusNotifierItem (the library's =LatticeTray=; the desktop needs a tray: KDE has one, GNOME with the AppIndicator extension). It shows how many messages are unread in all rooms of every signed-in account (=1= to =99=, then =99+=), and its tooltip says the number; it never carries a message, a room or a person, and no count while the app lock is closed. Its menu has *Show lattice*, *Hide lattice* (while the window is shown) and *Quit lattice*. On a desktop without a tray everything works as before, and the two rows in the preferences say that there is no icon.
+- *Closing* hides the window only while the icon is really shown (=lattice_tray_get_close_hides()=); otherwise it quits. Should the icon go while the window is hidden, the window comes back by itself: five seconds later, or once the screen is unlocked (GNOME turns extensions off behind its lock screen). A tray that restarts within that time just gets the icon again.
+- *Quitting* is Ctrl+Q, =M-x quit= and the menu's Quit, also while the lock page is up. It ends lattice with its pop-out windows (a video, a game); before, a pop-out left open kept a lattice without its window running. A recovery key that is not confirmed as saved still holds the window: it is shown then.
+- *Hidden is not read*: messages that arrive stay unread and notify, for the room that was open too, and your presence goes idle. Every draft is saved. The microphone and the camera close (what was recorded waits in the preview), and what plays in the window pauses; a pop-out plays on. A call you are in goes on, and a notification says so; a call that comes in is a notification that says neither who nor where. A thread, like a room, is marked read only while the window has the focus; coming back marks what is on screen.
+- *Showing it again*: the menu, a click on the icon (in trays that send one), a notification, or starting lattice once more. The app lock stays closed until it is opened.
+- *One window per account store*: lattice started again with the same data directory shows the window that runs already, hidden or not, and ends (=LatticeInstance=). Two copies on one store would encrypt with the same keys and each would miss room keys the other received. Showing the running window goes over the session bus; the guarantee is the data directory's lock (=lattice_instance_lock()=), which every frontend takes, so a window does not start beside a terminal or web copy either (exit 1 with the reason), with or without a session bus. Closing gives the bus name back at once, so a start while the window quits waits for its lock (up to 5 s) instead of being told it was shown. The demo opens no store, and other data directories (another =HOME= or =XDG_DATA_HOME=) are separate.
+- *Notification clicks* reach the program through its D-Bus name, =org.lattice.Client=, which lattice now owns. Only the copy on the user's default store takes it (=lattice_instance_is_default_store()=: =~/.local/share/lattice= of the home directory in the password database), so a click never lands in another profile's window; another profile's notifications are not clickable.
+
 * AI (=lattice-gtk-ai.c=)
 
 The AI features ([[file:../ai/index.org][docs/ai]]) are the library's; GTK draws them:
@@ -312,7 +326,7 @@ The AI features ([[file:../ai/index.org][docs/ai]]) are the library's; GTK draws
 | Escape | close completion, else leave reply or edit mode |
 | Tab, Up, Down | in completion: accept, move |
 | Ctrl+, | preferences |
-| Ctrl+Q | quit |
+| Ctrl+Q | quit (also with =ui.close_to_tray= on) |
 
 The main menu's "Keyboard Shortcuts" lists them.
 

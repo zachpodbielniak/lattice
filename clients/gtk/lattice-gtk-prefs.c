@@ -1613,6 +1613,8 @@ option_row(
 		adw_switch_row_set_active(ADW_SWITCH_ROW(row), lattice_config_get_boolean(config, opt->key));
 		adw_action_row_set_subtitle(ADW_ACTION_ROW(row), subtitle);
 		g_signal_connect(row, "notify::active", G_CALLBACK(on_bool_changed), prefs);
+		if (g_strcmp0(opt->key, "ui.tray") == 0 || g_strcmp0(opt->key, "ui.close_to_tray") == 0)
+			lattice_gtk_tray_follow_row(prefs->self, row, opt->key, subtitle);
 		break;
 	case LATTICE_CONFIG_TYPE_INT:
 		row = adw_spin_row_new_with_range((gdouble)opt->min, (gdouble)opt->max, 1.0);

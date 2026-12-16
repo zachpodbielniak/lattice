@@ -777,6 +777,23 @@ lattice_gtk_media_play(
 		p->external_when_loaded = TRUE;
 }
 
+/*
+ * lattice_gtk_player_pause_dialog:
+ *
+ * The window is being hidden: the player open over it pauses (a pop-out
+ * window plays on).
+ */
+void
+lattice_gtk_player_pause_dialog(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+	Player *p = dialog != NULL ? g_object_get_data(G_OBJECT(dialog), "lattice-player") : NULL;
+
+	if (p != NULL && !p->popped && gtk_video_get_media_stream(GTK_VIDEO(p->video)) != NULL)
+		gtk_media_stream_pause(gtk_video_get_media_stream(GTK_VIDEO(p->video)));
+}
+
 /* ── for make gui-smoke ──────────────────────────────────────────────── */
 
 /**

@@ -105,6 +105,9 @@ Out of scope: an attacker with code execution as the user (they can read the key
 | Malicious theme file | 256 KiB cap, UTF-8, no NUL, colours parsed only, never executed | done |
 | Theme from a stranger that hides warnings or fetches files | JSON themes hold colours only; importing CSS with more than colours asks first, and CSS with =@import= or =url()= is refused; of such a file put in the theme folder by hand only the colours are used ([[file:../themes/index.org][themes]]) | done |
 | Shell injection via config values | values are data; only =~= expansion; no shell | done |
+| Other programs of the session read the tray icon | the bus carries the unread total over all accounts and nothing else: no message text, room or sender; while the app lock is closed no count either | done (=test-tray=, =/tray/accounts=, =/tray/app-lock=) |
+| Other programs of the session call the tray icon or the running copy | all they can do is show or hide the window and quit; showing never opens the app lock; hiding is refused without an icon to bring the window back; ids, tokens and lists from the bus are checked and bounded | done (=/tray/menu=, =/tray/hostile-watcher=, =test-instance=) |
+| Two copies of lattice on one store reuse a message key | every frontend holds an exclusive flock on =<data dir>/lattice.lock= for the life of the process (no bus needed; the kernel drops it on a crash); a second GTK start asks the running window to show on the session bus first | done (=test-instance=: =/instance/lock=, =/instance/lock-link=) |
 | Memory corruption exploits | hardened build flags; ASan/UBSan in the release gate | done |
 | Tests touching real config, keyring, display or network | =env -i= sandbox, private XDG, no display | done |
 | GUI automation acting in the developer's session | headless mutter, private socket, runtime dir and bus; nothing exported | done |

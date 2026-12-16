@@ -1581,6 +1581,7 @@ hide_incoming(
 	{
 		g_signal_handlers_disconnect_by_data(self->incoming_call, self);
 		g_clear_object(&self->incoming_call);
+		lattice_gtk_tray_call_rings(self, FALSE);
 	}
 	if (self->incoming != NULL)
 		gtk_revealer_set_reveal_child(GTK_REVEALER(self->incoming), FALSE);
@@ -1678,6 +1679,7 @@ on_incoming_call(
 	                         lattice_call_get_ring_intent(call) == LATTICE_CALL_INTENT_VIDEO
 	                         ? "camera-video-symbolic" : "call-start-symbolic");
 	gtk_revealer_set_reveal_child(GTK_REVEALER(self->incoming), TRUE);
+	lattice_gtk_tray_call_rings(self, TRUE);
 }
 
 /*
@@ -1757,7 +1759,7 @@ call_view_free(
 		return;
 	view_bind(view, NULL);
 	/* a device list that fills later finds no view */
-	if (view->devices_box != NULL)
+	if (view->devices_box != NULL && !chat->widgets_gone)
 		g_object_set_data(G_OBJECT(view->devices_box), "lattice-gtk-call-view", NULL);
 	g_ptr_array_unref(view->tiles);
 	g_free(view);
@@ -1782,8 +1784,9 @@ lattice_gtk_call_stop(
 		if (active != NULL)
 			lattice_call_hang_up(active);
 	}
-	hide_incoming(self);
+	/* the window is destroyed by now, and this card with it */
 	self->incoming = NULL;
+	hide_incoming(self);
 	if (self->active_call != NULL)
 	{
 		g_signal_handlers_disconnect_by_func(self->active_call, on_active_joined, self);

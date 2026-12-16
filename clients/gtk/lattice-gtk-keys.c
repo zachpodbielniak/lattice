@@ -1434,7 +1434,7 @@ register_gtk_commands(
 	lattice_commands_register(c, "zoom-in", "Zoom in", cmd_action, "app.zoom-in", NULL);
 	lattice_commands_register(c, "zoom-out", "Zoom out", cmd_action, "app.zoom-out", NULL);
 	lattice_commands_register(c, "zoom-reset", "Zoom to 100 %", cmd_action, "app.zoom-reset", NULL);
-	lattice_commands_register(c, "quit", "Close lattice", cmd_action, "window.close", NULL);
+	lattice_commands_register(c, "quit", "Close lattice", cmd_action, "app.quit", NULL);
 	lattice_commands_register(c, "keyboard-quit", "Cancel: keys, a reply, an edit", cmd_keyboard_quit, NULL, NULL);
 	lattice_commands_register(c, "edit-in-editor", "Write the message in $EDITOR (composer.editor)",
 	                          cmd_edit_in_editor, NULL, NULL);

@@ -14,7 +14,8 @@
 5. Create the =LatticeApp= and register the frontends compiled into the binary: =gtk4= first, then =tui=.
 6. Handle =--list-themes= and =--list-backends= (they need the app and the registry), then exit.
 7. Select a frontend with =lattice_app_select_backend()=. A fallback prints =lattice: default backend "gtk4" is unavailable (...); using "tui"=; an error prints the reason and exits 1.
-8. Run the frontend; its return value is the exit status.
+8. Take the data directory's lock (=lattice_instance_lock()=): when another lattice runs on the same data directory (a window, perhaps hidden in the tray, a terminal or a web server), say so and exit 1. The GTK frontend first asks a running window on the session bus to show itself and exits 0 when it did (1 when that copy does not answer within 15 seconds), then takes the lock, waiting up to 5 seconds for a window that is quitting. The demo takes no lock ([[file:../frontends/gtk.org][GTK frontend]], "The tray icon, closing and quitting").
+9. Run the frontend; its return value is the exit status.
 
 * Which frontend runs
 
@@ -53,7 +54,7 @@ lists the built-in themes and any user themes in =~/.config/lattice/themes/=, ma
 
 - A split view: a sidebar with a room search field and an empty "No rooms yet" page, and a welcome page with the active theme and version.
 - "Sign in" opens the sign-in dialog (homeserver, then password, SSO or OIDC); see [[file:../accounts/index.org][accounts]]. Later starts restore the signed-in accounts from the secret store.
-- The primary menu has Preferences (=Ctrl+,=) and About. =Ctrl+Q= closes the window.
+- The primary menu has Preferences (=Ctrl+,=) and About. =Ctrl+Q= quits.
 - Preferences: Appearance (colour theme; message column width, compact layout, avatars, read receipts) and Privacy (send read receipts, send typing notifications, notifications, show message text). Every change is validated and saved through liblattice; a failure (for example a conflict) is shown as a toast.
 
 ** Terminal frontend

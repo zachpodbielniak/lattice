@@ -369,9 +369,10 @@ on_items_changed(
  * lattice_gtk_chat_mark_seen:
  *
  * The read marker follows what the user actually sees: the bottom of this
- * room (or thread), in the window, while the app lock is open.  Nothing
- * is marked read behind the lock page; unlocking calls this again for
- * every pane (lattice-gtk-lock.c).
+ * room (or thread), in a window that has the focus, while the app lock is
+ * open.  Nothing is marked read behind the lock page, in a window that is
+ * hidden in the tray or while another one is in use; unlocking and coming
+ * back call lattice_gtk_mark_all_seen().
  */
 void
 lattice_gtk_chat_mark_seen(
@@ -382,10 +383,25 @@ lattice_gtk_chat_mark_seen(
 		return;
 	if (lattice_follow_get_pill_visible(chat->follow))
 		return;
-	if (chat->thread_root != NULL)
+	/* a thread is no pane of its own: the window must be in use for it too */
+	if (chat->thread_root != NULL && lattice_gtk_window_in_use(chat->backend))
 		lattice_app_mark_thread_read(chat->backend->app, chat->room_id, chat->thread_root);
-	else if (lattice_gtk_window_shows_room(chat->backend, chat->room_id))
+	else if (chat->thread_root == NULL && lattice_gtk_window_shows_room(chat->backend, chat->room_id))
 		lattice_app_mark_read(chat->backend->app, chat->room_id);
+}
+
+/*
+ * lattice_gtk_mark_all_seen:
+ *
+ * The user is back (the lock opened, the window has the focus again):
+ * what every pane and the open thread show at their bottom is seen now.
+ */
+void
+lattice_gtk_mark_all_seen(
+	LatticeGtkBackend *self
+){
+	lattice_gtk_tiles_foreach(self, lattice_gtk_chat_mark_seen);
+	lattice_gtk_chat_mark_seen(lattice_gtk_threads_get_chat(self));
 }
 
 /*

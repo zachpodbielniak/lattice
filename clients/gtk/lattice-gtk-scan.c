@@ -474,6 +474,7 @@ lattice_gtk_scan_camera(
 	cam->backend = self;
 	cam->target = g_object_ref(target);
 	cam->dialog = adw_dialog_new();
+	g_object_set_data(G_OBJECT(cam->dialog), "lattice-camera", cam);
 	adw_dialog_set_title(cam->dialog, "Scan their QR code");
 	adw_dialog_set_content_width(cam->dialog, 680);
 	g_object_add_weak_pointer(G_OBJECT(cam->dialog), (gpointer *)&cam->dialog);
@@ -499,4 +500,20 @@ lattice_gtk_scan_camera(
 	(void)target;
 	lattice_gtk_toast(self, "This build has no camera support (GStreamer); scan from an image file instead");
 #endif
+}
+
+/*
+ * lattice_gtk_scan_close:
+ *
+ * The window is being hidden: a running camera stops and its dialog goes
+ * (the scan can be started again).
+ */
+void
+lattice_gtk_scan_close(
+	LatticeGtkBackend *self
+){
+	AdwDialog *dialog = adw_application_window_get_visible_dialog(ADW_APPLICATION_WINDOW(self->window));
+
+	if (dialog != NULL && g_object_get_data(G_OBJECT(dialog), "lattice-camera") != NULL)
+		adw_dialog_force_close(dialog);
 }

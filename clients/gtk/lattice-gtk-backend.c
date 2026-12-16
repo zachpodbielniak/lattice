@@ -2994,7 +2994,15 @@ on_collapsed(
 		                       adw_overlay_split_view_get_collapsed(ADW_OVERLAY_SPLIT_VIEW(object)));
 }
 
-/* Saves the open room's draft before the window goes. */
+/*
+ * on_close_request:
+ *
+ * The window is closed: hidden while its tray icon is there to bring it
+ * back (ui.close_to_tray), else the end of lattice, which saves every
+ * pane's draft first.  The pop-out windows (a video, a game) end too: the
+ * accounts, the notifications and everything behind those windows hang on
+ * this one.
+ */
 static gboolean
 on_close_request(
 	GtkWindow *window,
@@ -3004,8 +3012,19 @@ on_close_request(
 
 	(void)window;
 	self = LATTICE_GTK_BACKEND(user_data);
+	if (!self->quitting && lattice_gtk_tray_close_hides(self))
+	{
+		lattice_gtk_window_hide(self);
+		return TRUE;
+	}
 	/* every pane's draft */
 	lattice_gtk_tiles_foreach(self, lattice_gtk_composer_unbind);
+	self->closing = TRUE;
+	/* a start from now on would ask a window that is going away to show:
+	 * give the name back, so it waits for the store's lock instead */
+	if (self->instance != NULL)
+		lattice_instance_release(self->instance);
+	g_application_quit(G_APPLICATION(self->adw_app));
 	return FALSE;
 }
 
@@ -3077,7 +3096,13 @@ screenshot_room_info(
 	return G_SOURCE_REMOVE;
 }
 
-/* The window gained or lost focus: presence follows (lattice_app_set_user_active()). */
+/*
+ * on_window_active:
+ *
+ * The window gained or lost focus: presence follows
+ * (lattice_app_set_user_active()), and what came in while nobody looked,
+ * or while the window was hidden, is seen now.
+ */
 static void
 on_window_active(
 	GObject    *window,
@@ -3085,10 +3110,14 @@ on_window_active(
 	gpointer    user_data
 ){
 	LatticeGtkBackend *self = user_data;
+	gboolean active = gtk_window_is_active(GTK_WINDOW(window)) && gtk_widget_get_visible(GTK_WIDGET(window));
 
 	(void)pspec;
-	if (self->app != NULL)
-		lattice_app_set_user_active(self->app, gtk_window_is_active(GTK_WINDOW(window)));
+	if (self->app == NULL)
+		return;
+	lattice_app_set_user_active(self->app, active);
+	if (active)
+		lattice_gtk_mark_all_seen(self);
 }
 
 static void
@@ -3110,13 +3139,12 @@ on_activate(
 		{ "security", on_action_security, NULL, NULL, NULL, { 0 } },
 	};
 	static const gchar *prefs_accels[] = { "<Control>comma", NULL };
-	static const gchar *quit_accels[] = { "<Control>q", NULL };
 
 	(void)application;
 	self = LATTICE_GTK_BACKEND(user_data);
 	if (self->window != NULL)
 	{
-		gtk_window_present(GTK_WINDOW(self->window));
+		lattice_gtk_window_show(self, NULL);
 		return;
 	}
 #ifdef LATTICE_HAVE_LIBSPELLING
@@ -3127,7 +3155,6 @@ on_activate(
 	install_css(self);
 	g_action_map_add_action_entries(G_ACTION_MAP(self->adw_app), actions, G_N_ELEMENTS(actions), self);
 	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "app.preferences", prefs_accels);
-	gtk_application_set_accels_for_action(GTK_APPLICATION(self->adw_app), "window.close", quit_accels);
 	/* Ctrl+= / Ctrl+- / Ctrl+0 (lattice-gtk-zoom.c) */
 	lattice_gtk_zoom_init(self);
 	apply_window_buttons(self);
@@ -3265,6 +3292,8 @@ on_activate(
 		self->rooms_user_time = 0;
 	}
 	gtk_window_present(GTK_WINDOW(self->window));
+	/* Ctrl+Q, the tray icon (ui.tray) and what its menu does */
+	lattice_gtk_tray_start(self);
 	if (lattice_app_get_demo(self->app) && self->chat->room_id != NULL)
 		lattice_gtk_composer_focus(self->chat);
 	else if (self->chat->room_id == NULL)
@@ -3445,6 +3474,13 @@ gtk_backend_run(
 	self->app = app;
 	/* gui-smoke only with the screenshot path, i.e. under lattice-headless.sh */
 	self->smoke = g_strcmp0(g_getenv("LATTICE_GUI_SMOKE"), "1") == 0 && g_getenv("LATTICE_SCREENSHOT") != NULL;
+	/* a window on these accounts already: it is shown, and this one ends */
+	if (!lattice_gtk_instance_claim(self, &status))
+		return status;
+	/*
+	 * Not unique: GApplication knows one copy per session, and lattice runs
+	 * one per account store (other profiles, any number of demos).
+	 */
 	self->adw_app = adw_application_new(LATTICE_GTK_APP_ID, G_APPLICATION_NON_UNIQUE);
 	g_signal_connect(self->adw_app, "activate", G_CALLBACK(on_activate), self);
 	/* plugins load once the frontend is up; their commands reach the
@@ -3453,6 +3489,12 @@ gtk_backend_run(
 	lattice_app_preload(app);
 	lattice_gtk_video_init(self);
 	status = g_application_run(G_APPLICATION(self->adw_app), argc, argv);
+	self->closing = TRUE;
+	/* no window to show any more: a start from now on gets the name and
+	 * waits for the store's lock instead of being told "shown" */
+	if (self->instance != NULL)
+		lattice_instance_release(self->instance);
+	lattice_gtk_tray_stop(self);
 	lattice_gtk_call_stop(self);
 	lattice_gtk_accounts_stop(self);
 	if (self->security != NULL)
@@ -3508,6 +3550,8 @@ lattice_gtk_backend_finalize(
 	LatticeGtkBackend *self;
 
 	self = LATTICE_GTK_BACKEND(object);
+	/* the store's lock: held until here, after main() flushed the store */
+	g_clear_object(&self->instance);
 	g_clear_object(&self->structure_css);
 	g_clear_object(&self->zoom_css);
 	g_clear_object(&self->palette_css);
