@@ -23,6 +23,7 @@
 #include "call/lattice-call-private.h"
 #include "widget/lattice-widget-private.h"
 #include "model/lattice-timeline-item-private.h"
+#include "theme/lattice-theme-private.h"
 
 #include <string.h>
 
@@ -757,6 +758,325 @@ lattice_app_set_theme(
 	/* written on the I/O thread; a failure there is logged */
 	lattice_config_save_in_background(self->config);
 	return TRUE;
+}
+
+/*
+ * Importing or removing a theme, in steps: an import reads the chosen
+ * file on a worker thread; the change to the theme folder runs on the I/O
+ * thread; the folder is read again on a worker thread, not left to the
+ * folder watch, which may take seconds to see a folder that is new; and
+ * the new list and ui.theme are set on the main loop, so the caller finds
+ * the theme listed and chosen (or gone).
+ */
+typedef struct
+{
+	GFile                   *file;     /* to import, or NULL for a removal */
+	LatticeThemeImportFlags  flags;
+	gchar                   *text;     /* the file's, read once */
+	gsize                    len;
+	gchar                   *user_dir;
+	gchar                   *nick;     /* the theme made, or to remove */
+	guint                    gen;      /* theme_gen of our own rescan */
+} ThemeChange;
+
+static void
+theme_change_free(
+	gpointer data
+){
+	ThemeChange *change = data;
+
+	g_clear_object(&change->file);
+	g_free(change->text);
+	g_free(change->user_dir);
+	g_free(change->nick);
+	g_free(change);
+}
+
+static void theme_change_list(LatticeApp *self, GTask *task);
+
+/* the folder was read again: the list, then ui.theme */
+static void
+on_theme_change_listed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GListModel) themes = g_task_propagate_pointer(G_TASK(result), NULL);
+	g_autoptr(GError) error = NULL;
+	LatticeApp *self = LATTICE_APP(source);
+	ThemeChange *change = g_task_get_task_data(task);
+
+	if (self->themes == NULL || themes == NULL)
+	{
+		g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_CANCELLED, "lattice is closing");
+		return;
+	}
+	/* another rescan began after ours and may have seen more: once again */
+	if (change->gen != self->theme_gen)
+	{
+		theme_change_list(self, task);
+		return;
+	}
+	if (change->file == NULL)
+	{
+		g_autofree gchar *nick = lattice_config_get_string(self->config, "ui.theme");
+
+		/* away from the theme before it goes, also when a theme that
+		 * comes with lattice has the same nick */
+		if (g_strcmp0(nick, change->nick) == 0 && !lattice_app_set_theme(self, "system", &error))
+			g_warning("Cannot switch to the system theme: %s", error->message);
+		take_themes(self, themes);
+		g_task_return_boolean(task, TRUE);
+		return;
+	}
+	take_themes(self, themes);
+	if (!lattice_app_set_theme(self, change->nick, &error))
+		g_task_return_error(task, g_steal_pointer(&error));
+	else
+		g_task_return_pointer(task, g_strdup(change->nick), g_free);
+}
+
+static void
+theme_change_list(
+	LatticeApp *self,
+	GTask      *task
+){
+	g_autoptr(GTask) list = g_task_new(self, NULL, on_theme_change_listed, g_object_ref(task));
+	ThemeChange *change = g_task_get_task_data(task);
+
+	/* a rescan that is under way read the folder before the change */
+	change->gen = ++self->theme_gen;
+	g_task_set_task_data(list, g_strdup(self->theme_dir), g_free);
+	g_task_run_in_thread(list, rescan_thread);
+}
+
+static void
+on_theme_change_stored(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+		g_task_return_error(task, g_steal_pointer(&error));
+	else
+		theme_change_list(LATTICE_APP(source), task);
+}
+
+static void
+theme_change_store_thread(
+	GTask        *work,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	ThemeChange *change = data;
+	GError *error = NULL;
+
+	(void)source;
+	(void)cancellable;
+	if (change->file == NULL)
+		lattice_theme_remove_internal(change->nick, change->user_dir, &error);
+	else
+	{
+		g_autofree gchar *base = g_file_get_basename(change->file);
+		g_autofree gchar *name = g_filename_display_name(base != NULL ? base : "");
+
+		change->nick = lattice_theme_import_internal(name, change->text, change->len, change->user_dir,
+		                                             change->flags, &error);
+	}
+	if (error != NULL)
+		g_task_return_error(work, error);
+	else
+		g_task_return_boolean(work, TRUE);
+}
+
+static void
+theme_change_store(
+	LatticeApp *self,
+	GTask      *task
+){
+	g_autoptr(GTask) work = g_task_new(self, NULL, on_theme_change_stored, g_object_ref(task));
+
+	/* @task owns the data and outlives the work */
+	g_task_set_task_data(work, g_task_get_task_data(task), NULL);
+	lattice_io_run_in_thread(work, theme_change_store_thread);
+}
+
+static void
+on_theme_read(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GTask) task = user_data;
+	g_autoptr(GError) error = NULL;
+
+	if (!g_task_propagate_boolean(G_TASK(result), &error))
+		g_task_return_error(task, g_steal_pointer(&error));
+	else
+		theme_change_store(LATTICE_APP(source), task);
+}
+
+static void
+theme_read_thread(
+	GTask        *work,
+	gpointer      source,
+	gpointer      data,
+	GCancellable *cancellable
+){
+	ThemeChange *change = data;
+	GError *error = NULL;
+
+	(void)source;
+	change->text = lattice_theme_read_internal(change->file, &change->len, cancellable, &error);
+	if (change->text == NULL)
+		g_task_return_error(work, error);
+	else
+		g_task_return_boolean(work, TRUE);
+}
+
+/**
+ * lattice_app_import_theme_async:
+ * @self: a #LatticeApp
+ * @file: the `.json` or `.css` file the user chose
+ * @flags: what the user has agreed to so far
+ * @cancellable: (nullable): a #GCancellable; honoured until the file is
+ *   read, after that the import completes
+ * @callback: (scope async) (closure user_data): called when done
+ * @user_data: data for @callback
+ *
+ * Checks a theme file, copies it to the user's theme folder and switches
+ * to it.  When @callback runs the theme is in lattice_app_list_themes()
+ * and active.  The file is named after the theme's own name; a theme with
+ * the name of one that comes with lattice is kept beside that one.
+ *
+ * Nothing is stored when this fails.  The error's message is for the
+ * user, and its code says what to do:
+ *
+ * - %LATTICE_ERROR_NEEDS_CONFIRMATION: the CSS holds more than colours.
+ *   Ask, then call again with %LATTICE_THEME_IMPORT_ALLOW_STYLES added.
+ * - %LATTICE_ERROR_CONFLICT: the user has a theme of this name.  Ask,
+ *   then call again with %LATTICE_THEME_IMPORT_REPLACE added.
+ * - %LATTICE_ERROR_THEME: not a theme, or one that loads other files.
+ * - %LATTICE_ERROR_IO: the file could not be read or stored.
+ */
+void
+lattice_app_import_theme_async(
+	LatticeApp              *self,
+	GFile                   *file,
+	LatticeThemeImportFlags  flags,
+	GCancellable            *cancellable,
+	GAsyncReadyCallback      callback,
+	gpointer                 user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(GTask) work = NULL;
+	ThemeChange *change;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(G_IS_FILE(file));
+
+	change = g_new0(ThemeChange, 1);
+	change->file = g_object_ref(file);
+	change->flags = flags;
+	change->user_dir = self->theme_dir != NULL ? g_strdup(self->theme_dir) : lattice_theme_get_user_dir();
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_import_theme_async);
+	/* once the theme is stored, that is what the caller hears */
+	g_task_set_check_cancellable(task, FALSE);
+	g_task_set_task_data(task, change, theme_change_free);
+	work = g_task_new(self, cancellable, on_theme_read, g_object_ref(task));
+	g_task_set_task_data(work, change, NULL);
+	g_task_run_in_thread(work, theme_read_thread);
+}
+
+/**
+ * lattice_app_import_theme_finish:
+ * @self: a #LatticeApp
+ * @result: the #GAsyncResult passed to the callback
+ * @error: return location for a #GError
+ *
+ * Returns: (transfer full) (nullable): the nick of the imported theme, or
+ *   %NULL on error
+ */
+gchar *
+lattice_app_import_theme_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), NULL);
+	return g_task_propagate_pointer(G_TASK(result), error);
+}
+
+/**
+ * lattice_app_remove_theme_async:
+ * @self: a #LatticeApp
+ * @nick: the nick of a user theme (lattice_theme_is_user_theme())
+ * @cancellable: (nullable): a #GCancellable; honoured only before the
+ *   removal starts
+ * @callback: (scope async) (closure user_data): called when done
+ * @user_data: data for @callback
+ *
+ * Deletes a theme from the user's theme folder.  If it was the active
+ * one, lattice switches to the system theme.  Fails with
+ * %LATTICE_ERROR_DENIED for a theme that comes with lattice and with
+ * %LATTICE_ERROR_NOT_FOUND when there is no such theme.
+ */
+void
+lattice_app_remove_theme_async(
+	LatticeApp          *self,
+	const gchar         *nick,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+){
+	g_autoptr(GTask) task = NULL;
+	g_autoptr(LatticeTheme) theme = NULL;
+	ThemeChange *change;
+
+	g_return_if_fail(LATTICE_IS_APP(self));
+	g_return_if_fail(nick != NULL);
+
+	task = g_task_new(self, cancellable, callback, user_data);
+	g_task_set_source_tag(task, lattice_app_remove_theme_async);
+	if (g_task_return_error_if_cancelled(task))
+		return;
+	g_task_set_check_cancellable(task, FALSE);
+	theme = find_theme(self, nick);
+	if (theme != NULL && !lattice_theme_is_user_theme(theme))
+	{
+		g_task_return_new_error(task, LATTICE_ERROR, LATTICE_ERROR_DENIED,
+		                        "\"%s\" comes with lattice and cannot be removed", lattice_theme_get_label(theme));
+		return;
+	}
+	change = g_new0(ThemeChange, 1);
+	change->nick = g_strdup(nick);
+	change->user_dir = self->theme_dir != NULL ? g_strdup(self->theme_dir) : lattice_theme_get_user_dir();
+	g_task_set_task_data(task, change, theme_change_free);
+	theme_change_store(self, task);
+}
+
+/**
+ * lattice_app_remove_theme_finish:
+ * @self: a #LatticeApp
+ * @result: the #GAsyncResult passed to the callback
+ * @error: return location for a #GError
+ *
+ * Returns: %TRUE when the theme was removed
+ */
+gboolean
+lattice_app_remove_theme_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+){
+	g_return_val_if_fail(g_task_is_valid(result, self), FALSE);
+	return g_task_propagate_boolean(G_TASK(result), error);
 }
 
 static void

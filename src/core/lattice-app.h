@@ -18,6 +18,7 @@
 #include "model/lattice-chat-controller.h"
 #include "model/lattice-draft-store.h"
 #include "call/lattice-call.h"
+#include "theme/lattice-theme.h"
 
 G_BEGIN_DECLS
 
@@ -85,6 +86,39 @@ lattice_app_set_theme(
 	LatticeApp   *self,
 	const gchar  *nick,
 	GError      **error
+);
+
+void
+lattice_app_import_theme_async(
+	LatticeApp              *self,
+	GFile                   *file,
+	LatticeThemeImportFlags  flags,
+	GCancellable            *cancellable,
+	GAsyncReadyCallback      callback,
+	gpointer                 user_data
+);
+
+gchar *
+lattice_app_import_theme_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
+);
+
+void
+lattice_app_remove_theme_async(
+	LatticeApp          *self,
+	const gchar         *nick,
+	GCancellable        *cancellable,
+	GAsyncReadyCallback  callback,
+	gpointer             user_data
+);
+
+gboolean
+lattice_app_remove_theme_finish(
+	LatticeApp    *self,
+	GAsyncResult  *result,
+	GError       **error
 );
 
 void

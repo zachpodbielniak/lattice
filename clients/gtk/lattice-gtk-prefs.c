@@ -18,7 +18,8 @@
  *                  and an entry row that adds one
  *
  * `ui.theme` stays a combo of the known themes (lattice_app_set_theme()),
- * each with a swatch of its colours.
+ * each with a swatch of its colours; the row below it imports a theme
+ * file and removes one of the user's own.
  * Every change goes through lattice_config_set_*() and is saved at once
  * (lattice_config_save()); when lattice_config_needs_confirmation() says
  * the change loosens a security default, an alert asks first and the row
@@ -38,6 +39,10 @@ typedef struct
 	gboolean           quiet;
 	GPtrArray         *dynamic;   /* the rows whose choices come from the model (ai.*.model, *.effort) */
 	GCancellable      *cancellable;
+	AdwDialog         *dialog;    /* the preferences dialog; owns this */
+	AdwComboRow       *theme_row; /* the theme picker */
+	GListStore        *themes;    /* LatticeTheme: what the picker shows (the row's model) */
+	GtkWidget         *theme_remove; /* "Remove", for a theme of the user's own */
 } Prefs;
 
 /* A page per top-level section: its title and icon. */
@@ -621,7 +626,9 @@ on_theme_mark(
 	                             ? 1.0 : 0.0);
 }
 
-/* One theme: its swatch and its label, and in the open list the mark. */
+/* One theme: its swatch and its label, and in the open list whether it is
+ * the user's own (it may be called like one that comes with lattice) and
+ * the mark. */
 static void
 on_theme_setup(
 	GtkSignalListItemFactory *factory,
@@ -647,9 +654,14 @@ on_theme_setup(
 	if (g_object_get_data(G_OBJECT(factory), "lattice-list") != NULL)
 	{
 		GtkWidget *mark = gtk_image_new_from_icon_name("object-select-symbolic");
+		GtkWidget *own = gtk_label_new("Yours");
 
 		gtk_widget_set_hexpand(label, TRUE);
+		gtk_widget_add_css_class(own, "dim-label");
+		gtk_widget_add_css_class(own, "caption");
+		gtk_box_append(GTK_BOX(box), own);
 		gtk_box_append(GTK_BOX(box), mark);
+		g_object_set_data(G_OBJECT(item), "lattice-own", own);
 		g_object_set_data(G_OBJECT(item), "lattice-mark", mark);
 	}
 	gtk_list_item_set_child(item, box);
@@ -672,6 +684,7 @@ on_theme_bind(
 	{
 		g_signal_connect_object(user_data, "notify::selected", G_CALLBACK(on_theme_mark), item, G_CONNECT_DEFAULT);
 		on_theme_mark(user_data, NULL, item);
+		gtk_widget_set_visible(g_object_get_data(G_OBJECT(item), "lattice-own"), lattice_theme_is_user_theme(theme));
 	}
 }
 
@@ -702,6 +715,58 @@ theme_factory(
 	return factory;
 }
 
+/*
+ * theme_sync:
+ *
+ * The picker's list and choice, and whether "Remove" applies, from the
+ * app: a theme may come, go or be chosen here, by a key, or through the
+ * theme folder.  The list is only touched when it differs, so choosing a
+ * theme never disturbs the open list.
+ */
+static void
+theme_sync(
+	Prefs *prefs
+){
+	g_autoptr(GListModel) themes = lattice_app_list_themes(prefs->self->app);
+	g_autoptr(GPtrArray) items = g_ptr_array_new_with_free_func(g_object_unref);
+	LatticeTheme *active = lattice_app_get_theme(prefs->self->app);
+	gboolean was_quiet = prefs->quiet;
+	gboolean same;
+	guint chosen = GTK_INVALID_LIST_POSITION;
+	guint n = g_list_model_get_n_items(themes);
+	guint i;
+
+	same = n == g_list_model_get_n_items(G_LIST_MODEL(prefs->themes));
+	for (i = 0; i < n; i++)
+	{
+		LatticeTheme *t = g_list_model_get_item(themes, i);
+		g_autoptr(LatticeTheme) shown = g_list_model_get_item(G_LIST_MODEL(prefs->themes), i);
+
+		g_ptr_array_add(items, t);
+		same = same && t == shown;
+		if (g_strcmp0(lattice_theme_get_nick(t), lattice_theme_get_nick(active)) == 0)
+			chosen = i;
+	}
+	prefs->quiet = TRUE;
+	if (!same)
+		g_list_store_splice(prefs->themes, 0, g_list_model_get_n_items(G_LIST_MODEL(prefs->themes)), items->pdata, n);
+	adw_combo_row_set_selected(prefs->theme_row, chosen);
+	prefs->quiet = was_quiet;
+	if (prefs->theme_remove != NULL)
+		gtk_widget_set_visible(prefs->theme_remove, lattice_theme_is_user_theme(active));
+}
+
+static void
+on_app_theme(
+	LatticeApp *app,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(void)app;
+	(void)pspec;
+	theme_sync(g_object_get_data(G_OBJECT(user_data), "lattice-prefs"));
+}
+
 /* The theme picker: the library's theme list, each with a swatch of its
  * colours and its LatticeTheme:label. */
 static GtkWidget *
@@ -709,32 +774,285 @@ theme_row(
 	Prefs *prefs
 ){
 	AdwComboRow *row;
-	g_autoptr(GListModel) themes = NULL;
+	g_autoptr(GListStore) themes = g_list_store_new(LATTICE_TYPE_THEME);
 	g_autoptr(GtkListItemFactory) shown = NULL;
 	g_autoptr(GtkListItemFactory) listed = NULL;
-	LatticeTheme *active;
-	guint i;
 
-	themes = lattice_app_list_themes(prefs->self->app);
-	active = lattice_app_get_theme(prefs->self->app);
 	row = ADW_COMBO_ROW(adw_combo_row_new());
 	adw_combo_row_set_expression(row, gtk_property_expression_new(LATTICE_TYPE_THEME, NULL, "label"));
-	adw_combo_row_set_model(row, themes);
+	adw_combo_row_set_model(row, G_LIST_MODEL(themes));
 	shown = theme_factory(row, FALSE);
 	listed = theme_factory(row, TRUE);
 	adw_combo_row_set_factory(row, shown);
 	adw_combo_row_set_list_factory(row, listed);
-	for (i = 0; i < g_list_model_get_n_items(themes); i++)
-	{
-		g_autoptr(LatticeTheme) t = g_list_model_get_item(themes, i);
-
-		if (g_strcmp0(lattice_theme_get_nick(t), lattice_theme_get_nick(active)) == 0)
-			adw_combo_row_set_selected(row, i);
-	}
+	prefs->theme_row = row;
+	prefs->themes = themes;
+	theme_sync(prefs);
 	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Colour theme");
 	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Also colours the terminal frontend");
 	g_signal_connect(row, "notify::selected", G_CALLBACK(on_theme_selected), prefs);
+	g_object_set_data(G_OBJECT(row), "lattice-prefs", prefs);
+	g_signal_connect_object(prefs->self->app, "notify::theme", G_CALLBACK(on_app_theme), row, G_CONNECT_DEFAULT);
 	return GTK_WIDGET(row);
+}
+
+/* ── the user's own themes: import and remove ────────────────────────── */
+
+/*
+ * What is checked, what needs a question and what each refusal says is the
+ * library's (lattice_app_import_theme_async()); here are the dialogs.
+ * Everything answers later, so each step holds the preferences dialog,
+ * which owns @prefs, and shows its questions over the window should the
+ * dialog have been closed meanwhile.
+ */
+typedef struct
+{
+	Prefs                   *prefs;
+	AdwDialog               *dialog; /* a reference: keeps @prefs */
+	GFile                   *file;   /* to import */
+	LatticeThemeImportFlags  flags;  /* what the user agreed to */
+	LatticeThemeImportFlags  asking; /* what the open question is about */
+	gchar                   *nick;   /* to remove */
+} ThemeJob;
+
+static ThemeJob *
+theme_job_new(
+	Prefs *prefs
+){
+	ThemeJob *job = g_new0(ThemeJob, 1);
+
+	job->prefs = prefs;
+	job->dialog = g_object_ref(prefs->dialog);
+	return job;
+}
+
+static void
+theme_job_free(
+	ThemeJob *job
+){
+	g_clear_object(&job->file);
+	g_free(job->nick);
+	g_object_unref(job->dialog);
+	g_free(job);
+}
+
+static GtkWidget *
+theme_job_parent(
+	ThemeJob *job
+){
+	return gtk_widget_get_mapped(GTK_WIDGET(job->dialog)) ? GTK_WIDGET(job->dialog) : job->prefs->self->window;
+}
+
+/* An import or a removal that did not work: why.  Ends @job. */
+static void
+theme_job_fail(
+	ThemeJob    *job,
+	const gchar *heading,
+	const gchar *why
+){
+	AdwDialog *alert;
+
+	if (!lattice_gtk_is_locked(job->prefs->self))
+	{
+		alert = adw_alert_dialog_new(heading, why);
+		adw_alert_dialog_add_response(ADW_ALERT_DIALOG(alert), "close", "Close");
+		adw_dialog_present(alert, theme_job_parent(job));
+	}
+	theme_job_free(job);
+}
+
+/* A question whose answer changes something for good: Cancel is the
+ * default, and closing it is Cancel. */
+static void
+theme_job_ask(
+	ThemeJob            *job,
+	const gchar         *heading,
+	const gchar         *body,
+	const gchar         *accept,
+	GAsyncReadyCallback  callback
+){
+	AdwDialog *alert;
+
+	if (lattice_gtk_is_locked(job->prefs->self))
+	{
+		theme_job_free(job);
+		return;
+	}
+	alert = adw_alert_dialog_new(heading, body);
+	adw_alert_dialog_add_responses(ADW_ALERT_DIALOG(alert), "cancel", "Cancel", "accept", accept, NULL);
+	adw_alert_dialog_set_response_appearance(ADW_ALERT_DIALOG(alert), "accept", ADW_RESPONSE_DESTRUCTIVE);
+	adw_alert_dialog_set_default_response(ADW_ALERT_DIALOG(alert), "cancel");
+	adw_alert_dialog_set_close_response(ADW_ALERT_DIALOG(alert), "cancel");
+	adw_alert_dialog_choose(ADW_ALERT_DIALOG(alert), theme_job_parent(job), NULL, callback, job);
+}
+
+static gboolean
+theme_job_accepted(
+	GObject      *source,
+	GAsyncResult *result
+){
+	return g_strcmp0(adw_alert_dialog_choose_finish(ADW_ALERT_DIALOG(source), result), "accept") == 0;
+}
+
+static void theme_import(ThemeJob *job);
+
+static void
+on_theme_import_answer(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+
+	if (!theme_job_accepted(source, result))
+	{
+		theme_job_free(job);
+		return;
+	}
+	job->flags |= job->asking;
+	theme_import(job);
+}
+
+static void
+on_theme_imported(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *nick = lattice_app_import_theme_finish(LATTICE_APP(source), result, &error);
+
+	/* imported and active: the picker followed notify::theme */
+	if (nick != NULL)
+		theme_job_free(job);
+	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_NEEDS_CONFIRMATION))
+	{
+		job->asking = LATTICE_THEME_IMPORT_ALLOW_STYLES;
+		theme_job_ask(job, "Import a theme that is more than colours?", error->message, "Import Anyway",
+		              on_theme_import_answer);
+	}
+	else if (g_error_matches(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT))
+	{
+		job->asking = LATTICE_THEME_IMPORT_REPLACE;
+		theme_job_ask(job, "Replace your theme?", error->message, "Replace", on_theme_import_answer);
+	}
+	else
+		theme_job_fail(job, "Theme not imported", error->message);
+}
+
+static void
+theme_import(
+	ThemeJob *job
+){
+	lattice_app_import_theme_async(job->prefs->self->app, job->file, job->flags, NULL, on_theme_imported, job);
+}
+
+static void
+on_theme_chosen(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+	g_autoptr(GError) error = NULL;
+
+	job->file = gtk_file_dialog_open_finish(GTK_FILE_DIALOG(source), result, &error);
+	if (job->file != NULL)
+		theme_import(job);
+	else if (g_error_matches(error, GTK_DIALOG_ERROR, GTK_DIALOG_ERROR_FAILED))
+		theme_job_fail(job, "No file could be chosen", error->message);
+	else
+		theme_job_free(job);
+}
+
+static void
+on_theme_import(
+	GtkButton *button,
+	gpointer   user_data
+){
+	g_autoptr(GtkFileDialog) chooser = gtk_file_dialog_new();
+	g_autoptr(GListStore) filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+	g_autoptr(GtkFileFilter) filter = gtk_file_filter_new();
+
+	gtk_file_filter_set_name(filter, "Themes (.json, .css)");
+	gtk_file_filter_add_suffix(filter, "json");
+	gtk_file_filter_add_suffix(filter, "css");
+	g_list_store_append(filters, filter);
+	gtk_file_dialog_set_title(chooser, "Import theme");
+	gtk_file_dialog_set_accept_label(chooser, "Import");
+	gtk_file_dialog_set_filters(chooser, G_LIST_MODEL(filters));
+	gtk_file_dialog_open(chooser, GTK_WINDOW(gtk_widget_get_root(GTK_WIDGET(button))), NULL, on_theme_chosen,
+	                     theme_job_new(user_data));
+}
+
+static void
+on_theme_removed(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	g_autoptr(GError) error = NULL;
+
+	if (lattice_app_remove_theme_finish(LATTICE_APP(source), result, &error))
+		theme_job_free(user_data);
+	else
+		theme_job_fail(user_data, "Theme not removed", error->message);
+}
+
+static void
+on_theme_remove_answer(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	ThemeJob *job = user_data;
+
+	if (theme_job_accepted(source, result))
+		lattice_app_remove_theme_async(job->prefs->self->app, job->nick, NULL, on_theme_removed, job);
+	else
+		theme_job_free(job);
+}
+
+static void
+on_theme_remove(
+	GtkButton *button,
+	gpointer   user_data
+){
+	Prefs *prefs = user_data;
+	LatticeTheme *active = lattice_app_get_theme(prefs->self->app);
+	ThemeJob *job = theme_job_new(prefs);
+	g_autofree gchar *body = NULL;
+
+	(void)button;
+	job->nick = g_strdup(lattice_theme_get_nick(active));
+	body = g_strdup_printf("\"%s\" is deleted from your theme folder, and lattice goes back to the System theme.",
+	                       lattice_theme_get_label(active));
+	theme_job_ask(job, "Remove this theme?", body, "Remove", on_theme_remove_answer);
+}
+
+/* The row under the picker: "Import theme…", and "Remove" while one of
+ * the user's own themes is active. */
+static GtkWidget *
+theme_files_row(
+	Prefs *prefs
+){
+	GtkWidget *row = adw_action_row_new();
+	GtkWidget *import = gtk_button_new_with_label("Import theme\xe2\x80\xa6");
+	GtkWidget *remove = gtk_button_new_with_label("Remove");
+
+	adw_preferences_row_set_title(ADW_PREFERENCES_ROW(row), "Your own themes");
+	adw_action_row_set_subtitle(ADW_ACTION_ROW(row), "Import a .json or .css theme file");
+	gtk_widget_set_valign(import, GTK_ALIGN_CENTER);
+	g_signal_connect(import, "clicked", G_CALLBACK(on_theme_import), prefs);
+	gtk_widget_set_valign(remove, GTK_ALIGN_CENTER);
+	gtk_widget_set_tooltip_text(remove, "Remove the theme in use");
+	g_signal_connect(remove, "clicked", G_CALLBACK(on_theme_remove), prefs);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), remove);
+	adw_action_row_add_suffix(ADW_ACTION_ROW(row), import);
+	prefs->theme_remove = remove;
+	theme_sync(prefs);
+	return row;
 }
 
 /* ── the font rows (ui.font, ui.monospace_font) ───────────────────────── */
@@ -1408,6 +1726,7 @@ lattice_gtk_prefs_new(
 	prefs = g_new0(Prefs, 1);
 	prefs->self = self;
 	prefs->cancellable = g_cancellable_new();
+	prefs->dialog = ADW_DIALOG(dialog);
 	g_object_set_data_full(G_OBJECT(dialog), "lattice-prefs", prefs, prefs_free);
 	/* wide enough for every page's button at the bottom to show its
 	 * whole name, and tall: an AdwDialog cannot be dragged larger, so it
@@ -1485,6 +1804,8 @@ lattice_gtk_prefs_new(
 
 			if (row != NULL)
 				adw_preferences_group_add(group, row);
+			if (g_strcmp0(opt->key, "ui.theme") == 0)
+				adw_preferences_group_add(group, theme_files_row(prefs));
 		}
 	}
 	/* the account's push rules, below the notifications.* options */

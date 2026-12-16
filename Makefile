@@ -42,6 +42,8 @@ LIB_SOURCES = \
 	src/config/lattice-config-schema.c \
 	src/config/lattice-config.c \
 	src/theme/lattice-theme.c \
+	src/theme/lattice-theme-json.c \
+	src/theme/lattice-theme-import.c \
 	src/backend/lattice-backend.c \
 	src/backend/lattice-backend-registry.c \
 	src/plugin/lattice-plugin.c \

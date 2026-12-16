@@ -10,7 +10,7 @@ make tests                          # build and run everything (`make test` is a
 make DEBUG=1 ASAN=1 UBSAN=1 tests   # debug build with AddressSanitizer and UBSan
 #+end_src
 
-Every =tests/test-*.c= is picked up automatically (41 binaries today: configuration, themes and backends; logging, the external editor, spelling, voice messages, the app lock; the rendering and model suites; plugins and stickers; accounts, the bridge, sync modes, notifications, threads, polls, locations, spaces, moderation, emotes, end-to-end encryption, account administration, dehydrated devices, sign in with QR, QR codes, export and media), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
+Every =tests/test-*.c= is picked up automatically (configuration, themes, importing themes and backends; logging, the external editor, spelling, voice messages, the app lock; the rendering and model suites; plugins and stickers; accounts, the bridge, sync modes, notifications, threads, polls, locations, spaces, moderation, emotes, end-to-end encryption, account administration, dehydrated devices, sign in with QR, QR codes, export and media), linked against the shared liblattice like any consumer (=-l:liblattice-1.0.so.0=, rpath =$ORIGIN/..=), with the client flags: tests see only =<lattice.h>=, never library internals. Test binaries land in =build/<type>/tests/=.
 
 =make tests= prints =FAIL: <binary>= for each failing binary and finishes with =tests: all N binaries passed=, or fails if any binary failed *or did not run* (it counts that every binary ran).
 
@@ -82,6 +82,25 @@ Rules for tests:
 | =/theme/color-parsing= | =#rgb= expands, case folds, non-hex values are ignored |
 | =/theme/user-themes= | header parsing (label, variant), a user theme replacing a built-in, binary and oversized files skipped with warnings, hidden files ignored |
 | =/theme/structure-css= | the structural CSS uses only named colours |
+| =/theme/json= | a JSON theme: label (cleaned), variant, colours, the CSS lattice writes from them, the web palette; unknown keys ignored with a warning; wins over a CSS file of the same name |
+| =/theme/json-bad= | not JSON, missing parts, wrong types, colour names and values that are not plain (CSS in either), deep nesting, oversized: refused whole, and skipped with a warning naming the file |
+| =/theme/css-label= | control and bidi override characters are dropped from a CSS header's label |
+| =/theme/css-guard= | a CSS file put in the folder by hand that loads files, hides it behind escapes, is never closed, or ends where GTK's tokenizer loops: its colours only, with a warning; restyling alone is kept as it is |
+
+** test-theme-import — =lattice_app_import_theme_async()= and =_remove_theme_async()=
+
+| Test | Covers |
+|------+--------|
+| =/theme-import/good= | stored =0600= in a =0700= folder that did not exist, under the theme's own name, listed and active when the call answers, =ui.theme= saved |
+| =/theme-import/bad= | broken, empty, binary, oversized, missing files, other extensions, a pipe, a folder: an error, nothing stored, the theme unchanged |
+| =/theme-import/css-loads-files= | =@import= and =url()= in any case, spelled with escapes, around comments and strings that only look open or closed, unclosed ones: refused whatever was agreed to |
+| =/theme-import/css-styles= | anything that is not plainly a colour needs =ALLOW_STYLES= |
+| =/theme-import/css-colors-only= | palettes with colour functions, comments and a header need no question |
+| =/theme-import/shipped= | the shipped themes through the same checks, stored beside the originals |
+| =/theme-import/names= | paths, hidden names, built-in names, other scripts: always a plain file name inside the folder |
+| =/theme-import/replace= | a taken name asks (=LATTICE_ERROR_CONFLICT=); replacing removes the old file, also one of the other kind or put there by hand |
+| =/theme-import/remove=, =/theme-import/remove-by-hand= | only user themes; the active one leaves =system=; a stand-in gives the built-in back; a link is removed, not its target |
+| =/theme-import/cancelled= | a cancelled import stores nothing |
 
 ** test-backend — =LatticeBackendRegistry= and =LatticeApp=
 
@@ -333,7 +352,7 @@ GIFs built in the test (an uncompressed LZW stream, so any size and frame count 
 
 ** gi-check — the typelib from a binding
 
-=make gi-check= is not part of =make tests= (it needs =python3-gobject= and the typelib). It runs =tests/gi/gi-smoke.py= with =GI_TYPELIB_PATH= and =LD_LIBRARY_PATH= pointing at the build output, =HOME= and =XDG_CONFIG_HOME= in a scratch directory under =build/= (recreated empty each run), and =DISPLAY= / =WAYLAND_DISPLAY= removed. The script reads config values, has an out-of-range setter refused, lists themes, creates a =LatticeApp=, loads the built-in plugins and runs a command, and parses, searches and serializes a sticker pack: the way a binding consumer uses the API. Run it after any change to a public signature or annotation; it has caught an ownership bug in a returned container that the C tests could not see.
+=make gi-check= is not part of =make tests= (it needs =python3-gobject= and the typelib). It runs =tests/gi/gi-smoke.py= with =GI_TYPELIB_PATH= and =LD_LIBRARY_PATH= pointing at the build output, =HOME= and =XDG_CONFIG_HOME= in a scratch directory under =build/= (recreated empty each run), and =DISPLAY= / =WAYLAND_DISPLAY= removed. The script reads config values, has an out-of-range setter refused, lists themes, creates a =LatticeApp=, loads the built-in plugins and runs a command, parses, searches and serializes a sticker pack, and imports and removes a theme: the way a binding consumer uses the API. Run it after any change to a public signature or annotation; it has caught an ownership bug in a returned container that the C tests could not see.
 
 ** test-render-* and test-model-* — rendering and view-models
 

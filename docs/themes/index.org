@@ -1,14 +1,14 @@
 #+title: Themes
-#+description: Built-in palettes, the colour names a palette defines, user themes, style.css and how the terminal frontend maps colours
+#+description: Built-in palettes, the colour names a palette defines, JSON and CSS user themes, importing and removing them, style.css and how the terminal frontend maps colours
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
-One theme colours both frontends. A theme is a palette of named colours in libadwaita's =@define-color= vocabulary plus a few lattice names. The GTK frontend loads the palette as CSS; the terminal frontend reads the same names as RGB. The code is =src/theme/lattice-theme.c= (=LatticeTheme=, declared in =lattice-theme.h=).
+One theme colours both frontends. A theme is a palette of named colours in libadwaita's =@define-color= vocabulary plus a few lattice names. The GTK frontend loads the palette as CSS; the terminal frontend reads the same names as RGB. The code is =src/theme/lattice-theme.c= (=LatticeTheme=, declared in =lattice-theme.h=), with JSON themes in =lattice-theme-json.c= and importing and removing in =lattice-theme-import.c=.
 
 * Choosing a theme
 
 - In the config: =ui.theme: "catppuccin-mocha"= (any nick; see =lattice --list-themes=).
-- GTK: Preferences (=Ctrl+,=), Appearance, Colour theme. Each theme has a swatch, a tiny lattice window in its colours (=system=: half light, half dark). Applied immediately and saved.
+- GTK: Preferences (=Ctrl+,=), Interface, Colour theme. Each theme has a swatch, a tiny lattice window in its colours (=system=: half light, half dark). Applied immediately and saved. The row below it, "Your own themes", imports a theme file ("Import theme…") and removes the theme in use when it is one of yours ("Remove", after a question).
 - TUI: =t= cycles to the next theme and saves it.
 
 Both UI paths call =lattice_app_set_theme()=, which stores =ui.theme= (with the config's comments kept) and saves the file. An unknown nick in the config (for example a user theme that was deleted) logs a warning and falls back to =system=.
@@ -100,16 +100,67 @@ The terminal uses the same roles in its colour pairs (accent, warning, link, suc
 
 * User themes
 
-A user theme is a =.css= file in =$XDG_CONFIG_HOME/lattice/themes/= (normally =~/.config/lattice/themes/=, from =lattice_theme_get_user_dir()=).
+A user theme is a =.json= or a =.css= file in =$XDG_CONFIG_HOME/lattice/themes/= (normally =~/.config/lattice/themes/=, from =lattice_theme_get_user_dir()=), put there by an import (below) or by hand. The *nick* is the file name without its extension (=sunset.json= is =sunset=). A user theme with a built-in's nick replaces the built-in; with both a =.css= and a =.json= file of one name, the =.json= file is used.
 
-- The *nick* is the file name without =.css= (=sunset.css= is =sunset=). A user theme with a built-in's nick replaces the built-in.
+** JSON themes
+
+The format to share: it holds a name, light or dark, and colours, and cannot do anything else. Save this as a =.json= file and it is a complete theme file:
+
+#+begin_src json
+{
+  "name": "Plum Night",
+  "variant": "dark",
+  "colors": {
+    "window_bg_color": "#1b1030",
+    "window_fg_color": "#efe6ff",
+    "view_bg_color": "#150c26",
+    "view_fg_color": "#efe6ff",
+    "headerbar_bg_color": "#241640",
+    "headerbar_fg_color": "#efe6ff",
+    "sidebar_bg_color": "#1f1338",
+    "sidebar_fg_color": "#efe6ff",
+    "card_bg_color": "#2b1b4a",
+    "card_fg_color": "#efe6ff",
+    "popover_bg_color": "#2b1b4a",
+    "popover_fg_color": "#efe6ff",
+    "dialog_bg_color": "#2b1b4a",
+    "dialog_fg_color": "#efe6ff",
+    "accent_bg_color": "#8f4fd6",
+    "accent_fg_color": "#ffffff",
+    "accent_color": "#c99bff",
+    "destructive_bg_color": "#b3324f",
+    "destructive_color": "#ff8fa3",
+    "success_color": "#7fd8a4",
+    "warning_color": "#f0c36a",
+    "error_color": "#ff8fa3",
+    "lattice_bubble_own_bg": "#6d35b0",
+    "lattice_bubble_own_fg": "#ffffff",
+    "lattice_bubble_other_bg": "#2b1b4a",
+    "lattice_link": "#c99bff",
+    "lattice_mention_bg": "#4a3416",
+    "lattice_dim_fg": "#a08fbd"
+  }
+}
+#+end_src
+
+- =name= (required) is the label, 1 to 64 characters. Control and bidi override characters are dropped from it.
+- =variant= (required) is ="light"= or ="dark"=.
+- =colors= (required, at least one) maps colour names to =#rgb= or =#rrggbb=. The names are those of the table above and any other libadwaita colour; a name is a letter or =_=, then letters, digits and =_=, at most 64 in all. A palette may be partial, as in CSS.
+- Any other top-level key is ignored, with a warning that names the file and the key.
+
+The file is refused whole when a part is missing or has another type, or when one colour's name or value is anything else. lattice writes the palette CSS itself from the checked names and values, so no text of the file ever reaches CSS. Tests: =/theme/json=, =/theme/json-bad=.
+
+** CSS themes
+
+A CSS theme can also restyle the window in GTK, which is why importing one that does asks first.
+
 - An optional *header* at the very start of the file sets the label and variant:
 
   #+begin_src css
   /* lattice-theme: label="Sunset Glow" variant=light */
   #+end_src
 
-  =label= is 1 to 64 characters in double quotes; =variant= is =light= or =dark=. Without a header the label is the nick and the variant is dark.
+  =label= is 1 to 64 characters in double quotes (control and bidi override characters are dropped); =variant= is =light= or =dark=. Without a header the label is the nick and the variant is dark.
 - *Colours* are read from =@define-color name value;= lines where the value is =#rgb= or =#rrggbb= (any case; normalised to lowercase =#rrggbb=). Named colours, =rgb()= and expressions are passed to GTK but not read as colours, so the terminal frontend ignores them. Later definitions win, as in GTK.
 - Any other CSS in the file is passed to GTK as is (it is loaded as the palette provider).
 - A palette may be partial: missing colours keep libadwaita's values in GTK and the terminal's default colours in the TUI. This is supported and deliberately not warned about.
@@ -129,13 +180,36 @@ Example =~/.config/lattice/themes/sunset.css=:
 @define-color lattice_dim_fg #8a6f5a;
 #+end_src
 
+** Importing a theme
+
+=lattice_app_import_theme_async()= checks a =.json= or =.css= file from anywhere, copies it to the theme folder and switches to it; when it answers, the theme is in =lattice_app_list_themes()= and active (it does not wait for the folder watch). Nothing is copied when it fails. The message says why, for the user to read, and the error code says what the frontend does:
+
+| Error | Meaning | Then |
+|-------+---------+------|
+| =LATTICE_ERROR_NEEDS_CONFIRMATION= | a CSS file that holds more than colours: it could change or hide any part of the window, security warnings included | ask, and call again with =LATTICE_THEME_IMPORT_ALLOW_STYLES= |
+| =LATTICE_ERROR_CONFLICT= | the user has a theme of this name already | ask, and call again with =LATTICE_THEME_IMPORT_REPLACE= |
+| =LATTICE_ERROR_THEME= | not a theme, or one that loads other files | show the message |
+| =LATTICE_ERROR_IO= | the file cannot be read or stored | show the message |
+
+- *More than colours* is everything that is not a comment, white space or a plain =@define-color name colour;= line, where the colour is a hex value, a word, =@another_color= or one of the colour functions (=rgb()=, =alpha()=, =mix()= and so on). Whatever is not recognised counts as more.
+- *Loading other files* (=@import=, =url()=, in any letter case) is always refused: GTK would open the file, or the web address, whenever the theme is used. What is inside a comment or a string does not count. A backslash escape outside a string, an unclosed comment or string and a control character are refused too, since they can hide where such a rule starts. Put such rules of your own in =style.css=.
+- *The file name* is made from the theme's name (the JSON =name=, the CSS header's =label=, else the chosen file's name): lowercase ASCII letters and digits with single dashes, "Sunset Glow" is =sunset-glow=. A name that cannot be written that way gets a checksum. So it is never a path, and the same name always gives the same file.
+- A theme named like one that comes with lattice is kept beside it (=nord-imported=): an import never takes the place of a built-in or shipped theme, "System" above all.
+- Replacing deletes the old theme's file, whatever it was called or whichever kind it was.
+
+A file put in the theme folder by hand is checked too. A JSON file passes the same check in both cases. A CSS file that loads other files, or that is too broken to tell, keeps its colours and loses everything else (=Theme ...: only its colours are used.= in the log says why); one without any colour is skipped. CSS that only restyles the window is used as it is and without a question, since the user put it there. Tests: =tests/test-theme-import.c=.
+
+** Removing a theme
+
+=lattice_app_remove_theme_async()= deletes a user theme (=lattice_theme_is_user_theme()=) from the theme folder. If it was the active one, lattice switches to =system=. Built-in and shipped themes are refused (=LATTICE_ERROR_DENIED=). If the file stood in for a built-in of the same nick, the built-in is listed again.
+
 ** Validation
 
-Theme files are untrusted input. =lattice_theme_new_from_file()= rejects (=LATTICE_ERROR_THEME=) a file larger than 256 KiB, containing NUL bytes, or not valid UTF-8, and a file whose nick would be empty. lattice never executes anything in a theme and never follows =@import= itself. =lattice_theme_list()= skips invalid files with a =Skipping theme: ...= warning, silently ignores hidden files (names starting with =.=) and anything not ending in =.css=, and lists user themes sorted by nick after the built-ins. The directory is re-read on every listing and lookup, so a new file appears without a restart.
+Theme files are untrusted input. =lattice_theme_new_from_file()= rejects (=LATTICE_ERROR_THEME=) a file larger than 256 KiB (no more than that is read), containing NUL bytes, or not valid UTF-8, anything that is no regular file, a malformed JSON theme, and a file whose nick would be empty. lattice never executes anything in a theme, and neither lattice nor GTK follows an =@import= or a =url()= in one: GTK would, so such CSS never reaches it (see the import checks; the same check covers a CSS file put in the folder by hand, of which only the colours are used). =lattice_theme_list()= skips invalid files with a =Skipping theme: ...= warning that names the file, silently ignores hidden files (names starting with =.=) and anything not ending in =.css= or =.json=, and lists user themes sorted by nick after the built-ins. The directory is re-read on every listing and lookup, so a new file appears without a restart.
 
 * style.css
 
-=$XDG_CONFIG_HOME/lattice/style.css= is extra GTK CSS loaded at user priority, above the theme: the place for font tweaks or one-off overrides that should survive theme switches. It is re-read whenever the theme is applied (start-up and each theme change). The terminal frontend ignores it.
+=$XDG_CONFIG_HOME/lattice/style.css= is extra GTK CSS loaded at user priority, above the theme: the place for font tweaks or one-off overrides that should survive theme switches. It is the user's own file and goes to GTK unchecked, =@import= and =url()= included. It is re-read whenever the theme is applied (start-up and each theme change). The terminal frontend ignores it.
 
 * How the GTK frontend applies a theme
 
