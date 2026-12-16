@@ -273,6 +273,8 @@ typedef struct
 	GtkAdjustment       *vadj;      /* the viewport's, while mapped (ref) */
 	gulong               vadj_value;
 	gulong               vadj_changed;
+	guint                settle_id; /* the tick callback waiting for a layout, or 0 */
+	guint                settle_frames; /* frames it still looks at */
 	gboolean             hovered;
 	gboolean             clicked;
 	gboolean             voting;    /* this watch's vote is counted */
@@ -341,6 +343,52 @@ update(
 	describe(w);
 }
 
+/* a frame later: the picture is where the last layout put it */
+static gboolean
+on_settle_tick(
+	GtkWidget     *widget,
+	GdkFrameClock *clock,
+	gpointer       user_data
+){
+	Watch *w = user_data;
+
+	(void)widget;
+	(void)clock;
+	update(w);
+	if (--w->settle_frames > 0)
+		return G_SOURCE_CONTINUE;
+	w->settle_id = 0;
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * settle:
+ *
+ * Looks again once the layout is done.  A picture is mapped, and the
+ * viewport's adjustment changes, before the rows have their places (a tab
+ * opened for the first time, rows arriving), so what in_view() sees then
+ * may be wrong and nothing else would ask again until a scroll.  Tick
+ * callbacks run ahead of a frame's layout: the second one sees it.
+ */
+static void
+settle(
+	Watch *w
+){
+	w->settle_frames = 2;
+	if (w->settle_id == 0)
+		w->settle_id = gtk_widget_add_tick_callback(w->picture, on_settle_tick, w, NULL);
+}
+
+/* no more looking (unmapped, or the watch goes) */
+static void
+unsettle(
+	Watch *w
+){
+	if (w->settle_id != 0)
+		gtk_widget_remove_tick_callback(w->picture, w->settle_id);
+	w->settle_id = 0;
+}
+
 static void
 on_viewport_moved(
 	GtkAdjustment *adjustment,
@@ -348,6 +396,7 @@ on_viewport_moved(
 ){
 	(void)adjustment;
 	update(user_data);
+	settle(user_data);
 }
 
 /* stops following the viewport (unmapped, or the watch goes) */
@@ -380,6 +429,7 @@ on_map(
 		w->vadj_changed = g_signal_connect(w->vadj, "changed", G_CALLBACK(on_viewport_moved), w);
 	}
 	update(w);
+	settle(w);
 }
 
 static void
@@ -391,6 +441,7 @@ on_unmap(
 
 	(void)widget;
 	unfollow_viewport(w);
+	unsettle(w);
 	update(w);
 }
 
@@ -446,6 +497,7 @@ watch_detach(
 	GtkWidget *overlay;
 
 	g_signal_handlers_disconnect_by_data(w->picture, w);
+	unsettle(w);
 	if (w->motion != NULL)
 	{
 		gtk_widget_remove_controller(w->picture, w->motion);
