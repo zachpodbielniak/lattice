@@ -1759,7 +1759,7 @@ call_view_free(
 		return;
 	view_bind(view, NULL);
 	/* a device list that fills later finds no view */
-	if (view->devices_box != NULL)
+	if (view->devices_box != NULL && !chat->widgets_gone)
 		g_object_set_data(G_OBJECT(view->devices_box), "lattice-gtk-call-view", NULL);
 	g_ptr_array_unref(view->tiles);
 	g_free(view);
@@ -1784,8 +1784,9 @@ lattice_gtk_call_stop(
 		if (active != NULL)
 			lattice_call_hang_up(active);
 	}
-	hide_incoming(self);
+	/* the window is destroyed by now, and this card with it */
 	self->incoming = NULL;
+	hide_incoming(self);
 	if (self->active_call != NULL)
 	{
 		g_signal_handlers_disconnect_by_func(self->active_call, on_active_joined, self);
