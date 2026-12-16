@@ -8,7 +8,7 @@ One theme colours both frontends. A theme is a palette of named colours in libad
 * Choosing a theme
 
 - In the config: =ui.theme: "catppuccin-mocha"= (any nick; see =lattice --list-themes=).
-- GTK: Preferences (=Ctrl+,=), Appearance, Colour theme. Each theme has a swatch, a tiny lattice window in its colours (=system=: half light, half dark). Applied immediately and saved.
+- GTK: Preferences (=Ctrl+,=), Interface, Colour theme. Each theme has a swatch, a tiny lattice window in its colours (=system=: half light, half dark). Applied immediately and saved. The row below it, "Your own themes", imports a theme file ("Import theme…") and removes the theme in use when it is one of yours ("Remove", after a question).
 - TUI: =t= cycles to the next theme and saves it.
 
 Both UI paths call =lattice_app_set_theme()=, which stores =ui.theme= (with the config's comments kept) and saves the file. An unknown nick in the config (for example a user theme that was deleted) logs a warning and falls back to =system=.
@@ -120,13 +120,24 @@ The format to share: it holds a name, light or dark, and colours, and cannot do 
     "sidebar_bg_color": "#1f1338",
     "sidebar_fg_color": "#efe6ff",
     "card_bg_color": "#2b1b4a",
+    "card_fg_color": "#efe6ff",
+    "popover_bg_color": "#2b1b4a",
+    "popover_fg_color": "#efe6ff",
+    "dialog_bg_color": "#2b1b4a",
+    "dialog_fg_color": "#efe6ff",
     "accent_bg_color": "#8f4fd6",
     "accent_fg_color": "#ffffff",
     "accent_color": "#c99bff",
-    "lattice_bubble_own_bg": "#8f4fd6",
+    "destructive_bg_color": "#b3324f",
+    "destructive_color": "#ff8fa3",
+    "success_color": "#7fd8a4",
+    "warning_color": "#f0c36a",
+    "error_color": "#ff8fa3",
+    "lattice_bubble_own_bg": "#6d35b0",
     "lattice_bubble_own_fg": "#ffffff",
     "lattice_bubble_other_bg": "#2b1b4a",
     "lattice_link": "#c99bff",
+    "lattice_mention_bg": "#4a3416",
     "lattice_dim_fg": "#a08fbd"
   }
 }
