@@ -673,6 +673,8 @@ EDITOR
 			"${build}/lattice" --demo --backend gtk > "${keys_log}" 2>&1 || { tail -20 "${keys_log}" >&2; exit 1; }
 		keys_expect 'gui-smoke: room list 350 px wide, ui.sidebar_width 350'
 		echo 'gui-smoke: real pointer: the room list dragged by its edge, a double click in between: as expected'
+		# the steps after this one expect the default width
+		sed -i 's/^\( *sidebar_width:\).*/\1 0/' "${home}/.config/lattice/config.yaml"
 	else
 		echo 'gui-smoke: real keys and pointer skipped (needs python3-gobject)'
 	fi
