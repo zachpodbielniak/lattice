@@ -57,6 +57,7 @@
 #include "bridge/lattice-bridge-games-private.h"
 #include "bridge/lattice-bridge-scheduled-private.h"
 #include "model/lattice-chat-actions-private.h"
+#include "model/lattice-timeline-model-private.h"
 #include "util/lattice-io.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
@@ -766,6 +767,8 @@ resync(
 
 	lattice_timeline_model_clear(rb->timeline);
 	g_hash_table_remove_all(rb->fed_reactions);
+	/* everything at once: the rows are worked out one time, not per event */
+	lattice_timeline_model_freeze_internal(rb->timeline);
 	/* identity-reset rows go back where they happened, by time */
 	w = 0;
 	for (i = 0; i < rb->mirror->len; i++)
@@ -780,6 +783,7 @@ resync(
 	while (rb->warnings != NULL && w < rb->warnings->len)
 		lattice_timeline_model_append_event(rb->timeline, rb->warnings->pdata[w++]);
 	sync_receipts(rb);
+	lattice_timeline_model_thaw_internal(rb->timeline);
 }
 
 /* ── notifications and plugin hooks ──────────────────────────────────── */
@@ -1459,8 +1463,11 @@ timeline_items_changed(
 		}
 		else if (removed == 0 && position == 0)
 		{
+			/* a page of history: one change to the rows */
+			lattice_timeline_model_freeze_internal(rb->timeline);
 			for (i = added; i > 0; i--)
 				feed_event(rb, rb->mirror->pdata[i - 1], TRUE);
+			lattice_timeline_model_thaw_internal(rb->timeline);
 		}
 		else if (removed == added)
 		{
