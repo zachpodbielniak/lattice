@@ -243,3 +243,5 @@ Library side done; the frontend presentations remain.
 - [X] Sliding sync (simplified sliding sync, MSC4186) through matrix-glib's provider selection.
 - [X] Ship themes under =data/themes/=: Dracula, Solarized Dark and Light, Tokyo Night (complete palettes), installed to =$(DATADIR)/lattice/themes= and found there, in =$XDG_DATA_DIRS/lattice/themes= and in an uninstalled tree (=lattice_theme_get_shipped_dirs()=); a user theme of the same name replaces one.
 - [X] JSON themes (a name, a variant and colours, nothing else) and importing and removing themes in the GTK preferences: CSS with more than colours is asked about, CSS that loads files refused ([[file:docs/themes/index.org][themes]]).
+- [ ] Search reach: remove a room's =lattice.search.reach.<room id>= records when the room is forgotten, and a public history-extent API in matrix-glib so lattice stops reading its stored timeline's gap markers ([[file:docs/search/indexing.org][indexing]]).
+- [ ] Theme import and removal in the terminal frontend (=lattice_app_import_theme_async()= / =_remove_theme_async()= are GTK-only so far): a command taking a path, the same confirmations.
