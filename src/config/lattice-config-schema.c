@@ -68,6 +68,10 @@ static const LatticeConfigOption schema[] = {
 	  "stacked beside it (Ctrl+Alt+L for the next)." },
 	{ "ui.chat_fill", I, NF, "90", NULL, 40, 100, NULL,
 	  "With ui.chat_width 0: how much of the conversation's width the message column takes, in percent (GTK)." },
+	{ "ui.sidebar_width", I, NF, "0", NULL, 0, 2000, NULL,
+	  "Width of the room list (GTK) in pixels at 100 % text size: 0 follows the window (a quarter of it, 300 to 400). "
+	  "Dragging the list's edge sets it and a double click there goes back to 0; a list too wide for the window "
+	  "gives way to the conversation." },
 	{ "ui.message_spacing", I, NF, "12", NULL, 0, 64, NULL,
 	  "Vertical space between message groups, in pixels (GTK) or blank lines / 6 (TUI)." },
 	{ "ui.compact", B, NF, "false", NULL, 0, 0, NULL,
