@@ -70,6 +70,7 @@ Klipy's answer is read from its documented sizes (=file.md.gif= sent, =file.xs.g
 | too many searches for now (HTTP 429) | the provider's rate limit (GIPHY's free keys: 100 an hour; GifJif: 60 a minute) |
 | No answer from the provider | the network, the proxy, or the provider is down |
 | The provider's answer could not be read | not JSON: the provider changed or failed |
+| The provider's answer was too long to read (64 KiB) | a plugin reads at most 64 KiB of an answer; a smaller =results= fits (GIPHY is asked for the title and the two pictures only, its =fields= parameter, so its answers stay far below) |
 | No GIFs found. | the search found nothing there |
 
 Tests: =tests/test-gif-search-plugin.c= runs the shipped plugin against recorded answers ([[file:../../tests/fixtures/gif/PROVENANCE.org][fixtures]]): each provider, all at once, paging, settings in the query, failures per tab, urGIF's NSFW filter, no words, nothing on, no keys.
