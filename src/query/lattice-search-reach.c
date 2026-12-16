@@ -76,7 +76,11 @@
 #define LATTICE_REACH_DATE_EVENTS    (5)
 
 #define LATTICE_REACH_KEY            "lattice.search.reach."
-/* matrix-glib's gap marker (its docs/rooms-timeline/index.org) */
+/* matrix-glib's gap marker, as its stored timeline (matrix_store_get_timeline())
+ * holds it: documented in matrix-glib's docs/rooms-timeline/index.org, but the
+ * define itself is private there (MATRIX_GAP_MARKER_TYPE), so it is copied.
+ * A change of matrix-glib's storage format must be checked here on every
+ * submodule bump; a public extent API in matrix-glib would remove this. */
 #define LATTICE_REACH_GAP_TYPE       "org.matrix-glib.timeline_gap"
 
 /* An unbroken run of stored events. */
@@ -127,6 +131,7 @@ struct _LatticeSearchReach
 	guint                    probe;        /* the current read; older ones are dropped */
 	gboolean                 probing;      /* it has not answered yet */
 	guint                    checks;       /* index lookups it still waits for */
+	gboolean                 records_dirty; /* a record was dropped: save the rest */
 
 	/* fetching */
 	gboolean                 fetching;
@@ -902,6 +907,12 @@ witness_done(
 	if (--self->checks > 0)
 		return;
 	self->probing = FALSE;
+	/* a record the index no longer vouches for leaves the store too */
+	if (self->records_dirty)
+	{
+		self->records_dirty = FALSE;
+		save_records(self);
+	}
 	compute(self);
 	emit_changed(self);
 }
@@ -929,7 +940,10 @@ on_witness(
 			Record *record = find_record(self, job->gap);
 
 			if (record != NULL)
+			{
 				g_ptr_array_remove(self->records, record);
+				self->records_dirty = TRUE;
+			}
 		}
 		else if (!found && self->account != NULL)
 			lattice_account_index_loaded_internal(self->account, self->room_id);
@@ -985,8 +999,17 @@ on_probed(
 
 	(void)source;
 	(void)user_data;
-	if (job->probe != self->probe || client == NULL)
+	if (job->probe != self->probe)
 		return;
+	if (client == NULL)
+	{
+		/* signed out while reading: no answer will come, so say what is
+		 * known (only what is loaded) rather than wait for ever */
+		self->probing = FALSE;
+		self->state = LATTICE_SEARCH_REACH_PARTIAL;
+		emit_changed(self);
+		return;
+	}
 	g_clear_pointer(&self->segments, g_ptr_array_unref);
 	g_clear_pointer(&self->stored, g_hash_table_unref);
 	g_clear_pointer(&self->records, g_ptr_array_unref);
