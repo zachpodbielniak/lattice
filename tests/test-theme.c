@@ -544,6 +544,83 @@ test_css_label(void)
 	g_unlink(path);
 }
 
+#define GUARD_HEAD "/* lattice-theme: label=\"By Hand\" variant=light */\n@define-color view_bg_color #123;\n"
+
+/*
+ * A CSS file put in the theme folder by hand: one that loads other files,
+ * or is too broken to tell, keeps its colours and nothing else, so GTK
+ * never follows an @import or a url() and never sees an ending its
+ * tokenizer loops on.
+ */
+static void
+test_css_guard(void)
+{
+	static const gchar * const refused[] = {
+		"@import \"other.css\";",
+		"@IMPORT url(other.css);",
+		".a { background-image: url(\"http://example.org/x.png\"); }",
+		".a { background-image: \\75rl(x.png); }",
+		"@\\69mport \"other.css\";",
+		"/* \" */ .a { background-image: url(x.png); } /* \" */",
+		"/* never closed",
+		".a { content: \"never closed",
+		"\x01.a { color: red; }",
+		/* GTK's tokenizer reads past the end of these */
+		"x{} .a { color: \\61",
+		"\\5",
+		".a { b: url(x\n",
+	};
+	static const gchar * const kept[] = {
+		".a { margin: 3px; } @keyframes k { from { opacity: 0; } to { opacity: 1; } }",
+		".a { content: \"url(x.png) @import \\75\"; }",
+		"/* url(x.png) */ @define-color a mix(red, #fff, 0.5);",
+	};
+	g_autofree gchar *dir = theme_dir();
+	g_autofree gchar *path = g_build_filename(dir, "by-hand.css", NULL);
+	g_autoptr(LatticeTheme) gone = NULL;
+	g_autoptr(GError) error = NULL;
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(refused); i++)
+	{
+		g_autofree gchar *css = g_strconcat(GUARD_HEAD, refused[i], NULL);
+		g_autoptr(LatticeTheme) theme = NULL;
+		g_autoptr(LatticeTheme) listed = NULL;
+
+		g_assert_true(g_file_set_contents(path, css, -1, NULL));
+		theme = lattice_theme_new_from_file(path, NULL);
+		g_assert_nonnull(theme);
+		/* nothing of the file but its checked colours */
+		g_assert_cmpstr(lattice_theme_get_css(theme), ==, "@define-color view_bg_color #112233;\n");
+		g_assert_cmpstr(lattice_theme_get_color(theme, "view_bg_color"), ==, "#112233");
+		g_assert_cmpstr(lattice_theme_get_label(theme), ==, "By Hand");
+		g_assert_cmpint(lattice_theme_get_variant(theme), ==, LATTICE_THEME_VARIANT_LIGHT);
+		/* still listed, and the log says why it looks plain */
+		g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme */by-hand.css: only its colours are used. *");
+		listed = lattice_theme_lookup("by-hand", dir);
+		g_test_assert_expected_messages();
+		g_assert_nonnull(listed);
+		g_assert_cmpstr(lattice_theme_get_css(listed), ==, lattice_theme_get_css(theme));
+	}
+	/* the user's own file may restyle the window, and no question is asked */
+	for (i = 0; i < G_N_ELEMENTS(kept); i++)
+	{
+		g_autofree gchar *css = g_strconcat(GUARD_HEAD, kept[i], NULL);
+		g_autoptr(LatticeTheme) theme = NULL;
+
+		g_assert_true(g_file_set_contents(path, css, -1, NULL));
+		theme = lattice_theme_lookup("by-hand", dir);
+		g_assert_nonnull(theme);
+		g_assert_cmpstr(lattice_theme_get_css(theme), ==, css);
+	}
+	/* no colours: nothing is left of it */
+	g_assert_true(g_file_set_contents(path, "@import \"other.css\";\n", -1, NULL));
+	gone = lattice_theme_new_from_file(path, &error);
+	g_assert_null(gone);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME);
+	g_unlink(path);
+}
+
 int
 main(
 	int   argc,
@@ -561,5 +638,6 @@ main(
 	g_test_add_func("/theme/json", test_json);
 	g_test_add_func("/theme/json-bad", test_json_bad);
 	g_test_add_func("/theme/css-label", test_css_label);
+	g_test_add_func("/theme/css-guard", test_css_guard);
 	return g_test_run();
 }

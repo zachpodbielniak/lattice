@@ -809,31 +809,81 @@ lattice_theme_has_colors_internal(
 	return g_hash_table_size(self->colors) > 0;
 }
 
-/* lattice_theme_new_from_file(), and a JSON theme's unknown keys. */
+/*
+ * colors_only:
+ *
+ * @self with nothing but the colours lattice can read in it: the CSS is
+ * written again from the checked names and values, no text of the file is
+ * copied.
+ */
+static LatticeTheme *
+colors_only(
+	LatticeTheme *self
+){
+	g_autoptr(GList) names = g_list_sort(g_hash_table_get_keys(self->colors), (GCompareFunc)strcmp);
+	g_autoptr(GString) css = g_string_new(NULL);
+	GList *l;
+
+	for (l = names; l != NULL; l = l->next)
+		g_string_append_printf(css, "@define-color %s %s;\n", (const gchar *)l->data,
+		                       (const gchar *)g_hash_table_lookup(self->colors, l->data));
+	return lattice_theme_new_from_css(self->nick, self->label, self->variant, css->str);
+}
+
+/*
+ * load_file:
+ *
+ * lattice_theme_new_from_file(), and in @notice (optional) what of the
+ * file is not used, as one line, or NULL: a JSON theme's unknown keys, or
+ * why only the colours of a CSS theme are.
+ *
+ * GTK follows @import and url() in any CSS it is given, so a file put in
+ * the theme folder by hand passes the check an import does.  One that
+ * fails it keeps its colours, so a theme the user had does not disappear;
+ * one without any has nothing left and is refused.
+ */
 static LatticeTheme *
 load_file(
 	const gchar  *path,
-	gchar       **ignored,
+	gchar       **notice,
 	GError      **error
 ){
 	g_autoptr(GFile) file = g_file_new_for_path(path);
 	g_autofree gchar *base = g_path_get_basename(path);
 	g_autofree gchar *text = NULL;
+	g_autofree gchar *unknown = NULL;
 	g_autoptr(GError) local = NULL;
+	g_autoptr(GError) refused = NULL;
 	LatticeTheme *theme = NULL;
 	gboolean json = g_str_has_suffix(base, ".json");
+	gboolean styles;
 	gsize len;
 	gchar *dot;
 
+	if (notice != NULL)
+		*notice = NULL;
 	dot = strrchr(base, '.');
 	if (dot != NULL)
 		*dot = '\0';
 	if (*base == '\0')
 		g_set_error_literal(&local, LATTICE_ERROR, LATTICE_ERROR_THEME, "Empty theme name");
 	else if ((text = lattice_theme_read_internal(file, &len, NULL, &local)) != NULL)
-		theme = lattice_theme_parse_internal(base, text, json, ignored, &local);
+		theme = lattice_theme_parse_internal(base, text, json, &unknown, &local);
+	if (theme != NULL && !json && !lattice_theme_check_css_internal(text, &styles, &refused))
+	{
+		LatticeTheme *whole = theme;
+
+		theme = lattice_theme_has_colors_internal(whole) ? colors_only(whole) : NULL;
+		g_object_unref(whole);
+		if (theme == NULL)
+			local = g_steal_pointer(&refused);
+	}
 	if (theme == NULL)
 		g_set_error(error, local->domain, local->code, "%s: %s", path, local->message);
+	else if (notice != NULL && refused != NULL)
+		*notice = g_strdup_printf("only its colours are used. %s", refused->message);
+	else if (notice != NULL && unknown != NULL)
+		*notice = g_strdup_printf("ignoring unknown keys: %s", unknown);
 	return theme;
 }
 
@@ -851,7 +901,9 @@ load_file(
  *
  * In any other file an optional first-line CSS header
  * `lattice-theme: label="..." variant=light|dark` sets the label and
- * variant (default: the nick, dark).
+ * variant (default: the nick, dark).  CSS that loads other files
+ * (`@import`, `url()`), or is too broken to tell, gives a theme with the
+ * file's colours and nothing else, or an error when it has none.
  *
  * Reads the disk (blocking): for worker threads, command-line tools and
  * tests.
@@ -912,19 +964,19 @@ add_dir(
 	for (i = 0; i < names->len; i++)
 	{
 		g_autofree gchar *path = g_build_filename(dir_path, g_ptr_array_index(names, i), NULL);
-		g_autofree gchar *ignored = NULL;
+		g_autofree gchar *notice = NULL;
 		g_autoptr(GError) error = NULL;
 		LatticeTheme *theme;
 		gboolean placed;
 
-		theme = load_file(path, &ignored, &error);
+		theme = load_file(path, &notice, &error);
 		if (theme == NULL)
 		{
 			g_warning("Skipping theme: %s", error->message);
 			continue;
 		}
-		if (ignored != NULL)
-			g_warning("Theme %s: ignoring unknown keys: %s", path, ignored);
+		if (notice != NULL)
+			g_warning("Theme %s: %s", path, notice);
 		theme->user = user;
 		placed = FALSE;
 		for (j = 0; j < out->len; j++)

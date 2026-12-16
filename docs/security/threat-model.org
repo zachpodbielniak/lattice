@@ -103,7 +103,7 @@ Out of scope: an attacker with code execution as the user (they can read the key
 | World-readable config or state | =0600= files, =0700= directories | done |
 | Writing to =/etc= | system configs are read, saved to the user path | done |
 | Malicious theme file | 256 KiB cap, UTF-8, no NUL, colours parsed only, never executed | done |
-| Theme from a stranger that hides warnings or fetches files | JSON themes hold colours only; importing CSS with more than colours asks first, and CSS with =@import= or =url()= is refused ([[file:../themes/index.org][themes]]) | done |
+| Theme from a stranger that hides warnings or fetches files | JSON themes hold colours only; importing CSS with more than colours asks first, and CSS with =@import= or =url()= is refused; of such a file put in the theme folder by hand only the colours are used ([[file:../themes/index.org][themes]]) | done |
 | Shell injection via config values | values are data; only =~= expansion; no shell | done |
 | Memory corruption exploits | hardened build flags; ASan/UBSan in the release gate | done |
 | Tests touching real config, keyring, display or network | =env -i= sandbox, private XDG, no display | done |

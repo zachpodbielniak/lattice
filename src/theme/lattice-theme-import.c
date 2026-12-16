@@ -7,7 +7,9 @@
  * and GTK's CSS can restyle or hide any part of the window and load other
  * files, so a CSS file is looked at before it is stored:
  *
- *   - one that could load a file (url(), @import) is refused;
+ *   - one that could load a file (url(), @import) is refused (and if it was
+ *     put in the theme folder by hand, only its colours are used:
+ *     load_file() in lattice-theme.c);
  *   - one that holds anything but comments and plain `@define-color`
  *     lines is stored only once the user has agreed to it
  *     (%LATTICE_THEME_IMPORT_ALLOW_STYLES).
@@ -127,21 +129,19 @@ skip_color(
 }
 
 /*
- * check_css:
+ * lattice_theme_check_css_internal: see lattice-theme-private.h
  *
  * Reads the CSS the way GTK's tokenizer does as far as that matters here:
  * what is inside a comment or a string is neither a rule nor a function.
  * Whatever would leave a doubt about where those end (one that is never
  * closed, a string across a line break), and a backslash escape outside a
  * string, which can spell `url` or `import` in other letters, is refused
- * rather than guessed at.
- *
- * Returns FALSE with @error set for a file that is refused; else @styles
- * says whether it holds anything that was not recognised as a comment or
- * a colour.
+ * rather than guessed at.  That also keeps two endings from GTK that can
+ * send its tokenizer into an endless loop: an escape or an open url( as
+ * the last thing in the text.
  */
-static gboolean
-check_css(
+gboolean
+lattice_theme_check_css_internal(
 	const gchar  *css,
 	gboolean     *styles,
 	GError      **error
@@ -360,7 +360,7 @@ lattice_theme_import_internal(
 
 	/* what it holds */
 	theme = lattice_theme_parse_internal(*stem != '\0' ? stem : "Theme", text, json, NULL, error);
-	if (theme == NULL || (!json && !check_css(text, &styles, error)))
+	if (theme == NULL || (!json && !lattice_theme_check_css_internal(text, &styles, error)))
 		return NULL;
 	if (!lattice_theme_has_colors_internal(theme))
 	{

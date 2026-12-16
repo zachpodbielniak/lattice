@@ -197,7 +197,7 @@ Example =~/.config/lattice/themes/sunset.css=:
 - A theme named like one that comes with lattice is kept beside it (=nord-imported=): an import never takes the place of a built-in or shipped theme, "System" above all.
 - Replacing deletes the old theme's file, whatever it was called or whichever kind it was.
 
-These checks are for importing. A CSS file put in the theme folder by hand is the user's own and is used as it is; a JSON file is checked the same way in both cases. Tests: =tests/test-theme-import.c=.
+A file put in the theme folder by hand is checked too. A JSON file passes the same check in both cases. A CSS file that loads other files, or that is too broken to tell, keeps its colours and loses everything else (=Theme ...: only its colours are used.= in the log says why); one without any colour is skipped. CSS that only restyles the window is used as it is and without a question, since the user put it there. Tests: =tests/test-theme-import.c=.
 
 ** Removing a theme
 
@@ -205,11 +205,11 @@ These checks are for importing. A CSS file put in the theme folder by hand is th
 
 ** Validation
 
-Theme files are untrusted input. =lattice_theme_new_from_file()= rejects (=LATTICE_ERROR_THEME=) a file larger than 256 KiB (no more than that is read), containing NUL bytes, or not valid UTF-8, anything that is no regular file, a malformed JSON theme, and a file whose nick would be empty. lattice never executes anything in a theme and never follows =@import= itself. =lattice_theme_list()= skips invalid files with a =Skipping theme: ...= warning that names the file, silently ignores hidden files (names starting with =.=) and anything not ending in =.css= or =.json=, and lists user themes sorted by nick after the built-ins. The directory is re-read on every listing and lookup, so a new file appears without a restart.
+Theme files are untrusted input. =lattice_theme_new_from_file()= rejects (=LATTICE_ERROR_THEME=) a file larger than 256 KiB (no more than that is read), containing NUL bytes, or not valid UTF-8, anything that is no regular file, a malformed JSON theme, and a file whose nick would be empty. lattice never executes anything in a theme, and neither lattice nor GTK follows an =@import= or a =url()= in one: GTK would, so such CSS never reaches it (see the import checks; the same check covers a CSS file put in the folder by hand, of which only the colours are used). =lattice_theme_list()= skips invalid files with a =Skipping theme: ...= warning that names the file, silently ignores hidden files (names starting with =.=) and anything not ending in =.css= or =.json=, and lists user themes sorted by nick after the built-ins. The directory is re-read on every listing and lookup, so a new file appears without a restart.
 
 * style.css
 
-=$XDG_CONFIG_HOME/lattice/style.css= is extra GTK CSS loaded at user priority, above the theme: the place for font tweaks or one-off overrides that should survive theme switches. It is re-read whenever the theme is applied (start-up and each theme change). The terminal frontend ignores it.
+=$XDG_CONFIG_HOME/lattice/style.css= is extra GTK CSS loaded at user priority, above the theme: the place for font tweaks or one-off overrides that should survive theme switches. It is the user's own file and goes to GTK unchecked, =@import= and =url()= included. It is re-read whenever the theme is applied (start-up and each theme change). The terminal frontend ignores it.
 
 * How the GTK frontend applies a theme
 

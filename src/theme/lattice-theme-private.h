@@ -79,6 +79,20 @@ lattice_theme_is_reserved_internal(
 	const gchar *nick
 );
 
+/*
+ * Whether the CSS of a theme may go to GTK.  FALSE with @error set when it
+ * could load a file (@import, url()) or is broken in a way that leaves a
+ * doubt about it; else @styles says whether it holds anything that is not
+ * plainly a comment or a colour.  The same for an import and for a file
+ * put in the theme folder by hand.
+ */
+G_GNUC_INTERNAL gboolean
+lattice_theme_check_css_internal(
+	const gchar  *css,
+	gboolean     *styles,
+	GError      **error
+);
+
 /* Whether @self sets any colour lattice can read. */
 G_GNUC_INTERNAL gboolean
 lattice_theme_has_colors_internal(

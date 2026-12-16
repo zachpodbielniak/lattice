@@ -85,6 +85,7 @@ Rules for tests:
 | =/theme/json= | a JSON theme: label (cleaned), variant, colours, the CSS lattice writes from them, the web palette; unknown keys ignored with a warning; wins over a CSS file of the same name |
 | =/theme/json-bad= | not JSON, missing parts, wrong types, colour names and values that are not plain (CSS in either), deep nesting, oversized: refused whole, and skipped with a warning naming the file |
 | =/theme/css-label= | control and bidi override characters are dropped from a CSS header's label |
+| =/theme/css-guard= | a CSS file put in the folder by hand that loads files, hides it behind escapes, is never closed, or ends where GTK's tokenizer loops: its colours only, with a warning; restyling alone is kept as it is |
 
 ** test-theme-import — =lattice_app_import_theme_async()= and =_remove_theme_async()=
 
