@@ -8,7 +8,7 @@ One theme colours both frontends. A theme is a palette of named colours in libad
 * Choosing a theme
 
 - In the config: =ui.theme: "catppuccin-mocha"= (any nick; see =lattice --list-themes=).
-- GTK: Preferences (=Ctrl+,=), Appearance, Colour theme. Applied immediately and saved.
+- GTK: Preferences (=Ctrl+,=), Appearance, Colour theme. Each theme has a swatch, a tiny lattice window in its colours (=system=: half light, half dark). Applied immediately and saved.
 - TUI: =t= cycles to the next theme and saves it.
 
 Both UI paths call =lattice_app_set_theme()=, which stores =ui.theme= (with the config's comments kept) and saves the file. An unknown nick in the config (for example a user theme that was deleted) logs a warning and falls back to =system=.
@@ -26,6 +26,21 @@ Both UI paths call =lattice_app_set_theme()=, which stores =ui.theme= (with the 
 | =nord= | Nord | dark | |
 
 Built-in palettes are written as their distinct colours and expanded to the full required set (panel foregrounds match the window foreground; the dialog colours match the popover's). =/theme/builtins-complete= checks every built-in defines every required colour.
+
+* Shipped themes
+
+Files in =data/themes/=, installed to =$(DATADIR)/lattice/themes=; a user theme with the same nick replaces one.
+
+| Nick | Label | Variant | Notes |
+|------+-------+---------+-------|
+| =dracula= | Dracula | dark | |
+| =solarized-dark= | Solarized Dark | dark | |
+| =solarized-light= | Solarized Light | light | |
+| =tokyo-night= | Tokyo Night | dark | |
+| =christmas-dark= | Christmas Dark | dark | a pine night with snow-cream text and gold links |
+| =christmas-light= | Christmas Light | light | pale evergreen panes under dark evergreen header bars |
+
+The Christmas themes also decorate the main window's header bars in GTK: falling snow, a string of lights whose colours move along, a candy-cane stripe. It is CSS in the theme file (gradients behind the title and the buttons, =@keyframes= for the motion), so no text is covered, the other frontends only take the colours, and it holds still when the desktop's animations are turned off.
 
 * Colour names
 

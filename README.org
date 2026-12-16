@@ -246,7 +246,7 @@ A missing =--config= or =$LATTICE_CONFIG= file is an error, never a silent fallb
 
 * Themes
 
-One theme colours both frontends. Built in: =system= (follow the desktop), =light=, =dark=, =catppuccin-mocha=, =catppuccin-latte=, =gruvbox-dark=, =nord=; shipped in =data/themes/= (installed to =$(DATADIR)/lattice/themes=): =dracula=, =solarized-dark=, =solarized-light=, =tokyo-night=. Select one with =ui.theme=, the GTK preferences dialog, or =t= in the TUI.
+One theme colours both frontends. Built in: =system= (follow the desktop), =light=, =dark=, =catppuccin-mocha=, =catppuccin-latte=, =gruvbox-dark=, =nord=; shipped in =data/themes/= (installed to =$(DATADIR)/lattice/themes=): =dracula=, =solarized-dark=, =solarized-light=, =tokyo-night=, =christmas-dark=, =christmas-light= (with falling snow and lights on the GTK header bars). Select one with =ui.theme=, the GTK preferences dialog, or =t= in the TUI.
 
 A user theme is a =.css= file in =~/.config/lattice/themes/=; the file name without =.css= is its nick (a file named like a built-in replaces it). An optional first-line header sets the label and variant, and =@define-color= lines set the palette:
 

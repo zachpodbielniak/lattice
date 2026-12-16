@@ -247,7 +247,7 @@ ci/                          Containerfile (the Fedora CI image) and lattice-ci.
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
 data/org.lattice.Client.desktop.in  the desktop entry (@BIN@ filled in by make install / install-local)
 data/logo.png                the logo (1024x1024, transparent); data/logo-256x256.png is the desktop icon
-data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night), installed to $(DATADIR)/lattice/themes
+data/themes/                 shipped themes (Dracula, Solarized Dark/Light, Tokyo Night, Christmas Dark/Light), installed to $(DATADIR)/lattice/themes
 data/web/                    the web frontend's static files (htmx.min.js 2.0.4, lattice.js, lattice.css; PROVENANCE.org), compiled in
 data/plugins/builtin/        built-in plugins (installed, all off until turned on): the issue lookups, org-capture, reminder, keyword-alert, shout, gif-search; hello-lua and hello-tallow check that plugins work
 data/stickers/examples/      an example local sticker pack
