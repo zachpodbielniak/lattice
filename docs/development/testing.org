@@ -99,6 +99,7 @@ Rules for tests:
 | =/theme-import/shipped= | the shipped themes through the same checks, stored beside the originals |
 | =/theme-import/names= | paths, hidden names, built-in names, other scripts: always a plain file name inside the folder |
 | =/theme-import/replace= | a taken name asks (=LATTICE_ERROR_CONFLICT=); replacing removes the old file, also one of the other kind or put there by hand |
+| =/theme-import/replace-keeps-override= | an import named like a shipped theme goes to =<nick>-imported= and never asks about or replaces the user's own override of that theme |
 | =/theme-import/remove=, =/theme-import/remove-by-hand= | only user themes; the active one leaves =system=; a stand-in gives the built-in back; a link is removed, not its target |
 | =/theme-import/cancelled= | a cancelled import stores nothing |
 

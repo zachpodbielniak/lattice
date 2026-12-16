@@ -600,6 +600,39 @@ test_replace(
 	}
 }
 
+/* A theme named like a shipped one goes to "<nick>-imported": the user's own
+ * override of the shipped theme (its file named the same) is another theme,
+ * never asked about and never replaced. */
+static void
+test_replace_keeps_override(
+	Fixture       *f,
+	gconstpointer  data
+){
+	const gchar *json = "{\"name\": \"Dracula\", \"variant\": \"dark\", \"colors\": {\"a\": \"#123\"}}";
+	g_autoptr(GError) error = NULL;
+	g_autofree gchar *first = NULL;
+	g_autofree gchar *second = NULL;
+
+	(void)data;
+	put_by_hand(f, "dracula.css", "/* lattice-theme: label=\"Dracula\" */\n" COLOR);
+	first = import(f, "d.json", json, LATTICE_THEME_IMPORT_NONE, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(first, ==, "dracula-imported");
+	g_assert_true(has_file(f, "dracula.css"));
+
+	/* the imported one itself is asked about, and only it is replaced */
+	second = import(f, "d.json", json, LATTICE_THEME_IMPORT_NONE, &error);
+	g_assert_null(second);
+	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFLICT);
+	g_clear_error(&error);
+	second = import(f, "d.json", json, LATTICE_THEME_IMPORT_REPLACE, &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(second, ==, "dracula-imported");
+	g_assert_true(has_file(f, "dracula.css"));
+	g_assert_true(has_file(f, "dracula-imported.json"));
+	g_assert_cmpuint(stored(f), ==, 2);
+}
+
 /* Only the user's own themes can be removed; the active one leaves "system". */
 static void
 test_remove(
@@ -728,6 +761,7 @@ main(
 	ADD("/theme-import/shipped", test_shipped);
 	ADD("/theme-import/names", test_names);
 	ADD("/theme-import/replace", test_replace);
+	ADD("/theme-import/replace-keeps-override", test_replace_keeps_override);
 	ADD("/theme-import/remove", test_remove);
 	ADD("/theme-import/remove-by-hand", test_remove_by_hand);
 	ADD("/theme-import/cancelled", test_cancelled);

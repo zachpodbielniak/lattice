@@ -105,3 +105,9 @@ headerbar .lattice-shield-changed { color: #ff7b74; }
 @keyframes lattice-lights {
 	to { background-position: 120px 0, 120px 0, 120px 0, 120px 0, 0 0; }
 }
+
+/* a window in the background holds still: no frames drawn for it */
+.sidebar-pane headerbar:backdrop, .content-pane headerbar:backdrop,
+.sidebar-pane headerbar:backdrop > windowhandle, .content-pane headerbar:backdrop > windowhandle {
+	animation-play-state: paused;
+}

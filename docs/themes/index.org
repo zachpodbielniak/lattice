@@ -40,7 +40,7 @@ Files in =data/themes/=, installed to =$(DATADIR)/lattice/themes=; a user theme 
 | =christmas-dark= | Christmas Dark | dark | a pine night with snow-cream text and gold links |
 | =christmas-light= | Christmas Light | light | pale evergreen panes under dark evergreen header bars |
 
-The Christmas themes also decorate the main window's header bars in GTK: falling snow, a string of lights whose colours move along, a candy-cane stripe. It is CSS in the theme file (gradients behind the title and the buttons, =@keyframes= for the motion), so no text is covered, the other frontends only take the colours, and it holds still when the desktop's animations are turned off.
+The Christmas themes also decorate the main window's header bars in GTK: falling snow, a string of lights whose colours move along, a candy-cane stripe. It is CSS in the theme file (gradients behind the title and the buttons, =@keyframes= for the motion), so no text is covered, the other frontends only take the colours, and it holds still when the desktop's animations are turned off and while the window is in the background (=:backdrop=).
 
 * Colour names
 
@@ -195,7 +195,7 @@ Example =~/.config/lattice/themes/sunset.css=:
 - *Loading other files* (=@import=, =url()=, in any letter case) is always refused: GTK would open the file, or the web address, whenever the theme is used. What is inside a comment or a string does not count. A backslash escape outside a string, an unclosed comment or string and a control character are refused too, since they can hide where such a rule starts. Put such rules of your own in =style.css=.
 - *The file name* is made from the theme's name (the JSON =name=, the CSS header's =label=, else the chosen file's name): lowercase ASCII letters and digits with single dashes, "Sunset Glow" is =sunset-glow=. A name that cannot be written that way gets a checksum. So it is never a path, and the same name always gives the same file.
 - A theme named like one that comes with lattice is kept beside it (=nord-imported=): an import never takes the place of a built-in or shipped theme, "System" above all.
-- Replacing deletes the old theme's file, whatever it was called or whichever kind it was.
+- Replacing deletes the old theme's file, whatever it was called or whichever kind it was. For a name taken by a shipped theme only the =-imported= file counts: the user's own =dracula.css= beside the shipped Dracula is another theme and is never replaced by an import called "Dracula".
 
 A file put in the theme folder by hand is checked too. A JSON file passes the same check in both cases. A CSS file that loads other files, or that is too broken to tell, keeps its colours and loses everything else (=Theme ...: only its colours are used.= in the log says why); one without any colour is skipped. CSS that only restyles the window is used as it is and without a question, since the user put it there. Tests: =tests/test-theme-import.c=.
 

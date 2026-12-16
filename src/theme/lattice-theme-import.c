@@ -263,6 +263,9 @@ nick_from_label(
  * The files in @user_dir that hold a theme of this name already: called
  * @nick, or whose own name makes the same one (@base; a file put there by
  * hand may be called anything).  @label gets the name of one of them.
+ * When @nick is not @base (the name is a shipped theme's, so the import
+ * goes to "<base>-imported"), only that file counts: the user's own
+ * override of the shipped theme is a different theme and never replaced.
  */
 static GPtrArray *
 same_name(
@@ -289,7 +292,7 @@ same_name(
 		theme = lattice_theme_new_from_file(path, NULL);
 		if (theme != NULL)
 			made = nick_from_label(lattice_theme_get_label(theme));
-		if (g_strcmp0(stem, nick) != 0 && g_strcmp0(made, base) != 0)
+		if (g_strcmp0(stem, nick) != 0 && (strcmp(nick, base) != 0 || g_strcmp0(made, base) != 0))
 			continue;
 		g_free(*label);
 		*label = g_strdup(theme != NULL ? lattice_theme_get_label(theme) : stem);
