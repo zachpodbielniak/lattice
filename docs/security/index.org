@@ -32,7 +32,7 @@ A key backup restore is the homeserver's data arriving in bulk: matrix-glib boun
 - Strict defaults in the schema; loosening a =SECURITY= option asks for confirmation.
 - Inbound HTML through an allowlist sanitizer; no remote images, only =mxc://=.
 - Plugins sandboxed (LuaJIT without io/os/ffi/jit/debug and text-only loading; suet with sandbox and restrict-gir), with instruction, step and memory budgets and deny-by-default capabilities; a failing plugin is isolated. Sticker images checked by magic bytes, size and path; remote images =mxc://= only.
-- Config writes atomic, =0600= in =0700= directories, with conflict detection; theme files size-capped and validated.
+- Config writes atomic, =0600= in =0700= directories, with conflict detection; theme files size-capped and validated, an imported CSS theme confirmed when it holds more than colours and refused when it loads files.
 - Hardened build flags never removed.
 - Tests hermetic; GUI runs only on a private headless display.
 - Account administration through matrix-glib: user-interactive auth asks for the password through the frontend's prompt and wipes it; deactivation sends nothing unless the user typed the full user id (checked in the library, =lattice_account_deactivation_confirmed()=); the email client secret stays in memory and is wiped.

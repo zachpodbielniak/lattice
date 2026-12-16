@@ -349,6 +349,201 @@ test_derived_colors(void)
 	g_assert_cmpstr(lattice_theme_get_color(own, "sidebar_backdrop_color"), ==, "#101010");
 }
 
+/* ── JSON themes ─────────────────────────────────────────────────────── */
+
+static LatticeTheme *
+from_json(
+	const gchar  *text,
+	GError      **error
+){
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "a-theme.json", NULL);
+	LatticeTheme *theme;
+
+	g_assert_true(g_file_set_contents(path, text, -1, NULL));
+	theme = lattice_theme_new_from_file(path, error);
+	g_unlink(path);
+	return theme;
+}
+
+/* A good file: name, variant and colours, the palette CSS written by
+ * lattice; listed beside the CSS themes, and works for GTK, the terminal
+ * and the browser. */
+static void
+test_json(void)
+{
+	g_autofree gchar *dir = theme_dir();
+	g_autofree gchar *path = g_build_filename(dir, "night.json", NULL);
+	g_autofree gchar *css_path = g_build_filename(dir, "night.css", NULL);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeTheme) one = NULL;
+	g_autoptr(LatticeTheme) night = NULL;
+	g_autofree gchar *web = NULL;
+	guint8 r;
+	guint8 g;
+	guint8 b;
+
+	one = from_json("{\"name\": \"  One\\n \\u001b[31mred\\u202e \", \"variant\": \"light\", "
+	                "\"colors\": {\"window_bg_color\": \"#ABC\", \"_x1\": \"#010203\"}}", &error);
+	g_assert_no_error(error);
+	g_assert_cmpstr(lattice_theme_get_nick(one), ==, "a-theme");
+	/* names are printed and shown: one line, no escapes, no bidi tricks */
+	g_assert_cmpstr(lattice_theme_get_label(one), ==, "One  [31mred");
+	g_assert_cmpint(lattice_theme_get_variant(one), ==, LATTICE_THEME_VARIANT_LIGHT);
+	g_assert_cmpstr(lattice_theme_get_css(one), ==,
+	                "@define-color window_bg_color #aabbcc;\n@define-color _x1 #010203;\n");
+	g_assert_false(lattice_theme_is_user_theme(one));
+
+	/* in the theme folder, over a CSS theme of the same name; keys lattice
+	 * does not know are ignored, and it says so */
+	g_assert_true(g_file_set_contents(css_path, "@define-color view_bg_color #111111;\n", -1, NULL));
+	g_assert_true(g_file_set_contents(path, "{\"name\": \"Night\", \"variant\": \"dark\", \"author\": [{\"a\": 1}], "
+	                                        "\"css\": \"* { opacity: 0; }\", "
+	                                        "\"colors\": {\"view_bg_color\": \"#1b1030\"}}", -1, NULL));
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Theme */night.json: ignoring unknown keys: author, css");
+	night = lattice_theme_lookup("night", dir);
+	g_test_assert_expected_messages();
+	g_assert_nonnull(night);
+	g_assert_true(lattice_theme_is_user_theme(night));
+	g_assert_cmpstr(lattice_theme_get_label(night), ==, "Night");
+	g_assert_cmpstr(lattice_theme_get_css(night), ==, "@define-color view_bg_color #1b1030;\n");
+	g_assert_true(lattice_theme_get_rgb(night, "view_bg_color", &r, &g, &b));
+	g_assert_cmpuint(r, ==, 0x1b);
+	g_assert_cmpuint(g, ==, 0x10);
+	g_assert_cmpuint(b, ==, 0x30);
+	web = lattice_theme_get_web_css(night, NULL, NULL);
+	g_assert_nonnull(strstr(web, "--view-bg-color: #1b1030;"));
+	g_assert_null(strstr(web, "opacity"));
+	g_unlink(path);
+	g_unlink(css_path);
+}
+
+#define JSON_COLORS(colors) "{\"name\": \"A\", \"variant\": \"dark\", \"colors\": " colors "}"
+
+/* Broken and hostile files are refused whole. */
+static void
+test_json_bad(void)
+{
+	static const gchar * const bad[] = {
+		/* not JSON, or not an object */
+		"",
+		"   ",
+		"nope",
+		"@define-color view_bg_color #102030;",
+		"{",
+		"{\"name\": \"A\", \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}",
+		"{\"name\": \"A\", \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}} trailing",
+		"[]",
+		"[" JSON_COLORS("{\"a\": \"#fff\"}") "]",
+		"\"a\"",
+		"null",
+		"12",
+		/* missing parts and wrong types */
+		"{}",
+		"{\"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": null, \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": 1, \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": [\"A\"], \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"\", \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \" \\n\\u202e\", \"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"0123456789012345678901234567890123456789012345678901234567890123456789\", "
+		"\"variant\": \"dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"A\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"A\", \"variant\": \"system\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"A\", \"variant\": \"Dark\", \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"A\", \"variant\": true, \"colors\": {\"a\": \"#fff\"}}",
+		"{\"name\": \"A\", \"variant\": \"dark\"}",
+		JSON_COLORS("null"),
+		JSON_COLORS("\"#fff\""),
+		JSON_COLORS("[\"#fff\"]"),
+		JSON_COLORS("{}"),
+		/* values that are no hex colour */
+		JSON_COLORS("{\"a\": null}"),
+		JSON_COLORS("{\"a\": 16777215}"),
+		JSON_COLORS("{\"a\": {\"a\": \"#fff\"}}"),
+		JSON_COLORS("{\"a\": [\"#fff\"]}"),
+		JSON_COLORS("{\"a\": \"\"}"),
+		JSON_COLORS("{\"a\": \"#\"}"),
+		JSON_COLORS("{\"a\": \"#ff\"}"),
+		JSON_COLORS("{\"a\": \"#ffff\"}"),
+		JSON_COLORS("{\"a\": \"#fffffff\"}"),
+		JSON_COLORS("{\"a\": \"#ggg\"}"),
+		JSON_COLORS("{\"a\": \"fff\"}"),
+		JSON_COLORS("{\"a\": \"red\"}"),
+		JSON_COLORS("{\"a\": \"rgb(1,2,3)\"}"),
+		JSON_COLORS("{\"a\": \" #fff\"}"),
+		JSON_COLORS("{\"a\": \"#fff \"}"),
+		JSON_COLORS("{\"a\": \"#fff;\"}"),
+		JSON_COLORS("{\"a\": \"#fff; } * { opacity: 0; \"}"),
+		JSON_COLORS("{\"a\": \"#fff\\n@import url(x);\"}"),
+		JSON_COLORS("{\"a\": \"url(http://example.org/x)\"}"),
+		/* one bad colour among good ones */
+		JSON_COLORS("{\"a\": \"#fff\", \"b\": \"#fff\", \"c\": \"red\"}"),
+		/* names that are no plain identifier */
+		JSON_COLORS("{\"\": \"#fff\"}"),
+		JSON_COLORS("{\"1a\": \"#fff\"}"),
+		JSON_COLORS("{\"a-b\": \"#fff\"}"),
+		JSON_COLORS("{\"a b\": \"#fff\"}"),
+		JSON_COLORS("{\"a\\n\": \"#fff\"}"),
+		JSON_COLORS("{\"a;\": \"#fff\"}"),
+		JSON_COLORS("{\"a/**/\": \"#fff\"}"),
+		JSON_COLORS("{\"\\u00e9\": \"#fff\"}"),
+		JSON_COLORS("{\"a #000; } * { opacity: 0; } @define-color b\": \"#fff\"}"),
+		JSON_COLORS("{\"a123456789012345678901234567890123456789012345678901234567890123456789\": \"#fff\"}"),
+	};
+	g_autofree gchar *dir = theme_dir();
+	g_autofree gchar *path = g_build_filename(dir, "hostile.json", NULL);
+	g_autofree gchar *deep = g_strnfill(200 * 1024, '[');
+	g_autofree gchar *nested = g_strconcat("{\"x\": ", deep, NULL);
+	g_autofree gchar *spaces = g_strnfill(257 * 1024, ' ');
+	g_autofree gchar *big = g_strconcat(JSON_COLORS("{\"a\": \"#fff\"}"), spaces, NULL);
+	const gchar *files[] = { deep, nested, big };
+	guint i;
+
+	for (i = 0; i < G_N_ELEMENTS(bad) + G_N_ELEMENTS(files); i++)
+	{
+		const gchar *text = i < G_N_ELEMENTS(bad) ? bad[i] : files[i - G_N_ELEMENTS(bad)];
+		g_autoptr(GError) error = NULL;
+		g_autoptr(LatticeTheme) theme = from_json(text, &error);
+
+		if (theme != NULL)
+			g_error("accepted: %.200s", text);
+		g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME);
+		/* the message names the file and never carries a line of it */
+		g_assert_nonnull(strstr(error->message, "a-theme.json: "));
+		g_assert_null(strchr(error->message, '\n'));
+	}
+
+	/* in the theme folder: skipped, the warning names the file */
+	g_assert_true(g_file_set_contents(path, JSON_COLORS("{\"a\": \"#fff; } * { opacity: 0; \"}"), -1, NULL));
+	g_test_expect_message("Lattice", G_LOG_LEVEL_WARNING, "Skipping theme: */hostile.json: *");
+	{
+		g_autoptr(GListModel) all = lattice_theme_list(dir);
+
+		for (i = 0; i < g_list_model_get_n_items(all); i++)
+		{
+			g_autoptr(LatticeTheme) t = g_list_model_get_item(all, i);
+
+			g_assert_cmpstr(lattice_theme_get_nick(t), !=, "hostile");
+		}
+	}
+	g_test_assert_expected_messages();
+	g_unlink(path);
+}
+
+/* A label in a CSS header is cleaned the same way. */
+static void
+test_css_label(void)
+{
+	g_autofree gchar *path = g_build_filename(g_get_tmp_dir(), "labels.css", NULL);
+	g_autoptr(LatticeTheme) theme = NULL;
+
+	g_assert_true(g_file_set_contents(path, "/* lattice-theme: label=\" A\x1b[2J\xe2\x80\xae B \" variant=light */\n",
+	                                  -1, NULL));
+	theme = lattice_theme_new_from_file(path, NULL);
+	g_assert_cmpstr(lattice_theme_get_label(theme), ==, "A[2J B");
+	g_unlink(path);
+}
+
 int
 main(
 	int   argc,
@@ -363,5 +558,8 @@ main(
 	g_test_add_func("/theme/web-css", test_web_css);
 	g_test_add_func("/theme/shipped", test_shipped);
 	g_test_add_func("/theme/derived-colors", test_derived_colors);
+	g_test_add_func("/theme/json", test_json);
+	g_test_add_func("/theme/json-bad", test_json_bad);
+	g_test_add_func("/theme/css-label", test_css_label);
 	return g_test_run();
 }

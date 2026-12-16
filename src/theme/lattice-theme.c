@@ -6,8 +6,11 @@
  * A theme is a palette of named colours in libadwaita's `@define-color`
  * vocabulary plus a few lattice names.  The GTK backend loads the CSS as
  * is; the terminal backend reads the same named colours as RGB.  One file
- * therefore themes both frontends, and a user theme is just a .css file in
- * ~/.config/lattice/themes/ whose first line may be a header:
+ * therefore themes both frontends.  A user theme is a file in
+ * ~/.config/lattice/themes/, put there by hand or by an import
+ * (lattice-theme-import.c): a .json file with a name, a variant and
+ * colours (lattice-theme-json.c), or a .css file whose first line may be
+ * a header:
  *
  *     /\* lattice-theme: label="Gruvbox Dark" variant=dark *\/
  *
@@ -17,10 +20,10 @@
  */
 
 #include "lattice.h"
+#include "theme/lattice-theme-private.h"
+#include "render/lattice-rich-text-private.h"
 
 #include <string.h>
-
-#define THEME_MAX_FILE_SIZE (256 * 1024)
 
 /**
  * LatticeTheme:
@@ -37,6 +40,7 @@ struct _LatticeTheme
 	LatticeThemeVariant  variant;
 	gchar               *css;
 	GHashTable          *colors; /* name -> "#rrggbb" */
+	gboolean             user;   /* read from the user's theme folder */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeTheme, lattice_theme, G_TYPE_OBJECT)
@@ -505,13 +509,13 @@ lattice_theme_variant_get_type(void)
 /* ── parsing ─────────────────────────────────────────────────────────── */
 
 /*
- * normalize_hex:
+ * lattice_theme_normalize_hex_internal:
  *
  * Accepts #rgb or #rrggbb (any case) and returns lowercase #rrggbb, or
  * NULL for anything else (named colours, rgb(), expressions).
  */
-static gchar *
-normalize_hex(
+gchar *
+lattice_theme_normalize_hex_internal(
 	const gchar *text
 ){
 	gsize len;
@@ -551,7 +555,7 @@ parse_colors(
 	{
 		g_autofree gchar *name = g_match_info_fetch(match, 1);
 		g_autofree gchar *value = g_match_info_fetch(match, 2);
-		gchar *hex = normalize_hex(value);
+		gchar *hex = lattice_theme_normalize_hex_internal(value);
 
 		if (hex != NULL)
 			g_hash_table_replace(self->colors, g_steal_pointer(&name), hex);
@@ -691,14 +695,166 @@ theme_from_palette(
 	return theme;
 }
 
+/* lattice_theme_clean_text_internal: see lattice-theme-private.h */
+gchar *
+lattice_theme_clean_text_internal(
+	const gchar *text,
+	guint        max
+){
+	g_autofree gchar *valid = g_utf8_make_valid(text != NULL ? text : "", -1);
+	g_autofree gchar *clean = lattice_rich_strip_controls(valid, -1);
+
+	g_strdelimit(clean, "\t\n", ' ');
+	g_strstrip(clean);
+	return g_utf8_substring(clean, 0, MIN(g_utf8_strlen(clean, -1), (glong)max));
+}
+
+/* lattice_theme_read_internal: see lattice-theme-private.h */
+gchar *
+lattice_theme_read_internal(
+	GFile         *file,
+	gsize         *len,
+	GCancellable  *cancellable,
+	GError       **error
+){
+	g_autoptr(GFileInfo) info = NULL;
+	g_autoptr(GFileInputStream) stream = NULL;
+	g_autoptr(GError) local = NULL;
+	g_autofree gchar *text = NULL;
+
+	/* a pipe or a device never ends (or never starts) */
+	info = g_file_query_info(file, G_FILE_ATTRIBUTE_STANDARD_TYPE, G_FILE_QUERY_INFO_NONE, cancellable, &local);
+	if (info != NULL && g_file_info_get_file_type(info) != G_FILE_TYPE_REGULAR)
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_THEME, "Not a file");
+		return NULL;
+	}
+	if (info != NULL)
+		stream = g_file_read(file, cancellable, &local);
+	/* one byte past the cap tells a file that is too large, and no more
+	 * than that is ever read */
+	text = g_malloc(LATTICE_THEME_MAX_FILE_SIZE + 2);
+	if (stream == NULL ||
+	    !g_input_stream_read_all(G_INPUT_STREAM(stream), text, LATTICE_THEME_MAX_FILE_SIZE + 1, len, cancellable,
+	                             &local))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_IO, local->message);
+		return NULL;
+	}
+	text[*len] = '\0';
+	if (*len > LATTICE_THEME_MAX_FILE_SIZE)
+	{
+		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME, "Too large for a theme (more than %d KiB)",
+		            LATTICE_THEME_MAX_FILE_SIZE / 1024);
+		return NULL;
+	}
+	if (memchr(text, '\0', *len) != NULL || !g_utf8_validate(text, (gssize)*len, NULL))
+	{
+		g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_THEME, "Not a text file (binary, or not UTF-8)");
+		return NULL;
+	}
+	return g_realloc(g_steal_pointer(&text), *len + 1);
+}
+
+/* A CSS theme: its header (label, variant) and the CSS as it is. */
+static LatticeTheme *
+parse_css(
+	const gchar *nick,
+	const gchar *text
+){
+	g_autoptr(GRegex) header = g_regex_new("^/\\*\\s*lattice-theme:(.*?)\\*/", 0, 0, NULL);
+	g_autoptr(GMatchInfo) m = NULL;
+	g_autofree gchar *label = NULL;
+	LatticeThemeVariant variant = LATTICE_THEME_VARIANT_DARK;
+
+	if (g_regex_match(header, text, 0, &m))
+	{
+		g_autofree gchar *attrs = g_match_info_fetch(m, 1);
+		g_autoptr(GRegex) lre = g_regex_new("label=\"([^\"]{1,64})\"", 0, 0, NULL);
+		g_autoptr(GMatchInfo) lm = NULL;
+
+		if (g_regex_match(lre, attrs, 0, &lm))
+		{
+			g_autofree gchar *raw = g_match_info_fetch(lm, 1);
+
+			label = lattice_theme_clean_text_internal(raw, LATTICE_THEME_MAX_LABEL);
+		}
+		if (strstr(attrs, "variant=light") != NULL)
+			variant = LATTICE_THEME_VARIANT_LIGHT;
+	}
+	return lattice_theme_new_from_css(nick, label != NULL && *label != '\0' ? label : nick, variant, text);
+}
+
+/* lattice_theme_parse_internal: see lattice-theme-private.h */
+LatticeTheme *
+lattice_theme_parse_internal(
+	const gchar  *nick,
+	const gchar  *text,
+	gboolean      json,
+	gchar       **ignored,
+	GError      **error
+){
+	if (ignored != NULL)
+		*ignored = NULL;
+	if (json)
+		return lattice_theme_parse_json_internal(nick, text, ignored, error);
+	return parse_css(nick, text);
+}
+
+/* lattice_theme_has_colors_internal: see lattice-theme-private.h */
+gboolean
+lattice_theme_has_colors_internal(
+	LatticeTheme *self
+){
+	return g_hash_table_size(self->colors) > 0;
+}
+
+/* lattice_theme_new_from_file(), and a JSON theme's unknown keys. */
+static LatticeTheme *
+load_file(
+	const gchar  *path,
+	gchar       **ignored,
+	GError      **error
+){
+	g_autoptr(GFile) file = g_file_new_for_path(path);
+	g_autofree gchar *base = g_path_get_basename(path);
+	g_autofree gchar *text = NULL;
+	g_autoptr(GError) local = NULL;
+	LatticeTheme *theme = NULL;
+	gboolean json = g_str_has_suffix(base, ".json");
+	gsize len;
+	gchar *dot;
+
+	dot = strrchr(base, '.');
+	if (dot != NULL)
+		*dot = '\0';
+	if (*base == '\0')
+		g_set_error_literal(&local, LATTICE_ERROR, LATTICE_ERROR_THEME, "Empty theme name");
+	else if ((text = lattice_theme_read_internal(file, &len, NULL, &local)) != NULL)
+		theme = lattice_theme_parse_internal(base, text, json, ignored, &local);
+	if (theme == NULL)
+		g_set_error(error, local->domain, local->code, "%s: %s", path, local->message);
+	return theme;
+}
+
 /**
  * lattice_theme_new_from_file:
- * @path: a `.css` theme file
+ * @path: a `.css` or `.json` theme file
  * @error: return location for a #GError
  *
- * The nick is the file name without `.css`.  An optional first-line
- * header `lattice-theme: label="..." variant=light|dark` sets the label
- * and variant (default: the nick, dark).
+ * The nick is the file name without its extension.
+ *
+ * A `.json` file is an object with `name` (the label), `variant`
+ * (`light` or `dark`) and `colors` (names to `#rgb` or `#rrggbb`).  It
+ * is refused whole when any of them is missing or malformed; other keys
+ * are ignored.
+ *
+ * In any other file an optional first-line CSS header
+ * `lattice-theme: label="..." variant=light|dark` sets the label and
+ * variant (default: the nick, dark).
+ *
+ * Reads the disk (blocking): for worker threads, command-line tools and
+ * tests.
  *
  * Returns: (transfer full) (nullable): the theme, or %NULL on error
  */
@@ -707,56 +863,8 @@ lattice_theme_new_from_file(
 	const gchar  *path,
 	GError      **error
 ){
-	g_autofree gchar *text = NULL;
-	g_autofree gchar *base = NULL;
-	g_autofree gchar *label = NULL;
-	g_autoptr(GError) local = NULL;
-	LatticeThemeVariant variant;
-	gsize len;
-	gchar *dot;
-
 	g_return_val_if_fail(path != NULL, NULL);
-
-	if (!g_file_get_contents(path, &text, &len, &local))
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_IO, "%s", local->message);
-		return NULL;
-	}
-	if (len > THEME_MAX_FILE_SIZE || memchr(text, '\0', len) != NULL || !g_utf8_validate(text, len, NULL))
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME,
-		            "%s: not a theme (too large, binary, or not UTF-8)", path);
-		return NULL;
-	}
-
-	base = g_path_get_basename(path);
-	dot = strrchr(base, '.');
-	if (dot != NULL)
-		*dot = '\0';
-	if (*base == '\0')
-	{
-		g_set_error(error, LATTICE_ERROR, LATTICE_ERROR_THEME, "%s: empty theme name", path);
-		return NULL;
-	}
-
-	variant = LATTICE_THEME_VARIANT_DARK;
-	{
-		g_autoptr(GRegex) header = g_regex_new("^/\\*\\s*lattice-theme:(.*?)\\*/", 0, 0, NULL);
-		g_autoptr(GMatchInfo) m = NULL;
-
-		if (g_regex_match(header, text, 0, &m))
-		{
-			g_autofree gchar *attrs = g_match_info_fetch(m, 1);
-			g_autoptr(GRegex) lre = g_regex_new("label=\"([^\"]{1,64})\"", 0, 0, NULL);
-			g_autoptr(GMatchInfo) lm = NULL;
-
-			if (g_regex_match(lre, attrs, 0, &lm))
-				label = g_match_info_fetch(lm, 1);
-			if (strstr(attrs, "variant=light") != NULL)
-				variant = LATTICE_THEME_VARIANT_LIGHT;
-		}
-	}
-	return lattice_theme_new_from_css(base, label != NULL ? label : base, variant, text);
+	return load_file(path, NULL, error);
 }
 
 /**
@@ -773,15 +881,16 @@ lattice_theme_get_user_dir(void)
 /*
  * add_dir:
  *
- * The valid `.css` themes of @dir_path, sorted by file name; one whose
- * nick is already in @out replaces it when @replace (user themes), and
- * is skipped otherwise (a shipped theme never shadows another).
+ * The valid `.css` and `.json` themes of @dir_path, sorted by file name;
+ * one whose nick is already in @out replaces it when @user (the user's
+ * theme folder; a .json file so wins over a .css one of the same name),
+ * and is skipped otherwise (a shipped theme never shadows another).
  */
 static void
 add_dir(
 	GPtrArray   *out,
 	const gchar *dir_path,
-	gboolean     replace
+	gboolean     user
 ){
 	g_autoptr(GDir) dir = NULL;
 	g_autoptr(GPtrArray) names = NULL;
@@ -795,7 +904,7 @@ add_dir(
 	names = g_ptr_array_new_with_free_func(g_free);
 	while ((name = g_dir_read_name(dir)) != NULL)
 	{
-		if (g_str_has_suffix(name, ".css") && name[0] != '.')
+		if ((g_str_has_suffix(name, ".css") || g_str_has_suffix(name, ".json")) && name[0] != '.')
 			g_ptr_array_add(names, g_strdup(name));
 	}
 	g_ptr_array_sort_values(names, (GCompareFunc)g_strcmp0);
@@ -803,22 +912,26 @@ add_dir(
 	for (i = 0; i < names->len; i++)
 	{
 		g_autofree gchar *path = g_build_filename(dir_path, g_ptr_array_index(names, i), NULL);
+		g_autofree gchar *ignored = NULL;
 		g_autoptr(GError) error = NULL;
 		LatticeTheme *theme;
 		gboolean placed;
 
-		theme = lattice_theme_new_from_file(path, &error);
+		theme = load_file(path, &ignored, &error);
 		if (theme == NULL)
 		{
 			g_warning("Skipping theme: %s", error->message);
 			continue;
 		}
+		if (ignored != NULL)
+			g_warning("Theme %s: ignoring unknown keys: %s", path, ignored);
+		theme->user = user;
 		placed = FALSE;
 		for (j = 0; j < out->len; j++)
 		{
 			if (g_strcmp0(lattice_theme_get_nick(g_ptr_array_index(out, j)), theme->nick) == 0)
 			{
-				if (replace)
+				if (user)
 				{
 					g_object_unref(g_ptr_array_index(out, j));
 					out->pdata[j] = theme;
@@ -863,6 +976,35 @@ lattice_theme_get_shipped_dirs(void)
 	return (gchar **)g_ptr_array_free(dirs, FALSE);
 }
 
+/* lattice_theme_is_reserved_internal: see lattice-theme-private.h */
+gboolean
+lattice_theme_is_reserved_internal(
+	const gchar *nick
+){
+	static const gchar * const extensions[] = { ".css", ".json" };
+	g_auto(GStrv) shipped = lattice_theme_get_shipped_dirs();
+	guint i;
+	guint j;
+
+	for (i = 0; i < G_N_ELEMENTS(builtin); i++)
+	{
+		if (g_strcmp0(builtin[i].nick, nick) == 0)
+			return TRUE;
+	}
+	for (i = 0; shipped[i] != NULL; i++)
+	{
+		for (j = 0; j < G_N_ELEMENTS(extensions); j++)
+		{
+			g_autofree gchar *name = g_strconcat(nick, extensions[j], NULL);
+			g_autofree gchar *path = g_build_filename(shipped[i], name, NULL);
+
+			if (g_file_test(path, G_FILE_TEST_EXISTS))
+				return TRUE;
+		}
+	}
+	return FALSE;
+}
+
 /*
  * collect_themes:
  *
@@ -892,8 +1034,8 @@ collect_themes(
 
 /**
  * lattice_theme_list:
- * @user_dir: (nullable): directory of user `.css` themes, or %NULL for
- *   lattice_theme_get_user_dir()
+ * @user_dir: (nullable): directory of user `.css` and `.json` themes, or
+ *   %NULL for lattice_theme_get_user_dir()
  *
  * Lists built-in themes followed by valid user themes sorted by nick.  A
  * user theme whose nick matches a built-in replaces it.  Unreadable or
@@ -984,6 +1126,24 @@ lattice_theme_get_variant(
 ){
 	g_return_val_if_fail(LATTICE_IS_THEME(self), LATTICE_THEME_VARIANT_SYSTEM);
 	return self->variant;
+}
+
+/**
+ * lattice_theme_is_user_theme:
+ * @self: a #LatticeTheme
+ *
+ * Whether the theme comes from the user's theme folder, so that
+ * lattice_app_remove_theme_async() can remove it.  Built-in themes and
+ * those shipped with lattice cannot be removed.
+ *
+ * Returns: %TRUE for a user theme
+ */
+gboolean
+lattice_theme_is_user_theme(
+	LatticeTheme *self
+){
+	g_return_val_if_fail(LATTICE_IS_THEME(self), FALSE);
+	return self->user;
 }
 
 /**
