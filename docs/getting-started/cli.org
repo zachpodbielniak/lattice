@@ -53,6 +53,8 @@ The early-exit options are handled in the order =--license=, =--version=, =--gen
 
 =0= on success (or whatever the frontend returns), =1= for an option error, an unreadable or malformed config file, or no usable frontend.
 
+When a lattice window runs on the same data directory already, =lattice= shows it and returns =0=; =--backend tui= and =--backend web= (and a running copy that does not answer) return =1= with the reason on stderr.
+
 * Examples
 
 #+begin_src sh

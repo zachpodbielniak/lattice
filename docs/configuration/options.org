@@ -81,6 +81,12 @@ User interface settings shared by every backend.
 - =ui.start_page= :: What lattice shows at start: `dashboard` (the home screen of widgets; see docs/widgets/dashboard.org) or `first-room` (the first room of the list).
   - One of =dashboard|first-room=; default =dashboard=
 
+- =ui.tray= :: Show an icon with the unread count in the desktop's tray (GTK). The desktop needs a tray: KDE has one, GNOME with the AppIndicator extension. The count stays away while the app is locked.
+  - Type: boolean; default =false=
+
+- =ui.close_to_tray= :: Closing the window hides it and lattice keeps running, as long as its tray icon is shown (ui.tray); without one, closing quits (GTK). Ctrl+Q and Quit in the icon's menu always quit.
+  - Type: boolean; default =false=
+
 ** =ui.tui=
 
 Terminal backend settings.

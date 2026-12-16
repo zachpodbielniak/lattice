@@ -912,7 +912,8 @@ lattice_gtk_sidebar_update_status(
 	LatticeAccount *active;
 	const gchar *state;
 
-	if (self->sidebar_title == NULL)
+	/* the state still changes while lattice quits, its title being gone */
+	if (self->sidebar_title == NULL || self->closing)
 		return;
 	account = lattice_app_get_account_label(self->app);
 	active = lattice_app_get_active_account(self->app);

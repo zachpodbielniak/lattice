@@ -303,6 +303,32 @@ on_accounts_opened(
 }
 
 /*
+ * may_run:
+ *
+ * The terminal and the web frontend have no window to show, so with a
+ * window already running on these accounts (it may be hidden in the tray)
+ * they say so and end: two copies of one Matrix device would encrypt with
+ * the same keys.  The window frontend claims the accounts itself
+ * (LatticeInstance); the demo opens none.
+ */
+static gboolean
+may_run(
+	LatticeApp     *app,
+	LatticeBackend *backend
+){
+	g_autoptr(LatticeInstance) instance = NULL;
+	const gchar *why;
+
+	if (lattice_app_get_demo(app) || g_strcmp0(lattice_backend_get_name(backend), "gtk4") == 0)
+		return TRUE;
+	instance = lattice_instance_new(lattice_account_manager_get_data_dir(lattice_app_get_accounts(app)));
+	why = lattice_instance_result_describe(lattice_instance_check_session(instance));
+	if (why != NULL)
+		g_printerr("lattice: %s\n", why);
+	return why == NULL;
+}
+
+/*
  * run_query:
  *
  * `--query`: liblattice opens the accounts read-only (or the demo) and
@@ -543,6 +569,8 @@ main(
 	}
 	if (notice != NULL)
 		g_printerr("lattice: %s\n", notice);
+	if (!may_run(app, backend))
+		return EXIT_FAILURE;
 	status = lattice_backend_run(backend, app, argc, argv);
 	/* the frontend is gone: wait for the plugin storage writes still
 	 * queued, so nothing a plugin stored is lost at exit */

@@ -107,6 +107,47 @@ test_ordering(void)
 	spy_clear(&spy);
 }
 
+static void
+on_total(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	(*(guint *)user_data)++;
+}
+
+/* The total is every room's, and is announced when it changes, also by a
+ * room the filters hide. */
+static void
+test_total_unread(void)
+{
+	g_autoptr(LatticeRoomListModel) m = lattice_room_list_model_new();
+	guint notifies = 0;
+	guint total = 1;
+
+	g_signal_connect(m, "notify::total-unread", G_CALLBACK(on_total), &notifies);
+	put(m, "!a", "Alpha", 100, LATTICE_ROOM_FLAGS_NONE, 0);
+	g_assert_cmpuint(notifies, ==, 0);
+	g_object_get(m, "total-unread", &total, NULL);
+	g_assert_cmpuint(total, ==, 0);
+	put(m, "!b", "Beta", 200, LATTICE_ROOM_FLAGS_NONE, 2);
+	g_assert_cmpuint(notifies, ==, 1);
+	lattice_room_list_model_set_filter_text(m, "alpha");
+	g_assert_cmpuint(g_list_model_get_n_items(G_LIST_MODEL(m)), ==, 1);
+	g_assert_cmpuint(notifies, ==, 1);
+	put(m, "!b", "Beta", 300, LATTICE_ROOM_FLAGS_NONE, 5);
+	g_assert_cmpuint(notifies, ==, 2);
+	g_object_get(m, "total-unread", &total, NULL);
+	g_assert_cmpuint(total, ==, 5);
+	/* other news leaves it alone */
+	put(m, "!b", "Beta", 400, LATTICE_ROOM_FLAGS_NONE, 5);
+	g_assert_cmpuint(notifies, ==, 2);
+	g_assert_true(lattice_room_list_model_remove_room(m, "!b"));
+	g_assert_cmpuint(notifies, ==, 3);
+	g_object_get(m, "total-unread", &total, NULL);
+	g_assert_cmpuint(total, ==, 0);
+}
+
 /*
  * Content changes far apart are separate rows, never one span over the
  * rows between them; a move with a content change elsewhere is the move
@@ -299,6 +340,7 @@ main(
 ){
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/room-list/ordering", test_ordering);
+	g_test_add_func("/room-list/total-unread", test_total_unread);
 	g_test_add_func("/room-list/precise-changes", test_precise_changes);
 	g_test_add_func("/room-list/filters", test_filters);
 	g_test_add_func("/room-list/ai-mark", test_ai_mark);

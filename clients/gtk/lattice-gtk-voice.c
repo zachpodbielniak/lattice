@@ -244,6 +244,20 @@ on_voice_play(
 	                                 on_voice_bytes, g_object_ref(button));
 }
 
+/* The window was hidden (ui.close_to_tray), not this row scrolled away:
+ * what plays there has no button to stop it any more. */
+static void
+on_voice_unmap(
+	GtkWidget *button,
+	gpointer   user_data
+){
+	VoiceCard *card = user_data;
+	GtkRoot *root = gtk_widget_get_root(button);
+
+	if (card->stream != NULL && root != NULL && !gtk_widget_get_visible(GTK_WIDGET(root)))
+		gtk_media_stream_pause(card->stream);
+}
+
 /*
  * lattice_gtk_voice_card:
  *
@@ -275,6 +289,7 @@ lattice_gtk_voice_card(
 	gtk_widget_set_tooltip_text(card->button, "Play the voice message");
 	g_object_set_data_full(G_OBJECT(card->button), "lattice-voice", card, voice_card_free);
 	g_signal_connect(card->button, "clicked", G_CALLBACK(on_voice_play), NULL);
+	g_signal_connect(card->button, "unmap", G_CALLBACK(on_voice_unmap), card);
 	gtk_box_append(GTK_BOX(box), card->button);
 
 	samples = lattice_timeline_item_get_waveform(item, &n);
@@ -645,9 +660,37 @@ lattice_gtk_voice_composer_button(
 	g_object_set_data_full(G_OBJECT(mic), "lattice-recording", rec, recording_free);
 	g_signal_connect(mic, "clicked", G_CALLBACK(on_mic_clicked), chat);
 	gtk_box_append(GTK_BOX(row), mic);
+	chat->voice_button = mic;
 #else
 	(void)chat;
 	(void)outer;
 	(void)row;
+#endif
+}
+
+/*
+ * lattice_gtk_voice_stop_recording:
+ *
+ * The window is being hidden: the microphone closes, and what was
+ * recorded so far waits in the preview (listen, send, discard).
+ */
+void
+lattice_gtk_voice_stop_recording(
+	LatticeGtkChat *chat
+){
+#ifdef LATTICE_HAVE_GST
+	Recording *rec;
+
+	if (chat->widgets_gone || chat->voice_button == NULL)
+		return;
+	rec = g_object_get_data(G_OBJECT(chat->voice_button), "lattice-recording");
+	if (rec == NULL)
+		return;
+	if (rec->preview != NULL)
+		gtk_media_stream_pause(rec->preview);
+	else if (rec->recorder != NULL)
+		show_preview(rec);
+#else
+	(void)chat;
 #endif
 }

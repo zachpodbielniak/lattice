@@ -33,6 +33,7 @@ With =security.app_lock= on and the keyring backend, lattice starts locked: clos
 - Terminal: the whole screen is the lock page with one masked field; no room, message, draft or image is drawn, every key goes to the field and every mouse event is dropped.
 - Read markers: neither frontend marks a room read while locked (nor the terminal while the external editor has it), and the library refuses too: =lattice_app_mark_read()= does nothing while the lock is closed, whatever a frontend asks (=/bridge/no-read-while-locked=); unlocking marks the open room read if it is scrolled to its bottom. The start page's first room is not opened behind the lock.
 - Notifications: the bridge sends "New message" with no sender, room or body, whatever =notifications.show_content= says; plugin notifications lose their text too.
+- Tray icon: no count, in the picture or the tooltip. Its menu still shows, hides and quits; showing the window, from the menu, a notification or a second start, shows the lock page and opens nothing.
 
 Syncing continues underneath, so nothing is missed.
 

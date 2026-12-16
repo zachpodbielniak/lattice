@@ -55,7 +55,17 @@ struct _LatticeRoomListModel
 	GHashTable        *summaries;   /* present group id -> guint[3]: rooms, unread, highlights */
 	GPtrArray         *present;     /* gchar*: the groups with rooms (filters, not collapse), in order */
 	gchar             *signature;   /* what the headers show, to tell when it changed */
+	guint              total_unread; /* as last announced (notify::total-unread) */
 };
+
+enum
+{
+	PROP_0,
+	PROP_TOTAL_UNREAD,
+	N_PROPS
+};
+
+static GParamSpec *props[N_PROPS];
 
 enum
 {
@@ -160,10 +170,38 @@ lattice_room_list_model_finalize(
 }
 
 static void
+lattice_room_list_model_get_property(
+	GObject    *object,
+	guint       prop_id,
+	GValue     *value,
+	GParamSpec *pspec
+){
+	switch (prop_id)
+	{
+	case PROP_TOTAL_UNREAD:
+		g_value_set_uint(value, lattice_room_list_model_get_total_unread(LATTICE_ROOM_LIST_MODEL(object)));
+		break;
+	default:
+		G_OBJECT_WARN_INVALID_PROPERTY_ID(object, prop_id, pspec);
+	}
+}
+
+static void
 lattice_room_list_model_class_init(
 	LatticeRoomListModelClass *klass
 ){
 	G_OBJECT_CLASS(klass)->finalize = lattice_room_list_model_finalize;
+	G_OBJECT_CLASS(klass)->get_property = lattice_room_list_model_get_property;
+	/**
+	 * LatticeRoomListModel:total-unread:
+	 *
+	 * Unread notifications over every room, whatever the filters show
+	 * (lattice_room_list_model_get_total_unread()).  Notified when the
+	 * total changes, for a count outside the list (the tray icon).
+	 */
+	props[PROP_TOTAL_UNREAD] = g_param_spec_uint("total-unread", NULL, NULL, 0, G_MAXUINT, 0,
+	                                             G_PARAM_READABLE | G_PARAM_STATIC_STRINGS | G_PARAM_EXPLICIT_NOTIFY);
+	g_object_class_install_properties(G_OBJECT_CLASS(klass), N_PROPS, props);
 	/**
 	 * LatticeRoomListModel::groups-changed:
 	 * @self: the model
@@ -607,6 +645,16 @@ rebuild(
 		for (i = 0; i < self->items->len; i++)
 			show_group(self, self->items->pdata[i]);
 		g_signal_emit(self, signals[SIGNAL_GROUPS_CHANGED], 0);
+	}
+	/* a room the filters hide changes the total and no row */
+	{
+		guint total = lattice_room_list_model_get_total_unread(self);
+
+		if (total != self->total_unread)
+		{
+			self->total_unread = total;
+			g_object_notify_by_pspec(G_OBJECT(self), props[PROP_TOTAL_UNREAD]);
+		}
 	}
 }
 
