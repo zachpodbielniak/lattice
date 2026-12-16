@@ -310,6 +310,23 @@ lattice_follow_user_scrolled(
 }
 
 /**
+ * lattice_follow_leave_bottom:
+ * @self: a #LatticeFollow
+ *
+ * The view goes somewhere else on purpose (to a message that was searched
+ * for): following stops, so that rows being measured on the way do not
+ * pull it back to the end.  Tell lattice_follow_user_scrolled() where it
+ * came to rest, which follows again if that is the bottom after all.
+ */
+void
+lattice_follow_leave_bottom(
+	LatticeFollow *self
+){
+	g_return_if_fail(LATTICE_IS_FOLLOW(self));
+	set_state(self, FALSE, self->unseen);
+}
+
+/**
  * lattice_follow_layout_changed:
  * @self: a #LatticeFollow
  * @value: the scroller's position

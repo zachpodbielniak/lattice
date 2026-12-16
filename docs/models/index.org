@@ -131,6 +131,7 @@ The "stick to the bottom" behaviour of a transcript, as a small state machine. =
 | content or viewport resized (GTK: =notify::upper=, =notify::page-size=) | =lattice_follow_layout_changed(...)= | =TRUE=: scroll to the end now; never disarms |
 | items arrived at the live end | =lattice_follow_items_added(n, own)= | =TRUE=: scroll to the end. Sending re-arms; a disarmed follower counts =unseen= (saturating) |
 | the pill or End was pressed | =lattice_follow_jump_to_bottom()= | armed, =unseen= cleared; the frontend scrolls |
+| the view goes to a message on purpose (a search result) | =lattice_follow_leave_bottom()=, then =_user_scrolled()= where it came to rest | disarmed, so that rows measured on the way do not pull it back to the end; re-armed if it came to rest at the bottom |
 
 Properties: =following=, =unseen=, =pill-visible= (= not following), =threshold= (default =LATTICE_FOLLOW_THRESHOLD=, 32 pixels; a terminal sets rows). Only the reader's own scrolling disarms: content growing under a reader at the bottom is the classic way a chat view stops following.
 

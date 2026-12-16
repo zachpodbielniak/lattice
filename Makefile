@@ -129,6 +129,7 @@ LIB_SOURCES = \
 	src/query/lattice-query-sources.c \
 	src/query/lattice-query-engine.c \
 	src/query/lattice-query-reveal.c \
+	src/query/lattice-search-reach.c \
 	src/query/lattice-query-pane.c \
 	src/query/lattice-smart-folders.c \
 	src/ai/lattice-ai-policy.c \
@@ -257,6 +258,7 @@ PUBLIC_HEADERS = \
 	src/query/lattice-query-result.h \
 	src/query/lattice-query-engine.h \
 	src/query/lattice-query-pane.h \
+	src/query/lattice-search-reach.h \
 	src/query/lattice-smart-folders.h \
 	src/ai/lattice-ai-backend.h \
 	src/ai/lattice-ai.h \

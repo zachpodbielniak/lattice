@@ -73,6 +73,11 @@ lattice_follow_user_scrolled(
 	gdouble        upper
 );
 
+void
+lattice_follow_leave_bottom(
+	LatticeFollow *self
+);
+
 gboolean
 lattice_follow_layout_changed(
 	LatticeFollow *self,

@@ -214,6 +214,7 @@ struct _LatticeTuiBackend
 	LatticeMinibuffer      *minibuffer;
 	LatticeCommands        *commands;
 	gulong                  mb_changed_id;
+	GArray                 *mb_rows;    /* gint pairs: a screen row and the match drawn on it */
 	gboolean                quit_requested;
 	gboolean                mouse;
 	TuiMode                 mode;
@@ -1117,6 +1118,12 @@ lattice_tui_keys_feed_name(
 void
 lattice_tui_minibuffer_draw(
 	LatticeTuiBackend *self
+);
+
+gboolean
+lattice_tui_minibuffer_click(
+	LatticeTuiBackend *self,
+	gint               y
 );
 
 /* lattice-tui-composer.c */

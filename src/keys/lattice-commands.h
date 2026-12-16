@@ -16,6 +16,7 @@
 #include "core/lattice-app.h"
 #include "keys/lattice-keymap.h"
 #include "keys/lattice-minibuffer.h"
+#include "query/lattice-search-reach.h"
 
 G_BEGIN_DECLS
 
@@ -121,6 +122,11 @@ lattice_commands_get_keymap(
 
 gboolean
 lattice_commands_get_searching(
+	LatticeCommands *self
+);
+
+LatticeSearchReach *
+lattice_commands_get_search_reach(
 	LatticeCommands *self
 );
 

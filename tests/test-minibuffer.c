@@ -969,6 +969,181 @@ test_message_actions(void)
 
 /* the frontends' file completer: the folder is listed on a worker thread;
  * until it is in there is nothing, then the prompt is refreshed with it */
+/* An action in an open prompt: what was chosen, and what it then does. */
+typedef struct
+{
+	LatticeMinibuffer *mb;
+	GPtrArray         *extra;    /* candidates the completer adds */
+	guint              calls;
+	gchar             *value;
+	gboolean           freed;
+} Offer;
+
+static GPtrArray *
+offer_complete(
+	const gchar  *input,
+	gchar       **query,
+	gpointer      user_data
+){
+	Offer *offer = user_data;
+	GPtrArray *out = g_ptr_array_new_with_free_func((GDestroyNotify)lattice_candidate_free);
+	guint i;
+
+	(void)input;
+	*query = g_strdup("");
+	for (i = 0; i < offer->extra->len; i++)
+	{
+		const gchar *name = g_ptr_array_index(offer->extra, i);
+
+		g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_PLAIN, name, NULL, NULL));
+	}
+	g_ptr_array_add(out, lattice_candidate_new(LATTICE_CANDIDATE_ACTION, "Get more", "keeps this open", "more"));
+	return out;
+}
+
+static void
+on_offer(
+	const LatticeCandidate *candidate,
+	gpointer                user_data
+){
+	Offer *offer = user_data;
+
+	offer->calls++;
+	g_free(offer->value);
+	offer->value = g_strdup(lattice_candidate_get_value(candidate));
+	/* acting may change the candidates under the one chosen */
+	g_ptr_array_add(offer->extra, (gpointer)"arrived");
+	lattice_minibuffer_refresh(offer->mb);
+}
+
+static void
+offer_free(
+	gpointer data
+){
+	((Offer *)data)->freed = TRUE;
+}
+
+/*
+ * Actions and the note: RET (or a click) on an action runs it and leaves
+ * the prompt, its words and the selection alone; matches arriving under a
+ * selection the user made do not move it; a long list keeps its place
+ * while an action below it is selected; all of it is gone with the prompt.
+ */
+static void
+test_actions(void)
+{
+	g_autoptr(LatticeMinibuffer) mb = lattice_minibuffer_new();
+	g_autoptr(GPtrArray) extra = g_ptr_array_new();
+	Offer offer = { mb, extra, 0, NULL, FALSE };
+	Answer answer = { 0 };
+	guint i;
+
+	/* without a prompt: no note, and the data is let go of at once */
+	lattice_minibuffer_set_note(mb, "nothing to say it about");
+	g_assert_null(lattice_minibuffer_get_note(mb));
+	lattice_minibuffer_set_action(mb, on_offer, &offer, offer_free);
+	g_assert_true(offer.freed);
+	offer.freed = FALSE;
+
+	g_ptr_array_add(extra, (gpointer)"one");
+	g_ptr_array_add(extra, (gpointer)"two");
+	g_ptr_array_add(extra, (gpointer)"three");
+	lattice_minibuffer_read(mb, "Search:", "words", NULL, offer_complete, &offer, NULL, FALSE, on_done, &answer, NULL);
+	lattice_minibuffer_set_action(mb, on_offer, &offer, offer_free);
+	lattice_minibuffer_set_note(mb, "Searched back to 3 December.");
+	g_assert_cmpstr(lattice_minibuffer_get_note(mb), ==, "Searched back to 3 December.");
+	g_assert_cmpuint(lattice_minibuffer_get_n_actions(mb), ==, 1);
+
+	/* one up from the first row, and one down back to it */
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 0);
+	keys(mb, "Up");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 3);
+	keys(mb, "Down");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 0);
+	/* TAB on an action completes nothing: the words stay */
+	keys(mb, "Up TAB");
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "words");
+
+	/* RET: done, the prompt and the selection stay where they were */
+	keys(mb, "RET");
+	g_assert_cmpuint(offer.calls, ==, 1);
+	g_assert_cmpstr(offer.value, ==, "more");
+	g_assert_cmpuint(answer.calls, ==, 0);
+	g_assert_cmpint(lattice_minibuffer_get_state(mb), ==, LATTICE_MINIBUFFER_PROMPT);
+	g_assert_cmpstr(lattice_minibuffer_get_input(mb), ==, "words");
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 5);
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 4);
+
+	/* a match the user moved to stays selected by what it is */
+	g_assert_true(lattice_minibuffer_select(mb, "two"));
+	g_assert_false(lattice_minibuffer_select(mb, "nothing like it"));
+	g_ptr_array_insert(extra, 0, (gpointer)"zero");
+	lattice_minibuffer_refresh(mb);
+	g_assert_cmpstr(lattice_candidate_get_label(lattice_minibuffer_get_match(mb,
+	                (guint)lattice_minibuffer_get_selected(mb))), ==, "two");
+	/* gone: the first; typing: the first */
+	g_ptr_array_remove(extra, (gpointer)"two");
+	lattice_minibuffer_refresh(mb);
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 0);
+	lattice_minibuffer_select(mb, "three");
+	keys(mb, "x");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 0);
+
+	/* a long list: the action is not one of its rows, and the list stays
+	 * at the end it was left at */
+	for (i = 0; i < 40; i++)
+		g_ptr_array_add(extra, (gpointer)"filler");
+	lattice_minibuffer_refresh(mb);
+	g_assert_cmpuint(lattice_minibuffer_get_n_matches(mb), ==, 45);
+	keys(mb, "Up");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 44);
+	g_assert_cmpuint(lattice_minibuffer_get_first_visible(mb, 12), ==, 0);
+	keys(mb, "Up");
+	g_assert_cmpuint(lattice_minibuffer_get_first_visible(mb, 12), ==, 32);
+	keys(mb, "Down");
+	g_assert_cmpint(lattice_minibuffer_get_selected(mb), ==, 44);
+	g_assert_cmpuint(lattice_minibuffer_get_first_visible(mb, 12), ==, 32);
+
+	/* clicks: an action acts, a match answers, nothing beyond the list */
+	lattice_minibuffer_choose(mb, 44);
+	g_assert_cmpuint(offer.calls, ==, 2);
+	g_assert_cmpuint(answer.calls, ==, 0);
+	lattice_minibuffer_choose(mb, 4000);
+	g_assert_cmpuint(answer.calls, ==, 0);
+	g_assert_false(offer.freed);
+	lattice_minibuffer_choose(mb, 1);
+	g_assert_cmpuint(answer.calls, ==, 1);
+	g_assert_cmpstr(answer.value, ==, "one");
+	g_assert_true(offer.freed);
+	g_assert_null(lattice_minibuffer_get_note(mb));
+	g_assert_cmpuint(lattice_minibuffer_get_n_actions(mb), ==, 0);
+	g_free(answer.value);
+	g_free(offer.value);
+}
+
+/* The offline demo has its whole chats: a search says so, offers nothing. */
+static void
+test_search_demo_note(void)
+{
+	Fixture f = { 0 };
+	gint64 until;
+
+	fixture_setup(&f);
+	lattice_commands_set_room_id(f.cmds, WEEKEND);
+	g_assert_true(lattice_commands_run(f.cmds, "search-room"));
+	g_assert_null(lattice_minibuffer_get_note(f.mb));
+	lattice_minibuffer_insert(f.mb, "hike");
+	until = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+	while (lattice_commands_get_searching(f.cmds) && g_get_monotonic_time() < until)
+		g_main_context_iteration(NULL, TRUE);
+	g_assert_nonnull(lattice_minibuffer_get_note(f.mb));
+	g_assert_nonnull(strstr(lattice_minibuffer_get_note(f.mb), "Searched the whole chat, back to its start on "));
+	g_assert_cmpuint(lattice_minibuffer_get_n_actions(f.mb), ==, 0);
+	lattice_minibuffer_cancel(f.mb);
+	g_assert_null(lattice_commands_get_search_reach(f.cmds));
+	fixture_teardown(&f);
+}
+
 /* C-c S: a search owes its results until they arrive, and
  * lattice_commands_get_searching() says so (make gui-smoke waits on it
  * instead of a fixed delay); closing the prompt ends it. */
@@ -1190,6 +1365,8 @@ main(
 	g_test_add_func("/commands/pinned-messages", test_pinned_messages);
 	g_test_add_func("/commands/message-actions", test_message_actions);
 	g_test_add_func("/commands/search-waits", test_search_waits);
+	g_test_add_func("/minibuffer/actions", test_actions);
+	g_test_add_func("/commands/search-demo-note", test_search_demo_note);
 	g_test_add_func("/commands/headless", test_headless);
 	g_test_add_func("/commands/smart-folders", test_smart_folder_commands);
 	return g_test_run();

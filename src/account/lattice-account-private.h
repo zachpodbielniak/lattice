@@ -166,6 +166,17 @@ lattice_account_index_room_finish_internal(
 	GError        **error
 );
 
+G_GNUC_INTERNAL gboolean
+lattice_account_get_search_indexing_internal(
+	LatticeAccount *self
+);
+
+G_GNUC_INTERNAL guint
+lattice_account_index_loaded_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+);
+
 G_GNUC_INTERNAL void
 lattice_account_open_offline_async_internal(
 	LatticeAccount      *self,

@@ -156,7 +156,7 @@ A search line and the results (=lattice_account_query_directory_async()=): name,
 
 * Keys (=ui.keymap=)
 
-Since 0.24.0 the terminal follows =ui.keymap= (=ui.tui.keymap= when =ui.keymap= is not in the file): doom and vim are modal (the vi keys below), emacs is always typing. Key sequences, M-x and the minibuffer come first (=clients/tui/lattice-tui-keys.c=, see [[file:../keys/index.org][keys]]): control codes become =C-a= .. =C-z=, the Escape prefix =M-=; the open prompt takes every key; the keymap takes what it binds and passes the rest to the keys below. The minibuffer covers the bottom rows while it has something. In doom and emacs Ctrl+C is a prefix (=C-c C-c= sends), so =C-x C-c= quits; Ctrl+G is =keyboard-quit= and =C-c '= edits in =$EDITOR=.
+Since 0.24.0 the terminal follows =ui.keymap= (=ui.tui.keymap= when =ui.keymap= is not in the file): doom and vim are modal (the vi keys below), emacs is always typing. Key sequences, M-x and the minibuffer come first (=clients/tui/lattice-tui-keys.c=, see [[file:../keys/index.org][keys]]): control codes become =C-a= .. =C-z=, the Escape prefix =M-=; the open prompt takes every key; the keymap takes what it binds and passes the rest to the keys below. The minibuffer covers the bottom rows while it has something: the matches, a prompt's note (wrapped by words) and its actions above the status line; a click on a match or an action chooses it (=lattice_tui_minibuffer_click()=). A message match uses the width its room and time leave. In doom and emacs Ctrl+C is a prefix (=C-c C-c= sends), so =C-x C-c= quits; Ctrl+G is =keyboard-quit= and =C-c '= edits in =$EDITOR=.
 
 ** vi (default)
 

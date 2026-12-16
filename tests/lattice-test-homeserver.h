@@ -47,6 +47,11 @@ typedef struct
 	gchar          *oidc_device;   /* the device id the OIDC request asked for */
 	gboolean        oidc;          /* publish OAuth 2.0 metadata */
 	gchar          *messages_body; /* /messages answer (back-pagination) */
+	GPtrArray      *history;       /* or: a room's whole history (event JSON, oldest first), in pages */
+	guint           fail_messages; /* answer this many /messages with 403 */
+	gboolean        hold_messages; /* keep the next /messages answer back (th_release_messages()) */
+	SoupServerMessage *held_messages; /* that request, paused */
+	gchar          *held_body;     /* its answer */
 	gchar          *members_body;  /* /members answer (the full member list) */
 	gchar          *context_body;  /* /context/{event} answer (one message fetched) */
 	guint           fail_sends;    /* answer this many sends with 403 */
@@ -453,7 +458,54 @@ th_rooms_post_handler(
 	th_respond(msg, 200, "{}");
 }
 
-/* GET /rooms/.../messages: the scripted page, else the start of history. */
+/*
+ * th_history_page:
+ *
+ * One page of th->history before the token "h<index>", newest first, as
+ * GET /messages?dir=b answers: "end" is missing at the room's start.
+ */
+static gchar *
+th_history_page(
+	ThServer    *th,
+	const gchar *query
+){
+	g_autoptr(GHashTable) params = g_uri_parse_params(query != NULL ? query : "", -1, "&", G_URI_PARAMS_NONE, NULL);
+	const gchar *from = params != NULL ? g_hash_table_lookup(params, "from") : NULL;
+	const gchar *limit = params != NULL ? g_hash_table_lookup(params, "limit") : NULL;
+	guint at = from != NULL && *from == 'h' ? (guint)g_ascii_strtoull(from + 1, NULL, 10) : 0;
+	guint n = limit != NULL ? (guint)g_ascii_strtoull(limit, NULL, 10) : 10;
+	GString *body = g_string_new(NULL);
+	guint i;
+
+	at = MIN(at, th->history->len);
+	g_string_append_printf(body, "{\"start\":\"h%u\",\"chunk\":[", at);
+	for (i = 0; i < n && at > 0; i++)
+		g_string_append_printf(body, "%s%s", i > 0 ? "," : "", (const gchar *)g_ptr_array_index(th->history, --at));
+	g_string_append(body, "]");
+	if (at > 0)
+		g_string_append_printf(body, ",\"end\":\"h%u\"", at);
+	g_string_append(body, "}");
+	return g_string_free(body, FALSE);
+}
+
+/* Answers the /messages request th->hold_messages kept back. */
+G_GNUC_UNUSED static void
+th_release_messages(
+	ThServer *th
+){
+	SoupServerMessage *msg = g_steal_pointer(&th->held_messages);
+
+	th->hold_messages = FALSE;
+	if (msg == NULL)
+		return;
+	th_respond(msg, 200, th->held_body);
+	soup_server_message_unpause(msg);
+	g_object_unref(msg);
+	g_clear_pointer(&th->held_body, g_free);
+}
+
+/* GET /rooms/.../messages: the history's page or the scripted one, else
+ * the start of history. */
 static void
 th_rooms_get_handler(
 	MockHomeserver    *mock,
@@ -465,7 +517,25 @@ th_rooms_get_handler(
 
 	(void)mock;
 	th = user_data;
-	if (g_str_has_suffix(request->path, "/messages") && th->messages_body != NULL)
+	if (g_str_has_suffix(request->path, "/messages") && th->fail_messages > 0)
+	{
+		th->fail_messages--;
+		th_respond(msg, 403, "{\"errcode\":\"M_FORBIDDEN\",\"error\":\"You may not read\\nthis\\u001b[31m room.\"}");
+	}
+	else if (g_str_has_suffix(request->path, "/messages") && th->history != NULL)
+	{
+		g_autofree gchar *page = th_history_page(th, request->query);
+
+		if (th->hold_messages && th->held_messages == NULL)
+		{
+			th->held_messages = g_object_ref(msg);
+			th->held_body = g_steal_pointer(&page);
+			soup_server_message_pause(msg);
+			return;
+		}
+		th_respond(msg, 200, page);
+	}
+	else if (g_str_has_suffix(request->path, "/messages") && th->messages_body != NULL)
 		th_respond(msg, 200, th->messages_body);
 	else if (g_str_has_suffix(request->path, "/members") && th->members_body != NULL)
 		th_respond(msg, 200, th->members_body);
@@ -661,6 +731,9 @@ th_server_free(
 	g_free(th->oidc_device);
 	g_free(th->expired_token);
 	g_free(th->messages_body);
+	g_clear_pointer(&th->history, g_ptr_array_unref);
+	g_clear_object(&th->held_messages);
+	g_free(th->held_body);
 	g_free(th->members_body);
 	g_free(th->context_body);
 	g_free(th->versions_body);

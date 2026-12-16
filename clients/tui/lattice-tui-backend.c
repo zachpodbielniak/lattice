@@ -1261,6 +1261,9 @@ handle_key(
 				gint side_w = (gint)lattice_config_get_int(lattice_app_get_config(self->app),
 				                                          "ui.tui.room_list_width");
 
+				/* the minibuffer lies over whatever is under it */
+				if (lattice_tui_minibuffer_click(self, ev.y))
+					return TRUE;
 				if (ev.x < MIN(side_w, self->cols / 2))
 					lattice_tui_rooms_click(self, ev.y);
 				else if (self->vi)

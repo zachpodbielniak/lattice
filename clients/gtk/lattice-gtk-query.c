@@ -80,8 +80,7 @@ on_revealed(
 		jump_free(jump);
 		return;
 	}
-	/* not programmatic: the follower sees the user left the bottom */
-	gtk_list_view_scroll_to(chat->view, (guint)position, GTK_LIST_SCROLL_FOCUS, NULL);
+	lattice_gtk_chat_scroll_to_message(chat, (guint)position);
 	jump_free(jump);
 }
 

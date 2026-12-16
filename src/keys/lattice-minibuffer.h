@@ -25,6 +25,9 @@ G_BEGIN_DECLS
  * @LATTICE_CANDIDATE_COMMAND: a command (value: its name)
  * @LATTICE_CANDIDATE_MESSAGE: a message found by search (value: its room
  *   id, event id and time in milliseconds, one per line); RET jumps to it
+ * @LATTICE_CANDIDATE_ACTION: something to do while the prompt stays open
+ *   (value: which; lattice_minibuffer_set_action()).  Actions come last
+ *   in the candidates and are drawn under the others, always in view
  *
  * What a candidate stands for, for its icon or colour.
  */
@@ -35,7 +38,8 @@ typedef enum
 	LATTICE_CANDIDATE_FILE,
 	LATTICE_CANDIDATE_DIRECTORY,
 	LATTICE_CANDIDATE_COMMAND,
-	LATTICE_CANDIDATE_MESSAGE
+	LATTICE_CANDIDATE_MESSAGE,
+	LATTICE_CANDIDATE_ACTION
 } LatticeCandidateKind;
 
 GType
@@ -144,6 +148,17 @@ typedef void (*LatticePromptDone)(const gchar            *value,
                                   const LatticeCandidate *candidate,
                                   gpointer                user_data);
 
+/**
+ * LatticePromptAction:
+ * @candidate: the %LATTICE_CANDIDATE_ACTION candidate chosen
+ * @user_data: the prompt's data
+ *
+ * An action was chosen in an open prompt, which stays open with what was
+ * typed.
+ */
+typedef void (*LatticePromptAction)(const LatticeCandidate *candidate,
+                                    gpointer                user_data);
+
 #define LATTICE_TYPE_MINIBUFFER (lattice_minibuffer_get_type())
 G_DECLARE_FINAL_TYPE(LatticeMinibuffer, lattice_minibuffer, LATTICE, MINIBUFFER, GObject)
 
@@ -166,8 +181,39 @@ lattice_minibuffer_read(
 );
 
 void
+lattice_minibuffer_set_action(
+	LatticeMinibuffer   *self,
+	LatticePromptAction  action,
+	gpointer             action_data,
+	GDestroyNotify       action_destroy
+);
+
+void
+lattice_minibuffer_set_note(
+	LatticeMinibuffer *self,
+	const gchar       *note
+);
+
+const gchar *
+lattice_minibuffer_get_note(
+	LatticeMinibuffer *self
+);
+
+void
 lattice_minibuffer_refresh(
 	LatticeMinibuffer *self
+);
+
+gboolean
+lattice_minibuffer_select(
+	LatticeMinibuffer *self,
+	const gchar       *value
+);
+
+void
+lattice_minibuffer_choose(
+	LatticeMinibuffer *self,
+	guint              index
 );
 
 void
@@ -240,6 +286,11 @@ lattice_minibuffer_get_match_positions(
 
 gint
 lattice_minibuffer_get_selected(
+	LatticeMinibuffer *self
+);
+
+guint
+lattice_minibuffer_get_n_actions(
 	LatticeMinibuffer *self
 );
 

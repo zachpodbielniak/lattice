@@ -12,6 +12,10 @@
  *     orderless, the matched characters for highlighting), the selected
  *     one.  Candidates are fixed, or computed from the input by a
  *     completer (file names: lattice_minibuffer_complete_files()).
+ *     A prompt may also have a note (lattice_minibuffer_set_note(): what
+ *     a search covered) and actions (LATTICE_CANDIDATE_ACTION, last in
+ *     the candidates): rows that do something while the prompt stays
+ *     open, drawn under the matches and the note, always in view.
  *   - The echo area (lattice_minibuffer_echo()): a half-typed key
  *     sequence and every key that may follow (which-key).
  *   - Messages (lattice_minibuffer_message()): "Wrote ~/chat.org",
@@ -24,9 +28,11 @@
  *   completes (the selected candidate; a directory: descend into it);
  *   C-j / C-n / Down and C-k / C-p / Up move the selection (C-j / C-k as
  *   Doom's vertico), Page_Down / C-v and Page_Up / M-v by ten, M-< and
- *   M-> to the ends; RET answers with the selected candidate (on a
- *   directory: descend), else the input; M-RET answers with the input
- *   as typed; C-g and ESC cancel.  C-y is the frontend's: it pastes the
+ *   M-> to the ends (with actions below the list, up from the first row
+ *   goes to the last action and down from there to the first row); RET
+ *   answers with the selected candidate (on a directory: descend; on an
+ *   action: do it, the prompt stays), else the input; M-RET answers with
+ *   the input as typed; C-g and ESC cancel.  C-y is the frontend's: it pastes the
  *   clipboard with lattice_minibuffer_insert().
  *
  * Ordering: a label equal to the query first, then labels starting with
@@ -80,7 +86,13 @@ struct _LatticeMinibuffer
 	GPtrArray         *candidates;     /* LatticeCandidate*: what matches are made of */
 	GPtrArray         *matches;        /* Match* */
 	gint               selected;
+	gboolean           moved;          /* the user (or the prompt) chose the selection */
+	gint               anchor;         /* the list row in view while an action is selected */
 	gboolean           require_match;
+	gchar             *note;           /* a line under the matches, or NULL */
+	LatticePromptAction action;
+	gpointer           action_data;
+	GDestroyNotify     action_destroy;
 	LatticePromptDone  done;
 	gpointer           done_data;
 	GDestroyNotify     done_destroy;
@@ -118,6 +130,7 @@ lattice_candidate_kind_get_type(void)
 		{ LATTICE_CANDIDATE_DIRECTORY, "LATTICE_CANDIDATE_DIRECTORY", "directory" },
 		{ LATTICE_CANDIDATE_COMMAND, "LATTICE_CANDIDATE_COMMAND", "command" },
 		{ LATTICE_CANDIDATE_MESSAGE, "LATTICE_CANDIDATE_MESSAGE", "message" },
+		{ LATTICE_CANDIDATE_ACTION, "LATTICE_CANDIDATE_ACTION", "action" },
 		{ 0, NULL, NULL }
 	};
 
@@ -294,7 +307,15 @@ clear_prompt(
 	g_clear_pointer(&self->candidates, g_ptr_array_unref);
 	g_ptr_array_set_size(self->matches, 0);
 	self->selected = -1;
+	self->moved = FALSE;
+	self->anchor = 0;
 	self->require_match = FALSE;
+	g_clear_pointer(&self->note, g_free);
+	if (self->action_destroy != NULL && self->action_data != NULL)
+		self->action_destroy(self->action_data);
+	self->action = NULL;
+	self->action_data = NULL;
+	self->action_destroy = NULL;
 }
 
 static void
@@ -466,6 +487,58 @@ refresh(
 	if (*query != '\0')
 		g_ptr_array_sort(self->matches, compare_matches);
 	self->selected = self->matches->len > 0 ? 0 : -1;
+	self->moved = FALSE;
+	self->anchor = 0;
+}
+
+/* The candidate of match @index (which is in range). */
+static LatticeCandidate *
+match_candidate(
+	LatticeMinibuffer *self,
+	guint              index
+){
+	return ((Match *)g_ptr_array_index(self->matches, index))->candidate;
+}
+
+/* How many matches are list rows: all but the actions at the end. */
+static guint
+list_rows(
+	LatticeMinibuffer *self
+){
+	guint n = self->matches->len;
+
+	while (n > 0 && match_candidate(self, n - 1)->kind == LATTICE_CANDIDATE_ACTION)
+		n--;
+	return n;
+}
+
+/* Selects match @index and remembers which list row stays in view. */
+static void
+select_index(
+	LatticeMinibuffer *self,
+	gint               index
+){
+	self->selected = index;
+	self->moved = TRUE;
+	if (index >= 0 && (guint)index < list_rows(self))
+		self->anchor = index;
+}
+
+/* Selects the candidate with @value; FALSE when none has it. */
+static gboolean
+select_value(
+	LatticeMinibuffer *self,
+	const gchar       *value
+){
+	guint i;
+
+	for (i = 0; i < self->matches->len; i++)
+		if (strcmp(match_candidate(self, i)->value, value) == 0)
+		{
+			select_index(self, (gint)i);
+			return TRUE;
+		}
+	return FALSE;
 }
 
 /* ── prompts ─────────────────────────────────────────────────────────── */
@@ -534,6 +607,77 @@ lattice_minibuffer_read(
 	changed(self);
 }
 
+/**
+ * lattice_minibuffer_set_action:
+ * @self: a #LatticeMinibuffer with an open prompt
+ * @action: (nullable) (scope notified) (closure action_data)
+ *   (destroy action_destroy): what choosing a %LATTICE_CANDIDATE_ACTION
+ *   candidate does; %NULL for nothing
+ * @action_data: (nullable): for @action
+ * @action_destroy: (nullable): frees @action_data
+ *
+ * Lets an open prompt offer rows that act without closing it (fetching
+ * older messages while searching): RET on one calls @action, and the
+ * prompt stays open with the typed words.  Forgotten when the prompt
+ * closes.
+ */
+void
+lattice_minibuffer_set_action(
+	LatticeMinibuffer   *self,
+	LatticePromptAction  action,
+	gpointer             action_data,
+	GDestroyNotify       action_destroy
+){
+	g_return_if_fail(LATTICE_IS_MINIBUFFER(self));
+	if (!self->open)
+	{
+		if (action_destroy != NULL && action_data != NULL)
+			action_destroy(action_data);
+		return;
+	}
+	if (self->action_destroy != NULL && self->action_data != NULL)
+		self->action_destroy(self->action_data);
+	self->action = action;
+	self->action_data = action_data;
+	self->action_destroy = action_destroy;
+}
+
+/**
+ * lattice_minibuffer_set_note:
+ * @self: a #LatticeMinibuffer with an open prompt
+ * @note: (nullable): plain text under the matches, or %NULL for none
+ *
+ * Says something about the open prompt's matches as a whole (how far
+ * back a search reached).  It shows until the prompt closes or the note
+ * is replaced.
+ */
+void
+lattice_minibuffer_set_note(
+	LatticeMinibuffer *self,
+	const gchar       *note
+){
+	g_return_if_fail(LATTICE_IS_MINIBUFFER(self));
+	if (!self->open || g_strcmp0(note, self->note) == 0)
+		return;
+	g_free(self->note);
+	self->note = g_strdup(note);
+	changed(self);
+}
+
+/**
+ * lattice_minibuffer_get_note:
+ * @self: a #LatticeMinibuffer
+ *
+ * Returns: (nullable): the open prompt's note (plain text)
+ */
+const gchar *
+lattice_minibuffer_get_note(
+	LatticeMinibuffer *self
+){
+	g_return_val_if_fail(LATTICE_IS_MINIBUFFER(self), NULL);
+	return self->note;
+}
+
 /* Closes the prompt and answers: the callback runs last, so it may open
  * another prompt. */
 static void
@@ -571,17 +715,50 @@ finish(
  *
  * Asks an open prompt's completer for its candidates again, without a
  * change of input: for a completer whose answers arrive later (a search
- * running in the background).  Does nothing without an open prompt.
+ * running in the background).  A candidate the user moved to stays
+ * selected while it is still there.  Does nothing without an open prompt.
  */
 void
 lattice_minibuffer_refresh(
 	LatticeMinibuffer *self
 ){
+	g_autofree gchar *selected = NULL;
+	gint anchor;
+
 	g_return_if_fail(LATTICE_IS_MINIBUFFER(self));
 	if (!self->open)
 		return;
+	if (self->moved && self->selected >= 0 && (guint)self->selected < self->matches->len)
+		selected = g_strdup(match_candidate(self, (guint)self->selected)->value);
+	anchor = self->anchor;
 	refresh(self);
+	if (selected != NULL && select_value(self, selected) && (guint)self->selected >= list_rows(self))
+		self->anchor = anchor;
 	changed(self);
+}
+
+/**
+ * lattice_minibuffer_select:
+ * @self: a #LatticeMinibuffer
+ * @value: a candidate's value
+ *
+ * Moves the selection to the candidate with @value, as the arrow keys
+ * would: it stays there while more candidates arrive, until something is
+ * typed.
+ *
+ * Returns: whether there is such a candidate
+ */
+gboolean
+lattice_minibuffer_select(
+	LatticeMinibuffer *self,
+	const gchar       *value
+){
+	g_return_val_if_fail(LATTICE_IS_MINIBUFFER(self), FALSE);
+	g_return_val_if_fail(value != NULL, FALSE);
+	if (!self->open || !select_value(self, value))
+		return FALSE;
+	changed(self);
+	return TRUE;
 }
 
 /**
@@ -719,13 +896,23 @@ move_selection(
 	gint               by
 ){
 	gint n = (gint)self->matches->len;
+	gboolean actions = list_rows(self) < self->matches->len;
 
 	if (n == 0)
 		return;
-	self->selected = CLAMP(self->selected + by, 0, n - 1);
+	/* actions sit under the list: one step up from the first row reaches
+	 * them without walking through every match, and one step down leads
+	 * back to the first row */
+	if (actions && by == -1 && self->selected == 0)
+		select_index(self, n - 1);
+	else if (actions && by == 1 && self->selected == n - 1)
+		select_index(self, 0);
+	else
+		select_index(self, CLAMP(self->selected + by, 0, n - 1));
 }
 
-/* RET: the selected candidate (a directory: descend), else the input. */
+/* RET: the selected candidate (a directory: descend; an action: do it,
+ * the prompt stays open), else the input. */
 static void
 accept(
 	LatticeMinibuffer *self
@@ -740,6 +927,16 @@ accept(
 			changed(self);
 			return;
 		}
+		if (m->candidate->kind == LATTICE_CANDIDATE_ACTION)
+		{
+			/* a copy: the action may refresh the candidates */
+			g_autoptr(LatticeCandidate) chosen = lattice_candidate_copy(m->candidate);
+
+			self->moved = TRUE;
+			if (self->action != NULL)
+				self->action(chosen, self->action_data);
+			return;
+		}
 		finish(self, m->candidate->value);
 		return;
 	}
@@ -749,6 +946,25 @@ accept(
 		return;
 	}
 	finish(self, self->input->str);
+}
+
+/**
+ * lattice_minibuffer_choose:
+ * @self: a #LatticeMinibuffer
+ * @index: below lattice_minibuffer_get_n_matches()
+ *
+ * Chooses a match as RET on it would: a click on its row.
+ */
+void
+lattice_minibuffer_choose(
+	LatticeMinibuffer *self,
+	guint              index
+){
+	g_return_if_fail(LATTICE_IS_MINIBUFFER(self));
+	if (!self->open || index >= self->matches->len)
+		return;
+	select_index(self, (gint)index);
+	accept(self);
 }
 
 /**
@@ -797,7 +1013,8 @@ lattice_minibuffer_handle_key(
 	{
 		Match *m = selected_match(self);
 
-		if (m != NULL)
+		/* an action has no text to complete to: the typed words stay */
+		if (m != NULL && m->candidate->kind != LATTICE_CANDIDATE_ACTION)
 			set_input(self, (m->candidate->kind == LATTICE_CANDIDATE_FILE ||
 			                 m->candidate->kind == LATTICE_CANDIDATE_DIRECTORY) ? m->candidate->value
 			                                                                    : m->candidate->label);
@@ -1071,9 +1288,28 @@ lattice_minibuffer_get_selected(
 }
 
 /**
+ * lattice_minibuffer_get_n_actions:
+ * @self: a #LatticeMinibuffer
+ *
+ * How many of the matches, at their end, are actions
+ * (%LATTICE_CANDIDATE_ACTION).  A frontend draws those under the list and
+ * the note, whatever part of the list is in view.
+ *
+ * Returns: the number of actions
+ */
+guint
+lattice_minibuffer_get_n_actions(
+	LatticeMinibuffer *self
+){
+	g_return_val_if_fail(LATTICE_IS_MINIBUFFER(self), 0);
+	return self->matches->len - list_rows(self);
+}
+
+/**
  * lattice_minibuffer_get_first_visible:
  * @self: a #LatticeMinibuffer
- * @rows: how many matches the frontend shows at once
+ * @rows: how many matches the frontend shows at once (its actions not
+ *   counted: lattice_minibuffer_get_n_actions())
  *
  * Returns: the first match to show so the selection is in view, near
  *   the middle when it can be
@@ -1087,10 +1323,11 @@ lattice_minibuffer_get_first_visible(
 	gint n;
 
 	g_return_val_if_fail(LATTICE_IS_MINIBUFFER(self), 0);
-	n = (gint)self->matches->len;
+	n = (gint)list_rows(self);
 	if (self->selected < 0 || rows == 0 || n <= (gint)rows)
 		return 0;
-	first = self->selected - (gint)rows / 2;
+	/* on an action the list stays where it was */
+	first = (self->selected < n ? self->selected : self->anchor) - (gint)rows / 2;
 	return (guint)CLAMP(first, 0, n - (gint)rows);
 }
 
