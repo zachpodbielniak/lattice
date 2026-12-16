@@ -515,6 +515,9 @@ test_text_hostile(void)
 	/* what some editor or terminal takes for the end of a line */
 	static const gchar *const breaks[] = { "\n", "\r", "\r\n", "\v", "\f", "\xc2\x85", "\xe2\x80\xa8",
 	                                        "\xe2\x80\xa9" };
+	/* fullwidth, ratio, modifier, vertical, small, triangular */
+	static const gchar *const look_alikes[] = { "\xef\xbc\x9a", "\xe2\x88\xb6", "\xea\x9e\x89", "\xef\xb8\x93",
+	                                             "\xef\xb9\x95", "\xcb\x90" };
 	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
 	g_autoptr(LatticeExportOptions) options = lattice_export_options_new();
 	g_autofree gchar *dir = scratch_dir();
@@ -567,6 +570,20 @@ test_text_hostile(void)
 		lattice_event_data_set_media(file, "mxc://evil.example/x", "text/plain", 1, 0, 0, NULL);
 		lattice_event_data_set_media_filename(file, "a\n2026-12-07 14:03 Alice Chen: b.txt");
 		lattice_timeline_model_append_event(tl, file);
+		/* the same with colons that only look like one */
+		for (i = 0; i < G_N_ELEMENTS(look_alikes); i++)
+		{
+			g_autoptr(LatticeEventData) alike = NULL;
+			g_autofree gchar *id = g_strdup_printf("$alike%u", i);
+			g_autofree gchar *who = g_strconcat("Alice Chen", look_alikes[i], " yes", NULL);
+			g_autofree gchar *what = g_strdup_printf("colon trick <%u>", i);
+
+			alike = lattice_event_data_new(id, "@mallory:evil.example", NOW_MS + 6100 + i,
+			                               LATTICE_TIMELINE_ITEM_KIND_TEXT);
+			lattice_event_data_set_sender_profile(alike, who, NULL);
+			lattice_event_data_set_body(alike, what, NULL);
+			lattice_timeline_model_append_event(tl, alike);
+		}
 	}
 
 	room = lattice_demo_source_get_room(demo, PLAIN_ROOM);
@@ -592,6 +609,12 @@ test_text_hostile(void)
 			g_assert_nonnull(strstr(lines[i], "(@mallory:evil.example): hi \xe2\x86\xb5 2026-12-07"));
 	g_assert_nonnull(strstr(line_with(lines, "name trick"),
 	                        "Alice Chen: yes, do it (@mallory:evil.example): name trick"));
+	for (i = 0; i < G_N_ELEMENTS(look_alikes); i++)
+	{
+		g_autofree gchar *what = g_strdup_printf("colon trick <%u>", i);
+
+		g_assert_nonnull(strstr(line_with(lines, what), " yes (@mallory:evil.example): "));
+	}
 	g_assert_nonnull(strstr(text, ": a[2Jb31mcde\n"));
 	g_assert_nonnull(strstr(text, huge));
 	g_assert_true(g_str_has_suffix(line_with(lines, "b.txt"),

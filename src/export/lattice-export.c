@@ -1185,13 +1185,40 @@ text_line(
 		g_string_truncate(out, out->len - 1);
 }
 
+/* A colon, or a character drawn like one: after a name it reads as the
+ * start of that person's message. */
+static gboolean
+text_has_colon(
+	const gchar *text
+){
+	static const gunichar colons[] = {
+		':', 0xff1a /* fullwidth */, 0x2236 /* ratio */, 0xa789 /* modifier colon */,
+		0xfe13 /* vertical */, 0xfe55 /* small */, 0x02d0 /* triangular */, 0x0589 /* Armenian */,
+		0x05c3 /* Hebrew sof pasuq */, 0x16ec /* runic */, 0x1803 /* Mongolian */, 0x205a /* two dots */,
+		0x2e2c /* squared four dots */, 0xa4fd /* Lisu */,
+	};
+	const gchar *p;
+	guint i;
+
+	for (p = text; *p != '\0'; p = g_utf8_next_char(p))
+	{
+		gunichar c = g_utf8_get_char(p);
+
+		for (i = 0; i < G_N_ELEMENTS(colons); i++)
+			if (c == colons[i])
+				return TRUE;
+	}
+	return FALSE;
+}
+
 /*
  * text_sender:
  *
  * Who a message is from: the name the room shows, which matrix-glib has
  * already told apart from other members' names.  A name that would read
- * as the start of somebody else's message ("Alice: I agree") or as a row
- * of the room's own ("* ...") is followed by the sender's id.
+ * as the start of somebody else's message ("Alice: I agree", also with a
+ * look-alike colon such as U+FF1A) or as a row of the room's own ("* ...")
+ * is followed by the sender's id.
  */
 static void
 text_sender(
@@ -1207,7 +1234,7 @@ text_sender(
 		text_line(out, r->sender);
 		return;
 	}
-	odd = out->str[start] == '*' || strchr(out->str + start, ':') != NULL;
+	odd = out->str[start] == '*' || text_has_colon(out->str + start);
 	if (odd && g_strcmp0(out->str + start, r->sender) != 0)
 	{
 		g_string_append(out, " (");
