@@ -248,7 +248,7 @@ Under the composer, "Send file" posts the file (and an optional caption) as =mul
 
 "New poll" opens a form (question, answers one per line, results shown while voting or at the end, how many each person picks) posted to =lattice_chat_controller_send_poll()=, which validates it.
 
-=/export= offers org, JSON or HTML and "include joins, renames and other changes". For an end-to-end encrypted room (=lattice_room_export_needs_confirmation()=) the form shows the plaintext warning and a checkbox; without it the export is refused and nothing is written. The file is written by =lattice_room_export_async()= (media excluded) into a private directory made on a worker thread and offered once as "Download (once)": =/export/download?id== with a random id (16 kernel bytes) serves it as =application/octet-stream= with =Content-Disposition: attachment= and the library's suggested name, then wipes the directory; a second request is a 404. Exports not downloaded are wiped when the frontend ends.
+=/export= offers org, JSON, HTML or plain text and "include joins, renames and other changes". For an end-to-end encrypted room (=lattice_room_export_needs_confirmation()=) the form shows the plaintext warning and a checkbox; without it the export is refused and nothing is written. The file is written by =lattice_room_export_async()= (media excluded) into a private directory made on a worker thread and offered once as "Download (once)": =/export/download?id== with a random id (16 kernel bytes) serves it as =application/octet-stream= with =Content-Disposition: attachment= and the library's suggested name, then wipes the directory; a second request is a 404. Exports not downloaded are wiped when the frontend ends.
 
 ** The gates
 

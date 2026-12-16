@@ -9,6 +9,30 @@
  */
 
 #include "lattice.h"
+#include "model/lattice-timeline-model-private.h"
+
+/*
+ * lattice_chat_run_is_start_internal:
+ *
+ * The rule itself, once it is known whether the local day changed.
+ */
+gboolean
+lattice_chat_run_is_start_internal(
+	const gchar *previous_sender,
+	gint64       previous_ms,
+	const gchar *sender,
+	gint64       timestamp_ms,
+	gint64       gap_ms,
+	gboolean     day_changed
+){
+	if (gap_ms <= 0)
+		gap_ms = LATTICE_CHAT_RUN_GAP_MS;
+	if (previous_sender == NULL || day_changed)
+		return TRUE;
+	if (g_strcmp0(previous_sender, sender) != 0)
+		return TRUE;
+	return timestamp_ms - previous_ms > gap_ms;
+}
 
 /**
  * lattice_chat_run_is_start:
@@ -41,9 +65,6 @@ lattice_chat_run_is_start(
 ){
 	gboolean day_changed;
 
-	if (gap_ms <= 0)
-		gap_ms = LATTICE_CHAT_RUN_GAP_MS;
-
 	/*
 	 * The first message is a new day too: that is what dates the top of
 	 * a loaded history instead of leaving the first block undated.
@@ -51,9 +72,5 @@ lattice_chat_run_is_start(
 	day_changed = (previous_sender == NULL) || !lattice_text_same_day(previous_ms, timestamp_ms);
 	if (new_day != NULL)
 		*new_day = day_changed;
-	if (day_changed)
-		return TRUE;
-	if (g_strcmp0(previous_sender, sender) != 0)
-		return TRUE;
-	return timestamp_ms - previous_ms > gap_ms;
+	return lattice_chat_run_is_start_internal(previous_sender, previous_ms, sender, timestamp_ms, gap_ms, day_changed);
 }

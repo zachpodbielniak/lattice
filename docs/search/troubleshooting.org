@@ -8,8 +8,8 @@
 
 * A message I know exists is not found
 
-1. *Was it ever on this device?* The index holds what this device has seen, plus stored history and what was backfilled. Scroll up in the room until the message shows, or run =M-x backfill-room= (30 days, or give a number), then search again. =search.backfill_days= does it for every room at start-up ([[file:indexing.org][indexing]]).
-2. *Is it encrypted and undecryptable?* A message that cannot be decrypted (the key never arrived) has no text to index. It gets its row when the key arrives. Check the room's "unable to decrypt" messages, and restore from key backup in Security & Privacy.
+1. *Was it ever on this device?* The index holds what this device has seen, plus stored history and what was fetched or backfilled. The line under a room search's results says how far back it searched ("Searched back to 3 December. Older messages are on the homeserver and were not searched."). Choose "Fetch older messages and keep searching" there: the search goes on while older messages arrive, to the start of the chat ([[file:quick-search.org::*How far back a search reached][quick search]]). =M-x backfill-room= (30 days, or give a number) and =search.backfill_days= (every room at start-up) fetch without a search ([[file:indexing.org][indexing]]).
+2. *Is it encrypted and undecryptable?* A message that cannot be decrypted (the key never arrived) has no text to index. It gets its row when the key arrives. The line under the results counts them ("4 messages could not be read on this computer, so they were not searched."). Check the room's "unable to decrypt" messages, and restore from key backup in Security & Privacy.
 3. *Is encrypted search off?* With =search.index_encrypted: false=, encrypted rooms are not searchable.
 4. *Did the words match?* Every word must occur. =-word= excludes. Text matching ignores case, but =contains(body, "Build")= in LQL does not, unless you pass =TRUE=:
    #+begin_src lql :expect rows
@@ -17,6 +17,14 @@
    #+end_src
 5. *Was it cut short?* Quick search lists the newest 200 matches, and a query reads the newest =search.max_rows= messages. Narrow the search (a room, a sender, =since:=) or use the query pane.
 6. *Still missing?* =M-x reindex-room= rebuilds the room's index from the store.
+
+* "Messages were skipped while older ones came in"
+
+The homeserver skipped messages (after time offline) while a page of older ones was on its way, so the chat now has a hole nothing marks. The date stops before it and no more fetching is offered, because further pages would continue from the wrong place. Close lattice and open it again: the hole is marked then, and the search can fetch across it.
+
+* "That message is far back and is not loaded yet"
+
+Going to a search result loads the chat's history back to it, up to 40 pages of 100 messages or 30 seconds at a time. Choose the result again to go on from where it stopped.
 
 * "unknown field"
 

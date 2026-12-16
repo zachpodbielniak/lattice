@@ -68,6 +68,46 @@ lattice_gtk_chat_scroll_to_bottom(
 	chat->programmatic = FALSE;
 }
 
+/* How long a jump takes to come to rest: a few frames of rows being
+ * realised and measured. */
+#define JUMP_REST_MS (400)
+
+/* The jump came to rest: at the bottom after all, it is followed again. */
+static gboolean
+on_jump_rest(
+	gpointer user_data
+){
+	LatticeGtkChat *chat = user_data;
+	GtkAdjustment *adj;
+
+	chat->jump_id = 0;
+	if (chat->widgets_gone)
+		return G_SOURCE_REMOVE;
+	adj = vadjustment(chat);
+	lattice_follow_user_scrolled(chat->follow, gtk_adjustment_get_value(adj), gtk_adjustment_get_page_size(adj),
+	                             gtk_adjustment_get_upper(adj));
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * lattice_gtk_chat_scroll_to_message:
+ *
+ * Shows the row at @position (a message that was searched for).  Rows far
+ * from the ones on screen are measured on the way, which changes the
+ * layout: following the bottom stops first, or that would scroll straight
+ * back to the end.
+ */
+void
+lattice_gtk_chat_scroll_to_message(
+	LatticeGtkChat *chat,
+	guint           position
+){
+	lattice_follow_leave_bottom(chat->follow);
+	gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_FOCUS, NULL);
+	g_clear_handle_id(&chat->jump_id, g_source_remove);
+	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
+}
+
 /* ── older history ───────────────────────────────────────────────────── */
 
 static void load_older_page(LatticeGtkChat *chat);
@@ -765,6 +805,7 @@ close_room(
 	g_clear_object(&chat->older_cancel);
 	chat->older_loading = FALSE;
 	chat->older_empty = 0;
+	g_clear_handle_id(&chat->jump_id, g_source_remove);
 	lattice_gtk_cursor_clear(chat);
 	lattice_gtk_chat_smooth_stop(chat);
 	lattice_gtk_message_toolbar_clear(chat);

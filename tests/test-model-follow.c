@@ -97,6 +97,26 @@ test_follow_flow(void)
 	g_assert_cmpfloat(lattice_follow_get_threshold(f), ==, 0);
 }
 
+/* A jump to a message: measuring rows on the way does not pull it back. */
+static void
+test_leave_bottom(void)
+{
+	g_autoptr(LatticeFollow) f = lattice_follow_new();
+
+	lattice_follow_leave_bottom(f);
+	g_assert_false(lattice_follow_get_following(f));
+	g_assert_true(lattice_follow_get_pill_visible(f));
+	g_assert_false(lattice_follow_layout_changed(f, 500, 500, 4000));
+	g_assert_false(lattice_follow_items_added(f, 2, FALSE));
+	g_assert_cmpuint(lattice_follow_get_unseen(f), ==, 2);
+	/* it came to rest away from the end, or at it */
+	lattice_follow_user_scrolled(f, 800, 500, 4000);
+	g_assert_false(lattice_follow_get_following(f));
+	lattice_follow_user_scrolled(f, 3500, 500, 4000);
+	g_assert_true(lattice_follow_get_following(f));
+	g_assert_cmpuint(lattice_follow_get_unseen(f), ==, 0);
+}
+
 int
 main(
 	int    argc,
@@ -105,5 +125,6 @@ main(
 	g_test_init(&argc, &argv, NULL);
 	g_test_add_func("/follow/is-at-bottom", test_is_at_bottom);
 	g_test_add_func("/follow/flow", test_follow_flow);
+	g_test_add_func("/follow/leave-bottom", test_leave_bottom);
 	return g_test_run();
 }

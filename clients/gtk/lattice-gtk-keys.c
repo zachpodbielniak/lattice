@@ -22,9 +22,11 @@
  *     carried out here;
  *   - the minibuffer at the bottom of the window, three rows as gsurf
  *     draws it: the matches (at most MB_ROWS, the matched characters in
- *     the error colour and bold), the status line (the prompt and the
- *     input with a caret, the keys half typed, or a message) and the hint
- *     line (key / what it does pairs).  Hidden when it has nothing.
+ *     the error colour and bold), with the prompt's note and its actions
+ *     under them whatever part of the matches is in view, the status line
+ *     (the prompt and the input with a caret, the keys half typed, or a
+ *     message) and the hint line (key / what it does pairs).  Hidden when
+ *     it has nothing.  A click on a match or an action chooses it.
  *
  * Keys are left alone while a dialog is open (it has its own).
  */
@@ -88,60 +90,137 @@ clear_box(
 		gtk_box_remove(GTK_BOX(box), child);
 }
 
-/* The matches, around the selection. */
+/* The row of match @i: its label, its detail, its number for a click. */
+static GtkWidget *
+match_row(
+	LatticeGtkBackend *self,
+	guint              i
+){
+	LatticeMinibuffer *mb = self->minibuffer;
+	const LatticeCandidate *c = lattice_minibuffer_get_match(mb, i);
+	const gchar *hl = color(self, "error_color", "#e01b24");
+	GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
+	GtkWidget *label = gtk_label_new(NULL);
+	g_autoptr(GString) markup = g_string_new(NULL);
+	LatticeCandidateKind kind = lattice_candidate_get_kind(c);
+	gboolean action = kind == LATTICE_CANDIDATE_ACTION;
+	gboolean message = kind == LATTICE_CANDIDATE_MESSAGE;
+
+	g_object_set_data(G_OBJECT(row), "lattice-match", GUINT_TO_POINTER(i + 1));
+	gtk_widget_add_css_class(row, "lattice-minibuffer-row");
+	if (action)
+		gtk_widget_add_css_class(row, "lattice-minibuffer-action");
+	if ((gint)i == lattice_minibuffer_get_selected(mb))
+		gtk_widget_add_css_class(row, "selected");
+	if (kind == LATTICE_CANDIDATE_DIRECTORY || kind == LATTICE_CANDIDATE_ROOM)
+		gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name(kind == LATTICE_CANDIDATE_ROOM
+		                                                           ? "user-available-symbolic"
+		                                                           : "folder-symbolic"));
+	append_highlighted(markup, lattice_candidate_get_label(c), lattice_minibuffer_get_match_positions(mb, i, FALSE),
+	                   hl);
+	gtk_label_set_markup(GTK_LABEL(label), markup->str);
+	gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
+	/* an action is read in full, a message as far as the window is wide;
+	 * the other matches line up in a column */
+	if (message)
+	{
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_widget_set_hexpand(label, TRUE);
+	}
+	else if (!action)
+	{
+		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+		gtk_label_set_width_chars(GTK_LABEL(label), lattice_candidate_get_detail(c) != NULL ? 32 : -1);
+		gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
+	}
+	gtk_widget_add_css_class(label, "lattice-minibuffer-name");
+	gtk_box_append(GTK_BOX(row), label);
+	if (lattice_candidate_get_detail(c) != NULL)
+	{
+		GtkWidget *detail = gtk_label_new(NULL);
+		g_autoptr(GString) dm = g_string_new(NULL);
+
+		append_highlighted(dm, lattice_candidate_get_detail(c), lattice_minibuffer_get_match_positions(mb, i, TRUE), hl);
+		gtk_label_set_markup(GTK_LABEL(detail), dm->str);
+		gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
+		gtk_label_set_ellipsize(GTK_LABEL(detail), message ? PANGO_ELLIPSIZE_START : PANGO_ELLIPSIZE_END);
+		if (message)
+			gtk_label_set_width_chars(GTK_LABEL(detail), 12);
+		gtk_widget_set_hexpand(detail, !message);
+		gtk_widget_add_css_class(detail, "dim-label");
+		gtk_box_append(GTK_BOX(row), detail);
+	}
+	return row;
+}
+
+/* The matches around the selection, the prompt's note, its actions. */
 static void
 draw_list(
 	LatticeGtkBackend *self
 ){
 	LatticeMinibuffer *mb = self->minibuffer;
+	gboolean prompt = lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT;
 	guint n = lattice_minibuffer_get_n_matches(mb);
+	guint rows = n - lattice_minibuffer_get_n_actions(mb);
 	guint first = lattice_minibuffer_get_first_visible(mb, MB_ROWS);
-	gint selected = lattice_minibuffer_get_selected(mb);
-	const gchar *hl = color(self, "error_color", "#e01b24");
+	const gchar *note = lattice_minibuffer_get_note(mb);
 	guint i;
 
 	clear_box(self->mb_list);
-	gtk_widget_set_visible(self->mb_list, lattice_minibuffer_get_state(mb) == LATTICE_MINIBUFFER_PROMPT && n > 0);
-	for (i = first; i < n && i < first + MB_ROWS; i++)
+	clear_box(self->mb_actions);
+	gtk_widget_set_visible(self->mb_list, prompt && rows > 0);
+	gtk_widget_set_visible(self->mb_actions, prompt && n > rows);
+	gtk_widget_set_visible(self->mb_note, prompt && note != NULL);
+	gtk_label_set_text(GTK_LABEL(self->mb_note), note != NULL ? note : "");
+	for (i = first; i < rows && i < first + MB_ROWS; i++)
+		gtk_box_append(GTK_BOX(self->mb_list), match_row(self, i));
+	for (i = rows; i < n; i++)
+		gtk_box_append(GTK_BOX(self->mb_actions), match_row(self, i));
+}
+
+/*
+ * on_match_released:
+ *
+ * A click on a match or an action chooses it, as RET on it does.  The
+ * gesture is on the box: choosing draws the rows again, which must not
+ * take the gesture's own widget away.
+ */
+static void
+on_match_released(
+	GtkGestureClick *gesture,
+	gint             n_press,
+	gdouble          x,
+	gdouble          y,
+	gpointer         user_data
+){
+	LatticeGtkBackend *self = user_data;
+	GtkWidget *box = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+	GtkWidget *at;
+
+	(void)n_press;
+	if (self->minibuffer == NULL || lattice_gtk_is_locked(self))
+		return;
+	for (at = gtk_widget_pick(box, x, y, GTK_PICK_DEFAULT); at != NULL && at != box; at = gtk_widget_get_parent(at))
 	{
-		const LatticeCandidate *c = lattice_minibuffer_get_match(mb, i);
-		GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
-		GtkWidget *label = gtk_label_new(NULL);
-		g_autoptr(GString) markup = g_string_new(NULL);
-		LatticeCandidateKind kind = lattice_candidate_get_kind(c);
+		guint index = GPOINTER_TO_UINT(g_object_get_data(G_OBJECT(at), "lattice-match"));
 
-		gtk_widget_add_css_class(row, "lattice-minibuffer-row");
-		if ((gint)i == selected)
-			gtk_widget_add_css_class(row, "selected");
-		if (kind == LATTICE_CANDIDATE_DIRECTORY || kind == LATTICE_CANDIDATE_ROOM)
-			gtk_box_append(GTK_BOX(row), gtk_image_new_from_icon_name(kind == LATTICE_CANDIDATE_ROOM
-			                                                           ? "user-available-symbolic"
-			                                                           : "folder-symbolic"));
-		append_highlighted(markup, lattice_candidate_get_label(c), lattice_minibuffer_get_match_positions(mb, i, FALSE),
-		                   hl);
-		gtk_label_set_markup(GTK_LABEL(label), markup->str);
-		gtk_label_set_xalign(GTK_LABEL(label), 0.0f);
-		gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
-		gtk_label_set_width_chars(GTK_LABEL(label), lattice_candidate_get_detail(c) != NULL ? 32 : -1);
-		gtk_label_set_max_width_chars(GTK_LABEL(label), 32);
-		gtk_widget_add_css_class(label, "lattice-minibuffer-name");
-		gtk_box_append(GTK_BOX(row), label);
-		if (lattice_candidate_get_detail(c) != NULL)
+		if (index > 0)
 		{
-			GtkWidget *detail = gtk_label_new(NULL);
-			g_autoptr(GString) dm = g_string_new(NULL);
-
-			append_highlighted(dm, lattice_candidate_get_detail(c), lattice_minibuffer_get_match_positions(mb, i, TRUE),
-			                   hl);
-			gtk_label_set_markup(GTK_LABEL(detail), dm->str);
-			gtk_label_set_xalign(GTK_LABEL(detail), 0.0f);
-			gtk_label_set_ellipsize(GTK_LABEL(detail), PANGO_ELLIPSIZE_END);
-			gtk_widget_set_hexpand(detail, TRUE);
-			gtk_widget_add_css_class(detail, "dim-label");
-			gtk_box_append(GTK_BOX(row), detail);
+			lattice_minibuffer_choose(self->minibuffer, index - 1);
+			return;
 		}
-		gtk_box_append(GTK_BOX(self->mb_list), row);
 	}
+}
+
+static void
+add_match_click(
+	LatticeGtkBackend *self,
+	GtkWidget         *box
+){
+	GtkGesture *click = gtk_gesture_click_new();
+
+	g_signal_connect(click, "released", G_CALLBACK(on_match_released), self);
+	gtk_widget_add_controller(box, GTK_EVENT_CONTROLLER(click));
 }
 
 /* The status line: the prompt and input, the keys so far, or a message. */
@@ -1409,6 +1488,15 @@ build_widgets(
 	gtk_widget_set_name(self->mb_root, "lattice-minibuffer");
 	self->mb_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 	gtk_widget_add_css_class(self->mb_list, "lattice-minibuffer-list");
+	add_match_click(self, self->mb_list);
+	self->mb_note = gtk_label_new(NULL);
+	gtk_label_set_xalign(GTK_LABEL(self->mb_note), 0.0f);
+	gtk_label_set_wrap(GTK_LABEL(self->mb_note), TRUE);
+	gtk_label_set_wrap_mode(GTK_LABEL(self->mb_note), PANGO_WRAP_WORD_CHAR);
+	gtk_widget_add_css_class(self->mb_note, "lattice-minibuffer-note");
+	self->mb_actions = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	gtk_widget_add_css_class(self->mb_actions, "lattice-minibuffer-list");
+	add_match_click(self, self->mb_actions);
 	self->mb_status = gtk_label_new(NULL);
 	gtk_label_set_xalign(GTK_LABEL(self->mb_status), 0.0f);
 	gtk_label_set_ellipsize(GTK_LABEL(self->mb_status), PANGO_ELLIPSIZE_START);
@@ -1419,6 +1507,8 @@ build_widgets(
 	gtk_label_set_wrap_mode(GTK_LABEL(self->mb_hints), PANGO_WRAP_WORD);
 	gtk_widget_add_css_class(self->mb_hints, "lattice-minibuffer-hints");
 	gtk_box_append(GTK_BOX(self->mb_root), self->mb_list);
+	gtk_box_append(GTK_BOX(self->mb_root), self->mb_note);
+	gtk_box_append(GTK_BOX(self->mb_root), self->mb_actions);
 	gtk_box_append(GTK_BOX(self->mb_root), self->mb_status);
 	gtk_box_append(GTK_BOX(self->mb_root), self->mb_hints);
 	gtk_widget_set_visible(self->mb_root, FALSE);

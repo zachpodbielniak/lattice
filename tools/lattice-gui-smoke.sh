@@ -18,6 +18,11 @@
 # events, as after a night offline); the run fails unless the frontend
 # loaded the rest by back-pagination ("gui-smoke: history: N rows", N >= 40).
 #
+# Then a second mock with a chat of months (--long), signed in to again:
+# searching it says how far back it reached, and fetching the older
+# messages from the prompt finds the one from six weeks ago (<build dir>/
+# gui-smoke-search-back.png, gui-smoke-search-fetched.png).
+#
 # The demo runs also make a smart folder and choose its row in the room
 # list (LATTICE_GUI_SMOKE_FOLDER): the query pane must show its 2 rows.
 #
@@ -46,14 +51,95 @@ usage () {
 	exit 2
 }
 
-# cleanup:
-# Stops the mock homeserver and removes the scratch HOME.
-cleanup () {
+# stop_mock:
+# Stops the mock homeserver, if one runs.
+stop_mock () {
 	if [[ -n "${mock_pid:-}" ]]
 	then
 		kill "${mock_pid}" 2>/dev/null || true
 		wait "${mock_pid}" 2>/dev/null || true
 	fi
+	mock_pid=""
+}
+
+# start_mock <build dir> <dir> [mock options...]:
+# Starts a mock homeserver (its output in <dir>/mock.out) and sets url.
+start_mock () {
+	local i
+
+	"${1}/tests/lattice-mock-hs" "${@:3}" > "${2}/mock.out" &
+	mock_pid=$!
+	url=""
+	for (( i = 0; i < 100; i++ ))
+	do
+		url="$(sed -n 's/^url //p' "${2}/mock.out")"
+		[[ -n "${url}" ]] && break
+		sleep 0.1
+	done
+	if [[ -z "${url}" ]]
+	then
+		echo 'gui-smoke: the mock homeserver did not start' >&2
+		exit 1
+	fi
+	case "${url}" in
+		http://127.0.0.1:*) ;;
+		*) echo "gui-smoke: refusing a non-loopback homeserver: ${url}" >&2; exit 1 ;;
+	esac
+}
+
+# search_back <build dir>:
+# A chat of months, of which the first sync brought the newest messages
+# (lattice-mock-hs --long): C-c s says the day it searched back to and
+# offers to fetch older messages; Up and RET take the offer, the prompt
+# and its words stay, and the message from six weeks ago is found.
+search_back () {
+	local build="${1}"
+	local shome="${home}/search"
+	local log="${build}/gui-smoke-search-back.log"
+	local line
+
+	mkdir -p "${shome}/.config/lattice"
+	stop_mock
+	start_mock "${build}" "${shome}" --long 700
+	"${build}/lattice" --generate-yaml-config \
+		| sed 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
+		> "${shome}/.config/lattice/config.yaml"
+	search_run () {
+		tools/lattice-headless.sh env HOME="${shome}" XDG_CONFIG_HOME="${shome}/.config" \
+			XDG_DATA_HOME="${shome}/${1}/share" XDG_STATE_HOME="${shome}/${1}/state" \
+			XDG_CACHE_HOME="${shome}/${1}/cache" LATTICE_SCREENSHOT_SIZE=1100x720 \
+			LATTICE_GUI_SMOKE=1 LATTICE_GUI_SMOKE_SERVER="${url}" LATTICE_GUI_SMOKE_USER=alice \
+			LATTICE_GUI_SMOKE_PASSWORD='correct horse' LATTICE_SCREENSHOT_ROOM='!friends:mock.test' \
+			LATTICE_GUI_SMOKE_KEYS='C-c s d e n t i s t' LATTICE_GUI_SMOKE_WAIT_MS=600 \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-search-${1}.png")" "${@:2}" \
+			"${build}/lattice" --backend gtk > "${log}" 2>&1 || { tail -20 "${log}" >&2; exit 1; }
+	}
+	search_expect () {
+		if ! grep -qF -- "${1}" "${log}"
+		then
+			grep '^gui-smoke: minibuffer' "${log}" >&2
+			echo "gui-smoke: searching back: expected: ${1}" >&2
+			exit 1
+		fi
+	}
+	search_run back
+	search_expect 'minibuffer note "1 match. Searched back to '
+	search_expect 'Older messages are on the homeserver and were not searched.'
+	search_expect 'Fetch older messages and keep searching'
+	search_run fetched LATTICE_GUI_SMOKE_KEYS_AFTER='Up RET' LATTICE_GUI_SMOKE_FETCH_S=60
+	search_expect 'minibuffer prompt, prompt "Search Old friends:", input "dentist"'
+	search_expect 'My dentist is Dr. Okafor on Maple Street'
+	search_expect 'minibuffer note "3 matches. Searched the whole chat, back to its start on '
+	search_expect 'messages could not be read on this computer, so they were not searched.'
+	line="$(grep '^gui-smoke: minibuffer note' "${log}")"
+	echo "gui-smoke: searching back: ${line#gui-smoke: }"
+	stop_mock
+}
+
+# cleanup:
+# Stops the mock homeserver and removes the scratch HOME.
+cleanup () {
+	stop_mock
 	if [[ -n "${home:-}" && -d "${home}" ]]
 	then
 		rm -rf -- "${home}"
@@ -70,30 +156,13 @@ main () {
 	local out="${build}/gui-smoke.png"
 	local log="${build}/gui-smoke.log"
 	local url=""
-	local i
 
 	home="$(realpath -m "${build}/gui-smoke-home")"
 	trap cleanup EXIT
 	rm -rf -- "${home}" "${out}"
 	mkdir -p "${home}/.config/lattice"
 
-	"${build}/tests/lattice-mock-hs" > "${home}/mock.out" &
-	mock_pid=$!
-	for (( i = 0; i < 100; i++ ))
-	do
-		url="$(sed -n 's/^url //p' "${home}/mock.out")"
-		[[ -n "${url}" ]] && break
-		sleep 0.1
-	done
-	if [[ -z "${url}" ]]
-	then
-		echo 'gui-smoke: the mock homeserver did not start' >&2
-		exit 1
-	fi
-	case "${url}" in
-		http://127.0.0.1:*) ;;
-		*) echo "gui-smoke: refusing a non-loopback homeserver: ${url}" >&2; exit 1 ;;
-	esac
+	start_mock "${build}" "${home}"
 
 	"${build}/lattice" --generate-yaml-config \
 		| sed 's/^  allow_insecure_loopback: false/  allow_insecure_loopback: true/' \
@@ -153,6 +222,8 @@ main () {
 		exit 1
 	fi
 	grep '^gui-smoke:' "${log}"
+
+	search_back "${build}"
 
 	# the demo's call view, headless (test patterns only, no capture device)
 	local call_out="${build}/gui-smoke-call.png"

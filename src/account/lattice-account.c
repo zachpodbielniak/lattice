@@ -110,6 +110,7 @@ struct _LatticeAccount
 	gulong                 provider_id;
 	gulong                 progress_id;
 	GCancellable          *search_cancel; /* the history walk and backfill; NULL until the first sync */
+	guint                  search_walks;  /* history walks running: stored messages still being indexed */
 };
 
 G_DEFINE_FINAL_TYPE(LatticeAccount, lattice_account, G_TYPE_OBJECT)
@@ -891,6 +892,7 @@ on_history_indexed(
 	guint i;
 
 	indexed = matrix_client_index_history_finish(MATRIX_CLIENT(source), result, &error);
+	self->search_walks--;
 	if (indexed < 0)
 	{
 		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
@@ -933,8 +935,65 @@ start_search(
 	if (self->search_cancel != NULL || self->client == NULL || !cfg_bool(self, "search.enabled"))
 		return;
 	self->search_cancel = g_cancellable_new();
+	self->search_walks++;
 	matrix_client_index_history_async(self->client, NULL, self->search_cancel, on_history_indexed,
 	                                  g_object_ref(self));
+}
+
+/*
+ * lattice_account_get_search_indexing_internal:
+ *
+ * Whether the stored history is still being indexed: a search may miss
+ * messages that are already on this computer.
+ */
+gboolean
+lattice_account_get_search_indexing_internal(
+	LatticeAccount *self
+){
+	return self->search_walks > 0;
+}
+
+/*
+ * lattice_account_index_loaded_internal:
+ *
+ * Puts every message loaded in @room_id's timeline in the search index
+ * again (queued, written on the index thread; a row already there is
+ * replaced).  Messages fetched past a gap in the stored history are in
+ * the index and in the loaded timeline only, not among the stored
+ * events, so whatever empties the room's index loses them otherwise.
+ *
+ * Returns: how many messages were handed to the index
+ */
+guint
+lattice_account_index_loaded_internal(
+	LatticeAccount *self,
+	const gchar    *room_id
+){
+	MatrixRoom *room;
+	GListModel *events;
+	guint count = 0;
+	guint n;
+	guint i;
+
+	room = self->client != NULL ? matrix_client_get_room(self->client, room_id) : NULL;
+	if (room == NULL)
+		return 0;
+	events = G_LIST_MODEL(matrix_room_get_timeline(room));
+	n = g_list_model_get_n_items(events);
+	for (i = 0; i < n; i++)
+	{
+		g_autoptr(MatrixEvent) event = g_list_model_get_item(events, i);
+		g_autoptr(MatrixIndexedEvent) row = NULL;
+
+		if (matrix_event_is_local_echo(event) || matrix_event_is_redacted(event))
+			continue;
+		row = matrix_indexed_event_new_from_event(event);
+		if (row == NULL)
+			continue;
+		matrix_client_index_event(self->client, event, NULL);
+		count++;
+	}
+	return count;
 }
 
 /* ── search: one room ────────────────────────────────────────────────── */
@@ -953,6 +1012,14 @@ index_room_free(
 	g_free(job);
 }
 
+/*
+ * on_room_reindexed:
+ *
+ * The room's rows were removed and made again from what is stored.  What
+ * was fetched past a gap is not stored (matrix-glib keeps it in the
+ * timeline and the index only), so the loaded messages go in again: the
+ * ones backfill-room just fetched would be lost here otherwise.
+ */
 static void
 on_room_reindexed(
 	GObject      *source,
@@ -960,14 +1027,20 @@ on_room_reindexed(
 	gpointer      user_data
 ){
 	g_autoptr(GTask) task = G_TASK(user_data);
+	IndexRoom *job = g_task_get_task_data(task);
 	GError *error = NULL;
 	gint64 rows;
+	guint loaded;
 
 	rows = matrix_client_index_history_finish(MATRIX_CLIENT(source), result, &error);
 	if (rows < 0)
+	{
 		g_task_return_error(task, error);
-	else
-		g_task_return_int(task, rows);
+		return;
+	}
+	loaded = lattice_account_index_loaded_internal(g_task_get_source_object(task), job->room_id);
+	/* loaded and stored overlap: the larger is what is surely there */
+	g_task_return_int(task, (gssize)MAX(rows, (gint64)loaded));
 }
 
 /* Backfill done (or failed: what came in is indexed anyway): rebuild. */

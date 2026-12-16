@@ -1,5 +1,5 @@
 #+title: Indexing
-#+description: What lattice indexes for search and when: live messages, stored history, late decryption, edits and redactions, backfilling older history, rebuilding a room, turning search off, disk use
+#+description: What lattice indexes for search and when: live messages, stored history, late decryption, edits and redactions, fetching older messages from a search, backfilling older history, rebuilding a room, turning search off, disk use
 #+authors: Zach Podbielniak
 #+categories: lattice docs search
 #+created: 2026-12-09T00:00:00-05:00
@@ -30,13 +30,23 @@ All of them are in [[file:../configuration/options.org][options.org]] and the pr
 - *When something changes*: an edit replaces the row's text with the newest valid edit (by the same sender). A redaction removes the row. Leaving a room removes all its rows.
 - *At start-up*: once the first sync is under way, lattice walks the history already in the store for rooms it has not indexed yet. This covers messages stored before you had a lattice with search. Encrypted messages are decrypted with the keys this device holds. The walk reads the store on matrix-glib's index thread, 100 messages at a time, and decrypts each chunk on the main loop, so the window stays responsive. New index rows are queued and written in one transaction on that thread when the main loop is idle; nothing waits for the disk. A room done once is not walked again.
 
-What lattice has not seen is not in the index. A device that joined a room recently has only the recent history. Backfill fetches more.
+What lattice has not seen is not in the index. A device that joined a room recently has only the recent history. A search in the room says how far back it reached and offers to fetch more; backfill fetches more for every room.
+
+* Fetching older messages from a search
+
+A room search (=C-c s=) offers "Fetch older messages and keep searching" when the homeserver has older messages ([[file:quick-search.org::*How far back a search reached][quick search]]). The library's =LatticeSearchReach= (=src/query/lattice-search-reach.c=, one per open search prompt, =lattice_commands_get_search_reach()=) does the work:
+
+- *How far back.* It looks at the chat's loaded timeline, the stored events (in pieces between matrix-glib's gap markers, the holes left by a limited sync) and what earlier fetches went across, and finds the unbroken stretch that ends with the newest message. Its oldest end is the date shown: the median time of its five oldest events, so one message with a false timestamp cannot move it. The stored events are read on lattice's I/O thread; nothing blocks the main loop.
+- *What was fetched past a hole.* matrix-glib indexes those messages but does not store them, so the reach keeps a short record per hole in the account's encrypted store (the key =lattice.search.reach.<room id>=: event ids and times of where it got to, at most 32 records, no message text). A record is believed only while one of its messages is still in the index: once the index is emptied (=reindex-room=, a search switch turned off and on, leaving the room) the date falls back to what is really there.
+- *Fetching.* Pages of 100 events through the same back-pagination scrolling up uses (the two take turns), half a second apart once the homeserver is asked; pages read from the store come without the pause. After each page the search runs again. It stops at the start of the chat, on an error, when stopped or the prompt closes, and pauses after =LATTICE_SEARCH_REACH_MAX_MESSAGES= (10,000). The fetched messages join the open chat's timeline (one change per page), the index and, where the chat has no hole, the store, exactly as scrolling up would add them.
+- *Unreadable messages.* Every fetched event that is still encrypted is counted. Keys that arrive a little later (a key request answered) are waited for, then the count and the results are updated.
+- *Measured* on the mock homeserver with a chat of 12,000 messages, the chat open: 10,000 messages in about 50 seconds, about 50 MB more memory, the main loop held at most about 30 ms per page; the GTK frontend, signed in, needed 55 seconds and 48 MB for the same 10,000 (=tests/test-search-reach.c=, =/search-reach/large= with =-m perf=).
 
 * Backfilling older history
 
-=search.backfill_days: 30= makes lattice fetch up to 30 days of older history for every joined room at each start-up. Rooms are done one after the other, at most 50 pages of 100 events per room, with a half-second pause between pages so the homeserver never sees a burst. What is fetched lands in the store and in the index, exactly as if you had scrolled up.
+=search.backfill_days: 30= makes lattice fetch up to 30 days of older history for every joined room at each start-up. Rooms are done one after the other, at most 50 pages of 100 events per room, with a half-second pause between pages so the homeserver never sees a burst. What is fetched lands in the index, exactly as if you had scrolled up.
 
-For one room, use the command instead (=M-x backfill-room=, with an optional number of days, 30 by default). The minibuffer says how many messages the room's index holds when it is done.
+For one room, use the command instead (=M-x backfill-room=, with an optional number of days, 30 by default). The minibuffer says how many messages the room's index holds when it is done. The room's index is built again from the store afterwards; messages the chat has loaded but the store does not hold (fetched past a hole) are put back in it, so nothing fetched is lost from search.
 
 * Rebuilding a room
 

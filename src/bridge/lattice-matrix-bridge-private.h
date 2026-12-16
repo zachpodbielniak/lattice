@@ -194,6 +194,12 @@ lattice_matrix_bridge_can_paginate(
 	const gchar         *room_id
 );
 
+G_GNUC_INTERNAL gboolean
+lattice_matrix_bridge_get_timeline_holed(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+);
+
 G_GNUC_INTERNAL void
 lattice_matrix_bridge_paginate_async(
 	LatticeMatrixBridge *self,

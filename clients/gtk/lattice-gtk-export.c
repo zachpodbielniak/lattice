@@ -4,9 +4,9 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * A dialog over liblattice's lattice_room_export_async(): the format (org
- * for notes, JSON, HTML), how many days back, whether attachments are
- * downloaded beside the file and whether state events are included, then
- * a save dialog.  For an end-to-end encrypted room the library refuses
+ * for notes, JSON, HTML, plain text), how many days back, whether
+ * attachments are downloaded beside the file and whether state events are
+ * included, then a save dialog.  For an end-to-end encrypted room the library refuses
  * with LATTICE_ERROR_NEEDS_CONFIRMATION first; its message is shown in an
  * alert and the export runs again, confirmed, only after "Export".
  * Opened from the room menu and from /export.
@@ -199,7 +199,9 @@ lattice_gtk_export_show(
 	LatticeGtkBackend *self,
 	const gchar       *room_id
 ){
-	static const gchar *const formats[] = { "Org (notes)", "JSON (Matrix events)", "HTML (web page)", NULL };
+	/* in LatticeExportFormat's order: the row's position is the value */
+	static const gchar *const formats[] = { "Org (notes)", "JSON (Matrix events)", "HTML (web page)",
+	                                        "Plain text (one line per message)", NULL };
 	ExportView *view;
 	LatticeRoom *room;
 	GtkWidget *toolbar;

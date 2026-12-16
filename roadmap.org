@@ -94,7 +94,7 @@ Remaining:
 
 * DONE Chat export and CI
 
-- [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them) and self-contained HTML (sanitized, no remote resources); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
+- [X] Chat export in the library (=lattice_room_export_async()=): org (the notes format: a heading per day and per message, properties, bodies in example blocks), JSON (the events as received, decrypted beside them), self-contained HTML (sanitized, no remote resources) and plain text (one line per message); date ranges, state events, opt-in media in a private sibling directory; the plaintext gate for encrypted rooms; files =0600=, atomic. GTK "Export chat…" and =/export= in both frontends ([[file:docs/export/index.org][export]]).
 - [X] CI on Forgejo (=.forgejo/workflows/ci.yml=) and GitLab (=.gitlab-ci.yml=) in a Fedora image (=ci/Containerfile=), one script for both (=ci/lattice-ci.sh=): build and tests, sanitizers, the toolkit-free library, layering/docs/GIR/gi-check, screenshots, tui-smoke, gui-smoke, and the integration run ([[file:docs/development/ci.org][ci]]).
 - A first green run on each forge — *not doable from a worktree*: it needs the branch pushed to the Forgejo and GitLab remotes and their runners (nested rootless podman for the integration job); pushing waits for the maintainer. Every job runs locally through =ci/lattice-ci.sh <job>= (the same script both forges call).
 
@@ -231,6 +231,8 @@ Library side done; the frontend presentations remain.
 - [ ] Search: a plugin capability to run queries (=query:read=).
 - [X] Search: the query pane in the web frontend (table or SVG chart, history, save, pin, rows open the room at the message) and quick search in its sidebar.
 - [X] Search: the server's =/search= as a source for rooms this device never synced (=server_messages=, =search.server=; 0.43.0).
+- [X] Search: a room search says how far back it reached ("Searched back to 3 December") and how many messages it could not read, and fetches older messages while it stays open ("Fetch older messages and keep searching"), in GTK and the terminal (=LatticeSearchReach=, =docs/search/quick-search.org=).
+- [ ] Search: the same line and offer in the web frontend (it has no minibuffer).
 - [ ] Search: FTS5 in matrix-glib's event index for very large histories.
 - [X] History from before this session: the key backup asked for one message's key by itself, the backup restored when verification brings its key (=security.key_backup_auto_restore=), Retry decryption in GTK, the terminal and the web, the index rebuilt for what became readable (matrix-glib 0.15.0; 0.43.0; [[file:docs/e2ee-ux/index.org][e2ee-ux]]).
 - [X] Send later: =/later=, the Send later menu and "Scheduled (N)", =M-x scheduled-messages= (send now, edit, cancel); held by the homeserver (MSC4140) or kept by lattice, due-while-closed asked about, never sent unasked (matrix-glib 0.16.0; 0.44.0; [[file:docs/frontends/send-later.org][send-later]]).

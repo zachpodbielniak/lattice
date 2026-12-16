@@ -34,7 +34,7 @@
  * homeserver (LATTICE_GUI_SMOKE_SERVER, _USER, _PASSWORD; secrets kept in
  * memory only), waits for the room list, takes the screenshot and exits
  * 0, or 1 when no room appeared in time;
- * LATTICE_SCREENSHOT_ROOM=<room id> opens that demo room first,
+ * LATTICE_SCREENSHOT_ROOM=<room id> opens that room first,
  * LATTICE_SCREENSHOT_CALL=video|incoming joins the open room's demo call
  * with video, or makes the demo's direct chat ring (lattice-gtk-call.c),
  * LATTICE_SCREENSHOT_VERIFICATION=1 a verification at the emoji step,
@@ -698,17 +698,34 @@ smoke_clipboard_read(
  * matches and the hints.
  */
 static gboolean smoke_keys_report(gpointer user_data);
+static gboolean screenshot_tick(gpointer user_data);
 
 /* How long the keys run waits for a search's or a query's results. */
 #define SMOKE_SETTLE_DEADLINE_US (10 * G_USEC_PER_SEC)
 
-/* Nothing owed any more: no search prompt waiting for its results, no
- * query pane running its query. */
+/* LATTICE_GUI_SMOKE_FETCH_S=N: how long to wait for a search to finish
+ * fetching older messages (0: not at all, for a picture of it running). */
+static guint
+smoke_fetch_s(void)
+{
+	const gchar *text = g_getenv("LATTICE_GUI_SMOKE_FETCH_S");
+	guint64 s;
+
+	return text != NULL && g_ascii_string_to_unsigned(text, 10, 0, 3600, &s, NULL) ? (guint)s : 0;
+}
+
+/* Nothing owed any more: no search prompt waiting for its results or for
+ * how far back they reach, no query pane running its query. */
 static gboolean
 smoke_keys_settled(
 	LatticeGtkBackend *self
 ){
+	LatticeSearchReach *reach = self->commands != NULL ? lattice_commands_get_search_reach(self->commands) : NULL;
+
 	if (self->commands != NULL && lattice_commands_get_searching(self->commands))
+		return FALSE;
+	if (reach != NULL && (lattice_search_reach_get_state(reach) == LATTICE_SEARCH_REACH_UNKNOWN ||
+	                      (smoke_fetch_s() > 0 && lattice_search_reach_get_fetching(reach))))
 		return FALSE;
 	return !lattice_gtk_query_running(self);
 }
@@ -724,10 +741,11 @@ smoke_keys_settle(
 
 	if (!smoke_keys_settled(self))
 	{
-		if (g_get_monotonic_time() - self->smoke_settle_since < SMOKE_SETTLE_DEADLINE_US)
+		gint64 limit = MAX(SMOKE_SETTLE_DEADLINE_US, (gint64)smoke_fetch_s() * G_USEC_PER_SEC);
+
+		if (g_get_monotonic_time() - self->smoke_settle_since < limit)
 			return G_SOURCE_CONTINUE;
-		g_print("gui-smoke: keys: results still pending after %d s\n",
-		        (gint)(SMOKE_SETTLE_DEADLINE_US / G_USEC_PER_SEC));
+		g_print("gui-smoke: keys: results still pending after %d s\n", (gint)(limit / G_USEC_PER_SEC));
 	}
 	next = self->smoke_settle_next;
 	self->smoke_settle_next = NULL;
@@ -803,7 +821,9 @@ smoke_keys_after(
  * results come later) it waits, feeds LATTICE_GUI_SMOKE_KEYS_AFTER, opens
  * the query pane with LATTICE_GUI_SMOKE_QUERY, waits again, then reports.
  * LATTICE_GUI_SMOKE_FOLDER="NAME=QUERY" first makes a smart folder and
- * chooses its row in the room list.
+ * chooses its row in the room list.  In the signed-in run
+ * (LATTICE_GUI_SMOKE=1) the keys come once the rooms are there, and the
+ * picture after them.
  */
 static gboolean
 smoke_keys_typed(
@@ -931,12 +951,17 @@ smoke_keys_report(
 	        hints != NULL ? hints->len : 0u,
 	        lattice_minibuffer_get_sequence(mb) != NULL ? lattice_minibuffer_get_sequence(mb) : "-");
 	g_print("gui-smoke: minibuffer selected %d\n", (gint)lattice_minibuffer_get_selected(mb));
+	if (lattice_minibuffer_get_note(mb) != NULL)
+		g_print("gui-smoke: minibuffer note \"%s\"\n", lattice_minibuffer_get_note(mb));
 	if (lattice_minibuffer_get_message(mb) != NULL)
 		g_print("gui-smoke: message \"%s\"\n", lattice_minibuffer_get_message(mb));
 	if (self->query_status != NULL)
 		g_print("gui-smoke: query pane \"%s\"\n", gtk_label_get_text(GTK_LABEL(self->query_status)));
 	if (g_getenv("LATTICE_GUI_SMOKE_SELECT") != NULL)
 		gdk_clipboard_read_text_async(gtk_widget_get_clipboard(self->window), NULL, smoke_clipboard_read, NULL);
+	/* the signed-in run waits for this with its picture (smoke_tick()) */
+	if (self->smoke)
+		g_timeout_add(400, screenshot_tick, self);
 	return G_SOURCE_REMOVE;
 }
 
@@ -2807,10 +2832,18 @@ smoke_tick(
 		if (self->smoke_seen == 0)
 		{
 			self->smoke_seen = g_get_monotonic_time();
-			lattice_gtk_sidebar_select_first(self);
+			if (g_getenv("LATTICE_SCREENSHOT_ROOM") == NULL ||
+			    !lattice_gtk_sidebar_select_room(self, g_getenv("LATTICE_SCREENSHOT_ROOM")))
+				lattice_gtk_sidebar_select_first(self);
 		}
 		if (g_get_monotonic_time() - self->smoke_seen > smoke_hold_us())
 		{
+			if (g_getenv("LATTICE_GUI_SMOKE_KEYS") != NULL)
+			{
+				g_print("gui-smoke: signed in as %s, %u rooms\n",
+				        lattice_account_get_user_id(lattice_app_get_active_account(self->app)), rooms);
+				return smoke_keys_typed(self);
+			}
 			/* the Send later menu and the "Scheduled (N)" button first */
 			if (self->chat != NULL && !smoke_send_later(self))
 				return G_SOURCE_CONTINUE;

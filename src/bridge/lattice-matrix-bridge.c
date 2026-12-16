@@ -57,6 +57,7 @@
 #include "bridge/lattice-bridge-games-private.h"
 #include "bridge/lattice-bridge-scheduled-private.h"
 #include "model/lattice-chat-actions-private.h"
+#include "model/lattice-timeline-model-private.h"
 #include "util/lattice-io.h"
 #include "bridge/lattice-event-convert-private.h"
 #include "media/lattice-media-private.h"
@@ -89,6 +90,8 @@ typedef struct
 	gint64                typing_sent_at;
 	guint                 typing_stop_id;
 	gboolean              paginating;
+	gboolean              page_stale;      /* the timeline was emptied under the page in flight */
+	gboolean              holed;           /* such a page landed: see ..._get_timeline_holed() */
 	gboolean              members_loading;  /* the full member list was asked for */
 	gulong                items_id;
 	gulong                notify_id;
@@ -766,6 +769,8 @@ resync(
 
 	lattice_timeline_model_clear(rb->timeline);
 	g_hash_table_remove_all(rb->fed_reactions);
+	/* everything at once: the rows are worked out one time, not per event */
+	lattice_timeline_model_freeze_internal(rb->timeline);
 	/* identity-reset rows go back where they happened, by time */
 	w = 0;
 	for (i = 0; i < rb->mirror->len; i++)
@@ -780,6 +785,7 @@ resync(
 	while (rb->warnings != NULL && w < rb->warnings->len)
 		lattice_timeline_model_append_event(rb->timeline, rb->warnings->pdata[w++]);
 	sync_receipts(rb);
+	lattice_timeline_model_thaw_internal(rb->timeline);
 }
 
 /* ── notifications and plugin hooks ──────────────────────────────────── */
@@ -1459,8 +1465,11 @@ timeline_items_changed(
 		}
 		else if (removed == 0 && position == 0)
 		{
+			/* a page of history: one change to the rows */
+			lattice_timeline_model_freeze_internal(rb->timeline);
 			for (i = added; i > 0; i--)
 				feed_event(rb, rb->mirror->pdata[i - 1], TRUE);
+			lattice_timeline_model_thaw_internal(rb->timeline);
 		}
 		else if (removed == added)
 		{
@@ -1508,6 +1517,12 @@ on_timeline_items_changed(
 
 	rb = user_data;
 	started = g_get_monotonic_time();
+	/* emptied: the homeserver skipped messages, the timeline starts again */
+	if (removed > 0 && added == 0 && g_list_model_get_n_items(model) == 0)
+	{
+		rb->page_stale = rb->paginating;
+		rb->holed = FALSE;
+	}
 	timeline_items_changed(model, position, removed, added, user_data);
 	rb->bridge->debug_timeline_us += g_get_monotonic_time() - started;
 	rb->bridge->debug_timeline++;
@@ -3899,17 +3914,45 @@ on_paginated(
 	PageData *page;
 	RoomBridge *rb;
 	GError *error;
+	gboolean ok;
 
 	task = G_TASK(user_data);
 	page = g_task_get_task_data(task);
 	rb = lookup_room(page->self, page->room_id);
-	if (rb != NULL)
-		rb->paginating = FALSE;
 	error = NULL;
-	if (!matrix_timeline_paginate_backwards_finish(MATRIX_TIMELINE(source), result, &error))
+	ok = matrix_timeline_paginate_backwards_finish(MATRIX_TIMELINE(source), result, &error);
+	/* before the answer: its callback may ask for the next page at once */
+	if (rb != NULL)
+	{
+		if (ok && rb->page_stale)
+			rb->holed = TRUE;
+		rb->paginating = rb->page_stale = FALSE;
+	}
+	if (!ok)
 		g_task_return_error(task, error);
 	else
 		g_task_return_boolean(task, TRUE);
+}
+
+/*
+ * lattice_matrix_bridge_get_timeline_holed:
+ *
+ * Whether the room's loaded timeline has a hole in it that nothing
+ * marks.  When the homeserver skips messages (a limited sync) the
+ * timeline is emptied and starts again; a page asked for just before
+ * then still lands in front of the new events, with the skipped messages
+ * missing between the two.  It stays so until the timeline is emptied
+ * again (or lattice restarts).
+ */
+gboolean
+lattice_matrix_bridge_get_timeline_holed(
+	LatticeMatrixBridge *self,
+	const gchar         *room_id
+){
+	RoomBridge *rb;
+
+	rb = lookup_room(self, room_id);
+	return rb != NULL && rb->holed;
 }
 
 /*
