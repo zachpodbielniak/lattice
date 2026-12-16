@@ -662,8 +662,19 @@ EDITOR
 		keys_expect 'in the thread, row marked'
 		keys_expect 'gui-smoke: composer "abc", keyboard in the transcript'
 		echo 'gui-smoke: real keys: Escape in a thread composer, then j / k in the thread: as expected'
+		# a real pointer (tests/gi/real-drag.py): the room list's edge,
+		# dragged wider, put back with a double click, dragged again
+		tools/lattice-headless.sh --size 1100x720 env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+			XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+			XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1100x720 LATTICE_GUI_SMOKE_REPORT_MS=14000 \
+			LATTICE_SCREENSHOT_WAIT_MS=15000 \
+			LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-real-drag.png")" \
+			python3 -I tests/gi/real-drag.py '303,400:403,400 403,400*2 303,400:353,400' -- \
+			"${build}/lattice" --demo --backend gtk > "${keys_log}" 2>&1 || { tail -20 "${keys_log}" >&2; exit 1; }
+		keys_expect 'gui-smoke: room list 350 px wide, ui.sidebar_width 350'
+		echo 'gui-smoke: real pointer: the room list dragged by its edge, a double click in between: as expected'
 	else
-		echo 'gui-smoke: real keys skipped (needs python3-gobject)'
+		echo 'gui-smoke: real keys and pointer skipped (needs python3-gobject)'
 	fi
 	# search: C-c S searches every room as it is typed (results come back
 	# from the query engine); RET on a result opens its room at the message.

@@ -882,6 +882,9 @@ smoke_keys_report(
 		g_string_append_printf(first, "%s%s", i > 0 ? ", " : "",
 		                       lattice_candidate_get_label(lattice_minibuffer_get_match(mb, i)));
 	g_print("gui-smoke: room %s\n", self->chat != NULL && self->chat->room_id != NULL ? self->chat->room_id : "-");
+	g_print("gui-smoke: room list %d px wide, ui.sidebar_width %d\n",
+	        gtk_widget_get_width(adw_overlay_split_view_get_sidebar(self->split)),
+	        (gint)lattice_config_get_int(lattice_app_get_config(self->app), "ui.sidebar_width"));
 	if (self->chat != NULL && self->chat->scroller != NULL)
 	{
 		GtkAdjustment *adj = gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(self->chat->scroller));
@@ -3121,9 +3124,10 @@ on_activate(
 	sidebar = lattice_gtk_sidebar_new(self);
 	adw_overlay_split_view_set_sidebar(self->split, sidebar);
 	/* the conversation, with the threads pane at its end */
-	adw_overlay_split_view_set_content(self->split, lattice_gtk_threads_wrap(self, lattice_gtk_tiles_new(self)));
-	adw_overlay_split_view_set_min_sidebar_width(self->split, 300);
-	adw_overlay_split_view_set_max_sidebar_width(self->split, 400);
+	adw_overlay_split_view_set_content(self->split, lattice_gtk_sidebar_width_wrap(
+	                                       self, lattice_gtk_threads_wrap(self, lattice_gtk_tiles_new(self))));
+	/* the room list's width, and its edge to drag (lattice-gtk-sidebar-width.c) */
+	lattice_gtk_sidebar_width_init(self);
 	g_signal_connect(self->split, "notify::collapsed", G_CALLBACK(on_collapsed), self);
 
 	self->toasts = ADW_TOAST_OVERLAY(adw_toast_overlay_new());

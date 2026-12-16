@@ -134,6 +134,9 @@ static const gchar structure_css[] =
 
 	/* message bubbles (own messages; every message in compact mode has none) */
 	".lattice-video-card { padding: 8px 10px; }\n"
+	/* the room list's edge: a line shows where it can be dragged */
+	".lattice-sidebar-handle > box { min-width: 3px; transition: background-color 150ms; }\n"
+	".lattice-sidebar-handle:hover > box, .lattice-sidebar-handle:active > box { background-color: @accent_bg_color; }\n"
 	/* the pinned messages banner, under the header */
 	".lattice-pinned-bar { background-color: alpha(@accent_bg_color, 0.07); border-bottom: 1px solid"
 	" alpha(@window_fg_color, 0.10); padding: 0 6px; }\n"
