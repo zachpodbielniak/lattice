@@ -813,13 +813,17 @@ fill_popover(
 		g_autoptr(LatticeAccount) account = g_list_model_get_item(accounts, i);
 		GtkWidget *button;
 		GtkWidget *row;
+		GtkWidget *avatar;
 		GtkWidget *text;
 		GtkWidget *name;
 		GtkWidget *sub;
 		const gchar *error;
 
 		row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-		gtk_box_append(GTK_BOX(row), adw_avatar_new(28, lattice_account_get_display_name(account), TRUE));
+		/* initials until the picture arrives */
+		avatar = adw_avatar_new(28, lattice_account_get_display_name(account), TRUE);
+		lattice_gtk_media_load_avatar(self, avatar, lattice_account_get_avatar_mxc(account));
+		gtk_box_append(GTK_BOX(row), avatar);
 		text = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 		name = gtk_label_new(lattice_account_get_display_name(account));
 		gtk_label_set_xalign(GTK_LABEL(name), 0.0f);
