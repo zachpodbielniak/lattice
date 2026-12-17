@@ -35,7 +35,9 @@
 #include <json-glib/json-glib.h>
 #include <signal.h>
 #include <string.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 
 /* a custom emoji the demo's $dev-16 shows inline (lattice-demo-source.c) */
 #define DEMO_EMOTE_LATTICE "mxc://lattice.demo/emote-lattice"
@@ -155,7 +157,9 @@ die_with_parent(
 	gpointer user_data
 ){
 	(void)user_data;
+#ifdef __linux__
 	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
 }
 
 /* Reads the printed address and token (bounded: 20 s); @extra is more

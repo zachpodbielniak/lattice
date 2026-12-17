@@ -488,6 +488,32 @@ lattice_account_manager_get_secret_store_internal(
 }
 
 /*
+ * lattice_secret_backend_is_passphrase_internal:
+ *
+ * Whether the secret store `security.secret_backend` names is the
+ * start-up passphrase.  macOS has no Secret Service for libsecret to
+ * reach (no session bus, no keyring daemon), so there the default
+ * `libsecret` means `passphrase` as well: signing in works without a
+ * change to the config, and nothing is ever kept outside an encrypted
+ * store.  Every reader of the option goes through this.
+ */
+gboolean
+lattice_secret_backend_is_passphrase_internal(
+	LatticeConfig *config
+){
+#ifdef __APPLE__
+	return config != NULL;
+#else
+	g_autofree gchar *backend = NULL;
+
+	if (config == NULL)
+		return FALSE;
+	backend = lattice_config_get_string(config, "security.secret_backend");
+	return g_strcmp0(backend, "passphrase") == 0;
+#endif
+}
+
+/*
  * lattice_account_manager_open_secret_store_internal:
  *
  * The secret store, opened now when that needs nothing from the user:
@@ -501,12 +527,9 @@ MatrixSecretStore *
 lattice_account_manager_open_secret_store_internal(
 	LatticeAccountManager *self
 ){
-	g_autofree gchar *backend = NULL;
-
 	if (self->secrets != NULL)
 		return self->secrets;
-	backend = lattice_config_get_string(self->config, "security.secret_backend");
-	if (g_strcmp0(backend, "passphrase") == 0)
+	if (lattice_secret_backend_is_passphrase_internal(self->config))
 		return NULL;
 	self->secrets = MATRIX_SECRET_STORE(matrix_secret_store_libsecret_new());
 	return self->secrets;
@@ -778,7 +801,6 @@ lattice_account_manager_unlock_async(
 	gpointer               user_data
 ){
 	GTask *task;
-	g_autofree gchar *backend = NULL;
 
 	g_return_if_fail(LATTICE_IS_ACCOUNT_MANAGER(self));
 	task = g_task_new(self, cancellable, callback, user_data);
@@ -789,8 +811,7 @@ lattice_account_manager_unlock_async(
 		g_object_unref(task);
 		return;
 	}
-	backend = lattice_config_get_string(self->config, "security.secret_backend");
-	if (g_strcmp0(backend, "passphrase") != 0)
+	if (!lattice_secret_backend_is_passphrase_internal(self->config))
 	{
 		lattice_account_manager_open_secret_store_internal(self);
 		g_task_return_boolean(task, TRUE);

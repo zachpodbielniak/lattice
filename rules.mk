@@ -23,7 +23,7 @@ $(BUILD_FLAGS_STAMP): FORCE
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
-$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) \
+$(OBJDIR)/lib/%.o: src/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_BUILT) \
                     $(if $(filter 1,$(AI)),$(AI_GLIB_LIB))
 	$(CC) $(LIB_CFLAGS) -MMD -MP -c $< -o $@
 
@@ -40,8 +40,8 @@ TEST_MATRIX_CFLAGS = -isystem $(MATRIX_GLIB_DIR)/src -isystem $(MATRIX_GLIB_OUT)
 $(OUTDIR)/tests/%: tests/%.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	$(CC) $(CLIENT_ALL_CFLAGS) $(TEST_MATRIX_CFLAGS) $(TEST_EXTRA_CFLAGS) -MMD -MP -Itests \
 		-DLATTICE_TEST_FIXTURES='"$(CURDIR)/tests/fixtures"' -DLATTICE_SRCDIR='"$(CURDIR)"' \
-		$< -o $@ -Wl,-rpath,'$$ORIGIN/..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 \
-		$(LIB_PKG_LIBS) $(TEST_EXTRA_LIBS) -lm $(LDFLAGS_SAN)
+		$< -o $@ -Wl,-rpath,'$(RPATH_ORIGIN)/..' $(RPATH_LINK) -L$(OUTDIR) $(LINK_LATTICE) $(LINK_MATRIX) \
+		$(call link_libs,$(LIB_PKG_LIBS) $(TEST_EXTRA_LIBS) -lm) $(LDFLAGS_SAN)
 
 # test-web drives the real binary (`lattice --demo --backend web`) over HTTP
 $(OUTDIR)/tests/test-web: TEST_EXTRA_CFLAGS = -DLATTICE_TEST_BIN='"$(abspath $(BIN_TARGET))"' \
@@ -67,13 +67,13 @@ $(OUTDIR)/tests/test-tui-text: TEST_EXTRA_LIBS = $(shell pkg-config --libs $(TUI
 # make ai-smoke: built like a test, never one of TEST_BINS
 $(AI_SMOKE_BIN): tools/lattice-ai-smoke.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/..' -Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) \
-		-l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) -lm $(LDFLAGS_SAN)
+	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$(RPATH_ORIGIN)/..' $(RPATH_LINK) -L$(OUTDIR) \
+		$(LINK_LATTICE) $(LINK_MATRIX) $(LIB_PKG_LIBS) -lm $(LDFLAGS_SAN)
 
 $(INTEGRATION_BIN): tests/integration/test-synapse.c $(LIB_SHARED) $(BUILD_FLAGS_STAMP) $(GENERATED_HEADERS) | $(OBJ_DIRS_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(CLIENT_ALL_CFLAGS) $(INTEGRATION_PIXBUF_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$$ORIGIN/../..' \
-		-Wl,-rpath-link,$(OUTDIR) -L$(OUTDIR) -l:$(LIB_SONAME) -l:libmatrix-glib-1.0.so.0 $(LIB_PKG_LIBS) \
+	$(CC) $(CLIENT_ALL_CFLAGS) $(INTEGRATION_PIXBUF_CFLAGS) -MMD -MP $< -o $@ -Wl,-rpath,'$(RPATH_ORIGIN)/../..' \
+		$(RPATH_LINK) -L$(OUTDIR) $(LINK_LATTICE) $(LINK_MATRIX) $(LIB_PKG_LIBS) \
 		$(INTEGRATION_PIXBUF_LIBS) $(LDFLAGS_SAN)
 
 .PHONY: clean  ## Remove this build type's output (deps kept)

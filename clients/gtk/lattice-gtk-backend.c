@@ -66,6 +66,9 @@
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
+#ifdef GDK_WINDOWING_MACOS
+#include <Security/AuthSession.h>
+#endif
 
 #include "../clients.h"
 
@@ -3492,6 +3495,17 @@ gtk_backend_is_available(
 	LatticeBackend  *backend,
 	GError         **error
 ){
+#ifdef GDK_WINDOWING_MACOS
+	SecuritySessionId session;
+	SessionAttributeBits attributes;
+
+	(void)backend;
+	/* macOS names no display in the environment; the login session says
+	 * whether it has the desktop (one over ssh has not) */
+	if (SessionGetInfo(callerSecuritySession, &session, &attributes) == errSessionSuccess &&
+	    (attributes & sessionHasGraphicAccess) != 0)
+		return TRUE;
+#else
 	const gchar *wayland;
 	const gchar *x11;
 
@@ -3500,6 +3514,7 @@ gtk_backend_is_available(
 	x11 = g_getenv("DISPLAY");
 	if ((wayland != NULL && *wayland != '\0') || (x11 != NULL && *x11 != '\0'))
 		return TRUE;
+#endif
 	g_set_error_literal(error, LATTICE_ERROR, LATTICE_ERROR_BACKEND, "no graphical display");
 	return FALSE;
 }

@@ -53,6 +53,13 @@ lattice_account_manager_get_secret_store_internal(
 	LatticeAccountManager *self
 );
 
+/* whether @config's secret store is the start-up passphrase: on macOS,
+ * which has no Secret Service, `libsecret` means `passphrase` too */
+G_GNUC_INTERNAL gboolean
+lattice_secret_backend_is_passphrase_internal(
+	LatticeConfig *config
+);
+
 /* opens the store when that needs no passphrase (the keyring backend) */
 G_GNUC_INTERNAL MatrixSecretStore *
 lattice_account_manager_open_secret_store_internal(

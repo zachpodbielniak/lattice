@@ -18,6 +18,8 @@
  *     itself is in no file lattice wrote
  *   - /app-lock/passphrase: with security.secret_backend: passphrase
  *     the start-up passphrase unlocks (its verifier is memory-only)
+ *   - /app-lock/passphrase-default-macos: on macOS the default
+ *     `libsecret` is the start-up passphrase too (skipped elsewhere)
  *   - /app-lock/start-locked: with the option on, lattice starts locked
  *     (closing and starting it again is no way around a PIN); with no
  *     PIN stored it opens again; the wrong-try count and its wait are
@@ -648,9 +650,11 @@ test_start_locked_no_keyring(void)
 
 /* ── the start-up passphrase unlocks ─────────────────────────────────── */
 
+/* @backend: security.secret_backend, or NULL to leave the default */
 static void
-test_passphrase(void)
-{
+check_passphrase(
+	const gchar *backend
+){
 	g_autoptr(GError) error = NULL;
 	g_autoptr(LatticeConfig) config = lattice_config_new();
 	g_autoptr(LatticeApp) app = NULL;
@@ -661,7 +665,8 @@ test_passphrase(void)
 	GAsyncResult *result = NULL;
 	gint64 deadline;
 
-	g_assert_true(lattice_config_set_string(config, "security.secret_backend", "passphrase", &error));
+	if (backend != NULL)
+		g_assert_true(lattice_config_set_string(config, "security.secret_backend", backend, &error));
 	g_assert_true(lattice_config_set_boolean(config, "security.app_lock", TRUE, &error));
 	g_assert_no_error(error);
 	app = lattice_app_new(config);
@@ -691,6 +696,23 @@ test_passphrase(void)
 	g_assert_false(lattice_app_lock_get_locked(lock));
 }
 
+static void
+test_passphrase(void)
+{
+	check_passphrase("passphrase");
+}
+
+/* macOS has no Secret Service: the default `libsecret` is the passphrase */
+static void
+test_passphrase_default_macos(void)
+{
+#ifdef __APPLE__
+	check_passphrase(NULL);
+#else
+	g_test_skip("macOS only: elsewhere the default is the desktop keyring");
+#endif
+}
+
 int
 main(
 	int   argc,
@@ -701,6 +723,7 @@ main(
 	g_test_add_func("/app-lock/idle", test_idle);
 	g_test_add_func("/app-lock/unlock", test_unlock);
 	g_test_add_func("/app-lock/passphrase", test_passphrase);
+	g_test_add_func("/app-lock/passphrase-default-macos", test_passphrase_default_macos);
 	g_test_add_func("/app-lock/start-locked", test_start_locked);
 	g_test_add_func("/app-lock/start-locked-no-keyring", test_start_locked_no_keyring);
 	return g_test_run();

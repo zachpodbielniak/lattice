@@ -274,7 +274,7 @@ security:
   # type: boolean, default: false
   dehydrated_device: false
 
-  # Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems).
+  # Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems). On macOS, which has no desktop keyring lattice can use, both mean `passphrase`.
   # one of: libsecret|passphrase, default: libsecret
   secret_backend: libsecret
 

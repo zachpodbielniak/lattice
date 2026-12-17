@@ -375,7 +375,7 @@ test_not_images(void)
 		"GIF89a",
 		"<html><img src=x onerror=alert(1)></html>",
 		"<svg xmlns='http://www.w3.org/2000/svg'/>",
-		"\x7f" "ELF\x02\x01\x01",
+		("\x7f" "ELF\x02\x01\x01"),
 	};
 	guint i;
 

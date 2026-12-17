@@ -11,7 +11,7 @@
 | =rules.mk= | generic rules: object directories, the flags stamp, library / client / test object rules, =clean=, =clean-deps=, =clean-all=, =help= |
 | =Makefile= | source lists, public headers, generated headers, targets |
 
-GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled before =config.mk= is included, so they work without any library installed.
+GNU make (4.3 or newer) and gcc only, clang on macOS ([[file:macos.org][macos.org]]); no meson. =install-deps= and =list-deps= are handled before =config.mk= is included, so they work without any library installed.
 
 * Targets
 
@@ -42,7 +42,7 @@ GNU make and gcc only; no meson. =install-deps= and =list-deps= are handled befo
 | =install= / =uninstall= | install or remove everything under =PREFIX= (=DESTDIR= honoured), including the desktop entry and icon |
 | =install-local= / =uninstall-local= | install or remove the self-contained =lattice= binary in =LOCAL_BINDIR= (=~/bin=) plus its desktop entry and icon in =LOCAL_DATADIR= (=$XDG_DATA_HOME=, else =~/.local/share=), and the built-in plugins (=install-plugins=); no libraries, headers or GIR. =uninstall-local= leaves the plugins (their settings and grants are yours) |
 | =install-plugins= | copies the built-in plugins (=data/plugins/builtin/=) to =~/.local/share/lattice/plugins/= (=$XDG_DATA_HOME=), or as root (=sudo make install-plugins=) to =$(DESTDIR)/usr/share/lattice/plugins/=; every plugin stays off until it is turned on ([[file:../plugins/index.org][plugins]]) |
-| =install-deps= / =list-deps= | install or print the distribution's build packages (=DISTRO=fedora=, =debian=, =arch=); =install-deps= runs the package manager directly as root, through =sudo= otherwise, and refuses on ostree/bootc hosts; checked in fresh =fedora:45=, =debian:trixie=, =ubuntu:24.04= and =archlinux= containers (every listed package installed, every pkg-config module found) |
+| =install-deps= / =list-deps= | install or print the distribution's build packages (=DISTRO=fedora=, =debian=, =arch=, =macos=); =install-deps= runs the package manager directly as root, through =sudo= otherwise, and refuses on ostree/bootc hosts; checked in fresh =fedora:45=, =debian:trixie=, =ubuntu:24.04= and =archlinux= containers (every listed package installed, every pkg-config module found) |
 | =clean= | remove this build type's output (=build/release= or =build/debug=); deps kept |
 | =clean-deps= | clean the vendored dependencies |
 | =clean-all= | everything, deps included |
@@ -79,7 +79,7 @@ Objects depend on a flags stamp (=build/<type>/.build-flags=) holding the compil
 * Compiler flags
 
 - =-std=gnu89=, =-Wall -Wextra -Wformat=2 -Wformat-security -Wshadow -Wmissing-prototypes -Wstrict-prototypes -Wnull-dereference=; =-Wno-unused-parameter= is the single standing exception. Zero warnings is the rule.
-- Hardening, never removed: =-fstack-protector-strong -fstack-clash-protection=, =-fcf-protection=full= (x86_64), =-mbranch-protection=standard= (aarch64), =-D_FORTIFY_SOURCE=3= (release), =-Wl,-z,relro,-z,now -Wl,-z,noexecstack=, =-fPIC= for every object and =-pie= for the binary.
+- Hardening, never removed: =-fstack-protector-strong -fstack-clash-protection=, =-fcf-protection=full= (x86_64), =-mbranch-protection=standard= (aarch64), =-D_FORTIFY_SOURCE=3= (release), =-Wl,-z,relro,-z,now -Wl,-z,noexecstack=, =-fPIC= for every object and =-pie= for the binary. macOS has its own set ([[file:macos.org][macos.org]]).
 - Library objects get =-DLATTICE_COMPILATION -DG_LOG_DOMAIN="Lattice"=, the yaml-glib and matrix-glib include paths (as =-isystem=), =LATTICE_SYSCONFDIR= and =LATTICE_DATADIR=.
 - Client objects get =-DG_LOG_DOMAIN="LatticeClient"=, the toolkit flags and nothing private: no =LATTICE_COMPILATION=, no matrix-glib include path.
 - System include paths are passed as =-isystem= so third-party headers cannot break the zero-warning rule.

@@ -57,6 +57,7 @@ Contributors and agents read [[file:../AGENTS.md][AGENTS.md]] first; it holds th
   - [[file:security/headless-testing.org][headless-testing.org]] — how GUI runs are kept off the developer's display.
 - [[file:development/index.org][Development]]
   - [[file:development/building.org][building.org]] — make targets, options, outputs, dependencies, GIR, install layout.
+  - [[file:development/macos.org][macos.org]] — installing with Homebrew, building on macOS, what differs from Linux, the formula.
   - [[file:development/testing.org][testing.org]] — the hermetic sandbox and what each test binary covers.
   - [[file:development/release.org][release.org]] — versioning, the release gate, tags, submodule pins.
   - [[file:development/screenshots.org][screenshots.org]] — rendering the documentation screenshots.

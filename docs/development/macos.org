@@ -1,0 +1,70 @@
+#+title: macOS and Homebrew
+#+description: Installing lattice on macOS with Homebrew, building it there by hand, what differs from Linux, and how the formula works
+#+authors: Zach Podbielniak
+#+created: 2026-12-16
+
+* Installing with Homebrew
+
+This repository is its own tap: the formula is [[file:../../Formula/lattice.rb][Formula/lattice.rb]].
+
+#+begin_src sh
+brew tap zachpodbielniak/lattice https://git.podbielniak.com/zachpodbielniak/lattice
+brew install --HEAD zachpodbielniak/lattice/lattice
+lattice --demo                  # the offline demo account
+lattice --demo --backend tui    # the same in the terminal
+#+end_src
+
+=--HEAD= builds the current =master=; the formula has no =stable= block yet (below). Homebrew builds lattice itself from source and installs its libraries ready-made on Apple Silicon. On an Intel Mac Homebrew no longer has most of those libraries ready-made: it compiles them too, LLVM, Rust and GTK among them, which takes hours.
+
+* Before signing in: where the tokens go
+
+macOS has no Secret Service for libsecret to reach, so there =security.secret_backend= is always the start-up passphrase: =libsecret= (the default) means =passphrase= too, and nothing needs to change in the config. lattice asks you to choose a passphrase the first time and for it at every start after that ([[file:../accounts/index.org][accounts]]); it encrypts the tokens and the store key and cannot be recovered. The demo account needs none. The rule is one library function (=lattice_secret_backend_is_passphrase_internal()=), which every reader of the option goes through; =/app-lock/passphrase-default-macos= checks it on a Mac. A store in the macOS Keychain would be a =MatrixSecretStore= in matrix-glib; there is none yet.
+
+* Building by hand
+
+#+begin_src sh
+xcode-select --install          # clang, if Xcode is not installed
+make install-deps               # brew install ..., GNU make 4.4 (gmake) among them
+git submodule update --init --recursive
+make
+make tests
+#+end_src
+
+The same commands as on Linux; the Makefile finds the platform by itself (=uname=, =DARWIN= in =config.mk=), and nothing is exported first.
+
+- =make install-deps= checks for Apple's compiler (=xcode-select -p=) and for Homebrew (on =PATH=, else =/opt/homebrew/bin/brew= or =/usr/local/bin/brew=) and names the command that installs a missing one; it installs neither itself. Then it runs =brew install= with the list =make list-deps= prints, which is the formula's =depends_on= too.
+- =make= is macOS's GNU make 3.81, which cannot read the grouped targets (=&:=) the Makefile uses. The Makefile sees that before it reads anything else and hands the whole command line (goals, =VAR=value=, =-j=) to Homebrew's =gmake=, once. =install-deps= and =list-deps= run under 3.81 itself, so the first one works before =gmake= exists. With no =gmake= (or one older than 4.3) make stops and says to run =make install-deps=. Typing =gmake= works as well.
+- Homebrew keeps =ncurses=, =libarchive= and =openssl@4= out of its prefix (keg-only). =config.mk= adds their =lib/pkgconfig= folders to =PKG_CONFIG_PATH= (after any you set, only those that exist), and adds brew's folder to =PATH= when it is not there yet. A missing =ncursesw= or =libarchive= only turns that feature off, so look at =lattice --list-backends= and =lattice --version= after the build.
+- The submodules are named by SSH addresses. Without a key, =git config --global url."https://git.podbielniak.com/".insteadOf "git@git-ssh.podbielniak.com:"= (and the same for =https://gitlab.com/= and =git@gitlab.com:=) fetches them over HTTPS. =deps/ai-glib='s own submodule may still ask for access; only =AI=1= needs it.
+
+* What differs from Linux
+
+| | Linux | macOS |
+|-+-------+-------|
+| Compiler | gcc, =-std=gnu89= | clang, =-std=gnu11=: the sources repeat identical typedefs, which gcc takes in gnu89 and clang calls C11. The code stays gnu89, gcc on Linux checks it |
+| Hardening | the flags in [[file:building.org][building.org]] | =-fstack-protector-strong=, =-D_FORTIFY_SOURCE=3=. Position independence, a non-executable stack and read-only bound pointers are the linker's defaults there; =-fstack-clash-protection=, CET and BTI do not exist for macOS programs |
+| Shared libraries | =liblattice-1.0.so.0=, =$ORIGIN= | =liblattice-1.0.0.dylib=, =@rpath= and =@loader_path= |
+| matrix-glib's shared library | built by matrix-glib, copied | linked by lattice's make from matrix-glib's static archive: the submodules' own shared library rules are ELF only |
+| Is there a desktop | =WAYLAND_DISPLAY= or =DISPLAY= | the login session (=SessionGetInfo()=): over ssh the GTK frontend is unavailable and =ui.backend= falls back as it does on Linux |
+| =lib= directory | =lib64= | =lib= |
+| Tallow plugins (=SUET=) | yes | no: the runtime's sandbox is seccomp and Landlock. Lua plugins work; the built-in Tallow ones (=gif-search=, the VENTURE suite) do not load |
+| Animated images (=GLYCIN=) | played | first frame: Homebrew has no glycin. Still images are decoded by gdk-pixbuf inside lattice's process, without glycin's sandbox |
+| Tray icon, screen sharing | yes | no: they need a session bus and the desktop portals |
+| Test memory cap | =ulimit -v= | none: macOS refuses it |
+
+No submodule is patched. =src/compat/lattice-darwin.h= is force-included into our objects and those of =deps/= and stands in for =getrandom()= (through =getentropy()=), =explicit_bzero()= (=memset_s()=) and =st_mtim=.
+
+* The formula
+
+- The submodules are pinned by the commit that is built, so the formula holds no second list of pins. A small download strategy in it fetches the five submodules a macOS build needs, and vodozemac, over HTTPS.
+- Every feature is named (=GTK=1=, =CALLS=1=, ...) rather than auto-detected, so a missing library fails the build instead of dropping a feature.
+- =openssl@4= is the OpenSSL that Homebrew's sqlcipher and gstreamer link. Keep them the same: two versions in one process is asking for trouble.
+- A new library goes into both =tools/lattice-install-deps.sh= (=macos=) and the formula's =depends_on=.
+- After the first release that holds the macOS build, =stable= can be added beside =head=, and =brew install= works without =--HEAD=:
+
+#+begin_src ruby
+url "https://git.podbielniak.com/zachpodbielniak/lattice.git",
+    using:    LatticeGitDownloadStrategy,
+    tag:      "vX.Y.Z",
+    revision: "<the tag's commit>"
+#+end_src

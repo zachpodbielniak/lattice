@@ -151,6 +151,13 @@ lattice_media_sniff_mimetype(
 	content_type = g_content_type_guess(filename, d, MIN(len, 4096), &uncertain);
 	if (content_type != NULL)
 		mime = g_content_type_get_mime_type(content_type);
+	/* GLib on macOS knows plain text only as "public.text", which it calls
+	 * "text" with a wildcard subtype: nothing a request header can carry */
+	if (g_strcmp0(mime, "text/*") == 0)
+	{
+		g_free(mime);
+		mime = g_strdup("text/plain");
+	}
 	/* never claim an image type the magic bytes did not confirm */
 	if (mime != NULL && mimetype_is_tame(mime) && !g_str_has_prefix(mime, "image/"))
 		return g_steal_pointer(&mime);
