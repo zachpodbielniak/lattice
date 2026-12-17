@@ -2221,6 +2221,44 @@ screenshot_video_seek(
 }
 
 /*
+ * screenshot_video_fullscreen:
+ *
+ * Once it plays: the steps of LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN (a comma
+ * list of lattice_gtk_video_smoke_step() steps), one every 1.5 s, where
+ * the video is reported after each (playing or not, its position, where).
+ */
+static gboolean
+screenshot_video_fullscreen(
+	gpointer user_data
+){
+	LatticeGtkBackend *self = user_data;
+	static gchar **steps;
+	static guint next;
+	static guint tries;
+
+	if (steps == NULL)
+		steps = g_strsplit(g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN"), ",", -1);
+	if (next > 0)
+	{
+		g_autofree gchar *state = lattice_gtk_video_describe(self);
+
+		g_print("gui-smoke: after %s: %s\n", steps[next - 1], state);
+	}
+	if (steps[next] == NULL)
+		return G_SOURCE_REMOVE;
+	if (!lattice_gtk_video_smoke_step(self, steps[next]))
+	{
+		/* not playing yet */
+		if (++tries < 60)
+			g_timeout_add(500, screenshot_video_fullscreen, self);
+		return G_SOURCE_REMOVE;
+	}
+	next++;
+	g_timeout_add(1500, screenshot_video_fullscreen, self);
+	return G_SOURCE_REMOVE;
+}
+
+/*
  * smoke_pinned:
  *
  * make gui-smoke (LATTICE_GUI_SMOKE_PINNED=1, --demo, the showcase): the
@@ -2670,6 +2708,8 @@ screenshot_video(
 		g_timeout_add(500, screenshot_video_quality, self);
 	if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL)
 		g_timeout_add(500, screenshot_video_seek, self);
+	if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN") != NULL)
+		g_timeout_add(1500, screenshot_video_fullscreen, self);
 	return G_SOURCE_REMOVE;
 }
 

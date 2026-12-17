@@ -1351,6 +1351,7 @@ struct _VideoSession
 	GtkWidget          *popout;           /* its window, or NULL */
 	GtkWidget          *fullscreen;       /* its fullscreen window, or NULL */
 	GPtrArray          *controls;         /* Controls*, the bars showing it */
+	guint               click_id;         /* a click on the picture, waiting to see if a second comes */
 };
 
 typedef struct
@@ -1585,6 +1586,18 @@ session_paintable(
 	return GDK_PAINTABLE(s->paintable);
 }
 
+/* a window's reference to its session, dropped with the window's
+ * handler: on close-request and on a destroy alike (leave_fullscreen,
+ * session_stop and show_in destroy windows without a close-request) */
+static void
+session_unref_closure(
+	gpointer  data,
+	GClosure *closure
+){
+	(void)closure;
+	session_unref(data);
+}
+
 /* the window it plays in on its own */
 static gboolean
 on_popout_close(
@@ -1605,7 +1618,6 @@ on_popout_close(
 		s->where = WHERE_INLINE;
 		card_fill(s);
 	}
-	session_unref(s);
 	return FALSE;
 }
 
@@ -1684,7 +1696,6 @@ on_fullscreen_close(
 		if (s->where == WHERE_INLINE)
 			card_fill(s);
 	}
-	session_unref(s);
 	return FALSE;
 }
 
@@ -1705,7 +1716,8 @@ show_in(
 		if (s->popout == NULL)
 		{
 			s->popout = video_window(s, FALSE);
-			g_signal_connect(s->popout, "close-request", G_CALLBACK(on_popout_close), session_ref(s));
+			g_signal_connect_data(s->popout, "close-request", G_CALLBACK(on_popout_close), session_ref(s),
+			                      session_unref_closure, 0);
 		}
 		s->where = WHERE_POPOUT;
 		gtk_window_present(GTK_WINDOW(s->popout));
@@ -1719,7 +1731,8 @@ show_in(
 		}
 		s->before_fullscreen = s->where;
 		s->fullscreen = video_window(s, TRUE);
-		g_signal_connect(s->fullscreen, "close-request", G_CALLBACK(on_fullscreen_close), session_ref(s));
+		g_signal_connect_data(s->fullscreen, "close-request", G_CALLBACK(on_fullscreen_close), session_ref(s),
+		                      session_unref_closure, 0);
 		s->where = WHERE_FULLSCREEN;
 		gtk_window_present(GTK_WINDOW(s->fullscreen));
 		card_fill(s);
@@ -2436,7 +2449,31 @@ on_video_key(
 	}
 }
 
-/* a click plays or pauses; a double click goes fullscreen (or back) */
+/* the double-click time ran out with one press: it was a click (play or pause) */
+static gboolean
+on_single_click(
+	gpointer user_data
+){
+	VideoSession *s = user_data;
+
+	s->click_id = 0;
+#ifdef LATTICE_HAVE_GST
+	if (s->playback != NULL && !s->playback->stopped)
+		playback_set_playing(s->playback, !s->playback->playing);
+#endif
+	return G_SOURCE_REMOVE;
+}
+
+/*
+ * on_picture_pressed:
+ *
+ * A click plays or pauses; a double click goes fullscreen (or back) and
+ * leaves playing or paused as it was.  GTK reports a double click as a
+ * press counted 1, then one counted 2, so the click waits out the
+ * desktop's double-click time (gtk-double-click-time) before it acts, and
+ * a second press in that time cancels it.  (Acting at once paused the
+ * video on the way into fullscreen and played it on the way out: #458.)
+ */
 static void
 on_picture_pressed(
 	GtkGestureClick *click,
@@ -2446,16 +2483,24 @@ on_picture_pressed(
 	gpointer         user_data
 ){
 	VideoSession *s = user_data;
+	GtkWidget *widget = click != NULL ? gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(click)) : NULL;
+	GtkSettings *settings = widget != NULL ? gtk_widget_get_settings(widget) : gtk_settings_get_default();
+	gint wait_ms = 400;
 
-	(void)click;
 	(void)x;
 	(void)y;
-	if (n == 2)
-		later(s, LATER_SHOW, WHERE_FULLSCREEN);
-#ifdef LATTICE_HAVE_GST
-	else if (n == 1 && s->playback != NULL)
-		playback_set_playing(s->playback, !s->playback->playing);
-#endif
+	if (n >= 2)
+	{
+		g_clear_handle_id(&s->click_id, g_source_remove);
+		if (n == 2)
+			later(s, LATER_SHOW, WHERE_FULLSCREEN);
+		return;
+	}
+	if (settings != NULL)
+		g_object_get(settings, "gtk-double-click-time", &wait_ms, NULL);
+	g_clear_handle_id(&s->click_id, g_source_remove);
+	s->click_id = g_timeout_add_full(G_PRIORITY_DEFAULT, (guint)CLAMP(wait_ms, 100, 2000), on_single_click,
+	                                 session_ref(s), session_unref);
 }
 
 /* ── the card ────────────────────────────────────────────────────────── */
@@ -2889,6 +2934,57 @@ lattice_gtk_video_seek_first(
 	return FALSE;
 }
 
+/*
+ * lattice_gtk_video_smoke_step:
+ *
+ * For make gui-smoke (LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN): one step on
+ * the first playing video, the way the user takes it: "dbl" is a double
+ * click on its picture as GTK delivers one (a press counted 1, then one
+ * counted 2), "f" the f key (fullscreen, or back), "popout" and "inline"
+ * the bar's buttons, "pause" and "play" a click on Play, "click" one
+ * click on the picture (play or pause, once the double-click time is out).
+ *
+ * Returns: whether there was a video to take it
+ */
+gboolean
+lattice_gtk_video_smoke_step(
+	LatticeGtkBackend *self,
+	const gchar       *step
+){
+	GHashTableIter it;
+	gpointer value;
+
+	if (self->video_sessions == NULL)
+		return FALSE;
+	g_hash_table_iter_init(&it, self->video_sessions);
+	while (g_hash_table_iter_next(&it, NULL, &value))
+	{
+		VideoSession *s = value;
+
+		if (s->playback == NULL || !s->playback->prerolled)
+			continue;
+		if (strcmp(step, "dbl") == 0)
+		{
+			on_picture_pressed(NULL, 1, 0, 0, s);
+			on_picture_pressed(NULL, 2, 0, 0, s);
+		}
+		else if (strcmp(step, "click") == 0)
+			on_picture_pressed(NULL, 1, 0, 0, s);
+		else if (strcmp(step, "f") == 0)
+			later(s, LATER_SHOW, WHERE_FULLSCREEN);
+		else if (strcmp(step, "popout") == 0)
+			later(s, LATER_SHOW, WHERE_POPOUT);
+		else if (strcmp(step, "inline") == 0)
+			later(s, LATER_SHOW, WHERE_INLINE);
+#ifdef LATTICE_HAVE_GST
+		else if (strcmp(step, "pause") == 0 || strcmp(step, "play") == 0)
+			playback_set_playing(s->playback, strcmp(step, "play") == 0);
+#endif
+		return TRUE;
+	}
+	return FALSE;
+}
+
 /* make gui-smoke: the drop-down a quality was picked from */
 static GtkWidget *smoke_quality_dropdown;
 
@@ -2964,7 +3060,8 @@ lattice_gtk_video_describe(
 			if (s->playback != NULL && s->paintable->texture != NULL)
 				frames = TRUE;
 			/* with LATTICE_VIDEO_DEMO_URL: where a real stream got to */
-			if ((g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL) &&
+			if ((g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL ||
+			     g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN") != NULL) &&
 			    s->playback != NULL)
 			{
 				gint64 frame;
@@ -2980,6 +3077,11 @@ lattice_gtk_video_describe(
 				                       frame >= 0 ? (gdouble)frame / GST_SECOND : -1.0,
 				                       s->playback->sound >= 0 ? (gdouble)s->playback->sound / GST_SECOND : -1.0,
 				                       s->playback->error != NULL ? s->playback->error : "none");
+				if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN") != NULL)
+					g_string_append_printf(detail, ", in %s",
+					                       s->where == WHERE_FULLSCREEN ? "fullscreen"
+					                       : s->where == WHERE_POPOUT ? "popout"
+					                       : s->where == WHERE_INLINE ? "inline" : "none");
 			}
 			else if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL)
 				g_string_append_printf(detail, "; state %d, no playback, error %s", (gint)s->state,

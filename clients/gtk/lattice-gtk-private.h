@@ -1322,6 +1322,12 @@ lattice_gtk_video_switch_quality(
 	LatticeGtkBackend *self
 );
 
+gboolean
+lattice_gtk_video_smoke_step(
+	LatticeGtkBackend *self,
+	const gchar       *step
+);
+
 gchar *
 lattice_gtk_video_describe(
 	LatticeGtkBackend *self
