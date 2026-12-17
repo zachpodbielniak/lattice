@@ -16,10 +16,20 @@ VERSION_MICRO = 0
 VERSION       = $(VERSION_MAJOR).$(VERSION_MINOR).$(VERSION_MICRO)
 API_VERSION   = 1.0
 
+# ── Platform ───────────────────────────────────────────────────────────
+#
+# Linux, or macOS with Homebrew's libraries (DARWIN=1;
+# docs/development/macos.org).  The make macOS ships is 3.81, which reads
+# our grouped targets (&:) as files named "&"; Homebrew's is `gmake`.
+DARWIN := $(if $(filter Darwin,$(shell uname -s)),1,0)
+ifeq ($(filter grouped-target,$(.FEATURES)),)
+    $(error lattice needs GNU make 4.3 or newer, this is $(MAKE_VERSION); on macOS: brew install make, then run gmake)
+endif
+
 # ── Install paths ──────────────────────────────────────────────────────
 PREFIX     ?= /usr/local
 BINDIR     ?= $(PREFIX)/bin
-LIBDIR     ?= $(PREFIX)/lib64
+LIBDIR     ?= $(PREFIX)/$(if $(filter 1,$(DARWIN)),lib,lib64)
 INCLUDEDIR ?= $(PREFIX)/include
 DATADIR    ?= $(PREFIX)/share
 # make install-local: the binary only (self-contained, no libraries) into the
@@ -52,7 +62,34 @@ ifeq ($(ARCH),aarch64)
     HARDEN_CFLAGS += -mbranch-protection=standard
 endif
 
-CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC
+# macOS: clang, and the Mach-O counterparts of the flags above.  The linker
+# makes every executable position independent, its stack and heap
+# non-executable and its bound pointers read-only (__DATA_CONST) without
+# being asked, and has no -z.  clang has no -fstack-clash-protection for
+# macOS, whose kernel puts a guard page below every stack; CET and BTI are
+# not available to programs there.
+#
+# DARWIN_COMPAT stands in for the libc calls macOS lacks, in our objects
+# and in those of deps/, so no submodule is patched.
+ifeq ($(DARWIN),1)
+    CC             = clang
+    # gcc takes a repeated identical typedef in gnu89 (lattice-types.h and
+    # each type's own header); clang calls it C11.  gcc keeps the code gnu89.
+    CSTD           = -std=gnu11
+    HARDEN_CFLAGS  = -fstack-protector-strong
+    HARDEN_LDFLAGS =
+    DARWIN_COMPAT  = -include $(abspath src/compat/lattice-darwin.h)
+endif
+
+# $(call link_libs,FLAGS): FLAGS, on macOS with each -l once.  Several
+# pkg-config lists meet on one link line, ld64 warns about every repeat and
+# needs none (it searches a library again by itself).
+link_libs = $(1)
+ifeq ($(DARWIN),1)
+    link_libs = $(eval _seen :=)$(foreach w,$(1),$(if $(filter -l%,$(w)),$(if $(filter $(w),$(_seen)),,$(w)),$(w))$(eval _seen += $(w)))
+endif
+
+CFLAGS_BASE = $(CSTD) $(WARNINGS) $(HARDEN_CFLAGS) -fPIC $(DARWIN_COMPAT)
 
 DEBUG ?= 0
 ASAN  ?= 0
@@ -101,6 +138,12 @@ INTEGRATION_PIXBUF_LIBS   = $(if $(filter 1,$(PIXBUF)),$(shell pkg-config --libs
 # Always built release, sanitizers off: their trees are theirs to debug.
 DEPS_DIR        = deps
 DEP_MAKEFLAGS   = DEBUG=0 ASAN=0 UBSAN=0
+# The shared libraries of deps/ are ELF only (-soname); on macOS their
+# sub-makes build the static archives alone, with our compiler.
+ifeq ($(DARWIN),1)
+    DEP_CC         = CC="$(CC) $(DARWIN_COMPAT)"
+    DEP_MAKEFLAGS += $(DEP_CC) CSTD="$(CSTD)"
+endif
 
 YAML_GLIB_DIR   = $(DEPS_DIR)/yaml-glib
 YAML_GLIB_LIB   = $(YAML_GLIB_DIR)/build/release/libyaml-glib-1.0.a
@@ -111,14 +154,19 @@ YAML_GLIB_LIB   = $(YAML_GLIB_DIR)/build/release/libyaml-glib-1.0.a
 LQL_DIR         = $(DEPS_DIR)/libre-query-language
 LQL_OUT         = $(LQL_DIR)/build/release
 LQL_LIB         = $(LQL_OUT)/liblql-1.0.a
-LQL_MAKEFLAGS   = DEBUG=0 SANITIZE=0 GIR=0
+LQL_MAKEFLAGS   = DEBUG=0 SANITIZE=0 GIR=0 $(DEP_CC)
 
 # matrix-glib links into its own shared library; it builds against our
 # deps/orm-glib so there is exactly one orm-glib in the tree.
 MATRIX_GLIB_DIR = $(DEPS_DIR)/matrix-glib
 MATRIX_GLIB_OUT = $(MATRIX_GLIB_DIR)/build/release
 MATRIX_GLIB_SO  = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.so.0
+# what says that matrix-glib is built (macOS has only the archive)
+MATRIX_GLIB_BUILT = $(if $(filter 1,$(DARWIN)),$(MATRIX_GLIB_A),$(MATRIX_GLIB_SO))
 MATRIX_GLIB_MAKEFLAGS = $(DEP_MAKEFLAGS) ORM_GLIB_DIR=$(abspath $(DEPS_DIR)/orm-glib) GIR=0
+ifeq ($(DARWIN),1)
+    MATRIX_GLIB_MAKEFLAGS += HARDEN_CFLAGS="$(HARDEN_CFLAGS)" HARDEN_LDFLAGS=
+endif
 
 TALLOW_DIR      = $(DEPS_DIR)/tallow
 TALLOW_OUT      = $(TALLOW_DIR)/build/release
@@ -139,6 +187,14 @@ TALLOW_SUET_LIB = $(TALLOW_OUT)/libtallow-suet-1.0.a
 LUA_PKG_DEPS     = luajit
 LUA ?= $(shell pkg-config --exists $(LUA_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
 TALLOW_SUET_PKGS = libffi gmodule-2.0 girepository-2.0
+# (the Tallow runtime's sandbox is Linux's seccomp and Landlock: never on macOS)
+ifeq ($(DARWIN),1)
+    ifeq ($(origin SUET),undefined)
+        SUET := 0
+    else ifneq ($(SUET),0)
+        $(error SUET=1 is not available on macOS: the Tallow runtime needs seccomp and Landlock)
+    endif
+endif
 SUET ?= $(shell pkg-config --exists $(TALLOW_SUET_PKGS) 2>/dev/null && echo 1 || echo 0)
 ARCHIVE_PKG_DEPS = libarchive
 ARCHIVE ?= $(shell pkg-config --exists $(ARCHIVE_PKG_DEPS) 2>/dev/null && echo 1 || echo 0)
@@ -215,7 +271,7 @@ ifeq ($(CALLS),1)
     CALLS_LIB_PKGS = gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0
     OPT_CFLAGS += -DLATTICE_HAVE_CALLS=1 -isystem $(MATRIX_GLIB_DIR)/src/rtc \
                   $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags $(CALLS_LIB_PKGS) 2>/dev/null))
-    CALLS_LIBS  = -l:libmatrix-glib-rtc-1.0.so.0 $(shell pkg-config --libs $(CALLS_LIB_PKGS) 2>/dev/null)
+    CALLS_LIBS  = $(LINK_MATRIX_RTC) $(shell pkg-config --libs $(CALLS_LIB_PKGS) 2>/dev/null)
 endif
 
 # AI=0|1  AI features (src/ai/: summaries, rephrasing, media summaries,
@@ -317,6 +373,34 @@ LIB_BASENAME = liblattice-$(API_VERSION)
 LIB_STATIC   = $(OUTDIR)/$(LIB_BASENAME).a
 LIB_SONAME   = $(LIB_BASENAME).so.$(VERSION_MAJOR)
 LIB_SHARED   = $(OUTDIR)/$(LIB_BASENAME).so.$(VERSION)
+LIB_DEVLINK  = $(LIB_BASENAME).so
+# matrix-glib's shared libraries, beside ours
+MATRIX_LOCAL     = libmatrix-glib-1.0.so.0
+MATRIX_RTC_LOCAL = libmatrix-glib-rtc-1.0.so.0
+# how the linker names, finds and exports them
+LINK_LATTICE    = -l:$(LIB_SONAME)
+LINK_MATRIX     = -l:$(MATRIX_LOCAL)
+LINK_MATRIX_RTC = -l:$(MATRIX_RTC_LOCAL)
+RPATH_ORIGIN    = $$ORIGIN
+RPATH_LINK      = -Wl,-rpath-link,$(OUTDIR)
+LIB_LINK_FLAGS  = -shared -Wl,-soname,$(LIB_SONAME) \
+                  -Wl,--exclude-libs,libyaml-glib-1.0.a:liblql-1.0.a:libai-glib-1.0.a:libmcp-glib-1.0.a
+LIB_PRIVATE_ARCHIVES = $(AI_LINK) $(YAML_GLIB_LIB) $(LQL_LIB)
+ifeq ($(DARWIN),1)
+    LIB_SONAME   = $(LIB_BASENAME).$(VERSION_MAJOR).dylib
+    LIB_SHARED   = $(OUTDIR)/$(LIB_BASENAME).$(VERSION).dylib
+    LIB_DEVLINK  = $(LIB_BASENAME).dylib
+    MATRIX_LOCAL     = libmatrix-glib-1.0.0.dylib
+    MATRIX_RTC_LOCAL = libmatrix-glib-rtc-1.0.0.dylib
+    LINK_LATTICE    = $(OUTDIR)/$(LIB_SONAME)
+    LINK_MATRIX     = $(OUTDIR)/$(MATRIX_LOCAL)
+    LINK_MATRIX_RTC = $(OUTDIR)/$(MATRIX_RTC_LOCAL)
+    RPATH_ORIGIN    = @loader_path
+    RPATH_LINK      =
+    LIB_LINK_FLAGS  = -dynamiclib -Wl,-install_name,@rpath/$(LIB_SONAME)
+    # -load_hidden is --exclude-libs: the archive's symbols are not exported
+    LIB_PRIVATE_ARCHIVES = $(foreach a,$(AI_LINK) $(YAML_GLIB_LIB) $(LQL_LIB),-Wl,-load_hidden,$(a))
+endif
 PC_FILE      = $(OUTDIR)/lattice-$(API_VERSION).pc
 BIN_TARGET   = $(OUTDIR)/lattice
 
@@ -351,16 +435,26 @@ ORM_GLIB_LIB       = $(ORM_GLIB_DIR)/build/release/liborm-glib-$(ORM_GLIB_API).a
 MATRIX_GLIB_A      = $(MATRIX_GLIB_OUT)/libmatrix-glib-1.0.a
 MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
 MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/release/libmvz.a
-MVZ_NATIVE_LIBS    = -lgcc_s -lutil -lrt -lpthread -lm -ldl -lc
+MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc)
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
 BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
 BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
-                     -Wl,--start-group $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(AI_LINK) \
+                     $(ARCHIVES_BEGIN) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(AI_LINK) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
-                     $(TALLOW_LINK) -Wl,--end-group
-BIN_SYSTEM_LIBS   := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null) \
+                     $(TALLOW_LINK) $(ARCHIVES_END)
+# ld64 searches every archive again by itself and has no groups; its clang
+# takes -pie as given
+BIN_PIE            = $(if $(filter 1,$(DARWIN)),,-pie)
+ARCHIVES_BEGIN     = $(if $(filter 1,$(DARWIN)),,-Wl,--start-group)
+ARCHIVES_END       = $(if $(filter 1,$(DARWIN)),,-Wl,--end-group)
+MATRIX_GLIB_SYSTEM_LIBS := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null)
+BIN_SYSTEM_LIBS   := $(MATRIX_GLIB_SYSTEM_LIBS) \
                      $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null)) \
                      $(AI_LIBS)
+ifeq ($(DARWIN),1)
+    # GTK: whether this login has the desktop (gtk_backend_is_available())
+    BIN_SYSTEM_LIBS += $(if $(filter 1,$(GTK)),-framework Security)
+endif
 GENCONFIG    = $(OUTDIR)/lattice-genconfig
 
 # ── Introspection ──────────────────────────────────────────────────────
@@ -399,4 +493,4 @@ CLIENT_ALL_CFLAGS = $(CFLAGS_BASE) $(CFLAGS_OPT) $(CFLAGS_SAN) $(LIB_PKG_CFLAGS)
                     -Isrc -I$(OUTDIR)
 
 LIB_LDFLAGS = $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(TALLOW_LINK) $(LIB_PKG_LIBS) $(OPT_LIBS) \
-              -L$(OUTDIR) -l:libmatrix-glib-1.0.so.0 $(CALLS_LIBS) $(AI_LIBS) -lm
+              -L$(OUTDIR) $(LINK_MATRIX) $(CALLS_LIBS) $(AI_LIBS) -lm

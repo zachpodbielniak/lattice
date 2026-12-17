@@ -27,7 +27,9 @@
 #include <libsoup/soup.h>
 #include <signal.h>
 #include <string.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <glib/gstdio.h>
 
 #ifndef LATTICE_TEST_BIN
@@ -62,7 +64,9 @@ die_with_parent(
 	gpointer user_data
 ){
 	(void)user_data;
+#ifdef __linux__
 	(void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+#endif
 }
 
 /* Reads lines of @proc's stdout until one starts with @prefix (bounded). */

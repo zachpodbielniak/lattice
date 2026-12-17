@@ -3,9 +3,18 @@
 #+authors: Zach Podbielniak
 #+created: 2026-12-07
 
+* macOS
+
+#+begin_src sh
+brew tap zachpodbielniak/lattice https://git.podbielniak.com/zachpodbielniak/lattice
+brew install --HEAD zachpodbielniak/lattice/lattice
+#+end_src
+
+Set =security.secret_backend: passphrase= before you sign in: macOS has no desktop keyring lattice can use. Details, building by hand and what does not work there: [[file:../development/macos.org][macos.org]]. The rest of this page is about Linux.
+
 * Build dependencies
 
-=tools/lattice-install-deps.sh= holds the package lists; =make list-deps= prints the list for the distribution detected from =/etc/os-release= (=ID=, then =ID_LIKE=), and =make list-deps DISTRO=fedora|debian|arch= picks one explicitly. Both targets are dispatched before =config.mk= runs =pkg-config=, so they work on a machine with nothing installed.
+=tools/lattice-install-deps.sh= holds the package lists; =make list-deps= prints the list for the distribution detected from =/etc/os-release= (=ID=, then =ID_LIKE=), and =make list-deps DISTRO=fedora|debian|arch|macos= picks one explicitly. Both targets are dispatched before =config.mk= runs =pkg-config=, so they work on a machine with nothing installed.
 
 | Distribution | Packages |
 |--------------+----------|

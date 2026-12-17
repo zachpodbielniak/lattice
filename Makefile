@@ -7,7 +7,7 @@
 # the hermetic suite; `make help` lists every target.
 
 ifneq ($(filter install-deps list-deps,$(MAKECMDGOALS)),)
-.PHONY: install-deps  ## Install build packages (fedora/debian/arch; refuses on ostree hosts)
+.PHONY: install-deps  ## Install build packages (fedora/debian/arch/macos; refuses on ostree hosts)
 install-deps:
 	bash tools/lattice-install-deps.sh install $(DISTRO)
 .PHONY: list-deps  ## Print the build packages for this (or DISTRO=) distribution
@@ -349,7 +349,7 @@ check-deps:
 	@missing=""; for p in $(LIB_PKG_DEPS); do pkg-config --exists $$p || missing="$$missing $$p"; done; \
 	if [ -n "$$missing" ]; then echo "lattice: missing pkg-config packages:$$missing" >&2; \
 		echo "lattice: 'make list-deps' prints the distribution package names" >&2; exit 1; fi
-	@for d in $(YAML_GLIB_DIR) $(LQL_DIR) $(MATRIX_GLIB_DIR) $(TALLOW_DIR) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)) \
+	@for d in $(YAML_GLIB_DIR) $(LQL_DIR) $(MATRIX_GLIB_DIR) $(if $(filter 1,$(SUET)),$(TALLOW_DIR)) $(DEPS_DIR)/orm-glib $(if $(filter 1,$(WEB)),$(HTMX_GLIB_DIR)) \
 		$(if $(filter 1,$(AI)),$(AI_GLIB_DIR) $(AI_GLIB_DIR)/deps/mcp-glib); do \
 		test -f $$d/Makefile || { echo "lattice: $$d missing; run: git submodule update --init --recursive" >&2; exit 1; }; done
 
@@ -359,7 +359,7 @@ check-deps:
 # otherwise fails at link time with undefined matrix_* symbols far from
 # the cause.
 $(YAML_GLIB_LIB): FORCE
-	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) lib
+	$(MAKE) --no-print-directory -C $(YAML_GLIB_DIR) $(DEP_MAKEFLAGS) $(if $(filter 1,$(DARWIN)),$(YAML_GLIB_LIB:$(YAML_GLIB_DIR)/%=%),lib)
 
 $(LQL_LIB): FORCE
 	$(MAKE) --no-print-directory -C $(LQL_DIR) $(LQL_MAKEFLAGS) static
@@ -376,8 +376,23 @@ $(AI_MCP_GLIB_LIB): $(AI_GLIB_LIB)
 # With the RTC library only a prerequisite-only target, make kept the time
 # it saw before the sub-make, and a change to matrix-glib's RTC code alone
 # was neither copied here nor linked (an old call library ran).
+ifeq ($(DARWIN),0)
 $(MATRIX_GLIB_SO) $(MATRIX_GLIB_A) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_SO) $(MATRIX_GLIB_RTC_A)) &: FORCE
 	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) all
+else
+# macOS: the archives only (config.mk, DEP_MAKEFLAGS).  orm-glib goes first,
+# with the flags matrix-glib builds it with: its own `lib` goal would link an
+# ELF library, and matrix-glib takes an archive that exists as it is.
+# Its -Werror is tuned to gcc's warnings, not clang's: they stay warnings.
+$(ORM_GLIB_LIB): FORCE
+	$(MAKE) --no-print-directory -C $(ORM_GLIB_DIR) $(DEP_MAKEFLAGS) ENABLE_SQLITE=1 ENABLE_SQLCIPHER=1 \
+		ENABLE_POSTGRES=0 ENABLE_MYSQL=0 EXTRA_CFLAGS="-Wno-unknown-warning-option -Wno-error" \
+		$(ORM_GLIB_LIB:$(ORM_GLIB_DIR)/%=%)
+
+$(MATRIX_GLIB_A) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MVZ_LIB) &: FORCE | $(ORM_GLIB_LIB)
+	$(MAKE) --no-print-directory -C $(MATRIX_GLIB_DIR) $(MATRIX_GLIB_MAKEFLAGS) check-deps deps \
+		$(MATRIX_GLIB_A:$(MATRIX_GLIB_DIR)/%=%) $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A:$(MATRIX_GLIB_DIR)/%=%))
+endif
 
 # The Tallow runtime and the suet VM archives (SUET=1 only), always built
 # release and without the runtime's optional features (GMP, libdex, Lua,
@@ -386,11 +401,25 @@ $(TALLOW_SUET_LIB) $(TALLOW_RT_LIB) &: FORCE
 	$(MAKE) --no-print-directory -C $(TALLOW_DIR) $(DEP_MAKEFLAGS) $(TALLOW_SUBMAKE) runtime suet
 
 # The shared dependency lives beside our outputs so `$ORIGIN` finds it.
-$(OUTDIR)/libmatrix-glib-1.0.so.0: $(MATRIX_GLIB_SO) | $(OBJ_DIRS_STAMP)
+ifeq ($(DARWIN),0)
+$(OUTDIR)/$(MATRIX_LOCAL): $(MATRIX_GLIB_SO) | $(OBJ_DIRS_STAMP)
 	cp -L $< $@
 
-$(OUTDIR)/libmatrix-glib-rtc-1.0.so.0: $(MATRIX_GLIB_RTC_SO) | $(OBJ_DIRS_STAMP)
+$(OUTDIR)/$(MATRIX_RTC_LOCAL): $(MATRIX_GLIB_RTC_SO) | $(OBJ_DIRS_STAMP)
 	cp -L $< $@
+else
+# macOS: linked here from the whole archives, orm-glib and the vodozemac
+# shim inside and not exported, as matrix-glib's own shared library has it.
+$(OUTDIR)/$(MATRIX_LOCAL): $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) | $(OBJ_DIRS_STAMP)
+	$(CC) -dynamiclib -Wl,-install_name,@rpath/$(@F) -o $@ -Wl,-force_load,$(MATRIX_GLIB_A) \
+		-Wl,-load_hidden,$(ORM_GLIB_LIB) -Wl,-load_hidden,$(MVZ_LIB) \
+		$(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(call link_libs,$(MATRIX_GLIB_SYSTEM_LIBS) $(MVZ_NATIVE_LIBS))
+
+$(OUTDIR)/$(MATRIX_RTC_LOCAL): $(MATRIX_GLIB_RTC_A) $(OUTDIR)/$(MATRIX_LOCAL) | $(OBJ_DIRS_STAMP)
+	$(CC) -dynamiclib -Wl,-install_name,@rpath/$(@F) -Wl,-rpath,$(RPATH_ORIGIN) -o $@ \
+		-Wl,-force_load,$(MATRIX_GLIB_RTC_A) $(LINK_MATRIX) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) \
+		$(call link_libs,$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null) $(MATRIX_GLIB_SYSTEM_LIBS))
+endif
 
 # ── the web frontend: htmx-glib and the compiled-in static files ───────
 #
@@ -412,7 +441,7 @@ $(OBJDIR)/clients/web/%.o: clients/web/%.c $(BUILD_FLAGS_STAMP) $(GENERATED_HEAD
 	$(CC) $(CLIENT_ALL_CFLAGS) -MMD -MP -c $< -o $@
 
 .PHONY: deps  ## Build the vendored dependencies
-deps: $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_SO) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB)) \
+deps: $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_BUILT) $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB)) $(if $(filter 1,$(WEB)),$(HTMX_GLIB_LIB)) \
       $(if $(filter 1,$(AI)),$(AI_GLIB_LIB))
 
 # ── liblattice ─────────────────────────────────────────────────────────
@@ -424,14 +453,13 @@ $(LIB_STATIC): $(LIB_OBJECTS)
 # privately (--exclude-libs) so they never clash with a consumer's own copy;
 # matrix-glib stays a shared library so the Matrix GTypes exist once per
 # process.
-$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LQL_LIB) $(OUTDIR)/libmatrix-glib-1.0.so.0 \
-               $(if $(filter 1,$(CALLS)),$(OUTDIR)/libmatrix-glib-rtc-1.0.so.0) \
+$(LIB_SHARED): $(LIB_OBJECTS) $(YAML_GLIB_LIB) $(LQL_LIB) $(OUTDIR)/$(MATRIX_LOCAL) \
+               $(if $(filter 1,$(CALLS)),$(OUTDIR)/$(MATRIX_RTC_LOCAL)) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(AI_LINK)
-	$(CC) -shared -Wl,-soname,$(LIB_SONAME) \
-		-Wl,--exclude-libs,libyaml-glib-1.0.a:liblql-1.0.a:libai-glib-1.0.a:libmcp-glib-1.0.a \
-		-Wl,-rpath,'$$ORIGIN' -o $@ $(LIB_OBJECTS) $(AI_LINK) $(YAML_GLIB_LIB) $(LQL_LIB) $(LIB_LDFLAGS)
+	$(CC) $(LIB_LINK_FLAGS) \
+		-Wl,-rpath,'$(RPATH_ORIGIN)' -o $@ $(LIB_OBJECTS) $(LIB_PRIVATE_ARCHIVES) $(call link_libs,$(LIB_LDFLAGS))
 	@ln -sf $(notdir $@) $(OUTDIR)/$(LIB_SONAME)
-	@ln -sf $(LIB_SONAME) $(OUTDIR)/$(LIB_BASENAME).so
+	@ln -sf $(LIB_SONAME) $(OUTDIR)/$(LIB_DEVLINK)
 
 $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCLUDEDIR@|$(INCLUDEDIR)|' \
@@ -445,9 +473,9 @@ $(PC_FILE): lattice.pc.in config.mk | $(OBJ_DIRS_STAMP)
 $(BIN_TARGET): $(CLIENT_OBJECTS) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(MATRIX_GLIB_A) $(AI_LINK) \
                $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) \
                $(if $(filter 1,$(SUET)),$(TALLOW_SUET_LIB) $(TALLOW_RT_LIB)) $(WEB_LINK)
-	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) -pie \
-		$(BIN_STATIC_LIBS) $(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(CLIENT_LIBS) \
-		$(MVZ_NATIVE_LIBS) -lm
+	$(CC) -o $@ $(CLIENT_OBJECTS) $(WEB_LINK) $(LDFLAGS_SAN) $(HARDEN_LDFLAGS) $(BIN_PIE) \
+		$(BIN_STATIC_LIBS) $(call link_libs,$(BIN_SYSTEM_LIBS) $(LIB_PKG_LIBS) $(OPT_LIBS) $(CLIENT_LIBS) \
+		$(MVZ_NATIVE_LIBS) -lm)
 
 # ── generated config files ─────────────────────────────────────────────
 $(GENCONFIG): tools/lattice-genconfig.c $(OBJDIR)/lib/config/lattice-config-schema.o \
@@ -490,7 +518,13 @@ gir: $(TYPELIB_FILE)
 # driving the machine into the kernel's OOM killer, which kills whatever
 # else shares the session's cgroup with it.  ASan reserves terabytes of
 # address space by design, so sanitizer builds run uncapped.
+#
+# The sandbox goes by its real path: macOS keeps TMPDIR under /var, a link
+# to /private/var, and lattice resolves a plugin's folder before naming it.
 ifeq ($(ASAN),1)
+TEST_MEMORY_LIMIT ?= 0
+else ifeq ($(DARWIN),1)
+# macOS refuses `ulimit -v`
 TEST_MEMORY_LIMIT ?= 0
 else
 TEST_MEMORY_LIMIT ?= 4194304
@@ -500,7 +534,8 @@ endif
 tests test: $(TEST_BINS)
 	@ran=0; failed=0; \
 	for t in $(TEST_BINS); do \
-		sandbox=$$(mktemp -d "$${TMPDIR:-/tmp}/lattice-test.XXXXXX"); \
+		sandbox=$$(mktemp -d "$${TMPDIR:-/tmp}/lattice-test.XXXXXX") && \
+		sandbox=$$(CDPATH= cd "$$sandbox" && pwd -P) && test -n "$$sandbox" || exit 1; \
 		mkdir -p "$$sandbox/home" "$$sandbox/tmp"; \
 		if ( if [ "$(TEST_MEMORY_LIMIT)" != 0 ]; then ulimit -v $(TEST_MEMORY_LIMIT); fi; \
 		     exec env -i PATH="$$PATH" HOME="$$sandbox/home" TMPDIR="$$sandbox/tmp" \
@@ -1028,11 +1063,15 @@ run: all
 	$(BIN_TARGET) $(ARGS)
 
 # ── install ────────────────────────────────────────────────────────────
+#
+# `install -D -m <mode> <file> <destination>`, which BSD install lacks
+INSTALL_FILE = sh $(CURDIR)/tools/lattice-install-file.sh
+
 .PHONY: install-plugins  ## Install the built-in plugins: ~/.local/share/lattice/plugins, or /usr/share/lattice/plugins as root
 install-plugins:
 	@if [ "$$(id -u)" = 0 ]; then dest="$(DESTDIR)/usr/share/lattice/plugins"; \
 	else dest="$${XDG_DATA_HOME:-$$HOME/.local/share}/lattice/plugins"; fi; \
-	cd ./data/plugins/builtin >/dev/null && find . -type f -exec install -D -m 0644 {} "$$dest/{}" \; && \
+	cd ./data/plugins/builtin >/dev/null && find . -type f -exec $(INSTALL_FILE) 0644 {} "$$dest/{}" \; && \
 	echo "install-plugins: the built-in plugins are in $$dest (all off until you turn them on)"
 
 # The desktop entry: data/org.lattice.Client.desktop.in with @BIN@ replaced
@@ -1073,7 +1112,7 @@ install-local: all install-plugins
 	install -d "$(LOCAL_BINDIR)"
 	install -m 0755 $(BIN_TARGET) "$(LOCAL_BINDIR)/lattice"
 	$(call lattice_desktop_file,"$$(CDPATH= cd -- "$(LOCAL_BINDIR)" && pwd -P)/lattice",$(LOCAL_DATADIR)/applications/org.lattice.Client.desktop)
-	install -D -m 0644 data/logo-256x256.png "$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
+	$(INSTALL_FILE) 0644 data/logo-256x256.png "$(LOCAL_DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png"
 	$(call lattice_icon_cache,$(LOCAL_DATADIR))
 	-@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$(LOCAL_DATADIR)/applications" || true
 	@echo "install-local: $(LOCAL_BINDIR)/lattice, $(LOCAL_DATADIR)/applications/org.lattice.Client.desktop"
@@ -1092,37 +1131,37 @@ install: all
 	install -m 0755 $(BIN_TARGET) $(DESTDIR)$(BINDIR)/
 	install -m 0755 $(LIB_SHARED) $(DESTDIR)$(LIBDIR)/
 	ln -sf $(notdir $(LIB_SHARED)) $(DESTDIR)$(LIBDIR)/$(LIB_SONAME)
-	ln -sf $(LIB_SONAME) $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).so
-	install -m 0755 $(OUTDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(LIBDIR)/
+	ln -sf $(LIB_SONAME) $(DESTDIR)$(LIBDIR)/$(LIB_DEVLINK)
+	install -m 0755 $(OUTDIR)/$(MATRIX_LOCAL) $(DESTDIR)$(LIBDIR)/
 ifeq ($(CALLS),1)
-	install -m 0755 $(OUTDIR)/libmatrix-glib-rtc-1.0.so.0 $(DESTDIR)$(LIBDIR)/
+	install -m 0755 $(OUTDIR)/$(MATRIX_RTC_LOCAL) $(DESTDIR)$(LIBDIR)/
 endif
 	install -m 0644 $(LIB_STATIC) $(PC_FILE:%=%) $(DESTDIR)$(LIBDIR)/
 	mv -f $(DESTDIR)$(LIBDIR)/$(notdir $(PC_FILE)) $(DESTDIR)$(PKGCONFIGDIR)/
 	cd src && for h in $(patsubst src/%,%,$(PUBLIC_HEADERS)); do \
-		install -D -m 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
+		$(INSTALL_FILE) 0644 $$h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/$$h; done
 	install -m 0644 $(OUTDIR)/lattice-version-generated.h $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION)/
 	install -m 0644 data/default-config.yaml $(DESTDIR)$(DATADIR)/lattice/
 	install -d $(DESTDIR)$(DATADIR)/lattice/themes
 	install -m 0644 data/themes/*.css $(DESTDIR)$(DATADIR)/lattice/themes/
 	# the built-in plugins: installed, never on until the user turns one on
-	cd ./data/plugins/builtin >/dev/null && find . -type f -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/plugins/{} \;
+	cd ./data/plugins/builtin >/dev/null && find . -type f -exec $(INSTALL_FILE) 0644 {} $(DESTDIR)$(DATADIR)/lattice/plugins/{} \;
 ifeq ($(SUET),1)
-	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec install -D -m 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
+	cd $(TALLOW_DIR)/std && find . -name '*.tlw' -exec $(INSTALL_FILE) 0644 {} $(DESTDIR)$(DATADIR)/lattice/tallow-std/{} \;
 endif
 ifeq ($(GIR),1)
-	install -D -m 0644 $(GIR_FILE) $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE))
-	install -D -m 0644 $(TYPELIB_FILE) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
+	$(INSTALL_FILE) 0644 $(GIR_FILE) $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE))
+	$(INSTALL_FILE) 0644 $(TYPELIB_FILE) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))
 endif
 	# the desktop entry points at $(BINDIR) (without DESTDIR: where it runs)
 	$(call lattice_desktop_file,"$(BINDIR)/lattice",$(DESTDIR)$(DATADIR)/applications/org.lattice.Client.desktop)
-	install -D -m 0644 data/logo-256x256.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
+	$(INSTALL_FILE) 0644 data/logo-256x256.png $(DESTDIR)$(DATADIR)/icons/hicolor/256x256/apps/org.lattice.Client.png
 	$(call lattice_icon_cache,$(DESTDIR)$(DATADIR))
 
 .PHONY: uninstall  ## Remove what install put under PREFIX
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/lattice $(DESTDIR)$(LIBDIR)/$(LIB_BASENAME).* \
-		$(DESTDIR)$(LIBDIR)/libmatrix-glib-1.0.so.0 $(DESTDIR)$(LIBDIR)/libmatrix-glib-rtc-1.0.so.0 \
+		$(DESTDIR)$(LIBDIR)/$(MATRIX_LOCAL) $(DESTDIR)$(LIBDIR)/$(MATRIX_RTC_LOCAL) \
 		$(DESTDIR)$(PKGCONFIGDIR)/$(notdir $(PC_FILE))
 	rm -rf $(DESTDIR)$(INCLUDEDIR)/lattice-$(API_VERSION) $(DESTDIR)$(DATADIR)/lattice
 	rm -f $(DESTDIR)$(GIRDIR)/$(notdir $(GIR_FILE)) $(DESTDIR)$(TYPELIBDIR)/$(notdir $(TYPELIB_FILE))

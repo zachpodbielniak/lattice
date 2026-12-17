@@ -1158,12 +1158,24 @@ test_room_widgets(void)
 	fixture_teardown(&f);
 }
 
+/* every plugin of the suite is written in Tallow */
+static void
+test_no_runtime(void)
+{
+	g_test_skip("no Tallow runtime (SUET=0)");
+}
+
 int
 main(
 	int    argc,
 	char **argv
 ){
 	g_test_init(&argc, &argv, NULL);
+	if (!lattice_plugin_runtime_is_supported("tallow"))
+	{
+		g_test_add_func("/venture/no-runtime", test_no_runtime);
+		return g_test_run();
+	}
 	g_test_add_func("/venture/status-and-token", test_status_and_token);
 	g_test_add_func("/venture/entities", test_entities);
 	g_test_add_func("/venture/entity-by-id-or-name", test_entity_by_id_or_name);

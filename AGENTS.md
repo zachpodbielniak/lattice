@@ -133,7 +133,7 @@ Report suspected vulnerabilities privately to the maintainer (Zach Podbielniak).
 
 ## Build and test
 
-All builds use GNU make and gcc; there is no meson. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
+All builds use GNU make (4.3 or newer) and gcc; there is no meson. macOS builds with clang and Homebrew (`gmake`, `Formula/lattice.rb`, `docs/development/macos.org`): `DARWIN` in `config.mk` holds the differences, `src/compat/lattice-darwin.h` the missing libc calls; never an `#ifdef __APPLE__` in a submodule. `make help` lists every target with its description (generated from the `.PHONY: target ## description` lines, so it cannot drift).
 
 ```sh
 git submodule update --init --recursive  # deps/matrix-glib, deps/tallow, deps/yaml-glib, deps/orm-glib, deps/htmx-glib
@@ -161,8 +161,8 @@ make uninstall PREFIX=/usr/local
 make install-local                       # ~/bin/lattice (LOCAL_BINDIR=), desktop entry + icon in ~/.local/share (LOCAL_DATADIR=), + install-plugins
 make uninstall-local
 ci/lattice-ci.sh <job>                   # a CI job by hand (build-tests, sanitizers, no-toolkit, checks, screenshots, ...)
-make list-deps [DISTRO=fedora|debian|arch]     # print the distro build packages
-make install-deps [DISTRO=fedora|debian|arch]  # install them; refuses on ostree/bootc hosts
+make list-deps [DISTRO=fedora|debian|arch|macos]     # print the distro build packages
+make install-deps [DISTRO=fedora|debian|arch|macos]  # install them; refuses on ostree/bootc hosts
 make run ARGS="--backend tui"            # interactive use only, on YOUR display; never from an agent
                                          # (`--demo` opens the offline demo account)
 make help
@@ -179,6 +179,7 @@ make help
 src/lattice.h                umbrella header (the only one consumers include)
 src/core/                    LatticeApp (composition root), lattice-error, lattice-version, lattice-types, lattice-log
                              (logging.level, logging.file)
+src/compat/                  lattice-darwin.h: libc calls macOS lacks, force-included by config.mk there only
 src/config/                  lattice-config-schema.c (every option: the single source of truth), LatticeConfig
 src/theme/                   LatticeTheme: palettes shared by the GTK and terminal frontends
 src/backend/                 LatticeBackend (abstract frontend), LatticeBackendRegistry (selection rules)
@@ -243,6 +244,7 @@ tools/lattice-web-smoke.sh   make web-smoke: lattice --demo --backend web driven
 tools/lattice-integration.sh make test-integration: throwaway Synapse (rootless podman, 127.0.0.1) + test-synapse
 tools/lattice-gen-emoji-table.sh  generates src/render/lattice-emoji-table.c from data/emoji/ (make emoji-table)
 tools/lattice-install-deps.sh distro package lists / installer
+Formula/lattice.rb           the Homebrew formula: this repository is its own tap (docs/development/macos.org)
 ci/                          Containerfile (the Fedora CI image) and lattice-ci.sh (every CI job; both forges call it)
 .forgejo/workflows/ci.yml    Forgejo Actions;  .gitlab-ci.yml: GitLab CI (same jobs, same script)
 data/default-config.yaml     GENERATED: the commented default config (embedded into the library)
@@ -284,7 +286,7 @@ deps/                        git submodules: matrix-glib, tallow, yaml-glib, orm
 
 ## Code style
 
-- C: `gnu89`, compiled with `gcc` only. Declarations at the top of a block.
+- C: `gnu89`, compiled with `gcc` (on macOS `clang`, as gnu11; gcc is what holds the code to gnu89). Declarations at the top of a block.
 - Indent with **TAB**, displayed 4 wide. Never spaces for indentation.
 - Function definitions:
 
