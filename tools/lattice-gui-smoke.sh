@@ -1067,6 +1067,41 @@ EDITOR
 		exit 1
 	fi
 	grep -E '^gui-smoke: (seeked|after the jump|at the screenshot)' "${seek_log}"
+	# fullscreen and back by double clicks (and from the pop-out): playing
+	# stays playing, paused stays paused, the position only moves forward;
+	# a single click still plays or pauses (#458: a double click paused on
+	# the way in and played on the way out)
+	local full_log="${build}/gui-smoke-video-fullscreen.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_VIDEO=1 \
+		LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN=dbl,dbl,dbl,dbl,popout,dbl,dbl,inline,pause,dbl,dbl,click,click \
+		LATTICE_SCREENSHOT_WAIT_MS=24000 LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-video-fullscreen.png")" \
+		"${build}/lattice" --demo --backend gtk > "${full_log}" 2>&1 || { tail -20 "${full_log}" >&2; exit 1; }
+	if ! awk '
+		/^gui-smoke: after / {
+			step = $3; sub(":", "", step)
+			playing = $0; sub(/.*playing /, "", playing); sub(/,.*/, "", playing)
+			at = $0; sub(/.*, at /, "", at); sub(/ s.*/, "", at)
+			where = $0; sub(/.*, in /, "", where)
+			n++
+			if (at + 0 < last - 0.05) { print "went back from " last " to " at " after " step; bad = 1 }
+			last = at + 0
+			if (n <= 8 && playing != 1) { print "paused after " step " (step " n ")"; bad = 1 }
+			if (n >= 9 && n <= 11 && playing != 0) { print "played after " step " (step " n ")"; bad = 1 }
+			if (n == 12 && playing != 1) { print "a click did not play"; bad = 1 }
+			if (n == 13 && playing != 0) { print "a click did not pause"; bad = 1 }
+			if ((n == 1 || n == 3 || n == 6 || n == 10) && where != "fullscreen") { print "not fullscreen after step " n; bad = 1 }
+			if (n == 7 && where != "popout") { print "not back in the pop-out"; bad = 1 }
+		}
+		END { if (n != 13) { print n " of 13 steps reported"; bad = 1 } exit bad }' "${full_log}"
+	then
+		grep '^gui-smoke: after ' "${full_log}" >&2
+		echo 'gui-smoke: going fullscreen and back changed playing or paused, or went back in the video' >&2
+		exit 1
+	fi
+	echo 'gui-smoke: video fullscreen by double clicks, from the pop-out too: kept playing (or paused), never went back'
 	echo "gui-smoke: passed (${out}, ${call_out}, ${pip_out}, ${send_out}, ${caption_out})"
 }
 
