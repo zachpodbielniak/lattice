@@ -272,12 +272,7 @@ static gboolean
 uses_passphrase(
 	LatticeAppLock *self
 ){
-	g_autofree gchar *backend = NULL;
-
-	if (self->config == NULL)
-		return FALSE;
-	backend = lattice_config_get_string(self->config, "security.secret_backend");
-	return g_strcmp0(backend, "passphrase") == 0;
+	return lattice_secret_backend_is_passphrase_internal(self->config);
 }
 
 static void

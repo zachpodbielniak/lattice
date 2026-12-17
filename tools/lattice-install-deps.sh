@@ -55,6 +55,62 @@ detect_distro () {
 	return 1
 }
 
+# Homebrew's brew: on PATH, else where its installer puts it (Apple
+# Silicon, Intel) when the shell profile has not run `brew shellenv` yet.
+find_brew () {
+	local candidate
+
+	if command -v brew > /dev/null 2>&1
+	then
+		command -v brew
+		return 0
+	fi
+	for candidate in /opt/homebrew/bin/brew /usr/local/bin/brew
+	do
+		if [[ -x "${candidate}" ]]
+		then
+			echo "${candidate}"
+			return 0
+		fi
+	done
+	return 1
+}
+
+# macOS: the compiler comes from Apple, everything else from Homebrew.
+# Neither is installed from here: both are a person's decision (Xcode's
+# licence, Homebrew's installer script), so a missing one is named with
+# the command that installs it.
+install_macos () {
+	if [[ $# -ne 1 ]]
+	then
+		echo 'install_macos() requires 1 positional argument'
+		echo 'install_macos <packages>'
+		exit 1
+	fi
+
+	local packages="${1}"
+	local brew
+
+	if ! xcode-select -p > /dev/null 2>&1
+	then
+		echo 'install-deps: no compiler; run "xcode-select --install", then "make install-deps" again' >&2
+		exit 1
+	fi
+	if ! brew="$(find_brew)"
+	then
+		echo 'install-deps: Homebrew is not installed; install it from https://brew.sh, then run "make install-deps" again' >&2
+		exit 1
+	fi
+	# already installed packages are left as they are
+	# shellcheck disable=SC2086
+	"${brew}" install ${packages}
+	echo 'install-deps: done; next: git submodule update --init --recursive && make'
+	if ! command -v brew > /dev/null 2>&1
+	then
+		echo "install-deps: ${brew} is not on PATH; the build finds it, but for your shell add: eval \"\$(${brew} shellenv)\"" >&2
+	fi
+}
+
 main () {
 	if [[ $# -lt 1 || $# -gt 2 ]]
 	then
@@ -87,18 +143,17 @@ main () {
 			echo "${packages}"
 			;;
 		install)
+			# Homebrew refuses to run as root and needs no sudo
+			if [[ "${distro}" == macos ]]
+			then
+				install_macos "${packages}"
+				return
+			fi
 			if [[ -e /run/ostree-booted ]]
 			then
 				echo "install-deps: this is an ostree/bootc host; add these to the image instead:" >&2
 				echo "  ${packages}" >&2
 				exit 1
-			fi
-			# Homebrew refuses to run as root and needs no sudo
-			if [[ "${distro}" == macos ]]
-			then
-				# shellcheck disable=SC2086
-				brew install ${packages}
-				return
 			fi
 			# root installs directly (containers, chroots: often no sudo);
 			# anyone else goes through sudo

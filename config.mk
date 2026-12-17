@@ -19,11 +19,39 @@ API_VERSION   = 1.0
 # ── Platform ───────────────────────────────────────────────────────────
 #
 # Linux, or macOS with Homebrew's libraries (DARWIN=1;
-# docs/development/macos.org).  The make macOS ships is 3.81, which reads
-# our grouped targets (&:) as files named "&"; Homebrew's is `gmake`.
+# docs/development/macos.org), detected here: nothing to pass.  The make
+# macOS ships is 3.81, which cannot read our grouped targets (&:); the
+# Makefile hands such a run to Homebrew's `gmake` before this file is read.
 DARWIN := $(if $(filter Darwin,$(shell uname -s)),1,0)
 ifeq ($(filter grouped-target,$(.FEATURES)),)
-    $(error lattice needs GNU make 4.3 or newer, this is $(MAKE_VERSION); on macOS: brew install make, then run gmake)
+    $(error lattice needs GNU make 4.3 or newer, this is $(MAKE_VERSION); on macOS: make install-deps, then make)
+endif
+
+# Homebrew keeps some libraries out of its prefix ("keg-only"), where
+# pkg-config does not look: they are added to PKG_CONFIG_PATH here, so no
+# export is needed before `make`.  Only folders that exist are added, after
+# any the caller set, and never twice (sub-makes read this again).
+# Homebrew's make is 4.4 or newer, which passes an exported variable to
+# $(shell) as well as to recipes.
+#
+# brew is looked for on PATH, then where Homebrew installs it (Apple
+# Silicon, Intel); found only there, its bin folder joins PATH, so gmake,
+# pkg-config and clang's tools resolve without `brew shellenv` first.
+ifeq ($(DARWIN),1)
+    BREW := $(firstword $(shell command -v brew 2>/dev/null) $(wildcard /opt/homebrew/bin/brew /usr/local/bin/brew))
+    ifneq ($(BREW),)
+        ifeq ($(shell command -v brew 2>/dev/null),)
+            export PATH := $(patsubst %/,%,$(dir $(BREW))):$(PATH)
+        endif
+    endif
+    BREW_PREFIX := $(if $(BREW),$(shell $(BREW) --prefix 2>/dev/null))
+    BREW_KEG_ONLY = ncurses libarchive openssl@4
+    BREW_PKG_CONFIG := $(wildcard $(BREW_KEG_ONLY:%=$(BREW_PREFIX)/opt/%/lib/pkgconfig))
+    ifneq ($(and $(BREW_PREFIX),$(BREW_PKG_CONFIG)),)
+        lattice_empty :=
+        export PKG_CONFIG_PATH := $(subst $(lattice_empty) ,:,$(strip $(PKG_CONFIG_PATH) \
+                                  $(filter-out $(subst :, ,$(PKG_CONFIG_PATH)),$(BREW_PKG_CONFIG))))
+    endif
 endif
 
 # ── Install paths ──────────────────────────────────────────────────────

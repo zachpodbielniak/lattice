@@ -13,6 +13,32 @@ install-deps:
 .PHONY: list-deps  ## Print the build packages for this (or DISTRO=) distribution
 list-deps:
 	bash tools/lattice-install-deps.sh list $(DISTRO)
+else ifeq ($(filter grouped-target,$(.FEATURES)),)
+# ── a make older than 4.3 (macOS ships 3.81) ───────────────────────────
+#
+# The rest of this file needs grouped targets (&:), so an older make reads
+# none of it: it hands the whole command line (goals, VAR=value, -j) to a
+# GNU make 4.3+ installed as `gmake` (Homebrew's `make`, which `make
+# install-deps` installs).  `make` is then the same command on every
+# platform.  The first goal runs gmake once with all of them; the others
+# are already done by then.
+LATTICE_GMAKE := $(shell command -v gmake 2>/dev/null)
+LATTICE_GOALS := $(if $(MAKECMDGOALS),$(MAKECMDGOALS),all)
+# (LATTICE_HANDED_OFF: a `gmake` that is itself too old stops here
+# instead of handing the run to itself for ever)
+ifneq ($(LATTICE_GMAKE),)
+ifneq ($(LATTICE_HANDED_OFF),)
+LATTICE_GMAKE :=
+endif
+endif
+ifeq ($(LATTICE_GMAKE),)
+$(error lattice needs GNU make 4.3 or newer, this is $(MAKE_VERSION); run `make install-deps` (it installs Homebrew's make as gmake), then `make` again)
+endif
+.PHONY: $(LATTICE_GOALS)
+$(firstword $(LATTICE_GOALS)):
+	+@LATTICE_HANDED_OFF=1 $(LATTICE_GMAKE) --no-print-directory $(MAKECMDGOALS)
+$(filter-out $(firstword $(LATTICE_GOALS)),$(LATTICE_GOALS)):
+	@:
 else
 
 include config.mk

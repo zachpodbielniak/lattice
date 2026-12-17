@@ -88,12 +88,9 @@ class Lattice < Formula
 
   def caveats
     <<~EOS
-      macOS has no Secret Service for lattice to keep sign-ins in. Before you
-      sign in, have it use a passphrase (asked for at start-up) instead, in
-      ~/.config/lattice/config.yaml:
-
-        security:
-          secret_backend: passphrase
+      macOS has no Secret Service for lattice to keep sign-ins in, so lattice
+      encrypts them with a passphrase it asks for at start-up (the first time,
+      it asks you to choose one). It cannot be recovered.
 
       `lattice --demo` opens an offline demo account and needs none of this.
     EOS

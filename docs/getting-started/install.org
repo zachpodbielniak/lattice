@@ -10,7 +10,7 @@ brew tap zachpodbielniak/lattice https://git.podbielniak.com/zachpodbielniak/lat
 brew install --HEAD zachpodbielniak/lattice/lattice
 #+end_src
 
-Set =security.secret_backend: passphrase= before you sign in: macOS has no desktop keyring lattice can use. Details, building by hand and what does not work there: [[file:../development/macos.org][macos.org]]. The rest of this page is about Linux.
+macOS has no desktop keyring lattice can use, so it asks for a start-up passphrase instead (=security.secret_backend= means =passphrase= there); nothing needs setting. To build it yourself, =make install-deps= then =make=, as on Linux. Details, building by hand and what does not work there: [[file:../development/macos.org][macos.org]]. The rest of this page is about Linux.
 
 * Build dependencies
 

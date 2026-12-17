@@ -18,28 +18,23 @@ lattice --demo --backend tui    # the same in the terminal
 
 * Before signing in: where the tokens go
 
-macOS has no Secret Service, so the default =security.secret_backend: libsecret= has nowhere to keep a sign-in. Use the start-up passphrase, in =~/.config/lattice/config.yaml= (paths are the XDG ones, as on Linux):
-
-#+begin_src yaml
-security:
-  secret_backend: passphrase
-#+end_src
-
-lattice then asks for the passphrase when it starts ([[file:../accounts/index.org][accounts]]). The demo account needs none. A store in the macOS Keychain would be a =MatrixSecretStore= in matrix-glib; there is none yet.
+macOS has no Secret Service for libsecret to reach, so there =security.secret_backend= is always the start-up passphrase: =libsecret= (the default) means =passphrase= too, and nothing needs to change in the config. lattice asks you to choose a passphrase the first time and for it at every start after that ([[file:../accounts/index.org][accounts]]); it encrypts the tokens and the store key and cannot be recovered. The demo account needs none. The rule is one library function (=lattice_secret_backend_is_passphrase_internal()=), which every reader of the option goes through; =/app-lock/passphrase-default-macos= checks it on a Mac. A store in the macOS Keychain would be a =MatrixSecretStore= in matrix-glib; there is none yet.
 
 * Building by hand
 
 #+begin_src sh
 xcode-select --install          # clang, if Xcode is not installed
-make install-deps               # brew install ...; the system make is enough for this one
+make install-deps               # brew install ..., GNU make 4.4 (gmake) among them
 git submodule update --init --recursive
-export PKG_CONFIG_PATH="$(brew --prefix ncurses)/lib/pkgconfig:$(brew --prefix libarchive)/lib/pkgconfig:$(brew --prefix openssl@4)/lib/pkgconfig"
-gmake                           # Homebrew's GNU make
-gmake tests
+make
+make tests
 #+end_src
 
-- =gmake=, not =make=: macOS ships GNU make 3.81, which does not know the grouped targets (=&:=) the Makefile uses. =config.mk= stops with a message when make is older than 4.3.
-- The three =PKG_CONFIG_PATH= entries are the libraries Homebrew does not link into its prefix. A missing =ncursesw= or =libarchive= only turns that feature off, so look at =lattice --list-backends= and =lattice --version= after the build.
+The same commands as on Linux; the Makefile finds the platform by itself (=uname=, =DARWIN= in =config.mk=), and nothing is exported first.
+
+- =make install-deps= checks for Apple's compiler (=xcode-select -p=) and for Homebrew (on =PATH=, else =/opt/homebrew/bin/brew= or =/usr/local/bin/brew=) and names the command that installs a missing one; it installs neither itself. Then it runs =brew install= with the list =make list-deps= prints, which is the formula's =depends_on= too.
+- =make= is macOS's GNU make 3.81, which cannot read the grouped targets (=&:=) the Makefile uses. The Makefile sees that before it reads anything else and hands the whole command line (goals, =VAR=value=, =-j=) to Homebrew's =gmake=, once. =install-deps= and =list-deps= run under 3.81 itself, so the first one works before =gmake= exists. With no =gmake= (or one older than 4.3) make stops and says to run =make install-deps=. Typing =gmake= works as well.
+- Homebrew keeps =ncurses=, =libarchive= and =openssl@4= out of its prefix (keg-only). =config.mk= adds their =lib/pkgconfig= folders to =PKG_CONFIG_PATH= (after any you set, only those that exist), and adds brew's folder to =PATH= when it is not there yet. A missing =ncursesw= or =libarchive= only turns that feature off, so look at =lattice --list-backends= and =lattice --version= after the build.
 - The submodules are named by SSH addresses. Without a key, =git config --global url."https://git.podbielniak.com/".insteadOf "git@git-ssh.podbielniak.com:"= (and the same for =https://gitlab.com/= and =git@gitlab.com:=) fetches them over HTTPS. =deps/ai-glib='s own submodule may still ask for access; only =AI=1= needs it.
 
 * What differs from Linux

@@ -209,7 +209,7 @@ static const LatticeConfigOption schema[] = {
 	{ "security.dehydrated_device", B, SC, "false", NULL, 0, 0, NULL,
 	  "Keep receiving room keys while no session is online: a dehydrated device (MSC3814), encrypted with a key from your secret storage, is kept on the server and rotated weekly; a new sign-in imports its keys. Needs cross-signing and recovery set up." },
 	{ "security.secret_backend", E, RS, "libsecret", "libsecret|passphrase", 0, 0, NULL,
-	  "Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems)." },
+	  "Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems). On macOS, which has no desktop keyring lattice can use, both mean `passphrase`." },
 	{ "security.send_read_receipts", B, NF, "true", NULL, 0, 0, NULL,
 	  "Send public read receipts. When false, private receipts (m.read.private) are sent instead." },
 	{ "security.send_typing", B, NF, "true", NULL, 0, 0, NULL,

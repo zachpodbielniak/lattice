@@ -15,7 +15,7 @@ Frontends call =lattice_app_lock_report_activity()= on every input event (GTK: a
 
 | method | when | the verifier |
 |--------+------+--------------|
-| =PASSPHRASE= | =security.secret_backend: passphrase= and the passphrase was entered in this run | derived from the start-up passphrase once it opened the secret store; kept in memory only, never written |
+| =PASSPHRASE= | =security.secret_backend: passphrase= (on macOS, either value) and the passphrase was entered in this run | derived from the start-up passphrase once it opened the secret store; kept in memory only, never written |
 | =SECRET= | otherwise, once an app-lock PIN or passphrase was set (=lattice_app_lock_set_secret_async()=; GTK "App lock…", terminal =/lockpin=) | stored in the secret store (keyring) under =lattice= / =lattice.app-lock= |
 | =NONE= | neither | the lock never engages and "Lock now" is refused (=LATTICE_ERROR_NOT_SUPPORTED=): a lock nobody can open would only lock the user out. GTK asks for a PIN when the option is turned on without one |
 

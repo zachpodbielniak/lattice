@@ -218,7 +218,7 @@ Encryption and privacy. Defaults are the strictest reasonable choice; loosening 
   - Type: boolean; default =false=
   - Security-relevant: loosening it asks for confirmation
 
-- =security.secret_backend= :: Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems).
+- =security.secret_backend= :: Where access tokens and the store key are kept. `libsecret` uses the desktop keyring; `passphrase` encrypts them with a passphrase asked for at start-up (for headless or keyring-less systems). On macOS, which has no desktop keyring lattice can use, both mean `passphrase`.
   - One of =libsecret|passphrase=; default =libsecret=
   - Takes effect after a restart
 
