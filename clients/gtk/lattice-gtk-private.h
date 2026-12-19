@@ -46,6 +46,8 @@
  *   lattice-gtk-call.c      calls: header buttons, the call banner, the
  *                           in-call grid and controls, the incoming card
  *   lattice-gtk-query.c     search: jumping to a result, the query pane
+ *   lattice-gtk-wheel.c     the mouse wheel: further and gliding in the
+ *                           transcript and the room list (ui.scroll_speed)
  *
  * Presentation only: every decision comes from liblattice.
  */
@@ -1291,6 +1293,18 @@ lattice_gtk_video_card(
 	gboolean             encrypted
 );
 
+GtkWidget *
+lattice_gtk_video_upload_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+);
+
+gboolean
+lattice_gtk_video_play_upload(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+);
+
 void
 lattice_gtk_video_clear(
 	LatticeGtkBackend *self
@@ -1303,7 +1317,8 @@ lattice_gtk_video_pause_inline(
 
 gboolean
 lattice_gtk_video_play_first(
-	LatticeGtkBackend *self
+	LatticeGtkBackend *self,
+	gboolean           upload
 );
 
 gchar *
@@ -1528,6 +1543,22 @@ lattice_gtk_show_text(
 	LatticeGtkBackend *self,
 	const gchar       *title,
 	const gchar       *text
+);
+
+/* lattice-gtk-wheel.c */
+typedef void (*LatticeGtkWheelFunc)(gpointer user_data);
+
+void
+lattice_gtk_wheel_attach(
+	LatticeGtkBackend  *self,
+	GtkWidget          *scroller,
+	LatticeGtkWheelFunc touched,
+	gpointer            touched_data
+);
+
+void
+lattice_gtk_wheel_stop(
+	GtkWidget *scroller
 );
 
 /* lattice-gtk-cursor.c */

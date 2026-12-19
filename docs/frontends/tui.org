@@ -194,7 +194,7 @@ Since 0.24.0 the terminal follows =ui.keymap= (=ui.tui.keymap= when only that on
 
 Always typing. Ctrl+A/E/B/F/D/K/U/W and the arrows edit; Up/Down and Ctrl+P/N walk the history; Alt+n / Alt+p next / previous room; Alt+/ filter; Alt+> newest; Alt+r reply; Alt+R retry; Alt+d discard a failed message; Alt+e edit last; Alt+y / Alt+k accept / decline the open invitation; Alt+i the room info column; on the dashboard (an empty composer) the arrows choose a card and Enter opens it, =C-c d= the dashboard, =C-c w= add a widget; Alt+a accounts; Alt+s settings; Alt+P spaces; Alt+t theme; Esc cancels reply or edit; F1 help; Ctrl+C quits.
 
-Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline and a click opens a room (=ui.tui.mouse=).
+Everywhere: PgUp/PgDn scroll, Ctrl+C quits, the mouse wheel scrolls the timeline (three lines a notch, scaled by =ui.scroll_speed=: =lattice_follow_wheel_lines()=) and a click opens a room (=ui.tui.mouse=).
 
 * Text and terminals
 

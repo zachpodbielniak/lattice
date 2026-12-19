@@ -2,9 +2,9 @@
 #+description: Video links played in the chat (yt-dlp, GStreamer), pop-out, fullscreen, external players, video messages, options, privacy
 #+authors: Zach Podbielniak
 #+created: 2026-12-09
-#+updated: 2026-12-09
+#+updated: 2026-12-19
 
-A message that links a video on a site lattice knows gets a player under it, so you never leave the chat to watch: YouTube, X (Twitter), Odysee, Vimeo, Twitch, Rumble, Dailymotion, Streamable, BitChute, Reddit and Bluesky by default (=media.video.sites=; yt-dlp knows many more, add their hosts). Video messages sent in Matrix get the same choices: in lattice, in a window of their own, or in your own video player.
+A message that links a video on a site lattice knows gets a player under it, so you never leave the chat to watch: YouTube, X (Twitter), Odysee, Vimeo, Twitch, Rumble, Dailymotion, Streamable, BitChute, Reddit and Bluesky by default (=media.video.sites=; yt-dlp knows many more, add their hosts). Video files sent in Matrix (=m.video=) get the same card and the same player: in the chat, in a window of their own, fullscreen, or in your own video player (see "Video files sent to the room" below).
 
 [[file:../screenshots/gtk-video-inline.png]]
 
@@ -31,7 +31,26 @@ Before you press Play the card shows the video's thumbnail (=media.video.thumbna
 
 A video playing in the chat pauses when its message scrolls away (the transcript reuses rows); one in its own window or fullscreen keeps playing. Closing the window brings it back into the chat, paused.
 
-What Play does by default is =media.video.open=: =inline= (in the chat), =popout= (straight into a window of its own) or =external= (straight to your video player). It applies to video messages too, where =inline= is lattice's own player dialog, which also has pop-out and "Open in" buttons.
+What Play does by default is =media.video.open=: =inline= (in the chat), =popout= (straight into a window of its own) or =external= (straight to your video player). It applies to video files sent to the room too.
+
+The card's "Open in mpv" button appears once lattice has found the players on =PATH= and as Flatpaks (a worker thread at start-up); a card drawn before that gets the button as soon as they are known (before 0.51.1 it lacked it until it was drawn again).
+
+** Video files sent to the room
+
+[[file:../screenshots/gtk-video-upload.png]]
+
+A video message (=m.video=: a file someone sent, not a link) gets the same card as a link: its name and size, its BlurHash until it plays, a big Play, and "Play here", "Pop out", "Open in mpv" and "Download". Playing, it has the same bar (play and pause, the position, the volume, pop out, fullscreen, the external player, download, stop) and the same keys and clicks as a link's player, in the chat, its own window and fullscreen; there is no quality menu, a file has one stream. Its caption, when the sender wrote one, is under the card. Before 0.51.1 a video message was a still picture that opened a dialog of GTK's own player, with fewer controls than a link.
+
+- Play downloads the file through liblattice's authenticated media path (=lattice_app_download_media_async()=, decrypted in an encrypted room); it is the user's click, so =media.auto_download_max_mb= does not apply. The file stays in memory: GStreamer reads it from there (=giostreamsrc= over a seekable =GMemoryInputStream= into =decodebin=), nothing is written to disk.
+- "Open in mpv" writes a private copy to a =0700= directory in =$XDG_RUNTIME_DIR= on lattice's I/O thread and wipes it when the player exits (=lattice_gtk_player_open_external()=), as audio files do.
+- "Download" saves the file as the message menu's Save does (a file chooser).
+- Stop lets go of the downloaded file; Play fetches it again. Scrolled away while playing in the chat, it pauses (as a link does) and keeps the file until it is stopped, the account signs out or lattice quits.
+- Every frame of a stranger's file larger than 3840 pixels on a side is scaled down (keeping its shape) before it becomes a texture.
+- A file with no sound (or no picture) plays: the branch nothing feeds is taken out of the pipeline once the file's streams are known, so the pipeline neither waits for it nor refuses a seek.
+- The card's shape is the file's (=info.w= / =info.h= from the event, clamped to between 0.4 and 3 wide per high: a stranger's numbers), at most 640 wide and 480 high; a link's is 16:9.
+- A build without GStreamer in lattice (=GST=0=) keeps the older behaviour: a still picture that opens a dialog of GTK's own =GtkVideo= (with fullscreen, pop-out and "Open in" in its header).
+
+The offline demo has one: Alice's direct chat holds =lattice-weave.avi=, ten seconds of a woven test pattern the demo writes itself (an uncompressed AVI, no codec needed, no sound).
 
 In the terminal there is no picture: a message with a video link shows "▶ YouTube video · M-x open-video plays it in your video player", and =open-video= lists the room's video links, newest first.
 
@@ -107,7 +126,7 @@ A seek's flush cancels the read under way (a probe on the source's pad), so a ju
 
 * Tests
 
-=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =LatticeVideoStream='s segment index against a local server (both =sidx= versions, a time's fragment, the header kept; a WebM file, a plain MP4, an index of indexes, a short index and a bad box refused), =lattice_video_uri_wants_chunks()= and long signed URLs (kept whole; past the cap dropped; a file before a playlist) against a fixture, and =LatticeVideoStream= against a local HTTP server (bounded ranges in order, the size from =Content-Range=, a seek, the request headers, the end, a 403). =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive. Its fullscreen step (=LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN=, a comma list of steps 1.5 s apart: =dbl= a double click on the picture as GTK delivers one, =click=, =f=, =popout=, =inline=, =pause=, =play=; the report after each gives playing, the position and where) goes fullscreen and back four times by double clicks, then from the pop-out, then paused, and checks that playing stays playing, paused stays paused, the position never goes back, and a single click still plays and pauses.
+=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =LatticeVideoStream='s segment index against a local server (both =sidx= versions, a time's fragment, the header kept; a WebM file, a plain MP4, an index of indexes, a short index and a bad box refused), =lattice_video_uri_wants_chunks()= and long signed URLs (kept whole; past the cap dropped; a file before a playlist) against a fixture, and =LatticeVideoStream= against a local HTTP server (bounded ranges in order, the size from =Content-Range=, a seek, the request headers, the end, a 403). =tests/test-demo-source.c= (=/demo/video=) checks the demo's video file: the size the event says, a RIFF AVI with an index entry for every frame. =make gui-smoke= plays it (=LATTICE_SCREENSHOT_VIDEO=upload= in Alice's chat): downloaded into memory, frames reach the picture, F goes fullscreen and back and the bar pops it out and back, each with no error. =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive. Its fullscreen step (=LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN=, a comma list of steps 1.5 s apart: =dbl= a double click on the picture as GTK delivers one, =click=, =f=, =popout=, =inline=, =pause=, =play=; the report after each gives playing, the position and where) goes fullscreen and back four times by double clicks, then from the pop-out, then paused, and checks that playing stays playing, paused stays paused, the position never goes back, and a single click still plays and pauses.
 
 * Packages
 

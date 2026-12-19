@@ -732,6 +732,14 @@ on_rooms_scrolled(
 		self->rooms_top_id = g_idle_add(rooms_back_to_top, self);
 }
 
+/* a wheel glide moved the list: the reader's */
+static void
+on_rooms_wheel_glide(
+	gpointer user_data
+){
+	rooms_user_input(user_data);
+}
+
 static gboolean
 on_rooms_wheel(
 	GtkEventControllerScroll *controller,
@@ -808,6 +816,8 @@ rooms_follow_user(
 	g_signal_connect(wheel, "scroll", G_CALLBACK(on_rooms_wheel), self);
 	g_signal_connect_swapped(wheel, "decelerate", G_CALLBACK(rooms_user_input), self);
 	gtk_widget_add_controller(scroller, wheel);
+	/* the wheel: further, gliding (touchpads stay GTK's) */
+	lattice_gtk_wheel_attach(self, scroller, on_rooms_wheel_glide, self);
 	keys = gtk_event_controller_key_new();
 	gtk_event_controller_set_propagation_phase(keys, GTK_PHASE_CAPTURE);
 	g_signal_connect(keys, "key-pressed", G_CALLBACK(on_rooms_key), self);

@@ -931,6 +931,28 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: (before play|quality picked|at the screenshot)' "${video_log}"
 
+	# a video file sent to the room (the demo's AVI in Alice's chat) plays
+	# in its card like a link: downloaded into memory, frames reach the
+	# picture; F goes fullscreen and back, the bar's pop-out and back
+	local upload_log="${build}/gui-smoke-video-upload.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_VIDEO=upload \
+		LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN=f,f,popout,inline LATTICE_SCREENSHOT_WAIT_MS=11000 \
+		LATTICE_SCREENSHOT_ROOM='!dm-alice:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-video-upload.png")" \
+		"${build}/lattice" --demo --backend gtk > "${upload_log}" 2>&1 || { tail -20 "${upload_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: after f: videos 1, playing ., frames yes; .*error none, in fullscreen$' "${upload_log}" ||
+		! grep -qE '^gui-smoke: after f: videos 1, playing ., frames yes; .*error none, in inline$' "${upload_log}" ||
+		! grep -qE '^gui-smoke: after popout: .*frames yes; .*error none, in popout$' "${upload_log}" ||
+		! grep -qE '^gui-smoke: after inline: .*frames yes; .*error none, in inline$' "${upload_log}"
+	then
+		grep '^gui-smoke:' "${upload_log}" >&2
+		echo 'gui-smoke: a video file does not play in its card, fullscreen or popped out' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: after ' "${upload_log}" | sed -E 's/; state.*(in [a-z]+)$/, \1/; s/^gui-smoke: /gui-smoke: video file: /'
+
 	# a message's actions: your own message highlighted shows the toolbar
 	# (react, reply, thread, edit, pin, options); its right-click menu has
 	# every action and the "Copy text as" page; Markdown and org reach the

@@ -24,6 +24,21 @@ G_BEGIN_DECLS
  */
 #define LATTICE_FOLLOW_THRESHOLD (32.0)
 
+/**
+ * LATTICE_FOLLOW_WHEEL_LINES:
+ *
+ * Lines one notch of a mouse wheel scrolls in a terminal frontend at
+ * `ui.scroll_speed` 100.
+ */
+#define LATTICE_FOLLOW_WHEEL_LINES (3)
+
+/**
+ * LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION:
+ *
+ * The most quick turns of a wheel multiply a notch's distance by.
+ */
+#define LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION (2.5)
+
 #define LATTICE_TYPE_FOLLOW (lattice_follow_get_type ())
 
 G_DECLARE_FINAL_TYPE(LatticeFollow, lattice_follow, LATTICE, FOLLOW, GObject)
@@ -34,6 +49,30 @@ lattice_follow_is_at_bottom(
 	gdouble page_size,
 	gdouble upper,
 	gdouble threshold
+);
+
+gdouble
+lattice_follow_wheel_step(
+	gdouble page_size,
+	gint    speed_percent
+);
+
+gdouble
+lattice_follow_wheel_acceleration(
+	gdouble previous,
+	gint64  since_last_us,
+	gdouble notches
+);
+
+gdouble
+lattice_follow_wheel_ease(
+	gdouble remaining,
+	gint64  elapsed_us
+);
+
+guint
+lattice_follow_wheel_lines(
+	gint speed_percent
 );
 
 LatticeFollow *

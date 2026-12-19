@@ -135,6 +135,17 @@ The "stick to the bottom" behaviour of a transcript, as a small state machine. =
 
 Properties: =following=, =unseen=, =pill-visible= (= not following), =threshold= (default =LATTICE_FOLLOW_THRESHOLD=, 32 pixels; a terminal sets rows). Only the reader's own scrolling disarms: content growing under a reader at the bottom is the classic way a chat view stops following.
 
+** The mouse wheel
+
+How far a wheel notch scrolls is the library's too (=ui.scroll_speed=, percent, 25 to 400), so both frontends follow the one option:
+
+- =lattice_follow_wheel_step(page_size, speed)=: pixels for one notch: 1.6 times GTK's own step (the page size to the power 2/3), at least 48, scaled by the speed, at most 90 % of the page; 0 for an empty view. A 900 px transcript moves about 150 px a notch at 100 %.
+- =lattice_follow_wheel_acceleration(previous, since_last_us, notches)=: quick turns go further: within 160 ms of the last turn the multiplier grows by 0.15 a notch (fractions count in part), up to =LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION= (2.5); a pause starts again at 1.
+- =lattice_follow_wheel_ease(remaining, elapsed_us)=: one frame of a glide, an exponential ease-out (time constant 45 ms) the same at any frame rate; a stalled frame counts as 100 ms at most; within half a pixel it returns the rest, so a glide always ends.
+- =lattice_follow_wheel_lines(speed)=: lines a notch in a terminal, =LATTICE_FOLLOW_WHEEL_LINES= (3) scaled, at least 1.
+
+=tests/test-model-follow.c= (=/follow/wheel=) pins the curve, the clamps (out-of-range speeds, empty and tiny views), the acceleration's cap and reset, high-resolution fractions, and that a glide of 300 px ends within 30 frames.
+
 * LatticeComposerCompletion (lattice-composer-completion.h)
 
 Completion in the composer. Cursors are *character* offsets (as =GtkTextIter= counts them; -1 is the end), so multi-byte text before the trigger does not shift anything.

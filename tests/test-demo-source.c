@@ -209,6 +209,51 @@ test_gif(void)
 	g_object_unref(gif);
 }
 
+/*
+ * The demo's video file (m.video): an uncompressed AVI the demo makes
+ * itself, the size the event says, with an index of every frame.  The
+ * GTK card plays it (make gui-drive, the screenshots).
+ */
+static void
+test_video(void)
+{
+	g_autoptr(LatticeDemoSource) demo = lattice_demo_source_new(NOW_MS);
+	LatticeTimelineModel *tl = lattice_demo_source_get_timeline(demo, "!dm-alice:lattice.demo");
+	LatticeTimelineItem *video = NULL;
+	g_autoptr(GBytes) bytes = NULL;
+	g_autoptr(GError) error = NULL;
+	const guint8 *data;
+	gsize size;
+	guint i;
+
+	g_assert_nonnull(tl);
+	for (i = 0; i < g_list_model_get_n_items(G_LIST_MODEL(tl)) && video == NULL; i++)
+	{
+		g_autoptr(LatticeTimelineItem) item = g_list_model_get_item(G_LIST_MODEL(tl), i);
+
+		if (lattice_timeline_item_get_kind(item) == LATTICE_TIMELINE_ITEM_KIND_VIDEO)
+			video = g_steal_pointer(&item);
+	}
+	g_assert_nonnull(video);
+	g_assert_cmpstr(lattice_timeline_item_get_media_mimetype(video), ==, "video/x-msvideo");
+	g_assert_cmpstr(lattice_timeline_item_get_media_filename(video), ==, "lattice-weave.avi");
+	g_assert_cmpuint(lattice_timeline_item_get_media_width(video), ==, 128);
+	g_assert_cmpuint(lattice_timeline_item_get_media_height(video), ==, 72);
+	g_assert_true(lattice_blurhash_is_valid(lattice_timeline_item_get_media_blurhash(video)));
+
+	bytes = lattice_demo_source_get_media(demo, lattice_timeline_item_get_media_mxc(video), &error);
+	g_assert_no_error(error);
+	data = g_bytes_get_data(bytes, &size);
+	g_assert_cmpuint(size, ==, lattice_timeline_item_get_media_size(video));
+	g_assert_cmpint(memcmp(data, "RIFF", 4), ==, 0);
+	g_assert_cmpint(memcmp(data + 8, "AVI LIST", 8), ==, 0);
+	/* the RIFF size covers the file; the index (16 bytes a frame) ends it */
+	g_assert_cmpuint(data[4] | (data[5] << 8) | (data[6] << 16) | ((guint)data[7] << 24), ==, size - 8);
+	g_assert_cmpint(memcmp(data + size - 16 * 100 - 8, "idx1", 4), ==, 0);
+	g_assert_cmpint(memcmp(data + size - 16, "00db", 4), ==, 0);
+	g_object_unref(video);
+}
+
 static void
 test_server(void)
 {
@@ -392,6 +437,7 @@ main(
 	g_test_add_func("/demo/rooms", test_rooms);
 	g_test_add_func("/demo/showcase", test_showcase);
 	g_test_add_func("/demo/gif", test_gif);
+	g_test_add_func("/demo/video", test_video);
 	g_test_add_func("/demo/server", test_server);
 	g_test_add_func("/demo/pins", test_pins);
 	g_test_add_func("/demo/app", test_app);

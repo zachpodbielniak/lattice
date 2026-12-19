@@ -47,7 +47,9 @@
  * browser), LATTICE_SCREENSHOT_SCROLL=top the open room's transcript
  * scrolled to its oldest loaded message (the demo's reactions),
  * LATTICE_SCREENSHOT_VIDEO=1 the open room's first video link playing in
- * the chat (with LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo'); LATTICE_SCREENSHOT_GAME=chess
+ * the chat (with LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo'), =upload
+ * the first video file sent to it (the demo's clip, in
+ * '!dm-alice:lattice.demo'); LATTICE_SCREENSHOT_GAME=chess
  * (or battleship, blackjack, poker) pops out the open room's game of that
  * kind and captures its window instead.  Only ever under
  * tools/lattice-headless.sh.
@@ -2699,12 +2701,14 @@ screenshot_video(
 	g_autofree gchar *state = NULL;
 	g_autofree gchar *thumbs = lattice_gtk_video_describe_thumbnails(self);
 	static guint waited;
+	gboolean upload = g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "upload") == 0;
 
-	/* the thumbnail arrives (fetched, decoded off the UI thread): up to 3 s */
-	if (strncmp(thumbs, "thumbnails 0 ", 13) == 0 && ++waited < 30)
+	/* the thumbnail arrives (fetched, decoded off the UI thread): up to 3 s
+	 * (an uploaded file's card shows its BlurHash at once) */
+	if (!upload && strncmp(thumbs, "thumbnails 0 ", 13) == 0 && ++waited < 30)
 		return G_SOURCE_CONTINUE;
 	g_print("gui-smoke: before play: %s\n", thumbs);
-	lattice_gtk_video_play_first(self);
+	lattice_gtk_video_play_first(self, upload);
 	state = lattice_gtk_video_describe(self);
 	g_print("gui-smoke: %s\n", state);
 	if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_QUALITY") != NULL)
@@ -3398,7 +3402,8 @@ on_activate(
 			g_timeout_add(300, screenshot_room_info, self);
 		else if (g_getenv("LATTICE_SCREENSHOT_CALL") != NULL)
 			lattice_gtk_call_screenshot(self, g_getenv("LATTICE_SCREENSHOT_CALL"));
-		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0)
+		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "1") == 0 ||
+		         g_strcmp0(g_getenv("LATTICE_SCREENSHOT_VIDEO"), "upload") == 0)
 			g_timeout_add(100, screenshot_video, self);
 		else if (g_strcmp0(g_getenv("LATTICE_SCREENSHOT_SCROLL"), "top") == 0)
 			g_timeout_add(700, screenshot_scroll_top, self);

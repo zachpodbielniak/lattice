@@ -6,6 +6,8 @@
 
 #include <lattice.h>
 
+#include <math.h>
+
 static void
 count_notify(
 	GObject    *object,
@@ -117,6 +119,70 @@ test_leave_bottom(void)
 	g_assert_cmpuint(lattice_follow_get_unseen(f), ==, 0);
 }
 
+/* The wheel: a notch's distance, quick turns, the easing, terminal lines. */
+static void
+test_wheel(void)
+{
+	gdouble step;
+	gdouble a;
+	gdouble left;
+	gint frames;
+
+	/* further than GTK's own page^(2/3), scaled by the speed */
+	step = lattice_follow_wheel_step(900, 100);
+	g_assert_cmpfloat(step, >, pow(900, 2.0 / 3.0));
+	g_assert_cmpfloat(step, <, 900 * 0.9);
+	g_assert_cmpfloat_with_epsilon(lattice_follow_wheel_step(900, 200), step * 2, 1e-9);
+	g_assert_cmpfloat_with_epsilon(lattice_follow_wheel_step(900, 50), step / 2, 1e-9);
+	/* a small view: at least 48 px, never more than 90 % of the page */
+	g_assert_cmpfloat(lattice_follow_wheel_step(20, 100), ==, 18);
+	g_assert_cmpfloat(lattice_follow_wheel_step(100, 100), ==, 48);
+	g_assert_cmpfloat(lattice_follow_wheel_step(400, 1000000), ==, 360);
+	/* nothing to scroll; out-of-range speeds are clamped, never negative */
+	g_assert_cmpfloat(lattice_follow_wheel_step(0, 100), ==, 0);
+	g_assert_cmpfloat(lattice_follow_wheel_step(-5, 100), ==, 0);
+	g_assert_cmpfloat(lattice_follow_wheel_step(900, -50), >, 0);
+	g_assert_cmpfloat_with_epsilon(lattice_follow_wheel_step(900, -50), lattice_follow_wheel_step(900, 10), 1e-9);
+
+	/* quick turns build up to the cap; a pause or no turn before starts at 1 */
+	g_assert_cmpfloat(lattice_follow_wheel_acceleration(1.0, -1, 1), ==, 1.0);
+	g_assert_cmpfloat(lattice_follow_wheel_acceleration(2.0, 500000, 1), ==, 1.0);
+	g_assert_cmpfloat(lattice_follow_wheel_acceleration(0.0, 1000, 1), ==, 1.0);
+	a = lattice_follow_wheel_acceleration(1.0, 50000, 1);
+	g_assert_cmpfloat(a, >, 1.0);
+	/* a high-resolution wheel's quarter notches add a quarter as much */
+	g_assert_cmpfloat_with_epsilon(lattice_follow_wheel_acceleration(1.0, 5000, 0.25) - 1.0, (a - 1.0) / 4, 1e-9);
+	g_assert_cmpfloat_with_epsilon(lattice_follow_wheel_acceleration(1.0, 5000, -1), a, 1e-9);
+	for (frames = 0; frames < 100; frames++)
+		a = lattice_follow_wheel_acceleration(a, 30000, 1);
+	g_assert_cmpfloat(a, ==, LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION);
+
+	/* the easing: same sign, part of the way, always ends */
+	g_assert_cmpfloat(lattice_follow_wheel_ease(100, 0), ==, 0);
+	g_assert_cmpfloat(lattice_follow_wheel_ease(100, -5), ==, 0);
+	g_assert_cmpfloat(lattice_follow_wheel_ease(100, 16667), >, 0);
+	g_assert_cmpfloat(lattice_follow_wheel_ease(100, 16667), <, 100);
+	g_assert_cmpfloat(lattice_follow_wheel_ease(-100, 16667), <, 0);
+	g_assert_cmpfloat(lattice_follow_wheel_ease(0.3, 16667), ==, 0.3);
+	/* a stalled frame clock counts as 100 ms, never a jump past the end */
+	g_assert_cmpfloat(lattice_follow_wheel_ease(100, G_MAXINT64), <, 100);
+	g_assert_cmpfloat_with_epsilon(lattice_follow_wheel_ease(100, G_MAXINT64), lattice_follow_wheel_ease(100, 100000),
+	                               1e-9);
+	left = 300;
+	for (frames = 0; frames < 1000 && left != 0.0; frames++)
+		left -= lattice_follow_wheel_ease(left, 16667);
+	g_assert_cmpfloat(left, ==, 0.0);
+	/* done in well under half a second at 60 frames a second */
+	g_assert_cmpint(frames, <, 30);
+
+	/* terminal lines */
+	g_assert_cmpuint(lattice_follow_wheel_lines(100), ==, LATTICE_FOLLOW_WHEEL_LINES);
+	g_assert_cmpuint(lattice_follow_wheel_lines(200), ==, 6);
+	g_assert_cmpuint(lattice_follow_wheel_lines(25), ==, 1);
+	g_assert_cmpuint(lattice_follow_wheel_lines(-7), ==, 1);
+	g_assert_cmpuint(lattice_follow_wheel_lines(G_MAXINT), ==, 30);
+}
+
 int
 main(
 	int    argc,
@@ -126,5 +192,6 @@ main(
 	g_test_add_func("/follow/is-at-bottom", test_is_at_bottom);
 	g_test_add_func("/follow/flow", test_follow_flow);
 	g_test_add_func("/follow/leave-bottom", test_leave_bottom);
+	g_test_add_func("/follow/wheel", test_wheel);
 	return g_test_run();
 }

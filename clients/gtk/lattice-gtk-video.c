@@ -28,6 +28,16 @@
  * on one control thread (in order); the bus is watched on the main loop;
  * frames are handed over at most one per main-loop turn.
  *
+ * A video file sent to the room (m.video) gets the same card and the same
+ * bar (lattice_gtk_video_upload_card()): Play downloads it through
+ * liblattice (decrypted in an encrypted room) into memory, and the
+ * pipeline reads it from there (giostreamsrc over a GMemoryInputStream,
+ * seekable, never a file on disk); the external player gets a private
+ * copy in $XDG_RUNTIME_DIR, wiped when it exits
+ * (lattice_gtk_player_open_external()).  It has no quality menu (there is
+ * one stream), and Download saves the file as the message menu does.
+ * Stop lets go of the downloaded bytes.
+ *
  * The transcript recycles rows, so a video's state is not the card's: it
  * lives in a VideoSession per message and link (in the backend), which a
  * card shows when it is bound and lets go of when it is not.  A video
@@ -48,6 +58,10 @@
 /* the card at most (16:9); a narrower pane shrinks it, keeping the shape */
 #define VIDEO_CARD_WIDTH   (640)
 #define VIDEO_CARD_HEIGHT  (360)
+/* an uploaded file's frames at most this many pixels on a side (scaled down) */
+#define VIDEO_MAX_SIDE     (3840)
+/* an uploaded file's card at most this tall (its width follows its shape) */
+#define VIDEO_CARD_MAX_HEIGHT (480)
 #define POLL_MS            (250)
 #define SEEK_STEP_NS       (G_GINT64_CONSTANT(10) * GST_SECOND_NS)
 #define GST_SECOND_NS      (G_GINT64_CONSTANT(1000000000))
@@ -177,6 +191,9 @@ struct _Playback
 	gchar                  *audio_uri;
 	GStrv                   headers;
 	gchar                  *proxy;
+	GBytes                 *bytes;      /* an uploaded file, played from memory (or NULL) */
+	GPtrArray              *removed;    /* a branch the file does not feed, out of the pipeline
+	                                     * (kept alive: the control thread may still name it) */
 	gdouble                 volume;     /* 0..1 */
 	gboolean                muted;
 
@@ -236,6 +253,8 @@ playback_unref(
 	g_free(pb->audio_uri);
 	g_strfreev(pb->headers);
 	g_free(pb->proxy);
+	g_clear_pointer(&pb->bytes, g_bytes_unref);
+	g_clear_pointer(&pb->removed, g_ptr_array_unref);
 	g_free(pb->error);
 	g_clear_pointer(&pb->levels, g_hash_table_unref);
 	g_clear_object(&pb->cancel);
@@ -773,6 +792,97 @@ source_for(
 	return dec;
 }
 
+/*
+ * remove_branch:
+ *
+ * The elements from @first down to its sink leave the pipeline, stopped.
+ * The pipeline does not wait for a sink nothing feeds, and a seek is not
+ * refused because it cannot travel up a branch with no source.  Each
+ * element stays referenced in pb->removed until the playback goes: the
+ * control thread may still set the volume or ask a removed sink for its
+ * position (which then fails, as with no sound at all).
+ */
+static void
+remove_branch(
+	Playback   *pb,
+	GstElement *first
+){
+	GstElement *element = gst_object_ref(first);
+
+	if (pb->removed == NULL)
+		pb->removed = g_ptr_array_new_with_free_func(gst_object_unref);
+	while (element != NULL)
+	{
+		g_autoptr(GstPad) out = gst_element_get_static_pad(element, "src");
+		g_autoptr(GstPad) peer = out != NULL ? gst_pad_get_peer(out) : NULL;
+		GstElement *next = peer != NULL ? gst_pad_get_parent_element(peer) : NULL;
+
+		gst_element_set_locked_state(element, TRUE);
+		gst_element_set_state(element, GST_STATE_NULL);
+		gst_bin_remove(GST_BIN(pb->pipeline), element);
+		g_ptr_array_add(pb->removed, element);   /* our reference */
+		element = next;
+	}
+}
+
+/*
+ * on_memory_no_more_pads:
+ *
+ * The file's streams are all known: a branch nothing feeds (a video with
+ * no sound, a file with no picture) leaves the pipeline.
+ */
+static void
+on_memory_no_more_pads(
+	GstElement *decoder,
+	gpointer    user_data
+){
+	Playback *pb = user_data;
+
+	(void)decoder;
+	if (pb->video_in != NULL && g_atomic_int_compare_and_exchange(&pb->video_linked, 0, 1))
+		remove_branch(pb, pb->video_in);
+	if (pb->audio_in != NULL && g_atomic_int_compare_and_exchange(&pb->audio_linked, 0, 1))
+		remove_branch(pb, pb->audio_in);
+}
+
+/*
+ * memory_source:
+ *
+ * An uploaded file from memory: giostreamsrc over a GMemoryInputStream
+ * (seekable, so the position slider works) into a decodebin whose pads
+ * go where uridecodebin's do (on_pad_added).  Nothing touches the disk.
+ */
+static gboolean
+memory_source(
+	Playback  *pb,
+	gchar    **why
+){
+	GstElement *src = gst_element_factory_make("giostreamsrc", NULL);
+	GstElement *dec = gst_element_factory_make("decodebin", NULL);
+	g_autoptr(GInputStream) input = NULL;
+
+	if (src == NULL || dec == NULL)
+	{
+		if (src != NULL)
+			gst_object_unref(src);
+		if (dec != NULL)
+			gst_object_unref(dec);
+		*why = g_strdup("GStreamer's giostreamsrc or decodebin is missing (gstreamer1-plugins-base)");
+		return FALSE;
+	}
+	input = g_memory_input_stream_new_from_bytes(pb->bytes);
+	g_object_set(src, "stream", input, NULL);
+	g_signal_connect(dec, "pad-added", G_CALLBACK(on_pad_added), pb);
+	g_signal_connect(dec, "no-more-pads", G_CALLBACK(on_memory_no_more_pads), pb);
+	gst_bin_add_many(GST_BIN(pb->pipeline), src, dec, NULL);
+	if (!gst_element_link(src, dec))
+	{
+		*why = g_strdup("the video could not be opened");
+		return FALSE;
+	}
+	return TRUE;
+}
+
 /* the control thread: the pipeline, built */
 static gboolean
 build(
@@ -793,7 +903,7 @@ build(
 	if (!gst_is_initialized())
 		gst_init(NULL, NULL);
 	pb->pipeline = gst_pipeline_new("lattice-video");
-	if (pb->video_uri != NULL)
+	if (pb->video_uri != NULL || pb->bytes != NULL)
 	{
 		pb->video_in = gst_element_factory_make("queue", NULL);
 		convert = gst_element_factory_make("videoconvert", NULL);
@@ -807,6 +917,12 @@ build(
 		}
 		caps = gst_caps_new_simple("video/x-raw", "format", G_TYPE_STRING, "RGBA", "pixel-aspect-ratio",
 		                           GST_TYPE_FRACTION, 1, 1, NULL);
+		/* a stranger's file: frames larger than VIDEO_MAX_SIDE on a side
+		 * are scaled down (keeping their shape) before they become RGBA
+		 * textures; a link's streams are yt-dlp's chosen quality */
+		if (pb->bytes != NULL)
+			gst_caps_set_simple(caps, "width", GST_TYPE_INT_RANGE, 1, VIDEO_MAX_SIDE, "height", GST_TYPE_INT_RANGE, 1,
+			                    VIDEO_MAX_SIDE, NULL);
 		g_object_set(filter, "caps", caps, NULL);
 		/* like a video sink: a frame later than 20 ms is dropped and the
 		 * decoder told (QoS), so a slow decode (1440p after a jump) skips
@@ -837,7 +953,10 @@ build(
 	gst_bin_add_many(GST_BIN(pb->pipeline), pb->audio_in, aconv, resample, pb->volume_el, asink, NULL);
 	gst_element_link_many(pb->audio_in, aconv, resample, pb->volume_el, asink, NULL);
 
-	/* the sources: one stream with both, or a video and an audio stream */
+	/* the sources: an uploaded file from memory, one stream with both,
+	 * or a video and an audio stream */
+	if (pb->bytes != NULL && !memory_source(pb, why))
+		return FALSE;
 	if (pb->video_uri != NULL)
 	{
 		src = source_for(pb, pb->video_uri, FALSE);
@@ -874,7 +993,8 @@ build(
 			g_atomic_int_set(&pb->audio_linked, 1);
 		}
 	}
-	else if (pb->video_uri == NULL || g_str_has_prefix(pb->video_uri, LATTICE_VIDEO_TEST_SCHEME "://"))
+	else if ((pb->video_uri == NULL && pb->bytes == NULL) ||
+	         (pb->video_uri != NULL && g_str_has_prefix(pb->video_uri, LATTICE_VIDEO_TEST_SCHEME "://")))
 	{
 		/* nothing feeds the audio branch: take it out */
 		gst_bin_remove_many(GST_BIN(pb->pipeline), pb->audio_in, aconv, resample, pb->volume_el, asink, NULL);
@@ -1191,14 +1311,16 @@ on_built(
 /*
  * playback_new:
  *
- * A pipeline for @format, built on the control thread; it plays once it
- * has prerolled (at @start ns), unless @play is FALSE.
+ * A pipeline for @format (a link's stream) or @bytes (an uploaded file,
+ * played from memory), built on the control thread; it plays once it has
+ * prerolled (at @start ns), unless @play is FALSE.
  */
 static Playback *
 playback_new(
 	VideoSession          *session,
 	LatticeVideoPaintable *paintable,
 	LatticeVideoFormat    *format,
+	GBytes                *bytes,
 	gdouble                volume,
 	gboolean               muted,
 	const gchar           *proxy,
@@ -1217,9 +1339,13 @@ playback_new(
 	pb->frame_time = -1;
 	pb->sound = -1;
 	pb->cancel = g_cancellable_new();
-	pb->video_uri = g_strdup(lattice_video_format_get_video_uri(format));
-	pb->audio_uri = g_strdup(lattice_video_format_get_audio_uri(format));
-	pb->headers = lattice_video_format_get_headers(format);
+	if (format != NULL)
+	{
+		pb->video_uri = g_strdup(lattice_video_format_get_video_uri(format));
+		pb->audio_uri = g_strdup(lattice_video_format_get_audio_uri(format));
+		pb->headers = lattice_video_format_get_headers(format);
+	}
+	pb->bytes = bytes != NULL ? g_bytes_ref(bytes) : NULL;
 	pb->proxy = g_strdup(proxy);
 	pb->volume = volume;
 	pb->muted = muted;
@@ -1351,6 +1477,12 @@ struct _VideoSession
 	GtkWidget          *popout;           /* its window, or NULL */
 	GtkWidget          *fullscreen;       /* its fullscreen window, or NULL */
 	GPtrArray          *controls;         /* Controls*, the bars showing it */
+	/* an uploaded file (m.video) instead of a link */
+	gboolean            upload;
+	LatticeTimelineItem *item;            /* the message (Download saves its file) */
+	gchar              *filename;
+	GBytes             *bytes;            /* the file, downloaded and decrypted (memory only) */
+	gdouble             aspect;           /* width / height, as the event says (16:9 unknown) */
 	guint               click_id;         /* a click on the picture, waiting to see if a second comes */
 };
 
@@ -1409,6 +1541,9 @@ session_unref(
 	g_free(s->error);
 	g_clear_object(&s->thumbnail);
 	g_clear_object(&s->paintable);
+	g_clear_object(&s->item);
+	g_free(s->filename);
+	g_clear_pointer(&s->bytes, g_bytes_unref);
 	g_ptr_array_unref(s->controls);
 	g_free(s);
 }
@@ -1451,6 +1586,7 @@ session_for(
 	s->encrypted_room = encrypted;
 	s->controls = g_ptr_array_new();
 	s->paintable = g_object_new(LATTICE_TYPE_VIDEO_PAINTABLE, NULL);
+	s->aspect = (gdouble)VIDEO_CARD_WIDTH / VIDEO_CARD_HEIGHT;
 	g_hash_table_insert(self->video_sessions, s->key, s);
 	return s;
 }
@@ -1479,6 +1615,23 @@ on_players_found(
 	{
 		g_clear_object(&self->video_players);
 		self->video_players = found;
+	}
+	/* cards drawn before the players were known get their "Open in"
+	 * button now (one not playing: a playing one keeps its bar as it is,
+	 * the next it builds has the button) */
+	if (self->video_sessions != NULL)
+	{
+		GHashTableIter it;
+		gpointer value;
+
+		g_hash_table_iter_init(&it, self->video_sessions);
+		while (g_hash_table_iter_next(&it, NULL, &value))
+		{
+			VideoSession *s = value;
+
+			if (s->card != NULL && s->playback == NULL)
+				card_fill(s);
+		}
 	}
 }
 
@@ -1520,6 +1673,17 @@ open_external(
 	if (player == NULL)
 	{
 		lattice_gtk_toast(s->backend, error->message);
+		return;
+	}
+	if (s->upload)
+	{
+		/* a file: a private copy for the player, wiped when it exits */
+#ifdef LATTICE_HAVE_GST
+		if (s->playback != NULL && s->playback->playing)
+			playback_set_playing(s->playback, FALSE);
+#endif
+		if (s->bytes != NULL)
+			lattice_gtk_player_open_external(s->backend, s->bytes, s->filename);
 		return;
 	}
 	if (!lattice_external_player_get_takes_pages(player))
@@ -1570,7 +1734,7 @@ start_playback(
 		playback_stop(s->playback);
 		playback_unref(s->playback);
 	}
-	s->playback = playback_new(s, s->paintable, s->format, volume, muted, proxy, start, TRUE);
+	s->playback = playback_new(s, s->paintable, s->format, s->bytes, volume, muted, proxy, start, TRUE);
 #else
 	(void)start;
 	g_free(s->error);
@@ -1653,7 +1817,7 @@ video_window(
 	const gchar *title = s->info != NULL ? lattice_video_info_get_title(s->info) : NULL;
 
 	gtk_window_set_application(GTK_WINDOW(window), GTK_APPLICATION(s->backend->adw_app));
-	gtk_window_set_title(GTK_WINDOW(window), title != NULL ? title : s->site);
+	gtk_window_set_title(GTK_WINDOW(window), title != NULL ? title : s->filename != NULL ? s->filename : s->site);
 	gtk_window_set_default_size(GTK_WINDOW(window), 960, 600);
 	gtk_widget_add_css_class(window, "lattice-video-window");
 	gtk_box_append(GTK_BOX(box), video_picture(s));
@@ -1781,6 +1945,13 @@ session_stop(
 	}
 #endif
 	s->where = WHERE_NONE;
+	if (s->upload)
+	{
+		/* the downloaded file goes with the stop; Play fetches it again */
+		g_clear_pointer(&s->bytes, g_bytes_unref);
+		if (s->state == SESSION_READY)
+			s->state = SESSION_IDLE;
+	}
 	card_fill(s);
 }
 
@@ -1790,7 +1961,7 @@ play_ready(
 	VideoSession *s,
 	Where         where
 ){
-	if (s->format == NULL)
+	if (s->format == NULL && !s->upload)
 	{
 		g_autofree gchar *quality = lattice_config_get_string(session_config(s), "media.video.quality");
 
@@ -1902,6 +2073,51 @@ on_resolved(
 	session_unref(s);
 }
 
+/* an uploaded file is in (decrypted): Play goes on where it was asked to */
+static void
+on_upload_loaded(
+	GObject      *source,
+	GAsyncResult *result,
+	gpointer      user_data
+){
+	VideoSession *s = user_data;
+	g_autoptr(GError) error = NULL;
+	GBytes *bytes;
+
+	bytes = lattice_app_download_media_finish(LATTICE_APP(source), result, NULL, &error);
+	g_clear_object(&s->cancellable);
+	if (bytes == NULL)
+	{
+		if (!g_error_matches(error, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+		{
+			s->state = SESSION_FAILED;
+			s->play_when_ready = FALSE;
+			g_free(s->error);
+			s->error = g_strdup(error->message);
+			card_fill(s);
+		}
+		session_unref(s);
+		return;
+	}
+	g_clear_pointer(&s->bytes, g_bytes_unref);
+	s->bytes = bytes;
+	s->state = SESSION_READY;
+	if (s->play_when_ready)
+	{
+		s->play_when_ready = FALSE;
+		if (s->want == WHERE_NONE)
+		{
+			open_external(s);
+			card_fill(s);
+		}
+		else
+			play_ready(s, s->want);
+	}
+	else
+		card_fill(s);
+	session_unref(s);
+}
+
 static void
 resolve(
 	VideoSession *s
@@ -1911,6 +2127,14 @@ resolve(
 	s->state = SESSION_RESOLVING;
 	g_clear_pointer(&s->error, g_free);
 	s->cancellable = g_cancellable_new();
+	if (s->upload)
+	{
+		/* the user's click: no media.auto_download_max_mb limit, as for any file opened */
+		lattice_app_download_media_async(s->backend->app, s->url, 0, 0, s->cancellable, on_upload_loaded,
+		                                 session_ref(s));
+		card_fill(s);
+		return;
+	}
 	lattice_video_resolve_async(s->backend->app, s->url, s->cancellable, on_resolved, session_ref(s));
 	card_fill(s);
 }
@@ -1922,7 +2146,7 @@ session_play(
 	Where         where
 ){
 	/* players that read the page themselves need no lookup */
-	if (where == WHERE_NONE)
+	if (where == WHERE_NONE && !s->upload)
 	{
 		g_autoptr(LatticeExternalPlayer) player = lattice_gtk_video_player(s->backend, NULL);
 
@@ -2235,7 +2459,9 @@ on_download_clicked(
 	VideoSession *s = ((Controls *)user_data)->session;
 
 	(void)button;
-	if (s->backend->commands != NULL)
+	if (s->upload)
+		lattice_gtk_media_save(s->backend, s->item);
+	else if (s->backend->commands != NULL)
 		lattice_commands_save_video(s->backend->commands, s->url);
 }
 
@@ -2365,6 +2591,8 @@ controls_new(
 			gtk_drop_down_set_selected(GTK_DROP_DOWN(c->quality), i);
 	}
 	g_signal_connect(c->quality, "notify::selected", G_CALLBACK(on_quality_selected), c);
+	/* an uploaded file has one stream: nothing to choose */
+	gtk_widget_set_visible(c->quality, !s->upload);
 	adw_wrap_box_append(ADW_WRAP_BOX(right), c->quality);
 
 	adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button(s->where == WHERE_POPOUT ? "view-restore-symbolic" : "window-new-symbolic",
@@ -2380,7 +2608,8 @@ controls_new(
 
 		adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("video-display-symbolic", tip, G_CALLBACK(on_external_clicked), c));
 	}
-	adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("folder-download-symbolic", "Download (C-x C-s)",
+	adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("folder-download-symbolic",
+	                                         s->upload ? "Download" : "Download (C-x C-s)",
 	                                         G_CALLBACK(on_download_clicked), c));
 	if (!in_window)
 		adw_wrap_box_append(ADW_WRAP_BOX(right), icon_button("media-playback-stop-symbolic", "Stop",
@@ -2521,8 +2750,11 @@ on_card_play(
 		session_play(s, WHERE_NONE);
 	else if (strcmp(how, "download") == 0)
 	{
-		/* where to, in the minibuffer; yt-dlp downloads it */
-		if (s->backend->commands != NULL)
+		/* an uploaded file: saved as the message menu does; a link:
+		 * where to, in the minibuffer, and yt-dlp downloads it */
+		if (s->upload)
+			lattice_gtk_media_save(s->backend, s->item);
+		else if (s->backend->commands != NULL)
 			lattice_commands_save_video(s->backend->commands, s->url);
 	}
 	else
@@ -2558,6 +2790,8 @@ card_heading(
 	const gchar *title = s->info != NULL ? lattice_video_info_get_title(s->info) : NULL;
 	g_autofree gchar *line = NULL;
 
+	if (s->upload && title == NULL)
+		title = s->filename;
 	gtk_label_set_text(GTK_LABEL(site), s->site != NULL ? s->site : "Video");
 	gtk_widget_add_css_class(site, "caption-heading");
 	gtk_widget_add_css_class(site, "dim-label");
@@ -2587,6 +2821,9 @@ card_heading(
 		line = g_strdup(s->error != NULL ? s->error : "it could not be played");
 	else if (s->state == SESSION_NO_VIDEO)
 		line = g_strdup("No video in this post");
+	else if (s->upload)
+		line = s->item != NULL && lattice_timeline_item_get_media_size(s->item) > 0
+		       ? lattice_text_format_size(lattice_timeline_item_get_media_size(s->item)) : NULL;
 	else
 		line = g_strdup(s->url);
 	if (line != NULL && *line != '\0')
@@ -2605,15 +2842,35 @@ card_heading(
 	return box;
 }
 
+/* an uploaded file's BlurHash, small (GTK scales it up, blurred anyway) */
+static GdkTexture *
+upload_blurhash(
+	const gchar *hash,
+	gdouble      aspect
+){
+	g_autoptr(GBytes) pixels = NULL;
+	guint w = 32;
+	guint h = (guint)CLAMP(32.0 / aspect + 0.5, 1.0, 64.0);
+
+	pixels = lattice_blurhash_decode(hash, w, h, 1.0, NULL);
+	if (pixels == NULL)
+		return NULL;
+	return gdk_memory_texture_new((gint)w, (gint)h, GDK_MEMORY_R8G8B8A8, pixels, (gsize)w * 4);
+}
+
 /* The card's contents, for the state the video is in now. */
 /* the picture's place: 640 x 360 when there is room, narrower (16:9
  * still) in a narrow pane, never a minimum the panes must make room for */
 static GtkWidget *
 video_bin(
-	GtkWidget *child
+	VideoSession *s,
+	GtkWidget    *child
 ){
-	return lattice_gtk_size_bin_new(child, LATTICE_GTK_MEDIA_MIN_W, VIDEO_CARD_WIDTH,
-	                                (gdouble)VIDEO_CARD_HEIGHT / VIDEO_CARD_WIDTH);
+	/* a link is 16:9; an uploaded file has its own shape, no taller
+	 * than VIDEO_CARD_MAX_HEIGHT (a phone's portrait video stays a card) */
+	gint width = MIN(VIDEO_CARD_WIDTH, (gint)(VIDEO_CARD_MAX_HEIGHT * s->aspect + 0.5));
+
+	return lattice_gtk_size_bin_new(child, MIN(LATTICE_GTK_MEDIA_MIN_W, width), width, 1.0 / s->aspect);
 }
 
 static void
@@ -2637,9 +2894,9 @@ card_fill(
 	/* playing here: the picture and the bar */
 	if (s->playback != NULL && s->where == WHERE_INLINE)
 	{
-		frame = gtk_aspect_frame_new(0.5, 0.5, 16.0 / 9.0, FALSE);
+		frame = gtk_aspect_frame_new(0.5, 0.5, (gfloat)s->aspect, FALSE);
 		gtk_aspect_frame_set_child(GTK_ASPECT_FRAME(frame), video_picture(s));
-		gtk_box_append(GTK_BOX(card), video_bin(frame));
+		gtk_box_append(GTK_BOX(card), video_bin(s, frame));
 		gtk_box_append(GTK_BOX(card), controls_new(s, FALSE));
 		return;
 	}
@@ -2662,11 +2919,14 @@ card_fill(
 		/* busy only once Play was pressed (a lookup for the thumbnail
 		 * alone leaves Play to press) */
 		gboolean busy = s->state == SESSION_RESOLVING && s->play_when_ready;
+		const gchar *hash = s->upload && s->item != NULL ? lattice_timeline_item_get_media_blurhash(s->item) : NULL;
+		g_autoptr(GdkTexture) blur = hash != NULL ? upload_blurhash(hash, s->aspect) : NULL;
 		GtkWidget *big = gtk_button_new_from_icon_name(busy ? "content-loading-symbolic" : "media-playback-start-symbolic");
 
-		if (s->thumbnail != NULL)
+		if (s->thumbnail != NULL || blur != NULL)
 		{
-			base = gtk_picture_new_for_paintable(GDK_PAINTABLE(s->thumbnail));
+			/* a link's thumbnail, or an uploaded file's BlurHash */
+			base = gtk_picture_new_for_paintable(GDK_PAINTABLE(s->thumbnail != NULL ? s->thumbnail : blur));
 			gtk_picture_set_content_fit(GTK_PICTURE(base), GTK_CONTENT_FIT_COVER);
 		}
 		else
@@ -2674,7 +2934,7 @@ card_fill(
 			base = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
 			gtk_widget_add_css_class(base, "lattice-video-placeholder");
 		}
-		frame = gtk_aspect_frame_new(0.5, 0.5, 16.0 / 9.0, FALSE);
+		frame = gtk_aspect_frame_new(0.5, 0.5, (gfloat)s->aspect, FALSE);
 		gtk_aspect_frame_set_child(GTK_ASPECT_FRAME(frame), base);
 		gtk_overlay_set_child(GTK_OVERLAY(overlay), frame);
 		gtk_widget_add_css_class(big, "circular");
@@ -2684,10 +2944,11 @@ card_fill(
 		gtk_widget_set_valign(big, GTK_ALIGN_CENTER);
 		gtk_widget_set_size_request(big, 64, 64);
 		gtk_widget_set_sensitive(big, !busy);
-		gtk_widget_set_tooltip_text(big, busy ? "Looking the video up\xe2\x80\xa6" : "Play");
+		gtk_widget_set_tooltip_text(big, busy ? (s->upload ? "Downloading the video\xe2\x80\xa6"
+		                                                  : "Looking the video up\xe2\x80\xa6") : "Play");
 		g_signal_connect(big, "clicked", G_CALLBACK(on_card_play), s);
 		gtk_overlay_add_overlay(GTK_OVERLAY(overlay), big);
-		gtk_box_append(GTK_BOX(card), video_bin(overlay));
+		gtk_box_append(GTK_BOX(card), video_bin(s, overlay));
 	}
 	{
 		/* the buttons wrap onto a second line in a narrow pane */
@@ -2787,6 +3048,102 @@ lattice_gtk_video_card(
 	return card;
 }
 
+/* ── uploaded files (m.video) ────────────────────────────────────────── */
+
+#ifdef LATTICE_HAVE_GST
+/* the session for a video file sent to the room (made on first use) */
+static VideoSession *
+upload_session(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+){
+	VideoSession *s = session_for(self, lattice_timeline_item_get_event_id(item),
+	                              lattice_timeline_item_get_media_mxc(item), FALSE);
+	guint w = lattice_timeline_item_get_media_width(item);
+	guint h = lattice_timeline_item_get_media_height(item);
+
+	if (!s->upload)
+	{
+		s->upload = TRUE;
+		g_free(s->site);
+		s->site = g_strdup("Video");
+		s->filename = g_strdup(lattice_timeline_item_get_media_filename(item));
+		/* its shape as the event says, within reason (a stranger's numbers) */
+		if (w > 0 && h > 0)
+			s->aspect = CLAMP((gdouble)w / h, 0.4, 3.0);
+	}
+	/* the newest copy of the message (an edit, a redaction's stand-in) */
+	g_set_object(&s->item, item);
+	return s;
+}
+#endif
+
+/*
+ * lattice_gtk_video_upload_card:
+ *
+ * The player for a video file sent to the room: the same card and bar
+ * as a link's (see the top of this file), the file's name and size for
+ * a heading, its BlurHash until it plays.  NULL when there is nothing to
+ * play (no mxc:// address) or this build has no GStreamer (GST=0: the
+ * row stays a picture that opens lattice_gtk_player_open()).
+ */
+GtkWidget *
+lattice_gtk_video_upload_card(
+	LatticeGtkChat      *chat,
+	LatticeTimelineItem *item
+){
+#ifdef LATTICE_HAVE_GST
+	VideoSession *s;
+	GtkWidget *card;
+
+	if (lattice_timeline_item_get_media_mxc(item) == NULL)
+		return NULL;
+	s = upload_session(chat->backend, item);
+	card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+	gtk_widget_add_css_class(card, "card");
+	gtk_widget_add_css_class(card, "lattice-video-card");
+	gtk_widget_add_css_class(card, "lattice-video-upload");
+	gtk_widget_set_halign(card, GTK_ALIGN_START);
+	if (s->card != NULL)
+		g_object_weak_unref(G_OBJECT(s->card), on_card_gone, s), session_unref(s);
+	s->card = card;
+	g_object_weak_ref(G_OBJECT(card), on_card_gone, session_ref(s));
+	card_fill(s);
+	return card;
+#else
+	(void)chat;
+	(void)item;
+	return NULL;
+#endif
+}
+
+/*
+ * lattice_gtk_video_play_upload:
+ *
+ * Plays a video file sent to the room where media.video.open says (its
+ * card's Play; the message menu and keys come here too).  FALSE when
+ * this build cannot (GST=0): the caller opens the dialog player.
+ */
+gboolean
+lattice_gtk_video_play_upload(
+	LatticeGtkBackend   *self,
+	LatticeTimelineItem *item
+){
+#ifdef LATTICE_HAVE_GST
+	VideoSession *s;
+
+	if (lattice_timeline_item_get_media_mxc(item) == NULL)
+		return FALSE;
+	s = upload_session(self, item);
+	session_play(s, default_where(s));
+	return TRUE;
+#else
+	(void)self;
+	(void)item;
+	return FALSE;
+#endif
+}
+
 /*
  * lattice_gtk_video_clear:
  *
@@ -2839,11 +3196,14 @@ lattice_gtk_video_pause_inline(
 /*
  * lattice_gtk_video_play_first:
  *
- * For make gui-smoke: plays the first video card's video inline.
+ * For make gui-smoke and the screenshots: plays the first card inline,
+ * of a linked video, or with @upload of a video file sent to the room
+ * (the demo's own clip).
  */
 gboolean
 lattice_gtk_video_play_first(
-	LatticeGtkBackend *self
+	LatticeGtkBackend *self,
+	gboolean           upload
 ){
 	GHashTableIter it;
 	gpointer value;
@@ -2855,7 +3215,7 @@ lattice_gtk_video_play_first(
 	{
 		VideoSession *s = value;
 
-		if (s->card != NULL)
+		if (s->card != NULL && s->upload == upload)
 		{
 			session_play(s, WHERE_INLINE);
 			return TRUE;
@@ -2886,7 +3246,7 @@ lattice_gtk_video_describe_thumbnails(
 		{
 			VideoSession *s = value;
 
-			if (s->card == NULL)
+			if (s->card == NULL || s->upload)
 				continue;
 			n++;
 			if (s->thumbnail != NULL)

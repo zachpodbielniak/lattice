@@ -22,6 +22,8 @@
 
 #include "lattice.h"
 
+#include <math.h>
+
 struct _LatticeFollow
 {
 	GObject  parent_instance;
@@ -174,6 +176,119 @@ lattice_follow_is_at_bottom(
 	if (bottom <= 0.0)
 		return TRUE;
 	return (bottom - value) <= threshold;
+}
+
+/* ── the mouse wheel ─────────────────────────────────────────────────── */
+
+/* a notch at 100 %: this times GTK's own step (page^(2/3)), at least this many pixels */
+#define WHEEL_STEP_FACTOR   (1.6)
+#define WHEEL_STEP_MIN_PX   (48.0)
+/* a notch never goes further than this share of the page */
+#define WHEEL_STEP_MAX_PAGE (0.9)
+/* turns closer together than this count as one quick turn */
+#define WHEEL_BURST_US      (G_GINT64_CONSTANT(160000))
+/* each notch of a quick turn adds this much to the multiplier */
+#define WHEEL_BURST_GAIN    (0.15)
+/* the easing's time constant: about 2/3 of the way in this long */
+#define WHEEL_EASE_TAU_US   (45000.0)
+/* a frame never counts for more than this (a stalled frame clock) */
+#define WHEEL_EASE_MAX_US   (G_GINT64_CONSTANT(100000))
+
+/**
+ * lattice_follow_wheel_step:
+ * @page_size: the visible extent, in pixels
+ * @speed_percent: `ui.scroll_speed` (clamped to 10..1000)
+ *
+ * How far one notch of a mouse wheel scrolls a view @page_size tall:
+ * GTK's own step (the page size to the power 2/3) times 1.6, at least 48
+ * pixels, scaled by @speed_percent, and never more than 90 % of the page
+ * (a notch never skips something the reader did not see).  Touchpads
+ * report distances of their own and do not use this.
+ *
+ * Returns: the distance of one notch, in pixels (0 for an empty view)
+ */
+gdouble
+lattice_follow_wheel_step(
+	gdouble page_size,
+	gint    speed_percent
+){
+	gdouble step;
+
+	if (page_size <= 0.0)
+		return 0.0;
+	speed_percent = CLAMP(speed_percent, 10, 1000);
+	/* GTK's own curve, a bit further: a long transcript moves at a reading pace */
+	step = MAX(WHEEL_STEP_FACTOR * pow(page_size, 2.0 / 3.0), WHEEL_STEP_MIN_PX);
+	step *= speed_percent / 100.0;
+	return MIN(step, page_size * WHEEL_STEP_MAX_PAGE);
+}
+
+/**
+ * lattice_follow_wheel_acceleration:
+ * @previous: the multiplier of the last turn (1.0 when there was none)
+ * @since_last_us: microseconds since the last turn (negative: none)
+ * @notches: how many notches this turn is (a high-resolution wheel
+ *   reports fractions)
+ *
+ * Quick turns of a wheel go further: a turn within 160 ms of the last
+ * adds 0.15 per notch to the multiplier, up to
+ * %LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION; a pause starts again at 1.
+ *
+ * Returns: the multiplier for this turn
+ */
+gdouble
+lattice_follow_wheel_acceleration(
+	gdouble previous,
+	gint64  since_last_us,
+	gdouble notches
+){
+	if (since_last_us < 0 || since_last_us > WHEEL_BURST_US || previous < 1.0)
+		return 1.0;
+	return MIN(previous + WHEEL_BURST_GAIN * fabs(notches), LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION);
+}
+
+/**
+ * lattice_follow_wheel_ease:
+ * @remaining: the distance still to scroll (either sign)
+ * @elapsed_us: microseconds since the last frame
+ *
+ * A smooth scroll's step for one frame: an exponential ease-out (fast at
+ * first, settling softly), the same at any frame rate.  Within half a
+ * pixel of the end it returns all of @remaining, so a scroll always ends.
+ *
+ * Returns: how far to move this frame (the same sign as @remaining)
+ */
+gdouble
+lattice_follow_wheel_ease(
+	gdouble remaining,
+	gint64  elapsed_us
+){
+	gdouble move;
+
+	if (elapsed_us <= 0)
+		return 0.0;
+	elapsed_us = MIN(elapsed_us, WHEEL_EASE_MAX_US);
+	move = remaining * (1.0 - exp(-(gdouble)elapsed_us / WHEEL_EASE_TAU_US));
+	if (fabs(remaining - move) < 0.5)
+		return remaining;
+	return move;
+}
+
+/**
+ * lattice_follow_wheel_lines:
+ * @speed_percent: `ui.scroll_speed` (clamped to 10..1000)
+ *
+ * Lines one notch of a mouse wheel scrolls a terminal:
+ * %LATTICE_FOLLOW_WHEEL_LINES scaled by @speed_percent, at least one.
+ *
+ * Returns: a line count, at least 1
+ */
+guint
+lattice_follow_wheel_lines(
+	gint speed_percent
+){
+	speed_percent = CLAMP(speed_percent, 10, 1000);
+	return (guint)MAX(1.0, floor(LATTICE_FOLLOW_WHEEL_LINES * speed_percent / 100.0 + 0.5));
 }
 
 /**

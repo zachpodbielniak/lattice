@@ -846,8 +846,24 @@ content_block_inner(
 ){
 	switch (lattice_timeline_item_get_kind(item))
 	{
-	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
 	case LATTICE_TIMELINE_ITEM_KIND_VIDEO:
+		{
+			/* a video file plays in its card, as a linked video does
+			 * (lattice-gtk-video.c); its caption goes under it */
+			GtkWidget *card = lattice_gtk_video_upload_card(chat, item);
+			GtkWidget *box;
+			GtkWidget *label;
+
+			if (card == NULL)
+				return media_block(chat, item, FALSE);
+			box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+			gtk_box_append(GTK_BOX(box), card);
+			label = caption_label(item);
+			if (label != NULL)
+				gtk_box_append(GTK_BOX(box), label);
+			return box;
+		}
+	case LATTICE_TIMELINE_ITEM_KIND_IMAGE:
 		return media_block(chat, item, FALSE);
 	case LATTICE_TIMELINE_ITEM_KIND_STICKER:
 		return media_block(chat, item, TRUE);
