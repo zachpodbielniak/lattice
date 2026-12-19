@@ -35,6 +35,14 @@ What Play does by default is =media.video.open=: =inline= (in the chat), =popout
 
 The card's "Open in mpv" button appears once lattice has found the players on =PATH= and as Flatpaks (a worker thread at start-up); a card drawn before that gets the button as soon as they are known (before 0.51.1 it lacked it until it was drawn again).
 
+** Starting where the link says
+
+A link that names a time starts there: YouTube's =https://youtu.be/zg3QsSL9zQU?t=3=, =watch?v=...&t=90s= or =&t=1m30s=, Twitch's =?t=1h2m3s=, an embed's =?start=42= and Vimeo's =#t=1m5s=. The card says so under the title ("lattice · 4:13 · from 0:03"), and Play starts the video there, in the chat, its own window or fullscreen; the slider still reaches the beginning. "Open in mpv" passes it on too: =--start=N= to mpv, =--mpv-start=N= to Celluloid, =--start-time=N= to VLC, =%t= in =media.video.external_command=; Haruna and Clapper have no such option and start at the beginning. Once lattice's own player has played past the first second, "Open in mpv" carries on from where it is instead. The terminal's =open-video= starts the player at the link's time.
+
+The time is liblattice's decision (=lattice_video_link_start()=, =lattice_video_info_get_start()=), and the link is a stranger's text: only digits with =h=, =m= and =s= in that order are read ("90", "90s", "1m30s", "1m30", "1h2m3s"), each number at most 9 digits, the total at most a week (=LATTICE_VIDEO_MAX_START_S=). Anything else (a sign, a fraction, a space, another letter, units twice or out of order) is no time, and the video starts at the beginning, as does a time past the video's known length and any live stream (it plays from now). A video message (a file) always starts at the beginning. Before 0.51.3 every link started at the beginning.
+
+The demo's link in "Weekend plans" asks for =&t=12=; =make gui-smoke= checks that its picture and sound both start at 0:12.
+
 ** Video files sent to the room
 
 [[file:../screenshots/gtk-video-upload.png]]
@@ -66,7 +74,7 @@ In the terminal there is no picture: a message with a video link shows "▶ YouT
 | =media.video.volume= | =80= | the starting volume, in percent (the slider changes it) |
 | =media.video.ytdlp= | =yt-dlp= | the yt-dlp command (a program, a path, or a command with arguments) |
 | =media.video.external_player= | =auto= | =auto= (the first found of mpv, Celluloid, Haruna, Clapper, VLC), one of them, or =custom=; mpv is always started with =--force-window=yes=, so an audio file gets a window (and its controls) too |
-| =media.video.external_command= | (none) | with =custom=: the command, =%u= being the link or file (=mpv --force-window=immediate %u=) |
+| =media.video.external_command= | (none) | with =custom=: the command, =%u= being the link or file, =%t= where the link asks to start in seconds (0 for the beginning) (=mpv --force-window=immediate --start=%t %u=) |
 | =media.video.sites= | the sites above | hosts whose links get a player (a host matches itself and its subdomains) |
 
 * How it works
@@ -97,8 +105,10 @@ Formats GStreamer cannot decode report "this video's format cannot be decoded he
 | mpv (Flatpak) | =flatpak run --user io.mpv.Mpv -- URL= (=--system= for a system install) | the page |
 | Celluloid, Haruna | the same way | the page |
 | Clapper, VLC | =clapper URL=, =flatpak run --user com.github.rafostar.Clapper URL= | the stream lattice resolved (one with picture and sound) |
-| custom | =media.video.external_command=, =%u= replaced | the page |
+| custom | =media.video.external_command=, =%u= and =%t= replaced | the page |
 | a video message | the downloaded, decrypted file, written to a private folder in =$XDG_RUNTIME_DIR= (0700, the file 0600) on lattice's I/O thread; a Flatpak gets it through =--file-forwarding= (that file only); the folder is wiped when the player exits | |
+
+A start time (a link's =?t=, or where lattice's own player got to) is passed as =--start=N= (mpv, before its =--=), =--mpv-start=N= (Celluloid), =--start-time=N= (VLC) or =%t= (custom), by =lattice_external_player_build_argv_at()= / =lattice_external_player_launch_at()=; Haruna and Clapper get none. A time past =LATTICE_VIDEO_MAX_START_S= is never passed.
 
 The player runs detached, never through a shell; only http(s) links and absolute paths are ever passed.
 
@@ -126,7 +136,7 @@ A seek's flush cancels the read under way (a probe on the source's pad), so a ju
 
 * Tests
 
-=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =LatticeVideoStream='s segment index against a local server (both =sidx= versions, a time's fragment, the header kept; a WebM file, a plain MP4, an index of indexes, a short index and a bad box refused), =lattice_video_uri_wants_chunks()= and long signed URLs (kept whole; past the cap dropped; a file before a playlist) against a fixture, and =LatticeVideoStream= against a local HTTP server (bounded ranges in order, the size from =Content-Range=, a seek, the request headers, the end, a 403). =tests/test-demo-source.c= (=/demo/video=) checks the demo's video file: the size the event says, a RIFF AVI with an index entry for every frame. =make gui-smoke= plays it (=LATTICE_SCREENSHOT_VIDEO=upload= in Alice's chat): downloaded into memory, frames reach the picture, F goes fullscreen and back and the bar pops it out and back, each with no error. =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive. Its fullscreen step (=LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN=, a comma list of steps 1.5 s apart: =dbl= a double click on the picture as GTK delivers one, =click=, =f=, =popout=, =inline=, =pause=, =play=; the report after each gives playing, the position and where) goes fullscreen and back four times by double clicks, then from the pop-out, then paused, and checks that playing stays playing, paused stays paused, the position never goes back, and a single click still plays and pauses.
+=tests/test-video.c=: link detection (subdomains, look-alikes, inline code), yt-dlp descriptions from fixtures (split audio and video, progressive only, a single-stream page, HLS, hostile URLs, a playlist, junk), picking a quality, the yt-dlp command line, resolving through a fake yt-dlp (success, its own error, not installed, the cache), external players found on a fake =$PATH= and fake Flatpak folders, their command lines (mpv's =--=, Flatpak =--user= / =--system=, file forwarding, =%u=), and the configuration's choice. =/video/start= reads a link's start time (=?t==, =&t==, =?start==, =#t==, seconds and h/m/s) and refuses malformed and out-of-range ones (signs, fractions, spaces, letters, units twice or out of order, ten digits, past a week), and a described video's (past its length, live); =/video/players-start= checks each player's start option and =%t=. =LatticeVideoStream='s segment index against a local server (both =sidx= versions, a time's fragment, the header kept; a WebM file, a plain MP4, an index of indexes, a short index and a bad box refused), =lattice_video_uri_wants_chunks()= and long signed URLs (kept whole; past the cap dropped; a file before a playlist) against a fixture, and =LatticeVideoStream= against a local HTTP server (bounded ranges in order, the size from =Content-Range=, a seek, the request headers, the end, a 403). =tests/test-demo-source.c= (=/demo/video=) checks the demo's video file: the size the event says, a RIFF AVI with an index entry for every frame. =make gui-smoke= plays it (=LATTICE_SCREENSHOT_VIDEO=upload= in Alice's chat): downloaded into memory, frames reach the picture, F goes fullscreen and back and the bar pops it out and back, each with no error. =make gui-smoke='s video screenshot (=LATTICE_SCREENSHOT_VIDEO=1= in the demo's "Weekend plans") plays the demo's test stream inline and checks frames arrive; another run (=LATTICE_GUI_SMOKE_VIDEO_START=) checks that the link's =&t=12= starts picture and sound at 0:12. Its fullscreen step (=LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN=, a comma list of steps 1.5 s apart: =dbl= a double click on the picture as GTK delivers one, =click=, =f=, =popout=, =inline=, =pause=, =play=; the report after each gives playing, the position and where) goes fullscreen and back four times by double clicks, then from the pop-out, then paused, and checks that playing stays playing, paused stays paused, the position never goes back, and a single click still plays and pauses.
 
 * Packages
 

@@ -469,6 +469,142 @@ test_players_argv(void)
 	g_assert_error(error, LATTICE_ERROR, LATTICE_ERROR_CONFIG);
 }
 
+/* a link's start time (?t=, &t=, ?start=, #t=): the forms the sites write,
+ * and everything else (a stranger's text) starts at the beginning */
+static void
+test_start(void)
+{
+	gsize len;
+	g_autofree gchar *json = fixture("youtube.json", &len);
+	g_autoptr(GError) error = NULL;
+	g_autoptr(LatticeVideoInfo) info = NULL;
+	g_autofree gchar *late = NULL;
+
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/zg3QsSL9zQU?t=3"), ==, 3);
+	g_assert_cmpuint(lattice_video_link_start("https://www.youtube.com/watch?v=zg3QsSL9zQU&t=90s"), ==, 90);
+	g_assert_cmpuint(lattice_video_link_start("https://www.youtube.com/watch?t=1m30s&v=a"), ==, 90);
+	g_assert_cmpuint(lattice_video_link_start("https://www.twitch.tv/videos/1?t=1h2m3s"), ==, 3723);
+	g_assert_cmpuint(lattice_video_link_start("https://youtube.com/watch?v=a&t=2m"), ==, 120);
+	g_assert_cmpuint(lattice_video_link_start("https://youtube.com/watch?v=a&t=1m30"), ==, 90);
+	g_assert_cmpuint(lattice_video_link_start("https://youtube.com/watch?v=a&t=1H2M3S"), ==, 3723);
+	g_assert_cmpuint(lattice_video_link_start("https://www.youtube.com/embed/a?start=42"), ==, 42);
+	g_assert_cmpuint(lattice_video_link_start("https://vimeo.com/1#t=1m5s"), ==, 65);
+	/* no time, or not a web link */
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=0"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start(NULL), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start(""), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("file:///v.mp4?t=3"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("javascript:x?t=3"), ==, 0);
+	/* "tt=", "start" without a value, another parameter's value */
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?tt=3"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?start"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?x=t=3"), ==, 0);
+	/* malformed: signs, fractions, spaces, letters, units out of order or twice, no number */
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=-3"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=%2B3"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=3.5"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=3%20"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=abc"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=3x"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=3s2m"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=1m1m"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=3s4"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=s"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t="), ==, 0);
+	/* out of range: ten digits, past a week, a sum past a week */
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=1234567890"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=604801"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=604800"), ==, LATTICE_VIDEO_MAX_START_S);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=999999999h"), ==, 0);
+	g_assert_cmpuint(lattice_video_link_start("https://youtu.be/a?t=168h1s"), ==, 0);
+
+	/* the described video: inside its length, past it, live */
+	info = lattice_video_info_new_from_json("https://youtu.be/abc?t=1m", json, (gssize)len, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(lattice_video_info_get_start(info), ==, 60);
+	g_clear_object(&info);
+	/* 245 s long: 4m5s is the end, so the beginning */
+	info = lattice_video_info_new_from_json("https://youtu.be/abc?t=4m5s", json, (gssize)len, &error);
+	g_assert_cmpuint(lattice_video_info_get_start(info), ==, 0);
+	g_clear_object(&info);
+	late = g_strdup("{\"_type\":\"video\",\"title\":\"Live\",\"is_live\":true,\"url\":\"https://video.example/live.m3u8\","
+	                "\"protocol\":\"m3u8_native\",\"vcodec\":\"h264\",\"acodec\":\"aac\",\"height\":720}");
+	info = lattice_video_info_new_from_json("https://www.twitch.tv/someone?t=30", late, -1, &error);
+	g_assert_no_error(error);
+	g_assert_true(lattice_video_info_get_is_live(info));
+	g_assert_cmpuint(lattice_video_info_get_start(info), ==, 0);
+}
+
+/* a start time on the command: mpv --start, Celluloid --mpv-start, VLC
+ * --start-time, %t in a custom command; Clapper has none */
+static void
+test_players_start(void)
+{
+	g_autofree gchar *root = g_dir_make_tmp("lattice-players-XXXXXX", NULL);
+	g_autofree gchar *bin = g_build_filename(root, "bin", NULL);
+	g_autofree gchar *user = g_build_filename(root, "user", NULL);
+	g_autoptr(GListModel) found = NULL;
+	g_autoptr(LatticeExternalPlayer) custom = NULL;
+	g_autoptr(GError) error = NULL;
+	g_auto(GStrv) argv = NULL;
+
+	touch_exec(bin, "mpv");
+	touch_exec(bin, "celluloid");
+	touch_exec(bin, "vlc");
+	touch_exec(bin, "flatpak");
+	touch_exec(user, "com.github.rafostar.Clapper");
+	found = lattice_external_players_detect_in(bin, user, NULL);
+	g_assert_cmpstr(lattice_external_player_get_id(player_at(found, 0)), ==, "mpv");
+	g_assert_cmpstr(lattice_external_player_get_id(player_at(found, 1)), ==, "celluloid");
+	g_assert_cmpstr(lattice_external_player_get_id(player_at(found, 2)), ==, "clapper");
+	g_assert_cmpstr(lattice_external_player_get_id(player_at(found, 3)), ==, "vlc");
+
+	/* mpv: the option before "--", the link after it */
+	argv = lattice_external_player_build_argv_at(player_at(found, 0), "https://youtu.be/a?t=3", 3, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_strv_length(argv), ==, 5);
+	g_assert_cmpstr(argv[1], ==, "--force-window=yes");
+	g_assert_cmpstr(argv[2], ==, "--start=3");
+	g_assert_cmpstr(argv[3], ==, "--");
+	g_assert_cmpstr(argv[4], ==, "https://youtu.be/a?t=3");
+	g_clear_pointer(&argv, g_strfreev);
+	/* no start: the same command as before */
+	argv = lattice_external_player_build_argv_at(player_at(found, 0), "https://youtu.be/a", 0, &error);
+	g_assert_cmpuint(g_strv_length(argv), ==, 4);
+	g_clear_pointer(&argv, g_strfreev);
+	/* past the bound: the beginning */
+	argv = lattice_external_player_build_argv_at(player_at(found, 0), "https://youtu.be/a", LATTICE_VIDEO_MAX_START_S + 1,
+	                                             &error);
+	g_assert_cmpuint(g_strv_length(argv), ==, 4);
+	g_clear_pointer(&argv, g_strfreev);
+
+	argv = lattice_external_player_build_argv_at(player_at(found, 1), "https://youtu.be/a", 90, &error);
+	g_assert_cmpstr(argv[1], ==, "--mpv-start=90");
+	g_assert_cmpstr(argv[2], ==, "https://youtu.be/a");
+	g_clear_pointer(&argv, g_strfreev);
+	argv = lattice_external_player_build_argv_at(player_at(found, 2), "https://cdn.example/v.mp4", 90, &error);
+	g_assert_cmpuint(g_strv_length(argv), ==, 5);
+	g_assert_cmpstr(argv[4], ==, "https://cdn.example/v.mp4");
+	g_clear_pointer(&argv, g_strfreev);
+	argv = lattice_external_player_build_argv_at(player_at(found, 3), "https://cdn.example/v.mp4", 90, &error);
+	g_assert_cmpstr(argv[1], ==, "--start-time=90");
+	g_assert_cmpstr(argv[2], ==, "https://cdn.example/v.mp4");
+	g_clear_pointer(&argv, g_strfreev);
+
+	/* %t is the start, %u the link */
+	custom = lattice_external_player_new_custom("mpv --start=%t %u", &error);
+	g_assert_no_error(error);
+	argv = lattice_external_player_build_argv_at(custom, "https://x.com/a?t=42", 42, &error);
+	g_assert_no_error(error);
+	g_assert_cmpuint(g_strv_length(argv), ==, 3);
+	g_assert_cmpstr(argv[1], ==, "--start=42");
+	g_assert_cmpstr(argv[2], ==, "https://x.com/a?t=42");
+	g_clear_pointer(&argv, g_strfreev);
+	argv = lattice_external_player_build_argv(custom, "https://x.com/a", &error);
+	g_assert_cmpstr(argv[1], ==, "--start=0");
+}
+
 /* the configuration picks: auto, by id, custom, missing */
 static void
 test_players_choose(void)
@@ -1316,5 +1452,7 @@ main(
 	g_test_add_func("/video/players-detect", test_players_detect);
 	g_test_add_func("/video/players-argv", test_players_argv);
 	g_test_add_func("/video/players-choose", test_players_choose);
+	g_test_add_func("/video/start", test_start);
+	g_test_add_func("/video/players-start", test_players_start);
 	return g_test_run();
 }

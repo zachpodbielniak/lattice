@@ -1671,6 +1671,7 @@ open_external(
 	g_autoptr(GError) error = NULL;
 	g_autoptr(LatticeExternalPlayer) player = lattice_gtk_video_player(s->backend, &error);
 	const gchar *uri = s->url;
+	guint start = 0;
 
 	if (player == NULL)
 	{
@@ -1703,7 +1704,16 @@ open_external(
 	if (s->playback != NULL && s->playback->playing)
 		playback_set_playing(s->playback, FALSE);
 #endif
-	if (!lattice_external_player_launch(player, uri, &error))
+	/* where it starts: where lattice's own player got to, else where the
+	 * link says (?t=90), for the players that take a start time */
+	if (s->playback != NULL && s->playback->position >= G_GINT64_CONSTANT(1000000000) &&
+	    (s->info == NULL || !lattice_video_info_get_is_live(s->info)))
+		start = (guint)MIN(s->playback->position / G_GINT64_CONSTANT(1000000000), LATTICE_VIDEO_MAX_START_S);
+	else if (s->info != NULL)
+		start = lattice_video_info_get_start(s->info);
+	else
+		start = lattice_video_link_start(s->url);
+	if (!lattice_external_player_launch_at(player, uri, start, &error))
 		lattice_gtk_toast(s->backend, error->message);
 	else
 	{
@@ -1969,8 +1979,11 @@ play_ready(
 
 		s->format = g_object_ref(lattice_video_info_pick_format(s->info, quality));
 	}
+	/* a link that says where to start (?t=90) starts there; a file, and
+	 * a live stream, from the beginning (lattice_video_info_get_start()) */
 	if (s->playback == NULL)
-		start_playback(s, 0);
+		start_playback(s, !s->upload && s->info != NULL
+		                  ? (gint64)lattice_video_info_get_start(s->info) * G_GINT64_CONSTANT(1000000000) : 0);
 	if (s->state == SESSION_FAILED)
 	{
 		card_fill(s);
@@ -2825,9 +2838,12 @@ card_heading(
 		g_autofree gchar *length = lattice_video_info_get_is_live(s->info)
 		                           ? g_strdup("live") : lattice_video_format_duration(lattice_video_info_get_duration(s->info));
 		const gchar *who = lattice_video_info_get_uploader(s->info);
+		guint start = lattice_video_info_get_start(s->info);
+		g_autofree gchar *from = start > 0 ? lattice_video_format_duration(start) : NULL;
 
-		line = g_strdup_printf("%s%s%s", who != NULL ? who : "", who != NULL && *length != '\0' ? " \xc2\xb7 " : "",
-		                       length);
+		/* "Uploader · 4:13 · from 0:03": a link with ?t= starts there */
+		line = g_strdup_printf("%s%s%s%s%s", who != NULL ? who : "", who != NULL && *length != '\0' ? " \xc2\xb7 " : "",
+		                       length, from != NULL ? " \xc2\xb7 from " : "", from != NULL ? from : "");
 	}
 	else if (s->state == SESSION_FAILED)
 		line = g_strdup(s->error != NULL ? s->error : "it could not be played");
@@ -3436,7 +3452,8 @@ lattice_gtk_video_describe(
 #ifdef LATTICE_HAVE_GST
 			/* with LATTICE_VIDEO_DEMO_URL: where a real stream got to */
 			if ((g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL ||
-			     g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN") != NULL) &&
+			     g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN") != NULL ||
+			     g_getenv("LATTICE_GUI_SMOKE_VIDEO_START") != NULL) &&
 			    s->playback != NULL)
 			{
 				gint64 frame;

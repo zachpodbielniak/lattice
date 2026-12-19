@@ -38,6 +38,14 @@ G_BEGIN_DECLS
 #define LATTICE_VIDEO_MAX_JSON_BYTES (16 * 1024 * 1024)
 
 /**
+ * LATTICE_VIDEO_MAX_START_S:
+ *
+ * The latest start time a link may ask for (lattice_video_link_start()),
+ * in seconds: a week.  A larger one starts at the beginning.
+ */
+#define LATTICE_VIDEO_MAX_START_S (7 * 24 * 60 * 60)
+
+/**
  * LATTICE_VIDEO_TEST_SCHEME:
  *
  * The scheme of the demo's streams ("lattice-test://smpte"): a frontend
@@ -62,6 +70,11 @@ lattice_video_link_matches(
 
 gchar *
 lattice_video_link_site_name(
+	const gchar *url
+);
+
+guint
+lattice_video_link_start(
 	const gchar *url
 );
 
@@ -155,6 +168,11 @@ lattice_video_info_get_duration(
 
 gboolean
 lattice_video_info_get_is_live(
+	LatticeVideoInfo *self
+);
+
+guint
+lattice_video_info_get_start(
 	LatticeVideoInfo *self
 );
 

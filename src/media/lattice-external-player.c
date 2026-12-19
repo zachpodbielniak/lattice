@@ -18,6 +18,11 @@
  * `flatpak run --user|--system ID`; a local file (a video message) is
  * passed with --file-forwarding, so the sandbox sees that file and
  * nothing else.  Only http(s) links and absolute paths are passed on.
+ *
+ * A start time (a link's "?t=", lattice_video_link_start()) goes to the
+ * players that take one: mpv --start=N, Celluloid --mpv-start=N, VLC
+ * --start-time=N, and "%t" in media.video.external_command; Haruna and
+ * Clapper have no such option and start at the beginning.
  */
 
 #include "lattice.h"
@@ -230,15 +235,25 @@ uri_ok(
  * A known player's own options.  mpv: --force-window=yes, so an audio
  * file opens a window too (with its controls, closed like any window)
  * instead of playing headless in the background with no way to stop it
- * but the terminal it has not got.  Harmless for a video.
+ * but the terminal it has not got.  Harmless for a video.  Then the
+ * start time (@start seconds, 0 for none) where the player takes one.
  */
 static void
 player_options(
 	LatticeExternalPlayer *self,
+	guint                  start,
 	GStrvBuilder          *builder
 ){
 	if (g_strcmp0(self->id, "mpv") == 0)
 		g_strv_builder_add(builder, "--force-window=yes");
+	if (start == 0)
+		return;
+	if (g_strcmp0(self->id, "mpv") == 0)
+		g_strv_builder_take(builder, g_strdup_printf("--start=%u", start));
+	else if (g_strcmp0(self->id, "celluloid") == 0)
+		g_strv_builder_take(builder, g_strdup_printf("--mpv-start=%u", start));
+	else if (g_strcmp0(self->id, "vlc") == 0)
+		g_strv_builder_take(builder, g_strdup_printf("--start-time=%u", start));
 }
 
 /**
@@ -247,7 +262,8 @@ player_options(
  * @uri: an http(s) link or an absolute path
  * @error: return location for a #GError
  *
- * The command that plays @uri (see the file's comment); nothing runs.
+ * The command that plays @uri from the beginning (see the file's
+ * comment); nothing runs.
  *
  * Returns: (transfer full) (array zero-terminated=1) (nullable): argv
  */
@@ -257,6 +273,31 @@ lattice_external_player_build_argv(
 	const gchar            *uri,
 	GError                **error
 ){
+	return lattice_external_player_build_argv_at(self, uri, 0, error);
+}
+
+/**
+ * lattice_external_player_build_argv_at:
+ * @self: a #LatticeExternalPlayer
+ * @uri: an http(s) link or an absolute path
+ * @start: where to start, in seconds (0: the beginning; at most
+ *   %LATTICE_VIDEO_MAX_START_S)
+ * @error: return location for a #GError
+ *
+ * The command that plays @uri from @start, for the players that take a
+ * start time (see the file's comment); the others start at the
+ * beginning.  In a custom command "%t" is @start.  Nothing runs.
+ *
+ * Returns: (transfer full) (array zero-terminated=1) (nullable): argv
+ */
+gchar **
+lattice_external_player_build_argv_at(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
+	GError                **error
+){
+	g_autofree gchar *seconds = NULL;
 	GStrvBuilder *builder;
 	gchar **out;
 	gboolean local;
@@ -266,22 +307,30 @@ lattice_external_player_build_argv(
 	g_return_val_if_fail(LATTICE_IS_EXTERNAL_PLAYER(self), NULL);
 	if (!uri_ok(uri, &local, error))
 		return NULL;
+	if (start > LATTICE_VIDEO_MAX_START_S)
+		start = 0;
+	seconds = g_strdup_printf("%u", start);
 	builder = g_strv_builder_new();
 	switch (self->kind)
 	{
 	case LATTICE_EXTERNAL_PLAYER_CUSTOM:
-		/* "%u" (alone or inside an argument) is the link; else it goes last */
+		/* "%u" (alone or inside an argument) is the link, else it goes
+		 * last; "%t" is the start in seconds.  The link is put in last,
+		 * so a "%t" inside it is never replaced. */
 		for (i = 0; self->custom[i] != NULL; i++)
 		{
-			if (strstr(self->custom[i], "%u") != NULL)
+			g_auto(GStrv) times = g_strsplit(self->custom[i], "%t", -1);
+			g_autofree gchar *timed = g_strjoinv(seconds, times);
+
+			if (strstr(timed, "%u") != NULL)
 			{
-				g_auto(GStrv) parts = g_strsplit(self->custom[i], "%u", -1);
+				g_auto(GStrv) parts = g_strsplit(timed, "%u", -1);
 
 				g_strv_builder_take(builder, g_strjoinv(uri, parts));
 				placed = TRUE;
 			}
 			else
-				g_strv_builder_add(builder, self->custom[i]);
+				g_strv_builder_add(builder, timed);
 		}
 		if (!placed)
 			g_strv_builder_add(builder, uri);
@@ -294,7 +343,7 @@ lattice_external_player_build_argv(
 		if (local)
 			g_strv_builder_add(builder, "--file-forwarding");
 		g_strv_builder_add(builder, self->flatpak);
-		player_options(self, builder);
+		player_options(self, start, builder);
 		if (self->dashdash)
 			g_strv_builder_add(builder, "--");
 		if (local)
@@ -305,7 +354,7 @@ lattice_external_player_build_argv(
 	case LATTICE_EXTERNAL_PLAYER_PATH:
 	default:
 		g_strv_builder_add(builder, self->program);
-		player_options(self, builder);
+		player_options(self, start, builder);
 		if (self->dashdash)
 			g_strv_builder_add(builder, "--");
 		g_strv_builder_add(builder, uri);
@@ -343,12 +392,34 @@ lattice_external_player_launch(
 	const gchar            *uri,
 	GError                **error
 ){
+	return lattice_external_player_launch_at(self, uri, 0, error);
+}
+
+/**
+ * lattice_external_player_launch_at:
+ * @self: a #LatticeExternalPlayer
+ * @uri: an http(s) link or an absolute path
+ * @start: where to start, in seconds (0: the beginning)
+ * @error: return location for a #GError
+ *
+ * lattice_external_player_launch() from @start, for the players that
+ * take a start time (lattice_external_player_build_argv_at()).
+ *
+ * Returns: %TRUE when it started
+ */
+gboolean
+lattice_external_player_launch_at(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
+	GError                **error
+){
 	g_auto(GStrv) argv = NULL;
 	g_autoptr(GSubprocess) process = NULL;
 	g_autoptr(GError) local = NULL;
 
 	g_return_val_if_fail(LATTICE_IS_EXTERNAL_PLAYER(self), FALSE);
-	argv = lattice_external_player_build_argv(self, uri, error);
+	argv = lattice_external_player_build_argv_at(self, uri, start, error);
 	if (argv == NULL)
 		return FALSE;
 	process = g_subprocess_newv((const gchar * const *)argv,
