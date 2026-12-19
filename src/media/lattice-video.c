@@ -140,6 +140,123 @@ lattice_video_link_find(
 	return NULL;
 }
 
+/*
+ * start_value:
+ *
+ * One start time as links write it: plain seconds ("90", "90s") or
+ * hours, minutes and seconds in that order ("1h2m3s", "2m", "1m30s",
+ * "1m30": a bare last number is seconds).
+ * Each number is at most 9 digits and the sum at most
+ * LATTICE_VIDEO_MAX_START_S; anything else is no start (0).
+ */
+static guint
+start_value(
+	const gchar *text
+){
+	static const gchar units[] = { 'h', 'm', 's' };
+	static const guint64 factor[] = { 3600, 60, 1 };
+	const gchar *p = text;
+	guint64 total = 0;
+	guint next = 0;
+	gboolean any = FALSE;
+
+	if (text == NULL || *text == '\0')
+		return 0;
+	while (*p != '\0')
+	{
+		guint64 n = 0;
+		guint digits = 0;
+		guint u;
+
+		while (g_ascii_isdigit(*p))
+		{
+			if (++digits > 9)
+				return 0;
+			n = n * 10 + (guint64)(*p - '0');
+			p++;
+		}
+		if (digits == 0)
+			return 0;
+		/* a bare number at the end: seconds ("90", or "1m30") */
+		if (*p == '\0')
+		{
+			if (next >= G_N_ELEMENTS(units))
+				return 0;
+			total += n;
+			any = TRUE;
+			break;
+		}
+		for (u = next; u < G_N_ELEMENTS(units); u++)
+			if (g_ascii_tolower(*p) == units[u])
+				break;
+		if (u == G_N_ELEMENTS(units))
+			return 0;
+		total += n * factor[u];
+		next = u + 1;
+		any = TRUE;
+		p++;
+	}
+	if (!any || total > LATTICE_VIDEO_MAX_START_S)
+		return 0;
+	return (guint)total;
+}
+
+/* the value of @name in an &-separated list of name=value pairs */
+static guint
+start_in_params(
+	const gchar *params,
+	const gchar *name
+){
+	g_auto(GStrv) pairs = NULL;
+	guint i;
+
+	if (params == NULL || *params == '\0' || strlen(params) > URL_MAX)
+		return 0;
+	pairs = g_strsplit(params, "&", 64);
+	for (i = 0; pairs[i] != NULL; i++)
+	{
+		gsize len = strlen(name);
+
+		if (strncmp(pairs[i], name, len) == 0 && pairs[i][len] == '=')
+			return start_value(pairs[i] + len + 1);
+	}
+	return 0;
+}
+
+/**
+ * lattice_video_link_start:
+ * @url: (nullable): a video link
+ *
+ * Where a link asks the video to start: YouTube's and Twitch's "?t=90",
+ * "?t=1m30s" or "&t=1h2m3s", an embed's "?start=90", or Vimeo's
+ * "#t=1m30s".  The link is a stranger's text: only digits with h, m and
+ * s are read, each number at most 9 digits, the total at most
+ * %LATTICE_VIDEO_MAX_START_S; anything else, or a link that is not
+ * http(s), starts at the beginning.
+ *
+ * Returns: the start in seconds, 0 for the beginning
+ */
+guint
+lattice_video_link_start(
+	const gchar *url
+){
+	g_autoptr(GUri) uri = NULL;
+	guint start;
+
+	if (url == NULL || strlen(url) > URL_MAX)
+		return 0;
+	uri = g_uri_parse(url, G_URI_FLAGS_ENCODED, NULL);
+	if (uri == NULL || (g_strcmp0(g_uri_get_scheme(uri), "https") != 0 &&
+	                    g_strcmp0(g_uri_get_scheme(uri), "http") != 0))
+		return 0;
+	start = start_in_params(g_uri_get_query(uri), "t");
+	if (start == 0)
+		start = start_in_params(g_uri_get_query(uri), "start");
+	if (start == 0)
+		start = start_in_params(g_uri_get_fragment(uri), "t");
+	return start;
+}
+
 static const struct
 {
 	const gchar *site;
@@ -1033,6 +1150,31 @@ lattice_video_info_get_is_live(
 ){
 	g_return_val_if_fail(LATTICE_IS_VIDEO_INFO(self), FALSE);
 	return self->is_live;
+}
+
+/**
+ * lattice_video_info_get_start:
+ * @self: a #LatticeVideoInfo
+ *
+ * Where playing starts: the page link's start time
+ * (lattice_video_link_start()), unless the video is live or the time is
+ * past its known length, which play from the beginning (live: from now).
+ *
+ * Returns: the start in seconds, 0 for the beginning
+ */
+guint
+lattice_video_info_get_start(
+	LatticeVideoInfo *self
+){
+	guint start;
+
+	g_return_val_if_fail(LATTICE_IS_VIDEO_INFO(self), 0);
+	if (self->is_live)
+		return 0;
+	start = lattice_video_link_start(self->page_url);
+	if (self->duration > 0 && (gint64)start >= self->duration)
+		return 0;
+	return start;
 }
 
 /**

@@ -1407,7 +1407,8 @@ open_video_launch(
 	g_autofree gchar *text = NULL;
 
 	player = lattice_external_players_choose(found, lattice_app_get_config(o->self->app), &error);
-	if (player == NULL || !lattice_external_player_launch(player, o->url, &error))
+	/* a link that says where to start (?t=90) starts there */
+	if (player == NULL || !lattice_external_player_launch_at(player, o->url, lattice_video_link_start(o->url), &error))
 	{
 		say(o->self, error->message);
 		return;

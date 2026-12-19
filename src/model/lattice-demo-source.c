@@ -929,9 +929,10 @@ fill_rooms(
 	              LATTICE_ROOM_FLAGS_FAVOURITE, weekend);
 	post(tl, message("$w-1", &user_carol, yesterday - 120 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "Hiking Saturday? \xe2\x9b\xb0\xef\xb8\x8f", FALSE));
-	/* a video link: its player plays the demo's test pattern (media.video) */
+	/* a video link: its player plays the demo's test pattern (media.video),
+	 * from 0:12, where the link says (&t=12) */
 	post(tl, message("$w-1v", &user_carol, yesterday - 110 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
-	                 "The trail, from last year: https://www.youtube.com/watch?v=lattice-demo", FALSE));
+	                 "The trail, from last year: https://www.youtube.com/watch?v=lattice-demo&t=12", FALSE));
 	post(tl, message("$w-2", &user_dana, yesterday - 100 * min, LATTICE_TIMELINE_ITEM_KIND_TEXT,
 	                 "In! I'll bring snacks.", FALSE));
 	publish_room(self, "!weekend:lattice.demo", yesterday - 100 * min, "Dana Kim: In! I'll bring snacks.", 0, 0);

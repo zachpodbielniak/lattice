@@ -288,7 +288,7 @@ Video links (YouTube, X, Odysee, Vimeo, ...) and video messages: played in the c
 - =media.video.external_player= :: The video player Open in player starts: auto is the first found of mpv, Celluloid, Haruna, Clapper and VLC, installed as programs on PATH or as Flatpak apps (user or system); custom runs external_command.
   - One of =auto|mpv|celluloid|haruna|clapper|vlc|custom=; default =auto=
 
-- =media.video.external_command= :: With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last.
+- =media.video.external_command= :: With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last; %t is where the link asks to start, in seconds (0 for the beginning).
   - Type: string; default =""=
   - Optional; example =mpv --force-window=immediate %u=
 

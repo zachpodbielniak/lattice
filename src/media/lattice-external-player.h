@@ -72,10 +72,26 @@ lattice_external_player_build_argv(
 	GError                **error
 );
 
+gchar **
+lattice_external_player_build_argv_at(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
+	GError                **error
+);
+
 gboolean
 lattice_external_player_launch(
 	LatticeExternalPlayer  *self,
 	const gchar            *uri,
+	GError                **error
+);
+
+gboolean
+lattice_external_player_launch_at(
+	LatticeExternalPlayer  *self,
+	const gchar            *uri,
+	guint                   start,
 	GError                **error
 );
 

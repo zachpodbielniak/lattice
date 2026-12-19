@@ -357,7 +357,7 @@ media:
     # one of: auto|mpv|celluloid|haruna|clapper|vlc|custom, default: auto
     external_player: auto
 
-    # With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last.
+    # With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last; %t is where the link asks to start, in seconds (0 for the beginning).
     # type: string, default: ""
     # external_command: "mpv --force-window=immediate %u"
 

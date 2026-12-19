@@ -931,6 +931,24 @@ EDITOR
 	fi
 	grep -E '^gui-smoke: (before play|quality picked|at the screenshot)' "${video_log}"
 
+	# the demo's link asks to start at 0:12 (&t=12): it plays from there,
+	# picture and sound, not from the beginning
+	local start_log="${build}/gui-smoke-video-start.log"
+	tools/lattice-headless.sh env HOME="${home}" XDG_CONFIG_HOME="${home}/.config" \
+		XDG_DATA_HOME="${home}/.local/share" XDG_STATE_HOME="${home}/.local/state" \
+		XDG_CACHE_HOME="${home}/.cache" LATTICE_SCREENSHOT_SIZE=1280x800 LATTICE_SCREENSHOT_VIDEO=1 \
+		LATTICE_GUI_SMOKE_VIDEO_START=1 LATTICE_SCREENSHOT_WAIT_MS=3000 \
+		LATTICE_SCREENSHOT_ROOM='!weekend:lattice.demo' \
+		LATTICE_SCREENSHOT="$(realpath -m "${build}/gui-smoke-video-start.png")" \
+		"${build}/lattice" --demo --backend gtk > "${start_log}" 2>&1 || { tail -20 "${start_log}" >&2; exit 1; }
+	if ! grep -qE '^gui-smoke: at the screenshot, videos 1, playing 1, frames yes.* at 1[2-6]\.[0-9] s of [0-9.]+ s, frame at 1[2-6]\.[0-9] s, sound at 1[2-6]\.[0-9] s, error none' "${start_log}"
+	then
+		grep '^gui-smoke:' "${start_log}" >&2
+		echo 'gui-smoke: a video link with ?t= does not start there' >&2
+		exit 1
+	fi
+	grep -E '^gui-smoke: at the screenshot' "${start_log}"
+
 	# a video file sent to the room (the demo's AVI in Alice's chat) plays
 	# in its card like a link: downloaded into memory, frames reach the
 	# picture; F goes fullscreen and back, the bar's pop-out and back

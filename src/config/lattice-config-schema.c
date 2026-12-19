@@ -265,7 +265,8 @@ static const LatticeConfigOption schema[] = {
 	  "The video player Open in player starts: auto is the first found of mpv, Celluloid, Haruna, Clapper and VLC, "
 	  "installed as programs on PATH or as Flatpak apps (user or system); custom runs external_command." },
 	{ "media.video.external_command", T, CM, "", NULL, 0, 0, "mpv --force-window=immediate %u",
-	  "With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last." },
+	  "With external_player: custom, the player's command (no shell); %u is the link or file, else it goes last; "
+	  "%t is where the link asks to start, in seconds (0 for the beginning)." },
 	{ "media.video.sites", L, NF,
 	  "youtube.com,youtu.be,x.com,twitter.com,odysee.com,vimeo.com,twitch.tv,rumble.com,"
 	  "dailymotion.com,streamable.com,bitchute.com,reddit.com,v.redd.it,bsky.app",
