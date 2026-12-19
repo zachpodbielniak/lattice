@@ -75,6 +75,9 @@ User interface settings shared by every backend.
 - =ui.animations= :: Enable interface animations (GTK).
   - Type: boolean; default =true=
 
+- =ui.scroll_speed= :: How far one notch of a mouse wheel scrolls, in percent (GTK and terminal). 100 moves a tall transcript about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move and are not changed by this.
+  - Type: integer 25..400; default =100=
+
 - =ui.gif_autoplay= :: Animated images (GIF, animated WebP and PNG) in the timeline: `always` plays them, looping; `hover` while the pointer is over one; `click` shows a play badge and plays on a click; `never` shows the first frame. The image viewer always plays. With ui.animations off (or the desktop's animations off) `always` and `hover` act as `click`. GTK plays them; the web page plays them under `always`; the terminal shows the first frame (docs/media/index.org).
   - One of =always|hover|click|never=; default =always=
 

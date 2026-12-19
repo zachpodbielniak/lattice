@@ -594,6 +594,134 @@ demo_wav(
 	return g_bytes_new_take(wav, size);
 }
 
+/* ── demo video: an uncompressed AVI made on demand ──────────────────── */
+
+#define DEMO_VIDEO_MXC     "mxc://lattice.demo/lattice-weave"
+#define DEMO_VIDEO_W       (128)
+#define DEMO_VIDEO_H       (72)
+#define DEMO_VIDEO_FPS     (10)
+#define DEMO_VIDEO_SECONDS (10)
+
+/* a four-byte code and a little-endian size: a RIFF chunk's header */
+static guint8 *
+avi_chunk(
+	guint8      *p,
+	const gchar *fourcc,
+	guint32      size
+){
+	memcpy(p, fourcc, 4);
+	put_le(p + 4, size, 4);
+	return p + 8;
+}
+
+/*
+ * demo_avi:
+ *
+ * Ten seconds of 128x72 uncompressed RGB video (no sound) in an AVI
+ * with an index: a lattice of diagonal stripes weaving by.  Something
+ * the video player can download, play, seek and pop out without a file
+ * on disk or a codec (GStreamer's avidemux reads it).
+ */
+/* the AVI's size in bytes, without making it (the event says it) */
+static gsize
+demo_avi_size(void)
+{
+	const guint frames = DEMO_VIDEO_FPS * DEMO_VIDEO_SECONDS;
+	const guint frame_size = DEMO_VIDEO_W * DEMO_VIDEO_H * 3;
+	const guint hdrl = 4 + (8 + 56) + (8 + 4 + (8 + 56) + (8 + 40));
+	const guint movi = 4 + frames * (8 + frame_size);
+
+	return 12 + (8 + hdrl) + (8 + movi) + (8 + 16 * (gsize)frames);
+}
+
+static GBytes *
+demo_avi(void)
+{
+	const guint frames = DEMO_VIDEO_FPS * DEMO_VIDEO_SECONDS;
+	const guint frame_size = DEMO_VIDEO_W * DEMO_VIDEO_H * 3;   /* rows of 384 bytes: no padding */
+	const guint hdrl = 4 + (8 + 56) + (8 + 4 + (8 + 56) + (8 + 40));
+	const guint movi = 4 + frames * (8 + frame_size);
+	const gsize size = demo_avi_size();
+	guint8 *avi = g_malloc0(size);
+	guint8 *p = avi;
+	guint8 *h;
+	guint f;
+
+	/* RIFF 'AVI ' */
+	memcpy(p, "RIFF", 4);
+	put_le(p + 4, (guint32)(size - 8), 4);
+	memcpy(p + 8, "AVI ", 4);
+	p += 12;
+	/* LIST 'hdrl': the main header, one video stream */
+	p = avi_chunk(p, "LIST", hdrl);
+	memcpy(p, "hdrl", 4);
+	h = avi_chunk(p + 4, "avih", 56);
+	put_le(h, 1000000 / DEMO_VIDEO_FPS, 4);          /* microseconds a frame */
+	put_le(h + 4, frame_size * DEMO_VIDEO_FPS, 4);   /* bytes a second */
+	put_le(h + 12, 0x10, 4);                          /* AVIF_HASINDEX */
+	put_le(h + 16, frames, 4);
+	put_le(h + 24, 1, 4);                             /* streams */
+	put_le(h + 28, frame_size, 4);
+	put_le(h + 32, DEMO_VIDEO_W, 4);
+	put_le(h + 36, DEMO_VIDEO_H, 4);
+	p = h + 56;
+	p = avi_chunk(p, "LIST", 4 + (8 + 56) + (8 + 40));
+	memcpy(p, "strl", 4);
+	h = avi_chunk(p + 4, "strh", 56);
+	memcpy(h, "vids", 4);
+	memcpy(h + 4, "DIB ", 4);
+	put_le(h + 20, 1, 4);                             /* scale */
+	put_le(h + 24, DEMO_VIDEO_FPS, 4);                /* rate */
+	put_le(h + 32, frames, 4);                        /* length */
+	put_le(h + 36, frame_size, 4);
+	put_le(h + 40, 0xffffffffu, 4);                   /* quality: default */
+	put_le(h + 52, DEMO_VIDEO_W, 2);
+	put_le(h + 54, DEMO_VIDEO_H, 2);
+	h = avi_chunk(h + 56, "strf", 40);
+	put_le(h, 40, 4);                                 /* BITMAPINFOHEADER */
+	put_le(h + 4, DEMO_VIDEO_W, 4);
+	put_le(h + 8, DEMO_VIDEO_H, 4);                   /* positive: bottom-up rows */
+	put_le(h + 12, 1, 2);
+	put_le(h + 14, 24, 2);
+	put_le(h + 20, frame_size, 4);
+	p = h + 40;
+	/* LIST 'movi': the frames, BGR */
+	p = avi_chunk(p, "LIST", movi);
+	memcpy(p, "movi", 4);
+	p += 4;
+	for (f = 0; f < frames; f++)
+	{
+		guint x;
+		guint y;
+
+		p = avi_chunk(p, "00db", frame_size);
+		for (y = 0; y < DEMO_VIDEO_H; y++)
+			for (x = 0; x < DEMO_VIDEO_W; x++)
+			{
+				/* two sets of stripes crossing, drifting apart */
+				gboolean a = ((x + y + f * 2) / 10) % 2 == 0;
+				gboolean b = ((x + DEMO_VIDEO_H - y + f) / 14) % 2 == 0;
+				guint8 *px = p + ((gsize)(DEMO_VIDEO_H - 1 - y) * DEMO_VIDEO_W + x) * 3;
+
+				px[0] = (guint8)(a ? 0xd0 : 0x50);        /* blue */
+				px[1] = (guint8)(b ? 0x90 : 0x30);        /* green */
+				px[2] = (guint8)(a && b ? 0xe0 : 0x40);   /* red */
+			}
+		p += frame_size;
+	}
+	/* 'idx1': every frame a key frame, offsets from the 'movi' code */
+	p = avi_chunk(p, "idx1", 16 * frames);
+	for (f = 0; f < frames; f++)
+	{
+		memcpy(p, "00db", 4);
+		put_le(p + 4, 0x10, 4);                            /* AVIIF_KEYFRAME */
+		put_le(p + 8, 4 + f * (8 + frame_size), 4);
+		put_le(p + 12, frame_size, 4);
+		p += 16;
+	}
+	return g_bytes_new_take(avi, size);
+}
+
 /* the demo's animated GIF (a lattice of diamonds drifting by), no file behind it */
 #define DEMO_GIF_MXC    "mxc://lattice.demo/lattice-drift"
 #define DEMO_GIF_W      (240)
@@ -765,6 +893,18 @@ fill_rooms(
 		lattice_event_data_set_media(data, DEMO_GIF_MXC, "image/gif", g_bytes_get_size(gif), DEMO_GIF_W, DEMO_GIF_H,
 		                             DEMO_BLURHASH_A);
 		lattice_event_data_set_media_filename(data, "lattice-drift.gif");
+		post(tl, data);
+	}
+	{
+		LatticeEventData *data;
+
+		/* a video file (m.video): plays in its card, like a linked video */
+		data = message("$a-4v", &user_alice, today + span * 62 / 100 + 2, LATTICE_TIMELINE_ITEM_KIND_VIDEO, NULL,
+		               TRUE);
+		lattice_event_data_set_body(data, "Weaving test pattern \xf0\x9f\xa7\xb5", NULL);
+		lattice_event_data_set_media(data, DEMO_VIDEO_MXC, "video/x-msvideo", demo_avi_size(), DEMO_VIDEO_W,
+		                             DEMO_VIDEO_H, DEMO_BLURHASH_A);
+		lattice_event_data_set_media_filename(data, "lattice-weave.avi");
 		post(tl, data);
 	}
 	{
@@ -1369,6 +1509,8 @@ lattice_demo_source_get_media(
 		return demo_wav(DEMO_AUDIO_SECONDS, 0);
 	if (g_strcmp0(mxc_uri, DEMO_GIF_MXC) == 0)
 		return demo_gif();
+	if (g_strcmp0(mxc_uri, DEMO_VIDEO_MXC) == 0)
+		return demo_avi();
 	if (g_str_has_prefix(mxc_uri, "mxc://lattice.demo/voice-note-"))
 	{
 		guint64 seconds = g_ascii_strtoull(mxc_uri + strlen("mxc://lattice.demo/voice-note-"), NULL, 10);

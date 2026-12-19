@@ -23,7 +23,10 @@
  *     wiped once the player exits.
  *
  * media.video.open says what clicking a video message does: inline (this
- * dialog), popout (straight into a window) or external.
+ * dialog), popout (straight into a window) or external.  With GStreamer
+ * in the build (GST=1) a video message plays in its card instead, like a
+ * linked video (lattice_gtk_video_upload_card()); this dialog then plays
+ * audio files opened from elsewhere, and the smoke test's clip.
  */
 
 #include "lattice-gtk-private.h"
@@ -763,6 +766,11 @@ lattice_gtk_media_play(
 	Player *p;
 
 	if (lattice_timeline_item_get_media_mxc(item) == NULL)
+		return;
+	/* a video plays as a link's does: in the chat, in a window of its
+	 * own or fullscreen, with the same bar (lattice-gtk-video.c); this
+	 * dialog is for audio, and for videos in a build without GStreamer */
+	if (!audio && lattice_gtk_video_play_upload(self, item))
 		return;
 	dialog = lattice_gtk_player_open(self, lattice_timeline_item_get_media_mxc(item),
 	                                 lattice_timeline_item_get_media_filename(item), audio);

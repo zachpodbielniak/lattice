@@ -169,7 +169,7 @@ test_sources(void)
 	g_assert_cmpuint(count(&f, "attachments | filter not has_media"), ==, 0);
 	g_assert_cmpuint(count(&f, "messages | filter has_media"), ==, attachments);
 	kinds = column(&f, "attachments | summarize n = count(), by: {kind} | sort kind", "kind", FALSE);
-	g_assert_cmpstr(kinds, ==, "audio file image");
+	g_assert_cmpstr(kinds, ==, "audio file image video");
 	{
 		g_autofree gchar *mime = column(&f, "attachments | filter filename == \"ridge-at-dusk.png\"", "mimetype", FALSE);
 

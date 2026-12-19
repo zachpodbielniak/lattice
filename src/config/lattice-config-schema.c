@@ -92,6 +92,11 @@ static const LatticeConfigOption schema[] = {
 	  "Also show thread replies in the room's main timeline. Off: they appear only in the thread view, with a summary under the root message." },
 	{ "ui.animations", B, NF, "true", NULL, 0, 0, NULL,
 	  "Enable interface animations (GTK)." },
+	{ "ui.scroll_speed", I, NF, "100", NULL, 25, 400, NULL,
+	  "How far one notch of a mouse wheel scrolls, in percent (GTK and terminal). 100 moves a tall transcript "
+	  "about 1.6 times GTK's own step (three lines in a terminal); turning the wheel quickly goes further. In GTK "
+	  "a notch glides instead of jumping while ui.animations is on. Touchpads scroll as far as the fingers move "
+	  "and are not changed by this." },
 	{ "ui.gif_autoplay", E, NF, "always", "always|hover|click|never", 0, 0, NULL,
 	  "Animated images (GIF, animated WebP and PNG) in the timeline: `always` plays them, looping; `hover` while "
 	  "the pointer is over one; `click` shows a play badge and plays on a click; `never` shows the first frame. "

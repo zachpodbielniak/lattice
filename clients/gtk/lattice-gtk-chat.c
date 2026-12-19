@@ -60,6 +60,9 @@ lattice_gtk_chat_scroll_to_bottom(
 	if (chat->timeline == NULL)
 		return;
 	n = g_list_model_get_n_items(G_LIST_MODEL(chat->timeline));
+	/* the bottom wins over a wheel glide under way */
+	if (!chat->widgets_gone)
+		lattice_gtk_wheel_stop(chat->scroller);
 	chat->programmatic = TRUE;
 	if (n > 0)
 		gtk_list_view_scroll_to(chat->view, n - 1, GTK_LIST_SCROLL_NONE, NULL);
@@ -103,6 +106,7 @@ lattice_gtk_chat_scroll_to_message(
 	guint           position
 ){
 	lattice_follow_leave_bottom(chat->follow);
+	lattice_gtk_wheel_stop(chat->scroller);
 	gtk_list_view_scroll_to(chat->view, position, GTK_LIST_SCROLL_FOCUS, NULL);
 	g_clear_handle_id(&chat->jump_id, g_source_remove);
 	chat->jump_id = g_timeout_add(JUMP_REST_MS, on_jump_rest, chat);
@@ -259,6 +263,16 @@ on_user_scroll(
 		load_older_page(chat);
 	}
 	return FALSE;
+}
+
+/* A wheel glide moved the transcript: the reader's scroll, for as long as it glides. */
+static void
+on_wheel_glide(
+	gpointer user_data
+){
+	LatticeGtkChat *chat = user_data;
+
+	chat->user_scroll_until = MAX(chat->user_scroll_until, g_get_monotonic_time() + USER_SCROLL_WINDOW_US);
 }
 
 static void
@@ -824,6 +838,8 @@ close_room(
 	g_clear_handle_id(&chat->jump_id, g_source_remove);
 	lattice_gtk_cursor_clear(chat);
 	lattice_gtk_chat_smooth_stop(chat);
+	if (!chat->widgets_gone)
+		lattice_gtk_wheel_stop(chat->scroller);
 	lattice_gtk_message_toolbar_clear(chat);
 	lattice_gtk_composer_unbind(chat);
 	if (chat->timeline != NULL && chat->items_changed_id != 0)
@@ -1376,6 +1392,8 @@ chat_build(
 	gtk_event_controller_set_propagation_phase(scroll, GTK_PHASE_CAPTURE);
 	g_signal_connect(scroll, "scroll", G_CALLBACK(on_user_scroll), chat);
 	gtk_widget_add_controller(chat->scroller, scroll);
+	/* the wheel: further, gliding (touchpads stay GTK's) */
+	lattice_gtk_wheel_attach(self, chat->scroller, on_wheel_glide, chat);
 	drag = gtk_gesture_click_new();
 	gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(drag), GTK_PHASE_CAPTURE);
 	g_signal_connect(drag, "pressed", G_CALLBACK(on_scrollbar_pressed), chat);

@@ -629,6 +629,10 @@ Final =GObject=. Properties: =following=, =unseen=, =pill-visible= (read-only), 
 | =lattice_follow_jump_to_bottom(self)= | the pill |
 | =lattice_follow_leave_bottom(self)= | disarmed on purpose (a jump to a searched-for message); =_user_scrolled()= once it came to rest re-arms at the bottom |
 | =lattice_follow_get_following= / =_get_unseen= / =_get_pill_visible= / =_get_threshold= / =_set_threshold= | |
+| =lattice_follow_wheel_step(page_size, speed_percent)= | pixels one wheel notch scrolls (=ui.scroll_speed=) |
+| =lattice_follow_wheel_acceleration(previous, since_last_us, notches)= | the quick-turn multiplier, 1 to =LATTICE_FOLLOW_WHEEL_MAX_ACCELERATION= |
+| =lattice_follow_wheel_ease(remaining, elapsed_us)= | one frame of a smooth scroll (ease-out, always ends) |
+| =lattice_follow_wheel_lines(speed_percent)= | terminal lines a notch (=LATTICE_FOLLOW_WHEEL_LINES= at 100 %) |
 
 * lattice-event-data.h — LatticeEventData and the timeline enums
 

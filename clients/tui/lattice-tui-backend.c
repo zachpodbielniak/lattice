@@ -1252,10 +1252,14 @@ handle_key(
 
 		if (getmouse(&ev) == OK)
 		{
+			/* the wheel: ui.scroll_speed's lines a notch */
+			guint lines = lattice_follow_wheel_lines((gint)lattice_config_get_int(lattice_app_get_config(self->app),
+			                                                                       "ui.scroll_speed"));
+
 			if ((ev.bstate & BUTTON4_PRESSED) != 0)
-				lattice_tui_timeline_scroll(self, 3);
+				lattice_tui_timeline_scroll(self, (gint)lines);
 			else if ((ev.bstate & BUTTON5_PRESSED) != 0)
-				lattice_tui_timeline_scroll(self, -3);
+				lattice_tui_timeline_scroll(self, -(gint)lines);
 			else if ((ev.bstate & (BUTTON1_CLICKED | BUTTON1_PRESSED)) != 0)
 			{
 				gint side_w = (gint)lattice_config_get_int(lattice_app_get_config(self->app),
