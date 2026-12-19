@@ -15,7 +15,8 @@
 #   submodules    git submodule update --init --recursive
 #   build-tests   make clean all, make tests            (zero warnings)
 #   sanitizers    make DEBUG=1 ASAN=1 UBSAN=1 clean all tests
-#   no-toolkit    make GTK=0 TUI=0 clean lib            (layering proof)
+#   no-toolkit    make GTK=0 TUI=0 clean lib            (layering proof),
+#                 then make GST=0 clean all             (frontends without GStreamer)
 #   ai            make AI=1 clean all tests, and an AI=0 build without one
 #                 ai-glib symbol (the AI features, docs/ai/building.org)
 #   checks        make layering-check docs-check gir gi-check
@@ -139,6 +140,9 @@ job_no_toolkit () {
 		echo "lattice-ci: liblattice links a toolkit" >&2
 		exit 1
 	fi
+	# the frontends without GStreamer (no voice messages, no camera, video
+	# through an external player only) still build, warning-free
+	run_logged no-gst make GST=0 clean all -j"$(ncpu)"
 }
 
 job_checks () {

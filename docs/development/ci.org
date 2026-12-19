@@ -32,7 +32,7 @@ Submodules are fetched by the script (=git submodule update --init --recursive=,
 |-----+---------+------|
 | =build-tests= | =make clean all=, =make tests= | the hermetic suite; zero warnings |
 | =sanitizers= | =make DEBUG=1 ASAN=1 UBSAN=1 clean all tests= | AddressSanitizer and UBSan over the whole suite |
-| =no-toolkit= | =make GTK=0 TUI=0 clean lib= | a toolkit-free liblattice (the library-first proof); =ldd= must show no GTK, libadwaita or ncurses |
+| =no-toolkit= | =make GTK=0 TUI=0 clean lib=, then =make GST=0 clean all= | a toolkit-free liblattice (the library-first proof); =ldd= must show no GTK, libadwaita or ncurses; then the frontends built without GStreamer (no voice messages or camera, video through an external player only), warning-free |
 | =ai= | =make AI=1 clean all tests=, then =make AI=0 clean all= | the AI features built and tested with ai-glib; =lattice --version= says =ai: yes= / =ai: no=; an AI=0 library and binary define no =ai_= symbol ([[file:../ai/building.org][building with AI]]) |
 | =checks= | =make all=, =make layering-check encoding-check docs-check gir gi-check= | layering, every public header documented, the GIR with =--warn-error=, the typelib from Python |
 | =screenshots= | =make screenshots= | every documentation screenshot renders on a private headless mutter; the PNGs are an artifact |

@@ -150,7 +150,8 @@ lattice_video_paintable_iface_init(
 	iface->get_intrinsic_aspect_ratio = paintable_ratio;
 }
 
-/* a new frame: drawn on the next paint */
+#ifdef LATTICE_HAVE_GST
+/* a new frame: drawn on the next paint (only GStreamer makes frames) */
 static void
 paintable_set_texture(
 	LatticeVideoPaintable *self,
@@ -165,6 +166,7 @@ paintable_set_texture(
 		gdk_paintable_invalidate_size(GDK_PAINTABLE(self));
 	gdk_paintable_invalidate_contents(GDK_PAINTABLE(self));
 }
+#endif /* LATTICE_HAVE_GST */
 
 /* ── the playback ────────────────────────────────────────────────────── */
 
@@ -2262,6 +2264,8 @@ on_play_clicked(
 #ifdef LATTICE_HAVE_GST
 	if (c->session->playback != NULL)
 		playback_set_playing(c->session->playback, !c->session->playback->playing);
+#else
+	(void)c;
 #endif
 }
 
@@ -2283,6 +2287,7 @@ on_scale_changed(
 		playback_seek(c->session->playback, (gint64)(value * 1e9));
 	}
 #else
+	(void)c;
 	(void)value;
 #endif
 	return FALSE;
@@ -2344,6 +2349,8 @@ on_quality_selected(
 #ifdef LATTICE_HAVE_GST
 	if (s->playback != NULL && !playing)
 		s->playback->playing = FALSE;
+#else
+	(void)playing;
 #endif
 	/* nothing is rebuilt: this runs inside the drop-down's own click
 	 * (its popover still handling the event), and every picture already
@@ -2562,8 +2569,13 @@ controls_new(
 	gtk_scale_set_draw_value(GTK_SCALE(c->volume), TRUE);
 	gtk_scale_set_value_pos(GTK_SCALE(c->volume), GTK_POS_BOTTOM);
 	c->updating = TRUE;
-	gtk_range_set_value(GTK_RANGE(c->volume), s->playback != NULL ? s->playback->volume * 100
-	                    : (gdouble)lattice_config_get_int(session_config(s), "media.video.volume"));
+#ifdef LATTICE_HAVE_GST
+	if (s->playback != NULL)
+		gtk_range_set_value(GTK_RANGE(c->volume), s->playback->volume * 100);
+	else
+#endif
+		gtk_range_set_value(GTK_RANGE(c->volume),
+		                    (gdouble)lattice_config_get_int(session_config(s), "media.video.volume"));
 	c->updating = FALSE;
 	g_signal_connect(c->volume, "value-changed", G_CALLBACK(on_volume_changed), c);
 	gtk_box_append(GTK_BOX(vbox), c->volume);
@@ -3285,8 +3297,10 @@ lattice_gtk_video_seek_first(
 		c = g_ptr_array_index(s->controls, 0);
 		/* LATTICE_GUI_SMOKE_VIDEO_PAUSED: the jump is made paused (the
 		 * picture must still move to it) */
+#ifdef LATTICE_HAVE_GST
 		if (g_getenv("LATTICE_GUI_SMOKE_VIDEO_PAUSED") != NULL && s->playback->playing)
 			playback_set_playing(s->playback, FALSE);
+#endif
 		/* as a click on the slider does */
 		g_signal_emit_by_name(c->scale, "change-value", GTK_SCROLL_JUMP, seconds, &(gboolean){ FALSE });
 		return TRUE;
@@ -3419,6 +3433,7 @@ lattice_gtk_video_describe(
 				playing++;
 			if (s->playback != NULL && s->paintable->texture != NULL)
 				frames = TRUE;
+#ifdef LATTICE_HAVE_GST
 			/* with LATTICE_VIDEO_DEMO_URL: where a real stream got to */
 			if ((g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_SEEK") != NULL ||
 			     g_getenv("LATTICE_GUI_SMOKE_VIDEO_FULLSCREEN") != NULL) &&
@@ -3446,6 +3461,11 @@ lattice_gtk_video_describe(
 			else if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL)
 				g_string_append_printf(detail, "; state %d, no playback, error %s", (gint)s->state,
 				                       s->error != NULL ? s->error : "none");
+#else
+			if (g_getenv("LATTICE_VIDEO_DEMO_URL") != NULL)
+				g_string_append_printf(detail, "; state %d, no playback, error %s", (gint)s->state,
+				                       s->error != NULL ? s->error : "none");
+#endif
 		}
 	}
 	if (smoke_quality_dropdown != NULL || g_getenv("LATTICE_GUI_SMOKE_VIDEO_QUALITY") != NULL)
