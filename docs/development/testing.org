@@ -284,6 +284,7 @@ Alice on the mock with =tests/fixtures/spaces-sync.json= (a space with a child r
 | =/threads/sync= | the mock homeserver: a bundled summary (server count, latest), a live reply into the view, replies hidden from the main timeline, the server's per-thread unread counts, =GET /threads= |
 | =/threads/inline-option= | =ui.thread_replies_in_timeline= shows replies in the main timeline too |
 | =/threads/reply-and-receipt= | the thread controller's requests: =m.thread= with the fallback, an explicit reply (=is_falling_back: false=, =m.in_reply_to=), an emote; the echo only in the thread view; the threaded receipt (=thread_id=) on the newest reply |
+| =/threads/stay-read= | a room entry that no longer lists the thread clears its count; "Mark all as read" marks a room whose only unread replies are in a thread, with a threaded receipt and the read markers; a second read with nothing new sends nothing; a thread known from its bundled summary only is read on the summary's newest reply |
 
 ** test-e2ee — end-to-end encryption between lattice accounts
 

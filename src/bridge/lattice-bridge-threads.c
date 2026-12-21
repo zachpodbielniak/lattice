@@ -56,6 +56,7 @@ struct _ThreadEntry
 	LatticeTimelineModel *view;          /* NULL until asked for */
 	GHashTable           *fed_reactions; /* target id -> (reaction id -> "key\nsender") */
 	gulong                items_id;
+	gchar                *last_read;     /* the reply our last receipt went to */
 };
 
 static void entry_refresh(ThreadEntry *e);
@@ -372,6 +373,7 @@ entry_free(
 	g_clear_object(&e->view);
 	g_clear_pointer(&e->fed_reactions, g_hash_table_unref);
 	g_free(e->root_id);
+	g_free(e->last_read);
 	g_free(e);
 }
 
@@ -710,7 +712,11 @@ on_thread_receipt(
  * lattice_bridge_threads_mark_read:
  *
  * The thread is on screen: a threaded receipt (thread_id = the root) on
- * its newest reply from the server, m.read or m.read.private.
+ * its newest reply from the server, m.read or m.read.private.  When no
+ * reply is loaded yet (a thread known from its bundled summary or from
+ * GET /threads, its replies still on their way), the summary's newest
+ * reply is the one: the thread was otherwise never marked read and kept
+ * its unread badge however often it was opened.
  */
 void
 lattice_bridge_threads_mark_read(
@@ -734,7 +740,21 @@ lattice_bridge_threads_mark_read(
 			event_id = matrix_event_get_event_id(reply);
 	}
 	if (event_id == NULL)
+	{
+		MatrixEvent *latest = matrix_thread_get_latest_event(e->mthread);
+
+		if (latest != NULL && !matrix_event_is_local_echo(latest))
+			event_id = matrix_event_get_event_id(latest);
+	}
+	if (event_id == NULL)
 		return;
+	/* already sent there and nothing shows unread: nothing to do (the
+	 * view calls this whenever its bottom is seen again) */
+	if (g_strcmp0(event_id, e->last_read) == 0 && lattice_thread_get_unread_count(e->thread) == 0 &&
+	    lattice_thread_get_highlight_count(e->thread) == 0)
+		return;
+	g_free(e->last_read);
+	e->last_read = g_strdup(event_id);
 	matrix_room_send_read_receipt_async(self->room, event_id,
 	                                    public_receipt ? MATRIX_RECEIPT_TYPE_READ : MATRIX_RECEIPT_TYPE_READ_PRIVATE,
 	                                    root_id, NULL, on_thread_receipt, NULL);

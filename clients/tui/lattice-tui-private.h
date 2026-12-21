@@ -857,6 +857,11 @@ lattice_tui_lock_hides(
 
 /* lattice-tui-backend.c: what waited for the lock (or the terminal) to come back */
 void
+lattice_tui_mark_seen(
+	LatticeTuiBackend *self
+);
+
+void
 lattice_tui_content_shown(
 	LatticeTuiBackend *self
 );

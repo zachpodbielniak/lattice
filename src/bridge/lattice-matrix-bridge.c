@@ -2684,6 +2684,10 @@ on_room_notify(
 	{
 		if (rb->timeline != NULL)
 			lattice_timeline_model_set_fully_read(rb->timeline, matrix_room_get_fully_read(rb->room));
+		/* the local counts of an encrypted room also start at the
+		 * fully-read marker (another client may move only it) */
+		if (matrix_room_is_encrypted(rb->room))
+			room_bridge_update_list(rb);
 		return;
 	}
 	if (g_strcmp0(name, "encrypted") == 0)

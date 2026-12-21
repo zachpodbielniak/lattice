@@ -2087,6 +2087,7 @@ lattice_app_get_thread_controller(
  * @root_id: the thread root
  *
  * The thread is on screen: a threaded read receipt, unread counts reset.
+ * Does nothing while the app lock is closed (see lattice_app_mark_read()).
  */
 void
 lattice_app_mark_thread_read(
@@ -2097,6 +2098,9 @@ lattice_app_mark_thread_read(
 	LatticeAccount *account;
 
 	g_return_if_fail(LATTICE_IS_APP(self));
+	/* as lattice_app_mark_read(): nothing is read behind the lock */
+	if (lattice_app_get_app_lock(self) != NULL && lattice_app_lock_get_locked(lattice_app_get_app_lock(self)))
+		return;
 	if (self->demo != NULL)
 	{
 		lattice_demo_source_mark_thread_read(self->demo, room_id, root_id);
@@ -2511,16 +2515,54 @@ lattice_app_mark_read(
 		lattice_account_mark_read(account, room_id);
 }
 
+/*
+ * mark_unread_threads:
+ *
+ * Every thread of @room_id with unread replies is marked read (a
+ * threaded receipt on its newest reply).  The list is copied first: a
+ * thread marked read may resort it.
+ *
+ * Returns: whether any thread was unread
+ */
+static gboolean
+mark_unread_threads(
+	LatticeApp  *self,
+	const gchar *room_id
+){
+	GListModel *threads;
+	g_autoptr(GPtrArray) roots = NULL;
+	guint i;
+
+	threads = lattice_app_get_threads(self, room_id);
+	if (threads == NULL)
+		return FALSE;
+	roots = g_ptr_array_new_with_free_func(g_free);
+	for (i = 0; i < g_list_model_get_n_items(threads); i++)
+	{
+		g_autoptr(LatticeThread) thread = g_list_model_get_item(threads, i);
+
+		if (lattice_thread_get_unread_count(thread) > 0 || lattice_thread_get_highlight_count(thread) > 0)
+			g_ptr_array_add(roots, g_strdup(lattice_thread_get_root_id(thread)));
+	}
+	for (i = 0; i < roots->len; i++)
+		lattice_app_mark_thread_read(self, room_id, roots->pdata[i]);
+	return roots->len > 0;
+}
+
 /**
  * lattice_app_mark_all_read:
  * @self: a #LatticeApp
  * @space_id: (nullable): a space's room id, or %NULL for every room
  *
  * "Mark all as read": the read marker of every room with unread messages
- * or mentions moves to its newest message (lattice_app_mark_read()):
- * all of the active account's rooms, or a space's rooms, its sub-spaces'
- * included (lattice_room_list_model_list_in_space()).  Invitations and
- * the spaces themselves are left alone.
+ * or mentions moves to its newest message (lattice_app_mark_read()), and
+ * every thread with unread replies gets its own threaded receipt
+ * (lattice_app_mark_thread_read()): all of the active account's rooms,
+ * or a space's rooms, its sub-spaces' included
+ * (lattice_room_list_model_list_in_space()).  A room whose only unread
+ * messages are in threads is marked too; the room list's counts leave
+ * thread replies out, so such a room was skipped and its threads stayed
+ * unread.  Invitations and the spaces themselves are left alone.
  *
  * Returns: how many rooms were marked
  */
@@ -2544,12 +2586,19 @@ lattice_app_mark_all_read(
 	{
 		g_autoptr(LatticeRoomListItem) item = g_list_model_get_item(list, i);
 		LatticeRoomFlags flags = lattice_room_list_item_get_flags(item);
+		const gchar *room_id = lattice_room_list_item_get_room_id(item);
+		gboolean unread;
 
 		if ((flags & (LATTICE_ROOM_FLAGS_SPACE | LATTICE_ROOM_FLAGS_INVITE)) != 0)
 			continue;
-		if (lattice_room_list_item_get_unread_count(item) == 0 && lattice_room_list_item_get_highlight_count(item) == 0)
+		unread = lattice_room_list_item_get_unread_count(item) > 0 ||
+		         lattice_room_list_item_get_highlight_count(item) > 0;
+		/* the threads with unread replies: each gets its threaded receipt */
+		if (mark_unread_threads(self, room_id))
+			unread = TRUE;
+		if (!unread)
 			continue;
-		lattice_app_mark_read(self, lattice_room_list_item_get_room_id(item));
+		lattice_app_mark_read(self, room_id);
 		marked++;
 	}
 	return marked;

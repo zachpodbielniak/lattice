@@ -296,6 +296,27 @@ lattice_tui_reclaim_terminal(
 }
 
 /*
+ * lattice_tui_mark_seen:
+ *
+ * The read marker follows what is on screen: the open room, or the open
+ * thread (a threaded receipt), when the view is at its bottom and
+ * nothing hides it (the lock page, the external editor).  A thread was
+ * marked read only when it was opened: replies that came while it was
+ * on screen marked the room instead, and the thread stayed unread.
+ */
+void
+lattice_tui_mark_seen(
+	LatticeTuiBackend *self
+){
+	if (self->room_id == NULL || self->scroll != 0 || lattice_tui_lock_hides(self))
+		return;
+	if (self->thread_root != NULL)
+		lattice_app_mark_thread_read(self->app, self->room_id, self->thread_root);
+	else
+		lattice_app_mark_read(self->app, self->room_id);
+}
+
+/*
  * lattice_tui_content_shown:
  *
  * The room is on screen again (the app lock opened, or the external
@@ -311,8 +332,7 @@ lattice_tui_content_shown(
 	if (lattice_tui_lock_hides(self))
 		return;
 	apply_start_page(self);
-	if (self->scroll == 0 && self->room_id != NULL)
-		lattice_app_mark_read(self->app, self->room_id);
+	lattice_tui_mark_seen(self);
 }
 
 void
@@ -359,8 +379,7 @@ on_timeline_changed(
 		/* new messages in view: the read marker follows; not behind
 		 * the lock page or while the editor has the terminal (nothing
 		 * is in view then: lattice_tui_content_shown() catches up) */
-		if (self->scroll == 0 && self->room_id != NULL && !lattice_tui_lock_hides(self))
-			lattice_app_mark_read(self->app, self->room_id);
+		lattice_tui_mark_seen(self);
 	}
 	lattice_tui_queue_redraw(self);
 }
