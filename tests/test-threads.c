@@ -456,6 +456,102 @@ test_reply_and_receipt(void)
 	fixture_clear(&f);
 }
 
+#define COUNTS_SYNC(batch, thread_counts) \
+	"{\"next_batch\":\"" batch "\",\"rooms\":{\"join\":{\"" THR_ROOM "\":{" \
+	"\"unread_notifications\":{\"notification_count\":0,\"highlight_count\":0}" thread_counts "}}}}"
+
+/*
+ * Threads stay read: the server lists only threads with notifications,
+ * so a room entry without the thread clears it (it was read here or on
+ * another device); "Mark all as read" marks a room whose only unread
+ * replies are in a thread (the room list's counts leave threads out),
+ * with a threaded receipt; and reading a thread again with nothing new
+ * sends nothing.
+ */
+static void
+test_threads_stay_read(void)
+{
+	Fixture f = { 0 };
+	LatticeThread *thread;
+	LatticeRoomListItem *item;
+	guint receipts;
+
+	fixture_init(&f, FALSE);
+	thread = lattice_account_get_thread(f.account, THR_ROOM, "$root");
+	g_assert_nonnull(thread);
+	g_assert_cmpuint(lattice_thread_get_unread_count(thread), ==, 2);
+
+	/* read elsewhere: the room comes back without the thread */
+	th_push_sync(f.th, TH_ALICE_TOKEN, COUNTS_SYNC("s2", ""));
+	TH_WAIT_UNTIL(lattice_thread_get_unread_count(thread) == 0);
+	g_assert_cmpuint(lattice_thread_get_highlight_count(thread), ==, 0);
+
+	/* unread again, in the thread only */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+	             COUNTS_SYNC("s3", ",\"unread_thread_notifications\":{\"$root\":{\"notification_count\":1}}"));
+	TH_WAIT_UNTIL(lattice_thread_get_unread_count(thread) == 1);
+	item = lattice_room_list_model_lookup(lattice_app_get_rooms(f.app), THR_ROOM);
+	g_assert_nonnull(item);
+	g_assert_cmpuint(lattice_room_list_item_get_unread_count(item), ==, 0);
+
+	/* "Mark all as read" still marks the room, and the thread with a
+	 * threaded receipt */
+	receipts = th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/");
+	g_assert_cmpuint(lattice_app_mark_all_read(f.app, NULL), ==, 1);
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/") == receipts + 1);
+	{
+		g_autoptr(JsonParser) parser = json_parser_new();
+		const MockRequest *request;
+		JsonObject *body;
+
+		request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/");
+		body = body_object(request, parser);
+		g_assert_cmpstr(json_object_get_string_member(body, "thread_id"), ==, "$root");
+	}
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/read_markers") == 1);
+	g_assert_cmpuint(lattice_thread_get_unread_count(thread), ==, 0);
+	th_spin(20);
+
+	/* nothing unread left: mark all marks nothing; the thread's bottom
+	 * seen again with nothing new sends no second receipt */
+	receipts = th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/");
+	g_assert_cmpuint(lattice_app_mark_all_read(f.app, NULL), ==, 0);
+	lattice_app_mark_thread_read(f.app, THR_ROOM, "$root");
+	th_spin(20);
+	g_assert_cmpuint(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/"), ==, receipts);
+
+	/* a thread known from its bundled summary only (no reply loaded):
+	 * reading it receipts the summary's newest reply */
+	th_push_sync(f.th, TH_ALICE_TOKEN,
+		"{\"next_batch\":\"s4\",\"rooms\":{\"join\":{\"" THR_ROOM "\":{\"timeline\":{\"events\":["
+		"{\"type\":\"m.room.message\",\"sender\":\"@bob:mock.test\",\"event_id\":\"$root2\","
+		"\"origin_server_ts\":4000,\"content\":{\"msgtype\":\"m.text\",\"body\":\"another\"},"
+		"\"unsigned\":{\"m.relations\":{\"m.thread\":{\"count\":3,\"current_user_participated\":false,"
+		"\"latest_event\":{\"type\":\"m.room.message\",\"sender\":\"@bob:mock.test\",\"event_id\":\"$late2\","
+		"\"origin_server_ts\":5000,\"room_id\":\"" THR_ROOM "\",\"content\":{\"msgtype\":\"m.text\","
+		"\"body\":\"r\",\"m.relates_to\":{\"rel_type\":\"m.thread\",\"event_id\":\"$root2\"}}}}}}}]},"
+		"\"unread_notifications\":{\"notification_count\":0,\"highlight_count\":0},"
+		"\"unread_thread_notifications\":{\"$root2\":{\"notification_count\":3}}}}}}");
+	TH_WAIT_UNTIL(lattice_account_get_thread(f.account, THR_ROOM, "$root2") != NULL &&
+	              lattice_thread_get_unread_count(lattice_account_get_thread(f.account, THR_ROOM, "$root2")) == 3);
+	lattice_app_mark_thread_read(f.app, THR_ROOM, "$root2");
+	TH_WAIT_UNTIL(th_count_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/") == receipts + 1);
+	{
+		g_autoptr(JsonParser) parser = json_parser_new();
+		const MockRequest *request;
+		JsonObject *body;
+
+		request = th_last_prefix(f.th, "POST", "/_matrix/client/v3/rooms/" THR_ROOM "/receipt/");
+		g_assert_true(g_str_has_suffix(request->path, "/receipt/m.read/$late2") ||
+		              g_str_has_suffix(request->path, "/receipt/m.read/%24late2"));
+		body = body_object(request, parser);
+		g_assert_cmpstr(json_object_get_string_member(body, "thread_id"), ==, "$root2");
+	}
+	th_spin(20);
+	g_assert_cmpuint(lattice_thread_get_unread_count(lattice_account_get_thread(f.account, THR_ROOM, "$root2")), ==, 0);
+	fixture_clear(&f);
+}
+
 int
 main(
 	int    argc,
@@ -467,5 +563,6 @@ main(
 	g_test_add_func("/threads/sync", test_sync_threads);
 	g_test_add_func("/threads/inline-option", test_inline_option);
 	g_test_add_func("/threads/reply-and-receipt", test_reply_and_receipt);
+	g_test_add_func("/threads/stay-read", test_threads_stay_read);
 	return g_test_run();
 }

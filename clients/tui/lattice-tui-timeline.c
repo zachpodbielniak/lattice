@@ -1072,6 +1072,9 @@ lattice_tui_timeline_scroll(
 	/* the follower in rows: value is the top line, upper the whole length */
 	page = (gdouble)MAX(1, self->rows - 4);
 	lattice_follow_user_scrolled(self->follow, 100000.0 - page - self->scroll, page, 100000.0);
+	/* scrolled back down to the newest message: it is seen now */
+	if (lines < 0 && self->scroll == 0)
+		lattice_tui_mark_seen(self);
 	lattice_tui_queue_redraw(self);
 }
 
@@ -1084,5 +1087,6 @@ lattice_tui_timeline_bottom(
 	g_clear_pointer(&self->jump_event_id, g_free);
 	self->jump_scrolled = FALSE;
 	self->scroll = 0;
+	lattice_tui_mark_seen(self);
 	lattice_tui_queue_redraw(self);
 }

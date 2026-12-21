@@ -347,6 +347,28 @@ on_unseen(
 }
 
 /*
+ * on_pill_visible:
+ *
+ * The pill went away: the reader scrolled (or jumped) back down to the
+ * newest message, which is seen now.  Before, only a new message or the
+ * window regaining focus marked the room read, so messages read by
+ * scrolling down stayed unread.
+ */
+static void
+on_pill_visible(
+	GObject    *object,
+	GParamSpec *pspec,
+	gpointer    user_data
+){
+	LatticeGtkChat *chat;
+
+	(void)pspec;
+	chat = user_data;
+	if (!lattice_follow_get_pill_visible(LATTICE_FOLLOW(object)))
+		lattice_gtk_chat_mark_seen(chat);
+}
+
+/*
  * on_items_changed:
  *
  * New rows at the live end: LatticeFollow decides whether to scroll and
@@ -961,6 +983,7 @@ lattice_gtk_chat_open_room(
 	chat->follow = lattice_follow_new();
 	g_object_bind_property(chat->follow, "pill-visible", chat->pill, "visible", G_BINDING_SYNC_CREATE);
 	g_signal_connect(chat->follow, "notify::unseen", G_CALLBACK(on_unseen), chat);
+	g_signal_connect(chat->follow, "notify::pill-visible", G_CALLBACK(on_pill_visible), chat);
 	on_unseen(NULL, NULL, chat);
 	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(timeline))));
 	gtk_list_view_set_model(chat->view, selection);
@@ -1046,6 +1069,7 @@ lattice_gtk_chat_open_thread(
 	chat->follow = lattice_follow_new();
 	g_object_bind_property(chat->follow, "pill-visible", chat->pill, "visible", G_BINDING_SYNC_CREATE);
 	g_signal_connect(chat->follow, "notify::unseen", G_CALLBACK(on_unseen), chat);
+	g_signal_connect(chat->follow, "notify::pill-visible", G_CALLBACK(on_pill_visible), chat);
 	on_unseen(NULL, NULL, chat);
 	selection = GTK_SELECTION_MODEL(gtk_no_selection_new(g_object_ref(G_LIST_MODEL(timeline))));
 	gtk_list_view_set_model(chat->view, selection);
