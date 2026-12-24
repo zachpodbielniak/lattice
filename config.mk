@@ -396,6 +396,63 @@ ifeq ($(WEB),1)
     WEB_LINK       = $(HTMX_GLIB_LIB)
 endif
 
+# ── the libregnum frontend (LRG_BACKEND=1) ─────────────────────────────
+#
+# `lattice --lrg` (`--backend libregnum`, alias lrg): the interface drawn
+# on the GPU by libregnum (clients/lrg).  Never auto-detected.  libregnum
+# is NOT a submodule: with everything it carries (graylib, raylib, crispy,
+# ...) it is enormous, so the frontend builds against a checkout beside
+# this one, named by LRG_DIR.  Its archive is built in place when it is
+# missing or older than its sources, with libregnum's own default options
+# (tools/lattice-lrg-lib.sh), so what other projects link stays theirs.
+#
+# One yaml-glib, not two.  liblibregnum.a has yaml-glib merged into it; two
+# copies in one process register YamlParser and friends twice.  The binary
+# then takes libregnum's instead of deps/yaml-glib's (BIN_YAML_LIB), which
+# is only sound while libregnum's descends from our pin: `lrg-yaml-check`
+# refuses the build otherwise.  liblattice.so keeps its own, private copy.
+LRG_BACKEND ?= 0
+LRG_DIR     ?= $(abspath $(CURDIR)/../libregnum)
+LRG_LIB      = $(LRG_DIR)/build/release/lib/liblibregnum.a
+LRG_YAML_DIR = $(LRG_DIR)/deps/yaml-glib
+# checked with nm before a link: an older archive would fail obscurely
+LRG_REQUIRED_SYMBOLS = lrg_canvas_new lrg_text_layout_new lrg_text_area_new lrg_flow_list_new \
+                       lrg_particle_system_paint lrg_paint_effect_register lrg_post_processor_new
+ifeq ($(LRG_BACKEND),1)
+    ifeq ($(DARWIN),1)
+        $(error LRG_BACKEND=1 is for Linux; the libregnum frontend is not ported to macOS)
+    endif
+    ifeq ($(wildcard $(LRG_DIR)/src/libregnum.h),)
+        ifeq ($(filter clean clean-all help list-deps install-deps version,$(MAKECMDGOALS)),)
+            $(error LRG_BACKEND=1 needs a libregnum checkout, and there is none at LRG_DIR=$(LRG_DIR). \
+Clone it there (git clone --recursive https://gitlab.com/copyleft-games/libregnum), or pass LRG_DIR=/path)
+        endif
+    endif
+    # must say what the archive was built with, or <libregnum.h> declares
+    # another library than the one linked (libregnum's own detection)
+    LRG_HAS_DEFS := -DLRG_PLATFORM_LINUX=1 -DLRG_BUILD_EDITOR=1 -DLRG_BUILD_EDITOR_UI=1 \
+                    $(if $(shell pkg-config --exists libdex-1 && echo y),-DLRG_HAS_LIBDEX=1) \
+                    $(if $(shell pkg-config --exists luajit && echo y),-DLRG_HAS_LUAJIT=1) \
+                    $(if $(shell pkg-config --exists fribidi && echo y),-DLRG_HAS_FRIBIDI=1) \
+                    $(if $(shell pkg-config --exists python3-embed && echo y),-DLRG_HAS_PYTHON=1) \
+                    $(if $(wildcard $(LRG_DIR)/deps/crispy/src/crispy.h),-DLRG_HAS_CRISPY=1)
+    # -include stdbool.h: in gnu89 <raylib.h> declares bool as an int-sized
+    # enum while raylib stores one byte, and mouse buttons read as held for
+    # ever.  Only clients/lrg gets these flags.
+    LRG_CFLAGS   := -include stdbool.h $(LRG_HAS_DEFS) -isystem $(LRG_DIR)/src \
+                    -isystem $(LRG_DIR)/deps/graylib/src -isystem $(LRG_DIR)/deps/graylib/deps/raylib/src \
+                    $(patsubst -I/%,-isystem /%,$(shell pkg-config --cflags libdex-1 json-glib-1.0 2>/dev/null))
+    LRG_PKG_DEPS  = zlib libpq openssl sqlite3 fribidi wayland-client wayland-cursor wayland-egl xkbcommon \
+                    $(foreach p,libdex-1 luajit python3-embed girepository-2.0 gjs-1.0 openxr alsa,$(if \
+                    $(shell pkg-config --exists $(p) && echo y),$(p)))
+    LRG_SYS_LIBS := $(foreach p,$(LRG_PKG_DEPS),$(shell pkg-config --libs $(p) 2>/dev/null)) \
+                    -lGL -lX11 -lreadline -lm -lpthread -ldl -lrt
+    CLIENT_CFLAGS += -DLATTICE_HAVE_LRG=1
+    # hidden: with SUET=1 the binary exports its symbols, and raylib's and
+    # GLFW's must not answer for the libraries GTK loads
+    LRG_LINK      = $(LRG_LIB) -Wl,--exclude-libs,liblibregnum.a
+endif
+
 # ── Library and binary names ───────────────────────────────────────────
 LIB_BASENAME = liblattice-$(API_VERSION)
 LIB_STATIC   = $(OUTDIR)/$(LIB_BASENAME).a
@@ -465,9 +522,11 @@ MATRIX_GLIB_RTC_A  = $(MATRIX_GLIB_OUT)/libmatrix-glib-rtc-1.0.a
 MVZ_LIB            = $(MATRIX_GLIB_DIR)/build/cargo/release/libmvz.a
 MVZ_NATIVE_LIBS    = $(if $(filter 1,$(DARWIN)),,-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc)
 MATRIX_GLIB_PKGS   = sqlcipher libsecret-1 gmodule-2.0 libsoup-3.0 json-glib-1.0 libcrypto
+# libregnum's archive carries yaml-glib (LRG_BACKEND=1, above)
+BIN_YAML_LIB       = $(if $(filter 1,$(LRG_BACKEND)),$(LRG_LINK),$(YAML_GLIB_LIB))
 BIN_EXPORT_DYNAMIC = -Wl,--export-dynamic
 BIN_STATIC_LIBS    = $(if $(filter 1,$(SUET)),$(BIN_EXPORT_DYNAMIC)) \
-                     $(ARCHIVES_BEGIN) $(LIB_STATIC) $(YAML_GLIB_LIB) $(LQL_LIB) $(AI_LINK) \
+                     $(ARCHIVES_BEGIN) $(LIB_STATIC) $(BIN_YAML_LIB) $(LQL_LIB) $(AI_LINK) \
                      $(if $(filter 1,$(CALLS)),$(MATRIX_GLIB_RTC_A)) $(MATRIX_GLIB_A) $(ORM_GLIB_LIB) $(MVZ_LIB) \
                      $(TALLOW_LINK) $(ARCHIVES_END)
 # ld64 searches every archive again by itself and has no groups; its clang
@@ -478,7 +537,7 @@ ARCHIVES_END       = $(if $(filter 1,$(DARWIN)),,-Wl,--end-group)
 MATRIX_GLIB_SYSTEM_LIBS := $(shell pkg-config --libs $(MATRIX_GLIB_PKGS) 2>/dev/null)
 BIN_SYSTEM_LIBS   := $(MATRIX_GLIB_SYSTEM_LIBS) \
                      $(if $(filter 1,$(CALLS)),$(shell pkg-config --libs $(CALLS_PKG_DEPS) 2>/dev/null)) \
-                     $(AI_LIBS)
+                     $(AI_LIBS) $(LRG_SYS_LIBS)
 ifeq ($(DARWIN),1)
     # GTK: whether this login has the desktop (gtk_backend_is_available())
     BIN_SYSTEM_LIBS += $(if $(filter 1,$(GTK)),-framework Security)

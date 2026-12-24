@@ -19,7 +19,7 @@ FORCE:
 $(BUILD_FLAGS_STAMP): FORCE
 	@mkdir -p $(OUTDIR)
 	@printf '%s\n' "CC=$(CC)" "LIB_CFLAGS=$(LIB_CFLAGS)" "CLIENT=$(CLIENT_ALL_CFLAGS)" \
-		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" "AI=$(AI)" > $@.tmp
+		"GTK=$(GTK)" "TUI=$(TUI)" "WEB=$(WEB)" "GST=$(GST)" "CALLS=$(CALLS)" "SPELL=$(SPELL)" "AI=$(AI)" "LRG=$(LRG_BACKEND) $(LRG_CFLAGS)" > $@.tmp
 	@if test -r $@ && cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
 # Library objects: LATTICE_COMPILATION, private include paths, no toolkit.
@@ -105,5 +105,6 @@ help:
 		printf "  %-17s %s\n", t[j], (desc == "" ? "(undocumented)" : desc); } }' Makefile rules.mk
 	@echo ""
 	@echo "Options: DEBUG=1 ASAN=1 UBSAN=1 GIR=0|1 GTK=0|1 TUI=0|1 WEB=0|1 LUA=0|1 SUET=0|1 ARCHIVE=0|1 PIXBUF=0|1 QRENCODE=0|1 ZBAR=0|1 GST=0|1 CALLS=0|1 SPELL=0|1 PREFIX=/path"
+	@echo "         LRG_BACKEND=1 (the libregnum frontend) LRG_DIR=/path (its checkout; default ../libregnum)"
 
 -include $(shell find $(OUTDIR) -name '*.d' 2>/dev/null)

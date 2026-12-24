@@ -1,0 +1,95 @@
+# Liquid aurora: flowing light, round panels, springy movement.
+# What is left out here comes from deep-space.yaml, where every key is explained.
+name: Liquid aurora
+extends: deep-space
+
+background:
+  effect: flow
+  color2: accent_bg_color
+  color3: success_color
+  intensity: 0.85
+
+panel:
+  material: glass
+  opacity: 0.74
+  blur: 30
+  refraction: 22
+  rim: 0.7
+  dispersion: 0.35
+  radius: 26
+  gap: 14
+  border-opacity: 0.1
+
+accent:
+  glow: 18
+  radius: 20
+
+# Below 1 the damping lets things overshoot a little.
+motion:
+  response: 0.42
+  damping: 0.62
+  parallax: 12
+
+bloom:
+  threshold: 0.75
+  intensity: 0.5
+
+# Slow lights in the flow.
+ambient:
+  glyph: glow
+  color: accent_color
+  count: 10
+  size: 2.6
+  speed: 12
+  life: 14
+  direction: -90
+  spread: 60
+  gravity: 0
+
+# Droplets leave the composer.
+send:
+  glyph: ring
+  color: accent_color
+  count: 22
+  size: 11
+  speed: 300
+  life: 1.3
+  direction: -90
+  spread: 60
+  gravity: -60
+
+# A message arrives.
+receive:
+  glyph: ring
+  color: lattice_link
+  count: 9
+  size: 8
+  speed: 80
+  life: 1.2
+  direction: -90
+  spread: 140
+  gravity: -30
+
+# Somebody reacted.
+react:
+  glyph: ring
+  color: warning_color
+  count: 18
+  size: 9
+  speed: 210
+  life: 1.1
+  direction: -90
+  spread: 360
+  gravity: -50
+
+# Somebody mentioned you.
+mention:
+  glyph: glow
+  color: error_color
+  count: 30
+  size: 5
+  speed: 240
+  life: 1.5
+  direction: -90
+  spread: 360
+  gravity: -40
